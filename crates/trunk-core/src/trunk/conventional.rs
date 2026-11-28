@@ -75,8 +75,11 @@ use super::talkgroups::{Talkgroup, Talkgroups};
 use super::voice::TrackerOut;
 use super::voice::{self, VoiceDecoder, VoiceKind, VoiceOut, VoiceParams, VoiceSpec};
 use super::frames::VoiceFrame;
+use super::auto_squelch::AutoSquelch;
 use crate::dsp::am;
+use crate::dsp::content;
 use crate::dsp::fm::{self, ChannelFilter};
+use crate::dsp::inband::pattern::PatternKind;
 use crate::dsp::inband::subaudible::{Tone, ToneDetector};
 use crate::dsp::audio_in::Stereo;
 use crate::dsp::channelizer::floor_slice;
@@ -278,6 +281,10 @@ pub struct ConvChannel {
     pub info: Option<Talkgroup>,
     /// Open threshold, dB above the noise floor (None: [`ConvConfig::squelch_db`]).
     pub squelch_db: Option<f64>,
+    /// Learn the squelch from what the channel's openings carry ([`AutoSquelch`]: analog, speech or a
+    /// steady sound; digital, decoded or not), `squelch_db` the lowest it goes. A frequency's rows learn
+    /// only when all of them would.
+    pub auto_squelch: bool,
     /// Record only transmissions carrying this code (None: any — or, beside
     /// rows with codes on the frequency, the rest).
     pub access: Option<Access>,
@@ -514,7 +521,7 @@ impl ConvChannel {
     pub fn new(freq_hz: f64, mode: ConvMode) -> Self {
         let analog = if mode == ConvMode::Am { AnalogTuning::am(freq_hz) } else { AnalogTuning::default() };
         let default_talkgroup = Self::default_talkgroup(freq_hz);
-        ConvChannel { freq_hz, mode, talkgroup: None, default_talkgroup, info: None, squelch_db: None, access: None, system: 0, analog, tune_ref: false, pins: Pins::any(), stereo: Stereo::Mix }
+        ConvChannel { freq_hz, mode, talkgroup: None, default_talkgroup, info: None, squelch_db: None, auto_squelch: true, access: None, system: 0, analog, tune_ref: false, pins: Pins::any(), stereo: Stereo::Mix }
     }
 
     /// A row with no frequency: a stream's, heard on a source of audio ([`SourceConfig::audio`]).
@@ -723,6 +730,10 @@ struct Open {
     opened_s: f64,
     carrier_seen: bool,
     last_carrier_s: f64,
+    /// The strongest it came in, dB over the noise floor (as the squelch measures it).
+    peak_db: f64,
+    /// Its calls judged ([`Self::end`]): how many were speech, how many one steady sound.
+    judged: [u32; 2],
     /// The call on each slot (FM and P25: slot 0).
     live: [Option<Live>; 2],
     /// Kept open until then with no call on it: a transmission ended on its
@@ -738,6 +749,21 @@ struct Open {
 }
 
 impl Open {
+    /// A call of its judged as it ended ([`Conventional::end`]).
+    fn judged(judged: &mut [u32; 2], speech: Option<bool>) {
+        if let Some(speech) = speech {
+            judged[usize::from(!speech)] += 1;
+        }
+    }
+
+    /// Whether it carried speech: any of its calls did, else (one judged) none (None: none judged).
+    fn speech(&self) -> Option<bool> {
+        match self.judged {
+            [0, 0] => None,
+            [n, _] => Some(n > 0),
+        }
+    }
+
     /// What its taps' streams came to over `n` more samples (None: the channel is closing, and they end).
     fn tapped(&mut self, n: Option<usize>, now_s: f64, out: &mut Vec<ConvOut>) {
         let Open { streams, live, voice, .. } = self;
@@ -803,6 +829,9 @@ pub struct ConvNow<'a> {
     /// well its decoder hears it (digital modes).
     pub offset_hz: Option<f32>,
     pub quality: voice::ChannelQuality,
+    /// Its open threshold now, dB over the noise floor, and whether it's learned ([`AutoSquelch`]).
+    pub squelch_db: f64,
+    pub squelch_auto: bool,
 }
 
 /// One frequency, and the rows on it (what they share is checked: [`Conventional::check`]).
@@ -840,8 +869,12 @@ struct Chan {
     /// AM: its carrier detector, and the spurs it has learned (as the open decoder last heard of them).
     watch: Option<am::LineWatch>,
     ignored: Vec<(f64, f64)>,
+    /// The open threshold now, dB: the configured one ([`Chan::base_db`]), or as learned
+    /// ([`Chan::auto`]), raised a while after a false open.
     bar_db: f64,
     raised: bool,
+    /// Its squelch, learned ([`ConvChannel::auto_squelch`]).
+    auto: Option<AutoSquelch>,
     open: Option<Open>,
 }
 
@@ -860,8 +893,15 @@ impl Chan {
         RecordedOn { recorder: idx as u32, source: self.source }
     }
 
+    /// Its configured open threshold, dB: the lowest a learned one goes.
     fn base_db(&self, dflt: f64) -> f64 {
         self.squelch_db.unwrap_or(dflt)
+    }
+
+    /// Its open threshold, as learned (else the configured one), dB.
+    fn learned_db(&self, dflt: f64) -> f64 {
+        let base = self.base_db(dflt);
+        self.auto.as_ref().map_or(base, |a| a.bar_db(base))
     }
 }
 
@@ -972,7 +1012,8 @@ impl Conventional {
             let (freq_hz, mode, system, analog, shape) = (c.freq_hz, c.mode, c.system, c.analog, ChannelShape::of(c.mode, &c.analog));
             let tune_ref = !mode.analog() && rows.iter().any(|r| r.tune_ref);
             let watch = (mode == ConvMode::Am && pick.is_none()).then(am::LineWatch::default);
-            chans.push(Chan { freq_hz, chosen: mode, system, analog, shape, squelch_db, rows, routed, skipped: [None, None], tally: CopyTally::default(), source: src, tuning, tune_ref, offset_hz, pick, slice, power: 0.0, watch, ignored: Vec::new(), bar_db: bar, raised: false, open: None });
+            let auto = rows.iter().all(|r| r.auto_squelch).then(AutoSquelch::default);
+            chans.push(Chan { freq_hz, chosen: mode, system, analog, shape, squelch_db, rows, routed, skipped: [None, None], tally: CopyTally::default(), source: src, tuning, tune_ref, offset_hz, pick, slice, power: 0.0, watch, ignored: Vec::new(), bar_db: bar, raised: false, auto, open: None });
         }
         if !outside.is_empty() {
             return Err(format!("Conventional channel(s) outside every source's bandwidth: {} MHz — move a center frequency or disable them.", outside.join(", ")));
@@ -1084,6 +1125,8 @@ impl Conventional {
                 calls: open.map_or(0, |o| o.live.iter().flatten().count()),
                 offset_hz: open.and_then(|o| o.voice.offset_hz()),
                 quality: open.map(|o| o.voice.quality()).unwrap_or_default(),
+                squelch_db: c.learned_db(self.cfg.squelch_db),
+                squelch_auto: c.auto.is_some(),
             }
         })
     }
@@ -1169,18 +1212,27 @@ impl Conventional {
                 }
                 _ => 10.0 * (ch.power / floor).log10(),
             };
+            // (The receiver's own squelch, and reception, go by the configured threshold: a learned one
+            // only decides what opens the channel.)
             let base = ch.base_db(dflt);
+            let learned = ch.learned_db(dflt);
             let meter_thr = front.threshold(floor, ch.shape.meter_bw, (base - CLOSE_BELOW_DB).max(3.0));
             if ch.open.is_none() {
-                if ch.raised && snr_db < base {
+                if ch.raised && snr_db < learned {
                     ch.raised = false;
-                    ch.bar_db = base;
                 }
-                if snr_db >= ch.bar_db {
+                if !ch.raised {
+                    ch.bar_db = learned;
+                }
+                // Under a learned squelch, now and then one is let in anyway: what it carries keeps the learning honest.
+                let probe = snr_db >= base && snr_db < ch.bar_db && !ch.raised && ch.auto.as_mut().is_some_and(|a| a.probe_due(now_s));
+                if snr_db >= ch.bar_db || probe {
                     Self::open(ch, front, now_s, self.cfg.preroll_s, self.tape_sink.on(), self.bank_cfg, self.cfg.vocoder, meter_thr, idx as u32, ids, rules, out);
                 }
                 continue;
             }
+            let o = ch.open.as_mut().unwrap();
+            o.peak_db = o.peak_db.max(snr_db);
             let o = ch.open.as_ref().unwrap();
             let samples = match (&*front, o.head, ch.pick) {
                 (Front::Air(chz), Some(head), _) => match chz.output(head) {
@@ -1212,10 +1264,10 @@ impl Conventional {
             }
             // Wind down.
             let (on, tune) = (ch.on(idx), ch.tune_ref);
-            let o = ch.open.as_mut().unwrap();
-            for live in o.live.iter_mut() {
+            let Open { live, judged, .. } = ch.open.as_mut().unwrap();
+            for live in live.iter_mut() {
                 if live.as_ref().is_some_and(|l| rules.calls.quiet(&l.call, now_s)) {
-                    Self::end(live.take().unwrap(), CallEnd::Timeout, on, tune, out);
+                    Open::judged(judged, Self::end(live.take().unwrap(), CallEnd::Timeout, on, tune, out));
                 }
             }
             let o = ch.open.as_ref().unwrap();
@@ -1231,13 +1283,20 @@ impl Conventional {
                     // (as of when the carrier went, not the hang after).
                     let ended_s = ch.open.as_ref().unwrap().last_carrier_s;
                     Self::flush_open(ch, ended_s, idx as u32, ids, rules, out);
-                    for l in ch.open.as_mut().unwrap().live.iter_mut().filter_map(Option::take) {
-                        Self::end(l, CallEnd::Timeout, on, tune, out);
+                    let Open { live, judged, .. } = ch.open.as_mut().unwrap();
+                    for l in live.iter_mut().filter_map(Option::take) {
+                        Open::judged(judged, Self::end(l, CallEnd::Timeout, on, tune, out));
                     }
                 }
                 let mut o = ch.open.take().unwrap();
                 if let (Some(head), Some(chz)) = (o.head, front.air_mut()) {
                     chz.remove_head(head);
+                }
+                // What it carried, for the squelch to learn from. A digital channel that opened and
+                // decoded nothing (no sync: a carrier, the band) heard noise.
+                let digital = !ch.chosen.analog();
+                if let (Some(a), Some(speech)) = (ch.auto.as_mut(), o.speech().or(digital.then_some(false))) {
+                    a.seen(now_s, o.peak_db, speech, base);
                 }
                 o.tapped(None, now_s, out);
                 keep_tape(&self.tape_sink, &mut o);
@@ -1298,7 +1357,7 @@ impl Conventional {
         // (A tape is of the air: a stream's audio is kept as its calls are.)
         let tape = (tapes && head.is_some()).then(|| VoiceTape::new(spec, ch.freq_hz));
         let meter = (!ch.mode().analog()).then(|| ChannelFilter::new(rate));
-        ch.open = Some(Open { tape, head, voice, meter, opened_s: now_s, carrier_seen: false, last_carrier_s: now_s, live: [None, None], held_until_s: 0.0, tx: None, cipher_ahead: [None; 2], streams: Streams::new(rules.taps, ch.system as u16, ch.freq_hz, rate) });
+        ch.open = Some(Open { tape, head, voice, meter, opened_s: now_s, carrier_seen: false, last_carrier_s: now_s, peak_db: f64::NEG_INFINITY, judged: [0, 0], live: [None, None], held_until_s: 0.0, tx: None, cipher_ahead: [None; 2], streams: Streams::new(rules.taps, ch.system as u16, ch.freq_hz, rate) });
         Self::run(ch, &pre, now_s, meter_thr, num, ids, rules, out);
     }
 
@@ -1517,7 +1576,8 @@ impl Conventional {
             let l = o.live[slot].take().unwrap();
             o.held_until_s = now_s + rules.calls.call_timeout_s;
             let why = CallEnd::ended(l.call.voice);
-            Self::end(l, why, ch.on(num as usize), ch.tune_ref, out);
+            let speech = Self::end(l, why, ch.on(num as usize), ch.tune_ref, out);
+            Open::judged(&mut ch.open.as_mut().unwrap().judged, speech);
         }
     }
 
@@ -1581,7 +1641,7 @@ impl Conventional {
                     let call = Call { recording: l.call.recording, reason: l.call.reason, ..l.call.continued(ids.next(), from_s, talking, how) };
                     Live { rec: Recorded::new(spec), call, row: l.row }
                 });
-                Self::end(l, why, on, tune, out);
+                Open::judged(&mut o.judged, Self::end(l, why, on, tune, out));
                 if let Some(n) = next {
                     out.push(ConvOut::Call(CallEvent::Start(n.call.clone())));
                     o.live[slot] = Some(n);
@@ -1694,13 +1754,32 @@ impl Conventional {
     }
 
     /// Call `l` is over (`why`): what it ended on, and the call, for the engine to save.
-    fn end(mut l: Live, why: CallEnd, on: RecordedOn, tune_ref: bool, out: &mut Vec<ConvOut>) {
+    /// End call `l`; an analog one is judged ([`Recorded::steady`]). Whether it carried anything is
+    /// given back for its channel's squelch ([`AutoSquelch`]): analog, speech (None: too short to
+    /// tell); digital, any frame decoded.
+    fn end(mut l: Live, why: CallEnd, on: RecordedOn, tune_ref: bool, out: &mut Vec<ConvOut>) -> Option<bool> {
         l.call.end = Some(why);
         // What it ended on.
         let patterns = l.rec.finish().patterns;
         let at = l.call.last_audio_s;
         Self::patterns_out(&l, patterns, at, out);
+        // Steady and unsignalled: hiss or a whistle. A page's tones and MDC are steady too, and named;
+        // one tone held is a long-tone alert on FM, and on AM (airband) a whistle: two carriers beating.
+        let fm = l.call.voice == Voice::Fm;
+        let signalled = l.call.talker().is_some()
+            || l.rec.inband.patterns().iter().any(|p| match p.kind {
+                PatternKind::Long => fm,
+                PatternKind::Beep => false,
+                _ => true,
+            });
+        l.rec.steady = l.call.voice.analog().then(|| content::Content::of(&l.rec.audio)).flatten().map(|c| c.steady() && !signalled);
+        let speech = match l.rec.steady {
+            Some(steady) => Some(!steady),
+            None if l.call.voice.analog() => None,
+            None => Some(l.rec.frames.count() > 0),
+        };
         out.push(ConvOut::End { call: l.call, rec: l.rec, on, tune_ref });
+        speech
     }
 
     /// End of input (at `now_s`): flush the receivers, their last voice
@@ -1745,9 +1824,9 @@ mod tests {
         snr_db: f64,
         on: Vec<(f64, f64)>,
         ph: f64,
-        /// AM (50 % at 1 kHz) instead of FM.
+        /// AM (50 % at 1 kHz, or `audio` at 50 %) instead of FM.
         am: bool,
-        /// 8 kHz modulation from each key-up (±1: 5 kHz), then the tone.
+        /// 8 kHz modulation from each key-up (FM ±1: 5 kHz), then the tone.
         audio: Vec<f32>,
     }
 
@@ -1811,7 +1890,7 @@ mod tests {
                     tx.ph += 2.0 * PI * (tx.offset_hz + dev) / fs;
                     if on.is_some() {
                         let p = sigma2 * 10_000.0 / fs * 10f64.powf(tx.snr_db / 10.0);
-                        let env = if tx.am { 1.0 + 0.5 * (2.0 * PI * 1000.0 * t).sin() } else { 1.0 };
+                        let env = if tx.am { 1.0 + 0.5 * tx.audio.get(i).map_or((2.0 * PI * 1000.0 * t).sin(), |&a| a as f64) } else { 1.0 };
                         x += Complex32::from_polar((p.sqrt() * env) as f32, tx.ph as f32);
                     }
                 }
@@ -2182,6 +2261,55 @@ mod tests {
         assert_eq!(starts, 1, "{got:?}");
         let [(1, secs)] = got[..] else { panic!("{got:?}") };
         assert!((secs - 2.5).abs() < 0.25, "{secs:.2} s of 2.5 s");
+    }
+
+    /// Speech-like audio, 8 kHz: syllables of a 600 Hz tone, 200 ms on and 200 ms off, for `secs`.
+    fn syllables(secs: f64) -> Vec<f32> {
+        (0..(secs * 8000.0) as usize).map(|i| if (i / 1600) % 2 == 0 { 0.8 * (2.0 * PI * 600.0 * i as f64 / 8000.0).sin() as f32 } else { 0.0 }).collect()
+    }
+
+    /// One steady sound from key-up to key-down on airband (here the test tone: a whistle, as two
+    /// carriers beating make) isn't kept where noise isn't ([`SaveRules::drop_noise`]); speech beside it
+    /// is; with noise kept, both are. On FM one tone held is a long-tone alert: kept.
+    #[test]
+    fn a_steady_analog_call_is_dropped_as_noise() {
+        let txs = |am| vec![
+            Tx { offset_hz: 200_000.0, snr_db: 25.0, on: vec![(0.5, 2.5)], ph: 0.0, am, audio: Vec::new() },
+            Tx { offset_hz: 200_000.0, snr_db: 25.0, on: vec![(4.5, 6.5)], ph: 0.0, am, audio: syllables(2.0) },
+        ];
+        let sys = |drop_noise: bool| SystemConfig { save: crate::trunk::record::SaveRules { drop_noise, ..Default::default() }, ..conv_system("conv") };
+        let air = || ConvChannel { talkgroup: Some(5), ..ConvChannel::new(155.2e6, ConvMode::Am) };
+        let starts_of = |calls: &[(Call, usize, String)]| calls.iter().map(|(c, ..)| c.start_s.round()).collect::<Vec<_>>();
+        let (calls, starts, _) = run_systems(2_400_000.0, 8.0, &mut txs(true), vec![air()], vec![sys(true)]);
+        assert_eq!(starts, 2);
+        assert_eq!(starts_of(&calls), [5.0], "only the speech");
+        let (calls, ..) = run_systems(2_400_000.0, 8.0, &mut txs(true), vec![air()], vec![sys(false)]);
+        assert_eq!(calls.len(), 2, "noise kept: both");
+        let (calls, ..) = run_systems(2_400_000.0, 8.0, &mut txs(false), vec![fm(155.2e6, 5)], vec![sys(true)]);
+        assert_eq!(starts_of(&calls), [1.0, 5.0], "FM: the long tone too");
+    }
+
+    /// An airband channel that opens on weak steady carriers (a whistle, hiss) and hears strong speech
+    /// learns to sit between them ([`AutoSquelch`]): later weak ones no longer open it, but for a probe.
+    #[test]
+    fn the_squelch_learns_to_keep_out_steady_openings() {
+        let weak = |on: Vec<(f64, f64)>| Tx { offset_hz: 200_000.0, snr_db: 14.0, on, ph: 0.0, am: true, audio: Vec::new() };
+        let mut txs = vec![
+            weak(vec![(1.0, 2.5), (4.0, 5.5), (7.0, 8.5)]),
+            Tx { offset_hz: 200_000.0, snr_db: 35.0, on: vec![(10.0, 12.0), (14.0, 16.0), (18.0, 20.0)], ph: 0.0, am: true, audio: syllables(2.0) },
+            weak(vec![(22.0, 23.5), (25.0, 26.5), (28.0, 29.5), (31.0, 32.5)]),
+        ];
+        let air = |auto_squelch| ConvChannel { talkgroup: Some(1), auto_squelch, ..ConvChannel::new(155.2e6, ConvMode::Am) };
+        let opened_after = |calls: &[(Call, usize, String)]| calls.iter().filter(|(c, ..)| c.start_s > 21.0).count();
+        let (calls, ..) = run(1_200_000.0, 33.5, &mut txs, vec![air(true)]);
+        assert_eq!(calls.iter().filter(|(c, ..)| c.start_s > 9.0 && c.start_s < 21.0).count(), 3, "the speech, all of it");
+        assert_eq!(opened_after(&calls), 1, "after it: one probe of the four");
+        // Not learning: every one opens.
+        for t in txs.iter_mut() {
+            t.ph = 0.0;
+        }
+        let (calls, ..) = run(1_200_000.0, 33.5, &mut txs, vec![air(false)]);
+        assert_eq!(opened_after(&calls), 4);
     }
 
     /// A spur (a steady, unmodulated line) in an AM channel from the start,

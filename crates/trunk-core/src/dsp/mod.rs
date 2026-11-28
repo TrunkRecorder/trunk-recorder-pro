@@ -5,6 +5,7 @@ pub mod am;
 pub mod audio_in;
 pub mod c4fm;
 pub mod channelizer;
+pub mod content;
 pub mod cqpsk;
 pub mod filters;
 pub mod front;

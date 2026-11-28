@@ -431,6 +431,8 @@ export interface RecordingRules {
   recordUnitToUnit: boolean;
   /** Keep calls with no audio (encrypted, nothing decoded). */
   keepSilentCalls: boolean;
+  /** Keep an analog conventional call that held one steady sound throughout (hiss, a whistle), not speech; off, it isn't saved (`noise`). */
+  keepNoiseCalls: boolean;
   /** Drop calls with less audio than this, s; 0 = keep all (Trunk Recorder's minDuration). */
   minCallS: number;
   /** Save a call this long and carry on in a new one, s; 0 = no limit (maxDuration). */
@@ -569,6 +571,8 @@ export interface Conventional {
   enabled: boolean;
   /** Open threshold above the noise floor, dB (each channel may have its own). */
   squelchDb: number;
+  /** Each channel learns its open threshold from what its openings carry (hiss and whistles, undecodable carriers, or traffic), `squelchDb` the lowest it goes. */
+  autoSquelch: boolean;
   demod?: Demod;
   /** Desktop: a CSV the channels are read from ("" = the list here). Changed with the channelFile message. */
   channelFile?: string;
@@ -1295,7 +1299,7 @@ export interface CallRecord {
 }
 
 /** Why a recorded call wasn't kept (`notSaved/why/<key>`). */
-export type NotSavedWhy = "silent" | "short" | "encrypted" | "writeFailed" | "noData";
+export type NotSavedWhy = "silent" | "short" | "encrypted" | "writeFailed" | "noData" | "noise";
 
 /**
  * A call lost (`callDropped`, `history.dropped`): recorded and then not kept
@@ -1925,11 +1929,11 @@ export interface DirListing {
 //
 // Series are named by `/`-separated keys (crates/trunk-app/src/stats):
 //   src/<label>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune}
-//   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData>
+//   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>
 //   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,syncLossSym,phaseErr}
 //   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency>
 //                      voice/<imbe|ambe>/{frames,bad,errors}   (each copy of a call, where it was heard)
-//                      notSaved/why/<silent|short|encrypted>  (writeFailed, noData: by system alone)
+//                      notSaved/why/<silent|short|encrypted|noise>  (writeFailed, noData: by system alone)
 //   <channel>/{open,signal,closed,noise,snr}
 //     <site> = sys/<shortName>, or sys/<shortName>/site/<site> (several sites); <channel> = sys/<shortName>/ch/<Hz>
 //   all/{calls,airMs,audioBytes}  day/{calls,airS,audioBytes}  eng/{load,recording,channels,recorders}
@@ -1975,6 +1979,9 @@ export interface ChannelSnapshot {
   mode?: Channel["mode"];
   /** A conventional channel: its rows' names, each once. */
   names?: string[];
+  /** A conventional channel: its open threshold now, dB over the noise floor, and whether it's learned (`autoSquelch`). */
+  squelchDb?: number;
+  squelchAuto?: boolean;
 }
 
 /** Something notable (crates/trunk-app/src/stats/events.rs). Which fields come depends on `kind`. */

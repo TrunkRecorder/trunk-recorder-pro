@@ -265,7 +265,10 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
       {(st || (x.kind === "conventional" && x.status)) && (
         <SiteIdentityLine kind={x.kind} st={st ?? null} dmr={here.find((y) => y.dmr)?.dmr ?? null} calls={x.status ? callsCounted(s, x.status) : 0} since={sinceLabel(s).toLowerCase()} active={x.status?.activeCalls ?? 0} />
       )}
-      {live && live.channels.length > 0 && (
+      {live && live.channels.length > 0 && (() => {
+        // (Conventional channels: the open threshold each uses now, learned or set.)
+        const squelch = live.channels.some((c) => c.squelchDb !== undefined);
+        return (
         <Card title="Channels now">
           <div className="table-wrap">
             <table className="calls">
@@ -274,6 +277,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
                   <th>MHz</th>
                   <th>What</th>
                   <th>SNR</th>
+                  {squelch && <th title="Opens at this many dB over the noise floor; auto: learned from what opened it">Squelch</th>}
                   <th>Offset</th>
                   <th title="Eye opening (10+ clean) or phase error (under 10° clean)">Quality</th>
                   <th>Calls</th>
@@ -287,6 +291,12 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
                     <td className="mono">
                       <span className={`snr ${c.snrDb >= 15 ? "ok" : c.snrDb >= 8 ? "warn" : "bad"}`}>{num(c.snrDb, 0)} dB</span>
                     </td>
+                    {squelch && (
+                      <td className="mono">
+                        {c.squelchDb !== undefined ? `${num(c.squelchDb, 0)} dB` : "—"}
+                        {c.squelchAuto && <span className="muted small"> auto</span>}
+                      </td>
+                    )}
                     <td className="mono">{c.offsetHz !== null ? `${signed(c.offsetHz, 0)} Hz` : "—"}</td>
                     <td className="mono">{quality(c)}</td>
                     <td className="mono">{c.calls || ""}</td>
@@ -296,7 +306,8 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
             </table>
           </div>
         </Card>
-      )}
+        );
+      })()}
       <div className="row">
         <h2 className="section-title">Over time</h2>
         <span className="spacer" />

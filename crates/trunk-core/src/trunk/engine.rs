@@ -557,6 +557,9 @@ pub struct ChannelSnapshot {
     pub calls: usize,
     /// A conventional channel: its rows' names, each once.
     pub names: Vec<String>,
+    /// A conventional channel: its open threshold, dB over the noise floor, and whether it's learned
+    /// ([`super::auto_squelch`]).
+    pub squelch: Option<(f64, bool)>,
     /// A conventional channel: the code its rows record by, when they share one.
     pub access: Option<String>,
 }
@@ -602,6 +605,8 @@ struct Want {
     calls: usize,
     names: Vec<String>,
     access: Option<String>,
+    /// Conventional: its open threshold, dB, and whether it's learned.
+    squelch: Option<(f64, bool)>,
 }
 
 /// A channel whose level [`Engine::report`] measures: its series' key (a control channel's
@@ -2064,6 +2069,7 @@ impl Core {
                 calls: c.calls,
                 names: c.names.iter().map(|n| n.to_string()).collect(),
                 access: c.access,
+                squelch: Some((c.squelch_db, c.squelch_auto)),
             })
             .collect();
         (control, conv)
@@ -2831,6 +2837,7 @@ impl Engine {
                 calls: w.calls,
                 names: w.names.clone(),
                 access: w.access.clone(),
+                squelch: w.squelch,
             }
         };
         let (mut control_out, mut conv_out): (Vec<Option<ChannelSnapshot>>, Vec<Option<ChannelSnapshot>>) = (control.iter().map(|_| None).collect(), conv.iter().map(|_| None).collect());
