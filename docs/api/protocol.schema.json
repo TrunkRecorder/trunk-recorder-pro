@@ -11411,6 +11411,10 @@
           ],
           "description": "Its sharing with the community directory; null when it isn't shared."
         },
+        "enabled": {
+          "type": "boolean",
+          "description": "Its switch (`enabled`): false while recording goes on without it (switched off since Start): its calls ended and its channels closed; its radios stay open."
+        },
         "sites": {
           "type": "array",
           "items": {
@@ -12309,6 +12313,27 @@
           "required": [
             "type",
             "source"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "setSystemEnabled"
+            },
+            "system": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "system",
+            "enabled"
           ],
           "additionalProperties": false
         },

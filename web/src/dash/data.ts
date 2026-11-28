@@ -91,6 +91,8 @@ export interface DashSystem {
   /** Where its copies of calls are counted (`<key>/calls/…`, `<key>/voice/…`): each site's key,
    * or (conventional) each channel's. A system's figures are their sum ([`scoped`]). */
   scopes: string[];
+  /** Its switch: off while recording goes on without it, nothing of it runs (its radios stay open). */
+  enabled: boolean;
 }
 
 /** One site of a dashboard system. */
@@ -110,19 +112,27 @@ export const siteKey = (system: string, site: string) => (site === system ? `sys
 /** Every system set up (trunked, then conventional with channels), with its sites and its status while running. */
 export function dashSystems(s: AppState): DashSystem[] {
   if (!s.config) return [];
-  const out: DashSystem[] = activeSystems(s.config).map((x) => {
-    const status = s.status?.systems.find((y) => y.shortName === x.shortName) ?? null;
-    const sites = x.sites.filter(siteActive).map((site) => {
-      const name = siteNameOf(x, site);
-      return { id: site.id, name, key: siteKey(x.shortName, name), status: status?.sites.find((y) => y.name === name) ?? null };
+  const statusOf = (name: string) => s.status?.systems.find((y) => y.shortName === name) ?? null;
+  // Switched off, but part of this recording: its card stays, not recording (the switch just turned, or the status says so).
+  const offNow = (name: string) => running(s) && !!statusOf(name);
+  const active = new Set(activeSystems(s.config));
+  const out: DashSystem[] = s.config.systems
+    .filter((x) => active.has(x) || offNow(x.shortName))
+    .map((x) => {
+      const status = statusOf(x.shortName);
+      const sites = x.sites.filter(siteActive).map((site) => {
+        const name = siteNameOf(x, site);
+        return { id: site.id, name, key: siteKey(x.shortName, name), status: status?.sites.find((y) => y.name === name) ?? null };
+      });
+      const enabled = active.has(x) && status?.enabled !== false;
+      return { id: x.id, name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled };
     });
-    return { id: x.id, name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key) };
-  });
   for (const c of s.config.conventional) {
-    if (c.enabled === false || !c.channels.some((ch) => ch.enabled)) continue;
-    const status = s.status?.systems.find((y) => y.shortName === c.shortName) ?? null;
+    if (!c.channels.some((ch) => ch.enabled)) continue;
+    if (c.enabled === false && !offNow(c.shortName)) continue;
+    const status = statusOf(c.shortName);
     const scopes = [...new Set(c.channels.filter((ch) => ch.enabled).map((ch) => K.ch(c.shortName, ch.freqHz)))];
-    out.push({ id: c.id, name: c.shortName, kind: "conventional", status, sites: [], scopes });
+    out.push({ id: c.id, name: c.shortName, kind: "conventional", status, sites: [], scopes, enabled: c.enabled !== false && status?.enabled !== false });
   }
   return out;
 }
@@ -385,6 +395,7 @@ export function worstOf<T>(items: T[], name: (x: T) => string, health: (x: T) =>
 /** A trunked system's control channels: the worst site's, named when it has several. */
 export function systemHealth(s: AppState, x: DashSystem): Health {
   if (!running(s)) return { level: "idle", why: "Not recording" };
+  if (!x.enabled) return { level: "idle", why: NOT_RECORDING_ALONE };
   if (x.kind === "conventional") return OK("Listening on its channels");
   if (!x.sites.length) return { level: "bad", why: "No site set up" };
   return worstOf(x.sites, (site) => site.name, (site) => siteHealth(s, site));
@@ -442,6 +453,8 @@ export function gainFix(s: AppState, dir: "low" | "high", where: string): string
 
 /** A radio released while recording (`releaseRadio`), and the sites whose control channel it had. */
 export const RELEASED = "Radio released";
+/** A system switched off while recording goes on. */
+export const NOT_RECORDING_ALONE = "Not recording — the others record on";
 
 /** What's on radio `src` this run, for its card (what releasing it cuts): each site whose control channel it has, and its voice channels. */
 export function onRadio(s: AppState, src: SourceStatus): string[] {
@@ -602,6 +615,7 @@ export function connectionsSummary(rows: Connection[]): { value: "Up" | "Partly"
 /** A system's calls lost lately for want of a recorder or a source (the recorder's problems): which. */
 export function systemRadioHealth(s: AppState, x: DashSystem): Health {
   if (!running(s)) return { level: "idle", why: "Not recording" };
+  if (!x.enabled) return { level: "idle", why: NOT_RECORDING_ALONE };
   const at = (p: Problem): Place | undefined => (p.what.kind === "outOfBand" ? ["radio", x.name, OUT_OF_BAND] : undefined);
   return healthOf(s, problemsOf(s, "system", x.id), OK("Recording what it hears"), at);
 }

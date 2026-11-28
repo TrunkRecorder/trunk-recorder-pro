@@ -5,10 +5,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, newConventional, newSoapy, newSystem } from "../config.ts";
-import { setView, snapshot, transport } from "../controller.ts";
+import { setSystemEnabled, setView, snapshot, transport } from "../controller.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
-import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow } from "../protocol.ts";
+import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
 import { EventFeed, eventText, Overview } from "./Overview.tsx";
@@ -73,7 +73,32 @@ test("Overview: a card per system; one of several sites has a row per site", () 
   const page = text(html);
   assert.match(page, /Control channels .* 2 sites/);
   assert.match(page, /dcfd 851\.0+ .* south 851\.5+/);
-  assert.match(page, /other P25 Control channel — msg\/s Decoded … CC 852\.0+ MHz/, "a system of one site, as before");
+  assert.match(page, /other P25 Stop Control channel — msg\/s Decoded … CC 852\.0+ MHz/, "a system of one site, as before, with its Stop");
+});
+
+test("Overview: a system switched off while recording keeps its card, Not recording, with a Start that switches it on", () => {
+  const c = defaultConfig();
+  c.systems.push(newSystem(c, { shortName: "dcfd", controlChannelsHz: [851_000_000] }), newSystem(c, { shortName: "other", controlChannelsHz: [852_000_000] }));
+  // Its switch turned off in Setup (or by its Stop): the run still has it, off.
+  c.systems[1].enabled = false;
+  running(c, [system(0, "dcfd", [site(0, "dcfd", { site: 1 })]), { ...system(1, "other", []), enabled: false }]);
+  const xs = dashSystems(snapshot());
+  assert.deepEqual(xs.map((x) => [x.name, x.enabled]), [["dcfd", true], ["other", false]]);
+  assert.equal(pageHealth(snapshot()).decode.level === "bad", false, "a system switched off is nothing wrong");
+  setView("overview");
+  const page = text(renderToString(<Overview />));
+  assert.match(page, /dcfd P25 Stop /);
+  assert.match(page, /other P25 Start Not recording — The other systems record on\. Its radios stay open/);
+  // Its Start: the recorder switches it on (setSystemEnabled), as Setup's Record would.
+  const sent: ToRecorder[] = [];
+  const send = transport.send.bind(transport);
+  transport.send = (m) => void sent.push(m);
+  setSystemEnabled("other", true);
+  transport.send = send;
+  assert.deepEqual(sent, [{ type: "setSystemEnabled", system: "other", enabled: true }]);
+  // Not recording: a system switched off has no card.
+  transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
+  assert.deepEqual(dashSystems(snapshot()).map((x) => x.name), ["dcfd"]);
 });
 
 test("Decode: a card per site; a system's page picks the site", () => {

@@ -5,6 +5,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Stop one system without stopping the others** (#268, from jschmall's #305). Before, a system's **Record** switch
+  turned off while recording only took effect after a Stop and Start, which stops every system. Now, while
+  recording, the switch (Setup's **Record**, or the new **Stop** / **Start** on its dashboard card) acts at once:
+  its calls in progress end and are saved and the other systems keep recording, with no restart. Its card stays,
+  reading **Not recording**, and raises no control-channel alerts or problems. **Start** has it hunt again. Its
+  radios stay open; to free one, release it (0.5.3). A system that was off at Start still waits for the next Start
+  (restart banner). See [Stopping one system](docs/guides/dashboard.md#stopping-one-system).
+  - **API:** `setSystemEnabled` (`system`: a short name, `enabled`) flips the same switch;
+    `status.systems[].enabled`.
+
 - **A source's statistics go by its radio.** Its series were kept by its row (`src/<id>/…`), so moving a radio to
   another row, or putting another radio in it, mixed two radios' history. They go by the radio now: its kind and the
   serial it opened (`src/rtlsdr-00000200/…`), or a radio on the network's address without a login
