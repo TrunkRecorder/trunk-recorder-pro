@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Fixed: calls recorded while the recorder was off are found again with a file name format.** Each start looks
+  through the last two days' folders for calls recorded while it was off (a restart, an update), but it looked in
+  the default layout's `<shortName>/<year>/<month>/<day>` only. With a `filenameFormat` (the config's or a
+  system's), the log said "none of the last two days' … folders are there" and those calls stayed out of the call
+  store. Now it looks in the folders the format makes for a day (for each site when it names `{site}`). A format
+  that puts talkgroups or the hour above the day has no one folder for it: those calls are still indexed as they're
+  recorded, but not looked for at a start.
+
 ## [0.5.3] — 2026-11-28
 
 - **Release a radio while recording, to swap or look at it.** Before, working on one radio meant **Stop**, which
