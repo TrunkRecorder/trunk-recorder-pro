@@ -33,6 +33,10 @@ struct Head {
     bin: usize,
     /// Output-rate NCO for the sub-bin residual, rad/sample.
     residual: f64,
+    /// Its bins M, and its decimation N / M ([`Channelizer::add_wide_head`]).
+    m: usize,
+    decim: usize,
+    inv: Arc<dyn Fft<f32>>,
     filter: usize,
     buf: Vec<Complex32>,
     out: Vec<Complex32>,
@@ -60,7 +64,8 @@ pub struct Channelizer {
     fill: usize,
     block: u64,
     heads: BTreeMap<HeadId, Head>,
-    filters: Vec<(i64, Vec<Complex32>)>,
+    /// By cutoff (Hz, rounded) and M.
+    filters: Vec<((i64, usize), Vec<Complex32>)>,
     next_id: HeadId,
 }
 
@@ -172,16 +177,48 @@ impl Channelizer {
     /// before the head's live output. Also returns the absolute input sample
     /// the head's first output sample (replayed or live) corresponds to.
     pub fn add_head(&mut self, offset_hz: f64, cutoff_hz: f64, preroll_s: f64) -> (HeadId, Vec<Complex32>, u64) {
+        self.add_wide_head(offset_hz, cutoff_hz, preroll_s, 0.0)
+    }
+
+    /// The rate a head that needs at least `min_rate` puts out: the others', or that doubled as often as it takes.
+    pub fn rate_for(&self, min_rate: f64) -> f64 {
+        self.fs / self.decim_for(min_rate) as f64
+    }
+
+    fn decim_for(&self, min_rate: f64) -> usize {
+        let mut d = self.decim;
+        while d > 1 && self.fs / (d as f64) < min_rate {
+            d /= 2;
+        }
+        d
+    }
+
+    /// A head's sample rate.
+    pub fn head_rate(&self, id: HeadId) -> Option<f64> {
+        self.heads.get(&id).map(|h| self.fs / h.decim as f64)
+    }
+
+    /// [`Channelizer::add_head`], for a channel too wide for the others' rate: it puts out
+    /// [`Channelizer::rate_for`] `min_rate`.
+    pub fn add_wide_head(&mut self, offset_hz: f64, cutoff_hz: f64, preroll_s: f64, min_rate: f64) -> (HeadId, Vec<Complex32>, u64) {
+        let decim = self.decim_for(min_rate);
+        let m = self.n / decim;
+        let inv = if m == self.m { self.inv.clone() } else { FftPlanner::<f32>::new().plan_fft_inverse(m) };
+        self.scratch_inv.resize(self.scratch_inv.len().max(inv.get_inplace_scratch_len()), Complex32::default());
+        let rate = self.fs / decim as f64;
         let n = self.n as i64;
         let bin = (offset_hz / self.fs * self.n as f64).round() as i64;
         let residual_hz = offset_hz - bin as f64 * self.fs / self.n as f64;
-        let filter = self.filter_for(cutoff_hz);
+        let filter = self.filter_for(cutoff_hz, m);
         let mut head = Head {
             bin: bin.rem_euclid(n) as usize,
-            residual: -2.0 * PI * residual_hz / self.output_rate,
+            residual: -2.0 * PI * residual_hz / rate,
+            m,
+            decim,
+            inv,
             filter,
-            buf: vec![Complex32::default(); self.m],
-            out: vec![Complex32::default(); self.l / self.decim],
+            buf: vec![Complex32::default(); m],
+            out: vec![Complex32::default(); self.l / decim],
         };
         // Blocks [block − replay, block − 1] are stored; the next block is live.
         let replay = self.history_count.min((preroll_s * self.fs / self.l as f64).ceil() as usize);
@@ -353,15 +390,15 @@ impl Channelizer {
         (self.noise_in_band(bin_noise, bandwidth_hz) * 10f64.powf(db / 10.0)) as f32
     }
 
-    fn filter_for(&mut self, cutoff_hz: f64) -> usize {
-        let key = cutoff_hz.round() as i64;
+    fn filter_for(&mut self, cutoff_hz: f64, m: usize) -> usize {
+        let key = (cutoff_hz.round() as i64, m);
         if let Some(i) = self.filters.iter().position(|(k, _)| *k == key) {
             return i;
         }
         // Blackman windowed sinc → its N-point spectrum, keeping the M bins
         // around DC, with the overlap-save 1/N folded in. A direct f64 DFT of
         // just those bins keeps the stopband exact.
-        let (n, p, m) = (self.n, self.p, self.m);
+        let (n, p) = (self.n, self.p);
         let fc = cutoff_hz / self.fs;
         let h = blackman_sinc(p, fc);
         let sum: f64 = h.iter().sum();
@@ -406,7 +443,7 @@ impl Channelizer {
     }
 
     fn run_head(&mut self, h: &mut Head, b: u64) {
-        let (n, m, l, decim) = (self.n, self.m, self.l, self.decim);
+        let (n, m, l, decim) = (self.n, h.m, self.l, h.decim);
         let slot = (b as usize % self.hist_cap) * n;
         let s = &self.spectra[slot..slot + n];
         let f = &self.filters[h.filter].1;
@@ -415,7 +452,7 @@ impl Channelizer {
             let src = if k < half { (h.bin + k) % n } else { (h.bin + n + k - m) % n };
             h.buf[k] = s[src] * f[k];
         }
-        self.inv.process_with_scratch(&mut h.buf, &mut self.scratch_inv);
+        h.inv.process_with_scratch(&mut h.buf, &mut self.scratch_inv);
         // Overlap-save shift e^{−j2π·bin·L·b/N} (integer mod N: exact forever)
         // plus the residual NCO from the absolute output index.
         let shift_turns = (((h.bin as u64 * l as u64) % n as u64) * (b % n as u64) % n as u64) as f64 / n as f64;
@@ -487,6 +524,34 @@ mod tests {
             let ph = 2.0 * PI * hz * i as f64 / fs;
             Complex32::new(ph.cos() as f32, ph.sin() as f32)
         }).collect()
+    }
+
+    /// A wide head beside narrow ones: the same tone at the same phase and level, at twice the
+    /// rate (every other sample of it is the narrow head's), from pre-roll too.
+    #[test]
+    fn a_wide_head_is_the_narrow_one_at_a_higher_rate() {
+        let fs = 2_400_000.0;
+        let mut c = Channelizer::new(fs, 24_000.0, 0.1);
+        let x = tone(fs, 312_550.0, 12288 * 6);
+        let mut i = 0;
+        while i < x.len() {
+            i += c.feed(&x[i..]).0;
+        }
+        let (a, pa, sa) = c.add_head(312_500.0, 7000.0, 0.02);
+        let (b, pb, sb) = c.add_wide_head(312_500.0, 7000.0, 0.02, 54_000.0);
+        assert_eq!((c.head_rate(a), c.head_rate(b), c.rate_for(54_000.0), c.output_rate()), (Some(37_500.0), Some(75_000.0), 75_000.0, 37_500.0));
+        assert!(sa == sb && pb.len() == 2 * pa.len() && !pa.is_empty());
+        let check = |p: &[Complex32], q: &[Complex32]| p.iter().zip(q.iter().step_by(2)).for_each(|(u, v)| assert!((u - v).norm() < 1e-3, "{u} {v}"));
+        check(&pa, &pb);
+        let more = tone(fs, 312_550.0, 12288 * 8);
+        let mut i = 12288 * 6;
+        while i < more.len() {
+            let (used, ran) = c.feed(&more[i..]);
+            i += used;
+            if ran {
+                check(c.output(a).unwrap(), c.output(b).unwrap());
+            }
+        }
     }
 
     #[test]

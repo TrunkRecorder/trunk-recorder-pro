@@ -295,8 +295,9 @@ export interface System {
    *  "edacs": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz`
    *  is its channel list.
    *  "ltr": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a
-   *  control channel is watched; `lcnTableHz` names their LCNs (else learned from the air). */
-  type: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr";
+   *  control channel is watched; `lcnTableHz` names their LCNs (else learned from the air).
+   *  "tetra": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed. */
+  type: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra";
   /** NXDN: "typeC" (a control channel; the default) or "typeD" (IDAS distributed: list every repeater). */
   nxdnType?: "typeC" | "typeD";
   /** SmartNet: the voice of a talkgroup never heard granted. */
@@ -982,6 +983,8 @@ export interface SiteStatus {
   callsConcluded: number;
   /** The control channel is another system's / site's: why (its grants are not followed). */
   mismatch: string | null;
+  /** What's received is another carrier of the site (TETRA), and the one it says its control channel is on, Hz, can't be: no source covers it, or it doesn't decode. Null otherwise. */
+  controlElsewhereHz?: number | null;
   /** Neighbouring sites its control channel announces (once each, with a channel). */
   adjacent: AdjacentSite[];
   /** Every call sign its base station IDs say, each with the channel it's for (a site's licenses can be one a channel). */
@@ -994,7 +997,7 @@ export interface SiteStatus {
  * A neighbouring site a control channel announces, by its address: P25's
  * WACN, System ID, RFSS and site (another system's, for a neighbouring
  * system: another System ID or WACN); NXDN's System ID and site (WACN and
- * RFSS 0). See `adjacentIdentity`.
+ * RFSS 0); TETRA's network (as its System ID) and location area, alike. See `adjacentIdentity`.
  */
 export interface AdjacentSite {
   wacn: number;
@@ -1130,6 +1133,7 @@ export interface CallView {
   talkgroupOta?: number | null;
   alphaTag: string;
   freqHz: number;
+  /** Its TDMA slot, as its system numbers them: P25 Phase 2 and DMR 0–1, TETRA 1–4. */
   slot: number | null;
   analog: boolean;
   /** An NXDN call: its rate. */
@@ -1167,8 +1171,9 @@ export interface LogLine {
 
 /** One vocoder frame (20 ms) as the recorder decoded it: the `voice` plugin topic's, and a line of the `voice.frames` signal tap's sidecar. */
 export interface VoiceFrame {
-  /** "imbe": P25 Phase 1, ProVoice (88 bits); "ambe": AMBE+2 half rate, P25 Phase 2, DMR, NXDN (49 bits). */
-  codec: "imbe" | "ambe";
+  /** "imbe": P25 Phase 1, ProVoice (88 bits); "ambe": AMBE+2 half rate, P25 Phase 2, DMR, NXDN (49 bits);
+   *  "acelp": TETRA (137 bits, 30 ms; the others 20 ms). */
+  codec: "imbe" | "ambe" | "acelp";
   /** Information bits after FEC, as hex: MSB first, the last byte zero-padded. */
   bits: string;
   /** IMBE: bit errors corrected in u0. AMBE: 0. */
@@ -1307,7 +1312,7 @@ export interface CallRecord {
   ran?: number;
   audio_type: "analog" | "digital" | "digital tdma";
   /** The kind of system it came on (absent in calls saved before). */
-  system_type?: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional";
+  system_type?: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional";
   /** What its voice was: a conventional row's mode, or a trunked grant's (absent in calls saved before). */
   voice_mode?: "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96" | "provoice" | "fm" | "am";
   /** Conventional analog: the tone it was matched on ("ctcss" / "dcs"), "search" (identified, not required), else "off". */
@@ -1542,7 +1547,7 @@ export interface SurveyCandidate {
   band: ScanRange | null;
   snrDb: number;
   widthHz: number;
-  kind: "control" | "smartnet" | "edacs" | "p25" | "dmrControl" | "dmr" | "nxdnControl" | "nxdn" | "other";
+  kind: "control" | "smartnet" | "edacs" | "tetra" | "p25" | "dmrControl" | "dmr" | "nxdnControl" | "nxdn" | "other";
   frames: number;
   good: number;
   bad: number;
@@ -1552,6 +1557,8 @@ export interface SurveyCandidate {
   dmr?: { variant: string | null; colorCode: number | null } | null;
   /** NXDN: its rate and RAN, and (a control channel) its system and site codes. */
   nxdn?: { rate: "nxdn48" | "nxdn96"; ran: number | null; system: number | null; site: number | null } | null;
+  /** TETRA: its cell's main carrier, where the control channel is. */
+  mainHz?: number | null;
   /** The frequency looked for it was probed for (surveyStart's lookFor), if one. */
   targetHz?: number | null;
   /** A frequency looked for: the share of the time its carrier was up. */
@@ -2006,7 +2013,7 @@ export interface DirListing {
 //   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>
 //   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,coverage,syncLossSym,phaseErr}
 //   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency>
-//                      voice/<imbe|ambe>/{frames,bad,errors}   (each copy of a call, where it was heard)
+//                      voice/<imbe|ambe|acelp>/{frames,bad,errors}   (each copy of a call, where it was heard)
 //                      notSaved, notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>  (a system's: the sum of its sites' and channels')
 //   <channel>/{open,signal,closed,noise,snr}
 //     <site> = sys/<shortName>, or sys/<shortName>/site/<site> (several sites); <channel> = sys/<shortName>/ch/<Hz>
@@ -2090,6 +2097,8 @@ export type ProblemWhat =
   | { kind: "noControlChannel" }
   /** The control channel heard is another system's or site's: why. */
   | { kind: "otherSystem"; why: string }
+  /** A TETRA carrier whose site's control channel, on this frequency (Hz), no source receives: no calls on it can be followed. */
+  | { kind: "controlElsewhere"; hz: number }
   /** Its control channel stopped decoding: hunting. */
   | { kind: "controlLost" }
   /** Control messages lost, %. */
@@ -2304,6 +2313,8 @@ export interface PlatformInfo {
   spotlight?: { path: string; state: "indexed" | "excluded" | "unknown"; why: string } | null;
   /** A newer release on GitHub than the one running (checked once a day); null when up to date, not checked yet, or `monitor.checkUpdates` is off. */
   update?: { version: string; url: string } | null;
+  /** With a TETRA system set up: where the recorder looks for its speech codec's tables (ETSI's EN 300 395-2 archive) and whether they're there (looked for every 30 s); null without one. */
+  tetraCodec?: { folder: string; found: boolean; problem: string | null } | null;
   probes: ProbeRow[];
   clock: ClockInfo;
   /** With the `platform` topic: each core's use, %, and the interfaces' traffic since the last sample. */

@@ -4,7 +4,7 @@ Find my system scans the air for trunked control channels, listens to the best o
 system up from what it hears. This page explains how the scan works, what it reports, the buttons
 in the interface, and the `trunk-pro survey` command.
 
-You don't need to know any frequencies to use it. It finds P25, SmartNet, EDACS, trunked DMR and
+You don't need to know any frequencies to use it. It finds P25, SmartNet, EDACS, TETRA, trunked DMR and
 NXDN control channels. For P25 and SmartNet it goes further: it listens to the control channel and
 learns the system's identity, band plan, alternate control channels, neighbouring sites and voice
 channels, and measures your radio's frequency error (and on an RTL-SDR, the best gain).
@@ -104,6 +104,7 @@ What each candidate is called, from what decoded:
 | **DMR control / rest channel** | DMR bursts whose control blocks say which kind of trunking it is |
 | **NXDN control channel** | an NXDN Type-C control channel: at least 2 good control messages (CAC) |
 | **EDACS control channel** | at least 3 good EDACS control messages; it gets no **Listen** or **Add** |
+| **TETRA** | at least 2 good identity blocks (BSCH). **Add** adds the cell's main carrier, which may be another than the one heard |
 | **P25 (voice / data)** | P25 frames, but no control messages: a voice channel or conventional P25 |
 | **DMR (conventional / data)** | DMR bursts with no trunking control blocks |
 | **NXDN (conventional / voice)** | NXDN frames but no control channel |
@@ -393,7 +394,7 @@ Progress goes to stderr (`survey: scanning`, `survey: monitoring`, source errors
 `{"found": {...}}` line per signal as it's found, with its `freqHz`, `correctedHz`, `band`
 (`{"id", "loHz", "hiHz"}`: the band or range it was found in, `id` null for a range of your own),
 `snrDb`, `widthHz`, `kind` (`control`, `smartnet`, `edacs`, `dmrControl`, `nxdnControl`, `p25`,
-`dmr`, `nxdn`, `other`), `modulation`, `identity` and decode counts. With `--freqs`, each
+`dmr`, `nxdn`, `tetra`, `other`), `modulation`, `identity` and decode counts. With `--freqs`, each
 frequency's line has `targetHz` (the frequency asked for) and `up` (the share of the time its
 carrier was up). The last line holds the system:
 

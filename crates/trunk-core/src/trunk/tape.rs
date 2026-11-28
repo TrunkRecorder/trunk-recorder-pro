@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use num_complex::Complex32;
 
-use super::voice::{VoiceParams, VoiceSpec};
+use super::voice::{VoiceParams, VoiceSpec, SLOTS};
 
 /// The longest a voice channel is kept, s: a call that long is rare, and more isn't a better test.
 const VOICE_MAX_S: f64 = 120.0;
@@ -64,9 +64,21 @@ pub struct TapeMark {
     pub params: VoiceParams,
     /// Which slots were being listened to.
     #[serde(rename = "trp:slots")]
-    pub slots: [bool; 2],
+    #[serde(serialize_with = "slots_to", deserialize_with = "slots_from")]
+    pub slots: [bool; SLOTS],
     #[serde(rename = "trp:squelch")]
     pub squelch: f32,
+}
+
+/// Two, as tapes always had; all of them when a later one is listened to (TETRA).
+fn slots_to<S: serde::Serializer>(slots: &[bool; SLOTS], s: S) -> Result<S::Ok, S::Error> {
+    let n = if slots[2..].contains(&true) { SLOTS } else { 2 };
+    serde::Serialize::serialize(&slots[..n], s)
+}
+
+fn slots_from<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[bool; SLOTS], D::Error> {
+    let v: Vec<bool> = serde::Deserialize::deserialize(d)?;
+    Ok(std::array::from_fn(|i| v.get(i).copied().unwrap_or(false)))
 }
 
 /// A voice channel, from its pre-roll to when it closed. Its fields but the marks and IQ are its
@@ -90,11 +102,12 @@ impl VoiceTape {
     /// A tape of a channel decoded by `spec` (keys never go on a tape).
     pub fn new(mut spec: VoiceSpec, freq_hz: f64) -> VoiceTape {
         spec.keys = None;
+        spec.acelp = None;
         VoiceTape { freq_hz, spec, first: 0, block: 0, marks: Vec::new(), iq: Vec::new(), truncated: false }
     }
 
     /// The decoder was given `iq`, told this.
-    pub fn run(&mut self, iq: &[Complex32], params: VoiceParams, slots: [bool; 2], squelch: f32) {
+    pub fn run(&mut self, iq: &[Complex32], params: VoiceParams, slots: [bool; SLOTS], squelch: f32) {
         if iq.is_empty() {
             return;
         }
@@ -185,11 +198,11 @@ mod tests {
         let mut t = VoiceTape::new(spec(1000.0), 851e6);
         let iq = [Complex32::new(1.0, 0.0); 10];
         let key = VoiceParams { tdma_key: Some((1, 2, 3)), nac: Some(1), ..Default::default() };
-        t.run(&iq, VoiceParams::default(), [true, false], 0.5);
-        t.run(&iq[..4], VoiceParams::default(), [true, false], 0.5);
-        t.run(&iq[..4], key, [true, false], 0.5);
-        t.run(&iq[..4], key, [true, true], 0.5);
-        t.run(&[], key, [false, false], 0.5);
+        t.run(&iq, VoiceParams::default(), [true, false, false, false], 0.5);
+        t.run(&iq[..4], VoiceParams::default(), [true, false, false, false], 0.5);
+        t.run(&iq[..4], key, [true, false, false, false], 0.5);
+        t.run(&iq[..4], key, [true, true, false, false], 0.5);
+        t.run(&[], key, [false; SLOTS], 0.5);
         assert_eq!((t.first, t.block, t.iq.len()), (10, 4, 22));
         assert_eq!(t.marks.iter().map(|m| m.sample).collect::<Vec<_>>(), [0, 14, 18]);
     }
@@ -198,10 +211,10 @@ mod tests {
     fn a_voice_tape_stops_at_the_longest_kept() {
         let mut t = VoiceTape::new(spec(10.0), 851e6);
         let iq = vec![Complex32::default(); 700];
-        t.run(&iq, VoiceParams::default(), [true, false], 0.5);
-        t.run(&iq, VoiceParams::default(), [true, false], 0.5);
+        t.run(&iq, VoiceParams::default(), [true, false, false, false], 0.5);
+        t.run(&iq, VoiceParams::default(), [true, false, false, false], 0.5);
         assert!(t.iq.len() == 1400 && !t.truncated);
-        t.run(&iq, VoiceParams::default(), [true, false], 0.5);
+        t.run(&iq, VoiceParams::default(), [true, false, false, false], 0.5);
         assert!(t.truncated && t.iq.len() == 1400);
     }
 

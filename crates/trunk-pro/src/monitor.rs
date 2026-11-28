@@ -39,6 +39,8 @@ const APP_REPO: &str = "TrunkRecorder/trunk-recorder-pro";
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// How often whether M4A can be made where it's wanted is asked again (finding an encoder looks through PATH).
 const ENCODER_EVERY: Duration = Duration::from_secs(60);
+/// How often TETRA's codec tables are looked for again, with a TETRA system set up.
+const CODEC_EVERY: Duration = Duration::from_secs(30);
 /// How often the store's tables and indexes are measured (SQLite reads
 /// each page's header to, so not every tick).
 const SIZES_EVERY: Duration = Duration::from_secs(15 * 60);
@@ -78,6 +80,7 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
     let mut spotlight_for: Option<(String, Instant)> = None;
     let update: Arc<Mutex<Option<Value>>> = Default::default();
     let mut update_checked: Option<Instant> = None;
+    let mut codec: (Option<Instant>, Value) = (None, Value::Null);
     let sizes: Arc<Mutex<Option<crate::db::store::StoreSizes>>> = Default::default();
     // (PostgreSQL's server's write-ahead log, read with the sizes.)
     let server_wal: Arc<Mutex<Option<i64>>> = Default::default();
@@ -129,6 +132,15 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
             *update.lock().unwrap() = None;
         }
         p["update"] = update.lock().unwrap().clone().unwrap_or(Value::Null);
+        // TETRA's speech codec: whether its tables are where the recorder looks (Setup says so on a TETRA system).
+        if !ctx.config.lock().unwrap().active_systems().any(|s| s.is_tetra()) {
+            codec = (None, Value::Null);
+        } else if codec.0.is_none_or(|at| at.elapsed() >= CODEC_EVERY) {
+            let folder = ctx.config_path.with_file_name("tetra-codec");
+            let found = crate::tetratool::tables(&folder);
+            codec = (Some(Instant::now()), json!({ "folder": folder.display().to_string(), "found": found.is_ok(), "problem": found.err() }));
+        }
+        p["tetraCodec"] = codec.1.clone();
         p["spotlight"] = spotlight.lock().unwrap().clone().unwrap_or(Value::Null);
         // Where the built-in interface can be reached (Setup → Access).
         let addrs = platform.addresses();

@@ -47,6 +47,7 @@ message, and the developer pages cover the internals. Other pages link to them.
 - [NXDN](guides/nxdn.md)
 - EDACS: [its keys](configuration/systems.md#edacs) (no guide yet)
 - LTR: [its keys](configuration/systems.md#ltr) (no guide yet)
+- [TETRA](guides/tetra.md)
 - [Conventional channels](guides/conventional.md)
 - [Tones, NACs and colour codes](guides/tones.md): splitting a shared frequency
 

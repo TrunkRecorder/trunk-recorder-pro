@@ -102,8 +102,9 @@ export function Neighbours(props: { s: AppState; sites: RunningSite[] }) {
   const kind = (n: Neighbour) => roaming(n.from.identity, n.id);
   const rows = neighbours(c, props.sites, runningSites(props.s.status?.systems ?? [])).sort((x, y) => Number(kind(x) !== "intra-system") - Number(kind(y) !== "intra-system"));
   if (!rows.length) return null;
-  const add = ({ a, id }: Neighbour) => {
-    const name = addSite([a.freqHz], id);
+  const add = (n: Neighbour) => {
+    const { a, id, from } = n;
+    const name = addSite([a.freqHz], id, id.network != null ? { shortName: from.shortName, same: kind(n) === "intra-system" } : undefined);
     setNotice(`Added ${name} · site ${siteAddress(id)} · ${formatMhz(a.freqHz)} MHz — records from the next Start, if a source reaches it`);
   };
   const others = rows.filter((n) => kind(n) !== "intra-system").length;

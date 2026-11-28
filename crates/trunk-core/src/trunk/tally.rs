@@ -39,7 +39,7 @@ pub struct CopyTally {
     /// Conventional: transmissions no row took (another code, or none where every row has one).
     pub skipped: u64,
     /// By codec ([`Codec::ALL`]'s order).
-    voice: [FrameCount; 2],
+    voice: [FrameCount; Codec::ALL.len()],
 }
 
 fn slot(r: NotRecorded) -> usize {

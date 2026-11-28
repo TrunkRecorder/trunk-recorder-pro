@@ -684,6 +684,7 @@ channel, its source, head, clock and AutoTune state) or `Watching(Vec<Carrier>)`
 | SmartNet | one, hunted | `Fsk2` → OSW framer → `smartnet::Parser` | System ID, site |
 | DMR | every carrier, watched | `C4fm::dmr` per carrier → bursts → CSBK / LC | none (colour code gate) |
 | NXDN | every carrier, watched | `C4fm` (NXDN) → frames → CAC / SACCH → layer 3 | Type-C: System ID, site; Type-D: none |
+| TETRA | one control channel, hunted, on a wide head (`Channelizer::add_wide_head`) | `tetra::site::Site`: π/4-DQPSK → bursts → MAC and call control | network (MNC), colour code, site (location area) |
 | EDACS | every carrier of the site, watched | `edacs::site::Site`: the control channel wherever it is, and each LCN's frequency checked (and learned) by which carrier keys when a call is assigned it | site |
 
 `CarrierPlan::Hunt` (P25, SmartNet) listens to one control channel at a time and moves through
@@ -863,6 +864,7 @@ In order, the first that applies wins:
    never on analog.
 4. Otherwise `RecorderHost::record(call)` (`SysHost::record`):
    1. `recordings.len() ≥ maxRecorders` → `noRecorder`.
+      TETRA with no codec tables → `noDecoder`.
    2. `Radio::source_for(freq)` finds no source covering it → `noSource`.
    3. Take a recorder number, insert a `Recording`, `open_channel`.
 
@@ -2058,6 +2060,7 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | NXDN | `trunk-core/src/nxdn/` |
 | SmartNet | `trunk-core/src/smartnet/` |
 | EDACS | `trunk-core/src/edacs/` |
+| TETRA | `trunk-core/src/tetra/` |
 | Vocoders, loudness | `trunk-core/src/mbe/`, `loudness.rs` |
 | Generated tables (IMBE / AMBE) | `trunk-core/src/tables.rs` (op25 / mbelib values, copied mechanically) |
 | Engine, sources, recorder pool | `trunk-core/src/trunk/engine.rs` |

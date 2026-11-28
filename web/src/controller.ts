@@ -2151,12 +2151,14 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
 /**
  * Add a site (a neighbour the control channel announced, or a scanned
  * control channel): to the system it is of, if that is set up, else as a new
- * system. What it went into ("dcfd-1-3, a site of dcfd").
+ * system. What it went into ("dcfd-1-3, a site of dcfd"). TETRA's address
+ * doesn't say whose it is: `from`, the system announcing it, and whether it's of that system.
  */
-export function addSite(controlChannels: number[], expect: SiteIdentity): string {
+export function addSite(controlChannels: number[], expect: SiteIdentity, from?: { shortName: string; same: boolean }): string {
   let name = "";
   updateConfig((c) => {
-    const k = systemOfSite(c, expect);
+    const by = c.systems.findIndex((x) => x.shortName === from?.shortName);
+    const k = from?.same ? by : systemOfSite(c, expect);
     if (k >= 0) {
       const sys = c.systems[k];
       const site = newSiteOf(sys, { name: newSiteName(sys, expect), controlChannelsHz: controlChannels, expect });
@@ -2165,7 +2167,7 @@ export function addSite(controlChannels: number[], expect: SiteIdentity): string
       name = siteLabel(sys, site);
       return;
     }
-    const sys = newSystem(c, { shortName: shortNameFor(c, expect), controlChannelsHz: controlChannels, expect });
+    const sys = newSystem(c, { shortName: shortNameFor(c, expect), ...(by >= 0 ? { type: c.systems[by].type } : {}), controlChannelsHz: controlChannels, expect });
     withLicenses(sys, sys.sites[0], true);
     c.systems.push(sys);
     name = sys.shortName;
@@ -2183,6 +2185,18 @@ export function addDmrSite(freqHz: number, colorCode: number | null): string {
       controlChannelsHz: [freqHz],
       ...(colorCode === null ? {} : { colorCode }),
     });
+    withLicenses(sys, sys.sites[0], true);
+    c.systems.push(sys);
+    name = sys.shortName;
+  });
+  return name;
+}
+
+/** A TETRA site the scan found: its main carrier, and location area. */
+export function addTetraSite(freqHz: number, area: number | null): string {
+  let name = "";
+  updateConfig((c) => {
+    const sys = newSystem(c, { shortName: area === null ? "tetra" : `tetra-${area}`, type: "tetra", controlChannelsHz: [freqHz] });
     withLicenses(sys, sys.sites[0], true);
     c.systems.push(sys);
     name = sys.shortName;

@@ -220,6 +220,8 @@ trunk-pro replay p25.cu8 --center 858500000 --rate 2400000 \
 | `--dmr-trunk` | The `--cc` frequencies are a trunked DMR site's |
 | `--dmr-channels Hz,…` | More DMR voice frequencies to watch |
 | `--color-code n` | The site's colour code |
+| `--tetra` | The `--cc` frequencies are a TETRA site's |
+| `--tetra-codec path` | TETRA: where the speech codec's tables are (a folder, or ETSI's archive); see [TETRA](guides/tetra.md) |
 | `--nxdn-trunk typeC\|typeD` | The `--cc` frequencies are an NXDN site's (Type-C unless `typeD` or `d`) |
 | `--nxdn-rate 48\|96` | NXDN48 or NXDN96 (default 48) |
 | `--nxdn-channels Hz,…` | More NXDN frequencies to watch |

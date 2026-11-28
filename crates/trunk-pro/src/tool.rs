@@ -318,6 +318,7 @@ fn vocode(dec: &mut mbe::Decoder, f: &VoiceFrame, buf: &mut [f32; FRAME_SAMPLES]
     let kind = match f.codec {
         Codec::Imbe => dec.imbe(&f.bits[..].try_into().unwrap(), f.e0, if f.erased { 0 } else { f.errs }, f.erased, buf),
         Codec::Ambe => dec.ambe(&f.bits[..].try_into().unwrap(), f.errs, buf),
+        Codec::Acelp => die("TETRA frames: tool tetravoice plays them"),
     };
     VoiceFrame { kind, tone: dec.tone_played(kind), ..f.clone() }
 }

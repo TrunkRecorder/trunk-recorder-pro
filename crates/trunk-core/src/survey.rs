@@ -217,6 +217,8 @@ pub enum Kind {
     Edacs,
     /// A SmartNet / SmartZone control channel (CRC-valid OSWs).
     SmartNet,
+    /// A TETRA carrier (its BSCH, CRC-valid, names the cell; its SYSINFO the main carrier).
+    Tetra,
     /// A P25 control channel.
     Control,
 }
@@ -232,6 +234,7 @@ impl Kind {
             Kind::DmrControl => "dmrControl",
             Kind::Edacs => "edacs",
             Kind::SmartNet => "smartnet",
+            Kind::Tetra => "tetra",
             Kind::Control => "control",
         }
     }
@@ -257,6 +260,8 @@ pub struct Candidate {
     pub dmr: Option<DmrFound>,
     /// NXDN: its rate, RAN, and (a control channel) its system and site.
     pub nxdn: Option<NxdnFound>,
+    /// TETRA: its cell's main carrier, where the control channel is (a carrier may be another of the cell's).
+    pub main_hz: Option<f64>,
     /// The frequency looked for it was probed for ([`SurveyConfig::targets`]), if one.
     pub target: Option<f64>,
     /// A target's carrier: the share of the time it was up.
@@ -569,22 +574,24 @@ pub struct Receivers {
     pub edacs: bool,
     pub dmr: bool,
     pub nxdn: bool,
+    pub tetra: bool,
 }
 
 impl Receivers {
-    pub const ALL: Receivers = Receivers { p25: true, smartnet: true, edacs: true, dmr: true, nxdn: true };
+    pub const ALL: Receivers = Receivers { p25: true, smartnet: true, edacs: true, dmr: true, nxdn: true, tetra: true };
 
     /// Just the receivers of a kind of system; every one for a kind with none of its own (LTR, conventional),
     /// to show what else is there.
     pub fn of(kind: trunk_recorder_plugin::SystemKind) -> Receivers {
         use trunk_recorder_plugin::SystemKind as K;
-        let none = Receivers { p25: false, smartnet: false, edacs: false, dmr: false, nxdn: false };
+        let none = Receivers { p25: false, smartnet: false, edacs: false, dmr: false, nxdn: false, tetra: false };
         match kind {
             K::P25 => Receivers { p25: true, ..none },
             K::Smartnet => Receivers { smartnet: true, ..none },
             K::Edacs => Receivers { edacs: true, ..none },
             K::Dmr => Receivers { dmr: true, ..none },
             K::Nxdn => Receivers { nxdn: true, ..none },
+            K::Tetra => Receivers { tetra: true, ..none },
             K::Ltr | K::Conventional | K::Other => Receivers::ALL,
         }
     }
@@ -603,6 +610,8 @@ struct Probe {
     dmr_samples: u64,
     /// The NXDN side: a receiver per rate.
     nxdn: [NxdnProbe; 2],
+    /// The TETRA side, on a wide head of its own.
+    tetra: Option<(HeadId, crate::tetra::cell::Carrier)>,
     runs: Receivers,
     /// The frequency looked for that it probes ([`SurveyConfig::targets`]), if one.
     target: Option<f64>,
@@ -630,6 +639,7 @@ impl Probe {
             dmr,
             dmr_samples: 0,
             nxdn,
+            tetra: None,
             runs,
             target,
             up: 0,
@@ -684,8 +694,11 @@ impl Probe {
         // NXDN: the rate whose receiver framed more (a 9600 signal
         // frames as noise at 2400 and the other way round).
         let nx = p.nxdn.iter().max_by_key(|n| (n.cac, n.lich)).unwrap();
+        let tetra = p.tetra.as_ref().map(|t| &t.1).filter(|t| t.cell.counts.bsch >= 2);
         let kind = if p.dec.good >= 2 {
             Kind::Control
+        } else if tetra.is_some() {
+            Kind::Tetra
         } else if p.sn.framer.good >= 3 {
             Kind::SmartNet
         } else if p.edacs.framer.good >= 3 {
@@ -718,6 +731,7 @@ impl Probe {
             identity: Identity::default(),
             dmr: None,
             nxdn: None,
+            main_hz: None,
             target: p.target,
             up: (p.looks > 0).then(|| p.up as f64 / p.looks as f64),
         };
@@ -738,6 +752,16 @@ impl Probe {
                 let mut identity = Identity::default();
                 identity.set_opt(IdField::Site, e.parser.site);
                 Candidate { freq_hz: base.freq_hz + e.rx.offset_hz() as f64, frames: (e.framer.good + e.framer.bad) as u32, good: e.framer.good as u32, bad: e.framer.bad as u32, modulation: "2FSK", identity, ..base }
+            }
+            Kind::Tetra => {
+                let t = tetra.unwrap();
+                let (n, id, info) = (t.cell.counts, t.cell.identity(), t.cell.sysinfo());
+                let mut identity = Identity::default();
+                identity.set_opt(IdField::Network, id.map(|s| s.mnc as u32));
+                identity.set_opt(IdField::ColorCode, id.map(|s| s.colour as u32));
+                identity.set_opt(IdField::Site, info.map(|s| s.location_area as u32));
+                let (good, bad) = (n.bsch + n.blocks, n.bsch_bad + n.blocks_bad);
+                Candidate { freq_hz: base.freq_hz + t.offset_hz().unwrap_or(0.0) as f64, frames: (good + bad) as u32, good: good as u32, bad: bad as u32, modulation: "π/4-DQPSK", identity, main_hz: info.and_then(|s| s.main_hz()), ..base }
             }
             // The midpoint of the two tones.
             Kind::SmartNet => Candidate {
@@ -941,6 +965,8 @@ struct ProbePart {
 const UP_RATIO: f64 = 4.0;
 /// Half the width a target's carrier is measured over, Hz.
 const METER_HALF_HZ: f64 = 5_000.0;
+/// A signal this wide may be TETRA's (24 kHz occupied; P25's and DMR's are under 13).
+const TETRA_MIN_WIDTH_HZ: f64 = 15_000.0;
 /// A peak this close to a target is its signal, Hz.
 const SAME_SIGNAL_HZ: f64 = 6_000.0;
 
@@ -962,8 +988,23 @@ impl ProbePart {
         }
     }
 
+    /// A probe: with TETRA's receiver too, where the signal is wide enough to be it (or its width isn't known).
+    fn add(&mut self, center: f64, peak: Peak, runs: Receivers, target: Option<f64>) {
+        let mut probe = Probe::new(&mut self.chz, center, peak, runs, target);
+        if runs.tetra && (peak.width_hz == 0.0 || peak.width_hz >= TETRA_MIN_WIDTH_HZ) {
+            let min_rate = crate::tetra::MIN_RATE;
+            let (head, _, _) = self.chz.add_wide_head(peak.offset_hz, crate::tetra::CUTOFF_HZ, 0.0, min_rate);
+            probe.tetra = Some((head, crate::tetra::cell::Carrier::new(self.chz.rate_for(min_rate))));
+        }
+        self.probes.push(probe);
+    }
+
     fn on_block(&mut self, last: bool) {
         let rate = self.chz.output_rate();
+        let mut events = Vec::new();
+        for (head, rx) in self.probes.iter_mut().filter_map(|p| p.tetra.as_mut()) {
+            rx.push(self.chz.output(*head).unwrap_or(&[]), &mut events);
+        }
         for p in &mut self.probes {
             p.feed(&self.chz, rate, &mut self.groups, &mut self.msgs, last);
         }
@@ -1095,8 +1136,7 @@ impl HopScan {
             }
             let part = &mut self.parts[k];
             for &(p, target) in share {
-                let probe = Probe::new(&mut part.chz, self.center, p, self.runs, target);
-                part.probes.push(probe);
+                part.add(self.center, p, self.runs, target);
             }
         }
         self.decoding = true;
@@ -2117,6 +2157,23 @@ mod tests {
         let c = s.candidates().iter().find(|c| c.target.is_some()).expect("probed");
         assert_eq!(c.kind, Kind::Edacs);
         assert_eq!(c.identity.site(), Some(5));
+    }
+
+    #[test]
+    fn a_tetra_carrier_is_recognised() {
+        use crate::tetra::synth;
+        let fs = 576_000.0;
+        let mut iq = synth::modulate(&synth::site_downlink(200), fs, 100_000.0, 0.0);
+        crate::edacs::tests::noise(&mut iq, 0.1, 9);
+        let secs = iq.len() as f64 / fs;
+        for (targets, runs) in [(vec![851_100_000.0], Receivers::of(trunk_recorder_plugin::SystemKind::Tetra)), (vec![], Receivers::ALL)] {
+            let cfg = SurveyConfig { rate_hz: fs, fixed_center_hz: Some(851_000_000.0), targets, probe_s: secs - SPECTRUM_S - 0.1, receivers: runs, ..Default::default() };
+            let mut s = Survey::new(cfg);
+            s.push_iq(&iq);
+            let c = s.candidates().iter().find(|c| c.kind == Kind::Tetra).unwrap_or_else(|| panic!("{:?}", s.candidates()));
+            assert!((c.freq_hz - 851_100_000.0).abs() < 500.0, "{}", c.freq_hz);
+            assert_eq!((c.identity.site(), c.identity.get(IdField::ColorCode), c.main_hz), (Some(401), Some(17), Some(858_562_500.0)));
+        }
     }
 
     #[test]

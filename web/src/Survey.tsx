@@ -17,6 +17,7 @@ import { adjacentIdentity, siteNumber, deviceId, fccKey, fccPrimary, formatGain,
 import {
   can,
   addDmrSite,
+  addTetraSite,
   addNxdnChannel,
   addNxdnSite,
   addSite,
@@ -61,6 +62,7 @@ const KIND: Record<SurveyCandidate["kind"], string> = {
   control: "Control channel",
   smartnet: "SmartNet control channel",
   edacs: "EDACS control channel",
+  tetra: "TETRA",
   dmrControl: "DMR control / rest channel",
   p25: "P25 (voice / data)",
   dmr: "DMR (conventional / data)",
@@ -111,6 +113,12 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
           ? "Add the other repeaters under Site frequencies."
           : "Add voice channels under Voice frequencies."),
     );
+  };
+  const addTetra = (cand: SurveyCandidate) => {
+    // Its cell's main carrier is where the control channel is.
+    const hz = cand.mainHz ?? Math.round((cand.correctedHz ?? cand.freqHz) / 6250) * 6250;
+    const name = addTetraSite(hz, cand.identity.site ?? null);
+    setNotice(`Added ${name}: TETRA on ${formatMhz(hz)} MHz. Its calls are recorded once the speech codec's tables are set up.`);
   };
   const addNxdn = (cand: SurveyCandidate) => {
     const hz = Math.round((cand.correctedHz ?? cand.freqHz) / 6250) * 6250;
@@ -195,6 +203,17 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
                           <span className="muted small">in {have.shortName}</span>
                         ) : (
                           <button className="btn ghost small" onClick={() => addDmr(c)}>
+                            Add
+                          </button>
+                        );
+                      })()}
+                    {c.kind === "tetra" &&
+                      (() => {
+                        const have = systemWithChannel(props.c, c.mainHz ?? c.freqHz);
+                        return have ? (
+                          <span className="muted small">in {have.shortName}</span>
+                        ) : (
+                          <button className="btn ghost small" onClick={() => addTetra(c)}>
                             Add
                           </button>
                         );
@@ -644,7 +663,7 @@ export function SurveyPanel(props: { c: Config }) {
                 Listens to its <Fig v={freqs} u={freqs === 1 ? "frequency" : "frequencies"} />, a band at a time
               </>
             ) : (
-              "Finds P25, SmartNet, EDACS, DMR and NXDN control channels"
+              "Finds P25, SmartNet, EDACS, DMR, NXDN and TETRA control channels"
             )}
           </p>
           {(c.sources.length > 1 || spares.length > 0 || src?.type === "rtlsdr" || !!lookingFor) && (

@@ -585,6 +585,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   the new one's (#280, thanks @jlutz33). New systems are now numbered above every system the call store keeps data
   for, as the config becomes the one running: at the start (a system the file had no id for yet included; it says so
   in the log, and saves the config) and whenever the config is saved. The ids systems already had stay.
+- **TETRA trunked mode sites** (the second part of TETRA; the first is its decoding tools). A system `type` of its own
+  (`tetra`): the control channel, and voice on all four slots of a carrier, the control channel's own among them. A site
+  tuned to one of a cell's other carriers moves to its main carrier when a source covers it, and says so when none does.
+  A call that late entry names is recorded under its group, not the talker. Neighbouring cells show on the Decode page,
+  with **Add**. Find my system finds TETRA carriers and adds them. The speech codec needs ETSI's EN 300 395-2 archive
+  (V1.3.3, `en_30039502v010303p0.zip`), which doesn't come with the app: put it in a `tetra-codec` folder beside the
+  config; a TETRA system's card in Setup says whether it's found. Without it calls are followed, and not recorded for a
+  new reason, `no_decoder`. See [TETRA](docs/guides/tetra.md).
+  - Four slots a channel (`SLOTS`), and frames as long as the codec's (ACELP's are 30 ms).
+  - A channel may be wider than its source's others (`Channelizer::add_wide_head`): they stay as they were.
+  - Plugin SDK: a vocoder frame's `codec` may be `acelp` (137 bits, 30 ms); `system_type` may be `tetra`.
 
 - **Each system keeps its own control channel log** (#279, thanks @jlutz33). A system's log, open on its Radio
   system page, got every system's control messages and kept the newest 2,000 lines of them all, so a busy system's

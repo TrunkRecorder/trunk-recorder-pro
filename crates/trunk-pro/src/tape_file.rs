@@ -121,7 +121,7 @@ fn run_voice(meta: &Value, iq: &[Complex32], freq_hz: u64) -> Result<Results, St
     let mut out = Vec::new();
     let (mut pos, mut m) = (0, 0);
     // The slots a call was on: the others' outputs went to none.
-    let mut on = [true; 2];
+    let mut on = [true; voice::SLOTS];
     while pos < iq.len() {
         while marks.get(m).is_some_and(|x| x.sample as usize <= pos) {
             d.set_params(&marks[m].params);
@@ -138,12 +138,12 @@ fn run_voice(meta: &Value, iq: &[Complex32], freq_hz: u64) -> Result<Results, St
         }
         let mut fresh = Vec::new();
         d.push(&iq[pos..pos + n], &mut fresh);
-        out.extend(fresh.into_iter().filter(|v| on[v.slot as usize & 1]));
+        out.extend(fresh.into_iter().filter(|v| on[v.slot as usize % voice::SLOTS]));
         pos += n;
     }
     let mut fresh = Vec::new();
     d.flush(&mut fresh);
-    out.extend(fresh.into_iter().filter(|v| on[v.slot as usize & 1]));
+    out.extend(fresh.into_iter().filter(|v| on[v.slot as usize % voice::SLOTS]));
     let mut frames: BTreeMap<usize, Vec<_>> = BTreeMap::new();
     let mut audio: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
     for v in out {
@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn a_decoders_settings_read_back_the_same() {
-        let spec = VoiceSpec { kind: VoiceKind::Tdma, rate: 37500.0, t0: 1.5, seed: 77, vocoder: Profile::Enhanced, bank: BankConfig { soft: false, ..Default::default() }, squelch: 0.25, subaudible: true, analog: AnalogTuning { data_mute: true, ..Default::default() }, audio: false, ignore_hz: vec![(1.0, 2.0)], keys: None, taps: Default::default() };
+        let spec = VoiceSpec { kind: VoiceKind::Tdma, rate: 37500.0, t0: 1.5, seed: 77, vocoder: Profile::Enhanced, bank: BankConfig { soft: false, ..Default::default() }, squelch: 0.25, subaudible: true, analog: AnalogTuning { data_mute: true, ..Default::default() }, audio: false, ignore_hz: vec![(1.0, 2.0)], keys: None, taps: Default::default(), acelp: None };
         let v = serde_json::to_value(&spec).unwrap();
         let back = VoiceSpec::deserialize(&v).unwrap();
         assert_eq!(format!("{spec:?}"), format!("{back:?}"));
@@ -258,7 +258,7 @@ mod tests {
             assert_eq!(serde_json::from_value::<VoiceKind>(serde_json::to_value(k).unwrap()).unwrap(), k);
         }
         assert!(serde_json::from_value::<VoiceKind>(json!("p26")).unwrap_err().to_string().contains("`p26` isn't a voice kind"));
-        let mark = TapeMark { sample: 4800, params: VoiceParams { tdma_key: Some((1, 2, 3)), nac: Some(0x293), dmr: None }, slots: [true, false], squelch: 0.5 };
+        let mark = TapeMark { sample: 4800, params: VoiceParams { tdma_key: Some((1, 2, 3)), nac: Some(0x293), ..Default::default() }, slots: [true, false, false, false], squelch: 0.5 };
         let ann = annotation(&mark);
         assert_eq!(ann, json!({ "core:sample_start": 4800, "core:label": "decoder", "trp:voice_params": { "tdma_key": [1, 2, 3], "nac": 0x293, "dmr": null }, "trp:slots": [true, false], "trp:squelch": 0.5 }));
         assert_eq!(TapeMark::deserialize(&ann).unwrap(), mark);
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn marks_read_back_and_hold_no_talkgroup() {
-        let m = TapeMark { sample: 9, params: VoiceParams { tdma_key: Some((1, 2, 3)), nac: Some(4), dmr: Some(trunk_core::dmr::Variant::Xpt) }, slots: [true, false], squelch: 0.5 };
+        let m = TapeMark { sample: 9, params: VoiceParams { tdma_key: Some((1, 2, 3)), nac: Some(4), dmr: Some(trunk_core::dmr::Variant::Xpt), ..Default::default() }, slots: [true, false, false, false], squelch: 0.5 };
         let v = annotation(&m);
         assert_eq!(TapeMark::deserialize(&v).unwrap(), m);
         assert!(!v.to_string().contains("talkgroup"));

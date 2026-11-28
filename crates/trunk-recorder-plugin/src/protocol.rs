@@ -612,7 +612,7 @@ pub struct CallRecord {
     /// "digital" | "digital tdma" | "analog"
     pub audio_type: String,
     /// The kind of system it came on, as [`SystemInfo::kind`] has it: "p25" |
-    /// "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional" (this recorder's addition).
+    /// "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional" (this recorder's addition).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub system_type: String,
     /// What its voice was: "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96"
@@ -1043,16 +1043,19 @@ pub enum Codec {
     Imbe,
     /// AMBE+2 half rate (P25 Phase 2, DMR, NXDN).
     Ambe,
+    /// ACELP full rate (TETRA).
+    Acelp,
 }
 
 impl Codec {
-    pub const ALL: [Codec; 2] = [Codec::Imbe, Codec::Ambe];
+    pub const ALL: [Codec; 3] = [Codec::Imbe, Codec::Ambe, Codec::Acelp];
 
     /// As its serde name, series keys and node health reports have it: `imbe`, `ambe`.
     pub fn key(self) -> &'static str {
         match self {
             Codec::Imbe => "imbe",
             Codec::Ambe => "ambe",
+            Codec::Acelp => "acelp",
         }
     }
 
@@ -1061,6 +1064,15 @@ impl Codec {
         match self {
             Codec::Imbe => 88,
             Codec::Ambe => 49,
+            Codec::Acelp => 137,
+        }
+    }
+
+    /// Samples of 8 kHz audio one of its frames is: 20 ms, ACELP 30 ms.
+    pub fn samples(self) -> usize {
+        match self {
+            Codec::Imbe | Codec::Ambe => 160,
+            Codec::Acelp => 240,
         }
     }
 }
@@ -1082,7 +1094,7 @@ pub enum FrameKind {
     Other,
 }
 
-/// One vocoder frame (20 ms) as the recorder decoded it: the `voice` topic's,
+/// One vocoder frame (20 ms; ACELP 30 ms) as the recorder decoded it: the `voice` topic's,
 /// and a line of the `voice.frames` signal tap's sidecar. In JSON its `bits` are hex, MSB
 /// first, the last byte zero-padded ([`bits_hex`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

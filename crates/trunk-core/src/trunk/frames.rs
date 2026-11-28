@@ -8,7 +8,7 @@ pub use trunk_recorder_plugin::{Codec, VoiceFrame};
 
 /// Seconds of audio per [`ErrorInterval`].
 pub const ERROR_INTERVAL_S: f64 = 10.0;
-const INTERVAL_FRAMES: u32 = (ERROR_INTERVAL_S * SAMPLE_RATE as f64) as u32 / FRAME_SAMPLES as u32;
+const INTERVAL_SAMPLES: usize = (ERROR_INTERVAL_S * SAMPLE_RATE as f64) as usize;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ErrorInterval {
@@ -25,15 +25,31 @@ pub struct ErrorInterval {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameErrors {
     pub intervals: Vec<ErrorInterval>,
+    /// Samples a frame, when not [`FRAME_SAMPLES`] ([`Codec::samples`]).
+    long: Option<usize>,
 }
 
 impl FrameErrors {
+    /// Samples of audio each of its frames is.
+    pub fn frame_samples(&self) -> usize {
+        self.long.unwrap_or(FRAME_SAMPLES)
+    }
+
+    fn of(codec: Codec) -> Self {
+        FrameErrors { long: Some(codec.samples()).filter(|&n| n != FRAME_SAMPLES), ..Default::default() }
+    }
+
+    fn interval_frames(&self) -> u32 {
+        (INTERVAL_SAMPLES / self.frame_samples()) as u32
+    }
+
     pub fn add(&mut self, f: &VoiceFrame) {
         self.add_stat(FrameStat::of(f));
     }
 
     fn add_stat(&mut self, f: FrameStat) {
-        if self.intervals.last().is_none_or(|i| i.frames >= INTERVAL_FRAMES) {
+        let full = self.interval_frames();
+        if self.intervals.last().is_none_or(|i| i.frames >= full) {
             self.intervals.push(ErrorInterval::default());
         }
         let i = self.intervals.last_mut().unwrap();
@@ -58,13 +74,14 @@ impl FrameErrors {
 
     /// The call record's `errorList`: `pos` / `len` in seconds of the call's audio.
     pub fn intervals(&self) -> Vec<super::record::ErrorInterval> {
-        let interval_s = INTERVAL_FRAMES as f64 * FRAME_SAMPLES as f64 / SAMPLE_RATE as f64;
+        let frame = self.frame_samples() as f64;
+        let interval_s = self.interval_frames() as f64 * frame / SAMPLE_RATE as f64;
         self.intervals
             .iter()
             .enumerate()
             .map(|(k, i)| super::record::ErrorInterval {
                 pos: k as f64 * interval_s,
-                len: (i.frames as f64 * FRAME_SAMPLES as f64 / SAMPLE_RATE as f64 * 100.0).round() / 100.0,
+                len: (i.frames as f64 * frame / SAMPLE_RATE as f64 * 100.0).round() / 100.0,
                 frames: i.frames as u64,
                 error_count: i.errors as u64,
                 bad_frames: i.bad_frames as u64,
@@ -100,6 +117,9 @@ impl FrameStat {
 impl CallFrames {
     pub fn push(&mut self, f: &VoiceFrame) {
         let st = FrameStat::of(f);
+        if self.stats.is_empty() {
+            self.errors = FrameErrors::of(f.codec);
+        }
         self.stats.push(st);
         self.errors.add_stat(st);
     }
@@ -114,13 +134,14 @@ impl CallFrames {
     /// call's digital audio is its frames one after another; when it isn't
     /// (analog: no frames), nothing changes.
     pub fn keep(&mut self, ranges: &[std::ops::Range<usize>], audio_len: usize) {
-        if self.stats.is_empty() || self.stats.len() * FRAME_SAMPLES != audio_len {
+        let frame = self.errors.frame_samples();
+        if self.stats.is_empty() || self.stats.len() * frame != audio_len {
             return;
         }
-        let kept = |k: usize| ranges.iter().any(|r| r.contains(&(k * FRAME_SAMPLES)));
+        let kept = |k: usize| ranges.iter().any(|r| r.contains(&(k * frame)));
         let mut k = 0;
         self.stats.retain(|_| (kept(k), k += 1).0);
-        self.errors = FrameErrors::default();
+        self.errors = FrameErrors { intervals: Vec::new(), long: self.errors.long };
         for &st in &self.stats {
             self.errors.add_stat(st);
         }

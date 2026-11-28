@@ -254,7 +254,7 @@ Each frame:
 
 | Field | |
 |---|---|
-| `codec` | `imbe` (P25 Phase 1, ProVoice: 88 bits) or `ambe` (AMBE+2 half rate: P25 Phase 2, DMR, NXDN: 49 bits) |
+| `codec` | `imbe` (P25 Phase 1, ProVoice: 88 bits) or `ambe` (AMBE+2 half rate: P25 Phase 2, DMR, NXDN: 49 bits), or `acelp` (TETRA: 137 bits, 30 ms a frame) |
 | `bits` | The frame's information bits as hex, first bit first, the last byte padded with zeros. `VoiceFrame` has them as a list of 0s and 1s |
 | `errs` | The bit errors FEC corrected in the frame |
 | `e0` | IMBE: those in u0, the word carrying pitch. AMBE: 0 |

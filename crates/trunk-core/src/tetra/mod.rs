@@ -19,8 +19,10 @@ pub mod fec;
 pub mod mac;
 pub mod mle;
 pub mod mm;
+pub mod site;
 pub mod speech;
 pub mod synth;
+pub mod voice;
 
 pub use mac::CellTime;
 

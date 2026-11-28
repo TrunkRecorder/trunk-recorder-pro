@@ -42,6 +42,8 @@ pub enum Voice {
     Am,
     /// EDACS ProVoice (9600 baud 2FSK, IMBE 7100).
     ProVoice,
+    /// TETRA on slot `slot` (0–3): ACELP.
+    Tetra { slot: u8 },
 }
 
 impl Voice {
@@ -55,14 +57,23 @@ impl Voice {
             Voice::Fm => VoiceKind::Analog,
             Voice::Am => VoiceKind::Am,
             Voice::ProVoice => VoiceKind::ProVoice,
+            Voice::Tetra { .. } => VoiceKind::Tetra,
         }
     }
 
-    /// Its slot (0 / 1) on a two-slot channel: P25 Phase 2 or DMR.
+    /// Its slot on a channel of several: P25 Phase 2 or DMR (0 / 1), TETRA (0–3).
     pub fn slot(self) -> Option<u8> {
         match self {
-            Voice::P25Tdma { slot } | Voice::Dmr { slot, .. } => Some(slot),
+            Voice::P25Tdma { slot } | Voice::Dmr { slot, .. } | Voice::Tetra { slot } => Some(slot),
             _ => None,
+        }
+    }
+
+    /// Its slot as its system numbers it, to show: TETRA's from 1, the others as [`Voice::slot`].
+    pub fn slot_shown(self) -> Option<u8> {
+        match self {
+            Voice::Tetra { slot } => Some(slot + 1),
+            v => v.slot(),
         }
     }
 
@@ -100,6 +111,7 @@ impl Voice {
             Voice::Fm => VoiceMode::Fm,
             Voice::Am => VoiceMode::Am,
             Voice::ProVoice => VoiceMode::Provoice,
+            Voice::Tetra { .. } => VoiceMode::Tetra,
         }
     }
 
@@ -109,6 +121,7 @@ impl Voice {
         match self {
             Voice::P25 | Voice::ProVoice => Some(Codec::Imbe),
             Voice::P25Tdma { .. } | Voice::Dmr { .. } | Voice::Nxdn(_) => Some(Codec::Ambe),
+            Voice::Tetra { .. } => Some(Codec::Acelp),
             Voice::Fm | Voice::Am => None,
         }
     }

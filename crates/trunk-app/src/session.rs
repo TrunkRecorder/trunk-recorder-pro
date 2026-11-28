@@ -916,6 +916,11 @@ impl Session {
         set
     }
 
+    /// The tables TETRA's speech codec needs: its calls are recorded with them.
+    pub fn set_tetra_codec(&mut self, tables: Option<std::sync::Arc<trunk_core::tetra::acelp::Tables>>) {
+        self.engine.set_acelp(tables);
+    }
+
     /// Each system's signal taps — those saved to files (the config's) and those plugins
     /// subscribe to — told to the engine when they change: channels opened from then on give them.
     fn set_taps(&mut self) {
@@ -1918,8 +1923,9 @@ impl Session {
                             Voice::P25Tdma { .. } => "P25 Phase 2",
                             Voice::P25 => "P25",
                             Voice::ProVoice => "ProVoice",
+                            Voice::Tetra { .. } => "TETRA",
                         };
-                        let slot = c.voice.slot();
+                        let slot = c.voice.slot_shown();
                         self.call_record(Level::Info, &c, Body::Recording { kind, slot })
                     }
                     Some(why) => {
@@ -2090,6 +2096,7 @@ impl Session {
                 "good": y.good, "bad": y.bad, "modulation": if y.modulation.is_empty() { None } else { Some(y.modulation) },
                 "activeCalls": y.active_calls, "recording": y.recording, "callsConcluded": y.calls_concluded,
                 "mismatch": y.mismatch,
+                "controlElsewhereHz": y.control_elsewhere_hz,
                 "adjacent": y.adjacent,
                 "callsigns": y.callsigns.iter().map(|(c, hz)| json!({ "callSign": c, "freqHz": if *hz == 0 { None } else { Some(hz) } })).collect::<Vec<_>>(),
                 "radioClock": self.radio_clock(y).map(|r| json!({ "offsetMs": (r.offset_ms * 10.0).round() / 10.0, "at": r.at_s.round(), "valid": r.valid })),
@@ -2163,7 +2170,8 @@ fn call_view(c: &Call, system_name: &str, patched: Vec<Value>) -> Value {
         "talkgroupOta": c.talkgroup_ota,
         "alphaTag": c.talkgroup_info.as_ref().map_or("", |t| t.alpha_tag.as_str()),
         "freqHz": c.freq_hz,
-        "slot": c.voice.slot(),
+        // (As its system numbers it: TETRA 1–4.)
+        "slot": c.voice.slot_shown(),
         "analog": c.voice.analog(),
         "nxdn": c.voice.nxdn().map(|r| r.name()),
         "ran": c.ran,

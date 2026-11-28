@@ -1333,7 +1333,7 @@ impl Conventional {
                 let metered = o.meter.as_mut().map(|m| m.meter(iq) > meter_thr);
                 let slots = o.live.each_ref().map(|l| l.is_some());
                 if let Some(t) = &mut o.tape {
-                    t.run(iq, VoiceParams::default(), slots, meter_thr);
+                    t.run(iq, VoiceParams::default(), [slots[0], slots[1], false, false], meter_thr);
                 }
                 o.voice.push(iq, &mut vout);
                 metered
