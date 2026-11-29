@@ -8,7 +8,7 @@
 //! saved. Passkeys need a browser: web/scripts/auth-browser.mjs.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -71,7 +71,12 @@ impl Recorder {
     /// `trunk-pro` serving the config in `dir` on `port`, once it answers
     /// (`/api/version` over plain HTTP: answered on an HTTPS port too).
     fn start(dir: &Dir, port: u16) -> Recorder {
-        let mut child = Command::new(BIN).arg("--config").arg(dir.config()).args(["--port", &port.to_string(), "--no-open"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        Recorder::start_with(dir, port, &[], Ipv4Addr::LOCALHOST.into())
+    }
+
+    /// As [`start`](Recorder::start), with `args` besides, once it answers at `at`.
+    fn start_with(dir: &Dir, port: u16, args: &[&str], at: IpAddr) -> Recorder {
+        let mut child = Command::new(BIN).arg("--config").arg(dir.config()).args(["--port", &port.to_string(), "--no-open"]).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let log = Arc::new(Mutex::new(String::new()));
         for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn Read + Send>, Box::new(child.stderr.take().unwrap())] {
             let log = log.clone();
@@ -88,7 +93,7 @@ impl Recorder {
         }
         let mut r = Recorder { child, port, log };
         let t = Instant::now();
-        while !raw(port, "GET /api/version HTTP/1.0\r\nHost: localhost\r\n\r\n").contains("\"app\":\"trunk-pro\"") {
+        while !raw_at(at, port, "GET /api/version HTTP/1.0\r\nHost: localhost\r\n\r\n").contains("\"app\":\"trunk-pro\"") {
             if let Ok(Some(status)) = r.child.try_wait() {
                 panic!("trunk-pro exited ({status}) before it answered:\n{}", r.log());
             }
@@ -122,7 +127,12 @@ impl Drop for Recorder {
 
 /// `request` as plain bytes to `port` on localhost: the whole answer (empty if none).
 fn raw(port: u16, request: &str) -> String {
-    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return String::new() };
+    raw_at(Ipv4Addr::LOCALHOST.into(), port, request)
+}
+
+/// `request` as plain bytes to `port` at `ip`: the whole answer (empty if none).
+fn raw_at(ip: IpAddr, port: u16, request: &str) -> String {
+    let Ok(mut s) = TcpStream::connect((ip, port)) else { return String::new() };
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     if s.write_all(request.as_bytes()).is_err() {
         return String::new();
@@ -487,4 +497,35 @@ fn over_https_on_the_real_binary() {
     drop(silent);
     let log = r.stop();
     assert!(log.contains("came over plain HTTP") && !log.contains(&luke), "told, and no secret in it: {log}");
+}
+
+/// Every address over IPv6: `::` as `server.bind` or `--bind` (and `[::]`, taken before), asked on
+/// ::1 by its address or as localhost, and on 127.0.0.1 too where an IPv6 socket takes IPv4 (Linux's
+/// and macOS's default); the URL it logs is localhost's. Skipped with no IPv6 here (no ::1).
+#[test]
+fn every_address_over_ipv6() {
+    if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_err() {
+        eprintln!("every_address_over_ipv6: no IPv6 here (no ::1), skipped");
+        return;
+    }
+    // (Whether an IPv6 socket takes IPv4 here: one on :: asked on 127.0.0.1.)
+    let dual = {
+        let l = TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0)).unwrap();
+        TcpStream::connect((Ipv4Addr::LOCALHOST, l.local_addr().unwrap().port())).is_ok()
+    };
+    let dir = Dir::new("ipv6");
+    for (saved, flag) in [("::", None), ("127.0.0.1", Some("::")), ("127.0.0.1", Some("[::]"))] {
+        let port = free_port();
+        dir.write_config(&json!({ "server": { "bind": saved, "port": port } }));
+        let args = flag.map_or(vec![], |b| vec!["--bind", b]);
+        let r = Recorder::start_with(&dir, port, &args, Ipv6Addr::LOCALHOST.into());
+        for host in [format!("[::1]:{port}"), "localhost".to_string()] {
+            let res = raw_at(Ipv6Addr::LOCALHOST.into(), port, &format!("GET /api/version HTTP/1.0\r\nHost: {host}\r\n\r\n"));
+            assert!(res.contains(" 200 OK\r\n") && res.contains("\"app\":\"trunk-pro\""), "{saved} {flag:?}, Host {host}: {res}");
+        }
+        let v4 = raw(port, "GET /api/version HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        assert_eq!(v4.contains("\"app\":\"trunk-pro\""), dual, "{saved} {flag:?} on 127.0.0.1 (IPv6 sockets take IPv4 here: {dual}): {v4}");
+        let log = r.stop();
+        assert!(log.contains(&format!("open http://localhost:{port}")), "{saved} {flag:?}: {log}");
+    }
 }

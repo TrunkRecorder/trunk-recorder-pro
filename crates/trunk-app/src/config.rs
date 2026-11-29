@@ -2449,14 +2449,22 @@ impl Server {
         }
     }
 
+    /// The address a `bind` (`server.bind`, `--bind`) names: an IPv4 address, or an IPv6 one with
+    /// or without its brackets (`::`, `[::]`); None for anything else (a host name, a port).
+    pub fn bind_ip(bind: &str) -> Option<std::net::IpAddr> {
+        let b = bind.trim();
+        let b = b.strip_prefix('[').and_then(|v6| v6.strip_suffix(']')).filter(|v6| v6.contains(':')).unwrap_or(b);
+        b.parse().ok()
+    }
+
     /// The host name of the URLs its ports are at, when it listens on `bind`:
     /// `hostname`, else localhost for all addresses or the loopback one, else
     /// the address.
     pub fn url_host(&self, bind: &str) -> String {
-        match bind.trim().parse::<std::net::IpAddr>() {
+        match Server::bind_ip(bind) {
             _ if self.host().is_some() => self.host().unwrap_or_default(),
-            Ok(ip) if ip.is_unspecified() || ip.is_loopback() => "localhost".into(),
-            Ok(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
+            Some(ip) if ip.is_unspecified() || ip.is_loopback() => "localhost".into(),
+            Some(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
             _ => bind.trim().to_string(),
         }
     }
@@ -5227,6 +5235,7 @@ mod tests {
         // The URLs' host: the host name when set, else localhost for any or the loopback address.
         let mut s = Server::default();
         assert_eq!((s.url_host("127.0.0.1"), s.url_host("0.0.0.0"), s.url_host("::1"), s.url_host("192.168.1.5"), s.url_host("fd00::5")), ("localhost".into(), "localhost".into(), "localhost".into(), "192.168.1.5".into(), "[fd00::5]".into()));
+        assert_eq!((s.url_host("[::]"), s.url_host(" :: "), s.url_host("[fd00::5]")), ("localhost".into(), "localhost".into(), "[fd00::5]".into()));
         assert!(!serde_json::to_string(&s).unwrap().contains("hostname"), "none: no hostname key");
         s.hostname = " Radio.tail1234.ts.net. ".into();
         assert_eq!(s.url_host("0.0.0.0"), "radio.tail1234.ts.net");

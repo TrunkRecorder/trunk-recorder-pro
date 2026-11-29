@@ -134,7 +134,7 @@ function draw() {
           const unit = c.sources.at(-1);
           const who = unit !== undefined ? rec.unitName(c.systemName, unit) || `Unit ${unit}` : "";
           const cls = ["call", c.state, c.emergency ? "emergency" : "", playing(c.id) ? "playing" : ""].join(" ");
-          return `<div class="${cls}">
+          return `<div class="${esc(cls)}">
             <div class="tg">${esc(c.alphaTag || `Talkgroup ${c.talkgroup}`)}</div>
             <div class="meta">
               ${c.emergency ? '<span class="em">EMERGENCY</span>' : ""}

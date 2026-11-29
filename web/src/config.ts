@@ -417,7 +417,7 @@ const SYSTEM_KEYS: (keyof System)[] = [
 ];
 
 /** Every key of Site this version knows. */
-const SITE_FIELDS: readonly string[] = ["name", "directoryId", "enabled", ...SITE_KEYS];
+export const SITE_FIELDS: readonly string[] = ["name", "directoryId", "enabled", ...SITE_KEYS];
 
 /** A frequency's key in FccLicenses: Hz on the 6.25 kHz raster. */
 export const fccKey = (hz: number) => String(Math.round(hz / 6250) * 6250);

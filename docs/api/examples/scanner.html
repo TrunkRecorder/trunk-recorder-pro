@@ -122,9 +122,9 @@ function renderSystems(systems) {
             const total = s.good + s.bad;
             const decode = total ? `${Math.round((100 * s.good) / total)} %` : "—";
             const name = sys.sites.length > 1 ? `${sys.shortName} · ${s.name}` : sys.shortName;
-            return `<tr><td>${esc(name)}</td><td>${s.controlChannelHz ? mhz(s.controlChannelHz) : "searching"}</td><td>${decode}</td><td>${s.callsConcluded}</td></tr>`;
+            return `<tr><td>${esc(name)}</td><td>${s.controlChannelHz ? mhz(s.controlChannelHz) : "searching"}</td><td>${esc(decode)}</td><td>${esc(s.callsConcluded)}</td></tr>`;
           })
-        : [`<tr><td>${esc(sys.shortName)}</td><td>conventional</td><td>—</td><td>${sys.callsConcluded}</td></tr>`],
+        : [`<tr><td>${esc(sys.shortName)}</td><td>conventional</td><td>—</td><td>${esc(sys.callsConcluded)}</td></tr>`],
     )
     .join("");
 }
@@ -133,8 +133,8 @@ function renderActive(calls) {
   $("active").innerHTML = calls
     .map((c) => {
       const what = c.state === "recording" ? '<span class="on">recording</span>' : `<span class="muted">${esc(c.reason ?? "")}</span>`;
-      const tg = c.alphaTag ? `${esc(c.alphaTag)} <span class="muted">${c.talkgroup}</span>` : c.talkgroup;
-      return `<tr><td>${tg}${c.emergency ? ' <b class="bad">EMERGENCY</b>' : ""}</td><td>${esc(c.systemName)}</td><td>${mhz(c.freqHz)}</td><td>${c.sources.at(-1) ?? ""}</td><td>${what}</td></tr>`;
+      const tg = c.alphaTag ? `${esc(c.alphaTag)} <span class="muted">${esc(c.talkgroup)}</span>` : esc(c.talkgroup);
+      return `<tr><td>${tg}${c.emergency ? ' <b class="bad">EMERGENCY</b>' : ""}</td><td>${esc(c.systemName)}</td><td>${mhz(c.freqHz)}</td><td>${esc(c.sources.at(-1) ?? "")}</td><td>${what}</td></tr>`;
     })
     .join("");
 }
@@ -144,8 +144,8 @@ function renderRecorded() {
     .map((e, i) => {
       const r = e.record;
       const time = new Date(r.start_time * 1000).toLocaleTimeString();
-      const tg = r.talkgroup_tag ? `${esc(r.talkgroup_tag)} <span class="muted">${r.talkgroup}</span>` : r.talkgroup;
-      return `<tr><td>${time}</td><td>${tg}</td><td>${esc(r.short_name ?? "")}</td><td>${r.call_length} s</td><td><button data-i="${i}">▶</button></td></tr>`;
+      const tg = r.talkgroup_tag ? `${esc(r.talkgroup_tag)} <span class="muted">${esc(r.talkgroup)}</span>` : esc(r.talkgroup);
+      return `<tr><td>${time}</td><td>${tg}</td><td>${esc(r.short_name ?? "")}</td><td>${esc(r.call_length)} s</td><td><button data-i="${i}">▶</button></td></tr>`;
     })
     .join("");
 }

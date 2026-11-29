@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A weak DCS code still reads.** A DCS word is Golay-coded; the detector read it through one wrong bit, now two,
+  so a fading carrier's code is still found (in a noise test, 78 of 112 codes read where 15 did before). Golay
+  corrects three, but then a steady 192.8 Hz CTCSS tone reads as a DCS code too. (PR #288 by devicenull.)
+
 - **Auto squelch, and hiss isn't saved.** A conventional channel opened on noise recorded hiss (a squelch opened by
   the band, or by a carrier too far off to hear), and two transmitters on one frequency a whistle: near DCA, 11 of
   14 airband calls at the default squelch, and raising it barely helped, since what opens an AM channel (its
@@ -28,6 +32,21 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   store. Now it looks in the folders the format makes for a day (for each site when it names `{site}`). A format
   that puts talkgroups or the hour above the day has no one folder for it: those calls are still indexed as they're
   recorded, but not looked for at a start.
+- **Security fixes** (reported in #290):
+  - **Bound to every address, the recorder answers only to its own network's names.** Bound to `0.0.0.0` (as the
+    Docker image is), it answered a request under any `Host`, the request DNS rebinding makes. Now the `Host` must
+    be an address, a name with no dot, a name in a local network's domain (`.local`, `.home.arpa`, `.internal`,
+    `.lan`, `.localdomain`) or a tailnet's (`.ts.net`), the name in `server.hostname`, the host of a
+    `server.allowedOrigins` entry, or a name Setup → **Access** found a route by (the tailnet's, Tailscale Serve's, a
+    Cloudflare Tunnel's): every route it shows is answered. **Reached by another name in a public domain**
+    (`radio.example.com`)? Put it in `server.hostname`. See
+    [Why a page gets "Refused"](docs/guides/remote-access.md#why-a-page-gets-refused).
+  - **The API example pages escape everything the recorder sends.** `scanner.html`, `wall.html` and
+    `talkgroup.html` put some fields (numbers and a call's state among them) into the page unescaped.
+  - **A directory import takes only what its dialog shows.** Adding a system from a directory bundle (or a new site
+    to one) took the bundle's other settings too: plugins' settings, sharing, keys, recording rules, radios, settings
+    this version doesn't know. Now it takes the radio description only: name, type, licenses, directory link, and
+    each site's channels and identity. The dialog links the bundle's source only when it's an `http(s)` address.
 - **Intel/AMD CPUs with AVX2 take AVX2 copies of a few hot loops, in the same download.** The Airspy's real-to-IQ
   conversion, the channelizer's 8-bit (RTL-SDR) input, the CQPSK and C4FM receivers' filters and the HackRF's input
   are also compiled for AVX2 and FMA, used on a CPU that has them (as rustfft already does for its FFTs). They're
@@ -37,6 +56,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   recorder on an Intel Core i5-7260U it made no measurable difference to CPU use. Other CPUs run the portable code as
   before; `TRUNK_PRO_SIMD=portable` chooses it on any CPU. See
   [Environment variables](docs/command-line.md#environment-variables).
+- **The P25, DMR and NXDN multi-symbol detector has an AVX2 copy too.** Chosen once per block, on the same CPUs and
+  with the same `TRUNK_PRO_SIMD=portable` as the loops above, and meant to give the same results, bit for bit (a test
+  and replays compare the two). On the AVX2 path, replaying P25 takes about 7 % fewer instructions and NXDN about 5 %
+  fewer. The portable detector does the same as before; the replays it runs in stay within 0.006 % of their
+  instructions.
 - **Fixed: DMR Tier III grants and channel announcements are taken only when they check.** A grant with absolute
   channel parameters and a C_BCAST channel announcement come as a multi-block message (MBC), whose last block was
   taken on its BPTC alone: one the BPTC corrected wrongly could send a call to the wrong frequency or teach a wrong
@@ -46,6 +70,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   (its contents encrypted, TIA-102.BBAD-A §4.3) was read as if clear: one could start a transmission with a
   made-up cipher, talker and talkgroup, or name talkers, aliases and positions nobody sent. Now its contents are
   discarded, as a protected TSBK's already were; its clear header still counts (hangtime still ends a call).
+- **Fixed: the interface listens on IPv6 with `--bind ::`.** An IPv6 address without brackets (`::`, `::1`), as
+  `--bind` or `server.bind`, stopped the recorder at start ("bind address: invalid socket address syntax"); only
+  `[::]` was taken. Now both are: `::` is every address (IPv4's too where the system lets an IPv6 socket take IPv4,
+  as Linux and macOS do by default), `::1` this computer.
+- **An Airspy's real-to-IQ conversion takes less CPU.** Its half-band filter went over each block of samples once
+  per tap, 20 times; it now sums a group of outputs at a time over all the taps, one pass over the samples. Each
+  output is the same arithmetic in the same order, so the IQ is the same, bit for bit (new tests check it against the
+  old loop). The group's size is per code path, the one that took the least CPU where measured: 64 outputs in the
+  AVX2 copy and on 64-bit ARM, 16 in x86-64's portable code (and elsewhere). The conversion's CPU time, against the
+  code before: 15 % less with AVX2 and 17 % less in the portable code on an AMD Ryzen 9 9950X, 26 % less on an Apple
+  M4 Max. Other radios don't use it.
 
 ## [0.5.3] — 2026-11-28
 
