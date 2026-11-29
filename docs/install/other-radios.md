@@ -202,7 +202,8 @@ restarting the recorder. Use a wired link for anything beyond 1 MSPS.
 
 A radio on another machine works through **SoapyRemote** (`SoapySDRServer` there, SoapyRemote's module
 here), with device arguments such as `driver=remote,remote=tcp://<server>:55132,remote:driver=airspy,remote:prot=tcp`.
-At 10 MSPS that's about 40 MB/s on the network: use a wired link.
+At 10 MSPS that's about 40 MB/s on the network: use a wired link. Setting it up, the network, dropped
+samples and restarts are in [A radio on another machine](../guides/soapyremote.md).
 
 ## Older RTL-SDR dongles
 
