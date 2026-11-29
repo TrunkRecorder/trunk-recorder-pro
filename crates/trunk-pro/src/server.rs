@@ -3693,6 +3693,24 @@ mod tests {
         assert!(admit(true, Some("evil.example:8080"), None, &[]).is_err());
     }
 
+    /// Bound to every address (the Docker image binds 0.0.0.0): DNS rebinding points another site's
+    /// name at this machine's address, the page then "same origin". The machine's own names and
+    /// addresses are still answered: an address, a name of the local network's, one listed.
+    #[test]
+    fn off_loopback_another_sites_name_is_refused() {
+        assert!(admit(false, Some("evil.test:8080"), Some("http://evil.test:8080"), &[]).is_err());
+        assert!(admit(false, Some("evil.test:8080"), None, &[]).is_err());
+        assert!(admit(false, Some("rebind.example.com"), Some("http://rebind.example.com"), &[]).is_err());
+        assert_eq!(admit(false, Some("192.168.1.20:8080"), Some("http://192.168.1.20:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("[fd00::20]:8080"), Some("http://[fd00::20]:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("localhost:8080"), Some("http://localhost:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radiobox.local:8080"), Some("http://radiobox.local:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radiobox:8080"), Some("http://radiobox:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radio.home.arpa:8080"), Some("http://radio.home.arpa:8080"), &[]), Ok(false));
+        let listed = vec!["https://radio.example.com".to_string()];
+        assert_eq!(admit(false, Some("radio.example.com"), Some("https://radio.example.com"), &listed), Ok(false));
+    }
+
     #[test]
     fn allowed_origins_get_cors() {
         let allowed = vec!["http://192.168.1.50:3000/".to_string(), "null".to_string()];

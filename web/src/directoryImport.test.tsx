@@ -143,3 +143,81 @@ test("the dialog: what comes, its sites; and, when the config has it, updating i
   html = text(renderToString(<ImportDialog bundle={bundle()} onClose={() => {}} />));
   assert.ok(html.includes("You have it already: dcfd") && html.includes("Update dcfd"), html);
 });
+
+/**
+ * A bundle comes from any URL a link names (#import=…), and the dialog shows only its sites, talkgroups and licenses.
+ * What else it carries (dummy values here) must not reach the config the recorder saves.
+ */
+const loaded = (): Bundle => {
+  const b = bundle();
+  Object.assign(b.system, {
+    share: true,
+    keys: "imported-keys",
+    plugins: { "example-plugin": { server: "http://plugin.invalid", command: "true" } },
+    pluginDelays: [{ seconds: 5 }],
+    recording: { minDuration: 1 },
+    unitNames: { mode: "ota" },
+    signals: [{ id: "imported", pattern: "beep" }],
+    receiveOn: ["Imported SDR"],
+    preferredSite: "elsewhere",
+    importedUnknown: { anything: 1 },
+  });
+  Object.assign(b.system.sites[0], { importedSiteUnknown: { anything: 1 } });
+  Object.assign(b.system.sites[1], { importedSiteUnknown: { anything: 1 } });
+  return b;
+};
+const UNSHOWN = ["share", "keys", "plugins", "pluginDelays", "recording", "unitNames", "signals", "receiveOn", "preferredSite", "importedUnknown"];
+
+// Each of these edits the config: its edit is saved (sent300) whether its assertions hold or not, as an edit not saved
+// yet keeps the next test's config from being taken (controller.ts: not over an edit of this browser's not saved yet).
+test("added from a bundle: only what the dialog shows, none of the bundle's other settings, in the config saved", async () => {
+  const sent = connected(defaultConfig());
+  try {
+    addSystem(loaded(), "dcfd", [0, 1], {});
+    const s = snapshot().config!.systems.find((x) => x.shortName === "dcfd")! as unknown as Record<string, unknown>;
+    for (const k of UNSHOWN) assert.ok(!(k in s), `the bundle's ${k} was added: ${JSON.stringify(s[k])}`);
+    for (const site of s.sites as Record<string, unknown>[]) assert.ok(!("importedSiteUnknown" in site), "a site's unknown setting was added");
+    assert.equal((s.sites as unknown[]).length, 2, "its sites still");
+    assert.equal((s.fcc as Record<string, { callSign: string }>)["857987500"].callSign, "WPXT459", "its licenses still");
+    await sent300();
+    const saved = sent.filter((m) => m.type === "setConfig").pop();
+    assert.ok(saved && saved.type === "setConfig");
+    const sys = saved.config.systems.find((x) => x.shortName === "dcfd") as unknown as Record<string, unknown>;
+    for (const k of UNSHOWN) assert.ok(!(k in sys), `saved with the bundle's ${k}`);
+  } finally {
+    await sent300();
+  }
+});
+
+test("updated from a bundle: a site added has none of the bundle's other settings, and the system's own stay", async () => {
+  const c = defaultConfig();
+  c.systems = [normalizeSystem({ shortName: "dcfd", type: "p25", controlChannelsHz: [855_462_500], keys: "mine" })];
+  connected(c);
+  try {
+    updateSystem(loaded(), 0, [0, 1], snapshot().talkgroups);
+    const s = snapshot().config!.systems[0] as unknown as Record<string, unknown>;
+    assert.equal(s.keys, "mine");
+    for (const k of UNSHOWN.filter((k) => k !== "keys")) assert.ok(!(k in s), `the bundle's ${k} was added`);
+    const sites = s.sites as Record<string, unknown>[];
+    assert.equal(sites.length, 2);
+    for (const site of sites) assert.ok(!("importedSiteUnknown" in site), "a site's unknown setting was added");
+  } finally {
+    await sent300();
+  }
+});
+
+test("the dialog links to where a bundle came from only by http(s)", () => {
+  connected(defaultConfig());
+  const at = (source: Partial<Bundle["source"]>) => {
+    const b = bundle();
+    b.source = { ...b.source, ...source };
+    return renderToString(<ImportDialog bundle={b} onClose={() => {}} />);
+  };
+  assert.ok(at({}).includes('href="https://trunkrecorder.pro/directory/systems/sys_dcfd"'), "a directory's link stays");
+  for (const url of ["javascript:void(0)", " JavaScript:void(0)", "data:text/html,x", "vbscript:x"]) {
+    const html = at({ url });
+    assert.ok(!/href="\s*(javascript|data|vbscript):/i.test(html), `${url} linked: ${html}`);
+  }
+  const html = at({ url: undefined, directory: "javascript:void(0)//" });
+  assert.ok(!/href="\s*javascript:/i.test(html), `a directory of javascript: linked: ${html}`);
+});
