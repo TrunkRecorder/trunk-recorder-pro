@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A weak DCS code still reads.** A DCS word is Golay-coded; the detector read it through one wrong bit, now two,
+  so a fading carrier's code is still found (in a noise test, 78 of 112 codes read where 15 did before). Golay
+  corrects three, but then a steady 192.8 Hz CTCSS tone reads as a DCS code too. (PR #288 by devicenull.)
+
 - **Auto squelch, and hiss isn't saved.** A conventional channel opened on noise recorded hiss (a squelch opened by
   the band, or by a carrier too far off to hear), and two transmitters on one frequency a whistle: near DCA, 11 of
   14 airband calls at the default squelch, and raising it barely helped, since what opens an AM channel (its
