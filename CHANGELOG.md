@@ -37,6 +37,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   recorder on an Intel Core i5-7260U it made no measurable difference to CPU use. Other CPUs run the portable code as
   before; `TRUNK_PRO_SIMD=portable` chooses it on any CPU. See
   [Environment variables](docs/command-line.md#environment-variables).
+- **The P25, DMR and NXDN multi-symbol detector has an AVX2 copy too.** Chosen once per block, on the same CPUs and
+  with the same `TRUNK_PRO_SIMD=portable` as the loops above, and meant to give the same results, bit for bit (a test
+  and replays compare the two). On the AVX2 path, replaying P25 takes about 7 % fewer instructions and NXDN about 5 %
+  fewer. The portable detector does the same as before; the replays it runs in stay within 0.006 % of their
+  instructions.
 - **Fixed: DMR Tier III grants and channel announcements are taken only when they check.** A grant with absolute
   channel parameters and a C_BCAST channel announcement come as a multi-block message (MBC), whose last block was
   taken on its BPTC alone: one the BPTC corrected wrongly could send a call to the wrong frequency or teach a wrong
