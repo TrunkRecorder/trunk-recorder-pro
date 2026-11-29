@@ -704,7 +704,17 @@ impl C4fm {
                 syms.clear();
                 self.emit(&mut syms);
                 let lv = self.levels();
-                self.msd.as_mut().unwrap().push(iq, &syms, lv, out);
+                let m = self.msd.as_mut().unwrap();
+                // The detector's AVX2 copy is chosen here, once per block ([`super::msd`]).
+                #[cfg(target_arch = "x86_64")]
+                if simd::avx2() {
+                    // SAFETY: the CPU has AVX2 and FMA.
+                    unsafe { m.push_avx2(iq, &syms, lv, out) };
+                } else {
+                    m.push(iq, &syms, lv, out);
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                m.push(iq, &syms, lv, out);
                 self.msd_in = syms;
             }
         }

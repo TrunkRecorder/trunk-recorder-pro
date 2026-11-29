@@ -33,6 +33,9 @@
 //! #[inline(always)]
 //! fn work_portable(&mut self, x: &[f32]) { … }
 //! ```
+//!
+//! The multi-symbol detector (`msd.rs`) is the exception: one macro makes its
+//! two copies, since forcing its helpers inline made its portable code slower.
 
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
