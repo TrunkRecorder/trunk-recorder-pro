@@ -28,6 +28,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   store. Now it looks in the folders the format makes for a day (for each site when it names `{site}`). A format
   that puts talkgroups or the hour above the day has no one folder for it: those calls are still indexed as they're
   recorded, but not looked for at a start.
+- **Intel/AMD CPUs with AVX2 take AVX2 copies of a few hot loops, in the same download.** The Airspy's real-to-IQ
+  conversion, the channelizer's 8-bit (RTL-SDR) input, the CQPSK and C4FM receivers' filters and the HackRF's input
+  are also compiled for AVX2 and FMA, used on a CPU that has them (as rustfft already does for its FFTs). They're
+  meant to give the same results, bit for bit, and did in the tests and replays that compare the two. Measured CPU
+  time on a Ryzen 9 9950X: 18 % less for an Airspy's real-to-IQ conversion, 5–9 % less for replaying 8-bit P25
+  captures at 2.4 and 10 MS/s, and about 2 % less for six P25 channels from float I/Q at 10 MS/s. On an Airspy
+  recorder on an Intel Core i5-7260U it made no measurable difference to CPU use. Other CPUs run the portable code as
+  before; `TRUNK_PRO_SIMD=portable` chooses it on any CPU. See
+  [Environment variables](docs/command-line.md#environment-variables).
 
 ## [0.5.3] — 2026-11-28
 

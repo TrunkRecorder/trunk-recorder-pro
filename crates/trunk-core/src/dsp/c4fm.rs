@@ -26,6 +26,8 @@ use num_complex::Complex32;
 use super::filters;
 use super::levels;
 use super::msd::{Msd, Pulse};
+#[cfg(target_arch = "x86_64")]
+use super::simd;
 use super::{Receiver, Symbol};
 
 /// Symbols per second: P25 Phase 1 (C4FM, and CQPSK at the same rate), DMR
@@ -360,6 +362,23 @@ impl C4fm {
     /// unwrapping after measured another stretch than the one used, more so
     /// the longer it ran.
     fn block_phase(&mut self, b: u64) {
+        #[cfg(target_arch = "x86_64")]
+        if simd::avx2() {
+            // SAFETY: the CPU has AVX2 and FMA.
+            return unsafe { self.block_phase_avx2(b) };
+        }
+        self.block_phase_portable(b)
+    }
+
+    /// [`C4fm::block_phase`] compiled for AVX2 and FMA ([`simd`]).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    fn block_phase_avx2(&mut self, b: u64) {
+        self.block_phase_portable(b)
+    }
+
+    #[inline(always)]
+    fn block_phase_portable(&mut self, b: u64) {
         let end = (self.y_base + self.y.len() as u64) as f64;
         let step = self.sps / self.steps as f64;
         let first = self.phase.back().map_or(0, |&prev| ((prev - self.sps / 2.0) / step).ceil() as i64);
@@ -389,6 +408,8 @@ impl C4fm {
     }
 
     /// Phase at symbol s: linear between block centres (b + 0.5)·block.
+    /// (Inlined into both copies of [`C4fm::emit`], as it was into the one before them.)
+    #[inline(always)]
     fn phase_at(&self, s: u64) -> f64 {
         let x = s as f64 / self.opts.block as f64 - 0.5 - self.phase_base as f64;
         if x <= 0.0 {
@@ -402,6 +423,23 @@ impl C4fm {
     }
 
     fn emit(&mut self, out: &mut Vec<Symbol>) {
+        #[cfg(target_arch = "x86_64")]
+        if simd::avx2() {
+            // SAFETY: the CPU has AVX2 and FMA.
+            return unsafe { self.emit_avx2(out) };
+        }
+        self.emit_portable(out)
+    }
+
+    /// [`C4fm::emit`] compiled for AVX2 and FMA ([`simd`]).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    fn emit_avx2(&mut self, out: &mut Vec<Symbol>) {
+        self.emit_portable(out)
+    }
+
+    #[inline(always)]
+    fn emit_portable(&mut self, out: &mut Vec<Symbol>) {
         if self.phase.len() < 2 {
             return;
         }
@@ -423,6 +461,8 @@ impl C4fm {
         }
     }
 
+    /// (Inlined into both copies of [`C4fm::emit`], as it was into the one before them.)
+    #[inline(always)]
     fn slice(&mut self, v: f32, t: f64, lv: Level, out: &mut Vec<Symbol>) {
         let env = lv.env;
         // Symbols are sliced a couple of blocks after they arrive (200 ms at
@@ -506,6 +546,23 @@ impl C4fm {
     /// (from −0.0, unfused), so the result is exact — but eight outputs at
     /// a time, one per SIMD lane, instead of one long dependent chain.
     fn filter(&mut self) {
+        #[cfg(target_arch = "x86_64")]
+        if simd::avx2() {
+            // SAFETY: the CPU has AVX2 and FMA.
+            return unsafe { self.filter_avx2() };
+        }
+        self.filter_portable()
+    }
+
+    /// [`C4fm::filter`] compiled for AVX2 and FMA ([`simd`]).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    fn filter_avx2(&mut self) {
+        self.filter_portable()
+    }
+
+    #[inline(always)]
+    fn filter_portable(&mut self) {
         let Some(t) = &self.taps else { return };
         let (tl, x) = (t.len(), &self.fx);
         let mut j = self.fx_done;

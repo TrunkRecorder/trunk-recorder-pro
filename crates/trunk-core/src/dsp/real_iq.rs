@@ -16,6 +16,9 @@
 
 use num_complex::Complex32;
 
+#[cfg(target_arch = "x86_64")]
+use super::simd;
+
 /// Side taps each side of the centre (79 taps in all): flat to about 0.43 of
 /// the IQ rate either side, images 80 dB down.
 const SIDE: usize = 20;
@@ -83,6 +86,23 @@ impl RealToIq {
     /// Real samples (libairspy's INT16_REAL) in; IQ at half their rate onto
     /// `out`, SIDE samples behind (the filter's look-ahead).
     pub fn push(&mut self, x: &[i16], out: &mut Vec<Complex32>) {
+        #[cfg(target_arch = "x86_64")]
+        if simd::avx2() {
+            // SAFETY: the CPU has AVX2 and FMA.
+            return unsafe { self.push_avx2(x, out) };
+        }
+        self.push_portable(x, out)
+    }
+
+    /// [`RealToIq::push`] compiled for AVX2 and FMA ([`simd`]).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    fn push_avx2(&mut self, x: &[i16], out: &mut Vec<Complex32>) {
+        self.push_portable(x, out)
+    }
+
+    #[inline(always)]
+    fn push_portable(&mut self, x: &[i16], out: &mut Vec<Complex32>) {
         // The ADC's offset (it would sit at the band's edge): a slowly
         // followed mean, updated at fixed sample counts.
         let mut x = x;
@@ -103,6 +123,7 @@ impl RealToIq {
     }
 
     /// Samples into the even / odd lines, signed for the shift, less the DC.
+    #[inline(always)]
     fn take(&mut self, x: &[i16]) {
         let dc = self.dc;
         let mut x = x;
@@ -132,6 +153,7 @@ impl RealToIq {
 
     /// Every output whose taps are all in: y[k] = −(Σ gᵢ (e[k−i] + e[k+1+i]) + j·½·o[k]).
     /// (The minus: libairspy's sign, so phases match its output.)
+    #[inline(always)]
     fn run(&mut self, out: &mut Vec<Complex32>) {
         let n = self.e.len();
         if n < 2 * SIDE + 1 {
@@ -281,6 +303,17 @@ mod tests {
             let b = convert(&x, chunk);
             let n = a.len().min(b.len());
             assert!(n + 2 >= a.len() && a[..n] == b[..n], "chunks of {chunk}");
+        }
+    }
+
+    /// The AVX2 copy gives the portable code's output, bit for bit (past a DC
+    /// update, so that's covered too).
+    #[test]
+    fn same_on_both_paths() {
+        let x: Vec<i16> = tone(5.3e6, 20e6, 400_003).iter().zip(tone(2.1e6, 20e6, 400_003)).map(|(a, b)| a.wrapping_add(b / 3).wrapping_add(700)).collect();
+        for chunk in [1, 7777, 400_003] {
+            let Some((p, a)) = crate::dsp::simd::both(|| convert(&x, chunk)) else { return };
+            assert!(p.len() == a.len() && p.iter().zip(&a).all(|(p, a)| p.re.to_bits() == a.re.to_bits() && p.im.to_bits() == a.im.to_bits()), "chunks of {chunk}");
         }
     }
 }
