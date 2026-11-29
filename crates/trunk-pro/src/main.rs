@@ -1233,13 +1233,9 @@ fn serve(a: &Args) {
     log::info!("Cleaning up & Exiting...");
 }
 
-/// The address to listen on: `bind` (`--bind`, else `server.bind`) at `port`. An IPv4 address,
-/// or an IPv6 one with or without its brackets (`::`, `[::]`, `::1`).
-fn bind_addr(bind: &str, port: u16) -> Result<std::net::SocketAddr, std::net::AddrParseError> {
-    match bind.parse::<std::net::Ipv6Addr>() {
-        Ok(v6) => Ok(std::net::SocketAddr::new(v6.into(), port)),
-        Err(_) => format!("{bind}:{port}").parse(),
-    }
+/// The address to listen on: `bind` (`--bind`, else `server.bind`; [`Server::bind_ip`]) at `port`.
+fn bind_addr(bind: &str, port: u16) -> Result<std::net::SocketAddr, String> {
+    trunk_app::config::Server::bind_ip(bind).map(|ip| std::net::SocketAddr::new(ip, port)).ok_or_else(|| format!("{bind:?} isn't an IP address (127.0.0.1, 0.0.0.0, ::)"))
 }
 
 /// Is trunk-pro what answers on this port?
@@ -1280,14 +1276,14 @@ mod bind_tests {
     use super::bind_addr;
 
     /// An IPv6 address with or without its brackets; IPv4 as before. Nothing else (a host name, a
-    /// port written in), with the error as before.
+    /// port written in, a link-local zone the interfaces' ports couldn't keep).
     #[test]
     fn an_ipv6_address_with_or_without_brackets() {
-        for (bind, want) in [("127.0.0.1", "127.0.0.1:8080"), ("0.0.0.0", "0.0.0.0:8080"), ("::", "[::]:8080"), ("[::]", "[::]:8080"), ("::1", "[::1]:8080"), ("[::1]", "[::1]:8080"), ("fd00::5", "[fd00::5]:8080"), ("[fe80::1%2]", "[fe80::1%2]:8080")] {
+        for (bind, want) in [("127.0.0.1", "127.0.0.1:8080"), ("0.0.0.0", "0.0.0.0:8080"), ("::", "[::]:8080"), ("[::]", "[::]:8080"), (" :: ", "[::]:8080"), ("::1", "[::1]:8080"), ("[::1]", "[::1]:8080"), ("fd00::5", "[fd00::5]:8080")] {
             assert_eq!(bind_addr(bind, 8080).map(|a| a.to_string()), Ok(want.to_string()), "{bind}");
         }
-        for bind in ["", "localhost", "0.0.0.0:80", "[127.0.0.1]", "[::1", "::1]", "fe80::1%2"] {
-            assert_eq!(bind_addr(bind, 8080).map_err(|e| e.to_string()), Err("invalid socket address syntax".to_string()), "{bind}");
+        for bind in ["", "localhost", "0.0.0.0:80", "[127.0.0.1]", "[::1", "::1]", "[::]:80", "fe80::1%2", "[fe80::1%2]"] {
+            assert!(bind_addr(bind, 8080).is_err(), "{bind}");
         }
     }
 }

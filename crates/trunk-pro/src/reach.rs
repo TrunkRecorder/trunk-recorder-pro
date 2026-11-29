@@ -46,9 +46,9 @@ pub struct Bind {
 
 impl Bind {
     pub fn of(address: &str) -> Bind {
-        let listen = match address.trim().parse::<IpAddr>() {
-            Ok(ip) if ip.is_loopback() => Listen::ThisComputer,
-            Ok(ip) if ip.is_unspecified() => Listen::Every,
+        let listen = match Server::bind_ip(address) {
+            Some(ip) if ip.is_loopback() => Listen::ThisComputer,
+            Some(ip) if ip.is_unspecified() => Listen::Every,
             // ("localhost", as a name.)
             _ if address.trim().eq_ignore_ascii_case("localhost") => Listen::ThisComputer,
             _ => Listen::One,
@@ -340,7 +340,7 @@ mod tests {
 
     #[test]
     fn binds_say_who_connects() {
-        assert_eq!(["127.0.0.1", "::1", "localhost", "0.0.0.0", "::", "192.168.1.100"].map(|a| Bind::of(a).listen), [Listen::ThisComputer, Listen::ThisComputer, Listen::ThisComputer, Listen::Every, Listen::Every, Listen::One]);
+        assert_eq!(["127.0.0.1", "::1", "[::1]", "localhost", "0.0.0.0", "::", "[::]", "192.168.1.100"].map(|a| Bind::of(a).listen), [Listen::ThisComputer, Listen::ThisComputer, Listen::ThisComputer, Listen::ThisComputer, Listen::Every, Listen::Every, Listen::Every, Listen::One]);
         assert!(tailnet(ip("100.64.0.1")) && tailnet(ip("100.127.255.255")) && !tailnet(ip("100.128.0.1")) && !tailnet(ip("100.63.0.1")));
         assert!(tailnet(ip("fd7a:115c:a1e0::1")) && !tailnet(ip("fd7a:115c:a1e1::1")));
     }
