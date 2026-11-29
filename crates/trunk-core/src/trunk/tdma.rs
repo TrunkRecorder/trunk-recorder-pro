@@ -488,8 +488,10 @@ impl TdmaTracker {
         // The slot's next non-SACCH burst after this one: the superframe's
         // first after a SACCH, else the one after this FACCH's.
         let next = if sacch { 0 } else { (p.sf_slot >> 1) + 1 };
+        // A protected PDU's contents are encrypted (BBAD-A §4.3): none is read
+        // (nor messages() from it). Its header is clear: the opcode and offset.
         match pdu.opcode {
-            MAC_PTT => {
+            MAC_PTT if !pdu.protected => {
                 let ptt = parse_mac_ptt(&pdu.bytes);
                 let es = EncryptionSync { algid: ptt.algid, keyid: ptt.keyid, mi: ptt.mi };
                 // A SACCH may repeat the transmission's MAC_PTT ("transitional
@@ -510,7 +512,7 @@ impl TdmaTracker {
                 }
                 s.first4v = pdu.first_4v(next).or(s.first4v);
             }
-            MAC_END_PTT => {
+            MAC_END_PTT if !pdu.protected => {
                 // Sent unscrambled with the color code (BBAC §8.4.8): a
                 // co-channel system's isn't this one's (BBAC-1 §7.3.3.1).
                 let end = parse_mac_end_ptt(&pdu.bytes);
@@ -782,6 +784,73 @@ mod tests {
         assert_eq!(ended(&outs(&mut t, &[(tx.mac_packet(0, BURST_FACCH_U, &end(SEED.0 as u16), None), 0.4)])), 1);
         assert!(!t.slots[0].active);
         assert_eq!(ended(&outs(&mut t, &[(tx.mac_packet(0, BURST_FACCH_U, &end(SEED.0 as u16), None), 0.5)])), 0, "repeated: nothing more");
+    }
+
+    /// A protected MAC PDU (BBAD-A §4.3) is discarded: its contents,
+    /// encrypted, start, name and tell nothing. The same in the clear do.
+    #[test]
+    fn a_protected_mac_pdu_is_discarded() {
+        let tx = tx(None, 1);
+        let noise: Vec<u8> = (0..17).map(|i| (i * 73 + 29) as u8).collect();
+        let vcu = [0x01, 0x80, 0x08, 0x9f, 0x12, 0x34, 0x56];
+        let heard = |p: u8| {
+            let mut t = tracker();
+            let ptt = [&[MAC_PTT << 5 | 1 << 2 | p][..], &noise].concat();
+            let active = [&[MAC_ACTIVE << 5 | 7 << 2 | p][..], &vcu].concat();
+            let o = outs(&mut t, &[(tx.mac_packet(11, BURST_SACCH_S, &ptt, Some(0)), 0.0), (tx.mac_packet(11, BURST_SACCH_S, &active, Some(1)), 0.1)]);
+            (o, t.slots[0].active, t.slots[0].talker, t.slots[0].first4v)
+        };
+        let (o, active, talker, first4v) = heard(0);
+        assert!(active && talker.is_some() && first4v.is_some());
+        assert!(o.iter().any(|o| matches!(o, TrackerOut::Cipher(_))) && o.iter().any(|o| matches!(o, TrackerOut::Info { .. })));
+        let (o, active, talker, first4v) = heard(1);
+        assert!(o.is_empty(), "{o:?}");
+        assert_eq!((active, talker, first4v), (false, None, Some(1)), "the header's offset is clear");
+    }
+
+    /// A protected MAC_END_PTT's color code can't be read: it ends nothing.
+    /// Hangtime's opcode is in the clear header: it still ends the transmission.
+    #[test]
+    fn a_protected_end_ptt_ends_nothing_and_hangtime_still_ends() {
+        let tx = tx(None, 1);
+        let cc = SEED.0 as u16;
+        let end = [&[MAC_END_PTT << 5 | 7 << 2 | 1, (cc >> 8) as u8, cc as u8][..], &[0; 14]].concat();
+        let mut t = tracker();
+        outs(&mut t, &tx.packets());
+        let o = outs(&mut t, &[(tx.mac_packet(0, BURST_FACCH_U, &end, None), 0.4)]);
+        assert!(t.slots[0].active && !o.iter().any(|o| matches!(o, TrackerOut::Ended)));
+        let o = outs(&mut t, &[(tx.mac_packet(0, BURST_FACCH_S, &[MAC_HANGTIME << 5 | 7 << 2 | 1], Some(0)), 0.5)]);
+        assert!(!t.slots[0].active && o.iter().any(|o| matches!(o, TrackerOut::Ended)));
+    }
+
+    /// A protected Network Status Broadcast doesn't seed the scrambling.
+    #[test]
+    fn a_protected_network_status_names_nothing() {
+        let (w, sy, cc) = (SEED.2, SEED.1, SEED.0);
+        let nsb = [0x7b, 0x01, (w >> 12) as u8, (w >> 4) as u8, ((w & 0xf) << 4 | sy >> 8) as u8, sy as u8, 0x10, 0x01, 0x70, (cc >> 8) as u8, cc as u8];
+        let tx = tx(None, 1);
+        let heard = |p: u8| {
+            let mut t = TdmaTracker::new(1, None);
+            let mut pk = vec![(tx.mac_packet(0, BURST_FACCH_U, &[&[MAC_ACTIVE << 5 | 7 << 2 | p][..], &nsb].concat(), None), 0.0)];
+            pk.extend(tx.packets());
+            outs(&mut t, &pk).into_iter().filter(|o| matches!(o, TrackerOut::Audio(..))).count()
+        };
+        assert_eq!((heard(0), heard(1)), (18, 0));
+    }
+
+    /// An encrypted transmission after a protected MAC_PTT: its cipher is
+    /// the ESS's, not one read from the PTT's encrypted contents.
+    #[test]
+    fn a_protected_mac_ptt_leaves_the_cipher_to_the_ess() {
+        let t = tx(Some((es(ALGID_AES_256, 0x370E), vec![1; 32])), 3);
+        let noise: Vec<u8> = (0..17).map(|i| (i * 73 + 29) as u8).collect();
+        let ptt = [&[MAC_PTT << 5 | 1 << 2 | 1][..], &noise].concat();
+        let mut p = vec![(t.mac_packet(11, BURST_SACCH_S, &ptt, Some(0)), 0.0)];
+        p.extend(t.packets().into_iter().map(|(q, at)| (q, at + 0.01)));
+        let h = hear(&p, Some(keyring(ALGID_AES_256, 0x370E, &[1; 32])));
+        assert_eq!(h.cipher, [CipherId { algid: ALGID_AES_256, keyid: 0x370E }]);
+        assert_eq!((h.decrypted, h.voice.len()), (1, t.voice.len()));
+        assert!(h.voice.iter().zip(&t.voice).all(|((b, e), v)| !e && b == v));
     }
 
     /// The voice channel's own Network Status Broadcast (BBAC Figure 8-47,
