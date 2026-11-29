@@ -153,7 +153,7 @@ pub enum SlotEvent {
     Lc { lc: Lc, from: LcFrom },
     /// A CSBK, or an MBC header's first block (the rest follow as continuations).
     Csbk { csbk: Csbk, mbc: bool },
-    /// An MBC continuation block's 12 bytes (no CRC of its own).
+    /// An MBC continuation block's 12 bytes (BPTC only: the last block's CRC covers them all).
     MbcContinuation([u8; 12]),
     /// BPTC- and CRC8-checked carrier-wide short link control (36 packed bits).
     Slco([u8; 5]),
