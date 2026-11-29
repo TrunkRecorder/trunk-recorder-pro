@@ -33,6 +33,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   taken on its BPTC alone: one the BPTC corrected wrongly could send a call to the wrong frequency or teach a wrong
   channel, and a header could be paired with another message's block. Now the last block's CRC (ETSI TS 102 361-1
   §7.4) must pass and none of the blocks may be lost (a keyed system, whose CRCs never check, is as before).
+- **Fixed: P25 Phase 2 protected MAC messages aren't read.** A voice channel's MAC PDU with its protected bit set
+  (its contents encrypted, TIA-102.BBAD-A §4.3) was read as if clear: one could start a transmission with a
+  made-up cipher, talker and talkgroup, or name talkers, aliases and positions nobody sent. Now its contents are
+  discarded, as a protected TSBK's already were; its clear header still counts (hangtime still ends a call).
 
 ## [0.5.3] — 2026-11-28
 

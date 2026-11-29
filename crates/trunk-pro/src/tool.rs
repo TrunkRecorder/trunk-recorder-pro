@@ -489,8 +489,8 @@ fn run_p2(a: &Args) {
                 match decode_acch(&x, None, kind == BURST_FACCH_S || kind == BURST_FACCH_U) {
                     Some(pdu) => {
                         macs += 1;
-                        let _ = write!(line, ",\"mac\":{{\"op\":{},\"offset\":{},\"hex\":\"{}\"}}", pdu.opcode, pdu.offset, hex(&pdu.bytes));
-                        if pdu.opcode == MAC_PTT {
+                        let _ = write!(line, ",\"mac\":{{\"op\":{},\"offset\":{},\"protected\":{},\"hex\":\"{}\"}}", pdu.opcode, pdu.offset, pdu.protected, hex(&pdu.bytes));
+                        if pdu.opcode == MAC_PTT && !pdu.protected {
                             let m = parse_mac_ptt(&pdu.bytes);
                             let _ = write!(line, ",\"ptt\":{{\"algid\":{},\"keyid\":{},\"mi\":\"{}\",\"src\":{},\"tg\":{}}}", m.algid, m.keyid, hex(&m.mi), m.source, m.group);
                         }
