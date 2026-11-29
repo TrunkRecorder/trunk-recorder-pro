@@ -38,7 +38,7 @@ Other things that stop it at start, each with its message:
 |---|---|
 | `--log-level x: trace, debug, info, warning, error or fatal` | Use one of those |
 | `--port x: a port number, 1–65535` | A number in that range |
-| `bind address: …` | `--bind` or `server.bind` must be an IP address (`127.0.0.1`, `0.0.0.0`), not a host name |
+| `bind address: …` | `--bind` or `server.bind` must be an IP address (`127.0.0.1`, `0.0.0.0`, `::`), not a host name |
 | `--ui <folder>: no index.html there` | Point `--ui` at a folder with an `index.html` |
 | `Interface <id>: can't serve it on port <n>: …` | Another program has the port (or it's below 1024): pick another on the Interfaces page |
 

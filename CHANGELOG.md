@@ -46,6 +46,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   (its contents encrypted, TIA-102.BBAD-A §4.3) was read as if clear: one could start a transmission with a
   made-up cipher, talker and talkgroup, or name talkers, aliases and positions nobody sent. Now its contents are
   discarded, as a protected TSBK's already were; its clear header still counts (hangtime still ends a call).
+- **Fixed: the interface listens on IPv6 with `--bind ::`.** An IPv6 address without brackets (`::`, `::1`), as
+  `--bind` or `server.bind`, stopped the recorder at start ("bind address: invalid socket address syntax"); only
+  `[::]` was taken. Now both are: `::` is every address (IPv4's too where the system lets an IPv6 socket take IPv4,
+  as Linux and macOS do by default), `::1` this computer.
 
 ## [0.5.3] — 2026-11-28
 
