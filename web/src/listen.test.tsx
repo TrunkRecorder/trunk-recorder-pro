@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, newSystem } from "./config.ts";
 import { snapshot, transport } from "./controller.ts";
-import { ListenPage, Talkgroups } from "./dash/Listen.tsx";
+import { callMatches, ListenPage, Talkgroups } from "./dash/Listen.tsx";
 import { avoid, readSelection, setAll, setFeed, setTalkgroupsOn, wanted } from "./listen.ts";
 import type { CallEntry, EngineStatus, FromRecorder, SiteIdentity, SiteStatus } from "./protocol.ts";
 import { readTalkgroupFile } from "./talkgroups.ts";
@@ -110,4 +110,28 @@ test("Listen: a data call is listed for what was decoded from it, as it comes", 
   const fire = { ...call("dcfd", 100, "Fire Dispatch", 10), products: [{ transmission_id: "t", by: "whisper", time: 1, kind: "transcript", data: { text: "Engine 4 on scene" } }] } as CallEntry;
   concluded(fire);
   assert.match(showing(), /Fire Dispatch .*Text Engine 4 on scene/);
+});
+
+test("Listen: the calls filter finds a call by a radio that talked on it, its ID as shown or its name (#180)", () => {
+  const s = { config: null, units: {}, mdcUnits: { dcfd: { 7187: true as const } }, unitNames: { dcfd: [{ unit: "4242", name: "Engine 5" }] } };
+  const c = call("dcfd", 100, "Fire Dispatch");
+  const src = (id: number, tag = "", ota = "") => ({ src: id, time: 0, pos: 0, emergency: 0, signal_system: "", tag, tag_ota: ota });
+  c.record = { ...c.record, srcList: [src(0), src(1013), src(4242), src(7187), src(55, "MEDIC 9"), src(66, "", "LADDER 2")] };
+  const finds = (f: string) => callMatches(s, c, f);
+  assert.ok(finds("1013"), "a radio's decimal ID, any radio on the call, not only the first");
+  assert.ok(finds("engine 5"), "a radio named in the system's unit names");
+  assert.ok(finds("1c13") && finds("0x1c13"), "an MDC1200 radio by the hex it's shown in");
+  assert.ok(finds("medic"), "a talker alias heard on the call");
+  assert.ok(finds("ladder"), "a talker alias heard over the air only (tag_ota)");
+  assert.ok(finds("fire") && finds("100"), "the talkgroup, as before");
+  assert.ok(!finds("9999") && !finds("truck"), "nothing else");
+  // The same radio numbers on another system: that system's names and ID format, not dcfd's.
+  const other = { ...c, path: "other/100-1", record: { ...c.record, short_name: "other" } };
+  assert.ok(callMatches(s, other, "4242") && !callMatches(s, other, "engine 5"), "dcfd's name for 4242 isn't another system's");
+  assert.ok(callMatches(s, other, "7187") && !callMatches(s, other, "1c13"), "an MDC1200 radio of dcfd's is in decimal elsewhere");
+  const tac = call("dcfd", 3, "Tac");
+  tac.record = { ...tac.record, srcList: [src(0)] };
+  assert.ok(!callMatches(s, tac, "0"), "a talker not known (0) isn't a radio");
+  // The box says so.
+  assert.match(renderToString(<ListenPage />), /placeholder="Filter talkgroup, radio or text…"/);
 });

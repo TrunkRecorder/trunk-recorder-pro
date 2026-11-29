@@ -110,6 +110,20 @@ function unitOf(s: ListenState, c: CallEntry): string {
   return aliasOf(s, systemOf(c), u.src, u.tag || u.tag_ota) ?? unitIdOf(s, systemOf(c), u.src);
 }
 
+/**
+ * Whether the calls list's filter `f` (trimmed, lower case) finds call `c`: by its talkgroup (number or name),
+ * or what was decoded from it.
+ */
+export function callMatches(_s: Pick<AppState, "config" | "units" | "mdcUnits" | "unitNames">, c: CallEntry, f: string): boolean {
+  const r = c.record;
+  return (
+    String(r.talkgroup).includes(f) ||
+    labelOf(c).toLowerCase().includes(f) ||
+    (r.talkgroup_description ?? "").toLowerCase().includes(f) ||
+    productsText(c).toLowerCase().includes(f)
+  );
+}
+
 function Led({ color, blink }: { color: string; blink?: boolean }) {
   return <span className={`led${blink ? " blink" : ""}`} style={{ background: color, color }} aria-hidden="true" />;
 }
@@ -302,7 +316,7 @@ function CallList({ s }: { s: ListenState }) {
         // (A data call has no audio: listed for what was decoded from it.)
         (playable(c) || !!c.products?.length) &&
         (!onlySelected || selected(l.sel, c)) &&
-        (!f || String(c.record.talkgroup).includes(f) || labelOf(c).toLowerCase().includes(f) || (c.record.talkgroup_description ?? "").toLowerCase().includes(f) || productsText(c).toLowerCase().includes(f)),
+        (!f || callMatches(s, c, f)),
     );
   }, [l.calls, l.sel, onlySelected, filter]);
   const oldest = l.calls.at(-1)?.record.start_time_ms;
