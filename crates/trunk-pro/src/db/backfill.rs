@@ -42,21 +42,39 @@ pub struct Stats {
     pub aborted: bool,
 }
 
-/// The day folders of the last two days for every system's short name, every
-/// name its sites were recorded under before, and every conventional system.
+/// The day folders of the last two days for every system and conventional
+/// system. In the default layout: its short name, and every name its sites
+/// were recorded under before. With a file name format (the config's or the
+/// system's own): the folders the format makes for a day, for each of its
+/// sites when the format names the site. A format that keeps a day's calls
+/// in no one folder (talkgroups above the day) has none: those calls are
+/// indexed as they're recorded, but not looked for here.
 pub fn recent_folders(cfg: &Config, now_s: i64) -> Vec<PathBuf> {
     let dir = Path::new(&cfg.recording.capture_dir);
-    let mut names: Vec<String> = cfg
+    let format = |o: &trunk_app::config::RecordingOverride| cfg.recording.with(o).filename_format;
+    // (Each system: its format, its short name, the names it was recorded under before, its sites.)
+    let mut systems: Vec<(String, String, Vec<String>, Vec<String>)> = cfg
         .systems
         .iter()
-        .flat_map(|s| std::iter::once(s.short_name.clone()).chain(trunk_app::migrate::old_names(s)))
+        .map(|s| (format(&s.recording), s.short_name.clone(), trunk_app::migrate::old_names(s), s.sites.iter().map(|x| s.site_name(x).to_string()).collect()))
         .collect();
-    names.extend(cfg.conventional.iter().map(|v| v.short_name.clone()));
+    systems.extend(cfg.conventional.iter().map(|v| (format(&v.recording), v.short_name.clone(), Vec::new(), Vec::new())));
     let mut folders = BTreeSet::new();
     for t in [now_s, now_s - 86_400] {
         let offset = crate::runtime::local_offset(t);
-        for n in &names {
-            folders.insert(dir.join(trunk_app::filename::default_path(n, "", t, offset)));
+        for (format, short_name, old, sites) in &systems {
+            if format.trim().is_empty() {
+                for n in std::iter::once(short_name).chain(old) {
+                    folders.insert(dir.join(trunk_app::filename::default_path(n, "", t, offset)));
+                }
+                continue;
+            }
+            let sites: Vec<&str> = if format.contains("{site}") && !sites.is_empty() { sites.iter().map(String::as_str).collect() } else { vec![""] };
+            for site in sites {
+                if let Some(d) = trunk_app::filename::day_folder(format, short_name, site, t, offset) {
+                    folders.insert(dir.join(d));
+                }
+            }
         }
     }
     folders.into_iter().collect()
@@ -548,6 +566,42 @@ mod tests {
         }
         let unique: BTreeSet<_> = folders.iter().collect();
         assert_eq!(unique.len(), folders.len());
+    }
+
+    #[test]
+    fn recent_folders_follow_each_systems_file_name_format() {
+        let cfg = Config::from_json(
+            r#"{
+                "recording": { "captureDir": "/rec", "filenameFormat": "all/{short_name}/{time:%Y}/{time:%m}/{time:%d}/{talkgroup}" },
+                "systems": [
+                    { "shortName": "Redding", "recording": { "filenameFormat": "redding/{time:%Y}/{time:%m}/{time:%d}/{talkgroup}-{talkgroup_alpha_tag}/{time:%H%M%S}" } },
+                    { "shortName": "CRIS", "recording": { "filenameFormat": "cris/{short_name}/{site}/{time:%F}/{talkgroup}" },
+                      "sites": [{ "name": "Hatchet" }, { "name": "Sugarloaf" }] },
+                    { "shortName": "PGE", "recording": { "filenameFormat": "pge/{talkgroup}/{time:%F}/{epoch}" } }
+                ],
+                "conventional": [{ "shortName": "CHP_700" }]
+            }"#,
+        )
+        .unwrap();
+        let now = 1_795_900_200; // 2026-11-28 21:10 UTC
+        // (The local date, from the default layout's unpadded `<y>/<m>/<d>`.)
+        let day = |t: i64| {
+            let p: Vec<u32> = trunk_app::filename::default_path("", "", t, crate::runtime::local_offset(t)).split('/').filter(|x| !x.is_empty()).map(|x| x.parse().unwrap()).collect();
+            (p[0], p[1], p[2])
+        };
+        let mut want = Vec::new();
+        for t in [now, now - 86_400] {
+            let (y, m, d) = day(t);
+            want.push(format!("/rec/redding/{y}/{m:02}/{d:02}"));
+            for site in ["Hatchet", "Sugarloaf"] {
+                want.push(format!("/rec/cris/CRIS/{site}/{y}-{m:02}-{d:02}"));
+            }
+            want.push(format!("/rec/all/CHP_700/{y}/{m:02}/{d:02}"));
+        }
+        want.sort();
+        want.dedup();
+        let got: Vec<String> = recent_folders(&cfg, now).iter().map(|p| p.display().to_string()).collect();
+        assert_eq!(got, want, "PGE keeps talkgroups above the day: no folder");
     }
 
     #[test]
