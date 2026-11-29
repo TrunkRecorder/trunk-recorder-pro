@@ -15,8 +15,9 @@
 //!          134.4 Hz turn-off and 136.5, aren't confused.
 //!   DCS:   134.4 baud NRZ ([`crate::dsp::nrz`]), DC removed, summed over each bit by NPHASE
 //!          slicers on staggered bit clocks; a slicer's last 23 bits within
-//!          three bits of a code's 23-bit Golay word (all the code corrects),
-//!          and the same code again 23 bits later, is a frame of that code.
+//!          two bits of a code's 23-bit Golay word, and the same code again
+//!          23 bits later, is a frame of that code. (Golay corrects three,
+//!          but then a steady CTCSS tone, 192.8 Hz, reads as a DCS code.)
 //! ```
 //!
 //! DCS words repeat continuously, so a word read from the wrong starting bit
@@ -264,10 +265,14 @@ fn rotations(p: u32) -> impl Iterator<Item = u32> {
     (0..23).map(move |r| (p << r | p >> (23 - r)) & 0x7f_ffff)
 }
 
+/// The most wrong bits a DCS word is read through.
+const DCS_FIX_BITS: u32 = 2;
+
 struct DcsTable {
     /// Every code word → index (code × 2 + inverted).
     lookup: HashMap<u32, u16>,
-    /// Syndrome → the errors (≤ 3 bits) that make it: the code is perfect, so one each.
+    /// Syndrome → the errors (≤ DCS_FIX_BITS) that make it, or u32::MAX:
+    /// more wrong than that (the code is perfect: one pattern ≤ 3 bits each).
     fix: Vec<u32>,
     /// Each index's class: the lowest index whose word is a rotation of its own.
     class: Vec<u16>,
@@ -278,13 +283,23 @@ fn dcs_table() -> &'static DcsTable {
     T.get_or_init(|| {
         let words: Vec<u32> = (0..2 * DCS.len()).map(|i| dcs_pattern(DCS[i / 2], i % 2 == 1)).collect();
         let lookup = words.iter().enumerate().map(|(i, &w)| (w, i as u16)).collect();
-        let mut fix = vec![0; 1 << 11];
-        for e in (0..1u32 << 23).filter(|e| e.count_ones() <= 3) {
+        let mut fix = vec![u32::MAX; 1 << 11];
+        let ones = (0..23).map(|b| 1u32 << b);
+        let twos = (0..23).flat_map(|a| (0..a).map(move |b| 1u32 << a | 1 << b));
+        for e in std::iter::once(0).chain(ones).chain(twos).filter(|e| e.count_ones() <= DCS_FIX_BITS) {
             fix[golay_syndrome(e)] = e;
         }
         let class = words.iter().map(|&w| words.iter().position(|&v| rotations(w).any(|r| r == v)).unwrap() as u16).collect();
         DcsTable { lookup, fix, class }
     })
+}
+
+impl DcsTable {
+    /// The index of the code `w` reads as, if any.
+    fn decode(&self, w: u32) -> Option<u16> {
+        let e = self.fix[golay_syndrome(w)];
+        if e == u32::MAX { None } else { self.lookup.get(&(w ^ e)).copied() }
+    }
 }
 
 /// The DCS codes that are the same signal as `code` (itself included).
@@ -399,7 +414,7 @@ impl ToneDetector {
             s.reg = (s.reg << 1 | b as u32) & 0x7f_ffff;
             s.bits += 1;
             let at = (s.bits % 23) as usize;
-            let hit = if s.bits >= 23 { table.lookup.get(&(s.reg ^ table.fix[golay_syndrome(s.reg)])).copied() } else { None };
+            let hit = if s.bits >= 23 { table.decode(s.reg) } else { None };
             let again = hit.is_some_and(|i| s.seen[at] == i + 1);
             s.seen[at] = hit.map_or(0, |i| i + 1);
             if let Some(i) = hit.filter(|_| again) {
@@ -565,30 +580,42 @@ pub(crate) mod tests {
         }
     }
 
-    /// Golay corrects 3 errors a word: up to 3 bits wrong in every frame still reads.
+    /// Up to 2 bits wrong in every frame still reads; 3 or 4 wrong reads as nothing.
     #[test]
-    fn dcs_through_three_bit_errors() {
+    fn dcs_through_two_bit_errors() {
         let t = dcs_table();
-        let decode = |w: u32| t.lookup.get(&(w ^ t.fix[golay_syndrome(w)])).copied();
         for (code, inv) in [(23, false), (754, true)] {
             let (w, i) = (dcs_pattern(code, inv), 2 * DCS.iter().position(|&c| c == code).unwrap() as u16 + inv as u16);
             for e in (0..1u32 << 23).filter(|e| e.count_ones() <= 4) {
-                // 4 wrong is past it: never read as the code sent.
-                assert_eq!(decode(w ^ e) == Some(i), e.count_ones() <= 3, "D{code:03} ^ {e:06x}");
+                assert_eq!(t.decode(w ^ e), (e.count_ones() <= 2).then_some(i), "D{code:03} ^ {e:06x}");
             }
         }
-        // On the air: a different 3 bits wrong in each repeat of D411N.
+        // On the air: a different 2 bits wrong in each repeat of D411N.
         let (rate, p) = (39_062.5, dcs_pattern(411, false));
         let dev: Vec<f64> = (0..rate as usize)
             .map(|i| {
                 let k = (i as f64 * 134.4 / rate) as u32;
                 let (frame, bit) = (k / 23, k % 23);
-                let wrong = [frame % 23, (frame * 7 + 3) % 23, (frame * 11 + 9) % 23].contains(&bit);
+                let wrong = [frame % 23, (frame * 7 + 3) % 23].contains(&bit);
                 if (p >> (22 - bit) & 1 == 1) != wrong { 700.0 } else { -700.0 }
             })
             .collect();
         let h = heard(&over_fm(&dev, 0.02, 3));
         assert!(h.is_some_and(|h| dcs_aliases(411, false).contains(&h.tone)), "{h:?}");
+    }
+
+    /// A steady CTCSS tone is no DCS code: 192.8 Hz read as one at three bits corrected.
+    #[test]
+    fn no_dcs_frames_from_a_ctcss_tone() {
+        let rate = 39_062.5;
+        for &t in &CTCSS {
+            for (dev, sd) in [(300.0, 0.02), (700.0, 0.02), (700.0, 0.3)] {
+                let tone: Vec<f64> = (0..(rate * 4.0) as usize).map(|i| dev * (2.0 * PI * t as f64 / 10.0 * i as f64 / rate).sin()).collect();
+                let mut d = ToneDetector::default();
+                d.push(&over_fm(&tone, sd, t as u32));
+                assert_eq!(d.frames.iter().map(|f| f.0).sum::<u32>(), 0, "{t} at {dev} Hz, noise {sd}");
+            }
+        }
     }
 
     #[test]
