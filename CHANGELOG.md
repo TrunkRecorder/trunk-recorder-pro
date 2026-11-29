@@ -28,6 +28,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   store. Now it looks in the folders the format makes for a day (for each site when it names `{site}`). A format
   that puts talkgroups or the hour above the day has no one folder for it: those calls are still indexed as they're
   recorded, but not looked for at a start.
+- **Fixed: P25 Phase 2 protected MAC messages aren't read.** A voice channel's MAC PDU with its protected bit set
+  (its contents encrypted, TIA-102.BBAD-A §4.3) was read as if clear: one could start a transmission with a
+  made-up cipher, talker and talkgroup, or name talkers, aliases and positions nobody sent. Now its contents are
+  discarded, as a protected TSBK's already were; its clear header still counts (hangtime still ends a call).
 
 ## [0.5.3] — 2026-11-28
 
