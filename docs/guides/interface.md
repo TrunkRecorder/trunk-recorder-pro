@@ -49,6 +49,10 @@ Across the top are:
   says why (for example "Add a source: a dongle or a capture file.").
 - **Restart** (only while recording, and only when a change needs it): stops and starts again
   with the settings as they are now. **Restart to apply** is in the **To do** list too.
+  **Undo changes** beside it puts back what a recording reads only at Start (its sources,
+  systems, conventional channels and recording settings) as this one started with them, so no
+  restart is needed. Changes that apply while recording stay: plugin settings, sharing, a
+  source's name, and the rest of the config.
 - **Sign in** (or who you are signed in as), when signing in is on.
 - **Quit** (see [Quitting](#quitting)).
 

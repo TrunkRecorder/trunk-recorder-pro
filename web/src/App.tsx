@@ -211,7 +211,7 @@ export function App() {
               <>
                 {s.restartNeeded && (
                   <>
-                    <button className="btn ghost" onClick={undoRestartChanges} title="Put the settings back as they were before the change that needs a restart">
+                    <button className="btn ghost" onClick={undoRestartChanges} title="Put back what needs a restart as the recording started with it; other changes stay">
                       Undo changes
                     </button>
                     <button className="btn ghost" onClick={start} title="Stop and start again, with the settings as they are now">

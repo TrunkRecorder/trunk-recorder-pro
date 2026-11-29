@@ -2772,6 +2772,8 @@ export type ToRecorder =
   | { type: "setUnitName"; system: string; unit: number; name: string }
   /** One talkgroup of system `system`'s: only the cells `edit` sets change (a row added when it has none). Everyone gets it back as a `talkgroupEdited` message. */
   | { type: "setTalkgroup"; system: string; talkgroup: number; edit: TalkgroupEdit }
+  /** While recording: put back what waits for the next Start as the recording started with it, keeping every other edit. Answered with the config, as any edit's. */
+  | { type: "undoRestart" }
   | { type: "start" }
   | { type: "stop" }
   | { type: "devices" }
