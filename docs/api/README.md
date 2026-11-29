@@ -392,7 +392,11 @@ because the browser's sign-in cookie doesn't count for another site's page.
 On a recorder bound to localhost, the `Host` header must also be a localhost
 name. This blocks DNS rebinding, where another site points its name at
 127.0.0.1. A reverse proxy that passes its own `Host` therefore needs its
-origin listed (e.g. `"https://radio.example.com"`).
+origin listed (e.g. `"https://radio.example.com"`), or its name in
+`server.hostname`. Bound to every address (`server.bind` `"0.0.0.0"`, the
+Docker image), the `Host` must be an address, a name with no dot, or a name in
+a local network's domain (`.local`, `.home.arpa`, `.internal`, `.lan`,
+`.localdomain`); any other name, such as one in a public domain, the same way.
 
 ## Signing in
 

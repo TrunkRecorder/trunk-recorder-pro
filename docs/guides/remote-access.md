@@ -79,6 +79,11 @@ can't drive the recorder behind your back:
   loopback address) is refused with `Refused a request for <host>: this server only answers to
   localhost …`. This blocks DNS rebinding. The name in `server.hostname`, and the host of any
   `server.allowedOrigins` entry, are answered too.
+- While bound to every address (`0.0.0.0`, as the Docker image is), a request under a name of
+  another site's is refused the same way: answered are addresses, names with no dot, names in a
+  local network's domain (`.local`, `.home.arpa`, `.internal`, `.lan`, `.localdomain`), the name in
+  `server.hostname` and the hosts of `server.allowedOrigins`. Reached by a name in a public domain
+  (`radio.example.com`)? Put it in `server.hostname`.
 
 To allow a page, add its origin to **Pages served elsewhere** on the Interfaces page
 (`server.allowedOrigins`), one per line, as the browser sends it

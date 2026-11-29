@@ -283,9 +283,8 @@ async fn admitted(ctx: &Arc<Ctx>, loopback: bool, door: Door, mut req: Request, 
         let cfg = ctx.config.lock().unwrap();
         (cfg.server.allowed_origins.clone(), cfg.server.auth.clone(), cfg.server.host())
     };
-    // (Bound to localhost, `server.hostname` is a name it answers to as well: a proxy in front, `tailscale serve`.)
-    let named = hostname.is_some_and(|n| host.as_deref().is_some_and(|h| host_name(h) == n));
-    match admit(loopback && !named, host.as_deref(), origin.as_deref(), &allowed) {
+    // (`server.hostname` is a name it answers to as well: a proxy in front, `tailscale serve`.)
+    match admit_as(loopback, hostname.as_deref(), host.as_deref(), origin.as_deref(), &allowed) {
         Ok(cors) => {
             // Cookies don't keep to a port: without this, a listen interface's page on :8081 (or
             // any page `allowedOrigins: "*"` lets in) could use a signed-in browser's cookie on
@@ -419,7 +418,7 @@ fn passkey_request(ctx: &Ctx, caller: &Caller, headers: &HeaderMap) -> Result<pa
         return Err((StatusCode::FORBIDDEN, format!("Passkeys are on the recorder's own page{at}\n")).into_response());
     }
     let h = |n| headers.get(n).and_then(|v| v.to_str().ok());
-    if admit(false, h(header::HOST), h(header::ORIGIN), &[]).is_err() {
+    if !own_page(h(header::HOST), h(header::ORIGIN)) {
         return Err((StatusCode::FORBIDDEN, "Passkeys: from this recorder's own pages only.\n").into_response());
     }
     passkey_rp(ctx, headers).ok_or_else(|| (StatusCode::BAD_REQUEST, "Passkeys work on localhost, or on the host name in server.hostname over HTTPS.\n").into_response())
@@ -605,7 +604,7 @@ async fn app_ask(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Calle
 /// passkeys are).
 async fn app_approve(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, headers: HeaderMap, body: String) -> Response {
     let h = |n| headers.get(n).and_then(|v| v.to_str().ok());
-    if admit(false, h(header::HOST), h(header::ORIGIN), &[]).is_err() {
+    if !own_page(h(header::HOST), h(header::ORIGIN)) {
         return (StatusCode::FORBIDDEN, "Apps are signed in on the recorder's own page.\n").into_response();
     }
     let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
@@ -875,13 +874,26 @@ async fn signed_in(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
 
 /// [`guard`]'s verdict: Ok(whether the answer needs CORS headers) or Err(why not).
 fn admit(loopback: bool, host: Option<&str>, origin: Option<&str>, allowed: &[String]) -> Result<bool, String> {
+    admit_as(loopback, None, host, origin, allowed)
+}
+
+/// [`admit`], answering to `hostname` (`server.hostname`) as well.
+///
+/// The `Host` a request names is checked as DNS rebinding needs: another site points its own name
+/// at this machine, its page then "same origin". Bound to localhost, only localhost names are
+/// answered; bound to every address, this machine's addresses and names no other site can have
+/// ([`is_local_name`]). Either way, `hostname` and the host of an `allowedOrigins` entry too.
+fn admit_as(loopback: bool, hostname: Option<&str>, host: Option<&str>, origin: Option<&str>, allowed: &[String]) -> Result<bool, String> {
     let norm = |o: &str| o.trim().trim_end_matches('/').to_ascii_lowercase();
     let allowed: Vec<String> = allowed.iter().map(|o| norm(o)).collect();
     if let Some(host) = host {
         let name = host_name(host);
-        let named = allowed.iter().any(|o| o.split_once("://").is_some_and(|(_, a)| host_name(a) == name));
+        let named = hostname == Some(name.as_str()) || allowed.iter().any(|o| o.split_once("://").is_some_and(|(_, a)| host_name(a) == name));
         if loopback && !is_loopback_name(&name) && !named {
             return Err(format!("a request for {host}: this server only answers to localhost (add the page's origin to server.allowedOrigins in the config to allow it)."));
+        }
+        if !loopback && !is_local_name(&name) && !named {
+            return Err(format!("a request for {host}: not a name of this machine's network (set server.hostname to it, or add the page's origin to server.allowedOrigins, to answer to it)."));
         }
     }
     let Some(origin) = origin else { return Ok(false) };
@@ -908,6 +920,22 @@ pub(crate) fn host_name(host: &str) -> String {
 
 pub(crate) fn is_loopback_name(name: &str) -> bool {
     name == "localhost" || name.ends_with(".localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// A name no site on the internet can have: an address, a localhost name, a name with no dot (the
+/// local network's), or one in a domain kept for local networks (.local: mDNS; .home.arpa;
+/// .internal; and the common .lan and .localdomain, never delegated).
+pub(crate) fn is_local_name(name: &str) -> bool {
+    const LOCAL: &[&str] = &[".local", ".home.arpa", ".internal", ".lan", ".localdomain"];
+    name.parse::<std::net::IpAddr>().is_ok() || is_loopback_name(name) || !name.contains('.') || LOCAL.iter().any(|d| name.ends_with(d))
+}
+
+/// A request from a page of this origin, or from no page (a program): [`admit`]'s origin check
+/// alone, with nothing allowed. The request has been admitted (its `Host` checked) by the guard.
+fn own_page(host: Option<&str>, origin: Option<&str>) -> bool {
+    let Some(origin) = origin else { return true };
+    let o = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    host.is_some_and(|h| o.split_once("://").is_some_and(|(_, a)| a.eq_ignore_ascii_case(h)))
 }
 
 /// The built-in interface's file `path` (its index.html for anything else:
@@ -2065,7 +2093,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
 
 #[cfg(test)]
 mod tests {
-    use super::{admit, folder_file, Listen};
+    use super::{admit, admit_as, folder_file, own_page, Listen};
     use crate::toolkit::percent_decode;
     use axum::http::{header, StatusCode, Uri};
     use std::path::Path;
@@ -3709,6 +3737,20 @@ mod tests {
         assert_eq!(admit(false, Some("radio.home.arpa:8080"), Some("http://radio.home.arpa:8080"), &[]), Ok(false));
         let listed = vec!["https://radio.example.com".to_string()];
         assert_eq!(admit(false, Some("radio.example.com"), Some("https://radio.example.com"), &listed), Ok(false));
+    }
+
+    /// `server.hostname` is answered bound either way (a proxy in front, `tailscale serve`); passkeys
+    /// and app sign-in still ask only that the page be this origin's, as before.
+    #[test]
+    fn its_hostname_is_answered_and_its_own_pages_are_its_own() {
+        let named = Some("radio.example.com");
+        assert_eq!(admit_as(false, named, Some("radio.example.com"), Some("https://radio.example.com"), &[]), Ok(false));
+        assert_eq!(admit_as(true, named, Some("radio.example.com:443"), Some("https://radio.example.com:443"), &[]), Ok(false));
+        assert!(admit_as(false, named, Some("evil.test"), None, &[]).is_err());
+        assert!(own_page(Some("radio.example.com"), Some("https://radio.example.com/")));
+        assert!(own_page(Some("192.168.1.20:8080"), None));
+        assert!(!own_page(Some("localhost:8080"), Some("https://evil.example")));
+        assert!(!own_page(None, Some("http://localhost:8080")));
     }
 
     #[test]
