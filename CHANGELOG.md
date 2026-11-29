@@ -28,6 +28,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   store. Now it looks in the folders the format makes for a day (for each site when it names `{site}`). A format
   that puts talkgroups or the hour above the day has no one folder for it: those calls are still indexed as they're
   recorded, but not looked for at a start.
+- **Fixed: DMR Tier III grants and channel announcements are taken only when they check.** A grant with absolute
+  channel parameters and a C_BCAST channel announcement come as a multi-block message (MBC), whose last block was
+  taken on its BPTC alone: one the BPTC corrected wrongly could send a call to the wrong frequency or teach a wrong
+  channel, and a header could be paired with another message's block. Now the last block's CRC (ETSI TS 102 361-1
+  §7.4) must pass and none of the blocks may be lost (a keyed system, whose CRCs never check, is as before).
 
 ## [0.5.3] — 2026-11-28
 
