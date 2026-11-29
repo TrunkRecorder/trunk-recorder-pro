@@ -460,6 +460,8 @@ function take(m: FromRecorder): void {
       server = { config: m.config, version: m.version };
       // (Not over an edit of this browser's not saved yet: its answer says.)
       if (!pendingConfig && !saving) {
+        // Not this browser's edit coming back: its sources may not be the ones they were.
+        if (m.version !== basedOn) kindsHad.clear();
         set({ config: keepCards(m.config, state.config) });
         basedOn = m.version;
       }
@@ -1261,6 +1263,7 @@ function configSaved(version: number, error: string | undefined): void {
     if (pendingConfig) clearTimeout(pendingConfig);
     pendingConfig = null;
     undoNameMoves();
+    kindsHad.clear();
     if (server.config) set({ config: keepCards(server.config, state.config) });
     basedOn = server.version;
     set({ error });
@@ -1280,6 +1283,7 @@ export function updateConfig(fn: (c: Config) => void): void {
   if (!state.config) return;
   const c = structuredClone(state.config);
   fn(c);
+  forgetGoneSources(c);
   set({ config: c, saveStatus: "saving", saveError: null });
   if (pendingConfig) clearTimeout(pendingConfig);
   pendingConfig = setTimeout(() => {
@@ -1399,10 +1403,39 @@ function sendable(c: Config): Config {
 
 // ── a source's kind ──────────────────────────────────────────────────────────
 
-/** Source `i` of `x` made a `kind`, in an updateConfig: a new one, at its centre frequency. */
+/**
+ * Each source's settings as each kind it has been, by its card key (which goes
+ * with it as sources before it are removed, and comes back with the recorder's
+ * copy of an edit): switched to another kind and back, a source has its
+ * settings again (#261). Kept in this page only: gone with the source (an edit
+ * that removes or replaces it), when the page is reloaded, and when the config
+ * changes elsewhere (another browser, the recorder), since its sources may not
+ * be the ones they were.
+ */
+const kindsHad = new Map<string, Partial<Record<Source["type"], Source>>>();
+
+/** Source `i` of `x` made a `kind`, in an updateConfig: as it was as one (in this page), else a new one; at its centre frequency now. */
 export function setSourceKind(x: Config, i: number, kind: Source["type"]): void {
   const old = x.sources[i];
-  x.sources[i] = { ...SOURCE_KINDS[kind].fresh(), centerHz: old.centerHz } as Source;
+  const card = cardKey(old, `src:${i}`, x.sources);
+  const had = kindsHad.get(card) ?? {};
+  had[old.type] = structuredClone(old);
+  kindsHad.set(card, had);
+  const was = had[kind];
+  const next = { ...(was ? structuredClone(was) : SOURCE_KINDS[kind].fresh()), centerHz: old.centerHz } as Source;
+  (next as unknown as Record<string, unknown>)[CARD] = card;
+  x.sources[i] = next;
+}
+
+/**
+ * After an edit (`c` as edited): the settings kept for sources no longer in it
+ * go with them (one removed, or replaced by an import or the setup guide), as
+ * a source put in one's place may get its card key.
+ */
+function forgetGoneSources(c: Config): void {
+  if (!kindsHad.size) return;
+  const here = new Set(c.sources.map((x) => (x as unknown as Record<string, unknown>)[CARD]));
+  for (const card of kindsHad.keys()) if (!here.has(card)) kindsHad.delete(card);
 }
 
 /** Source `i` removed from `x`, in an updateConfig. */

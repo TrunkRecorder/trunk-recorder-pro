@@ -81,6 +81,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   AVX2 copy and on 64-bit ARM, 16 in x86-64's portable code (and elsewhere). The conversion's CPU time, against the
   code before: 15 % less with AVX2 and 17 % less in the portable code on an AMD Ryzen 9 9950X, 26 % less on an Apple
   M4 Max. Other radios don't use it.
+- **Fixed: a radio switched to another Kind and back has its settings again** (#261). On **Setup → Radios**, a
+  source switched to another kind (an RTL-SDR made an Airspy) came back with that kind's defaults: its radio, gain,
+  rate, ppm and address were gone, and so were they from the saved config. Clicking the kind it already was did the
+  same. Now each source keeps its settings as each kind it has been while the page is open (in the browser only),
+  and switching back restores them, at the centre frequency it has now. A kind it hasn't been still starts from its
+  defaults. They are forgotten when the page is reloaded, and when the config changes elsewhere.
 
 ## [0.5.3] — 2026-11-28
 
