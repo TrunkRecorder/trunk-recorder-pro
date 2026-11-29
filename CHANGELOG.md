@@ -46,6 +46,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   (its contents encrypted, TIA-102.BBAD-A §4.3) was read as if clear: one could start a transmission with a
   made-up cipher, talker and talkgroup, or name talkers, aliases and positions nobody sent. Now its contents are
   discarded, as a protected TSBK's already were; its clear header still counts (hangtime still ends a call).
+- **An Airspy's real-to-IQ conversion takes less CPU.** Its half-band filter went over each block of samples once
+  per tap, 20 times; it now sums a group of outputs at a time over all the taps, one pass over the samples. Each
+  output is the same arithmetic in the same order, so the IQ is the same, bit for bit (new tests check it against the
+  old loop). The group's size is per code path, the one that took the least CPU where measured: 64 outputs in the
+  AVX2 copy and on 64-bit ARM, 16 in x86-64's portable code (and elsewhere). The conversion's CPU time, against the
+  code before: 15 % less with AVX2 and 17 % less in the portable code on an AMD Ryzen 9 9950X, 26 % less on an Apple
+  M4 Max. Other radios don't use it.
 
 ## [0.5.3] — 2026-11-28
 
