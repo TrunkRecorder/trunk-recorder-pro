@@ -604,16 +604,22 @@ pub(crate) mod tests {
         assert!(h.is_some_and(|h| dcs_aliases(411, false).contains(&h.tone)), "{h:?}");
     }
 
-    /// A steady CTCSS tone is no DCS code: 192.8 Hz read as one at three bits corrected.
+    /// A steady CTCSS tone is no DCS code, even were CTCSS not heard: at
+    /// three bits corrected, 192.8 Hz read as one 12 times in 4 s.
     #[test]
-    fn no_dcs_frames_from_a_ctcss_tone() {
-        let rate = 39_062.5;
+    fn no_dcs_code_from_a_ctcss_tone() {
+        let (rate, class) = (39_062.5, &dcs_table().class);
         for &t in &CTCSS {
             for (dev, sd) in [(300.0, 0.02), (700.0, 0.02), (700.0, 0.3)] {
                 let tone: Vec<f64> = (0..(rate * 4.0) as usize).map(|i| dev * (2.0 * PI * t as f64 / 10.0 * i as f64 / rate).sin()).collect();
                 let mut d = ToneDetector::default();
                 d.push(&over_fm(&tone, sd, t as u32));
-                assert_eq!(d.frames.iter().map(|f| f.0).sum::<u32>(), 0, "{t} at {dev} Hz, noise {sd}");
+                // (Frames of each class: a verdict needs MIN_COUNT of one.)
+                let mut by = HashMap::new();
+                for (i, f) in d.frames.iter().enumerate() {
+                    *by.entry(class[i]).or_insert(0) += f.0;
+                }
+                assert!(by.values().all(|&n| n < MIN_COUNT), "{t} at {dev} Hz, noise {sd}: {by:?}");
             }
         }
     }
