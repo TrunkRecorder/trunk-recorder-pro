@@ -589,6 +589,9 @@ impl Stats {
             if let trunk_core::trunk::ChannelKind::Conventional(m) = c.kind {
                 v["mode"] = json!(m.as_str());
                 v["names"] = json!(c.names);
+                if let Some((db, auto)) = c.squelch {
+                    (v["squelchDb"], v["squelchAuto"]) = (json!(r1(db)), json!(auto));
+                }
             }
             v
         };

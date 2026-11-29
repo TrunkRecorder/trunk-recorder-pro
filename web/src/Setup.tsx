@@ -1803,6 +1803,13 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
         <Field needs={need(`squelch-${name}`)} anchor={`squelch-${name}`} label="Squelch, dB" hint={<>Channels' default <Info>dB above the noise floor, 3–40. A channel's own Squelch wins.</Info></>}>
           <NumberInput label="Squelch, dB above noise" value={conv.squelchDb} onChange={(v) => edit((x) => void (x.squelchDb = Math.max(3, Math.min(40, v ?? 8))))} />
         </Field>
+        <Toggle
+          label="Auto squelch"
+          hint="Learns each channel's from what opens it"
+          info="Over the hiss, whistles and undecodable carriers a channel opens on, under the traffic it hears; Squelch is the lowest it goes. The Decode page shows each channel's."
+          checked={conv.autoSquelch ?? true}
+          onChange={(v) => edit((x) => void (x.autoSquelch = v))}
+        />
       </Group>
       <FccLicensesGroup
         target={{ kind: "conventional", index: k }}
@@ -3254,6 +3261,7 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
       },
       { key: "maxCallS", kind: "num", label: "Longest call, s", hint: "Longer: split, nothing lost", min: 0, max: 3600, zero: "no limit" },
       { key: "keepSilentCalls", kind: "bool", label: "Calls with no audio", hint: "Encrypted or undecoded" },
+      { key: "keepNoiseCalls", kind: "bool", label: "Hiss and whistles", hint: "Analog conventional calls with no speech" },
     ],
   },
   {

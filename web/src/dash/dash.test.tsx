@@ -223,10 +223,14 @@ test("Decode: a conventional system's page has its calls, and each channel's mod
   const snap = (freqHz: number, mode: Channel["mode"], names: string[]) => ({
     system: "town", site: null, freqHz, source: 0, kind: "conventional" as const, powerDb: -60, noiseDb: -80, snrDb: 20, offsetHz: null, quality: null, phaseErrDeg: null, calls: 0, mode, names,
   });
-  transport.onMessage({ type: "decodeDetail", system: "town", channels: [snap(155_200_000, "p25", ["Town PD"]), snap(155_400_000, "fm", ["Town PW"])], sites: [], patches: [] });
+  transport.onMessage({ type: "decodeDetail", system: "town", channels: [{ ...snap(155_200_000, "p25", ["Town PD"]), squelchDb: 8, squelchAuto: false }, { ...snap(155_400_000, "fm", ["Town PW"]), squelchDb: 21.4, squelchAuto: true }], sites: [], patches: [] });
   const page = text(renderToString(<DecodePage />));
   assert.match(page, /Calls 7 Active 1/);
   assert.ok(page.includes("P25 · Town PD") && page.includes("FM · Town PW"), page);
+  // Each channel's squelch: as set, or learned (auto).
+  assert.match(page, /Squelch/);
+  assert.match(page, /P25 · Town PD 20 dB 8 dB/);
+  assert.match(page, /FM · Town PW 20 dB 21 dB auto/);
 });
 
 test("Radio: a system's page has its calls on the air now, saying the site and the others carrying it, and its log; not another's", () => {
@@ -729,6 +733,23 @@ test("RF: a source whose gain may be low suggests so (no warning) and offers Tun
   assert.match(page, /Gain may be low · peaks -32 dBFS — Tune gain/);
   assert.match(page, /Best changed since/);
   assert.equal(eventText({ type: "monitorEvent", t: 0, level: "warn", kind: "sourceQuiet", source: "RTL-SDR SN 1", peakDb: -32 }), "RTL-SDR SN 1: gain may be low · peaks -32 dBFS");
+});
+
+test("RF: each source card shows the serial its radio opened, and says so when the source names none (first free)", () => {
+  const c = defaultConfig();
+  const rtl = (serial: string): Source => ({ type: "rtlsdr", serial, gainDb: 30, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 });
+  c.sources = [rtl("00000201"), rtl(""), rtl("")];
+  running(c, []);
+  const st = (i: number, label: string, opened?: SourceStatus["opened"]): SourceStatus => ({ index: i, label, centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[i], opened });
+  const sources = [st(0, "RTL-SDR 00000201", { serial: "00000201", model: "Blog V4" }), st(1, "RTL-SDR (first)", { serial: "00000091", model: "RTL2838UHIDIR" }), st(2, "RTL-SDR (first)")];
+  transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources, load: 0, calls: [] });
+  setView("rf");
+  const html = renderToString(<RfPage />);
+  const page = text(html);
+  assert.match(page, /SN 00000201(?! · first free)/, "named in Setup: the serial alone");
+  assert.match(page, /SN 00000091 · first free/, "named none: which one it took");
+  assert.equal(page.match(/SN \d+/g)?.length, 2, "not opened yet: no serial to show");
+  assert.match(html, /title="RTL-SDR \(first\) — opened RTL2838UHIDIR · SN 00000091"/, "the hover names the radio too");
 });
 
 test("RF: a source nothing needs says it can probably go; one in use doesn't", () => {

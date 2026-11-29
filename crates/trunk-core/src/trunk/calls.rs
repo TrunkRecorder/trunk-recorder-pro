@@ -209,10 +209,13 @@ pub enum NotSaved {
     /// Its system keeps what's decoded from its calls and not their audio (`dataOnly`), and
     /// nothing was decoded from it (the platform's, as [`NotSaved::WriteFailed`] is).
     NoData,
+    /// An analog conventional call that held one steady sound throughout: hiss, or a whistle (two
+    /// carriers beating), not speech ([`crate::dsp::content`]); its system doesn't keep them (`keepNoiseCalls`).
+    Noise,
 }
 
 impl NotSaved {
-    pub const ALL: [NotSaved; 5] = [NotSaved::Silent, NotSaved::Short, NotSaved::Encrypted, NotSaved::WriteFailed, NotSaved::NoData];
+    pub const ALL: [NotSaved; 6] = [NotSaved::Silent, NotSaved::Short, NotSaved::Encrypted, NotSaved::WriteFailed, NotSaved::NoData, NotSaved::Noise];
 
     /// `notSaved/why/<key>`, `callDropped.why`, and the capture rules' `call.not_saved`.
     pub fn key(self) -> &'static str {
@@ -222,6 +225,7 @@ impl NotSaved {
             NotSaved::Encrypted => "encrypted",
             NotSaved::WriteFailed => "writeFailed",
             NotSaved::NoData => "noData",
+            NotSaved::Noise => "noise",
         }
     }
 }
