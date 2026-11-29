@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 #[cfg(target_arch = "x86_64")]
 static PATH: AtomicU8 = AtomicU8::new(0);
 
-/// A test's choice of path for its own thread only (see [`both`]).
+// A test's choice of path for its own thread only (see `both`).
 #[cfg(test)]
 thread_local! {
     static TEST_PATH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
