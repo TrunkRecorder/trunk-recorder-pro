@@ -406,6 +406,8 @@ A measurement over an hour old isn't counted. A jump of the clock (its time serv
 the computer sleeping) is an event of its own. Some networks block NTP (UDP port 123): then nothing
 is measured, the card says the queries go unanswered, and the hosts checked don't count it.
 Pointing `monitor.timeServer` at a server inside your network (often your router) can help.
+To set the clock right on Windows, Linux, a Raspberry Pi or an offline site, see
+[Troubleshooting](../troubleshooting.md#the-clock-is-off).
 
 The offset is local: nothing Broadcastify or another service reports. Broadcastify Calls doesn't
 report how far off a recorder's clock is.
