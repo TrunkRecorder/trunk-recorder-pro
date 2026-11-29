@@ -16,6 +16,7 @@ pub mod msd;
 pub mod nrz;
 pub mod real_iq;
 pub mod rolloff;
+pub mod simd;
 pub mod squelch;
 
 pub use channelizer::{Channelizer, HeadId};

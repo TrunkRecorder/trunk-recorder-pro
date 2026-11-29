@@ -24,6 +24,8 @@ use std::f64::consts::PI;
 use num_complex::Complex32;
 
 use super::filters::{lowpass, Biquad};
+#[cfg(target_arch = "x86_64")]
+use super::simd;
 use super::squelch::Gate;
 use super::AnalogTuning;
 
@@ -97,6 +99,23 @@ impl ChannelFilter {
 
     /// Filter a block for its power only; returns the highest smoothed power seen.
     pub fn meter(&mut self, iq: &[Complex32]) -> f32 {
+        #[cfg(target_arch = "x86_64")]
+        if simd::avx2() {
+            // SAFETY: the CPU has AVX2 and FMA.
+            return unsafe { self.meter_avx2(iq) };
+        }
+        self.meter_portable(iq)
+    }
+
+    /// [`ChannelFilter::meter`] compiled for AVX2 and FMA ([`simd`]).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    fn meter_avx2(&mut self, iq: &[Complex32]) -> f32 {
+        self.meter_portable(iq)
+    }
+
+    #[inline(always)]
+    fn meter_portable(&mut self, iq: &[Complex32]) -> f32 {
         let mut peak = 0.0f32;
         for &x in iq {
             self.step(x);
