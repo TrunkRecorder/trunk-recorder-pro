@@ -284,9 +284,9 @@ fn dcs_table() -> &'static DcsTable {
         let words: Vec<u32> = (0..2 * DCS.len()).map(|i| dcs_pattern(DCS[i / 2], i % 2 == 1)).collect();
         let lookup = words.iter().enumerate().map(|(i, &w)| (w, i as u16)).collect();
         let mut fix = vec![u32::MAX; 1 << 11];
-        let ones = (0..23).map(|b| 1u32 << b);
-        let twos = (0..23).flat_map(|a| (0..a).map(move |b| 1u32 << a | 1 << b));
-        for e in std::iter::once(0).chain(ones).chain(twos).filter(|e| e.count_ones() <= DCS_FIX_BITS) {
+        // (Every pattern of up to 3 wrong bits, each as a+b+c with a ≥ b ≥ c: a repeat is fewer.)
+        let threes = (0..23).flat_map(|a| (0..=a).flat_map(move |b| (0..=b).map(move |c| 1u32 << a | 1 << b | 1 << c)));
+        for e in std::iter::once(0).chain(threes).filter(|e| e.count_ones() <= DCS_FIX_BITS) {
             fix[golay_syndrome(e)] = e;
         }
         let class = words.iter().map(|&w| words.iter().position(|&v| rotations(w).any(|r| r == v)).unwrap() as u16).collect();
