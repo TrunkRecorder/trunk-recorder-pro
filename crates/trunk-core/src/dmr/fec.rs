@@ -478,6 +478,15 @@ pub fn crc16_ok(bits: &[u8; 96], mask: u16) -> bool {
     crc_ccitt(&bits[..80]) ^ mask == got
 }
 
+/// An MBC's blocks after its header, the last block last (ETSI TS 102 361-1 §7.4.0): the last
+/// block's CRC-CCITT covers the blocks before it and its own first 80 bits, with no Data Type
+/// mask (§B.3.12).
+pub fn mbc_crc_ok(blocks: &[[u8; 12]]) -> bool {
+    let Some((last, rest)) = blocks.split_last() else { return false };
+    let bits: Vec<u8> = unpack(&rest.concat()).into_iter().chain(unpack(&last[..10])).collect();
+    crc_ccitt(&bits) == u16::from_be_bytes([last[10], last[11]])
+}
+
 pub fn pack(bits: &[u8]) -> Vec<u8> {
     bits.chunks(8).map(|c| c.iter().fold(0u8, |v, &b| v << 1 | b)).collect()
 }
@@ -594,5 +603,29 @@ mod tests {
         two[1] ^= 1;
         two[7] ^= 0x80;
         assert_eq!(rs129_decode(&mut two), None);
+    }
+    /// TS 102 361-1 §7.4.0: the last block's CRC covers the blocks before it and its own 80 bits,
+    /// with no mask.
+    #[test]
+    fn mbc_last_block_crc() {
+        let mut r = rng(7);
+        for n in 1..=3 {
+            let mut b: Vec<[u8; 12]> = (0..n).map(|_| std::array::from_fn(|_| r() as u8)).collect();
+            let data: Vec<u8> = b[..n - 1].concat().into_iter().chain(b[n - 1][..10].iter().copied()).collect();
+            let crc = crate::bits::crc_ccitt_bytes(&data);
+            b[n - 1][10..].copy_from_slice(&crc.to_be_bytes());
+            assert!(mbc_crc_ok(&b), "{n} blocks");
+            for i in 0..96 * n {
+                let mut x = b.clone();
+                x[i / 96][i % 96 / 8] ^= 0x80 >> (i % 8);
+                assert!(!mbc_crc_ok(&x), "{n} blocks, bit {i}");
+            }
+            // Under the MBC header's mask it doesn't check.
+            let mut x = b.clone();
+            x[n - 1][10] ^= (MASK_MBC_HEADER >> 8) as u8;
+            x[n - 1][11] ^= MASK_MBC_HEADER as u8;
+            assert!(!mbc_crc_ok(&x));
+        }
+        assert!(!mbc_crc_ok(&[]));
     }
 }

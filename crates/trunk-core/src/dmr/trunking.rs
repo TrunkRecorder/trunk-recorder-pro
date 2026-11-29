@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use num_complex::Complex32;
 
 use super::burst::{Burst, Framer};
+use super::fec;
 use super::slot::{Channel, Csbk, LcFrom, SlotEvent, FID_MOTOROLA, FID_STANDARD};
 use crate::bits::field;
 use crate::dsp::c4fm::C4fm;
@@ -47,6 +48,8 @@ const STATUS_REPEAT_S: f64 = 10.0;
 const REST_RUN_S: f64 = 3.0;
 /// A carrier counts as the control (or rest) channel this long after its last control block.
 const CONTROL_HOLD_S: f64 = 2.0;
+/// An MBC's blocks are a slot's bursts in a row, 60 ms apart: a longer gap is a block lost unheard.
+const MBC_GAP_S: f64 = 0.09;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Variant {
@@ -166,8 +169,9 @@ pub struct Carrier {
     ev: Vec<(u8, SlotEvent)>,
     /// Per slot: the call link control last reported (talkgroup, source, when).
     last: [LastCall; 2],
-    /// Per slot: an MBC header waiting for its continuation.
-    mbc: [Option<Csbk>; 2],
+    /// Per slot: an MBC header and the continuation blocks after it, waiting for its last,
+    /// and when the latest came.
+    mbc: [Option<(Csbk, Vec<[u8; 12]>, f64)>; 2],
     /// Last control block (CSBK) heard on it, s.
     pub control_s: f64,
     /// Capacity Plus: last site status heard on each slot, s.
@@ -403,6 +407,11 @@ impl Site {
             self.xpt(idx, slot, c, t, out);
             return;
         }
+        // An MBC's blocks are the slot's next bursts (TS 102 361-1 §7.4.0 note 1): another burst
+        // there, or a block that failed, ends the one in hand (and so does a gap: MBC_GAP_S).
+        if !matches!(e, SlotEvent::MbcContinuation(_) | SlotEvent::Slco(_)) {
+            self.carriers[idx].mbc[slot as usize] = None;
+        }
         match e {
             SlotEvent::Packet(p) => {
                 let mut m = super::hytera::packet(&p);
@@ -446,14 +455,29 @@ impl Site {
             SlotEvent::Csbk { csbk, mbc } => {
                 self.heard_control(idx, t);
                 if mbc {
-                    self.carriers[idx].mbc[slot as usize] = Some(csbk);
+                    self.carriers[idx].mbc[slot as usize] = Some((csbk, Vec::new(), t));
                     return;
                 }
                 self.csbk(idx, slot, &csbk, None, t, out);
             }
             SlotEvent::MbcContinuation(bytes) => {
-                if let Some(h) = self.carriers[idx].mbc[slot as usize].take() {
-                    self.csbk(idx, slot, &h, Some(&bytes), t, out);
+                // A keyed system's CRCs don't check (its CSBKs are taken on the BPTC): nor this one.
+                let keyed = self.carriers[idx].chan.slots[slot as usize].keyed;
+                let pending = &mut self.carriers[idx].mbc[slot as usize];
+                let Some((_, blocks, at)) = pending else { return };
+                if t - *at > MBC_GAP_S {
+                    *pending = None;
+                    return;
+                }
+                blocks.push(bytes);
+                *at = t;
+                // The last block has LB set (§9.3.31), after at most two intermediate ones.
+                let last = bytes[0] & 0x80 != 0;
+                if last || blocks.len() == 3 {
+                    let (h, blocks, _) = pending.take().unwrap();
+                    if last && (keyed || fec::mbc_crc_ok(&blocks)) {
+                        self.csbk(idx, slot, &h, Some(&blocks[0]), t, out);
+                    }
                 }
             }
             _ => {}
@@ -980,6 +1004,77 @@ mod tests {
         s.csbk(0, 0, &Csbk(ann), Some(&absolute(12, 452_000_000)), 3.0, &mut out);
         assert_eq!(s.resolve(12), Some(452_000_000));
         assert!(s.take_notes().iter().any(|n| n.contains("Channel 12 is 452.00000 MHz (announced)")));
+    }
+
+    /// An MBC is used only whole and checked (TS 102 361-1 §7.4.0): its last block's CRC passes,
+    /// and its blocks came back to back.
+    #[test]
+    fn an_mbc_is_used_only_whole_and_checked() {
+        let last = |mut c: [u8; 12]| {
+            c[0] |= 0x80;
+            let crc = crate::bits::crc_ccitt_bytes(&c[..10]);
+            c[10..].copy_from_slice(&crc.to_be_bytes());
+            c
+        };
+        let site = || {
+            let mut s = Site::new(&[450_500_000.0], 24_000.0, DmrConfig::default());
+            s.carriers[0].chan.slots[0].color_code = Some(1);
+            s
+        };
+        let heard = |events: &[SlotEvent]| {
+            let mut s = site();
+            let mut out = Vec::new();
+            for (i, e) in events.iter().enumerate() {
+                s.event(0, 0, e.clone(), i as f64 * 0.03, &mut out);
+            }
+            (out.iter().filter(|m| m.kind == MessageType::UuVGrant).map(|m| m.freq_hz).collect::<Vec<_>>(), s.resolve(12))
+        };
+        // (An MBC header's LB is clear, Table 7.1.)
+        let mut header = tier3_grant(0x30, 0xfff, 1, 777, 12);
+        header.0[0] &= 0x7f;
+        let grant = SlotEvent::Csbk { csbk: header, mbc: true };
+        let good = last(absolute(9, 451_587_500));
+        assert_eq!(heard(&[grant.clone(), SlotEvent::MbcContinuation(good)]).0, [451_587_500]);
+        // A bit the BPTC got wrong, in the frequency: its CRC fails.
+        let mut bad = good;
+        bad[8] ^= 0x04;
+        assert_eq!(heard(&[grant.clone(), SlotEvent::MbcContinuation(bad)]).0, Vec::<u64>::new());
+        // Its continuation lost (another MBC's last block next): not this one's. Failed, or
+        // not heard at all (two bursts on, 120 ms).
+        assert_eq!(heard(&[grant.clone(), SlotEvent::Data { data_type: 6, ok: false }, SlotEvent::MbcContinuation(good)]).0, Vec::<u64>::new());
+        let mut s = site();
+        let mut out = Vec::new();
+        s.event(0, 0, grant.clone(), 0.0, &mut out);
+        s.event(0, 0, SlotEvent::MbcContinuation(good), 0.12, &mut out);
+        assert!(out.is_empty(), "{out:?}");
+        // A keyed system (its CRCs don't check): the BPTC alone, as its CSBKs.
+        let mut s = site();
+        s.carriers[0].chan.slots[0].keyed = true;
+        s.event(0, 0, grant.clone(), 0.0, &mut out);
+        s.event(0, 0, SlotEvent::MbcContinuation(bad), 0.06, &mut out);
+        assert_eq!(out.iter().filter(|m| m.kind == MessageType::UuVGrant).count(), 1);
+        // C_BCAST type 5: a channel's frequency is learned only from a block that checks.
+        let mut ann = [0u8; 10];
+        ann[0] = 0x28;
+        put(&mut ann, 16, 21, 5);
+        let ann = SlotEvent::Csbk { csbk: Csbk(ann), mbc: true }; // (LB clear)
+        let good = last(absolute(12, 452_000_000));
+        assert_eq!(heard(&[ann.clone(), SlotEvent::MbcContinuation(good)]).1, Some(452_000_000));
+        let mut bad = good;
+        bad[9] ^= 0x10;
+        assert_eq!(heard(&[ann.clone(), SlotEvent::MbcContinuation(bad)]).1, None);
+        // An intermediate block (LB clear) first: the last block's CRC covers both, and the
+        // block after the header is the one read, as before.
+        let mid = absolute(12, 452_000_000);
+        let mut end = [0x80, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0, 0];
+        let data: Vec<u8> = mid.iter().chain(&end[..10]).copied().collect();
+        end[10..].copy_from_slice(&crate::bits::crc_ccitt_bytes(&data).to_be_bytes());
+        assert_eq!(heard(&[ann.clone(), SlotEvent::MbcContinuation(mid), SlotEvent::MbcContinuation(end)]).1, Some(452_000_000));
+        let mut skipped = [0u8; 12];
+        skipped[..10].copy_from_slice(&absolute(12, 452_000_000)[..10]);
+        skipped[0] |= 0x80;
+        skipped[10..].copy_from_slice(&end[10..]);
+        assert_eq!(heard(&[ann.clone(), SlotEvent::MbcContinuation(skipped)]).1, None, "the CRC covers the intermediate block");
     }
 
     #[test]
