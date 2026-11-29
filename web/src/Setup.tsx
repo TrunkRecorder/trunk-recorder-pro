@@ -76,7 +76,9 @@ import {
   newSiteOf,
   openGuide,
   refreshDevices,
+  removeSource,
   setChannelFile,
+  setSourceKind,
   setNotice,
   setSetupTab,
   setView,
@@ -1096,11 +1098,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
   // An RTL-SDR on USB or behind `rtl_tcp` (shown as chosen until an address is typed; one without is on USB).
   const [rtlNet, setRtlNet] = useState(src.type === "rtlsdr" && !!src.address?.trim());
   const viaNetwork = src.type === "rtlsdr" && can("drivers") && (rtlNet || !!src.address?.trim());
-  const setKind = (kind: Source["type"]) =>
-    updateConfig((x) => {
-      const old = x.sources[i];
-      x.sources[i] = { ...SOURCE_KINDS[kind].fresh(), centerHz: old.centerHz } as Source;
-    });
+  const setKind = (kind: Source["type"]) => updateConfig((x) => setSourceKind(x, i, kind));
   const fileRef = useRef<HTMLInputElement>(null);
   // The radios found, as this source may pick them: none another source names, none that can't be told apart.
   const picks = pickable(c, i, s.devices, s.radios);
@@ -1140,7 +1138,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
             onClick={async () => {
               if (!(await confirmed({ title: `Remove ${sourceTitle(c, i)}?`, question: "Its settings go with it.", action: "Remove" }))) return;
               web?.removeFile(i);
-              updateConfig((x) => void x.sources.splice(i, 1));
+              updateConfig((x) => removeSource(x, i));
             }}
           >
             Remove

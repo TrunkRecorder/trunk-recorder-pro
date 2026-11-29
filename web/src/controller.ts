@@ -84,6 +84,7 @@ import {
   siteNameOf,
   receiverOf,
   trpBase,
+  SOURCE_KINDS,
 } from "./config.ts";
 import { WsTransport, type CallExt, type Transport } from "./transport.ts";
 import { mdcHeard, parseUnitsCsv, withUnitName, type MdcUnits, type UnitAliases } from "./units.ts";
@@ -1394,6 +1395,19 @@ export function keepCards(next: Config, prev: Config | null): Config {
 /** `c` as the recorder takes it: without card keys. */
 function sendable(c: Config): Config {
   return JSON.parse(JSON.stringify(c, (k, v) => (k === CARD ? undefined : v)));
+}
+
+// ── a source's kind ──────────────────────────────────────────────────────────
+
+/** Source `i` of `x` made a `kind`, in an updateConfig: a new one, at its centre frequency. */
+export function setSourceKind(x: Config, i: number, kind: Source["type"]): void {
+  const old = x.sources[i];
+  x.sources[i] = { ...SOURCE_KINDS[kind].fresh(), centerHz: old.centerHz } as Source;
+}
+
+/** Source `i` removed from `x`, in an updateConfig. */
+export function removeSource(x: Config, i: number): void {
+  x.sources.splice(i, 1);
 }
 
 // ── pages ────────────────────────────────────────────────────────────────────
