@@ -383,6 +383,8 @@ function take(m: FromRecorder): void {
       if (m.phase === "idle") set({ nowPlaying: null, stats: null });
       break;
     case "config":
+      // (The config as it was before the edit that makes a restart necessary: what Undo goes back to.)
+      if (!state.restartNeeded) beforeRestartNeeded = server.config;
       server = { config: m.config, version: m.version };
       // (Not over an edit of this browser's not saved yet: its answer says.)
       if (!pendingConfig && !saving) {
@@ -974,6 +976,8 @@ let pendingConfig: ReturnType<typeof setTimeout> | null = null;
 let server: { config: Config | null; version: number } = { config: null, version: 0 };
 /** The version the config in the store was taken from: what an edit of it is sent as editing (one made over a newer config is refused). */
 let basedOn = 0;
+/** The recorder's config from just before the edit that made `restartNeeded` true (kept while it's false: the config before each change). */
+let beforeRestartNeeded: Config | null = null;
 /** An edit sent and not answered yet; and another made meanwhile, to send once it is. */
 let saving = false;
 let queued = false;
@@ -1024,6 +1028,18 @@ export function updateConfig(fn: (c: Config) => void): void {
     pendingConfig = null;
     sendConfig();
   }, 300);
+}
+
+/** Put the settings back as they were before the change that needs a restart (so none is needed), instead of restarting with it. */
+export function undoRestartChanges(): void {
+  const before = beforeRestartNeeded;
+  if (!before || !state.restartNeeded) return;
+  updateConfig((c) => {
+    const old = structuredClone(before) as unknown as Record<string, unknown>;
+    const cur = c as unknown as Record<string, unknown>;
+    for (const k of Object.keys(cur)) delete cur[k];
+    Object.assign(cur, old);
+  });
 }
 
 function flushConfig(): void {

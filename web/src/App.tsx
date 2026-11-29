@@ -4,7 +4,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { startProblem } from "./config.ts";
 import { ARRIVED_TO_IMPORT, DirectoryImport } from "./directoryImport.tsx";
-import { isRecording, can, closeGuide, dismissError, openGuide, quitApp, setNotice, setView, start, stop, useApp, useSelect, web, type View } from "./controller.ts";
+import { isRecording, can, closeGuide, dismissError, openGuide, quitApp, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, web, type View } from "./controller.ts";
 import { guideWanted, SetupGuide } from "./Onboarding.tsx";
 import { InterfacesPage } from "./Interfaces.tsx";
 import { PluginPage, PluginsPage, usePluginPages } from "./Plugins.tsx";
@@ -219,7 +219,10 @@ export function App() {
           )}
           {running && s.restartNeeded && (
             <div className="banner" role="status">
-              Change requires restart — some settings you changed only apply when recording starts again.
+              <span>Change requires restart — some settings you changed only apply when recording starts again.</span>
+              <button className="btn ghost small" onClick={undoRestartChanges} title="Put the settings back as they were before the change that needs a restart">
+                Undo changes
+              </button>
             </div>
           )}
           {s.ended && s.phase === "idle" && <div className="banner">Replay finished.</div>}
