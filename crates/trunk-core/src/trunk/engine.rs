@@ -34,7 +34,7 @@ use num_complex::Complex32;
 use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, Policy, Reason, RecorderHost};
 use super::conventional::{ConvChannel, ConvConfig, ConvMode, ConvOut, Conventional};
 use super::message::{AdjacentSite, Message, MessageType, Neighbours};
-use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent};
+use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
 use super::record::{save_call, RecordedOn, SaveContext};
 use super::recorded::Recorded;
 use super::inband::InBandSpec;
@@ -2277,7 +2277,11 @@ impl Core {
                             self.not_saved(*u);
                         }
                     }
-                    let (_, told) = self.multisite.conclude(&call, None, |_| false);
+                    // (Its own copy's saved above: what it lets be saved now is other calls'.)
+                    let (ready, told) = self.multisite.conclude(&call, None, |_| false);
+                    for saving in ready {
+                        self.save_copies(saving);
+                    }
                     self.events.push(Event::CopyEnd(call));
                     self.events.extend(told);
                 }
@@ -2602,13 +2606,18 @@ impl Core {
             let system_site = systems.get(c.system as usize).map_or("", |s| s.cfg.preferred_site.as_str());
             c.site.and_then(|s| trunks.get(s as usize)).is_some_and(|t| t.preferred_for(c.talkgroup_info.as_ref(), system_site))
         };
-        // (Asked before its last copy ends, which forgets the conversation.)
-        let call_num = self.multisite.call_of(call.id);
-        let (copies, told) = self.multisite.conclude(call, held, prefers);
-        // Best first, each saved unless one saved holds it (Kept::holds), of this call or another lately
-        // (Recent: sites whose calls begin out of step group a copy with the wrong one); those are duplicates.
-        // (None kept: each was reported not saved.) The copies share the first's start and the best's first
-        // talker, in their transmission_id.
+        let (ready, told) = self.multisite.conclude(call, held, prefers);
+        for saving in ready {
+            self.save_copies(saving);
+        }
+        told
+    }
+
+    /// A call's copies: best first, each saved unless one saved holds it (Kept::holds), of this call or another
+    /// lately (Recent: sites whose calls begin out of step group a copy with the wrong one); those are duplicates.
+    /// (None kept: each was reported not saved.) The copies share the first's start and the best's first
+    /// talker, in their transmission_id.
+    fn save_copies(&mut self, Saving { call: call_num, copies }: Saving) {
         let first_s = copies.iter().map(|h| h.call.start_s).fold(f64::INFINITY, f64::min);
         let first_talker = copies.first().and_then(|h| h.talkers().first().copied());
         // The sites it was recorded on: each saved call of it says them all.
@@ -2640,7 +2649,6 @@ impl Core {
         for k in kept {
             self.recent.push(k);
         }
-        told
     }
 
     /// A finished call's record and audio, as [`Event::Concluded`]; `Err`
