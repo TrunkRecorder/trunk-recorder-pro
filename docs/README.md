@@ -36,6 +36,8 @@ message, and the developer pages cover the internals. Other pages link to them.
 - [Find my system](guides/find-my-system.md): let the recorder scan for control channels
 - [Talkgroups and unit names](guides/talkgroups-and-units.md): the talkgroup file and its format
 - [Several systems and sites](guides/multi-site.md): multi-site calls and site lock
+- [A radio on another machine](guides/soapyremote.md): an Airspy behind SoapyRemote, its network,
+  dropped samples and restarts
 
 ### Radio systems
 

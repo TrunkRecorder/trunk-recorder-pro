@@ -15,10 +15,11 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
-import { fccPrimary, kindLabel, newSiteName, normalizeSite, normalizeSystem, sameSystem, SYSTEM_KINDS, trpBase, type SystemInput } from "./config.ts";
+import { fccPrimary, kindLabel, newSiteName, normalizeSite, normalizeSystem, sameSystem, SITE_FIELDS, SYSTEM_KINDS, trpBase, type SystemInput } from "./config.ts";
 import { findOnAir, findPlaces, setTalkgroups, snapshot, updateConfig, useSelect } from "./controller.ts";
 import { bundleSiteName, lookForBundle } from "./lookFor.ts";
 import { cleanShortName } from "./fieldText.ts";
+import { webUrl } from "./StoreParts.tsx";
 import { Modal } from "./Identify.tsx";
 import type { Config, OriginFrom, Site, System, Talkgroup } from "./protocol.ts";
 import { mergeTalkgroups, readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
@@ -177,10 +178,24 @@ function bundleOrigin(b: Bundle): OriginFrom {
   }
 }
 
+/**
+ * What of a bundle's system an import takes: what describes the system on the air, as the dialog shows it (its name,
+ * kind, licenses, directory link; its sites, their channels and identity). A bundle comes from whatever URL a link
+ * names (#import=…), so nothing else it carries (plugins' settings, sharing, keys, recording rules, radios, settings
+ * this version doesn't know) is added unseen.
+ */
+const BUNDLE_SYSTEM_KEYS: readonly string[] = ["shortName", "name", "type", "fcc", "directory", "nxdnType", "defaultMode"];
+const only = <T extends object>(x: T, keys: readonly string[]): Partial<T> => Object.fromEntries(Object.entries(x).filter(([k]) => keys.includes(k))) as Partial<T>;
+/** A bundle's site, its radio description alone. */
+export const bundleSite = (x: Partial<Site>): Partial<Site> => only(x, SITE_FIELDS);
+/** A bundle's system, its radio description alone (BUNDLE_SYSTEM_KEYS). */
+export const bundleSystem = (s: Bundle["system"]): Bundle["system"] => ({ ...only(s, BUNDLE_SYSTEM_KEYS), sites: s.sites.map(bundleSite) });
+
 /** Add the bundle's system (these sites of it) as `shortName`, with its talkgroups. */
 export function addSystem(b: Bundle, shortName: string, sites: number[], talkgroups: Record<string, Talkgroup[]>): void {
   updateConfig((x) => {
-    const sys = normalizeSystem({ ...b.system, shortName, enabled: true, sites: b.system.sites.filter((_, k) => sites.includes(k)) });
+    const theirs = bundleSystem(b.system);
+    const sys = normalizeSystem({ ...theirs, shortName, enabled: true, sites: theirs.sites.filter((_, k) => sites.includes(k)) });
     x.systems.push(sys);
   });
   const theirs = bundleTalkgroups(b);
@@ -209,7 +224,7 @@ export function updateSystem(b: Bundle, i: number, sites: number[], talkgroups: 
         have.voiceChannelsHz = [...new Set([...have.voiceChannelsHz, ...(n.voiceChannelsHz ?? [])])];
         have.expect = { ...(n.expect ?? {}), ...have.expect };
       } else {
-        const site = normalizeSite({ ...n }, s);
+        const site = normalizeSite(bundleSite(n), s);
         site.name = n.name?.trim() || newSiteName(s, n.expect);
         s.sites.push(site);
       }
@@ -326,12 +341,16 @@ export function ImportDialog(props: { bundle: Bundle; sites?: number[]; onClose:
       setDone(`Added ${name}${tgCount ? `, with ${tgCount} talkgroup${tgCount === 1 ? "" : "s"}` : ""}. Setup → Systems has it; the to-do list says if no radio covers its frequencies yet.`);
     }
   };
+  // Where it came from, linked only as a web address: a bundle's URL is its own to say.
+  const from = webUrl(b.source.url ?? `${b.source.directory}/systems/${b.source.id}`);
   const source = fromFile ? (
     <>{`${props.bundle.source.id}.csv`}</>
-  ) : (
-    <a href={b.source.url ?? `${b.source.directory}/systems/${b.source.id}`} target="_blank" rel="noreferrer">
+  ) : from ? (
+    <a href={from} target="_blank" rel="noreferrer">
       the directory
     </a>
+  ) : (
+    <>the directory</>
   );
   return (
     <Modal title={`${find ? "Find" : "Import"} ${fromFile ? `${props.bundle.source.id}.csv` : nameOf(b)}`} onClose={props.onClose}>

@@ -30,6 +30,25 @@ const SCALE: f32 = 1.0 / 32768.0;
 /// lengths), by DC_ALPHA of the difference: a time constant of ~0.3 s at 20 MS/s.
 const DC_BLOCK: usize = 65536;
 const DC_ALPHA: f32 = 0.01;
+/// Outputs summed together in [`RealToIq::run`], per code path: the count
+/// that took the least CPU where it was measured (16, 32, 64 and 128 were
+/// tried; see the commit). The portable code on 64-bit ARM:
+#[cfg(target_arch = "aarch64")]
+const LANES: usize = 64;
+/// The portable code on x86-64 (SSE2):
+#[cfg(target_arch = "x86_64")]
+const LANES: usize = 16;
+/// The portable code elsewhere (32-bit ARM, WebAssembly, …), not measured
+/// here: as on x86-64.
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+const LANES: usize = 16;
+/// x86-64's AVX2 copy:
+#[cfg(target_arch = "x86_64")]
+const LANES_AVX2: usize = 64;
+/// A group's window: LANES outputs need LANES + 2·SIDE − 1 samples.
+const fn window(lanes: usize) -> usize {
+    lanes + 2 * SIDE - 1
+}
 
 pub struct RealToIq {
     /// Side tap i: the half-band filter's tap at distance 2i + 1 from the centre.
@@ -98,11 +117,17 @@ impl RealToIq {
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,fma")]
     fn push_avx2(&mut self, x: &[i16], out: &mut Vec<Complex32>) {
-        self.push_portable(x, out)
+        self.push_with::<LANES_AVX2, { window(LANES_AVX2) }>(x, out)
     }
 
     #[inline(always)]
     fn push_portable(&mut self, x: &[i16], out: &mut Vec<Complex32>) {
+        self.push_with::<LANES, { window(LANES) }>(x, out)
+    }
+
+    /// The conversion, summing L outputs per group (W = window(L)).
+    #[inline(always)]
+    fn push_with<const L: usize, const W: usize>(&mut self, x: &[i16], out: &mut Vec<Complex32>) {
         // The ADC's offset (it would sit at the band's edge): a slowly
         // followed mean, updated at fixed sample counts.
         let mut x = x;
@@ -119,7 +144,7 @@ impl RealToIq {
             }
             x = rest;
         }
-        self.run(out);
+        self.run::<L, W>(out);
     }
 
     /// Samples into the even / odd lines, signed for the shift, less the DC.
@@ -154,7 +179,8 @@ impl RealToIq {
     /// Every output whose taps are all in: y[k] = −(Σ gᵢ (e[k−i] + e[k+1+i]) + j·½·o[k]).
     /// (The minus: libairspy's sign, so phases match its output.)
     #[inline(always)]
-    fn run(&mut self, out: &mut Vec<Complex32>) {
+    fn run<const L: usize, const W: usize>(&mut self, out: &mut Vec<Complex32>) {
+        const { assert!(W == window(L)) };
         let n = self.e.len();
         if n < 2 * SIDE + 1 {
             return;
@@ -162,15 +188,36 @@ impl RealToIq {
         // Outputs k = SIDE − 1 .. n − SIDE − 1 (need e[k − SIDE + 1 ..= k + SIDE]).
         let (k0, k1) = (SIDE - 1, n - SIDE);
         let count = k1 - k0;
-        let mut acc = vec![0.0f32; count];
-        for (i, &g) in self.g.iter().enumerate() {
-            let (a, b) = (&self.e[k0 - i..k0 - i + count], &self.e[k0 + 1 + i..k0 + 1 + i + count]);
-            for ((s, &x), &y) in acc.iter_mut().zip(a).zip(b) {
-                *s += g * (x + y);
-            }
-        }
         out.reserve(count);
-        out.extend(acc.iter().zip(&self.o[k0..k1]).map(|(&i, &q)| Complex32::new(-i, -0.5 * q)));
+        let (e, o, g) = (&self.e[..], &self.o[..], &self.g);
+        // L outputs at a time, each summed over all the taps in registers
+        // before the next L: one pass over the samples, not one per tap
+        // over a buffer of partial sums (a USB block at a time: 128 KB of
+        // samples and 128 KB of sums, gone over 20 times). Each output's sum
+        // is still built from 0.0 tap by tap in tap order: the same
+        // arithmetic, so the same result, bit for bit.
+        // A group's samples, checked once: output k + l (l < L) takes
+        // e[k + l + SIDE − 1 − i] and e[k + l + SIDE + i], all inside e[k .. k + W].
+        let mut k = 0;
+        while k + L <= count {
+            let w: &[f32; W] = e[k..k + W].try_into().unwrap();
+            let mut s = [0.0f32; L];
+            for (i, &gi) in g.iter().enumerate() {
+                let (a, b) = (&w[SIDE - 1 - i..SIDE - 1 - i + L], &w[SIDE + i..SIDE + i + L]);
+                for ((s, &x), &y) in s.iter_mut().zip(a).zip(b) {
+                    *s += gi * (x + y);
+                }
+            }
+            out.extend(s.iter().zip(&o[k0 + k..k0 + k + L]).map(|(&i, &q)| Complex32::new(-i, -0.5 * q)));
+            k += L;
+        }
+        for k in k..count {
+            let mut s = 0.0f32;
+            for (i, &gi) in g.iter().enumerate() {
+                s += gi * (e[k0 - i + k] + e[k0 + 1 + i + k]);
+            }
+            out.push(Complex32::new(-s, -0.5 * o[k0 + k]));
+        }
         // Keep the history the next outputs need.
         self.e.drain(..count);
         self.o.drain(..count);
@@ -314,6 +361,102 @@ mod tests {
         for chunk in [1, 7777, 400_003] {
             let Some((p, a)) = crate::dsp::simd::both(|| convert(&x, chunk)) else { return };
             assert!(p.len() == a.len() && p.iter().zip(&a).all(|(p, a)| p.re.to_bits() == a.re.to_bits() && p.im.to_bits() == a.im.to_bits()), "chunks of {chunk}");
+        }
+    }
+
+    /// v0.5.3's conversion: its filter loop as it was (a buffer of partial
+    /// sums, one pass per tap), kept to check the new one against; `take`
+    /// and the DC update are the code's own, which this loop doesn't change.
+    struct Reference {
+        c: RealToIq,
+    }
+
+    impl Reference {
+        fn push(&mut self, x: &[i16], out: &mut Vec<Complex32>) {
+            let c = &mut self.c;
+            let mut x = x;
+            while !x.is_empty() {
+                let n = (DC_BLOCK - c.dc_n).min(x.len());
+                let (seg, rest) = x.split_at(n);
+                c.take(seg);
+                c.dc_sum += seg.iter().map(|&v| v as f64).sum::<f64>();
+                c.dc_n += n;
+                if c.dc_n == DC_BLOCK {
+                    let mean = (c.dc_sum / DC_BLOCK as f64) as f32 * SCALE;
+                    c.dc += DC_ALPHA * (mean - c.dc);
+                    (c.dc_sum, c.dc_n) = (0.0, 0);
+                }
+                x = rest;
+            }
+            let n = c.e.len();
+            if n < 2 * SIDE + 1 {
+                return;
+            }
+            let (k0, k1) = (SIDE - 1, n - SIDE);
+            let count = k1 - k0;
+            let mut acc = vec![0.0f32; count];
+            for (i, &g) in c.g.iter().enumerate() {
+                let (a, b) = (&c.e[k0 - i..k0 - i + count], &c.e[k0 + 1 + i..k0 + 1 + i + count]);
+                for ((s, &x), &y) in acc.iter_mut().zip(a).zip(b) {
+                    *s += g * (x + y);
+                }
+            }
+            out.extend(acc.iter().zip(&c.o[k0..k1]).map(|(&i, &q)| Complex32::new(-i, -0.5 * q)));
+            c.e.drain(..count);
+            c.o.drain(..count);
+        }
+    }
+
+    /// The same output as v0.5.3's conversion, bit for bit: across DC updates,
+    /// odd lengths and pushes shorter than the filter or than a group, with
+    /// full-scale and DC-heavy samples.
+    #[test]
+    fn same_as_v0_5_3() {
+        let mut x: Vec<i16> = tone(5.3e6, 20e6, 300_007).iter().zip(tone(2.1e6, 20e6, 300_007)).map(|(a, b)| a.wrapping_add(b / 3).wrapping_add(700)).collect();
+        x.extend((0..70_000).map(|i| if i % 3 == 0 { i16::MIN } else { i16::MAX }));
+        x.extend(std::iter::repeat(-12_345i16).take(70_001));
+        for chunk in [1, 2, 3, 15, 16, 17, 41, 127, 128, 129, 255, 256, 257, 4096, 65_536, 65_537, x.len()] {
+            let mut r = Reference { c: RealToIq::new() };
+            let mut want = Vec::new();
+            for p in x.chunks(chunk) {
+                r.push(p, &mut want);
+            }
+            let got = convert(&x, chunk);
+            assert_eq!(got.len(), want.len(), "chunks of {chunk}");
+            assert!(got.iter().zip(&want).all(|(a, b)| a.re.to_bits() == b.re.to_bits() && a.im.to_bits() == b.im.to_bits()), "chunks of {chunk}");
+        }
+    }
+
+    /// Each group size a path uses, or might (16 to 128 outputs), gives
+    /// v0.5.3's output, bit for bit, in this build's portable code (the AVX2
+    /// copy is checked against that in `same_on_both_paths`).
+    #[test]
+    fn same_for_each_group_size() {
+        fn conv<const L: usize, const W: usize>(x: &[i16], chunk: usize) -> Vec<Complex32> {
+            let mut c = RealToIq::new();
+            let mut y = Vec::new();
+            for p in x.chunks(chunk) {
+                c.push_with::<L, W>(p, &mut y);
+            }
+            y
+        }
+        let x: Vec<i16> = tone(5.3e6, 20e6, 200_003).iter().zip(tone(2.1e6, 20e6, 200_003)).map(|(a, b)| a.wrapping_add(b / 3).wrapping_add(700)).collect();
+        for chunk in [7, 129, 257, 4096, x.len()] {
+            let mut r = Reference { c: RealToIq::new() };
+            let mut want = Vec::new();
+            for p in x.chunks(chunk) {
+                r.push(p, &mut want);
+            }
+            let got = [
+                (16, conv::<16, { window(16) }>(&x, chunk)),
+                (32, conv::<32, { window(32) }>(&x, chunk)),
+                (64, conv::<64, { window(64) }>(&x, chunk)),
+                (128, conv::<128, { window(128) }>(&x, chunk)),
+            ];
+            for (l, got) in got {
+                assert_eq!(got.len(), want.len(), "{l} per group, chunks of {chunk}");
+                assert!(got.iter().zip(&want).all(|(a, b)| a.re.to_bits() == b.re.to_bits() && a.im.to_bits() == b.im.to_bits()), "{l} per group, chunks of {chunk}");
+            }
         }
     }
 }

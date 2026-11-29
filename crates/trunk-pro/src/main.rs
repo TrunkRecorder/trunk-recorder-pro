@@ -1151,6 +1151,7 @@ fn serve(a: &Args) {
         plugins: plugins::manage::Plugins::new(hub.clone(), shared.clone()),
         bind: addr.ip(),
         bind_flag: a.get("bind").is_some(),
+        reach_names: Default::default(),
         interfaces: interfaces::Interfaces::new(dev, addr.port()),
         shared,
         series,
