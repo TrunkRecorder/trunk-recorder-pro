@@ -32,8 +32,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   - **Bound to every address, the recorder answers only to its own network's names.** Bound to `0.0.0.0` (as the
     Docker image is), it answered a request under any `Host`, the request DNS rebinding makes. Now the `Host` must
     be an address, a name with no dot, a name in a local network's domain (`.local`, `.home.arpa`, `.internal`,
-    `.lan`, `.localdomain`), the name in `server.hostname` or the host of a `server.allowedOrigins` entry. **Reached
-    by a name in a public domain** (`radio.example.com`)? Put it in `server.hostname`. See
+    `.lan`, `.localdomain`) or a tailnet's (`.ts.net`), the name in `server.hostname`, the host of a
+    `server.allowedOrigins` entry, or a name Setup → **Access** found a route by (the tailnet's, Tailscale Serve's, a
+    Cloudflare Tunnel's): every route it shows is answered. **Reached by another name in a public domain**
+    (`radio.example.com`)? Put it in `server.hostname`. See
     [Why a page gets "Refused"](docs/guides/remote-access.md#why-a-page-gets-refused).
   - **The API example pages escape everything the recorder sends.** `scanner.html`, `wall.html` and
     `talkgroup.html` put some fields (numbers and a call's state among them) into the page unescaped.

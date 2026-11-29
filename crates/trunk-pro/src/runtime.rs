@@ -129,6 +129,9 @@ pub struct Ctx {
     pub bind: std::net::IpAddr,
     /// `bind` came from `--bind` on the command line: `server.bind` isn't used while it's given.
     pub bind_flag: bool,
+    /// The names Setup → Access's routes reach it by, as last looked ([`crate::reach::Found::names`]):
+    /// the Host check answers to them.
+    pub reach_names: Mutex<Vec<String>>,
     /// The interfaces besides the built-in one, and their listeners.
     pub interfaces: crate::interfaces::Interfaces,
     /// The radio registry and the event monitor: outlive recordings.

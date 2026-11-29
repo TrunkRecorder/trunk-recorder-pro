@@ -279,12 +279,14 @@ async fn admitted(ctx: &Arc<Ctx>, loopback: bool, door: Door, mut req: Request, 
         let header = |name| req.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         (header(header::HOST), header(header::ORIGIN))
     };
-    let (allowed, auth, hostname) = {
+    let (allowed, auth, mut names) = {
         let cfg = ctx.config.lock().unwrap();
-        (cfg.server.allowed_origins.clone(), cfg.server.auth.clone(), cfg.server.host())
+        (cfg.server.allowed_origins.clone(), cfg.server.auth.clone(), cfg.server.host().into_iter().collect::<Vec<_>>())
     };
-    // (`server.hostname` is a name it answers to as well: a proxy in front, `tailscale serve`.)
-    match admit_as(loopback, hostname.as_deref(), host.as_deref(), origin.as_deref(), &allowed) {
+    // Names it answers to as well: `server.hostname` (a proxy in front), and the ones its routes
+    // were found to reach it by (the tailnet's, `tailscale serve`'s, a tunnel's).
+    names.extend(ctx.reach_names.lock().unwrap().iter().cloned());
+    match admit_as(loopback, &names, host.as_deref(), origin.as_deref(), &allowed) {
         Ok(cors) => {
             // Cookies don't keep to a port: without this, a listen interface's page on :8081 (or
             // any page `allowedOrigins: "*"` lets in) could use a signed-in browser's cookie on
@@ -872,23 +874,25 @@ async fn signed_in(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     axum::Json(answer).into_response()
 }
 
-/// [`guard`]'s verdict: Ok(whether the answer needs CORS headers) or Err(why not).
+/// [`admit_as`], answering to no names of its own.
+#[cfg(test)]
 fn admit(loopback: bool, host: Option<&str>, origin: Option<&str>, allowed: &[String]) -> Result<bool, String> {
-    admit_as(loopback, None, host, origin, allowed)
+    admit_as(loopback, &[], host, origin, allowed)
 }
 
-/// [`admit`], answering to `hostname` (`server.hostname`) as well.
+/// [`guard`]'s verdict: Ok(whether the answer needs CORS headers) or Err(why not).
 ///
 /// The `Host` a request names is checked as DNS rebinding needs: another site points its own name
 /// at this machine, its page then "same origin". Bound to localhost, only localhost names are
 /// answered; bound to every address, this machine's addresses and names no other site can have
-/// ([`is_local_name`]). Either way, `hostname` and the host of an `allowedOrigins` entry too.
-fn admit_as(loopback: bool, hostname: Option<&str>, host: Option<&str>, origin: Option<&str>, allowed: &[String]) -> Result<bool, String> {
+/// ([`is_local_name`]). Either way, `names` (`server.hostname`, the names its routes were found
+/// to reach it by) and the host of an `allowedOrigins` entry too.
+fn admit_as(loopback: bool, names: &[String], host: Option<&str>, origin: Option<&str>, allowed: &[String]) -> Result<bool, String> {
     let norm = |o: &str| o.trim().trim_end_matches('/').to_ascii_lowercase();
     let allowed: Vec<String> = allowed.iter().map(|o| norm(o)).collect();
     if let Some(host) = host {
         let name = host_name(host);
-        let named = hostname == Some(name.as_str()) || allowed.iter().any(|o| o.split_once("://").is_some_and(|(_, a)| host_name(a) == name));
+        let named = names.iter().any(|n| n.eq_ignore_ascii_case(&name)) || allowed.iter().any(|o| o.split_once("://").is_some_and(|(_, a)| host_name(a) == name));
         if loopback && !is_loopback_name(&name) && !named {
             return Err(format!("a request for {host}: this server only answers to localhost (add the page's origin to server.allowedOrigins in the config to allow it)."));
         }
@@ -922,11 +926,12 @@ pub(crate) fn is_loopback_name(name: &str) -> bool {
     name == "localhost" || name.ends_with(".localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// A name no site on the internet can have: an address, a localhost name, a name with no dot (the
-/// local network's), or one in a domain kept for local networks (.local: mDNS; .home.arpa;
-/// .internal; and the common .lan and .localdomain, never delegated).
+/// A name no other site can point at this machine: an address, a localhost name, a name with no
+/// dot (the local network's), one in a domain kept for local networks (.local: mDNS; .home.arpa;
+/// .internal; and the common .lan and .localdomain, never delegated), or a tailnet's (.ts.net:
+/// Tailscale answers for it, with its own addresses only).
 pub(crate) fn is_local_name(name: &str) -> bool {
-    const LOCAL: &[&str] = &[".local", ".home.arpa", ".internal", ".lan", ".localdomain"];
+    const LOCAL: &[&str] = &[".local", ".home.arpa", ".internal", ".lan", ".localdomain", ".ts.net"];
     name.parse::<std::net::IpAddr>().is_ok() || is_loopback_name(name) || !name.contains('.') || LOCAL.iter().any(|d| name.ends_with(d))
 }
 
@@ -3735,6 +3740,7 @@ mod tests {
         assert_eq!(admit(false, Some("radiobox.local:8080"), Some("http://radiobox.local:8080"), &[]), Ok(false));
         assert_eq!(admit(false, Some("radiobox:8080"), Some("http://radiobox:8080"), &[]), Ok(false));
         assert_eq!(admit(false, Some("radio.home.arpa:8080"), Some("http://radio.home.arpa:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radiobox.tail1234.ts.net:8080"), Some("http://radiobox.tail1234.ts.net:8080"), &[]), Ok(false));
         let listed = vec!["https://radio.example.com".to_string()];
         assert_eq!(admit(false, Some("radio.example.com"), Some("https://radio.example.com"), &listed), Ok(false));
     }
@@ -3743,7 +3749,7 @@ mod tests {
     /// and app sign-in still ask only that the page be this origin's, as before.
     #[test]
     fn its_hostname_is_answered_and_its_own_pages_are_its_own() {
-        let named = Some("radio.example.com");
+        let named = &["radio.example.com".to_string()];
         assert_eq!(admit_as(false, named, Some("radio.example.com"), Some("https://radio.example.com"), &[]), Ok(false));
         assert_eq!(admit_as(true, named, Some("radio.example.com:443"), Some("https://radio.example.com:443"), &[]), Ok(false));
         assert!(admit_as(false, named, Some("evil.test"), None, &[]).is_err());
@@ -3751,6 +3757,35 @@ mod tests {
         assert!(own_page(Some("192.168.1.20:8080"), None));
         assert!(!own_page(Some("localhost:8080"), Some("https://evil.example")));
         assert!(!own_page(None, Some("http://localhost:8080")));
+    }
+
+    /// Every route Setup → Access shows is answered: the Host check takes the names `reach` found
+    /// (the tailnet's, Tailscale Serve's, a tunnel's) and `server.hostname`, bound either way.
+    #[test]
+    fn every_route_shown_is_answered() {
+        use crate::reach::{reach, Found};
+        let found = Found {
+            tailnet_name: Some("radiobox.tail1234.ts.net".into()),
+            served: vec![("https://radiobox.tail1234.ts.net".into(), false)],
+            tunnels: vec!["https://radio.example.com".into()],
+        };
+        let addrs: Vec<(String, std::net::IpAddr)> = [("en0", "192.168.1.100"), ("en1", "fd00::7"), ("utun4", "100.103.2.79")].iter().map(|(i, a)| (i.to_string(), a.parse().unwrap())).collect();
+        for hostname in ["", "radio.myhouse.net:9443"] {
+            let server = trunk_app::config::Server { port: 8080, hostname: hostname.into(), ..Default::default() };
+            let names: Vec<String> = server.host().into_iter().chain(found.names()).collect();
+            for bind in ["0.0.0.0", "::", "127.0.0.1"] {
+                let bind: std::net::IpAddr = bind.parse().unwrap();
+                let r = reach(&server, bind, 8080, false, &addrs, &found, false);
+                assert!(r.routes.len() >= 3, "{bind}: {:?}", r.routes);
+                for route in &r.routes {
+                    let origin = route.url.trim_end_matches('/');
+                    let host = origin.split_once("://").unwrap().1;
+                    assert_eq!(admit_as(bind.is_loopback(), &names, Some(host), Some(origin), &[]), Ok(false), "{bind}, {:?} {}", route.via, route.url);
+                }
+            }
+        }
+        // (The names found are this computer's: not just any.)
+        assert!(admit_as(true, &found.names(), Some("evil.test"), None, &[]).is_err());
     }
 
     #[test]

@@ -130,9 +130,11 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         if looked.is_none_or(|at| at.elapsed() >= crate::reach::LOOK_EVERY) && !looking.swap(true, std::sync::atomic::Ordering::Relaxed) {
             looked = Some(Instant::now());
             let on_tailnet = addrs.iter().any(|(_, ip)| crate::reach::tailnet(*ip));
-            let (out, busy) = (found.clone(), looking.clone());
+            let (out, busy, ctx) = (found.clone(), looking.clone(), ctx.clone());
             let _ = std::thread::Builder::new().name("reach".into()).spawn(move || {
-                *out.lock().unwrap() = crate::reach::look(port, on_tailnet);
+                let f = crate::reach::look(port, on_tailnet);
+                *ctx.reach_names.lock().unwrap() = f.names();
+                *out.lock().unwrap() = f;
                 busy.store(false, std::sync::atomic::Ordering::Relaxed);
             });
         }

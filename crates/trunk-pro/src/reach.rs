@@ -113,6 +113,16 @@ pub struct Found {
     pub tunnels: Vec<String>,
 }
 
+impl Found {
+    /// The host names its routes reach this computer by (the tailnet's, Serve's, a tunnel's):
+    /// the server answers to them ([`crate::server`]'s Host check), so a route it shows is answered.
+    pub fn names(&self) -> Vec<String> {
+        let host = |url: &str| url.split_once("://").map(|(_, a)| crate::server::host_name(a.split('/').next().unwrap_or("")));
+        let urls = self.served.iter().map(|(u, _)| u).chain(&self.tunnels);
+        self.tailnet_name.iter().cloned().chain(urls.filter_map(|u| host(u))).filter(|n| !n.is_empty()).collect()
+    }
+}
+
 /// Tailscale's addresses: 100.64.0.0/10 and fd7a:115c:a1e0::/48.
 pub fn tailnet(ip: IpAddr) -> bool {
     match ip {
