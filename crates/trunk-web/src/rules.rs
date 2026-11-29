@@ -7,7 +7,15 @@
 use trunk_app::config::usable_half_width;
 use trunk_app::place::{place_sources, Placing, Targets};
 use trunk_app::Config;
+use trunk_core::dsp::inband::subaudible::{PrivacyCode, Tone};
+use trunk_core::trunk::{Access, ConvMode};
 use wasm_bindgen::prelude::*;
+
+/// Every signal tap ([`trunk_recorder_plugin::TAPS`]), as JSON: the settings' list.
+#[wasm_bindgen(js_name = signalTaps)]
+pub fn signal_taps() -> String {
+    serde_json::json!(trunk_core::trunk::taps::TAPS).to_string()
+}
 
 fn read(json: &str) -> Result<Config, String> {
     Config::from_json(json).map_err(|e| format!("Bad config: {e}"))
@@ -136,6 +144,45 @@ pub fn config_problem(json: &str) -> Option<String> {
     read(json).map_or_else(Some, |c| c.problem())
 }
 
+/// A frequency as written ([`trunk_app::channels::hz_of`]): Hz, from MHz under 10 000, else as
+/// given; none when not above 0.
+/// What each conventional row (a JSON list) files a call under when neither it nor the air names
+/// a talkgroup ([`trunk_app::config::default_talkgroups`]), as JSON.
+#[wasm_bindgen(js_name = defaultTalkgroups)]
+pub fn default_talkgroups(channels_json: &str) -> String {
+    let channels: Vec<trunk_app::config::Channel> = serde_json::from_str(channels_json).unwrap_or_default();
+    serde_json::to_string(&trunk_app::config::default_talkgroups(&channels)).unwrap_or_default()
+}
+
+/// Whether two conventional rows (JSON) are one channel ([`trunk_app::config::Channel::shares`]).
+#[wasm_bindgen(js_name = channelsShare)]
+pub fn channels_share(a_json: &str, b_json: &str) -> bool {
+    match (serde_json::from_str::<trunk_app::config::Channel>(a_json), serde_json::from_str::<trunk_app::config::Channel>(b_json)) {
+        (Ok(a), Ok(b)) => a.shares(&b),
+        _ => false,
+    }
+}
+
+#[wasm_bindgen(js_name = hzOf)]
+pub fn hz_of(v: f64) -> Option<f64> {
+    trunk_app::channels::hz_of(v)
+}
+
+/// Ranges of frequencies as typed ("420-450, 851000000-852000000"), each end read as [`hz_of`]
+/// reads it ([`trunk_app::channels::ranges_of`]): JSON `{ ranges: [{ loHz, hiHz }], bad: [text] }`.
+#[wasm_bindgen(js_name = rangesOf)]
+pub fn ranges_of(text: &str) -> String {
+    let (ranges, bad) = trunk_app::channels::ranges_of(text);
+    serde_json::json!({ "ranges": ranges, "bad": bad }).to_string()
+}
+
+/// Why `path` can't be a folder the recorder writes to (it must be a full path), or none:
+/// [`trunk_app::config::folder_problem`].
+#[wasm_bindgen(js_name = folderProblem)]
+pub fn folder_problem(path: &str) -> Option<String> {
+    trunk_app::config::folder_problem(path)
+}
+
 /// Why its short names don't work (two systems share one, one is empty), or none.
 #[wasm_bindgen(js_name = configNameProblem)]
 pub fn config_name_problem(json: &str) -> Option<String> {
@@ -164,6 +211,16 @@ pub fn config_centers(json: &str) -> Vec<f64> {
 pub fn config_sources(json: &str) -> String {
     let named = |c: Config| c.sources.iter().enumerate().map(|(i, s)| serde_json::json!({ "label": s.label(), "title": s.title(i) })).collect::<Vec<_>>();
     read(json).map_or_else(|_| "[]".into(), |c| serde_json::json!(named(c)).to_string())
+}
+
+/// The radios found, as source `i` (-1: a new one, or one to scan with) may be set to them
+/// ([`Config::radio_picks`]): `found` JSON `[{ kind, id }]` (`id` the serial or device arguments
+/// a source names it by); out `{ radios: [{ unpickable?, first? }], freeSerial? }`.
+#[wasm_bindgen(js_name = configRadioPicks)]
+pub fn config_radio_picks(json: &str, i: i32, found: &str) -> String {
+    let found: Vec<trunk_app::config::FoundRadio> = serde_json::from_str(found).unwrap_or_default();
+    let c = read(json).unwrap_or_default();
+    serde_json::json!(c.radio_picks(usize::try_from(i).ok(), &found)).to_string()
 }
 
 /// The source each frequency the config lists is received on, as the engine
@@ -249,6 +306,78 @@ pub fn channels_parse(text: &str) -> String {
 #[wasm_bindgen(js_name = channelsWrite)]
 pub fn channels_write(json: &str) -> String {
     serde_json::from_str::<Vec<trunk_app::config::Channel>>(json).map_or_else(|_| String::new(), |c| trunk_app::channels::write(&c))
+}
+
+/// Each conventional mode and what a row of it can say ([`ConvMode`]'s questions), in the order Setup
+/// lists them: JSON `[{ mode, name, codeName?, takesCode, matchesTalkgroup, airNamesTalkgroup, analog,
+/// analogReceiver, hasFm, slotted }]`.
+#[wasm_bindgen(js_name = convModes)]
+pub fn conv_modes() -> String {
+    let modes: Vec<_> = ConvMode::ALL
+        .iter()
+        .map(|&m| {
+            serde_json::json!({
+                "mode": m, "name": m.name(), "codeName": m.code_name(), "takesCode": m.takes_code(),
+                "matchesTalkgroup": m.matches_talkgroup(), "airNamesTalkgroup": m.air_names_talkgroup(), "analog": m.analog(),
+                "analogReceiver": m.has_analog_receiver(), "hasFm": m.has_fm(), "slotted": m.slotted(),
+            })
+        })
+        .collect();
+    serde_json::Value::from(modes).to_string()
+}
+
+/// A row's Code column for `mode` as the recorder reads it ([`Access::parse`]), split into its parts
+/// ([`Access::parts`]): JSON `{ code, slot?, matchTalkgroup? }`, or `{ error }`.
+#[wasm_bindgen(js_name = accessParse)]
+pub fn access_parse(mode: &str, text: &str) -> String {
+    let Some(mode) = ConvMode::parse(mode) else { return serde_json::json!({ "error": format!("unknown mode `{mode}`") }).to_string() };
+    match Access::parse(mode, text) {
+        Ok(a) => access_json(a),
+        Err(e) => serde_json::json!({ "error": e }).to_string(),
+    }
+}
+
+/// A CTCSS tone or DCS code, written any way a channel's Code may be ([`Tone::parse`]), as it's
+/// shown ([`Tone::label`]: `151.4 Hz`, `D023N`), and on `freq_hz` what FRS/GMRS radios call it
+/// ([`Tone::privacy_code`]): JSON `{ text, privacy?: { code, motorola } }`. As written when it
+/// isn't one.
+#[wasm_bindgen(js_name = toneLabel)]
+pub fn tone_label(code: &str, freq_hz: f64) -> String {
+    let Ok(Some(tone)) = Tone::parse(code) else { return serde_json::json!({ "text": code }).to_string() };
+    let privacy = tone.privacy_code(freq_hz).map(|p| match p {
+        PrivacyCode::Any(n) => serde_json::json!({ "code": n, "motorola": false }),
+        PrivacyCode::Motorola(n) => serde_json::json!({ "code": n, "motorola": true }),
+    });
+    serde_json::json!({ "text": tone.label(), "privacy": privacy }).to_string()
+}
+
+/// Whether two rows of `mode` (each `{ code, slot?, matchTalkgroup? }`) record the same transmissions
+/// ([`Access::same`]: a DCS code and its alias too). A row that doesn't read is the same as none.
+#[wasm_bindgen(js_name = accessSame)]
+pub fn access_same(mode: &str, a_json: &str, b_json: &str) -> bool {
+    let Some(mode) = ConvMode::parse(mode) else { return false };
+    let read = |json: &str| {
+        let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        let n = |k: &str| v[k].as_u64();
+        Access::join(mode, v["code"].as_str().unwrap_or(""), n("slot").map(|s| s as u8), n("matchTalkgroup").map(|t| t as u32)).ok().flatten()
+    };
+    match (read(a_json), read(b_json)) {
+        (Some(a), Some(b)) => a.same(b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
+/// `{ code, slot?, matchTalkgroup? }` for what a row records (none: `{ code: "" }`).
+fn access_json(a: Option<Access>) -> String {
+    let (code, slot, tg) = a.map_or((String::new(), None, None), Access::parts);
+    let mut v = serde_json::json!({ "code": code });
+    if let Some(s) = slot {
+        v["slot"] = s.into();
+    }
+    if let Some(t) = tg {
+        v["matchTalkgroup"] = t.into();
+    }
+    v.to_string()
 }
 
 /// Why a SmartNet band plan can't be used, or none.

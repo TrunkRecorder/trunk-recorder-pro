@@ -12,10 +12,13 @@
 //! }
 //! ```
 //!
-//! A system can override some of a plugin's settings for itself (another
-//! server for it, say): `"openmhz": { "apiKey": "…", "override": { "server": "…" } }`.
-//! The plugin is told of each system's settings, the plugin's with its
-//! overrides, along with its own ([`host`] does the merging).
+//! A system can set again those of a plugin's settings the plugin offers
+//! (`system_overrides` in its manifest; another server for it, say):
+//! `"openmhz": { "apiKey": "…", "override": { "server": "…" } }`. The plugin
+//! is told of each system's settings, the plugin's with what it set again,
+//! along with its own ([`host`] does the merging). A plugin can be off for a
+//! system (`systemsOff`): nothing about it reaches the plugin ([`host`]'s
+//! one rule for that, `may_take`).
 //!
 //! A system can have several copies of a plugin (a list of settings in place
 //! of one, `"openmhz": [{ "apiKey": "a" }, { "apiKey": "b" }]`, to upload it
@@ -41,15 +44,16 @@ mod timing;
 
 pub use archive::{plan, Archive, FileRules};
 pub use encode::Encoder;
-pub use host::{Calls, Note, PluginHost, Saves, Spec};
+pub use host::{about_record, Calls, Note, PluginHost, Products, Saves, Spec};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use trunk_core::trunk::SystemId;
 use trunk_recorder_plugin::{Manifest, API_VERSION};
 
 use crate::config::{Config, PluginSetup};
@@ -75,8 +79,8 @@ pub fn copies(cfg: &Config, id: &str) -> usize {
 /// Copy `copy` (0: the first) of plugin `id`'s settings for each system
 /// calls can come from that has some, by short name (every system's own:
 /// [`Config::name_problem`]).
-pub fn system_settings(cfg: &Config, id: &str, copy: usize) -> BTreeMap<String, Value> {
-    cfg.call_systems().into_iter().filter_map(|s| Some((s.short_name.to_string(), copies_of(s.plugins.get(id)?).get(copy)?.clone()))).collect()
+pub fn system_settings(cfg: &Config, id: &str, copy: usize) -> BTreeMap<SystemId, Value> {
+    cfg.call_systems().into_iter().filter_map(|s| Some((s.id, copies_of(s.plugins.get(id)?).get(copy)?.clone()))).collect()
 }
 
 /// What a copy of plugin `id` goes by in its notes, process stats and data
@@ -127,27 +131,56 @@ pub fn forget(cfg: &mut Config, id: &str) {
 #[derive(Debug, PartialEq)]
 pub enum Change {
     None,
-    /// Only plugins' own settings: each changed plugin's id and new settings
-    /// (a plugin that takes them as it runs needn't restart).
-    Settings(Vec<(String, Value)>),
-    /// What they run with: they restart.
+    /// What some plugins run with: those restart, alone, or take it as they run ([`Changed`]).
+    Plugins(Vec<Changed>),
+    /// Which plugins run (one on or off, added or removed, a build of one's own, a copy more or
+    /// fewer), or what they all run with (the M4A encoding): they all restart.
     Restart,
+}
+
+/// A plugin whose settings changed: its own, a system's or site's of it, the systems and sites
+/// it's on for, or whether it's given decrypted calls.
+#[derive(Debug, PartialEq)]
+pub struct Changed {
+    pub id: String,
+    /// Its own new settings, when they're all that changed (a plugin that takes them as it runs
+    /// needn't restart); None: it restarts.
+    pub settings: Option<Value>,
 }
 
 /// What going from `a` to `b` changes for plugins.
 pub fn change(a: &Config, b: &Config) -> Change {
-    let per_system = |c: &Config| -> Vec<(String, BTreeMap<String, Value>)> {
-        let mut v: Vec<_> = c.systems.iter().map(|s| (s.short_name.clone(), s.plugins.clone())).collect();
-        v.extend(c.conventional.iter().map(|x| (x.short_name.clone(), x.plugins.clone())));
-        v
-    };
-    // Each plugin's entry, but for its settings.
-    let bare = |c: &Config| -> BTreeMap<String, PluginSetup> { c.plugins.iter().map(|(k, p)| (k.clone(), PluginSetup { settings: Value::Null, ..p.clone() })).collect() };
-    if a.recording.m4a != b.recording.m4a || per_system(a) != per_system(b) || bare(a) != bare(b) {
+    if a.recording.m4a != b.recording.m4a {
         return Change::Restart;
     }
-    let settings: Vec<_> = b.plugins.iter().filter(|(k, p)| a.plugins.get(*k).map(|o| &o.settings) != Some(&p.settings)).map(|(k, p)| (k.clone(), p.settings.clone())).collect();
-    if settings.is_empty() { Change::None } else { Change::Settings(settings) }
+    // Each system's settings of plugin `id`, by short name.
+    let per_system = |c: &Config, id: &str| -> Vec<(String, Option<Value>)> {
+        let mut v: Vec<_> = c.systems.iter().map(|s| (s.short_name.clone(), s.plugins.get(id).cloned())).collect();
+        v.extend(c.conventional.iter().map(|x| (x.short_name.clone(), x.plugins.get(id).cloned())));
+        v
+    };
+    let ids: BTreeSet<&String> = a.plugins.keys().chain(b.plugins.keys()).collect();
+    let mut changed = Vec::new();
+    for id in ids {
+        let (Some(pa), Some(pb)) = (a.plugins.get(id), b.plugins.get(id)) else { return Change::Restart };
+        if pa.enabled != pb.enabled || pa.path != pb.path {
+            return Change::Restart;
+        }
+        // (Off: nothing of it runs either way.)
+        if !pb.enabled {
+            continue;
+        }
+        if copies(a, id) != copies(b, id) {
+            return Change::Restart;
+        }
+        let rest = per_system(a, id) != per_system(b, id) || pa.share_decrypted != pb.share_decrypted || pa.systems_off != pb.systems_off || pa.sites_off != pb.sites_off;
+        if rest {
+            changed.push(Changed { id: id.clone(), settings: None });
+        } else if pa.settings != pb.settings {
+            changed.push(Changed { id: id.clone(), settings: Some(pb.settings.clone()) });
+        }
+    }
+    if changed.is_empty() { Change::None } else { Change::Plugins(changed) }
 }
 
 pub fn plugins_dir() -> PathBuf {
@@ -331,8 +364,15 @@ fn machine_state() -> String {
     s
 }
 
+/// A system calls can come from this run: its id, and as plugins know it.
+#[derive(Clone, Debug)]
+pub struct RunSystem {
+    pub id: SystemId,
+    pub info: trunk_recorder_plugin::SystemInfo,
+}
+
 /// Every system calls can come from, as plugins know them (settings not filled in).
-pub fn systems_of(cfg: &crate::config::Config) -> Vec<trunk_recorder_plugin::SystemInfo> {
+pub fn systems_of(cfg: &crate::config::Config) -> Vec<RunSystem> {
     use crate::config::{fcc_primary, FccLicenses};
     cfg.call_systems()
         .into_iter()
@@ -346,17 +386,19 @@ pub fn systems_of(cfg: &crate::config::Config) -> Vec<trunk_recorder_plugin::Sys
                 _ => Default::default(),
             };
             let primary = fcc_primary(&fcc, &ccs).cloned().unwrap_or_default();
-            trunk_recorder_plugin::SystemInfo {
+            let info = trunk_recorder_plugin::SystemInfo {
                 index: s.index,
+                id: s.id.0,
                 short_name: s.short_name.to_string(),
                 kind: s.kind.into(),
                 name,
                 fcc: fcc.into_iter().map(|(k, l)| (k, trunk_recorder_plugin::FccLicense { call_sign: l.call_sign, name: l.name })).collect(),
                 fcc_call_sign: primary.call_sign,
                 fcc_name: primary.name,
-                sites: sys.map_or_else(Vec::new, |y| y.active_sites().map(|t| trunk_recorder_plugin::SiteInfo { name: y.site_name(t).to_string() }).collect()),
+                sites: sys.map_or_else(Vec::new, |y| y.active_sites().map(|t| trunk_recorder_plugin::SiteInfo { id: t.id.0, name: y.site_name(t).to_string(), config: Value::Null }).collect()),
                 ..Default::default()
-            }
+            };
+            RunSystem { id: s.id, info }
         })
         .collect()
 }
@@ -395,11 +437,12 @@ pub fn notes_to_log() -> host::Notes {
                 log(&plugin, level <= Level::Warn, &text);
             }
         }
-        Note::State { plugin, state, message } => {
+        Note::State { plugin, state, message } | Note::Notice { plugin, state: Some(state), message, .. } => {
             if state == State::Error {
                 log(&plugin, true, &message);
             }
         }
+        Note::Notice { .. } => {}
         Note::Result { plugin, path, outcome, message, .. } => {
             if outcome == Outcome::Failed {
                 log(&plugin, true, &format!("{path}: {message}"));
@@ -429,33 +472,58 @@ mod tests {
         assert_eq!(none, json!({ "a": 1 }));
     }
 
-    /// Allowing a plugin decrypted calls, or no longer, restarts the plugins.
+    /// Allowing a plugin decrypted calls, or no longer, restarts it alone.
     #[test]
-    fn a_change_to_share_decrypted_reloads_the_plugins() {
-        let a: Config = serde_json::from_value(json!({ "plugins": { "openmhz": { "enabled": true } } })).unwrap();
+    fn a_change_to_share_decrypted_restarts_that_plugin() {
+        let a: Config = serde_json::from_value(json!({ "plugins": { "openmhz": { "enabled": true }, "mqtt": { "enabled": true } } })).unwrap();
         let mut b = a.clone();
         b.plugins.get_mut("openmhz").unwrap().share_decrypted = true;
-        assert_eq!((change(&a, &b), change(&b, &a)), (Change::Restart, Change::Restart));
+        let openmhz = Change::Plugins(vec![Changed { id: "openmhz".into(), settings: None }]);
+        assert_eq!((change(&a, &b), change(&b, &a)), (openmhz, Change::Plugins(vec![Changed { id: "openmhz".into(), settings: None }])));
     }
 
-    /// A plugin's own settings alone changed: they may be sent to it as it
-    /// runs; with anything more (a system's settings of it, turned off), a restart.
+    /// Each plugin whose settings changed is said, the others aren't: its own settings alone may be
+    /// sent to it as it runs; a system's or site's of it, or the systems it's on for, restart it alone.
+    /// Which plugins run, or the M4A encoding they all take, restarts them all.
     #[test]
-    fn its_own_settings_alone_are_a_settings_change() {
-        let a: Config = serde_json::from_value(json!({ "plugins": { "notify": { "enabled": true, "settings": { "rules": [] } }, "openmhz": { "enabled": true } } })).unwrap();
+    fn only_the_plugins_whose_settings_changed_are_said() {
+        let a: Config = serde_json::from_value(json!({
+            "systems": [{ "shortName": "dcfd", "sites": [{ "controlChannelsHz": [857987500] }], "plugins": { "openmhz": { "apiKey": "k" } } }],
+            "plugins": { "notify": { "enabled": true, "settings": { "rules": [] } }, "openmhz": { "enabled": true }, "mqtt": { "enabled": true }, "idle": { "enabled": false } }
+        }))
+        .unwrap();
         assert_eq!(change(&a, &a.clone()), Change::None);
         let mut b = a.clone();
         b.plugins.get_mut("notify").unwrap().settings = json!({ "rules": [{ "name": "Station 1" }] });
-        assert_eq!(change(&a, &b), Change::Settings(vec![("notify".into(), json!({ "rules": [{ "name": "Station 1" }] }))]));
-        b.plugins.get_mut("openmhz").unwrap().enabled = false;
-        assert_eq!(change(&a, &b), Change::Restart);
+        assert_eq!(change(&a, &b), Change::Plugins(vec![Changed { id: "notify".into(), settings: Some(json!({ "rules": [{ "name": "Station 1" }] })) }]));
+        b.systems[0].plugins.insert("openmhz".into(), json!({ "apiKey": "new" }));
+        b.plugins.get_mut("mqtt").unwrap().systems_off = vec![crate::config::SystemId(3)];
+        let said = |c: Change| match c {
+            Change::Plugins(v) => v.into_iter().map(|x| (x.id, x.settings.is_some())).collect::<Vec<_>>(),
+            c => panic!("{c:?}"),
+        };
+        assert_eq!(said(change(&a, &b)), [("mqtt".to_string(), false), ("notify".to_string(), true), ("openmhz".to_string(), false)]);
+        // A plugin that's off: nothing runs to restart.
+        let mut idle = a.clone();
+        idle.plugins.get_mut("idle").unwrap().settings = json!({ "x": 1 });
+        assert_eq!(change(&a, &idle), Change::None);
+        // Which run, or what they all take: all of them.
+        let mut off = a.clone();
+        off.plugins.get_mut("mqtt").unwrap().enabled = false;
+        assert_eq!(change(&a, &off), Change::Restart);
+        let mut copy = a.clone();
+        copy.systems[0].plugins.insert("openmhz".into(), json!([{ "apiKey": "k" }, { "apiKey": "k2" }]));
+        assert_eq!(change(&a, &copy), Change::Restart, "a copy more");
+        let mut m4a = a.clone();
+        m4a.recording.m4a.bitrate_kbps += 32;
+        assert_eq!(change(&a, &m4a), Change::Restart);
     }
 
     /// A system's name, FCC licenses (and the one that names it) and sites are told to plugins, a
     /// conventional system's licenses too; left out, they're absent.
     #[test]
     fn plugins_are_told_a_systems_fcc_licenses_and_sites() {
-        let c: Config = serde_json::from_value(json!({
+        let mut c: Config = serde_json::from_value(json!({
             "systems": [
                 { "shortName": "dcfd", "name": "DC Fire",
                   "fcc": { "859087500": { "callSign": "KNJA391", "from": "air" }, "857987500": { "callSign": "WPXT459", "name": "DISTRICT OF COLUMBIA" } },
@@ -465,21 +533,22 @@ mod tests {
             "conventional": [{ "shortName": "county", "fcc": { "155475000": { "callSign": "KQX123" } }, "channels": [{ "freqHz": 155475000, "mode": "fm" }] }]
         }))
         .unwrap();
+        c.assign_system_ids();
         let s = systems_of(&c);
-        assert_eq!(s[0].name, "DC Fire");
-        assert_eq!((s[0].fcc_call_sign.as_str(), s[0].fcc_name.as_str()), ("WPXT459", "DISTRICT OF COLUMBIA"));
-        assert_eq!(s[0].fcc["859087500"], trunk_recorder_plugin::FccLicense { call_sign: "KNJA391".into(), name: String::new() });
-        assert_eq!(s[0].sites.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["dcfd", "south"]);
-        let wire = serde_json::to_value(&s[1]).unwrap();
+        assert_eq!(s[0].info.name, "DC Fire");
+        assert_eq!((s[0].info.fcc_call_sign.as_str(), s[0].info.fcc_name.as_str()), ("WPXT459", "DISTRICT OF COLUMBIA"));
+        assert_eq!(s[0].info.fcc["859087500"], trunk_recorder_plugin::FccLicense { call_sign: "KNJA391".into(), name: String::new() });
+        assert_eq!(s[0].info.sites.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["dcfd", "south"]);
+        let wire = serde_json::to_value(&s[1].info).unwrap();
         assert!(wire.get("fcc").is_none() && wire.get("fcc_call_sign").is_none() && wire.get("name").is_none(), "{wire}");
         assert_eq!(wire["sites"][0]["name"], "wmata");
-        let county = s.iter().find(|x| x.short_name == "county").unwrap();
-        assert_eq!(county.fcc_call_sign, "KQX123");
+        let county = s.iter().find(|x| x.info.short_name == "county").unwrap();
+        assert_eq!(county.info.fcc_call_sign, "KQX123");
     }
 
     #[test]
     fn what_plugins_get_from_the_config() {
-        let c: Config = serde_json::from_value(json!({
+        let mut c: Config = serde_json::from_value(json!({
             "systems": [
                 { "shortName": "dcfd", "sites": [{ "controlChannelsHz": [857987500] }], "plugins": { "openmhz": { "apiKey": "k" } } },
                 { "shortName": "wmata", "sites": [{ "controlChannelsHz": [489087500] }] }
@@ -491,11 +560,12 @@ mod tests {
             }
         }))
         .unwrap();
+        c.assign_system_ids();
         let specs = Spec::enabled(&c);
         assert_eq!(specs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["openmhz"]);
         assert_eq!(specs[0].config, json!({ "server": "s" }));
-        assert_eq!(specs[0].systems.get("dcfd"), Some(&json!({ "apiKey": "k" })));
-        assert!(!specs[0].systems.contains_key("wmata"), "wmata has no settings");
+        assert_eq!(specs[0].systems.get(&c.id_of("dcfd").unwrap()), Some(&json!({ "apiKey": "k" })));
+        assert!(!specs[0].systems.contains_key(&c.id_of("wmata").unwrap()), "wmata has no settings");
         assert_eq!(specs[0].systems.len(), 1, "no conventional channels, so no conventional system");
         assert_eq!(executable("mine", &c.plugins["mine"]), PathBuf::from("/builds/mine"));
         let mut with_delays = c.clone();
@@ -513,7 +583,7 @@ mod tests {
     /// control channel) isn't one of them.
     #[test]
     fn plugins_know_systems_by_short_name() {
-        let c: Config = serde_json::from_value(json!({
+        let mut c: Config = serde_json::from_value(json!({
             "systems": [
                 { "shortName": "old", "enabled": false, "sites": [{ "controlChannelsHz": [851000000] }], "plugins": { "openmhz": { "apiKey": "old" } } },
                 { "shortName": "draft", "plugins": { "openmhz": { "apiKey": "draft" } } },
@@ -523,13 +593,14 @@ mod tests {
             "plugins": { "openmhz": { "enabled": true } }
         }))
         .unwrap();
+        c.assign_system_ids();
         let systems = systems_of(&c);
-        assert_eq!(systems.iter().map(|s| (s.index, s.short_name.as_str(), s.kind.as_str())).collect::<Vec<_>>(), [(0, "dcfd", "p25"), (1, "county", "conventional")]);
+        assert_eq!(systems.iter().map(|s| (s.info.index, s.info.short_name.as_str(), s.info.kind.as_str())).collect::<Vec<_>>(), [(0, "dcfd", "p25"), (1, "county", "conventional")]);
         let e = c.engine_config(0.0, &Default::default());
         assert_eq!(e.systems.iter().map(|s| s.short_name.as_str()).collect::<Vec<_>>(), ["dcfd", "county"], "the engine numbers them so too");
         let specs = Spec::enabled(&c);
-        assert_eq!(specs[0].systems.get("dcfd"), Some(&json!({ "apiKey": "dcfd" })));
-        assert_eq!(specs[0].systems.get("county"), Some(&json!({ "apiKey": "conv" })));
+        assert_eq!(specs[0].systems.get(&c.id_of("dcfd").unwrap()), Some(&json!({ "apiKey": "dcfd" })));
+        assert_eq!(specs[0].systems.get(&c.id_of("county").unwrap()), Some(&json!({ "apiKey": "conv" })));
         assert_eq!(specs[0].systems.len(), 2);
     }
 
@@ -537,7 +608,7 @@ mod tests {
     /// the systems with a second copy.
     #[test]
     fn a_second_copy_runs_for_its_systems_only() {
-        let c: Config = serde_json::from_value(json!({
+        let mut c: Config = serde_json::from_value(json!({
             "systems": [
                 { "shortName": "dcfd", "sites": [{ "controlChannelsHz": [857987500] }], "plugins": { "openmhz": [{ "apiKey": "a" }, { "apiKey": "b" }] } },
                 { "shortName": "wmata", "sites": [{ "controlChannelsHz": [489087500] }], "plugins": { "openmhz": { "apiKey": "w" } } }
@@ -545,11 +616,12 @@ mod tests {
             "plugins": { "openmhz": { "enabled": true, "settings": { "server": "s" } } }
         }))
         .unwrap();
+        c.assign_system_ids();
         assert_eq!(copies(&c, "openmhz"), 2);
         let specs = Spec::enabled(&c);
         assert_eq!(specs.iter().map(|s| (s.id.as_str(), s.copy)).collect::<Vec<_>>(), [("openmhz", 0), ("openmhz", 1)]);
-        assert_eq!(specs[0].systems, BTreeMap::from([("dcfd".to_string(), json!({ "apiKey": "a" })), ("wmata".to_string(), json!({ "apiKey": "w" }))]));
-        assert_eq!(specs[1].systems, BTreeMap::from([("dcfd".to_string(), json!({ "apiKey": "b" }))]));
+        assert_eq!(specs[0].systems, BTreeMap::from([(c.id_of("dcfd").unwrap(), json!({ "apiKey": "a" })), (c.id_of("wmata").unwrap(), json!({ "apiKey": "w" }))]));
+        assert_eq!(specs[1].systems, BTreeMap::from([(c.id_of("dcfd").unwrap(), json!({ "apiKey": "b" }))]));
         assert_eq!(specs[1].config, json!({ "server": "s" }), "every copy has the whole recorder's settings");
         assert_eq!(copy_label("openmhz", 1), "openmhz#2");
         assert_eq!(parse_label("openmhz#2"), ("openmhz", 1));

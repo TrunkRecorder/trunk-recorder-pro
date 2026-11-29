@@ -7,12 +7,15 @@
 //! sink never holds a live radio up: a full queue costs that block, counted,
 //! not the driver's own buffer (which an RTL-SDR would overflow unseen).
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use num_complex::Complex32;
+use trunk_app::gain::{ElementName, SOAPY_MAX_ELEMENTS};
+use trunk_app::session::OpenedRadio;
 
 use crate::radio::priority;
 
@@ -31,8 +34,14 @@ pub enum SourceMsg {
     /// can say, else as its driver set it), as it opened or as it changed,
     /// and the gain it was asked for.
     Gain { source: usize, asked: Gain, set: Gain },
+    /// Source `source` opened this radio (each time it opens one: a reopen after an error may
+    /// find another, when it names none).
+    Opened { source: usize, radio: OpenedRadio },
     /// A finite source (a capture file) has no more data.
     End { source: usize },
+    /// Source `source`'s radio was let go of ([`Control::hold`]: closed, nothing opens it) or,
+    /// `released` false, taken back (opened again as after an error).
+    Released { source: usize, released: bool },
 }
 
 /// One block of samples, in a buffer its driver's thread reuses.
@@ -41,19 +50,22 @@ pub enum Block {
     U8(Pooled<u8>),
     /// Float I/Q.
     Iq(Pooled<Complex32>),
-    /// Real samples at twice the I/Q rate (an Airspy's ADC, libairspy's
+    /// Real samples at twice the I/Q rate (an Airspy's or RFOne's ADC, libairspy's
     /// INT16_REAL): turned into I/Q by the [`Inbox`], on the thread that takes
     /// them, not the driver's.
     Real16(Pooled<i16>),
+    /// A stream's audio ([`crate::radio::stream`]): 8 kHz, `channels` interleaved.
+    Audio { samples: Pooled<f32>, channels: usize },
 }
 
 impl Block {
-    /// Its I/Q samples.
+    /// Its samples (I/Q, or frames of audio).
     pub fn len(&self) -> usize {
         match self {
             Block::U8(b) => b.len() / 2,
             Block::Iq(b) => b.len(),
             Block::Real16(b) => b.len() / 2,
+            Block::Audio { samples, channels } => samples.len() / channels.max(&1),
         }
     }
 }
@@ -143,6 +155,7 @@ pub struct Sink {
     bytes: Pool<u8>,
     iq: Pool<Complex32>,
     real: Pool<i16>,
+    audio: Pool<f32>,
     /// Bytes per 8-bit message, and the one being gathered (its dropped, when the last part came).
     gather: usize,
     pending: Option<(Pooled<u8>, u64, Instant)>,
@@ -154,7 +167,7 @@ impl Sink {
     /// For source `source` at `rate_hz`; `live`: a radio (see [`Sink::live`]).
     pub fn new(source: usize, tx: SyncSender<SourceMsg>, rate_hz: f64, live: bool) -> Sink {
         let gather = ((rate_hz * 2.0 * GATHER.as_secs_f64()) as usize).clamp(16 << 10, 1 << 20);
-        Sink { source, tx, live, lost: 0, closed: false, bytes: Pool::default(), iq: Pool::default(), real: Pool::default(), gather, pending: None, raise: None }
+        Sink { source, tx, live, lost: 0, closed: false, bytes: Pool::default(), iq: Pool::default(), real: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None }
     }
 
     /// An empty buffer for `n` I/Q samples, to fill and [`Sink::send`].
@@ -166,6 +179,12 @@ impl Sink {
     pub fn real16(&mut self, s: &[i16], dropped: u64, at: Instant) -> bool {
         let b = Block::Real16(self.real.copy(s));
         self.send(b, dropped, at)
+    }
+
+    /// A stream's audio, `channels` interleaved, copied ([`Block::Audio`]).
+    pub fn audio(&mut self, s: &[f32], channels: usize, at: Instant) -> bool {
+        let b = Block::Audio { samples: self.audio.copy(s), channels };
+        self.send(b, 0, at)
     }
 
     /// Float I/Q, copied.
@@ -241,6 +260,13 @@ impl Sink {
         }
     }
 
+    /// The radio it opened ([`SourceMsg::Opened`]): its serial and model, either "" when it
+    /// doesn't say. (Never waits: it's said once an open, before any samples.)
+    pub fn opened(&mut self, serial: impl Into<String>, model: impl Into<String>) {
+        let radio = OpenedRadio { serial: serial.into().trim().to_string(), model: model.into().trim().to_string() };
+        let _ = self.tx.try_send(SourceMsg::Opened { source: self.source, radio });
+    }
+
     /// A change the radio made ([`SourceMsg::Tuned`]): after the samples before it.
     pub fn tuned(&mut self, center_hz: f64, gap: u64) -> bool {
         self.flush();
@@ -298,6 +324,9 @@ pub struct Control {
     /// The centre and gain last applied, so a reopened device comes back so.
     pub current_hz: Mutex<Option<f64>>,
     pub current_gain: Mutex<Option<Gain>>,
+    /// Released while recording ([`Control::hold`]): the radio is closed and [`run_with`] doesn't
+    /// open it until this clears. Not saved: the next Start's controls are new.
+    held: AtomicBool,
 }
 
 pub use sdr_core::gain::Stage;
@@ -313,6 +342,46 @@ pub enum Gain {
     Stages(Stages),
     /// A step of one of the radio's own gain tables (libairspy's).
     Preset(Preset, u8),
+    /// A step of a server's own gain index (a SpyServer's), 0 up.
+    Step(u32),
+    /// A SoapySDR device's gain, whole: its overall gain and every gain element it sets.
+    Soapy(SoapyGain),
+}
+
+/// A SoapySDR device's gain as a source has it: the overall gain, dB (None: left as the device
+/// has it), then each element it sets by the name its driver gave it (MIXER, TIA …), which the
+/// overall gain alone would undo. Whole, so setting it puts the device back exactly as the source
+/// has it: elements a trial set and the source doesn't are filled by the overall gain again.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SoapyGain {
+    pub overall: Option<f64>,
+    elements: [(ElementName, f64); SOAPY_MAX_ELEMENTS],
+    n: u8,
+}
+
+impl SoapyGain {
+    /// None: more than [`SOAPY_MAX_ELEMENTS`] elements, or a name that doesn't fit ([`ElementName`]).
+    pub fn new(overall: Option<f64>, elements: &BTreeMap<String, f64>) -> Option<SoapyGain> {
+        let mut g = SoapyGain { overall, ..Default::default() };
+        for (k, v) in elements {
+            *g.elements.get_mut(usize::from(g.n))? = (ElementName::new(k)?, *v);
+            g.n += 1;
+        }
+        Some(g)
+    }
+    /// Each element it sets, by name, in name order.
+    pub fn elements(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.elements[..usize::from(self.n)].iter().map(|(k, v)| (k.as_str(), *v))
+    }
+}
+
+impl std::fmt::Display for SoapyGain {
+    /// "31 dB · LNA 9 · MIX 6 · VGA 10".
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let overall = self.overall.map(|db| format!("{} dB", (db * 10.0).round() / 10.0));
+        let parts: Vec<String> = overall.into_iter().chain(self.elements().map(|(k, v)| format!("{k} {v}"))).collect();
+        f.write_str(&parts.join(" · "))
+    }
 }
 
 /// A radio's own table of gains, one step setting every stage.
@@ -372,6 +441,8 @@ impl std::fmt::Display for Gain {
             Gain::Stages(s) => write!(f, "{s}"),
             Gain::Preset(Preset::Linearity, step) => write!(f, "linearity {step}"),
             Gain::Preset(Preset::Sensitivity, step) => write!(f, "sensitivity {step}"),
+            Gain::Step(step) => write!(f, "step {step}"),
+            Gain::Soapy(g) => write!(f, "{g}"),
         }
     }
 }
@@ -395,6 +466,18 @@ impl Gain {
 }
 
 impl Control {
+    /// Let go of the radio (`on`: closed at its next block, then left closed) or take it back
+    /// (opened again, as after an error, at the centre and gain last set). Nothing else changes:
+    /// to the engine a released radio is one that went quiet, as an unplugged one does.
+    pub fn hold(&self, on: bool) {
+        self.held.store(on, Ordering::Relaxed);
+    }
+
+    /// Released ([`Control::hold`]).
+    pub fn held(&self) -> bool {
+        self.held.load(Ordering::Relaxed)
+    }
+
     /// Pending requests (taken).
     pub fn take(&self) -> (Option<f64>, Option<Gain>) {
         (self.freq_hz.lock().unwrap().take(), self.gain.lock().unwrap().take())
@@ -402,7 +485,12 @@ impl Control {
 
     /// Between blocks: the pending requests applied to `radio` (opened at
     /// `center_hz`) and answered with [`SourceMsg::Tuned`].
+    /// Released ([`Control::hold`]): [`Applied::Closed`], so the driver closes the radio (the
+    /// requests wait for it to open again).
     pub fn apply(&self, radio: &mut impl Tunable, center_hz: f64, sink: &mut Sink) -> Result<Applied, String> {
+        if self.held() {
+            return Ok(Applied::Closed);
+        }
         let (freq, gain) = self.take();
         if freq.is_none() && gain.is_none() {
             return Ok(Applied::Nothing);
@@ -430,7 +518,7 @@ pub enum Applied {
     Nothing,
     /// Retuned or regained: samples queued before it are from before.
     Tuned,
-    /// The receiver is gone: stop streaming.
+    /// The receiver is gone, or the radio was released ([`Control::hold`]): stop streaming.
     Closed,
 }
 
@@ -489,9 +577,26 @@ pub trait Radio: Send + 'static {
 /// stuck stream) after its back-off, at the centre and gain `ctl` last set.
 /// This thread, and the threads the radio's driver starts, run real time
 /// ([`priority`]).
+///
+/// Released ([`Control::hold`]), it's closed and isn't opened again until taken back: each is said
+/// once ([`SourceMsg::Released`]).
 pub fn run_with<R: Radio>(source: usize, mut radio: R, tx: SyncSender<SourceMsg>, stop: Arc<AtomicBool>, ctl: Option<Arc<Control>>) {
     priority::raise_self();
+    let held = || ctl.as_ref().is_some_and(|c| c.held());
+    let mut released = false;
     while !stop.load(Ordering::Relaxed) {
+        if held() {
+            if !released {
+                released = true;
+                let _ = tx.send(SourceMsg::Released { source, released });
+            }
+            std::thread::sleep(HELD_POLL);
+            continue;
+        }
+        if released {
+            released = false;
+            let _ = tx.send(SourceMsg::Released { source, released });
+        }
         if let Some(c) = ctl.as_ref().and_then(|c| *c.current_hz.lock().unwrap()) {
             radio.retune_to(c);
         }
@@ -502,10 +607,57 @@ pub fn run_with<R: Radio>(source: usize, mut radio: R, tx: SyncSender<SourceMsg>
         sink.raise = Some(priority::before());
         let r = radio.stream_once(&mut sink, &stop, ctl.as_deref());
         drop(sink);
-        if let Err(e) = r {
+        // (Closing a radio being released can fail on the way out: not news.)
+        if let Err(e) = r
+            && !held()
+        {
             let _ = tx.send(SourceMsg::Error { source, error: crate::radio::usb_memory_hint(&e) });
             std::thread::sleep(R::BACKOFF);
         }
+    }
+}
+
+/// How often a released radio's thread looks for Resume (or Stop).
+const HELD_POLL: Duration = Duration::from_millis(100);
+
+/// How long a radio's stream has gone without samples. Each driver's read loop notes every read that
+/// brought some ([`Silence::heard`]) and, after one that didn't (timed out, empty, …), asks
+/// [`Silence::check`]: an error once there have been none for its limit, and so a reopen. Counting
+/// timeouts instead missed reads that come back at once with nothing (SoapyRemote's first packets, a
+/// USRP's), and taking an empty read as success reopened the radio without a word.
+#[derive(Clone, Copy, Debug)]
+pub struct Silence {
+    limit: Duration,
+    last: Instant,
+}
+
+impl Silence {
+    /// For a stream started at `at` that may go `limit` without a sample.
+    pub fn since(limit: Duration, at: Instant) -> Silence {
+        Silence { limit, last: at }
+    }
+    /// For a stream started now.
+    pub fn new(limit: Duration) -> Silence {
+        Silence::since(limit, Instant::now())
+    }
+    /// A read at `at` brought samples.
+    pub fn heard(&mut self, at: Instant) {
+        self.last = at;
+    }
+    /// When samples last came (or the stream started).
+    pub fn last(&self) -> Instant {
+        self.last
+    }
+    /// Whether, at `at`, there have been none for the limit.
+    pub fn over(&self, at: Instant) -> bool {
+        at.saturating_duration_since(self.last) >= self.limit
+    }
+    /// After a read without samples, at `at`: "{name}: no samples for N s" once there have been none for the limit.
+    pub fn check(&self, name: &str, at: Instant) -> Result<(), String> {
+        if self.over(at) {
+            return Err(format!("{name}: no samples for {} s", self.limit.as_secs()));
+        }
+        Ok(())
     }
 }
 
@@ -700,6 +852,18 @@ mod tests {
         assert!(!Gain::Agc.same(&Gain::Db(30.0)));
     }
 
+    /// Only the time since the last samples counts, however the reads without any came back.
+    #[test]
+    fn silence_is_the_time_since_the_last_samples() {
+        let t0 = Instant::now();
+        let mut s = Silence::since(Duration::from_secs(3), t0);
+        assert_eq!(s.check("USRP", t0 + Duration::from_millis(2900)), Ok(()));
+        s.heard(t0 + Duration::from_secs(2));
+        assert_eq!(s.check("USRP", t0 + Duration::from_millis(4900)), Ok(()), "samples start it again");
+        assert_eq!(s.check("USRP", t0 + Duration::from_secs(5)), Err("USRP: no samples for 3 s".into()));
+        assert_eq!(s.last(), t0 + Duration::from_secs(2));
+    }
+
     /// A gain changed while running: the radio says what it set, and the sink tells it with what was asked.
     #[test]
     fn a_gain_change_says_what_the_radio_set() {
@@ -725,5 +889,81 @@ mod tests {
         *ctl.gain.lock().unwrap() = Some(Gain::Agc);
         ctl.apply(&mut Stepped, 851e6, &mut sink).unwrap();
         assert!(matches!(rx.try_recv(), Ok(SourceMsg::Tuned { .. })), "a gain it doesn't take: nothing said of it");
+    }
+
+    /// Released while recording: the radio closes at its next block and isn't opened again (said
+    /// once) until resumed, when it opens as after an error, at the centre last set.
+    #[test]
+    fn a_released_radio_stays_closed_until_resumed() {
+        struct Fake;
+        impl Tunable for Fake {
+            fn tune(&mut self, hz: f64) -> Result<Retuned, String> {
+                Ok(Retuned { hz, gap: 0 })
+            }
+            fn set_gain(&mut self, _: Gain) -> Result<Regained, String> {
+                Ok(Regained::LEFT_ALONE)
+            }
+        }
+        /// Each open: the centre it opened at.
+        struct Counted(Arc<Mutex<Vec<f64>>>, f64);
+        impl Radio for Counted {
+            const BACKOFF: Duration = Duration::from_millis(1);
+            fn rate_hz(&self) -> f64 {
+                1e6
+            }
+            fn retune_to(&mut self, hz: f64) {
+                self.1 = hz;
+            }
+            fn gain_to(&mut self, _: Gain) {}
+            fn gain(&self) -> Option<Gain> {
+                None
+            }
+            fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
+                self.0.lock().unwrap().push(self.1);
+                while !stop.load(Ordering::Relaxed) {
+                    if ctl.unwrap().apply(&mut Fake, self.1, sink)? == Applied::Closed {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(())
+            }
+        }
+        let wait_for = |what: &str, f: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !f() {
+                assert!(Instant::now() < until, "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let (opens, ctl, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Control::default()), Arc::new(AtomicBool::new(false)));
+        let (tx, rx) = std::sync::mpsc::sync_channel(64);
+        let t = {
+            let (opens, ctl, stop) = (opens.clone(), ctl.clone(), stop.clone());
+            std::thread::spawn(move || run_with(2, Counted(opens, 851e6), tx, stop, Some(ctl)))
+        };
+        let released = |rx: &Receiver<SourceMsg>| loop {
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(SourceMsg::Released { source: 2, released }) => return released,
+                Ok(SourceMsg::Error { error, .. }) => panic!("{error}"),
+                Ok(_) => {}
+                Err(e) => panic!("nothing said: {e}"),
+            }
+        };
+        wait_for("opened", &|| opens.lock().unwrap().len() == 1);
+        *ctl.current_hz.lock().unwrap() = Some(852e6);
+        ctl.hold(true);
+        assert!(released(&rx), "released, once closed");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(opens.lock().unwrap().len(), 1, "not opened again while released");
+        ctl.hold(false);
+        assert!(!released(&rx), "resumed");
+        wait_for("opened again", &|| opens.lock().unwrap().len() == 2);
+        assert_eq!(opens.lock().unwrap()[1], 852e6, "at the centre last set");
+        ctl.hold(true);
+        assert!(released(&rx));
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap();
+        assert_eq!(opens.lock().unwrap().len(), 2, "Stop while released: the thread ends, nothing opened");
     }
 }

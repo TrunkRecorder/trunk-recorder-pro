@@ -7,6 +7,7 @@
 // docs/api/protocol.schema.json; trunk-pro's tests check what the recorder
 // sends against that.
 
+/** I/Q samples as bytes: 8-bit offset, 16-bit signed or 32-bit float (a capture file's, a SpyServer's on the link). */
 export type SampleFormat = "cu8" | "cs16" | "cf32";
 
 /**
@@ -20,17 +21,20 @@ export type SampleFormat = "cu8" | "cs16" | "cf32";
  */
 export type Source = (
   /**
-   * `agc`: the tuner's AGC instead of `gainDb`. `bufLen`: bytes per USB transfer (Trunk Recorder's
-   * buflen), a multiple of 512, 0 = the driver's 16384 bytes.
-   * `buffers`: transfers in flight, 0 = the driver's 128 (about 2 MiB). Desktop app only.
+   * An RTL-SDR: on USB (`serial` "" = the first free one), or on another machine through its `rtl_tcp` server
+   * (`address`: `host` or `host:port`, 1234 if left off; nothing to install, and it answers nothing, so what the
+   * source says it's set to is what it asked for). `agc`: the tuner's AGC instead of `gainDb`. `biasTee`: power for
+   * an LNA on the antenna cable (an RTL-SDR Blog V3 / V4). `bufLen` and `buffers` are USB's: bytes per transfer
+   * (Trunk Recorder's buflen), a multiple of 512, 0 = the driver's 16384 bytes; transfers in flight, 0 = the
+   * driver's 128 (about 2 MiB). Desktop app only.
    */
-  | { type: "rtlsdr"; serial: string; gainDb: number; agc: boolean; bufLen?: number; buffers?: number }
+  | { type: "rtlsdr"; serial: string; address?: string; gainDb: number; agc: boolean; biasTee: boolean; bufLen?: number; buffers?: number }
   /**
    * USRP through UHD (desktop app, UHD installed). `args` "" = first found; `agc` the device's AGC (B200/B210).
    * `wireFormat`: samples on the wire, "sc16", "sc12" (B2xx), "sc8"; "" or absent = sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS.
    */
   | { type: "usrp"; args: string; gainDb: number; agc: boolean; antenna: string; wireFormat?: string }
-  /** Airspy R2 / Mini through libairspy (desktop app). */
+  /** Airspy R2 / Mini by the driver built in (desktop app). */
   | ({
       type: "airspy";
       serial: string;
@@ -38,7 +42,7 @@ export type Source = (
       /** 12-bit samples packed on the USB: a quarter less of the bus (default true). */
       packing: boolean;
     } & AirspyGains)
-  /** HydraSDR RFOne through libhydrasdr 1.1+ (desktop app). `rfPort`: the input, 0 ANT (the one with the bias-T), 1 CABLE1, 2 CABLE2. */
+  /** HydraSDR RFOne, by the driver built in (desktop app). `rfPort`: the input, 0 ANT (the one with the bias-T), 1 CABLE1, 2 CABLE2. */
   | ({
       type: "hydrasdr";
       serial: string;
@@ -59,12 +63,26 @@ export type Source = (
    */
   | { type: "hackrf"; serial: string; lnaDb: number; vgaDb: number; amp: boolean; biasTee: boolean }
   /**
+   * A receiver another machine publishes with Airspy's `spyserver` (an Airspy R2 / Mini / HF+, or an RTL-SDR behind it; desktop
+   * app, nothing to install). `address`: `host` or `host:port` (5555 if left off). `iqFormat`: how its I/Q travels, as a
+   * capture file's samples are (`cu8` takes the least of the link). `gain`: the server's own gain step, not dB. `digitalGainDb`: what it multiplies the stream by before
+   * quantising it for the link; absent: the reference clients' rule. `rateHz` is one it offers: its top rate halved.
+   */
+  | { type: "spyserver"; address: string; iqFormat: SampleFormat; gain: number; digitalGainDb?: number }
+  /**
    * Any SDR with a SoapySDR module (desktop app). `args` "" = first found ("driver=hackrf,serial=…");
    * `agc` the device's AGC; else `gainDb` overall (null: left as it is), then each stage in `gains`
    * (HackRF LNA / VGA / AMP …); `settings` device settings ("biastee=true").
    */
   | { type: "soapy"; args: string; agc: boolean; gainDb: number | null; gains: Record<string, number>; antenna: string; settings: string }
   | { type: "file"; path: string; realtime: boolean; format?: SampleFormat }
+  /**
+   * An internet audio stream (desktop app): the HTTP or HTTPS address of an MP3 or WAV feed, someone else's receiver
+   * demodulated already. No band and no gain: its conventional rows are the ones with no frequency, each recording its
+   * left channel, its right or both (`Channel.stereo`). `url` may carry a login (`https://user:password@host/feed`),
+   * sent and never shown (a listen-only page isn't sent it). Its `rateHz` is its audio's, 8000.
+   */
+  | { type: "stream"; url: string }
 ) & {
   /** Its centre, Hz; 0 = placed over the channels it's for. */
   centerHz: number;
@@ -109,6 +127,18 @@ export interface FoundRadio {
   model?: string;
   rates?: number[];
   rateRange?: [number, number];
+  /** The gains it can be set to, where they aren't its kind's own (an RTL-SDR's tuner behind `rtl_tcp`; a SpyServer's steps, 0 up). */
+  gains?: number[];
+}
+/**
+ * A radio on the network a source names (an RTL-SDR's `rtl_tcp` server, a SpyServer): what it said when it was last
+ * opened, or when asked (a search, or its address entered); `error` when it couldn't be; neither: not asked yet.
+ */
+export interface NetworkRadio extends FoundRadio {
+  kind: "rtlsdr" | "spyserver";
+  /** As the source gives it. */
+  address: string;
+  error?: string;
 }
 /** A SoapySDR module (one per device family): the drivers it registered, or why it didn't load. */
 export interface SoapyModule {
@@ -132,6 +162,8 @@ export interface Radios {
   hydrasdr: DriverState;
   bladerf: DriverState;
   soapy?: SoapyState;
+  /** The radios on the network the sources name: built in, always available. */
+  network?: { available: boolean; detail: string; devices: NetworkRadio[] };
 }
 
 /**
@@ -140,8 +172,9 @@ export interface Radios {
  * frequency in kHz. `squelchDb` defaults to the section's.
  */
 export interface Channel {
+  /** Hz; 0: a stream's row, received on a stream source (`receiveOn` names it), filed under its `talkgroup` (needed: no frequency to file under). */
   freqHz: number;
-  mode: "fm" | "am" | "p25" | "dmr" | "nxdn48" | "nxdn96";
+  mode: "fm" | "am" | "p25" | "dmr" | "nxdn48" | "nxdn96" | "auto";
   name: string;
   talkgroup?: number;
   /** The code it records: FM's CTCSS tone or DCS code ("151.4", "D023N"), P25's NAC ("293"), DMR's colour code ("1"), NXDN's RAN ("5"); absent / "": any. */
@@ -161,7 +194,12 @@ export interface Channel {
   receiveOn?: string[];
   /** Digital rows: its calls' carrier offsets score its source's AutoTune (a repeater output to trust, not radios on simplex). Absent: off. */
   autoTune?: boolean;
+  /** A stream's row: which of its audio channels it records; absent: both, mixed. */
+  stereo?: Stereo;
 }
+
+/** Which of a stream's channels a row records. */
+export type Stereo = "mix" | "left" | "right";
 
 /** How a conventional system's analog channels are demodulated; each left out is the default. */
 export interface Demod {
@@ -202,6 +240,8 @@ export interface ShareStatus {
  * A site's identity (NAC, WACN, System ID are hex on the air): what a site in
  * the config expects (absent: any), and what a control channel said of itself
  * in status and the survey (absent: not heard yet). Compare with `!= null`.
+ * P25 states nac…site; SmartNet sysId, site; DMR colorCode (Tier III also
+ * network, site, as sent); NXDN ran (Type-C also sysId, its system, and site).
  */
 export interface SiteIdentity {
   nac?: number | null;
@@ -209,6 +249,9 @@ export interface SiteIdentity {
   sysId?: number | null;
   rfss?: number | null;
   site?: number | null;
+  colorCode?: number | null;
+  network?: number | null;
+  ran?: number | null;
 }
 
 /** A SmartNet band plan the survey learned, in Trunk Recorder's names (Hz; offset a channel number). */
@@ -248,8 +291,10 @@ export interface System {
    *  "nxdn": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed);
    *  every control channel and `nxdnChannelsHz` frequency is watched.
    *  "edacs": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz`
-   *  is its channel list. */
-  type: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs";
+   *  is its channel list.
+   *  "ltr": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a
+   *  control channel is watched; `lcnTableHz` names their LCNs (else learned from the air). */
+  type: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr";
   /** NXDN: "typeC" (a control channel; the default) or "typeD" (IDAS distributed: list every repeater). */
   nxdnType?: "typeC" | "typeD";
   /** SmartNet: the voice of a talkgroup never heard granted. */
@@ -302,6 +347,8 @@ export interface SignalDef {
 
 /** One site of a system: a control channel to follow, and how. */
 export interface Site {
+  /** Its number, the same across renames and runs, never another site's (any system's): what plugins know it by. Given by the recorder. */
+  id?: number;
   /** Its name, unique in its system (absent: the system's short name). The talkgroup file's
    *  Preferred Site names it; calls and plugins say it. */
   name?: string;
@@ -322,7 +369,8 @@ export interface Site {
   bandplanHighHz?: number;
   /** DMR: logical channel number → frequency, Hz (Trunk Recorder's lcnTable); the rest is learned.
    *  NXDN: the channel table, channel number → frequency (Type-D: repeater number → frequency).
-   *  EDACS: the site's channel list, LCN (1–25) → frequency; checked against the air. */
+   *  EDACS: the site's channel list, LCN (1–25) → frequency; checked against the air.
+   *  LTR: each repeater's LCN (1–20; Passport's up to 2047) → frequency; the rest is learned. */
   lcnTableHz?: Record<string, number>;
   /** DMR: voice frequencies to watch besides the control channels (Trunk Recorder's channels). */
   dmrChannelsHz?: number[];
@@ -365,6 +413,10 @@ export interface PluginSetup {
   path?: string;
   /** Give it calls decrypted with the recorder's keys (their audio and files). Off: none are. */
   shareDecrypted?: boolean;
+  /** The systems (by `id`) it's turned off for: nothing about them is sent to it (of `totals`, their sites' and channels' figures; the radios' still are). */
+  systemsOff?: number[];
+  /** The sites (by `id`) it's turned off for: their unit events and status aren't sent, nor a recorded call only they heard. */
+  sitesOff?: number[];
 }
 
 /** The settings each system can set again for itself (crates/trunk-app/src/config.rs RecordingOverride). */
@@ -379,6 +431,8 @@ export interface RecordingRules {
   recordUnitToUnit: boolean;
   /** Keep calls with no audio (encrypted, nothing decoded). */
   keepSilentCalls: boolean;
+  /** Keep an analog conventional call that held one steady sound throughout (hiss, a whistle), not speech; off, it isn't saved (`noise`). */
+  keepNoiseCalls: boolean;
   /** Drop calls with less audio than this, s; 0 = keep all (Trunk Recorder's minDuration). */
   minCallS: number;
   /** Save a call this long and carry on in a new one, s; 0 = no limit (maxDuration). */
@@ -398,6 +452,11 @@ export interface RecordingRules {
   callLog: boolean;
   /** Desktop: when an upload failed, keep the files anyway (archiveFilesOnFailure). */
   archiveFilesOnFailure: boolean;
+  /**
+   * Its calls are data (pagers, ACARS): what a plugin decodes from each is kept with the call (its
+   * `products`), the audio isn't, and a call nothing was decoded from isn't kept (`noData`).
+   */
+  dataOnly: boolean;
   /** Where calls go under the recordings folder ("" = <short name>/<year>/<month>/<day>/). */
   filenameFormat: string;
 }
@@ -456,12 +515,30 @@ export interface LogSettings {
   controlWarnRatePerS: number;
 }
 
+/** A signal tap, described (the recorder's list: rules.ts signalTaps). */
+export interface TapInfo {
+  /** As configs, plugin topics (`tap.<id>`) and file names have it: `<stage>.<what>`. */
+  id: string;
+  title: string;
+  about: string;
+  /** The channels it comes from. */
+  from: string;
+  carries: "samples" | "frames" | "notes";
+}
+
+/** A signal tap saved to files beside the calls (a plugin takes one by subscribing to `tap.<id>`: no row). */
+export interface TapRoute {
+  tap: string;
+  /** System ids; absent: every system. */
+  systems?: number[];
+}
+
 export interface Recording extends RecordingRules {
   captureDir: string;
   prerollS: number;
   maxRecorders: number;
-  /** Save each digital call's vocoder frames (<call>.sdr; NXDN <call>.frames.jsonl) for diagnosis. */
-  captureFrames: boolean;
+  /** Desktop: the signal taps saved to files (Setup → Recording → Advanced). */
+  taps?: TapRoute[];
   /** A call heard on several sites of one system: save the best copy only. */
   dropDuplicateCalls: boolean;
   /** IMBE vocoder for P25 Phase 1 voice. */
@@ -494,6 +571,8 @@ export interface Conventional {
   enabled: boolean;
   /** Open threshold above the noise floor, dB (each channel may have its own). */
   squelchDb: number;
+  /** Each channel learns its open threshold from what its openings carry (hiss and whistles, undecodable carriers, or traffic), `squelchDb` the lowest it goes. */
+  autoSquelch: boolean;
   demod?: Demod;
   /** Desktop: a CSV the channels are read from ("" = the list here). Changed with the channelFile message. */
   channelFile?: string;
@@ -535,6 +614,8 @@ export interface Config {
   conventional: Conventional[];
   /** The next system id the recorder gives: above every one given, so none is given twice. */
   nextSystemId?: number;
+  /** The next site id the recorder gives, as `nextSystemId`. */
+  nextSiteId?: number;
   recording: Recording;
   server: {
     /** The address every interface listens on. */
@@ -548,6 +629,12 @@ export interface Config {
     interfaces?: Record<string, InterfaceSetup>;
     /** Where the trunkrecorder.pro API is, for the survey's license lookup (absent: https://trunkrecorder.pro). */
     trpApi?: string;
+    /** Signing in, on every interface's port (absent: off). Not in a listen-only connection's config. */
+    auth?: AuthSetup;
+    /** HTTPS on every interface's port (absent: plain HTTP). Read as the app starts; a renewed certificate is picked up without a restart. */
+    tls?: TlsSetup;
+    /** The name this computer is reached by over HTTPS (its certificate's): the URLs the recorder logs and opens, and where passkeys work besides localhost (absent: none). With a port ("radio.example.com:8443"): the dashboard's, where a proxy in front serves it. */
+    hostname?: string;
   };
   /** The plugins, by id (desktop app). Their settings for each system are in the system. */
   plugins?: Record<string, PluginSetup>;
@@ -599,14 +686,135 @@ export interface MonitorSettings {
   timeServer: string;
   /** The clock off by this much or more, ms: a warning, and calls marked clock_off (a problem at 5 s, or 4 times this). */
   clockWarnMs: number;
+  /** Ask GitHub once a day for the app's latest release: the dashboard says when there's a newer one (default true). Applies at once. */
+  checkUpdates: boolean;
 }
 
 /**
  * What a page may do with the recorder's API. "listen": see what the recorder does and play its
- * calls, change nothing (its config comes without plugin settings and key sources). "control":
+ * calls, change nothing (its config is only what its pages show: no plugin settings, key sources, users, addresses or folders). "control":
  * everything the built-in interface can.
  */
 export type ApiAccess = "listen" | "control";
+
+/**
+ * Signing in. `enabled`: a request gets the lower of its port's access and its user's — signed in with their access
+ * token's secret as `Authorization: Bearer`, `?token=`, or the cookie POST /api/login (or a passkey's sign-in) sets, or
+ * by the `proxy` in front — and without one, `anonymous`'s (absent: it must sign in; GET /api/session says so). Enabled,
+ * it needs a user with control access and a token or a passkey (or a proxy set), and `anonymous` can't be "control".
+ */
+export interface AuthSetup {
+  enabled: boolean;
+  anonymous?: ApiAccess;
+  /** Who may sign in, by name. Made with createToken (the token's secret is shown once); removed by taking them out. */
+  users?: Record<string, AuthUser>;
+  /** A reverse proxy in front that signs people in, and says who in a header. Absent: none. */
+  proxy?: AuthProxy;
+}
+
+/**
+ * A reverse proxy that signs people in (Authelia, oauth2-proxy, tailscale serve): the name in its `header` is believed
+ * from the addresses in `from` alone (IPs or CIDR blocks; one that's neither isn't saved), and only when no token or
+ * session says who. With `cloudflare` set, Cloudflare Access instead: the email in its signed token, checked, from any
+ * address (`from` and `header` unused). The name is the user `users` maps it to, else the user of that name, with their
+ * role; any other name gets `other` (absent: not signed in; "control" is refused).
+ */
+export interface AuthProxy {
+  /** Empty with `cloudflare` set. */
+  from: string[];
+  /** Default "Remote-User". */
+  header?: string;
+  /** Cloudflare Access in front. Absent: none. */
+  cloudflare?: AuthCloudflare;
+  /** The proxy's names for users whose name here differs ("luke@example.com": "luke"). */
+  users?: Record<string, string>;
+  other?: ApiAccess;
+}
+
+/**
+ * Cloudflare Access's application: its tokens (`Cf-Access-Jwt-Assertion`) are checked against `team`'s keys (its name,
+ * or `https://<team>.cloudflareaccess.com`), for its Audience (AUD) tag `aud`. Either not so isn't saved.
+ */
+export interface AuthCloudflare {
+  team: string;
+  aud: string;
+}
+
+/** Someone (or a program) who may sign in: what they may do, and what they sign in with (neither: nothing yet). */
+export interface AuthUser {
+  access: ApiAccess;
+  token?: AuthToken;
+  /** Their passkeys: added by them, signed in, from a browser (POST /api/passkey/register/…); removed or renamed by editing this. */
+  passkeys?: AuthPasskey[];
+}
+
+/** A passkey: its name ("iPhone"), when it was added (Unix s), its credential id (base64url) and `key`, WebAuthn's record of it (its public key and counter; the recorder's to read). */
+export interface AuthPasskey {
+  name: string;
+  created: number;
+  id: string;
+  key: unknown;
+}
+
+/** A passkey of the signed-in user's, as the session lists it: never its key. */
+export type OwnPasskey = Pick<AuthPasskey, "id" | "name" | "created">;
+
+/** An app signed in by way of the browser (/app/sign-in), as the session and GET /api/apps list it: never its token. */
+export interface SignedInApp {
+  id: string;
+  /** What it called itself. */
+  name: string;
+  /** Whose say-so it has: it does no more than they may. */
+  user: string;
+  /** What it may do now. */
+  access: ApiAccess;
+  /** When it signed in, and when that ends, Unix s. */
+  created: number;
+  until: number;
+}
+
+/** GET /api/session: how the recorder sees this request. */
+export interface Session {
+  /** Signing in is on. */
+  auth: boolean;
+  /** What this request may do; null: sign in first. */
+  access: ApiAccess | null;
+  /** The user it signed in as, by name; null when it didn't (a token of no user, signing in off, not signed in). */
+  user: string | null;
+  /** The proxy in front signed it in (then it's the proxy's to sign out of). */
+  proxy?: boolean;
+  /** Passkeys work here: the built-in interface's port, on a host they work on. */
+  passkeys?: boolean;
+  /** The one origin passkeys work at (from any port: a page elsewhere links there); absent when none. */
+  passkeyOrigin?: string;
+  /** The signed-in user's own passkeys; absent when none, or not signed in as a user. */
+  ownPasskeys?: OwnPasskey[];
+  /** An app signs in by way of the browser here (/app/sign-in): the built-in interface's port, signing in on. */
+  appSignIn?: boolean;
+  /** The apps signed in so: the user's own; every user's for an Admin on the built-in interface's port. Absent when none. */
+  apps?: SignedInApp[];
+  /** Asked with an app's token: which app. */
+  app?: { id: string; name: string; until: number };
+}
+
+/** An access token: its secret's SHA-256 (hex). The secret itself is never kept. */
+export interface AuthToken {
+  hash: string;
+  /** When it was made, Unix s. */
+  created: number;
+}
+
+/**
+ * HTTPS: PEM files on the recorder's computer, each absolute, `~/…` or relative to the config file's folder. `cert`: the
+ * certificate, its chain after it (Let's Encrypt's fullchain.pem); `key`: its private key. A config whose pair can't be
+ * read, or whose key isn't the certificate's, isn't saved.
+ */
+export interface TlsSetup {
+  cert: string;
+  key: string;
+  /** Strict-Transport-Security, a year: browsers keep to HTTPS on every port of this host name (absent: off). */
+  hsts?: boolean;
+}
 
 /** An interface besides the built-in one: static web files, served with the API beside them on a port of its own. */
 export interface InterfaceSetup {
@@ -690,6 +898,12 @@ export interface InterfaceListing {
 }
 
 
+/** The radio a running source opened: its serial and model, each "" when it doesn't say. */
+export interface OpenedRadio {
+  serial: string;
+  model: string;
+}
+
 export interface Device {
   index: number;
   serial: string;
@@ -738,6 +952,8 @@ export interface SiteStatus {
   name: string;
   nowS: number;
   controlChannelHz: number | null;
+  /** The source (its index) its control channel is received on; null while none is open. */
+  source: number | null;
   identity: SiteIdentity;
   good: number;
   bad: number;
@@ -777,13 +993,19 @@ export interface SiteDetail {
   dmr: DmrSiteStatus | null;
   /** An NXDN site. */
   nxdn: NxdnSiteStatus | null;
+  /** An LTR site. */
+  ltr: LtrSiteStatus | null;
 }
 
 export interface DmrSiteStatus {
-  /** "DMR Capacity Plus" | "DMR Capacity Max" | "DMR Connect Plus" | "DMR Tier III" | null (not known yet). */
+  /** "DMR Capacity Plus" | "DMR Capacity Max" | "DMR Connect Plus" | "DMR Tier III" | "Hytera XPT" | null (not known yet). */
   variant: string | null;
   colorCode: number | null;
-  /** Capacity Plus: the rest channel's logical slot number, and its frequency once known. */
+  /** Tier III / Capacity Max: the System Identity Code its control channel sends, its model (how
+   *  it splits into the network and site the site's `identity` carries) and which category of
+   *  radio may use the site. */
+  sysCode: { code: number; model: "Tiny" | "Small" | "Large" | "Huge"; category: "reserved" | "A" | "B" | "A+B" } | null;
+  /** Capacity Plus and XPT: the rest channel's logical slot number, and its frequency once known. */
   rest: { lsn: number; freqHz: number | null } | null;
   /** Keyed CRCs (restricted access). */
   keyed: boolean;
@@ -808,6 +1030,19 @@ export interface NxdnSiteStatus {
   unknownChannels: number[];
   /** Every watched frequency: control (Type-C), its RAN, repeater number (Type-D), and the call on it now. */
   carriers: { freqHz: number; control: boolean; ran: number | null; repeater: number | null; call: { talkgroup: TalkgroupName; source: number } | null }[];
+}
+
+export interface LtrSiteStatus {
+  /** As its words show (null: not known yet). */
+  flavor: "LTR Standard" | "LTR-Net" | "Passport" | null;
+  /** LTR-Net's site ID, Passport's site number. */
+  site: number | null;
+  /** LCN → frequency: from the config, or learned from the air. */
+  channels: { lcn: number; freqHz: number; configured: boolean }[];
+  /** LCNs a call was named on whose frequency isn't known yet. */
+  unknownChannels: number[];
+  /** Every repeater: heard lately, the LCN it is, and the call on it now. */
+  carriers: { freqHz: number; heard: boolean; lcn: number | null; call: { talkgroup: TalkgroupName; source: number } | null }[];
 }
 
 /** A talkgroup and its alpha tag from the system's talkgroup file ("" when not in it). */
@@ -844,8 +1079,12 @@ export interface SourceStatus {
   /** When it was, Unix seconds. */
   lastErrorS?: number | null;
   ended: boolean;
+  /** Its radio released while recording (`releaseRadio`): closed, so it can be swapped or looked at, until `resumeRadio`. The engine treats it as a radio gone quiet. */
+  released?: boolean;
   /** The settings it runs with (Setup's may have changed since Start: they apply at the next). */
   settings: Source;
+  /** The radio it opened last, as the radio says ("" where it doesn't): which one, when `settings` names none (the first found). Absent until it opens. */
+  opened?: OpenedRadio | null;
   /** Its frequency error, ppm (+: signals come in high), against `settings.ppm`: the median of its last control channel and call measurements; null until measured. */
   errorPpm?: number | null;
   /** Voice channels opened on it this run. */
@@ -909,15 +1148,80 @@ export interface LogLine {
   site?: string;
 }
 
+/** One vocoder frame (20 ms) as the recorder decoded it: the `voice` plugin topic's, and a line of the `voice.frames` signal tap's sidecar. */
+export interface VoiceFrame {
+  /** "imbe": P25 Phase 1, ProVoice (88 bits); "ambe": AMBE+2 half rate, P25 Phase 2, DMR, NXDN (49 bits). */
+  codec: "imbe" | "ambe";
+  /** Information bits after FEC, as hex: MSB first, the last byte zero-padded. */
+  bits: string;
+  /** IMBE: bit errors corrected in u0. AMBE: 0. */
+  e0: number;
+  /** Bit errors the FEC corrected in the whole frame. */
+  errs: number;
+  /** Known lost: `errs` is then meaningless. */
+  erased: boolean;
+  /** What the vocoder made of it. */
+  kind: "voice" | "repeat" | "muted" | "erasure" | "tone";
+  /** AMBE+2: the tone played for it, [ID, level]. */
+  tone?: [number, number];
+}
+
+/** A digital call's live voice as vocoder frames: the `voice` plugin topic's chunk, as it is. */
+export interface VoiceChunk {
+  call_id: number;
+  /** Its system's number this run. */
+  system: number;
+  /** Its system's id: the same across renames and runs. */
+  system_id: number;
+  short_name: string;
+  talkgroup: number;
+  /** Who is talking (0: not known yet), and their name. */
+  unit: number;
+  unit_name?: string;
+  /** Of a call decrypted with the recorder's keys. */
+  decrypted: boolean;
+  frames: VoiceFrame[];
+}
+
+/** Something a radio did on the control channel: the `unit` plugin topic's event, as it is (topic `unit`). */
+export interface UnitEvent {
+  /** Its system's number this run. */
+  system: number;
+  /** Its system's id: the same across renames and runs. */
+  system_id: number;
+  short_name: string;
+  /** The site whose control channel told it (its name), and its id. */
+  site?: string;
+  site_id?: number;
+  kind: "registration" | "deregistration" | "affiliation" | "acknowledge" | "location" | "data_grant" | "answer_request" | "call_alert" | "emergency_alarm";
+  /** Radio ID, and its name (the units file, its talker alias). */
+  unit: number;
+  tag?: string;
+  /** The talkgroup involved (affiliation, location, answer request, call alert, emergency alarm), and its name. */
+  talkgroup: number | null;
+  alpha_tag?: string;
+  /** The message said it is an emergency (an emergency alarm, a data grant's options). */
+  emergency: boolean;
+  /** Unix seconds. */
+  time: number;
+}
+
 /** Trunk Recorder's call JSON: each call's .json file, and `record` in `concluded` and `hello.history`. */
 export interface CallRecord {
   /** The call's number since the recorder started. */
   call_num: number;
   /** The same on every copy of one transmission saved from a system's sites: `<shortName>-<talkgroup>-<radio>-<start ms>`. */
   transmission_id?: string;
+  /** Why it ended (absent: not said). */
+  end_reason?: "terminator" | "squelch" | "next_transmission" | "timeout" | "too_long" | "reassigned" | "stopped";
   short_name?: string;
   /** The site its copy was kept from (a system of one site: its short name). */
   site?: string;
+  /** Its system's and its site's ids (the same across renames and runs). */
+  system_id?: number;
+  site_id?: number;
+  /** Every site it was recorded on, `site` first. */
+  sites?: { id: number; name: string }[];
   talkgroup: number;
   /** Conventional P25 / DMR / NXDN: the talkgroup the air named (`talkgroup` is what the call is filed under, which a channel row may set to another number). */
   talkgroup_ota?: number;
@@ -963,7 +1267,7 @@ export interface CallRecord {
   ran?: number;
   audio_type: "analog" | "digital" | "digital tdma";
   /** The kind of system it came on (absent in calls saved before). */
-  system_type?: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "conventional";
+  system_type?: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional";
   /** What its voice was: a conventional row's mode, or a trunked grant's (absent in calls saved before). */
   voice_mode?: "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96" | "provoice" | "fm" | "am";
   /** Conventional analog: the tone it was matched on ("ctcss" / "dcs"), "search" (identified, not required), else "off". */
@@ -1002,6 +1306,44 @@ export interface CallRecord {
   signals?: string[];
 }
 
+/** Why a recorded call wasn't kept (`notSaved/why/<key>`). */
+export type NotSavedWhy = "silent" | "short" | "encrypted" | "writeFailed" | "noData" | "noise";
+
+/**
+ * A call lost (`callDropped`, `history.dropped`): recorded and then not kept
+ * (`stage` `notSaved`, `why` a {@link NotSavedWhy}), or followed and never
+ * recorded for want of a radio (`notRecorded`: `noSource`, no radio's band
+ * takes it in; `noRecorder`, every recorder was busy). Calls passed over on
+ * purpose (an encrypted grant, a talkgroup not on the list) aren't lost.
+ */
+export interface DroppedCall {
+  /** Its call's number: a saved call's `call_num`, `status.calls[].id`. */
+  callNum: number;
+  /** Its system's short name. */
+  system: string;
+  site?: string;
+  talkgroup: number;
+  /** Its talkgroup's name ("": none). */
+  alphaTag: string;
+  freqHz: number;
+  /** The source it was recorded on; absent when none was. */
+  source?: number;
+  /** Unix seconds. */
+  startTime: number;
+  /** Seconds from its grant until it was lost. */
+  lengthS: number;
+  stage: "notSaved" | "notRecorded";
+  why: NotSavedWhy | "noSource" | "noRecorder";
+  /** The recorder's own words (a write's error). */
+  detail?: string;
+  /** dBFS while recorded (`notSaved`). */
+  signal?: number;
+  noise?: number;
+  /** Voice frames decoded, and how many were bad (`notSaved`, but not `writeFailed` or `noData`). */
+  voiceFrames?: number;
+  badFrames?: number;
+}
+
 /** A recorded call: `path` (no extension) under the capture folder. */
 export interface CallEntry {
   path: string;
@@ -1013,7 +1355,70 @@ export interface CallEntry {
    */
   audio?: boolean;
   json?: boolean;
+  /** What plugins made of it (a transcript, decoded pages), as they came; absent: nothing. */
+  products?: Product[];
 }
+
+/** What was said in a call's audio (a {@link Product} of kind `transcript`). */
+export interface Transcript {
+  text: string;
+  /** BCP 47 ("en", "es-MX"). */
+  language?: string;
+  /** What made it ("whisper-large-v3"). */
+  model?: string;
+  /** The text in pieces: ms from the start of the call's audio, the radio talking where known, how sure (0–1). */
+  segments?: { start_ms: number; end_ms: number; text: string; unit?: number; confidence?: number }[];
+}
+
+/** A pager message (a {@link Product} of kind `page`). */
+export interface Page {
+  protocol: "pocsag" | "flex" | (string & {});
+  /** Symbols a second. */
+  baud: number;
+  /** The pager it's for: POCSAG's RIC, FLEX's capcode. */
+  address: number;
+  /** POCSAG's function bits, 0–3. */
+  function?: number;
+  format: "alpha" | "numeric" | "tone" | "binary";
+  text: string;
+  /** Bit errors corrected. */
+  errors?: number;
+}
+
+/** An ACARS block (a {@link Product} of kind `acars`). */
+export interface AcarsMessage {
+  mode: string;
+  /** The aircraft's registration ("N12345"). */
+  registration: string;
+  flight?: string;
+  /** What kind of message: two characters ("H1", "Q0"). */
+  label: string;
+  block_id?: string;
+  ack?: string;
+  message_no?: string;
+  text: string;
+  /** More blocks of the message follow. */
+  more?: boolean;
+  errors?: number;
+}
+
+/**
+ * Something a plugin made of a call (the plugin protocol's `call.product`, as trunk-recorder-plugin's
+ * `Product`): its `kind` says what `data` is. A kind without a type here is shown by its `data.text`.
+ */
+export type Product = {
+  /** The call it's of: its record's `transmission_id`. */
+  transmission_id: string;
+  /** The plugin that made it (its id). */
+  by: string;
+  /** Unix seconds: when it was heard (a page) or made (a transcript). */
+  time: number;
+  /** The call in brief, on a `product` message (an entry's own products leave it out). */
+  call?: { system_id: number; short_name: string; talkgroup: number; talkgroup_tag?: string; freq_hz: number; path?: string };
+} & ({ kind: "transcript"; data: Transcript } | { kind: "page"; data: Page } | { kind: "acars"; data: AcarsMessage });
+
+/** A recorded call's system: its record's short_name, else its folder. */
+export const systemOf = (c: CallEntry) => c.record.short_name || c.path.split("/")[0] || "";
 
 export interface Spectrum {
   source: number;
@@ -1059,11 +1464,28 @@ export interface SurveyBand {
   defaultOn: boolean;
 }
 
-/** A signal the scan found. `freqHz` as heard (uncorrected); `correctedHz` once the ppm is known. */
+/** A range of frequencies, Hz. */
+export interface HzRange {
+  loHz: number;
+  hiHz: number;
+}
+
+/** A band scanned (`id` one of the SurveyBand ids), or a range of one's own (`id` null). */
+export interface ScanRange extends HzRange {
+  id: string | null;
+}
+
+/** What a scan covers: bands by id (SurveyBand), and ranges of one's own. Neither: the bands on by default. */
+export interface SurveyScan {
+  bands: string[];
+  ranges?: HzRange[];
+}
+
+/** A signal the scan found. `freqHz` as heard (uncorrected); `correctedHz` once the ppm is known. `band`: the hop's band or range; null: a frequency looked for outside every band. */
 export interface SurveyCandidate {
   freqHz: number;
   correctedHz: number | null;
-  band: string;
+  band: ScanRange | null;
   snrDb: number;
   widthHz: number;
   kind: "control" | "smartnet" | "edacs" | "p25" | "dmrControl" | "dmr" | "nxdnControl" | "nxdn" | "other";
@@ -1201,14 +1623,13 @@ export type SurveyState =
       /** The source it scans with; null: a spare radio (`radio` names it), beside the recording. */
       source: number | null;
       radio?: string | null;
-      bands: string[];
       /** Looking for a system: how many of its frequencies, how many listened to so far, for how long each. */
       lookFor?: { freqs: number; probed: number; listenS: number; type: System["type"] | null } | null;
       /** Its sites, judged so far. */
       sites?: SurveySite[];
       message: string;
       error: string | null;
-      progress: { hop: number; hops: number; band: string; centerHz: number } | null;
+      progress: { hop: number; hops: number; band: ScanRange | null; centerHz: number } | null;
       candidates: SurveyCandidate[];
       monitor: SurveyMonitor | null;
       suggest: SurveySuggestion | null;
@@ -1297,6 +1718,10 @@ export interface PluginManifest {
   audio_formats: string[];
   config?: PluginSchema;
   system_config?: PluginSchema;
+  /** Those of its settings (`config`'s top-level keys) a system may set again for itself; none: every system has the plugin's. */
+  system_overrides?: string[];
+  /** Those of its settings for each system (`system_config`'s top-level keys) a site may set again for itself; none: a system's sites have its settings. */
+  site_overrides?: string[];
   homepage?: string;
   repository?: string;
   authors?: string[];
@@ -1341,6 +1766,8 @@ export interface PluginRuntime {
   skipped: number;
   failed: number;
   lastFailure: string;
+  /** Why calls were skipped or failed (what the plugin said of each), most first. */
+  reasons?: { outcome: "skipped" | "failed"; reason: string; calls: number }[];
   log: { time: number; level: "error" | "warn" | "info"; text: string }[];
   metrics?: PluginMetrics | null;
   /** Unix seconds of its last result, success, failure. */
@@ -1355,6 +1782,8 @@ export interface PluginRuntime {
   held?: number;
   /** Results per minute, the last hour: [minute start (Unix s), [ok, skipped, failed]]. */
   minutes?: [number, [number, number, number]][];
+  /** What it says stays true until it says otherwise (settings to fix), beside `message`; `state` is the worst of these and its status. */
+  notices?: { state: "ok" | "warning" | "error"; message: string }[];
 }
 
 export type PluginValues = Record<string, unknown>;
@@ -1367,21 +1796,44 @@ export type SystemPluginValues = PluginValues | PluginValues[];
 /** The key in a system's settings for a plugin that holds the plugin settings it overrides. */
 export const OVERRIDE = "override";
 
+/** The key in a system's settings for a plugin that holds each site's own (by site id): what it sets again of the system's. */
+export const PER_SITE = "perSite";
+
 /** A system's settings for a plugin, one per copy of it. */
 export function pluginCopies(v: SystemPluginValues | undefined): PluginValues[] {
   return v === undefined || v === null ? [] : Array.isArray(v) ? v : [v];
 }
 
-/** A copy's own settings (without what it overrides). */
+/** A copy's own settings (without what it overrides, nor its sites'). */
 export function copyOwn(v: PluginValues | undefined): PluginValues {
-  const { [OVERRIDE]: _, ...own } = v ?? {};
+  const { [OVERRIDE]: _, [PER_SITE]: __, ...own } = v ?? {};
   return own;
+}
+
+/** Each site's own settings in a copy, by site id. */
+export function copyPerSite(v: PluginValues | undefined): Record<string, PluginValues> {
+  const o = v?.[PER_SITE];
+  return o && typeof o === "object" && !Array.isArray(o) ? (o as Record<string, PluginValues>) : {};
 }
 
 /** The plugin settings a copy overrides. */
 export function copyOverride(v: PluginValues | undefined): PluginValues {
   const o = v?.[OVERRIDE];
   return o && typeof o === "object" && !Array.isArray(o) ? (o as PluginValues) : {};
+}
+
+/** A setting with nothing in it. */
+export const blankValue = (x: unknown) => x === undefined || x === null || x === "" || (Array.isArray(x) && x.length === 0);
+
+/** Settings with nothing in them: nothing to keep. */
+export function blank(v: PluginValues | undefined): boolean {
+  return !v || Object.values(v).every(blankValue);
+}
+
+/** A copy from its parts, each left out when there's nothing in it: its own settings, what it overrides, its sites' own. */
+export function copyOf(own: PluginValues, over: PluginValues, perSite: Record<string, PluginValues>): PluginValues {
+  const sites = Object.fromEntries(Object.entries(perSite).filter(([, v]) => !blank(v)));
+  return { ...own, ...(blank(over) ? {} : { [OVERRIDE]: over }), ...(Object.keys(sites).length ? { [PER_SITE]: sites } : {}) };
 }
 
 /** An installed plugin (or one the config names), and what it is. Whether it's on, and its settings, are in the config. */
@@ -1484,18 +1936,21 @@ export interface DirListing {
 // ── The dashboard ────────────────────────────────────────────────────────────
 //
 // Series are named by `/`-separated keys (crates/trunk-app/src/stats):
-//   src/<label>/{noise,peak,clipPct,samples,dropped,errors,ppm,tune}
-//   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}
-//   sys/<shortName>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation}
-//   sys/<shortName>/why/<recorded|monitored|ignored|encrypted|unknown_tg|no_source|no_recorder>
-//   sys/<shortName>/voice/{frames,errors,bad}
+//   src/<label>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune}
+//   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>
+//   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,syncLossSym,phaseErr}
+//   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency>
+//                      voice/<imbe|ambe>/{frames,bad,errors}   (each copy of a call, where it was heard)
+//                      notSaved/why/<silent|short|encrypted|noise>  (writeFailed, noData: by system alone)
+//   <channel>/{open,signal,closed,noise,snr}
+//     <site> = sys/<shortName>, or sys/<shortName>/site/<site> (several sites); <channel> = sys/<shortName>/ch/<Hz>
 //   all/{calls,airMs,audioBytes}  day/{calls,airS,audioBytes}  eng/{load,recording,channels,recorders}
 //   plat/{cpu,proCpu,proCores,proMem,mem,memAvail,swap,memPsi,memLevel,load1,temp,throttledUs,piThrottled}
 //   plat/disk/<recordings|data>/{free,freePct}  net/{rx,tx,errors,up,rtt,dns}
 //   plg/<id>/{state,ok,skipped,failed,dropped,restarts,held,queued,latency,bytes}
 // Running totals arrive as rates per second; everything else as it is.
 
-/** What a dashboard watches: `spectrum:<source>`, `log`, `rf:<source>`, `decode:<shortName>`, `platform`. */
+/** What a dashboard watches: `spectrum:<source>`, `log` (every system's log lines) or `log:<shortName>` (one system's), `rf:<source>`, `decode:<shortName>`, `platform`, `unit`. */
 export type Topic = string;
 
 /** One series from the history: points every `stepS` from `t0`; null where nothing was measured. */
@@ -1532,6 +1987,9 @@ export interface ChannelSnapshot {
   mode?: Channel["mode"];
   /** A conventional channel: its rows' names, each once. */
   names?: string[];
+  /** A conventional channel: its open threshold now, dB over the noise floor, and whether it's learned (`autoSquelch`). */
+  squelchDb?: number;
+  squelchAuto?: boolean;
 }
 
 /** Something notable (crates/trunk-app/src/stats/events.rs). Which fields come depends on `kind`. */
@@ -1553,11 +2011,14 @@ export interface MonitorEventBody {
     | "controlRegained"
     | "sourceDrops"
     | "sourceClipping"
+    | "sourceQuiet"
     | "sourceRecovered"
     | "pluginHealth"
     | "linkDown"
     | "linkUp"
     | "diskLow"
+    | "folderUnwritable"
+    | "folderWritable"
     | "spoolLow"
     | "spoolFull"
     | "spoolRecovered"
@@ -1580,10 +2041,14 @@ export interface MonitorEventBody {
   text?: string;
   signals?: string[];
   freqHz?: number | null;
-  /** A source's series name (its label). */
+  /** A source's series name (its label: the radio). */
   source?: string;
+  /** Source events: what the source was called then ("Source 2 (roof)", Source::title). */
+  title?: string;
   perS?: number;
   pct?: number;
+  /** sourceQuiet: its peaks over the last minute, averaged, dBFS (gain may be low: no call on it for a day). */
+  peakDb?: number;
   plugin?: string;
   state?: string;
   message?: string;
@@ -1603,6 +2068,55 @@ export interface MonitorEventBody {
   bad?: boolean;
   /** clockStep: how far the wall clock jumped, ms (positive: forward). */
   byMs?: number;
+  /** folderUnwritable, folderWritable: which folder ("recordings", "spool"); with `why`, `path`. */
+  folder?: string;
+  /** folderUnwritable: what the system said, and what to do. */
+  detail?: string;
+  fix?: string;
+  /** folderWritable: files not written meanwhile. */
+  lost?: number;
+}
+
+/** A folder calls are written to, and whether it takes them: checked at startup and when it changes, then told by every write. */
+export interface FolderRow {
+  /** "recordings", "spool" (while it's on). */
+  name: string;
+  path: string;
+  /** null: not checked yet. */
+  ok: boolean | null;
+  /** While it fails: why in a few words, what the system said, what to do, since (Unix s), and files not written since. */
+  why?: string;
+  detail?: string;
+  fix?: string | null;
+  since?: number;
+  lost?: number;
+}
+
+/** Which computers an address listened on lets connect directly (crates/trunk-pro/src/reach.rs). */
+export type Listen = "thisComputer" | "every" | "one";
+export interface Bind {
+  address: string;
+  listen: Listen;
+}
+/** One way to the built-in interface: this computer, a network's address of it (`iface`), its tailnet's, Tailscale Serve or Funnel, a Cloudflare Tunnel, or `server.hostname`. */
+export interface Route {
+  via: "local" | "network" | "tailnet" | "tailscaleServe" | "funnel" | "cloudflare" | "hostname";
+  url: string;
+  iface?: string;
+  /** From anywhere on the internet. */
+  public: boolean;
+  /** Gone when the recorder listens on this computer only. */
+  direct: boolean;
+}
+/** Where the built-in interface can be reached this run. */
+export interface Reach {
+  /** Listened on this run. */
+  now: Bind;
+  /** `server.bind` as saved: the next start's, unless `--bind` is given then. */
+  saved: Bind;
+  /** This run's address is `--bind`'s, on the command line. */
+  flag: boolean;
+  routes: Route[];
 }
 
 /** The computer, as last sampled (desktop app). Missing values are listed in `unavailable`. */
@@ -1618,14 +2132,19 @@ export interface PlatformInfo {
   uptimeS: number;
   /** "recordings", "data", and "spool" (the RAM spool, with its `kind`, calls `overflowed` to the disk, times it was `removed` while running, and `missing`: gone and not made again). */
   disks: { name: string; path: string; mount: string; totalBytes: number; freeBytes: number; kind?: string; overflowed?: number; removed?: number; missing?: boolean }[];
+  folders?: FolderRow[];
   /** macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS). */
   spotlight?: { path: string; state: "indexed" | "excluded" | "unknown"; why: string } | null;
+  /** A newer release on GitHub than the one running (checked once a day); null when up to date, not checked yet, or `monitor.checkUpdates` is off. */
+  update?: { version: string; url: string } | null;
   probes: ProbeRow[];
   clock: ClockInfo;
   /** With the `platform` topic: each core's use, %, and the interfaces' traffic since the last sample. */
   perCore: number[] | null;
   interfaces: { name: string; rx: number; tx: number; state: string }[] | null;
   unavailable: { field: string; why: string }[];
+  /** Where the built-in interface can be reached (desktop app). */
+  reach?: Reach;
   /** The store (desktop app): each table's and index's size, measured every 15 minutes; absent until measured, or with the store off. */
   store?: {
     backend: "sqlite" | "postgres";
@@ -1876,8 +2395,87 @@ export interface RadioResultBody {
  * - `host`: the computer's and plugins' figures (`host`)
  * - `keys`: key containers opened with a password
  * - `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open
+ * - `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)
+ * - `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)
  */
-export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history";
+export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio";
+
+/** A gain as set: each knob (`lna`, `mixer`, `vga`, `amp`, `pga`; `step`: an Airspy table's; `gain`: the overall dB) and its value. */
+export type GainSetting = [string, number][];
+
+/** How a candidate gain compared with the one it would replace, over the rounds: `diff` (candidate less incumbent, 0–100 points) and its standard error `se`; `snr`, the same of the control channel's SNR (dB), the tie-break where decoding is already full. */
+export interface GainCmp {
+  diff: number;
+  se: number;
+  incumbent: number;
+  candidate: number;
+  snr?: { diff: number; se: number };
+}
+
+/** One system's figures in a comparison: [incumbent, candidate]. */
+export interface TuneSystemFigures {
+  system: string;
+  /** Scored, not only watched. */
+  scored: boolean;
+  controlPct: [number, number];
+  voiceLostPct?: [number, number];
+  phaseErr?: [number, number];
+  snrDb?: [number, number];
+}
+
+export interface TuneTry {
+  candidate: GainSetting;
+  against: GainSetting;
+  /** None: refused (`why`). */
+  cmp?: GainCmp;
+  kept: boolean;
+  why?: string;
+  systems: TuneSystemFigures[];
+  clipPct: number;
+  /** The best against where it started. */
+  finalCheck?: boolean;
+}
+
+/** A radio's gain being tuned (`tuneGain`), each time it moves. `planned`: what it would do (`check`), nothing changed. */
+export interface TuneReport {
+  phase: "planned" | "running" | "done" | "stopped" | "failed";
+  source: number;
+  radio: string;
+  /** The plan for the radio's kind, a line a step: which stage moves first, which way, in what steps. */
+  plan: string[];
+  scored: string[];
+  watched: string[];
+  start: GainSetting;
+  tried: TuneTry[];
+  now?: GainSetting;
+  estimateS: number;
+  elapsedS: number;
+  best?: GainSetting;
+  applied: boolean;
+  /** The radio was changed in Setup since: what it found was about the gain it had then. */
+  outdated?: boolean;
+  error?: string;
+}
+
+/** `tuneGain`: tune source `source`'s gain by what its systems decode, while recording. Each candidate goes on the air as a trial, not saved; at the end the radio goes back, or `apply` saves the best. */
+export interface TuneRequest {
+  source: number;
+  /** Score only these systems (short names); the radio's others are watched and guarded by `protect` (points). */
+  systems?: string[];
+  protect?: number | null;
+  sliceS?: number;
+  settleS?: number;
+  rounds?: number;
+  maxSteps?: number;
+  margin?: number;
+  /** An Airspy's or HydraSDR's: search this gain mode instead. */
+  mode?: "linearity" | "sensitivity" | "manual" | null;
+  /** Compare this one setting with the radio's, and nothing else. */
+  try?: GainSetting | null;
+  apply?: boolean;
+  /** Only say what it would do: answered with a `tune` of phase `planned`. */
+  check?: boolean;
+}
 
 /**
  * A system's talkgroup: one row of its talkgroup file (Trunk Recorder's
@@ -2058,11 +2656,17 @@ export type FromRecorder =
       surveyBands: SurveyBand[];
       /** What this recorder can do beyond recording: show only what works. The desktop app can do all of them; the browser build, none. */
       capabilities: Capability[];
+      /** What this connection may do: its port's access, and no more than its user's with signing in on. */
+      access: ApiAccess;
+      /** The user it signed in as, by name. */
+      user?: string;
     }
-  /** The latest calls, newest first: on connecting (then `concluded` for each new one). */
-  | { type: "history"; entries: CallEntry[]; next?: string }
+  /** The latest calls, newest first: on connecting (then `concluded` for each new one). `dropped`: this run's calls lost in the last 30 minutes (≤ 200), newest first (then `callDropped` for each new one). */
+  | { type: "history"; entries: CallEntry[]; next?: string; dropped: DroppedCall[] }
   /** A system's talker aliases as saved (Trunk Recorder's unitTagsOTA CSV): one for each system with some, on connecting (then `unitAlias` for each new one). */
   | { type: "units"; system: string; csv: string }
+  /** A system's radios whose IDs came in MDC1200 (the radio registry's): one for each system with some, on connecting (then each call's `srcList` says it). */
+  | { type: "mdcUnits"; system: string; units: number[] }
   /** Which key containers are unlocked, after an unlock, a lock or a config change. */
   | { type: "keys"; sources: LockableKeys[] }
   | { type: "radios"; radios: Radios }
@@ -2080,16 +2684,26 @@ export type FromRecorder =
   /** Radio `unit` of system `system` named `name` (setUnitName; "": its own name taken out): make the same edit, by `origin` (units.ts withUnitName). */
   | { type: "unitNameEdited"; system: string; unit: number; name: string; origin: Origin }
   | { type: "status"; status: EngineStatus; sources: SourceStatus[]; load: number; calls: CallView[] }
+  /** Live voice as vocoder frames, beside its live audio: only while listening with `voice`. */
+  | { type: "voice"; chunk: VoiceChunk }
+  /** Topic `unit`: something a radio did on the control channel. */
+  | { type: "unitEvent"; event: UnitEvent }
   | ({ type: "spectrum" } & Spectrum)
   | { type: "log"; lines: LogLine[] }
   | { type: "concluded"; entry: CallEntry }
+  /** A call lost: recorded and not kept, or followed and never recorded for want of a radio. */
+  | ({ type: "callDropped" } & DroppedCall)
   /** A call's upload plugins are done and it kept other than its entry said (an upload failed, so its files stay). */
   | { type: "callFiles"; path: string; audio: boolean; json: boolean }
+  /** What a plugin made of a stored call, as it's filed: one more of its entry's `products`. */
+  | ({ type: "product" } & Product)
   /** A radio's talker alias, newly heard on system `system` (its short name). */
   | { type: "unitAlias"; system: string; unit: number; alias: string }
   | { type: "heard"; heard: Record<string, HeardCode[]> }
   | ({ type: "survey" } & SurveyState)
   | ({ type: "surveySpectrum" } & Spectrum)
+  /** A radio's gain being tuned, to control connections; on connecting, the last. */
+  | ({ type: "tune" } & TuneReport)
   /** Answers licenseQuery: the licenses found on each frequency, or why there are none. */
   | { type: "licenseResult"; id: number; results: LicenseResultRow[]; error: string | null }
   /** Answers callSignQuery: each active call sign's holder (unknown or lapsed ones left out), or why there are none. */
@@ -2140,6 +2754,8 @@ export type FromRecorder =
   | { type: "dataDeleted"; id: number; deleted: DataCounts; error?: string }
   /** Answers compactData: the store's size in bytes before and after (SQLite: its files; PostgreSQL: its tables and indexes); `error`: it couldn't. */
   | { type: "dataCompacted"; id: number; beforeBytes: number; afterBytes: number; error?: string }
+  /** Answers createToken, to that connection alone: the new user's access token's `secret`, shown this once (the config keeps its hash); `error`: it wasn't made. */
+  | { type: "tokenCreated"; id: number; name: string; secret?: string; error?: string }
   | { type: "quit" };
 
 export type ToRecorder =
@@ -2164,20 +2780,28 @@ export type ToRecorder =
   | { type: "listDir"; path: string }
   /** A Trunk Recorder config.json (or a folder with one), with the files it names. */
   | { type: "readTrConfig"; path: string }
-  /** Live audio: on/off, optionally one system's (its short name) and/or one talkgroup's. */
-  | { type: "listen"; on: boolean; system: string | null; talkgroup: number | null }
+  /** Live audio: on/off, optionally one system's (its short name) and/or one talkgroup's.
+   * `voice`: also digital calls' vocoder frames (`voice` messages); `audio: false`: those alone, without the PCM (default true). */
+  | { type: "listen"; on: boolean; system: string | null; talkgroup: number | null; voice?: boolean; audio?: boolean }
   /** Open a key container (a key source with no password file) with its password; held in memory only. */
   | { type: "unlockKeys"; source: string; password: string }
   /** Forget a key container's keys: its systems stop decrypting at once. */
   | { type: "lockKeys"; source: string }
   /** Link the conventional channels to a CSV (created from the list if new), reload it (same path), or unlink (""). */
   | { type: "channelFile"; index: number; path: string }
-  /** Find a system: scan `bands` with source `source` (or `radio`, a spare no source uses, beside the recording), then monitor the best control channel. `lookFor`: just its frequencies, its sites judged. */
-  | { type: "surveyStart"; source: number; radio?: Source; bands: string[]; findGain: boolean; lookFor?: SurveyLookFor }
+  /** Find a system: scan what SurveyScan says with source `source` (or `radio`, a spare no source uses, beside the recording), then monitor the best control channel. `lookFor`: just its frequencies, its sites judged. */
+  | ({ type: "surveyStart"; source: number; radio?: Source; findGain: boolean; lookFor?: SurveyLookFor } & SurveyScan)
   /** Stop scanning and monitor this signal (as heard). */
   | { type: "surveyListen"; freqHz: number }
   | { type: "surveyRescan" }
   | { type: "surveyStop" }
+  | ({ type: "tuneGain" } & TuneRequest)
+  /** Stop tuning: the radio goes back as it was. */
+  | { type: "tuneStop" }
+  /** While recording: close radio `source` (its place in the run, as `status.sources[].index`) so it can be swapped or looked at, the others recording on. Not saved: Stop or the next Start takes it back. Radios only: not a capture file or a stream. */
+  | { type: "releaseRadio"; source: number }
+  /** Open released radio `source` again, at the centre and gain it had. */
+  | { type: "resumeRadio"; source: number }
   /** Who is licensed on these frequencies within `radiusM` of (lat, lon): sent to trunkrecorder.pro; answered with licenseResult. */
   /** Who holds these call signs (heard on the air): sent to trunkrecorder.pro, no location; answered with callSignResult. */
   | { type: "callSignQuery"; id: number; callSigns: string[] }
@@ -2233,6 +2857,8 @@ export type ToRecorder =
   | { type: "deleteData"; id: number; kinds: DataKind[]; system?: number }
   /** Give the space deleted data left in the store back to the disk (SQLite: VACUUM; PostgreSQL: VACUUM FULL); writes wait meanwhile. Answered with dataCompacted. */
   | { type: "compactData"; id: number }
+  /** A new user `name` (1–64 characters, not taken) with `access` and an access token, put in the config's server.auth.users; works with signing in off too. Answered with tokenCreated. */
+  | { type: "createToken"; id: number; name: string; access: ApiAccess }
   | { type: "quit" };
 
 /** Live audio: one 20 ms (or longer) chunk of a call, 8 kHz. */

@@ -24,6 +24,8 @@ use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
 use super::filters::blackman_sinc;
+#[cfg(target_arch = "x86_64")]
+use super::simd;
 
 pub type HeadId = u32;
 
@@ -207,9 +209,7 @@ impl Channelizer {
         let total = u8.len() / 2;
         let take = (self.l - self.fill).min(total);
         let base = self.p - 1 + self.fill;
-        for (k, pair) in u8[..2 * take].chunks_exact(2).enumerate() {
-            self.x[base + k] = Complex32::new((pair[0] as f32 - 127.5) * (1.0 / 127.5), (pair[1] as f32 - 127.5) * (1.0 / 127.5));
-        }
+        u8_to_iq(&u8[..2 * take], &mut self.x[base..base + take]);
         self.fill += take;
         let ran = self.fill == self.l;
         if ran {
@@ -433,9 +433,47 @@ impl Channelizer {
     }
 }
 
+/// RTL-SDR bytes (I, Q, I, Q…) into `x`, one sample per pair, centred and scaled
+/// to ±1.
+fn u8_to_iq(u8: &[u8], x: &mut [Complex32]) {
+    #[cfg(target_arch = "x86_64")]
+    if simd::avx2() {
+        // SAFETY: the CPU has AVX2 and FMA.
+        return unsafe { u8_to_iq_avx2(u8, x) };
+    }
+    u8_to_iq_portable(u8, x)
+}
+
+/// [`u8_to_iq`] compiled for AVX2 and FMA ([`simd`]).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn u8_to_iq_avx2(u8: &[u8], x: &mut [Complex32]) {
+    u8_to_iq_portable(u8, x)
+}
+
+#[inline(always)]
+fn u8_to_iq_portable(u8: &[u8], x: &mut [Complex32]) {
+    for (k, pair) in u8.chunks_exact(2).enumerate() {
+        x[k] = Complex32::new((pair[0] as f32 - 127.5) * (1.0 / 127.5), (pair[1] as f32 - 127.5) * (1.0 / 127.5));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The AVX2 copy gives the portable conversion's samples, bit for bit, for every byte value.
+    #[test]
+    fn same_on_both_paths() {
+        let u8: Vec<u8> = (0..70_001u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let run = || {
+            let mut x = vec![Complex32::default(); u8.len() / 2];
+            u8_to_iq(&u8, &mut x);
+            x
+        };
+        let Some((p, a)) = crate::dsp::simd::both(run) else { return };
+        assert!(p.iter().zip(&a).all(|(p, a)| p.re.to_bits() == a.re.to_bits() && p.im.to_bits() == a.im.to_bits()));
+    }
 
     #[test]
     fn floor_slices_stay_wide_enough() {

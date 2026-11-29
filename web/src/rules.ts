@@ -12,7 +12,7 @@
 // each time.
 
 import init, * as wasm from "./web/pkg/trunk_web.js";
-import type { Channel, Config, FoundRadio, Origin, SignalDef, Site, Talkgroup, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
+import type { Channel, Config, FoundRadio, HzRange, Origin, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
 
 let ready = false;
 
@@ -35,6 +35,11 @@ function rules(): typeof wasm {
   // (The worker loads the module itself before it reads a config.)
   ready = true;
   return wasm;
+}
+
+/** Every signal tap, in the order of the receive chain: the recorder's own list. */
+export function signalTaps(): TapInfo[] {
+  return JSON.parse(rules().signalTaps()) as TapInfo[];
 }
 
 /** The talkgroup files an older config's JSON holds, as JSON by short name (migrate.ts). */
@@ -158,6 +163,31 @@ export const sourceLabels = (c: Config): string[] => sourceNames(c).map((x) => x
 /** Each source's label (as sourceLabels) and title ("Source 2 (Whip)", Source::title: what every message and page calls it). */
 export const sourceNames = perConfig((j) => JSON.parse(rules().configSources(j)) as { label: string; title: string }[]);
 
+/** A source, by its place in the config and its title ("Source 2 (Whip)"). */
+export interface SourceRef {
+  index: number;
+  title: string;
+}
+/** Why a found radio can't be a source's own: no serial or another's (with more than one of its family plugged in), or another source names it. */
+export type Unpickable =
+  /** `twin`: the first found before it that it can't be told from (none: it is the first). */
+  | { why: "noSerial" | "sameSerial"; twin?: number | null }
+  | ({ why: "source" } & SourceRef);
+/** A found radio, to one source: why it can't be its own, and another source on "the first found" that may take it. */
+export interface RadioPick {
+  unpickable?: Unpickable;
+  first?: SourceRef;
+}
+
+/**
+ * The radios found (`{ kind, id }`, `id` the serial or device arguments a source names it by), as
+ * source `i` (null: a new one, or one to scan with) may be set to them (Config::radio_picks); with,
+ * when an RTL-SDR can't be told apart, a serial none has (`freeSerial`), for rtl_eeprom.
+ */
+export function radioPicks(c: Config, i: number | null, found: { kind: string; id: string }[]): { radios: RadioPick[]; freeSerial?: string } {
+  return JSON.parse(rules().configRadioPicks(JSON.stringify(c), i ?? -1, JSON.stringify(found)));
+}
+
 /** The source each frequency the config lists is received on, as Start will choose it, pins and all (Config::receivers); source null: none it may be received on reaches it. */
 export const receivers = perConfig((j) => JSON.parse(rules().configReceivers(j)) as { system: string; hz: number; source: number | null }[]);
 
@@ -205,8 +235,6 @@ export interface AdviceScore {
   reached: number;
   /** Sources something needs. */
   needed: number;
-  /** Of those, the ones past their dependable top rate (an RTL-SDR past 2.56 MSPS). */
-  unsteady: number;
   /** Their sample rates together, Hz. */
   rateHz: number;
   /** Sources whose centre or rate changes. */
@@ -324,4 +352,95 @@ export type Step = { hz: number[]; s: number };
 /** What a tone pattern (as the call JSON's `tone_patterns` and the tones log have it) sounds like, step by step. */
 export function toneSteps(p: { pattern: TonePatternKind; tones: number[]; lengths: number[]; digits?: string; knox?: boolean; cycles?: number }): Step[] {
   return JSON.parse(rules().toneSteps(JSON.stringify(p)));
+}
+
+/** What a row of a conventional mode can say: the recorder's ConvMode (convModes). */
+export interface ModeFacts {
+  mode: Channel["mode"];
+  /** In a message ("AM channels carry no tone or code"). */
+  name: string;
+  /** What tells its rows on a frequency apart ("tone", "NAC or talkgroup"); none: one row, no code. */
+  codeName: string | null;
+  takesCode: boolean;
+  /** Every transmission names its talkgroup, which a row can match (and AutoTune use): the digital modes. */
+  matchesTalkgroup: boolean;
+  /** A call's talkgroup may be the air's: the digital modes, and auto when it settles on one. */
+  airNamesTalkgroup: boolean;
+  /** FM or AM and nothing else. */
+  analog: boolean;
+  /** Has an analog receiver, whose bandwidth and Demodulation settings it takes: analog, and auto. */
+  analogReceiver: boolean;
+  /** Has an FM receiver (tones, de-emphasis). */
+  hasFm: boolean;
+  /** A row can pick a slot: DMR. */
+  slotted: boolean;
+}
+
+/** Every conventional mode, in the order Setup lists them (modes.ts adds how each is shown). */
+export function convModes(): ModeFacts[] {
+  return JSON.parse(rules().convModes()) as ModeFacts[];
+}
+
+/** A row's code, and the slot and talkgroup it records (absent: any). */
+export interface AccessParts {
+  code: string;
+  slot?: number;
+  matchTalkgroup?: number;
+}
+
+/**
+ * A row's Code column for its mode, as the recorder reads it (Access::parse): FM's tone or DCS code,
+ * P25's NAC and talkgroup, DMR's colour code, slot and talkgroup, NXDN's RAN and group; or why not.
+ */
+export function parseAccess(mode: Channel["mode"], text: string): AccessParts | { error: string } {
+  return JSON.parse(rules().accessParse(mode, text)) as AccessParts | { error: string };
+}
+
+/** Whether two rows of `mode` record the same transmissions (a DCS code and its alias too): Access::same. */
+export function sameAccess(mode: Channel["mode"], a: AccessParts, b: AccessParts): boolean {
+  return rules().accessSame(mode, JSON.stringify(a), JSON.stringify(b));
+}
+
+/** A tone as shown, and what FRS/GMRS radios call it there (privacy code 1–38 on every brand; 39–121 Motorola's). */
+export interface ToneLabel {
+  text: string;
+  privacy: { code: number; motorola: boolean } | null;
+}
+
+/**
+ * A CTCSS tone or DCS code, written any way a channel's Code may be, as it's shown ("151.4 Hz",
+ * "D023N"), and on FRS/GMRS frequency `freqHz` its privacy code: Tone::label, Tone::privacy_code.
+ * As written when it isn't one.
+ */
+export function toneLabel(code: string, freqHz = 0): ToneLabel {
+  const t = JSON.parse(rules().toneLabel(code, freqHz)) as { text: string; privacy?: ToneLabel["privacy"] };
+  return { text: t.text, privacy: t.privacy ?? null };
+}
+
+/** Why `path` can't be a folder the recorder writes to (it must be a full path, or ~/…), or null: config::folder_problem. */
+export function folderProblem(path: string): string | null {
+  return rules().folderProblem(path) ?? null;
+}
+
+/**
+ * What each channel files a call under when neither it nor the air names a talkgroup: by its place among the rows
+ * sharing its channel — the frequency in kHz, then that with a digit (154325, 1543251 …). config::default_talkgroups.
+ */
+export function defaultTalkgroups(channels: Channel[]): number[] {
+  return JSON.parse(rules().defaultTalkgroups(JSON.stringify(channels))) as number[];
+}
+
+/** Whether two conventional rows are one channel: on one frequency, or a stream's same side on the same sources (Channel::shares). Rows that are share its mode, bandwidth and sources. */
+export function sameChannel(a: Channel, b: Channel): boolean {
+  return rules().channelsShare(JSON.stringify(a), JSON.stringify(b));
+}
+
+/** A frequency as written (a field, a list, an imported config): Hz, from MHz under 10 000, else as given; undefined when not above 0. channels::hz_of. */
+export function hzOf(v: number): number | undefined {
+  return rules().hzOf(v) ?? undefined;
+}
+
+/** Ranges of frequencies as typed ("420-450, 851000000-852000000"), commas between, each end read as hzOf reads it: the ranges (in order, each once), and the parts that aren't one. channels::ranges_of. */
+export function rangesOf(text: string): { ranges: HzRange[]; bad: string[] } {
+  return JSON.parse(rules().rangesOf(text)) as { ranges: HzRange[]; bad: string[] };
 }

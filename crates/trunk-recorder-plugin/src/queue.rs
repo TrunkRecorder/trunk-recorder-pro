@@ -6,10 +6,11 @@
 //!
 //! ```ignore
 //! let queue = CallQueue::start(host.clone(), QueueOptions::saved_in(&setup.data_dir), move |call| {
-//!     match upload(call) {
-//!         Ok(url) => Attempt::Done { url },
-//!         Err(e) if e.is_temporary() => Attempt::Retry(e.to_string()),
-//!         Err(e) => Attempt::Fail(e.to_string()),
+//!     match post(call) {
+//!         Ok(resp) if resp.ok() => Attempt::Done { url: resp.url() },
+//!         // Retried, waited on (`Retry-After`) or given up on, as its status says.
+//!         Ok(resp) => Attempt::from_status(resp.status(), resp.header("retry-after"), format!("HTTP {}", resp.status())),
+//!         Err(e) => Attempt::Retry(e.to_string()),
 //!     }
 //! });
 //! // in call_concluded:   queue.push(call);
@@ -29,6 +30,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::http::Failure;
 use crate::protocol::{ConcludedCall, Endpoint, EndpointState, Metrics, Outcome, State};
 use crate::sdk::Host;
 
@@ -39,10 +41,51 @@ pub enum Attempt {
     Done { url: String },
     /// Not for this plugin (reported as skipped).
     Skip(String),
+    /// The service answered and didn't take it, as it means to (it has the call already,
+    /// from another recorder hearing the system, or doesn't take that kind): reported as
+    /// skipped, with what it said, and the service counts as answering (its status is up).
+    Declined(String),
     /// Failed for now (the service is down, the network's out): try again later.
     Retry(String),
+    /// Failed for now, and the service said how long to wait (`Retry-After`): try again no
+    /// sooner than that (and no later than an hour), or than the next retry would be.
+    Wait(String, Duration),
     /// Failed for good (it was refused): report it and move on.
     Fail(String),
+}
+
+/// The longest a service's `Retry-After` holds a call back.
+const LONGEST_WAIT: Duration = Duration::from_secs(3600);
+
+impl Attempt {
+    /// What an HTTP answer with `status` (and its `Retry-After` header, if any) makes of a try,
+    /// as [`Failure::from_status`] reads it: `2xx` done (no URL), busy waited on, a server
+    /// error or timeout retried, anything else (a refused key, a wrong address or request)
+    /// failed. `why`: what to report if it isn't done.
+    pub fn from_status(status: u16, retry_after: Option<&str>, why: impl Into<String>) -> Attempt {
+        match Failure::from_status(status, retry_after) {
+            None => Attempt::Done { url: String::new() },
+            Some(Failure::Busy(Some(wait))) => Attempt::Wait(why.into(), wait),
+            Some(f) if f.retry() => Attempt::Retry(why.into()),
+            Some(_) => Attempt::Fail(why.into()),
+        }
+    }
+
+    /// One call's tries, one for each place it went (an upload to several systems or servers),
+    /// as one: tried again if any should be (waiting the longest any service asked), else
+    /// failed if any failed, else done if any took it, else declined if any service answered,
+    /// else skipped.
+    pub fn together(attempts: impl IntoIterator<Item = Attempt>) -> Attempt {
+        let rank = |a: &Attempt| match a {
+            Attempt::Wait(_, w) => (5, *w),
+            Attempt::Retry(_) => (4, Duration::ZERO),
+            Attempt::Fail(_) => (3, Duration::ZERO),
+            Attempt::Done { .. } => (2, Duration::ZERO),
+            Attempt::Declined(_) => (1, Duration::ZERO),
+            Attempt::Skip(_) => (0, Duration::ZERO),
+        };
+        attempts.into_iter().max_by_key(rank).unwrap_or(Attempt::Skip("nowhere to send it".into()))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -396,19 +439,22 @@ fn worker(sh: &Shared, key: &str, host: &Host, work: &Work, o: &QueueOptions) {
             let t = &mut lane.stats;
             t.first_try.get_or_insert_with(unix_now);
             match &r {
-                Attempt::Done { .. } => {
+                // The service answered: it's up, whether it took the call or not.
+                Attempt::Done { .. } | Attempt::Declined(_) => {
                     t.tried = true;
                     t.in_a_row = 0;
                     t.last_ok = Some(unix_now());
                     t.latency_ms = Some(t.latency_ms.map_or(took_ms, |l| l + 0.2 * (took_ms - l)));
-                    let f = &it.call.files;
-                    t.bytes += f.m4a.as_ref().and_then(|m| std::fs::metadata(m).ok()).or_else(|| std::fs::metadata(&f.wav).ok()).map_or(0, |m| m.len());
+                    if matches!(r, Attempt::Done { .. }) {
+                        let f = &it.call.files;
+                        t.bytes += f.m4a.as_ref().and_then(|m| std::fs::metadata(m).ok()).or_else(|| std::fs::metadata(&f.wav).ok()).map_or(0, |m| m.len());
+                    }
                 }
-                Attempt::Retry(_) | Attempt::Fail(_) => {
+                Attempt::Retry(_) | Attempt::Wait(..) | Attempt::Fail(_) => {
                     t.tried = true;
                     t.in_a_row += 1;
                     t.last_error = Some(unix_now());
-                    t.retries += matches!(r, Attempt::Retry(_)) as u64;
+                    t.retries += !matches!(r, Attempt::Fail(_)) as u64;
                 }
                 Attempt::Skip(_) => {}
             }
@@ -416,18 +462,20 @@ fn worker(sh: &Shared, key: &str, host: &Host, work: &Work, o: &QueueOptions) {
         // What went wrong, and where (when there's more than one place).
         let said = |m: &str| if key.is_empty() { m.to_string() } else { format!("{key}: {m}") };
         let mut error = None;
+        // How long the service asked for, if it did: the next try waits for it.
+        let wait = if let Attempt::Wait(_, w) = &r { (*w).min(LONGEST_WAIT) } else { Duration::ZERO };
         match r {
             Attempt::Done { url } => host.call_result_took(&it.call.path, Outcome::Ok, "", url, took),
-            Attempt::Skip(m) => host.call_result(&it.call.path, Outcome::Skipped, m, ""),
+            Attempt::Skip(m) | Attempt::Declined(m) => host.call_result(&it.call.path, Outcome::Skipped, m, ""),
             Attempt::Fail(m) => {
                 lane.last_error = m.clone();
                 error = Some(said(&m));
                 host.call_result(&it.call.path, Outcome::Failed, m, "");
             }
-            Attempt::Retry(m) => match o.retry_after.get(it.tries) {
+            Attempt::Retry(m) | Attempt::Wait(m, _) => match o.retry_after.get(it.tries) {
                 Some(d) => {
                     it.tries += 1;
-                    it.due = Instant::now() + *d;
+                    it.due = Instant::now() + (*d).max(wait);
                     it.last_error = m.clone();
                     lane.last_error = m.clone();
                     error = Some(said(&m));
@@ -515,6 +563,52 @@ mod tests {
     }
 
     #[test]
+    fn an_answers_status_says_what_becomes_of_the_try() {
+        let of = |status: u16, after: Option<&str>| Attempt::from_status(status, after, "why");
+        assert!(matches!(of(200, None), Attempt::Done { url } if url.is_empty()));
+        assert!(matches!(of(503, Some("30")), Attempt::Wait(m, w) if m == "why" && w == Duration::from_secs(30)));
+        assert!(matches!((of(503, None), of(429, None), of(500, None), of(408, None)), (Attempt::Retry(_), Attempt::Retry(_), Attempt::Retry(_), Attempt::Retry(_))));
+        assert!(matches!((of(401, None), of(404, None), of(413, None)), (Attempt::Fail(_), Attempt::Fail(_), Attempt::Fail(_))));
+    }
+
+    #[test]
+    fn tries_at_several_places_are_one() {
+        let w = |s: u64| Attempt::Wait(format!("{s}"), Duration::from_secs(s));
+        let done = || Attempt::Done { url: String::new() };
+        assert!(matches!(Attempt::together([done(), Attempt::Fail("x".into())]), Attempt::Fail(_)));
+        assert!(matches!(Attempt::together([Attempt::Fail("x".into()), Attempt::Retry("y".into()), done()]), Attempt::Retry(_)));
+        assert!(matches!(Attempt::together([w(30), Attempt::Retry("y".into()), w(90), w(60)]), Attempt::Wait(_, d) if d.as_secs() == 90));
+        assert!(matches!(Attempt::together([done(), Attempt::Skip("s".into())]), Attempt::Done { .. }));
+        assert!(matches!(Attempt::together([Attempt::Skip("s".into()), Attempt::Declined("d".into())]), Attempt::Declined(m) if m == "d"));
+        assert!(matches!(Attempt::together([Attempt::Declined("d".into()), done()]), Attempt::Done { .. }));
+        assert!(matches!(Attempt::together([]), Attempt::Skip(m) if m == "nowhere to send it"));
+    }
+
+    /// A service that says how long to wait (`Retry-After`) isn't tried again sooner.
+    #[test]
+    fn a_retry_waits_as_long_as_the_service_asked() {
+        let dir = testing::temp_dir("queue");
+        let (host, out) = testing::capture();
+        let tries = Arc::new(Mutex::new(Vec::new()));
+        let t = tries.clone();
+        let mut q = CallQueue::start(host, quick(&dir), move |_| {
+            let mut t = t.lock().unwrap();
+            t.push(Instant::now());
+            if t.len() == 1 { Attempt::Wait("busy".into(), Duration::from_millis(300)) } else { Attempt::Done { url: String::new() } }
+        });
+        q.push(testing::call(&dir, "sys1", 5));
+        let t0 = Instant::now();
+        while !q.is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        q.shutdown(Duration::from_secs(1));
+        let t = tries.lock().unwrap();
+        assert_eq!(t.len(), 2);
+        assert!(t[1] - t[0] >= Duration::from_millis(300), "{:?}, not the queue's 20 ms", t[1] - t[0]);
+        assert_eq!(out.output().results()[0].1, Outcome::Ok);
+    }
+
+    #[test]
     fn metrics_follow_the_service() {
         let dir = testing::temp_dir("queue");
         let (host, out) = testing::capture();
@@ -544,6 +638,34 @@ mod tests {
         assert_eq!(last.queued, Some(0));
         assert!(last.latency_ms.is_some() && last.last_ok.is_some());
         assert_eq!(last.endpoints[0].name, "Example Calls");
+    }
+
+    /// A call the service turns away as it means to (it has it already) is skipped, with what
+    /// it said, and the service is up; one skipped without asking it leaves it unknown.
+    #[test]
+    fn a_declined_call_is_skipped_and_the_service_is_up() {
+        let state_after = |attempt: Attempt| {
+            let dir = testing::temp_dir("queue");
+            let (host, out) = testing::capture();
+            let opts = QueueOptions { endpoint: Some("Example Calls".into()), ..quick(&dir) };
+            let mut q = CallQueue::start(host, opts, move |_| attempt.clone());
+            let call = testing::call(&dir, "sys1", 5);
+            q.push(call.clone());
+            let t0 = Instant::now();
+            while !q.is_empty() && t0.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            q.shutdown(Duration::from_secs(1));
+            let out = out.output();
+            let m = out.metrics();
+            let last = m.last().unwrap();
+            (out.results(), last.endpoints[0].state, last.bytes_sent)
+        };
+        let (results, state, bytes) = state_after(Attempt::Declined("already have it".into()));
+        assert_eq!((results[0].1, results[0].2.as_str()), (Outcome::Skipped, "already have it"));
+        assert_eq!((state, bytes), (EndpointState::Up, Some(0)));
+        let (results, state, _) = state_after(Attempt::Skip("encrypted".into()));
+        assert_eq!((results[0].1, state), (Outcome::Skipped, EndpointState::Unknown));
     }
 
     #[test]

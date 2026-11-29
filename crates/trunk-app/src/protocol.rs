@@ -9,13 +9,14 @@
 //! [`Body`] (an object, without its `type`).
 //!
 //! What a connection may hear and send by its access (listen or control) is
-//! decided here too: [`ToClient::audience`], [`Command::listen_may_send`].
+//! decided here too: [`ToClient::audience`], [`Command::needs`].
 
 use trunk_core::trunk::Origin;
 use serde::{Deserialize, Serialize};
 pub use crate::calls::{CallsPage, CallsQuery, StoredCall};
 use serde_json::{Map, Value};
 
+use crate::config::ApiAccess;
 use crate::Config;
 
 /// A message's body, put together as JSON: an object, without its `type`.
@@ -33,6 +34,89 @@ pub fn body(v: Value) -> Body {
     }
 }
 
+/// A call lost: recorded and then not kept, or followed and never recorded
+/// for want of a radio (`callDropped`, and the greeting's `history.dropped`).
+/// Calls passed over on purpose (an encrypted grant, a talkgroup not on the
+/// list) aren't lost.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DroppedCall {
+    /// Its call's number: a saved call's `call_num`, `status.calls[].id`.
+    pub call_num: u64,
+    /// Its system's short name.
+    pub system: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    pub talkgroup: u32,
+    /// Its talkgroup's name ("": none).
+    pub alpha_tag: String,
+    pub freq_hz: u64,
+    /// The source it was recorded on (by its place in the config); none when it wasn't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<usize>,
+    /// Unix seconds.
+    pub start_time: f64,
+    /// Seconds from its grant until it was lost.
+    pub length_s: f64,
+    pub stage: DropStage,
+    /// `notSaved`: a [`trunk_core::trunk::NotSaved`] key; `notRecorded`: a
+    /// [`trunk_core::trunk::calls::Reason`] key (`noSource`, `noRecorder`).
+    pub why: &'static str,
+    /// The recorder's own words (a write's error).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// dBFS while recorded, and its voice frames and how many were bad
+    /// (`notSaved` only; a call whose files failed has no frame counts).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub noise: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_frames: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bad_frames: Option<u64>,
+}
+
+/// Where a [`DroppedCall`] was lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DropStage {
+    /// Recorded, then not kept.
+    NotSaved,
+    /// Never recorded.
+    NotRecorded,
+}
+
+impl DroppedCall {
+    /// A concluded call's record that wasn't kept after all: its files couldn't be written
+    /// (`detail`: why), or nothing was decoded from a data-only one.
+    pub fn not_saved(r: &trunk_recorder_plugin::CallRecord, why: trunk_core::trunk::NotSaved, detail: Option<String>) -> DroppedCall {
+        DroppedCall {
+            call_num: r.call_num,
+            system: r.short_name.clone(),
+            site: Some(r.site.clone()).filter(|s| !s.is_empty()),
+            talkgroup: r.talkgroup,
+            alpha_tag: r.talkgroup_tag.clone(),
+            freq_hz: r.freq,
+            source: usize::try_from(r.source_num).ok(),
+            start_time: r.start_time_ms as f64 / 1000.0,
+            length_s: r.call_length,
+            stage: DropStage::NotSaved,
+            why: why.key(),
+            detail,
+            signal: r.signal,
+            noise: r.noise,
+            voice_frames: None,
+            bad_frames: None,
+        }
+    }
+
+    /// When it was lost (Unix s).
+    pub fn lost_at(&self) -> f64 {
+        self.start_time + self.length_s
+    }
+}
+
 /// Where a recording run is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +127,31 @@ pub enum Phase {
     Running,
     /// Its sources are closed; the calls in flight are being saved.
     Stopping,
+}
+
+/// A line of the log ([`ToClient::Log`], protocol.ts's `LogLine`): a system's
+/// control channel log, or the recorder's own (`time`, `level`, no `system`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLine {
+    /// Seconds into the recording (the decoder's lines; 0 for the recorder's own).
+    pub time_s: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<&'static str>,
+    pub kind: String,
+    pub text: String,
+    /// The system's short name, and the site's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub site: String,
+}
+
+/// The topic of system `short_name`'s log lines alone ([`ToClient::Log`]); `log` has every system's.
+pub fn log_topic(short_name: &str) -> String {
+    format!("log:{short_name}")
 }
 
 /// A message to an interface (protocol.ts's `FromRecorder`).
@@ -65,6 +174,11 @@ pub enum ToClient {
         survey_bands: Value,
         /// What this recorder can do beyond recording: an interface shows only what works.
         capabilities: Vec<Capability>,
+        /// What this connection may do (its port's access, and its user's when signing in is on).
+        access: ApiAccess,
+        /// The user it signed in as, by name.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
     },
     /// The latest calls, newest first: on connecting (then `concluded` for each new one).
     History {
@@ -72,10 +186,16 @@ pub enum ToClient {
         /// Where older calls go on from (a `callsQuery` `cursor`), if there are any.
         #[serde(skip_serializing_if = "Option::is_none")]
         next: Option<String>,
+        /// This run's calls lost lately, newest first (then `callDropped` for each new one).
+        dropped: Vec<DroppedCall>,
     },
     /// A system's talker aliases as saved (Trunk Recorder's unitTagsOTA CSV):
     /// one for each system with some, on connecting (then `unitAlias` for each new one).
     Units { system: String, csv: String },
+    /// A system's radios whose IDs came in MDC1200 (the radio registry's):
+    /// one for each system with some, on connecting (then each call's
+    /// `srcList` says it). Their IDs are shown in hex.
+    MdcUnits { system: String, units: Vec<u32> },
     /// Which key containers are unlocked.
     Keys { sources: Value },
     Radios { radios: Value },
@@ -102,16 +222,32 @@ pub enum ToClient {
     /// each interface makes the same edit to its copy (`unitNamesEdit`).
     UnitNameEdited { system: String, unit: u32, name: String, origin: Origin },
     Status { status: Value, sources: Vec<Value>, load: f64, calls: Vec<Value> },
+    /// Live voice as vocoder frames ([`crate::session::voice_chunk`]), beside
+    /// its live audio: only to connections listening with `voice`. `chunk` is
+    /// the `voice` plugin topic's, as it is.
+    Voice { chunk: trunk_recorder_plugin::VoiceChunk },
+    /// Something a radio did on the control channel (registration,
+    /// affiliation, location…): only to connections subscribed to `unit`.
+    /// `event` is the `unit` plugin topic's, as it is.
+    UnitEvent { event: trunk_recorder_plugin::UnitEvent },
     Spectrum { source: usize, center_hz: f64, rate_hz: f64, bins: Vec<f32> },
-    Log { lines: Vec<Value> },
+    /// Topic `log` (every line) or `log:<shortName>` (that system's).
+    Log { lines: Vec<LogLine> },
     /// A call stored: its history entry.
     Concluded { entry: Value },
+    /// A call lost, as it was ([`DroppedCall`]).
+    CallDropped(DroppedCall),
+    /// What a plugin made of a stored call (a transcript, a decoded page), as it's filed: its
+    /// `transmission_id` is the entry's, its `call` says which in brief.
+    Product(trunk_recorder_plugin::Product),
     /// A call's upload plugins are done and it kept other files than its entry said.
     CallFiles { path: String, audio: bool, json: bool },
     UnitAlias { system: String, unit: u32, alias: String },
     Heard { heard: Value },
     Survey(Body),
     SurveySpectrum { source: usize, center_hz: f64, rate_hz: f64, bins: Vec<f32> },
+    /// A radio's gain being tuned ([`Command::TuneGain`]), each time it moves; on connecting, the last.
+    Tune(crate::tune::TuneReport),
     /// Answers `licenseQuery`, to its sender: the API's `results`, or why there are none.
     LicenseResult { id: u64, results: Vec<Value>, error: Option<String> },
     /// Answers `callSignQuery`, to its sender: each active call sign's holder, or why there are none.
@@ -192,7 +328,39 @@ pub enum ToClient {
     DataDeleted { id: u64, deleted: DataCounts, #[serde(skip_serializing_if = "Option::is_none")] error: Option<String> },
     /// Answers `compactData`: the store's size, bytes, before and after (or why it couldn't).
     DataCompacted { id: u64, before_bytes: i64, after_bytes: i64, #[serde(skip_serializing_if = "Option::is_none")] error: Option<String> },
+    /// Answers `createToken`, to that connection alone: the new user's access
+    /// token's secret, shown this once (the config keeps only its hash), or why not.
+    TokenCreated {
+        id: u64,
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        secret: Option<Secret>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     Quit,
+}
+
+/// An access token's secret, on its way to whoever made it: written out as
+/// it is, but never by `Debug` (so not in a log line or a panic).
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(s: String) -> Secret {
+        Secret(s)
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
+    }
 }
 
 /// A table of the store's, as Setup → Data exports it (a CSV file each:
@@ -389,6 +557,10 @@ pub enum Capability {
     /// The dashboard's history further back than a week (`statsQuery`'s
     /// `30d`, `90d`, `1y`), as far as `storage.statsDays` keeps: the store.
     History,
+    /// Tuning a radio's gain while recording: `tuneGain`.
+    TuneGain,
+    /// Releasing a radio while recording, and resuming it: `releaseRadio`, `resumeRadio`.
+    ReleaseRadio,
 }
 
 impl Capability {
@@ -416,7 +588,7 @@ impl ToClient {
     pub fn audience(&self) -> Audience {
         use ToClient::*;
         match self {
-            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } => Audience::Control,
+            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | Tune(_) => Audience::Control,
             _ => Audience::Everyone,
         }
     }
@@ -524,7 +696,20 @@ pub enum Command {
     FindRadios,
     ListDir { #[serde(default)] path: String },
     ReadTrConfig { path: String },
-    Listen { on: bool, #[serde(default)] system: Option<String>, #[serde(default)] talkgroup: Option<u32> },
+    /// Live audio, optionally of one system and/or talkgroup. `voice`: also
+    /// digital calls' vocoder frames ([`ToClient::Voice`]); `audio: false`:
+    /// those alone, without the PCM.
+    Listen {
+        on: bool,
+        #[serde(default)]
+        system: Option<String>,
+        #[serde(default)]
+        talkgroup: Option<u32>,
+        #[serde(default)]
+        voice: bool,
+        #[serde(default = "crate::config::yes")]
+        audio: bool,
+    },
     UnlockKeys { source: String, password: String },
     LockKeys { source: String },
     ChannelFile { index: usize, path: String },
@@ -532,6 +717,17 @@ pub enum Command {
     SurveyListen { freq_hz: f64 },
     SurveyRescan,
     SurveyStop,
+    /// Tune a radio's gain by what its systems decode, while recording
+    /// ([`crate::tune`]): each candidate is set on the radio as a trial, not
+    /// saved; at the end it goes back, or, with `apply`, the best is saved.
+    TuneGain(crate::tune::TuneRequest),
+    /// Stop tuning: the radio goes back as it was.
+    TuneStop,
+    /// Release the run's source `source` while recording: its radio is closed (to swap or look at
+    /// it) and the other sources record on. Not saved: Stop or the next Start takes it back.
+    ReleaseRadio { source: usize },
+    /// Open a released radio again, at the centre and gain it had.
+    ResumeRadio { source: usize },
     /// Who is licensed on `signals` within `radius_m` of the location the
     /// user gave (sent to trunkrecorder.pro): answered with `licenseResult`.
     LicenseQuery { id: u64, lat: f64, lon: f64, radius_m: f64, signals: Vec<crate::licenses::Signal> },
@@ -590,6 +786,10 @@ pub enum Command {
     /// Give the space deleted data left in the store back to the disk:
     /// answered with `dataCompacted` `id`.
     CompactData { id: u64 },
+    /// A new user `name` with `access` and an access token, put in the
+    /// config (the token's secret's hash): answered with `tokenCreated` `id`,
+    /// the secret in it.
+    CreateToken { id: u64, name: String, access: ApiAccess },
     Quit,
 }
 
@@ -609,9 +809,15 @@ impl Command {
         serde_json::from_value(v).map_err(|e| format!("Bad \"{ty}\" command: {e}"))
     }
 
-    /// What a listen-only connection may send: looking, never changing.
-    pub fn listen_may_send(&self) -> bool {
-        matches!(self, Command::Subscribe { .. } | Command::StatsQuery(_) | Command::RadioQuery(_) | Command::CallsQuery { .. } | Command::Listen { .. })
+    /// The access it takes to send it (a connection may when its access is
+    /// at least this): listen for looking, control for everything else, so a
+    /// new command needs control until it's listed here. (A role per system
+    /// would widen this: `SetTalkgroup(s)` and `SetUnitName(s)` carry theirs.)
+    pub fn needs(&self) -> ApiAccess {
+        match self {
+            Command::Subscribe { .. } | Command::StatsQuery(_) | Command::RadioQuery(_) | Command::CallsQuery { .. } | Command::Listen { .. } => ApiAccess::Listen,
+            _ => ApiAccess::Control,
+        }
     }
 }
 
@@ -670,6 +876,8 @@ mod tests {
     fn a_message_is_its_type_and_its_fields() {
         let m = ToClient::UnitAlias { system: "dcfd".into(), unit: 7, alias: "E1".into() };
         assert_eq!(m.to_json(), r#"{"type":"unitAlias","system":"dcfd","unit":7,"alias":"E1"}"#);
+        let m = ToClient::MdcUnits { system: "conv".into(), units: vec![1795, 7187] };
+        assert_eq!(m.to_json(), r#"{"type":"mdcUnits","system":"conv","units":[1795,7187]}"#);
         assert_eq!(ToClient::Quit.to_json(), r#"{"type":"quit"}"#);
         let s = ToClient::Spectrum { source: 1, center_hz: 2.0, rate_hz: 3.0, bins: vec![] };
         assert_eq!(s.to_json(), r#"{"type":"spectrum","source":1,"centerHz":2.0,"rateHz":3.0,"bins":[]}"#);
@@ -680,17 +888,29 @@ mod tests {
         assert_eq!(ToClient::Keys { sources: Value::Null }.audience(), Audience::Control);
     }
 
+    /// A new token's secret is in its answer, and nowhere `Debug` reaches.
+    #[test]
+    fn a_secret_is_sent_but_never_shown() {
+        let m = ToClient::TokenCreated { id: 1, name: "wall".into(), secret: Some(Secret::new("trp_0123abcd".into())), error: None };
+        assert_eq!(m.to_json(), r#"{"type":"tokenCreated","id":1,"name":"wall","secret":"trp_0123abcd"}"#);
+        assert!(!format!("{m:?}").contains("0123abcd"), "{m:?}");
+    }
+
     #[test]
     fn commands_are_read_strictly_and_listen_may_only_look() {
         let c = Command::parse(r#"{"type":"listen","on":true,"system":"dcfd"}"#).unwrap();
-        assert!(matches!(&c, Command::Listen { on: true, system: Some(s), talkgroup: None } if s == "dcfd") && c.listen_may_send());
+        assert!(matches!(&c, Command::Listen { on: true, system: Some(s), talkgroup: None, voice: false, audio: true } if s == "dcfd") && c.needs() == ApiAccess::Listen);
+        let c = Command::parse(r#"{"type":"listen","on":true,"voice":true,"audio":false}"#).unwrap();
+        assert!(matches!(&c, Command::Listen { on: true, system: None, voice: true, audio: false, .. }) && c.needs() == ApiAccess::Listen);
         assert!(matches!(Command::parse(r#"{"type":"install","kind":"plugin","repository":"a/b"}"#), Ok(Command::Install { kind: StoreKind::Plugin, what: Install::Release { tag: None, .. } })));
         assert!(matches!(Command::parse(r#"{"type":"install","kind":"interface","id":"trunkamp"}"#), Ok(Command::Install { kind: StoreKind::Interface, what: Install::Listed { .. } })));
         let e = Command::parse(r#"{"type":"channelFile","index":0}"#).err().unwrap();
         assert!(e.contains("channelFile") && e.contains("path"), "{e}");
         assert!(Command::parse(r#"{"type":"nope"}"#).is_err());
         let c = Command::parse(r#"{"type":"setConfig","config":{},"version":1}"#).unwrap();
-        assert!(!c.listen_may_send() && c.kind() == "setConfig");
+        assert!(c.needs() == ApiAccess::Control && c.kind() == "setConfig");
+        let c = Command::parse(r#"{"type":"createToken","id":1,"name":"wall","access":"listen"}"#).unwrap();
+        assert!(matches!(&c, Command::CreateToken { access: ApiAccess::Listen, .. }) && c.needs() == ApiAccess::Control, "making a listen user still takes control");
         let q = match Command::parse(r#"{"type":"statsQuery","id":3,"series":["a"],"range":"10m"}"#).unwrap() {
             Command::StatsQuery(q) => q,
             _ => panic!(),
@@ -707,6 +927,41 @@ mod tests {
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":60}"#), (CaptureWhat::Radios, false), "every radio, as it always was");
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":30,"problem":true,"what":{"kind":"control","site":2}}"#), (CaptureWhat::Control { site: 2 }, true));
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":0,"what":{"kind":"call","system":"dcfd","talkgroup":101}}"#).0, CaptureWhat::Call { system: "dcfd".into(), talkgroup: Some(101) });
-        assert!(!Command::parse(r#"{"type":"iqCaptureCancel","id":1,"key":3}"#).unwrap().listen_may_send());
+        assert_eq!(Command::parse(r#"{"type":"iqCaptureCancel","id":1,"key":3}"#).unwrap().needs(), ApiAccess::Control);
+    }
+
+    /// Who hears each message, decided for every one: control access alone
+    /// for plugin and interface management and key containers; everyone else
+    /// (a View user too) the rest, each reviewed for what it carries (the
+    /// config goes out as only what a View user's pages show: `trunk-pro`'s
+    /// `listen_config`;
+    /// answers to commands go to whoever sent them, and those that need
+    /// control are refused to the rest). A message that's new fails this test
+    /// until it's decided here.
+    #[test]
+    fn every_message_has_a_decided_audience() {
+        let control = [
+            ToClient::Plugins(Body::new()),
+            ToClient::PluginRuntime { id: "x".into(), runtime: Value::Null },
+            ToClient::Interfaces(Body::new()),
+            ToClient::Store { kind: StoreKind::Plugin, list: Body::new() },
+            ToClient::InstallProgress { kind: StoreKind::Plugin, key: "x".into(), id: "x".into(), stage: "done", message: None },
+            ToClient::Keys { sources: Value::Null },
+            ToClient::Tune(Default::default()),
+        ];
+        for m in &control {
+            assert_eq!(m.audience(), Audience::Control, "{}", m.kind());
+        }
+        let everyone = [
+            "hello", "history", "units", "radios", "state", "config", "configSaved", "talkgroups", "talkgroupEdited", "unitNames", "unitNameEdited", "status", "voice", "unitEvent", "spectrum", "log", "concluded", "callDropped", "callFiles", "product",
+            "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "sourceProfile", "devices", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
+            "decodeDetail", "monitorEvent", "subscribed", "statsResult", "radioResult", "callsResult", "dataSummary", "iqCaptures", "iqCaptureReview", "iqRuleChecked", "dataDeleted", "dataCompacted", "tokenCreated", "quit",
+        ];
+        let mut decided: Vec<&str> = control.iter().map(ToClient::kind).chain(everyone).collect();
+        decided.sort();
+        let mut all = ToClient::TYPES.to_vec();
+        all.sort();
+        assert_eq!(decided, all, "every message, once: a new one needs deciding here");
+        assert_eq!((ToClient::notice("x").audience(), ToClient::Quit.audience()), (Audience::Everyone, Audience::Everyone));
     }
 }

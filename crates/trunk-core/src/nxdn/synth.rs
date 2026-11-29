@@ -351,7 +351,7 @@ mod tests {
         for rate in [Rate::N48, Rate::N96] {
             let iq = keyed(&conv_tx(rate), fs, freq - center);
             let cfg = EngineConfig {
-                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ }],
+                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
                 conventional: vec![ConvChannel::new(freq, ConvMode::Nxdn(rate))],
                 ..Default::default()
             };
@@ -369,6 +369,30 @@ mod tests {
     }
 
     #[test]
+    fn an_auto_channel_settles_on_nxdn() {
+        let (fs, center, freq) = (1_200_000.0, 460_000_000.0, 460_056_250.0);
+        // (Also on a 20 kHz channel, which its analog receiver sets the width of.)
+        for (rate, half_bw) in [(Rate::N48, None), (Rate::N96, None), (Rate::N48, Some(10_000.0))] {
+            let mut ch = ConvChannel::new(freq, ConvMode::Auto);
+            if let Some(hz) = half_bw {
+                ch.analog.half_bw_hz = hz;
+            }
+            let cfg = EngineConfig {
+                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+                conventional: vec![ch],
+                ..Default::default()
+            };
+            let (done, _) = run_engine(cfg, &keyed(&conv_tx(rate), fs, freq - center));
+            assert_eq!(done.len(), 1, "{rate:?}: {:?}", done.iter().map(|k| &k.call).collect::<Vec<_>>());
+            let c = &done[0].call;
+            assert_eq!((c.talkgroup, c.ran, c.voice.nxdn()), (3100, Some(3), Some(rate)), "{rate:?}");
+            let secs = done[0].audio.len() as f64 / 8000.0;
+            let want = if rate == Rate::N48 { 3.2 } else { 1.6 };
+            assert!((secs - want).abs() < 0.15, "{rate:?}: {secs:.2} s of audio");
+        }
+    }
+
+    #[test]
     fn engine_names_a_conventional_radio_by_its_kenwood_alias() {
         let (fs, center, freq) = (1_200_000.0, 460_000_000.0, 460_056_250.0);
         for rate in [Rate::N48, Rate::N96] {
@@ -376,7 +400,7 @@ mod tests {
                 let mut tx = conv_tx(rate);
                 tx.alias = Some(alias.into());
                 let cfg = EngineConfig {
-                    sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ }],
+                    sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
                     conventional: vec![ConvChannel::new(freq, ConvMode::Nxdn(rate))],
                     ..Default::default()
                 };
@@ -388,7 +412,7 @@ mod tests {
         }
         // No alias sent: none made up.
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
             conventional: vec![ConvChannel::new(freq, ConvMode::Nxdn(Rate::N48))],
             ..Default::default()
         };
@@ -408,7 +432,7 @@ mod tests {
             ..ConvChannel::new(freq, mode)
         };
         let calls = |rows: Vec<ConvChannel>| {
-            let cfg = EngineConfig { sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ }], conventional: rows, ..Default::default() };
+            let cfg = EngineConfig { sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }], conventional: rows, ..Default::default() };
             let (done, skipped) = run_engine(cfg, &iq);
             (done.into_iter().map(|k| (k.call.talkgroup, k.call.talkgroup_info.map(|t| t.alpha_tag))).collect::<Vec<_>>(), skipped)
         };
@@ -486,7 +510,7 @@ mod tests {
         let mut nc = NxdnConfig::default();
         nc.channel_table.insert(7, vc as u64);
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
             systems: vec![SystemConfig::trunked("nx", vec![SiteConfig { control_channels: vec![cc], protocol: Protocol::Nxdn(nc), ..Default::default() }])],
             ..Default::default()
         };
@@ -526,7 +550,7 @@ mod tests {
         }
         let iq = band(&[(r1 - center, r1_frames), (r2 - center, r2_frames)], Rate::N48, fs);
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
             systems: vec![SystemConfig::trunked("idas", vec![SiteConfig {
                 control_channels: vec![r1, r2],
                 protocol: Protocol::Nxdn(NxdnConfig { kind: Kind::TypeD, ..Default::default() }),

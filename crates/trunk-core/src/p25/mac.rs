@@ -14,17 +14,22 @@ pub const MAC_IDLE: u8 = 3;
 pub const MAC_ACTIVE: u8 = 4;
 pub const MAC_HANGTIME: u8 = 6;
 
-/// One MAC PDU (CRC checked): its header's opcode and offset, and its octets.
+/// One MAC PDU (CRC checked): its header's opcode, offset and protected
+/// bit, and its octets.
 #[derive(Clone, Debug)]
 pub struct MacPdu {
     pub opcode: u8,
     pub offset: u8,
+    /// The header's P bit (BBAD-A §2.1 Figure 2, §4.3): the contents are
+    /// encrypted, so a receiver that can't undo that discards them. (The
+    /// header, opcode and offset, is clear.)
+    pub protected: bool,
     pub bytes: Vec<u8>,
 }
 
 impl MacPdu {
     pub fn new(bytes: Vec<u8>) -> Self {
-        MacPdu { opcode: bytes[0] >> 5 & 7, offset: bytes[0] >> 2 & 7, bytes }
+        MacPdu { opcode: bytes[0] >> 5 & 7, offset: bytes[0] >> 2 & 7, protected: bytes[0] & 1 != 0, bytes }
     }
 
     /// Where the slot's next voice starts (BBAC-1 §8.4.2, Table 8-7): the
@@ -36,8 +41,12 @@ impl MacPdu {
         (self.offset <= 5).then(|| (next + self.offset as usize) % 5)
     }
 
-    /// The messages a MAC_SIGNAL / IDLE / ACTIVE / HANGTIME PDU carries.
+    /// The messages a MAC_SIGNAL / IDLE / ACTIVE / HANGTIME PDU carries
+    /// (none read from a protected one).
     pub fn messages(&self) -> Vec<MacMsg<'_>> {
+        if self.protected {
+            return Vec::new();
+        }
         match self.opcode {
             MAC_SIGNAL | MAC_IDLE | MAC_ACTIVE | MAC_HANGTIME => messages(&self.bytes),
             _ => Vec::new(),
@@ -253,6 +262,20 @@ mod tests {
         let p = MacPdu::new(b.to_vec());
         assert_eq!((p.opcode, p.offset), (MAC_END_PTT, 7));
         assert_eq!(parse_mac_end_ptt(&p.bytes), MacEndPtt { color_code: 0x293, source: 0x123456, group: 0x089f });
+    }
+
+    /// BBAD-A Figure 2: the header's low bit is P; a protected PDU's messages aren't read.
+    #[test]
+    fn protected() {
+        let vcu = [0x01, 0x80, 0x08, 0x9f, 0x12, 0x34, 0x56];
+        let pdu = |p: u8| MacPdu::new([&[MAC_ACTIVE << 5 | 7 << 2 | p][..], &vcu].concat());
+        let (clear, prot) = (pdu(0), pdu(1));
+        assert_eq!((clear.opcode, clear.offset, clear.protected), (MAC_ACTIVE, 7, false));
+        assert_eq!((prot.opcode, prot.offset, prot.protected), (MAC_ACTIVE, 7, true));
+        assert_eq!(clear.messages().len(), 1);
+        assert!(prot.messages().is_empty());
+        // The reserved bit beside it isn't P.
+        assert!(!MacPdu::new(vec![MAC_PTT << 5 | 2]).protected);
     }
 
     /// BBAC-1 Table 8-7: offsets 0..5 count non-SACCH bursts on from the next; 6 and 7 aren't positions.

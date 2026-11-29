@@ -9,7 +9,7 @@
 //! day and at 100 MB; with `syslogFriendly`, one `<dir>/trunk-pro.log`
 //! appended to, for logrotate (SIGHUP reopens it).
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, RwLock};
@@ -38,6 +38,8 @@ struct FileSink {
     written: u64,
     /// The day the file was opened (yyyymmdd).
     day: u32,
+    /// Its not opening has been said (on stderr: the log can't say it).
+    said: bool,
 }
 
 pub struct Logger {
@@ -97,13 +99,13 @@ pub fn log_watched(watched: bool) {
 /// plugin's note, "error" for a warning or error, else "info"), with its
 /// clock time and level.
 fn to_browsers(level: Level, kind: &str, text: &str) {
-    use trunk_app::protocol::ToClient;
+    use trunk_app::protocol::{LogLine, ToClient};
     let Some(hub) = HUB.get() else { return };
     if level < Level::Warning && !LOG_WATCHED.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     let time = crate::clock::unix_s();
-    let line = serde_json::json!({ "timeS": 0, "time": (time * 10.0).round() / 10.0, "level": level.as_str(), "kind": kind, "text": text });
+    let line = LogLine { time: Some((time * 10.0).round() / 10.0), level: Some(level.as_str()), kind: kind.into(), text: text.into(), ..Default::default() };
     let m = ToClient::Log { lines: vec![line] };
     if level >= Level::Warning {
         crate::runtime::publish(hub, m);
@@ -142,7 +144,7 @@ pub fn configure(s: &LogSettings, config_dir: &Path) {
         if !s.file {
             *f = None;
         } else if !keep {
-            *f = Some(FileSink { dir, single: s.syslog_friendly, file: None, written: 0, day: 0 });
+            *f = Some(FileSink { dir, single: s.syslog_friendly, file: None, written: 0, day: 0, said: false });
         }
     }
     {
@@ -181,6 +183,8 @@ pub struct Tapped<'a> {
     pub level: Level,
     /// The system it's about (its short name).
     pub system: Option<&'a str>,
+    /// The talkgroup of the call it's about.
+    pub talkgroup: Option<u32>,
     /// The plugin whose note it is ([`plugin_note`]).
     pub plugin: Option<&'a str>,
     /// What it says, after the time and level.
@@ -249,7 +253,7 @@ fn record_from(r: &Record, plugin: Option<&str>) {
     // (No lock held: what it does may log.)
     if let Some((f, text, line)) = tapped {
         TAPPING.with(|t| t.set(true));
-        f(&Tapped { time: now.timestamp_micros() as f64 / 1e6, level: r.level, system: r.system.as_deref(), plugin, text: &text, line: &line });
+        f(&Tapped { time: now.timestamp_micros() as f64 / 1e6, level: r.level, system: r.system.as_deref(), talkgroup: r.call.as_ref().map(|c| c.talkgroup), plugin, text: &text, line: &line });
         TAPPING.with(|t| t.set(false));
     }
 }
@@ -278,6 +282,11 @@ impl log::Log for Logger {
         level_of(m.level()) >= self.settings.read().unwrap().level
     }
     fn log(&self, r: &log::Record) {
+        // (The audio decoder warns of each frame it can't use as a stream is joined mid-way, as one
+        // always is: its own diagnostics, not the recorder's.)
+        if r.target().starts_with("symphonia") && r.level() > log::Level::Error {
+            return log::Log::log(self, &log::Record::builder().args(*r.args()).level(log::Level::Debug.max(r.level())).target("decoder").build());
+        }
         if self.enabled(r.metadata()) {
             let level = level_of(r.level());
             let kind = if level >= Level::Warning { "error" } else if r.target() == "plugin" { "plugin" } else { "info" };
@@ -298,6 +307,13 @@ fn level_of(l: log::Level) -> Level {
 }
 
 impl FileSink {
+    /// The log file can't be written: said once until it can.
+    fn not_opened(&mut self, p: trunk_app::files::Problem) {
+        if !std::mem::replace(&mut self.said, true) {
+            eprintln!("The log file can't be written, so the log goes to the console only. {p}");
+        }
+    }
+
     fn write(&mut self, line: &str) {
         let now = Local::now();
         let day = now.year() as u32 * 10000 + now.month() * 100 + now.day();
@@ -314,8 +330,8 @@ impl FileSink {
 
     fn open(&mut self, now: &chrono::DateTime<Local>, day: u32) {
         self.file = None;
-        if std::fs::create_dir_all(&self.dir).is_err() {
-            return;
+        if let Err(p) = trunk_app::files::make_dir(&self.dir) {
+            return self.not_opened(p);
         }
         let path = if self.single {
             self.dir.join("trunk-pro.log")
@@ -324,7 +340,10 @@ impl FileSink {
             let stem = now.format("%m-%d-%Y_%H%M").to_string();
             (0..100).map(|n| self.dir.join(format!("{stem}_{n:02}.log"))).find(|p| !p.exists()).unwrap_or_else(|| self.dir.join(format!("{stem}_99.log")))
         };
-        self.file = OpenOptions::new().create(true).append(true).open(&path).ok();
+        match trunk_app::files::append(&path) {
+            Ok(f) => (self.file, self.said) = (Some(f), false),
+            Err(p) => return self.not_opened(p),
+        }
         self.written = self.file.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
         self.day = day;
     }

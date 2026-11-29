@@ -8,6 +8,7 @@
 //!
 //! `plugin --describe` prints the plugin's [`Manifest`] (one JSON object) and exits.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -45,6 +46,10 @@ pub mod topic {
     pub const VOICE: &str = "voice";
     /// Every system's state, every few seconds ([`super::Status`]).
     pub const STATUS: &str = "status";
+    /// Every series the recorder measures, as running totals since recording started, every
+    /// 10 s ([`super::Totals`]): node health reports ([`crate::health`]) are made of them. A
+    /// plugin off for a system or site isn't sent its sites', channels' or series; the radios' are.
+    pub const TOTALS: &str = "totals";
     /// A call's tones made a pattern ([`super::TonePatternEvent`]): every page,
     /// alert tone, DTMF string and Morse ID heard, named by the system's signals or not.
     pub const TONE_PATTERN: &str = "tone_pattern";
@@ -53,12 +58,34 @@ pub mod topic {
     /// elsewhere. A plugin isn't sent its own lines.
     pub const LOG: &str = "log";
 
-    pub const ALL: &[&str] = &[CALL_START, CALL_UPDATE, CALL_END, CALL_CONCLUDED, UNIT, AUDIO, VOICE, STATUS, TONE_PATTERN, LOG];
+    /// A signal tap's chunks ([`crate::TapChunk`]) come on topic `tap.<id>`, one for each tap
+    /// ([`crate::TAPS`], [`crate::Tap::topic`]): `tap.fm.discriminator`, `tap.voice.air`, ….
+    /// Subscribing turns the tap on, for the systems the plugin is on for.
+    pub const TAP: &str = crate::tap::TAP_TOPIC;
 
-    /// A call's live media ([`AUDIO`], [`VOICE`]): late isn't live, so a plugin
-    /// delayed for the call, or catching up, isn't given it.
+    /// What plugins made of calls ([`crate::Product`]): every kind, as each is kept. One kind
+    /// alone comes on `product.<kind>` ([`crate::ProductData::topic`]): `product.page`,
+    /// `product.transcript`, …. A plugin isn't sent its own.
+    pub const PRODUCT: &str = "product";
+
+    /// (The taps' topics are [`crate::TAPS`]', not listed here.)
+    /// (Nor one kind of product's: `product.<kind>`, any kind.)
+    pub const ALL: &[&str] = &[CALL_START, CALL_UPDATE, CALL_END, CALL_CONCLUDED, UNIT, AUDIO, VOICE, STATUS, TOTALS, TONE_PATTERN, LOG, PRODUCT];
+
+    /// A call's live media ([`AUDIO`], [`VOICE`]) and the taps' streams: late isn't live, so
+    /// a plugin delayed for the call, or catching up, isn't given it.
     pub fn is_live(topic: &str) -> bool {
-        topic == AUDIO || topic == VOICE
+        topic == AUDIO || topic == VOICE || topic.starts_with(TAP)
+    }
+
+    /// A topic the recorder has: one of [`ALL`], a tap's, or a kind of product's.
+    pub fn known(topic: &str) -> bool {
+        ALL.contains(&topic) || crate::Tap::of_topic(topic).is_some() || crate::product::kind_of_topic(topic).is_some()
+    }
+
+    /// Whether a subscription to `topic` takes products of `kind`: [`PRODUCT`] takes all.
+    pub fn takes_product(topic: &str, kind: &str) -> bool {
+        topic == PRODUCT || crate::product::kind_of_topic(topic) == Some(kind)
     }
 }
 
@@ -97,6 +124,18 @@ pub struct Manifest {
     /// object); the form repeats it under each system.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_config: Option<Value>,
+    /// Those of its settings ([`Manifest::config`], top-level keys) a system
+    /// may set again for itself (another server for it, say), which it reads
+    /// from [`SystemInfo::settings`]. None (the default): every system has the
+    /// plugin's settings, and a system's card in Setup offers none of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub system_overrides: Vec<String>,
+    /// Those of its settings for each system ([`Manifest::system_config`],
+    /// top-level keys) a site of a system may set again for itself (an
+    /// uploader's account for that site, say): in [`SiteInfo::config`]. None
+    /// (the default): a system's sites have its settings.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub site_overrides: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub homepage: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -187,8 +226,16 @@ pub enum HostMessage {
     Audio(AudioChunk),
     #[serde(rename = "voice")]
     Voice(VoiceChunk),
+    /// A piece of a signal tap's stream (topic `tap.<id>`: its `tap` says which).
+    #[serde(rename = "tap")]
+    Tap(crate::TapChunk),
+    /// What a plugin made of a call, now kept (topic `product.<kind>`, or `product`).
+    #[serde(rename = "product")]
+    Product(crate::Product),
     #[serde(rename = "status")]
     Status(Status),
+    #[serde(rename = "totals")]
+    Totals(Totals),
     #[serde(rename = "tone_pattern")]
     TonePattern(TonePatternEvent),
     #[serde(rename = "log")]
@@ -236,9 +283,10 @@ pub struct Hello {
     /// The plugin's settings, as the user entered them (see [`Manifest::config`]);
     /// each system's, with its overrides, are in [`SystemInfo::settings`].
     pub config: Value,
-    /// Every system calls can come from, including conventional channels.
+    /// Every system calls can come from, including conventional channels;
+    /// not those the plugin is turned off for (nothing about them is sent).
     pub systems: Vec<SystemInfo>,
-    /// Where calls are stored.
+    /// Where calls are stored: always a full path, as are the paths of each call's files.
     pub capture_dir: PathBuf,
     /// A folder of the plugin's own that survives restarts and upgrades (queues, state).
     pub data_dir: PathBuf,
@@ -259,14 +307,17 @@ pub struct HostInfo {
 pub struct SystemInfo {
     /// The number events carry for it (`system`) while the recorder runs:
     /// from 0, the trunked systems then the conventional ones (each a
-    /// system of its own here). It can change between runs: know systems by
-    /// `short_name`.
+    /// system of its own here). It changes between runs, as systems are
+    /// added, removed or turned off: for this run only.
     pub index: u16,
-    /// The system's short name: its identity (unique among all the
-    /// recorder's systems), its folder, and what users know it by. Every
-    /// event carries it.
+    /// Its id: the same across runs and renames, never another system's.
+    /// Know a system by it (events carry it as `system_id`).
+    pub id: u32,
+    /// The system's short name: unique among the recorder's systems, its
+    /// folder, and what users know it by (it changes when it's renamed).
+    /// Every event carries it.
     pub short_name: String,
-    /// "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "conventional"
+    /// "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional"
     pub kind: String,
     /// What people call it ("County Public Safety"); empty when the user gave no name.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -291,18 +342,39 @@ pub struct SystemInfo {
     /// null when the user left them empty.
     pub config: Value,
     /// The plugin's own settings ([`Hello::config`]) as they are for this
-    /// system: a system can override some of them (another server, say).
+    /// system: a system can set again those [`Manifest::system_overrides`]
+    /// names (another server, say).
     /// Null: as in `Hello::config`.
     #[serde(skip_serializing_if = "Value::is_null")]
     pub settings: Value,
+}
+
+/// A site, by its id and its name ([`CallRecord::sites`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SiteRef {
+    pub id: u32,
+    pub name: String,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 /// One site of a [`SystemInfo`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SiteInfo {
-    /// What calls and unit events carry as `site`.
+    /// Its id: the same across runs and renames, never another site's (any
+    /// system's). Events carry it as `site_id`.
+    pub id: u32,
+    /// What calls and unit events carry as `site` (it changes when it's renamed).
     pub name: String,
+    /// The plugin's settings for this site ([`SystemInfo::config`] with
+    /// those the site sets again: [`Manifest::site_overrides`]). Null: as
+    /// the system's.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub config: Value,
 }
 
 /// Who is licensed on one of a system's frequencies ([`SystemInfo::fcc`]).
@@ -321,14 +393,19 @@ pub struct FccLicense {
 pub struct CallInfo {
     /// Unique while the recorder runs (Trunk Recorder's call_num).
     pub id: u32,
-    /// [`SystemInfo::index`]: for this run only; `short_name` is the system's identity.
+    /// [`SystemInfo::index`]: for this run only.
     pub system: u16,
+    /// [`SystemInfo::id`]: the system's identity.
+    pub system_id: u32,
     pub short_name: String,
     /// The site it is on (its name; a system of one site's is its short
     /// name; empty for a conventional system's call). A call heard on
     /// several sites is told once, by the site that had it first.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub site: String,
+    /// That site's [`SiteInfo::id`] (0: none).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub site_id: u32,
     pub talkgroup: u32,
     /// Conventional P25 / DMR / NXDN: the talkgroup the air named (this
     /// recorder's addition, like `site`). `talkgroup` is what the call is
@@ -369,6 +446,19 @@ pub struct CallInfo {
     /// Talkgroups patched with this one so far, its own included, ascending;
     /// empty when it isn't patched.
     pub patched_talkgroups: Vec<u32>,
+    /// The talkgroups patched with this one (`patched_talkgroups` without its
+    /// own, which `talkgroup_tag` names), each with its name. (Since SDK 0.15.1.)
+    pub patched: Vec<TalkgroupName>,
+}
+
+/// A talkgroup and its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TalkgroupName {
+    pub talkgroup: u32,
+    /// Its alpha tag, from the system's talkgroups. Empty: none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub alpha_tag: String,
 }
 
 /// A radio heard on a call, and what its transmission said of itself: P25's
@@ -401,7 +491,7 @@ pub struct ConcludedCall {
     /// The call's key: its files' path relative to the capture folder, without
     /// an extension (`<shortName>/<Y>/<M>/<D>/<tg>-<start>_<freq>`).
     pub path: String,
-    /// [`SystemInfo::index`]: for this run only; the system's identity is `call.short_name`.
+    /// [`SystemInfo::index`]: for this run only; the system's identity is `call.system_id`.
     pub system: u16,
     /// Its call JSON, in Trunk Recorder's format (the `.json` file's contents).
     pub call: CallRecord,
@@ -437,10 +527,21 @@ pub struct CallRecord {
     pub call_num: u64,
     /// The same on every copy of one transmission (a system's sites, each
     /// recording it): `<system>-<talkgroup>-<radio>-<start ms>`, the radio
-    /// the first known to talk (0: none), the start the first copy's. With
-    /// conversation mode on, a call's first transmission names it.
+    /// the first heard talking on the best copy, with half a second of its
+    /// audio (not one that only keyed up; 0: none known), the start the
+    /// first copy's. With conversation mode on, a call's first transmission
+    /// names it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub transmission_id: String,
+    /// Why it ended: `terminator` (its voice channel's, conversation mode
+    /// off: P25, DMR, NXDN), `squelch` (analog, conversation mode off: its
+    /// squelch shut for the transmission gap), `next_transmission` (the next
+    /// one's audio on its channel), `timeout` (nothing heard of it for the
+    /// call timeout), `too_long` (it carries on in the next call),
+    /// `reassigned` (its channel given to another talkgroup, or a
+    /// conventional channel's to another row), `stopped`. Empty: not said.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub end_reason: String,
     /// Hz.
     pub freq: u64,
     /// How far off its channel the voice carrier came in, Hz (the mean over the call).
@@ -487,9 +588,11 @@ pub struct CallRecord {
     /// synchronized (this recorder's addition; absent when the clock was fine).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub clock_off: bool,
-    /// Seconds of audio.
+    /// Seconds of audio, to the nearest second as Trunk Recorder writes it
+    /// (a 0.4 s call says 0): [`CallRecord::audio_ms`] is exact.
     #[serde(serialize_with = "plain")]
     pub call_length: f64,
+    /// Milliseconds of audio (0 in a record from before it).
     pub call_length_ms: i64,
     pub talkgroup: u32,
     /// Conventional P25 / DMR / NXDN: the talkgroup the air named (this
@@ -518,7 +621,7 @@ pub struct CallRecord {
     /// "digital" | "digital tdma" | "analog"
     pub audio_type: String,
     /// The kind of system it came on, as [`SystemInfo::kind`] has it: "p25" |
-    /// "smartnet" | "dmr" | "nxdn" | "edacs" | "conventional" (this recorder's addition).
+    /// "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional" (this recorder's addition).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub system_type: String,
     /// What its voice was: "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96"
@@ -527,10 +630,22 @@ pub struct CallRecord {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub voice_mode: String,
     pub short_name: String,
+    /// Its system's id ([`SystemInfo::id`]; this recorder's addition): the
+    /// same across renames and runs, unlike `short_name` and `system`. 0: not known.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub system_id: u32,
     /// The site its copy was kept from (this recorder's addition; a system
     /// of one site: its short name; none for a conventional system's).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub site: String,
+    /// That site's id ([`SiteInfo::id`]; this recorder's addition). 0: none.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub site_id: u32,
+    /// Every site of its system it was recorded on (this recorder's addition):
+    /// the one its copy was kept from first, then those whose copies were
+    /// the same call. None for a conventional system's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<SiteRef>,
     /// Every talkgroup patched with this one during the call, its own
     /// included; absent (empty) when it wasn't patched with another.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -561,6 +676,7 @@ impl Default for CallRecord {
         CallRecord {
             call_num: 0,
             transmission_id: String::new(),
+            end_reason: String::new(),
             freq: 0,
             freq_error: 0,
             signal: None,
@@ -603,6 +719,9 @@ impl Default for CallRecord {
             voice_mode: String::new(),
             short_name: String::new(),
             site: String::new(),
+            system_id: 0,
+            site_id: 0,
+            sites: Vec::new(),
             patched_talkgroups: Vec::new(),
             freq_list: Vec::new(),
             error_list: Vec::new(),
@@ -616,6 +735,15 @@ impl Default for CallRecord {
 }
 
 impl CallRecord {
+    /// Its audio, ms: `call_length_ms`, else (a record without it) `call_length`.
+    pub fn audio_ms(&self) -> i64 {
+        Some(self.call_length_ms).filter(|&l| l > 0).unwrap_or((self.call_length * 1000.0).round() as i64)
+    }
+    /// It has audio: not a call kept with none (the recorder's "Keep calls with
+    /// no audio", or an encrypted one), which has nothing to play or upload.
+    pub fn has_audio(&self) -> bool {
+        self.audio_ms() > 0
+    }
     /// Voice frames with bit errors, over the call.
     pub fn error_count(&self) -> u64 {
         self.freq_list.iter().map(|f| f.error_count).sum()
@@ -840,6 +968,8 @@ fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
 #[serde(default)]
 pub struct TonePatternEvent {
     pub short_name: String,
+    /// [`SystemInfo::id`].
+    pub system_id: u32,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub site: String,
     /// The call it's on (its `call_num`).
@@ -863,12 +993,16 @@ pub struct TonePatternEvent {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UnitEvent {
-    /// [`SystemInfo::index`]: for this run only; `short_name` is the system's identity.
+    /// [`SystemInfo::index`]: for this run only.
     pub system: u16,
+    /// [`SystemInfo::id`]: the system's identity.
+    pub system_id: u32,
     pub short_name: String,
-    /// The site whose control channel told it (its name).
+    /// The site whose control channel told it (its name), and its [`SiteInfo::id`].
     #[serde(skip_serializing_if = "String::is_empty")]
     pub site: String,
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub site_id: u32,
     /// "registration" | "deregistration" | "affiliation" | "acknowledge" |
     /// "location" | "data_grant" | "answer_request" | "call_alert" |
     /// "emergency_alarm"
@@ -896,8 +1030,10 @@ pub struct UnitEvent {
 #[serde(default)]
 pub struct AudioChunk {
     pub call_id: u32,
-    /// [`SystemInfo::index`]: for this run only; `short_name` is the system's identity.
+    /// [`SystemInfo::index`]: for this run only.
     pub system: u16,
+    /// [`SystemInfo::id`]: the system's identity.
+    pub system_id: u32,
     pub short_name: String,
     pub talkgroup: u32,
     pub sample_rate: u32,
@@ -923,8 +1059,10 @@ impl AudioChunk {
 #[serde(default)]
 pub struct VoiceChunk {
     pub call_id: u32,
-    /// [`SystemInfo::index`]: for this run only; `short_name` is the system's identity.
+    /// [`SystemInfo::index`]: for this run only.
     pub system: u16,
+    /// [`SystemInfo::id`]: the system's identity.
+    pub system_id: u32,
     pub short_name: String,
     pub talkgroup: u32,
     /// Who is talking (0: not known yet), and their name, as a call's `sources` give it.
@@ -947,6 +1085,16 @@ pub enum Codec {
 }
 
 impl Codec {
+    pub const ALL: [Codec; 2] = [Codec::Imbe, Codec::Ambe];
+
+    /// As its serde name, series keys and node health reports have it: `imbe`, `ambe`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Codec::Imbe => "imbe",
+            Codec::Ambe => "ambe",
+        }
+    }
+
     /// Information bits in one of its frames.
     pub fn bits(self) -> usize {
         match self {
@@ -971,7 +1119,7 @@ pub enum FrameKind {
 }
 
 /// One vocoder frame (20 ms) as the recorder decoded it: the `voice` topic's,
-/// and a line of a call's `.frames.jsonl`. In JSON its `bits` are hex, MSB
+/// and a line of the `voice.frames` signal tap's sidecar. In JSON its `bits` are hex, MSB
 /// first, the last byte zero-padded ([`bits_hex`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "FrameJson")]
@@ -1000,7 +1148,7 @@ impl VoiceFrame {
         self.erased || !matches!(self.kind, FrameKind::Voice | FrameKind::Tone)
     }
 
-    /// A call's frames as `.frames.jsonl`: one a line, in order (frame k
+    /// Frames as JSON lines: one a line, in order (frame k
     /// covers the call's audio from k × 20 ms).
     pub fn to_jsonl(frames: &[VoiceFrame]) -> String {
         frames.iter().map(|f| serde_json::to_string(f).unwrap_or_default() + "\n").collect()
@@ -1092,22 +1240,25 @@ pub struct Status {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SystemStatus {
-    pub index: u16,
-    pub short_name: String,
-    /// One entry per site: this one's name (a system of one site: its short
-    /// name). `site` below is its number, as the control channel says it.
-    pub site_name: String,
-    /// The control channel being decoded (none: searching).
-    pub control_channel_hz: Option<u64>,
+    /// Which site (one entry per site).
+    #[serde(flatten)]
+    pub scope: SiteScope,
     /// Control channel messages decoded per second.
     pub decode_rate: f64,
     pub active_calls: u32,
     pub recording: u32,
-    /// The system's identity, as far as its control channel has stated it
-    /// (none until it has): P25 NAC, WACN, system ID, RFSS and site; site
-    /// also for SmartNet when its OBT sends one.
+}
+
+/// What a site says it is, as far as its control channel has stated it (a field not stated
+/// left out): P25 its NAC, WACN, System ID, RFSS and site; SmartNet its System ID and site
+/// (when OBT sends it); DMR its colour code, Tier III also its network and site (its System
+/// Identity Code's, as sent); NXDN its RAN, Type-C also its system (`sys_id`) and site. The
+/// recorder's config writes a site lock the same way (`expect`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SiteIdentity {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub nac: Option<u32>,
+    pub nac: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wacn: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1116,6 +1267,166 @@ pub struct SystemStatus {
     pub rfss: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_code: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ran: Option<u8>,
+}
+
+/// One trunked site: which it is, and what its control channel says it is ([`SystemStatus`],
+/// [`Totals::sites`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SiteScope {
+    /// Its system's [`SystemInfo::index`], `id` and `short_name`.
+    pub index: u16,
+    pub system_id: u32,
+    pub short_name: String,
+    /// This site's name (a system of one site: its short name), and its [`SiteInfo::id`].
+    pub site_name: String,
+    pub site_id: u32,
+    /// Its series' key (`sys/<short name>`, or `sys/<short name>/site/<site>`): [`Totals::series`]
+    /// has its control channel under `<key>/cc/…`, its copies of calls under `<key>/calls/…`
+    /// and `<key>/voice/…`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// [`SystemInfo::kind`]: `p25`, `smartnet`, `edacs`, `dmr`, `nxdn`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub protocol: String,
+    /// The control channel being decoded (none: searching).
+    pub control_channel_hz: Option<u64>,
+    /// The radio it's heard on ([`SourceScope::index`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<usize>,
+    /// Its control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol_rate: Option<u32>,
+    /// What its control channel has said it is (none of it until it has).
+    pub identity: SiteIdentity,
+}
+
+/// Every series the recorder measures, as running totals since recording started
+/// ([`topic::TOTALS`]), and what their keys are of. A plugin takes the difference between two to
+/// have a window of its own choosing ([`Totals::since`]); [`crate::health`] makes node health
+/// reports of them. The series are the dashboard's (`docs/developer/plugins/events.md#series`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Totals {
+    /// Unix seconds.
+    pub time: f64,
+    /// When recording started (Unix s): the totals count from here. A later `since` than the
+    /// last message's means recording restarted, and the totals with it.
+    pub since: f64,
+    /// By key (`sys/dcfd/cc/good`, `src/800/dropped`…).
+    pub series: BTreeMap<String, Total>,
+    /// Each trunked site.
+    pub sites: Vec<SiteScope>,
+    /// Each conventional frequency.
+    pub channels: Vec<ChannelScope>,
+    /// Each radio.
+    pub sources: Vec<SourceScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ClockState>,
+}
+
+impl Totals {
+    /// Series `key`'s total (none: never reported).
+    pub fn get(&self, key: &str) -> Option<&Total> {
+        self.series.get(key)
+    }
+
+    /// What `self` counted since `base` (none, or from before a restart of recording: since
+    /// recording started): every series' difference, as [`Total::since`].
+    pub fn since(&self, base: Option<&Totals>) -> Totals {
+        let base = base.filter(|b| b.since == self.since && b.time <= self.time);
+        let series = self.series.iter().map(|(k, t)| (k.clone(), t.since(base.and_then(|b| b.series.get(k))))).collect();
+        Totals { series, ..self.clone() }
+    }
+}
+
+/// One series' running total ([`Totals`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Total {
+    /// A counter: what it counted. A gauge: its value times the seconds it held it, summed.
+    pub sum: f64,
+    /// Seconds: a gauge's, measured; a counter's, in which it counted any.
+    pub s: f64,
+    /// Its value in the latest tick: a gauge's as it is, a counter's a second (none: not reported then).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now: Option<f64>,
+}
+
+impl Total {
+    /// What it added since `base` (none: everything).
+    pub fn since(&self, base: Option<&Total>) -> Total {
+        let b = base.copied().unwrap_or_default();
+        Total { sum: self.sum - b.sum, s: self.s - b.s, now: self.now }
+    }
+
+    /// A gauge's mean over its seconds (none: under a second of them).
+    pub fn mean(&self) -> Option<f64> {
+        (self.s >= 1.0).then(|| self.sum / self.s)
+    }
+
+    /// A counter's count.
+    pub fn count(&self) -> u64 {
+        self.sum.max(0.0).round() as u64
+    }
+}
+
+/// One conventional frequency ([`Totals::channels`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChannelScope {
+    /// Its series' key (`sys/<short name>/ch/<Hz>`): `<key>/{open,signal,closed,noise,snr}`, its
+    /// transmissions under `<key>/calls/…`, their frames under `<key>/voice/…`.
+    pub key: String,
+    /// [`SystemInfo::index`] and `short_name`.
+    pub index: u16,
+    pub short_name: String,
+    pub freq_hz: u64,
+    /// `fm`, `am`, `p25`, `dmr`, `nxdn48`, `nxdn96`.
+    pub mode: String,
+    /// Its rows' names, each once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// The code its rows record by, when they share one (`CTCSS 151.4`, `DCS 023N`, `NAC 293`, `CC 1`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
+    /// The radio it's heard on ([`SourceScope::index`]).
+    pub source: usize,
+}
+
+/// One radio ([`Totals::sources`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceScope {
+    /// Its series' key (`src/<label>`): `<key>/{samples,dropped,clipPct,ppm,tune}`.
+    pub key: String,
+    pub index: usize,
+    /// Its label, as Setup shows it.
+    pub name: String,
+    /// `airspy`, `hackrf`, `rtlsdr`, …
+    pub driver: String,
+    /// AutoTune corrects it (`<key>/tune`: the correction on top of the configured ppm).
+    pub auto_tune: bool,
+}
+
+/// How right the recorder's clock is ([`Totals::clock`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClockState {
+    /// How it's kept: `ntp`, `gps`, `ptp`, `none` (not synchronized), `unknown` (synchronized,
+    /// by a time service the recorder can't name); none: the operating system doesn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync: Option<String>,
+    /// The recorder's clock less the time a P25 system broadcasts (SYNC_BCST, when the system
+    /// marks it valid), ms: the latest heard on any site.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_offset_ms: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1197,6 +1508,9 @@ pub struct StoredCall {
     pub audio: bool,
     /// Its `.json` file is kept.
     pub json: bool,
+    /// What plugins made of it (a transcript, decoded pages), as they came.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub products: Vec<crate::Product>,
 }
 
 // ─── Plugin → recorder ────────────────────────────────────────────────────
@@ -1216,11 +1530,26 @@ pub enum PluginMessage {
         #[serde(default)]
         message: String,
     },
+    /// Something that stays true until the plugin says otherwise (a setting to fix, say), shown
+    /// beside its status: a later `status` doesn't replace it. One per `key`: a notice with the
+    /// same key replaces it, and one with no `state` takes it away. The plugin's health is the
+    /// worst of its status and its notices. They go when the plugin stops or restarts.
+    #[serde(rename = "notice")]
+    Notice {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<State>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        message: String,
+    },
     /// What became of a concluded call (`path`: [`ConcludedCall::path`]).
     #[serde(rename = "call.result")]
     CallResult {
         path: String,
         outcome: Outcome,
+        /// Why it was skipped or failed, in a few words, the same each time it's so ("talkgroup
+        /// filter", not "talkgroup 101 filtered out"): the plugin's card counts calls by it. The
+        /// call's own details (its talkgroup, a file, a server's error text) go in a log line.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         message: String,
         /// Where the call can be found now (a link to it on the service).
@@ -1233,6 +1562,11 @@ pub enum PluginMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         took_ms: Option<u64>,
     },
+    /// Something the plugin made of a call (a transcript, a decoded page): the recorder keeps
+    /// it with the call and sends it on ([`crate::Product`]). Of a concluded call, by its
+    /// `transmission_id`; of one still running, by its `call_id`.
+    #[serde(rename = "call.product")]
+    CallProduct(crate::Product),
     /// How the plugin's work is going, for the dashboard: queue, results,
     /// timing and the services it talks to. Send it when it changes, at most
     /// every few seconds ([`crate::CallQueue`] does it for you).
@@ -1412,6 +1746,15 @@ pub mod base64 {
 mod tests {
     use super::*;
 
+    /// A plugin can be off for a system unless it takes every system's
+    /// figures; it offers no system its settings unless it names them.
+    #[test]
+    fn what_a_plugin_lets_systems_do() {
+        let m: Manifest = serde_json::from_str(r#"{"id":"x","system_overrides":["server"]}"#).unwrap();
+        assert_eq!(m.system_overrides, ["server"]);
+        assert!(!serde_json::to_string(&Manifest::default()).unwrap().contains("system_overrides"), "none: left out");
+    }
+
     /// A Trunk Recorder file (flags as booleans, a field this crate doesn't
     /// name) reads; written back, flags are 0/1 as the recorder's own files
     /// have them, levels to a tenth, seconds as written, and the unknown field kept.
@@ -1429,6 +1772,15 @@ mod tests {
         assert!(back.ends_with("\"rec_state_type\":\"STOPPED\"}"), "{back}");
         // Read and written again, it's the same.
         assert_eq!(serde_json::from_str::<CallRecord>(&back).unwrap().to_json(), back);
+    }
+
+    /// A call's audio: exact from `call_length_ms`; a record without it, whole seconds.
+    #[test]
+    fn audio_ms() {
+        let r = |len: f64, ms: i64| CallRecord { call_length: len, call_length_ms: ms, ..Default::default() };
+        assert_eq!((r(0.0, 400).audio_ms(), r(0.0, 400).has_audio()), (400, true), "a 0.4 s call says 0 s");
+        assert_eq!(r(4.0, 0).audio_ms(), 4000);
+        assert!(!r(0.0, 0).has_audio());
     }
 
     #[test]
@@ -1492,12 +1844,16 @@ mod tests {
     fn system_identity_is_there_once_stated() {
         // From a recorder that doesn't send it: none of it.
         let s: SystemStatus = serde_json::from_str(r#"{"index":0,"short_name":"county","decode_rate":39.8}"#).unwrap();
-        assert_eq!((s.nac, s.wacn, s.sys_id, s.rfss, s.site), (None, None, None, None, None));
+        assert_eq!(s.scope.identity, SiteIdentity::default());
         // Nothing stated yet: nothing written.
         let v = serde_json::to_value(&s).unwrap();
-        assert!(["nac", "wacn", "sys_id", "rfss", "site"].iter().all(|k| v.get(k).is_none()), "{v}");
-        let s = SystemStatus { nac: Some(0x3A0), wacn: Some(0xBEE00), sys_id: Some(0x3AB), rfss: Some(1), site: Some(5), ..s };
+        assert_eq!(v["identity"], serde_json::json!({}), "{v}");
+        let identity = SiteIdentity { nac: Some(0x3A0), wacn: Some(0xBEE00), sys_id: Some(0x3AB), rfss: Some(1), site: Some(5), ..Default::default() };
+        let s = SystemStatus { scope: SiteScope { identity, ..s.scope }, ..s };
         let v = serde_json::to_value(&s).unwrap();
-        assert_eq!((v["nac"].as_u64(), v["wacn"].as_u64(), v["site"].as_u64()), (Some(0x3A0), Some(0xBEE00), Some(5)));
+        assert_eq!((v["identity"]["nac"].as_u64(), v["identity"]["sysId"].as_u64(), v["identity"]["site"].as_u64()), (Some(0x3A0), Some(0x3AB), Some(5)));
+        // A DMR site's: its colour code (Tier III: its network and site too).
+        let dmr = serde_json::to_value(SiteIdentity { color_code: Some(1), network: Some(12), site: Some(3), ..Default::default() }).unwrap();
+        assert_eq!(dmr, serde_json::json!({ "colorCode": 1, "network": 12, "site": 3 }));
     }
 }

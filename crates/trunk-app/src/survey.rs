@@ -16,7 +16,7 @@
 
 use serde_json::{json, Value};
 use trunk_core::sitecheck::{self, Site};
-use trunk_core::survey::{Command, GainState, Kind, Receivers, Stage, Survey, SurveyConfig, BANDS};
+use trunk_core::survey::{Command, GainState, HzRange, Kind, Receivers, ScanRange, Stage, Survey, SurveyConfig, BANDS};
 
 use crate::config::{Config, SiteIdentity, Source, SourceKind};
 use crate::place::{busiest_window, Placing, Weighted};
@@ -25,8 +25,8 @@ use crate::protocol::ToClient;
 use crate::config::DEFAULT_GUARD_HZ;
 use crate::session::Output;
 
-/// R820T / R828D gain steps worth trying (dB).
-const RTL_GAINS: [f32; 7] = [19.7, 28.0, 33.8, 38.6, 42.1, 44.5, 49.6];
+/// The R820T / R828D gains worth trying (19.7 to 49.6 dB), by place in its table ([`crate::gain::R82XX_DB`]).
+const RTL_GAINS: [usize; 7] = [11, 15, 18, 21, 23, 26, 28];
 
 /// The bands the survey knows, for the interface.
 pub fn bands_json() -> Value {
@@ -40,7 +40,10 @@ pub struct Request {
     /// A radio that isn't one of the sources (a spare: it may scan while the
     /// others record), in place of `source`.
     pub radio: Option<Source>,
+    /// Band ids ([`BANDS`]) to scan.
     pub bands: Vec<String>,
+    /// Ranges of one's own to scan beside them; [`survey_config`] checks them.
+    pub ranges: Vec<HzRange>,
     /// Step the gain while monitoring (RTL-SDR).
     pub find_gain: bool,
     pub look_for: Option<LookFor>,
@@ -82,7 +85,7 @@ impl LookFor {
                     .map(|s| Site {
                         label: s["label"].as_str().unwrap_or("").to_string(),
                         freqs_hz: hz(&s["freqsHz"]),
-                        expect: serde_json::from_value::<SiteIdentity>(s["expect"].clone()).unwrap_or_default().engine(),
+                        expect: trunk_core::trunk::Identity::of_site(&serde_json::from_value::<SiteIdentity>(s["expect"].clone()).unwrap_or_default()),
                         color_code: s["colorCode"].as_u64().map(|c| c as u8),
                     })
                     .collect()
@@ -103,11 +106,19 @@ impl LookFor {
 
 impl Request {
     pub fn from_json(v: &Value) -> Request {
-        let bands = v["bands"].as_array().map(|a| a.iter().filter_map(|b| b.as_str().map(str::to_string)).collect::<Vec<_>>());
+        let mut bands: Vec<String> = v["bands"].as_array().map(|a| a.iter().filter_map(|b| b.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        // (One that isn't two numbers: NaN, which survey_config refuses.)
+        let range = |r: &Value| serde_json::from_value(r.clone()).unwrap_or(HzRange { lo_hz: f64::NAN, hi_hz: f64::NAN });
+        let ranges: Vec<HzRange> = v["ranges"].as_array().map(|a| a.iter().map(range).collect()).unwrap_or_default();
+        // Nothing chosen: the bands scanned by default.
+        if bands.is_empty() && ranges.is_empty() {
+            bands = BANDS.iter().filter(|b| b.default_on).map(|b| b.id.to_string()).collect();
+        }
         Request {
             source: v["source"].as_u64().unwrap_or(0) as usize,
             radio: v.get("radio").filter(|r| r.is_object()).and_then(|r| serde_json::from_value(r.clone()).ok()),
-            bands: bands.filter(|b| !b.is_empty()).unwrap_or_else(|| BANDS.iter().filter(|b| b.default_on).map(|b| b.id.to_string()).collect()),
+            bands,
+            ranges,
             find_gain: v["findGain"].as_bool().unwrap_or(true),
             look_for: LookFor::from_json(&v["lookFor"]),
             threads: 1,
@@ -123,10 +134,39 @@ impl Request {
     }
 }
 
+/// What a scan covers: the bands asked for, in [`BANDS`]' order, then the
+/// ranges of one's own as given (each once). An unknown band or a range that
+/// isn't one is an error.
+pub fn scan_ranges(bands: &[String], ranges: &[HzRange]) -> Result<Vec<ScanRange>, String> {
+    if let Some(bad) = bands.iter().find(|id| ScanRange::band(id).is_none()) {
+        let ids = BANDS.iter().map(|b| b.id).collect::<Vec<_>>().join(", ");
+        return Err(format!("Not a band: \"{bad}\". Use one of {ids}."));
+    }
+    let mut out: Vec<ScanRange> = BANDS.iter().filter(|b| bands.iter().any(|id| id == b.id)).map(ScanRange::from).collect();
+    for &h in ranges {
+        let (lo, hi) = (h.lo_hz, h.hi_hz);
+        let r = ScanRange::own(h).ok_or_else(|| match lo.is_finite() && hi.is_finite() {
+            true => format!("Not a range: {}–{} MHz. Its low end must be above 0, and below its high end.", lo / 1e6, hi / 1e6),
+            false => "Not a range: loHz and hiHz must both be numbers, Hz.".to_string(),
+        })?;
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    if out.is_empty() {
+        return Err("Choose a band or a range to scan.".into());
+    }
+    Ok(out)
+}
+
 /// The survey settings for the request's radio.
 pub fn survey_config(cfg: &Config, req: &Request) -> Result<SurveyConfig, String> {
     let src = req.radio(cfg)?;
-    let mut sc = SurveyConfig { rate_hz: src.rate_hz, bands: req.bands.clone(), threads: req.threads.max(1), ..Default::default() };
+    let mut sc = SurveyConfig { rate_hz: src.rate_hz, threads: req.threads.max(1), ..Default::default() };
+    // (Looking for frequencies, the bands don't matter.)
+    if req.look_for.is_none() {
+        sc.ranges = scan_ranges(&req.bands, &req.ranges)?;
+    }
     if let Some(l) = &req.look_for {
         sc.targets = l.freqs_hz.clone();
         sc.probe_s = l.listen_s;
@@ -134,11 +174,12 @@ pub fn survey_config(cfg: &Config, req: &Request) -> Result<SurveyConfig, String
     }
     sc.ppm = src.ppm;
     match &src.kind {
+        // (Behind `rtl_tcp`, what the link has queued from before a retune arrives after it: each step waits longer.)
         SourceKind::Rtlsdr { .. } => {
             sc.tune_range_hz = (24e6, 1766e6);
-            sc.settle_s = 0.03;
+            sc.settle_s = if src.server().is_none() { 0.03 } else { 0.5 };
             if req.find_gain {
-                sc.gains = RTL_GAINS.to_vec();
+                sc.gains = RTL_GAINS.iter().map(|&i| crate::gain::R82XX_DB[i] as f32).collect();
             }
         }
         SourceKind::Usrp { .. } => {
@@ -160,12 +201,19 @@ pub fn survey_config(cfg: &Config, req: &Request) -> Result<SurveyConfig, String
             sc.tune_range_hz = (1e6, 6e9);
             sc.settle_s = 0.05;
         }
+        // The server's receiver isn't known here (an Airspy R2 / Mini, an HF+, an RTL-SDR): the widest of them; a tune
+        // it refuses shows as a source error. The link's queue, as behind `rtl_tcp`.
+        SourceKind::Spyserver { .. } => {
+            sc.tune_range_hz = (24e6, 1800e6);
+            sc.settle_s = 0.5;
+        }
         // The device's range isn't known here: the widest any module offers; a
         // tune it refuses shows as a source error.
         SourceKind::Soapy { .. } => {
             sc.tune_range_hz = (1e6, 6e9);
             sc.settle_s = 0.2;
         }
+        SourceKind::Stream { .. } => return Err("A stream is audio, not a band of the radio spectrum: there's nothing on it to scan.".into()),
         SourceKind::File { .. } => {
             let c = if req.radio.is_some() { src.center_hz } else { cfg.resolved_centers().get(req.source).copied().unwrap_or(0.0) };
             if c <= 0.0 {
@@ -194,7 +242,6 @@ pub struct SurveySession {
     radio: Source,
     /// The source's guard band at each edge, Hz.
     guard_hz: f64,
-    bands: Vec<String>,
     error: Option<String>,
     last_ms: f64,
     last_spec_ms: f64,
@@ -212,7 +259,6 @@ impl SurveySession {
             look_for: req.look_for.clone(),
             radio: src.clone(),
             guard_hz: src.guard_hz,
-            bands: req.bands.clone(),
             error: None,
             last_ms: f64::NEG_INFINITY,
             last_spec_ms: f64::NEG_INFINITY,
@@ -316,7 +362,6 @@ impl SurveySession {
             "radio": self.spare,
             "lookFor": self.look_for.as_ref().map(|l| json!({ "freqs": l.freqs_hz.len(), "probed": s.probed().len(), "listenS": l.listen_s, "type": l.system_type })),
             "sites": self.sites(),
-            "bands": self.bands,
             "message": s.message(),
             "error": self.error,
             "progress": progress,
@@ -388,7 +433,7 @@ fn plan_json(p: &trunk_core::smartnet::plan::PlanConfig) -> Value {
 /// channel and as many of the voice channels (and other control channels) as
 /// fit; and how many voice channels that covers.
 pub fn best_center(primary: f64, ccs: &[f64], voice: &[f64], rate_hz: f64, guard_hz: f64) -> (f64, usize) {
-    let s = Placing { rate_hz, guard_hz, fixed_hz: None };
+    let s = Placing { rate_hz, guard_hz, fixed_hz: None, band: None };
     // Voice channels count; the other control channels only break a tie.
     let chans: Vec<Weighted> = voice.iter().map(|&hz| Weighted { hz, weight: 1.0 }).chain(ccs.iter().chain([&primary]).map(|&hz| Weighted { hz, weight: 1e-3 })).collect();
     let center = busiest_window(&chans, &s, Some(&[primary])).unwrap_or(primary + 250_000.0);
@@ -407,7 +452,7 @@ mod tests {
         assert_eq!(n, 5);
         assert!((c - 851.5e6).abs() > 20_000.0, "on DC");
         for f in &voice[..5] {
-            assert!(Placing { rate_hz: 2_400_000.0, guard_hz: DEFAULT_GUARD_HZ, fixed_hz: None }.reaches(c, *f), "{f} outside {c}");
+            assert!(Placing { rate_hz: 2_400_000.0, guard_hz: DEFAULT_GUARD_HZ, fixed_hz: None, band: None }.reaches(c, *f), "{f} outside {c}");
         }
     }
 
@@ -417,5 +462,38 @@ mod tests {
         assert_eq!(r.source, 1);
         assert!(r.bands.contains(&"800".to_string()) && !r.bands.contains(&"t-band".to_string()));
         assert!(r.find_gain);
+    }
+
+    #[test]
+    fn bands_and_ranges_make_one_list() {
+        let cfg = Config { sources: vec![serde_json::from_value(json!({ "type": "rtlsdr", "serial": "", "centerHz": 0, "rateHz": 2_400_000 })).unwrap()], ..Default::default() };
+        let ranges = |v: Value| survey_config(&cfg, &Request::from_json(&v)).map(|sc| sc.ranges);
+        // Bands in their own order, then the ranges as given, each once.
+        let r = ranges(json!({ "source": 0, "bands": ["uhf", "800"], "ranges": [{ "loHz": 433e6, "hiHz": 435e6 }, { "loHz": 420e6, "hiHz": 450e6 }, { "loHz": 433e6, "hiHz": 435e6 }] })).unwrap();
+        let named: Vec<_> = r.iter().map(|x| x.band).collect();
+        assert_eq!(named, [Some("800"), Some("uhf"), None, None]);
+        assert_eq!((r[2].lo_hz, r[2].hi_hz, r[3].lo_hz, r[3].hi_hz), (433e6, 435e6, 420e6, 450e6));
+        // Ranges alone, no bands.
+        assert_eq!(ranges(json!({ "source": 0, "bands": [], "ranges": [{ "loHz": 420e6, "hiHz": 450e6 }] })).unwrap().len(), 1);
+        // Neither: the default bands.
+        assert!(ranges(json!({ "source": 0, "bands": [] })).unwrap().iter().all(|x| x.band.is_some()));
+        // Errors come from here.
+        let e = ranges(json!({ "source": 0, "bands": ["uhf", "uhf2"] })).unwrap_err();
+        // (Saying which ones there are.)
+        assert!(e.contains("Not a band") && e.contains("\"uhf2\"") && e.contains("uhf-420"), "{e}");
+        for bad in [json!({ "loHz": 450e6, "hiHz": 420e6 }), json!({ "loHz": 0, "hiHz": 1e6 }), json!({ "loHz": "420", "hiHz": 450e6 })] {
+            let e = ranges(json!({ "source": 0, "bands": ["uhf"], "ranges": [bad] })).unwrap_err();
+            assert!(e.contains("Not a range"), "{e}");
+        }
+        // Looking for frequencies, the bands don't matter.
+        let look = Request::from_json(&json!({ "source": 0, "bands": ["uhf2"], "lookFor": { "freqsHz": [440.0e6] } }));
+        assert!(survey_config(&cfg, &look).is_ok());
+    }
+
+    #[test]
+    fn a_band_is_shown_by_its_numbers() {
+        assert_eq!(json!(ScanRange::band("uhf")), json!({ "id": "uhf", "loHz": 450e6, "hiHz": 470e6 }));
+        assert_eq!(json!(ScanRange::own(HzRange { lo_hz: 420e6, hi_hz: 450e6 })), json!({ "id": null, "loHz": 420e6, "hiHz": 450e6 }));
+        assert_eq!(json!(None::<ScanRange>), Value::Null);
     }
 }

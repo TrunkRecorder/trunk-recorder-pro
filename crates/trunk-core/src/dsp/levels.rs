@@ -41,7 +41,9 @@ pub struct FitOptions {
     pub means: bool,
 }
 
-/// Fit `N` (2 or 4) equally weighted levels to `vals` (reordered).
+/// Fit `N` (2 or 4) equally weighted levels to `vals` (reordered). Always inlined:
+/// its caller (`C4fm::slice`) is compiled twice, portable and for AVX2.
+#[inline(always)]
 pub fn fit<const N: usize>(vals: &mut [f32], o: FitOptions) -> Fit {
     const { assert!(N == 2 || N == 4) };
     let n = vals.len();

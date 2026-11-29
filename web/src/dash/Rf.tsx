@@ -5,18 +5,19 @@
 // time.
 
 import { useState } from "react";
-import { autoTuneOn, configIndex, formatGain, formatMhz, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
-import { setView, useApp, useTopic, web, type AppState, type StatsRange } from "../controller.ts";
-import { BackBar, Card, Choice, Hint, LiveSpark, Meter, Stat, TimeSeries, useWidth, type Line } from "../charts.tsx";
-import { compact, mhz, num, signed } from "../fmt.ts";
-import type { ChannelSnapshot, Source, SourceStatus } from "../protocol.ts";
+import { autoTuneOn, configIndex, formatGain, formatMhz, placeText, SOURCE_KINDS, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
+import { can, mayEdit, releaseRadio, setView, tuneGain, tuneStop, useApp, useTopic, web, type AppState, type StatsRange } from "../controller.ts";
+import { BackBar, Card, Choice, Fig, Figs, Hint, Info, LiveSpark, Meter, Stat, TimeSeries, useWidth, type Line } from "../charts.tsx";
+import { compact, dur, mhz, num, signed } from "../fmt.ts";
+import type { ChannelSnapshot, GainSetting, Source, SourceStatus } from "../protocol.ts";
 import { Waterfall, type CcMark } from "../Waterfall.tsx";
 import { AdviceNote, useSourceAdvice } from "../sourceAdvice.tsx";
-import { K, recentAvg, running, runningSites, sourceHealth, UNUSED_SOURCE, useHistory, useRanges, val } from "./data.ts";
+import { gainOff, K, onRadio, openedSerial, recentAvg, running, runningSites, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val } from "./data.ts";
 import { adjacentCcMarks, ccMarks } from "./Systems.tsx";
 import { systemChoices } from "./Calls.tsx";
 import { channelWhat, quality } from "./Decode.tsx";
 import { IqCaptureCard } from "./IqCapture.tsx";
+import { sinceLabel, sourceCounts } from "./counts.ts";
 
 /** A radio's gain as Setup has it, and what the radio is set to when that differs (`set`). */
 export function gainLine(c: Source | undefined, set?: string | null): string {
@@ -29,6 +30,8 @@ function gainText(c: Source | undefined): string {
   switch (c.type) {
     case "rtlsdr":
       return c.agc ? "AGC" : `${formatGain(c.gainDb)} dB`;
+    case "spyserver":
+      return `step ${c.gain}${c.digitalGainDb !== undefined ? ` · digital ${c.digitalGainDb} dB` : ""}`;
     case "usrp":
       return c.agc ? "AGC" : `${formatGain(c.gainDb)} dB${c.antenna ? ` · ${c.antenna}` : ""}`;
     case "airspy":
@@ -42,28 +45,41 @@ function gainText(c: Source | undefined): string {
       return c.agc ? "AGC" : c.gainDb !== null ? `${formatGain(c.gainDb)} dB` : Object.entries(c.gains ?? {}).map(([k, v]) => `${k} ${formatGain(v)}`).join(" · ") || "default";
     case "file":
       return "capture file";
+    case "stream":
+      return "none (a stream)";
   }
 }
 
 /** One source: floor, headroom, frequency error, drops. `compact`: the overview's size. */
 export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: SourceStatus; i: number; compact?: boolean }) {
   const h = sourceHealth(s, src);
-  // Its place in Setup now, for its name and gain (both taken while recording).
+  const off = gainOff(s, src);
+  // Its place in Setup now, for its name and gain (both taken while recording), and what tuneGain names it by.
   const k = s.config ? configIndex(s.sources, s.config, src) : -1;
   const noise = val(s, K.src(src.label, "noise"));
   const peak = val(s, K.src(src.label, "peak"));
   const clip = val(s, K.src(src.label, "clipPct"));
   const drops = recentAvg(K.src(src.label, "dropped"), 60) ?? 0;
+  // Its totals since start, or since this browser's Reset counts.
+  const n = sourceCounts(s, src);
+  // A stream: audio, demodulated already — no band, gain, crystal or ADC to show.
+  const audio = !!SOURCE_KINDS[src.settings.type]?.audio;
+  // Called by its title and kind ("Source 2 (roof) · SoapySDR"); its label, the radio (a SoapySDR's whole device arguments), on hover.
+  const name = sourceName(s, src);
+  const sn = openedSerial(src);
+  // A radio (not a capture file or a stream) can be released while recording, to swap or look at it.
+  const releasable = src.settings.type !== "file" && src.settings.type !== "stream" && mayEdit() && can("releaseRadio") && running(s) && !src.ended;
   return (
-    <Card title={k >= 0 ? `${sourceTitle(s.config!, k)} · ${src.label}` : src.label} level={h.level} why={h.why} onTitle={() => setView("rf", i)} actions={<span className="badge-kind">{mhz(src.centerHz, 3)} MHz · {num(src.rateHz / 1e6, 2)} MS/s</span>}>
+    <Card title={<span title={sourceHover(src)}>{name}</span>} level={h.level} why={h.why} onTitle={() => setView("rf", i)} actions={<>{sn && <span className="badge-kind" title={sn.first ? "Names no serial: the first free radio, this one" : "The serial it opened"}>SN {sn.serial}{sn.first ? " · first free" : ""}</span>}<span className="badge-kind">{audio ? `Audio · ${num(src.rateHz / 1e3, 0)} kHz` : `${mhz(src.centerHz, 3)} MHz · ${num(src.rateHz / 1e6, 2)} MS/s`}</span></>}>
       <div className={small ? "src-grid small" : "src-grid"}>
         <Stat
-          label="Noise floor"
+          label={audio ? "Quiet floor" : "Noise floor"}
           value={num(noise)}
           unit="dBFS"
-          spark={<LiveSpark k={K.src(src.label, "noise")} color="var(--series-1)" minSpan={6} title="Noise floor, last 10 min" />}
-          hint="Median power per FFT bin; rises with gain or interference."
+          spark={<LiveSpark k={K.src(src.label, "noise")} color="var(--series-1)" minSpan={6} title={`${audio ? "Quiet floor" : "Noise floor"}, last 10 min`} />}
+          hint={audio ? "Its audio's level between calls: a call opens when its rows' audio rises the squelch above it." : "Median power per FFT bin; rises with gain or interference."}
         />
+        {!audio && (
         <div className="stat stat-kpi">
           <div className="stat-label">Headroom</div>
           <div className="stat-value">
@@ -71,49 +87,154 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
             <span className="stat-unit">dB</span>
           </div>
           <Meter value={peak === null ? null : peak + 60} max={60} zones={[54, 59]} title={`Peaks at ${num(peak)} dBFS`} label="peak level" />
-          <div className="stat-sub">{clip ? `${num(clip, 2)}% clipping` : "no clipping"}</div>
+          <div className="stat-sub">{clip ? <Figs inline items={[{ k: "Clipping", v: num(clip, 2), u: "%", level: clip > 0.5 ? "warn" : undefined }]} /> : "No clipping"}</div>
         </div>
+        )}
+        {!audio && (
         <Stat
           label="Frequency error"
           value={src.errorPpm == null ? "—" : signed(src.errorPpm, 2)}
           unit="ppm"
           sub={
-            <>
-              {autoTuneOn(src.settings) ? `AutoTune corrects ${signed(src.tunePpm ?? 0, 2)}${src.tuneSeeded ? " (last run's)" : ""}` : src.errorPpm == null ? "needs a digital call or control channel" : "not corrected (AutoTune off)"}
-              {src.clockPpm != null && <div>Sample clock {signed(src.clockPpm, 2)} ppm against this computer</div>}
-            </>
+            <Figs
+              items={[
+                autoTuneOn(src.settings)
+                  ? { k: src.tuneSeeded ? "AutoTune (last run)" : "AutoTune", v: signed(src.tunePpm ?? 0, 2), u: "ppm", title: "The correction AutoTune applies" }
+                  : src.errorPpm == null
+                    ? { k: "Needs", v: "digital signal", title: "Measured on a digital call or control channel (P25, NXDN)" }
+                    : { k: "AutoTune", v: "off", title: "Not corrected" },
+                src.clockPpm != null && { k: "Clock vs PC", v: signed(src.clockPpm, 2), u: "ppm", title: "The radio's sample clock against this computer's" },
+              ]}
+            />
           }
           spark={small ? undefined : <LiveSpark k={K.src(src.label, "ppm")} color="var(--series-2)" minSpan={1} title="Measured error, last 10 min" />}
-          hint="The median of the last 20 measurements, on control channels and digital calls (P25, NXDN). Steady: set ppm; drifting: temperature."
+          hint="Median of the last 20 measurements on control channels and digital calls. Steady: set ppm; drifting: temperature."
         />
+        )}
         <Stat
           label="Dropped"
           value={compact(drops)}
           unit="samples/s"
           level={drops > 0 ? "bad" : undefined}
-          sub={`${compact(src.dropped)} this run`}
-          hint="Lost by the driver (USB or CPU); calls lose audio."
+          sub={<Figs inline items={[{ k: sinceLabel(s), v: compact(n.dropped), level: n.dropped > 0 ? "warn" : undefined }]} />}
+          hint="Lost by the driver (USB or CPU); calls lose audio"
         />
       </div>
-      {src.unused && <Hint>{UNUSED_SOURCE}</Hint>}
+      {src.released && (
+        <div className="row src-note">
+          <span className="chip">Released</span>
+          <span className="muted">Closed while the others record on: swap or look at it, then Resume. Stop or the next Start opens it again too.</span>
+        </div>
+      )}
+      {releasable && (!small || src.released) && <ReleaseRadio s={s} src={src} />}
+      {src.unused && !src.released && (
+        <div className="row src-note">
+          <span className="chip warn">Unused</span>
+          <span className="muted">Probably removable</span>
+          <Info label="Why unused">{UNUSED_SOURCE_WHY}</Info>
+        </div>
+      )}
+      {off?.dir === "low" && (
+        <div className="row src-note">
+          <span className="chip">Suggestion</span>
+          <span className="muted">{off.why}</span>
+        </div>
+      )}
+      {k >= 0 && !audio && (!small || off) && mayEdit() && can("tuneGain") && running(s) && !src.ended && !src.released && <TuneGain s={s} k={k} off={off?.dir ?? null} />}
       {!small && (
-        <div className="kv small">
-          <span>
-            {/* (Setup's: the desktop recorder takes a new gain while recording.) */}
-            Gain <b>{gainLine(k >= 0 ? s.config!.sources[k] : src.settings, src.gainSet)}</b>
-          </span>
-          <span>
-            Rate <b>{num(src.rateMeasured / 1e6, 3)}</b> of {num(src.rateHz / 1e6, 3)} MS/s
-          </span>
-          {src.errors > 0 && (
-            <span>
-              Errors <b>{src.errors}</b>
-              {src.lastError ? ` — ${src.lastError}` : ""}
-            </span>
-          )}
+        <div className="row src-facts">
+          {/* (Gain: Setup's — the desktop recorder takes a new gain while recording.) */}
+          <Figs
+            inline
+            items={[
+              !audio && { k: "Gain", v: gainLine(k >= 0 ? s.config!.sources[k] : src.settings, src.gainSet) },
+              audio
+                ? { k: "Rate", v: num(src.rateMeasured / 1e3, 2), u: `of ${num(src.rateHz / 1e3, 0)} kS/s`, level: src.rateMeasured > 0 && Math.abs(src.rateMeasured / src.rateHz - 1) > 0.05 ? "warn" : undefined }
+                : { k: "Rate", v: num(src.rateMeasured / 1e6, 3), u: `of ${num(src.rateHz / 1e6, 3)} MS/s`, level: src.rateMeasured > 0 && Math.abs(src.rateMeasured / src.rateHz - 1) > 0.05 ? "warn" : undefined },
+              n.errors > 0 && { k: "Errors", v: n.errors, level: "bad", title: src.lastError ?? undefined },
+            ]}
+          />
+          {n.errors > 0 && src.lastError && <span className="muted small">{src.lastError}</span>}
         </div>
       )}
     </Card>
+  );
+}
+
+/** Release / Resume for radio `src` while recording, and what's on it (what releasing it cuts). */
+function ReleaseRadio({ s, src }: { s: AppState; src: SourceStatus }) {
+  const on = onRadio(s, src);
+  return (
+    <div className="row src-note">
+      {src.released ? (
+        <button className="btn primary small" title="Open the radio again, at the centre and gain it had" onClick={() => releaseRadio(src.index, false)}>
+          Resume
+        </button>
+      ) : (
+        <button className="btn ghost small" title="Close the radio so it can be swapped or looked at; the other radios record on. Not saved." onClick={() => releaseRadio(src.index, true)}>
+          Release
+        </button>
+      )}
+      <span className="muted">{on.length ? `${src.released ? "Was on it" : "On it"}: ${on.join(", ")}` : "Nothing on it now"}</span>
+    </div>
+  );
+}
+
+/** A gain setting as the recorder writes it (gain::Setting's Display): "LNA 10 · MIX 7 · VGA 7", "linearity 14", "AMP off", "28 dB". */
+export function gainSettingText(g: GainSetting | undefined): string {
+  if (!g?.length) return "—";
+  const stage: Record<string, string> = { lna: "LNA", mixer: "MIX", vga: "VGA", pga: "PGA" };
+  return g.map(([k, v]) => (k === "amp" ? `AMP ${v > 0 ? "on" : "off"}` : stage[k] ? `${stage[k]} ${v}` : k === "step" ? `step ${v}` : `${v} dB`)).join(" · ");
+}
+
+/**
+ * Setup's source `k`'s gain tuned by what its systems decode (tuneGain, the
+ * best kept): the button, then how it's going (`tune`) and how it ended. `off`:
+ * the gain looks low or high (gainOff), so the button stands out.
+ */
+function TuneGain({ s, k, off }: { s: AppState; k: number; off: "low" | "high" | null }) {
+  const t = s.tune;
+  const busy = t?.phase === "running";
+  const mine = t?.source === k ? t : null;
+  if (mine && busy)
+    return (
+      <div className="row src-tune">
+        <span className="chip warn">Tuning</span>
+        <Figs
+          inline
+          items={[
+            { k: "Elapsed", v: dur(mine.elapsedS), u: `of ~${dur(mine.estimateS)}` },
+            { k: "Tried", v: mine.tried.length },
+            { k: mine.now ? "Trying" : "From", v: gainSettingText(mine.now ?? mine.start) },
+          ]}
+        />
+        <button className="btn ghost small" onClick={tuneStop} title="The radio goes back as it was">
+          Stop
+        </button>
+      </div>
+    );
+  const kept = mine?.tried.filter((x) => x.kept).length ?? 0;
+  return (
+    <div className="row src-tune">
+      <button className={off ? "btn primary small" : "btn ghost small"} disabled={busy} title={busy ? `Tuning ${t?.radio}` : "Try gains on the air, scored by decoding; keeps the best"} onClick={() => tuneGain(k)}>
+        Tune gain
+      </button>
+      {mine && (
+        <Figs
+          inline
+          items={[
+            mine.phase === "done"
+              ? mine.best
+                ? { k: mine.applied ? "Kept" : "Best", v: gainSettingText(mine.best), level: mine.applied ? undefined : "warn", title: mine.tried.at(-1)?.cmp?.snr ? `SNR ${signed(mine.tried.at(-1)!.cmp!.snr!.diff, 1)} dB` : undefined }
+                : { k: "Best", v: mine.outdated ? "changed since" : "as it is", title: "No gain tried decoded better" }
+              : { k: "Tuning", v: mine.phase, level: mine.phase === "failed" ? "bad" : "warn", title: mine.error },
+            { k: "Tried", v: mine.tried.length, title: `${kept} kept` },
+            { k: "Took", v: dur(mine.elapsedS) },
+          ]}
+        />
+      )}
+      {mine?.error && <span className="muted small">{mine.error}</span>}
+    </div>
   );
 }
 
@@ -165,7 +286,7 @@ function BandRow({ s, label, sources, ccs, conv, calls }: {
           <g key={i}>
             <rect x={x(src.centerHz - src.rateHz / 2)} width={x(src.centerHz + src.rateHz / 2) - x(src.centerHz - src.rateHz / 2)} y={30} height={20} rx={4} className="band-src" />
             <rect x={x(src.centerHz - half)} width={x(src.centerHz + half) - x(src.centerHz - half)} y={30} height={20} rx={4} className="band-usable">
-              <title>{`${src.label}: ${mhz(src.centerHz - src.rateHz / 2, 3)}–${mhz(src.centerHz + src.rateHz / 2, 3)} MHz (usable ${mhz(src.centerHz - half, 3)}–${mhz(src.centerHz + half, 3)})`}</title>
+              <title>{`${sourceName(s, src)} (${src.label}): ${mhz(src.centerHz - src.rateHz / 2, 3)}–${mhz(src.centerHz + src.rateHz / 2, 3)} MHz (usable ${mhz(src.centerHz - half, 3)}–${mhz(src.centerHz + half, 3)})`}</title>
             </rect>
           </g>
         );
@@ -183,13 +304,8 @@ function BandRow({ s, label, sources, ccs, conv, calls }: {
       {ccs.map((c) => (
         <g key={`${c.faint ? "a" : "cc"}${c.hz}`}>
           <line x1={x(c.hz)} x2={x(c.hz)} y1={14} y2={56} stroke={c.color} strokeWidth={c.faint ? 2 : 3} className={c.faint ? "band-adj" : undefined} vectorEffect="non-scaling-stroke">
-            <title>{`${c.title ?? `Control channel ${c.label}`} · ${mhz(c.hz)} MHz`}</title>
+            <title>{`${c.title} · ${mhz(c.hz)} MHz`}</title>
           </line>
-          {c.faint && (
-            <text x={x(c.hz)} y={62} textAnchor={x(c.hz) > W - 80 ? "end" : "start"} className="axis band-adj-label">
-              {c.label}
-            </text>
-          )}
         </g>
       ))}
       <text x={2} y={70} className="axis">
@@ -235,30 +351,30 @@ function BandOverview({ s }: { s: AppState }) {
       <div className="legend small">
         <span>
           <i className="sw-src" />
-          source passband (darker: usable)
+          Source (darker: usable)
         </span>
         <span>
           <i className="sw-cc" />
-          control channel
+          Control channel
         </span>
         {adjacent.length > 0 && (
-          <span>
+          <span title="An adjacent site's control channel, labelled WACN:System:RFSS-site">
             <i className="sw-adj" />
-            adjacent site's control channel (WACN:System:RFSS-site)
+            Adjacent site
           </span>
         )}
         <span>
           <i className="sw-rec" />
-          call recording
+          Recording
         </span>
         <span>
           <i className="sw-mon" />
-          call followed, not recorded
+          Followed, not recorded
         </span>
         {conv.length > 0 && (
           <span>
             <i className="sw-conv" />
-            conventional channel
+            Conventional
           </span>
         )}
       </div>
@@ -333,9 +449,10 @@ function SourceWaterfall({ s, i, title }: { s: AppState; i: number; title?: stri
   const [on, setOn] = useWaterfallOn(i);
   useTopic(on ? `spectrum:${i}` : null);
   const color = (sys: string) => systemColor(s.config, sys);
+  const name = sourceName(s, src);
   return (
     <Card
-      title={title ?? `Waterfall · ${src.label}`}
+      title={title ?? <span title={sourceHover(src)}>Waterfall · {name}</span>}
       className="wf-card"
       actions={
         <label className="toggle small">
@@ -346,7 +463,7 @@ function SourceWaterfall({ s, i, title }: { s: AppState; i: number; title?: stri
     >
       {on &&
         (s.spectra[i] ? (
-          <Waterfall radio={s.spectra[i]} label={src.label} ccs={[...ccMarks(s.config, runningSites(s.status?.systems ?? [])), ...adjacentCcMarks(s)]} calls={s.calls} multi={systemChoices(s).length > 1} colorOf={color} />
+          <Waterfall radio={s.spectra[i]} label={name} labelTitle={src.label} ccs={[...ccMarks(s.config, runningSites(s.status?.systems ?? [])), ...adjacentCcMarks(s)]} calls={s.calls} multi={systemChoices(s).length > 1} colorOf={color} />
         ) : (
           <div className="chart-empty">Waiting for the spectrum…</div>
         ))}
@@ -373,7 +490,7 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
       <SourceWaterfall s={s} i={i} title="Waterfall" />
       <Card title="Across the band">
         {d ? <ChannelPlot profile={d.profile} channels={d.channels} src={src} color={color} /> : <div className="chart-empty">Measuring…</div>}
-        <Hint>Bars: noise floor. Stems: channels; 10 dB+ above the floor is clean.</Hint>
+        <Hint>Bars: noise floor · Stems: channels (10+ dB above: clean)</Hint>
       </Card>
       {d && d.channels.length > 0 && (
         <Card title="Channels on this source">
@@ -394,7 +511,7 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
               <tbody>
                 {d.channels.map((c) => (
                   <tr key={`${c.system}${c.freqHz}`}>
-                    <td className="mono">{formatMhz(c.freqHz)}</td>
+                    <td className="mono">{placeText(c.freqHz)}</td>
                     <td className="sys-name">
                       <span className="sys-dot" style={{ background: color(c.system) }} />
                       {c.system}
@@ -413,7 +530,9 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
             </table>
           </div>
           {meanOffset !== null && Math.abs(meanOffset * 1e6) > 1 && (
-            <Hint>Every carrier is about {signed(meanOffset * 1e6, 1)} ppm off: set the source's ppm or turn on AutoTune.</Hint>
+            <p className="why why-warn">
+              All carriers <Fig v={signed(meanOffset * 1e6, 1)} u="ppm" level="warn" /> off — set ppm or turn on AutoTune
+            </p>
           )}
         </Card>
       )}
@@ -452,11 +571,15 @@ export function RfPage() {
         <p className="empty">Start recording to see the sources.</p>
         {s.config?.sources.map((src, k) => (
           <Card key={k} title={sourceTitle(s.config!, k)}>
-            <div className="kv small">
-              <span>
-                {src.type} · {mhz(src.centerHz, 3)} MHz · {num(src.rateHz / 1e6, 2)} MS/s · gain {gainText(src)}
-              </span>
-            </div>
+            <Figs
+              inline
+              items={[
+                { k: "Type", v: src.type },
+                { k: "Centre", v: src.centerHz ? mhz(src.centerHz, 3) : "auto", u: src.centerHz ? "MHz" : undefined },
+                { k: "Rate", v: num(src.rateHz / 1e6, 2), u: "MS/s" },
+                { k: "Gain", v: gainText(src) },
+              ]}
+            />
           </Card>
         ))}
       </div>
@@ -465,7 +588,7 @@ export function RfPage() {
   if (i !== null && s.sources[i]) return <SourceDetail s={s} i={i} />;
   return (
     <div className="page">
-      <AdviceNote advice={advice} />
+      {mayEdit() && <AdviceNote advice={advice} />}
       <BandOverview s={s} />
       {s.sources.map((src, k) => (
         <div key={k} className="src-row">
@@ -473,7 +596,7 @@ export function RfPage() {
           <SourceWaterfall s={s} i={k} />
         </div>
       ))}
-      {!web && <IqCaptureCard />}
+      {!web && mayEdit() && <IqCaptureCard />}
     </div>
   );
 }

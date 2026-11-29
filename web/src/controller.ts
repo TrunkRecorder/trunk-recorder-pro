@@ -5,10 +5,15 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { feedSeries } from "./series.ts";
 import { LivePlayer } from "../../docs/api/client.js";
-import { copyOverride, copyOwn, OVERRIDE, pluginCopies } from "./protocol.ts";
+import { blank, copyOf, copyOverride, copyOwn, copyPerSite, pluginCopies } from "./protocol.ts";
 import { renameSystemRefs } from "./pluginSettings.ts";
 import { configReplaced } from "./rules.ts";
+import { countTotals, runCounted } from "./dash/counts.ts";
 import type {
+  ApiAccess,
+  OwnPasskey,
+  SignedInApp,
+  Session,
   MonitorEvent,
   PlatformInfo,
   RadioResult,
@@ -46,8 +51,10 @@ import type {
   SourceStatus,
   SiteIdentity,
   SourceProfile,
+  TuneReport,
   Spectrum,
   SurveyBand,
+  SurveyScan,
   Capability,
   SurveyState,
   LicenseResultRow,
@@ -62,12 +69,12 @@ import {
   type ImportTodo,
   activeSites,
   detectRadios,
-  deviceId,
+  pickable,
   fccKey,
   fccPrimary,
   newConventional,
   newSiteName,
-  needsDriver,
+  desktopOnly,
   newSystem,
   normalizeSite,
   resolvedCenters,
@@ -76,16 +83,17 @@ import {
   shortNameFor,
   siteNameOf,
   receiverOf,
-  sourceKey,
   trpBase,
 } from "./config.ts";
 import { WsTransport, type CallExt, type Transport } from "./transport.ts";
-import { parseUnitsCsv, withUnitName, type UnitAliases } from "./units.ts";
+import { mdcHeard, parseUnitsCsv, withUnitName, type MdcUnits, type UnitAliases } from "./units.ts";
 import { ignoreEdit, sameEdit, withEdit } from "./talkgroups.ts";
 import { editedNow, fromNow } from "./origins.ts";
 import { talkgroupsReplace, unitNamesReplace } from "./rules.ts";
 import type { WorkerTransport } from "./web/workerTransport.ts";
 import { lookedFreqs, lookForMessage, type LookingFor } from "./lookFor.ts";
+import { confirmed } from "./asking.ts";
+import { withProduct } from "./products.ts";
 
 export interface AppState {
   connected: boolean;
@@ -117,10 +125,13 @@ export interface AppState {
   load: number;
   calls: CallView[];
   spectra: Spectrum[];
-  log: LogLine[];
+  /** Each system's control channel log, by short name: the lines that came while its page showed it. */
+  log: Record<string, LogLine[]>;
   history: CallEntry[];
   /** Each system's radios' talker aliases, by short name. */
   units: Record<string, UnitAliases>;
+  /** Each system's radios whose IDs came in MDC1200, by short name: shown in hex (unitIdOf). */
+  mdcUnits: MdcUnits;
   /** The codes each conventional frequency (Hz, as a string) carried. */
   heard: Record<string, HeardCode[]>;
   listen: boolean;
@@ -135,6 +146,20 @@ export interface AppState {
   surveyBands: SurveyBand[];
   /** What the recorder can do beyond recording (hello): see [`can`]. */
   capabilities: Capability[];
+  /** What this connection may do (hello): see [`mayEdit`]; null before the first hello. */
+  access: ApiAccess | null;
+  /** The user this browser signed in as, by name (hello); null: none (signing in off, or not signed in). */
+  user: string | null;
+  /** Whether signing in is on (GET /api/session, asked after each hello: a listen-only connection's config doesn't say). */
+  signingIn: boolean;
+  /** Whether passkeys work where this page is (GET /api/session: the built-in interface's port, localhost or server.hostname, and this page at their one origin). */
+  passkeys: boolean;
+  /** Whether the proxy in front signed this browser in (GET /api/session): signing out is the proxy's. */
+  proxied: boolean;
+  /** The signed-in user's own passkeys (GET /api/session), any role; null: the session couldn't say. */
+  ownPasskeys: OwnPasskey[] | null;
+  /** The apps signed in by way of the browser (GET /api/session): the user's own, every user's for an Admin. */
+  apps: SignedInApp[];
   surveySpectrum: Spectrum | null;
   /** The licenses looked up for the survey's signals ("Identify surveyed sites"); null: none asked for since it started. */
   surveyLicenses: LicenseLookup | null;
@@ -143,8 +168,12 @@ export interface AppState {
   /** A source's roll-off as last measured (Setup), and the source being measured now (null: none). */
   profile: SourceProfile | null;
   profiling: number | null;
+  /** A radio's gain being tuned (tuneGain), or the last tuning, as the recorder last reported it; `source` is its place in Setup. */
+  tune: TuneReport | null;
   /** Settings changed since this run started that only apply after a restart: the recorder's verdict (Config::needs_restart), with its phase. */
   restartNeeded: boolean;
+  /** Plugin settings changes held until Apply, in the order made ([`holdChange`]). */
+  held: HeldChange[];
   /** This browser's changes: being saved, all saved, or the last one wasn't (`saveError`: why); idle before any. */
   saveStatus: "idle" | "saving" | "saved" | "failed";
   saveError: string | null;
@@ -180,9 +209,17 @@ export interface AppState {
   todo: ImportTodo[];
   /** The setup page's tab. */
   setupTab: SetupTab;
+  /** This browser's Reset counts: the since-start totals as they stood then, counted from (dash/counts.ts); null: since start. */
+  countsReset: CountsReset | null;
 }
 
-export type SetupTab = "systems" | "conventional" | "radios" | "recording" | "data" | "plugins";
+/** The since-start totals when Reset counts was pressed, by counts.ts's keys, and when (Unix s). */
+export interface CountsReset {
+  at: number;
+  base: Record<string, number>;
+}
+
+export type SetupTab = "systems" | "conventional" | "radios" | "recording" | "access" | "data" | "plugins";
 
 export type View = "overview" | "listen" | "rf" | "decode" | "radio" | "plugin" | "plugins" | "interfaces" | "platform" | "setup";
 const VIEWS: View[] = ["overview", "listen", "rf", "decode", "radio", "plugin", "plugins", "interfaces", "platform", "setup"];
@@ -198,6 +235,7 @@ function routeFromHash(): { view: View; path: string[] } {
 // Remembered in this browser (read while the state below is built, so declared first).
 const TAB_KEY = "trp.setupTab";
 const TODO_KEY = "trp.importTodo";
+const COUNTS_KEY = "trp.countsReset";
 
 let state: AppState = {
   connected: false,
@@ -222,9 +260,10 @@ let state: AppState = {
   load: 0,
   calls: [],
   spectra: [],
-  log: [],
+  log: {},
   history: [],
   units: {},
+  mdcUnits: {},
   heard: {},
   listen: false,
   listenSystem: null,
@@ -233,12 +272,21 @@ let state: AppState = {
   survey: { stage: "idle" },
   surveyBands: [],
   capabilities: [],
+  access: null,
+  user: null,
+  signingIn: false,
+  passkeys: false,
+  proxied: false,
+  ownPasskeys: null,
+  apps: [],
   surveySpectrum: null,
   surveyLicenses: null,
   surveyFor: null,
   profile: null,
   profiling: null,
+  tune: null,
   restartNeeded: false,
+  held: [],
   saveStatus: "idle",
   saveError: null,
   plugins: null,
@@ -257,6 +305,7 @@ let state: AppState = {
   guide: null,
   todo: loadTodo(),
   setupTab: loadSetupTab(),
+  countsReset: loadCountsReset(),
 };
 
 /** Recording, or about to be: calls are coming (Starting or Running; not while Stopping). */
@@ -334,6 +383,14 @@ export function can(c: Capability): boolean {
   return state.capabilities.includes(c);
 }
 
+/**
+ * Whether this connection may change the recorder (hello.access is control):
+ * what to show. A view-only one sees no setup, no Start and no editors.
+ */
+export function mayEdit(): boolean {
+  return state.access === "control";
+}
+
 export const web: WorkerTransport | null = import.meta.env.MODE === "web" ? new (await import("./web/workerTransport.ts")).WorkerTransport() : null;
 export const transport: Transport = web ?? new WsTransport();
 
@@ -353,13 +410,13 @@ export function onRecorderMessage(f: (m: FromRecorder) => void): void {
 
 transport.onConnection = (connected) => {
   set({ connected, ...(connected ? {} : { phase: "idle" as Phase }) });
-  if (!connected) return;
+  if (!connected) return void signedOut();
   // A new connection's greeting says how things are, from nothing: what
   // collects (events, files by system) starts over, an edit awaiting an
   // answer won't get one (a talkgroup edit's is sent again: "hello").
   saving = queued = false;
   wholeSent.clear();
-  set({ events: [], talkgroups: {}, unitNames: {}, units: {} });
+  set({ events: [], talkgroups: {}, unitNames: {}, units: {}, mdcUnits: {} });
 };
 transport.onAudio = onAudio;
 transport.onMessage = (m: FromRecorder) => {
@@ -367,11 +424,25 @@ transport.onMessage = (m: FromRecorder) => {
   for (const f of messageHooks) f(m);
 };
 
+/** Lines kept of each system's control channel log. */
+export const LOG_KEPT = 2000;
+
+/** `log` with `lines` added: each system's own, the newest LOG_KEPT, so one system's never push out another's.
+ *  (The recorder's own lines, no system's, aren't shown on any page.) */
+export function withLog(log: Record<string, LogLine[]>, lines: LogLine[], kept = LOG_KEPT): Record<string, LogLine[]> {
+  const add: Record<string, LogLine[]> = {};
+  for (const l of lines) if (l.system) (add[l.system] ??= []).push(l);
+  const out = { ...log };
+  for (const [sys, more] of Object.entries(add)) out[sys] = [...(log[sys] ?? []), ...more].slice(-kept);
+  return out;
+}
+
 function take(m: FromRecorder): void {
   switch (m.type) {
     // The greeting's end: everything before it said how things are now.
     case "hello":
-      set({ version: m.version, platform: m.platform, configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities });
+      set({ version: m.version, platform: m.platform, configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
+      void refreshSession();
       if (state.listen) transport.send({ type: "listen", on: true, system: state.listenSystem, talkgroup: state.listenTalkgroup });
       // (A new connection: it watches nothing until told.)
       sendTopics(true);
@@ -379,7 +450,9 @@ function take(m: FromRecorder): void {
       for (const u of unanswered) sendNameEdit(u);
       break;
     case "state":
-      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], log: [], status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
+      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
+      // A new run counts from nothing: what it counts is all since the reset.
+      if (m.phase === "starting") keepCountsReset((k) => !runCounted(k));
       if (m.phase === "idle") set({ nowPlaying: null, stats: null });
       break;
     case "config":
@@ -410,8 +483,11 @@ function take(m: FromRecorder): void {
     case "units":
       set({ units: { ...state.units, [m.system]: parseUnitsCsv(m.csv) } });
       break;
+    case "mdcUnits":
+      set({ mdcUnits: { ...state.mdcUnits, [m.system]: { ...state.mdcUnits[m.system], ...Object.fromEntries(m.units.map((u) => [u, true])) } } });
+      break;
     case "history":
-      set({ history: m.entries });
+      set({ history: m.entries, mdcUnits: mdcHeard(state.mdcUnits, m.entries) });
       break;
     case "status":
       set({ status: m.status, sources: m.sources, load: m.load, calls: m.calls });
@@ -423,14 +499,17 @@ function take(m: FromRecorder): void {
       break;
     }
     case "log":
-      // (Each system's page shows its own: enough that a quiet one's aren't pushed out by a busy one.)
-      set({ log: [...state.log, ...m.lines].slice(-2000) });
+      // (Each system's page shows its own, from its own topic: log:<shortName>.)
+      set({ log: withLog(state.log, m.lines) });
       break;
     case "concluded":
-      set({ history: [m.entry, ...state.history].slice(0, 500) });
+      set({ history: [m.entry, ...state.history].slice(0, 500), mdcUnits: mdcHeard(state.mdcUnits, [m.entry]) });
       break;
     case "callFiles":
       set({ history: state.history.map((e) => (e.path === m.path ? { ...e, audio: m.audio, json: m.json } : e)) });
+      break;
+    case "product":
+      set({ history: withProduct(state.history, m) });
       break;
     case "heard":
       set({ heard: m.heard });
@@ -502,6 +581,12 @@ function take(m: FromRecorder): void {
     case "monitorEvent":
       set({ events: [...state.events, m].slice(-200) });
       break;
+    case "tune": {
+      const { type: _, ...tune } = m;
+      // (A `check`'s plan changes nothing: not a tuning to show.)
+      if (tune.phase !== "planned") set({ tune });
+      break;
+    }
     case "subscribed":
       break;
     case "statsResult":
@@ -513,6 +598,7 @@ function take(m: FromRecorder): void {
     case "dataSummary":
     case "dataDeleted":
     case "dataCompacted":
+    case "tokenCreated":
     case "pluginActionResult": {
       const r = pending.get(m.id);
       pending.delete(m.id);
@@ -722,6 +808,181 @@ export function pluginAction(plugin: string, action: string, value: unknown): Pr
   return ask<PluginActionResult>({ type: "pluginAction", id: nextId++, plugin, action, value });
 }
 
+// ── signing in ───────────────────────────────────────────────────────────────
+//
+// Optional (server.auth): a browser signs in as a user with their access
+// token's secret, and keeps a session cookie (POST /api/login). The desktop app's server alone: the
+// browser build is its own recorder, with nothing to sign in to.
+
+export type TokenCreated = Extract<FromRecorder, { type: "tokenCreated" }>;
+
+/** A new user `name` with `access` and an access token: its secret, in the answer alone (shown this once). */
+export function createToken(name: string, access: ApiAccess): Promise<TokenCreated> {
+  return ask<TokenCreated>({ type: "createToken", id: nextId++, name, access });
+}
+
+export type { OwnPasskey, Session, SignedInApp };
+
+/** How the recorder sees this browser (GET /api/session); null: it couldn't say (the browser build has no server). */
+export async function fetchSession(): Promise<Session | null> {
+  if (transport.kind !== "desktop") return null;
+  try {
+    const r = await fetch("/api/session", { cache: "no-store" });
+    return r.ok ? ((await r.json()) as Session) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether passkeys work on this page, by session `x`: the recorder says so, and this page is at the one origin they work at (not a tunnel's other port). */
+export const passkeysHere = (x: Pick<Session, "passkeys" | "passkeyOrigin">, origin: string = typeof location === "undefined" ? "" : location.origin) => !!x.passkeys && x.passkeyOrigin === origin;
+
+/** The session asked again, into the state: signing in, passkeys here, the proxy, the user's own passkeys. */
+export async function refreshSession(): Promise<void> {
+  const x = await fetchSession();
+  if (x) set({ signingIn: x.auth, passkeys: passkeysHere(x), proxied: !!x.proxy, ownPasskeys: x.ownPasskeys ?? [], apps: x.apps ?? [] });
+}
+
+/** Sign app `id` out for good (POST /api/app/revoke), the session asked again; a problem to show, or null. */
+export async function removeApp(id: string): Promise<string | null> {
+  try {
+    const r = await fetch("/api/app/revoke", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id }), cache: "no-store" });
+    if (!r.ok) return (await r.text()).trim() || `Failed: ${r.status}`;
+  } catch {
+    return "No answer";
+  }
+  await refreshSession();
+  return null;
+}
+
+/** Who signed in (POST /api/login's answer): the user's role and name. */
+export type SignedIn = { access: ApiAccess; user: string };
+
+/** Sign this browser in with access token `secret` (its cookie set): who it signed in as; null: the recorder didn't take it. */
+export async function signIn(secret: string): Promise<SignedIn | null> {
+  if (transport.kind !== "desktop") return null;
+  try {
+    const r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: secret.trim() }), cache: "no-store" });
+    return r.ok ? ((await r.json()) as SignedIn) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Passkeys: WebAuthn ceremonies with the recorder (POST /api/passkey/…), its binary values base64url.
+// (The sign-in page, signin.html, has its own copy: it's served alone, before signing in.)
+
+const bytes = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+const b64url = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const post = (url: string, body?: unknown) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}), cache: "no-store" });
+
+/** Why a passkey ceremony didn't finish, in a word or three. */
+function passkeyFailed(x: unknown): string {
+  const name = (x as { name?: string } | null)?.name;
+  if (name === "NotAllowedError" || name === "AbortError") return "Cancelled";
+  if (name === "InvalidStateError") return "On this device already";
+  return String((x as { message?: string } | null)?.message ?? x).trim() || "Failed";
+}
+
+/** Sign this browser in with a passkey (the browser asks which): who it signed in as, or why not. */
+export async function passkeySignIn(): Promise<SignedIn | string> {
+  try {
+    const r = await post("/api/passkey/login/start");
+    if (!r.ok) return (await r.text()).trim();
+    const { id, options } = (await r.json()) as { id: string; options: { publicKey: Record<string, unknown> & { challenge: string } } };
+    const publicKey = { ...options.publicKey, challenge: bytes(options.publicKey.challenge) } as unknown as PublicKeyCredentialRequestOptions;
+    const cred = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential | null;
+    if (!cred) return "Cancelled";
+    const a = cred.response as AuthenticatorAssertionResponse;
+    const response = { authenticatorData: b64url(a.authenticatorData), clientDataJSON: b64url(a.clientDataJSON), signature: b64url(a.signature), userHandle: a.userHandle ? b64url(a.userHandle) : null };
+    const done = await post("/api/passkey/login/finish", { id, credential: { id: cred.id, rawId: b64url(cred.rawId), type: cred.type, extensions: {}, response } });
+    return done.ok ? ((await done.json()) as SignedIn) : done.status === 401 ? "Not a passkey here" : (await done.text()).trim();
+  } catch (x) {
+    return passkeyFailed(x);
+  }
+}
+
+/** Add a passkey called `name` for the user this browser signed in as (the browser makes it): its name as saved, or why not. */
+export async function addPasskey(name: string): Promise<{ name: string } | string> {
+  try {
+    const r = await post("/api/passkey/register/start", { name });
+    if (!r.ok) return (await r.text()).trim();
+    type Options = { publicKey: Record<string, unknown> & { challenge: string; user: { id: string }; excludeCredentials?: { id: string }[] } };
+    const { id, options } = (await r.json()) as { id: string; options: Options };
+    const o = options.publicKey;
+    const publicKey = { ...o, challenge: bytes(o.challenge), user: { ...o.user, id: bytes(o.user.id) }, excludeCredentials: (o.excludeCredentials ?? []).map((c) => ({ ...c, id: bytes(c.id) })) } as unknown as PublicKeyCredentialCreationOptions;
+    const cred = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential | null;
+    if (!cred) return "Cancelled";
+    const a = cred.response as AuthenticatorAttestationResponse;
+    const response = { attestationObject: b64url(a.attestationObject), clientDataJSON: b64url(a.clientDataJSON) };
+    const done = await post("/api/passkey/register/finish", { id, credential: { id: cred.id, rawId: b64url(cred.rawId), type: cred.type, extensions: {}, response } });
+    if (!done.ok) return (await done.text()).trim();
+    const added = (await done.json()) as { name: string };
+    // (Its list, again: a View user's config doesn't hold it.)
+    await refreshSession();
+    return added;
+  } catch (x) {
+    return passkeyFailed(x);
+  }
+}
+
+/** A name for a passkey made in this browser: its system and browser ("Mac Safari"), 1–3 words. */
+export function passkeyName(ua: string = typeof navigator === "undefined" ? "" : navigator.userAgent): string {
+  const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac OS X|Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /CrOS/.test(ua) ? "Chromebook" : /Linux/.test(ua) ? "Linux" : "";
+  const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "";
+  return [os, browser].filter(Boolean).join(" ") || "Passkey";
+}
+
+/**
+ * Sign `user` out everywhere (POST /api/logout `{all: true}`): every browser's session of theirs signed in until now ends
+ * (access tokens don't). Left out, the user this browser signed in as (this browser too: then the page again). Why not, or null.
+ */
+export async function signOutEverywhere(user?: string): Promise<string | null> {
+  try {
+    const r = await fetch("/api/logout", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(user ? { all: true, user } : { all: true }), cache: "no-store" });
+    if (!r.ok) return (await r.text()).trim() || `Failed: ${r.status}`;
+  } catch {
+    return "No answer";
+  }
+  if (!user) location.reload();
+  return null;
+}
+
+/** Sign out (the cookie cleared), and the page again (`reload`): the server's sign-in page, or the app as anyone may see it. */
+export async function signOut(reload = true): Promise<void> {
+  try {
+    await fetch("/api/logout", { method: "POST", cache: "no-store" });
+  } catch {
+    // Reloaded anyway.
+  }
+  if (reload) location.reload();
+}
+
+const RELOADED_KEY = "trp.signedOutAt";
+let askingSession = false;
+
+/**
+ * The connection dropped, or couldn't be made: a WebSocket refused for want
+ * of access (a user removed, signing in turned on) can't say so, the
+ * session does. Without access, the page again: the server's sign-in page in
+ * its place. Not when the session couldn't be asked (the recorder down), nor
+ * twice within a minute.
+ */
+async function signedOut(): Promise<void> {
+  if (askingSession || transport.kind !== "desktop") return;
+  askingSession = true;
+  const s = await fetchSession();
+  askingSession = false;
+  if (!s?.auth || s.access !== null) return;
+  try {
+    if (Date.now() - Number(sessionStorage.getItem(RELOADED_KEY) ?? 0) < 60_000) return;
+    sessionStorage.setItem(RELOADED_KEY, String(Date.now()));
+  } catch {
+    // Not remembered: reloaded all the same.
+  }
+  location.reload();
+}
+
 /**
  * A query's answer, asked again every `everyMs` while shown (and when `key`
  * — what it depends on — changes). Null until the first answer.
@@ -834,7 +1095,7 @@ function setNames<L extends NameList>(list: L, system: string, rows: NameRows[L]
  * changes or drops names edited by hand and the user, asked (`what`: what's
  * being loaded, "dc.csv"), says no.
  */
-export function mayReplaceNames(list: NameList, system: string, rows: NameRows[NameList], what: string): boolean {
+export async function mayReplaceNames(list: NameList, system: string, rows: NameRows[NameList], what: string): Promise<boolean> {
   const had: { origin?: Origin }[] = state[list][system] ?? [];
   if (!had.some((r) => r.origin?.kind === "edited")) return true;
   const key = (r: Talkgroup | UnitName) => ("number" in r ? String(r.number) : r.unit);
@@ -842,7 +1103,7 @@ export function mayReplaceNames(list: NameList, system: string, rows: NameRows[N
     (list === "talkgroups" ? talkgroupsReplace(had as Talkgroup[], rows as Talkgroup[], fromNow({ kind: "file" })) : unitNamesReplace(had as UnitName[], rows as UnitName[], fromNow({ kind: "file" }))).map((r) => [key(r), r]),
   );
   const lost = (had as (Talkgroup | UnitName)[]).filter((r) => r.origin?.kind === "edited" && after.get(key(r))?.origin?.kind !== "edited").length;
-  return !lost || confirm(`${what} replaces ${lost} name${lost === 1 ? "" : "s"} edited by hand. Use it anyway?`);
+  return !lost || confirmed({ title: `${what} replaces ${lost} name${lost === 1 ? "" : "s"} edited by hand`, question: "Use it anyway?", action: "Use it" });
 }
 
 /** System `system`'s talkgroups are now `rows` (`[]`: none), from `from`: saved on the recorder at once. */
@@ -1178,11 +1439,6 @@ export function pluginOn(c: Config | null, id: string): boolean {
   return !!c?.plugins?.[id]?.enabled;
 }
 
-/** Settings with nothing in them: nothing to keep. */
-function blank(v: PluginValues | undefined): boolean {
-  return !v || Object.values(v).every((x) => x === undefined || x === null || x === "" || (Array.isArray(x) && x.length === 0));
-}
-
 export function setPluginEnabled(id: string, enabled: boolean): void {
   updateConfig((x) => {
     const all = (x.plugins ??= {});
@@ -1190,6 +1446,47 @@ export function setPluginEnabled(id: string, enabled: boolean): void {
   });
 }
 /** Whether a plugin is given calls decrypted with the recorder's keys. */
+/** Plugin `id` on or off for the system with id `system` (`systemsOff`). */
+export function setPluginSystemOn(id: string, system: number, on: boolean): void {
+  setPluginOff(id, "systemsOff", system, !on);
+}
+
+/** Plugin `id` on or off for the site with id `site` (`sitesOff`). */
+export function setPluginSiteOn(id: string, site: number, on: boolean): void {
+  setPluginOff(id, "sitesOff", site, !on);
+}
+
+function setPluginOff(id: string, list: "systemsOff" | "sitesOff", which: number, off: boolean): void {
+  updateConfig((x) => {
+    const all = (x.plugins ??= {});
+    const p = { ...(all[id] ?? { enabled: false }) };
+    const ids = (p[list] ?? []).filter((y) => y !== which);
+    if (off) ids.push(which);
+    if (ids.length) p[list] = ids.sort((a, b) => a - b);
+    else delete p[list];
+    all[id] = p;
+  });
+}
+
+/** Remove what systems and sites set again of plugin `id`'s settings that it doesn't let them (`offered`: those it does, of
+ * its own; `siteOffered`: of its settings for each system): the recorder ignores those. */
+export function dropIgnoredOverrides(id: string, offered: string[], siteOffered: string[]): void {
+  const keep = (v: PluginValues, keys: string[]) => Object.fromEntries(Object.entries(v).filter(([k]) => keys.includes(k)));
+  updateConfig((x) => {
+    for (const sys of [...x.systems, ...x.conventional]) {
+      const v = sys.plugins?.[id];
+      if (v === undefined || v === null) continue;
+      const copies = pluginCopies(v).map((c) => {
+        const sites = Object.fromEntries(Object.entries(copyPerSite(c)).map(([s, values]) => [s, keep(values, siteOffered)]));
+        return copyOf(copyOwn(c), keep(copyOverride(c), offered), sites);
+      });
+      if (copies.length === 1 && !Object.keys(copies[0]).length) delete sys.plugins![id];
+      else sys.plugins![id] = copies.length === 1 ? copies[0] : copies;
+      if (!Object.keys(sys.plugins!).length) delete sys.plugins;
+    }
+  });
+}
+
 export function setPluginShareDecrypted(id: string, share: boolean): void {
   updateConfig((x) => {
     const all = (x.plugins ??= {});
@@ -1227,8 +1524,7 @@ function editSystemPlugin(system: SystemRef, id: string, f: (copies: PluginValue
 export function setSystemPluginSettings(system: SystemRef, id: string, values: PluginValues, copy = 0): void {
   editSystemPlugin(system, id, (c) => {
     while (c.length <= copy) c.push({});
-    const over = copyOverride(c[copy]);
-    c[copy] = blank(over) ? copyOwn(values) : { ...copyOwn(values), [OVERRIDE]: over };
+    c[copy] = copyOf(copyOwn(values), copyOverride(c[copy]), copyPerSite(c[copy]));
     return c;
   });
 }
@@ -1236,11 +1532,80 @@ export function setSystemPluginSettings(system: SystemRef, id: string, values: P
 export function setSystemPluginOverride(system: SystemRef, id: string, over: PluginValues, copy = 0): void {
   editSystemPlugin(system, id, (c) => {
     while (c.length <= copy) c.push({});
-    const own = copyOwn(c[copy]);
-    c[copy] = blank(over) ? own : { ...own, [OVERRIDE]: over };
+    c[copy] = copyOf(copyOwn(c[copy]), over, copyPerSite(c[copy]));
     return c;
   });
 }
+/** What site `site` (its id) of a system sets again of a copy's settings for a plugin; empty: as the system's. */
+export function setSystemPluginSiteSettings(system: SystemRef, id: string, site: number, values: PluginValues, copy = 0): void {
+  editSystemPlugin(system, id, (c) => {
+    while (c.length <= copy) c.push({});
+    c[copy] = copyOf(copyOwn(c[copy]), copyOverride(c[copy]), { ...copyPerSite(c[copy]), [String(site)]: values });
+    return c;
+  });
+}
+/**
+ * A plugin settings form (Plugins.tsx `Held`): the plugin's own settings, a system's copy of
+ * them, what a copy overrides of the plugin's, or what a site sets again of a copy.
+ */
+export type HeldForm =
+  | { kind: "settings"; plugin: string }
+  | { kind: "copy" | "override"; plugin: string; system: SystemRef; copy: number }
+  | { kind: "site"; plugin: string; system: SystemRef; copy: number; site: number };
+
+/**
+ * A change to a plugin settings form held until Apply: while recording, one that would restart
+ * the plugin waits, so a restart is one the user chose rather than one per field. `name`: the
+ * plugin's.
+ */
+export interface HeldChange {
+  form: HeldForm;
+  name: string;
+  values: PluginValues;
+}
+
+const sameForm = (a: HeldForm, b: HeldForm) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Form `form`'s change held now, if any. */
+export function heldAt(s: AppState, form: HeldForm): HeldChange | undefined {
+  return s.held.find((h) => sameForm(h.form, form));
+}
+
+/** Hold `h` until it's applied or dropped (it replaces what its form held). */
+export function holdChange(h: HeldChange): void {
+  const i = state.held.findIndex((x) => sameForm(x.form, h.form));
+  set({ held: i < 0 ? [...state.held, h] : state.held.map((x, j) => (j === i ? h : x)) });
+}
+
+/** Drop what form `form` held (Discard). */
+export function dropHeld(form: HeldForm): void {
+  set({ held: state.held.filter((h) => !sameForm(h.form, form)) });
+}
+
+/** Save form `form`'s values, with the setter for what it is. */
+export function savePluginForm(form: HeldForm, values: PluginValues): void {
+  switch (form.kind) {
+    case "settings":
+      return setPluginSettings(form.plugin, values);
+    case "copy":
+      return setSystemPluginSettings(form.system, form.plugin, values, form.copy);
+    case "override":
+      return setSystemPluginOverride(form.system, form.plugin, values, form.copy);
+    case "site":
+      return setSystemPluginSiteSettings(form.system, form.plugin, form.site, values, form.copy);
+  }
+}
+
+/**
+ * Apply held changes (`forms`; none given: all): saved together, so they're one config save
+ * (updateConfig gathers the edits made at once), and each plugin they're for restarts once.
+ */
+export function applyHeld(forms?: HeldForm[]): void {
+  const go = state.held.filter((h) => !forms || forms.some((f) => sameForm(f, h.form)));
+  set({ held: state.held.filter((h) => !go.includes(h)) });
+  for (const h of go) savePluginForm(h.form, h.values);
+}
+
 /** Another copy of a plugin for one system, to set up: it runs again, with these settings, for this system alone. */
 export function addSystemPluginCopy(system: SystemRef, id: string): void {
   editSystemPlugin(system, id, (c) => [...(c.length ? c : [{}]), {}]);
@@ -1344,7 +1709,7 @@ export function closeGuide(): void {
 function loadSetupTab(): SetupTab {
   try {
     const t = localStorage.getItem(TAB_KEY);
-    if (t === "systems" || t === "conventional" || t === "radios" || t === "recording" || t === "data" || t === "plugins") return t;
+    if (t === "systems" || t === "conventional" || t === "radios" || t === "recording" || t === "access" || t === "data" || t === "plugins") return t;
   } catch {
     // Not remembered.
   }
@@ -1358,6 +1723,38 @@ export function setSetupTab(setupTab: SetupTab): void {
   } catch {
     // Not remembered.
   }
+}
+
+function loadCountsReset(): CountsReset | null {
+  try {
+    const r = JSON.parse(localStorage.getItem(COUNTS_KEY) ?? "null") as CountsReset | null;
+    return r && typeof r.at === "number" && r.base && typeof r.base === "object" ? r : null;
+  } catch {
+    return null;
+  }
+}
+function saveCountsReset(countsReset: CountsReset | null): void {
+  set({ countsReset });
+  try {
+    if (countsReset) localStorage.setItem(COUNTS_KEY, JSON.stringify(countsReset));
+    else localStorage.removeItem(COUNTS_KEY);
+  } catch {
+    // Kept for this session only.
+  }
+}
+/** Count the since-start totals from now, in this browser (no one else's view changes). */
+export function resetCounts(): void {
+  saveCountsReset({ at: Math.round(Date.now() / 1000), base: countTotals(state) });
+}
+/** Back to counting since start. */
+export function clearCountsReset(): void {
+  saveCountsReset(null);
+}
+/** Keep only the reset's totals `keep` says (the rest count from nothing). */
+function keepCountsReset(keep: (key: string) => boolean): void {
+  const r = state.countsReset;
+  if (!r) return;
+  saveCountsReset({ at: r.at, base: Object.fromEntries(Object.entries(r.base).filter(([k]) => keep(k))) });
 }
 
 function loadTodo(): ImportTodo[] {
@@ -1389,14 +1786,16 @@ export function listDir(path: string): void {
 
 /**
  * Scan with source `radio` (or a spare radio no source uses, beside the
- * recording): `bands`, or, looking for a system (`surveyFor`), just its
- * frequencies, each listened to `listenS` (absent: the recorder's default).
+ * recording): `scan`'s bands and ranges, or, looking for a system
+ * (`surveyFor`), just its frequencies, each listened to `listenS` (absent:
+ * the recorder's default).
  */
-export function startSurvey(radio: number | Source, bands: string[], findGain: boolean, listenS?: number): void {
+export function startSurvey(radio: number | Source, scan: SurveyScan, findGain: boolean, listenS?: number): void {
   flushConfig();
   set({ error: null, surveySpectrum: null, surveyLicenses: null });
   const lookFor = state.surveyFor ? lookForMessage(state.surveyFor, listenS) : undefined;
-  transport.send({ type: "surveyStart", ...(typeof radio === "number" ? { source: radio } : { source: 0, radio }), bands, findGain, ...(lookFor ? { lookFor } : {}) });
+  const where = typeof radio === "number" ? { source: radio } : { source: 0, radio };
+  transport.send({ type: "surveyStart", ...where, ...scan, findGain, ...(lookFor ? { lookFor } : {}) });
 }
 
 /**
@@ -1406,9 +1805,10 @@ export function startSurvey(radio: number | Source, bands: string[], findGain: b
  */
 export function spareRadios(s: Pick<AppState, "devices" | "radios" | "config">): Source[] {
   if (!can("drivers")) return [];
-  const used = new Set((s.config?.sources ?? []).map(sourceKey));
+  // (None a source names or may open as "the first found", and none that can't be told apart: Config::radio_picks.)
+  const picks = s.config ? pickable(s.config, null, s.devices, s.radios) : null;
   return detectRadios(s.devices, s.radios)
-    .filter((d) => !d.busy && !used.has(d.key) && !(s.config?.sources ?? []).some((x) => x.type === d.kind && deviceId(x).trim() === ""))
+    .filter((d) => !d.busy && !picks?.at(d.at).unpickable && !picks?.at(d.at).first)
     .map((d) => d.source);
 }
 /** The survey's bands that hold any of these frequencies (none: the usual ones). */
@@ -1440,8 +1840,8 @@ export function findOnAir(l: LookingFor): string | null {
   if (holdsRadios(state.phase) && !spare) return "Recording has the radios: stop recording to scan, or plug in a spare radio to scan with meanwhile.";
   if (!src && !spare) return "Add a radio first (Setup → Radios).";
   const radio = spare ?? src!;
-  if (needsDriver(radio) && !can("drivers")) return "Its radio needs the desktop app.";
-  startSurvey(spare ?? 0, bandsHolding(lookedFreqs(l), state.surveyBands), radio.type === "rtlsdr");
+  if (desktopOnly(radio) && !can("drivers")) return "Its radio needs the desktop app.";
+  startSurvey(spare ?? 0, { bands: bandsHolding(lookedFreqs(l), state.surveyBands) }, radio.type === "rtlsdr");
   return null;
 }
 
@@ -1450,6 +1850,16 @@ export function profileSource(source: number, centerHz: number): void {
   flushConfig();
   set({ profile: null, profiling: source });
   transport.send({ type: "profileSource", source, centerHz });
+}
+
+/** Tune Setup's source `source` (configIndex) by what its systems decode, while recording, and keep the best (saved); progress in `tune`. */
+export function tuneGain(source: number): void {
+  flushConfig();
+  transport.send({ type: "tuneGain", source, apply: true });
+}
+/** Stop tuning: the radio goes back as it was. */
+export function tuneStop(): void {
+  transport.send({ type: "tuneStop" });
 }
 export function surveyListen(freqHz: number): void {
   transport.send({ type: "surveyListen", freqHz });
@@ -1724,7 +2134,9 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
     // (In the config's own terms.)
     const band: Partial<Site> = b ?? {};
     const fields: Partial<Site> = { controlChannelsHz: sug.controlChannels, expect, voiceChannelsHz: sug.voiceChannels, enabled: true, ...band };
+    // (Only a system of the kind found takes it: the survey offers no other, and one that changed since gets a new system.)
     let sys = target === "new" ? undefined : c.systems[target.system];
+    if (sys?.type !== type) sys = undefined;
     let site: Site;
     if (!sys || target === "new") {
       sys = newSystem(c, { shortName: shortNameFor(c, expect, type === "smartnet"), type, ...fields });
@@ -1733,7 +2145,6 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
       withLicenses(sys, site, true);
     } else if (target.site !== "new" && sys.sites[target.site]) {
       // Replaced: its name and modulation stay.
-      sys.type = type;
       site = normalizeSite({ ...sys.sites[target.site], ...fields }, sys);
       sys.sites[target.site] = site;
       withLicenses(sys, site, false);
@@ -1859,14 +2270,19 @@ export function start(): void {
 }
 
 /** Stop recording and end the desktop app (the web build has nothing to quit). */
-export function quitApp(): void {
-  if (isRecording(state.phase) && !confirm("Recording is running. Quit anyway? Calls in progress are saved.")) return;
+export async function quitApp(): Promise<void> {
+  if (isRecording(state.phase) && !(await confirmed({ title: "Recording is running. Quit anyway?", question: "Calls in progress are saved.", action: "Quit" }))) return;
   flushConfig();
   transport.send({ type: "quit" });
 }
 
 export function stop(): void {
   transport.send({ type: "stop" });
+}
+
+/** Release the run's radio `source` while recording (closed, to swap or look at it; the others record on), or resume it. Not saved. */
+export function releaseRadio(source: number, release: boolean): void {
+  transport.send({ type: release ? "releaseRadio" : "resumeRadio", source });
 }
 
 // ── live audio ───────────────────────────────────────────────────────────────

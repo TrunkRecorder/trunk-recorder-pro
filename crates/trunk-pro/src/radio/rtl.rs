@@ -1,4 +1,5 @@
-//! RTL-SDR over USB (rtlsdr-nusb: pure Rust, no libusb/librtlsdr).
+//! RTL-SDR over USB (rtlsdr-nusb: pure Rust, no libusb/librtlsdr), or on another machine through its
+//! `rtl_tcp` server ([`super::rtltcp`]): one radio, set up the same either way.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,12 +9,14 @@ use std::time::{Duration, Instant};
 use rtlsdr_nusb::{Device, GainConfig, MaybeFuture, RawIq, RxBuffers, RxStream};
 
 use super::Deadline;
-use crate::sdr::{Applied, Control, Gain, Radio, Regained, Retuned, Sink, StreamCheck, Tunable, Wire};
+use crate::sdr::{Applied, Control, Gain, Radio, Regained, Retuned, Silence, Sink, StreamCheck, Tunable, Wire};
 
 #[derive(Clone, Debug)]
 pub struct RtlConfig {
     /// Serial number ("" = first dongle).
     pub serial: String,
+    /// Its `rtl_tcp` server, `host:port` ([`trunk_app::config::Source::server`]); none: on USB.
+    pub server: Option<String>,
     pub center_hz: u64,
     pub rate_hz: u32,
     /// None = tuner AGC.
@@ -23,11 +26,16 @@ pub struct RtlConfig {
     pub buf_len: u32,
     /// USB transfers in flight, 0 = enough for about 2 MiB.
     pub buffers: u32,
+    /// Power for an LNA on the antenna cable.
+    pub bias_tee: bool,
 }
 
 /// About this much is kept in flight when only the transfer size is set:
 /// what the driver's 128 × 16 KiB default holds, about 440 ms at 2.4 MS/s.
 const RTL_IN_FLIGHT: usize = 2 << 20;
+
+/// A dongle that has sent no samples for this long has stopped ([`Silence`]).
+const SILENT: Duration = Duration::from_secs(2);
 
 impl RtlConfig {
     /// The USB transfers to ask for: as set, else the driver's; a size alone
@@ -39,9 +47,14 @@ impl RtlConfig {
         RxBuffers { len, count }
     }
 
-    fn name(&self) -> String {
-        format!("RTL-SDR {}", if self.serial.is_empty() { "(first)" } else { &self.serial })
+    pub(super) fn name(&self) -> String {
+        if let Some(server) = &self.server {
+            format!("rtl_tcp {server}")
+        } else {
+            format!("RTL-SDR {}", if self.serial.is_empty() { "(first)" } else { &self.serial })
+        }
     }
+
 }
 
 /// Opening a dongle whose tuner rtlsdr-nusb doesn't drive (only R820T / R828D / E4000).
@@ -114,14 +127,18 @@ impl Radio for RtlConfig {
         match g {
             Gain::Agc => self.gain_db = None,
             Gain::Db(db) => self.gain_db = Some(db),
-            Gain::Stages(_) | Gain::Preset(..) => {}
+            Gain::Stages(_) | Gain::Preset(..) | Gain::Step(_) | Gain::Soapy(_) => {}
         }
     }
     fn gain(&self) -> Option<Gain> {
         Some(self.gain_db.map_or(Gain::Agc, Gain::Db))
     }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
-        stream_once(self, sink, stop, ctl)
+        if let Some(server) = &self.server {
+            super::rtltcp::stream_once(self, server, sink, stop, ctl)
+        } else {
+            stream_once(self, sink, stop, ctl)
+        }
     }
 }
 
@@ -158,7 +175,7 @@ impl Tunable for Rtl<'_> {
         let gain = match g {
             Gain::Agc => GainConfig::Auto,
             Gain::Db(db) => GainConfig::Manual(db),
-            Gain::Stages(_) | Gain::Preset(..) => return Ok(Regained::LEFT_ALONE),
+            Gain::Stages(_) | Gain::Preset(..) | Gain::Step(_) | Gain::Soapy(_) => return Ok(Regained::LEFT_ALONE),
         };
         let gap = self.halted(|dev| dev.set_gain(gain).wait().map_err(|e| format!("gain {g}: {e}")))?;
         Ok(Regained { gap, gain: Some(gain_set(self.dev)) })
@@ -192,7 +209,7 @@ pub(crate) fn take(check: &mut StreamCheck, sink: &mut Sink, raw: &[u8], dropped
 
 fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<&Control>) -> Result<(), String> {
     let mut b = Device::builder().raw_iq().frequency_hz(cfg.center_hz).sample_rate_hz(cfg.rate_hz).correction_ppm(cfg.ppm.round() as i32);
-    b = b.gain(cfg.gain_db.map_or(GainConfig::Auto, GainConfig::Manual));
+    b = b.gain(cfg.gain_db.map_or(GainConfig::Auto, GainConfig::Manual)).bias_tee(cfg.bias_tee);
     if !cfg.serial.is_empty() {
         b = b.serial(cfg.serial.clone());
     }
@@ -210,6 +227,7 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
         })?
     };
     let serial = dev.info().descriptor.serial.clone();
+    sink.opened(serial.clone().unwrap_or_default(), dev.info().descriptor.product.clone().unwrap_or_default());
     if let Some(s) = &serial {
         OPEN.lock().unwrap().insert(s.clone());
     }
@@ -218,6 +236,7 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
     let mut rx = dev.rx_stream_with(cfg.rx_buffers()).map_err(|e| format!("{name} USB transfers: {e}"))?;
     rx.start().wait().map_err(|e| format!("{name}: {e}"))?;
     let mut check = StreamCheck::new(cfg.rate_hz as f64);
+    let mut silence = Silence::new(SILENT);
     let result = loop {
         if stop.load(Ordering::Relaxed) {
             break Ok(());
@@ -229,13 +248,20 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
                 Ok(_) => {}
             }
         }
-        match rx.next_block(Some(Duration::from_secs(2))).wait() {
-            Ok(Some(block)) => match take(&mut check, sink, block.raw_bytes(), block.dropped_samples(), Instant::now()) {
-                Err(e) => break Err(format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in")),
-                Ok(false) => break Ok(()),
-                Ok(true) => {}
-            },
-            Ok(None) => break Err(format!("{name}: no samples for 2 s")),
+        match rx.next_block(Some(SILENT)).wait() {
+            Ok(Some(block)) => {
+                silence.heard(Instant::now());
+                match take(&mut check, sink, block.raw_bytes(), block.dropped_samples(), Instant::now()) {
+                    Err(e) => break Err(format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in")),
+                    Ok(false) => break Ok(()),
+                    Ok(true) => {}
+                }
+            }
+            Ok(None) => {
+                if let Err(e) = silence.check(&name, Instant::now()) {
+                    break Err(e);
+                }
+            }
             Err(e) => break Err(format!("{name} USB: {e}")),
         }
     };

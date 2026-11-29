@@ -25,6 +25,72 @@ pub fn default_path(short_name: &str, base_name: &str, start_s: i64, utc_offset_
     format!("{short_name}/{y}/{m}/{d}/{base_name}")
 }
 
+/// The folder `format` puts a day's calls in, relative to the recordings
+/// folder, for a call of system `short_name` (and site `site`, "" for none)
+/// that started at `start_s`: the format's leading folders, while they're
+/// made only of text, `{short_name}`, `{site}` and dates. None when no folder
+/// of the format names the day, or one above the day names something else
+/// (a talkgroup, the hour): the day's calls then aren't in one folder.
+pub fn day_folder(format: &str, short_name: &str, site: &str, start_s: i64, utc_offset_s: i32) -> Option<String> {
+    let record = serde_json::json!({ "short_name": short_name, "site": site, "start_time": start_s });
+    let mut out = String::new();
+    // (Where the last date token naming the day ended, in `out`.)
+    let mut day_end = None;
+    let mut rest = format.trim();
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let close = rest[open..].find('}')?;
+        let t = &rest[open + 1..open + close];
+        let time = t.strip_prefix("time:").or_else(|| t.strip_prefix("ztime:"));
+        let kept = match time {
+            Some(f) => date_only(f),
+            None => matches!(t, "short_name" | "site"),
+        };
+        if !kept {
+            rest = "";
+            break;
+        }
+        out.push_str(&token(t, &record, 0, utc_offset_s));
+        if time.is_some_and(names_the_day) {
+            day_end = Some(out.len());
+        }
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    // (The folders only: what follows the last `/` names the file.)
+    let cut = out.rfind(['/', '\\'])?;
+    if day_end? > cut {
+        return None;
+    }
+    let path: Vec<&str> = out[..cut].split(['/', '\\']).map(str::trim).filter(|p| !p.is_empty() && *p != "." && *p != "..").collect();
+    (!path.is_empty()).then(|| path.join("/"))
+}
+
+/// Whether strftime format `f` gives a date and nothing finer.
+fn date_only(f: &str) -> bool {
+    if matches!(f, "iso" | "iso_ms") {
+        return false;
+    }
+    let mut chars = f.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            let mut n = chars.next();
+            if n == Some('-') {
+                n = chars.next();
+            }
+            if matches!(n, Some('H' | 'I' | 'p' | 'M' | 'S' | 'f' | 'T' | 's')) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Whether strftime format `f` names the day of the month or year.
+fn names_the_day(f: &str) -> bool {
+    ["%d", "%-d", "%e", "%-e", "%j", "%-j", "%F"].iter().any(|d| f.contains(d))
+}
+
 /// The path for a call (`record`: its JSON) by `format`, relative to the
 /// recordings folder and without an extension; `sys_num` is its system's
 /// number, `utc_offset_s` local time's offset at its start.
@@ -189,7 +255,7 @@ const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /// strftime's common specifiers, `%f` (milliseconds) and the `iso` / `iso_ms` presets.
-fn strftime(f: &str, ms: i64, utc_offset_s: i32, utc: bool) -> String {
+pub(crate) fn strftime(f: &str, ms: i64, utc_offset_s: i32, utc: bool) -> String {
     let z = if utc { "Z" } else { "" };
     match f {
         "iso" => return strftime("%Y-%m-%dT%H:%M:%S", ms, utc_offset_s, utc) + z,
@@ -308,6 +374,27 @@ mod tests {
         let f = "{short_name}/{time:%Y}/{time:%-m}/{time:%-d}/{talkgroup}-{epoch}_{freq}";
         assert_eq!(render(f, &c, 0, 0), format!("{}-call_7", default_path("x", "101-1709164800_851012500", 1709164800, 0)));
         assert_eq!(render("{time:%-H}{time:%-M}{time:%-S}{time:%-q}", &c, 0, 0), "000%-q-call_7");
+    }
+
+    #[test]
+    fn a_formats_day_folder() {
+        // 2026-11-28 13:10 in California (UTC-8).
+        let (t, pst) = (1_795_900_200, -8 * 3600);
+        let tg = "{talkgroup}-{talkgroup_alpha_tag}/{time:%H%M%S}";
+        assert_eq!(day_folder(&format!("redding/{{time:%Y}}/{{time:%m}}/{{time:%d}}/{tg}"), "Redding", "", t, pst).as_deref(), Some("redding/2026/11/28"));
+        assert_eq!(day_folder(&format!("cris/{{short_name}}/{{time:%Y}}/{{time:%m}}/{{time:%d}}/{tg}"), "CRIS", "", t, pst).as_deref(), Some("cris/CRIS/2026/11/28"));
+        assert_eq!(day_folder("{short_name}/{site}/{time:%Y/%-m/%-d}/{talkgroup}-{epoch}", "x", "north", t, pst).as_deref(), Some("x/north/2026/11/28"));
+        assert_eq!(day_folder("{short_name}/{ztime:%F}/{talkgroup}", "x", "", t, pst).as_deref(), Some("x/2026-11-28"), "UTC: 21:10 there, the same day");
+        // As the default layout gives it.
+        assert_eq!(
+            day_folder("{short_name}/{time:%Y}/{time:%-m}/{time:%-d}/{talkgroup}-{epoch}_{freq}", "x", "", t, pst).map(|d| format!("{d}/b")),
+            Some(default_path("x", "b", t, pst))
+        );
+        // No folder for the day, or something else above it: none.
+        assert_eq!(day_folder("{short_name}/{time:%Y}/{time:%m}/{talkgroup}", "x", "", t, pst), None, "a month folder");
+        assert_eq!(day_folder("{short_name}/{talkgroup}/{time:%F}/{epoch}", "x", "", t, pst), None, "talkgroups above the day");
+        assert_eq!(day_folder("{short_name}/{time:%F}-{talkgroup}", "x", "", t, pst), None, "the day in the file name");
+        assert_eq!(day_folder("{time:%F/%H}/{talkgroup}", "x", "", t, pst), None, "an hour folder");
     }
 
     #[test]

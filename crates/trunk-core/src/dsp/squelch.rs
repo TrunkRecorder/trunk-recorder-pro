@@ -26,7 +26,7 @@ use num_complex::Complex32;
 use super::fm::AUDIO_RATE;
 
 /// How the gate opens and closes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SquelchTiming {
     /// The carrier must hold this long before the gate opens, s (a
     /// neighbour keying up splatters for an instant).
@@ -186,6 +186,11 @@ impl Gate {
     fn back(&mut self, k: usize) -> &mut (f32, f32, f32) {
         let n = self.line.len();
         &mut self.line[(self.pos + n - k) % n]
+    }
+
+    /// How far behind the air its audio comes out, s: the line's length.
+    pub fn delay_s(&self) -> f64 {
+        self.line.len() as f64 / AUDIO_RATE
     }
 
     /// One 8 kHz sample (`raw`: the same before the demod's last filters),

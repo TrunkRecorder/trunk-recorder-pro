@@ -141,6 +141,41 @@ fn a_recording_sessions_messages() {
     check_all("FromRecorder", &msgs);
 }
 
+/// A system's log lines come on its own topic (`log:<shortName>`, its Radio system page's) with only its lines, and
+/// on `log` with every line (the recorder's own too): each only while something watches it.
+#[test]
+fn a_systems_log_lines_come_on_its_own_topic() {
+    let run = |topics: &[&str]| {
+        let mut s = Session::new(conventional_config(), &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        s.set_topics(trunk_app::stats::Topics::new(topics.iter().map(|t| t.to_string())));
+        let (mut out, mut logs) = (Vec::new(), Vec::new());
+        let mut take = |out: &mut Vec<Output>| {
+            for o in out.drain(..) {
+                if let Output::Topic { topic, msg: ToClient::Log { lines } } = o {
+                    logs.push((topic, lines));
+                }
+            }
+        };
+        air(2_400_000.0, 4.5, |iq, t| {
+            s.push_iq(0, iq, 0, 1.75e12 + t * 1000.0);
+            s.poll(1.75e12 + t * 1000.0, &mut out);
+            take(&mut out);
+        });
+        s.source_error(0, "a test error");
+        s.poll(1.75e12 + 5000.0, &mut out);
+        s.finish(&mut out);
+        take(&mut out);
+        logs
+    };
+    let own = run(&["log:conv"]);
+    assert!(own.iter().any(|(_, l)| !l.is_empty()), "its lines");
+    assert!(own.iter().all(|(t, l)| t == "log:conv" && l.iter().all(|l| l.system.as_deref() == Some("conv"))), "{own:?}");
+    let all = run(&["log"]);
+    assert!(all.iter().all(|(t, _)| t == "log"));
+    assert!(all.iter().flat_map(|(_, l)| l).any(|l| l.system.is_none() && l.text.contains("a test error")), "the recorder's own line too");
+    assert!(run(&["log:other"]).is_empty(), "another system's page: none of these");
+}
+
 /// An RTL-SDR hands over 131,072 samples at a time (55 ms at 2.4 MS/s), each
 /// a few ms late: the rate shown for it holds steady, not a chunk more or less
 /// a window; and falls when it goes quiet.
@@ -443,11 +478,16 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         phase: Mutex::new(crate::runtime::PhaseInfo::default()),
         run: Mutex::new(None),
         recent: Mutex::new(Default::default()),
+        dropped: Mutex::new(Default::default()),
         db,
         quit: tokio::sync::Notify::new(),
+        interfaces_due: tokio::sync::Notify::new(),
         survey_last: Mutex::new(None),
+        tune: Default::default(),
+        products: Default::default(),
         plugins: crate::plugins::manage::Plugins::new(hub.clone(), shared.clone()),
         bind: std::net::Ipv4Addr::LOCALHOST.into(),
+        bind_flag: false,
         interfaces: crate::interfaces::Interfaces::new(None, 8080),
         shared,
         series: series.clone(),
@@ -457,16 +497,17 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
         spool: Mutex::new(None),
+        folders: Default::default(),
+        taps: Default::default(),
         clock: Default::default(),
         unlocked: Default::default(),
         iq: Default::default(),
+        // (Its state kept beside the config, as the recorder's is.)
+        sessions: crate::access::Sessions::fresh_in(dir),
+        passkeys: Default::default(),
+        cloudflare: Default::default(),
+        tls: Default::default(),
     });
-    // The stats thread makes its folder as it starts: wait for that, so a
-    // test that removes `dir` when done does not see it made again after.
-    let t = std::time::Instant::now();
-    while !dir.join("stats").exists() && t.elapsed() < std::time::Duration::from_secs(1) {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
     ctx
 }
 
@@ -522,6 +563,8 @@ fn the_servers_messages() {
             { "type": "rtlsdr", "serial": "", "centerHz": 0, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0, "autoTune": true },
             { "type": "usrp", "args": "", "centerHz": 0, "rateHz": 8000000, "gainDb": 30, "agc": false, "antenna": "RX2", "ppm": 0 },
             { "type": "airspy", "serial": "", "centerHz": 0, "rateHz": 10000000, "gainMode": "linearity", "gainStep": 12, "lnaStep": 0, "mixerStep": 0, "vgaStep": 0, "agc": false, "biasTee": false, "ppm": 0 },
+            { "type": "rtlsdr", "serial": "", "address": "raspberrypi.local", "centerHz": 0, "rateHz": 2400000, "gainDb": 30, "agc": false, "biasTee": false, "ppm": 0 },
+            { "type": "spyserver", "address": "192.168.1.20:5555", "centerHz": 0, "rateHz": 2500000, "iqFormat": "cs16", "gain": 14, "digitalGainDb": 12, "ppm": 0 },
             { "type": "soapy", "args": "driver=hackrf", "centerHz": 0, "rateHz": 8000000, "agc": false, "gainDb": null, "gains": { "LNA": 16 }, "antenna": "", "settings": "", "ppm": 0 },
             { "type": "file", "path": "x.cu8", "centerHz": 851000000, "rateHz": 2400000, "realtime": true, "format": "cu8" }
         ],
@@ -534,9 +577,13 @@ fn the_servers_messages() {
     .unwrap();
     cfg.sources.extend(more.sources);
     cfg.systems = more.systems;
+    cfg.assign_system_ids();
+    let p25 = cfg.id_of("p25").unwrap();
     cfg.server.allowed_origins = vec!["http://localhost:3000".into()];
     cfg.server.interfaces.insert("wall".into(), trunk_app::config::Interface { port: 8081, path: "ui/wall".into(), ..Default::default() });
     cfg.server.interfaces.insert("trunkamp".into(), trunk_app::config::Interface { port: 8082, access: trunk_app::config::ApiAccess::Control, ..Default::default() });
+    let secret = crate::access::add_user(&mut cfg.server.auth, "luke", trunk_app::config::ApiAccess::Control).unwrap();
+    cfg.server.auth.anonymous = Some(trunk_app::config::ApiAccess::Listen);
 
     let ctx = ctx(cfg.clone(), &dir);
     // Something in the registry and the history to ask about.
@@ -550,10 +597,10 @@ fn the_servers_messages() {
             sources: vec![trunk_core::trunk::CallSource { src: 7, ..Default::default() }, trunk_core::trunk::CallSource { src: 8, time_s: 2.0, ..Default::default() }],
             ..Default::default()
         };
-        r.call_start("p25", &c, now - 10);
-        r.call_end("p25", &c, now - 6);
-        r.message("p25", &trunk_core::trunk::Message { kind: trunk_core::trunk::MessageType::Affiliation, source: 7, talkgroup: 101, ..Default::default() }, now);
-        r.concluded("p25", &serde_json::from_value(json!({ "freq": 851_012_500u64, "snr": 18.5, "errorList": [{ "frames": 50, "error_count": 2, "bad_frames": 0 }] })).unwrap(), now);
+        r.call_start(p25, &c, now - 10);
+        r.call_end(p25, &c, now - 6);
+        r.message(p25, &trunk_core::trunk::Message { kind: trunk_core::trunk::MessageType::Affiliation, source: 7, talkgroup: 101, ..Default::default() }, now);
+        r.concluded(p25, &serde_json::from_value(json!({ "freq": 851_012_500u64, "snr": 18.5, "errorList": [{ "frames": 50, "error_count": 2, "bad_frames": 0 }] })).unwrap(), now);
     }
     ctx.series.lock().unwrap().insert(&trunk_app::stats::Rollup { t: now / 60 * 60, values: [("sys/p25/cc/good".to_string(), [30.0, 28.0, 33.0])].into() });
     ctx.event(trunk_app::stats::MonitorEvent::ControlLost { system: "p25".into(), site: Some("south".into()), freq_hz: Some(851_012_500) });
@@ -564,11 +611,14 @@ fn the_servers_messages() {
     let p = platform.sample(&mut agg, true);
     *ctx.host_last.lock().unwrap() = Some(crate::monitor::message(now as f64, &agg, p));
     let unit_names = trunk_core::trunk::read_unit_names("7,Engine 7\n").unit_names;
-    *ctx.names.lock().unwrap() = [("p25".to_string(), trunk_app::config::SystemNames { talkgroups: trunk_core::trunk::parse_rows("101,Fire Dispatch\n"), unit_names })].into();
+    *ctx.names.lock().unwrap() = [(p25, trunk_app::config::SystemNames { talkgroups: trunk_core::trunk::parse_rows("101,Fire Dispatch\n"), unit_names })].into();
+    // (The name book knows the systems as the server sets it from the config.)
+    ctx.shared.names.lock().unwrap().set_config(&cfg, &Default::default());
     // The greeting: hello last, after how things are now; less of it for listen access.
     let heard = |control| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let msgs = rt.block_on(crate::server::greeting(&ctx, control));
+        let access = if control { trunk_app::config::ApiAccess::Control } else { trunk_app::config::ApiAccess::Listen };
+        let msgs = rt.block_on(crate::server::greeting(&ctx, access, control.then(|| "luke".to_string())));
         msgs.iter().filter_map(|m| crate::server::text_for(&crate::runtime::Out::of(m), control)).map(|t| serde_json::from_str::<Value>(&t).unwrap()).collect::<Vec<Value>>()
     };
     let (greeting, listening) = (heard(true), heard(false));
@@ -588,8 +638,12 @@ fn the_servers_messages() {
     assert!(matches!(crate::runtime::Out::of(&host), crate::runtime::Out::Text(_)), "host is sent to some connections only");
     assert!(listening.iter().find(|m| m["type"] == "host").unwrap()["t"].is_number());
     assert!(greeting.last().unwrap()["configPath"].is_string() && listening.last().unwrap().get("configPath").is_none());
+    assert_eq!((&greeting.last().unwrap()["access"], &greeting.last().unwrap()["user"], &listening.last().unwrap()["access"]), (&json!("control"), &json!("luke"), &json!("listen")));
+    assert!(listening.last().unwrap().get("user").is_none());
     let config = |g: &[Value]| g.iter().find(|m| m["type"] == "config").unwrap()["config"].clone();
-    assert_eq!(config(&listening), crate::access::redact_config(config(&greeting)));
+    let sent = |c: Value| serde_json::to_value(crate::access::view::listen_config(&serde_json::from_value(c).unwrap())).unwrap();
+    assert_eq!(config(&listening), sent(config(&greeting)));
+    assert_ne!(config(&listening), config(&greeting), "and not the whole of it");
     let q = serde_json::from_value(json!({ "id": 1, "series": ["sys/p25/*"], "range": "1h" })).unwrap();
     let mut queries = vec![crate::server::stats_query(&ctx, &q).to_value()];
     assert!(queries[0]["series"]["sys/p25/cc/good"]["v"].is_array(), "{}", queries[0]);
@@ -608,7 +662,7 @@ fn the_servers_messages() {
     // The call store answers `callsQuery`: a call indexed, then asked for by talkgroup.
     let mut record = crate::db::row::tests::record(9179, now * 1000);
     record.short_name = "p25".into();
-    crate::runtime::index_call(&ctx, "p25/2026/10/26/9179-1", &record, true, true);
+    crate::runtime::index_call(&ctx, None, "p25/2026/10/26/9179-1", &record, true, true);
     ctx.db.flush().unwrap();
     let Ok(Command::CallsQuery { id, query }) = Command::parse(r#"{"type":"callsQuery","id":3,"talkgroup":9179}"#) else { panic!("callsQuery") };
     let calls = crate::runtime::calls_query(&ctx, id, &query).to_value();
@@ -617,9 +671,9 @@ fn the_servers_messages() {
     assert_eq!(queries[2]["rows"][0]["alphaTag"], "", "no talkgroup file for p25 here");
     assert_eq!(queries[4]["talkers"].as_array().map(Vec::len), Some(2));
     // Named from the name book the server keeps (talkgroup files and the config; aliases as saved).
-    let files = trunk_app::config::talkgroup_lists([("p25", trunk_core::trunk::parse_rows("Decimal,Hex,Alpha Tag,Mode,Description,Tag,Category\n101,65,FD Dispatch,D,Dispatch,Fire Dispatch,Fire\n"))]);
+    let files = trunk_app::config::talkgroup_lists([(p25, trunk_core::trunk::parse_rows("Decimal,Hex,Alpha Tag,Mode,Description,Tag,Category\n101,65,FD Dispatch,D,Dispatch,Fire Dispatch,Fire\n"))]);
     ctx.shared.names.lock().unwrap().set_config(&cfg, &files);
-    ctx.shared.names.lock().unwrap().set_units("p25", "7,Engine 7\n");
+    ctx.shared.names.lock().unwrap().set_units(p25, "7,Engine 7\n");
     let named = |q: Value| crate::server::radio_query(&ctx, &body(q)).to_value().to_string();
     assert!(named(json!({ "id": 10, "what": "talkgroups", "system": "p25", "hours": 24 })).contains("FD Dispatch"));
     assert!(named(json!({ "id": 11, "what": "units", "system": "p25" })).contains("Engine 7"));
@@ -630,7 +684,9 @@ fn the_servers_messages() {
         ToClient::ConfigSaved { version: 3, error: Some("changed elsewhere".into()) },
         crate::runtime::PhaseInfo { phase: trunk_app::protocol::Phase::Running, error: Some("x".into()), ended: false, restart_needed: true }.message(),
         crate::server::devices(),
-        ToClient::Radios { radios: crate::radio::radios_json(false) },
+        ToClient::Radios { radios: crate::radio::radios_json(false, &[], false) },
+        // Radios on the network: one that said what it is when opened, one not asked yet, one that can't be.
+        ToClient::Radios { radios: crate::radio::radios_json(false, &network_sources(), true) },
         ctx.plugins.list(&cfg),
         crate::plugins::manage::store_message(&crate::plugins::store::built_in()),
         ctx.interfaces.list(&cfg, &ctx.config_path),
@@ -642,6 +698,11 @@ fn the_servers_messages() {
         crate::server::tr_config(&dir.display().to_string()),
         crate::server::tr_config(&dir.join("nothing.json").display().to_string()),
         ToClient::Quit,
+        // A call lost: a write that failed (the platform's), and one no radio took (the session's own are made by a run above).
+        ToClient::CallDropped(trunk_app::protocol::DroppedCall::not_saved(&trunk_recorder_plugin::CallRecord { call_num: 178_192, short_name: "wmata".into(), talkgroup: 34992, freq: 496_612_500, start_time_ms: 1_795_809_540_000, call_length: 14.9, signal: Some(-61.2), noise: Some(-84.0), ..Default::default() }, trunk_core::trunk::NotSaved::WriteFailed, Some("Disk full: no space left on device".into()))),
+        ToClient::CallDropped(trunk_app::protocol::DroppedCall { call_num: 7, system: "dcfd".into(), site: Some("south".into()), talkgroup: 101, alpha_tag: "FD Disp".into(), freq_hz: 853_000_000, source: None, start_time: 1_795_809_540.0, length_s: 3.0, stage: trunk_app::protocol::DropStage::NotRecorded, why: "noRecorder", detail: None, signal: None, noise: None, voice_frames: None, bad_frames: None }),
+        ToClient::TokenCreated { id: 4, name: "luke".into(), secret: Some(secret), error: None },
+        ToClient::TokenCreated { id: 5, name: "luke".into(), secret: None, error: Some("There's a user named \"luke\" already.".into()) },
         ToClient::LicenseResult { id: 1, results: vec![json!({ "freqHz": 857_987_500, "historical": false, "licenses": [{ "callSign": "WPXT459", "licensee": "DISTRICT OF COLUMBIA", "serviceCode": "YE", "serviceDesc": null, "freqHz": 857_987_500, "emission": "8K10F1E", "distanceM": 1374, "bearingDeg": 115, "bearingCardinal": "ESE", "city": "WASHINGTON", "state": "DC", "status": "A", "locationKind": "fixed" }] })], error: None },
         ToClient::CallSignResult { id: 3, results: vec![json!({ "callSign": "KNJA391", "licensee": "DISTRICT OF COLUMBIA", "serviceCode": "YE", "serviceDesc": null, "status": "A", "city": "WASHINGTON", "state": "DC" })], error: None },
         ToClient::LicenseResult { id: 2, results: vec![], error: Some("Couldn't reach https://trunkrecorder.pro".into()) },
@@ -650,7 +711,7 @@ fn the_servers_messages() {
         ToClient::UnitNames { system: "dcfd".into(), unit_names: trunk_core::trunk::replace_rows(&[], trunk_core::trunk::read_unit_names("1234,Engine 12\n/^7(\\d{3})$/,Medic $1\n").unit_names, Some(&trunk_core::trunk::Origin { name: "units.csv".into(), at: 1_762_500_000, ..Default::default() })) },
         ToClient::UnitNameEdited { system: "dcfd".into(), unit: 1234, name: "Bus 14".into(), origin: trunk_core::trunk::Origin::edited(1_762_500_000) },
         // What the recorder itself logs (logging::to_browsers).
-        ToClient::Log { lines: vec![json!({ "timeS": 0, "time": 1_750_000_000.5, "level": "warning", "kind": "error", "text": "No RAM spool" })] },
+        ToClient::Log { lines: vec![trunk_app::protocol::LogLine { time: Some(1_750_000_000.5), level: Some("warning"), kind: "error".into(), text: "No RAM spool".into(), ..Default::default() }] },
     ];
     let msgs: Vec<Value> = greeting.into_iter().chain(msgs.iter().map(ToClient::to_value)).chain(queries).chain(ctx.shared.recent_events()).collect();
     let _ = std::fs::remove_dir_all(&dir);
@@ -681,7 +742,7 @@ fn messages_to_the_recorder() {
         json!({ "type": "listDir", "path": "" }),
         json!({ "type": "surveyStart", "source": 0, "bands": ["800"], "findGain": true }),
         json!({
-            "type": "surveyStart", "source": 0, "radio": { "type": "rtlsdr", "serial": "2", "centerHz": 0, "rateHz": 2_400_000, "gainDb": 30, "agc": false, "ppm": 0 }, "bands": ["uhf"], "findGain": false,
+            "type": "surveyStart", "source": 0, "radio": { "type": "rtlsdr", "serial": "2", "centerHz": 0, "rateHz": 2_400_000, "gainDb": 30, "agc": false, "biasTee": false, "ppm": 0 }, "bands": ["uhf"], "findGain": false,
             "lookFor": { "freqsHz": [], "sites": [{ "label": "1 Walker Tower", "freqsHz": [451_175_000], "expect": { "rfss": 1, "site": 1, "nac": 0x212 } }, { "label": "2", "freqsHz": [452_175_000], "expect": {}, "colorCode": 3 }], "type": "dmr", "listenS": 60 },
         }),
         json!({ "type": "profileSource", "source": 0, "centerHz": 460_000_000 }),
@@ -707,6 +768,7 @@ fn messages_to_the_recorder() {
         json!({ "type": "setUnitName", "system": "dcfd", "unit": 1234, "name": "Bus 14" }),
         json!({ "type": "setTalkgroup", "system": "dcfd", "talkgroup": 101, "edit": { "ignore": true } }),
         json!({ "type": "setTalkgroup", "system": "dcfd", "talkgroup": 102, "edit": { "alphaTag": "FIRE4A", "description": "", "tag": "Fire Tac", "category": "Fire" } }),
+        json!({ "type": "createToken", "id": 6, "name": "kiosk", "access": "listen" }),
     ];
     check_all("ToRecorder", &msgs);
     // And the recorder reads each as the docs give it.
@@ -750,4 +812,113 @@ fn a_key_container_is_unlocked_and_locked_from_the_interface() {
     moved.keys.get_mut("county").unwrap().file = "elsewhere.ekc".into();
     crate::unlock::config_changed(&c, &moved);
     assert!(c.unlocked.lock().unwrap().is_empty());
+}
+
+/// An interface listening with `voice` is sent the `voice` plugin topic's
+/// chunk as it is, in a message protocol.ts declares.
+#[test]
+fn live_voice_is_the_plugin_topics_chunk() {
+    use trunk_recorder_plugin::{Codec, FrameKind, HostMessage, VoiceFrame};
+    let frame = |codec: Codec, kind| VoiceFrame { codec, bits: (0..codec.bits()).map(|i| (i % 3 == 0) as u8).collect(), e0: 1, errs: 2, erased: false, kind, tone: None };
+    let audio = trunk_core::trunk::LiveAudio { call_id: 7, system: 0, talkgroup: 101, unit: 1234, samples: vec![0.0; 160], frames: vec![frame(Codec::Imbe, FrameKind::Voice), frame(Codec::Imbe, FrameKind::Repeat)], decrypted: false };
+    let chunk = trunk_app::session::voice_chunk(1, "dcfd", "E1", &audio).unwrap();
+    let msg = ToClient::Voice { chunk: chunk.clone() }.to_value();
+    check("FromRecorder", &msg).unwrap();
+    let mut plugin = serde_json::to_value(HostMessage::Voice(chunk)).unwrap();
+    plugin.as_object_mut().unwrap().remove("type");
+    assert_eq!(msg["chunk"], plugin);
+    assert_eq!(msg["chunk"]["frames"][1]["kind"], "repeat");
+    let tone = trunk_core::trunk::LiveAudio { frames: vec![VoiceFrame { tone: Some((5, 20)), ..frame(Codec::Ambe, FrameKind::Tone) }], ..audio.clone() };
+    check("FromRecorder", &ToClient::Voice { chunk: trunk_app::session::voice_chunk(1, "dcfd", "", &tone).unwrap() }.to_value()).unwrap();
+    assert!(trunk_app::session::voice_chunk(1, "dcfd", "", &trunk_core::trunk::LiveAudio { frames: vec![], ..audio }).is_none(), "analog: none");
+}
+
+/// Sources on the network for a list of radios: a SpyServer remembered as opened, an `rtl_tcp` nothing answers at.
+fn network_sources() -> Vec<trunk_app::config::Source> {
+    crate::radio::remember(&crate::radio::spyserver::key("spy.test"), crate::radio::Caps { model: "Airspy R2 / Mini".into(), rates: crate::radio::Rates::List(vec![2_500_000, 1_250_000]), gains: trunk_app::gain::Reported { steps: (0..=21).map(f64::from).collect(), ..Default::default() } });
+    let src = |kind: serde_json::Value| -> trunk_app::config::Source { serde_json::from_value(kind).unwrap() };
+    vec![
+        src(json!({ "type": "spyserver", "address": "spy.test", "centerHz": 0, "rateHz": 2500000 })),
+        src(json!({ "type": "rtlsdr", "address": "127.0.0.1:1", "centerHz": 0, "rateHz": 2400000 })),
+    ]
+}
+
+/// An interface subscribed to `unit` is sent the `unit` plugin topic's event
+/// as it is, in a message protocol.ts declares (with and without the fields
+/// that are left out when empty).
+#[test]
+fn a_unit_event_is_the_plugin_topics() {
+    use trunk_recorder_plugin::{HostMessage, UnitEvent};
+    let full = UnitEvent { system: 0, system_id: 3, short_name: "dcfd".into(), site: "north".into(), site_id: 7, kind: "affiliation".into(), unit: 1234, tag: "E1".into(), talkgroup: Some(101), alpha_tag: "Fire Dispatch".into(), emergency: false, time: 1.75e9 };
+    let bare = UnitEvent { site: String::new(), site_id: 0, kind: "registration".into(), tag: String::new(), talkgroup: None, alpha_tag: String::new(), ..full.clone() };
+    for e in [full, bare] {
+        let msg = ToClient::UnitEvent { event: e.clone() }.to_value();
+        check("FromRecorder", &msg).unwrap();
+        let mut plugin = serde_json::to_value(HostMessage::Unit(e)).unwrap();
+        plugin.as_object_mut().unwrap().remove("type");
+        assert_eq!(msg["event"], plugin);
+    }
+}
+
+/// Every series' running totals: a conventional channel's one transmission (0.5–2.5 s in,
+/// with its code) as its series count it, and as a plugin's node health report has it.
+#[test]
+fn totals_make_a_node_health_report() {
+    use trunk_recorder_plugin::health::{report, Recorder, Select};
+    let epoch = 1.75e12;
+    let mut s = Session::new(conventional_config(), &Default::default(), epoch, &|_| None, |_| 0).unwrap();
+    s.plugin_topics.totals = true;
+    let (mut out, mut health) = (Vec::new(), Vec::new());
+    let mut take = |out: &mut Vec<Output>| {
+        health.extend(out.drain(..).filter_map(|o| if let Output::Plugin(trunk_recorder_plugin::HostMessage::Totals(h)) = o { Some(h) } else { None }));
+    };
+    air(2_400_000.0, 4.5, |iq, t| {
+        s.push_iq(0, iq, 0, epoch + t * 1000.0);
+        s.poll(epoch + t * 1000.0, &mut out);
+        take(&mut out);
+    });
+    s.poll(epoch + 15_000.0, &mut out);
+    take(&mut out);
+    assert_eq!(health.len(), 2, "at once, then 10 s on");
+    let h = health.pop().unwrap();
+    assert_eq!(h.since * 1000.0, health[0].since * 1000.0);
+    assert!(h.sites.is_empty());
+    // The channel's own series: one transmission taken, and the time it was open.
+    let ch = &h.channels[0];
+    assert_eq!((ch.key.as_str(), ch.source), ("sys/conv/ch/155200000", 0));
+    let count = |k: &str| h.get(&format!("{}/{k}", ch.key)).map(|t| t.count());
+    assert_eq!((count("calls/started"), count("calls/recorded")), (Some(1), Some(1)));
+    let r = report(None, &h, &Select::system("conv"), json!({ "systemId": 1 }), Recorder::new("trunk-recorder-pro", "test"), 0).expect("its channel");
+    let c = &r.channels[0];
+    assert_eq!((c.hz, c.mode.as_str(), c.name.as_str()), (155_200_000, "fm", "Fire"));
+    assert_eq!((c.opens, c.calls, c.opened_by_other), (1, 1, Some(0)));
+    assert_eq!(c.access.as_deref(), Some("CTCSS 151.4"), "the code it records by");
+    assert!((1.0..=3.0).contains(&c.open_s), "open {} s", c.open_s);
+    assert!(c.heard_s >= 3.0, "heard {} s", c.heard_s);
+    let (signal, noise, snr) = (c.signal_db.unwrap(), c.noise_db.unwrap(), c.snr_db.unwrap());
+    assert!(signal > noise + 10.0 && snr > 10.0, "signal {signal} noise {noise} snr {snr}");
+    assert_eq!(r.radios.len(), 1);
+    assert_eq!((r.radios[0].kind.as_str(), r.radios[0].dropped_s), ("rtlsdr", 0.0));
+    assert!(c.voice.is_empty(), "analog: no frames");
+}
+
+/// The node health spec's example reports (docs/api/node-health/), each as a recorder of its kind
+/// sends it, read into the SDK's report types and written back: unchanged, so the types hold every
+/// field the spec has, and leave out what a recorder leaves out.
+#[test]
+fn node_health_examples_read_and_write_back_unchanged() {
+    let examples = [
+        ("p25-trunked.json", include_str!("../../../docs/api/node-health/p25-trunked.json")),
+        ("dmr-capacity-plus-two-receivers.json", include_str!("../../../docs/api/node-health/dmr-capacity-plus-two-receivers.json")),
+        ("conventional-relative-levels.json", include_str!("../../../docs/api/node-health/conventional-relative-levels.json")),
+    ];
+    let listed = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/api/node-health")).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "json")).count();
+    assert_eq!(listed, examples.len(), "every example is checked here");
+    let spec = include_str!("../../../docs/api/node-health.md");
+    for (name, text) in examples {
+        assert!(spec.contains(&format!("(node-health/{name})")), "{name} is listed in the spec");
+        let sent: Value = serde_json::from_str(text).unwrap();
+        let report: trunk_recorder_plugin::health::Report = serde_json::from_value(sent.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(serde_json::to_value(&report).unwrap(), sent, "{name} comes back as it was");
+    }
 }
