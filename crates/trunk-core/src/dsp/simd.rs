@@ -66,6 +66,21 @@ pub fn avx2() -> bool {
     return false;
 }
 
+/// The path [`avx2`] takes and why, for the log at startup: "AVX2 + FMA", or
+/// "portable (…)" with the reason. (Makes the first look if none was made yet.)
+pub fn describe() -> &'static str {
+    #[cfg(target_arch = "x86_64")]
+    return if avx2() {
+        "AVX2 + FMA"
+    } else if std::env::var_os("TRUNK_PRO_SIMD").is_some_and(|v| v == "portable") {
+        "portable (TRUNK_PRO_SIMD=portable)"
+    } else {
+        "portable (this CPU has no AVX2 or no FMA)"
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    return "portable (not x86-64)";
+}
+
 /// The first look: the CPU's features and the environment.
 #[cfg(target_arch = "x86_64")]
 #[cold]

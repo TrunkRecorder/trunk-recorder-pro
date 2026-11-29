@@ -415,6 +415,7 @@ fn devices(a: &Args) {
 /// [`Session`] over file sources, with the config one of our captures was
 /// made with, or one made from the flags — the calls written to `--out`.
 fn replay(a: &Args) {
+    eprintln!("DSP code: {}", trunk_core::dsp::simd::describe());
     // Sources: --source file,center,rate (repeatable) or one positional capture.
     let mut files = Vec::new();
     let mut sources = Vec::new();
@@ -1198,6 +1199,7 @@ fn serve(a: &Args) {
         let l = &c.log;
         log::info!("Trunk Recorder Pro {} — open {url}", env!("CARGO_PKG_VERSION"));
         log::info!("Using Config file: {}", config_path.display());
+        log::info!("DSP code: {}", trunk_core::dsp::simd::describe());
         log::info!("Capture Directory: {}", c.recording.capture_dir);
         // (Checked here, so why it can't take calls is said next to where it is; the monitor checks it again as it runs.)
         ctx.folders.recordings.set_path(Path::new(&c.recording.capture_dir));

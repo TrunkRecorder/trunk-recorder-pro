@@ -687,7 +687,7 @@ systemctl --user restart trunk-pro    # or however the recorder runs
 | `TRUNK_PRO_UHD` | The UHD library file to load for USRPs, instead of searching for it |
 | `TRUNK_PRO_BLADERF` | The libbladeRF library file to load, instead of searching |
 | `TRUNK_PRO_SOAPY` | The SoapySDR library file to load, instead of searching |
-| `TRUNK_PRO_SIMD` | `portable`: on an Intel/AMD CPU with AVX2, use the portable signal processing anyway (meant to give the same results; for comparing, and in case of trouble) |
+| `TRUNK_PRO_SIMD` | `portable`: on an Intel/AMD CPU with AVX2, use the portable signal processing anyway (meant to give the same results; for comparing, and in case of trouble). The log says which is used at startup: `DSP code: AVX2 + FMA` or `DSP code: portable (…)` |
 | `TRP_CORPUS_CACHE` | Where [`tool corpus`](developer/tools.md#tool-corpus) keeps its files, when `--cache` isn't given |
 | `NO_COLOR` | When set (and `log.color` is empty), the log isn't coloured |
 | `XDG_CONFIG_HOME` | Linux: where the default config folder goes (`$XDG_CONFIG_HOME/trunk-pro`) |
