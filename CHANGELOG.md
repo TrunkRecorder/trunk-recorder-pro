@@ -28,6 +28,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   store. Now it looks in the folders the format makes for a day (for each site when it names `{site}`). A format
   that puts talkgroups or the hour above the day has no one folder for it: those calls are still indexed as they're
   recorded, but not looked for at a start.
+- **P25 voice: a little more link control and encryption sync from weak signals.** The soft Reed–Solomon decoder
+  now keeps two parity symbols spare on a try with erasures, not four (HDU stays at six): about 1.4 % more LCs and
+  ESs decoded from 3 to 10 dB, for about one more wrong one per 34 gained.
 
 ## [0.5.3] — 2026-11-28
 
