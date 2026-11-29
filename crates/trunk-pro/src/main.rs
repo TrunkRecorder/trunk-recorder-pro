@@ -1060,7 +1060,7 @@ fn serve(a: &Args) {
         None => cfg.server.port,
     };
     let bind = a.get("bind").unwrap_or(&cfg.server.bind);
-    let addr: std::net::SocketAddr = format!("{bind}:{port}").parse().unwrap_or_else(|e| fatal(&format!("bind address: {e}")));
+    let addr = bind_addr(bind, port).unwrap_or_else(|e| fatal(&format!("bind address: {e}")));
     // (localhost for the loopback address too: browsers allow passkeys there, on no IP address.)
     let host = cfg.server.url_host(&addr.ip().to_string());
     let url = format!("{}://{host}:{}", cfg.server.scheme(), addr.port());
@@ -1233,6 +1233,11 @@ fn serve(a: &Args) {
     log::info!("Cleaning up & Exiting...");
 }
 
+/// The address to listen on: `bind` (`--bind`, else `server.bind`; [`Server::bind_ip`]) at `port`.
+fn bind_addr(bind: &str, port: u16) -> Result<std::net::SocketAddr, String> {
+    trunk_app::config::Server::bind_ip(bind).map(|ip| std::net::SocketAddr::new(ip, port)).ok_or_else(|| format!("{bind:?} isn't an IP address (127.0.0.1, 0.0.0.0, ::)"))
+}
+
 /// Is trunk-pro what answers on this port?
 fn already_running(port: u16) -> bool {
     use std::io::{Read, Write};
@@ -1264,4 +1269,21 @@ fn lcn_table(a: &Args) -> std::collections::BTreeMap<u32, u64> {
         .split(',')
         .filter_map(|e| e.split_once('=').and_then(|(l, h)| Some((l.trim().parse().ok()?, h.trim().parse::<f64>().ok()? as u64))))
         .collect()
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::bind_addr;
+
+    /// An IPv6 address with or without its brackets; IPv4 as before. Nothing else (a host name, a
+    /// port written in, a link-local zone the interfaces' ports couldn't keep).
+    #[test]
+    fn an_ipv6_address_with_or_without_brackets() {
+        for (bind, want) in [("127.0.0.1", "127.0.0.1:8080"), ("0.0.0.0", "0.0.0.0:8080"), ("::", "[::]:8080"), ("[::]", "[::]:8080"), (" :: ", "[::]:8080"), ("::1", "[::1]:8080"), ("[::1]", "[::1]:8080"), ("fd00::5", "[fd00::5]:8080")] {
+            assert_eq!(bind_addr(bind, 8080).map(|a| a.to_string()), Ok(want.to_string()), "{bind}");
+        }
+        for bind in ["", "localhost", "0.0.0.0:80", "[127.0.0.1]", "[::1", "::1]", "[::]:80", "fe80::1%2", "[fe80::1%2]"] {
+            assert!(bind_addr(bind, 8080).is_err(), "{bind}");
+        }
+    }
 }
