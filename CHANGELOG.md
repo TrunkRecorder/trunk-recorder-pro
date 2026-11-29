@@ -5,6 +5,22 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Auto squelch, and hiss isn't saved.** A conventional channel opened on noise recorded hiss (a squelch opened by
+  the band, or by a carrier too far off to hear), and two transmitters on one frequency a whistle: near DCA, 11 of
+  14 airband calls at the default squelch, and raising it barely helped, since what opens an AM channel (its
+  carrier's line) and a call's SNR don't line up. Now:
+  - Each analog call is judged as it ends: speech moves its level (10 dB and more; 5 dB and more even weak under
+    hiss), hiss and a whistle hold one. One that held a steady sound isn't saved (`noise` among the calls not
+    saved, and in `callDropped`), unless **Hiss and whistles** (`keepNoiseCalls`) is on or the system is **Data
+    only**. Tones the recorder names (a two-tone page, MDC, DTMF) count as content, and so does one long tone on FM
+    (an alert); on AM it's a whistle.
+  - Each conventional channel, analog or digital, learns its squelch (`autoSquelch`, on by default): from how
+    strong each opening came in and whether it carried speech (digital: decoded anything), it sits where it would
+    let in the fewest empty openings for the fewest real ones lost, a real one lost counting five times. It waits
+    for 3 real openings, weighs the last hour, never goes under the system's **Squelch, dB** nor 30 dB over it,
+    and now and then (at most every 30 s) lets one under it in to check, so aircraft far and near, or a quiet
+    night, bring it back down. The **Decode** page shows each channel's squelch, **auto** when learned; **Auto
+    squelch** in a system's panel turns it off.
 - **Fixed: calls recorded while the recorder was off are found again with a file name format.** Each start looks
   through the last two days' folders for calls recorded while it was off (a restart, an update), but it looked in
   the default layout's `<shortName>/<year>/<month>/<day>` only. With a `filenameFormat` (the config's or a

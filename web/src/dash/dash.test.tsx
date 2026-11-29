@@ -223,10 +223,14 @@ test("Decode: a conventional system's page has its calls, and each channel's mod
   const snap = (freqHz: number, mode: Channel["mode"], names: string[]) => ({
     system: "town", site: null, freqHz, source: 0, kind: "conventional" as const, powerDb: -60, noiseDb: -80, snrDb: 20, offsetHz: null, quality: null, phaseErrDeg: null, calls: 0, mode, names,
   });
-  transport.onMessage({ type: "decodeDetail", system: "town", channels: [snap(155_200_000, "p25", ["Town PD"]), snap(155_400_000, "fm", ["Town PW"])], sites: [], patches: [] });
+  transport.onMessage({ type: "decodeDetail", system: "town", channels: [{ ...snap(155_200_000, "p25", ["Town PD"]), squelchDb: 8, squelchAuto: false }, { ...snap(155_400_000, "fm", ["Town PW"]), squelchDb: 21.4, squelchAuto: true }], sites: [], patches: [] });
   const page = text(renderToString(<DecodePage />));
   assert.match(page, /Calls 7 Active 1/);
   assert.ok(page.includes("P25 · Town PD") && page.includes("FM · Town PW"), page);
+  // Each channel's squelch: as set, or learned (auto).
+  assert.match(page, /Squelch/);
+  assert.match(page, /P25 · Town PD 20 dB 8 dB/);
+  assert.match(page, /FM · Town PW 20 dB 21 dB auto/);
 });
 
 test("Radio: a system's page has its calls on the air now, saying the site and the others carrying it, and its log; not another's", () => {

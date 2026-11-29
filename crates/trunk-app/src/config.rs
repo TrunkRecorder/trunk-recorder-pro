@@ -1443,6 +1443,11 @@ pub struct Conventional {
     pub enabled: bool,
     /// Open threshold for every channel, dB above the measured noise floor.
     pub squelch_db: f64,
+    /// Each channel learns its open threshold from what its openings carry: over the hiss and whistles
+    /// (analog) or undecodable carriers (digital) it opens on, under the traffic it hears
+    /// ([`trunk_core::trunk::auto_squelch`]); `squelch_db` the lowest it goes. Off: `squelch_db` as it is.
+    #[serde(default = "yes")]
+    pub auto_squelch: bool,
     /// How its analog channels are demodulated; what's left out is the default.
     #[serde(skip_serializing_if = "Demod::is_empty")]
     pub demod: Demod,
@@ -1509,6 +1514,7 @@ impl Default for Conventional {
             fcc: BTreeMap::new(),
             enabled: true,
             squelch_db: ConvConfig::default().squelch_db,
+            auto_squelch: true,
             demod: Demod::default(),
             channel_file: String::new(),
             channels: vec![],
@@ -1771,6 +1777,7 @@ impl Channel {
                 ignore: false,
             }),
             squelch_db: self.squelch_db,
+            auto_squelch: true,
             tune_ref: self.auto_tune,
             access: self.parsed_access().ok().flatten(),
             system: 0,
@@ -1869,6 +1876,9 @@ recording! {
             pub record_unit_to_unit: bool,
             /// Keep calls with no audio (encrypted, nothing decoded).
             pub keep_silent_calls: bool,
+            /// Keep an analog conventional call that held one steady sound throughout (hiss, a
+            /// whistle), not speech ([`trunk_core::dsp::content`]). Off, it isn't saved (`noise`).
+            pub keep_noise_calls: bool,
             /// Drop calls with less audio than this, s; 0 = keep all (Trunk
             /// Recorder's minDuration).
             pub min_call_s: f64,
@@ -2038,6 +2048,7 @@ impl Default for Recording {
             record_encrypted: false,
             record_unit_to_unit: true,
             keep_silent_calls: false,
+            keep_noise_calls: false,
             min_call_s: 0.0,
             max_call_s: 0.0,
             min_transmission_s: 0.0,
@@ -2075,6 +2086,8 @@ impl Recording {
             normalize: self.normalize_audio,
             digital_gain_db: self.digital_level_db.clamp(-40.0, 40.0) as f32,
             analog_gain_db: self.analog_level_db.clamp(-40.0, 40.0) as f32,
+            // (A data channel's calls are kept for what's decoded from them: a data burst is steady too.)
+            drop_noise: !self.keep_noise_calls && !self.data_only,
         }
     }
 
@@ -3218,6 +3231,7 @@ impl Config {
                 let mut e = c.engine_channel(tg);
                 e.system = first + k;
                 e.squelch_db = Some(e.squelch_db.unwrap_or(v.squelch_db));
+                e.auto_squelch = v.auto_squelch;
                 e.analog = v.demod.tuning(c);
                 e.pins = self.pins(&c.receive_on);
                 out.push(e);
@@ -4367,6 +4381,29 @@ mod tests {
         assert!(book.tg(town_id, 7).is_none());
     }
 
+    /// `autoSquelch` (on unless a system turns it off) reaches its channels; `keepNoiseCalls` keeps
+    /// steady analog calls, and a Data only system never drops them (a data burst is steady too).
+    #[test]
+    fn auto_squelch_and_noise_calls() {
+        let c: Config = serde_json::from_str(
+            r#"{
+                "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 0, "rateHz": 2400000, "agc": true, "ppm": 0 }],
+                "recording": { "keepNoiseCalls": true },
+                "conventional": [
+                    { "shortName": "air", "channels": [{ "freqHz": 154430000, "mode": "am" }] },
+                    { "shortName": "fixed", "autoSquelch": false, "recording": { "keepNoiseCalls": false }, "channels": [{ "freqHz": 154100000, "mode": "fm" }] },
+                    { "shortName": "acars", "recording": { "keepNoiseCalls": false, "dataOnly": true }, "channels": [{ "freqHz": 154200000, "mode": "am" }] }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let e = c.engine_config(0.0, &Default::default());
+        assert_eq!(e.conventional.iter().map(|x| x.auto_squelch).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(e.systems.iter().map(|x| (x.short_name.as_str(), x.save.drop_noise)).collect::<Vec<_>>(), [("air", false), ("fixed", true), ("acars", false)]);
+        let saved = serde_json::to_value(&c).unwrap();
+        assert_eq!((saved["conventional"][0]["autoSquelch"].as_bool(), saved["conventional"][1]["autoSquelch"].as_bool()), (Some(true), Some(false)));
+    }
+
     #[test]
     fn several_conventional_systems() {
         let mut c: Config = serde_json::from_str(
@@ -4384,6 +4421,9 @@ mod tests {
         let e = c.engine_config(0.0, &Default::default());
         assert_eq!(e.conventional.iter().map(|x| (x.system, x.squelch_db)).collect::<Vec<_>>(), [(0, Some(10.0)), (1, Some(14.0))]);
         assert_eq!(e.systems.iter().map(|x| (x.short_name.as_str(), x.save.min_call_s)).collect::<Vec<_>>(), [("fire", 0.0), ("police", 2.0)], "the one switched off isn't numbered");
+        // Each channel learns its squelch unless its system says not; steady analog calls aren't kept.
+        assert_eq!(e.conventional.iter().map(|x| x.auto_squelch).collect::<Vec<_>>(), [true, true]);
+        assert!(e.systems.iter().all(|x| x.save.drop_noise));
         assert_eq!(c.short_name_of(1), Some("police"));
         assert_eq!(c.recordings()[1].min_call_s, 2.0);
         assert_eq!(c.call_systems().iter().map(|s| (s.index, s.short_name)).collect::<Vec<_>>(), [(0, "fire"), (1, "police")]);

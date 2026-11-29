@@ -362,7 +362,7 @@ export function enabledChannels(c: Config): Channel[] {
 /** A conventional system with its defaults filled in. */
 export function normalizeConventional(x: Partial<Conventional>): Conventional {
   const { fcc: _, ...rest } = x;
-  return { shortName: "conv", enabled: true, squelchDb: 8, ...rest, ...fccMap(x.fcc), channels: Array.isArray(x.channels) ? x.channels : [] };
+  return { shortName: "conv", enabled: true, squelchDb: 8, autoSquelch: true, ...rest, ...fccMap(x.fcc), channels: Array.isArray(x.channels) ? x.channels : [] };
 }
 
 /** A new conventional system (not yet in the config), named uniquely: conv, conv2… */

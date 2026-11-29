@@ -1357,6 +1357,13 @@
             "type": "string"
           },
           "description": "A conventional channel: its rows' names, each once."
+        },
+        "squelchDb": {
+          "type": "number",
+          "description": "A conventional channel: its open threshold now, dB over the noise floor, and whether it's learned (`autoSquelch`)."
+        },
+        "squelchAuto": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1788,6 +1795,10 @@
           "type": "number",
           "description": "Open threshold above the noise floor, dB (each channel may have its own)."
         },
+        "autoSquelch": {
+          "type": "boolean",
+          "description": "Each channel learns its open threshold from what its openings carry (hiss and whistles, undecodable carriers, or traffic), `squelchDb` the lowest it goes."
+        },
         "demod": {
           "$ref": "#/definitions/Demod"
         },
@@ -1842,6 +1853,7 @@
         "shortName",
         "enabled",
         "squelchDb",
+        "autoSquelch",
         "channels"
       ],
       "additionalProperties": false,
@@ -6272,7 +6284,8 @@
         "short",
         "encrypted",
         "writeFailed",
-        "noData"
+        "noData",
+        "noise"
       ],
       "description": "Why a recorded call wasn't kept (`notSaved/why/<key>`)."
     },
@@ -8198,6 +8211,10 @@
           "type": "boolean",
           "description": "Keep calls with no audio (encrypted, nothing decoded)."
         },
+        "keepNoiseCalls": {
+          "type": "boolean",
+          "description": "Keep an analog conventional call that held one steady sound throughout (hiss, a whistle), not speech; off, it isn't saved (`noise`)."
+        },
         "minCallS": {
           "type": "number",
           "description": "Drop calls with less audio than this, s; 0 = keep all (Trunk Recorder's minDuration)."
@@ -8325,6 +8342,7 @@
         "digitalLevelDb",
         "dropDuplicateCalls",
         "filenameFormat",
+        "keepNoiseCalls",
         "keepSilentCalls",
         "maxCallS",
         "maxRecorders",
@@ -8363,6 +8381,10 @@
         "keepSilentCalls": {
           "type": "boolean",
           "description": "Keep calls with no audio (encrypted, nothing decoded)."
+        },
+        "keepNoiseCalls": {
+          "type": "boolean",
+          "description": "Keep an analog conventional call that held one steady sound throughout (hiss, a whistle), not speech; off, it isn't saved (`noise`)."
         },
         "minCallS": {
           "type": "number",

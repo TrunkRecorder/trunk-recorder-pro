@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod bench;
+pub mod auto_squelch;
 pub mod calls;
 pub mod control;
 pub mod conventional;

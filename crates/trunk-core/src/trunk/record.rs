@@ -520,11 +520,15 @@ pub struct SaveRules {
     /// under the limiter (Trunk Recorder's digitalLevels / analogLevels).
     pub digital_gain_db: f32,
     pub analog_gain_db: f32,
+    /// Drop an analog conventional call that held one steady sound throughout (hiss, a whistle:
+    /// [`NotSaved::Noise`]). The app's config turns it on (`keepNoiseCalls` off), except where calls
+    /// are kept for what's decoded from them (`dataOnly`).
+    pub drop_noise: bool,
 }
 
 impl Default for SaveRules {
     fn default() -> Self {
-        SaveRules { keep_silent: false, min_call_s: 0.0, min_transmission_s: 0.0, normalize: true, digital_gain_db: 0.0, analog_gain_db: 0.0 }
+        SaveRules { keep_silent: false, min_call_s: 0.0, min_transmission_s: 0.0, normalize: true, digital_gain_db: 0.0, analog_gain_db: 0.0, drop_noise: false }
     }
 }
 
@@ -589,7 +593,7 @@ pub struct Unsaved {
     pub call: Call,
     /// Its call's id, as the world knows it (as a saved one's `call_num`).
     pub call_num: super::CallId,
-    /// Silent, short, or encrypted (never [`NotSaved::WriteFailed`] or [`NotSaved::NoData`]: the platform's).
+    /// Silent, short, encrypted or noise (never [`NotSaved::WriteFailed`] or [`NotSaved::NoData`]: the platform's).
     pub why: NotSaved,
     /// Seconds of audio, its voice frames and how many were bad: what was left once short and encrypted transmissions were.
     pub audio_s: f64,
@@ -610,12 +614,15 @@ pub fn save_call(mut h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     h.trim(rules.min_transmission_s);
     let freq_error_hz = h.rec.freq_error_hz();
     let Held { call, rec, on, .. } = h;
-    let Recorded { mut audio, frames, inband, reception, .. } = rec;
+    let Recorded { mut audio, frames, inband, reception, steady, .. } = rec;
     let short = (audio.len() as f64) < rules.min_call_s * mbe::SAMPLE_RATE as f64 && !audio.is_empty();
-    if (audio.is_empty() && !(rules.keep_silent || call.encrypted && cx.keep_encrypted)) || short {
+    let noise = rules.drop_noise && steady == Some(true);
+    if (audio.is_empty() && !(rules.keep_silent || call.encrypted && cx.keep_encrypted)) || short || noise {
         let bad_frames = frames.errors.intervals.iter().map(|i| i.bad_frames as u64).sum();
         let why = if short {
             NotSaved::Short
+        } else if noise {
+            NotSaved::Noise
         } else if call.encrypted {
             NotSaved::Encrypted
         } else {

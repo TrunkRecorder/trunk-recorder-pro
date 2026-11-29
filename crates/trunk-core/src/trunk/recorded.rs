@@ -21,6 +21,9 @@ pub struct Recorded {
     pub inband: InBand,
     /// How strong it came in.
     pub reception: Reception,
+    /// An analog conventional call, judged as it ended ([`crate::dsp::content`]): one steady sound
+    /// throughout, hiss or a whistle, with no signalling the in-band detector named. None: not judged.
+    pub steady: Option<bool>,
     /// How far off its channel the voice came in, Hz from the nominal
     /// frequency: the sum of the measurements and their number.
     freq_error: (f64, u32),
@@ -28,7 +31,7 @@ pub struct Recorded {
 
 impl Recorded {
     pub fn new(inband: InBandSpec) -> Self {
-        Recorded { audio: Vec::new(), frames: CallFrames::default(), tx: Transmissions::default(), inband: InBand::new(inband), reception: Reception::default(), freq_error: (0.0, 0) }
+        Recorded { audio: Vec::new(), frames: CallFrames::default(), tx: Transmissions::default(), inband: InBand::new(inband), reception: Reception::default(), steady: None, freq_error: (0.0, 0) }
     }
 
     /// Voice heard by air time `now_s`: `samples`, and (digital) the frames

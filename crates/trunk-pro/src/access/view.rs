@@ -64,7 +64,7 @@ fn system(s: System) -> System {
 }
 
 fn conventional(v: Conventional) -> Conventional {
-    let mut v = shown!(v, Conventional { id, short_name, name, fcc, enabled, squelch_db, demod, channels, signals, recording, unit_names }
+    let mut v = shown!(v, Conventional { id, short_name, name, fcc, enabled, squelch_db, auto_squelch, demod, channels, signals, recording, unit_names }
         withheld { channel_file, channel_file_status, plugins, plugin_delays, keys, other });
     v.channels = v.channels.into_iter().map(|x| shown!(x, Channel { freq_hz, mode, name, talkgroup, code, slot, match_talkgroup, description, tag, group, squelch_db, bandwidth_khz, enabled, receive_on, auto_tune, stereo })).collect();
     v.signals = v.signals.into_iter().map(signal).collect();
@@ -76,7 +76,7 @@ fn signal(d: SignalDef) -> SignalDef {
 }
 
 fn recording(r: Recording) -> Recording {
-    let mut r = shown!(r, Recording { call_timeout_s, conversation_mode, record_unknown, record_encrypted, record_unit_to_unit, keep_silent_calls, min_call_s, max_call_s, min_transmission_s, normalize_audio, digital_level_db, analog_level_db, archive_wav, archive_m4a, call_log, archive_files_on_failure, data_only, filename_format, preroll_s, max_recorders, taps, drop_duplicate_calls, vocoder, m4a, ram_spool }
+    let mut r = shown!(r, Recording { call_timeout_s, conversation_mode, record_unknown, record_encrypted, record_unit_to_unit, keep_silent_calls, keep_noise_calls, min_call_s, max_call_s, min_transmission_s, normalize_audio, digital_level_db, analog_level_db, archive_wav, archive_m4a, call_log, archive_files_on_failure, data_only, filename_format, preroll_s, max_recorders, taps, drop_duplicate_calls, vocoder, m4a, ram_spool }
         withheld { capture_dir, other });
     r.ram_spool = shown!(r.ram_spool, RamSpool { enabled, size_mb } withheld { dir });
     r
