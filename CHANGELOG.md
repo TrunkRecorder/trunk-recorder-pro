@@ -41,6 +41,31 @@ under `## [<version>]` when the tag `v<version>` is pushed).
     to one) took the bundle's other settings too: plugins' settings, sharing, keys, recording rules, radios, settings
     this version doesn't know. Now it takes the radio description only: name, type, licenses, directory link, and
     each site's channels and identity. The dialog links the bundle's source only when it's an `http(s)` address.
+- **Intel/AMD CPUs with AVX2 take AVX2 copies of a few hot loops, in the same download.** The Airspy's real-to-IQ
+  conversion, the channelizer's 8-bit (RTL-SDR) input, the CQPSK and C4FM receivers' filters and the HackRF's input
+  are also compiled for AVX2 and FMA, used on a CPU that has them (as rustfft already does for its FFTs). They're
+  meant to give the same results, bit for bit, and did in the tests and replays that compare the two. Measured CPU
+  time on a Ryzen 9 9950X: 18 % less for an Airspy's real-to-IQ conversion, 5–9 % less for replaying 8-bit P25
+  captures at 2.4 and 10 MS/s, and about 2 % less for six P25 channels from float I/Q at 10 MS/s. On an Airspy
+  recorder on an Intel Core i5-7260U it made no measurable difference to CPU use. Other CPUs run the portable code as
+  before; `TRUNK_PRO_SIMD=portable` chooses it on any CPU. See
+  [Environment variables](docs/command-line.md#environment-variables).
+- **Fixed: DMR Tier III grants and channel announcements are taken only when they check.** A grant with absolute
+  channel parameters and a C_BCAST channel announcement come as a multi-block message (MBC), whose last block was
+  taken on its BPTC alone: one the BPTC corrected wrongly could send a call to the wrong frequency or teach a wrong
+  channel, and a header could be paired with another message's block. Now the last block's CRC (ETSI TS 102 361-1
+  §7.4) must pass and none of the blocks may be lost (a keyed system, whose CRCs never check, is as before).
+- **Fixed: P25 Phase 2 protected MAC messages aren't read.** A voice channel's MAC PDU with its protected bit set
+  (its contents encrypted, TIA-102.BBAD-A §4.3) was read as if clear: one could start a transmission with a
+  made-up cipher, talker and talkgroup, or name talkers, aliases and positions nobody sent. Now its contents are
+  discarded, as a protected TSBK's already were; its clear header still counts (hangtime still ends a call).
+- **An Airspy's real-to-IQ conversion takes less CPU.** Its half-band filter went over each block of samples once
+  per tap, 20 times; it now sums a group of outputs at a time over all the taps, one pass over the samples. Each
+  output is the same arithmetic in the same order, so the IQ is the same, bit for bit (new tests check it against the
+  old loop). The group's size is per code path, the one that took the least CPU where measured: 64 outputs in the
+  AVX2 copy and on 64-bit ARM, 16 in x86-64's portable code (and elsewhere). The conversion's CPU time, against the
+  code before: 15 % less with AVX2 and 17 % less in the portable code on an AMD Ryzen 9 9950X, 26 % less on an Apple
+  M4 Max. Other radios don't use it.
 
 ## [0.5.3] — 2026-11-28
 

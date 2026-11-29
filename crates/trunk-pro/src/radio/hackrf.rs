@@ -118,8 +118,31 @@ use native::stream_once;
 /// ([`StreamCheck`]), sent on. Err once the stream is stuck; false once
 /// nobody takes them. (`tool perf hackrf` runs this on a capture.)
 pub(crate) fn take(check: &mut StreamCheck, sink: &mut Sink, bytes: &mut Vec<u8>, iq: &[sdr_core::Iq], dropped: u64, at: Instant) -> Result<bool, String> {
+    #[cfg(target_arch = "x86_64")]
+    if trunk_core::dsp::simd::avx2() {
+        // SAFETY: the CPU has AVX2 and FMA.
+        return unsafe { take_avx2(check, sink, bytes, iq, dropped, at) };
+    }
+    take_portable(check, sink, bytes, iq, dropped, at)
+}
+
+/// [`take`] compiled for AVX2 and FMA (`trunk_core::dsp::simd`).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn take_avx2(check: &mut StreamCheck, sink: &mut Sink, bytes: &mut Vec<u8>, iq: &[sdr_core::Iq], dropped: u64, at: Instant) -> Result<bool, String> {
+    take_portable(check, sink, bytes, iq, dropped, at)
+}
+
+#[inline(always)]
+fn take_portable(check: &mut StreamCheck, sink: &mut Sink, bytes: &mut Vec<u8>, iq: &[sdr_core::Iq], dropped: u64, at: Instant) -> Result<bool, String> {
+    // A plain loop over slices (rather than extend from flat_map), so it stays
+    // inline in both copies and vectorises.
     bytes.clear();
-    bytes.extend(iq.iter().flat_map(|s| [(s.i >> 8) as u8, (s.q >> 8) as u8]));
+    bytes.resize(2 * iq.len(), 0);
+    for (b, s) in bytes.chunks_exact_mut(2).zip(iq) {
+        b[0] = (s.i >> 8) as u8;
+        b[1] = (s.q >> 8) as u8;
+    }
     check.block(bytes, at)?;
     Ok(sink.bytes(Wire::Signed, bytes, dropped, at))
 }

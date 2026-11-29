@@ -288,6 +288,8 @@ doesn't collect them in time, they're lost. Causes, most likely first:
 - **Linux: "usbfs_memory_mb".** A USB transfer refused for lack of memory means the radios' transfers
   have used up Linux's USB memory (16 MB by default). The message gives the command to raise it.
 - **Something else on the computer** hogging it for a moment (a backup, a screen-sharing session).
+- **A radio on another machine** (SoapyRemote) can also lose samples on that machine, before they
+  reach this one: look at both. See [A radio on another machine](guides/soapyremote.md#dropped-samples).
 
 **Airspys** drop a buffer (6.5 ms at 10 MS/s) when the thread taking them runs more than ~50 ms
 late. The recorder takes the Airspy's raw samples and turns them into IQ on its own decoding
