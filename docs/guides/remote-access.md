@@ -77,8 +77,15 @@ can't drive the recorder behind your back:
   `Refused a page from <origin>: add it to server.allowedOrigins in the config to let it use the interface.`
 - While bound to `127.0.0.1`, a request that arrives under any name other than `localhost` (or a
   loopback address) is refused with `Refused a request for <host>: this server only answers to
-  localhost …`. This blocks DNS rebinding. The name in `server.hostname`, and the host of any
-  `server.allowedOrigins` entry, are answered too.
+  localhost …`. This blocks DNS rebinding. The name in `server.hostname`, the host of any
+  `server.allowedOrigins` entry, and the names **Reachable at** lists (Tailscale Serve's, a Cloudflare
+  Tunnel's, found once the recorder has asked them, just after it starts) are answered too.
+- While bound to every address (`0.0.0.0`, as the Docker image is), a request under a name of
+  another site's is refused the same way: answered are addresses, names with no dot, names in a
+  local network's domain (`.local`, `.home.arpa`, `.internal`, `.lan`, `.localdomain`) or a
+  tailnet's (`.ts.net`), the name in `server.hostname`, the hosts of `server.allowedOrigins`, and the
+  names **Reachable at** lists. Reached by another name in a public domain (`radio.example.com`)? Put
+  it in `server.hostname`.
 
 To allow a page, add its origin to **Pages served elsewhere** on the Interfaces page
 (`server.allowedOrigins`), one per line, as the browser sends it
@@ -303,8 +310,8 @@ answers from any of them, at home and away. Either of these puts the recorder on
   "server": { "bind": "127.0.0.1", "port": 8080, "hostname": "radiobox.tail1234.ts.net" }
   ```
 
-  Then open `https://radiobox.tail1234.ts.net` (the **Tailscale Serve** row). Without `hostname` the recorder refuses the
-  requests ("this server only answers to localhost"). [Passkeys](#passkeys) work at that name, and
+  Then open `https://radiobox.tail1234.ts.net` (the **Tailscale Serve** row). Without `hostname` the recorder answers that name too, once it has
+  asked Tailscale (just after it starts), but `hostname` is what [passkeys](#passkeys) work at, and
   Serve says who's asking, so the recorder can
   [take its word](#behind-a-proxy-that-signs-people-in) and nobody signs in twice.
 
