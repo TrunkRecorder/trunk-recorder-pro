@@ -112,9 +112,36 @@ function unitOf(s: ListenState, c: CallEntry): string {
 }
 
 /**
+ * Call `c`'s signals (the call JSON's `signals`, its system's), in the order heard: each by its name, else its id
+ * (and by its id once the system no longer has it).
+ */
+function signalsOf(config: Config | null, c: CallEntry): { id: string; name: string }[] {
+  const ids = c.record.signals ?? [];
+  if (!ids.length) return [];
+  const system = systemOf(c);
+  const defs = [...(config?.systems ?? []), ...(config?.conventional ?? [])].find((x) => x.shortName === system)?.signals ?? [];
+  return ids.map((id) => ({ id, name: defs.find((d) => d.id === id)?.name || id }));
+}
+
+/** A call's signals, as badges. */
+function SignalBadges({ config, c }: { config: Config | null; c: CallEntry }) {
+  const list = signalsOf(config, c);
+  if (!list.length) return null;
+  return (
+    <span>
+      {list.map((x) => (
+        <span key={x.id} className="badge signal" title={`${systemOf(c)}:${x.id}`}>
+          {x.name}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/**
  * Whether the calls list's filter `f` (trimmed, lower case) finds call `c`: by its talkgroup (number or name),
- * what was decoded from it, or a radio that talked on it, by ID as shown (units.ts unitIdMatches) or by name
- * (the name shown, or the talker alias heard).
+ * what was decoded from it, a radio that talked on it, by ID as shown (units.ts unitIdMatches) or by name
+ * (the name shown, or the talker alias heard), or a signal it carried (by name or id).
  */
 export function callMatches(s: Pick<AppState, "config" | "units" | "mdcUnits" | "unitNames">, c: CallEntry, f: string): boolean {
   const r = c.record;
@@ -126,7 +153,8 @@ export function callMatches(s: Pick<AppState, "config" | "units" | "mdcUnits" | 
     labelOf(c).toLowerCase().includes(f) ||
     (r.talkgroup_description ?? "").toLowerCase().includes(f) ||
     productsText(c).toLowerCase().includes(f) ||
-    (r.srcList ?? []).some((u) => u.src > 0 && radio(u))
+    (r.srcList ?? []).some((u) => u.src > 0 && radio(u)) ||
+    signalsOf(s.config, c).some((x) => x.name.toLowerCase().includes(f) || x.id.toLowerCase().includes(f))
   );
 }
 
@@ -157,6 +185,7 @@ function Display({ s }: { s: ListenState }) {
         <Led color={systemColor(s.config, system)} blink={l.paused} />
         <span className="scan-sys">{system}</span>
         {r.emergency ? <span className="badge bad">EMERG</span> : null}
+        <SignalBadges config={s.config} c={c} />
         <span className="spacer" />
         <span className="mono muted">{timeOf(r.start_time_ms)}</span>
         <button className="btn ghost small" onClick={() => void downloadCall(c.path, "wav")} title="Save this call's audio">
@@ -312,9 +341,12 @@ function NoAudio({ config }: { config: Config | null }) {
 function CallList({ s }: { s: ListenState }) {
   const l = useListen((x) => ({ calls: x.calls, sel: x.sel, queue: x.queue, playing: x.playing, loadingOlder: x.loadingOlder, moreOlder: x.moreOlder }));
   const [onlySelected, setOnlySelected] = useState(true);
+  const [onlySignals, setOnlySignals] = useState(false);
   const [filter, setFilter] = useState("");
   const multi = new Set(l.calls.map(systemOf)).size > 1;
   const queued = useMemo(() => new Set(l.queue.map((c) => c.path)), [l.queue]);
+  // (Signals only is there once a system has signals, and counts only then.)
+  const signals = [...(s.config?.systems ?? []), ...(s.config?.conventional ?? [])].some((x) => !!x.signals?.length);
   const rows = useMemo(() => {
     const f = filter.trim().toLowerCase();
     return l.calls.filter(
@@ -322,9 +354,10 @@ function CallList({ s }: { s: ListenState }) {
         // (A data call has no audio: listed for what was decoded from it.)
         (playable(c) || !!c.products?.length) &&
         (!onlySelected || selected(l.sel, c)) &&
+        (!onlySignals || !signals || !!c.record.signals?.length) &&
         (!f || callMatches(s, c, f)),
     );
-  }, [l.calls, l.sel, onlySelected, filter, s.config, s.units, s.mdcUnits, s.unitNames]);
+  }, [l.calls, l.sel, onlySelected, onlySignals, signals, filter, s.config, s.units, s.mdcUnits, s.unitNames]);
   const oldest = l.calls.at(-1)?.record.start_time_ms;
   return (
     <>
@@ -334,6 +367,12 @@ function CallList({ s }: { s: ListenState }) {
           <input type="checkbox" checked={onlySelected} onChange={(e) => setOnlySelected(e.target.checked)} />
           <span>Selected talkgroups only</span>
         </label>
+        {signals && (
+          <label className="toggle" title="Only the calls that carried one of a system's signals (a page, an alert tone)">
+            <input type="checkbox" checked={onlySignals} onChange={(e) => setOnlySignals(e.target.checked)} />
+            <span>Signals only</span>
+          </label>
+        )}
       </div>
       {rows.length === 0 ? (
         <p className="empty">{l.calls.length ? "No calls match." : "No recorded calls yet."}</p>
@@ -349,6 +388,7 @@ function CallList({ s }: { s: ListenState }) {
                   <span className="lc-tg">
                     <span className="lc-name">{labelOf(c)}</span>
                     {c.record.emergency ? <span className="badge bad">EMERG</span> : null}
+                    <SignalBadges config={s.config} c={c} />
                     <span className="muted small lc-sub">
                       {multi ? `${systemOf(c)} · ` : ""}
                       {unitOf(s, c) || `TG ${c.record.talkgroup}`}

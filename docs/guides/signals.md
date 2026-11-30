@@ -83,6 +83,8 @@ Digits and Morse text match exactly.
   lists the call's signals. See [Recordings](recordings.md#the-call-json).
 - **The log**: each pattern heard, and the signals it is, as an info line.
 - **The event feed** on the dashboard: each signal heard.
+- **Listen**: each call's signals by name, on its row and on the display; the calls' filter box
+  finds them, and **Signals only** lists just those calls. See [Listen](interface.md#calls).
 - **Plugins** subscribed to `tone_pattern` hear every pattern as soon as it's over, with the
   signals it is (if any). A plugin's [delays](../configuration/plugins.md#delays) hold it, as they
   do its calls; one heard in voice decrypted with your keys goes only to plugins allowed decrypted

@@ -141,6 +141,11 @@ talker alias) or by what was decoded from them; **Load older** to look further b
 own page on the dashboard (click it in a system's **Radios** table) lists every call it talked
 on, with **Play** and **Load older**.
 
+A call that carried one of its system's [signals](signals.md) (a page, an alert tone) shows each by
+name, on its row and on the display (hover one for its ID). The filter box also finds a call by a
+signal's name or ID, and **Signals only**, there once a system has signals, lists only the calls
+that carried one.
+
 ### Talkgroups
 
 What the feed plays: every system and talkgroup, from the talkgroup files and what's been heard.
