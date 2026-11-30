@@ -109,32 +109,38 @@ pub struct Kept {
     pub call: Call,
     clean_s: f64,
     heard: Span,
-    audio: bool,
+    stretches: Vec<Span>,
     talkers: Vec<u32>,
 }
 
 impl Kept {
     pub fn of(h: &Held) -> Kept {
-        Kept { call: h.call.clone(), clean_s: h.clean_s(), heard: h.heard(), audio: h.audio.is_some(), talkers: h.talkers() }
+        Kept { call: h.call.clone(), clean_s: h.clean_s(), heard: h.heard(), stretches: h.stretches.clone(), talkers: h.talkers() }
     }
 
     /// `h` is a duplicate of this: another site's copy of the same
-    /// talkgroup's same audio ([`Held::heard`], within [`AUDIO_SLACK_S`]),
-    /// the same talkers in it (those known on both, [`Held::talkers`]),
+    /// talkgroup's same audio, every stretch of it heard while this was
+    /// hearing audio too ([`Held::stretches`], within [`AUDIO_SLACK_S`]),
     /// decoded no better (but for [`PREFERRED_SHARE`], as [`pick`] has it).
-    /// A copy of what this missed (a transmission it didn't have, a talker it
-    /// didn't hear, a part it lost to a fade) isn't. How long each site's
-    /// control channel went on mentioning the channel afterwards, and whom
-    /// it named then, is no part of it; nor which call each was grouped in
-    /// (saved copies of other calls are weighed too: [`Recent`]).
+    /// A copy of what this missed (a transmission it didn't have, a part it
+    /// lost to a fade) isn't. Whom each site's control channel named is no
+    /// part of it: a talkgroup is one talker at a time, and a site that
+    /// hears poorly names the next talker's grant early (#231). Nor is how
+    /// long it went on mentioning the channel afterwards, nor which call
+    /// each was grouped in (saved copies of other calls are weighed too:
+    /// [`Recent`]). With no audio on one or the other: the same talkers (those
+    /// known on both, [`Held::talkers`]) granted within [`TWIN_WINDOW_S`].
     pub fn holds(&self, h: &Held) -> bool {
         let (a, b) = (&self.call, &h.call);
-        let slack = if self.audio && h.audio.is_some() { AUDIO_SLACK_S } else { TWIN_WINDOW_S };
-        let theirs = h.talkers();
+        let same = if self.stretches.is_empty() || h.stretches.is_empty() {
+            let theirs = h.talkers();
+            self.heard.holds_within(h.heard(), TWIN_WINDOW_S) && (self.talkers.is_empty() || theirs.iter().all(|t| self.talkers.contains(t)))
+        } else {
+            h.stretches.iter().all(|&s| self.stretches.iter().any(|k| k.holds_within(s, AUDIO_SLACK_S)))
+        };
         a.site != b.site
             && (a.system, a.talkgroup, a.unit_to_unit) == (b.system, b.talkgroup, b.unit_to_unit)
-            && self.heard.holds_within(h.heard(), slack)
-            && (self.talkers.is_empty() || theirs.iter().all(|t| self.talkers.contains(t)))
+            && same
             && self.clean_s >= h.clean_s() * PREFERRED_SHARE
     }
 }
@@ -170,13 +176,16 @@ pub struct Held {
     pub on: super::record::RecordedOn,
     /// When its audio was heard, from the first to the last (none: it has none).
     pub(crate) audio: Option<Span>,
+    /// When its audio was heard, each stretch ([`super::record::Transmissions::stretches`]).
+    pub(crate) stretches: Vec<Span>,
 }
 
 impl Held {
     /// Call `call`'s recording `rec`, made `on`: as it ended, before it's trimmed.
     pub fn new(call: Call, rec: Recorded, on: super::record::RecordedOn) -> Held {
         let audio = rec.tx.heard().map(|(start_s, end_s)| Span { start_s, end_s });
-        Held { call, rec, on, audio }
+        let stretches = rec.tx.stretches().into_iter().map(|(start_s, end_s)| Span { start_s, end_s }).collect();
+        Held { call, rec, on, audio, stretches }
     }
 
     /// [`Held::new`], trimmed to what the saved call will have (`min_tx_s`: its system's shortest transmission
@@ -599,6 +608,44 @@ mod tests {
         assert!(!kept.holds(&copy(5, 1, 0.3, 12.0, &[7], 100)), "it went on after this one ended");
         assert!(!kept.holds(&copy(6, 1, 0.3, 5.1, &[9], 100)), "another talker");
         assert!(!kept.holds(&copy(7, 1, 0.3, 5.1, &[7], 120)), "it decoded more: a part this lost");
+    }
+
+    /// Site `site`'s copy, its audio heard over `stretches` (s), with `talkers` named (unit, when).
+    fn heard_over(id: CallId, site: u16, stretches: &[(f64, f64)], talkers: &[(u32, f64)]) -> Held {
+        let mut rec = Recorded::new(InBandSpec::default());
+        for &(from, to) in stretches {
+            let mut t = from;
+            while t <= to + 1e-9 {
+                rec.tx.note(rec.audio.len(), t);
+                for _ in 0..9 {
+                    rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None });
+                }
+                rec.audio.extend(std::iter::repeat_n(0.1, 9 * FRAME_SAMPLES));
+                t += 0.18;
+            }
+        }
+        let sources = talkers.iter().map(|&(src, time_s)| CallSource { src, time_s, ..Default::default() }).collect();
+        let call = Call { talkgroup: 2030, start_s: stretches[0].0, sources, ..call(id, site, stretches[0].0) };
+        let mut h = Held::new(call, rec, Default::default());
+        h.trim(0.0);
+        h
+    }
+
+    /// Copies with audio are the same when heard at the same time, whoever
+    /// their control channels named: a talkgroup has one talker at a time.
+    #[test]
+    fn a_copy_heard_while_one_saved_was_heard_is_held_by_it() {
+        // 221629/221630: waseca heard 169028 for 14 s; waterville, weak, the first 2.2 s of it, with the next talker's grant 1.6 s in.
+        let waseca = Kept::of(&heard_over(1, 0, &[(0.0, 14.0)], &[(169028, -0.1)]));
+        assert!(waseca.holds(&heard_over(2, 1, &[(0.04, 2.2)], &[(169028, -0.1), (158586, 1.66)])));
+        // 261534/261535: rice, weak, heard 0.7 s of it with the next talker's grant before its audio came.
+        let waseca = Kept::of(&heard_over(3, 0, &[(0.0, 4.7)], &[(169027, -0.1)]));
+        assert!(waseca.holds(&heard_over(4, 2, &[(0.7, 1.4)], &[(169027, -0.1), (158646, 0.0)])));
+        // A transmission it didn't hear (in its gap), or a part it lost to a fade, isn't held.
+        let gappy = Kept::of(&heard_over(5, 0, &[(0.0, 3.0), (8.0, 11.0)], &[(7, 0.0)]));
+        assert!(!gappy.holds(&heard_over(6, 1, &[(4.0, 6.0)], &[(7, 4.0)])), "one it missed");
+        assert!(!gappy.holds(&heard_over(7, 1, &[(0.0, 11.0)], &[(7, 0.0)])), "the fade");
+        assert!(gappy.holds(&heard_over(8, 1, &[(0.1, 2.9), (8.2, 10.9)], &[(9, 0.0)])), "the same two");
     }
 
     /// Site 0's copy of transmission 2 begins as a call of its own (site
