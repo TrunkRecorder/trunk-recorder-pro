@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **The dashboard's files are sent gzipped, and kept by the browser.** Nothing was compressed or cached before, so
+  every visit fetched every file whole: the WebAssembly the settings run on alone is about 4.8 MB, about 38 s at
+  1 Mbit/s. Now a browser that takes gzip gets text, scripts and the WebAssembly gzipped (about 1.7 MB for that one),
+  each compressed once, when first asked for. The files under `assets/`, named by their contents, are kept for a year
+  (`immutable`); index.html, which names them, is checked again each time (`no-cache`), and its ETag answered
+  304 Not Modified while it hasn't changed. See [Remote access](docs/guides/remote-access.md#reaching-it-from-another-computer).
 - **Docs: the store's own write settings, on the Pi page.** "Saving the SD card" now names Setup → Data's **Writes:
   Low-write**, **Radio call history** and **Write every, s**, with what each gives up and the store's own figures for
   a busy system on a Pi's eMMC (1.6 GB a day standard, 0.8 without the radio index, 0.4 low-write). They're bytes
