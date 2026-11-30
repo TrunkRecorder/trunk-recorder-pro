@@ -17,6 +17,12 @@ and 56 MB of memory ([Performance](../developer/performance.md) has the details)
 - **Older Pis and the Pi Zero** aren't worth the trouble. They need a 64-bit OS too (below), and
   their USB is weak for SDRs.
 
+To save memory, lower **Pre-roll, s** in **Setup → Recording** (`recording.prerollS`, 1 s by
+default). Each radio keeps that much of its samples, 0.3 s at least: with one radio at 2.4 MS/s,
+0.3 s used about 17 MiB less than 1 s on a Pi 4. More radios or higher sample rates keep more.
+Trunked calls then start with less of the air from before their grant; conventional calls keep
+their 0.3 s either way.
+
 ## Power and heat
 
 Get a good power supply. A Pi that doesn't get enough power slows itself down, and dongles draw

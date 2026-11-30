@@ -54,6 +54,8 @@ message, and the developer pages cover the internals. Other pages link to them.
 
 - [The built-in interface](guides/interface.md): Setup, live listening, events
 - [The dashboard](guides/dashboard.md): what each page and number means
+- [Keeping the recorder safe](guides/security.md): why not to expose it to the internet, and what
+  to do instead
 - [Remote access](guides/remote-access.md): reaching it from elsewhere, signing in, passkeys,
   proxies, HTTPS
 - [Recordings](guides/recordings.md): where calls go, the call JSON, what is kept, M4A

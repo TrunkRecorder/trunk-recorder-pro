@@ -8,8 +8,9 @@
 # and the browser (WebAssembly) build.
 #
 # macOS signing is optional. With these repository secrets the app is signed
-# with a Developer ID and the DMG notarized; without them it is signed ad hoc
-# (users confirm it once in System Settings → Privacy & Security):
+# with a Developer ID and, for a release (a v* tag), the DMG notarized; without
+# them it is signed ad hoc (users confirm it once in System Settings → Privacy &
+# Security):
 #   MACOS_CERT_P12 (base64 .p12), MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY,
 #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD
 name: build
@@ -227,12 +228,14 @@ jobs:
           "./$BIN" --version
           "./$BIN" --help | head -3
 
+      # Notarized for a release only: Apple's notary service can keep a build waiting for hours, and
+      # only a release's DMG is what people download. (Without these, package.sh signs and skips it.)
       - name: Package
         shell: bash
         env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_ID: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_APP_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_APP_PASSWORD || '' }}
         run: packaging/package.sh ${{ matrix.kind }} "$VERSION" "$BIN" pkg
 
       - uses: actions/upload-artifact@v7
