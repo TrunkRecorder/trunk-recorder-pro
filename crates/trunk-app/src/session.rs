@@ -1064,6 +1064,21 @@ impl Session {
         self.records.push(Record::text(Level::Info, None, text));
     }
 
+    /// System `id` switched off (`on` false) while the others record on, or on again: its calls
+    /// end and are saved, its control and conventional channels close; on, its sites hunt as at
+    /// Start. Its radios stay open (Release lets one go). Err: it isn't part of this recording
+    /// (off at Start, or new: the next Start has it), or it couldn't start.
+    pub fn set_system_enabled(&mut self, id: SystemId, on: bool) -> Result<(), String> {
+        let Some(system) = self.index_of(id) else {
+            return Err("it isn't part of this recording: it starts with the next Start".into());
+        };
+        self.engine.set_system_enabled(system, on)?;
+        let name = self.system_name(system).to_string();
+        let text = if on { format!("{name}: recording again") } else { format!("{name}: not recording (the others record on)") };
+        self.records.push(Record::text(Level::Info, None, text));
+        Ok(())
+    }
+
     /// The gain source `source`'s radio is set to, as it opened or changed:
     /// `set` when that isn't the gain `asked` for (the radio's nearest step, or
     /// within its range here), which the log says and the status shows.
@@ -2086,7 +2101,7 @@ impl Session {
             .iter()
             .map(|v| {
                 json!({
-                    "index": v.system, "shortName": v.short_name, "share": self.share.status_json(&v.short_name),
+                    "index": v.system, "shortName": v.short_name, "share": self.share.status_json(&v.short_name), "enabled": self.engine.system_enabled(v.system),
                     "activeCalls": v.active_calls, "recording": v.recording, "conventionalOpen": v.conventional_open, "callsConcluded": v.calls_concluded,
                     "sites": st.sites.iter().filter(|y| y.system == v.system).map(site_json).collect::<Vec<_>>(),
                 })
@@ -2792,6 +2807,28 @@ mod wall_tests {
         // Unit events, status and the like: by the epoch at their own time.
         assert_eq!(s.wall(3.0), 1_750_000_013.0);
         assert_eq!(s.wall(0.5), 1_750_000_000.5);
+    }
+
+    /// A system switched off while recording: the status says so, and it's switched on again. One
+    /// not in this run can't be (the next Start has it).
+    #[test]
+    fn a_system_switched_off_says_so_in_the_status() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "conventional": [{ "id": 4, "shortName": "conv", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire" }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let enabled = |s: &Session| match s.status_message(0.0) {
+            ToClient::Status { status, .. } => status["systems"].as_array().unwrap().iter().map(|v| (v["shortName"].clone(), v["enabled"].clone())).collect::<Vec<_>>(),
+            _ => unreachable!(),
+        };
+        assert_eq!(enabled(&s), [(json!("conv"), json!(true))]);
+        s.set_system_enabled(SystemId(4), false).unwrap();
+        assert_eq!(enabled(&s), [(json!("conv"), json!(false))], "still the run's: its card says Not recording");
+        s.set_system_enabled(SystemId(4), true).unwrap();
+        assert_eq!(enabled(&s), [(json!("conv"), json!(true))]);
+        assert!(s.set_system_enabled(SystemId(9), true).unwrap_err().contains("next Start"));
     }
 
     /// A radio released while recording: the status says so until it's resumed.

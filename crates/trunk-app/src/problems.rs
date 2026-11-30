@@ -325,8 +325,9 @@ pub struct SiteFacts {
     pub id: SiteId,
     /// Its control channel is open (it's among the running sites).
     pub running: bool,
-    /// The radio its control channel is on is released.
-    pub released: bool,
+    /// Nothing it should be doing, as asked while recording: the radio its control channel is on
+    /// released, or its system switched off. Losing its control channel then is no problem.
+    pub off: bool,
     pub mismatch: Option<String>,
     /// Decoding this second (none: not said yet).
     pub locked: Option<bool>,
@@ -340,10 +341,11 @@ pub struct SiteFacts {
 
 /// A site's problem, its worst only: one lost isn't also poor.
 pub fn site(f: &SiteFacts) -> Option<Problem> {
+    if f.off {
+        return None;
+    }
     let w = if !f.running {
         (Level::Error, What::NoControlChannel)
-    } else if f.released {
-        return None;
     } else if let Some(why) = &f.mismatch {
         (Level::Error, What::OtherSystem { why: why.clone() })
     } else if f.locked == Some(false) {
@@ -636,7 +638,8 @@ mod tests {
         assert_eq!(site(&f), None);
         let k = |f: SiteFacts| site(&f).map(|p| format!("{}:{}", p.what.kind(), p.level.name()));
         assert_eq!(k(SiteFacts { running: false, ..f.clone() }).as_deref(), Some("noControlChannel:error"));
-        assert_eq!(k(SiteFacts { released: true, locked: Some(false), ..f.clone() }), None, "its radio released: not a red light");
+        assert_eq!(k(SiteFacts { off: true, locked: Some(false), ..f.clone() }), None, "its radio released: not a red light");
+        assert_eq!(k(SiteFacts { off: true, running: false, ..f.clone() }), None, "its system switched off: its control channel closed, as asked");
         assert_eq!(k(SiteFacts { mismatch: Some("NAC 293".into()), ..f.clone() }).as_deref(), Some("otherSystem:error"));
         assert_eq!(k(SiteFacts { locked: Some(false), bad: 95.0, ..f.clone() }).as_deref(), Some("controlLost:error"), "lost, not also poor");
         assert_eq!(k(SiteFacts { rate: None, ..f.clone() }), None, "starting");

@@ -632,9 +632,17 @@ impl Stats {
             list.extend(problems::source(f));
         }
         let systems = engine.systems();
+        // The sites with nothing they should be doing, as asked while recording: their radio
+        // released, or their system switched off. Their state is forgotten, so locking again
+        // after Resume, or once the system is on again, isn't news either.
+        let mut off = std::collections::HashSet::new();
         for (system, cfg) in trunk_core::trunk::sites(&systems) {
             let key = systems[system as usize].site_key(cfg).stats_key();
             let y = status.sites.iter().find(|y| y.site_id == cfg.id);
+            if !engine.system_enabled(system as u16) || y.and_then(|y| y.source).is_some_and(|i| self.released.get(i) == Some(&true)) {
+                off.insert(cfg.id);
+                self.locked.remove(&cfg.id);
+            }
             let w = self.sites.entry(cfg.id).or_insert_with(SiteWatch::new);
             w.key = key.clone();
             let get = |n: &str| self.agg.get(&format!("{key}/cc/{n}")).map(f64::from);
@@ -647,7 +655,7 @@ impl Stats {
             let f = SiteFacts {
                 id: cfg.id,
                 running: y.is_some(),
-                released: y.and_then(|y| y.source).is_some_and(|i| self.released.get(i) == Some(&true)),
+                off: off.contains(&cfg.id),
                 mismatch: y.and_then(|y| y.mismatch.clone()),
                 locked: get("locked").map(|l| l > 0.5),
                 rate: avg(&w.rate),
@@ -667,10 +675,8 @@ impl Stats {
         // A control channel lost or regained: one that said whether it's decoding.
         let mut events = Vec::new();
         for y in &status.sites {
-            // (Its radio released: losing it is what was asked for. Its state is forgotten, so the wait
-            // to lock again after Resume isn't news either.)
-            if y.source.is_some_and(|i| self.released.get(i) == Some(&true)) {
-                self.locked.remove(&y.site_id);
+            // (Off as asked: losing it is no news, and its state was forgotten above.)
+            if off.contains(&y.site_id) {
                 continue;
             }
             if self.agg.get(&format!("{}/cc/locked", y.key)).is_none() {
@@ -809,6 +815,42 @@ mod tests {
         assert!(tick(&mut st, false).is_empty(), "released: losing it is no news");
         st.released(0, false);
         assert!(tick(&mut st, false).is_empty(), "resumed, still locking");
+        assert_eq!(tick(&mut st, true), ["controlRegained"], "locked again, as at Start");
+        assert_eq!(tick(&mut st, false), ["controlRegained", "controlLost"], "lost after that: news");
+    }
+
+    /// A system switched off while recording: its sites raise no controlLost and are no problem
+    /// (their control channels closed, as asked), nor while they lock again once it's on; a lock
+    /// lost after that is news again.
+    #[test]
+    fn a_switched_off_systems_sites_raise_no_control_events_or_problems() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 851000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [{ "shortName": "a", "sites": [{ "controlChannelsHz": [851012500] }] }]
+        }))
+        .unwrap();
+        let engine = Engine::new(cfg.engine_config(0.0, &Default::default())).unwrap();
+        let key = {
+            let systems = engine.systems();
+            let (system, site) = trunk_core::trunk::sites(&systems).next().unwrap();
+            format!("{}/cc/locked", systems[system as usize].site_key(site).stats_key())
+        };
+        let mut st = Stats::new(&cfg, Shared::new(), |_| 0);
+        let mut t = 0.0;
+        let mut tick = |st: &mut Stats, locked: bool| {
+            t += 1.0;
+            st.agg.begin(t);
+            st.agg.gauge(&key, if locked { 1.0 } else { 0.0 });
+            let mut out = Vec::new();
+            st.judge(&engine, &engine.status(), Vec::new(), &mut out);
+            st.shared.recent_events().iter().map(|e| e["kind"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>()
+        };
+        assert!(tick(&mut st, true).is_empty());
+        engine.set_system_enabled(0, false).unwrap();
+        assert!(tick(&mut st, false).is_empty(), "off: losing it is no news");
+        assert!(st.problems().is_empty(), "off: no red light either: {:?}", st.problems());
+        engine.set_system_enabled(0, true).unwrap();
+        assert!(tick(&mut st, false).is_empty(), "on again, still locking");
         assert_eq!(tick(&mut st, true), ["controlRegained"], "locked again, as at Start");
         assert_eq!(tick(&mut st, false), ["controlRegained", "controlLost"], "lost after that: news");
     }
