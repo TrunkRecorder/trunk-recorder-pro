@@ -145,11 +145,11 @@ its own. Seven themes, in order of what they cost today:
   `name_problem` never runs on `setConfig`.
 - [ ] **V** `keep_ids_from` floors system ids only; site ids have none
   (`config.rs:3022-3038`).
-- [ ] **R** A DMR LC position out of range is accepted where P25 refuses it
+- [x] **R** A DMR LC position out of range is accepted where P25 refuses it
   (`dmr/gps.rs:16-31` vs `p25/gps.rs:26`).
 
 ### Web
-
+ **Done: same Position::new; note: DMR's signed fields can't exceed the globe, so no behaviour change, the check is now shared.**
 - [ ] **V** `callDropped`, `history.dropped`, `unitEvent`, `notSaved/why/*`
   and `end_reason` are typed in `web/src/protocol.ts` and used nowhere:
   "lost calls say why" has no dashboard side. Confirm it isn't meant for
@@ -338,8 +338,8 @@ its own. Seven themes, in order of what they cost today:
 
 - [ ] **R** A second Golay(23,12) for DCS (`dsp/inband/subaudible.rs:237-300`)
   beside `p25/fec.rs`. A crate-level `fec` with `max_errors`.
-- [ ] **R** `Position::new(lat, lon) -> Option` as the one believability
-  check (four today).
+- [x] **R** `Position::new(lat, lon) -> Option` as the one believability
+  check (four today). **Done: Position::new(unit, lat, lon, source) (unit != 0, on the globe, not 0,0); dmr/gps, both hytera sites, p25/gps use it; test in position.rs.**
 - [ ] **R** `fn mhz` five times, learn-by-votes twice (EDACS, LTR), EDACS
   off `ChannelTable`.
 - [ ] **R** Eight frequency formatters in the web showing 4, 5 or 6
