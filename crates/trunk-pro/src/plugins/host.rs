@@ -813,11 +813,10 @@ fn unset_required(schema: Option<&Value>, values: &Value) -> Vec<String> {
 }
 
 /// A plugin uses the WAV file even with an .m4a made: it doesn't ask for
-/// M4A, or asks for the WAV too. upload-script hands the WAV to the script
-/// first, as Trunk Recorder does, but its manifest (0.1.1) predates
-/// [`format::WAV`].
+/// M4A, or asks for the WAV too ([`format::WAV`]: what a plugin that hands the WAV on, as
+/// upload-script does, says in its manifest).
 fn takes_wav(m: &Manifest) -> bool {
-    !m.wants_format(format::M4A) || m.wants_format(format::WAV) || m.id == "upload-script"
+    !m.wants_format(format::M4A) || m.wants_format(format::WAV)
 }
 
 /// The files of a call already on disk at `base` (its path without the extension).
@@ -1381,8 +1380,9 @@ mod tests {
         assert!(takes_wav(&m("rdioscanner", &[])));
         assert!(!takes_wav(&m("openmhz", &[format::M4A])));
         assert!(takes_wav(&m("mine", &[format::M4A, format::WAV])));
-        // Its published manifest asks for M4A alone, but it passes the WAV.
-        assert!(takes_wav(&m("upload-script", &[format::M4A])));
+        // No plugin is known by its id: one that passes the WAV on says so, as upload-script's manifest does.
+        assert!(!takes_wav(&m("upload-script", &[format::M4A])));
+        assert!(takes_wav(&m("upload-script", &[format::M4A, format::WAV])));
     }
 
     #[test]

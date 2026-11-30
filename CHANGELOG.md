@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **No plugin is known by its id for the WAV it takes.** The recorder wrote the WAV beside an M4A for the plugin
+  `upload-script` by its name, because its manifest asked for M4A alone. It goes by the manifest now (`audio_formats`
+  with `wav`, as for any plugin), so upload-script's own manifest has to say `["m4a", "wav"]` (its next release
+  does); until then it gets the WAV only when the user keeps WAVs.
 - **A system's kind, a log level and a voice mode are one closed type each (SDK, breaking).** `SystemInfo.kind` and
   `status`' `protocol` are the SDK's `SystemKind` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `conventional`),
   a `log` line's `level` and a plugin's `log` message's are one `Level` (`trace`, `debug`, `info`, `warning`, `error`,
