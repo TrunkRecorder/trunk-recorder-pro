@@ -48,7 +48,8 @@ pub fn listen_config(c: &Config) -> Config {
 
 /// The `host` message as a listen-only page is sent it: the computer's figures, without where on it
 /// things are kept (the disks' and folders' paths and mount points, what the system said of a
-/// folder, which names it, and Spotlight's note on the recordings folder).
+/// folder, which names it, and Spotlight's note on the recordings folder), and its problems without
+/// the plugins' (whose messages are control access's).
 pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
     use serde_json::Value;
     fn without(v: &mut Value, keys: &[&str]) {
@@ -62,6 +63,9 @@ pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
             p.get_mut(rows).and_then(Value::as_array_mut).into_iter().flatten().for_each(|r| without(r, keys));
         }
         without(p, &["spotlight"]);
+    }
+    if let Some(ps) = b.get_mut("problems").and_then(Value::as_array_mut) {
+        ps.retain(|p| p["about"]["of"] != "plugin");
     }
     b
 }
@@ -153,12 +157,15 @@ mod tests {
         let full = trunk_app::protocol::body(json!({ "t": 1.5, "values": { "plat/cpu": 3 }, "platform": {
             "os": "macOS", "disks": [{ "name": "recordings", "path": "/Users/MARK-me/calls", "mount": "/Users/MARK-me", "totalBytes": 100, "freeBytes": 40 }],
             "folders": [{ "name": "recordings", "path": "/Users/MARK-me/calls", "ok": false, "why": "Not a folder", "detail": "/Users/MARK-me/calls: not a directory", "fix": "Remove /Users/MARK-me/calls", "lost": 2 }],
-            "spotlight": { "path": "/Users/MARK-me/calls", "state": "indexed", "why": "10 files" } } }));
+            "spotlight": { "path": "/Users/MARK-me/calls", "state": "indexed", "why": "10 files" } },
+            "problems": [{ "about": { "of": "plugin", "id": "MARK-plugin" }, "level": "error", "what": { "kind": "serviceDown", "name": "MARK-service", "error": "" }, "since": 1 },
+                         { "about": { "of": "disk", "id": "recordings" }, "level": "warning", "what": { "kind": "diskFull", "usedPct": 92 }, "since": 1 }] }));
         let sent = serde_json::Value::Object(listen_host(&full));
         assert!(!sent.to_string().contains("MARK-"), "{sent}");
         assert_eq!((&sent["t"], &sent["values"]["plat/cpu"], &sent["platform"]["os"]), (&json!(1.5), &json!(3), &json!("macOS")));
         assert_eq!((&sent["platform"]["disks"][0]["freeBytes"], &sent["platform"]["disks"][0]["name"]), (&json!(40), &json!("recordings")));
         assert_eq!((&sent["platform"]["folders"][0]["why"], &sent["platform"]["folders"][0]["lost"], &sent["platform"]["folders"][0]["ok"]), (&json!("Not a folder"), &json!(2), &json!(false)));
+        assert_eq!(sent["problems"].as_array().map(Vec::len), Some(1), "the disk's, not the plugin's");
         assert_eq!(listen_host(&trunk_app::protocol::body(json!({ "t": 1 }))), trunk_app::protocol::body(json!({ "t": 1 })), "a host with no platform is as it was");
     }
 }

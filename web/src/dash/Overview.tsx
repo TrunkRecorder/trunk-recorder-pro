@@ -7,7 +7,7 @@ import { can, mayEdit, pluginOn, radioQuery, statsSince, setView, snapshot, star
 import { Card, Fig, Figs, HeatStrip, LiveSpark, Light, Meter, Sparkline, Stat, SystemTag, Trend } from "../charts.tsx";
 import { ago, bytes, compact, hmm, mhz, ms, num, pct } from "../fmt.ts";
 import type { FreqRow, MonitorEvent, RadioSummary } from "../protocol.ts";
-import { FOLDER_LABEL, change, connections, connectionsSummary, gainFix, goTo, rateOver, dashSystems, K, KIND_LABEL, pluginHealth, platformHealth, scoped, spoolRemovedFix, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, type DashSystem, type Usual } from "./data.ts";
+import { FOLDER_LABEL, change, connections, connectionsSummary, gainFix, goTo, rateOver, dashSystems, K, KIND_LABEL, METER_ZONES, problemText, pluginHealth, platformHealth, scoped, spoolRemovedFix, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, type DashSystem, type Usual } from "./data.ts";
 import { SourceCard } from "./Rf.tsx";
 import { SiteRows } from "./Systems.tsx";
 import { BAD_MAX, badLevel, voiceBadPct } from "./Decode.tsx";
@@ -266,6 +266,10 @@ export function eventText(e: MonitorEvent): string {
       return "Clock right again";
     case "clockStep":
       return (e.byMs ?? 0) > 0 ? `Clock jumped ${ms(e.byMs)} forward` : `Clock set back ${ms(e.byMs)}`;
+    case "problem":
+      return e.problem ? problemText(snapshot(), e.problem) : e.kind;
+    case "problemGone":
+      return e.problem ? `Cleared · ${problemText(snapshot(), e.problem)}` : e.kind;
     default:
       return `${e.kind}${e.system ? ` (${e.system})` : ""}`;
   }
@@ -354,7 +358,7 @@ function PluginsLine({ s }: { s: AppState }) {
         <ul className="line-list">
           {on.map((plugin) => {
             const p = pluginCounted(s, plugin);
-            const h = pluginHealth(p, true);
+            const h = pluginHealth(s, p, true);
             const m = p.runtime.metrics;
             return (
               <li key={p.id}>
@@ -381,25 +385,25 @@ function PlatformLine({ s }: { s: AppState }) {
       <div className="meters">
         <label>
           <span>CPU</span>
-          <Meter value={v["plat/cpu"] ?? null} max={100} zones={[75, 90]} label="CPU" />
+          <Meter value={v["plat/cpu"] ?? null} max={100} zones={METER_ZONES.cpu} label="CPU" />
           <b>{pct(v["plat/cpu"])}</b>
         </label>
         <label>
           <span>Memory</span>
-          <Meter value={v["plat/mem"] ?? null} max={100} zones={[85, 95]} label="memory" />
+          <Meter value={v["plat/mem"] ?? null} max={100} zones={METER_ZONES.memory} label="memory" />
           <b>{pct(v["plat/mem"])}</b>
         </label>
         {disk && (
           <label>
             <span>Disk</span>
-            <Meter value={100 - (100 * disk.freeBytes) / Math.max(1, disk.totalBytes)} max={100} zones={[90, 95]} label="disk" />
+            <Meter value={100 - (100 * disk.freeBytes) / Math.max(1, disk.totalBytes)} max={100} zones={METER_ZONES.disk} label="disk" />
             <b>{bytes(disk.freeBytes)} free</b>
           </label>
         )}
         {spool && (
           <label>
             <span>RAM spool</span>
-            <Meter value={spool.missing ? null : 100 - (100 * spool.freeBytes) / Math.max(1, spool.totalBytes)} max={100} zones={[75, 90]} label="RAM spool" />
+            <Meter value={spool.missing ? null : 100 - (100 * spool.freeBytes) / Math.max(1, spool.totalBytes)} max={100} zones={METER_ZONES.spool} label="RAM spool" />
             <b>{spool.missing ? "gone" : `${bytes(spool.freeBytes)} free`}</b>
           </label>
         )}

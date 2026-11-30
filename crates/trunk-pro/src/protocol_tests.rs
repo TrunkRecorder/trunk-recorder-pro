@@ -612,7 +612,12 @@ fn the_servers_messages() {
     let mut platform = crate::platform::Platform::new(vec![crate::platform::Watched { name: "data", path: dir.clone() }], Arc::new(crate::platform::Probes::default()), Default::default());
     agg.begin(now as f64);
     let p = platform.sample(&mut agg, true);
-    *ctx.host_last.lock().unwrap() = Some(crate::monitor::message(now as f64, &agg, p));
+    let problems = {
+        use trunk_app::problems::{About, Level, Problem, What};
+        let at = |about, level, what| Problem { about, level, what, since: now as f64 };
+        [at(About::Disk("data".into()), Level::Warning, What::DiskFull { used_pct: 92.0 }), at(About::Plugin("openmhz".into()), Level::Error, What::ServiceDown { name: "OpenMHz".into(), error: "timed out".into() }), at(About::Computer, Level::Warning, What::MemoryShort { used_pct: None })]
+    };
+    *ctx.host_last.lock().unwrap() = Some(crate::monitor::message(now as f64, &agg, p, &problems));
     *ctx.reach_last.lock().unwrap() = Some(ToClient::Reach(trunk_app::protocol::body(json!({ "now": { "address": "0.0.0.0", "listen": "every" }, "saved": { "address": "0.0.0.0", "listen": "every" }, "flag": false, "routes": [{ "via": "network", "url": "http://192.168.1.5:8080", "public": false, "direct": true }] }))));
     let unit_names = trunk_core::trunk::read_unit_names("7,Engine 7\n").unit_names;
     *ctx.names.lock().unwrap() = [(p25, trunk_app::config::SystemNames { talkgroups: trunk_core::trunk::parse_rows("101,Fire Dispatch\n"), unit_names })].into();
@@ -643,6 +648,8 @@ fn the_servers_messages() {
     assert!(matches!(crate::runtime::Out::of(&host), crate::runtime::Out::Split { .. }), "host is sent to every connection, as each may have it");
     assert!(!listening.iter().find(|m| m["type"] == "host").unwrap().to_string().contains(&dir.display().to_string()), "a listen-only connection is told no folder of the computer");
     assert!(listening.iter().find(|m| m["type"] == "host").unwrap()["t"].is_number());
+    let host_problems = |g: &[Value]| g.iter().find(|m| m["type"] == "host").unwrap()["problems"].as_array().map_or(0, Vec::len);
+    assert_eq!((host_problems(&greeting), host_problems(&listening)), (3, 2), "a listen-only connection isn't told the plugins'");
     assert!(!listening.iter().any(|m| m.to_string().contains("192.168.1.5")) && !listening.iter().find(|m| m["type"] == "host").unwrap()["platform"].as_object().unwrap().contains_key("reach"), "a listen-only connection is told no address of the recorder");
     assert!(greeting.last().unwrap()["configPath"].is_string() && listening.last().unwrap().get("configPath").is_none());
     assert_eq!((&greeting.last().unwrap()["access"], &greeting.last().unwrap()["user"], &listening.last().unwrap()["access"]), (&json!("control"), &json!("luke"), &json!("listen")));

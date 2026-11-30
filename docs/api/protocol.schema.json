@@ -4438,13 +4438,20 @@
             },
             "platform": {
               "$ref": "#/definitions/PlatformInfo"
+            },
+            "problems": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/Problem"
+              }
             }
           },
           "required": [
             "type",
             "t",
             "values",
-            "platform"
+            "platform",
+            "problems"
           ],
           "additionalProperties": false
         },
@@ -4597,7 +4604,9 @@
                 "spoolRemoved",
                 "clockOff",
                 "clockOk",
-                "clockStep"
+                "clockStep",
+                "problem",
+                "problemGone"
               ]
             },
             "system": {
@@ -4710,6 +4719,10 @@
             "byMs": {
               "type": "number",
               "description": "clockStep: how far the wall clock jumped, ms (positive: forward)."
+            },
+            "problem": {
+              "$ref": "#/definitions/Problem",
+              "description": "problem, problemGone: one of the computer's problems with no event of its own (memory, CPU, heat, a Pi throttled, the call store), appeared or worse, and gone."
             },
             "folder": {
               "type": "string",
@@ -7989,9 +8002,86 @@
             "id"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "plugin"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "folder"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "disk"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "computer"
+            }
+          },
+          "required": [
+            "of"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "clock"
+            }
+          },
+          "required": [
+            "of"
+          ],
+          "additionalProperties": false
         }
       ],
-      "description": "What a problem is about, by id (crates/trunk-app/src/problems.rs `About`): a source (`settings.id`), a site or a system (the config's `id`). Its name is the page's to show."
+      "description": "What a problem is about, by id (crates/trunk-app/src/problems.rs `About`): a source (`settings.id`), a site or a system (the config's `id`); a plugin (its id), a folder calls are written to or a disk watched (as `host.platform` names them: `recordings`, `spool`, `data`); the computer; the clock. Its name is the page's to show."
     },
     "ProblemWhat": {
       "anyOf": [
@@ -8229,6 +8319,268 @@
           },
           "required": [
             "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unwritable"
+            },
+            "why": {
+              "type": "string"
+            },
+            "lost": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "why",
+            "lost"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "diskFull"
+            },
+            "usedPct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "usedPct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "spoolGone"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "spoolRemoved"
+            },
+            "times": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "times"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "spoolFilling"
+            },
+            "usedPct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "usedPct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "memoryShort"
+            },
+            "usedPct": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "usedPct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cpuBusy"
+            },
+            "pct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "pct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "throttled"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hot"
+            },
+            "celsius": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "celsius"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hostsDown"
+            },
+            "upPct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "upPct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "clockOff"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "why"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pluginProblem"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "why"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "serviceDown"
+            },
+            "name": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pluginState"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "callsFailing"
+            },
+            "failed": {
+              "type": "number"
+            },
+            "tries": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "failed",
+            "tries"
           ],
           "additionalProperties": false
         }

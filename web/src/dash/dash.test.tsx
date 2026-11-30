@@ -60,7 +60,7 @@ const twoSitesRunning = (adjacent: AdjacentSite[] = []) => [
 
 /** The recorder's `stats`, these problems judged (and no figures). */
 const problems = (...ps: Problem[]) => transport.onMessage({ type: "stats", t: Date.now() / 1000, values: {}, problems: ps });
-const problem = (of: ProblemAbout["of"], id: number, level: Problem["level"], what: ProblemWhat): Problem => ({ about: { of, id } as ProblemAbout, level, what, since: 0 });
+const problem = (of: ProblemAbout["of"], id: number | string | undefined, level: Problem["level"], what: ProblemWhat): Problem => ({ about: (id === undefined ? { of } : { of, id }) as ProblemAbout, level, what, since: 0 });
 
 const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 const titles = (html: string) => [...html.matchAll(/<h3>(.*?)<\/h3>/g)].map((m) => text(m[1]).trim());
@@ -389,14 +389,14 @@ test("A frequency out of band: the nearest source, and how far past its usable e
   assert.equal(coverage({ ...s, sources: [] }, 851_000_000), null);
 });
 
-/** The computer as the recorder samples it, its clock as given (the rest as nothing known). */
-function host(given: Partial<ClockInfo>, disks: PlatformInfo["disks"] = [], folders?: PlatformInfo["folders"]): void {
+/** The computer as the recorder samples it, its clock as given (the rest as nothing known), and the problems the recorder judges it to have. */
+function host(given: Partial<ClockInfo>, disks: PlatformInfo["disks"] = [], folders?: PlatformInfo["folders"], problems: Problem[] = []): void {
   const clock: ClockInfo = { warnMs: 250, os: null, service: null, driftMs: null, radio: [], server: null, measured: null, error: null, problem: null, check: null, ...given };
   const platform: PlatformInfo = {
     os: "Linux", arch: "aarch64", host: "pi", cores: 4, container: null, cpuLimitCores: null, memTotal: 8e9, uptimeS: 3600, disks, probes: [], clock,
     perCore: null, interfaces: null, unavailable: [], folders,
   };
-  transport.onMessage({ type: "host", t: Date.now() / 1000, values: {}, platform });
+  transport.onMessage({ type: "host", t: Date.now() / 1000, values: {}, platform, problems });
 }
 
 const now = () => Date.now() / 1000;
@@ -412,7 +412,7 @@ test("Platform: the clock as measured and as the OS says, and the light goes by 
   assert.match(page, /Round trip 20 ms Stratum\s*2/);
   assert.notEqual(pageHealth(snapshot()).platform.level, "warn");
   const why = "The clock is 400 ms ahead of pool.ntp.org: call times are off by as much";
-  host({ os: synced, server: "pool.ntp.org", measured: { offsetMs: -400, delayMs: 20, stratum: 2, at: now() - 60, current: true }, error: null, problem: { level: "warn", cause: "clock", why }, check: null });
+  host({ os: synced, server: "pool.ntp.org", measured: { offsetMs: -400, delayMs: 20, stratum: 2, at: now() - 60, current: true }, error: null, problem: { level: "warn", cause: "clock", why }, check: null }, [], undefined, [problem("clock", undefined, "warning", { kind: "clockOff", why })]);
   page = text(renderToString(<PlatformPage />));
   assert.match(page, /Clock .*400 ms ahead of pool\.ntp\.org/);
   assert.deepEqual(pageHealth(snapshot()).platform, { level: "warn", why }, "the navigation's light, in the recorder's words");
@@ -546,13 +546,13 @@ test("Platform: a RAM spool deleted while running (systemd's RemoveIPC at logout
   twoSites();
   setView("platform");
   const spool = { name: "spool", path: "/dev/shm/trunk-pro-1000-abc", mount: "/dev/shm/trunk-pro-1000-abc", kind: "tmpfs", totalBytes: 256 << 20, freeBytes: 250 << 20, overflowed: 0 };
-  host({ os: synced }, [{ ...spool, removed: 2, missing: false }]);
+  host({ os: synced }, [{ ...spool, removed: 2, missing: false }], undefined, [problem("disk", "spool", "warning", { kind: "spoolRemoved", times: 2 })]);
   let h = pageHealth(snapshot()).platform;
   assert.equal(h.level, "warn");
   assert.match(h.why, /deleted 2 times while running \(made again\)\. systemd deletes .*loginctl enable-linger .*RemoveIPC=no/);
   assert.match(text(renderToString(<PlatformPage />)), /Deleted\s*2\s*times/);
   // Gone and not made again: calls go to the disk.
-  host({ os: synced }, [{ ...spool, totalBytes: 0, freeBytes: 0, removed: 3, missing: true }]);
+  host({ os: synced }, [{ ...spool, totalBytes: 0, freeBytes: 0, removed: 3, missing: true }], undefined, [problem("disk", "spool", "error", { kind: "spoolGone" })]);
   h = pageHealth(snapshot()).platform;
   assert.equal(h.level, "bad");
   assert.match(h.why, /The RAM spool is gone, calls go to the recordings folder\. systemd deletes/);
@@ -565,7 +565,8 @@ test("Platform: a recordings folder the recorder can't write to turns the light 
   setView("platform");
   const disk = { name: "recordings", path: "/srv/calls", mount: "/srv", totalBytes: 1e12, freeBytes: 5e11 };
   const failing = { name: "recordings", path: "/srv/calls", ok: false, why: "Permission denied", detail: "writing /srv/calls/.trunk-pro-write-check-7: Permission denied (os error 13) — /srv/calls is owned by root (755); the app runs as luke", fix: "Give luke the folder (sudo chown -R luke \"/srv/calls\")", since: now() - 120, lost: 3 };
-  host({ os: synced }, [disk], [failing]);
+  const unwritable = problem("folder", "recordings", "error", { kind: "unwritable", why: "Permission denied", lost: 3 });
+  host({ os: synced }, [disk], [failing], [unwritable]);
   const h = pageHealth(snapshot()).platform;
   assert.equal(h.level, "bad");
   assert.equal(h.why, "Can't write to the recordings folder: Permission denied · 3 files not saved");
@@ -574,10 +575,10 @@ test("Platform: a recordings folder the recorder can't write to turns the light 
   assert.match(page, /Not saved\s*3\s*files/);
   assert.match(renderToString(<PlatformPage />), /owned by root \(755\); the app runs as luke\. Give luke the folder/, "why and the fix, behind the ⓘ");
   // Its disk not found (a drive gone): said in the card all the same, with its path.
-  host({ os: synced }, [], [{ ...failing, why: "Drive not mounted", path: "/Volumes/Calls/rec" }]);
+  host({ os: synced }, [], [{ ...failing, why: "Drive not mounted", path: "/Volumes/Calls/rec" }], [unwritable]);
   assert.match(text(renderToString(<PlatformPage />)), /the recordings folder · Can&#x27;t write: Drive not mounted.*Path\s*\/Volumes\/Calls\/rec/);
   // Setup's field: why, for the folder it has now; nothing for one not checked yet (typed, not yet saved).
-  host({ os: synced }, [disk], [failing]);
+  host({ os: synced }, [disk], [failing], [unwritable]);
   assert.match(text(renderToString(<FolderCheck name="recordings" path="/srv/calls" />)), /Can&#x27;t write: Permission denied/);
   assert.equal(renderToString(<FolderCheck name="recordings" path="/srv/other" />), "");
   // Fine again: nothing said.
@@ -587,6 +588,35 @@ test("Platform: a recordings folder the recorder can't write to turns the light 
   assert.match(renderToString(<FolderCheck name="recordings" path="/srv/calls" />), /Writable/);
   assert.equal(eventText({ type: "monitorEvent", t: now(), level: "bad", kind: "folderUnwritable", folder: "recordings", path: "/srv/calls", why: "Disk is full" }), "Can't write to the recordings folder: Disk is full");
   assert.equal(eventText({ type: "monitorEvent", t: now(), level: "ok", kind: "folderWritable", folder: "recordings", path: "/srv/calls", lost: 4 }), "Can write to the recordings folder again · 4 files not saved");
+});
+
+test("The computer and the plugins: the page shows the problems the recorder reports, and none it doesn't", () => {
+  uploader("broadcastify");
+  setView("platform");
+  const disk = { name: "recordings", path: "/srv/calls", mount: "/srv", totalBytes: 100e9, freeBytes: 1e9 };
+  const at = (values: Record<string, number>, problems: Problem[]) => {
+    host({ os: synced }, [disk], undefined, problems);
+    transport.onMessage({ ...snapshot().host!, type: "host", t: now(), values, problems });
+  };
+  // Figures the page once drew its own lines through: nothing the recorder judged wrong, so nothing is.
+  at({ "plat/cpu": 99, "plat/mem": 99, "plat/temp": 95 }, []);
+  let h = pageHealth(snapshot());
+  assert.deepEqual([h.platform.level, h.plugins.level], ["ok", "ok"]);
+  assert.doesNotMatch(renderToString(<PlatformPage />), /stat-warn|fig-bad/);
+  // The recorder's: CPU busy, the recordings disk nearly full, the plugin's service down.
+  at({ "plat/cpu": 99, "plat/mem": 99, "plat/temp": 95 }, [
+    problem("computer", undefined, "warning", { kind: "cpuBusy", pct: 99 }),
+    problem("disk", "recordings", "error", { kind: "diskFull", usedPct: 99 }),
+    problem("plugin", "broadcastify", "error", { kind: "serviceDown", name: "Broadcastify Calls", error: "HTTP 503" }),
+  ]);
+  h = pageHealth(snapshot());
+  assert.deepEqual(h.platform, { level: "bad", why: "The recordings disk is 99% full" });
+  assert.deepEqual(h.plugins, { level: "bad", why: "Broadcastify Calls isn't answering: HTTP 503" });
+  const html = renderToString(<PlatformPage />);
+  assert.match(html, /class="stat stat-hero stat-warn"/, "CPU, as the recorder judged it");
+  assert.match(html, /<dt>Free<\/dt><dd><span class="fig fig-bad">/, "the disk's room, as the recorder judged it");
+  assert.equal(eventText({ type: "monitorEvent", t: now(), level: "warn", kind: "problem", problem: problem("computer", undefined, "warning", { kind: "hot", celsius: 85 }) }), "Running hot: 85 °C");
+  assert.equal(eventText({ type: "monitorEvent", t: now(), level: "ok", kind: "problemGone", problem: problem("computer", undefined, "warning", { kind: "throttled" }) }), "Cleared · The Pi is throttled (under-voltage or heat)");
 });
 
 /** A plugin that's on and running, with what it said of its work. */

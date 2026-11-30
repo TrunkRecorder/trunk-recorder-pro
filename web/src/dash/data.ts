@@ -8,7 +8,7 @@ import { isRecording, can, setView, snapshot, statsQuery, useApp, usePolled, typ
 import { dur, keyPart, num, pct, signed } from "../fmt.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
-import { diskCounted, pluginCounted } from "./counts.ts";
+import { THRESHOLDS } from "../problems.gen.ts";
 import type { FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
@@ -242,16 +242,28 @@ export function goTo(h: Health): (() => void) | undefined {
 
 const OK = (why: string): Health => ({ level: "ok", why });
 
-/** The problems the recorder judges its sources, sites and systems to have now (crates/trunk-app/src/problems.rs): the page shows them and judges nothing. None while not recording. */
+/**
+ * The problems the recorder judges there are now (crates/trunk-app/src/problems.rs): its sources',
+ * sites' and systems' while recording (`stats`), the computer's and the plugins' (`host`). The page
+ * shows them and judges nothing.
+ */
 export function problems(s: AppState): Problem[] {
-  return running(s) ? (s.stats?.problems ?? []) : [];
+  return [...(running(s) ? (s.stats?.problems ?? []) : []), ...(s.host?.problems ?? [])];
 }
 
-/** The problems about one thing (a source by its `id`, a site or a system by the config's `id`), worst first. */
-export function problemsOf(s: AppState, of: ProblemAbout["of"], id: number | undefined): Problem[] {
+/** The problems about one thing (a source by its `id`, a site or a system by the config's `id`, a plugin, folder or disk by its name; the computer, the clock), worst first. */
+export function problemsOf(s: AppState, of: ProblemAbout["of"], id?: number | string): Problem[] {
   const rank = { error: 0, warning: 1, info: 2 } as const;
-  return problems(s).filter((p) => p.about.of === of && p.about.id === id).sort((a, b) => rank[a.level] - rank[b.level]);
+  return problems(s).filter((p) => p.about.of === of && ("id" in p.about ? p.about.id === id : id === undefined)).sort((a, b) => rank[a.level] - rank[b.level]);
 }
+
+/** A meter's zones (used, %) at the recorder's lines for the computer's figures (problems.gen.ts). */
+export const METER_ZONES = {
+  cpu: [THRESHOLDS.cpuPct, 100],
+  memory: [THRESHOLDS.memLowPct, THRESHOLDS.memShortPct],
+  disk: [100 - THRESHOLDS.diskLowPct, 100 - THRESHOLDS.diskFullPct],
+  spool: [100 - THRESHOLDS.spoolLowPct, 100 - THRESHOLDS.spoolFullPct],
+} satisfies Record<string, [number, number]>;
 
 /** The light a problem turns: a suggestion (`info`) turns none. */
 export const PROBLEM_LIGHT: Record<Problem["level"], Level> = { error: "bad", warning: "warn", info: "ok" };
@@ -291,13 +303,50 @@ export function problemText(s: AppState, p: Problem): string {
       return "Missing calls: no free recorder — add recorders";
     case "outOfBand":
       return "Missing calls: outside every source's band";
+    case "unwritable": {
+      const name = "id" in p.about ? String(p.about.id) : "";
+      return `Can't write to ${FOLDER_LABEL[name] ?? name}: ${w.why}${w.lost ? ` · ${num(w.lost, 0)} files not saved` : ""}`;
+    }
+    case "diskFull":
+      return `The ${"id" in p.about ? p.about.id : ""} disk is ${pct(w.usedPct)} full`;
+    case "spoolGone":
+      return `The RAM spool is gone, calls go to the recordings folder. ${spoolRemovedFix(spoolKind(s))}`;
+    case "spoolRemoved":
+      return `The RAM spool was deleted ${w.times === 1 ? "once" : `${w.times} times`} while running (made again). ${spoolRemovedFix(spoolKind(s))}`;
+    case "spoolFilling":
+      return `The RAM spool is ${pct(w.usedPct)} full: ${p.level === "error" ? "calls will soon go to the disk" : "uploads aren't keeping up"}`;
+    case "memoryShort":
+      return p.level === "error" ? "Memory is critically short" : "Memory is under pressure";
+    case "cpuBusy":
+      return `CPU at ${pct(w.pct)}: decoding may fall behind`;
+    case "throttled":
+      return "The Pi is throttled (under-voltage or heat)";
+    case "hot":
+      return `Running hot: ${num(w.celsius, 0)} °C`;
+    case "hostsDown":
+      return w.upPct === 0 ? "No host checked answers (monitor.checkHosts)" : "Some hosts checked don't answer (monitor.checkHosts)";
+    case "clockOff":
+      return w.why;
+    case "pluginProblem":
+      return w.why;
+    case "serviceDown":
+      return `${w.name} isn't answering${w.error ? `: ${w.error}` : ""}`;
+    case "pluginState":
+      return w.message || (p.level === "error" ? "Stopped with an error" : "Needs attention");
+    case "callsFailing":
+      return `${pct((100 * w.failed) / w.tries)} of calls failed`;
   }
 }
+
+/** The RAM spool's kind, as its disk row says. */
+const spoolKind = (s: AppState) => s.host?.platform.disks.find((d) => d.name === "spool")?.kind;
 
 /** The worst of a thing's problems as its health (none: `fine`); a suggestion is only its words. */
 function healthOf(s: AppState, ps: Problem[], fine: Health, at?: (p: Problem) => Place | undefined): Health {
   const p = ps.find((x) => x.level !== "info");
-  return p ? { level: PROBLEM_LIGHT[p.level], why: problemText(s, p), at: at?.(p) } : fine;
+  if (!p) return fine;
+  const place = at?.(p);
+  return { level: PROBLEM_LIGHT[p.level], why: problemText(s, p), ...(place && { at: place }) };
 }
 const worst = (hs: Health[]): Health => {
   const order: Level[] = ["bad", "warn", "ok", "idle"];
@@ -395,18 +444,11 @@ export function sourceHealth(s: AppState, src: SourceStatus): Health {
   return healthOf(s, problemsOf(s, "source", src.id), OK(src.unused ? UNUSED_SOURCE : "Clean"));
 }
 
-export function pluginHealth(p: PluginInfo, on: boolean): Health {
+/** A plugin: off, the recorder's problem with it, waiting for recording, or what it says. */
+export function pluginHealth(s: AppState, p: PluginInfo, on: boolean): Health {
   if (!on) return { level: "idle", why: "Off" };
-  if (p.problem) return { level: "bad", why: p.problem };
   const r = p.runtime;
-  const down = r.metrics?.endpoints?.find((e) => e.state === "down");
-  if (down) return { level: "bad", why: `${down.name} isn't answering${down.lastError ? `: ${down.lastError}` : ""}` };
-  if (r.state === "error") return { level: "bad", why: r.message || "Stopped with an error" };
-  if (r.state === "warning") return { level: "warn", why: r.message || "Needs attention" };
-  if (r.state === "off") return { level: "idle", why: "Starts with recording" };
-  const tries = r.ok + r.failed;
-  if (tries >= 10 && r.failed / tries > 0.05) return { level: "warn", why: `${pct((100 * r.failed) / tries)} of calls failed` };
-  return OK(r.message || "Working");
+  return healthOf(s, problemsOf(s, "plugin", p.id), r.state === "off" ? { level: "idle", why: "Starts with recording" } : OK(r.message || "Working"));
 }
 
 /** What to do about a RAM spool that went while the app ran, by its kind. */
@@ -432,41 +474,11 @@ export function folderWhy(f: FolderRow): string {
   return [f.detail, f.fix].filter(Boolean).join(". ");
 }
 
+/** The computer: the recorder's problems with its folders, disks, memory, CPU, heat, the hosts it checks and its clock. */
 export function platformHealth(s: AppState): Health {
-  const h = s.host;
-  if (!h) return { level: "idle", why: "Waiting for the first sample" };
-  const v = h.values;
-  const hs: Health[] = [];
-  for (const f of h.platform.folders ?? []) {
-    if (f.ok === false) hs.push({ level: "bad", why: `Can't write to ${FOLDER_LABEL[f.name] ?? f.name}: ${f.why}${f.lost ? ` · ${num(f.lost, 0)} files not saved` : ""}` });
-  }
-  for (const disk of h.platform.disks) {
-    // (The RAM spool's overflows and deletions since this browser's Reset counts.)
-    const d = diskCounted(s, disk);
-    const free = (100 * d.freeBytes) / Math.max(1, d.totalBytes);
-    if (d.name === "spool") {
-      // Deleted while running (systemd at logout): made again, or calls go to the disk.
-      if (d.missing) hs.push({ level: "bad", why: `The RAM spool is gone, calls go to the recordings folder. ${spoolRemovedFix(d.kind)}` });
-      else if (d.removed) hs.push({ level: "warn", why: `The RAM spool was deleted ${d.removed === 1 ? "once" : `${d.removed} times`} while running (made again). ${spoolRemovedFix(d.kind)}` });
-      if (d.missing) continue;
-      // It fills when uploads fall behind; full, calls go to the disk.
-      if (free < 10) hs.push({ level: "bad", why: `The RAM spool is ${pct(100 - free)} full: calls will soon go to the disk` });
-      else if (free < 25) hs.push({ level: "warn", why: `The RAM spool is ${pct(100 - free)} full: uploads aren't keeping up` });
-      continue;
-    }
-    if (free < 5) hs.push({ level: "bad", why: `The ${d.name} disk is ${pct(100 - free)} full` });
-    else if (free < 10) hs.push({ level: "warn", why: `The ${d.name} disk is ${pct(100 - free)} full` });
-  }
-  if ((v["plat/memLevel"] ?? 0) >= 2 || (v["plat/mem"] ?? 0) > 97) hs.push({ level: "bad", why: "Memory is critically short" });
-  else if ((v["plat/memLevel"] ?? 0) >= 1 || (v["plat/memPsi"] ?? 0) > 10 || (v["plat/mem"] ?? 0) > 90) hs.push({ level: "warn", why: "Memory is under pressure" });
-  if ((v["plat/cpu"] ?? 0) > 90) hs.push({ level: "warn", why: `CPU at ${pct(v["plat/cpu"])}: decoding may fall behind` });
-  if ((v["plat/piThrottled"] ?? 0) > 0) hs.push({ level: "warn", why: "The Pi is throttled (under-voltage or heat)" });
-  if (v["net/up"] !== undefined && v["net/up"] < 1) hs.push({ level: v["net/up"] === 0 ? "bad" : "warn", why: v["net/up"] === 0 ? "No host checked answers (monitor.checkHosts)" : "Some hosts checked don't answer (monitor.checkHosts)" });
-  if ((v["plat/temp"] ?? 0) > 80) hs.push({ level: "warn", why: `Running hot: ${num(v["plat/temp"], 0)} °C` });
-  // (The recorder decides what's wrong with the clock: the events go by the same.)
-  const clock = h.platform.clock?.problem;
-  if (clock) hs.push({ level: clock.level, why: clock.why });
-  return hs.length ? worst(hs) : OK("All normal");
+  if (!s.host) return { level: "idle", why: "Waiting for the first sample" };
+  const ps = problems(s).filter((p) => ["folder", "disk", "computer", "clock"].includes(p.about.of) && p.level !== "info");
+  return ps.length ? worst(ps.map((p) => ({ level: PROBLEM_LIGHT[p.level], why: problemText(s, p) }))) : OK("All normal");
 }
 
 export function rfHealth(s: AppState): Health {
@@ -515,7 +527,7 @@ export function pluginsHealth(s: AppState): Health {
   const ps = s.plugins?.plugins ?? [];
   const on = (id: string) => !!s.config?.plugins?.[id]?.enabled;
   const ons = ps.filter((p) => on(p.id));
-  return ons.length ? worstOf(ons, (p) => p.manifest?.name ?? p.id, (p) => pluginHealth(pluginCounted(s, p), true)) : { level: "idle", why: "No plugins on" };
+  return ons.length ? worstOf(ons, (p) => p.manifest?.name ?? p.id, (p) => pluginHealth(s, p, true)) : { level: "idle", why: "No plugins on" };
 }
 
 /** A plugin's endpoint state, as a light. */

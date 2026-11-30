@@ -167,7 +167,8 @@ coloured light. Click one to go to the page about it. These are the events you c
 | `<plugin>: error — …` / `warning — …` / `ok — …` | red / amber / green | A plugin's own status changed. See the Plugins page. |
 | `<target>: not answering` | red | One of the hosts checked (`monitor.checkHosts`) stopped answering. |
 | `<target>: back · down … s` | green | It's back. |
-| `Disk <name>: …% free` | red | The recordings or app data disk is under 5% free. Free some space, or turn on M4A and the clean-up options in [Recordings](recordings.md). |
+| `Disk <name>: …% free` | amber / red | The recordings or app data disk is under 10% free (amber), under 5% (red). Free some space, or turn on M4A and the clean-up options in [Recordings](recordings.md). |
+| `Memory is under pressure`, `CPU at …%`, `Running hot: … °C`, `The Pi is throttled …` | amber / red | The computer is short of memory, busy, hot or throttled: decoding may fall behind. `Cleared · …` when it's over. |
 | `RAM spool …% free — uploads behind` | amber | The RAM spool is under 25% free. Check the plugins. |
 | `RAM spool …% free — calls soon go to disk` | red | Under 10% free. |
 | `RAM spool full: … calls to the recordings folder` | red | Nothing was lost; those calls went to disk. Make the spool bigger, or find out why uploads are slow. |

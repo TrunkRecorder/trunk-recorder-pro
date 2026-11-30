@@ -7,8 +7,10 @@
 //! `web/src/problems.gen.ts`, which is written from [`THRESHOLDS`].
 //!
 //! The session judges its sources, sites and systems ([`source`], [`site`],
-//! [`system`]) into each `stats` message. Events are the list's edges
-//! ([`List::set`]): what appeared or got worse, and what went.
+//! [`system`]) into each `stats` message; the desktop app judges the computer,
+//! its disks, folders and clock ([`host`]) and the plugins ([`plugin`]) into
+//! each `host` message. Events are the list's edges ([`List::set`]): what
+//! appeared or got worse, and what went.
 
 use serde::Serialize;
 use trunk_core::trunk::{SiteId, SourceId, SystemId};
@@ -39,9 +41,38 @@ pub const UNDER_USUAL: f64 = 0.6;
 pub const USUAL_MIN: f64 = 5.0;
 /// A system that lost a call for want of a recorder or a source is missing calls this long after, s.
 pub const MISSED_S: f64 = 300.0;
+/// A disk with less than this free, %: a warning, then an error.
+pub const DISK_LOW_PCT: f64 = 10.0;
+pub const DISK_FULL_PCT: f64 = 5.0;
+/// The RAM spool with less than this free, %: uploads aren't keeping up; then calls soon go to disk.
+pub const SPOOL_LOW_PCT: f64 = 25.0;
+pub const SPOOL_FULL_PCT: f64 = 10.0;
+/// The RAM spool deleted while running is a problem this long after, s (systemd at each logout).
+pub const SPOOL_REMOVED_S: f64 = 24.0 * 3600.0;
+/// Memory used over this, %: under pressure, then critically short (or the OS says so: its level,
+/// 1 or 2, or its pressure stall over [`MEM_PSI`] %).
+pub const MEM_LOW_PCT: f64 = 90.0;
+pub const MEM_SHORT_PCT: f64 = 97.0;
+pub const MEM_PSI: f64 = 10.0;
+/// CPU busy over this, %: decoding may fall behind.
+pub const CPU_PCT: f64 = 90.0;
+/// Hotter than this, °C.
+pub const HOT_C: f64 = 80.0;
+/// A plugin failing more than this share of its calls (of at least [`PLUGIN_TRIES`], its last hour).
+pub const PLUGIN_FAILED: f64 = 0.05;
+pub const PLUGIN_TRIES: u64 = 10;
 
 /// The thresholds the page draws by (a meter's zones, a figure's colour), as `web/src/problems.gen.ts` has them.
-pub const THRESHOLDS: &[(&str, f64)] = &[("fullScaleDb", FULL_SCALE_DB)];
+pub const THRESHOLDS: &[(&str, f64)] = &[
+    ("fullScaleDb", FULL_SCALE_DB),
+    ("diskLowPct", DISK_LOW_PCT),
+    ("diskFullPct", DISK_FULL_PCT),
+    ("spoolLowPct", SPOOL_LOW_PCT),
+    ("spoolFullPct", SPOOL_FULL_PCT),
+    ("memLowPct", MEM_LOW_PCT),
+    ("memShortPct", MEM_SHORT_PCT),
+    ("cpuPct", CPU_PCT),
+];
 
 /// What a problem is about, by id: `{"of": "source", "id": 3}`. Its name is the page's to show.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -50,6 +81,15 @@ pub enum About {
     Source(SourceId),
     Site(SiteId),
     System(SystemId),
+    /// A plugin, by its id.
+    Plugin(String),
+    /// A folder calls are written to (`recordings`, `spool`), as the `host` message's `folders` name it.
+    Folder(String),
+    /// A disk watched (`recordings`, `data`, `spool`), as its `disks` name it.
+    Disk(String),
+    /// The computer: its memory, CPU, heat, the hosts it checks.
+    Computer,
+    Clock,
 }
 
 /// A problem's kind and its figures: `{"kind": "clipping", "pct": 2.5}`.
@@ -88,6 +128,36 @@ pub enum What {
     NoRecorder,
     /// Calls lost lately outside every source's band.
     OutOfBand,
+    // ── the computer ──
+    /// A folder calls are written to takes no files: why, in a few words, and the files not written since.
+    Unwritable { why: String, lost: u64 },
+    /// A disk's used share, %.
+    DiskFull { used_pct: f64 },
+    /// The RAM spool went and wasn't made again: calls go to the recordings folder.
+    SpoolGone,
+    /// The RAM spool was deleted while running (made again), this many times, the last within a day.
+    SpoolRemoved { times: u64 },
+    /// The RAM spool's used share, %: uploads aren't keeping up.
+    SpoolFilling { used_pct: f64 },
+    /// Memory used, %, when known.
+    MemoryShort { used_pct: Option<f64> },
+    CpuBusy { pct: f64 },
+    /// A Raspberry Pi throttled (under-voltage or heat).
+    Throttled,
+    Hot { celsius: f64 },
+    /// Of the hosts checked (`monitor.checkHosts`), the share answering, %.
+    HostsDown { up_pct: f64 },
+    /// The clock is off or not synchronized: the clock's verdict, in its words.
+    ClockOff { why: String },
+    // ── a plugin ──
+    /// It can't be run (its description couldn't be read).
+    PluginProblem { why: String },
+    /// A service it talks to isn't answering.
+    ServiceDown { name: String, error: String },
+    /// It says it isn't well (a warning or an error), in its words.
+    PluginState { message: String },
+    /// Calls it failed of those it tried, its last hour.
+    CallsFailing { failed: u64, tries: u64 },
 }
 
 impl What {
@@ -286,6 +356,136 @@ pub fn system(id: SystemId, no_recorder: Option<f64>, no_source: Option<f64>, no
     out
 }
 
+// ───────────────────────────── the computer's ─────────────────────────────
+
+/// A disk watched, as the `host` message's `disks` have it: its name, size and room, bytes.
+#[derive(Clone, Debug, Default)]
+pub struct DiskFacts {
+    pub name: String,
+    pub total: f64,
+    pub free: f64,
+}
+
+/// The RAM spool: gone (and not made again), its disk, and when it was last deleted while
+/// running, s ago, and how many times.
+#[derive(Clone, Debug, Default)]
+pub struct SpoolFacts {
+    pub missing: bool,
+    pub disk: DiskFacts,
+    pub removed: u64,
+    pub removed_ago: Option<f64>,
+}
+
+/// What's known of the computer this tick (the desktop app's `host`).
+#[derive(Clone, Debug, Default)]
+pub struct HostFacts {
+    pub disks: Vec<DiskFacts>,
+    pub spool: Option<SpoolFacts>,
+    /// Each folder calls are written to that takes no files: its name, why, the files not written.
+    pub unwritable: Vec<(String, String, u64)>,
+    /// Memory used, %; the OS's word on it (0 fine, 1 low, 2 critical) and its pressure stall, %.
+    pub mem_pct: Option<f64>,
+    pub mem_level: Option<f64>,
+    pub mem_psi: Option<f64>,
+    pub cpu_pct: Option<f64>,
+    pub temp_c: Option<f64>,
+    pub throttled: bool,
+    /// The share of the hosts checked answering, 0–1 (none: none checked).
+    pub hosts_up: Option<f64>,
+    /// The clock's verdict: badly off, and why.
+    pub clock: Option<(bool, String)>,
+}
+
+/// The computer's problems.
+pub fn host(f: &HostFacts) -> Vec<Problem> {
+    let mut out = Vec::new();
+    let mut add = |about: About, level, what| out.push(Problem::new(&about, (level, what)));
+    for (name, why, lost) in &f.unwritable {
+        add(About::Folder(name.clone()), Level::Error, What::Unwritable { why: why.clone(), lost: *lost });
+    }
+    let free = |d: &DiskFacts| 100.0 * d.free / d.total.max(1.0);
+    for d in &f.disks {
+        let level = match free(d) {
+            p if p < DISK_FULL_PCT => Level::Error,
+            p if p < DISK_LOW_PCT => Level::Warning,
+            _ => continue,
+        };
+        add(About::Disk(d.name.clone()), level, What::DiskFull { used_pct: r1(100.0 - free(d)) });
+    }
+    if let Some(s) = &f.spool {
+        let spool = || About::Disk("spool".into());
+        if s.missing {
+            add(spool(), Level::Error, What::SpoolGone);
+        } else {
+            if s.removed_ago.is_some_and(|ago| ago < SPOOL_REMOVED_S) {
+                add(spool(), Level::Warning, What::SpoolRemoved { times: s.removed });
+            }
+            let level = match free(&s.disk) {
+                p if p < SPOOL_FULL_PCT => Some(Level::Error),
+                p if p < SPOOL_LOW_PCT => Some(Level::Warning),
+                _ => None,
+            };
+            if let Some(level) = level {
+                add(spool(), level, What::SpoolFilling { used_pct: r1(100.0 - free(&s.disk)) });
+            }
+        }
+    }
+    let over = |v: Option<f64>, line: f64| v.is_some_and(|v| v > line);
+    let (mem_level, used_pct) = (f.mem_level.unwrap_or(0.0), f.mem_pct.map(r1));
+    if mem_level >= 2.0 || over(f.mem_pct, MEM_SHORT_PCT) {
+        add(About::Computer, Level::Error, What::MemoryShort { used_pct });
+    } else if mem_level >= 1.0 || over(f.mem_psi, MEM_PSI) || over(f.mem_pct, MEM_LOW_PCT) {
+        add(About::Computer, Level::Warning, What::MemoryShort { used_pct });
+    }
+    if let Some(pct) = f.cpu_pct.filter(|p| *p > CPU_PCT) {
+        add(About::Computer, Level::Warning, What::CpuBusy { pct: pct.round() });
+    }
+    if f.throttled {
+        add(About::Computer, Level::Warning, What::Throttled);
+    }
+    if let Some(up) = f.hosts_up.filter(|u| *u < 1.0) {
+        add(About::Computer, if up == 0.0 { Level::Error } else { Level::Warning }, What::HostsDown { up_pct: (up * 100.0).round() });
+    }
+    if let Some(c) = f.temp_c.filter(|c| *c > HOT_C) {
+        add(About::Computer, Level::Warning, What::Hot { celsius: c.round() });
+    }
+    if let Some((bad, why)) = &f.clock {
+        add(About::Clock, if *bad { Level::Error } else { Level::Warning }, What::ClockOff { why: why.clone() });
+    }
+    out
+}
+
+/// What's known of a plugin that's on.
+#[derive(Clone, Debug, Default)]
+pub struct PluginFacts {
+    pub id: String,
+    /// Why it can't be run.
+    pub problem: Option<String>,
+    /// What it says of itself: warning or error, and its words.
+    pub state: Option<(Level, String)>,
+    /// A service it talks to that isn't answering: its name and its last error.
+    pub down: Option<(String, String)>,
+    /// Its last hour's calls: failed, and tried (done and failed).
+    pub failed: u64,
+    pub tries: u64,
+}
+
+/// A plugin's problem, its worst only.
+pub fn plugin(f: &PluginFacts) -> Option<Problem> {
+    let w = if let Some(why) = &f.problem {
+        (Level::Error, What::PluginProblem { why: why.clone() })
+    } else if let Some((name, error)) = &f.down {
+        (Level::Error, What::ServiceDown { name: name.clone(), error: error.clone() })
+    } else if let Some((level, message)) = f.state.as_ref().filter(|(l, _)| *l >= Level::Warning) {
+        (*level, What::PluginState { message: message.clone() })
+    } else if f.tries >= PLUGIN_TRIES && f.failed as f64 > PLUGIN_FAILED * f.tries as f64 {
+        (Level::Warning, What::CallsFailing { failed: f.failed, tries: f.tries })
+    } else {
+        return None;
+    };
+    Some(Problem::new(&About::Plugin(f.id.clone()), w))
+}
+
 /// A control channel's usual rate: the average of its last day's quarter hours, once there are
 /// six ([`Usual::rate`]), as the dashboard's history shows it.
 #[derive(Clone, Debug, Default)]
@@ -401,6 +601,49 @@ mod tests {
         let k = |r, s| kinds(&system(SystemId(1), r, s, 1000.0));
         assert_eq!(k(Some(900.0), None), ["noRecorder:warning"]);
         assert_eq!(k(Some(600.0), Some(999.0)), ["outOfBand:warning"], "five minutes on, no longer");
+    }
+
+    /// The computer: a folder, a disk 10% and 5% from full, the spool (gone, deleted lately, 25% and
+    /// 10% from full), memory by its share or the OS's word, CPU, a Pi throttled, the hosts checked,
+    /// heat, and the clock's verdict.
+    #[test]
+    fn the_computers_problems() {
+        let disk = |name: &str, free: f64| DiskFacts { name: name.into(), total: 100.0, free };
+        let f = HostFacts { disks: vec![disk("recordings", 50.0)], mem_pct: Some(40.0), cpu_pct: Some(20.0), temp_c: Some(50.0), hosts_up: Some(1.0), ..Default::default() };
+        assert!(host(&f).is_empty());
+        let k = |f: HostFacts| kinds(&host(&f));
+        assert_eq!(k(HostFacts { disks: vec![disk("recordings", 9.0), disk("data", 4.0)], ..f.clone() }), ["diskFull:warning", "diskFull:error"]);
+        assert_eq!(k(HostFacts { unwritable: vec![("spool".into(), "read-only".into(), 3)], ..f.clone() }), ["unwritable:error"]);
+        let spool = |missing, free, removed_ago| Some(SpoolFacts { missing, disk: disk("spool", free), removed: 2, removed_ago });
+        assert_eq!(k(HostFacts { spool: spool(true, 0.0, None), ..f.clone() }), ["spoolGone:error"], "gone: not also full");
+        assert_eq!(k(HostFacts { spool: spool(false, 20.0, Some(60.0)), ..f.clone() }), ["spoolRemoved:warning", "spoolFilling:warning"]);
+        assert_eq!(k(HostFacts { spool: spool(false, 9.0, Some(SPOOL_REMOVED_S + 1.0)), ..f.clone() }), ["spoolFilling:error"], "deleted over a day ago: no longer");
+        assert_eq!(k(HostFacts { mem_pct: Some(92.0), ..f.clone() }), ["memoryShort:warning"]);
+        assert_eq!(k(HostFacts { mem_pct: Some(98.0), ..f.clone() }), ["memoryShort:error"]);
+        assert_eq!(k(HostFacts { mem_level: Some(2.0), ..f.clone() }), ["memoryShort:error"], "the OS's word");
+        assert_eq!(k(HostFacts { mem_psi: Some(12.0), ..f.clone() }), ["memoryShort:warning"]);
+        assert_eq!(k(HostFacts { cpu_pct: Some(95.0), throttled: true, temp_c: Some(85.0), ..f.clone() }), ["cpuBusy:warning", "throttled:warning", "hot:warning"]);
+        assert_eq!(k(HostFacts { hosts_up: Some(0.5), ..f.clone() }), ["hostsDown:warning"]);
+        assert_eq!(k(HostFacts { hosts_up: Some(0.0), ..f.clone() }), ["hostsDown:error"]);
+        assert_eq!(k(HostFacts { clock: Some((true, "badly off".into())), ..f.clone() }), ["clockOff:error"]);
+        let p = &host(&HostFacts { disks: vec![disk("data", 4.0)], ..f })[0];
+        assert_eq!(serde_json::to_value(p).unwrap()["about"], serde_json::json!({ "of": "disk", "id": "data" }));
+        assert_eq!(serde_json::to_value(Problem { about: About::Computer, ..p.clone() }).unwrap()["about"], serde_json::json!({ "of": "computer" }));
+    }
+
+    /// A plugin: can't run, a service down, its own word, then failing more than 5% of 10 or more.
+    #[test]
+    fn a_plugins_problem() {
+        let f = PluginFacts { id: "openmhz".into(), failed: 0, tries: 100, ..Default::default() };
+        assert_eq!(plugin(&f), None);
+        let k = |f: PluginFacts| plugin(&f).map(|p| format!("{}:{}", p.what.kind(), p.level.name()));
+        assert_eq!(k(PluginFacts { problem: Some("no manifest".into()), down: Some(("OpenMHz".into(), String::new())), ..f.clone() }).as_deref(), Some("pluginProblem:error"));
+        assert_eq!(k(PluginFacts { down: Some(("OpenMHz".into(), "timed out".into())), ..f.clone() }).as_deref(), Some("serviceDown:error"));
+        assert_eq!(k(PluginFacts { state: Some((Level::Warning, "3 uploads waiting".into())), ..f.clone() }).as_deref(), Some("pluginState:warning"));
+        assert_eq!(k(PluginFacts { state: Some((Level::Info, "fine".into())), ..f.clone() }), None);
+        assert_eq!(k(PluginFacts { failed: 6, ..f.clone() }).as_deref(), Some("callsFailing:warning"));
+        assert_eq!(k(PluginFacts { failed: 5, ..f.clone() }), None, "5% is the line");
+        assert_eq!(k(PluginFacts { failed: 2, tries: 9, ..f }), None, "too few to tell");
     }
 
     #[test]

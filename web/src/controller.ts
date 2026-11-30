@@ -199,8 +199,8 @@ export interface AppState {
   path: string[];
   /** The dashboard: each series' value now (the recorder's `stats`, every second while recording), and the problems the recorder judges its sources, sites and systems to have. */
   stats: { t: number; values: Record<string, number>; problems: Problem[] } | null;
-  /** The computer's and the plugins' series, and the computer's own figures (desktop app, every 2 s). */
-  host: { t: number; values: Record<string, number>; platform: PlatformInfo } | null;
+  /** The computer's and the plugins' series, the computer's own figures, and the problems the recorder judges the computer and the plugins to have (desktop app, every 2 s). */
+  host: { t: number; values: Record<string, number>; platform: PlatformInfo; problems: Problem[] } | null;
   /** Where the built-in interface can be reached (desktop app; control access only, every 2 s). */
   reach: Reach | null;
   /** Notable events, oldest first (the last 200). */
@@ -583,7 +583,7 @@ function take(m: FromRecorder): void {
       feedSeries(m.t, m.values);
       break;
     case "host":
-      set({ host: { t: m.t, values: m.values, platform: m.platform } });
+      set({ host: { t: m.t, values: m.values, platform: m.platform, problems: m.problems } });
       feedSeries(m.t, m.values);
       break;
     case "reach": {

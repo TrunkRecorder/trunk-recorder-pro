@@ -5,6 +5,19 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **What's wrong with the computer and the plugins is the recorder's judgement too, in each `host` message.** The
+  Computer page and the lights judged memory (90% and 97%, the pressure stall, the OS's word), CPU over 90%, heat over
+  80 °C, a Pi throttled, the hosts checked, a disk 10% and 5% from full and the RAM spool 25% and 10% from full in the
+  page, while the recorder had its own lines for its events (a disk at 5% only, the spool's own) and none at all for
+  the rest; a plugin's health (can't run, a service down, its own word, over 5% of calls failed) was the page's alone.
+  The recorder now judges them all (`trunk_app::problems::host` and `plugin`): each `host` carries `problems`, about a
+  folder, a disk, the computer, the clock or a plugin, which the dashboard shows. `diskLow`, `spoolLow` and
+  `spoolRecovered` are the list's edges; memory, CPU, heat and a throttled Pi are events now, `problem` and
+  `problemGone` (new `monitorEvent` kinds, carrying the problem). **What changes:** `diskLow` comes at 10% free too (as
+  a warning; `bad` under 5%), the meters' zones are the recorder's lines (memory's were 85%/95%), a plugin's failed
+  share is its last hour's (it was since start or this browser's Reset counts), and a RAM spool deleted while running
+  is a warning for a day after (it was until this browser's Reset counts). A listen-only connection's `host` leaves out
+  the plugins' problems, as it has no plugins list. `host` has a new field, `problems`.
 - **What's wrong with a source, a site or a system is the recorder's judgement, sent to the page as one list.** The
   dashboard drew its own lines through the series to colour its lights (a source's drops, clipping over 0.5%, peaks at
   full scale, its frequency error over 2 ppm, its rate 5% off; a site's control lost, 10% and 30% of its messages lost,

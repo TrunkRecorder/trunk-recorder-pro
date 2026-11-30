@@ -72,6 +72,8 @@ pub enum MonitorEvent {
     LinkDown { target: String },
     #[serde(rename_all = "camelCase")]
     LinkUp { target: String, down_s: f64 },
+    /// A disk watched is filling: under [`crate::problems::DISK_LOW_PCT`] free, then under
+    /// [`crate::problems::DISK_FULL_PCT`] (`bad`); `path`: its name.
     #[serde(rename_all = "camelCase")]
     DiskLow { path: String, free_pct: f64 },
     /// A folder calls are written to ("recordings", "spool") stopped taking
@@ -107,6 +109,13 @@ pub enum MonitorEvent {
     /// And right again.
     #[serde(rename_all = "camelCase")]
     ClockOk {},
+    /// One of the computer's problems with no event of its own (memory, CPU, heat, a Pi
+    /// throttled, the call store) appeared or got worse ([`crate::problems`]).
+    #[serde(rename_all = "camelCase")]
+    Problem { problem: crate::problems::Problem },
+    /// And it's gone.
+    #[serde(rename_all = "camelCase")]
+    ProblemGone { problem: crate::problems::Problem },
     /// The wall clock jumped `by_ms` (positive: forward): its time service
     /// set it, or the computer slept. Calls being recorded keep their clock.
     #[serde(rename_all = "camelCase")]
@@ -127,7 +136,13 @@ impl MonitorEvent {
     /// "info" | "warn" | "bad" | "ok": how the feed colours it.
     pub fn level(&self) -> &'static str {
         match self {
-            MonitorEvent::ControlLost { .. } | MonitorEvent::LinkDown { .. } | MonitorEvent::DiskLow { .. } | MonitorEvent::SpoolFull { .. } | MonitorEvent::FolderUnwritable { .. } => "bad",
+            MonitorEvent::ControlLost { .. } | MonitorEvent::LinkDown { .. } | MonitorEvent::SpoolFull { .. } | MonitorEvent::FolderUnwritable { .. } => "bad",
+            MonitorEvent::DiskLow { free_pct, .. } => if *free_pct < crate::problems::DISK_FULL_PCT { "bad" } else { "warn" },
+            MonitorEvent::Problem { problem } => match problem.level {
+                crate::problems::Level::Error | crate::problems::Level::Fatal => "bad",
+                crate::problems::Level::Warning => "warn",
+                _ => "info",
+            },
             MonitorEvent::SpoolLow { critical, .. } | MonitorEvent::ClockOff { bad: critical, .. } => if *critical { "bad" } else { "warn" },
             MonitorEvent::SpoolRemoved { remade, .. } => if *remade { "warn" } else { "bad" },
             MonitorEvent::SourceDrops { .. } | MonitorEvent::SourceClipping { .. } | MonitorEvent::ClockStep { .. } => "warn",
@@ -136,7 +151,7 @@ impl MonitorEvent {
                 trunk_recorder_plugin::State::Warning => "warn",
                 _ => "ok",
             },
-            MonitorEvent::ControlRegained { .. } | MonitorEvent::LinkUp { .. } | MonitorEvent::SourceRecovered { .. } | MonitorEvent::SpoolRecovered { .. } | MonitorEvent::FolderWritable { .. } | MonitorEvent::ClockOk {} => "ok",
+            MonitorEvent::ControlRegained { .. } | MonitorEvent::LinkUp { .. } | MonitorEvent::SourceRecovered { .. } | MonitorEvent::SpoolRecovered { .. } | MonitorEvent::FolderWritable { .. } | MonitorEvent::ClockOk {} | MonitorEvent::ProblemGone { .. } => "ok",
             _ => "info",
         }
     }

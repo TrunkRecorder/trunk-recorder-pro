@@ -2063,8 +2063,16 @@ export interface ChannelSnapshot {
   squelchAuto?: boolean;
 }
 
-/** What a problem is about, by id (crates/trunk-app/src/problems.rs `About`): a source (`settings.id`), a site or a system (the config's `id`). Its name is the page's to show. */
-export type ProblemAbout = { of: "source"; id: number } | { of: "site"; id: number } | { of: "system"; id: number };
+/** What a problem is about, by id (crates/trunk-app/src/problems.rs `About`): a source (`settings.id`), a site or a system (the config's `id`); a plugin (its id), a folder calls are written to or a disk watched (as `host.platform` names them: `recordings`, `spool`, `data`); the computer; the clock. Its name is the page's to show. */
+export type ProblemAbout =
+  | { of: "source"; id: number }
+  | { of: "site"; id: number }
+  | { of: "system"; id: number }
+  | { of: "plugin"; id: string }
+  | { of: "folder"; id: string }
+  | { of: "disk"; id: string }
+  | { of: "computer" }
+  | { of: "clock" };
 
 /** A problem's kind and its figures (crates/trunk-app/src/problems.rs `What`). */
 export type ProblemWhat =
@@ -2095,7 +2103,37 @@ export type ProblemWhat =
   /** A system that lost calls in the last 5 minutes for want of a free recorder. */
   | { kind: "noRecorder" }
   /** A system that lost calls in the last 5 minutes outside every source's band. */
-  | { kind: "outOfBand" };
+  | { kind: "outOfBand" }
+  /** A folder calls are written to takes no files: why, in a few words (`host.platform.folders` has the detail and fix), and the files not written since. */
+  | { kind: "unwritable"; why: string; lost: number }
+  /** A disk under 10% free (warning), under 5% (error): its share used, %. */
+  | { kind: "diskFull"; usedPct: number }
+  /** The RAM spool went and wasn't made again: calls go to the recordings folder. */
+  | { kind: "spoolGone" }
+  /** The RAM spool was deleted while running (made again) this many times, the last within a day. */
+  | { kind: "spoolRemoved"; times: number }
+  /** The RAM spool under 25% free (warning: uploads aren't keeping up), under 10% (error): its share used, %. */
+  | { kind: "spoolFilling"; usedPct: number }
+  /** Memory used over 90%, the OS's pressure stall over 10% or its word low (warning); over 97% or its word critical (error). */
+  | { kind: "memoryShort"; usedPct: number | null }
+  /** CPU busy over 90%. */
+  | { kind: "cpuBusy"; pct: number }
+  /** A Raspberry Pi throttled (under-voltage or heat). */
+  | { kind: "throttled" }
+  /** Hotter than 80 °C. */
+  | { kind: "hot"; celsius: number }
+  /** Of the hosts checked (`monitor.checkHosts`), the share answering, % (none: error). */
+  | { kind: "hostsDown"; upPct: number }
+  /** The clock's verdict (`host.platform.clock.problem`), in its words. */
+  | { kind: "clockOff"; why: string }
+  /** A plugin that's on can't be run: why. */
+  | { kind: "pluginProblem"; why: string }
+  /** A service a plugin talks to isn't answering. */
+  | { kind: "serviceDown"; name: string; error: string }
+  /** A plugin says it isn't well, in its words (its level is the problem's). */
+  | { kind: "pluginState"; message: string }
+  /** A plugin failed more than 5% of its last hour's calls (10 or more). */
+  | { kind: "callsFailing"; failed: number; tries: number };
 
 /** Something wrong now, as the recorder judges it (crates/trunk-app/src/problems.rs): the page shows these and judges nothing. `level` `info` is a suggestion. */
 export interface Problem {
@@ -2139,7 +2177,9 @@ export interface MonitorEventBody {
     | "spoolRemoved"
     | "clockOff"
     | "clockOk"
-    | "clockStep";
+    | "clockStep"
+    | "problem"
+    | "problemGone";
   /** A system's short name (talkgroup, radio, call volume, control channel events). */
   system?: string;
   /** Control channel events: the site's own name, when it has one other than its system's. */
@@ -2182,6 +2222,8 @@ export interface MonitorEventBody {
   bad?: boolean;
   /** clockStep: how far the wall clock jumped, ms (positive: forward). */
   byMs?: number;
+  /** problem, problemGone: one of the computer's problems with no event of its own (memory, CPU, heat, a Pi throttled, the call store), appeared or worse, and gone. */
+  problem?: Problem;
   /** folderUnwritable, folderWritable: which folder ("recordings", "spool"); with `why`, `path`. */
   folder?: string;
   /** folderUnwritable: what the system said, and what to do. */
@@ -2843,8 +2885,8 @@ export type FromRecorder =
   | ({ type: "interfaces" } & InterfacesList)
   /** Every second while recording: each series' value now (see the series names above), and the problems with its sources, sites and systems. */
   | { type: "stats"; t: number; values: Record<string, number>; problems: Problem[] }
-  /** Every 2 s (desktop app): the computer's and the plugins' series, and the computer's own figures. */
-  | { type: "host"; t: number; values: Record<string, number>; platform: PlatformInfo }
+  /** Every 2 s (desktop app): the computer's and the plugins' series, the computer's own figures, and the problems with the computer, its disks, folders and clock, and the plugins (a listen-only connection isn't told the plugins'). */
+  | { type: "host"; t: number; values: Record<string, number>; platform: PlatformInfo; problems: Problem[] }
   /** Every 2 s (desktop app), to control access only: where the built-in interface can be reached. */
   | ({ type: "reach" } & Reach)
   /** Topic rf:<source>, every second: the noise floor across the band (64 slices, dBFS per bin) and the channels on it. */
