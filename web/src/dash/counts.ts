@@ -13,7 +13,7 @@ import type { PlatformInfo, PluginInfo, PluginRuntime, SourceStatus, SystemStatu
 type Disk = PlatformInfo["disks"][number];
 
 const K = {
-  src: (label: string, what: "dropped" | "errors") => `src/${label}/${what}`,
+  src: (label: string, what: "dropped" | "droppedQueue" | "droppedUnreported" | "errors") => `src/${label}/${what}`,
   calls: "calls",
   sys: (shortName: string) => `sys/${shortName}/calls`,
   plg: (id: string, what: string) => `plg/${id}/${what}`,
@@ -31,6 +31,8 @@ export function countTotals(s: AppState): Record<string, number> {
   const t: Record<string, number> = {};
   for (const src of s.sources) {
     t[K.src(src.label, "dropped")] = src.dropped;
+    t[K.src(src.label, "droppedQueue")] = src.droppedQueue ?? 0;
+    t[K.src(src.label, "droppedUnreported")] = src.droppedUnreported ?? 0;
     t[K.src(src.label, "errors")] = src.errors;
   }
   if (s.status) {
@@ -61,9 +63,12 @@ export function sinceLabel(s: AppState): string {
   return s.countsReset ? `Since ${clockAt(s.countsReset.at)}` : "Since start";
 }
 
-/** A radio's dropped samples and errors since the reset. */
-export function sourceCounts(s: AppState, src: SourceStatus): { dropped: number; errors: number } {
-  return { dropped: since(s, K.src(src.label, "dropped"), src.dropped), errors: since(s, K.src(src.label, "errors"), src.errors) };
+/** A radio's dropped samples and errors since the reset; of the dropped, where (`driver`: the rest of them). */
+export function sourceCounts(s: AppState, src: SourceStatus): { dropped: number; queue: number; unreported: number; driver: number; errors: number } {
+  const dropped = since(s, K.src(src.label, "dropped"), src.dropped);
+  const queue = since(s, K.src(src.label, "droppedQueue"), src.droppedQueue ?? 0);
+  const unreported = since(s, K.src(src.label, "droppedUnreported"), src.droppedUnreported ?? 0);
+  return { dropped, queue, unreported, driver: Math.max(0, dropped - queue - unreported), errors: since(s, K.src(src.label, "errors"), src.errors) };
 }
 
 /** The calls concluded since the reset: every system's, or one's. */

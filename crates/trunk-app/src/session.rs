@@ -18,7 +18,7 @@ use crate::config::{Config, SourceKind};
 use crate::stats::{NameBook, Rollup, SampleMeter, Shared, Stats, Topics};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use trunk_recorder_plugin::{CallInfo, HostMessage, SystemStatus as PluginSystemStatus, TalkgroupName, UnitEvent};
 
 use crate::protocol::{log_topic, DropStage, DroppedCall, LogLine, ToClient};
@@ -201,6 +201,186 @@ struct SourceStats {
     /// Samples found lost that the driver didn't report ([`ClockFit`]), and how many of them were told.
     unreported: u64,
     unreported_told: u64,
+    /// Of `dropped`, the samples the queue to its decoding thread had no room for ([`Feeder::shed`]).
+    shed: u64,
+    /// The most blocks its queue held as one went in, and the longest a block took from its
+    /// driver to decoding, ms ([`Feeder::took`]): since the status's rate window began, and since
+    /// the minute's ([`Session::sum_up_minutes`]). `room`: the blocks the queue holds (0: unknown).
+    queued: Peak,
+    queued_minute: Peak,
+    room: usize,
+    /// When the status's rate window began, and its decoding thread's [`Busy`] total then
+    /// ([`RATE_WINDOW_MS`]; a source fed from a thread of its own only).
+    busy_mark: Option<BusyMark>,
+    /// Over the last rate window: the share of the time its decoding thread was busy, %; its
+    /// queue at its fullest, %; and the longest a block waited, ms.
+    decoding_pct: Option<f64>,
+    queue_pct: Option<f64>,
+    waited_ms: Option<f64>,
+    /// Where the minute the log sums up began ([`Session::sum_up_minutes`]).
+    minute: Option<Minute>,
+}
+
+/// The most blocks in a source's queue as one went in, and the longest one waited, ms ([`Feeder::took`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Peak {
+    blocks: usize,
+    waited_ms: f64,
+}
+
+impl Peak {
+    /// The queue at its fullest, % of `room` (unknown: None).
+    fn pct(self, room: usize) -> Option<f64> {
+        (room > 0).then(|| self.blocks as f64 * 100.0 / room as f64)
+    }
+}
+
+/// A decoding thread's time spent decoding ([`Feeder::push`], and an Airspy's samples made I/Q:
+/// [`Busy::begin`] / [`Busy::end`] around each): the work done, and the work under way since
+/// when. So it can be read at any instant, work under way included, and a share of time read
+/// between two instants is of work in those instants only, never more than all of it: a block
+/// that takes longer than a status window counts in each window it spans.
+#[derive(Default)]
+pub struct Busy(Mutex<BusyState>);
+
+#[derive(Default)]
+struct BusyState {
+    done: Duration,
+    since: Option<Instant>,
+}
+
+impl Busy {
+    /// Work begins now.
+    pub fn begin(&self) {
+        self.begin_at(Instant::now());
+    }
+
+    /// The work begun last ends now.
+    pub fn end(&self) {
+        self.end_at(Instant::now());
+    }
+
+    fn begin_at(&self, at: Instant) {
+        self.0.lock().unwrap().since = Some(at);
+    }
+
+    fn end_at(&self, at: Instant) {
+        let mut s = self.0.lock().unwrap();
+        if let Some(t) = s.since.take() {
+            s.done += at.saturating_duration_since(t);
+        }
+    }
+
+    /// The work done, and what's under way of it at `at`.
+    fn total_at(&self, at: Instant) -> Duration {
+        let s = self.0.lock().unwrap();
+        s.done + s.since.map_or(Duration::ZERO, |t| at.saturating_duration_since(t))
+    }
+
+    /// The work done (none under way counted).
+    fn done(&self) -> Duration {
+        self.0.lock().unwrap().done
+    }
+}
+
+/// Where a share of a decoding thread's time is measured from: when, and its [`Busy`] total then.
+type BusyMark = (Instant, Duration);
+
+/// A decoding thread busy now (`at`) for its [`Busy`] total, as a mark: only for a source fed
+/// from a thread of its own (only such a thread times its work, and nothing else reads the clock).
+fn busy_mark(busy: &Busy, threaded: bool) -> Option<BusyMark> {
+    threaded.then(|| {
+        let at = Instant::now();
+        (at, busy.total_at(at))
+    })
+}
+
+/// The share of the time between two marks its thread was busy, % (None: not measured, or no
+/// time between). (A read can count a block that ended as it was read a little past the read's
+/// instant: at most 100.)
+fn busy_pct(then: Option<BusyMark>, now: Option<BusyMark>) -> Option<f64> {
+    let ((t0, b0), (t1, b1)) = (then?, now?);
+    let wall = t1.saturating_duration_since(t0);
+    (!wall.is_zero()).then(|| (b1.saturating_sub(b0).as_secs_f64() / wall.as_secs_f64() * 100.0).min(100.0))
+}
+
+/// A source's counts where a minute began, to sum it up at its end ([`Session::sum_up_minutes`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct Minute {
+    at_ms: f64,
+    busy: Option<BusyMark>,
+    lost: Lost,
+}
+
+/// A source's samples lost, by where ([`SourceStats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Lost {
+    /// Reported by its driver (its buffers overflowed, or USB transfers failed).
+    driver: u64,
+    /// The queue to its decoding thread had no room for them: decoding fell behind.
+    queue: u64,
+    /// Nobody reported them: found against the wall clock ([`ClockFit`]).
+    unreported: u64,
+}
+
+impl Lost {
+    fn of(s: &SourceStats) -> Lost {
+        Lost { driver: s.dropped.saturating_sub(s.shed + s.unreported), queue: s.shed, unreported: s.unreported }
+    }
+
+    fn since(self, then: Lost) -> Lost {
+        Lost { driver: self.driver.saturating_sub(then.driver), queue: self.queue.saturating_sub(then.queue), unreported: self.unreported.saturating_sub(then.unreported) }
+    }
+
+    fn total(self) -> u64 {
+        self.driver + self.queue + self.unreported
+    }
+}
+
+/// How often each source's losses and decoding are summed up in the log, when there's something
+/// to say ([`minute_summary`]), ms.
+const MINUTE_MS: f64 = 60_000.0;
+/// Decoding busy this share of the time or more, or its queue this full or more, % ([`minute_summary`]):
+/// near the point where it can't keep up, though nothing was lost.
+const DECODING_NEAR_PCT: f64 = 80.0;
+const QUEUE_NEAR_PCT: f64 = 50.0;
+
+/// What each kind of loss most likely points at ([`minute_summary`]): driver, queue, unreported.
+const LOSS_HINTS: [&str; 3] = [
+    "its driver reported them: its buffers overflowed (the thread reading the radio ran late) or USB transfers failed",
+    "decoding fell behind: a lower sample rate, fewer channels on this radio or a faster computer",
+    "nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; a driver that undercounts its losses looks the same",
+];
+
+/// A source's minute as the log says it: the samples it lost, by where, and how its decoding kept
+/// up (`decoding_pct`, the share of the time its decoding thread was busy; `queue_pct`, its queue
+/// at its fullest; `waited_ms`, the longest a block took from its driver to decoding). Nothing
+/// when nothing was lost and decoding kept well up. What each kind points at is a likely cause,
+/// not a finding: an unreported shortfall is only what the sample clock shows.
+fn minute_summary(title: &str, rate_hz: f64, lost: Lost, decoding_pct: Option<f64>, queue_pct: Option<f64>, waited_ms: f64) -> Option<(Level, String)> {
+    let ms = |n: u64| n as f64 / rate_hz * 1000.0;
+    let mut how = vec![decoding_pct.map_or("decoding time not measured".to_string(), |p| format!("decoding kept its thread busy {p:.0} % of the time"))];
+    if let Some(q) = queue_pct {
+        how.push(format!("its queue was up to {q:.0} % full"));
+        how.push(format!("blocks waited up to {waited_ms:.0} ms"));
+    }
+    let how = how.join(", ");
+    if lost.total() == 0 {
+        let near = decoding_pct.is_some_and(|p| p >= DECODING_NEAR_PCT) || queue_pct.is_some_and(|q| q >= QUEUE_NEAR_PCT);
+        return near.then(|| (Level::Info, format!("{title}: nothing lost in the last minute, but {how}: close to dropping samples")));
+    }
+    let counts = [lost.driver, lost.queue, lost.unreported];
+    let kinds = ["reported by its driver", "for want of room in the queue to its decoder", "not reported, found against the clock"];
+    let parts: Vec<String> = counts.iter().zip(kinds).filter(|(n, _)| **n > 0).map(|(n, what)| format!("{:.0} ms {what}", ms(*n))).collect();
+    // What the biggest share points at: every kind tied for it, when more than one is.
+    let top = counts.iter().copied().max().unwrap_or(0);
+    let hints: Vec<&str> = counts.iter().zip(LOSS_HINTS).filter(|(n, _)| **n == top).map(|(_, h)| h).collect();
+    let lead = match (parts.len(), hints.len()) {
+        (1, _) => "",
+        (_, 1) => "most of it: ",
+        _ => "equal shares: ",
+    };
+    Some((Level::Warning, format!("{title}: {:.0} ms of samples lost in the last minute ({}); {how} — {lead}{}", ms(lost.total()), parts.join(", "), hints.join("; and "))))
 }
 
 /// A source's sample clock against the wall clock. Sample time runs slow or
@@ -282,7 +462,10 @@ pub struct Feeder {
     meter: Arc<Mutex<SampleMeter>>,
     rate_hz: f64,
     epoch_ms: f64,
-    busy_us: Arc<AtomicU64>,
+    busy: Arc<Busy>,
+    /// Of the samples lost before the next block, those the queue had no room for
+    /// ([`Feeder::shed`]): counted with them, under one lock, so totals never show half of it.
+    shed: AtomicU64,
 }
 
 impl Feeder {
@@ -291,34 +474,66 @@ impl Feeder {
         self.source
     }
 
+    /// Its thread's time spent decoding: for other work on the thread to count in too (an
+    /// Airspy's samples made I/Q).
+    pub fn busy(&self) -> Arc<Busy> {
+        self.busy.clone()
+    }
+
     /// Raw u8 IQ; as [`Session::push`].
     pub fn push(&self, bytes: &[u8], dropped: u64, at_ms: f64) {
-        let t = Instant::now();
+        self.busy.begin();
         self.gap(dropped);
         self.engine.push_u8(self.source, bytes);
         self.meter.lock().unwrap().u8(bytes);
         self.fed(bytes.len() as u64 / 2, at_ms);
-        self.busy_us.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+        self.busy.end();
     }
 
     /// Float IQ; as [`Session::push_iq`].
     pub fn push_iq(&self, iq: &[Complex32], dropped: u64, at_ms: f64) {
-        let t = Instant::now();
+        self.busy.begin();
         self.gap(dropped);
         self.engine.push_iq(self.source, iq);
         self.meter.lock().unwrap().iq(iq);
         self.fed(iq.len() as u64, at_ms);
-        self.busy_us.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+        self.busy.end();
     }
 
     /// A stream's audio ([`Source::audio`]), `channels` interleaved; as [`Feeder::push_iq`]. (A
     /// stream has no sample meter: that is of a radio's IQ.)
     pub fn push_audio(&self, audio: &[f32], channels: usize, dropped: u64, at_ms: f64) {
-        let t = Instant::now();
+        self.busy.begin();
         self.gap(dropped);
         self.engine.push_audio(self.source, audio, channels);
         self.fed((audio.len() / channels.max(1)) as u64, at_ms);
-        self.busy_us.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+        self.busy.end();
+    }
+
+    /// Of the samples lost before the next block (its `dropped`), `n` the queue to this thread
+    /// had no room for: its decoding fell behind, not the driver.
+    /// (Counted with the next block's `dropped`, in [`Feeder::push`].)
+    pub fn shed(&self, n: u64) {
+        if n > 0 {
+            self.shed.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// The next block was one of `queued` blocks in a queue that holds `room` as it went in, and
+    /// came `waited` after its driver handed it over (its time in the queue, and any time spent
+    /// making it ready since). (A capture played as fast as it can be waits for nothing.)
+    pub fn took(&self, queued: usize, room: usize, waited: Duration) {
+        let mut guard = self.stats.lock().unwrap();
+        let s = &mut *guard;
+        if !s.clock.live {
+            return;
+        }
+        let ms = waited.as_secs_f64() * 1000.0;
+        for p in [&mut s.queued, &mut s.queued_minute] {
+            p.blocks = p.blocks.max(queued);
+            p.waited_ms = p.waited_ms.max(ms);
+        }
+        s.room = room;
     }
 
     fn fed(&self, n: u64, at_ms: f64) {
@@ -359,6 +574,8 @@ impl Feeder {
         {
             let mut s = self.stats.lock().unwrap();
             s.dropped += dropped;
+            // (The queue's share with them, under the same lock: never more than they are.)
+            s.shed += self.shed.swap(0, Ordering::Relaxed).min(dropped);
             s.clock.samples += most;
         }
         self.meter.lock().unwrap().dropped += dropped;
@@ -416,7 +633,7 @@ pub struct Session {
     /// (Each behind a lock: a source's [`Feeder`] updates it from its thread.)
     stats: Vec<Arc<Mutex<SourceStats>>>,
     /// Time each source's feeder spent decoding, µs (the load figure: the busiest's).
-    busy: Vec<Arc<AtomicU64>>,
+    busy: Vec<Arc<Busy>>,
     /// The dashboard's measurements ([`crate::stats`]).
     meas: Stats,
     log: Vec<LogLine>,
@@ -667,7 +884,8 @@ impl Session {
             meter: self.meas.meter_handle(source),
             rate_hz: self.engine.sources()[source].rate_hz,
             epoch_ms: self.epoch_ms,
-            busy_us: self.busy[source].clone(),
+            busy: self.busy[source].clone(),
+            shed: AtomicU64::new(0),
         }
     }
 
@@ -700,7 +918,8 @@ impl Session {
             };
             if new > 0 {
                 let ms = new as f64 / self.engine.sources()[i].rate_hz * 1000.0;
-                let text = format!("{}: about {new} samples ({ms:.0} ms) lost without its driver saying so — the USB bus or the computer couldn't keep up", self.cfg.sources[i].title(i));
+                // (What the clock shows, not where: often USB or collection running late; a driver undercounting looks the same.)
+                let text = format!("{}: about {new} samples ({ms:.0} ms) missing that nobody reported as lost (its sample clock fell behind the computer's) — often the USB bus, or the computer too busy to collect them in time", self.cfg.sources[i].title(i));
                 self.records.push(Record::text(Level::Warning, None, text));
             }
             let rate = self.engine.sources()[i].rate_hz;
@@ -714,6 +933,33 @@ impl Session {
         }
     }
 
+    /// Once a minute, each live source's losses by where and how its decoding kept up, in the log
+    /// when there's something to say ([`minute_summary`]).
+    fn sum_up_minutes(&mut self, now_ms: f64) {
+        for i in 0..self.stats.len() {
+            let rate = self.engine.sources()[i].rate_hz;
+            let said = {
+                let mut s = self.stats[i].lock().unwrap();
+                if !s.clock.live || s.minute.is_some_and(|m| now_ms - m.at_ms < MINUTE_MS) {
+                    continue;
+                }
+                let now = Minute { at_ms: now_ms, busy: busy_mark(&self.busy[i], s.threaded), lost: Lost::of(&s) };
+                let Some(then) = s.minute.replace(now) else {
+                    s.queued_minute = Peak::default();
+                    continue;
+                };
+                let peak = std::mem::take(&mut s.queued_minute);
+                // The share of the minute its decoding thread was busy, work under way included. (Its own
+                // thread's: one the session feeds is timed with the rest, by the caller.)
+                let decoding = busy_pct(then.busy, now.busy);
+                minute_summary(&self.cfg.sources[i].title(i), rate, now.lost.since(then.lost), decoding, peak.pct(s.room), peak.waited_ms)
+            };
+            if let Some((level, text)) = said {
+                self.records.push(Record::text(level, None, text));
+            }
+        }
+    }
+
     /// Time spent decoding (for the load figure), measured by the caller.
     pub fn add_busy_ms(&mut self, ms: f64) {
         self.busy_ms += ms;
@@ -721,7 +967,7 @@ impl Session {
 
     /// Time spent decoding, ms: on the caller's thread, and the busiest feeder's.
     fn busy_ms(&self) -> f64 {
-        self.busy_ms + self.busy.iter().map(|b| b.load(Ordering::Relaxed)).max().unwrap_or(0) as f64 / 1000.0
+        self.busy_ms + self.busy.iter().map(|b| b.done()).max().unwrap_or_default().as_secs_f64() * 1000.0
     }
 
     pub fn source_error(&mut self, source: usize, error: &str) {
@@ -792,6 +1038,7 @@ impl Session {
     pub fn poll(&mut self, now_ms: f64, out: &mut Vec<Output>) {
         let start = *self.start_ms.get_or_insert(now_ms);
         self.steer_clocks();
+        self.sum_up_minutes(now_ms);
         self.meas.set_now(now_ms / 1000.0);
         self.fill_quiet(now_ms);
         self.set_taps();
@@ -822,17 +1069,27 @@ impl Session {
         }
         if now_ms - self.last_status_ms >= 500.0 {
             self.last_status_ms = now_ms;
-            for s in &self.stats {
+            for (i, s) in self.stats.iter().enumerate() {
                 let mut s = s.lock().unwrap();
                 let Some((at, n)) = s.arrived else { continue };
                 // Quiet since its last buffer: measured to now, so the rate falls.
                 let t = if now_ms - at > QUIET_MS { now_ms } else { at };
-                match s.rate_mark {
-                    Some((t0, _)) if t - t0 < RATE_WINDOW_MS => continue,
-                    Some((t0, n0)) => s.rate_measured = (n - n0) as f64 * 1000.0 / (t - t0),
-                    None => {}
+                if s.rate_mark.is_some_and(|(t0, _)| t - t0 < RATE_WINDOW_MS) {
+                    continue;
+                }
+                // Its decoding thread's busy total now, work under way included (a live source's own thread).
+                let mark = busy_mark(&self.busy[i], s.threaded && s.clock.live);
+                if let Some((t0, n0)) = s.rate_mark {
+                    s.rate_measured = (n - n0) as f64 * 1000.0 / (t - t0);
+                    // The share of the time its decoding thread was busy (by the clock, not per sample received:
+                    // filling in for lost ones is work too), its queue at its fullest, and the longest wait.
+                    s.decoding_pct = busy_pct(s.busy_mark, mark);
+                    let peak = std::mem::take(&mut s.queued);
+                    s.queue_pct = peak.pct(s.room);
+                    s.waited_ms = s.clock.live.then_some(peak.waited_ms);
                 }
                 s.rate_mark = Some((t, n));
+                s.busy_mark = mark;
             }
             self.flush_log(out);
             if self.heard.take_unshown() {
@@ -1682,7 +1939,13 @@ impl Session {
                 json!({ "index": i, "label": label, "centerHz": sc.center_hz, "rateHz": sc.rate_hz, "rateMeasured": ss.rate_measured, "gainSet": ss.gain_set,
                         // The radio it opened: which, when it names none (the first found).
                         "opened": ss.opened,
-                        "dropped": ss.dropped, "errors": ss.errors, "lastError": recent, "lastErrorS": recent.filter(|_| ss.last_error_s > 0.0).map(|_| ss.last_error_s.round()), "ended": ss.ended,
+                        "dropped": ss.dropped,
+                        // Of them, where: the queue to its decoder full, and nobody reporting them (the rest are its driver's).
+                        "droppedQueue": ss.shed, "droppedUnreported": ss.unreported,
+                        // How its decoding keeps up, over the last rate window: how busy its thread was, its queue at its fullest, the longest wait.
+                        "decodingPct": ss.decoding_pct.map(|p| (p * 10.0).round() / 10.0), "queuePct": ss.queue_pct.map(|p| (p * 10.0).round() / 10.0),
+                        "waitedMs": ss.waited_ms.map(f64::round),
+                        "errors": ss.errors, "lastError": recent, "lastErrorS": recent.filter(|_| ss.last_error_s > 0.0).map(|_| ss.last_error_s.round()), "ended": ss.ended,
                         "released": ss.released,
                         "errorPpm": tune.error_ppm, "tunePpm": tune.applied_ppm, "tuneSeeded": tune.seeded,
                         // The ppm that removes the error: it was measured against the ppm this run opened the radio with.
@@ -1996,6 +2259,218 @@ mod unreported_tests {
         let n = run(180.0, 90.0, 0.02);
         let want = (0.02 * 2_400_000.0) as u64;
         assert!(n.abs_diff(want) < want / 10, "found {n} of {want} lost");
+    }
+}
+
+#[cfg(test)]
+mod loss_tests {
+    use super::*;
+
+    const RATE: f64 = 10e6;
+
+    fn lost(driver: u64, queue: u64, unreported: u64) -> Lost {
+        Lost { driver, queue, unreported }
+    }
+
+    /// Nothing lost and decoding's thread mostly idle: nothing to say. Close to its limit (busy
+    /// time or its queue's fill): said, as information.
+    #[test]
+    fn a_quiet_minute_says_nothing_unless_decoding_is_near_its_limit() {
+        assert_eq!(minute_summary("Source 1", RATE, lost(0, 0, 0), Some(34.0), Some(3.0), 12.0), None);
+        let (level, text) = minute_summary("Source 1", RATE, lost(0, 0, 0), Some(92.0), Some(10.0), 40.0).unwrap();
+        assert_eq!(level, Level::Info);
+        assert_eq!(text, "Source 1: nothing lost in the last minute, but decoding kept its thread busy 92 % of the time, its queue was up to 10 % full, blocks waited up to 40 ms: close to dropping samples");
+        let (_, text) = minute_summary("Source 1", RATE, lost(0, 0, 0), Some(50.0), Some(60.0), 1400.0).unwrap();
+        assert!(text.contains("its queue was up to 60 % full"), "{text}");
+    }
+
+    /// The field report this is for: an Airspy at 10 MS/s losing 150 ms every 3 s, which nobody
+    /// reported. Said as what the clock shows, its likely causes, and how decoding kept up beside
+    /// it: not as proof of where they went.
+    #[test]
+    fn samples_nobody_reported_point_at_likely_causes() {
+        let (level, text) = minute_summary("Source 1", RATE, lost(0, 0, 20 * 1_500_000), Some(41.0), Some(1.2), 9.0).unwrap();
+        assert_eq!(level, Level::Warning);
+        assert_eq!(
+            text,
+            "Source 1: 3000 ms of samples lost in the last minute (3000 ms not reported, found against the clock); decoding kept its thread busy 41 % of the time, its queue was up to 1 % full, blocks waited up to 9 ms — nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; a driver that undercounts its losses looks the same"
+        );
+    }
+
+    /// Mixed losses: every kind stays listed, and the biggest share's likely cause is said as
+    /// most of it, not all; kinds tied for the biggest share are all named.
+    #[test]
+    fn mixed_losses_list_every_kind_and_qualify_the_cause() {
+        let (_, text) = minute_summary("S", RATE, lost(10_000, 500_000, 20_000), Some(99.0), Some(100.0), 2600.0).unwrap();
+        assert!(text.contains("(1 ms reported by its driver, 50 ms for want of room in the queue to its decoder, 2 ms not reported, found against the clock)"), "{text}");
+        assert!(text.ends_with("— most of it: decoding fell behind: a lower sample rate, fewer channels on this radio or a faster computer"), "{text}");
+        // Mostly unreported, with the queue's loss beside it: the queue isn't ruled out.
+        let (_, text) = minute_summary("S", RATE, lost(0, 100_000, 3_000_000), Some(70.0), Some(100.0), 2600.0).unwrap();
+        assert!(text.contains("(10 ms for want of room in the queue to its decoder, 300 ms not reported, found against the clock)"), "{text}");
+        assert!(text.contains("its queue was up to 100 % full"), "{text}");
+        assert!(text.contains("— most of it: nobody reported them;"), "{text}");
+        // A tie for the biggest share: both causes, neither as "most of it".
+        let (_, text) = minute_summary("S", RATE, lost(500_000, 500_000, 20_000), Some(99.0), Some(100.0), 2600.0).unwrap();
+        assert!(text.contains("(50 ms reported by its driver, 50 ms for want of room in the queue to its decoder, 2 ms not reported, found against the clock)"), "{text}");
+        assert!(
+            text.ends_with("— equal shares: its driver reported them: its buffers overflowed (the thread reading the radio ran late) or USB transfers failed; and decoding fell behind: a lower sample rate, fewer channels on this radio or a faster computer"),
+            "{text}"
+        );
+        assert!(!text.contains("most of it"), "{text}");
+        // One kind: its cause, unqualified.
+        let (_, text) = minute_summary("S", RATE, lost(650_000, 0, 0), Some(20.0), Some(2.0), 3.0).unwrap();
+        assert!(text.contains("(65 ms reported by its driver)"), "{text}");
+        assert!(text.ends_with("— its driver reported them: its buffers overflowed (the thread reading the radio ran late) or USB transfers failed"), "{text}");
+        // Not measured (a source the session feeds itself): said so, no queue figures.
+        let (_, text) = minute_summary("S", RATE, lost(0, 0, 10_000), None, None, 0.0).unwrap();
+        assert!(text.contains("; decoding time not measured — nobody reported them;"), "{text}");
+    }
+
+    fn records(out: &[Output], level: Level) -> Vec<String> {
+        out.iter()
+            .filter_map(|o| match o {
+                Output::Log(Record { level: l, body: Body::Text(t), .. }) if *l == level => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn live_session() -> (Session, Feeder) {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "conventional": [{ "shortName": "conv", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire" }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), EPOCH, &|_| None, |_| 0).unwrap();
+        let f = s.feeder(0);
+        (s, f)
+    }
+
+    const EPOCH: f64 = 1.75e12;
+
+    /// The minute's loss warning, if the poll at `at_ms` (from the epoch) said one: samples lost.
+    /// (Not the information a minute that lost nothing may give, that decoding was near its limit:
+    /// how busy decoding is here depends on the build and the machine, not on these tests' clock.)
+    fn minute_at(s: &mut Session, at_ms: f64) -> Option<String> {
+        let mut out = Vec::new();
+        s.poll(EPOCH + at_ms, &mut out);
+        records(&out, Level::Warning).into_iter().find(|t| t.contains("last minute"))
+    }
+
+    fn status(s: &Session) -> Value {
+        match s.status_message(0.0) {
+            ToClient::Status { sources, .. } => sources[0].clone(),
+            _ => unreachable!(),
+        }
+    }
+
+    /// A live radio fed from its own thread: the queue's share of what's lost kept apart from
+    /// the driver's, the queue's fill and the longest wait, summed up in the log at the minute's
+    /// end and in the status.
+    #[test]
+    fn a_feeder_counts_losses_by_where_and_how_full_its_queue_was() {
+        let (mut s, f) = live_session();
+        s.poll(EPOCH, &mut Vec::new());
+        let block = vec![Complex32::new(0.0, 0.0); 1_200_000];
+        f.push_iq(&block, 0, EPOCH + 500.0);
+        // 36,000 lost before the next block (15 ms): 24,000 of them for want of room in the queue,
+        // which held 64 of its 256 blocks as the next went in, 300 ms after its driver handed it over.
+        f.took(64, 256, Duration::from_millis(300));
+        f.shed(24_000);
+        f.push_iq(&block, 36_000, EPOCH + 1015.0);
+        assert_eq!(minute_at(&mut s, 30_000.0), None, "not a minute yet");
+        let minute = minute_at(&mut s, 61_000.0).expect("the minute's summary");
+        assert!(minute.contains("15 ms of samples lost in the last minute (5 ms reported by its driver, 10 ms for want of room in the queue to its decoder)"), "{minute}");
+        assert!(minute.contains("its queue was up to 25 % full, blocks waited up to 300 ms"), "{minute}");
+        assert!(minute.contains("most of it: decoding fell behind"), "{minute}");
+        // The status: totals by where, and the rate window that just closed (30 s to 61 s: nothing
+        // came in it, so its decoding thread was idle, if any time passed between the two polls).
+        let src = status(&s);
+        assert_eq!((src["dropped"].clone(), src["droppedQueue"].clone(), src["droppedUnreported"].clone()), (json!(36_000), json!(24_000), json!(0)));
+        assert_eq!((src["queuePct"].clone(), src["waitedMs"].clone()), (json!(25.0), json!(300.0)));
+        assert!(src["decodingPct"].as_f64().is_none_or(|p| p == 0.0), "{src}");
+        // Samples in the next window: some busy time; nothing queued or waiting.
+        f.push_iq(&block, 0, EPOCH + 1515.0);
+        s.poll(EPOCH + 67_000.0, &mut Vec::new());
+        let src = status(&s);
+        assert!(src["decodingPct"].as_f64().is_some_and(|p| p >= 0.0), "{src}");
+        assert_eq!((src["queuePct"].clone(), src["waitedMs"].clone()), (json!(0.0), json!(0.0)));
+        // The next minute lost nothing: no loss warning. (It may say, as information, that decoding was near
+        // its limit: how busy it was depends on the build and the machine.)
+        assert_eq!(minute_at(&mut s, 122_000.0), None);
+    }
+
+    /// The queue's share is counted with the samples it belongs to, under one lock: a summary or
+    /// status read between the decoding thread hearing of it and counting the block never sees
+    /// it without them (driver loss going down, then fictitious driver loss next minute).
+    #[test]
+    fn a_read_between_shed_and_the_block_sees_neither() {
+        let (mut s, f) = live_session();
+        s.poll(EPOCH, &mut Vec::new());
+        let block = vec![Complex32::new(0.0, 0.0); 1_200_000];
+        f.push_iq(&block, 0, EPOCH + 500.0);
+        // 10 ms the driver reported.
+        f.push_iq(&block, 24_000, EPOCH + 1010.0);
+        let minute = minute_at(&mut s, 61_000.0).expect("minute 1");
+        assert!(minute.contains("(10 ms reported by its driver)"), "{minute}");
+        // The queue's 12,000 told, its block not yet taken: the next minute sees none of it.
+        f.shed(12_000);
+        assert_eq!(minute_at(&mut s, 122_000.0), None, "nothing new yet");
+        assert_eq!((status(&s)["dropped"].clone(), status(&s)["droppedQueue"].clone()), (json!(24_000), json!(0)));
+        // Now taken: the queue's, and nothing more of the driver's.
+        f.push_iq(&block, 12_000, EPOCH + 1515.0);
+        let minute = minute_at(&mut s, 183_000.0).expect("minute 3");
+        assert!(minute.contains("(5 ms for want of room in the queue to its decoder)"), "{minute}");
+        assert!(!minute.contains("reported by its driver"), "{minute}");
+        assert_eq!((status(&s)["dropped"].clone(), status(&s)["droppedQueue"].clone()), (json!(36_000), json!(12_000)));
+    }
+
+    /// A block that takes longer than a status window counts in each window it spans, as far as it
+    /// had got: read mid-way, the work under way is in. (Credited only when done, as before, the
+    /// first window here read 0 % and the second 160 %.) Fixed instants: no timing of this machine.
+    #[test]
+    fn work_across_a_window_boundary_counts_in_each_window() {
+        let b = Busy::default();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mark = |s: u64| Some((at(s), b.total_at(at(s))));
+        let w0 = mark(0);
+        b.begin_at(at(1));
+        let w1 = mark(5);
+        b.end_at(at(9));
+        let w2 = mark(10);
+        assert_eq!((busy_pct(w0, w1), busy_pct(w1, w2)), (Some(80.0), Some(80.0)));
+        assert_eq!(b.done(), Duration::from_secs(8));
+        // Work done and work under way together, and idle time between.
+        b.begin_at(at(12));
+        b.end_at(at(13));
+        b.begin_at(at(14));
+        assert_eq!(busy_pct(w2, mark(15)), Some(40.0));
+        // Not measured, or no time between: no share.
+        assert_eq!((busy_pct(None, w2), busy_pct(w2, w2)), (None, None));
+    }
+
+    /// Heavy loss doesn't make decoding look busier than it was: its share is of the time that
+    /// passed, so filling in a second the driver lost (work for the thread) against a millisecond
+    /// that arrived stays within 100 %. (Per sample received, it read over 100 % wherever filling
+    /// in took more than that millisecond.)
+    #[test]
+    fn decoding_share_stays_within_the_time_that_passed_despite_heavy_loss() {
+        let (mut s, f) = live_session();
+        s.poll(EPOCH, &mut Vec::new());
+        let block = vec![Complex32::new(0.0, 0.0); 2_400];
+        f.push_iq(&block, 0, EPOCH + 1.0);
+        // The rate window begins here (its first block in, 599 ms ago).
+        s.poll(EPOCH + 600.0, &mut Vec::new());
+        // A second the driver reported lost (filled in), then 1 ms more: 2,400 samples arrived.
+        f.push_iq(&block, 2_400_000, EPOCH + 1002.0);
+        s.poll(EPOCH + 7_000.0, &mut Vec::new());
+        let pct = status(&s)["decodingPct"].as_f64().expect("measured");
+        assert!((0.0..=100.0).contains(&pct), "{pct} % of the time");
+        let minute = minute_at(&mut s, 61_000.0).expect("the minute's summary");
+        assert!(minute.contains("(1000 ms reported by its driver)"), "{minute}");
+        let busy: f64 = minute.split("busy ").nth(1).and_then(|t| t.split(' ').next()).and_then(|n| n.parse().ok()).expect("a share");
+        assert!(busy <= 100.0, "{minute}");
     }
 }
 

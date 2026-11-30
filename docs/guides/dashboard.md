@@ -88,11 +88,16 @@ Each source then has a card:
 | **Noise floor**, dBFS | The median power across the band. It rises with gain, and with interference. A sudden rise with no gain change means something nearby started making noise. |
 | **Headroom**, dB | How far the strongest signals are below full scale (the point where the radio clips). Under the meter: the share of samples clipping, if any. |
 | **Frequency error**, ppm | How far off the radio's frequency is, measured against the control channels (the towers' frequencies are very accurate). With AutoTune on it's corrected as it's measured; otherwise it says **AutoTune** off. It needs a control channel to measure. Steady: set the source's ppm. Drifting: temperature. See [Radios](radios.md). |
-| **Dropped**, samples/s | Samples the driver lost because the computer or the USB bus didn't keep up. Anything but zero is red: calls on that source lose audio. |
+| **Dropped**, samples/s | Samples lost because the computer or the USB bus didn't keep up. Anything but zero is red: calls on that source lose audio. Under it, where they were counted: **Driver** (reported by the radio's driver), **Queue full** (decoding fell behind) and **Unreported** (reported by nobody, found against the clock). See [Dropped samples](../troubleshooting.md#dropped-samples). |
 
 Under **Frequency error** is **Clock vs PC**, the radio's sample clock against this computer's,
 in ppm. A source that none of the systems or channels use shows an **Unused** chip with
 **Probably removable**.
+
+Beside a radio's gain and sample rate, three figures say how its decoding keeps up, over the last
+few seconds: **Decoding**, the share of the time its decoding thread was busy (near 100 % it can't keep up);
+**Queue**, its queue to the decoder at its fullest (full, and blocks are dropped as **Queue full**);
+and **Waited**, the longest a block took from the radio's driver to the decoder.
 
 While recording, editors also get a **Tune gain** button on a source (it stands out when the
 gain looks too low or too high). It tries gains on the air, scores each by how well the systems

@@ -656,7 +656,7 @@ pub fn start(ctx: Arc<Ctx>, mut cfg: Config) -> Result<Runner, String> {
         e.to_string()
     };
     for (i, (src, center)) in cfg.sources.iter().zip(&centers).enumerate() {
-        let (tx, rx) = mpsc::sync_channel::<SourceMsg>(256);
+        let (tx, rx) = mpsc::sync_channel::<SourceMsg>(QUEUE_BLOCKS);
         queues.push(rx);
         let (stop, center) = (stop.clone(), *center);
         let spawned = spawn_source(&src, i, center, tx, stop, Some(controls[i].clone()), &format!("source-{i}"));
@@ -1021,15 +1021,24 @@ fn iq_live(session: &Session) -> crate::iq_capture::Live {
     crate::iq_capture::Live { status, bandplans, sources: session.source_counts() }
 }
 
+/// Blocks a source's queue to its decoding thread holds ([`feed_source`]): once it's full, a
+/// radio's blocks are dropped there and counted ([`crate::sdr::Sink`]).
+const QUEUE_BLOCKS: usize = 256;
+
 fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<EngineCmd>, stop: Arc<AtomicBool>, epoch: (f64, Instant), air: Air, tap: Arc<crate::iq_capture::Tap>) {
     let now_ms = || epoch.0 + epoch.1.elapsed().as_secs_f64() * 1000.0;
     // An instant on the same clock (when a driver handed samples over).
     let at_ms = |at: Instant| epoch.0 + at.saturating_duration_since(epoch.1).as_secs_f64() * 1000.0;
-    // (An Airspy's real samples become IQ here, on this thread.)
+    // (An Airspy's real samples become IQ here, on this thread: decoding time too.)
     let mut rx = Inbox::new(rx);
+    rx.timed(feeder.busy());
     let take = |m: SourceMsg| match m {
-        SourceMsg::Samples { source, block, dropped, at } => {
+        SourceMsg::Samples { source, block, dropped, shed, queued, mut slot, at } => {
             debug_assert_eq!(source, feeder.source());
+            slot.taken();
+            // How full its queue was as it went in, and how long since its driver handed it over.
+            feeder.took(queued, QUEUE_BLOCKS, at.elapsed());
+            feeder.shed(shed);
             air.keep_up(&stop);
             tap.samples(&block, dropped, at);
             match &block {
