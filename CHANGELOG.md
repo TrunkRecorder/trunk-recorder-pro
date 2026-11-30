@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Fixed: a link in the recordings folder can't lead out of it.** Serving a call's file checked the path's parts
+  but followed a symbolic link out of the folder; it, an interface's files and its screenshots now go through
+  one check that resolves the path first and refuses what ends outside the folder.
 - **Fixed: an app's sign-in sent over plain HTTP to an HTTPS port is refused too.** The refusal covered
   `/api/login` and the passkey routes, but `POST /api/app/token` (an app's code and verifier), `/api/app/approve`,
   `/api/app/revoke` and Cloudflare Access's token header got a redirect, so they crossed the network readable

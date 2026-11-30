@@ -25,7 +25,40 @@ pub fn init(config_path: &Path) {
     let _ = DATA_DIR.set(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()));
 }
 
+/// `rel` under `root`, as it is on disk (links followed): none when it isn't there, or when
+/// it leads out of `root`. The one test for a path that came from a request or a manifest.
+pub fn confined(root: &Path, rel: &Path) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let real = root.join(rel).canonicalize().ok()?;
+    real.starts_with(&root).then_some(real)
+}
+
 /// The folder band plans, talker aliases, heard codes and plugins are kept in.
 pub fn data_dir() -> PathBuf {
     DATA_DIR.get().cloned().unwrap_or_else(crate::config::config_dir)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A path is under its root as it is on disk: a link out of it, a `..`, and what isn't there aren't.
+    #[test]
+    fn a_path_is_confined_to_its_root() {
+        let base = crate::db::TestDir::new("confined");
+        let (root, outside) = (base.join("root"), base.join("outside"));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("sub/a.wav"), b"a").unwrap();
+        std::fs::write(outside.join("secret"), b"s").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("dir")).unwrap();
+        std::os::unix::fs::symlink(root.join("sub/a.wav"), root.join("inside")).unwrap();
+        assert_eq!(confined(&root, Path::new("sub/a.wav")), Some(root.canonicalize().unwrap().join("sub/a.wav")));
+        assert!(confined(&root, Path::new("inside")).is_some(), "a link that stays in");
+        for out in ["link", "dir/secret", "../outside/secret", "missing"] {
+            assert_eq!(confined(&root, Path::new(out)), None, "{out}");
+        }
+        assert_eq!(confined(&root.join("gone"), Path::new("x")), None);
+    }
 }

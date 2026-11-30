@@ -1024,19 +1024,23 @@ async fn folder_file(root: &Path, rel: &str, uri: &Uri) -> Response {
     let Ok(root) = tokio::fs::canonicalize(root).await else {
         return not_found(&format!("The interface's folder {} isn't there.", root.display()));
     };
-    let mut path = root.join(rel);
-    if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) {
+    let found = |p: PathBuf| {
+        let root = root.clone();
+        async move { tokio::task::spawn_blocking(move || crate::paths::confined(&root, &p)).await.ok().flatten() }
+    };
+    let mut want = rel.to_path_buf();
+    let there = found(want.clone()).await;
+    if there.as_ref().is_some_and(|r| r.is_dir()) {
         // Its pages' relative links need the slash.
         if !uri.path().ends_with('/') {
             return Redirect::permanent(&format!("{}/", uri.path())).into_response();
         }
-        path = path.join("index.html");
-    } else if rel.extension().is_none() && tokio::fs::metadata(&path).await.is_err() {
-        path = root.join("index.html");
+        want = want.join("index.html");
+    } else if rel.extension().is_none() && there.is_none() {
+        want = PathBuf::from("index.html");
     }
-    let real = match tokio::fs::canonicalize(&path).await {
-        Ok(r) if r.starts_with(&root) => r,
-        _ => return not_found(&format!("{} isn't in the interface's folder {}.", uri.path(), root.display())),
+    let Some(real) = found(want).await else {
+        return not_found(&format!("{} isn't in the interface's folder {}.", uri.path(), root.display()));
     };
     match tokio::fs::read(&real).await {
         Ok(bytes) => {
@@ -1104,7 +1108,9 @@ async fn call_file(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes=")).map(String::from);
     for r in &tries {
         for d in &dirs {
-            if let Ok(bytes) = tokio::fs::read(d.join(r)).await {
+            let (root, rel) = (d.clone(), r.clone());
+            let Some(real) = tokio::task::spawn_blocking(move || crate::paths::confined(&root, &rel)).await.ok().flatten() else { continue };
+            if let Ok(bytes) = tokio::fs::read(real).await {
                 let mime = mime_guess::from_path(r).first_or_octet_stream().as_ref().to_string();
                 let len = bytes.len();
                 let Some(spec) = range.as_deref() else {

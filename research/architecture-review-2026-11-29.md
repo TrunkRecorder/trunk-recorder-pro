@@ -75,10 +75,10 @@ its own. Seven themes, in order of what they cost today:
   `POST /api/app/token` (code + PKCE verifier) or `/api/app/approve`, which
   get a redirect instead. Fix: `access::carries_credential` beside
   `identify`, sharing the sign-in path list. **Done: access::carries_credential (path list SIGN_IN + Authorization/token/cookie/Cloudflare header), tls.rs uses it; tests in tls.rs. A configured proxy header isn't covered (tls has no config).**
-- [ ] **R** `call_file` confines by `Component::Normal` only and follows
+- [x] **R** `call_file` confines by `Component::Normal` only and follows
   symlinks; `folder_file` canonicalises (`server.rs:1016-1048` vs
   `:1088-1130`; a third check in `interfaces/mod.rs:144-148`). One
-  `confined(root, rel)`.
+  `confined(root, rel)`. **Done: paths::confined(root, rel) canonicalises; call_file, folder_file and Manifest::screenshot use it; test in paths.rs.**
 - [ ] **R** `sitesOff` never applies to call start / update / end, audio,
   voice or taps: their `About` is built without `sites` though `CallInfo`
   has `site_id` (`host.rs:425-432`). Confirm intended behaviour first.
