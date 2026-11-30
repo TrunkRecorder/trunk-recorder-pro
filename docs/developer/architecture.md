@@ -1070,6 +1070,7 @@ U+FFFD), so a stray byte never stops the reading.
 |---|---|
 | `mod.rs` | specs, copies, labels, `--describe` |
 | `host.rs` | `PluginHost`: processes, queues, dispatch, handing finished calls on, shutdown |
+| `launch.rs` | `Launch::of(spec, manifest, systems)`: what a plugin is started with, and again when its settings are renewed (settings, systems and their settings, scope), and the required settings it leaves empty: the one answer to "needs setting up" (`Runtime::needs`), which the interface shows |
 | `manage.rs` | `Plugins`: runtime state for the UI, reloads (`Plugins::host()` hands out the running host), stats, installs |
 | `store.rs` | the plugin registry, over the shared `trunk-pro/src/store.rs` |
 | `archive.rs` | `plan` (which of a call's files are written and kept); follows each finished call to its plugins: their `call.result`s decide when files can be deleted, and time each delivery |

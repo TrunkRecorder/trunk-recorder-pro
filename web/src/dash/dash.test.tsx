@@ -590,7 +590,7 @@ function uploader(id: string): void {
   const p: PluginInfo = {
     id, path: `/plugins/${id}/${id}`, custom: false, problem: null,
     manifest: { id, name: "Broadcastify Calls", version: "0.1.7", description: "", api: 1, subscribe: ["call.concluded"], audio_formats: [] },
-    runtime: { state: "ok", message: "", ok: 30, skipped: 0, declined: 0, failed: 0, lastFailure: "", log: [] },
+    runtime: { state: "ok", message: "", ok: 30, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: [], log: [] },
   };
   running(c, []);
   transport.onMessage({ type: "plugins", encoderFound: null, plugins: [p] });
@@ -626,7 +626,7 @@ test("Plugins: why calls were skipped and failed, by what the plugin said", () =
     const p: PluginInfo = {
       id: "broadcastify", path: "/plugins/broadcastify/broadcastify", custom: false, problem: null,
       manifest: { id: "broadcastify", name: "Broadcastify Calls", version: "0.2.2", description: "", api: 1, subscribe: ["call.concluded"], audio_formats: [] },
-      runtime: { state: "ok", message: "", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", log: [], ...runtime },
+      runtime: { state: "ok", message: "", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: [], log: [], ...runtime },
     };
     transport.onMessage({ type: "plugins", encoderFound: null, plugins: [p] });
     setView("plugins");

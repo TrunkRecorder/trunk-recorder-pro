@@ -7502,6 +7502,13 @@
           },
           "description": "Why calls were skipped, declined or failed (what the plugin said of each; never \"ok\"), most first."
         },
+        "needs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The keys of its required settings left empty, for the recorder or some system it's on for: the recorder judges it, recording or not. It isn't started until they're filled in."
+        },
         "log": {
           "type": "array",
           "items": {
@@ -7622,6 +7629,7 @@
         "declined",
         "failed",
         "lastFailure",
+        "needs",
         "log"
       ],
       "additionalProperties": false,

@@ -28,6 +28,7 @@ use trunk_recorder_plugin::{
 use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
 
 use super::delay::About;
+use super::launch::{unset_required, Launch};
 use super::hold::{Filed, Hold, Offer, Outlet};
 use super::{describe, executable, Encoder, RunSystem};
 
@@ -104,21 +105,21 @@ impl Owed {
 /// the systems and sites it's turned off for (`systemsOff`, `sitesOff`: nothing about those
 /// systems, nor what's of those sites alone).
 #[derive(Default)]
-struct Scope {
+pub struct Scope {
     share_decrypted: bool,
     off: BTreeSet<SystemId>,
     sites_off: BTreeSet<SiteId>,
 }
 
 impl Scope {
-    fn of(s: &Spec) -> Scope {
+    pub fn of(s: &Spec) -> Scope {
         Scope { share_decrypted: s.share_decrypted, off: s.off.clone(), sites_off: s.sites_off.clone() }
     }
 
     /// Whether the plugin is off for `system`, or (`site` isn't 0) for that site of it: the one
     /// rule for what's sent ([`Shared::may_take`]), what's told in `hello` ([`systems_for`]) and
     /// what's left out of `status` and `totals`.
-    fn off(&self, system: SystemId, site: SiteId) -> bool {
+    pub fn off(&self, system: SystemId, site: SiteId) -> bool {
         self.off.contains(&system) || (site.0 != 0 && self.sites_off.contains(&site))
     }
 }
@@ -127,6 +128,19 @@ impl Plugin {
     /// What of the run it's given now.
     fn scope(&self) -> RwLockReadGuard<'_, Scope> {
         self.scope.read().unwrap()
+    }
+
+    /// Start, or go on, with `launch`: its settings and systems (told to it at its next start), and
+    /// what of the run it's given. The one place a plugin takes them, as it starts and as its
+    /// settings are renewed. (What's been said of it not being given decrypted calls is said afresh.)
+    fn adopt(&self, launch: Launch) {
+        {
+            let mut h = self.hello.lock().unwrap();
+            h.config = launch.config;
+            h.systems = launch.told;
+        }
+        *self.scope.write().unwrap() = launch.scope;
+        self.withheld_said.store(false, Ordering::Relaxed);
     }
 }
 
@@ -210,7 +224,7 @@ pub struct Spec {
     pub copy: usize,
     pub exe: PathBuf,
     pub config: Value,
-    /// Its settings for each system, by id; [`OVERRIDE`] in one
+    /// Its settings for each system, by id; [`super::launch::OVERRIDE`] in one
     /// overrides some of `config` for that system.
     pub systems: BTreeMap<SystemId, Value>,
     /// Its data folder (None: the usual, in the config folder).
@@ -226,21 +240,22 @@ pub struct Spec {
 impl Spec {
     /// The config's enabled plugins, each copy of each.
     pub fn enabled(cfg: &crate::config::Config) -> Vec<Spec> {
-        cfg.plugins
-            .iter()
-            .filter(|(_, p)| p.enabled)
-            .flat_map(|(id, p)| {
-                (0..super::copies(cfg, id)).map(move |copy| Spec {
-                    id: id.clone(),
-                    copy,
-                    exe: executable(id, p),
-                    config: p.settings.clone(),
-                    systems: super::system_settings(cfg, id, copy),
-                    data_dir: None,
-                    share_decrypted: p.share_decrypted && cfg.has_keys(),
-                    off: p.systems_off.iter().copied().collect(),
-                    sites_off: p.sites_off.iter().copied().collect(),
-                })
+        cfg.plugins.iter().filter(|(_, p)| p.enabled).flat_map(|(id, p)| Spec::of(cfg, id, p)).collect()
+    }
+
+    /// Plugin `id`'s entry `p` of the config, each copy of it (enabled or not).
+    pub fn of(cfg: &crate::config::Config, id: &str, p: &crate::config::PluginSetup) -> Vec<Spec> {
+        (0..super::copies(cfg, id))
+            .map(|copy| Spec {
+                id: id.to_string(),
+                copy,
+                exe: executable(id, p),
+                config: p.settings.clone(),
+                systems: super::system_settings(cfg, id, copy),
+                data_dir: None,
+                share_decrypted: p.share_decrypted && cfg.has_keys(),
+                off: p.systems_off.iter().copied().collect(),
+                sites_off: p.sites_off.iter().copied().collect(),
             })
             .collect()
     }
@@ -294,8 +309,8 @@ impl PluginHost {
                     for k in m.system_overrides.iter().filter(|k| !props.is_some_and(|p| p.contains_key(*k))) {
                         notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("says a system can set \"{k}\" again, but it has no such setting") });
                     }
-                    match systems_for(&s, &m, systems, &notes) {
-                        Ok(told) => ready.push((s, m, told)),
+                    match Launch::of(&s, &m, systems).ready(&s.id, &notes) {
+                        Ok(launch) => ready.push((s, m, launch)),
                         // Not set up yet (the interface says so too): it would only fail.
                         Err(text) => {
                             notes(Note::State { plugin: s.id.clone(), state: State::Warning, message: text.clone() });
@@ -324,7 +339,7 @@ impl PluginHost {
         let mut live = false;
         let mut plugins = Vec::new();
         let mut queues = Vec::new();
-        for (s, m, told) in ready {
+        for (s, m, launch) in ready {
             topics.calls |= m.subscribes(topic::CALL_START) || m.subscribes(topic::CALL_END);
             topics.call_updates |= m.subscribes(topic::CALL_UPDATE);
             topics.units |= m.subscribes(topic::UNIT);
@@ -345,17 +360,15 @@ impl PluginHost {
             let hello = Hello {
                 api: API_VERSION,
                 host: HostInfo { name: "trunk-pro".into(), version: env!("CARGO_PKG_VERSION").into() },
-                config: s.config.clone(),
-                systems: told,
                 capture_dir: capture_dir.to_path_buf(),
                 data_dir: data_dir.clone(),
                 audio_formats: formats,
+                ..Default::default()
             };
             // The queue outlives the process: events wait through a (re)start.
             let (tx, rx) = mpsc::sync_channel::<Arc<str>>(QUEUE);
             queues.push(rx);
-            let scope = RwLock::new(Scope::of(&s));
-            plugins.push(Plugin {
+            let plugin = Plugin {
                 id: s.id,
                 manifest: m,
                 exe: s.exe,
@@ -369,12 +382,14 @@ impl PluginHost {
                 restarts: AtomicU64::new(0),
                 started: Mutex::new(None),
                 drained_at: Arc::new(Mutex::new(None)),
-                scope,
+                scope: RwLock::new(Scope::default()),
                 renew: Default::default(),
                 renewing: Default::default(),
                 withheld_said: AtomicBool::new(false),
                 audio_held_said: AtomicBool::new(false),
-            });
+            };
+            plugin.adopt(launch);
+            plugins.push(plugin);
         }
         let shared = Arc::new(Shared { plugins, systems: systems.to_vec(), stopping: AtomicBool::new(false), go, notes, hold, answers: Default::default(), requests: AtomicU64::new(0), calls, saves, products });
         let supervisors = queues
@@ -500,17 +515,12 @@ impl PluginHost {
             if p.tx.lock().unwrap().is_none() {
                 return false;
             }
-            let Ok(told) = systems_for(&s, &p.manifest, &self.shared.systems, &self.shared.notes) else { return false };
-            ready.push((i, s, told));
+            let Ok(launch) = Launch::of(&s, &p.manifest, &self.shared.systems).ready(&s.id, &self.shared.notes) else { return false };
+            ready.push((i, launch));
         }
-        for (i, s, told) in ready {
+        for (i, launch) in ready {
             let p = &self.shared.plugins[i];
-            {
-                let mut h = p.hello.lock().unwrap();
-                h.config = s.config.clone();
-                h.systems = told;
-            }
-            *p.scope.write().unwrap() = Scope::of(&s);
+            p.adopt(launch);
             p.renew.store(true, Ordering::Relaxed);
             let sh = self.shared.clone();
             std::thread::Builder::new().name(format!("renew-{}", p.id)).spawn(move || sh.renew_watch(i)).expect("thread");
@@ -693,18 +703,6 @@ impl Drop for PluginHost {
     }
 }
 
-/// The fields `schema` (a plugin's settings) requires — its `required`
-/// list, or `"x-required": true` — that `values` leaves empty, by title, as
-/// the interface's "Needs setting up" finds them. Per-system settings don't
-/// count: a plugin skips a system that isn't set up.
-/// The key in a system's settings for a plugin that holds the plugin's own
-/// settings it overrides: `{ "apiKey": "…", "override": { "server": "…" } }`.
-pub const OVERRIDE: &str = "override";
-
-/// The key in a system's settings for a plugin that holds each of its sites'
-/// own (by site id): `{ "apiKey": "…", "perSite": { "3": { "systemId": 77 } } }`.
-pub const PER_SITE: &str = "perSite";
-
 /// `t` without the systems and sites a plugin is off for ([`Scope::off`]): their sites
 /// and channels, and every series under their keys. A radio's stay, shared as it may be. (A
 /// system's own series, of all its sites, stay with a site off.) None: nothing is left out.
@@ -732,84 +730,6 @@ fn totals_for(t: &Totals, scope: &Scope) -> Option<Totals> {
         channels: t.channels.iter().filter(|c| !under(&c.key)).cloned().collect(),
         ..t.clone()
     })
-}
-
-/// Each site's settings for a plugin, from a system's own (`own`, which
-/// loses [`PER_SITE`]): by site id, the system's with what the site sets
-/// again of those the plugin lets it (`overridable`, [`Manifest::site_overrides`],
-/// each a setting of its `schema`, `system_config`). A site that sets none
-/// isn't there. And the keys sites set that they may not (left out).
-fn resolve_sites(schema: Option<&Value>, overridable: &[String], own: &mut Value) -> (BTreeMap<SiteId, Value>, Vec<String>) {
-    let per_site = match own.as_object_mut().and_then(|o| o.remove(PER_SITE)) {
-        Some(Value::Object(o)) => o,
-        _ => return (BTreeMap::new(), Vec::new()),
-    };
-    let props = schema.and_then(|s| s.get("properties")).and_then(Value::as_object);
-    let mut sites = BTreeMap::new();
-    let mut ignored = Vec::new();
-    for (id, set) in per_site {
-        let Ok(id) = id.parse::<u32>() else { continue };
-        let mut merged = own.as_object().cloned().unwrap_or_default();
-        let mut any = false;
-        for (k, v) in set.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
-            if overridable.contains(k) && props.is_some_and(|p| p.contains_key(k)) {
-                merged.insert(k.clone(), v.clone());
-                any = true;
-            } else if !ignored.contains(k) {
-                ignored.push(k.clone());
-            }
-        }
-        if any {
-            sites.insert(SiteId(id), Value::Object(merged));
-        }
-    }
-    (sites, ignored)
-}
-
-/// A system's settings for a plugin (`entry`): its own (without
-/// [`OVERRIDE`]); the plugin's (`config`) with what it sets again of those
-/// the plugin lets it (`overridable`, [`Manifest::system_overrides`], each a
-/// setting in its `schema`; None: it sets none again); and the keys it sets
-/// that it may not (left out).
-fn resolve(schema: Option<&Value>, overridable: &[String], config: &Value, mut entry: Value) -> (Value, Option<Value>, Vec<String>) {
-    let over = match entry.as_object_mut().and_then(|o| o.remove(OVERRIDE)) {
-        Some(Value::Object(o)) if !o.is_empty() => o,
-        _ => return (entry, None, Vec::new()),
-    };
-    let props = schema.and_then(|s| s.get("properties")).and_then(Value::as_object);
-    let mut merged = config.as_object().cloned().unwrap_or_default();
-    let mut any = false;
-    let mut ignored = Vec::new();
-    for (k, v) in over.into_iter().filter(|(_, v)| !v.is_null()) {
-        if overridable.contains(&k) && props.is_some_and(|p| p.contains_key(&k)) {
-            merged.insert(k, v);
-            any = true;
-        } else {
-            ignored.push(k);
-        }
-    }
-    (entry, any.then_some(Value::Object(merged)), ignored)
-}
-
-fn unset_required(schema: Option<&Value>, values: &Value) -> Vec<String> {
-    let Some(schema) = schema else { return Vec::new() };
-    let props = schema.get("properties").and_then(Value::as_object);
-    let mut keys: Vec<&str> = schema.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
-    for (k, f) in props.into_iter().flatten() {
-        if f.get("x-required") == Some(&Value::Bool(true)) && !keys.contains(&k.as_str()) {
-            keys.push(k);
-        }
-    }
-    let empty = |v: Option<&Value>| match v {
-        None | Some(Value::Null) => true,
-        Some(Value::String(s)) => s.is_empty(),
-        Some(Value::Array(a)) => a.is_empty(),
-        _ => false,
-    };
-    keys.into_iter()
-        .filter(|k| empty(values.get(*k)))
-        .map(|k| props.and_then(|p| p.get(k)?.get("title")?.as_str()).unwrap_or(k).to_string())
-        .collect()
 }
 
 /// A plugin uses the WAV file even with an .m4a made: it doesn't ask for
@@ -980,7 +900,7 @@ impl Shared {
         }
         let unset = unset_required(p.manifest.config.as_ref(), config);
         if !unset.is_empty() {
-            return Err(format!("{} would be unset", unset.join(", ")));
+            return Err(format!("{} would be unset", unset.into_iter().map(|(_, title)| title).collect::<Vec<_>>().join(", ")));
         }
         if p.hello.lock().unwrap().systems.iter().any(|s| !s.settings.is_null() || !s.config.is_null()) {
             return Err("its systems have settings of their own".into());
@@ -1086,66 +1006,6 @@ impl Outlet for Shared {
 }
 
 /// Keep plugin `i` running until the host stops, feeding it from `rx`.
-/// What plugin `s` is told of the run's systems: each it's on for, with its settings for it (its
-/// own, and the plugin's as they are for that system) and each site's it's on for. Settings it
-/// can't take are said in its notes. Err: required settings left empty, as said when it isn't started.
-fn systems_for(s: &Spec, m: &Manifest, systems: &[RunSystem], notes: &Notes) -> Result<Vec<SystemInfo>, String> {
-    let mut settings = BTreeMap::new();
-    // Required settings left empty, and for which systems ("": for none).
-    let mut unset: Vec<(String, Vec<String>)> = Vec::new();
-    let mut note_unset = |field: String, system: &str| match unset.iter_mut().find(|(f, _)| *f == field) {
-        Some((_, on)) => on.push(system.to_string()),
-        None => unset.push((field, vec![system.to_string()])),
-    };
-    let scope = Scope::of(s);
-    let mut own_settings = BTreeMap::new();
-    let mut site_settings: BTreeMap<SiteId, Value> = BTreeMap::new();
-    for (id, entry) in s.systems.clone().into_iter().filter(|(id, _)| !scope.off(*id, SiteId(0))) {
-        let name = systems.iter().find(|y| y.id == id).map_or_else(|| format!("system {id}"), |y| y.info.short_name.clone());
-        let (mut own, merged, ignored) = resolve(m.config.as_ref(), &m.system_overrides, &s.config, entry);
-        for k in ignored {
-            notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("{name}: \"{k}\" can't be set for one system (the plugin doesn't offer it); ignored") });
-        }
-        let (sites, ignored) = resolve_sites(m.system_config.as_ref(), &m.site_overrides, &mut own);
-        for k in ignored {
-            notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("{name}: \"{k}\" can't be set for one site (the plugin doesn't offer it); ignored") });
-        }
-        site_settings.extend(sites);
-        for f in unset_required(m.config.as_ref(), merged.as_ref().unwrap_or(&s.config)) {
-            note_unset(f, &name);
-        }
-        if let Some(v) = merged {
-            settings.insert(id, v);
-        }
-        own_settings.insert(id, own);
-    }
-    // (Used by no system: its own settings decide.)
-    if own_settings.is_empty() {
-        unset_required(m.config.as_ref(), &s.config).into_iter().for_each(|f| note_unset(f, ""));
-    }
-    if !unset.is_empty() {
-        let what: Vec<String> = unset.iter().map(|(f, on)| if on.iter().all(|x| x.is_empty()) { f.clone() } else { format!("{f} (for {})", on.join(", ")) }).collect();
-        return Err(format!("not started: {} {} set", what.join(", "), if unset.len() == 1 { "isn't" } else { "aren't" }));
-    }
-    Ok(systems
-        .iter()
-        .filter(|y| !scope.off(y.id, SiteId(0)))
-        .map(|y| SystemInfo {
-            config: own_settings.get(&y.id).cloned().unwrap_or(Value::Null),
-            settings: settings.get(&y.id).cloned().unwrap_or(Value::Null),
-            // (Not those it's off for.)
-            sites: y
-                .info
-                .sites
-                .iter()
-                .filter(|t| !scope.off(y.id, SiteId(t.id)))
-                .map(|t| SiteInfo { config: site_settings.get(&SiteId(t.id)).cloned().unwrap_or(Value::Null), ..t.clone() })
-                .collect(),
-            ..y.info.clone()
-        })
-        .collect())
-}
-
 fn supervise(sh: &Shared, i: usize, mut rx: Receiver<Arc<str>>) {
     let p = &sh.plugins[i];
     while !sh.go.load(Ordering::Relaxed) {
@@ -1385,15 +1245,6 @@ mod tests {
         assert!(takes_wav(&m("upload-script", &[format::M4A, format::WAV])));
     }
 
-    #[test]
-    fn a_required_setting_left_empty_is_named() {
-        let schema = serde_json::json!({ "required": ["apiKey"],
-            "properties": { "apiKey": { "type": "string", "title": "API key" }, "url": { "type": "string", "x-required": true }, "n": { "type": "integer" } } });
-        assert_eq!(unset_required(Some(&schema), &serde_json::json!({ "apiKey": "", "n": 3 })), ["API key", "url"]);
-        assert!(unset_required(Some(&schema), &serde_json::json!({ "apiKey": "k", "url": "http://x" })).is_empty());
-        assert!(unset_required(None, &Value::Null).is_empty());
-    }
-
     /// A call concluded, to the plugins that take it as its planning decides.
     fn conclude(host: &PluginHost, rel: &str, record: CallRecord) {
         let takers = host.plugin_audio(&record).takers;
@@ -1578,28 +1429,6 @@ mod tests {
         // No takers: nothing is given, nothing owed.
         assert!(host.concluded(0, "a/y", CallRecord { system_id: 1, ..Default::default() }, CallFiles::default(), &Default::default()).is_empty());
         assert_eq!(a_rx.try_iter().count(), 0);
-    }
-
-    /// What a system sets again of a plugin's settings, kept apart from its
-    /// own: only those the plugin offers (`system_overrides`); none by default.
-    #[test]
-    fn a_system_overrides_the_plugins_settings() {
-        use serde_json::json;
-        let schema = json!({ "properties": { "server": { "type": "string" }, "retries": { "type": "integer" } } });
-        let config = json!({ "server": "https://a", "retries": 3 });
-        let offered = ["server".to_string(), "colour".to_string()];
-        let (own, merged, mut ignored) = resolve(Some(&schema), &offered, &config, json!({ "apiKey": "k", "override": { "server": "https://b", "retries": 9, "colour": "red" } }));
-        ignored.sort();
-        assert_eq!(own, json!({ "apiKey": "k" }));
-        assert_eq!(merged, Some(json!({ "server": "https://b", "retries": 3 })));
-        assert_eq!(ignored, ["colour", "retries"], "not offered, or offered but no setting");
-        assert_eq!(resolve(Some(&schema), &offered, &config, json!({ "apiKey": "k" })), (json!({ "apiKey": "k" }), None, vec![]));
-        assert_eq!(resolve(Some(&schema), &offered, &config, json!({ "apiKey": "k", "override": {} })).1, None);
-        // Nothing for the whole recorder: the override is all there is.
-        assert_eq!(resolve(Some(&schema), &offered, &Value::Null, json!({ "override": { "server": "https://b" } })).1, Some(json!({ "server": "https://b" })));
-        // A plugin that offers none: every system has its settings.
-        let (own, merged, ignored) = resolve(Some(&schema), &[], &config, json!({ "apiKey": "k", "override": { "server": "https://b" } }));
-        assert_eq!((own, merged, ignored), (json!({ "apiKey": "k" }), None, vec!["server".to_string()]));
     }
 
     /// A plugin (a shell script) that keeps the hello it's sent.

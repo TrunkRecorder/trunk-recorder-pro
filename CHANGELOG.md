@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **"Needs setting up" is the recorder's answer, not a second one in the page.** What a plugin is started with (its
+  settings, the systems it's on for and their settings) was worked out in one place at start and again, in part, when
+  its settings changed; and the page judged separately which required settings were empty. Both come from one
+  `Launch` now, and the recorder says which required settings are empty (`pluginRuntime.needs`), recording or not,
+  and again when a config change moves them; the page shows that. A plugin that is given its settings anew
+  also says again that it isn't given decrypted calls, as it did at its first start.
 - **No plugin is known by its id for the WAV it takes.** The recorder wrote the WAV beside an M4A for the plugin
   `upload-script` by its name, because its manifest asked for M4A alone. It goes by the manifest now (`audio_formats`
   with `wav`, as for any plugin), so upload-script's own manifest has to say `["m4a", "wav"]` (its next release

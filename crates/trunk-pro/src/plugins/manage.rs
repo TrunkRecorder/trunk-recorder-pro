@@ -29,6 +29,7 @@ use trunk_recorder_plugin::{Level, Manifest, Metrics, Outcome, State};
 use super::delay::Delays;
 use super::hold::Hold;
 use super::host::Notes;
+use super::launch::Launch;
 use super::store::{self, Catalog};
 use crate::store::Shelf;
 use super::{executable, plugins_dir, try_describe, DescribeError, Archive, Encoder, Note, PluginHost, Spec};
@@ -71,6 +72,10 @@ pub struct Runtime {
     /// What it says stays true until it says otherwise (settings to fix), beside `message`:
     /// `state` is the worst of its status and these.
     pub notices: Vec<RuntimeNotice>,
+    /// The keys of its required settings left empty, for the whole recorder or for some system it's
+    /// on for ([`Launch::unset`]): it isn't started until they're filled in, and the interface
+    /// says it needs setting up. Judged from the config as it is, recording or not.
+    pub needs: Vec<String>,
     /// With copies of it running (a system with several): each copy's state
     /// and message, and figures, by copy (0: the first). `state`, `message`
     /// and `metrics` are what they come to.
@@ -112,6 +117,7 @@ impl Default for Runtime {
             held: 0,
             minutes: VecDeque::new(),
             notices: Vec::new(),
+            needs: Vec::new(),
             copies: BTreeMap::new(),
             copy_metrics: BTreeMap::new(),
             copy_notices: BTreeMap::new(),
@@ -354,6 +360,29 @@ impl Plugins {
         all
     }
 
+    /// Which of each plugin's required settings `cfg` leaves empty ([`Runtime::needs`]), by the rule
+    /// that decides whether it starts ([`Launch`]), for every plugin there is, recording or not. The
+    /// `pluginRuntime` of each whose answer changed.
+    fn judge(&self, cfg: &Config) -> Vec<ToClient> {
+        let systems = super::systems_of(cfg);
+        let mut changed = Vec::new();
+        for (id, e) in Self::entries(cfg) {
+            let Ok(m) = self.manifest(&executable(&id, &e)) else { continue };
+            let mut keys: BTreeSet<String> = BTreeSet::new();
+            for s in Spec::of(cfg, &id, &e) {
+                keys.extend(Launch::of(&s, &m, &systems).unset.into_iter().map(|u| u.key));
+            }
+            let keys: Vec<String> = keys.into_iter().collect();
+            let mut rt = self.runtime.lock().unwrap();
+            let r = rt.entry(id.clone()).or_default();
+            if r.needs != keys {
+                r.needs = keys;
+                changed.push(ToClient::PluginRuntime { id, runtime: json!(r) });
+            }
+        }
+        changed
+    }
+
     fn manifest(&self, exe: &Path) -> Result<Manifest, String> {
         let mtime = std::fs::metadata(exe).and_then(|m| m.modified()).ok();
         if let Some((t, m)) = self.manifests.lock().unwrap().get(exe) {
@@ -373,6 +402,8 @@ impl Plugins {
     /// settings are in the config.)
     pub fn list(&self, cfg: &Config) -> ToClient {
         let all = Self::entries(cfg);
+        // (Told as it's changed by a config change; here, as it is now.)
+        self.judge(cfg);
         let runtime = self.runtime.lock().unwrap().clone();
         let plugins: Vec<Value> = all
             .iter()
@@ -441,6 +472,9 @@ impl Plugins {
     /// the others carry on. A change to which plugins run, or to what they all run with, restarts
     /// them all ([`Plugins::reload`]).
     pub fn apply(&self, old: &Config, new: &Config) {
+        for changed in self.judge(new) {
+            publish(&self.hub, changed);
+        }
         match super::change(old, new) {
             super::Change::None => {}
             super::Change::Plugins(changed) => {
@@ -493,7 +527,7 @@ impl Plugins {
             for (id, e) in &cfg.plugins {
                 let r = rt.entry(id.clone()).or_default();
                 if fresh {
-                    *r = Runtime { log: std::mem::take(&mut r.log), ..Default::default() };
+                    *r = Runtime { log: std::mem::take(&mut r.log), needs: std::mem::take(&mut r.needs), ..Default::default() };
                 }
                 r.state = if e.enabled { State::Starting } else { State::Off };
                 r.message.clear();
@@ -796,6 +830,34 @@ mod tests {
         assert_eq!((r.state, r.message.as_str()), (State::Warning, "copy 2: the other"));
         r.set_notice(1, None, None, "");
         assert_eq!((r.state, r.message.as_str(), r.notices.len()), (State::Ok, "running", 0));
+    }
+
+    /// What needs setting up is the host's answer, judged from the config, recording or not: the
+    /// required settings left empty, and told again only when the answer changes.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_plugin_needs_is_judged_from_the_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-needs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("needy");
+        let manifest = r#"{"id":"needy","name":"Needy","version":"1.0.0","api":1,"subscribe":["call.concluded"],"config":{"type":"object","properties":{"server":{"type":"string","title":"Server","x-required":true},"note":{"type":"string"}}}}"#;
+        std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = |settings: Value| Config::from_value(json!({ "plugins": { "needy": { "enabled": true, "path": exe.display().to_string(), "settings": settings } } })).unwrap();
+        let p = Plugins::new(tokio::sync::broadcast::channel(8).0, trunk_app::stats::Shared::new());
+        let needs = |cfg: &Config| -> Value {
+            let ToClient::Plugins(b) = p.list(cfg) else { panic!("the list") };
+            serde_json::to_value(&b).unwrap()["plugins"].as_array().unwrap().iter().find(|x| x["id"] == "needy").unwrap()["runtime"]["needs"].clone()
+        };
+        let (empty, filled) = (config(json!({ "note": "x" })), config(json!({ "server": "https://s" })));
+        assert_eq!(needs(&empty), json!(["server"]), "not recording, and it says so");
+        assert!(p.judge(&empty).is_empty(), "the same answer isn't told again");
+        let told = p.judge(&filled);
+        assert_eq!(told.len(), 1, "the answer changed: told");
+        assert_eq!(needs(&filled), json!([]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Skipped and failed calls are counted by what the plugin said, each outcome apart, most

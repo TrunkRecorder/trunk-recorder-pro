@@ -38,6 +38,7 @@ pub mod delay;
 mod encode;
 pub mod hold;
 mod host;
+mod launch;
 pub mod manage;
 pub mod store;
 mod timing;
