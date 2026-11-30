@@ -258,22 +258,26 @@ its own. Seven themes, in order of what they cost today:
 
 ### Health and attention
 
-- [ ] **V/R** Thresholds decided twice: clip (`stats/mod.rs:47` vs
+- [x] **V/R** Thresholds decided twice: clip (`stats/mod.rs:47` vs
   `dash/data.ts:326`, `Rf.tsx:90`), disk (5% vs 5/10%), spool; CPU, memory,
   temperature and "peaks at full scale" exist only in TS, so no event,
   plugin or Trunk Monitor hears of them. The tuner's "this gain is fine"
   exists only in TS (`gainTuned`), so the quiet alert fires where the
   dashboard is green.
-- [ ] **R** Log-only problems: store off, writer stopped, failed batch,
+  **Confirmed, done (step 5, b8551555, 43f7d1aa): every threshold is in `trunk_app::problems` (its judges take plain facts and are tested there); the page's copies (`siteHealth`'s lines, `gainOff`/`gainTuned`, `sourceHealth`, `systemRadioHealth`'s 300 s, `platformHealth`'s disk/spool/memory/CPU/heat lines, `pluginHealth`'s 5%, the figures' colours and the meters' zones) are gone: the page colours by the list and draws zones from `problems.gen.ts` (`THRESHOLDS`). The tuner's verdict is `TuneReport::vouches`, told to the session (`EngineCmd::GainTuned`), so `sourceQuiet` no longer fires for a gain it vouches for. `stats::CLIP_PCT`, the monitor's `DISK_LOW_PCT`/`SPOOL_*_PCT` and its own edge state are gone. Changed by moving: drops and clipping judged over 10 s for events as for lights; a control channel's usual rate is this run's last day (the page's was the stored history's: a fresh start has none for 90 minutes; seeding it from the stats store is left); a plugin's failed share is its last hour's, a deleted spool a warning for a day (both were "since this browser's Reset counts"); `diskLow` comes at 10% too.**
+- [x] **R** Log-only problems: store off, writer stopped, failed batch,
   backup or retention failed, no M4A encoder, not shared with the directory,
   capture rules not started.
-- [ ] **One list**: the recorder holds `Problem { about, severity, what, fix,
+  **Checked: writer stopped, a failed batch, backup and retention were log-only, and are now `writerStopped`, `writeFailed`, `backupFailed`, `retentionFailed` about the store (cleared at the next success: `db::writer::Faults`, `Db::facts`) (cdc51d47). Partly false: store off was also an `error` message in every greeting (now `storeOff` on the list, and the greeting's message is gone); no M4A encoder showed in Setup's M4A chip (red only when a plugin wants M4A; `archiveM4a` without one was log-only): now `noEncoder` about the computer, judged by one rule (`plugins::takes_m4a`, which the plugin host shares). False: not shared with the directory isn't log-only: `status.systems[].share` has `state: "error"` and the error, which Setup's share card shows; left as it is. Left: capture rules not started only when the OS can't start a thread, a log line still (not worth a kind); a single change failing inside a batch is still a log line (urgent ones are already told the user).**
+- [x] **One list**: the recorder holds `Problem { about, severity, what, fix,
   since }` per source, site, plugin, folder, store and host, as it already
   does for the clock and folders. Events are its edges; the browser's
   `Health` is the worst of the list; api_v1 serves it.
-- [ ] **R** Control-channel decode share computed three ways with 4800 baud
+  **Done (b8551555, 43f7d1aa, cdc51d47, 4b4ed599): `trunk_app::problems::Problem { about, level, what, since }`: `about` an `About` by id (source `SourceId`, site `SiteId`, system `SystemId`, plugin id, folder/disk name, computer, clock, store), `level` the SDK's `Level` (`info` a suggestion, `warning`, `error`; `State` didn't fit: it has no suggestion), `what` a typed `What` with its figures (no `fix`: the page words the fix, the folder's stays in `platform.folders`). The session's list is in each `stats` (`problems`), the computer's, store's and plugins' in each `host` (listen access without the plugins'), `List::set` keeps `since` and gives the edges; the browser's lights are the worst of it; `GET /api/v1/problems` serves both (`runtime::Judged`). Events: the existing kinds stay (Trunk Monitor reads them) and are the list's edges (`source*`, `controlLost`/`Regained`, `diskLow`, `spoolLow`/`Recovered`); the computer's and store's problems with no event of their own are `problem`/`problemGone`. Left: the session's new kinds (`ppmOff`, `rateOff`, `fullScale`, `controlPoor`, `underUsual`, `noRecorder`, `outOfBand`) have no event (lights and the list only); the clock's problem is still its own sentence (`clockOff { why }`), not its figures; the page's "No site set up" (a config fact, not a measurement) stays the page's.**
+- [x] **R** Control-channel decode share computed three ways with 4800 baud
   typed in (`trunk-app/src/tune.rs:50,187`, `dash/Decode.tsx:104`,
   `dash/Overview.tsx:103`) beside SDK `CcReport`. `CcReport::decoded_share()`.
+  **Partly true, done (f6751c25): P25 coverage was computed twice with 4800 typed in (the tuner, Decode's `/48`); it's now one series, `<site>/cc/coverage`, written by `Stats::coverage` over the symbol rate the engine says (`SiteStatus::symbol_rate`), which the Decode page shows and the tuner scores by (`P25_SYM_S` gone). Not a third way: `Overview.tsx:103` is the share of messages decoded (`good`/`good+bad`), another figure. No `CcReport::decoded_share()`: the SDK's types are frozen, and `CcReport` already carries `airSym` and `symbolRate` for plugins.**
 
 ### Config: one way in
 
@@ -423,7 +427,7 @@ shims.
 4. **Sources**: `SourceId`, then `SourceKind::info()` generated to TS, then
    `Source::gain()` and `sdr::pump`. **Done (see Sources, Identity, Kind descriptors, Radio drivers for what is left).**
 5. **Problems list**: thresholds to Rust, store and encoder problems on it,
-   the tuner's verdict, api_v1.
+   the tuner's verdict, api_v1. **Done (see Health and attention for what is left).**
 6. **Plugins**: `SystemRef`/`SiteRef` on messages, `About::of`, `owed` set,
    `Outcome::Declined` (done in step 2), `UnitWhat`. Then `Topic`.
 7. **Engine and protocols**: `heard()`, `VoiceSpec::for_channel`,
