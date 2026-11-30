@@ -5,6 +5,18 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A config comes in one way, whoever changes it; one that can't be saved still runs, and is said not to be kept.**
+  Startup, the browser's `setConfig` and the recorder's own edits (a plugin or interface added or removed, a call sign
+  heard, a gain tuned, Undo, a channel file linked) each did some of the same work: numbering new systems above those
+  the call store keeps, re-reading channel files, following a relabelled source, checking the recording rules, how
+  people sign in, the HTTPS files and the systems' names. They now all go through `accept`, then `commit_config`, which
+  saves, tells every browser and applies it. A change that brings one of those problems is refused whoever makes it
+  (a duplicate short name was only caught at Start; one the config already had, hand-edited, doesn't stop an edit that
+  leaves it alone, and is warned of at startup). When the config file can't be written the new config runs all the same
+  (it was already so for Setup's edits; the recorder's own edits put the old one back), and the failure is told: to the
+  browser that set it, or, for the recorder's own edit, to every browser, with Setup's "failed" status, which a failed
+  plugin or interface add or remove no longer set. The config is as it was when the recorder next starts.
+  A channel file linked to a conventional system is re-read at any of these edits, not only the browser's.
 - **"What applies without a restart" is one list, `Config::live_parts`.** The banner's "needs a restart" and its Undo
   each kept a hand list of what a run reads only when it starts (the radios' settings, the systems, the recording
   rules) and what applies while recording (plugins and their delays, sharing, call signs, a source's name); a change

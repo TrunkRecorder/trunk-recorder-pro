@@ -140,14 +140,17 @@ its own. Seven themes, in order of what they cost today:
 - [x] **V** `Site::protocol` ends in `else Protocol::P25`
   (`trunk-app/src/config.rs:1337-1349`); a SmartNet config error becomes P25
   too. **Done: exhaustive match on SystemKind; SmartNet with a bad plan stays SmartNet (standard 800 plan), problem() still reports it; test.**
-- [ ] **V** A failed save leaves different states: `SetConfig` swaps and
+- [x] **V** A failed save leaves different states: `SetConfig` swaps and
   applies anyway (`server.rs:1747-1753`), `edit_config` reverts
   (`:1594-1597`). **Decided 2026-11-29: a failed config save keeps running the new config** (step 3 makes `edit_config` do as `SetConfig` does).
-- [ ] **R** `UndoRestart` and 12 other `edit_config` callers skip
+  **Done: `commit_config` keeps the new config on every path; `Committed.unsaved` is told as `configSaved.error` to a `setConfig`'s sender and, for `edit_config`, as `ToClient::save_error` to every browser, which also closes part 1's gap (a failed plugin or interface add or remove sets Setup's "failed"). Test with an unwritable config path.**
+- [x] **R** `UndoRestart` and 12 other `edit_config` callers skip
   `auth.problem()`, `iq_rules`, the id floor and label following.
   `name_problem` never runs on `setConfig`.
+  **Confirmed true and done: all of it is `accept`, run by every path; `name_problem` is now a refusal of a change that brings the problem (it only ever ran at Start). One rule for every check: a problem the config already had (hand-edited) doesn't stop an edit that leaves it alone; at startup all are warned.**
 - [ ] **V** `keep_ids_from` floors system ids only; site ids have none
   (`config.rs:3022-3038`).
+  **Left: true, but a site id is kept nowhere the store indexes (only in a call's detail JSON), so a floor would need a scan of every call's detail; `next_site_id` already never gives an id twice within a config's own lineage. Only a config file restored from before a site was removed can reuse one, and then old calls read as the new site's in their `site_id`. Decide whether a stored site-id floor is wanted.**
 - [x] **R** A DMR LC position out of range is accepted where P25 refuses it
   (`dmr/gps.rs:16-31` vs `p25/gps.rs:26`).
 
@@ -271,15 +274,17 @@ its own. Seven themes, in order of what they cost today:
 
 ### Config: one way in
 
-- [ ] **V** Three paths: `SetConfig` (`server.rs:1722-1756`), `edit_config`
+- [x] **V** Three paths: `SetConfig` (`server.rs:1722-1756`), `edit_config`
   (`:1586-1602`), startup (`main.rs:1024-1052`), each with its own subset of
   `iq_rules`, `auth.problem`, `tls::problem`, `keep_ids_from`,
   `load_channel_files`, `follow_source_labels`, `name_problem`, version
   check and save-failure policy. **One**: `Config::accept(new, cur, env)`
   (checks then normalisers, refuse-or-warn per rule) under one
   `commit_config`. Decision needed: what a failed save does.
-- [ ] **V** "Applies without a restart" is two hand lists: `at_start()` and
+  **Done as `server::accept(new, cur, config_path, floor)` (normalisers: id floor, channel files, interface ports, source labels; then the problems: capture rules, signing in, HTTPS files, system names) under `commit_config(ctx, expect_version, edit)`, which `SetConfig` and `edit_config` both are. It lives in trunk-pro, not on `Config`, because two of the checks (`tls`, `iq_rules`) do. Startup calls `accept` (warning what it finds) but keeps its own save (`migrate::save` keeps the old file beside it) and `Config::load` (the CLIs read through it too, so it still reads channel files and gives ports: done twice at startup, cheaply). The version check is `commit_config`'s `expect`, which only a browser's edit has.**
+- [x] **V** "Applies without a restart" is two hand lists: `at_start()` and
   `undo_restart()` (`config.rs:3440-3501`). One `live_parts(from)`.
+  **Done: `Config::live_parts(run)` (the old `undo_restart`); `needs_restart` is `self != self.live_parts(run)`, `at_start` is gone. The wasm export keeps its name (`configUndoRestart`).**
 - [ ] **R** Host and origin parsing in seven places with different edge
   handling (`server.rs:891-944`, `reach.rs:120-247`, `access/app.rs:121-169`,
   `config.rs:2418-2450`, `tls.rs:302`); scheme answered three ways (request
@@ -423,7 +428,7 @@ shims.
 
 All decided 2026-11-29:
 
-- A failed config save: **keep running the new config** (what `SetConfig` does today); `edit_config` follows in step 3.
+- A failed config save: **keep running the new config** (what `SetConfig` does today); `edit_config` follows in step 3. **Done in step 3.**
 - Should `sitesOff` apply to calls and their audio? **No: plugin scope for calls stays per system.**
 - Is "lost calls say why" meant to show in the dashboard, or only in Trunk Monitor? **Lost calls show in the dashboard too.**
 - Noise verdict on trunked analog: **stays conventional-only** (squelch-started calls).

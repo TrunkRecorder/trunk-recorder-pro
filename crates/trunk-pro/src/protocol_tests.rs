@@ -464,8 +464,9 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
     let (hub, _) = tokio::sync::broadcast::channel(16);
     let shared = trunk_app::stats::Shared::new();
     let db = db(hub.clone());
-    // (As a config read or set has them.)
+    // (As a config read or set has them, its new ids its own from then on: [`crate::server::accept`].)
     cfg.assign_system_ids();
+    cfg.keep_ids_from(0);
     db.set_systems(&cfg);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(crate::statstore::memory_minutes(&db))));
     let ctx = Arc::new(crate::runtime::Ctx {

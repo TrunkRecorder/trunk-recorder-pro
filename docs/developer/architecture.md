@@ -1494,6 +1494,16 @@ it learns. The command-line flags that override it for one run are in
   sends the whole config with the version it was edited from; one edited from an older version
   is refused (`configSaved` with an `error`), so another browser's change is never saved over.
   Saved through `files::write_atomic` (temporary file, `sync_all`, rename).
+- One way in (`server.rs`): a config changes while running only through `commit_config` (a browser's
+  `setConfig`, and `edit_config` for the recorder's own: a plugin or interface added, a call sign
+  heard, a gain tuned). It makes the new config of the current one, runs `accept` (the same at
+  startup: new systems numbered above those the call store keeps, channel files re-read, interface
+  ports, relabelled sources followed, then what's wrong with it: recording rules, signing in, HTTPS
+  files, system names; at startup said, afterwards a refusal of a change that brings one the config
+  hadn't), saves, tells every browser and applies it (`apply_config`). A save that fails doesn't stop
+  it: the new config runs, and the failure is told (`configSaved.error` to the sender of a
+  `setConfig`, a `save` error to every browser for the recorder's own edit). What applies without a
+  restart is `Config::live_parts` (`needs_restart` and `undoRestart` are both it).
 - A system's talkgroups (trunked or conventional) are not in it: they are rows in the store
   (`NameLists`, by `SystemId`), replaced by `setTalkgroups` and taken by a recording at once
   (`EngineCmd::Talkgroups`). A `<shortName>.talkgroups.csv` beside it is only imported once
@@ -1635,8 +1645,8 @@ frequency, out of band too). Setup's Radios tab and the RF page show it (`web/sr
 
 ### 10.7 What is kept between runs
 
-- `config.json` is written by `setConfig` (the interface always sends the whole config, with the
-  version it edited).
+- `config.json` is written by `commit_config` (the interface's `setConfig` always sends the whole
+  config, with the version it edited).
 - Everything else kept between runs is the store's (`storage.backend` `sqlite` or `postgres`;
   `trunk-pro/src/kept.rs`, `db/`), keyed by each system's id from `config.json`:
   - each system's names (`SystemNames`): talkgroups as rows in `talkgroups` and its own radio

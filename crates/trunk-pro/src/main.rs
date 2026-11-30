@@ -1027,18 +1027,13 @@ fn serve(a: &Args) {
     let level = a.get("log-level").map(|l| trunk_app::log::Level::parse(l).unwrap_or_else(|| fatal(&format!("--log-level {l}: trace, debug, info, warning, error or fatal"))));
     let (hub, _) = tokio::sync::broadcast::channel(4096);
     logging::init(&cfg.log, config_path.parent().unwrap_or(Path::new(".")), level, hub.clone());
-    if let Some(why) = cfg.server.auth.problem() {
-        log::warn!("{}: signing in: {why} (trunk-pro access)", config_path.display());
-    }
     // (Asked for and not possible: not served over plain HTTP instead.)
     let tls = cfg.server.tls.as_ref().map(|t| tls::Tls::new(t, &config_path).unwrap_or_else(|e| fatal(&format!("{}: HTTPS (server.tls): {e}", config_path.display()))));
-    // The call store, and new systems numbered above every one it keeps anything for: a config
-    // restored from before a system was removed would give that system's id, which the store
-    // still keeps its calls, names and history under, to the next new one.
+    // The call store, and the config as it comes in like any other ([`server::accept`]: new systems
+    // numbered above every one the store keeps anything for, and what's wrong with it said).
     let db = db::Db::from_settings(&cfg.storage, &paths::data_dir());
-    if cfg.keep_ids_from(db.first_free_system_id()) {
-        log::info!("{}: new systems are numbered from {}, above those the call store keeps", config_path.display(), db.first_free_system_id());
-        cfg.numbered = true;
+    for why in server::accept(&mut cfg, None, &config_path, db.first_free_system_id()) {
+        log::warn!("{}: {why}", config_path.display());
     }
     // An older config, upgraded: saved so (the old one kept beside it), and told.
     if !cfg.notes.is_empty() {
