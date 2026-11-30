@@ -23,6 +23,7 @@ import type {
   AudioChunk,
   CallEntry,
   CallView,
+  DroppedCall,
   CaptureRule,
   CaptureWhat,
   Config,
@@ -131,6 +132,8 @@ export interface AppState {
   /** Each system's control channel log, by short name: the lines that came while its page showed it. */
   log: Record<string, LogLine[]>;
   history: CallEntry[];
+  /** Calls lost lately, newest first (`history.dropped`, then each `callDropped`): recorded and not kept, or never recorded for want of a radio. */
+  dropped: DroppedCall[];
   /** Each system's radios' talker aliases, by short name. */
   units: Record<string, UnitAliases>;
   /** Each system's radios whose IDs came in MDC1200, by short name: shown in hex (unitIdOf). */
@@ -267,6 +270,7 @@ let state: AppState = {
   spectra: [],
   log: {},
   history: [],
+  dropped: [],
   units: {},
   mdcUnits: {},
   heard: {},
@@ -456,7 +460,7 @@ function take(m: FromRecorder): void {
       for (const u of unanswered) sendNameEdit(u);
       break;
     case "state":
-      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
+      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], dropped: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
       // A new run counts from nothing: what it counts is all since the reset.
       if (m.phase === "starting") keepCountsReset((k) => !runCounted(k));
       if (m.phase === "idle") set({ nowPlaying: null, stats: null });
@@ -493,7 +497,10 @@ function take(m: FromRecorder): void {
       set({ mdcUnits: { ...state.mdcUnits, [m.system]: { ...state.mdcUnits[m.system], ...Object.fromEntries(m.units.map((u) => [u, true])) } } });
       break;
     case "history":
-      set({ history: m.entries, mdcUnits: mdcHeard(state.mdcUnits, m.entries) });
+      set({ history: m.entries, dropped: m.dropped, mdcUnits: mdcHeard(state.mdcUnits, m.entries) });
+      break;
+    case "callDropped":
+      set({ dropped: [m, ...state.dropped].slice(0, DROPPED_KEPT) });
       break;
     case "status":
       set({ status: m.status, sources: m.sources, load: m.load, calls: m.calls });
@@ -1618,6 +1625,9 @@ export function setInterface(id: string, patch: Partial<InterfaceSetup>): void {
 export function settingsOpened(): void {
   set({ pluginJustInstalled: null });
 }
+
+/** How many lost calls the page keeps (the recorder's greeting gives its last 200). */
+const DROPPED_KEPT = 200;
 
 export function dismissError(): void {
   set({ error: null, runError: null });

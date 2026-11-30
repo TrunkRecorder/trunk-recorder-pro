@@ -216,7 +216,8 @@ clicking a system's card goes to it. A system's own page has a **Span** of 24 ho
 only**, **Ignored**, **Encrypted**, **Not in file**, **No recorder**, **Out of band** and **No
 channel table** (granted on a channel that was never turned into a frequency). **No recorder**
 and **Out of band** are calls you missed; see the reasons table under
-[Active calls](#active-calls).
+[Active calls](#active-calls). Under the bar, **Not kept** counts the recorded calls that weren't
+saved, by why: **Silent**, **Short**, **Encrypted**, **Write failed**, **No data** or **Noise**.
 
 **Out of band** lists the frequencies those calls were granted on, in the span: how many calls,
 by hour, when the last was, and the nearest source with how far past the edge of its usable
@@ -262,11 +263,21 @@ The reasons a call isn't recorded:
 | State | Why | What to do |
 |---|---|---|
 | `encrypted` | The call is encrypted and encrypted calls are off | Nothing: encrypted audio can't be decoded |
-| `out of range` | No source covers its voice frequency | Move a source's centre, or add a source. See [Radios](radios.md). |
-| `no free recorder` | Every recorder is busy | Raise **Recorders** in Setup → Recording |
+| `out of band` | No source covers its voice frequency | Move a source's centre, or add a source. See [Radios](radios.md). |
+| `no recorder` | Every recorder is busy | Raise **Recorders** in Setup → Recording |
 | `not in file` | It's not in the talkgroup file and **Unlisted talkgroups** is off | Add it, or turn that on in Call rules |
 | `ignored` | It's set to Ignore in the talkgroup file | Un-ignore it on the Radio system page |
 | `monitoring` | Followed, not recorded, for another reason | |
+
+### Lost calls
+
+Under **Active calls**, when there are some: the system's calls lost in the last 30 minutes of this
+run, newest first, each with its talkgroup, **Why** (a call that was never recorded: **No
+recorder** or **Out of band**; one recorded and not kept: **Silent**, **Short**, **Encrypted**,
+**Write failed**, **No data** or **Noise**), its length and when it was lost. Hover a row for what
+the recorder said (a write's error). Calls passed over on purpose (an encrypted grant, a
+talkgroup not on the list) aren't lost. Hover a call's length in the Listen list or a talkgroup's
+**Calls** for how it ended.
 
 ### Listening live
 

@@ -12,7 +12,7 @@
 // each time.
 
 import init, * as wasm from "./web/pkg/trunk_web.js";
-import type { Channel, Config, FoundRadio, HzRange, Origin, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
+import type { CallFates, Channel, Config, FoundRadio, HzRange, Origin, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
 
 let ready = false;
 
@@ -40,6 +40,18 @@ function rules(): typeof wasm {
 /** Every signal tap, in the order of the receive chain: the recorder's own list. */
 export function signalTaps(): TapInfo[] {
   return JSON.parse(rules().signalTaps()) as TapInfo[];
+}
+
+let fates: CallFates | undefined;
+
+/** Why a call wasn't recorded or kept, and how one ends, each with its label: the recorder's own table (SDK `fate.rs`). */
+export function callFates(): CallFates {
+  return (fates ??= JSON.parse(rules().callFates()) as CallFates);
+}
+
+/** A fate's label (its key where the recorder lists none). */
+export function fateLabel(kind: keyof CallFates, key: string): string {
+  return callFates()[kind].find((f) => f.key === key)?.label ?? key;
 }
 
 /** The talkgroup files an older config's JSON holds, as JSON by short name (migrate.ts). */

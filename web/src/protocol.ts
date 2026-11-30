@@ -1362,6 +1362,13 @@ export interface DroppedCall {
   badFrames?: number;
 }
 
+/** What a call's fates are called, from the recorder (`callFates()` in rules.ts): its SDK's `fates()`. */
+export interface CallFates {
+  notRecorded: { key: NotRecordedWhy; label: string }[];
+  notSaved: { key: NotSavedWhy; label: string }[];
+  callEnd: { key: CallEndWhy; label: string }[];
+}
+
 /** A recorded call: `path` (no extension) under the capture folder. */
 export interface CallEntry {
   path: string;

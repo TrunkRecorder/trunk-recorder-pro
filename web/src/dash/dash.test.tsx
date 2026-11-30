@@ -8,7 +8,7 @@ import { defaultConfig, newConventional, newSystem } from "../config.ts";
 import { setView, snapshot, transport } from "../controller.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
-import type { AdjacentSite, CallView, Channel, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow } from "../protocol.ts";
+import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { DmrSites, LtrSites } from "./Systems.tsx";
 import { EventFeed, eventText, Overview } from "./Overview.tsx";
@@ -243,6 +243,25 @@ test("Radio: a system's page has its calls on the air now, saying the site and t
   assert.match(page, /Active calls Listen live .*100 Fire · south also on dcfd/);
   assert.doesNotMatch(page, /Elsewhere/, "another system's call isn't here");
   assert.match(page, /Control channel log/);
+});
+
+test("Radio: a system's page names why a call on the air isn't recorded, and lists its lost calls, by the recorder's own words", () => {
+  twoSites([
+    { id: 9, system: 0, systemName: "dcfd", site: "dcfd", alsoOn: [], talkgroup: 100, alphaTag: "Fire", freqHz: 851_600_000, slot: null, state: "monitoring", reason: "noSource", sources: [], startS: 1 },
+  ]);
+  const lost = (callNum: number, system: string, rest: object) => ({ callNum, system, talkgroup: 100, alphaTag: "Fire", freqHz: 851_600_000, startTime: Date.now() / 1000 - 90, lengthS: 12, ...rest }) as DroppedCall;
+  // On connecting (the greeting's history), then as it happens.
+  transport.onMessage({ type: "history", entries: [], dropped: [lost(5, "dcfd", { stage: "notRecorded", why: "noRecorder" }), lost(4, "other", { stage: "notSaved", why: "silent" })] });
+  transport.onMessage({ type: "callDropped", ...lost(6, "dcfd", { stage: "notSaved", why: "writeFailed", detail: "Disk full" }) });
+  setView("radio", "dcfd");
+  const html = renderToString(<RadioPage />);
+  const page = text(html);
+  assert.match(page, /out of band/, "the call on the air: why, as the recorder names it");
+  assert.match(page, /Lost calls 2 Talkgroup Why Length Lost Fire Write failed 12 s 1 m ago Fire No recorder 12 s 1 m ago/, "newest first, a system's own");
+  assert.match(html, /title="Disk full"/, "what the recorder said of the write");
+  assert.doesNotMatch(page, /Silent/, "another system's isn't here");
+  setView("radio", "other");
+  assert.match(text(renderToString(<RadioPage />)), /Lost calls 1 .* Silent/);
 });
 
 test("Radio: an MDC1200 radio's ID is shown in hex, as radios are programmed (#167); the same number elsewhere in decimal", () => {

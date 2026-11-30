@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Lost calls are on the dashboard.** A system's Radio page lists the calls it lost in the last 30 minutes (**Lost
+  calls**: talkgroup, why, length, when), counts the recorded calls not kept by why in **Call outcomes** (**Not kept**),
+  and names why a call on the air isn't recorded as the recorder does (**out of band**, **no recorder**). How a
+  call ended is on its length in the Listen list and a talkgroup's calls. The names are the recorder's own, one
+  table (`fates()` in the SDK).
 - **Every lost call is told the same way, and counted once.** A call whose files couldn't be written, or a
   data-only call nothing was decoded from, was half-reported: it reached the system's `notSaved` count and a
   `callDropped`, but a capture rule on `call.not_saved` never saw it, the log didn't say it, and its site's

@@ -151,7 +151,7 @@ impl CallIds {
     }
 }
 
-pub use trunk_recorder_plugin::{CallEnd, CallLoss, NotRecorded, NotSaved};
+pub use trunk_recorder_plugin::{fates, CallEnd, CallLoss, NotRecorded, NotSaved};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallSource {

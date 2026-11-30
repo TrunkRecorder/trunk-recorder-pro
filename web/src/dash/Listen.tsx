@@ -35,6 +35,7 @@ import { BrowserStorage } from "../web/BrowserStorage.tsx";
 import { aliasOf, AirTg, unitIdOf } from "./Calls.tsx";
 import { Products } from "./Products.tsx";
 import { productsText } from "../products.ts";
+import { fateLabel } from "../rules.ts";
 
 /** What the Listen page reads of the store (the page selects only this). */
 type ListenState = Pick<AppState, "connected" | "config" | "units" | "mdcUnits" | "unitNames" | "talkgroups">;
@@ -334,7 +335,9 @@ function CallList({ s }: { s: ListenState }) {
                       {unitOf(s, c) || `TG ${c.record.talkgroup}`}
                     </span>
                   </span>
-                  <span className="mono small muted">{(c.record.call_length_ms / 1000).toFixed(0)} s</span>
+                  <span className="mono small muted" title={c.record.end_reason ? `Ended: ${fateLabel("callEnd", c.record.end_reason)}` : undefined}>
+                    {(c.record.call_length_ms / 1000).toFixed(0)} s
+                  </span>
                   <span className="lc-state small">{playing ? "▶ playing" : queued.has(c.path) ? "queued" : ""}</span>
                 </button>
                 <Products call={c} />
