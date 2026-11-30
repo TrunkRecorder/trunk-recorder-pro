@@ -970,8 +970,11 @@ pub struct TonePatternEvent {
     pub short_name: String,
     /// [`SystemInfo::id`].
     pub system_id: u32,
+    /// The site that heard it (its name), and its [`SiteInfo::id`].
     #[serde(skip_serializing_if = "String::is_empty")]
     pub site: String,
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub site_id: u32,
     /// The call it's on (its `call_num`).
     pub call_num: u64,
     pub talkgroup: u32,
@@ -1036,6 +1039,9 @@ pub struct AudioChunk {
     pub system_id: u32,
     pub short_name: String,
     pub talkgroup: u32,
+    /// Of a call decrypted with our keys (only plugins with `shareDecrypted` are given it).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub decrypted: bool,
     pub sample_rate: u32,
     pub pcm: String,
 }
@@ -1219,9 +1225,18 @@ pub struct LogLine {
     pub time: f64,
     /// `trace`, `debug`, `info`, `warning`, `error` or `fatal`.
     pub level: String,
-    /// The system it's about (its short name), when it's one's.
+    /// The system it's about, as the log names it (its short name, "dcfd", or with a site of its
+    /// own, "dcfd/south"), when it's one's: to show. Know it by `system_id` and `site_id`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub system: String,
+    /// That system's [`SystemInfo::id`], and the site's [`SiteInfo::id`] (0: none).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub system_id: u32,
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub site_id: u32,
+    /// The talkgroup of the call it's about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub talkgroup: Option<u32>,
     /// What it says, as the console has it after the time and level (`[clmrn-I]\t12C\tTG: …`).
     pub text: String,
     /// The whole line, as the console prints it (without colour):
@@ -1384,8 +1399,9 @@ pub struct ChannelScope {
     /// Its series' key (`sys/<short name>/ch/<Hz>`): `<key>/{open,signal,closed,noise,snr}`, its
     /// transmissions under `<key>/calls/…`, their frames under `<key>/voice/…`.
     pub key: String,
-    /// [`SystemInfo::index`] and `short_name`.
+    /// [`SystemInfo::index`], `id` and `short_name`.
     pub index: u16,
+    pub system_id: u32,
     pub short_name: String,
     pub freq_hz: u64,
     /// `fm`, `am`, `p25`, `dmr`, `nxdn48`, `nxdn96`.

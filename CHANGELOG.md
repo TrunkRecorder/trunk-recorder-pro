@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Every message to a plugin names its system and site by id (SDK, breaking).** The plugin host found a system by its
+  number or its name for some messages, and a log line named its system only in words. `log` lines now carry
+  `system_id`, `site_id` and the call's `talkgroup` (`system` stays, to show), `tone_pattern` has `site_id`, a
+  `totals` channel has `system_id`, and `audio` says `decrypted` as `voice` does. The host reads every scope off the
+  ids; the `system` number is for display only, and a log line of a system the run doesn't have is still sent to no
+  plugin.
 - **A plugin's card counts calls the service turned away apart from calls skipped (SDK, breaking).** A service that
   answered and declined a call as it means to (it has it already, from another recorder) was reported `skipped`,
   the same as a call not for the plugin. `call.result` now has an `outcome` of `declined` (`Attempt::Declined`),

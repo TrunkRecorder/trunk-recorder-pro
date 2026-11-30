@@ -1388,7 +1388,7 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
         }
         (r.archive_wav, r.archive_m4a, host) = (false, false, None);
     }
-    let to_plugins = host.as_ref().map_or(Default::default(), |h| h.plugin_audio(f.call.system, &f.record, f.call.decrypted));
+    let to_plugins = host.as_ref().map_or(Default::default(), |h| h.plugin_audio(&f.record, f.call.decrypted));
     let p = plugins::plan(r, to_plugins, encoder.is_some());
     let (keep_wav, keep_m4a, keep_json, keep_audio) = (p.keep_wav, p.keep_m4a, p.keep_json, p.keep_audio);
     let base = dir.join(&f.rel);
@@ -1544,9 +1544,9 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 }
                 publish(&ctx.hub, m)
             }
-            Output::Audio { short_name, audio, voice, voice_listened } => {
+            Output::Audio { system, short_name, audio, voice, voice_listened } => {
                 if let Some(p) = plugins {
-                    p.live(&short_name, &audio, voice.as_ref());
+                    p.live(system, &short_name, &audio, voice.as_ref());
                 }
                 let voice = voice.filter(|_| voice_listened).map(|chunk| ToClient::Voice { chunk }.to_json());
                 let _ = ctx.hub.send(Arc::new(Out::Audio { short_name, tg: audio.talkgroup, frame: trunk_app::session::audio_frame(&audio), voice }));

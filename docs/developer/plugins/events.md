@@ -28,7 +28,7 @@ nobody subscribed to, so subscribing to a topic you don't use costs everyone som
 
 ## Systems and sites in events
 
-Events name their system three ways:
+Every event about a system names it by its id, `system_id`; most also by its name and its number:
 
 | Field | What it is |
 |---|---|
@@ -39,9 +39,10 @@ Events name their system three ways:
 A system's `kind` in `hello` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional`) says
 which kind it is; tell a conventional system by it, not by its number.
 
-Calls and unit events also carry **`site`**, the name of the site they were heard on (a system of
-one site: its short name; none for a conventional system's call), and **`site_id`**, the site's
-identity as `system_id` is the system's (`SiteInfo::id`).
+Calls, unit events, tone patterns and log lines also carry **`site`**, the name of the site they were
+heard on (a system of one site: its short name; none for a conventional system's call), and
+**`site_id`**, the site's identity as `system_id` is the system's (`SiteInfo::id`). A `log` line has
+the site's id only.
 
 A call heard on several sites of a system is one call: one `call.start` when its first copy
 begins and one `call.end` when its last copy ends, under the first copy's `id`. Its `site` and
@@ -200,6 +201,8 @@ base64-encoded. `chunk.samples()` decodes it.
 ```json
 { "type": "audio", "call_id": 412, "system": 0, "system_id": 1, "short_name": "county", "talkgroup": 101, "sample_rate": 8000, "pcm": "AAABAP7/…" }
 ```
+
+A call decrypted with the system's keys also has `"decrypted": true` (only plugins allowed decrypted calls are sent it).
 
 Chunks of one call come in order. Chunks of different calls are interleaved: tell them apart by
 `call_id`, and subscribe to `call.start` and `call.end` to know when a call's audio begins and
@@ -438,7 +441,7 @@ Since SDK 0.12.0.
 | `since` | When recording started: the totals count from here. A later `since` than the last message's means recording restarted, and the totals with it |
 | `series` | Each series by [key](#series), a `Total` |
 | `sites` | Each trunked site, as `status` has it |
-| `channels` | Each conventional frequency: its `key`, `index` and `short_name` (its system's), `freq_hz`, `mode` (`fm`, `am`, `p25`, `dmr`, `nxdn48`, `nxdn96`), its rows' `names`, the code its rows record by when they share one (`access`: `CTCSS 151.4`, `DCS 023N`, `NAC 293`, `CC 1`), and its `source` |
+| `channels` | Each conventional frequency: its `key`, `index`, `system_id` and `short_name` (its system's), `freq_hz`, `mode` (`fm`, `am`, `p25`, `dmr`, `nxdn48`, `nxdn96`), its rows' `names`, the code its rows record by when they share one (`access`: `CTCSS 151.4`, `DCS 023N`, `NAC 293`, `CC 1`), and its `source` |
 | `sources` | Each radio: its `key`, `index`, `name` (its label in Setup), `driver` (`airspy`, `hackrf`, `rtlsdr`, …) and whether AutoTune corrects it (`auto_tune`) |
 | `clock` | When it's there: how the recorder's clock is kept (`sync`: `ntp`, `gps`, `ptp`, `none`, `unknown`) and how far it is from a P25 system's broadcast time (`system_offset_ms`) |
 
@@ -482,7 +485,7 @@ beside the call's.
 
 ```json
 {
-  "type": "tone_pattern", "short_name": "county", "system_id": 1, "site": "county", "call_num": 412,
+  "type": "tone_pattern", "short_name": "county", "system_id": 1, "site": "county", "site_id": 1, "call_num": 412,
   "talkgroup": 101, "alpha_tag": "Fire Dispatch", "src_tag": "Station 1", "time": 1790771552.0,
   "pattern": "two_tone", "tones": [849.63, 1292.85], "lengths": [1.0, 3.04],
   "format": "Quick Call II", "pos": 0.4, "len": 4.04, "src": 1116707, "origin": "frame",
@@ -492,7 +495,7 @@ beside the call's.
 
 | Field | |
 |---|---|
-| `short_name`, `system_id`, `site` | [Its system and site](#systems-and-sites-in-events) |
+| `short_name`, `system_id`, `site`, `site_id` | [Its system and site](#systems-and-sites-in-events) |
 | `call_num`, `talkgroup`, `alpha_tag` | The call it's on |
 | `src`, `src_tag` | The radio talking when it began (0: not known), and its name |
 | `decrypted` | Heard in voice decrypted with the system's keys: only plugins allowed decrypted calls (`shareDecrypted`) get those |
@@ -514,14 +517,16 @@ The SDK has the pattern's fields in `TonePatternEvent::pattern`.
 Each line the recorder logs, at the level its log is set to. Since SDK 0.10.0.
 
 ```json
-{ "type": "log", "time": 1790771552.1, "level": "info", "system": "county", "text": "[county]\t412C\tTG: 101 …", "line": "[2026-09-30 14:02:11.123456] (info)   [county]\t412C\tTG: 101 …" }
+{ "type": "log", "time": 1790771552.1, "level": "info", "system": "county", "system_id": 1, "site_id": 1, "talkgroup": 101, "text": "[county]\t412C\tTG: 101 …", "line": "[2026-09-30 14:02:11.123456] (info)   [county]\t412C\tTG: 101 …" }
 ```
 
 | Field | |
 |---|---|
 | `time` | Unix s |
 | `level` | `trace`, `debug`, `info`, `warning`, `error` or `fatal` |
-| `system` | The system's short name, when the line is about one |
+| `system` | What the line calls the system it's about, to show: its short name, or `short_name/site` for a site with a name of its own. Absent when the line is about no system |
+| `system_id`, `site_id` | The system's and the site's ids (absent: none). Know them by these, not by `system` |
+| `talkgroup` | The talkgroup of the call it's about, when it's of one |
 | `text` | The line after its time and level |
 | `line` | The whole line as the console prints it, without colour |
 

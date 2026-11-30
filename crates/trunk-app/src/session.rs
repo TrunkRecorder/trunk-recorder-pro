@@ -29,11 +29,11 @@ pub enum Output {
     Message(ToClient),
     /// Live audio of a call of `audio.system` — that system's number for this
     /// run (from 0, trunked then conventional: `status.systemNames`) — whose
-    /// short name, its identity, is `short_name`. (A call heard on several
+    /// identity is `system` and short name `short_name`. (A call heard on several
     /// sites of a system plays from one of them at a time.) `voice`: its
     /// vocoder frames ([`voice_chunk`]) while plugins take topic `voice` or
     /// interfaces listen with it (`voice_listened`); none for analog.
-    Audio { short_name: String, audio: LiveAudio, voice: Option<trunk_recorder_plugin::VoiceChunk>, voice_listened: bool },
+    Audio { system: SystemId, short_name: String, audio: LiveAudio, voice: Option<trunk_recorder_plugin::VoiceChunk>, voice_listened: bool },
     /// A concluded call to store at `<rel>.wav` / `<rel>.json` (relative to
     /// the recordings folder); `record` is its call JSON, and [`call_entry`]
     /// its history entry, which the platform sends as a `concluded` message
@@ -1597,7 +1597,7 @@ impl Session {
             .filter_map(|c| {
                 let ChannelKind::Conventional(mode) = c.kind else { return None };
                 let short_name = self.system_name(c.system).to_string();
-                Some(ChannelScope { key: metrics::channel_key(&short_name, c.freq_hz as f64), index: c.system, short_name, freq_hz: c.freq_hz, mode: mode.as_str().to_string(), names: c.names, access: c.access, source: c.source })
+                Some(ChannelScope { key: metrics::channel_key(&short_name, c.freq_hz as f64), index: c.system, system_id: self.system_id(c.system).0, short_name, freq_hz: c.freq_hz, mode: mode.as_str().to_string(), names: c.names, access: c.access, source: c.source })
             })
             .collect();
         let sources = self.cfg.sources.iter().enumerate().map(|(i, s)| SourceScope { key: format!("src/{}", metrics::key_part(&s.label())), index: i, name: s.label(), driver: s.kind_name().to_string(), auto_tune: s.auto_tune }).collect();
@@ -1698,7 +1698,7 @@ impl Session {
                         voice_chunk(self.system_id(audio.system).0, &short_name, &unit_name, &audio)
                     })
                     .flatten();
-                out.push(Output::Audio { short_name, audio, voice, voice_listened });
+                out.push(Output::Audio { system: self.system_id(audio.system), short_name, audio, voice, voice_listened });
             }
             Event::Tap { time_s, mut chunk } => {
                 let id = self.system_id(chunk.system);
@@ -1761,7 +1761,7 @@ impl Session {
                 if self.plugin_topics.tone_patterns {
                     let alpha_tag = t.alpha_tag.clone();
                     let time = (self.wall(t.time_s) * 1000.0).round() / 1000.0;
-                    let ev = trunk_recorder_plugin::TonePatternEvent { short_name: name, system_id: self.system_id(t.system).0, site: self.site_name(t.site), call_num: t.call_id as u64, talkgroup: t.talkgroup, alpha_tag, src_tag: self.unit_tag(t.system, t.src), decrypted: t.decrypted, time, pattern };
+                    let ev = trunk_recorder_plugin::TonePatternEvent { short_name: name, system_id: self.system_id(t.system).0, site: self.site_name(t.site), site_id: self.site_id(t.site), call_num: t.call_id as u64, talkgroup: t.talkgroup, alpha_tag, src_tag: self.unit_tag(t.system, t.src), decrypted: t.decrypted, time, pattern };
                     out.push(Output::Plugin(HostMessage::TonePattern(ev)));
                 }
             }

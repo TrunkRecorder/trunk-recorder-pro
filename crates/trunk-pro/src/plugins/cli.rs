@@ -283,16 +283,18 @@ fn run_calls(a: &Args) {
     eprintln!("M4A: {}", host.encoder().unwrap_or("none"));
     for (p, json) in &loaded {
         let record = serde_json::from_str::<trunk_recorder_plugin::CallRecord>(json);
-        let system = record.as_ref().ok().and_then(|r| systems.iter().find(|s| s.info.short_name == r.short_name)).map_or(0, |s| s.info.index);
+        // (A file names its system as the run it came from did: the one here of that name stands for it.)
+        let found = record.as_ref().ok().and_then(|r| systems.iter().find(|s| s.info.short_name == r.short_name));
+        let (system, id) = found.map_or((0, 0), |s| (s.info.index, s.id.0));
         // Its key: relative to the capture folder (absolute when it isn't in there).
         let base = p.with_extension("");
         let rel = base.strip_prefix(&capture_dir).map(Path::to_path_buf).unwrap_or(base.clone());
         // (A call JSON that can't be read is taken for a decrypted one.)
         let decrypted = record.as_ref().map_or(true, |r| r.decrypted);
-        let record = record.unwrap_or_default();
+        let record = trunk_recorder_plugin::CallRecord { system_id: id, ..record.unwrap_or_default() };
         // (An .m4a made here for a plugin that wants one, as the recorder's finish thread would.)
         let mut files = super::host::files_on_disk(&base);
-        if let Some((e, kbps)) = host.encoder_settings().filter(|_| files.m4a.is_none() && host.plugin_audio(system, &record, decrypted).m4a) {
+        if let Some((e, kbps)) = host.encoder_settings().filter(|_| files.m4a.is_none() && host.plugin_audio(&record, decrypted).m4a) {
             let to = PathBuf::from(format!("{}.m4a", base.display()));
             if e.m4a(&std::fs::read(&files.wav).unwrap_or_default(), &to, *kbps, &trunk_app::tags::Tags::of(&record, crate::runtime::local_offset(record.start_time))).is_ok() {
                 files.m4a = Some(to);
