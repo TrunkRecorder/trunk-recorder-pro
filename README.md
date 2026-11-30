@@ -58,6 +58,12 @@ trunk-pro          # opens http://localhost:8080
 2. Let **Find my system** scan for a control channel, or enter the system by hand.
 3. Press **Start**. Calls are saved to `~/TrunkRecorderPro/<system>/<year>/<month>/<day>/`.
 
+> **Don't expose the web interface to the internet.** The app listens only on this computer unless
+> you tell it otherwise. The supplied Docker Compose file publishes port 8080 on every host address.
+> Signing in is off until you turn it on. Keep it on your own network, and for remote use go through
+> a VPN or a reverse proxy with authentication and HTTPS:
+> [Keeping the recorder safe](docs/guides/security.md).
+
 [Getting started](docs/getting-started.md) walks through it step by step, including how to
 research a system on RadioReference and set gain and frequency correction.
 

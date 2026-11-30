@@ -12,6 +12,25 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   on it too, by its ID as shown (an MDC1200 radio's in hex) or by its name or talker alias, as well as by talkgroup
   or what was decoded from it (#180). It looks through the calls listed; a radio's page on the dashboard has all of
   its calls.
+- **The dashboard's files are sent gzipped, and kept by the browser.** Nothing was compressed or cached before, so
+  every visit fetched every file whole: the WebAssembly the settings run on alone is about 4.8 MB, about 38 s at
+  1 Mbit/s. Now a browser that takes gzip gets text, scripts and the WebAssembly gzipped (about 1.7 MB for that one),
+  each compressed once, when first asked for. The files under `assets/`, named by their contents, are kept for a year
+  (`immutable`); index.html, which names them, is checked again each time (`no-cache`), and its ETag answered
+  304 Not Modified while it hasn't changed. See [Remote access](docs/guides/remote-access.md#reaching-it-from-another-computer).
+- **Docs: the store's own write settings, on the Pi page.** "Saving the SD card" now names Setup → Data's **Writes:
+  Low-write**, **Radio call history** and **Write every, s**, with what each gives up and the store's own figures for
+  a busy system on a Pi's eMMC (1.6 GB a day standard, 0.8 without the radio index, 0.4 low-write). They're bytes
+  written: how long a card lasts wasn't measured. See [Saving the SD card](docs/install/raspberry-pi.md#saving-the-sd-card).
+- **Docs: what pre-roll costs in memory.** Each radio keeps `prerollS` of its samples (0.3 s at least) whatever it
+  records; the settings page and the Pi page now say so. At 2.4 MS/s, 0.3 s used about 17 MiB less than the default
+  1 s per radio (measured on a Pi 4 and a PC). Trunked calls then start with less of the air from before their grant;
+  conventional calls keep their 0.3 s. See [Recording](docs/configuration/recording.md#recording-keys).
+- **Docs: don't expose the web interface to the internet** (#290). A new page, [Keeping the recorder
+  safe](docs/guides/security.md), says what anyone who reaches the interface can do while signing in is off, and what
+  to do instead: keep it on this computer or your network (`server.bind`, a Docker port published on `127.0.0.1`),
+  and for remote use go through a VPN, an SSH tunnel, or a reverse proxy with authentication and HTTPS. The README,
+  Getting started, Installing and the Docker page point to it.
 - **Dropped samples are counted by kind, beside how decoding keeps up.** A radio losing samples said so in one of
   two ways, neither of which told a slow USB bus from a slow computer: the RF page's **Dropped** counted everything
   together, and samples nobody reported were logged as "lost without its driver saying so — the USB bus or the
