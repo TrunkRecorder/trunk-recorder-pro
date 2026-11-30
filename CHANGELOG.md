@@ -86,6 +86,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   AVX2 copy and on 64-bit ARM, 16 in x86-64's portable code (and elsewhere). The conversion's CPU time, against the
   code before: 15 % less with AVX2 and 17 % less in the portable code on an AMD Ryzen 9 9950X, 26 % less on an Apple
   M4 Max. Other radios don't use it.
+- **Fixed: switching a setting's alternative and back brings its settings back** (#261). On **Setup**, picking
+  another alternative dropped the settings only the one left used: a radio's **Kind** (an RTL-SDR made an Airspy lost
+  its serial, gain, rate, ppm and address), a conventional channel's **Mode** (FM to AM and back lost its tone and
+  bandwidth), and an RTL-SDR's **Connection** (USB and back to rtl_tcp lost its address). Now each keeps what it had
+  on each alternative while the page is open (in the browser only), and picking one back restores it. An
+  alternative it hasn't had starts as before. They are forgotten with the radio or channel, when the page is
+  reloaded, and when the config changes elsewhere.
 
 ## [0.5.3] — 2026-11-28
 

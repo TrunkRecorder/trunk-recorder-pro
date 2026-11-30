@@ -85,6 +85,8 @@ import {
   receiverOf,
   trpBase,
 } from "./config.ts";
+import { bare, keepCards } from "./cards.ts";
+import { forgetAll, forgetGone } from "./setAside.ts";
 import { WsTransport, type CallExt, type Transport } from "./transport.ts";
 import { mdcHeard, parseUnitsCsv, withUnitName, type MdcUnits, type UnitAliases } from "./units.ts";
 import { ignoreEdit, sameEdit, withEdit } from "./talkgroups.ts";
@@ -459,6 +461,8 @@ function take(m: FromRecorder): void {
       server = { config: m.config, version: m.version };
       // (Not over an edit of this browser's not saved yet: its answer says.)
       if (!pendingConfig && !saving) {
+        // Not this browser's edit coming back: its entries may not be the ones they were.
+        if (m.version !== basedOn) forgetAll();
         set({ config: keepCards(m.config, state.config) });
         basedOn = m.version;
       }
@@ -1247,7 +1251,7 @@ function sendConfig(): void {
     return;
   }
   saving = true;
-  transport.send({ type: "setConfig", config: sendable(state.config), version: basedOn });
+  transport.send({ type: "setConfig", config: bare(state.config), version: basedOn });
 }
 
 /** The answer to an edit: saved (its version now), or not (the config is the recorder's again, and why). */
@@ -1260,6 +1264,7 @@ function configSaved(version: number, error: string | undefined): void {
     if (pendingConfig) clearTimeout(pendingConfig);
     pendingConfig = null;
     undoNameMoves();
+    forgetAll();
     if (server.config) set({ config: keepCards(server.config, state.config) });
     basedOn = server.version;
     set({ error });
@@ -1279,6 +1284,7 @@ export function updateConfig(fn: (c: Config) => void): void {
   if (!state.config) return;
   const c = structuredClone(state.config);
   fn(c);
+  forgetGone(c);
   set({ config: c, saveStatus: "saving", saveError: null });
   if (pendingConfig) clearTimeout(pendingConfig);
   pendingConfig = setTimeout(() => {
@@ -1343,64 +1349,6 @@ export function downloadText(name: string, text: string, type = "text/csv"): voi
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
-// ── card keys ────────────────────────────────────────────────────────────────
-
-/** Where a config entry keeps its card key: on it, in this browser only (never sent). */
-const CARD = "_card";
-
-/**
- * A config entry's card key (a source, system, site or conventional system,
- * one of `among`): Setup's card for it, open or not, stays its own as other
- * entries come and go and as it is renamed. Taken from `seed` (what it is
- * now: a system's short name, a source's position) the first time it's
- * asked for, so a reload finds the same cards open; kept on the entry,
- * which edits copy.
- */
-export function cardKey(x: object, seed: string, among: readonly object[]): string {
-  const o = x as Record<string, unknown>;
-  if (typeof o[CARD] !== "string") {
-    const taken = (k: string) => among.some((y) => y !== x && (y as Record<string, unknown>)[CARD] === k);
-    let key = seed;
-    for (let n = 2; taken(key); n++) key = `${seed}#${n}`;
-    o[CARD] = key;
-  }
-  return o[CARD] as string;
-}
-
-/**
- * `next` (the recorder's copy of the config, which has no card keys) with
- * the card keys of the entries it replaces in `prev`: a card stays open,
- * or closed, when an edit comes back from the recorder — a system renamed
- * as its short name is typed keeps its card. Entries are matched by short
- * name (sites by name), else by place.
- */
-export function keepCards(next: Config, prev: Config | null): Config {
-  if (!prev) return next;
-  const carry = <T extends object>(to: T[], from: T[], id?: (x: T) => string) => {
-    const used = new Set<string>();
-    const keyOf = (y: T | undefined) => (y as Record<string, unknown> | undefined)?.[CARD];
-    to.forEach((x, i) => {
-      const was = [id && from.find((y) => id(y) === id(x)), from[i]].map((y) => keyOf(y || undefined)).find((k): k is string => typeof k === "string" && !used.has(k));
-      if (was === undefined) return;
-      used.add(was);
-      (x as Record<string, unknown>)[CARD] = was;
-    });
-  };
-  carry(next.sources, prev.sources);
-  carry(next.systems, prev.systems, (s) => s.shortName);
-  next.systems.forEach((s, i) => {
-    const was = prev.systems.find((p) => p.shortName === s.shortName) ?? prev.systems[i];
-    if (was) carry(s.sites, was.sites, (x) => x.name ?? "");
-  });
-  carry(next.conventional, prev.conventional, (v) => v.shortName);
-  return next;
-}
-
-/** `c` as the recorder takes it: without card keys. */
-function sendable(c: Config): Config {
-  return JSON.parse(JSON.stringify(c, (k, v) => (k === CARD ? undefined : v)));
 }
 
 // ── pages ────────────────────────────────────────────────────────────────────
