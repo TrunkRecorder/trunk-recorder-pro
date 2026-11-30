@@ -146,6 +146,23 @@ impl Transmissions {
         Some((self.marks.first()?.0, self.last_s?))
     }
 
+    /// When its audio was appended, each stretch with no gap over
+    /// [`TRANSMISSION_GAP_S`]: (start, end), s, in order.
+    pub fn stretches(&self) -> Vec<(f64, f64)> {
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        for &(t, _) in &self.marks {
+            match out.last_mut() {
+                Some(r) if t - r.1 <= TRANSMISSION_GAP_S => r.1 = t,
+                _ => out.push((t, t)),
+            }
+        }
+        // (The last piece's time: appended at an index already marked, it's no mark of its own.)
+        if let (Some(r), Some(l)) = (out.last_mut(), self.last_s) {
+            r.1 = r.1.max(l);
+        }
+        out
+    }
+
     /// Where in the call's `len` samples of audio each source not yet
     /// placed starts talking: the first audio appended at or after it was
     /// heard (the gaps between transmissions aren't in the audio, so its
