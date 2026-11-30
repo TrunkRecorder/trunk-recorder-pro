@@ -190,6 +190,36 @@ impl std::fmt::Display for OpenedRadio {
     }
 }
 
+/// The ppm that removes source `s`'s frequency error `error` (measured against the ppm this run opened its radio with).
+fn ppm_removing(s: &crate::config::Source, error: f64) -> f64 {
+    s.settable_ppm(s.ppm - error)
+}
+
+/// What the session knows of each source now (`now_s`: Unix s), for its problems
+/// ([`crate::problems::source`]; the meters' figures are the stats' to fill in).
+fn source_facts(cfg: &Config, engine: &Engine, stats: &[Arc<Mutex<SourceStats>>], now_s: f64) -> Vec<crate::problems::SourceFacts> {
+    let st = engine.status();
+    let run = cfg.sources.iter().zip(engine.sources()).zip(stats).enumerate();
+    run.map(|(i, ((s, sc), ss))| {
+        let ss = ss.lock().unwrap();
+        let tune = st.sources.get(i).copied().unwrap_or_default();
+        crate::problems::SourceFacts {
+            id: s.id,
+            error: ss.last_error.clone().map(|e| (e, now_s - ss.last_error_s)),
+            error_ppm: tune.error_ppm,
+            applied_ppm: tune.applied_ppm,
+            auto_tune: s.auto_tune,
+            ppm_apply: tune.error_ppm.map(|e| ppm_removing(s, e)),
+            rate_hz: sc.rate_hz,
+            rate_measured: ss.rate_measured,
+            released: ss.released,
+            ended: ss.ended,
+            ..Default::default()
+        }
+    })
+    .collect()
+}
+
 /// A source's counts this run ([`Session::source_counts`]).
 #[derive(Clone, Debug, Default)]
 pub struct SourceCounts {
@@ -705,7 +735,7 @@ pub struct Session {
     last_plugin_totals_ms: f64,
     /// The codes conventional frequencies carried ([`crate::heard`]).
     heard: HeardCodes,
-    /// AutoTune scores by source label, as loaded and as last given to save.
+    /// AutoTune scores by source id, as loaded and as last given to save.
     tune: serde_json::Map<String, Value>,
     tune_saved: String,
     /// When what's kept between runs is next due ([`Session::due`]).
@@ -803,6 +833,7 @@ impl Session {
             session.records.push(Record::text(Level::Error, None, format!("Not started: {why}")));
         }
         session.left_out = aside;
+        session.key_sources();
         Ok(session)
     }
 
@@ -814,6 +845,7 @@ impl Session {
     /// registry and the event monitor, instead of this session's own.
     pub fn attach(&mut self, shared: Arc<Shared>) {
         self.meas = Stats::new(&self.cfg, shared, self.local_offset);
+        self.key_sources();
         let mut book = self.meas.shared().names.lock().unwrap();
         book.set_systems(&self.engine.systems());
         book.set_rows(&self.cfg);
@@ -854,6 +886,22 @@ impl Session {
     /// The sites running, each with the source its control channel is on.
     pub fn sites(&self) -> Vec<trunk_core::trunk::SiteStatus> {
         self.engine.status().sites
+    }
+
+    /// Source `i`'s series key, once its radio is known ([`Session::key_sources`]).
+    pub fn source_key(&self, i: usize) -> Option<String> {
+        self.meas.source_key(i).0.map(str::to_string)
+    }
+
+    /// Each source's series key and radio to the stats ([`crate::config::Source::device`],
+    /// [`metrics::source_keys`]): at Start (a radio on the network, a capture file and a stream are
+    /// known then) and as each radio opens (the serial it opened). A key stays for the run unless
+    /// its radio changes: resumed onto another, or another opened that says the same serial (both
+    /// then go by their numbers).
+    fn key_sources(&mut self) {
+        let devices: Vec<_> = self.cfg.sources.iter().zip(&self.stats).map(|(s, st)| s.device(st.lock().unwrap().opened.as_ref().map(|o| o.serial.as_str()))).collect();
+        let keys = metrics::source_keys(&self.cfg.sources.iter().zip(&devices).map(|(s, d)| (s.id, d.as_ref().map(Option::as_ref))).collect::<Vec<_>>());
+        self.meas.key_sources(keys, devices.into_iter().map(Option::flatten).collect());
     }
 
     pub fn set_unit_names(&mut self, system: SystemId, rows: &[trunk_core::trunk::UnitNameRow]) -> bool {
@@ -1015,6 +1063,12 @@ impl Session {
         self.records.push(Record::text(Level::Error, None, text));
     }
 
+    /// The radio the gain tuner found no better gain for ([`crate::tune::TuneReport::vouches`]): its
+    /// samples being small is no problem of its gain.
+    pub fn gain_tuned(&mut self, source: Option<trunk_core::trunk::SourceId>) {
+        self.meas.set_tuned(source);
+    }
+
     /// Source `source`'s radio released (closed while recording goes on, so it can be swapped or
     /// looked at) or, `released` false, resumed: the status shows it and the log says so. To the
     /// engine it's a radio gone quiet, as an unplugged one is.
@@ -1054,6 +1108,8 @@ impl Session {
             self.records.push(Record::text(Level::Info, None, format!("{title}: opened {what}")));
         }
         st.opened = Some(radio);
+        drop(st);
+        self.key_sources();
     }
 
     /// A finite source ran out; true when all have.
@@ -1093,11 +1149,12 @@ impl Session {
         }
         {
             let busy = self.busy_ms();
-            let (cfg, sites) = (&self.cfg, &self.sites);
+            let (cfg, sites, engine, stats) = (&self.cfg, &self.sites, &self.engine, &self.stats);
             let names = |system: u16, site: Option<u16>| {
                 (cfg.short_name_of(system).unwrap_or("conv").to_string(), site.and_then(|s| sites.get(s as usize)).map_or(String::new(), |s| s.1.clone()))
             };
-            self.meas.tick(now_ms, busy, &self.engine, &names, decode_sites, out);
+            let facts = || source_facts(cfg, engine, stats, now_ms / 1000.0);
+            self.meas.tick(now_ms, busy, engine, &names, decode_sites, &facts, out);
         }
         if now_ms - self.last_status_ms >= 500.0 {
             self.last_status_ms = now_ms;
@@ -1195,7 +1252,7 @@ impl Session {
         self.tune = serde_json::from_str(json).unwrap_or_default();
         self.tune_saved = serde_json::to_string_pretty(&self.tune).unwrap_or_default();
         for (i, c) in self.cfg.sources.iter().enumerate() {
-            let v = self.tune.get(&c.label());
+            let v = self.tune.get(&c.id.to_string());
             let (e, at) = (v.and_then(|v| v["errorPpm"].as_f64()), v.and_then(|v| v["atPpm"].as_f64()));
             if let (true, Some(e), Some(at)) = (c.auto_tune, e, at) {
                 self.engine.seed_tune(i, e + (c.ppm - at));
@@ -1204,13 +1261,13 @@ impl Session {
     }
 
     /// Each source's AutoTune score, to keep for the next run, as JSON
-    /// `{label: {errorPpm, atPpm}}` (`atPpm`: the ppm set then), when it
+    /// `{id: {errorPpm, atPpm}}` (`atPpm`: the ppm set then), when it
     /// changed since the last call. Sources not measured keep what was loaded.
     fn tune_unsaved(&mut self) -> Option<String> {
         let st = self.engine.status();
         for (c, t) in self.cfg.sources.iter().zip(&st.sources) {
             if let Some(e) = t.error_ppm {
-                self.tune.insert(c.label(), json!({ "errorPpm": (e * 100.0).round() / 100.0, "atPpm": c.ppm }));
+                self.tune.insert(c.id.to_string(), json!({ "errorPpm": (e * 100.0).round() / 100.0, "atPpm": c.ppm }));
             }
         }
         let text = serde_json::to_string_pretty(&self.tune).unwrap_or_default();
@@ -1618,7 +1675,14 @@ impl Session {
                 Some(ChannelScope { key: metrics::channel_key(&short_name, c.freq_hz as f64), index: c.system, system_id: self.system_id(c.system).0, short_name, freq_hz: c.freq_hz, mode: mode.as_str().to_string(), names: c.names, access: c.access, source: c.source })
             })
             .collect();
-        let sources = self.cfg.sources.iter().enumerate().map(|(i, s)| SourceScope { key: format!("src/{}", metrics::key_part(&s.label())), index: i, name: s.label(), driver: s.kind_name().to_string(), auto_tune: s.auto_tune }).collect();
+        // (A source whose radio isn't known yet has no series: it isn't one of them.)
+        let sources = self
+            .cfg
+            .sources
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some(SourceScope { key: self.source_key(i)?, index: i, name: s.label(), driver: s.kind.info().key.to_string(), auto_tune: s.auto_tune }))
+            .collect();
         // The recorder's clock less the systems': the latest any site said.
         let system_offset_ms = self.radio_clocks().into_iter().filter(|c| c.valid).max_by(|a, b| a.at_s.total_cmp(&b.at_s)).map(|c| -c.offset_ms);
         let clock = (self.clock_sync.is_some() || system_offset_ms.is_some()).then(|| ClockState { sync: self.clock_sync.clone(), system_offset_ms });
@@ -1874,7 +1938,7 @@ impl Session {
                 }
                 // Followed, and never recorded for want of a radio (calls passed over on purpose aren't lost).
                 if let Some(why) = c.reason.filter(|r| !c.recording && matches!(r, NotRecorded::NoSource | NotRecorded::NoRecorder)) {
-                    out.push(Output::Message(ToClient::CallDropped(DroppedCall::of(&self.unrecorded_record(&c), CallLoss::NotRecorded(why), None))));
+                    out.push(Output::Message(ToClient::CallDropped(DroppedCall::of(&self.unrecorded_record(&c), None, CallLoss::NotRecorded(why), None))));
                 }
             }
             Event::CallUpdate(c) => {
@@ -1901,7 +1965,7 @@ impl Session {
         }
         let r = self.call_record(Level::Info, &call, Body::Dropped(why));
         self.records.push(r);
-        let mut d = DroppedCall::of(&record, CallLoss::NotSaved(why), detail);
+        let mut d = DroppedCall::of(&record, usize::try_from(record.source_num).ok().and_then(|i| self.cfg.sources.get(i)).map(|s| s.id), CallLoss::NotSaved(why), detail);
         (d.voice_frames, d.bad_frames) = (frames.map(|f| f.0), frames.map(|f| f.1));
         out.push(Output::Message(ToClient::CallDropped(d)));
     }
@@ -1982,9 +2046,12 @@ impl Session {
                 let tune = st.sources.get(i).copied().unwrap_or_default();
                 // An error long past isn't news (its count stays).
                 let recent = ss.last_error.as_ref().filter(|_| ss.last_error_s == 0.0 || self.meas.now() - ss.last_error_s < ERROR_SHOWN_S);
-                json!({ "index": i, "label": label, "centerHz": sc.center_hz, "rateHz": sc.rate_hz, "rateMeasured": ss.rate_measured, "gainSet": ss.gain_set,
+                let (key, device) = self.meas.source_key(i);
+                json!({ "index": i, "id": s.id, "label": label, "centerHz": sc.center_hz, "rateHz": sc.rate_hz, "rateMeasured": ss.rate_measured, "gainSet": ss.gain_set,
                         // The radio it opened: which, when it names none (the first found).
                         "opened": ss.opened,
+                        // Its series' key and the radio it goes by, once known.
+                        "key": key, "device": device,
                         "dropped": ss.dropped,
                         // Of them, where: the queue to its decoder full, and nobody reporting them (the rest are its driver's).
                         "droppedQueue": ss.shed, "droppedUnreported": ss.unreported,
@@ -1995,7 +2062,7 @@ impl Session {
                         "released": ss.released,
                         "errorPpm": tune.error_ppm, "tunePpm": tune.applied_ppm, "tuneSeeded": tune.seeded,
                         // The ppm that removes the error: it was measured against the ppm this run opened the radio with.
-                        "ppmApply": tune.error_ppm.map(|e| s.settable_ppm(s.ppm - e)),
+                        "ppmApply": tune.error_ppm.map(|e| ppm_removing(s, e)),
                         // The settings it runs with: Setup's may have changed since Start.
                         "settings": s,
                         "voiceChannels": tune.voice_channels,
@@ -2119,17 +2186,14 @@ fn tg_names(names: &NameBook, system: SystemId, tgs: impl IntoIterator<Item = u3
 }
 
 /// A system's `decodeDetail` beyond its channels: each running site's
-/// DMR / NXDN channels and carriers, and the system's patches
+/// watched detail ([`WatchedDetail`]), and the system's patches
 /// (each site hears them: once each).
 fn decode_sites(engine: &Engine, names: &NameBook, system: &str) -> (Vec<Value>, Vec<Value>) {
     let (mut sites, mut patches) = (Vec::new(), Vec::<Value>::new());
     let id = engine.systems().iter().find(|s| s.short_name == system).map_or_else(Default::default, |s| s.id);
     for y in engine.status().sites.iter().filter(|y| y.short_name == system) {
-        let mut site = json!({ "index": y.site, "name": y.site_name, "dmr": null, "nxdn": null, "ltr": null });
-        if let Some((key, detail)) = protocol_detail(&y.protocol, &|tg| tg_names(names, id, [tg]).remove(0)) {
-            site[key] = detail;
-        }
-        sites.push(site);
+        let watched = WatchedDetail::of(&y.protocol, &|tg| names.alpha_tag(id, tg));
+        sites.push(json!({ "index": y.site, "name": y.site_name, "watched": watched }));
         for (sg, members) in &y.patches {
             let p = json!({ "supergroup": tg_names(names, id, [*sg])[0], "members": tg_names(names, id, members.iter().copied()) });
             if !patches.iter().any(|h| h["supergroup"] == p["supergroup"]) {
@@ -2140,56 +2204,179 @@ fn decode_sites(engine: &Engine, names: &NameBook, system: &str) -> (Vec<Value>,
     (sites, patches)
 }
 
-/// A DMR, NXDN or LTR site's channel table and carriers (its kind, colour
-/// code or RAN, rest channel…), under its key ("dmr", "nxdn", "ltr"); none
-/// for the others. `tg`: a talkgroup on a carrier as it's shown.
-pub fn protocol_detail(p: &ProtocolStatus, tg: &dyn Fn(u32) -> Value) -> Option<(&'static str, Value)> {
-    let call = |c: Option<(u32, u32)>| c.map(|(t, src)| json!({ "talkgroup": tg(t), "source": src }));
-    match p {
-        ProtocolStatus::Dmr(d) => Some((
-            "dmr",
-            json!({
-                "variant": d.variant.map(|v| v.name()),
-                "colorCode": d.color_code,
-                // Tier III / Capacity Max: its System Identity Code, beside the network and
-                // site it gives the identity.
-                "sysCode": d.sys_code.map(|c| json!({ "code": c.0, "model": c.model(), "category": c.category() })),
-                "rest": d.rest.map(|(lsn, hz)| json!({ "lsn": lsn, "freqHz": if hz > 0 { Some(hz) } else { None } })),
-                "keyed": d.keyed,
-                "channels": d.channels.iter().map(|c| json!({ "lcn": c.number, "freqHz": c.hz, "configured": c.configured })).collect::<Vec<_>>(),
-                "carriers": d.carriers.iter().map(|c| json!({
-                    "freqHz": c.hz, "control": c.control, "colorCode": c.color_code,
-                    "slots": c.slots.iter().map(|&s| call(s)).collect::<Vec<_>>(),
-                })).collect::<Vec<_>>(),
+/// A watched site's detail (DMR, NXDN, LTR), one shape whatever its protocol: what it says of itself, its
+/// frequencies (what each is now, its number, its calls) and its channel table. The Decode page's, and a
+/// capture's record of what the site had learned.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedDetail {
+    /// The kind of site its protocol says it is ("DMR Tier III", "NXDN Type-C", "LTR-Net"); None: not known yet.
+    pub kind: Option<&'static str>,
+    /// What it says of itself, in order: "CC 14", "Rest LSN 2 (463.3750)", "Keyed".
+    pub facts: Vec<Fact>,
+    /// What its frequencies are numbered by ("Channel", "Repeater", "LCN").
+    pub number: &'static str,
+    /// Calls a frequency carries at once: DMR's two slots, else one.
+    pub slots: usize,
+    pub carriers: Vec<WatchedCarrier>,
+    /// Number → frequency: from the config, or learned from the air.
+    pub channels: Vec<WatchedChannel>,
+    /// Numbers a call was named on whose frequency isn't known yet.
+    pub unknown: Vec<u32>,
+    /// DMR Tier III / Capacity Max: its System Identity Code (its model, how it splits into the network and site
+    /// the identity carries, and which category of radio may use the site).
+    pub sys_code: Option<SysCodeView>,
+}
+
+/// One thing a site says of itself: a label, its value (none: a flag), and a frequency it names.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fact {
+    pub label: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freq_hz: Option<u64>,
+}
+
+impl Fact {
+    fn of(label: &'static str, value: Option<impl ToString>) -> Fact {
+        Fact { label, value: Some(value.map_or("?".into(), |v| v.to_string())), freq_hz: None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedCarrier {
+    pub freq_hz: u64,
+    /// What it is now: "control" (sending control blocks), "rest" (Capacity Plus's and XPT's), "heard" (an LTR
+    /// repeater's words lately); none.
+    pub role: Option<&'static str>,
+    /// Its number ([`WatchedDetail::number`]), and whether that was learned from the air.
+    pub number: Option<u32>,
+    pub learned: bool,
+    /// Its own code where it isn't the site's ("CC 3", "RAN 4").
+    pub other: Option<String>,
+    /// Each slot's call now.
+    pub calls: Vec<Option<CarrierCall>>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedChannel {
+    pub number: u32,
+    pub freq_hz: u64,
+    pub configured: bool,
+}
+
+/// A call on a frequency now: its talkgroup (with its alpha tag, "": none) and who is talking (0: not named yet).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CarrierCall {
+    pub talkgroup: u32,
+    pub alpha_tag: String,
+    pub source: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct SysCodeView {
+    pub code: u16,
+    pub model: &'static str,
+    pub category: &'static str,
+}
+
+impl WatchedDetail {
+    /// Site status `p`'s detail; none for a site not watched. `name`: a talkgroup's alpha tag.
+    pub fn of(p: &ProtocolStatus, name: &dyn Fn(u32) -> String) -> Option<WatchedDetail> {
+        let on_air = |c: Option<(u32, u32)>| c.map(|(t, source)| CarrierCall { talkgroup: t, alpha_tag: name(t), source });
+        let channels = |c: &[trunk_core::trunk::message::ChannelEntry]| c.iter().map(|c| WatchedChannel { number: c.number, freq_hz: c.hz, configured: c.configured }).collect::<Vec<_>>();
+        // A carrier's number, by the channel table: (number, learned).
+        let numbered = |c: &[trunk_core::trunk::message::ChannelEntry], hz: u64| c.iter().find(|e| e.hz == hz).map(|e| (e.number, !e.configured));
+        let differs = |what: &str, own: Option<u8>, site: Option<u8>| match (own, site) {
+            (Some(o), Some(s)) if o != s => Some(format!("{what} {o}")),
+            _ => None,
+        };
+        match p {
+            ProtocolStatus::Dmr(d) => {
+                let mut facts = vec![Fact::of("CC", d.color_code)];
+                if let Some((lsn, hz)) = d.rest {
+                    facts.push(Fact { freq_hz: (hz > 0).then_some(hz), ..Fact::of("Rest LSN", Some(lsn)) });
+                }
+                if d.keyed {
+                    facts.push(Fact { label: "Keyed", value: None, freq_hz: None });
+                }
+                Some(WatchedDetail {
+                    kind: d.variant.map(|v| v.name()),
+                    facts,
+                    number: "Channel",
+                    slots: 2,
+                    carriers: d
+                        .carriers
+                        .iter()
+                        .map(|c| {
+                            let (number, learned) = numbered(&d.channels, c.hz).unzip();
+                            WatchedCarrier {
+                                freq_hz: c.hz,
+                                role: c.control.then_some(if d.rest.is_some() { "rest" } else { "control" }),
+                                number,
+                                learned: learned.unwrap_or(false),
+                                other: differs("CC", c.color_code, d.color_code),
+                                calls: c.slots.iter().map(|&s| on_air(s)).collect(),
+                            }
+                        })
+                        .collect(),
+                    channels: channels(&d.channels),
+                    unknown: Vec::new(),
+                    sys_code: d.sys_code.map(|c| SysCodeView { code: c.0, model: c.model(), category: c.category() }),
+                })
+            }
+            ProtocolStatus::Nxdn(n) => {
+                let type_d = n.kind == trunk_core::nxdn::trunking::Kind::TypeD;
+                let mut facts = vec![Fact::of("Rate", n.rate.map(|r| r.name().to_uppercase()))];
+                if let Some((_, sys, site)) = n.location {
+                    facts.extend([Fact::of("SysID", Some(format!("{sys:X}"))), Fact::of("Site", Some(site))]);
+                }
+                facts.push(Fact::of("RAN", n.ran));
+                if let Some((base, step)) = n.dfa {
+                    facts.push(Fact { freq_hz: Some(base), ..Fact::of("DFA step", Some(format!("{} kHz", step as f64 / 1000.0))) });
+                }
+                Some(WatchedDetail {
+                    kind: Some(n.kind.name()),
+                    facts,
+                    number: if type_d { "Repeater" } else { "Channel" },
+                    slots: 1,
+                    carriers: n
+                        .carriers
+                        .iter()
+                        .map(|c| {
+                            let (number, learned) = if type_d { (c.repeater.map(u32::from), None) } else { numbered(&n.channels, c.hz).unzip() };
+                            WatchedCarrier { freq_hz: c.hz, role: c.control.then_some("control"), number, learned: learned.unwrap_or(false), other: differs("RAN", c.ran, n.ran), calls: vec![on_air(c.call)] }
+                        })
+                        .collect(),
+                    channels: channels(&n.channels),
+                    unknown: n.unknown.clone(),
+                    sys_code: None,
+                })
+            }
+            ProtocolStatus::Ltr(l) => Some(WatchedDetail {
+                kind: l.flavor.map(|f| f.name()),
+                facts: l.site.map(|s| Fact::of("Site", Some(s))).into_iter().collect(),
+                number: "LCN",
+                slots: 1,
+                carriers: l
+                    .carriers
+                    .iter()
+                    .map(|c| {
+                        let (number, learned) = numbered(&l.channels, c.hz).map_or((c.lcn, None), |(n, learned)| (Some(n), Some(learned)));
+                        WatchedCarrier { freq_hz: c.hz, role: c.heard.then_some("heard"), number, learned: learned.unwrap_or(false), other: None, calls: vec![on_air(c.call)] }
+                    })
+                    .collect(),
+                channels: channels(&l.channels),
+                unknown: l.unknown.clone(),
+                sys_code: None,
             }),
-        )),
-        ProtocolStatus::Nxdn(n) => Some((
-            "nxdn",
-            json!({
-                "kind": n.kind.name(),
-                "rate": n.rate.map(|r| r.name()),
-                "location": n.location.map(|(cat, sys, site)| json!({ "category": cat, "system": sys, "site": site })),
-                "ran": n.ran,
-                "dfa": n.dfa.map(|(base, step)| json!({ "baseHz": base, "stepHz": step })),
-                "channels": n.channels.iter().map(|c| json!({ "channel": c.number, "freqHz": c.hz, "configured": c.configured })).collect::<Vec<_>>(),
-                "unknownChannels": n.unknown,
-                "carriers": n.carriers.iter().map(|c| json!({
-                    "freqHz": c.hz, "control": c.control, "ran": c.ran, "repeater": c.repeater,
-                    "call": call(c.call),
-                })).collect::<Vec<_>>(),
-            }),
-        )),
-        ProtocolStatus::Ltr(l) => Some((
-            "ltr",
-            json!({
-                "flavor": l.flavor.map(|f| f.name()),
-                "site": l.site,
-                "channels": l.channels.iter().map(|c| json!({ "lcn": c.number, "freqHz": c.hz, "configured": c.configured })).collect::<Vec<_>>(),
-                "unknownChannels": l.unknown,
-                "carriers": l.carriers.iter().map(|c| json!({ "freqHz": c.hz, "heard": c.heard, "lcn": c.lcn, "call": call(c.call) })).collect::<Vec<_>>(),
-            }),
-        )),
-        _ => None,
+            ProtocolStatus::P25 | ProtocolStatus::SmartNet | ProtocolStatus::Edacs => None,
+        }
     }
 }
 
@@ -2623,7 +2810,7 @@ mod tone_tests {
     #[test]
     fn a_lost_call_is_said_once_with_why() {
         let cfg: Config = serde_json::from_value(json!({
-            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "sources": [{ "id": 5, "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
             "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire Dispatch" }] }]
         }))
         .unwrap();
@@ -2639,7 +2826,7 @@ mod tone_tests {
         assert_eq!(dropped.len(), 2, "the encrypted grant isn't lost: {dropped:?}");
         let pick = |v: &Value| (v["callNum"].clone(), v["system"].clone(), v["stage"].clone(), v["why"].clone(), v["lengthS"].clone());
         assert_eq!(pick(&dropped[0]), (json!(7), json!("wood"), json!("notSaved"), json!("silent"), json!(15.0)));
-        assert_eq!((&dropped[0]["source"], &dropped[0]["voiceFrames"], dropped[0].get("site")), (&json!(0), &json!(0), None), "what it had; a conventional call has no site");
+        assert_eq!((&dropped[0]["source"], &dropped[0]["voiceFrames"], dropped[0].get("site")), (&json!(5), &json!(0), None), "what it had (its source by id, not its place); a conventional call has no site");
         assert_eq!(pick(&dropped[1]), (json!(8), json!("wood"), json!("notRecorded"), json!("noRecorder"), json!(15.0)));
         assert_eq!((dropped[1].get("source"), dropped[1].get("voiceFrames")), (None, None), "never recorded");
     }
@@ -2679,15 +2866,40 @@ mod tone_tests {
         let dropped: Vec<Value> = out.iter().filter_map(|o| match o { Output::Message(m @ ToClient::CallDropped(_)) => Some(m.to_value()), _ => None }).collect();
         assert_eq!((dropped[0]["why"].clone(), dropped[0]["detail"].clone(), dropped[1]["why"].clone()), (json!("writeFailed"), json!("Disk full"), json!("noData")));
         let mut c = Counters::default();
-        s.engine.report(&[String::from("src")], &mut c);
+        s.engine.report(&[Some(String::from("src"))], &mut c);
         let get = |k: &str| c.0.get(k).copied();
         assert_eq!((get("sys/wood/ch/155200000/notSaved/why/writeFailed"), get("sys/wood/ch/155200000/notSaved/why/noData")), (Some(1), Some(1)), "counted where it was heard");
         assert_eq!((get("sys/wood/notSaved"), get("sys/wood/notSaved/why/writeFailed"), get("sys/wood/notSaved/why/noData")), (Some(2), Some(1), Some(1)), "its system's is the sum");
     }
 
+    /// A source's series go by the radio it opened, known as it opens: two that say one serial go by
+    /// their numbers; one resumed onto another radio goes by that one, its meter's totals from 0.
+    #[test]
+    fn a_source_goes_by_the_radio_it_opened() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "id": 4, "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000 }, { "id": 9, "type": "rtlsdr", "serial": "", "centerHz": 158000000, "rateHz": 2400000 }],
+            "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm" }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let keys = |s: &Session| (s.source_key(0), s.source_key(1));
+        let opened = |serial: &str| OpenedRadio { serial: serial.into(), model: "Blog V4".into() };
+        assert_eq!(keys(&s), (None, None), "not opened: not known");
+        s.source_opened(0, opened("00000001"));
+        assert_eq!(keys(&s), (Some("src/rtlsdr-00000001".into()), None));
+        s.meas.meter(0).u8(&[255, 0]);
+        s.source_opened(1, opened("00000001"));
+        assert_eq!(keys(&s), (Some("src/4".into()), Some("src/9".into())), "one serial: by their numbers");
+        assert_eq!(s.meas.meter(0).samples, 0, "its series start afresh");
+        s.source_opened(1, opened("00000300"));
+        assert_eq!(keys(&s), (Some("src/rtlsdr-00000001".into()), Some("src/rtlsdr-00000300".into())), "resumed onto another radio");
+        let status = s.status_message(0.0).to_value();
+        assert_eq!((&status["sources"][1]["key"], &status["sources"][1]["device"]), (&json!("src/rtlsdr-00000300"), &json!({ "kind": "rtlsdr", "serial": "00000300" })));
+    }
+
     /// An RTL-SDR whose samples hardly move (the corpus capture at 25 dB:
     /// ±3 counts) is a `sourceQuiet` event once, after a minute; turned up,
-    /// `sourceRecovered`. Clipping is still its own.
+    /// `sourceRecovered`. Clipping is still its own. A gain the tuner vouches for is neither.
     #[test]
     fn a_source_too_quiet_for_a_minute_is_an_event() {
         let cfg: Config = serde_json::from_value(json!({
@@ -2696,6 +2908,8 @@ mod tone_tests {
         }))
         .unwrap();
         let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        // (Its series and events go by the radio it opens.)
+        s.source_opened(0, OpenedRadio { serial: "00000201".into(), model: String::new() });
         let iq = |counts: u8| (0..4096).map(|i| if i % 2 == 0 { 128 + counts } else { 127 - counts }).collect::<Vec<u8>>();
         let mut t = 1.75e12;
         // (Its meter and ticks alone: a second of 2.4 MS/s through the engine each would be slow.)
@@ -2706,15 +2920,24 @@ mod tone_tests {
                 s.meas.meter(0).u8(b);
                 s.meas.set_now(t / 1000.0);
                 let mut out = Vec::new();
-                s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &mut out);
+                let facts = source_facts(&s.cfg, &s.engine, &s.stats, t / 1000.0);
+                s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &|| facts.clone(), &mut out);
                 kinds.extend(out.iter().filter_map(|o| match o { Output::Message(ToClient::MonitorEvent(b)) => Some((b["kind"].as_str().unwrap_or("").to_string(), b.get("peakDb").cloned())), _ => None }));
             }
             kinds
         };
         assert_eq!(seconds(&mut s, &iq(3), 70), [("sourceQuiet".to_string(), Some(json!(-31.0)))]);
+        let recent = s.meas.shared().monitor.lock().unwrap().recent();
+        assert_eq!((&recent[0]["source"], &recent[0]["device"]), (&json!(s.cfg.sources[0].id), &json!({ "kind": "rtlsdr", "serial": "00000201" })), "by its number and its radio");
         assert_eq!(seconds(&mut s, &iq(20), 60), [("sourceRecovered".to_string(), None)]);
         let rails: Vec<u8> = (0..4096).map(|i| if i % 2 == 0 { 255 } else { 0 }).collect();
         assert_eq!(seconds(&mut s, &rails, 3).first().map(|k| k.0.as_str()), Some("sourceClipping"));
+        // The gain tuner found none better: as quiet again, its gain isn't low (on the dashboard either).
+        s.gain_tuned(Some(s.cfg.sources[0].id));
+        assert!(seconds(&mut s, &iq(3), 70).iter().all(|k| k.0 != "sourceQuiet"));
+        assert!(s.meas.problems().is_empty(), "{:?}", s.meas.problems());
+        s.gain_tuned(None);
+        assert_eq!(seconds(&mut s, &iq(3), 1), [("sourceQuiet".to_string(), Some(json!(-31.0)))]);
     }
 
     /// Live voice's frames are built only while plugins take topic `voice` or
@@ -2896,6 +3119,35 @@ mod name_tests {
         let s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
         assert_eq!(s.alpha_tag(0, 155_200), "Fire Dispatch");
         assert_eq!(tg_names(&s.meas.shared().names.lock().unwrap(), s.system_id(0), [155_200, 7]), [json!({ "talkgroup": 155_200, "alphaTag": "Fire Dispatch" }), json!({ "talkgroup": 7, "alphaTag": "" })]);
+    }
+}
+
+#[cfg(test)]
+mod watched_tests {
+    use super::*;
+    use trunk_core::dmr::trunking::{CarrierStatus, SiteStatus, SysCode, Variant};
+    use trunk_core::trunk::message::ChannelEntry;
+
+    /// A DMR site's detail in the one shape: its facts, the rest channel named so, a carrier's own colour code,
+    /// both slots' calls, and its number from the channel table (learned).
+    #[test]
+    fn a_dmr_sites_detail_is_the_one_shape() {
+        let d = SiteStatus {
+            variant: Some(Variant::CapacityPlus),
+            color_code: Some(1),
+            sys_code: Some(SysCode(0xb013)),
+            rest: Some((3, 463_375_000)),
+            keyed: true,
+            channels: vec![ChannelEntry { number: 2, hz: 463_375_000, configured: false }],
+            carriers: vec![CarrierStatus { hz: 463_375_000, control: true, color_code: Some(3), slots: [Some((11, 5)), None] }],
+        };
+        let w = WatchedDetail::of(&ProtocolStatus::Dmr(d), &|tg| format!("TG {tg}")).unwrap();
+        assert_eq!(serde_json::to_value(&w.facts).unwrap(), json!([{ "label": "CC", "value": "1" }, { "label": "Rest LSN", "value": "3", "freqHz": 463_375_000u64 }, { "label": "Keyed" }]));
+        let c = &w.carriers[0];
+        assert_eq!((c.role, c.number, c.learned, c.other.as_deref()), (Some("rest"), Some(2), true, Some("CC 3")));
+        assert_eq!(c.calls, [Some(CarrierCall { talkgroup: 11, alpha_tag: "TG 11".into(), source: 5 }), None]);
+        assert_eq!((w.kind, w.number, w.slots, w.sys_code.as_ref().map(|c| c.model)), (Some("DMR Capacity Plus"), "Channel", 2, Some("Large")));
+        assert!(WatchedDetail::of(&ProtocolStatus::P25, &|_| String::new()).is_none());
     }
 }
 

@@ -37,6 +37,7 @@ use num_complex::Complex32;
 use super::{Chunk, Detector, Found, Tap};
 use crate::dsp::nrz::{Decimator, Slicers, NPHASE};
 use crate::dsp::fm::AUDIO_RATE;
+use crate::p25::fec::{golay23_decode, golay23_encode};
 
 /// The CTCSS tones, tenths of a hertz: the 38 every radio has (EIA), and
 /// the 13 more that some do.
@@ -248,19 +249,6 @@ pub fn dcs_pattern(code: u16, inverted: bool) -> u32 {
     if inverted { !p & 0x7f_ffff } else { p }
 }
 
-/// The Golay (23,12) generator as a slicer holds a word: 0xC75 reversed.
-const GOLAY_SLICED: u32 = 0xae3;
-
-/// A slicer's word mod the generator: 0 for a Golay code word.
-fn golay_syndrome(mut w: u32) -> usize {
-    for i in (11..23).rev() {
-        if w >> i & 1 == 1 {
-            w ^= GOLAY_SLICED << (i - 11);
-        }
-    }
-    w as usize
-}
-
 fn rotations(p: u32) -> impl Iterator<Item = u32> {
     (0..23).map(move |r| (p << r | p >> (23 - r)) & 0x7f_ffff)
 }
@@ -271,11 +259,14 @@ const DCS_FIX_BITS: u32 = 2;
 struct DcsTable {
     /// Every code word → index (code × 2 + inverted).
     lookup: HashMap<u32, u16>,
-    /// Syndrome → the errors (≤ DCS_FIX_BITS) that make it, or u32::MAX:
-    /// more wrong than that (the code is perfect: one pattern ≤ 3 bits each).
-    fix: Vec<u32>,
     /// Each index's class: the lowest index whose word is a rotation of its own.
     class: Vec<u16>,
+}
+
+/// A slicer's 23 bits the other way round: the Golay (23,12) code word P25 sends
+/// ([`golay23_decode`]) is a DCS one sent backwards.
+fn backwards(w: u32) -> u32 {
+    w.reverse_bits() >> 9
 }
 
 fn dcs_table() -> &'static DcsTable {
@@ -283,22 +274,17 @@ fn dcs_table() -> &'static DcsTable {
     T.get_or_init(|| {
         let words: Vec<u32> = (0..2 * DCS.len()).map(|i| dcs_pattern(DCS[i / 2], i % 2 == 1)).collect();
         let lookup = words.iter().enumerate().map(|(i, &w)| (w, i as u16)).collect();
-        let mut fix = vec![u32::MAX; 1 << 11];
-        // (Every pattern of up to 3 wrong bits, each as a+b+c with a ≥ b ≥ c: a repeat is fewer.)
-        let threes = (0..23).flat_map(|a| (0..=a).flat_map(move |b| (0..=b).map(move |c| 1u32 << a | 1 << b | 1 << c)));
-        for e in std::iter::once(0).chain(threes).filter(|e| e.count_ones() <= DCS_FIX_BITS) {
-            fix[golay_syndrome(e)] = e;
-        }
         let class = words.iter().map(|&w| words.iter().position(|&v| rotations(w).any(|r| r == v)).unwrap() as u16).collect();
-        DcsTable { lookup, fix, class }
+        DcsTable { lookup, class }
     })
 }
 
 impl DcsTable {
-    /// The index of the code `w` reads as, if any.
+    /// The index of the code `w` reads as, if any: corrected (the code is perfect: every word is one
+    /// pattern of up to 3 wrong bits from a code word), through no more than [`DCS_FIX_BITS`].
     fn decode(&self, w: u32) -> Option<u16> {
-        let e = self.fix[golay_syndrome(w)];
-        if e == u32::MAX { None } else { self.lookup.get(&(w ^ e)).copied() }
+        let f = golay23_decode(backwards(w));
+        (f.errs <= DCS_FIX_BITS as i32).then(|| backwards(golay23_encode(f.data))).and_then(|c| self.lookup.get(&c).copied())
     }
 }
 

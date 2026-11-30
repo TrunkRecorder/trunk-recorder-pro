@@ -17,6 +17,11 @@ Several numbers are compared with **the usual**: that series' average over the l
 The shaded band on a chart is its usual range, and an arrow shows how far today is above or below
 it. This is how the dashboard tells "the system is quiet tonight" from "reception got worse".
 
+The lights, and what they say, are the recorder's judgement: it decides what's wrong (a radio clipping, a control
+channel losing messages, a disk filling, a plugin's service down) and the pages show it, as Trunk Monitor and
+`GET /api/v1/problems` do ([Problems](../api/README.md#problems)). A control channel well under its usual is judged
+against this run's last day.
+
 ### Reset counts
 
 Some numbers are totals since Start: a radio's dropped samples and errors, the calls concluded, a plugin's sent,
@@ -25,7 +30,8 @@ deletions. **Reset counts**, in the top bar while recording, counts them from no
 place of **Since start**, so a single dropped sample after a fix stands out. Only this browser counts from the
 reset; the recorder, its history and everyone else's view don't change. Press it again to count from a later
 time, or **✕** to go back to since start. A new run (Stop, then Start) starts its totals at nothing, so they
-are then all since the reset. Trunk Monitor has a reset of its own.
+are then all since the reset. Trunk Monitor has a reset of its own. The lights don't go by it: a plugin failing
+too many calls is judged by its last hour, a RAM spool deleted while running warns for a day.
 
 ## Overview
 

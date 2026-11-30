@@ -598,7 +598,7 @@ mod tests {
 
     /// An RTL-SDR's choices: a typed-in centre may move, and its kind's rates.
     fn rtl_choices() -> Choices {
-        Choices { movable: true, rates: crate::rates::of_kind("rtlsdr").to_vec(), steady_max: crate::rates::steady_max("rtlsdr") }
+        Choices { movable: true, rates: crate::config::SourceInfo::RTLSDR.rates.to_vec(), steady_max: crate::config::SourceInfo::RTLSDR.steady_max }
     }
     fn at(rate_hz: f64, center: Option<f64>) -> Placing {
         Placing { rate_hz, fixed_hz: center, ..RTL }

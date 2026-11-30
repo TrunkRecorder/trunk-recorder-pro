@@ -84,6 +84,8 @@ export type Source = (
    */
   | { type: "stream"; url: string }
 ) & {
+  /** Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused. */
+  id?: number;
   /** Its centre, Hz; 0 = placed over the channels it's for. */
   centerHz: number;
   rateHz: number;
@@ -91,7 +93,7 @@ export type Source = (
   ppm: number;
   autoTune?: boolean;
   guardHz?: number;
-  /** A name for it, shown beside its number ("Source 2 (Whip)"; "Whip", "Multicoupler"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label. */
+  /** A name for it, shown beside its number ("Source 2 (Whip)"; "Whip", "Multicoupler"); absent: none. It only names it: changing it takes effect while recording. */
   name?: string;
 };
 
@@ -190,8 +192,8 @@ export interface Channel {
   /** FM / AM: the channel filter's width, kHz (4–20); absent = the mode's (FM 11, AM 11 or 16 from 225 MHz). */
   bandwidthKhz?: number;
   enabled: boolean;
-  /** The sources it may be received on, by label ("RTL-SDR SN 200", as a source's status names it: the radio, wherever it is in `sources`); absent: any that reaches it. Rows sharing a frequency share them. */
-  receiveOn?: string[];
+  /** The sources it may be received on, by their `id` (wherever they are in `sources`, whatever they are set to); absent: any that reaches it. Rows sharing a frequency share them. */
+  receiveOn?: number[];
   /** Digital rows: its calls' carrier offsets score its source's AutoTune (a repeater output to trust, not radios on simplex). Absent: off. */
   autoTune?: boolean;
   /** A stream's row: which of its audio channels it records; absent: both, mixed. */
@@ -276,8 +278,8 @@ export interface System {
   shortName: string;
   /** What people call it ("County Public Safety"); the short name is its folder. */
   name?: string;
-  /** The sources its channels may be received on, by label ("RTL-SDR SN 200", as a source's status names it: the radio, wherever it is in `sources`); absent: any that reaches them. */
-  receiveOn?: string[];
+  /** The sources its channels may be received on, by their `id` (wherever they are in `sources`, whatever they are set to); absent: any that reaches them. */
+  receiveOn?: number[];
   /** Its FCC licenses by frequency (control, voice): see FccLicenses. */
   fcc?: FccLicenses;
   /** Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, and the
@@ -620,6 +622,8 @@ export interface Config {
   nextSystemId?: number;
   /** The next site id the recorder gives, as `nextSystemId`. */
   nextSiteId?: number;
+  /** The next source id, as `nextSystemId`. */
+  nextSourceId?: number;
   recording: Recording;
   server: {
     /** The address every interface listens on. */
@@ -908,6 +912,13 @@ export interface OpenedRadio {
   model: string;
 }
 
+/** A radio as its series and a source's events go by it: its kind (a source's `type`) and the serial it opened, or a radio on the network's address (`host:port`, a stream's host and path; no login). */
+export interface SourceDevice {
+  kind: Source["type"];
+  serial?: string;
+  address?: string;
+}
+
 export interface Device {
   index: number;
   serial: string;
@@ -993,60 +1004,36 @@ export interface AdjacentSite {
 export interface SiteDetail {
   index: number;
   name: string;
-  /** A trunked DMR site. */
-  dmr: DmrSiteStatus | null;
-  /** An NXDN site. */
-  nxdn: NxdnSiteStatus | null;
-  /** An LTR site. */
-  ltr: LtrSiteStatus | null;
+  /** A watched site's (DMR, NXDN, LTR); null for the others. */
+  watched: WatchedDetail | null;
 }
 
-export interface DmrSiteStatus {
-  /** "DMR Capacity Plus" | "DMR Capacity Max" | "DMR Connect Plus" | "DMR Tier III" | "Hytera XPT" | null (not known yet). */
-  variant: string | null;
-  colorCode: number | null;
-  /** Tier III / Capacity Max: the System Identity Code its control channel sends, its model (how
+/** A watched site's detail, one shape whatever its protocol (the recorder's WatchedDetail). */
+export interface WatchedDetail {
+  /** "DMR Tier III", "NXDN Type-C", "LTR-Net"…; null: not known yet. */
+  kind: string | null;
+  /** What it says of itself, in order: "CC 14", "Rest LSN 2 (463.3750)", "Keyed" (no value: a flag). */
+  facts: { label: string; value?: string; freqHz?: number }[];
+  /** What its frequencies are numbered by: "Channel", "Repeater", "LCN". */
+  number: string;
+  /** Calls a frequency carries at once: DMR's two slots, else one. */
+  slots: number;
+  /** Every watched frequency: what it is now ("control", "rest", "heard"), its number (learned from the air or
+   *  configured), its own code where it isn't the site's ("CC 3"), and each slot's call now. */
+  carriers: { freqHz: number; role: "control" | "rest" | "heard" | null; number: number | null; learned: boolean; other: string | null; calls: (CarrierCall | null)[] }[];
+  /** Number → frequency: from the config, or learned from the air. */
+  channels: { number: number; freqHz: number; configured: boolean }[];
+  /** Numbers a call was named on whose frequency isn't known yet. */
+  unknown: number[];
+  /** DMR Tier III / Capacity Max: the System Identity Code its control channel sends, its model (how
    *  it splits into the network and site the site's `identity` carries) and which category of
    *  radio may use the site. */
   sysCode: { code: number; model: "Tiny" | "Small" | "Large" | "Huge"; category: "reserved" | "A" | "B" | "A+B" } | null;
-  /** Capacity Plus and XPT: the rest channel's logical slot number, and its frequency once known. */
-  rest: { lsn: number; freqHz: number | null } | null;
-  /** Keyed CRCs (restricted access). */
-  keyed: boolean;
-  /** Logical channel → frequency: from the config, or learned from the air. */
-  channels: { lcn: number; freqHz: number; configured: boolean }[];
-  /** Every watched frequency: sending control blocks, and each slot's call now. */
-  carriers: { freqHz: number; control: boolean; colorCode: number | null; slots: ({ talkgroup: TalkgroupName; source: number } | null)[] }[];
 }
 
-export interface NxdnSiteStatus {
-  kind: "NXDN Type-C" | "NXDN Type-D";
-  /** The control channel's (Type-D: the repeaters') rate, once heard. */
-  rate: "nxdn48" | "nxdn96" | null;
-  /** SITE_INFO: the site's location ID. */
-  location: { category: number; system: number; site: number } | null;
-  ran: number | null;
-  /** Direct Frequency Assignment, when the site uses it: grants carry frequencies from this base and step. */
-  dfa: { baseHz: number; stepHz: number } | null;
-  /** Channel number → frequency: from the config, or learned from the air. */
-  channels: { channel: number; freqHz: number; configured: boolean }[];
-  /** Channel numbers granted whose frequency isn't known yet. */
-  unknownChannels: number[];
-  /** Every watched frequency: control (Type-C), its RAN, repeater number (Type-D), and the call on it now. */
-  carriers: { freqHz: number; control: boolean; ran: number | null; repeater: number | null; call: { talkgroup: TalkgroupName; source: number } | null }[];
-}
-
-export interface LtrSiteStatus {
-  /** As its words show (null: not known yet). */
-  flavor: "LTR Standard" | "LTR-Net" | "Passport" | null;
-  /** LTR-Net's site ID, Passport's site number. */
-  site: number | null;
-  /** LCN → frequency: from the config, or learned from the air. */
-  channels: { lcn: number; freqHz: number; configured: boolean }[];
-  /** LCNs a call was named on whose frequency isn't known yet. */
-  unknownChannels: number[];
-  /** Every repeater: heard lately, the LCN it is, and the call on it now. */
-  carriers: { freqHz: number; heard: boolean; lcn: number | null; call: { talkgroup: TalkgroupName; source: number } | null }[];
+/** A call on a frequency now: its talkgroup and who is talking (0: not named yet). */
+export interface CarrierCall extends TalkgroupName {
+  source: number;
 }
 
 /** A talkgroup and its alpha tag from the system's talkgroup file ("" when not in it). */
@@ -1070,6 +1057,13 @@ export interface EngineStatus {
 
 export interface SourceStatus {
   index: number;
+  /** Its number (`settings.id`): what its events, problems and commands name it by, and how Setup's source is matched to it. */
+  id: number;
+  /** Its series' key (`key/noise`…): its radio's (`src/rtlsdr-200`, so its history follows the radio), or `src/<id>` when its radio gives no serial or another source's says the same one. Null until its radio opens (a radio on the network, a stream and a capture file have one from the start). */
+  key?: string | null;
+  /** The radio it goes by, once known (absent: none, or not opened yet). */
+  device?: SourceDevice | null;
+  /** What it opens ("RTL-SDR SN 200"), for showing: it changes with its serial, address or arguments. */
   label: string;
   centerHz: number;
   rateHz: number;
@@ -1370,7 +1364,7 @@ export interface DroppedCall {
   /** Its talkgroup's name ("": none). */
   alphaTag: string;
   freqHz: number;
-  /** The source it was recorded on; absent when none was. */
+  /** The source it was recorded on (its `id`); absent when none was. */
   source?: number;
   /** Unix seconds. */
   startTime: number;
@@ -2000,9 +1994,9 @@ export interface DirListing {
 // ── The dashboard ────────────────────────────────────────────────────────────
 //
 // Series are named by `/`-separated keys (crates/trunk-app/src/stats):
-//   src/<label>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune}
+//   <source>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune}   (<source>: SourceStatus.key, src/<kind>-<serial or address> or src/<id>)
 //   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>
-//   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,syncLossSym,phaseErr}
+//   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,coverage,syncLossSym,phaseErr}
 //   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency>
 //                      voice/<imbe|ambe>/{frames,bad,errors}   (each copy of a call, where it was heard)
 //                      notSaved, notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>  (a system's: the sum of its sites' and channels')
@@ -2056,6 +2050,100 @@ export interface ChannelSnapshot {
   squelchAuto?: boolean;
 }
 
+/** What a problem is about, by id (crates/trunk-app/src/problems.rs `About`): a source (`settings.id`), a site or a system (the config's `id`); a plugin (its id), a folder calls are written to or a disk watched (as `host.platform` names them: `recordings`, `spool`, `data`); the computer; the clock; the call store. Its name is the page's to show. */
+export type ProblemAbout =
+  | { of: "source"; id: number }
+  | { of: "site"; id: number }
+  | { of: "system"; id: number }
+  | { of: "plugin"; id: string }
+  | { of: "folder"; id: string }
+  | { of: "disk"; id: string }
+  | { of: "computer" }
+  | { of: "clock" }
+  | { of: "store" };
+
+/** A problem's kind and its figures (crates/trunk-app/src/problems.rs `What`). */
+export type ProblemWhat =
+  /** A source losing samples, a second: calls lose audio. */
+  | { kind: "dropping"; perS: number }
+  /** What its radio said went wrong (in the last minute). */
+  | { kind: "radioError"; error: string }
+  /** Its samples at full scale, %: its gain is too high. */
+  | { kind: "clipping"; pct: number }
+  /** Its peaks, dBFS, at full scale: its gain is too high. */
+  | { kind: "fullScale"; peakDb: number }
+  /** A suggestion: its samples a few ADC steps tall for a minute and no call on it for a day (`peakDb`: their average); not when the gain tuner found no better gain. */
+  | { kind: "gainLow"; peakDb: number }
+  /** Its frequency error, ppm (AutoTune off), and the ppm that removes it. */
+  | { kind: "ppmOff"; ppm: number; apply: number | null }
+  /** The rate it delivers samples at, and its own, Hz. */
+  | { kind: "rateOff"; measuredHz: number; rateHz: number }
+  /** A site whose control channel isn't in any source's band. */
+  | { kind: "noControlChannel" }
+  /** The control channel heard is another system's or site's: why. */
+  | { kind: "otherSystem"; why: string }
+  /** Its control channel stopped decoding: hunting. */
+  | { kind: "controlLost" }
+  /** Control messages lost, %. */
+  | { kind: "controlPoor"; lostPct: number }
+  /** Messages a second decoded, against its usual (this run's last day). */
+  | { kind: "underUsual"; rate: number; usual: number }
+  /** A system that lost calls in the last 5 minutes for want of a free recorder. */
+  | { kind: "noRecorder" }
+  /** A system that lost calls in the last 5 minutes outside every source's band. */
+  | { kind: "outOfBand" }
+  /** A folder calls are written to takes no files: why, in a few words (`host.platform.folders` has the detail and fix), and the files not written since. */
+  | { kind: "unwritable"; why: string; lost: number }
+  /** A disk under 10% free (warning), under 5% (error): its share used, %. */
+  | { kind: "diskFull"; usedPct: number }
+  /** The RAM spool went and wasn't made again: calls go to the recordings folder. */
+  | { kind: "spoolGone" }
+  /** The RAM spool was deleted while running (made again) this many times, the last within a day. */
+  | { kind: "spoolRemoved"; times: number }
+  /** The RAM spool under 25% free (warning: uploads aren't keeping up), under 10% (error): its share used, %. */
+  | { kind: "spoolFilling"; usedPct: number }
+  /** Memory used over 90%, the OS's pressure stall over 10% or its word low (warning); over 97% or its word critical (error). */
+  | { kind: "memoryShort"; usedPct: number | null }
+  /** CPU busy over 90%. */
+  | { kind: "cpuBusy"; pct: number }
+  /** A Raspberry Pi throttled (under-voltage or heat). */
+  | { kind: "throttled" }
+  /** Hotter than 80 °C. */
+  | { kind: "hot"; celsius: number }
+  /** Of the hosts checked (`monitor.checkHosts`), the share answering, % (none: error). */
+  | { kind: "hostsDown"; upPct: number }
+  /** The clock's verdict (`host.platform.clock.problem`), in its words. */
+  | { kind: "clockOff"; why: string }
+  /** Calls are to be kept as M4A (`archiveM4a`, or a plugin that's on takes it) and can't be: encoding is off (`m4a.encoder` none), or no encoder was found. They're kept as WAV. */
+  | { kind: "noEncoder"; off: boolean }
+  /** The call store couldn't be opened, what it said: nothing is kept until it opens (the calls' index, talkgroups, aliases, the radio registry, the dashboard's history). */
+  | { kind: "storeOff"; error: string }
+  /** The call store's writer stopped: nothing more is written to it. */
+  | { kind: "writerStopped" }
+  /** The call store's last batch of writes failed, what it said (lost to it until the next start indexes the calls from their files). */
+  | { kind: "writeFailed"; error: string }
+  /** Its daily backup of what can't be rebuilt failed. */
+  | { kind: "backupFailed"; error: string }
+  /** Cutting calls past `storage.retentionDays` failed. */
+  | { kind: "retentionFailed"; error: string }
+  /** A plugin that's on can't be run: why. */
+  | { kind: "pluginProblem"; why: string }
+  /** A service a plugin talks to isn't answering. */
+  | { kind: "serviceDown"; name: string; error: string }
+  /** A plugin says it isn't well, in its words (its level is the problem's). */
+  | { kind: "pluginState"; message: string }
+  /** A plugin failed more than 5% of its last hour's calls (10 or more). */
+  | { kind: "callsFailing"; failed: number; tries: number };
+
+/** Something wrong now, as the recorder judges it (crates/trunk-app/src/problems.rs): the page shows these and judges nothing. `level` `info` is a suggestion. */
+export interface Problem {
+  about: ProblemAbout;
+  level: "info" | "warning" | "error";
+  what: ProblemWhat;
+  /** Since when, Unix s. */
+  since: number;
+}
+
 /** Something notable (crates/trunk-app/src/stats/events.rs). Which fields come depends on `kind`. */
 export type MonitorEvent = { type: "monitorEvent" } & MonitorEventBody;
 
@@ -2089,7 +2177,9 @@ export interface MonitorEventBody {
     | "spoolRemoved"
     | "clockOff"
     | "clockOk"
-    | "clockStep";
+    | "clockStep"
+    | "problem"
+    | "problemGone";
   /** A system's short name (talkgroup, radio, call volume, control channel events). */
   system?: string;
   /** Control channel events: the site's own name, when it has one other than its system's. */
@@ -2105,8 +2195,10 @@ export interface MonitorEventBody {
   text?: string;
   signals?: string[];
   freqHz?: number | null;
-  /** A source's series name (its label: the radio). */
-  source?: string;
+  /** A source's number (its `id`). */
+  source?: number;
+  /** Source events: its radio, when known (what its series go by: SourceStatus.key). */
+  device?: SourceDevice;
   /** Source events: what the source was called then ("Source 2 (roof)", Source::title). */
   title?: string;
   perS?: number;
@@ -2132,6 +2224,8 @@ export interface MonitorEventBody {
   bad?: boolean;
   /** clockStep: how far the wall clock jumped, ms (positive: forward). */
   byMs?: number;
+  /** problem, problemGone: one of the computer's problems with no event of its own (memory, CPU, heat, a Pi throttled, the call store), appeared or worse, and gone. */
+  problem?: Problem;
   /** folderUnwritable, folderWritable: which folder ("recordings", "spool"); with `why`, `path`. */
   folder?: string;
   /** folderUnwritable: what the system said, and what to do. */
@@ -2502,6 +2596,7 @@ export interface TuneTry {
 /** A radio's gain being tuned (`tuneGain`), each time it moves. `planned`: what it would do (`check`), nothing changed. */
 export interface TuneReport {
   phase: "planned" | "running" | "done" | "stopped" | "failed";
+  /** The radio's `id`. */
   source: number;
   radio: string;
   /** The plan for the radio's kind, a line a step: which stage moves first, which way, in what steps. */
@@ -2520,7 +2615,7 @@ export interface TuneReport {
   error?: string;
 }
 
-/** `tuneGain`: tune source `source`'s gain by what its systems decode, while recording. Each candidate goes on the air as a trial, not saved; at the end the radio goes back, or `apply` saves the best. */
+/** `tuneGain`: tune the gain of the source numbered `source` (its `id`) by what its systems decode, while recording. Each candidate goes on the air as a trial, not saved; at the end the radio goes back, or `apply` saves the best. */
 export interface TuneRequest {
   source: number;
   /** Score only these systems (short names); the radio's others are watched and guarded by `protect` (points). */
@@ -2790,10 +2885,10 @@ export type FromRecorder =
   | ({ type: "installProgress" } & InstallProgress)
   /** Control access only (as the plugin messages). */
   | ({ type: "interfaces" } & InterfacesList)
-  /** Every second while recording: each series' value now (see the series names above). */
-  | { type: "stats"; t: number; values: Record<string, number> }
-  /** Every 2 s (desktop app): the computer's and the plugins' series, and the computer's own figures. */
-  | { type: "host"; t: number; values: Record<string, number>; platform: PlatformInfo }
+  /** Every second while recording: each series' value now (see the series names above), and the problems with its sources, sites and systems. */
+  | { type: "stats"; t: number; values: Record<string, number>; problems: Problem[] }
+  /** Every 2 s (desktop app): the computer's and the plugins' series, the computer's own figures, and the problems with the computer, its disks, folders and clock, and the plugins (a listen-only connection isn't told the plugins'). */
+  | { type: "host"; t: number; values: Record<string, number>; platform: PlatformInfo; problems: Problem[] }
   /** Every 2 s (desktop app), to control access only: where the built-in interface can be reached. */
   | ({ type: "reach" } & Reach)
   /** Topic rf:<source>, every second: the noise floor across the band (64 slices, dBFS per bin) and the channels on it. */
@@ -2866,7 +2961,7 @@ export type ToRecorder =
   | ({ type: "tuneGain" } & TuneRequest)
   /** Stop tuning: the radio goes back as it was. */
   | { type: "tuneStop" }
-  /** While recording: close radio `source` (its place in the run, as `status.sources[].index`) so it can be swapped or looked at, the others recording on. Not saved: Stop or the next Start takes it back. Radios only: not a capture file or a stream. */
+  /** While recording: close radio `source` (its `id`, as `status.sources[].id`) so it can be swapped or looked at, the others recording on. Not saved: Stop or the next Start takes it back. Radios only: not a capture file or a stream. */
   | { type: "releaseRadio"; source: number }
   /** Open released radio `source` again, at the centre and gain it had. */
   | { type: "resumeRadio"; source: number }

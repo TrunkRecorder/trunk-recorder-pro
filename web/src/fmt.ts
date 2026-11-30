@@ -74,9 +74,9 @@ export function ago(t: number | null | undefined, now = Date.now() / 1000): stri
   return `${dur(d)} ago`;
 }
 
-/** 851.0125 (MHz). */
-export function mhz(hz: number | null | undefined, d = 4): string {
-  return hz ? (hz / 1e6).toFixed(d) : "—";
+/** A frequency in MHz, as the log writes it: 851.01250 (`digits` decimals). */
+export function formatMhz(hz: number, digits = 5): string {
+  return (hz / 1e6).toFixed(digits);
 }
 
 /** +1.25 (a signed number). */

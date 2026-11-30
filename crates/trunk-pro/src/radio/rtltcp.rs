@@ -18,15 +18,15 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use rtlsdr_nusb::TunerKind;
 
-use super::net::{read_up_to, timed_out, CONNECT, POLL, SILENT};
+use super::net::{read_up_to, timed_out, CONNECT, POLL};
 use super::rtl::RtlConfig;
 use super::{Caps, Deadline, Rates};
-use crate::sdr::{Applied, Control, Gain, Regained, Retuned, Silence, Sink, Tunable, Wire};
+use crate::sdr::{pump, Control, Gain, Regained, Retuned, Silence, Sink, Tunable, Wire};
 
 /// How long to wait for the first bytes after the greeting, to see whether they're an `RSP0` block (a
 /// server that has nothing to send yet has none).
@@ -77,7 +77,7 @@ impl Greeting {
     /// What the server said of itself, as a radio's [`Caps`]: its tuner, an RTL-SDR's rates, the tuner's gains (dB).
     fn caps(&self) -> Caps {
         let gains = self.steps().map_or(Vec::new(), |s| s.iter().map(|&g| f64::from(g) / 10.0).collect());
-        Caps { model: tuner_name(self.tuner_code).into(), rates: Some(Rates::List(trunk_app::rates::of_kind("rtlsdr").to_vec())), gains: trunk_app::gain::Reported { steps: gains, ..Default::default() } }
+        Caps { model: tuner_name(self.tuner_code).into(), rates: Some(Rates::List(trunk_app::config::SourceInfo::RTLSDR.rates.to_vec())), gains: trunk_app::gain::Reported { steps: gains, ..Default::default() } }
     }
 }
 
@@ -234,7 +234,6 @@ impl Tunable for Conn {
 
 /// [`super::rtl`]'s stream, from a dongle behind `rtl_tcp`.
 pub(super) fn stream_once(cfg: &RtlConfig, server: &str, sink: &mut Sink, stop: &AtomicBool, ctl: Option<&Control>) -> Result<(), String> {
-    use crate::sdr::Radio;
     let name = cfg.name();
     // (Not under the lock radios open under: it keeps USB radios from being opened over each other.)
     let mut conn = {
@@ -250,61 +249,51 @@ pub(super) fn stream_once(cfg: &RtlConfig, server: &str, sink: &mut Sink, stop: 
         (Some(_), _) if conn.steps.is_none() => log::info!("{name}: the gain steps of a {} tuner with {} aren't known here: the gain is sent as asked", tuner_name(conn.greeting.tuner_code), conn.greeting.gains),
         _ => {}
     }
-    sink.gained(cfg.gain(), Some(set));
+    sink.gained(Some(set));
     conn.sock.set_read_timeout(Some(POLL)).map_err(|e| format!("{name}: {e}"))?;
 
     let mut buf = vec![0u8; 64 << 10];
     // A byte left over when a read ends between an I and its Q: the pair is whole at the next read. (Sent
     // apart, they would swap I and Q for the rest of the stream.)
     let mut carry: Option<u8> = None;
-    let mut silence = Silence::new(SILENT);
     let mut ahead = std::mem::take(&mut conn.first);
-    let result = loop {
-        if stop.load(Ordering::Relaxed) {
-            break Ok(());
-        }
-        if let Some(c) = ctl {
-            match c.apply(&mut conn, cfg.center_hz as f64, sink) {
-                Err(e) => break Err(format!("{name}: {e}")),
-                Ok(Applied::Closed) => break Ok(()),
-                Ok(_) => {}
+    let result = pump(
+        sink,
+        stop,
+        ctl,
+        Silence::new(Silence::LINK),
+        &mut conn,
+        |conn, c, sink| c.apply(conn, cfg.center_hz as f64, sink).map_err(|e| format!("{name}: {e}")),
+        |conn, sink, silence, _| {
+            let start = usize::from(carry.is_some());
+            if let Some(b) = carry {
+                // (Kept in `carry` until a read has gone through: one that times out is made again.)
+                buf[0] = b;
             }
-        }
-        let start = usize::from(carry.is_some());
-        if let Some(b) = carry {
-            // (Kept in `carry` until a read has gone through: one that times out is made again.)
-            buf[0] = b;
-        }
-        let got = if !ahead.is_empty() {
-            let n = ahead.len().min(buf.len() - start);
-            buf[start..start + n].copy_from_slice(&ahead[..n]);
-            ahead.drain(..n);
-            n
-        } else {
-            match conn.sock.read(&mut buf[start..]) {
-                Ok(0) => break Err(format!("{name}: the server closed the connection")),
-                Ok(n) => n,
-                Err(e) if timed_out(&e) => {
-                    if let Err(e) = silence.check(&name, Instant::now()) {
-                        break Err(e);
-                    }
-                    continue;
+            let got = if !ahead.is_empty() {
+                let n = ahead.len().min(buf.len() - start);
+                buf[start..start + n].copy_from_slice(&ahead[..n]);
+                ahead.drain(..n);
+                n
+            } else {
+                match conn.sock.read(&mut buf[start..]) {
+                    Ok(0) => return Err(format!("{name}: the server closed the connection")),
+                    Ok(n) => n,
+                    Err(e) if timed_out(&e) => return silence.check(&name, Instant::now()).map(|()| true),
+                    Err(e) => return Err(format!("{name}: {e}")),
                 }
-                Err(e) => break Err(format!("{name}: {e}")),
+            };
+            let now = Instant::now();
+            silence.heard(now);
+            let mut end = start + got;
+            carry = None;
+            if end % 2 == 1 {
+                end -= 1;
+                carry = Some(buf[end]);
             }
-        };
-        let now = Instant::now();
-        silence.heard(now);
-        let mut end = start + got;
-        carry = None;
-        if end % 2 == 1 {
-            end -= 1;
-            carry = Some(buf[end]);
-        }
-        if end > 0 && !sink.bytes(Wire::Offset, &buf[..end], 0, now) {
-            break Ok(());
-        }
-    };
+            Ok(end == 0 || sink.bytes(Wire::Offset, &buf[..end], 0, now))
+        },
+    );
     if cfg.bias_tee {
         // (Best effort: the bias tee is left on for whoever connects next otherwise.)
         let _ = conn.send(Cmd::BiasTee, 0);

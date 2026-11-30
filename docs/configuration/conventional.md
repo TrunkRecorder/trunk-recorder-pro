@@ -104,7 +104,7 @@ Notes:
 | `squelchDb` | | the system's | number | This channel's own squelch, dB above the noise floor |
 | `bandwidthKhz` | | the mode's | number | `fm`, `am` and `auto` (its analog receiver's): the channel filter's width, kHz, 4–20. FM: 11 (12.5 kHz channels), 16 for wide FM (25 kHz). AM: 11 below 225 MHz, 16 from 225 MHz (UHF military air); 6 for 8.33 kHz channels. Rows sharing a frequency need the same |
 | `enabled` | | `true` | bool | `false` keeps the row without recording it |
-| `receiveOn` | | `[]` | array | The sources it may be received on, by label (`"RTL-SDR SN 200"`, as the dashboard names a source: the radio, wherever it is in `sources`). Empty: any source that reaches it. Rows sharing a frequency need the same ones. Not set by a linked channel file. A label that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). A source's label edited in Setup (its serial, address or args) is followed here. See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
+| `receiveOn` | | `[]` | array | The sources it may be received on, by source `id` (`[1, 3]`; see [Id](sources.md#id): it stays the same wherever the source is in `sources` and whatever it is set to). Empty: any source that reaches it. Rows sharing a frequency need the same ones. Not set by a linked channel file. An id that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
 | `autoTune` | | `false` | bool | `p25`, `dmr`, `nxdn`: its calls' carrier offsets correct its source's AutoTune (a repeater output to trust; see [Frequency correction](../guides/conventional.md#frequency-correction)) |
 | `stereo` | | `"mix"` | string | A stream's row: `"left"` or `"right"` records that side of a stereo stream (some carry a channel on each), `"mix"` both mixed. Rows on one side of one stream share it, as rows share a frequency |
 
@@ -190,10 +190,10 @@ in the call (half a second; the squelch's hang if that's longer); the quiet afte
 - Its calls' frequency is 0; the dashboard lists them as "stream".
 
 ```json
-"sources": [ { "type": "stream", "url": "https://feeds.example.com/12345" } ],
+"sources": [ { "id": 1, "type": "stream", "url": "https://feeds.example.com/12345" } ],
 "conventional": [ { "shortName": "county", "channels": [
-  { "mode": "fm", "talkgroup": 9001, "name": "County Fire Dispatch", "stereo": "left", "receiveOn": ["stream feeds.example.com/12345"] },
-  { "mode": "fm", "talkgroup": 9002, "name": "County EMS", "stereo": "right", "receiveOn": ["stream feeds.example.com/12345"] } ] } ]
+  { "mode": "fm", "talkgroup": 9001, "name": "County Fire Dispatch", "stereo": "left", "receiveOn": [1] },
+  { "mode": "fm", "talkgroup": 9002, "name": "County EMS", "stereo": "right", "receiveOn": [1] } ] } ]
 ```
 
 In a channel file, a row with no frequency is a stream's when the file has a `Stereo` column (written

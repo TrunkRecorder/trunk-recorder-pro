@@ -67,7 +67,7 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
   const p = pluginCounted(s, plugin);
   const counted = s.countsReset ? sinceLabel(s) : "This run";
   const on = pluginOn(s.config, p.id);
-  const h = pluginHealth(p, on);
+  const h = pluginHealth(s, p, on);
   const r = p.runtime;
   const m = r.metrics;
   const [open, setOpen] = useState(false);

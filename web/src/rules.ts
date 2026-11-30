@@ -54,6 +54,32 @@ export function fateLabel(kind: keyof CallFates, key: string): string {
   return callFates()[kind].find((f) => f.key === key)?.label ?? key;
 }
 
+/** A filename format's pieces and what's wrong with it: the recorder's own reading (filename.rs). */
+export function filenameFormat(format: string): { pieces: FilenamePiece[]; problems: string[] } {
+  return JSON.parse(rules().filenameFormat(format)) as { pieces: FilenamePiece[]; problems: string[] };
+}
+
+/** What's wrong with one piece of a filename format on its own, or null. */
+export function filenamePieceProblem(p: FilenamePiece): string | null {
+  return rules().filenamePieceProblem(JSON.stringify(p)) || null;
+}
+
+let tokens: string[] | undefined;
+
+/** The tokens a filename format may use: the recorder's list. */
+export function filenameTokens(): string[] {
+  return (tokens ??= JSON.parse(rules().filenameTokens()) as string[]);
+}
+
+/** One piece of a filename format: a token, a start time, a folder, plain text. */
+export type FilenamePiece =
+  | { kind: "token"; name: string }
+  /** `{time:FMT}` (local) or `{ztime:FMT}` (UTC). */
+  | { kind: "time"; utc: boolean; fmt: string }
+  /** A folder: `/` or `\`. */
+  | { kind: "sep" }
+  | { kind: "text"; text: string };
+
 /** The talkgroup files an older config's JSON holds, as JSON by short name (migrate.ts). */
 export function configTalkgroups(json: string): string {
   return rules().configTalkgroups(json);
@@ -169,11 +195,11 @@ export const startProblem = perConfig((j) => rules().configProblem(j) ?? null);
 /** Two systems sharing a short name, or one without, or two sites of a system one name (Config::name_problem), or null. */
 export const nameProblem = perConfig((j) => rules().configNameProblem(j) ?? null);
 
-/** Each source's label (Source::label, "RTL-SDR SN 200"): the radio — what a system's or channel's receiveOn names it by, and its status by. A name doesn't change it. */
-export const sourceLabels = (c: Config): string[] => sourceNames(c).map((x) => x.label);
-
-/** Each source's label (as sourceLabels) and title ("Source 2 (Whip)", Source::title: what every message and page calls it). */
+/** Each source's label (Source::label, "RTL-SDR SN 200": the radio it opens) and title ("Source 2 (Whip)", Source::title: what every message and page calls it), for showing. A source is told from another by its `id`, not these. */
 export const sourceNames = perConfig((j) => JSON.parse(rules().configSources(j)) as { label: string; title: string }[]);
+
+/** The id a source added to `c` now is given: above every one it has and its `nextSourceId` (Config::free_source_id), as the recorder numbers one. */
+export const freeSourceId = perConfig((j) => rules().configFreeSourceId(j));
 
 /** A source, by its place in the config and its title ("Source 2 (Whip)"). */
 export interface SourceRef {

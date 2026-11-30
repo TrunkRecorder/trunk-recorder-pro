@@ -444,7 +444,7 @@ Since SDK 0.12.0.
   },
   "sites": [{ "index": 0, "system_id": 1, "short_name": "county", "site_name": "county", "site_id": 1, "key": "sys/county", "protocol": "p25", "control_channel_hz": 851012500, "identity": {} }],
   "channels": [],
-  "sources": [{ "key": "src/800", "index": 0, "name": "800", "driver": "airspy", "auto_tune": false }]
+  "sources": [{ "key": "src/airspy-26A464DC2B2F1B53", "index": 0, "name": "Airspy SN 26A464DC2B2F1B53", "driver": "airspy", "auto_tune": false }]
 }
 ```
 
@@ -455,7 +455,7 @@ Since SDK 0.12.0.
 | `series` | Each series by [key](#series), a `Total` |
 | `sites` | Each trunked site, as `status` has it |
 | `channels` | Each conventional frequency: its `key`, `index`, `system_id` and `short_name` (its system's), `freq_hz`, `mode` (`fm`, `am`, `p25`, `dmr`, `nxdn48`, `nxdn96`), its rows' `names`, the code its rows record by when they share one (`access`: `CTCSS 151.4`, `DCS 023N`, `NAC 293`, `CC 1`), and its `source` |
-| `sources` | Each radio: its `key`, `index`, `name` (its label in Setup), `driver` (`airspy`, `hackrf`, `rtlsdr`, …) and whether AutoTune corrects it (`auto_tune`) |
+| `sources` | Each radio: its `key`, `index`, `name` (its label: what it opens, "RTL-SDR SN 200"), `driver` (`airspy`, `hackrf`, `rtlsdr`, …) and whether AutoTune corrects it (`auto_tune`) |
 | `clock` | When it's there: how the recorder's clock is kept (`sync`: `ntp`, `gps`, `ptp`, `none`, `unknown`) and how far it is from a P25 system's broadcast time (`system_offset_ms`) |
 
 A `Total` is a counter's count (`sum`) and the seconds in which it counted any (`s`), or a gauge's
@@ -481,12 +481,14 @@ its sites' and channels'.
 | `<site>/voice/<imbe\|ambe>/{frames,bad,errors}` | The vocoder frames of every copy recorded (saved or not), by codec |
 | `<channel>/{calls,voice}/…` | As for a site, with `calls/skipped`: transmissions no row took |
 | `<channel>/{open,signal,closed,noise,snr}` | Gauges: open (1/0), its level while open and while closed, the floor beside it, open over the floor |
-| `src/<label>/{samples,dropped,clipPct,ppm,tune}` | Each radio: samples and samples lost (their `s`: seconds running, and seconds losing any), clipping, its frequency error and AutoTune's correction |
+| `<source>/{samples,dropped,clipPct,ppm,tune}` | Each radio: samples and samples lost (their `s`: seconds running, and seconds losing any), clipping, its frequency error and AutoTune's correction |
 | `sys/<short name>/{calls,airMs,audioBytes,notSaved,dup}` | Each system's calls (once each, however many sites heard them) |
 | `sys/<short name>/notSaved/why/<why>` | Its calls not saved, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise` (adding up to `notSaved`, and to its sites' and channels') |
 
 `<site>` is the site's `key` (`sys/<short name>`, or `sys/<short name>/site/<site>` for a system
-of several), `<channel>` a channel's (`sys/<short name>/ch/<Hz>`), and `src/<label>` a radio's. A
+of several), `<channel>` a channel's (`sys/<short name>/ch/<Hz>`), and `<source>` a radio's (its `key` in `sources`): `src/<kind>-<serial>` by the radio it opened, `src/<kind>-<address>`
+for one on the network, or `src/<id>` (the number its config gives it) for a capture file, a radio with no serial and
+radios that say the same serial. A radio on USB is in `sources` once it has opened. A
 series appears once it has counted something.
 
 ## `tone_pattern`

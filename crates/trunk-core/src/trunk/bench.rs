@@ -11,7 +11,7 @@ use std::time::Instant;
 use num_complex::Complex32;
 
 use super::control::{self, Protocol};
-use super::voice::{self, TrackerOut, VoiceKind, VoiceSpec};
+use super::voice::{self, Decoding, TrackerOut, VoiceKind, VoiceSpec};
 use super::{SmartnetConfig, SiteConfig};
 use crate::dsp::filters::{blackman_sinc, rrc_taps};
 use crate::p25::diversity::BankConfig;
@@ -168,7 +168,7 @@ fn inputs(clean: Vec<Complex32>, cutoff: f64, weak_db: f64) -> [(&'static str, V
 }
 
 fn voice_cost(kind: VoiceKind, bank: BankConfig, iq: &[Complex32]) -> (f64, usize) {
-    let mut v = voice::build(&VoiceSpec { kind, rate: RATE, t0: 0.0, seed: 1, vocoder: crate::mbe::Profile::Fixed, bank, squelch: 1e-4, subaudible: false, analog: Default::default(), audio: false, ignore_hz: Vec::new(), keys: None, taps: Default::default() });
+    let mut v = voice::build(&VoiceSpec::for_channel(kind, RATE, 0.0, 1.0, 1e-4, &Decoding { bank, ..Default::default() }));
     v.listen([Some(1201), Some(1201)]);
     let mut out = Vec::new();
     let mut audio = 0;

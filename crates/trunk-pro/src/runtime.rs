@@ -6,7 +6,7 @@
 use crate::kept;
 use trunk_app::config::{edit_names, NameLists, SystemNames};
 use trunk_app::protocol::TalkgroupEdit;
-use trunk_core::trunk::{edit_rows, edit_unit_names, replace_rows, NameRow, NotSaved, Origin, SystemId, TalkgroupRow, UnitNameRow};
+use trunk_core::trunk::{edit_rows, edit_unit_names, replace_rows, NameRow, NotSaved, Origin, SourceId, SystemId, TalkgroupRow, UnitNameRow};
 use trunk_app::saving::Kind;
 use std::collections::VecDeque;
 use std::fs;
@@ -28,11 +28,12 @@ use trunk_app::{Feeder, Output, Session};
 
 use crate::db::Change;
 use trunk_app::calls::{CallsPage, CallsQuery, StoredCall};
-use crate::config::{AirspyGain, AirspyGains, Config, SampleFormat, Source, SourceKind};
+use crate::config::{Config, SampleFormat, Source, SourceKind};
 use trunk_app::protocol::Phase;
 use crate::plugins::{self, FileRules, PluginHost};
 use crate::radio::{airspy, bladerf, hackrf, rtl, soapy, spyserver, stream, uhd};
-use crate::sdr::{self, Block, Control, Gain, Inbox, Preset, SoapyGain, SourceMsg, Stage, Stages};
+use crate::sdr::{self, Block, Control, Gain, Inbox, SoapyGain, SourceMsg};
+use trunk_app::gain::hackrf_stages;
 
 /// A message for the connected browsers, serialized once for all of them.
 pub enum Out {
@@ -159,6 +160,8 @@ pub struct Ctx {
     pub engine: Mutex<Option<mpsc::Sender<EngineCmd>>>,
     /// The latest `host` message (the computer and plugins), for browsers that connect.
     pub host_last: Mutex<Option<ToClient>>,
+    /// The problems as last judged, the dashboard's and `GET /api/v1/problems`'s.
+    pub problems: Mutex<Judged>,
     /// The latest `reach` message (control access only), for browsers that connect.
     pub reach_last: Mutex<Option<ToClient>>,
     /// The RAM spool (`recording.ramSpool`), as last opened.
@@ -189,6 +192,22 @@ pub struct Ctx {
 
 /// Something for the running session to do: the one way into the engine
 /// thread, which waits on it ([`Ctx::engine`]).
+/// The problems as last judged ([`trunk_app::problems`]): the recording's, as its last `stats` had
+/// them (none while it isn't recording), and the computer's, the store's and the plugins', as the
+/// last `host` had them.
+#[derive(Default)]
+pub struct Judged {
+    pub session: Vec<trunk_app::problems::Problem>,
+    pub host: Vec<trunk_app::problems::Problem>,
+}
+
+impl Judged {
+    /// Every one: the recording's, then the computer's.
+    pub fn all(&self) -> Vec<trunk_app::problems::Problem> {
+        self.session.iter().chain(&self.host).cloned().collect()
+    }
+}
+
 pub enum EngineCmd {
     /// A source's error or end, by way of its decoding thread.
     Source(SourceMsg),
@@ -224,8 +243,11 @@ pub enum EngineCmd {
     IqKeepTapes { on: bool },
     /// The control channels' latest tapes, and what a capture keeps of the session.
     IqControl { done: mpsc::Sender<(Vec<trunk_core::trunk::tape::ControlTape>, crate::iq_capture::Live)> },
-    /// The sites running, each with the source its control channel is on (the gain tuner's systems).
-    Sites { done: mpsc::Sender<Vec<trunk_core::trunk::SiteStatus>> },
+    /// The sites running, each with the source its control channel is on (the gain tuner's systems),
+    /// and source `source`'s series key, once its radio is known (what the tuner reads its radio's figures by).
+    Sites { source: usize, done: mpsc::Sender<(Vec<trunk_core::trunk::SiteStatus>, Option<String>)> },
+    /// The radio the gain tuner found no better gain for ([`trunk_app::tune::TuneReport::vouches`]).
+    GainTuned(Option<SourceId>),
 }
 
 impl Ctx {
@@ -299,9 +321,10 @@ impl Ctx {
     }
 
     pub fn set_phase(&self, phase: Phase, error: Option<String>, ended: bool) {
-        // A gain being tuned stops with the recording (the radio is closed: nothing to put back).
+        // A gain being tuned stops with the recording (the radio is closed: nothing to put back), and its problems go.
         if phase != Phase::Running {
             self.tune.recording_ended();
+            self.problems.lock().unwrap().session.clear();
         }
         if phase == Phase::Idle {
             *self.run.lock().unwrap() = None;
@@ -457,57 +480,47 @@ pub struct Runner {
 /// The gain in dB always; AGC on or off only on an RTL-SDR, an Airspy or a
 /// HydraSDR (an RTL-SDR on USB or behind `rtl_tcp`; the others take that at the next start).
 pub fn live_gain(old: &Source, new: &Source) -> Option<Gain> {
-    // `old` with `new`'s gain: equal to `new` when only the gain differs (a name aside).
+    // `old` with `new`'s gain, where the radio takes it live: equal to `new` when only the gain differs (a name aside).
     let (mut o, new) = (old.radio(), &new.radio());
-    let gain = match (&mut o.kind, &new.kind) {
-        (SourceKind::Rtlsdr { gain_db, agc, .. }, SourceKind::Rtlsdr { gain_db: g, agc: a, .. }) => {
-            (*gain_db, *agc) = (*g, *a);
-            if *a { Gain::Agc } else { Gain::Db(*g as f32) }
-        }
-        (SourceKind::Airspy { gains, .. }, SourceKind::Airspy { gains: g, .. }) | (SourceKind::Hydrasdr { gains, .. }, SourceKind::Hydrasdr { gains: g, .. }) => {
-            *gains = *g;
-            airspy_gain(*g)
-        }
+    match (&mut o.kind, &new.kind) {
+        (SourceKind::Rtlsdr { gain_db, agc, .. }, SourceKind::Rtlsdr { gain_db: g, agc: a, .. }) => (*gain_db, *agc) = (*g, *a),
+        (SourceKind::Airspy { gains, .. }, SourceKind::Airspy { gains: g, .. }) | (SourceKind::Hydrasdr { gains, .. }, SourceKind::Hydrasdr { gains: g, .. }) => *gains = *g,
         (SourceKind::Usrp { gain_db, agc: false, .. }, SourceKind::Usrp { gain_db: g, agc: false, .. })
-        | (SourceKind::Bladerf { gain_db, agc: false, .. }, SourceKind::Bladerf { gain_db: g, agc: false, .. }) => {
-            *gain_db = *g;
-            Gain::Db(*g as f32)
-        }
-        (SourceKind::Spyserver { gain, .. }, SourceKind::Spyserver { gain: g, .. }) => {
-            *gain = *g;
-            Gain::Step(*g)
-        }
-        (SourceKind::Hackrf { lna_db, vga_db, amp, .. }, SourceKind::Hackrf { lna_db: l, vga_db: v, amp: a, .. }) => {
-            (*lna_db, *vga_db, *amp) = (*l, *v, *a);
-            Gain::Stages(hackrf_gain(*l, *v, *a))
-        }
-        // Its whole gain, overall and elements by name (the gain tuner's trials, and the setting it had after them).
+        | (SourceKind::Bladerf { gain_db, agc: false, .. }, SourceKind::Bladerf { gain_db: g, agc: false, .. }) => *gain_db = *g,
+        (SourceKind::Spyserver { gain, .. }, SourceKind::Spyserver { gain: g, .. }) => *gain = *g,
+        (SourceKind::Hackrf { lna_db, vga_db, amp, .. }, SourceKind::Hackrf { lna_db: l, vga_db: v, amp: a, .. }) => (*lna_db, *vga_db, *amp) = (*l, *v, *a),
         // Without an overall gain, what the new gain doesn't set can't be put back: an element dropped, or the
         // overall gain itself, waits for the start.
         (SourceKind::Soapy { gain_db, gains, agc: false, .. }, SourceKind::Soapy { gain_db: g, gains: gs, agc: false, .. }) => {
             if g.is_none() && (gain_db.is_some() || gains.keys().any(|k| !gs.contains_key(k))) {
                 return None;
             }
-            let whole = SoapyGain::new(*g, gs)?;
             (*gain_db, *gains) = (*g, gs.clone());
-            Gain::Soapy(whole)
         }
         _ => return None,
-    };
-    (o == *new).then_some(gain)
+    }
+    if o != *new {
+        return None;
+    }
+    match &new.kind {
+        // Its whole gain, overall and elements by name (the gain tuner's trials, and the setting it had after them).
+        SourceKind::Soapy { gain_db, gains, .. } => SoapyGain::new(*gain_db, gains).map(Gain::Soapy),
+        _ => new.gain(),
+    }
 }
 
 impl Ctx {
     /// Setup's sources went from `old` to `now` while recording: each this
     /// edit changed, by its place in `now`, with the gain its radio took at
-    /// once or None when the change waits for the next Start. A radio is
-    /// matched to the run's by its label ([`Config::same_radio`]), wherever
+    /// once or None when the change waits for the next Start. A source is
+    /// matched to the run's by its id ([`Config::source_at`]), wherever
     /// either list has it, and is held against what it runs with: a gain it
     /// can take live ([`live_gain`]) is set, and the run then has it.
     pub fn live_sources(&self, old: &Config, now: &Config) -> Vec<(usize, Option<Gain>)> {
         // (No radio changed: nothing to take, and no lock taken. The engine thread edits the config
         // too, a call sign heard, and Stop waits for it with the lifecycle held.)
-        if (0..now.sources.len()).all(|i| now.same_radio(i, &old.sources).is_some_and(|j| old.sources[j].radio() == now.sources[i].radio())) {
+        let unchanged = |s: &Source| old.source_at(s.id).is_some_and(|j| old.sources[j].radio() == s.radio());
+        if now.sources.iter().all(unchanged) {
             return vec![];
         }
         let l = self.lifecycle.lock().unwrap();
@@ -516,10 +529,10 @@ impl Ctx {
         let Some(run) = run.as_mut() else { return vec![] };
         let mut out = Vec::new();
         for (i, s) in now.sources.iter().enumerate() {
-            if now.same_radio(i, &old.sources).is_some_and(|j| old.sources[j].radio() == s.radio()) {
+            if unchanged(s) {
                 continue;
             }
-            let Some(k) = now.same_radio(i, &run.sources) else {
+            let Some(k) = run.source_at(s.id) else {
                 out.push((i, None));
                 continue;
             };
@@ -552,20 +565,21 @@ impl Ctx {
         Ok(gain)
     }
 
-    /// Release the run's source `k` (`on`) or resume it, while recording: a radio closed so it can
+    /// Release the run's source numbered `id` (`on`) or resume it, while recording: a radio closed so it can
     /// be swapped or looked at while the others record on, then opened again as it was
     /// ([`Control::hold`]). Not saved: Stop, or the next Start, takes it back.
-    pub fn release_radio(&self, k: usize, on: bool) -> Result<(), String> {
+    pub fn release_radio(&self, id: SourceId, on: bool) -> Result<(), String> {
         let l = self.lifecycle.lock().unwrap();
         let Some(r) = l.recording.as_ref().filter(|r| !r.finished()) else { return Err("not recording".into()) };
         let run = self.run.lock().unwrap();
-        let src = run.as_ref().and_then(|c| c.sources.get(k)).ok_or("the radio isn't recording")?;
-        if matches!(src.kind, SourceKind::File { .. } | SourceKind::Stream { .. }) {
+        let k = run.as_ref().and_then(|c| c.source_at(id)).ok_or("the radio isn't recording")?;
+        let src = &run.as_ref().ok_or("the radio isn't recording")?.sources[k];
+        if !src.kind.info().radio {
             return Err(format!("{}: only a radio can be released", src.title(k)));
         }
         r.controls.get(k).ok_or("the radio isn't recording")?.hold(on);
         if on {
-            self.tune.released(&src.label());
+            self.tune.released(src.id);
         }
         Ok(())
     }
@@ -624,6 +638,8 @@ pub fn start(ctx: Arc<Ctx>, mut cfg: Config) -> Result<Runner, String> {
     let names = ctx.names.lock().unwrap().clone();
     let mut session = Session::new(cfg.clone(), &names, epoch_ms, &|name| kept::read(&ctx.db, Kind::Bandplan, name), local_offset)?;
     session.attach(ctx.shared.clone());
+    // (A gain the tuner found none better than, the radio unchanged since: small samples aren't a low gain.)
+    session.gain_tuned(ctx.tune.vouched());
     if cfg.systems.iter().any(|s| s.share) {
         session.set_recorder(&crate::directory::recorder_id());
     }
@@ -891,38 +907,39 @@ pub fn load_names(shared: &trunk_app::stats::Shared, cfg: &Config, names: &NameL
 /// start their sources this way.
 pub(crate) fn spawn_source(src: &Source, i: usize, center: f64, tx: SyncSender<SourceMsg>, stop: Arc<AtomicBool>, ctl: Option<Arc<sdr::Control>>, name: &str) -> std::io::Result<JoinHandle<()>> {
     let src = src.clone();
+    let asked = src.gain();
     std::thread::Builder::new().name(name.to_string()).spawn(move || {
         // (A radio on the network by its server, `host:port`: Source::server.)
         let server = src.server();
         let Source { kind, rate_hz, ppm, .. } = src;
         match kind {
             SourceKind::Rtlsdr { serial, gain_db, agc, bias_tee, buf_len, buffers, .. } => {
-                sdr::run_with(i, rtl::RtlConfig { serial, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, tx, stop, ctl)
+                sdr::run_with(i, rtl::RtlConfig { serial, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, asked, tx, stop, ctl)
             }
             SourceKind::Usrp { args, gain_db, agc, antenna, wire_format } => {
-                sdr::run_with(i, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, tx, stop, ctl)
+                sdr::run_with(i, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, asked, tx, stop, ctl)
             }
             SourceKind::Hackrf { serial, lna_db, vga_db, amp, bias_tee } => {
-                sdr::run_with(i, hackrf::HackrfConfig { serial, center_hz: center, rate_hz, gain: hackrf_gain(lna_db, vga_db, amp), bias_tee, ppm }, tx, stop, ctl)
+                sdr::run_with(i, hackrf::HackrfConfig { serial, center_hz: center, rate_hz, gain: hackrf_stages(lna_db, vga_db, amp), bias_tee, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Spyserver { iq_format, gain, digital_gain_db, .. } => {
-                sdr::run_with(i, spyserver::SpyserverConfig { server: server.clone().unwrap_or_default(), center_hz: center, rate_hz, format: iq_format, gain, digital_gain_db }, tx, stop, ctl)
+                sdr::run_with(i, spyserver::SpyserverConfig { server: server.clone().unwrap_or_default(), center_hz: center, rate_hz, format: iq_format, gain, digital_gain_db }, asked, tx, stop, ctl)
             }
             SourceKind::Airspy { serial, gains, bias_tee, packing } => {
-                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Airspy, serial, center_hz: center, rate_hz, gain: airspy_gain(gains), bias_tee, packing, rf_port: 0, ppm }, tx, stop, ctl)
+                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Airspy, serial, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port: 0, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Hydrasdr { serial, gains, bias_tee, packing, rf_port } => {
-                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, serial, center_hz: center, rate_hz, gain: airspy_gain(gains), bias_tee, packing, rf_port, ppm }, tx, stop, ctl)
+                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, serial, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Bladerf { serial, bandwidth_hz, gain_db, agc, bias_tee } => {
-                sdr::run_with(i, bladerf::BladerfConfig { serial, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, ppm }, tx, stop, ctl)
+                sdr::run_with(i, bladerf::BladerfConfig { serial, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Soapy { args, agc, gain_db, gains, antenna, settings } => {
                 let gains = gains.into_iter().collect();
-                sdr::run_with(i, soapy::SoapyConfig { args, center_hz: center, rate_hz, agc, gain_db, gains, antenna, settings, ppm }, tx, stop, ctl)
+                sdr::run_with(i, soapy::SoapyConfig { args, center_hz: center, rate_hz, agc, gain_db, gains, antenna, settings, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::File { path, realtime, format } => run_file(i, &path, rate_hz, realtime, SampleFormat::of(format, &path), tx, stop),
-            SourceKind::Stream { url } => sdr::run_with(i, stream::StreamConfig { url }, tx, stop, ctl),
+            SourceKind::Stream { url } => sdr::run_with(i, stream::StreamConfig { url }, asked, tx, stop, ctl),
         }
     })
 }
@@ -979,21 +996,6 @@ fn read_full(f: &mut fs::File, buf: &mut [u8]) -> usize {
         }
     }
     n
-}
-
-/// An Airspy (or HydraSDR) source's gain: a step of one of libairspy's tables, or its stages (its AGC running the LNA and mixer).
-pub fn airspy_gain(g: AirspyGains) -> Gain {
-    match g.gain_mode {
-        AirspyGain::Manual if g.agc => Gain::Stages(Stages::default().agc().with(Stage::Vga, g.vga_step as f32)),
-        AirspyGain::Manual => Gain::Stages(Stages::default().with(Stage::Lna, g.lna_step as f32).with(Stage::Mixer, g.mixer_step as f32).with(Stage::Vga, g.vga_step as f32)),
-        AirspyGain::Sensitivity => Gain::Preset(Preset::Sensitivity, g.gain_step),
-        AirspyGain::Linearity => Gain::Preset(Preset::Linearity, g.gain_step),
-    }
-}
-
-/// A HackRF source's stages: LNA and VGA dB, the amp's 14 dB or none.
-pub fn hackrf_gain(lna_db: u16, vga_db: u16, amp: bool) -> Stages {
-    Stages::default().with(Stage::Lna, lna_db as f32).with(Stage::Vga, vga_db as f32).with(Stage::Amp, if amp { 14.0 } else { 0.0 })
 }
 
 pub(crate) fn local_offset(t: i64) -> i32 {
@@ -1313,6 +1315,7 @@ fn command(ctx: &Ctx, session: &mut Session, c: EngineCmd, now_ms: f64, out: &mu
             session.set_share(&sys);
         }
         EngineCmd::Shared { short_name, result } => session.share_done(&short_name, now_ms, result),
+        EngineCmd::GainTuned(source) => session.gain_tuned(source),
         EngineCmd::Lost(l) => session.lost_by_platform(*l, out),
         EngineCmd::Saved { call, bytes } => session.saved(&call, bytes),
         EngineCmd::Forget { system, units, registry, done } => {
@@ -1332,8 +1335,8 @@ fn command(ctx: &Ctx, session: &mut Session, c: EngineCmd, now_ms: f64, out: &mu
             let _ = done.send((session.control_tapes(), iq_live(&session)));
         }
         EngineCmd::IqKeepTapes { on } => session.keep_tapes(on),
-        EngineCmd::Sites { done } => {
-            let _ = done.send(session.sites());
+        EngineCmd::Sites { source, done } => {
+            let _ = done.send((session.sites(), session.source_key(source)));
         }
     }
     false
@@ -1548,8 +1551,9 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 if matches!(m, ToClient::Heard { .. }) {
                     *ctx.heard_last.lock().unwrap() = Some(m.clone());
                 }
-                if let ToClient::Stats { t, values } = &m {
+                if let ToClient::Stats { t, values, problems } = &m {
                     ctx.tune.stats(*t, values);
+                    ctx.problems.lock().unwrap().session = problems.clone();
                 }
                 publish(&ctx.hub, m)
             }
@@ -1810,6 +1814,8 @@ pub fn systems_for(cfg: &Config, name: &str) -> Vec<String> {
 #[cfg(test)]
 mod live_tests {
     use super::*;
+    use crate::config::{AirspyGain, AirspyGains};
+    use crate::sdr::Preset;
     use serde_json::json;
 
     /// A source of kind `kind` with the keys in `v`.
@@ -1834,7 +1840,7 @@ mod live_tests {
     /// What waits for the next Start says so, edit after edit.
     #[test]
     fn live_edits_go_to_the_radio_they_name() {
-        let rtl = |serial: &str, gain: f64| src("rtlsdr", json!({ "serial": serial, "centerHz": 851000000, "rateHz": 2400000, "gainDb": gain }));
+        let rtl = |serial: &str, gain: f64| src("rtlsdr", json!({ "id": serial.parse::<u32>().unwrap(), "serial": serial, "centerHz": 851000000, "rateHz": 2400000, "gainDb": gain }));
         let run = Config { sources: vec![rtl("1", 30.0), rtl("2", 30.0)], ..Default::default() };
         let (ctx, controls, dir) = recording(&run, "rtl");
         let needs = |c: &Config| {
@@ -1865,30 +1871,30 @@ mod live_tests {
     fn a_radio_is_released_and_resumed_while_recording() {
         let run = Config {
             sources: vec![
-                src("rtlsdr", json!({ "serial": "1", "centerHz": 851000000, "rateHz": 2400000 })),
-                src("file", json!({ "path": "x.cu8", "centerHz": 851000000, "rateHz": 2400000, "realtime": true })),
+                src("rtlsdr", json!({ "id": 1, "serial": "1", "centerHz": 851000000, "rateHz": 2400000 })),
+                src("file", json!({ "id": 2, "path": "x.cu8", "centerHz": 851000000, "rateHz": 2400000, "realtime": true })),
             ],
             ..Default::default()
         };
         let (ctx, controls, dir) = recording(&run, "release");
-        ctx.release_radio(0, true).unwrap();
+        ctx.release_radio(SourceId(1), true).unwrap();
         assert!(controls[0].held());
         // (A gain tuned on a released radio would be scored on nothing.)
-        let tune = crate::tune::start(&ctx, trunk_app::tune::TuneRequest { source: 0, ..Default::default() });
+        let tune = crate::tune::start(&ctx, trunk_app::tune::TuneRequest { source: SourceId(1), ..Default::default() });
         assert!(tune.unwrap_err().contains("released"));
-        ctx.release_radio(0, false).unwrap();
+        ctx.release_radio(SourceId(1), false).unwrap();
         assert!(!controls[0].held());
-        assert!(ctx.release_radio(1, true).unwrap_err().contains("only a radio"));
+        assert!(ctx.release_radio(SourceId(2), true).unwrap_err().contains("only a radio"));
         assert!(!controls[1].held());
-        assert!(ctx.release_radio(2, true).is_err(), "no such source");
+        assert!(ctx.release_radio(SourceId(3), true).is_err(), "no such source");
         ctx.lifecycle.lock().unwrap().recording = None;
-        assert_eq!(ctx.release_radio(0, true), Err("not recording".into()));
+        assert_eq!(ctx.release_radio(SourceId(1), true), Err("not recording".into()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An Airspy's stages set by hand.
     fn manual(lna_step: u8, mixer_step: u8, vga_step: u8, agc: bool) -> Gain {
-        airspy_gain(AirspyGains { gain_mode: AirspyGain::Manual, lna_step, mixer_step, vga_step, agc, ..Default::default() })
+        AirspyGains { gain_mode: AirspyGain::Manual, lna_step, mixer_step, vga_step, agc, ..Default::default() }.gain()
     }
 
     #[test]
@@ -1913,7 +1919,7 @@ mod live_tests {
         assert_eq!(live_gain(&air(10), &hydra(false)), None, "an Airspy and a HydraSDR are other radios");
         let hackrf = |lna: u16, amp: bool| src("hackrf", json!({ "serial": "", "centerHz": 852e6, "rateHz": 8e6, "lnaDb": lna, "vgaDb": 20, "amp": amp }));
         let g = live_gain(&hackrf(16, false), &hackrf(24, true));
-        assert_eq!(g, Some(Gain::Stages(hackrf_gain(24, 20, true))), "a HackRF's stages, live");
+        assert_eq!(g, Some(Gain::Stages(hackrf_stages(24, 20, true))), "a HackRF's stages, live");
         assert_eq!(g.unwrap().to_string(), "AMP on · LNA 24 · VGA 20");
         assert_eq!(manual(0, 0, 7, true).to_string(), "AGC · VGA 7");
         // SoapySDR: its whole gain, overall and elements by their own names (the tuner's trials, and back).
@@ -1944,8 +1950,8 @@ mod live_tests {
 
     #[test]
     fn several_airspys_each_take_their_own_gain() {
-        let air = |serial: &str, lna: u8| src("airspy", json!({ "serial": serial, "centerHz": 852e6, "rateHz": 6e6, "gainMode": "manual", "lnaStep": lna, "ppm": 0 }));
-        let lin = |serial: &str, step: u8| src("airspy", json!({ "serial": serial, "centerHz": 852e6, "rateHz": 6e6, "gainMode": "linearity", "gainStep": step, "ppm": 0 }));
+        let air = |serial: &str, lna: u8| src("airspy", json!({ "id": serial.as_bytes()[0] - b'A' + 1, "serial": serial, "centerHz": 852e6, "rateHz": 6e6, "gainMode": "manual", "lnaStep": lna, "ppm": 0 }));
+        let lin = |serial: &str, step: u8| src("airspy", json!({ "id": serial.as_bytes()[0] - b'A' + 1, "serial": serial, "centerHz": 852e6, "rateHz": 6e6, "gainMode": "linearity", "gainStep": step, "ppm": 0 }));
         let cfg = |sources: Vec<Source>| Config { sources, ..Default::default() };
         let old = cfg(vec![air("A1", 10), air("B2", 10), air("C3", 10)]);
         let (ctx, controls, dir) = recording(&old, "airspy");
@@ -2421,7 +2427,7 @@ mod product_tests {
         ctx.folders.recordings.set_path(&dir);
         ctx.products.take(&ctx, "pager", Product::live(4, 0.0, page("x")));
         assert!(ctx.products.wait(4, Duration::ZERO));
-        call_dropped(&ctx, DroppedCall::of(&call(4, RULES, false).record, trunk_core::trunk::CallLoss::NotSaved(NotSaved::WriteFailed), None));
+        call_dropped(&ctx, DroppedCall::of(&call(4, RULES, false).record, None, trunk_core::trunk::CallLoss::NotSaved(NotSaved::WriteFailed), None));
         assert!(!ctx.products.wait(4, Duration::ZERO));
     }
 

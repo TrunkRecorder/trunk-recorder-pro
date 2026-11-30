@@ -43,11 +43,11 @@ test("the setup guide's radio cards offer bias-T on an Airspy and, in the deskto
   connected("idle", RADIOS, ["00000001"]);
   const html = renderToString(<RadiosStep s={snapshot()} c={snapshot().config!} onNext={() => {}} onBack={() => {}} />);
   assert.equal((html.match(/Bias-T/g) ?? []).length, 2, html);
-  assert.ok(html.includes(SOURCE_KINDS.airspy.biasT!), "its hint from SOURCE_KINDS");
+  assert.ok(html.includes(SOURCE_KINDS.airspy.biasTHint!), "its hint from SOURCE_KINDS");
   connected("idle", NO_RADIOS, ["00000001"]);
   const dongle = renderToString(<RadiosStep s={snapshot()} c={snapshot().config!} onNext={() => {}} onBack={() => {}} />);
   assert.equal((dongle.match(/Bias-T/g) ?? []).length, 1, dongle);
-  assert.ok(dongle.includes(SOURCE_KINDS.rtlsdr.biasT!), "the dongle's, from SOURCE_KINDS");
+  assert.ok(dongle.includes(SOURCE_KINDS.rtlsdr.biasTHint!), "the dongle's, from SOURCE_KINDS");
 });
 
 test("Find my system offers bias-T when the scan's radio is a spare Airspy", () => {

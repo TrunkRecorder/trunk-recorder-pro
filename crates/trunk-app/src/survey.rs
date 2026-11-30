@@ -57,22 +57,14 @@ pub struct Request {
 pub struct LookFor {
     pub freqs_hz: Vec<f64>,
     pub sites: Vec<Site>,
-    /// A system kind's name ([`crate::config::SystemKind`]); None: not known (every receiver runs).
-    pub system_type: Option<String>,
+    /// The kind of system; None: not known (every receiver runs).
+    pub system_type: Option<crate::config::SystemKind>,
     /// How long each frequency is listened to, s.
     pub listen_s: f64,
 }
 
-/// Each frequency's listen when none is asked for, s: long enough for a
-/// control channel to say who it is; a DMR site without one (Capacity Plus)
-/// may only key up for a call.
-fn default_listen_s(system_type: Option<&str>) -> f64 {
-    match system_type {
-        Some("dmr") => 60.0,
-        Some(_) => 5.0,
-        None => 2.0,
-    }
-}
+/// Each frequency's listen when none is asked for and the kind of system isn't known, s ([`crate::config::KindInfo::listen_s`]).
+pub const LISTEN_S: f64 = 2.0;
 
 impl LookFor {
     /// `lookFor`: { freqsHz, sites: [{ label, freqsHz, expect, colorCode }], type, listenS }.
@@ -98,8 +90,8 @@ impl LookFor {
         if freqs_hz.is_empty() {
             return None;
         }
-        let system_type = v["type"].as_str().and_then(|t| crate::config::SystemKind::ALL.iter().find(|k| k.name() == t)).map(|k| k.name().to_string());
-        let listen_s = v["listenS"].as_f64().filter(|&s| s > 0.0).unwrap_or_else(|| default_listen_s(system_type.as_deref())).clamp(0.5, 600.0);
+        let system_type = v["type"].as_str().and_then(|t| crate::config::SystemKind::ALL.iter().copied().find(|k| k.name() == t));
+        let listen_s = v["listenS"].as_f64().filter(|&s| s > 0.0).unwrap_or_else(|| system_type.map_or(LISTEN_S, |k| k.info().listen_s)).clamp(0.5, 600.0);
         Some(LookFor { freqs_hz, sites, system_type, listen_s })
     }
 }
@@ -170,7 +162,7 @@ pub fn survey_config(cfg: &Config, req: &Request) -> Result<SurveyConfig, String
     if let Some(l) = &req.look_for {
         sc.targets = l.freqs_hz.clone();
         sc.probe_s = l.listen_s;
-        sc.receivers = l.system_type.as_deref().map_or(Receivers::ALL, Receivers::of_type);
+        sc.receivers = l.system_type.map_or(Receivers::ALL, |k| Receivers::of(k.into()));
     }
     sc.ppm = src.ppm;
     match &src.kind {
@@ -360,7 +352,7 @@ impl SurveySession {
             "stage": match s.stage() { Stage::Scanning => "scanning", Stage::Monitoring => "monitoring", Stage::Done => "done" },
             "source": if self.spare.is_some() { Value::Null } else { json!(self.source) },
             "radio": self.spare,
-            "lookFor": self.look_for.as_ref().map(|l| json!({ "freqs": l.freqs_hz.len(), "probed": s.probed().len(), "listenS": l.listen_s, "type": l.system_type })),
+            "lookFor": self.look_for.as_ref().map(|l| json!({ "freqs": l.freqs_hz.len(), "probed": s.probed().len(), "listenS": l.listen_s, "type": l.system_type.map(|k| k.name()) })),
             "sites": self.sites(),
             "message": s.message(),
             "error": self.error,
@@ -375,8 +367,7 @@ impl SurveySession {
     fn sites(&self) -> Vec<Value> {
         let Some(l) = &self.look_for else { return vec![] };
         let s = &self.survey;
-        let ty = l.system_type.as_deref().unwrap_or("");
-        let judged = sitecheck::judge_all(ty, &l.sites, s.candidates(), s.probed());
+        let judged = sitecheck::judge_all(l.system_type.map(Into::into), &l.sites, s.candidates(), s.probed());
         let scanning = s.stage() == Stage::Scanning;
         l.sites
             .iter()
@@ -461,7 +452,7 @@ mod tests {
     fn a_survey_looks_for_each_kind_of_system() {
         for k in crate::config::SystemKind::ALL {
             let l = LookFor::from_json(&json!({ "freqsHz": [851_012_500.0], "type": k.name() })).unwrap();
-            assert_eq!(l.system_type.as_deref(), Some(k.name()));
+            assert_eq!(l.system_type, Some(*k));
         }
         assert_eq!(LookFor::from_json(&json!({ "freqsHz": [851_012_500.0], "type": "conventional" })).unwrap().system_type, None);
     }
