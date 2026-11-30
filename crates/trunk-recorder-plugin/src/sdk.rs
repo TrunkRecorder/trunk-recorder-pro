@@ -380,10 +380,19 @@ pub fn run<P: Plugin>() {
     std::process::exit(code);
 }
 
+/// A message's `type`, of one the rest of which can't be read.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct MessageType {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
 /// The message loop over `input`; the process's exit status.
 pub fn serve<P: Plugin>(input: impl BufRead, host: Host) -> i32 {
     let mut plugin: Option<P> = None;
     let mut grace = std::time::Duration::from_secs(10);
+    let mut unreadable = std::collections::BTreeSet::new();
     for line in input.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -391,8 +400,13 @@ pub fn serve<P: Plugin>(input: impl BufRead, host: Host) -> i32 {
         }
         let msg: HostMessage = match serde_json::from_str(&line) {
             Ok(m) => m,
+            // Passed over, and said once for each type of message: a newer recorder that tells
+            // one in a way this build can't read tells many.
             Err(e) => {
-                host.warn(format!("unreadable message from the recorder ({e}): {line}"));
+                let kind = serde_json::from_str::<MessageType>(&line).map(|m| m.kind).unwrap_or_default();
+                if unreadable.insert(kind.clone()) {
+                    host.warn(format!("a {kind:?} message from the recorder can't be read, and those are passed over ({e}): {line}"));
+                }
                 continue;
             }
         };
@@ -621,6 +635,24 @@ mod tests {
         assert_eq!(line, r#"{"type":"calls.query","request":1,"talkgroup":101,"limit":10}"#, "only what was asked goes on the wire");
         let said: Vec<String> = out.logs().into_iter().map(|(_, t)| t).collect();
         assert_eq!(said, ["request 1: 1 calls, next Some(\"1000:sys1/x\")"]);
+    }
+
+    /// A message this build can't read (a vocoder it has no name for) is passed over and said
+    /// once for its type; what comes after is still handled.
+    #[test]
+    fn a_message_that_cant_be_read_is_passed_over_and_said_once() {
+        let dir = testing::temp_dir("sdk-unreadable");
+        let line = |m: &HostMessage| serde_json::to_string(m).unwrap();
+        let unreadable = r#"{"type":"voice","call_id":4,"frames":[{"codec":"codec3","bits":"00"}]}"#;
+        let answer = HostMessage::SettingsSaved { request: 1, ok: true, message: String::new() };
+        let input = [line(&HostMessage::Hello(testing::hello(&dir, json!({})))), unreadable.into(), unreadable.into(), "not json".into(), line(&answer)].join("\n");
+        let (host, said) = testing::capture();
+        assert_eq!(serve::<Namer>(std::io::Cursor::new(input), host), 0);
+        let logs = said.output().logs();
+        let warned: Vec<&str> = logs.iter().filter(|(l, _)| *l == Level::Warning).map(|(_, t)| t.as_str()).collect();
+        assert_eq!(warned.len(), 2, "{warned:?}");
+        assert!(warned[0].starts_with("a \"voice\" message from the recorder can't be read") && warned[1].starts_with("a \"\" message"), "{warned:?}");
+        assert!(logs.iter().any(|(_, t)| t == "request 1: true "), "the next message is handled: {logs:?}");
     }
 
     /// Fills in a name it looked up, as it starts.

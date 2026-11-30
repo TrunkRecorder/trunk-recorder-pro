@@ -580,5 +580,8 @@ without its `call.start`.
 
 ## Topics may grow
 
-New fields and new topics may appear in later versions of the recorder. Ignore what you don't
-know; the SDK does this for you.
+New fields, new topics and new names (a system kind, a reason, a voice mode) may appear in later
+versions of the recorder. Ignore what you don't know; the SDK does this for you, reading a name
+it doesn't have as its type's `Other`, or as none where the field is optional. In Rust, that
+means a `match` on one of these types has an `Other` arm to fill in: say what your plugin does
+with a kind it wasn't built for (usually nothing).

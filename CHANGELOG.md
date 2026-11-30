@@ -5,6 +5,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A plugin keeps working when a newer recorder names something it doesn't know (SDK 0.20.0).** The named types
+  of SDK 0.19.0 were closed: a recorder that later added a system kind, a frame kind or a page format would have
+  sent an older plugin messages it could not read at all, a `hello` among them. Now a name this build doesn't have
+  reads as its type's `Other` (`SystemKind`, `FrameKind`, `TapData`, `PageFormat`, as `UnitWhat`, `Topic` and
+  `ProductData` already did), an optional one (`reason`, `end_reason`, a tap chunk's `voice_mode`) as none, and a
+  log line's level as `info`; the rest of the message is delivered. A message that still can't be read (a vocoder
+  this build doesn't have) is passed over with one warning for its type of message, where every such line was
+  logged, and the plugin carries on. In a Rust plugin, a `match` on `SystemKind`, `FrameKind`, `TapData` or
+  `PageFormat` needs an `Other` arm, and 0.19.1's `CallEnd::known` / `NotRecorded::known` are the one `known`, for any such name. A plugin's
+  own settings are still checked strictly (a log level that isn't one is refused). What a plugin tells the
+  recorder (`Outcome`, `State`) is unchanged: a newer plugin's new answer still needs the recorder that knows it.
 - **SDK 0.19.0: what a plugin changes.** The entries below marked SDK 0.19.0 change what goes between the recorder
   and a plugin, so a plugin built on 0.18 or older needs this recorder's SDK, and one built on 0.19 needs this
   recorder. In a Rust plugin: `Manifest.subscribe` holds `Topic`s (`Topic::CallConcluded`, `Topic::Tap(tap)`,
@@ -15,7 +26,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   lists `wav` in its manifest's `audio_formats`. A plugin in another language follows the same spellings in JSON.
   SDK 0.19.1: a call's `end_reason` or `reason` with no name in this version (a record or a plugin's saved queue
   written before these spellings, or a newer recorder's) is read as none rather than failing the whole call; the
-  recorder's store reads its rows by the same rule (`CallEnd::known`).
+  recorder's store reads its rows by the same rule.
 - **A topic is one type, `Topic` (SDK 0.19.0, breaking for Rust plugins; the names on the wire don't change).** The topic
   names were string constants in the SDK, hand-matched into the recorder's own flags, and typed again as strings for
   the interface's subscriptions (`unit` was defined twice). `Topic` (`Topic::CallConcluded`, `Topic::Tap(tap)`,

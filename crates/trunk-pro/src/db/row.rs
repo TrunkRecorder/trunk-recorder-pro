@@ -70,7 +70,7 @@ struct Detail {
     sites: Vec<SiteRef>,
     #[serde(skip_serializing_if = "is_zero")]
     site_id: u32,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "trunk_recorder_plugin::CallEnd::known")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "trunk_recorder_plugin::known")]
     end_reason: Option<trunk_recorder_plugin::CallEnd>,
     /// Fields of the record this version doesn't know.
     #[serde(skip_serializing_if = "Map::is_empty")]

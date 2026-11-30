@@ -51,13 +51,6 @@ macro_rules! fates {
             pub fn from_key(key: &str) -> Option<$name> {
                 Self::ALL.into_iter().find(|f| f.key() == key)
             }
-
-            /// Reads an optional one, taking a key this version has no name for (an older
-            /// spelling in a stored record, a newer recorder's) as none, so the rest of what
-            /// carries it is still read. For `#[serde(deserialize_with)]`.
-            pub fn known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<$name>, D::Error> {
-                Ok(Option::<String>::deserialize(d)?.and_then(|k| Self::from_key(&k)))
-            }
         }
     };
 }

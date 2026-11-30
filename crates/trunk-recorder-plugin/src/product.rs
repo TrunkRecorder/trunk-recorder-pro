@@ -262,6 +262,9 @@ pub enum PageFormat {
     Tone,
     /// Data that isn't text, as hex.
     Binary,
+    /// A format a newer decoder names.
+    #[serde(other)]
+    Other,
 }
 
 /// A pager message.
