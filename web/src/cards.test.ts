@@ -4,7 +4,8 @@ import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { defaultConfig, newConventional, newSystem } from "./config.ts";
-import { cardKey, snapshot, transport, updateConfig } from "./controller.ts";
+import { cardKey } from "./cards.ts";
+import { snapshot, transport, updateConfig } from "./controller.ts";
 import type { FromRecorder, ToRecorder } from "./protocol.ts";
 
 test("a card key follows its system when one before it is removed, and isn't sent", async () => {

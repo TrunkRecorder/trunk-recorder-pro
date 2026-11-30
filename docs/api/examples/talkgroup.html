@@ -130,7 +130,7 @@ function draw() {
   document.getElementById("conn").textContent = rec.connected ? "" : "reconnecting…";
   const list = heard();
   if (tg === null && list.length) tg = list[0].talkgroup;
-  pick.innerHTML = list.map((t) => `<option value="${t.talkgroup}" ${t.talkgroup === tg ? "selected" : ""}>${esc(t.name || t.talkgroup)} (${t.talkgroup}) · ${t.calls}</option>`).join("");
+  pick.innerHTML = list.map((t) => `<option value="${esc(t.talkgroup)}" ${t.talkgroup === tg ? "selected" : ""}>${esc(t.name || t.talkgroup)} (${esc(t.talkgroup)}) · ${esc(t.calls)}</option>`).join("");
   const name = list.find((t) => t.talkgroup === tg)?.name;
   document.getElementById("title").textContent = name || (tg !== null ? `Talkgroup ${tg}` : "Talkgroup");
   document.getElementById("live").className = live ? "on" : "";

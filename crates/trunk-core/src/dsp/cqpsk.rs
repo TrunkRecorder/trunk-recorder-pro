@@ -15,6 +15,8 @@ use std::f64::consts::PI;
 
 use num_complex::Complex32;
 
+#[cfg(target_arch = "x86_64")]
+use super::simd;
 use super::{c4fm, filters};
 use super::{Receiver, Symbol};
 
@@ -452,6 +454,23 @@ impl Cqpsk {
 
     /// Steps 1–3: carrier, derotation, matched filter → yi / yq.
     fn front(&mut self, iq: &[Complex32]) {
+        #[cfg(target_arch = "x86_64")]
+        if simd::avx2() {
+            // SAFETY: the CPU has AVX2 and FMA.
+            return unsafe { self.front_avx2(iq) };
+        }
+        self.front_portable(iq)
+    }
+
+    /// [`Cqpsk::front`] compiled for AVX2 and FMA ([`simd`]).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    fn front_avx2(&mut self, iq: &[Complex32]) {
+        self.front_portable(iq)
+    }
+
+    #[inline(always)]
+    fn front_portable(&mut self, iq: &[Complex32]) {
         let n = iq.len();
         // 1. Carrier offset: smoothed power-weighted mean phase increment.
         let (mut br, mut bi) = (0.0f64, 0.0f64);

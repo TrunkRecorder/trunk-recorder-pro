@@ -52,7 +52,7 @@ you press **Start** in the interface, or right away with `--start` or the config
 |---|---|---|
 | `--config file.json` | the app's config folder | The config file to use. Everything the app learns and installs (band plans, unit names, plugins, stats history, logs) is kept in the folder this file is in, so two recorders with their own configs never share them. |
 | `--port n` | `server.port` (8080) | The built-in interface's port, for this run only. |
-| `--bind address` | `server.bind` (`127.0.0.1`) | The address to listen on, for this run only. `0.0.0.0` makes the interface reachable from other machines. Signing in is off unless you turn it on ([`access`](#access)): see [Remote access and signing in](guides/remote-access.md). |
+| `--bind address` | `server.bind` (`127.0.0.1`) | The address to listen on, for this run only. `0.0.0.0` makes the interface reachable from other machines; `::` does over IPv6 as well (IPv4 too where the system allows, as Linux and macOS do by default). Signing in is off unless you turn it on ([`access`](#access)): see [Remote access and signing in](guides/remote-access.md). |
 | `--no-open` | | Don't open a browser (headless machines, services). |
 | `--start` | `server.autoStart` | Start recording at once with the saved settings. If the settings can't start, the reason is logged as `Not started: …` and the app keeps running. |
 | `--ui folder` | | Serve a folder with an `index.html` as an interface for this run, with control access, on the first free port above the built-in interface's, and open it instead of the built-in one. Nothing is saved. See [Interfaces](interfaces/README.md). |
@@ -687,6 +687,7 @@ systemctl --user restart trunk-pro    # or however the recorder runs
 | `TRUNK_PRO_UHD` | The UHD library file to load for USRPs, instead of searching for it |
 | `TRUNK_PRO_BLADERF` | The libbladeRF library file to load, instead of searching |
 | `TRUNK_PRO_SOAPY` | The SoapySDR library file to load, instead of searching |
+| `TRUNK_PRO_SIMD` | `portable`: on an Intel/AMD CPU with AVX2, use the portable signal processing anyway (meant to give the same results; for comparing, and in case of trouble). The log says which is used at startup: `DSP code: AVX2 + FMA` or `DSP code: portable (…)` |
 | `TRP_CORPUS_CACHE` | Where [`tool corpus`](developer/tools.md#tool-corpus) keeps its files, when `--cache` isn't given |
 | `NO_COLOR` | When set (and `log.color` is empty), the log isn't coloured |
 | `XDG_CONFIG_HOME` | Linux: where the default config folder goes (`$XDG_CONFIG_HOME/trunk-pro`) |

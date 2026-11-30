@@ -415,6 +415,7 @@ fn devices(a: &Args) {
 /// [`Session`] over file sources, with the config one of our captures was
 /// made with, or one made from the flags — the calls written to `--out`.
 fn replay(a: &Args) {
+    eprintln!("DSP code: {}", trunk_core::dsp::simd::describe());
     // Sources: --source file,center,rate (repeatable) or one positional capture.
     let mut files = Vec::new();
     let mut sources = Vec::new();
@@ -1059,7 +1060,7 @@ fn serve(a: &Args) {
         None => cfg.server.port,
     };
     let bind = a.get("bind").unwrap_or(&cfg.server.bind);
-    let addr: std::net::SocketAddr = format!("{bind}:{port}").parse().unwrap_or_else(|e| fatal(&format!("bind address: {e}")));
+    let addr = bind_addr(bind, port).unwrap_or_else(|e| fatal(&format!("bind address: {e}")));
     // (localhost for the loopback address too: browsers allow passkeys there, on no IP address.)
     let host = cfg.server.url_host(&addr.ip().to_string());
     let url = format!("{}://{host}:{}", cfg.server.scheme(), addr.port());
@@ -1150,6 +1151,7 @@ fn serve(a: &Args) {
         plugins: plugins::manage::Plugins::new(hub.clone(), shared.clone()),
         bind: addr.ip(),
         bind_flag: a.get("bind").is_some(),
+        reach_names: Default::default(),
         interfaces: interfaces::Interfaces::new(dev, addr.port()),
         shared,
         series,
@@ -1198,6 +1200,7 @@ fn serve(a: &Args) {
         let l = &c.log;
         log::info!("Trunk Recorder Pro {} — open {url}", env!("CARGO_PKG_VERSION"));
         log::info!("Using Config file: {}", config_path.display());
+        log::info!("DSP code: {}", trunk_core::dsp::simd::describe());
         log::info!("Capture Directory: {}", c.recording.capture_dir);
         // (Checked here, so why it can't take calls is said next to where it is; the monitor checks it again as it runs.)
         ctx.folders.recordings.set_path(Path::new(&c.recording.capture_dir));
@@ -1228,6 +1231,11 @@ fn serve(a: &Args) {
         log::warn!("Call store: {e}");
     }
     log::info!("Cleaning up & Exiting...");
+}
+
+/// The address to listen on: `bind` (`--bind`, else `server.bind`; [`Server::bind_ip`]) at `port`.
+fn bind_addr(bind: &str, port: u16) -> Result<std::net::SocketAddr, String> {
+    trunk_app::config::Server::bind_ip(bind).map(|ip| std::net::SocketAddr::new(ip, port)).ok_or_else(|| format!("{bind:?} isn't an IP address (127.0.0.1, 0.0.0.0, ::)"))
 }
 
 /// Is trunk-pro what answers on this port?
@@ -1261,4 +1269,21 @@ fn lcn_table(a: &Args) -> std::collections::BTreeMap<u32, u64> {
         .split(',')
         .filter_map(|e| e.split_once('=').and_then(|(l, h)| Some((l.trim().parse().ok()?, h.trim().parse::<f64>().ok()? as u64))))
         .collect()
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::bind_addr;
+
+    /// An IPv6 address with or without its brackets; IPv4 as before. Nothing else (a host name, a
+    /// port written in, a link-local zone the interfaces' ports couldn't keep).
+    #[test]
+    fn an_ipv6_address_with_or_without_brackets() {
+        for (bind, want) in [("127.0.0.1", "127.0.0.1:8080"), ("0.0.0.0", "0.0.0.0:8080"), ("::", "[::]:8080"), ("[::]", "[::]:8080"), (" :: ", "[::]:8080"), ("::1", "[::1]:8080"), ("[::1]", "[::1]:8080"), ("fd00::5", "[fd00::5]:8080")] {
+            assert_eq!(bind_addr(bind, 8080).map(|a| a.to_string()), Ok(want.to_string()), "{bind}");
+        }
+        for bind in ["", "localhost", "0.0.0.0:80", "[127.0.0.1]", "[::1", "::1]", "[::]:80", "fe80::1%2", "[fe80::1%2]"] {
+            assert!(bind_addr(bind, 8080).is_err(), "{bind}");
+        }
+    }
 }

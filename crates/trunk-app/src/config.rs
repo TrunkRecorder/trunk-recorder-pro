@@ -2449,14 +2449,22 @@ impl Server {
         }
     }
 
+    /// The address a `bind` (`server.bind`, `--bind`) names: an IPv4 address, or an IPv6 one with
+    /// or without its brackets (`::`, `[::]`); None for anything else (a host name, a port).
+    pub fn bind_ip(bind: &str) -> Option<std::net::IpAddr> {
+        let b = bind.trim();
+        let b = b.strip_prefix('[').and_then(|v6| v6.strip_suffix(']')).filter(|v6| v6.contains(':')).unwrap_or(b);
+        b.parse().ok()
+    }
+
     /// The host name of the URLs its ports are at, when it listens on `bind`:
     /// `hostname`, else localhost for all addresses or the loopback one, else
     /// the address.
     pub fn url_host(&self, bind: &str) -> String {
-        match bind.trim().parse::<std::net::IpAddr>() {
+        match Server::bind_ip(bind) {
             _ if self.host().is_some() => self.host().unwrap_or_default(),
-            Ok(ip) if ip.is_unspecified() || ip.is_loopback() => "localhost".into(),
-            Ok(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
+            Some(ip) if ip.is_unspecified() || ip.is_loopback() => "localhost".into(),
+            Some(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
             _ => bind.trim().to_string(),
         }
     }
@@ -3449,6 +3457,47 @@ impl Config {
     /// build's worker both say so ([`crate::protocol::ToClient::State`]).
     pub fn needs_restart(&self, run: &Config) -> bool {
         self.at_start() != run.at_start()
+    }
+
+    /// This config with what a run reads only when it starts put back as `run` has it
+    /// (the one recording started with), so it no longer waits for the next Start
+    /// ([`Config::needs_restart`]). What applies while recording stays as edited: a
+    /// system's plugins, sharing and its link, its call signs, a source's name, and every
+    /// other part of the config. The restart banner's Undo.
+    pub fn undo_restart(&self, run: &Config) -> Config {
+        let mut c = self.clone();
+        c.recording = run.recording.clone();
+        c.sources = run.sources.iter().enumerate().map(|(i, s)| Source { name: run.same_radio(i, &self.sources).map_or_else(|| s.name.clone(), |j| self.sources[j].name.clone()), ..s.clone() }).collect();
+        // (A system by its number; one not numbered yet by its short name.)
+        let same = |a: SystemId, b: SystemId, an: &str, bn: &str| if a.0 != 0 { a == b } else { an == bn };
+        c.systems = run
+            .systems
+            .iter()
+            .map(|r| {
+                let mut s = r.clone();
+                if let Some(now) = self.systems.iter().find(|x| same(r.id, x.id, &r.short_name, &x.short_name)) {
+                    (s.plugins, s.plugin_delays, s.share, s.directory, s.fcc) = (now.plugins.clone(), now.plugin_delays.clone(), now.share, now.directory.clone(), now.fcc.clone());
+                    for site in &mut s.sites {
+                        if let Some(n) = now.sites.iter().find(|x| if site.id.0 != 0 { x.id == site.id } else { x.name == site.name }) {
+                            site.directory_id = n.directory_id.clone();
+                        }
+                    }
+                }
+                s
+            })
+            .collect();
+        c.conventional = run
+            .conventional
+            .iter()
+            .map(|r| {
+                let mut v = r.clone();
+                if let Some(now) = self.conventional.iter().find(|x| same(r.id, x.id, &r.short_name, &x.short_name)) {
+                    (v.plugins, v.plugin_delays, v.fcc, v.channel_file_status) = (now.plugins.clone(), now.plugin_delays.clone(), now.fcc.clone(), now.channel_file_status.clone());
+                }
+                v
+            })
+            .collect();
+        c
     }
 
     /// The radios found (`found`), as source `i` (None: a new one, or a radio to scan with) may be
@@ -4752,6 +4801,51 @@ mod tests {
         assert!(edit(&|c| if let SourceKind::Rtlsdr { gain_db, .. } = &mut c.sources[0].kind { *gain_db = 20.0 }));
     }
 
+    /// Undo puts back what waits for the next Start, as the run has it, and keeps every
+    /// edit that applies while recording, made before or after it.
+    #[test]
+    fn undo_puts_back_only_what_waits_for_a_restart() {
+        let mut run: Config = serde_json::from_value(serde_json::json!({
+            "sources": [{ "type": "rtlsdr", "serial": "200", "centerHz": 851000000, "rateHz": 2400000, "gainDb": 30 }],
+            "systems": [{ "shortName": "dcfd", "sites": [{ "name": "north", "controlChannelsHz": [851012500] }] }],
+            "conventional": [{ "shortName": "town", "channels": [{ "freqHz": 851500000, "mode": "fm" }] }]
+        }))
+        .unwrap();
+        run.assign_system_ids();
+        let mut now = run.clone();
+        // Waits for the next Start: a retune, a control channel, a system added, a recording setting.
+        now.sources[0].center_hz = 852e6;
+        now.systems[0].sites[0].control_channels_hz.push(851_212_500.0);
+        now.systems.push(serde_json::from_value(serde_json::json!({ "shortName": "added", "sites": [] })).unwrap());
+        now.conventional[0].channels[0].freq_hz = 851_600_000.0;
+        now.recording.min_call_s = 9.0;
+        // Applies while recording.
+        now.sources[0].name = "Whip".into();
+        now.systems[0].share = true;
+        now.systems[0].sites[0].directory_id = "site_n".into();
+        now.systems[0].plugins.insert("openmhz".into(), serde_json::json!({ "key": "k" }));
+        now.conventional[0].plugins.insert("rdio".into(), serde_json::json!({}));
+        now.server.port = 9090;
+        assert!(now.needs_restart(&run));
+        let undone = now.undo_restart(&run);
+        assert!(!undone.needs_restart(&run), "no restart needed");
+        assert_eq!(undone.sources[0].center_hz, 851e6);
+        assert_eq!(undone.systems.len(), 1, "the system added since is taken out");
+        assert_eq!(undone.systems[0].sites[0].control_channels_hz, [851_012_500.0]);
+        assert_eq!(undone.conventional[0].channels[0].freq_hz, 851_500_000.0);
+        assert_eq!(undone.recording.min_call_s, run.recording.min_call_s);
+        assert_eq!(undone.sources[0].name, "Whip");
+        assert!(undone.systems[0].share);
+        assert_eq!(undone.systems[0].sites[0].directory_id, "site_n");
+        assert_eq!(undone.systems[0].plugins, now.systems[0].plugins);
+        assert_eq!(undone.conventional[0].plugins, now.conventional[0].plugins);
+        assert_eq!(undone.server.port, 9090, "the rest of the config as edited");
+        // A system taken out since comes back, with its own settings.
+        let mut gone = run.clone();
+        gone.systems.clear();
+        assert_eq!(gone.undo_restart(&run).systems, run.systems);
+    }
+
     /// Keys are read for the systems that record: not for a conventional
     /// system with no channel on, whatever key source it names.
     #[test]
@@ -5227,6 +5321,7 @@ mod tests {
         // The URLs' host: the host name when set, else localhost for any or the loopback address.
         let mut s = Server::default();
         assert_eq!((s.url_host("127.0.0.1"), s.url_host("0.0.0.0"), s.url_host("::1"), s.url_host("192.168.1.5"), s.url_host("fd00::5")), ("localhost".into(), "localhost".into(), "localhost".into(), "192.168.1.5".into(), "[fd00::5]".into()));
+        assert_eq!((s.url_host("[::]"), s.url_host(" :: "), s.url_host("[fd00::5]")), ("localhost".into(), "localhost".into(), "[fd00::5]".into()));
         assert!(!serde_json::to_string(&s).unwrap().contains("hostname"), "none: no hostname key");
         s.hostname = " Radio.tail1234.ts.net. ".into();
         assert_eq!(s.url_host("0.0.0.0"), "radio.tail1234.ts.net");

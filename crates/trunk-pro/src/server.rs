@@ -279,13 +279,14 @@ async fn admitted(ctx: &Arc<Ctx>, loopback: bool, door: Door, mut req: Request, 
         let header = |name| req.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         (header(header::HOST), header(header::ORIGIN))
     };
-    let (allowed, auth, hostname) = {
+    let (allowed, auth, mut names) = {
         let cfg = ctx.config.lock().unwrap();
-        (cfg.server.allowed_origins.clone(), cfg.server.auth.clone(), cfg.server.host())
+        (cfg.server.allowed_origins.clone(), cfg.server.auth.clone(), cfg.server.host().into_iter().collect::<Vec<_>>())
     };
-    // (Bound to localhost, `server.hostname` is a name it answers to as well: a proxy in front, `tailscale serve`.)
-    let named = hostname.is_some_and(|n| host.as_deref().is_some_and(|h| host_name(h) == n));
-    match admit(loopback && !named, host.as_deref(), origin.as_deref(), &allowed) {
+    // Names it answers to as well: `server.hostname` (a proxy in front), and the ones its routes
+    // were found to reach it by (the tailnet's, `tailscale serve`'s, a tunnel's).
+    names.extend(ctx.reach_names.lock().unwrap().iter().cloned());
+    match admit_as(loopback, &names, host.as_deref(), origin.as_deref(), &allowed) {
         Ok(cors) => {
             // Cookies don't keep to a port: without this, a listen interface's page on :8081 (or
             // any page `allowedOrigins: "*"` lets in) could use a signed-in browser's cookie on
@@ -419,7 +420,7 @@ fn passkey_request(ctx: &Ctx, caller: &Caller, headers: &HeaderMap) -> Result<pa
         return Err((StatusCode::FORBIDDEN, format!("Passkeys are on the recorder's own page{at}\n")).into_response());
     }
     let h = |n| headers.get(n).and_then(|v| v.to_str().ok());
-    if admit(false, h(header::HOST), h(header::ORIGIN), &[]).is_err() {
+    if !own_page(h(header::HOST), h(header::ORIGIN)) {
         return Err((StatusCode::FORBIDDEN, "Passkeys: from this recorder's own pages only.\n").into_response());
     }
     passkey_rp(ctx, headers).ok_or_else(|| (StatusCode::BAD_REQUEST, "Passkeys work on localhost, or on the host name in server.hostname over HTTPS.\n").into_response())
@@ -605,7 +606,7 @@ async fn app_ask(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Calle
 /// passkeys are).
 async fn app_approve(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, headers: HeaderMap, body: String) -> Response {
     let h = |n| headers.get(n).and_then(|v| v.to_str().ok());
-    if admit(false, h(header::HOST), h(header::ORIGIN), &[]).is_err() {
+    if !own_page(h(header::HOST), h(header::ORIGIN)) {
         return (StatusCode::FORBIDDEN, "Apps are signed in on the recorder's own page.\n").into_response();
     }
     let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
@@ -873,15 +874,30 @@ async fn signed_in(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     axum::Json(answer).into_response()
 }
 
-/// [`guard`]'s verdict: Ok(whether the answer needs CORS headers) or Err(why not).
+/// [`admit_as`], answering to no names of its own.
+#[cfg(test)]
 fn admit(loopback: bool, host: Option<&str>, origin: Option<&str>, allowed: &[String]) -> Result<bool, String> {
+    admit_as(loopback, &[], host, origin, allowed)
+}
+
+/// [`guard`]'s verdict: Ok(whether the answer needs CORS headers) or Err(why not).
+///
+/// The `Host` a request names is checked as DNS rebinding needs: another site points its own name
+/// at this machine, its page then "same origin". Bound to localhost, only localhost names are
+/// answered; bound to every address, this machine's addresses and names no other site can have
+/// ([`is_local_name`]). Either way, `names` (`server.hostname`, the names its routes were found
+/// to reach it by) and the host of an `allowedOrigins` entry too.
+fn admit_as(loopback: bool, names: &[String], host: Option<&str>, origin: Option<&str>, allowed: &[String]) -> Result<bool, String> {
     let norm = |o: &str| o.trim().trim_end_matches('/').to_ascii_lowercase();
     let allowed: Vec<String> = allowed.iter().map(|o| norm(o)).collect();
     if let Some(host) = host {
         let name = host_name(host);
-        let named = allowed.iter().any(|o| o.split_once("://").is_some_and(|(_, a)| host_name(a) == name));
+        let named = names.iter().any(|n| n.eq_ignore_ascii_case(&name)) || allowed.iter().any(|o| o.split_once("://").is_some_and(|(_, a)| host_name(a) == name));
         if loopback && !is_loopback_name(&name) && !named {
             return Err(format!("a request for {host}: this server only answers to localhost (add the page's origin to server.allowedOrigins in the config to allow it)."));
+        }
+        if !loopback && !is_local_name(&name) && !named {
+            return Err(format!("a request for {host}: not a name of this machine's network (set server.hostname to it, or add the page's origin to server.allowedOrigins, to answer to it)."));
         }
     }
     let Some(origin) = origin else { return Ok(false) };
@@ -908,6 +924,23 @@ pub(crate) fn host_name(host: &str) -> String {
 
 pub(crate) fn is_loopback_name(name: &str) -> bool {
     name == "localhost" || name.ends_with(".localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// A name no other site can point at this machine: an address, a localhost name, a name with no
+/// dot (the local network's), one in a domain kept for local networks (.local: mDNS; .home.arpa;
+/// .internal; and the common .lan and .localdomain, never delegated), or a tailnet's (.ts.net:
+/// Tailscale answers for it, with its own addresses only).
+pub(crate) fn is_local_name(name: &str) -> bool {
+    const LOCAL: &[&str] = &[".local", ".home.arpa", ".internal", ".lan", ".localdomain", ".ts.net"];
+    name.parse::<std::net::IpAddr>().is_ok() || is_loopback_name(name) || !name.contains('.') || LOCAL.iter().any(|d| name.ends_with(d))
+}
+
+/// A request from a page of this origin, or from no page (a program): [`admit`]'s origin check
+/// alone, with nothing allowed. The request has been admitted (its `Host` checked) by the guard.
+fn own_page(host: Option<&str>, origin: Option<&str>) -> bool {
+    let Some(origin) = origin else { return true };
+    let o = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    host.is_some_and(|h| o.split_once("://").is_some_and(|(_, a)| a.eq_ignore_ascii_case(h)))
 }
 
 /// The built-in interface's file `path` (its index.html for anything else:
@@ -1833,6 +1866,13 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             }
             failed(r)
         }
+        Command::UndoRestart => {
+            // (The run's config taken first: `run` is never held while another lock is.)
+            let Some(run) = ctx.run.lock().unwrap().clone() else { return Some(ToClient::error("Not recording: nothing waits for a restart.")) };
+            let ctx2 = ctx.clone();
+            let saved = tokio::task::spawn_blocking(move || edit_config(&ctx2, |c| *c = c.undo_restart(&run))).await.unwrap_or_else(|e| Err(e.to_string()));
+            saved.err().map(ToClient::error)
+        }
         Command::Start => {
             let ctx2 = ctx.clone();
             tokio::task::spawn_blocking(move || ctx2.begin_recording()).await.ok().and_then(Result::err).map(ToClient::error)
@@ -2065,7 +2105,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
 
 #[cfg(test)]
 mod tests {
-    use super::{admit, folder_file, Listen};
+    use super::{admit, admit_as, folder_file, own_page, Listen};
     use crate::toolkit::percent_decode;
     use axum::http::{header, StatusCode, Uri};
     use std::path::Path;
@@ -2172,6 +2212,38 @@ mod tests {
             Some(ToClient::ConfigSaved { version: 2, error: Some(_) }) => {}
             r => panic!("not refused: {:?}", r.map(|m| m.to_value())),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Undo, while recording: what waits for the next Start goes back as the run started with
+    /// it, saved and told like any edit, and no restart is needed; a live edit stays. Not
+    /// recording: nothing to undo.
+    #[tokio::test]
+    async fn undo_restart_puts_back_what_waits_for_the_next_start() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        assert!(matches!(command(&ctx, Command::UndoRestart, &mut listen, &mut subs).await, Some(ToClient::Error { .. })), "not recording");
+        *ctx.run.lock().unwrap() = Some(ctx.config.lock().unwrap().clone());
+        let was = ctx.config.lock().unwrap().recording.min_call_s;
+        super::edit_config(&ctx, |c| {
+            c.recording.min_call_s = was + 3.0;
+            c.conventional[0].plugins.insert("rdio".into(), serde_json::json!({ "key": "k" }));
+        })
+        .unwrap();
+        assert!(ctx.phase.lock().unwrap().restart_needed);
+        let version = ctx.config_version.load(Ordering::SeqCst);
+        assert!(command(&ctx, Command::UndoRestart, &mut listen, &mut subs).await.is_none());
+        let c = ctx.config.lock().unwrap().clone();
+        assert_eq!(c.recording.min_call_s, was, "put back");
+        assert!(c.conventional[0].plugins.contains_key("rdio"), "the plugin's settings stay");
+        assert!(!ctx.phase.lock().unwrap().restart_needed, "no restart needed");
+        assert_eq!(ctx.config_version.load(Ordering::SeqCst), version + 1, "told as an edit");
+        assert_eq!(trunk_app::Config::from_json(&std::fs::read_to_string(&ctx.config_path).unwrap()).unwrap().recording.min_call_s, was, "saved");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3283,6 +3355,7 @@ mod tests {
             (r#"{"type":"setUnitNames","system":"x","unitNames":[]}"#, C),
             (r#"{"type":"setUnitName","system":"x","unit":1,"name":"a"}"#, C),
             (r#"{"type":"setTalkgroup","system":"x","talkgroup":1,"edit":{}}"#, C),
+            (r#"{"type":"undoRestart"}"#, C),
             (r#"{"type":"start"}"#, C),
             (r#"{"type":"stop"}"#, C),
             (r#"{"type":"devices"}"#, C),
@@ -3691,6 +3764,68 @@ mod tests {
         // DNS rebinding: evil.example resolved to 127.0.0.1, so the page is "same origin".
         assert!(admit(true, Some("evil.example:8080"), Some("http://evil.example:8080"), &[]).is_err());
         assert!(admit(true, Some("evil.example:8080"), None, &[]).is_err());
+    }
+
+    /// Bound to every address (the Docker image binds 0.0.0.0): DNS rebinding points another site's
+    /// name at this machine's address, the page then "same origin". The machine's own names and
+    /// addresses are still answered: an address, a name of the local network's, one listed.
+    #[test]
+    fn off_loopback_another_sites_name_is_refused() {
+        assert!(admit(false, Some("evil.test:8080"), Some("http://evil.test:8080"), &[]).is_err());
+        assert!(admit(false, Some("evil.test:8080"), None, &[]).is_err());
+        assert!(admit(false, Some("rebind.example.com"), Some("http://rebind.example.com"), &[]).is_err());
+        assert_eq!(admit(false, Some("192.168.1.20:8080"), Some("http://192.168.1.20:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("[fd00::20]:8080"), Some("http://[fd00::20]:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("localhost:8080"), Some("http://localhost:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radiobox.local:8080"), Some("http://radiobox.local:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radiobox:8080"), Some("http://radiobox:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radio.home.arpa:8080"), Some("http://radio.home.arpa:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radiobox.tail1234.ts.net:8080"), Some("http://radiobox.tail1234.ts.net:8080"), &[]), Ok(false));
+        let listed = vec!["https://radio.example.com".to_string()];
+        assert_eq!(admit(false, Some("radio.example.com"), Some("https://radio.example.com"), &listed), Ok(false));
+    }
+
+    /// `server.hostname` is answered bound either way (a proxy in front, `tailscale serve`); passkeys
+    /// and app sign-in still ask only that the page be this origin's, as before.
+    #[test]
+    fn its_hostname_is_answered_and_its_own_pages_are_its_own() {
+        let named = &["radio.example.com".to_string()];
+        assert_eq!(admit_as(false, named, Some("radio.example.com"), Some("https://radio.example.com"), &[]), Ok(false));
+        assert_eq!(admit_as(true, named, Some("radio.example.com:443"), Some("https://radio.example.com:443"), &[]), Ok(false));
+        assert!(admit_as(false, named, Some("evil.test"), None, &[]).is_err());
+        assert!(own_page(Some("radio.example.com"), Some("https://radio.example.com/")));
+        assert!(own_page(Some("192.168.1.20:8080"), None));
+        assert!(!own_page(Some("localhost:8080"), Some("https://evil.example")));
+        assert!(!own_page(None, Some("http://localhost:8080")));
+    }
+
+    /// Every route Setup → Access shows is answered: the Host check takes the names `reach` found
+    /// (the tailnet's, Tailscale Serve's, a tunnel's) and `server.hostname`, bound either way.
+    #[test]
+    fn every_route_shown_is_answered() {
+        use crate::reach::{reach, Found};
+        let found = Found {
+            tailnet_name: Some("radiobox.tail1234.ts.net".into()),
+            served: vec![("https://radiobox.tail1234.ts.net".into(), false)],
+            tunnels: vec!["https://radio.example.com".into()],
+        };
+        let addrs: Vec<(String, std::net::IpAddr)> = [("en0", "192.168.1.100"), ("en1", "fd00::7"), ("utun4", "100.103.2.79")].iter().map(|(i, a)| (i.to_string(), a.parse().unwrap())).collect();
+        for hostname in ["", "radio.myhouse.net:9443"] {
+            let server = trunk_app::config::Server { port: 8080, hostname: hostname.into(), ..Default::default() };
+            let names: Vec<String> = server.host().into_iter().chain(found.names()).collect();
+            for bind in ["0.0.0.0", "::", "127.0.0.1"] {
+                let bind: std::net::IpAddr = bind.parse().unwrap();
+                let r = reach(&server, bind, 8080, false, &addrs, &found, false);
+                assert!(r.routes.len() >= 3, "{bind}: {:?}", r.routes);
+                for route in &r.routes {
+                    let origin = route.url.trim_end_matches('/');
+                    let host = origin.split_once("://").unwrap().1;
+                    assert_eq!(admit_as(bind.is_loopback(), &names, Some(host), Some(origin), &[]), Ok(false), "{bind}, {:?} {}", route.via, route.url);
+                }
+            }
+        }
+        // (The names found are this computer's: not just any.)
+        assert!(admit_as(true, &found.names(), Some("evil.test"), None, &[]).is_err());
     }
 
     #[test]
