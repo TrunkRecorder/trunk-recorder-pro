@@ -606,11 +606,8 @@ pub struct Unsaved {
 /// rules allow left out, its loudness and level set, Trunk Recorder's call
 /// JSON written. `Err` when it isn't kept (silent, encrypted, or shorter
 /// than its system's minimum).
-pub fn save_call(mut h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
+pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let rules = &cx.rules;
-    // Short transmissions and encrypted ones left out (an encrypted one's
-    // "audio" is a few frames vocoded before the cipher was known: noise).
-    h.trim(rules.min_transmission_s);
     let freq_error_hz = h.rec.freq_error_hz();
     let Held { call, rec, on, .. } = h;
     let Recorded { mut audio, frames, inband, reception, steady, .. } = rec;

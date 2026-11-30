@@ -2288,19 +2288,13 @@ impl Core {
                 ConvOut::End { call, rec, on, tune_ref } => {
                     self.conv.copy_end(&call, FrameCount::of(&rec.frames.errors));
                     // (A call not recorded — an ignored talkgroup, say — took in no audio: nothing to save, nothing to score.)
-                    if call.recording {
+                    let held = call.recording.then(|| {
                         if tune_ref {
                             self.radio.score_call(on.source, &call, rec.freq_error_hz());
                         }
-                        if let Err(u) = self.write_call(Held::new(call.clone(), rec, on), None, None, None, &[]) {
-                            self.not_saved(*u);
-                        }
-                    }
-                    // (Its own copy's saved above: what it lets be saved now is other calls'.)
-                    let (ready, told) = self.multisite.conclude(&call, None, |_| false);
-                    for saving in ready {
-                        self.save_copies(saving);
-                    }
+                        Held::ended(call.clone(), rec, on, self.min_transmission_s(call.system))
+                    });
+                    let told = self.save(&call, held);
                     self.events.push(Event::CopyEnd(call));
                     self.events.extend(told);
                 }
@@ -2608,10 +2602,9 @@ impl Core {
                 call.encrypted = true;
                 call.decrypted = true;
             }
-            let mut h = Held::new(call, r.rec, r.on);
-            // Now, so copies of a multi-site call are ranked by the audio they'd be saved with.
-            h.trim(self.systems.get(h.call.system as usize).map_or(0.0, |s| s.cfg.save.min_transmission_s));
-            h
+            // (Trimmed now, so copies of a multi-site call are ranked by the audio they'd be saved with.)
+            let min_tx_s = self.min_transmission_s(call.system);
+            Held::ended(call, r.rec, r.on, min_tx_s)
         });
         // Its site's copies: every one, saved or not, with all it decoded.
         if let Some(t) = call.site.and_then(|s| self.trunks.get_mut(s as usize)) {
@@ -2620,6 +2613,13 @@ impl Core {
         // (As it is saved: decrypted, though its record learned so only after it had gone.)
         let decrypted = held.as_ref().map_or(call, |h| &h.call).decrypted_voice(false);
         self.tone_patterns(call, rest, decrypted, call.last_audio_s);
+        self.save(call, held)
+    }
+
+    /// Copy `call` ended, trunked or conventional (`held`: its recording, None when it wasn't recorded): saved
+    /// with its call's other copies once the last has ended ([`MultiSite::conclude`]), and any other call's that
+    /// may be saved now. What that tells.
+    fn save(&mut self, call: &Call, held: Option<Held>) -> Option<Event> {
         let (trunks, systems) = (&self.trunks, &self.systems);
         let prefers = |c: &Call| {
             let system_site = systems.get(c.system as usize).map_or("", |s| s.cfg.preferred_site.as_str());
@@ -2630,6 +2630,11 @@ impl Core {
             self.save_copies(saving);
         }
         told
+    }
+
+    /// System `system`'s shortest transmission kept, s (its save rules').
+    fn min_transmission_s(&self, system: u16) -> f64 {
+        self.systems.get(system as usize).map_or(0.0, |s| s.cfg.save.min_transmission_s)
     }
 
     /// A call's copies: best first, each saved unless one saved holds it (Kept::holds), of this call or another
