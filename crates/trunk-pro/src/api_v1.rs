@@ -2,8 +2,9 @@
 //! `/api/v1/storage`, for interfaces and tools on other machines (and
 //! `/api/v1/export/{table}`, Setup → Data's CSV files: `crate::data`). They answer
 //! as `callsQuery` does ([`runtime::calls`]: the store, the latest calls
-//! included). Every door that serves the API serves these, with the access
-//! the WebSocket there has ([`Caller::access`]).
+//! included). `GET /api/v1/problems` is what's wrong now, the list the
+//! dashboard shows ([`trunk_app::problems`]). Every door that serves the API
+//! serves these, with the access the WebSocket there has ([`Caller::access`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,6 +29,7 @@ pub fn router() -> Router<Arc<Ctx>> {
             .route("/calls", get(calls))
             .route("/calls/{*path}", get(call))
             .route("/storage", get(storage))
+            .route("/problems", get(problems))
             .route("/export/{table}", get(crate::data::export)),
     )
 }
@@ -170,6 +172,19 @@ async fn storage(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Calle
         }
         Err(r) => r.into_response(),
     }
+}
+
+/// What's wrong now: the recording's problems and the computer's, the store's and the plugins'
+/// (not to listen access: the plugins are control access's), as the dashboard has them.
+async fn problems(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>) -> Response {
+    if let Some(r) = hidden(&ctx, &caller) {
+        return r;
+    }
+    let mut all: Vec<serde_json::Value> = ctx.problems.lock().unwrap().all().iter().filter_map(|p| serde_json::to_value(p).ok()).collect();
+    if caller.access(&ctx) != Some(ApiAccess::Control) {
+        crate::access::view::listen_problems(&mut all);
+    }
+    Json(json!({ "problems": all })).into_response()
 }
 
 #[cfg(test)]
@@ -335,6 +350,30 @@ mod tests {
             let (code, body) = get_as(&ctx, door.clone(), p).await;
             assert_eq!((code, body.as_str()), (404, ""), "{p}");
         }
+    }
+
+    /// What's wrong now, the dashboard's list: the recording's and the computer's; the plugins' to control access alone.
+    #[tokio::test]
+    async fn problems_are_the_dashboards_list() {
+        use trunk_app::config::{ApiAccess, Interface};
+        use trunk_app::problems::{About, Level, Problem, What};
+        let dir = TestDir::new("api-v1-problems");
+        let ctx = runtime::test_ctx(&dir.join("api-v1-problems-cap"));
+        let (code, body) = get(&ctx, "/api/v1/problems").await;
+        assert_eq!((code, json_of(&body)), (200, json!({ "problems": [] })));
+        let at = |about, level, what| Problem { about, level, what, since: 1.0 };
+        *ctx.problems.lock().unwrap() = runtime::Judged {
+            session: vec![at(About::Source(crate::config::SourceId(1)), Level::Warning, What::Clipping { pct: 2.5 })],
+            host: vec![at(About::Plugin("openmhz".into()), Level::Error, What::ServiceDown { name: "OpenMHz".into(), error: String::new() }), at(About::Store, Level::Warning, What::BackupFailed { error: "no room".into() })],
+        };
+        let v = json_of(&get(&ctx, "/api/v1/problems").await.1);
+        assert_eq!(v["problems"].as_array().map(Vec::len), Some(3));
+        assert_eq!(v["problems"][0], json!({ "about": { "of": "source", "id": 1 }, "level": "warning", "what": { "kind": "clipping", "pct": 2.5 }, "since": 1.0 }));
+        let (_tx, stop) = tokio::sync::watch::channel(false);
+        ctx.config.lock().unwrap().server.interfaces.insert("wall".into(), Interface { port: 8081, enabled: true, access: ApiAccess::Listen, ..Default::default() });
+        let listen = json_of(&get_as(&ctx, Door::Interface { id: "wall".into(), stop }, "/api/v1/problems").await.1);
+        let kinds: Vec<&str> = listen["problems"].as_array().unwrap().iter().filter_map(|p| p["what"]["kind"].as_str()).collect();
+        assert_eq!(kinds, ["clipping", "backupFailed"], "listen access: not the plugins'");
     }
 
     /// With the store off: the calls are the recent calls, as callsQuery

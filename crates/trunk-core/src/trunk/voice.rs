@@ -452,6 +452,45 @@ pub struct VoiceSpec {
     pub taps: TapSet,
 }
 
+/// What a system's voice channels are decoded with, whichever channel it is: trunked or conventional.
+#[derive(Clone, Debug, Default)]
+pub struct Decoding {
+    pub vocoder: mbe::Profile,
+    /// The P25 receivers to run.
+    pub bank: BankConfig,
+    /// Analog: bandwidth, de-emphasis, AM level, squelch timing.
+    pub analog: AnalogTuning,
+    /// The system's keys.
+    pub keys: Option<Arc<Keyring>>,
+    /// Its signal taps.
+    pub taps: TapSet,
+}
+
+impl VoiceSpec {
+    /// A channel of `kind` on `freq_hz` at `rate`, its first sample at air time `t0`, decoded with `d`; analog, its
+    /// squelch opening at `squelch`. Nothing more of the air than its voice: a conventional channel asks for its
+    /// sub-audible tones too (a trunked FM channel's connect tone would read as one), the audio of a stream, the
+    /// bands its squelch doesn't listen to.
+    pub fn for_channel(kind: VoiceKind, rate: f64, t0: f64, freq_hz: f64, squelch: f32, d: &Decoding) -> VoiceSpec {
+        VoiceSpec {
+            kind,
+            rate,
+            t0,
+            // (As Trunk Recorder does.)
+            seed: freq_hz as u32,
+            vocoder: d.vocoder,
+            bank: d.bank,
+            squelch,
+            subaudible: false,
+            analog: d.analog,
+            audio: false,
+            ignore_hz: Vec::new(),
+            keys: d.keys.clone(),
+            taps: d.taps,
+        }
+    }
+}
+
 /// One voice channel's decoding: channel IQ in, outputs for the calls on
 /// its slots out.
 pub trait VoiceDecoder: Send {
@@ -549,7 +588,7 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             carrier: false,
             ending: Ending::new(spec.rate),
         }),
-        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.vocoder).tapped(spec.taps), t0: spec.t0, air: None }),
+        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.vocoder).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate) }),
         VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz).tapped(spec.taps.has(Tap::AmEnvelope).then_some(DISCRIMINATOR_RATE))), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate) }),
         VoiceKind::Auto => Auto::new(spec),
     }
@@ -958,6 +997,8 @@ struct ProVoice {
     t0: f64,
     /// The air with voice in the last push.
     air: Option<(f64, f64)>,
+    /// It sends no terminator: a transmission is over when its frames stop, as analog voice's is.
+    ending: Ending,
 }
 
 impl VoiceDecoder for ProVoice {
@@ -973,6 +1014,9 @@ impl VoiceDecoder for ProVoice {
                 self.air = Some((self.air.map_or(o.t, |a| a.0), o.t + 0.02));
             }
             out.push(VoiceOut { slot: 0, out: o.out });
+        }
+        if self.ending.after(iq.len(), self.air.is_some()) {
+            out.push(VoiceOut { slot: 0, out: TrackerOut::Ended });
         }
     }
     fn air(&self, slot: u8) -> AirInfo {
@@ -1008,9 +1052,10 @@ struct Analog {
     ending: Ending,
 }
 
-/// Analog voice has no terminator: a transmission is over once the squelch
-/// has been shut for [`super::record::TRANSMISSION_GAP_S`] after its audio,
-/// the gap that tells one transmission from the next ([`TrackerOut::Ended`]).
+/// Analog voice and ProVoice have no terminator: a transmission is over once
+/// no audio has come for [`super::record::TRANSMISSION_GAP_S`] after its audio
+/// (the squelch shut, the frames stopped), the gap that tells one transmission
+/// from the next ([`TrackerOut::Ended`]).
 struct Ending {
     /// Samples at the channel's rate since the squelch shut, and the gap's.
     shut: usize,

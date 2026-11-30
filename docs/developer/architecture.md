@@ -130,7 +130,9 @@ Stages in order. Thread in brackets.
 1. **SDR driver** [`source-N`]. Each driver is a `Radio` (`sdr.rs`: `BACKOFF`, `retune_to`,
    `stream_once`), run by one loop, `sdr::run_with`, that reopens it after an error (RTL-SDR and
    HackRF 2 s, the others 3 s). `runtime::spawn_source` starts a source this way for recording, the survey and
-   profiling. Produces a block of IQ:
+   profiling. A driver's read loop is `sdr::pump` (until stop it applies the controls, a retune or gain change or
+   a release, then reads once; no samples for `Silence::BLOCKS`, `LINK` or `SLOW` is an error and a reopen), the
+   timestamps' count of samples lost `sdr::Stamps`. Produces a block of IQ:
    - RTL-SDR (`radio/rtl.rs`, pure-Rust `rtlsdr-nusb`, our fork in `crates/rtlsdr-nusb` with
      settable transfers, `RxBuffers`): by default 16 KiB USB transfers (8,192 IQ samples, about
      3.4 ms at 2.4 MSPS), 128 in flight (2 MiB); `bufLen` / `buffers` per source
@@ -804,9 +806,9 @@ example to follow):
    `modulation`, `status`, `quality`; the rest have defaults), or, for a
    protocol that watches every carrier of its site, a `WatchedSite`
    implementation (DMR, NXDN and EDACS do). It sets the `CarrierPlan` and the
-   identity fields its site lock can use. If the dashboard shows more of
-   it, a `ProtocolStatus` variant, its JSON in the `decodeDetail` sites
-   (`session::decode_sites`), and its type in `protocol.ts`.
+   identity fields its site lock can use (and its kind's, `identity::site_fields`). If
+   the dashboard shows more of a watched site, a `ProtocolStatus` variant and its arm
+   in `session::WatchedDetail::of`: one shape for every protocol, which one panel draws.
 3. **Wiring it in:** a `Protocol` variant, and its line in `control::build`.
 4. **Its voice:** if the voice is new, a `Voice` variant (`calls.rs`, which
    its parser sets on a grant's `Message.voice`), a `VoiceKind` (its arm in
@@ -1414,7 +1416,7 @@ Conventional channels report with these same events.
 `identity`, `good`, `bad`, `modulation`, `active_calls`, `recording`, `calls_concluded`,
 `mismatch`, `adjacent: Vec<AdjacentSite { sys_id, rfss, site, freq_hz }>`, `patches`,
 `protocol: ProtocolStatus`. The session's `status` message groups them by system, with a summary
-of each site; `adjacent`, the DMR and NXDN detail and `patches` go out in `decodeDetail`.
+of each site; `adjacent`, a watched site's detail (`WatchedDetail`) and `patches` go out in `decodeDetail`.
 
 **`ChannelSnapshot`**: `system`, `site: Option<u16>`, `freq_hz`, `source`, `kind: ChannelKind`
 (`Control` | `Carrier` | `Voice` | `Conventional`), `power_db`, `noise_db`, `offset_hz`,
@@ -1494,6 +1496,16 @@ it learns. The command-line flags that override it for one run are in
   sends the whole config with the version it was edited from; one edited from an older version
   is refused (`configSaved` with an `error`), so another browser's change is never saved over.
   Saved through `files::write_atomic` (temporary file, `sync_all`, rename).
+- One way in (`server.rs`): a config changes while running only through `commit_config` (a browser's
+  `setConfig`, and `edit_config` for the recorder's own: a plugin or interface added, a call sign
+  heard, a gain tuned). It makes the new config of the current one, runs `accept` (the same at
+  startup: new systems numbered above those the call store keeps, channel files re-read, interface
+  ports, relabelled sources followed, then what's wrong with it: recording rules, signing in, HTTPS
+  files, system names; at startup said, afterwards a refusal of a change that brings one the config
+  hadn't), saves, tells every browser and applies it (`apply_config`). A save that fails doesn't stop
+  it: the new config runs, and the failure is told (`configSaved.error` to the sender of a
+  `setConfig`, a `save` error to every browser for the recorder's own edit). What applies without a
+  restart is `Config::live_parts` (`needs_restart` and `undoRestart` are both it).
 - A system's talkgroups (trunked or conventional) are not in it: they are rows in the store
   (`NameLists`, by `SystemId`), replaced by `setTalkgroups` and taken by a recording at once
   (`EngineCmd::Talkgroups`). A `<shortName>.talkgroups.csv` beside it is only imported once
@@ -1554,7 +1566,7 @@ by it. There is no limit on conventional systems.
 **Edits while recording.** The recorder keeps the config a run started with (`Ctx.run`; the
 browser build's worker keeps its own), and what its radios have taken since. An edit is held
 against it, not against the edit before: `Ctx::live_sources` finds each source's radio in the run
-by its label (`Config::same_radio`), wherever Setup has moved it, sets a gain the radio takes live
+by its id (`Config::source_at`), wherever Setup has moved it, sets a gain the radio takes live
 (`live_gain`), and the run then has it. `Config::needs_restart` compares what a run reads only
 when it starts — the sources as their radios take them (without a `name`), the systems and
 conventional systems without what applies live (plugins and delays, sharing and its link, FCC
@@ -1608,9 +1620,20 @@ everything reached, a spare radio goes alongside the others, on the side with mo
 channels. Each centre is then centred on what it reaches and stepped to either side in widening
 12.5 kHz steps until no channel is within 25 kHz of DC (`off_dc`).
 
+**What a source is.** A source is told from another by its `id` (`SourceId`, kept by `Config::next_source_id`
+as a site's is; its label and title only say what it is called), and what a kind of source is — its key and
+label, which field names its radio, its rates, the one steady rate, its server's port, whether it is a radio
+(has a gain, a crystal, a radio to release), built in or loaded, and what SoapySDR calls it — is one table,
+`SourceKind::info()` (`SourceInfo` in `trunk-app`'s config), written into `web/src/sourceKinds.gen.ts`
+(`TRP_WRITE=1 cargo test -p trunk-app the_webs_source_kinds_are_these`). The web adds only its copy (a
+new source, hints, how to install a library). Adding a kind starts with its `SourceInfo` entry and arm in
+`SourceKind::info`. What gain a source asks of its radio is one answer, `Source::gain()`: a radio is opened
+asked it (`Sink::asked`, said with what its driver set it to), a live change is it (`live_gain`), and a radio
+reopened after an error is asked the last gain it was set to while running.
+
 **Which source receives a frequency.** A system or a conventional channel may be kept on
-particular sources (`receiveOn`, by `Source::label`: the radio, not its place in the list;
-`Config::pins` turns it into the engine's `Pins` by position, none when the radio named is gone,
+particular sources (`receiveOn`, by `Source::id`: the source, not its place in the list or what it opens;
+`Config::pins` turns it into the engine's `Pins` by position, none when the source named is gone,
 which `problem` reports). `Pins::first` is the one choice: the first source allowed that reaches
 the frequency. The engine opens channels by it (`Radio::source_for`, `Conventional::new`), and
 the app asks the same of the centres Start places (`place::receiver`): placement's targets are
@@ -1626,7 +1649,7 @@ and the dashboard says it can probably be removed.
 **Advice** (`place::advise`, `Config::advice`; research/source-advice.md): better centres and rates
 than the sources have, by re-running `place_sources`. A source's `Choices` say whether its set centre
 may move (not a capture file's) and its rates (`rates::offered`: its radio's, else its kind's from
-`rates::of_kind`, the one list the web's `SOURCE_KINDS` reads too). Sources are released to auto
+`SourceInfo::rates`, the one list the web's `SOURCE_KINDS` reads too). Sources are released to auto
 (none, each alone, all) and each one's rates tried in turn; ways are compared by `Score` (needs met,
 weight reached, radios needed, past the dependable rate, total rate, changes), and only a strict
 improvement is advice. `Config::targets_with` weighs it by what's heard (the registry's calls per
@@ -1635,8 +1658,8 @@ frequency, out of band too). Setup's Radios tab and the RF page show it (`web/sr
 
 ### 10.7 What is kept between runs
 
-- `config.json` is written by `setConfig` (the interface always sends the whole config, with the
-  version it edited).
+- `config.json` is written by `commit_config` (the interface's `setConfig` always sends the whole
+  config, with the version it edited).
 - Everything else kept between runs is the store's (`storage.backend` `sqlite` or `postgres`;
   `trunk-pro/src/kept.rs`, `db/`), keyed by each system's id from `config.json`:
   - each system's names (`SystemNames`): talkgroups as rows in `talkgroups` and its own radio
@@ -1887,7 +1910,7 @@ WebAssembly, in both builds (the desktop app's page too). `crates/trunk-web/src/
 exports, over trunk-app's `config.rs`: `configNormalize` (a config as the recorder reads it,
 an older one upgraded, with its `notes`), `configTalkgroups` (the talkgroup files an older
 config held), `configProblem` (`Config::problem`), `configNameProblem`, `configCenters`
-(`resolved_centers`), `configReceivers` (`Config::receivers`), `configSources` (each source's label and `Source::title`),
+(`resolved_centers`), `configReceivers` (`Config::receivers`), `configSources` (each source's label and `Source::title`, for showing), `configFreeSourceId` (the id a source added now is given),
 `placeSources` (`place_sources`), `usableHalfWidth`, `channelsParse` /
 `channelsWrite` (the channel CSV) and `bandplanProblem`. `web/src/rules.ts` loads them before
 the page renders (`loadRules`) and keeps each answer for the store's config until it is replaced
@@ -1945,7 +1968,7 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 | On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
 | Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level), `quit` |
 | Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
-| Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and DMR / NXDN detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
+| Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and watched detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
 | The sender only | `configSaved`, `devices`, `radios`, `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
 | Binary, to listeners | live audio frames |
 

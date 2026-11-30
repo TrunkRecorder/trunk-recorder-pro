@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use trunk_core::trunk::calls::NotRecorded;
 use trunk_core::trunk::{Call, SiteStatus, Talkgroup, Talkgroups};
 
-use crate::config::{FccFrom, System, SystemKind};
+use crate::config::{FccFrom, System};
 
 /// Whether talkgroups' text (alpha tag, description, mode, tag, group,
 /// priority) is shared. Off for now: only what the recorder heard is. (On
@@ -42,7 +42,7 @@ pub const MAX_RETRY_MS: f64 = 6.0 * 3600_000.0;
 
 /// A system can be shared: the directory takes its kind, and its `share` is on.
 pub fn shareable(sys: &System) -> bool {
-    sys.share && matches!(sys.kind, SystemKind::P25 | SystemKind::Smartnet | SystemKind::Dmr | SystemKind::Nxdn)
+    sys.share && sys.kind.info().shareable
 }
 
 /// Whether the system has an FCC call sign (Identify, the air, or typed): for
@@ -309,13 +309,10 @@ pub fn talkgroup_rows<'a>(talkgroups: impl IntoIterator<Item = &'a Talkgroup>) -
 /// share's sites, for linking them to the directory's answer. None: nothing
 /// of it heard yet.
 pub fn observation(recorder: &str, app: &str, sys: &System, sites: &[&SiteStatus], ev: &Evidence, talkgroups: Option<&Talkgroups>) -> Option<(Value, Vec<String>)> {
-    let kind = match sys.kind {
-        SystemKind::P25 => "p25",
-        SystemKind::Smartnet => "smartnet",
-        SystemKind::Dmr => "dmr",
-        SystemKind::Nxdn => "nxdn",
-        _ => return None,
-    };
+    if !sys.kind.info().shareable {
+        return None;
+    }
+    let kind = sys.kind.name();
     // The configured sites that are heard (decoded), in the config's order.
     let mut order: Vec<(&crate::config::Site, &SiteStatus)> = Vec::new();
     for s in sys.active_sites() {
@@ -438,7 +435,7 @@ mod tests {
         assert!(Ledger::new(&c.systems).shares("dcfd"));
         assert!(!Ledger::new(&config(false).systems).shares("dcfd"));
         let mut s = c.systems[0].clone();
-        s.kind = SystemKind::Edacs;
+        s.kind = crate::config::SystemKind::Edacs;
         assert!(!shareable(&s));
     }
 

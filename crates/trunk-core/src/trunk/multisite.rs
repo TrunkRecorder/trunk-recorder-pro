@@ -188,6 +188,14 @@ impl Held {
         Held { call, rec, on, audio, stretches }
     }
 
+    /// [`Held::new`], trimmed to what the saved call will have (`min_tx_s`: its system's shortest transmission
+    /// kept), as it is weighed against other copies and saved: trunked or conventional, once.
+    pub fn ended(call: Call, rec: Recorded, on: super::record::RecordedOn, min_tx_s: f64) -> Held {
+        let mut h = Held::new(call, rec, on);
+        h.trim(min_tx_s);
+        h
+    }
+
     /// When it was heard: its audio's first to last, else (none) its call's
     /// grant to last mention ([`Span::of`]).
     pub fn heard(&self) -> Span {

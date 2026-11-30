@@ -430,6 +430,42 @@ impl Plugins {
         ToClient::Plugins(body(json!({ "plugins": plugins, "encoderFound": found })))
     }
 
+    /// The problems of each plugin that's on ([`trunk_app::problems::plugin`]): it can't be run, or
+    /// while it runs, a service it talks to down, its own word, or too many of its last hour's calls failed.
+    pub fn problems(&self, cfg: &Config) -> Vec<trunk_app::problems::Problem> {
+        use trunk_app::problems::{plugin, PluginFacts};
+        let facts: Vec<(PluginFacts, PathBuf)> = {
+            let rt = self.runtime.lock().unwrap();
+            let on = cfg.plugins.iter().filter(|(_, e)| e.enabled);
+            on.map(|(id, e)| {
+                let mut f = PluginFacts { id: id.clone(), ..Default::default() };
+                if let Some(r) = rt.get(id).filter(|r| r.state != State::Off) {
+                    f.state = match r.state {
+                        State::Warning => Some((Level::Warning, r.message.clone())),
+                        State::Error => Some((Level::Error, r.message.clone())),
+                        _ => None,
+                    };
+                    let down = r.metrics.as_ref().and_then(|m| m.endpoints.iter().find(|x| x.state == trunk_recorder_plugin::EndpointState::Down));
+                    f.down = down.map(|x| (x.name.clone(), x.last_error.clone()));
+                    let [ok, failed] = r.minutes.iter().fold([0u64; 2], |a, (_, b)| [a[0] + b[0] as u64, a[1] + b[3] as u64]);
+                    (f.failed, f.tries) = (failed, ok + failed);
+                }
+                (f, executable(id, e))
+            })
+            .collect()
+        };
+        facts.into_iter().filter_map(|(mut f, exe)| {
+            f.problem = self.manifest(&exe).err();
+            plugin(&f)
+        })
+        .collect()
+    }
+
+    /// Whether a plugin that's on takes an .m4a of each call ([`super::takes_m4a`]).
+    pub fn wants_m4a(&self, cfg: &Config) -> bool {
+        cfg.plugins.iter().filter(|(_, e)| e.enabled).any(|(id, e)| self.manifest(&executable(id, e)).is_ok_and(|m| super::takes_m4a(&m)))
+    }
+
     /// Start the config's enabled plugins for a recording.
     /// `calls`: answers the plugins' `calls.query`; `saves`: saves their `settings.save`;
     /// `products`: takes their `call.product`.

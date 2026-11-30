@@ -9,7 +9,6 @@
 //! the interfaces and to the plugins subscribed to its kind.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -161,7 +160,7 @@ fn keep(ctx: &Ctx, d: &Done, mut p: Product) {
         let file = ctx.folders.recordings.path().join(format!("{}.{SIDECAR}", d.call.path));
         let line = serde_json::to_string(&p).unwrap_or_default() + "\n";
         // (The folder says why when it can't be written, as for the call's own files.)
-        let _ = ctx.folders.recordings.prepare(&file).and_then(|_| trunk_app::files::append(&file)).and_then(|mut f| f.write_all(line.as_bytes()).map_err(|e| trunk_app::files::Problem::of(trunk_app::files::Doing::Write, &file, &e)));
+        let _ = ctx.folders.recordings.append(&file, line.as_bytes());
     }
     p.call = Some(d.call.clone());
     for c in ctx.recent.lock().unwrap().iter_mut().filter(|c| c.record.transmission_id == p.transmission_id) {

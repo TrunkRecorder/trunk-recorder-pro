@@ -421,6 +421,7 @@ fn replay(a: &Args) {
     let mut sources = Vec::new();
     let format_of = |path: &str, given: Option<&str>| sample_format(path, given.or(a.get("format")));
     let file_source = |path: &str, format, center_hz, rate_hz, auto_tune, guard_hz| config::Source {
+        id: Default::default(),
         kind: config::SourceKind::File { path: path.into(), realtime: false, format: Some(format) },
         center_hz,
         rate_hz,
@@ -463,17 +464,9 @@ fn replay(a: &Args) {
             if c.sources.len() != sources.len() {
                 die(&format!("the capture was made with {} radios, and {} are given", c.sources.len(), sources.len()));
             }
-            // (Received on its radios, by label: the files' now.)
-            let relabel: Vec<(String, String)> = c.sources.iter().zip(&sources).map(|(old, new)| (old.label(), new.label())).collect();
-            for r in c.systems.iter_mut().map(|s| &mut s.receive_on).chain(c.conventional.iter_mut().flat_map(|v| v.channels.iter_mut().map(|ch| &mut ch.receive_on))) {
-                for l in r.iter_mut() {
-                    if let Some((_, new)) = relabel.iter().find(|(old, _)| old == l) {
-                        *l = new.clone();
-                    }
-                }
-            }
+            // (Received on its radios, by id: the files' now.)
             for (s, f) in c.sources.iter_mut().zip(&sources) {
-                *s = config::Source { name: s.name.clone(), ..f.clone() };
+                *s = config::Source { id: s.id, name: s.name.clone(), ..f.clone() };
             }
             (c, capture.as_ref().map(|c| c.names.clone()).unwrap_or_default())
         }
@@ -979,7 +972,7 @@ fn capture(a: &Args) {
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
     let c2 = cfg.clone();
-    let th = std::thread::spawn(move || sdr::run_with(0, c2, tx, s2, None));
+    let th = std::thread::spawn(move || sdr::run_with(0, c2, None, tx, s2, None));
     let mut f = std::io::BufWriter::new(fs::File::create(out).unwrap_or_else(|e| die(&format!("{out}: {e}"))));
     let (mut got, mut dropped) = (0u64, 0u64);
     let t0 = Instant::now();
@@ -1027,18 +1020,13 @@ fn serve(a: &Args) {
     let level = a.get("log-level").map(|l| trunk_app::log::Level::parse(l).unwrap_or_else(|| fatal(&format!("--log-level {l}: trace, debug, info, warning, error or fatal"))));
     let (hub, _) = tokio::sync::broadcast::channel(4096);
     logging::init(&cfg.log, config_path.parent().unwrap_or(Path::new(".")), level, hub.clone());
-    if let Some(why) = cfg.server.auth.problem() {
-        log::warn!("{}: signing in: {why} (trunk-pro access)", config_path.display());
-    }
     // (Asked for and not possible: not served over plain HTTP instead.)
     let tls = cfg.server.tls.as_ref().map(|t| tls::Tls::new(t, &config_path).unwrap_or_else(|e| fatal(&format!("{}: HTTPS (server.tls): {e}", config_path.display()))));
-    // The call store, and new systems numbered above every one it keeps anything for: a config
-    // restored from before a system was removed would give that system's id, which the store
-    // still keeps its calls, names and history under, to the next new one.
+    // The call store, and the config as it comes in like any other ([`server::accept`]: new systems
+    // numbered above every one the store keeps anything for, and what's wrong with it said).
     let db = db::Db::from_settings(&cfg.storage, &paths::data_dir());
-    if cfg.keep_ids_from(db.first_free_system_id()) {
-        log::info!("{}: new systems are numbered from {}, above those the call store keeps", config_path.display(), db.first_free_system_id());
-        cfg.numbered = true;
+    for why in server::accept(&mut cfg, None, &config_path, db.first_free_system_id()) {
+        log::warn!("{}: {why}", config_path.display());
     }
     // An older config, upgraded: saved so (the old one kept beside it), and told.
     if !cfg.notes.is_empty() {
@@ -1162,6 +1150,7 @@ fn serve(a: &Args) {
         topics: Mutex::new(Default::default()),
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
+        problems: Default::default(),
         reach_last: Mutex::new(None),
         spool: Mutex::new(None),
         folders: Default::default(),

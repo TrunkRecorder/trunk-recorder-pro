@@ -3,13 +3,14 @@
 // health rules — plain functions returning a level and why, the why worded as
 // a hint (what it means, what to try).
 
-import { activeSystems, autoTuneOn, configIndex, siteActive, siteNameOf, SOURCE_KINDS, sourceTitle, usableHalfWidth } from "../config.ts";
+import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
 import { isRecording, can, setView, snapshot, statsQuery, useApp, usePolled, type AppState, type StatsRange, type View } from "../controller.ts";
 import { dur, keyPart, num, pct, signed } from "../fmt.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
-import { diskCounted, pluginCounted } from "./counts.ts";
-import type { FolderRow, PluginInfo, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
+import { THRESHOLDS } from "../problems.gen.ts";
+import { SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
+import type { FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
 
@@ -19,7 +20,8 @@ export const K = {
   cc: (site: DashSite, k: string) => `${site.key}/cc/${k}`,
   /** A conventional frequency's series key (the recorder's metrics::channel_key). */
   ch: (short: string, hz: number) => `sys/${keyPart(short)}/ch/${Math.round(hz)}`,
-  src: (label: string, k: string) => `src/${keyPart(label)}/${k}`,
+  /** A source's series, by the key the recorder gave it (SourceStatus.key; none until its radio opens: ""). */
+  src: (src: SourceStatus, k: string) => (src.key ? `${src.key}/${k}` : ""),
   plg: (id: string, k: string) => `plg/${keyPart(id)}/${k}`,
 };
 
@@ -78,6 +80,8 @@ export function recentAvg(key: string, sinceS: number): number | null {
 // ── systems and sources ──────────────────────────────────────────────────────
 
 export interface DashSystem {
+  /** Its id (the config's): what the recorder's problems name it by. */
+  id?: number;
   name: string;
   kind: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional";
   /** The running system's status (trunked, once a control channel is open). */
@@ -91,6 +95,8 @@ export interface DashSystem {
 
 /** One site of a dashboard system. */
 export interface DashSite {
+  /** Its id (the config's): what the recorder's problems name it by. */
+  id?: number;
   name: string;
   /** Where its control channel's series are: see [`K.cc`]. */
   key: string;
@@ -108,15 +114,15 @@ export function dashSystems(s: AppState): DashSystem[] {
     const status = s.status?.systems.find((y) => y.shortName === x.shortName) ?? null;
     const sites = x.sites.filter(siteActive).map((site) => {
       const name = siteNameOf(x, site);
-      return { name, key: siteKey(x.shortName, name), status: status?.sites.find((y) => y.name === name) ?? null };
+      return { id: site.id, name, key: siteKey(x.shortName, name), status: status?.sites.find((y) => y.name === name) ?? null };
     });
-    return { name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key) };
+    return { id: x.id, name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key) };
   });
   for (const c of s.config.conventional) {
     if (c.enabled === false || !c.channels.some((ch) => ch.enabled)) continue;
     const status = s.status?.systems.find((y) => y.shortName === c.shortName) ?? null;
     const scopes = [...new Set(c.channels.filter((ch) => ch.enabled).map((ch) => K.ch(c.shortName, ch.freqHz)))];
-    out.push({ name: c.shortName, kind: "conventional", status, sites: [], scopes });
+    out.push({ id: c.id, name: c.shortName, kind: "conventional", status, sites: [], scopes });
   }
   return out;
 }
@@ -132,7 +138,8 @@ export function runningSites(systems: SystemStatus[]): RunningSite[] {
   return systems.flatMap((y) => y.sites.map((x) => ({ ...x, shortName: y.shortName, label: x.name === y.shortName ? y.shortName : `${y.shortName}/${x.name}` })));
 }
 
-export const KIND_LABEL: Record<DashSystem["kind"], string> = { p25: "P25", smartnet: "SmartNet", dmr: "DMR", nxdn: "NXDN", edacs: "EDACS", ltr: "LTR", conventional: "Conventional" };
+/** A system's kind as people write it: the recorder's table's, and conventional. */
+export const KIND_LABEL: Record<DashSystem["kind"], string> = { ...(Object.fromEntries(Object.entries(SYSTEM_KINDS).map(([k, v]) => [k, v.label])) as Record<SystemKind, string>), conventional: "Conventional" };
 
 export const running = (s: AppState) => isRecording(s.phase);
 
@@ -236,6 +243,125 @@ export function goTo(h: Health): (() => void) | undefined {
 }
 
 const OK = (why: string): Health => ({ level: "ok", why });
+
+/**
+ * The problems the recorder judges there are now (crates/trunk-app/src/problems.rs): its sources',
+ * sites' and systems' while recording (`stats`), the computer's and the plugins' (`host`). The page
+ * shows them and judges nothing.
+ */
+export function problems(s: AppState): Problem[] {
+  return [...(running(s) ? (s.stats?.problems ?? []) : []), ...(s.host?.problems ?? [])];
+}
+
+/** The problems about one thing (a source by its `id`, a site or a system by the config's `id`, a plugin, folder or disk by its name; the computer, the clock), worst first. */
+export function problemsOf(s: AppState, of: ProblemAbout["of"], id?: number | string): Problem[] {
+  const rank = { error: 0, warning: 1, info: 2 } as const;
+  return problems(s).filter((p) => p.about.of === of && ("id" in p.about ? p.about.id === id : id === undefined)).sort((a, b) => rank[a.level] - rank[b.level]);
+}
+
+/** A meter's zones (used, %) at the recorder's lines for the computer's figures (problems.gen.ts). */
+export const METER_ZONES = {
+  cpu: [THRESHOLDS.cpuPct, 100],
+  memory: [THRESHOLDS.memLowPct, THRESHOLDS.memShortPct],
+  disk: [100 - THRESHOLDS.diskLowPct, 100 - THRESHOLDS.diskFullPct],
+  spool: [100 - THRESHOLDS.spoolLowPct, 100 - THRESHOLDS.spoolFullPct],
+} satisfies Record<string, [number, number]>;
+
+/** The light a problem turns: a suggestion (`info`) turns none. */
+export const PROBLEM_LIGHT: Record<Problem["level"], Level> = { error: "bad", warning: "warn", info: "ok" };
+
+/** A system's Radio system page, at its frequencies out of band: `radio/<system>/outOfBand`. */
+export const OUT_OF_BAND = "outOfBand";
+
+/** A problem in words, pointing at the fix (`s`: what this browser may do about it). */
+export function problemText(s: AppState, p: Problem): string {
+  const w = p.what;
+  switch (w.kind) {
+    case "dropping":
+      return "Dropping samples — CPU or USB can't keep up; calls lose audio";
+    case "radioError":
+      return w.error;
+    case "clipping":
+      return `Gain too high · ${num(w.pct, 1)}% clipping${gainFix(s, "high", "")}`;
+    case "fullScale":
+      return `Gain too high · peaks at full scale${gainFix(s, "high", "")}`;
+    case "gainLow":
+      return `Gain may be low · peaks ${num(w.peakDb, 0)} dBFS${gainFix(s, "low", "")}`;
+    case "ppmOff":
+      return `${signed(w.ppm, 1)} ppm off — set ppm${w.apply != null ? ` to ${w.apply}` : ""} or turn on AutoTune`;
+    case "rateOff":
+      return `Delivering ${num(w.measuredHz / 1e6, 2)} of ${num(w.rateHz / 1e6, 2)} MS/s`;
+    case "noControlChannel":
+      return "No control channel — is one in a source's band?";
+    case "otherSystem":
+      return `Another system's control channel: ${w.why}`;
+    case "controlLost":
+      return "Control channel lost, hunting — check antenna, gain, frequency";
+    case "controlPoor":
+      return `${num(w.lostPct, 0)}% control lost — ${p.level === "error" ? "weak or distorted signal" : "multipath or marginal signal"}`;
+    case "underUsual":
+      return `${num(w.rate)} msg/s, ${Math.round((1 - w.rate / w.usual) * 100)}% under usual (${num(w.usual)}) — reception, if more are lost`;
+    case "noRecorder":
+      return "Missing calls: no free recorder — add recorders";
+    case "outOfBand":
+      return "Missing calls: outside every source's band";
+    case "unwritable": {
+      const name = "id" in p.about ? String(p.about.id) : "";
+      return `Can't write to ${FOLDER_LABEL[name] ?? name}: ${w.why}${w.lost ? ` · ${num(w.lost, 0)} files not saved` : ""}`;
+    }
+    case "diskFull":
+      return `The ${"id" in p.about ? p.about.id : ""} disk is ${pct(w.usedPct)} full`;
+    case "spoolGone":
+      return `The RAM spool is gone, calls go to the recordings folder. ${spoolRemovedFix(spoolKind(s))}`;
+    case "spoolRemoved":
+      return `The RAM spool was deleted ${w.times === 1 ? "once" : `${w.times} times`} while running (made again). ${spoolRemovedFix(spoolKind(s))}`;
+    case "spoolFilling":
+      return `The RAM spool is ${pct(w.usedPct)} full: ${p.level === "error" ? "calls will soon go to the disk" : "uploads aren't keeping up"}`;
+    case "memoryShort":
+      return p.level === "error" ? "Memory is critically short" : "Memory is under pressure";
+    case "cpuBusy":
+      return `CPU at ${pct(w.pct)}: decoding may fall behind`;
+    case "throttled":
+      return "The Pi is throttled (under-voltage or heat)";
+    case "hot":
+      return `Running hot: ${num(w.celsius, 0)} °C`;
+    case "hostsDown":
+      return w.upPct === 0 ? "No host checked answers (monitor.checkHosts)" : "Some hosts checked don't answer (monitor.checkHosts)";
+    case "clockOff":
+      return w.why;
+    case "noEncoder":
+      return w.off ? "M4A encoding is off: calls are kept as WAV only" : "No M4A encoder found (install ffmpeg): calls are kept as WAV only";
+    case "storeOff":
+      return `The call store couldn't be opened (${w.error}): nothing is kept until it opens`;
+    case "writerStopped":
+      return "The call store's writer stopped: nothing more is kept";
+    case "writeFailed":
+      return `The call store couldn't write: ${w.error}`;
+    case "backupFailed":
+      return `The call store's backup failed: ${w.error}`;
+    case "retentionFailed":
+      return `Removing calls past their days failed: ${w.error}`;
+    case "pluginProblem":
+      return w.why;
+    case "serviceDown":
+      return `${w.name} isn't answering${w.error ? `: ${w.error}` : ""}`;
+    case "pluginState":
+      return w.message || (p.level === "error" ? "Stopped with an error" : "Needs attention");
+    case "callsFailing":
+      return `${pct((100 * w.failed) / w.tries)} of calls failed`;
+  }
+}
+
+/** The RAM spool's kind, as its disk row says. */
+const spoolKind = (s: AppState) => s.host?.platform.disks.find((d) => d.name === "spool")?.kind;
+
+/** The worst of a thing's problems as its health (none: `fine`); a suggestion is only its words. */
+function healthOf(s: AppState, ps: Problem[], fine: Health, at?: (p: Problem) => Place | undefined): Health {
+  const p = ps.find((x) => x.level !== "info");
+  if (!p) return fine;
+  const place = at?.(p);
+  return { level: PROBLEM_LIGHT[p.level], why: problemText(s, p), ...(place && { at: place }) };
+}
 const worst = (hs: Health[]): Health => {
   const order: Level[] = ["bad", "warn", "ok", "idle"];
   for (const l of order) {
@@ -256,37 +382,24 @@ export function worstOf<T>(items: T[], name: (x: T) => string, health: (x: T) =>
   }));
 }
 
-/**
- * A trunked system's control channels, each judged against its own usual
- * rate (`usual`, by series key): the worst site's, named when it has several.
- */
-export function systemHealth(s: AppState, x: DashSystem, usual: Record<string, Usual | null> = {}): Health {
+/** A trunked system's control channels: the worst site's, named when it has several. */
+export function systemHealth(s: AppState, x: DashSystem): Health {
   if (!running(s)) return { level: "idle", why: "Not recording" };
   if (x.kind === "conventional") return OK("Listening on its channels");
   if (!x.sites.length) return { level: "bad", why: "No site set up" };
-  return worstOf(x.sites, (site) => site.name, (site) => siteHealth(s, site, usual[K.cc(site, "good")]));
+  return worstOf(x.sites, (site) => site.name, (site) => siteHealth(s, site));
 }
 
-/** A site's control channel, judged against its own usual rate. */
-export function siteHealth(s: AppState, site: DashSite, usualRate?: Usual | null): Health {
+/** A site's control channel: the recorder's problem with it, else how it's decoding. */
+export function siteHealth(s: AppState, site: DashSite): Health {
   const st = site.status;
-  if (!st) return { level: "bad", why: "No control channel — is one in a source's band?" };
-  if (st.source != null && s.sources.find((x) => x.index === st.source)?.released) return { level: "idle", why: RELEASED };
-  if (st.mismatch) return { level: "bad", why: `Another system's control channel: ${st.mismatch}` };
-  const locked = val(s, K.cc(site, "locked"));
+  if (st && st.source != null && s.sources.find((x) => x.index === st.source)?.released) return { level: "idle", why: RELEASED };
   const rate = recentAvg(K.cc(site, "good"), 30);
   const bad = recentAvg(K.cc(site, "bad"), 60) ?? 0;
   const good = recentAvg(K.cc(site, "good"), 60) ?? 0;
-  const badPct = good + bad > 0 ? (100 * bad) / (good + bad) : 0;
-  if (locked === 0) return { level: "bad", why: "Control channel lost, hunting — check antenna, gain, frequency" };
-  if (rate === null) return { level: "ok", why: "Starting…" };
-  if (usualRate && usualRate.avg > 5 && rate < usualRate.avg * 0.6)
-    return { level: "warn", why: `${num(rate)} msg/s, ${Math.round((1 - rate / usualRate.avg) * 100)}% under usual (${num(usualRate.avg)}) — reception, if more are lost` };
-  if (badPct > 30) return { level: "bad", why: `${Math.round(badPct)}% control lost — weak or distorted signal` };
-  if (badPct > 10) return { level: "warn", why: `${Math.round(badPct)}% control lost — multipath or marginal signal` };
-  return OK(`${num(rate)} msg/s, ${Math.round(100 - badPct)}% decoded`);
+  const decoded = good + bad > 0 ? (100 * good) / (good + bad) : 100;
+  return healthOf(s, problemsOf(s, "site", site.id), rate === null ? OK("Starting…") : OK(`${num(rate)} msg/s, ${Math.round(decoded)}% decoded`));
 }
-
 
 /**
  * Where `hz` falls among the sources: the one it's deepest in, `depth` how
@@ -311,31 +424,14 @@ export const UNUSED_SOURCE = "Unused — probably removable";
 export const UNUSED_SOURCE_WHY = "The other sources reach every channel the config lists, and no call has used this one. You can probably remove it.";
 
 /**
- * A source's gain by its samples: too high (clipping over 0.5%, or peaks at
- * full scale) or maybe low (the recorder's `quiet`: a minute of peaks a few ADC
- * steps tall and no call on it for a day, stats/meter.rs, said as that minute's
- * average, as it decides), and the why, pointing at the fix; null: fine. Low
- * but tuned (gainTuned): fine, since no gain decoded better. High is a warning
- * (clipped samples lose calls); low only a suggestion (a band can be that quiet
- * at a working gain).
+ * A source's gain as the recorder judges it by its samples: too high (clipping, or peaks at full
+ * scale: a warning, clipped samples lose calls) or maybe low (a suggestion: a band can be that
+ * quiet at a working gain, and none when the gain tuner found no better gain), and the why,
+ * pointing at the fix; null: fine.
  */
 export function gainOff(s: AppState, src: SourceStatus): { dir: "low" | "high"; why: string } | null {
-  const clip = recentAvg(K.src(src.label, "clipPct"), 10) ?? 0;
-  const peak = val(s, K.src(src.label, "peak"));
-  const off = (dir: "low" | "high", measured: string) => ({ dir, why: `Gain ${dir === "high" ? "too high" : "may be low"} · ${measured}${gainFix(s, dir, "")}` });
-  if (clip > 0.5) return off("high", `${num(clip, 1)}% clipping`);
-  if (peak !== null && peak > -1) return off("high", "peaks at full scale");
-  if (val(s, K.src(src.label, "quiet")) && !gainTuned(s, src)) {
-    const avg = recentAvg(K.src(src.label, "peak"), 60) ?? peak;
-    return off("low", `peaks ${avg === null ? "—" : num(avg, 0)} dBFS`);
-  }
-  return null;
-}
-
-/** The tuner has judged source `src`'s gain as it is: its tuning done, no gain tried better, and the radio not changed since. */
-export function gainTuned(s: AppState, src: SourceStatus): boolean {
-  const t = s.tune;
-  return !!t && !!s.config && t.phase === "done" && !t.best && !t.outdated && t.tried.length > 0 && t.source === configIndex(s.sources, s.config, src);
+  const p = problemsOf(s, "source", src.id).find((x) => ["clipping", "fullScale", "gainLow"].includes(x.what.kind));
+  return p ? { dir: p.what.kind === "gainLow" ? "low" : "high", why: problemText(s, p) } : null;
 }
 
 /** What to do about a gain that's too `dir`, after " — ": nothing for who can't change it (a View user). `where`: where the tuner is, said from elsewhere. */
@@ -344,7 +440,6 @@ export function gainFix(s: AppState, dir: "low" | "high", where: string): string
   return ` — ${s.capabilities.includes("tuneGain") ? `Tune gain${where}` : `${dir === "low" ? "raise" : "lower"} it in Setup`}`;
 }
 
-/** A source: drops, gain too high (gainOff; low is only the card's suggestion), frequency error, sample rate; nothing wrong but nothing for it to do. */
 /** A radio released while recording (`releaseRadio`), and the sites whose control channel it had. */
 export const RELEASED = "Radio released";
 
@@ -355,33 +450,19 @@ export function onRadio(s: AppState, src: SourceStatus): string[] {
   return [...sites.map((n) => `${n} control channel`), ...(voice > 0 ? [`${voice} voice channel${voice === 1 ? "" : "s"} opened this run`] : [])];
 }
 
+/** A source: the recorder's problems with it (drops, an error, its gain too high, its frequency error, its rate; its gain maybe low is only the card's suggestion); nothing wrong but nothing for it to do. */
 export function sourceHealth(s: AppState, src: SourceStatus): Health {
   if (!running(s)) return { level: "idle", why: "Not recording" };
   if (src.ended) return { level: "idle", why: "Ended" };
   if (src.released) return { level: "idle", why: `${RELEASED} — Resume opens it again` };
-  const drops = recentAvg(K.src(src.label, "dropped"), 10) ?? 0;
-  if (drops > 0) return { level: "bad", why: "Dropping samples — CPU or USB can't keep up; calls lose audio" };
-  if (src.lastError && src.lastErrorS && Date.now() / 1000 - src.lastErrorS < 60) return { level: "bad", why: src.lastError };
-  const gain = gainOff(s, src);
-  if (gain?.dir === "high") return { level: "warn", why: gain.why };
-  if (src.errorPpm != null && !autoTuneOn(src.settings) && Math.abs(src.errorPpm - (src.tunePpm ?? 0)) > 2)
-    return { level: "warn", why: `${signed(src.errorPpm, 1)} ppm off — set ppm${src.ppmApply != null ? ` to ${src.ppmApply}` : ""} or turn on AutoTune` };
-  if (src.rateMeasured > 0 && Math.abs(src.rateMeasured / src.rateHz - 1) > 0.05) return { level: "warn", why: `Delivering ${num(src.rateMeasured / 1e6, 2)} of ${num(src.rateHz / 1e6, 2)} MS/s` };
-  return OK(src.unused ? UNUSED_SOURCE : "Clean");
+  return healthOf(s, problemsOf(s, "source", src.id), OK(src.unused ? UNUSED_SOURCE : "Clean"));
 }
 
-export function pluginHealth(p: PluginInfo, on: boolean): Health {
+/** A plugin: off, the recorder's problem with it, waiting for recording, or what it says. */
+export function pluginHealth(s: AppState, p: PluginInfo, on: boolean): Health {
   if (!on) return { level: "idle", why: "Off" };
-  if (p.problem) return { level: "bad", why: p.problem };
   const r = p.runtime;
-  const down = r.metrics?.endpoints?.find((e) => e.state === "down");
-  if (down) return { level: "bad", why: `${down.name} isn't answering${down.lastError ? `: ${down.lastError}` : ""}` };
-  if (r.state === "error") return { level: "bad", why: r.message || "Stopped with an error" };
-  if (r.state === "warning") return { level: "warn", why: r.message || "Needs attention" };
-  if (r.state === "off") return { level: "idle", why: "Starts with recording" };
-  const tries = r.ok + r.failed;
-  if (tries >= 10 && r.failed / tries > 0.05) return { level: "warn", why: `${pct((100 * r.failed) / tries)} of calls failed` };
-  return OK(r.message || "Working");
+  return healthOf(s, problemsOf(s, "plugin", p.id), r.state === "off" ? { level: "idle", why: "Starts with recording" } : OK(r.message || "Working"));
 }
 
 /** What to do about a RAM spool that went while the app ran, by its kind. */
@@ -407,41 +488,11 @@ export function folderWhy(f: FolderRow): string {
   return [f.detail, f.fix].filter(Boolean).join(". ");
 }
 
+/** The computer: the recorder's problems with its folders, disks, memory, CPU, heat, the hosts it checks, its clock and the call store. */
 export function platformHealth(s: AppState): Health {
-  const h = s.host;
-  if (!h) return { level: "idle", why: "Waiting for the first sample" };
-  const v = h.values;
-  const hs: Health[] = [];
-  for (const f of h.platform.folders ?? []) {
-    if (f.ok === false) hs.push({ level: "bad", why: `Can't write to ${FOLDER_LABEL[f.name] ?? f.name}: ${f.why}${f.lost ? ` · ${num(f.lost, 0)} files not saved` : ""}` });
-  }
-  for (const disk of h.platform.disks) {
-    // (The RAM spool's overflows and deletions since this browser's Reset counts.)
-    const d = diskCounted(s, disk);
-    const free = (100 * d.freeBytes) / Math.max(1, d.totalBytes);
-    if (d.name === "spool") {
-      // Deleted while running (systemd at logout): made again, or calls go to the disk.
-      if (d.missing) hs.push({ level: "bad", why: `The RAM spool is gone, calls go to the recordings folder. ${spoolRemovedFix(d.kind)}` });
-      else if (d.removed) hs.push({ level: "warn", why: `The RAM spool was deleted ${d.removed === 1 ? "once" : `${d.removed} times`} while running (made again). ${spoolRemovedFix(d.kind)}` });
-      if (d.missing) continue;
-      // It fills when uploads fall behind; full, calls go to the disk.
-      if (free < 10) hs.push({ level: "bad", why: `The RAM spool is ${pct(100 - free)} full: calls will soon go to the disk` });
-      else if (free < 25) hs.push({ level: "warn", why: `The RAM spool is ${pct(100 - free)} full: uploads aren't keeping up` });
-      continue;
-    }
-    if (free < 5) hs.push({ level: "bad", why: `The ${d.name} disk is ${pct(100 - free)} full` });
-    else if (free < 10) hs.push({ level: "warn", why: `The ${d.name} disk is ${pct(100 - free)} full` });
-  }
-  if ((v["plat/memLevel"] ?? 0) >= 2 || (v["plat/mem"] ?? 0) > 97) hs.push({ level: "bad", why: "Memory is critically short" });
-  else if ((v["plat/memLevel"] ?? 0) >= 1 || (v["plat/memPsi"] ?? 0) > 10 || (v["plat/mem"] ?? 0) > 90) hs.push({ level: "warn", why: "Memory is under pressure" });
-  if ((v["plat/cpu"] ?? 0) > 90) hs.push({ level: "warn", why: `CPU at ${pct(v["plat/cpu"])}: decoding may fall behind` });
-  if ((v["plat/piThrottled"] ?? 0) > 0) hs.push({ level: "warn", why: "The Pi is throttled (under-voltage or heat)" });
-  if (v["net/up"] !== undefined && v["net/up"] < 1) hs.push({ level: v["net/up"] === 0 ? "bad" : "warn", why: v["net/up"] === 0 ? "No host checked answers (monitor.checkHosts)" : "Some hosts checked don't answer (monitor.checkHosts)" });
-  if ((v["plat/temp"] ?? 0) > 80) hs.push({ level: "warn", why: `Running hot: ${num(v["plat/temp"], 0)} °C` });
-  // (The recorder decides what's wrong with the clock: the events go by the same.)
-  const clock = h.platform.clock?.problem;
-  if (clock) hs.push({ level: clock.level, why: clock.why });
-  return hs.length ? worst(hs) : OK("All normal");
+  if (!s.host) return { level: "idle", why: "Waiting for the first sample" };
+  const ps = problems(s).filter((p) => ["folder", "disk", "computer", "clock", "store"].includes(p.about.of) && p.level !== "info");
+  return ps.length ? worst(ps.map((p) => ({ level: PROBLEM_LIGHT[p.level], why: problemText(s, p) }))) : OK("All normal");
 }
 
 export function rfHealth(s: AppState): Health {
@@ -475,7 +526,7 @@ export function sourceHover(src: SourceStatus): string {
  * SoapySDR's is its whole device arguments, which goes on hover. A source the config no longer has: its label.
  */
 export function sourceName(s: Pick<AppState, "sources" | "config">, src: SourceStatus): string {
-  const k = s.config ? configIndex(s.sources, s.config, src) : -1;
+  const k = s.config ? sourceIndex(s.config, src.id) : -1;
   if (k < 0) return src.label;
   const kind = src.settings && SOURCE_KINDS[src.settings.type]?.label;
   return kind ? `${sourceTitle(s.config!, k)} · ${kind}` : sourceTitle(s.config!, k);
@@ -490,7 +541,7 @@ export function pluginsHealth(s: AppState): Health {
   const ps = s.plugins?.plugins ?? [];
   const on = (id: string) => !!s.config?.plugins?.[id]?.enabled;
   const ons = ps.filter((p) => on(p.id));
-  return ons.length ? worstOf(ons, (p) => p.manifest?.name ?? p.id, (p) => pluginHealth(pluginCounted(s, p), true)) : { level: "idle", why: "No plugins on" };
+  return ons.length ? worstOf(ons, (p) => p.manifest?.name ?? p.id, (p) => pluginHealth(s, p, true)) : { level: "idle", why: "No plugins on" };
 }
 
 /** A plugin's endpoint state, as a light. */
@@ -548,19 +599,11 @@ export function connectionsSummary(rows: Connection[]): { value: "Up" | "Partly"
   return { value: "Up", level: "ok", why: known.length === 1 ? `${known[0].name} answers` : `all ${known.length} answer` };
 }
 
-/** A system's Radio system page, at its frequencies out of band: `radio/<system>/outOfBand`. */
-export const OUT_OF_BAND = "outOfBand";
-
-/** A system's calls lost for want of a recorder or a source, last few minutes: which of the two. */
+/** A system's calls lost lately for want of a recorder or a source (the recorder's problems): which. */
 export function systemRadioHealth(s: AppState, x: DashSystem): Health {
   if (!running(s)) return { level: "idle", why: "Not recording" };
-  const busy = (recentSum(scoped(x.scopes, "calls/why/noRecorder"), 300) ?? 0) > 0;
-  const outside = (recentSum(scoped(x.scopes, "calls/why/noSource"), 300) ?? 0) > 0;
-  const at: Place = ["radio", x.name, OUT_OF_BAND];
-  if (busy && outside) return { level: "warn", why: "Missing calls: no free recorder, and outside every source's band", at };
-  if (busy) return { level: "warn", why: "Missing calls: no free recorder — add recorders" };
-  if (outside) return { level: "warn", why: "Missing calls: outside every source's band", at };
-  return OK("Recording what it hears");
+  const at = (p: Problem): Place | undefined => (p.what.kind === "outOfBand" ? ["radio", x.name, OUT_OF_BAND] : undefined);
+  return healthOf(s, problemsOf(s, "system", x.id), OK("Recording what it hears"), at);
 }
 
 /** Calls lost, any system: the system that loses them named. */
@@ -570,8 +613,8 @@ export function radioHealth(s: AppState): Health {
 }
 
 /** A system all told, as the Overview shows it: its control channels, and whether it's missing calls. */
-export function systemOverallHealth(s: AppState, x: DashSystem, usual: Record<string, Usual | null> = {}): Health {
-  return worst([systemHealth(s, x, usual), systemRadioHealth(s, x)]);
+export function systemOverallHealth(s: AppState, x: DashSystem): Health {
+  return worst([systemHealth(s, x), systemRadioHealth(s, x)]);
 }
 
 /** The health of a page, for the navigation's lights. */

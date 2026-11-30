@@ -97,9 +97,6 @@ impl Radio for HackrfConfig {
             self.gain = s;
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(Gain::Stages(self.gain))
-    }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
         stream_once(self, sink, stop, ctl)
     }
@@ -149,7 +146,7 @@ fn take_portable(check: &mut StreamCheck, sink: &mut Sink, bytes: &mut Vec<u8>, 
 
 #[cfg(not(windows))]
 mod native {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     use std::time::Instant;
 
     use sdr_core::Iq;
@@ -157,10 +154,7 @@ mod native {
 
     use super::{product_serial, release, HackrfConfig, FIRMWARE_MIN};
     use crate::radio::Deadline;
-    use crate::sdr::{Applied, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Stages, StreamCheck, Tunable};
-
-    /// A HackRF that has sent no samples for this long has stopped ([`Silence`]).
-    const SILENT: std::time::Duration = std::time::Duration::from_secs(2);
+    use crate::sdr::{pump, Control, Gain, Regained, Retuned, Silence, Sink, Stages, StreamCheck, Tunable};
 
     /// What a HackRF is set to, each stage's dB on its steps, by its driver's account
     /// (the radio can't be asked).
@@ -171,7 +165,7 @@ mod native {
     /// A HackRF streaming, as [`Control`]'s requests change it. It keeps
     /// sampling through a change (placed by the firmware's own byte count): no gap.
     struct Live<'a> {
-        stream: &'a Stream,
+        stream: &'a mut Stream,
         cfg: &'a HackrfConfig,
     }
 
@@ -222,43 +216,32 @@ mod native {
         };
         h.set_rate(cfg.rate_hz).and_then(|()| h.set_freq(&cfg.tune_request(cfg.center_hz)).map(drop)).and_then(|()| gain(&mut h)).map_err(|e| format!("{name}: {e}"))?;
         log::info!("{name} ({}, firmware {version}): {:.4} MHz, {:.3} MSPS, {}", h.label(), cfg.center_hz / 1e6, cfg.rate_hz / 1e6, cfg.gain);
-        sink.gained(cfg.gain(), Some(gain_set(h.stage_readings())));
+        sink.gained(Some(gain_set(h.stage_readings())));
         // (The driver's default transfers: 32 × 64 KiB in flight.)
         let mut stream = h.into_stream(0, 0).map_err(|e| format!("{name}: {}", e.error))?;
         stream.start().map_err(|e| format!("{name}: {e}"))?;
         let mut check = StreamCheck::new(cfg.rate_hz);
         let mut iq = vec![Iq::default(); stream.max_num_samps().max(16_384)];
         let mut bytes = Vec::with_capacity(iq.len() * 2);
-        let mut silence = Silence::new(SILENT);
-        let result = loop {
-            if stop.load(Ordering::Relaxed) {
-                break Ok(());
-            }
-            if let Some(c) = ctl {
-                match c.apply(&mut Live { stream: &stream, cfg }, cfg.center_hz, sink) {
-                    Err(e) => break Err(e),
-                    Ok(Applied::Closed) => break Ok(()),
-                    Ok(_) => {}
+        // (A HackRF that has sent no samples for this long has stopped.)
+        let result = pump(
+            sink,
+            stop,
+            ctl,
+            Silence::new(Silence::BLOCKS),
+            &mut Live { stream: &mut stream, cfg },
+            |live, c, sink| c.apply(live, cfg.center_hz, sink),
+            |live, sink, silence, _| {
+                let info = live.stream.recv_into(&mut iq, 1.0).map_err(|e| format!("{name} USB: {e}"))?;
+                if info.n_samples == 0 {
+                    return silence.check(&name, Instant::now()).map(|()| true);
                 }
-            }
-            let info = match stream.recv_into(&mut iq, 1.0) {
-                Ok(i) => i,
-                Err(e) => break Err(format!("{name} USB: {e}")),
-            };
-            if info.n_samples == 0 {
-                if let Err(e) = silence.check(&name, Instant::now()) {
-                    break Err(e);
-                }
-                continue;
-            }
-            silence.heard(Instant::now());
-            let dropped = info.link.map_or(0, |l| l.inferred_lost_samples);
-            match super::take(&mut check, sink, &mut bytes, &iq[..info.n_samples], dropped, Instant::now()) {
-                Err(e) => break Err(format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in")),
-                Ok(false) => break Ok(()),
-                Ok(true) => {}
-            }
-        };
+                silence.heard(Instant::now());
+                let dropped = info.link.map_or(0, |l| l.inferred_lost_samples);
+                super::take(&mut check, sink, &mut bytes, &iq[..info.n_samples], dropped, Instant::now())
+                    .map_err(|e| format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in"))
+            },
+        );
         if let Ok(f) = stream.finish() {
             log::debug!("{name}: stream finished: {:?}", f.report);
         }

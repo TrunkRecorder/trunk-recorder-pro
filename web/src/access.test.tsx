@@ -419,7 +419,7 @@ test("Interfaces: HTTPS's certificate and key, and the host name, beside the por
 
 /** The recorder's `host` message (`container`: inside one), and its `reach` message, where it can be reached (to control access alone). */
 function hosted(reach: Reach, container: string | null = null): void {
-  transport.onMessage({ type: "host", t: 1, values: {}, platform: { container } as unknown as PlatformInfo });
+  transport.onMessage({ type: "host", t: 1, values: {}, platform: { container } as unknown as PlatformInfo, problems: [] });
   transport.onMessage({ type: "reach", ...reach });
 }
 

@@ -59,6 +59,11 @@ use trunk_recorder_plugin::{Manifest, API_VERSION};
 
 use crate::config::{Config, PluginSetup};
 
+/// Whether a plugin with manifest `m` takes an .m4a of each call (made for it whether or not it's kept).
+pub fn takes_m4a(m: &Manifest) -> bool {
+    m.subscribes(&trunk_recorder_plugin::Topic::CallConcluded) && m.wants_format(trunk_recorder_plugin::format::M4A)
+}
+
 /// The M4A settings (the config's `recording.m4a`).
 pub type AudioSettings = crate::config::M4a;
 

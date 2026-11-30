@@ -13,7 +13,8 @@ import type { PlatformInfo, PluginInfo, PluginRuntime, SourceStatus, SystemStatu
 type Disk = PlatformInfo["disks"][number];
 
 const K = {
-  src: (label: string, what: "dropped" | "droppedQueue" | "droppedUnreported" | "errors") => `src/${label}/${what}`,
+  // (A source's by its number, not its series' key: these are its row's counts this run, whichever radio it opened.)
+  src: (id: number, what: "dropped" | "droppedQueue" | "droppedUnreported" | "errors") => `src/${id}/${what}`,
   calls: "calls",
   sys: (shortName: string) => `sys/${shortName}/calls`,
   plg: (id: string, what: string) => `plg/${id}/${what}`,
@@ -30,10 +31,10 @@ export function runCounted(key: string): boolean {
 export function countTotals(s: AppState): Record<string, number> {
   const t: Record<string, number> = {};
   for (const src of s.sources) {
-    t[K.src(src.label, "dropped")] = src.dropped;
-    t[K.src(src.label, "droppedQueue")] = src.droppedQueue ?? 0;
-    t[K.src(src.label, "droppedUnreported")] = src.droppedUnreported ?? 0;
-    t[K.src(src.label, "errors")] = src.errors;
+    t[K.src(src.id, "dropped")] = src.dropped;
+    t[K.src(src.id, "droppedQueue")] = src.droppedQueue ?? 0;
+    t[K.src(src.id, "droppedUnreported")] = src.droppedUnreported ?? 0;
+    t[K.src(src.id, "errors")] = src.errors;
   }
   if (s.status) {
     t[K.calls] = s.status.callsConcluded;
@@ -65,10 +66,10 @@ export function sinceLabel(s: AppState): string {
 
 /** A radio's dropped samples and errors since the reset; of the dropped, where (`driver`: the rest of them). */
 export function sourceCounts(s: AppState, src: SourceStatus): { dropped: number; queue: number; unreported: number; driver: number; errors: number } {
-  const dropped = since(s, K.src(src.label, "dropped"), src.dropped);
-  const queue = since(s, K.src(src.label, "droppedQueue"), src.droppedQueue ?? 0);
-  const unreported = since(s, K.src(src.label, "droppedUnreported"), src.droppedUnreported ?? 0);
-  return { dropped, queue, unreported, driver: Math.max(0, dropped - queue - unreported), errors: since(s, K.src(src.label, "errors"), src.errors) };
+  const dropped = since(s, K.src(src.id, "dropped"), src.dropped);
+  const queue = since(s, K.src(src.id, "droppedQueue"), src.droppedQueue ?? 0);
+  const unreported = since(s, K.src(src.id, "droppedUnreported"), src.droppedUnreported ?? 0);
+  return { dropped, queue, unreported, driver: Math.max(0, dropped - queue - unreported), errors: since(s, K.src(src.id, "errors"), src.errors) };
 }
 
 /** The calls concluded since the reset: every system's, or one's. */

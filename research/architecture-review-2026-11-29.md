@@ -110,10 +110,11 @@ its own. Seven themes, in order of what they cost today:
   `drop_noise` (`record.rs:619`) never applies to a trunked analog call
   (SmartNet FM, LTR). Needs tuning data before turning on.
   **Decided 2026-11-29: the noise verdict stays conventional-only (squelch-started calls).**
-- [ ] **R** EDACS ProVoice has no `TrackerOut::Ended`, so its calls split by
+- [x] **R** EDACS ProVoice has no `TrackerOut::Ended`, so its calls split by
   timeout only and `end_reason` is never `terminator`
   (`edacs/mod.rs:95-125`). Reuse the `Ending` gap detector
   (`trunk/voice.rs:1005-1030`).
+  **Confirmed, done (step 7, 1e392468): the ProVoice channel has an `Ending` (frames stopped for the transmission gap, 0.5 s) and says `Ended`; test `provoice_frames_stopping_end_the_transmission`. Not proven on air (no EDACS here).**
 - [x] **R** A duplicate and a skipped conventional call never become a
   `CallDropped` (`session.rs:1425-1614`).
   **Decided 2026-11-29: duplicates (`Event::Duplicate`) and skipped conventional calls are normal, not dropped calls.**
@@ -129,8 +130,9 @@ its own. Seven themes, in order of what they cost today:
   back as no gain (`radio/soapy.rs:434`), so nothing reports asked vs set at
   open. **R**: SpyServer never calls `sink.gained` though it clamps
   (`spyserver.rs:404`). **Done: SoapyConfig::gain returns Gain::Soapy; gain_set(asked); SpyServer calls sink.gained after start; Caps.rates is Option so elements are remembered when rates failed. Test for gain().**
-- [ ] **R** SoapySDR remembers gain elements only when the rate listing
+- [x] **R** SoapySDR remembers gain elements only when the rate listing
   succeeded (`soapy.rs:642-644`), leaving the tuner without elements.
+  **Was true; already fixed by the earlier readback commit (bee76e16: `Caps.rates` an `Option`, remembered when either the rates or the elements were listed). Step 4 pinned it: `caps_of` and a test that elements alone are remembered and reach `reported_gains`.**
 
 ### Protocols and config
 
@@ -140,14 +142,17 @@ its own. Seven themes, in order of what they cost today:
 - [x] **V** `Site::protocol` ends in `else Protocol::P25`
   (`trunk-app/src/config.rs:1337-1349`); a SmartNet config error becomes P25
   too. **Done: exhaustive match on SystemKind; SmartNet with a bad plan stays SmartNet (standard 800 plan), problem() still reports it; test.**
-- [ ] **V** A failed save leaves different states: `SetConfig` swaps and
+- [x] **V** A failed save leaves different states: `SetConfig` swaps and
   applies anyway (`server.rs:1747-1753`), `edit_config` reverts
   (`:1594-1597`). **Decided 2026-11-29: a failed config save keeps running the new config** (step 3 makes `edit_config` do as `SetConfig` does).
-- [ ] **R** `UndoRestart` and 12 other `edit_config` callers skip
+  **Done: `commit_config` keeps the new config on every path; `Committed.unsaved` is told as `configSaved.error` to a `setConfig`'s sender and, for `edit_config`, as `ToClient::save_error` to every browser, which also closes part 1's gap (a failed plugin or interface add or remove sets Setup's "failed"). Test with an unwritable config path.**
+- [x] **R** `UndoRestart` and 12 other `edit_config` callers skip
   `auth.problem()`, `iq_rules`, the id floor and label following.
   `name_problem` never runs on `setConfig`.
+  **Confirmed true and done: all of it is `accept`, run by every path; `name_problem` is now a refusal of a change that brings the problem (it only ever ran at Start). One rule for every check: a problem the config already had (hand-edited) doesn't stop an edit that leaves it alone; at startup all are warned.**
 - [ ] **V** `keep_ids_from` floors system ids only; site ids have none
   (`config.rs:3022-3038`).
+  **Left: true, but a site id is kept nowhere the store indexes (only in a call's detail JSON), so a floor would need a scan of every call's detail; `next_site_id` already never gives an id twice within a config's own lineage. Only a config file restored from before a site was removed can reuse one, and then old calls read as the new site's in their `site_id`. Decide whether a stored site-id floor is wanted.**
 - [x] **R** A DMR LC position out of range is accepted where P25 refuses it
   (`dmr/gps.rs:16-31` vs `p25/gps.rs:26`).
 
@@ -199,7 +204,7 @@ its own. Seven themes, in order of what they cost today:
 
 ### Identity
 
-- [ ] **V** Sources: eight keys (index, `label()`, `key_part(label)`, title,
+- [x] **V** Sources: eight keys (index, `label()`, `key_part(label)`, title,
   name, `radio_id`, opened serial, SDK `SourceScope`) and three rules for
   "which source has this label" (first match, nth of that label in
   `Config::same_radio` and again in TS `runningSource`, all matches).
@@ -209,6 +214,8 @@ its own. Seven themes, in order of what they cost today:
   keep, `receiveOn`, events, Release/Resume and `DroppedCall` key by it;
   label and title are display only. Deletes `follow_source_labels`,
   `same_radio`, `runningSource`, `configIndex`.
+  **Done (step 4): `SourceId` (trunk-core, as `SiteId`), `Source.id` and `Config.next_source_id`, assigned with the systems' and sites' (`assign_source_ids`, never reused; a browser that adds a source numbers it with `configFreeSourceId`); `receiveOn` is `Vec<SourceId>` (an older config's labels are read as ids, `migrate::source_ids`); series `src/<id>/…` (`metrics::source_key`), source events (`source`: id, `title` kept), `status.sources[].id`, the saved tune (by id), the tuner (`keep` finds it by id), `tuneGain`/`TuneReport`/`releaseRadio`/`resumeRadio` and a `DroppedCall`'s `source` all by id. `follow_source_labels`, `same_radio`, `runningSource` and `configIndex` are gone (`Config::source_at`, `sourceIndex`). A capture's decode config keeps the ids, so its `receiveOn` needs no relabelling. The SDK's `SourceScope` keeps its fields (its `key` is `src/<id>`); a `source_id` on it is a suggested SDK addition, not made.**
+  **Follow-up (user's ask, 2026-11-30): series go by the radio, not the row.** `metrics::source_keys` (replacing `source_key`) gives `src/<kind>-<serial opened>` or `src/<kind>-<address>` (network radios, without a login: `Source::device`), and `src/<id>` for no serial or a serial two running sources share; known at Start for network/file/stream, at `SourceMsg::Opened` for USB (`Session::key_sources`), changed only as a radio opens (resumed onto another, or another source opening with the same serial; the meter totals reset). `status.sources[].key`/`device`, `device` on the `source*` events; `receiveOn`, tuner, release/resume, `callDropped.source` and problems stay on `SourceId`. No migration of `src/<id>/…` history.
 - [ ] **V** Systems and sites, new by-name keys since `SystemId`: log topic
   `log:<shortName>`, log records' `system/site` text, `DroppedCall.system` /
   `.site`, MonitorEvent `system`/`site`, per-site series
@@ -221,7 +228,7 @@ its own. Seven themes, in order of what they cost today:
 
 ### Kind descriptors
 
-- [ ] **R** Radio kind: `kind_name`, `radio_id` (string → family number),
+- [x] **R** Radio kind: `kind_name`, `radio_id` (string → family number),
   `label`, `rates::of_kind(&str)`, `steady_max`, `gain.rs:422-550`,
   `runtime.rs:884-910`, survey, `radio/mod.rs:325-380`, plus
   `SOURCE_KINDS`/`DRIVER_KINDS` in `web/src/config.ts` and `src.type ===`
@@ -230,6 +237,7 @@ its own. Seven themes, in order of what they cost today:
   **One table**: `SourceKind::info()` as `SystemKind::info()` is (name,
   family, id field, rates, steady max, port, tunable, releasable, gain
   knobs), generated to TS; `radio_id` and `rates` take the enum.
+  **Done for what is a fact of the kind (step 4): `SourceKind::info()` → `SourceInfo` (key, label, device field, hex ids, rates, free rate, steady rate, radio or not, port, network, native/library, SoapySDR name, live AGC, bias-T, whole ppm, audio), written into `web/src/sourceKinds.gen.ts`; `kind_name`, `rates::of_kind`, `steady_max`, `radio_id(&str)`, `SOURCE_TYPES` (which lacked `stream`), soapy's `NATIVE`, and the web's hand copy of labels, rates, ports, 2.4 MSPS and bias-T/AGC flags are gone (the web keeps its copy: a new source, hints, install commands). Left, as code and not a table: the per-kind arms of `GainPlan::of` (gain knobs: axes depend on the config, not only the kind), of `spawn_source` and of the survey's RTL-only gain sweep (see Radio drivers), and Setup's per-kind fields (`src.type === "usrp"` shows the antenna).**
 - [ ] **V/R** System kind: kind still a string in survey
   (`trunk-app/src/survey.rs:69-101`, `trunk-core/src/survey.rs:575`), site
   check (`sitecheck.rs:144-179`), sharing (`share.rs:312`), SDK health
@@ -242,44 +250,53 @@ its own. Seven themes, in order of what they cost today:
   `shareable`, survey receivers, listen time, Setup field flags; exhaustive
   matches; the web's unions are `keyof typeof SYSTEM_KINDS`.
   **Step 6 did only the SDK's part: `SystemInfo.kind` and `SiteScope.protocol` are the SDK's `SystemKind` (with `conventional`; the config's trunked `SystemKind` stays, joined by `From`), a log line's `level` the one SDK `Level` (the recorder's own log levels too), a tap chunk's `voice_mode` an SDK `VoiceMode`. The survey, site check, sharing and Decode strings are still words.**
-- [ ] **R** Watched-site detail is a struct, a `json!` arm, a TS interface
+  **Done (step 7, 42975812): the identity fields are one list, `trunk_core::trunk::identity::site_fields(SystemKind)` (DMR: colour code, network, site; NXDN: SysID, site, RAN; LTR: site), which P25's, SmartNet's, EDACS's, NXDN Type-C's and DMR's control channels return (variants that state fewer say so: Capacity Plus, Type-D, and now LTR Standard, which states none, so a site lock can't hold one off for ever); `IdField::hex`, `IdField::own_field` (colour code, RAN: a site's own field). `KindInfo` carries `site_fields` and `site_lock()` (but own fields), `choice` (Setup's name), `shareable`, `listen_s`, all in `systemKinds.gen.ts`; `site_lock_fields` (unused) is gone. **Setup offers a site lock for DMR (network, site) and LTR (site)**, as decided. Typed now: the site check (`judge_all`/`quality` take `Option<SystemKind>`; LTR decodes as nothing, where it took any control channel), the survey's receivers (`Receivers::of(SystemKind)`), `LookFor.system_type`, sharing (`shareable`). The web's `SYSTEM_TYPES`, `KIND_LABEL`'s copy, `SHAREABLE`, `defaultListenS`'s numbers, Setup's `LOCK_INPUTS` and the Decode identity line's per-kind fields come from the table. Left: SDK `health.rs:332` (SDK frozen); Setup's per-kind fields (modulation for P25/SmartNet, bandplan, NXDN type) stay code; `survey::Kind::as_str` names decodes, not system kinds; `taps.rs:104` was already a `VoiceMode` (false).**
+- [x] **R** Watched-site detail is a struct, a `json!` arm, a TS interface
   and a component per protocol (`session.rs:1854-1900`,
   `dash/Systems.tsx:169,253,338`); EDACS shows nothing. One serde
   `WatchedDetail` from `WatchedSite::detail()`, one component.
+  **Confirmed, done (step 7, d56b6c22, 4bb17d7b): `session::WatchedDetail::of(&ProtocolStatus, name)` (kind, facts, numbered carriers with role / own code / calls, channel table, unknown numbers, DMR's `sysCode`), serde, in `decodeDetail.sites[].watched` and a capture's `trp:state`; one panel, `WatchedSites`; `protocol_detail`, the three TS interfaces, `DmrSites`/`NxdnSites`/`LtrSites`, `dmrText`/`nxdnText` are gone. Made from the status in trunk-app, not a `WatchedSite::detail()` in core (the status is core's, its page shape the app's). Left: EDACS still shows none: `ProtocolStatus::Edacs` carries no status (its site has no carriers table to report); adding one is protocol work.**
 - [ ] **R** Hand mirrors of Rust constants in `web/src/config.ts`
   (bandwidths, squelch limits, `watchedChannels` with LCN ranges, the
   short-name regex three times, defaults). Export through `rules.rs`.
+  **Left (step 7 was the engine and protocols): partly stale, `nameProblem` and the defaults already come through `rules.ts`; the bandwidth, squelch and `watchedChannels` copies remain.**
 
 ### Health and attention
 
-- [ ] **V/R** Thresholds decided twice: clip (`stats/mod.rs:47` vs
+- [x] **V/R** Thresholds decided twice: clip (`stats/mod.rs:47` vs
   `dash/data.ts:326`, `Rf.tsx:90`), disk (5% vs 5/10%), spool; CPU, memory,
   temperature and "peaks at full scale" exist only in TS, so no event,
   plugin or Trunk Monitor hears of them. The tuner's "this gain is fine"
   exists only in TS (`gainTuned`), so the quiet alert fires where the
   dashboard is green.
-- [ ] **R** Log-only problems: store off, writer stopped, failed batch,
+  **Confirmed, done (step 5, b8551555, 43f7d1aa): every threshold is in `trunk_app::problems` (its judges take plain facts and are tested there); the page's copies (`siteHealth`'s lines, `gainOff`/`gainTuned`, `sourceHealth`, `systemRadioHealth`'s 300 s, `platformHealth`'s disk/spool/memory/CPU/heat lines, `pluginHealth`'s 5%, the figures' colours and the meters' zones) are gone: the page colours by the list and draws zones from `problems.gen.ts` (`THRESHOLDS`). The tuner's verdict is `TuneReport::vouches`, told to the session (`EngineCmd::GainTuned`), so `sourceQuiet` no longer fires for a gain it vouches for. `stats::CLIP_PCT`, the monitor's `DISK_LOW_PCT`/`SPOOL_*_PCT` and its own edge state are gone. Changed by moving: drops and clipping judged over 10 s for events as for lights; a control channel's usual rate is this run's last day (the page's was the stored history's: a fresh start has none for 90 minutes; seeding it from the stats store is left); a plugin's failed share is its last hour's, a deleted spool a warning for a day (both were "since this browser's Reset counts"); `diskLow` comes at 10% too.**
+- [x] **R** Log-only problems: store off, writer stopped, failed batch,
   backup or retention failed, no M4A encoder, not shared with the directory,
   capture rules not started.
-- [ ] **One list**: the recorder holds `Problem { about, severity, what, fix,
+  **Checked: writer stopped, a failed batch, backup and retention were log-only, and are now `writerStopped`, `writeFailed`, `backupFailed`, `retentionFailed` about the store (cleared at the next success: `db::writer::Faults`, `Db::facts`) (cdc51d47). Partly false: store off was also an `error` message in every greeting (now `storeOff` on the list, and the greeting's message is gone); no M4A encoder showed in Setup's M4A chip (red only when a plugin wants M4A; `archiveM4a` without one was log-only): now `noEncoder` about the computer, judged by one rule (`plugins::takes_m4a`, which the plugin host shares). False: not shared with the directory isn't log-only: `status.systems[].share` has `state: "error"` and the error, which Setup's share card shows; left as it is. Left: capture rules not started only when the OS can't start a thread, a log line still (not worth a kind); a single change failing inside a batch is still a log line (urgent ones are already told the user).**
+- [x] **One list**: the recorder holds `Problem { about, severity, what, fix,
   since }` per source, site, plugin, folder, store and host, as it already
   does for the clock and folders. Events are its edges; the browser's
   `Health` is the worst of the list; api_v1 serves it.
-- [ ] **R** Control-channel decode share computed three ways with 4800 baud
+  **Done (b8551555, 43f7d1aa, cdc51d47, 4b4ed599): `trunk_app::problems::Problem { about, level, what, since }`: `about` an `About` by id (source `SourceId`, site `SiteId`, system `SystemId`, plugin id, folder/disk name, computer, clock, store), `level` the SDK's `Level` (`info` a suggestion, `warning`, `error`; `State` didn't fit: it has no suggestion), `what` a typed `What` with its figures (no `fix`: the page words the fix, the folder's stays in `platform.folders`). The session's list is in each `stats` (`problems`), the computer's, store's and plugins' in each `host` (listen access without the plugins'), `List::set` keeps `since` and gives the edges; the browser's lights are the worst of it; `GET /api/v1/problems` serves both (`runtime::Judged`). Events: the existing kinds stay (Trunk Monitor reads them) and are the list's edges (`source*`, `controlLost`/`Regained`, `diskLow`, `spoolLow`/`Recovered`); the computer's and store's problems with no event of their own are `problem`/`problemGone`. Left: the session's new kinds (`ppmOff`, `rateOff`, `fullScale`, `controlPoor`, `underUsual`, `noRecorder`, `outOfBand`) have no event (lights and the list only); the clock's problem is still its own sentence (`clockOff { why }`), not its figures; the page's "No site set up" (a config fact, not a measurement) stays the page's.**
+- [x] **R** Control-channel decode share computed three ways with 4800 baud
   typed in (`trunk-app/src/tune.rs:50,187`, `dash/Decode.tsx:104`,
   `dash/Overview.tsx:103`) beside SDK `CcReport`. `CcReport::decoded_share()`.
+  **Partly true, done (f6751c25): P25 coverage was computed twice with 4800 typed in (the tuner, Decode's `/48`); it's now one series, `<site>/cc/coverage`, written by `Stats::coverage` over the symbol rate the engine says (`SiteStatus::symbol_rate`), which the Decode page shows and the tuner scores by (`P25_SYM_S` gone). Not a third way: `Overview.tsx:103` is the share of messages decoded (`good`/`good+bad`), another figure. No `CcReport::decoded_share()`: the SDK's types are frozen, and `CcReport` already carries `airSym` and `symbolRate` for plugins.**
 
 ### Config: one way in
 
-- [ ] **V** Three paths: `SetConfig` (`server.rs:1722-1756`), `edit_config`
+- [x] **V** Three paths: `SetConfig` (`server.rs:1722-1756`), `edit_config`
   (`:1586-1602`), startup (`main.rs:1024-1052`), each with its own subset of
   `iq_rules`, `auth.problem`, `tls::problem`, `keep_ids_from`,
   `load_channel_files`, `follow_source_labels`, `name_problem`, version
   check and save-failure policy. **One**: `Config::accept(new, cur, env)`
   (checks then normalisers, refuse-or-warn per rule) under one
   `commit_config`. Decision needed: what a failed save does.
-- [ ] **V** "Applies without a restart" is two hand lists: `at_start()` and
+  **Done as `server::accept(new, cur, config_path, floor)` (normalisers: id floor, channel files, interface ports, source labels; then the problems: capture rules, signing in, HTTPS files, system names) under `commit_config(ctx, expect_version, edit)`, which `SetConfig` and `edit_config` both are. It lives in trunk-pro, not on `Config`, because two of the checks (`tls`, `iq_rules`) do. Startup calls `accept` (warning what it finds) but keeps its own save (`migrate::save` keeps the old file beside it) and `Config::load` (the CLIs read through it too, so it still reads channel files and gives ports: done twice at startup, cheaply). The version check is `commit_config`'s `expect`, which only a browser's edit has.**
+- [x] **V** "Applies without a restart" is two hand lists: `at_start()` and
   `undo_restart()` (`config.rs:3440-3501`). One `live_parts(from)`.
+  **Done: `Config::live_parts(run)` (the old `undo_restart`); `needs_restart` is `self != self.live_parts(run)`, `at_start` is gone. The wasm export keeps its name (`configUndoRestart`).**
 - [ ] **R** Host and origin parsing in seven places with different edge
   handling (`server.rs:891-944`, `reach.rs:120-247`, `access/app.rs:121-169`,
   `config.rs:2418-2450`, `tls.rs:302`); scheme answered three ways (request
@@ -321,57 +338,72 @@ its own. Seven themes, in order of what they cost today:
 
 ### Engine
 
-- [ ] **R** Two consumers of `TrackerOut`: `Core::apply_pending`
+- [x] **R** Two consumers of `TrackerOut`: `Core::apply_pending`
   (`engine.rs:2346-2494`) and conventional `collect`/`slot_heard`
   (`conventional.rs:1409-1464,1586-1735`), with small differences (live
   audio gate, decrypted flag, tone). One `heard(call, rec, out)` in
   `calls.rs`; each side keeps only its lifecycle.
-- [ ] **R** `VoiceSpec` built twice field by field (`engine.rs:1223`,
+  **Confirmed, done (step 7, 35809a11): `CallManager::heard(call, rec, samples, frames, now) -> Voiced { changed, patterns, live }` is a call's voice for both (recording, talkers named, tone patterns placed, played live or not); `LiveAudio::of` the one live-audio maker (fail-closed decrypted flag for a call that's gone), `Call::note_cipher` the one cipher rule. The differences: the live gate is now one rule (an encrypted transmission not decrypted isn't played live; a trunked one was); the decrypted flag was the same rule with the call present; the tone (sub-audible) stays conventional FM's (a trunked FM channel's connect tone would read as one). Each side keeps its own lifecycle and batching (conventional routes a run by its tone or codes first, so it gathers before it hears; trunked applies piece by piece). Corpus calls and audio identical.**
+- [x] **R** `VoiceSpec` built twice field by field (`engine.rs:1223`,
   `conventional.rs:1338`); trunked hard-codes `subaudible: false`.
-- [ ] **R** Conventional saves beside the multi-site path
+  **Done (step 7, 9921eb45): `VoiceSpec::for_channel(kind, rate, t0, freq, squelch, &Decoding)`, `Decoding` (vocoder, receivers, analog tuning, keys, taps) replacing `SysHost`'s four fields; conventional adds `subaudible`, `audio`, `ignore_hz`. `subaudible: false` on trunked is deliberate (SmartNet's connect tone), now said at `for_channel`. Tests' literal specs that set every field on purpose (`tape_file.rs`'s round trip, `p25/synth.rs`) kept.**
+- [x] **R** Conventional saves beside the multi-site path
   (`engine.rs:2269-2287`), so it never enters `Recent`; `Held::trim` runs
   twice on the trunked side.
-- [ ] **R** Stream sources: `push_audio` is a third copy of the feed loop and
+  **Confirmed, done (step 7, ef889471): `Core::save(call, held)` (`MultiSite::conclude` + `save_copies`) for both; `Held::ended` trims once as a copy ends; `save_call` no longer trims. A conventional call is never held by another (`Kept::holds` needs different sites), so nothing it saves changes; corpus identical.**
+- [x] **R** Stream sources: `push_audio` is a third copy of the feed loop and
   `(Front, pick)` is matched in five places. Methods on `Front`.
-- [ ] **R** Taps: one `Streams::sift` (good), two `OnAir` builders (trunked
+  **Done (step 7, d3ab20c9): `Engine::feed` is the loop (u8, float IQ, audio); `Front::power`, `Front::output`, `Front::open` and `dsp::Samples` replace the matches (conventional power, samples and open; the engine's `level`); the AM watch asks `Front::air()`. Not tested on a real internet stream (the engine tests' streams pass).**
+- [x] **R** Taps: one `Streams::sift` (good), two `OnAir` builders (trunked
   patches the unit at emission, not when cut) and five frame-note builders.
+  **Checked, left: the frame notes are one SDK type (`AirFrame`) already; P25's two share `air_frame`, and DMR's, NXDN's and ProVoice's fill it from their own encryption state, which is each protocol's own (not a repeat). The trunked `OnAir` takes its unit at emission because a channel's `OnSlot` doesn't follow its call's talker; filling it when cut would mean updating every channel's slot on each call update, and changes which talker a chunk names: left.**
 
 ### Radio drivers
 
-- [ ] **V/R** The loop preamble (stop, `ctl.apply`, closed, silence) is hand
+- [x] **V/R** The loop preamble (stop, `ctl.apply`, closed, silence) is hand
   copied in eight drivers with eight `SILENT` constants (2, 3 or 10 s);
   `stream.rs` ignores `ctl`. One `sdr::pump(dev, read_block)`; limits as
   named classes.
-- [ ] **V/R** Config → gain written four times (start, `live_gain`, tuner
+  **Done (step 4), without hardware: `sdr::pump(sink, stop, ctl, silence, radio, apply, read)` is the loop (RTL-SDR, `rtl_tcp`, Airspy/HydraSDR, bladeRF, HackRF, USRP, SpyServer and SoapySDR use it; each driver's own read, its error words and its way out are as they were); `Silence::BLOCKS` (2 s), `LINK` (3 s), `SLOW` (10 s) replace the eight constants. `stream.rs` is not a read loop (its decoder pulls bytes through `Silence`) and stays as it was: it has no radio to retune or release. Not hardware-proved: HackRF's `Live` now holds `&mut Stream` (a borrow change only).**
+- [x] **V/R** Config → gain written four times (start, `live_gain`, tuner
   `read`/`apply`, each driver's `gain()`). One `Source::gain()`.
+  **Done for three of the four (step 4): `Source::gain()` (with `Gain`, `Stages`, `Preset`, `SoapyGain` moved to the app's `gain` module); the drivers' `Radio::gain()` are gone (a radio is asked `Sink::asked`: the source's, or the last it was set to while running, as `gain_to` already applied it); `live_gain` takes its value from it; Airspy and HackRF gains come from `AirspyGains::gain` and `hackrf_stages`. Left: the tuner's `GainPlan::point`/`apply` read and write a `Point` of axis values, not a `Gain`, and each driver still applies its own config fields at open (`spawn_source`'s per-kind configuration), which only hardware would prove if changed.**
 - [ ] **R** Found radios are two messages with per-kind JSON (`Devices` for
   RTL, `Radios` for the rest); busy only for RTL. One `FoundRadio`.
 - [ ] **R** `Caps` remembered by 5 of 8 drivers under five key formats;
   serials formatted four ways. `sink.opened(OpenedRadio, Caps)`.
 - [ ] **R** Dropped-sample counting three ways; SoapySDR's `Stamps` is the
   robust one (`soapy.rs:803-891`). Move it to `sdr.rs`.
+  **Partly (step 4): `Stamps` (and its tests) moved to `sdr.rs`; every count still reaches the by-kind totals the one way it did (a driver's `dropped` to `Sink`, the queue's `shed`, the clock's unreported). Left: bladeRF and the USRP count their gaps by hand from their timestamps (identical formulae), and a SpyServer by its sequence; moving the first two onto `Stamps` adds its trust learning (the first second's gaps held back, timestamps that don't keep to the samples ignored), which changes what they report on a real radio and wants hardware to judge.**
 - [ ] **R** The survey's gain sweep is RTL only with its own rule
   (`trunk-core/src/survey.rs:1473-1536`) beside `GainPlan`. Take candidates
   from the plan.
 
 ### Small repeats
 
-- [ ] **R** A second Golay(23,12) for DCS (`dsp/inband/subaudible.rs:237-300`)
+- [x] **R** A second Golay(23,12) for DCS (`dsp/inband/subaudible.rs:237-300`)
   beside `p25/fec.rs`. A crate-level `fec` with `max_errors`.
+  **Done (step 7, 93e2bba1): DCS decodes through `p25::fec::golay23_decode` (the same code sent backwards; checked equal to the old table over every 23-bit word before it went), keeping its two-bit limit by the result's `errs`; no crate-level move (the P25 module is the code's home and DMR has its own Golay(20,8)). The DCS encoder (`dcs_pattern`) stays: it is the sent word's layout.**
 - [x] **R** `Position::new(lat, lon) -> Option` as the one believability
   check (four today). **Done: Position::new(unit, lat, lon, source) (unit != 0, on the globe, not 0,0); dmr/gps, both hytera sites, p25/gps use it; test in position.rs.**
-- [ ] **R** `fn mhz` five times, learn-by-votes twice (EDACS, LTR), EDACS
+- [x] **R** `fn mhz` five times, learn-by-votes twice (EDACS, LTR), EDACS
   off `ChannelTable`.
-- [ ] **R** Eight frequency formatters in the web showing 4, 5 or 6
+  **Done (step 7, a09f3cf3): `trunk_core::mhz` (the five and about a dozen inline formats; P25 and SmartNet message text unchanged, EDACS's now five decimals); `message::Votes` for EDACS and LTR. Left, not a repeat: EDACS off `ChannelTable`: its table lets the air overrule the config (and rewrites the parser's list), `ChannelTable` lets the config stand.**
+- [x] **R** Eight frequency formatters in the web showing 4, 5 or 6
   decimals; four frequency parsers still off `hzOf` (`Rolloff.tsx:127`,
   `Identify.tsx:320`, `config.ts:611`, `directoryImport.tsx:80`).
+  **Done (step 7, 4d7a8320): shown by `formatMhz` (in `fmt.ts`; `fmt.mhz`, Identify's, Waterfall's and the filename preview's go through it), written into a text field by `mhzCell` (the channel table's and the directory import's own gone); Rolloff, Identify and the RadioReference CSV read through `hzOf`. Left: `mhzShort` (ranges, as short as they go) and the SmartNet import's band plan (`config.ts:581`: Trunk Recorder's spacing is MHz below 1, which `hzOf` would read as MHz up to 10 000).**
 - [ ] **R** `simd::both` oracle on 3 of about 9 AVX2 kernels.
-- [ ] **R** Products sidecar append bypasses `Folder` and fails silently
+  **Left: the kernels are x86_64 only and this Mac can't run them; tests written blind would be unproven.**
+- [x] **R** Products sidecar append bypasses `Folder` and fails silently
   (`products.rs:164`); `tape_file.rs` writes with its own errors.
-- [ ] **R** Filename rule stricter in the browser than in the recorder, two
+  **Partly true, done (step 7, 1d7eff7f): the sidecar did use `Folder::prepare` and `files::append`, but a failed append was dropped unsaid; `Folder::append` notes it as a call's file. `tape_file.rs` writes through `trunk_app::files`.**
+- [x] **R** Filename rule stricter in the browser than in the recorder, two
   token lists (`web/src/filenameFormat.ts`, `trunk-app/src/filename.rs`).
+  **Confirmed, done (step 7, d73738ca): `filename::parse` (pieces + problems), `Piece::problem`, `TOKENS`, ported from the editor's rules, through `rules.rs` (`filenameFormat`, `filenamePieceProblem`, `filenameTokens`); the editor's parser, rules and token list are gone. Left: the editor's preview still renders the sample with its own strftime (a preview, not a rule), its palette groups and `TEXT_NOT_ALLOWED` (a typing filter).**
 - [ ] **R** `server.rs`: move about 525 lines of auth routes to
   `access/routes.rs` and file serving out; one `blocking()` helper.
+  **Left: a move of server and access code, outside step 7's engine and protocols.**
 
 ## 3. November 20 tracker
 
@@ -410,21 +442,21 @@ shims.
    label table and a place to show it. Breaks the SDK wire.
 3. **Config**: `Config::accept` + `commit_config`, `live_parts`.
 4. **Sources**: `SourceId`, then `SourceKind::info()` generated to TS, then
-   `Source::gain()` and `sdr::pump`.
+   `Source::gain()` and `sdr::pump`. **Done (see Sources, Identity, Kind descriptors, Radio drivers for what is left).**
 5. **Problems list**: thresholds to Rust, store and encoder problems on it,
-   the tuner's verdict, api_v1.
+   the tuner's verdict, api_v1. **Done (see Health and attention for what is left).**
 6. **Plugins**: `SystemRef`/`SiteRef` on messages, `About::of`, `owed` set,
    `Outcome::Declined` (done in step 2), `UnitWhat`. Then `Topic`.
 7. **Engine and protocols**: `heard()`, `VoiceSpec::for_channel`,
    conventional through the multi-site save, the system-kind descriptor and
-   `WatchedDetail`.
+   `WatchedDetail`. **Done (see Engine, Kind descriptors and Small repeats for what is left).**
 
 ## Open questions
 
 All decided 2026-11-29:
 
-- A failed config save: **keep running the new config** (what `SetConfig` does today); `edit_config` follows in step 3.
+- A failed config save: **keep running the new config** (what `SetConfig` does today); `edit_config` follows in step 3. **Done in step 3.**
 - Should `sitesOff` apply to calls and their audio? **No: plugin scope for calls stays per system.**
 - Is "lost calls say why" meant to show in the dashboard, or only in Trunk Monitor? **Lost calls show in the dashboard too.**
 - Noise verdict on trunked analog: **stays conventional-only** (squelch-started calls).
-- Site lock for DMR Tier III and LTR-Net: the engine can check it; **offer it** (step 7, with the system-kind descriptor).
+- Site lock for DMR Tier III and LTR-Net: the engine can check it; **offer it** (step 7, with the system-kind descriptor). **Done in step 7.**

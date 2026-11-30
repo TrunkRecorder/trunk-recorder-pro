@@ -5,7 +5,7 @@
 // leaving part way keeps what was done. Experienced users skip it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, networkRadio, onNetwork, desktopOnly } from "./config.ts";
+import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, networkRadio, onNetwork, desktopOnly } from "./config.ts";
 import {
   can,
   applySurvey,
@@ -325,9 +325,11 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
     updateConfig((x) => {
       // A radio already set up keeps its settings (frequency correction, gain); its bias-T is as ticked here.
       x.sources = selected.map((d) => {
-        const o = x.sources.find((o) => sourceKey(o) === d.key) ?? d.source;
+        const o = x.sources.find((o) => sourceKey(o) === d.key) ?? { ...d.source };
         return hasBiasT(o) ? { ...o, biasTee: powered.has(d.key) } : o;
       });
+      // (One chosen new is numbered as the recorder numbers one; one already set up keeps its number.)
+      x.sources.filter((o) => o.id === undefined).forEach((o) => numberSource(x, o));
     });
     props.onNext();
   };

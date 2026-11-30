@@ -60,7 +60,6 @@
 
 use std::sync::Arc;
 
-use num_complex::Complex32;
 
 use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallIds, CallManager, CallSource, CarriesOn, Flags, Policy, Voice};
 use super::engine::{Event, LiveAudio, Pins, SourceConfig, SystemConfig, Tuning};
@@ -73,7 +72,7 @@ use super::taps::{OnAir, Streams, TapSet};
 use super::voice::CipherId;
 use super::talkgroups::{Talkgroup, Talkgroups};
 use super::voice::TrackerOut;
-use super::voice::{self, VoiceDecoder, VoiceKind, VoiceOut, VoiceParams, VoiceSpec};
+use super::voice::{self, Decoding, VoiceDecoder, VoiceKind, VoiceOut, VoiceParams, VoiceSpec};
 use super::frames::VoiceFrame;
 use super::auto_squelch::AutoSquelch;
 use crate::dsp::am;
@@ -84,7 +83,7 @@ use crate::dsp::inband::subaudible::{Tone, ToneDetector};
 use crate::dsp::audio_in::Stereo;
 use crate::dsp::channelizer::floor_slice;
 use crate::dsp::front;
-use crate::dsp::{AnalogTuning, Front, HeadId};
+use crate::dsp::{AnalogTuning, Front, HeadId, Samples};
 use crate::mbe;
 use crate::nxdn::Rate;
 use crate::alias::Alias;
@@ -556,7 +555,7 @@ impl ConvChannel {
     /// Where it is, as a message says: "154.43000 MHz", "a stream", "a stream's left channel".
     pub fn place(&self) -> String {
         match (self.on_stream(), self.stereo) {
-            (false, _) => format!("{:.5} MHz", self.freq_hz / 1e6),
+            (false, _) => crate::mhz(self.freq_hz),
             (true, Stereo::Mix) => "on a stream".into(),
             (true, side) => format!("on a stream's {} channel", side.as_str()),
         }
@@ -782,21 +781,6 @@ impl Open {
             None => streams.close(who, &mut chunks),
         }
         out.extend(chunks.into_iter().map(|chunk| ConvOut::Event(Event::Tap { time_s: now_s, chunk })));
-    }
-}
-
-/// A channel's samples for a block: a radio's IQ (its head's), or a stream's audio.
-enum Samples {
-    Iq(Vec<Complex32>),
-    Audio(Vec<f32>),
-}
-
-impl Samples {
-    fn len(&self) -> usize {
-        match self {
-            Samples::Iq(v) => v.len(),
-            Samples::Audio(v) => v.len(),
-        }
     }
 }
 
@@ -1196,17 +1180,13 @@ impl Conventional {
             let rules = &CallRules::of(system(ch.system));
             let floor = self.floors[source].slices[ch.slice].max(1e-30);
             // (A stream's channel: its audio's power.)
-            let bp = match (&*front, ch.pick) {
-                (Front::Audio(a), Some(pick)) => a.power(pick),
-                (Front::Air(chz), _) => chz.band_power(ch.offset_hz, ch.shape.detect_half_bw),
-                _ => continue,
-            };
+            let Some(bp) = front.power(ch.offset_hz, ch.shape.detect_half_bw, ch.pick) else { continue };
             ch.power = if ch.power == 0.0 { bp } else { ch.power + a * (bp - ch.power) };
-            let snr_db = match (&mut ch.watch, &*front) {
+            let snr_db = match (&mut ch.watch, front.air()) {
                 _ if gap => f64::NEG_INFINITY,
                 // AM: its carrier's line, above where noise alone puts the strongest bins
                 // (steady lines left out), or its band power, whichever is the stronger.
-                (Some(w), Front::Air(chz)) => {
+                (Some(w), Some(chz)) => {
                     let first = chz.band_bins(ch.offset_hz, ch.shape.detect_half_bw, &mut bins);
                     w.update(&bins, first, chz.bin_hz(), floor, chz.block_seconds(), a).max(10.0 * (ch.power / floor).log10())
                 }
@@ -1234,14 +1214,7 @@ impl Conventional {
             let o = ch.open.as_mut().unwrap();
             o.peak_db = o.peak_db.max(snr_db);
             let o = ch.open.as_ref().unwrap();
-            let samples = match (&*front, o.head, ch.pick) {
-                (Front::Air(chz), Some(head), _) => match chz.output(head) {
-                    Some(iq) => Samples::Iq(iq.to_vec()),
-                    None => continue,
-                },
-                (Front::Audio(a), _, Some(pick)) => Samples::Audio(a.output(pick).to_vec()),
-                _ => continue,
-            };
+            let Some(samples) = front.output(o.head, ch.pick) else { continue };
             if let Some(w) = &ch.watch {
                 // A spur learned while it's open isn't listened to either.
                 let ignore = w.ignored();
@@ -1322,36 +1295,19 @@ impl Conventional {
             ch.ignored = w.ignored();
         }
         // A frequency: a head in the channelizer, replaying its air from before; a stream's channel: its audio from before.
-        let (head, pre, start_sample) = match (&mut *front, ch.pick) {
-            (Front::Audio(a), Some(pick)) => {
-                let (pre, start) = a.preroll(pick, preroll_s);
-                (None, Samples::Audio(pre), start)
-            }
-            (Front::Air(chz), _) => {
-                let (head, pre, start) = chz.add_head(ch.offset_hz, ch.shape.head_cutoff_hz, preroll_s);
-                (Some(head), Samples::Iq(pre), start)
-            }
-            _ => return,
-        };
+        let Some((head, pre, start_sample)) = front.open(ch.offset_hz, ch.shape.head_cutoff_hz, ch.pick, preroll_s) else { return };
         let (rate, fs) = (front.output_rate(), front.fs());
         let kind = ch.mode().kind();
+        // (On the engine's clock: `now_s` is this source's, offset included.)
+        let t0 = start_sample as f64 / fs + (now_s - front.sample_position() as f64 / fs);
+        let decoding = Decoding { vocoder, bank: bank_cfg, analog: ch.analog, keys: rules.keys.cloned(), taps: rules.taps };
+        // (FM: its squelch set on every run, from the noise floor.)
         let spec = VoiceSpec {
-            kind,
-            rate,
-            // (On the engine's clock: `now_s` is this source's, offset included.)
-            t0: start_sample as f64 / fs + (now_s - front.sample_position() as f64 / fs),
-            seed: ch.freq_hz as u32,
-            vocoder,
-            bank: bank_cfg,
-            // (FM: set on every run, from the noise floor.)
-            squelch: meter_thr,
             // For the tone detector.
             subaudible: ch.mode().has_fm(),
-            analog: ch.analog,
             audio: ch.pick.is_some(),
             ignore_hz: ch.ignored.clone(),
-            keys: rules.keys.cloned(),
-            taps: rules.taps,
+            ..VoiceSpec::for_channel(kind, rate, t0, ch.freq_hz, meter_thr, &decoding)
         };
         let voice = voice::build(&spec);
         // (A tape is of the air: a stream's audio is kept as its calls are.)
@@ -1696,9 +1652,8 @@ impl Conventional {
             *cc = Some(heard);
             changed = true;
         }
-        if h.cipher.is_some() && l.call.cipher != h.cipher {
-            l.call.cipher = h.cipher;
-            changed = true;
+        if let Some(cipher) = h.cipher {
+            changed |= l.call.note_cipher(cipher);
         }
         for (src, flags) in h.infos {
             changed |= CallManager::note_info(&mut l.call, Some(&mut l.rec.tx), src, flags, now_s);
@@ -1713,24 +1668,22 @@ impl Conventional {
         changed |= !updated.is_empty();
         // Its voice, and what that carried besides speech: who is talking, its tone or code, tone patterns
         // (none taken in for a call not recorded).
-        let mut patterns = Vec::new();
+        let (mut patterns, mut played) = (Vec::new(), false);
         if !h.audio.is_empty() && l.call.recording {
-            let news = l.rec.push(&h.audio, &h.frames, now_s);
-            changed |= CallManager::note_units(&mut l.call, &mut l.rec.tx, &news.units, now_s);
+            let v = CallManager::heard(&mut l.call, &mut l.rec, &h.audio, &h.frames, now_s);
+            changed |= v.changed;
             // A new tone or code is news; a firmer reading of the same one isn't.
             changed |= l.rec.subaudible(&h.low).code.is_some();
             l.call.tone = l.rec.inband.code();
-            patterns = news.patterns;
+            (patterns, played) = (v.patterns, v.live);
         }
         if changed {
             out.push(ConvOut::Call(CallEvent::Update(l.call.clone())));
         }
         Self::patterns_out(l, patterns, now_s, out);
-        // (An encrypted transmission's audio, unless decrypted, is left out
-        // when the call is saved, as a trunked call's is; it isn't played live.)
-        if !h.audio.is_empty() && l.call.recording && !l.rec.tx.current_dropped() {
+        if played {
             let c = &l.call;
-            out.push(ConvOut::Event(Event::Audio(LiveAudio { call_id: c.id, system: c.system, talkgroup: c.talkgroup, unit: c.talker().map_or(0, |s| s.src), samples: h.audio, frames: h.frames, decrypted: c.decrypted_voice(false) })));
+            out.push(ConvOut::Event(Event::Audio(LiveAudio::of(c.id, c.system, Some(c), h.audio, h.frames, false))));
         }
     }
 
@@ -1746,9 +1699,8 @@ impl Conventional {
     }
 
     /// Tone patterns call `l` heard by `now_s`, with who sent them.
-    fn patterns_out(l: &Live, patterns: Vec<crate::dsp::inband::pattern::Pattern>, now_s: f64, out: &mut Vec<ConvOut>) {
-        if !patterns.is_empty() {
-            let heard = l.rec.talkers(&l.call.sources, patterns);
+    fn patterns_out(l: &Live, heard: Vec<(crate::dsp::inband::pattern::Pattern, u32)>, now_s: f64, out: &mut Vec<ConvOut>) {
+        if !heard.is_empty() {
             out.push(ConvOut::Patterns { call: l.call.clone(), heard, decrypted: l.call.decrypted_voice(false), now_s });
         }
     }
@@ -1761,6 +1713,7 @@ impl Conventional {
         l.call.end = Some(why);
         // What it ended on.
         let patterns = l.rec.finish().patterns;
+        let patterns = l.rec.talkers(&l.call.sources, patterns);
         let at = l.call.last_audio_s;
         Self::patterns_out(&l, patterns, at, out);
         // Steady and unsignalled: hiss or a whistle. A page's tones and MDC are steady too, and named;
@@ -1805,6 +1758,7 @@ impl Conventional {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use num_complex::Complex32;
 
     #[test]
     fn access_is_labelled_as_node_health_reports_give_it() {
