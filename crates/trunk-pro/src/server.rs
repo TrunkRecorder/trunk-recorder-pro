@@ -128,7 +128,7 @@ fn builtin_app(ctx: Arc<Ctx>, loopback: bool) -> Router {
     api(Router::new())
         .route("/store/screenshots/{sha256}", get(store_screenshot))
         .route("/interfaces/{id}/screenshots/{n}", get(interface_screenshot))
-        .fallback(|uri: Uri| async move { builtin(uri.path().trim_start_matches('/')) })
+        .fallback(|uri: Uri, asked: HeaderMap| async move { builtin::<Ui>(uri.path().trim_start_matches('/'), &asked).await })
         .layer(middleware::from_fn_with_state((ctx.clone(), loopback, Door::Builtin), guard))
         .with_state(ctx)
 }
@@ -944,25 +944,111 @@ fn own_page(host: Option<&str>, origin: Option<&str>) -> bool {
 }
 
 /// The built-in interface's file `path` (its index.html for anything else:
-/// it routes with the URL's #). Only on its own port. Its page is never in
-/// another page's frame, as the sign-in page isn't ([`sign_in_page`]).
-fn builtin(path: &str) -> Response {
+/// it routes with the URL's #), sent as [`embedded`] sends it. Only on its
+/// own port. Its page is never in another page's frame, as the sign-in page
+/// isn't ([`sign_in_page`]).
+async fn builtin<E: RustEmbed>(path: &str, asked: &HeaderMap) -> Response {
     let path = if path.is_empty() { "index.html" } else { path };
-    match Ui::get(path).or_else(|| Ui::get("index.html")) {
-        Some(f) => {
-            let mime = mime_guess::from_path(if Ui::get(path).is_some() { path } else { "index.html" }).first_or_octet_stream();
-            let mut res = ([(header::CONTENT_TYPE, mime.as_ref().to_string())], f.data).into_response();
-            if mime.essence_str() == "text/html" {
-                res.headers_mut().insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-            }
-            res
-        }
-        None => (
+    let Some((name, f)) = E::get(path).map(|f| (path, f)).or_else(|| E::get("index.html").map(|f| ("index.html", f))) else {
+        return (
             [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::X_FRAME_OPTIONS, "DENY".to_string())],
             "<h1>Trunk Recorder Pro</h1><p>The web interface wasn't built into this binary. Run <code>npm run build</code> in <code>web/</code>, then rebuild.</p>",
         )
-            .into_response(),
+            .into_response();
+    };
+    let mime = mime_guess::from_path(name).first_or_octet_stream();
+    let mut res = embedded(name, &mime, f.data, f.metadata.sha256_hash(), asked).await;
+    if mime.essence_str() == "text/html" {
+        res.headers_mut().insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     }
+    res
+}
+
+/// A file built into the binary, `name` with contents `data` (`sha256` theirs), as a browser
+/// can keep it and as small as it takes it:
+/// - Kept: a file under `assets/` for a year, never asked for again (`immutable`): vite names
+///   them by their contents, so a new build's are new names. Anything else (index.html, which
+///   names them) is asked for again each time (`no-cache`), and answered 304 Not Modified while
+///   the browser's copy's ETag still matches.
+/// - Gzipped, when the request's `Accept-Encoding` takes gzip and the file is text, a script or
+///   WebAssembly of 1 KiB or more ([`compressible`]): compressed once, when first asked for, and
+///   kept for later requests. The wasm the interface runs shrinks to about a third.
+async fn embedded(name: &str, mime: &mime_guess::Mime, data: std::borrow::Cow<'static, [u8]>, sha256: [u8; 32], asked: &HeaderMap) -> Response {
+    let negotiable = compressible(mime, data.len());
+    let gzip = negotiable && takes_gzip(asked);
+    let etag = format!("\"{}{}\"", crate::toolkit::hex(&sha256[..16]), if gzip { "-gzip" } else { "" });
+    let cache = if name.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    headers.insert(header::ETAG, HeaderValue::from_str(&etag).expect("hex"));
+    if negotiable {
+        headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    if none_match(asked, &etag) {
+        return (StatusCode::NOT_MODIFIED, headers).into_response();
+    }
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).expect("a MIME type"));
+    if !gzip {
+        return (headers, data).into_response();
+    }
+    match gzipped(sha256, data).await {
+        Some(body) => {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            (headers, body).into_response()
+        }
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Worth gzipping ([`embedded`]): text, JavaScript, JSON, SVG and WebAssembly, of 1 KiB or more.
+fn compressible(mime: &mime_guess::Mime, len: usize) -> bool {
+    len >= 1024 && (mime.type_() == mime_guess::mime::TEXT || matches!(mime.essence_str(), "application/javascript" | "application/json" | "application/wasm" | "image/svg+xml"))
+}
+
+/// Whether a request's `Accept-Encoding` takes gzip: named (or as x-gzip) with a q above 0, or
+/// not named and `*` is, with a q above 0. No header: no.
+fn takes_gzip(asked: &HeaderMap) -> bool {
+    let (mut named, mut any) = (None, None);
+    for coding in asked.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')) {
+        let mut parts = coding.split(';').map(str::trim);
+        let name = parts.next().unwrap_or("").to_ascii_lowercase();
+        let q = parts.find_map(|p| p.strip_prefix("q=").or_else(|| p.strip_prefix("Q="))).map_or(1.0, |q| q.parse::<f32>().unwrap_or(0.0));
+        match name.as_str() {
+            "gzip" | "x-gzip" => named = Some(named.map_or(q, |n: f32| n.max(q))),
+            "*" => any = Some(q),
+            _ => {}
+        }
+    }
+    named.or(any).is_some_and(|q| q > 0.0)
+}
+
+/// Whether a request's `If-None-Match` matches `etag` (or is `*`), as weakly as RFC 9110 has it.
+fn none_match(asked: &HeaderMap, etag: &str) -> bool {
+    asked.get_all(header::IF_NONE_MATCH).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(|t| t.trim()).any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == etag)
+}
+
+/// `data` gzipped, made once for its `sha256` (on a blocking thread: the wasm takes a moment)
+/// and kept, so the files a browser fetches are compressed once each.
+async fn gzipped(sha256: [u8; 32], data: std::borrow::Cow<'static, [u8]>) -> Option<axum::body::Bytes> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Kept = Mutex<HashMap<[u8; 32], Arc<OnceLock<axum::body::Bytes>>>>;
+    static KEPT: OnceLock<Kept> = OnceLock::new();
+    let one = KEPT.get_or_init(Default::default).lock().unwrap().entry(sha256).or_default().clone();
+    if let Some(body) = one.get() {
+        return Some(body.clone());
+    }
+    tokio::task::spawn_blocking(move || {
+        one.get_or_init(|| {
+            use std::io::Write;
+            let mut gz = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 2), flate2::Compression::default());
+            gz.write_all(&data).expect("writing to memory");
+            gz.finish().expect("writing to memory").into()
+        })
+        .clone()
+    })
+    .await
+    .ok()
 }
 
 /// A screenshot of an interface in the store (the Interfaces page shows
@@ -2124,6 +2210,104 @@ mod tests {
         let (mime, location) = (h(header::CONTENT_TYPE), h(header::LOCATION));
         let body = String::from_utf8_lossy(&axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap()).to_string();
         (status, if location.is_empty() { mime } else { location }, body)
+    }
+
+    /// A built interface for the tests (fixtures/ui): an index.html, and a script named by its
+    /// contents as vite names them.
+    #[derive(rust_embed::RustEmbed)]
+    #[folder = "fixtures/ui/"]
+    struct TestUi;
+
+    const SCRIPT: &str = "assets/app-T3stHash.js";
+
+    fn asking(asked: &[(&str, &str)]) -> axum::http::HeaderMap {
+        asked.iter().map(|(k, v)| (axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(), v.parse().unwrap())).collect()
+    }
+
+    /// The built-in interface's `path`, asked for with headers `asked`: its status, headers and body.
+    async fn fetch(path: &str, asked: &[(&str, &str)]) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let r = super::builtin::<TestUi>(path, &asking(asked)).await;
+        let (status, headers) = (r.status(), r.headers().clone());
+        (status, headers, axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap().to_vec())
+    }
+
+    /// The interface's scripts are sent gzipped to a browser that takes gzip, and a file under
+    /// assets/ (named by its contents) is kept for a year without asking again.
+    #[tokio::test]
+    async fn the_interface_is_gzipped_for_a_browser_that_takes_it() {
+        use std::io::Read;
+        let script = <TestUi as rust_embed::RustEmbed>::get(SCRIPT).unwrap().data;
+        let (status, h, body) = fetch(SCRIPT, &[("accept-encoding", "gzip, deflate, br, zstd")]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(h[header::VARY], "accept-encoding");
+        assert_eq!(h[header::CONTENT_TYPE], "text/javascript");
+        assert_eq!(h[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+        let mut plain = Vec::new();
+        flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut plain).unwrap();
+        assert_eq!(plain, &script[..], "the same script, gunzipped");
+        assert!(body.len() < script.len() / 2, "{} B gzipped, from {} B", body.len(), script.len());
+        assert_eq!(fetch(SCRIPT, &[("accept-encoding", "gzip")]).await.2, body, "asked again: the same");
+        for asked in ["*", "x-gzip", "GZIP;Q=0.5", "br;q=1, gzip;q=0.1"] {
+            assert!(super::takes_gzip(&asking(&[("accept-encoding", asked)])), "{asked}");
+        }
+        assert!(super::compressible(&"application/wasm".parse().unwrap(), 4_759_592), "the interface's wasm");
+    }
+
+    /// A browser that doesn't take gzip gets the file as it is: one that sends no
+    /// Accept-Encoding, names only others, or refuses gzip (q=0, also with `*` taken). So does a
+    /// file that gzip wouldn't help: under 1 KiB, or an image.
+    #[tokio::test]
+    async fn the_interface_isnt_gzipped_for_a_browser_that_doesnt_take_it() {
+        let script = <TestUi as rust_embed::RustEmbed>::get(SCRIPT).unwrap().data;
+        let refusals: [&[(&str, &str)]; 6] = [
+            &[],
+            &[("accept-encoding", "identity")],
+            &[("accept-encoding", "br, zstd")],
+            &[("accept-encoding", "gzip;q=0")],
+            &[("accept-encoding", "gzip; q=0, *")],
+            &[("accept-encoding", "*;q=0")],
+        ];
+        for asked in refusals {
+            let (status, h, body) = fetch(SCRIPT, asked).await;
+            assert_eq!(status, StatusCode::OK, "{asked:?}");
+            assert!(h.get(header::CONTENT_ENCODING).is_none(), "{asked:?}");
+            assert_eq!(h[header::VARY], "accept-encoding", "{asked:?}: a cache keeps the two apart");
+            assert_eq!(body, &script[..], "{asked:?}");
+        }
+        let (_, h, _) = fetch("index.html", &[("accept-encoding", "gzip")]).await;
+        assert!(h.get(header::CONTENT_ENCODING).is_none() && h.get(header::VARY).is_none(), "index.html, under 1 KiB");
+        assert!(!super::compressible(&"image/png".parse().unwrap(), 1 << 20), "an image");
+    }
+
+    /// index.html, which is also what any other path gets (the interface routes with the URL's
+    /// #), is asked for again each time and confirmed with 304 Not Modified while the browser's
+    /// copy's ETag matches. Each encoding has its own ETag, so a gzipped copy is never
+    /// confirmed to a browser that doesn't take gzip.
+    #[tokio::test]
+    async fn the_interface_s_index_is_confirmed_by_its_etag() {
+        let index = <TestUi as rust_embed::RustEmbed>::get("index.html").unwrap().data;
+        for path in ["", "index.html", "settings/radios"] {
+            let (status, h, body) = fetch(path, &[]).await;
+            assert_eq!((status, &body[..]), (StatusCode::OK, &index[..]), "{path:?}");
+            assert_eq!(h[header::CACHE_CONTROL], "no-cache", "{path:?}");
+            assert_eq!(h[header::CONTENT_TYPE], "text/html", "{path:?}");
+            assert_eq!(h[header::X_FRAME_OPTIONS], "DENY", "{path:?}");
+            let etag = h[header::ETAG].to_str().unwrap().to_string();
+            let (status, h, body) = fetch(path, &[("if-none-match", &etag)]).await;
+            assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0), "{path:?}");
+            assert_eq!(h[header::ETAG], etag.as_str(), "{path:?}");
+            assert_eq!(h[header::CACHE_CONTROL], "no-cache", "{path:?}");
+            assert_eq!(fetch(path, &[("if-none-match", &format!("\"other\", W/{etag}"))]).await.0, StatusCode::NOT_MODIFIED, "weakly, in a list");
+            assert_eq!(fetch(path, &[("if-none-match", "\"other\"")]).await.0, StatusCode::OK, "{path:?}");
+        }
+        let gzip_tag = fetch(SCRIPT, &[("accept-encoding", "gzip")]).await.1[header::ETAG].to_str().unwrap().to_string();
+        let plain_tag = fetch(SCRIPT, &[]).await.1[header::ETAG].to_str().unwrap().to_string();
+        assert_ne!(gzip_tag, plain_tag);
+        let (status, h, body) = fetch(SCRIPT, &[("accept-encoding", "gzip"), ("if-none-match", &gzip_tag)]).await;
+        assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0));
+        assert_eq!(h[header::VARY], "accept-encoding");
+        assert_eq!(fetch(SCRIPT, &[("if-none-match", &gzip_tag)]).await.0, StatusCode::OK, "the gzipped copy's tag, from a browser that doesn't take gzip");
     }
 
     /// A chart further back than memory keeps (a day and a bit, with the

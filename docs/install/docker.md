@@ -104,9 +104,10 @@ Anything written elsewhere in the container is lost when the container is replac
 
 ## Security
 
-Signing in is off until you turn it on: until then, anyone who can reach port 8080 can change the
-settings, install plugins and stop the recorder. Turn it on in Setup → **Access**,
-or from the host:
+Don't make the interface reachable from the internet: see
+[Keeping the recorder safe](../guides/security.md). Signing in is off until you turn it on: until
+then, anyone who can reach port 8080 can change the settings, install plugins and stop the
+recorder. Turn it on in Setup → **Access**, or from the host:
 
 ```bash
 docker compose exec trunk-pro trunk-pro access add me   # an Admin user; prints their token's secret once
