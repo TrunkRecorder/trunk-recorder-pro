@@ -1194,21 +1194,44 @@ export interface VoiceChunk {
   frames: VoiceFrame[];
 }
 
-/** Something a radio did on the control channel: the `unit` plugin topic's event, as it is (topic `unit`). */
+/** What a radio did: the SDK's `UnitWhat` keys, in the order the recorder lists them (`kind`). */
+export const UNIT_KINDS = [
+  "registration",
+  "deregistration",
+  "affiliation",
+  "acknowledge",
+  "location",
+  "data_grant",
+  "answer_request",
+  "private_call",
+  "call_alert",
+  "emergency_alarm",
+  "position",
+  "alias",
+  "other",
+] as const;
+export type UnitKind = (typeof UNIT_KINDS)[number];
+
+/** Something a radio did, on the control channel or a call: the `unit` plugin topic's event, as it is (topic `unit`). */
 export interface UnitEvent {
   /** Its system's number this run. */
   system: number;
   /** Its system's id: the same across renames and runs. */
   system_id: number;
   short_name: string;
-  /** The site whose control channel told it (its name), and its id. */
+  /** The site whose control channel told it (its name), and its id. None of a position or an alias. */
   site?: string;
   site_id?: number;
-  kind: "registration" | "deregistration" | "affiliation" | "acknowledge" | "location" | "data_grant" | "answer_request" | "call_alert" | "emergency_alarm";
+  kind: UnitKind;
+  /** A position's coordinates (`kind: "position"`), decimal degrees. */
+  lat?: number;
+  lon?: number;
+  /** An alias (`kind: "alias"`): what the radio is called. */
+  text?: string;
   /** Radio ID, and its name (the units file, its talker alias). */
   unit: number;
   tag?: string;
-  /** The talkgroup involved (affiliation, location, answer request, call alert, emergency alarm), and its name. */
+  /** The talkgroup involved (affiliation, location, call alert, emergency alarm, a position or alias heard on a call), or the radio called (an answer request, a private call), and the talkgroup's name. */
   talkgroup: number | null;
   alpha_tag?: string;
   /** The message said it is an emergency (an emergency alarm, a data grant's options). */

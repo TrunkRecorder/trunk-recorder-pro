@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use crate::unit::UnitEvent;
+
 /// The protocol version. A plugin states the version it was built for in its
 /// manifest; the recorder runs plugins whose `api` it supports.
 pub const API_VERSION: u32 = 1;
@@ -36,7 +38,7 @@ pub mod topic {
     pub const CALL_UPDATE: &str = "call.update";
     /// A recorded call's files are on disk ([`super::ConcludedCall`]).
     pub const CALL_CONCLUDED: &str = "call.concluded";
-    /// A radio registered, affiliated, … ([`super::UnitEvent`]).
+    /// A radio registered, affiliated, called, sent its position, … ([`crate::UnitEvent`]).
     pub const UNIT: &str = "unit";
     /// Live audio of recording calls ([`super::AudioChunk`]).
     pub const AUDIO: &str = "audio";
@@ -357,7 +359,7 @@ pub struct SiteRef {
     pub name: String,
 }
 
-fn is_zero_u32(v: &u32) -> bool {
+pub(crate) fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
@@ -990,42 +992,6 @@ pub struct TonePatternEvent {
     pub time: f64,
     #[serde(flatten)]
     pub pattern: TonePattern,
-}
-
-/// Something a radio did on the control channel.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct UnitEvent {
-    /// [`SystemInfo::index`]: for this run only.
-    pub system: u16,
-    /// [`SystemInfo::id`]: the system's identity.
-    pub system_id: u32,
-    pub short_name: String,
-    /// The site whose control channel told it (its name), and its [`SiteInfo::id`].
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub site: String,
-    #[serde(skip_serializing_if = "is_zero_u32")]
-    pub site_id: u32,
-    /// "registration" | "deregistration" | "affiliation" | "acknowledge" |
-    /// "location" | "data_grant" | "answer_request" | "call_alert" |
-    /// "emergency_alarm"
-    pub kind: String,
-    /// Radio ID.
-    pub unit: u32,
-    /// Its name, as a call's would be (the units file, its talker alias). Empty: none known.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub tag: String,
-    /// The talkgroup involved (affiliation, location, answer request, call
-    /// alert, emergency alarm).
-    pub talkgroup: Option<u32>,
-    /// The talkgroup's name, from the system's talkgroup file. Empty: none.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub alpha_tag: String,
-    /// The message said it is an emergency (an emergency alarm, a data
-    /// grant's options).
-    pub emergency: bool,
-    /// Unix seconds.
-    pub time: f64,
 }
 
 /// A slice of a recording call's audio: 16-bit mono PCM, little-endian, base64.

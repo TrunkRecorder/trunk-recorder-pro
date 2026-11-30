@@ -649,6 +649,11 @@ pub fn seed_unopenable(path: &Path) {
 mod tests {
     use super::*;
 
+    /// A radio joining a talkgroup, as the radio registry is told of it.
+    fn affiliation(unit: u32, talkgroup: u32) -> trunk_recorder_plugin::UnitEvent {
+        trunk_recorder_plugin::UnitEvent { unit, talkgroup: Some(talkgroup), what: trunk_recorder_plugin::UnitWhat::Affiliation, ..Default::default() }
+    }
+
     /// The dashboard's minutes come back from a time on; its hours, rewritten
     /// in place, add up by bucket for names and prefixes; retention cuts both.
     #[test]
@@ -767,7 +772,6 @@ mod tests {
     #[test]
     fn kept_documents_and_the_registry_come_back() {
         use trunk_app::stats::radio::{Registry, SystemRadio, MAX_AFFILIATIONS};
-        use trunk_core::trunk::{Message, MessageType};
         for db in Db::for_each_backend("kept-docs", std::time::Duration::from_millis(10)) {
             db.send(Change::Kept { kind: "units".into(), key: "a".into(), value: Some("1,Engine 1".into()) });
             db.send(Change::Kept { kind: "units".into(), key: "a".into(), value: Some("1,Engine 2".into()) });
@@ -787,7 +791,7 @@ mod tests {
             };
             let affiliate = |r: &mut Registry, from: usize, n: usize| {
                 for i in from..from + n {
-                    r.message(x, &Message { kind: MessageType::Affiliation, source: 1 + i as i64 % 50, talkgroup: 300 + i as u32 % 7, ..Default::default() }, 1000 + i as i64);
+                    r.unit(x, &affiliation(1 + i as u32 % 50, 300 + i as u32 % 7), 1000 + i as i64);
                 }
             };
             affiliate(&mut r, 0, MAX_AFFILIATIONS - 5);
@@ -1176,7 +1180,7 @@ mod tests {
     fn day_write_budget() {
         use trunk_app::stats::radio::Registry;
         use trunk_app::stats::{HourRow, Rollup};
-        use trunk_core::trunk::{Call, CallSource, Message, MessageType};
+        use trunk_core::trunk::{Call, CallSource};
         let written = || -> u64 {
             writer::io_written("/proc/self/io").unwrap_or(0)
         };
@@ -1215,7 +1219,7 @@ mod tests {
                 let sources = rec.src_list.iter().map(|x| CallSource { src: x.src as u32, time_s: x.pos, ..Default::default() }).collect();
                 r.call_end(oh, &Call { talkgroup: rec.talkgroup, start_s: 0.0, last_update_s: 4.0, sources, ..Default::default() }, t);
                 r.concluded(oh, &rec, t);
-                r.message(oh, &Message { kind: MessageType::Affiliation, source: i64::from(1_000_000 + next(10_000)), talkgroup: 10_000 + next(2500), ..Default::default() }, t);
+                r.unit(oh, &affiliation(1_000_000 + next(10_000), 10_000 + next(2500)), t);
                 db.send(Change::Call { row: row::call_row(&format!("ohmarcs/{second}"), &rec, true, true, None, 0), live: true });
                 if (second + 1) % 60 == 0 && !low_write {
                     for roll in ["engine", "plat"].map(|p| Rollup { t, values: (0..68).map(|i| (format!("{p}/series{i}"), [1.234 * i as f32, 0.5, 9.87])).collect() }) {
@@ -1254,7 +1258,7 @@ mod tests {
     #[ignore]
     fn registry_write_budget() {
         use trunk_app::stats::radio::Registry;
-        use trunk_core::trunk::{Call, CallSource, Message, MessageType};
+        use trunk_core::trunk::{Call, CallSource};
         let written = || -> u64 {
             writer::io_written("/proc/self/io").unwrap_or(0)
         };
@@ -1273,7 +1277,7 @@ mod tests {
             let sources = vec![CallSource { src: a, time_s: 0.0, ..Default::default() }, CallSource { src: b, time_s: 2.0, ..Default::default() }];
             r.call_end(big, &Call { talkgroup: tg, start_s: 0.0, last_update_s: 4.0, sources, ..Default::default() }, t);
             r.concluded(big, &trunk_recorder_plugin::CallRecord { freq: 851_000_000 + u64::from(next(20)) * 25_000, talkgroup: tg.into(), ..Default::default() }, t);
-            r.message(big, &Message { kind: MessageType::Affiliation, source: i64::from(1_000_000 + next(10_000)), talkgroup: 10_000 + next(2500), ..Default::default() }, t);
+            r.unit(big, &affiliation(1_000_000 + next(10_000), 10_000 + next(2500)), t);
         };
         let mut r = Registry::default();
         for t in 0..6 * 3600 {

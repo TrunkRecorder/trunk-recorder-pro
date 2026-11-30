@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::protocol::*;
 use crate::schema;
+use crate::unit::UnitEvent;
 
 /// A plugin. Every method runs on the one thread that reads the recorder's
 /// messages, one message at a time: return quickly, and hand slow work

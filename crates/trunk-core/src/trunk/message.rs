@@ -236,6 +236,30 @@ impl MessageType {
     }
 }
 
+impl Message {
+    /// The radio and what this message says it did, when it says one did: the one rule for which
+    /// control channel messages are unit events (the `unit` topic, the radio registry). A grant for
+    /// a talkgroup is a call's, and isn't one.
+    pub fn unit_what(&self) -> Option<(u32, trunk_recorder_plugin::UnitWhat)> {
+        use trunk_recorder_plugin::UnitWhat;
+        let what = match self.kind {
+            MessageType::Registration => UnitWhat::Registration,
+            MessageType::Deregistration => UnitWhat::Deregistration,
+            MessageType::Affiliation => UnitWhat::Affiliation,
+            MessageType::Acknowledge => UnitWhat::Acknowledge,
+            MessageType::Location => UnitWhat::Location,
+            MessageType::DataGrant => UnitWhat::DataGrant,
+            MessageType::UuAnsReq => UnitWhat::AnswerRequest,
+            MessageType::UuVGrant | MessageType::PhoneGrant => UnitWhat::PrivateCall,
+            MessageType::CallAlert => UnitWhat::CallAlert,
+            MessageType::EmergencyAlarm => UnitWhat::EmergencyAlarm,
+            _ => return None,
+        };
+        // (A message that names no radio, or radio 0, says nothing of one.)
+        u32::try_from(self.source).ok().filter(|&u| u != 0).map(|unit| (unit, what))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Patch {
     pub sg: u32,

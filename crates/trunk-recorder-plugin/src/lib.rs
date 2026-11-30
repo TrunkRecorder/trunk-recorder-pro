@@ -39,6 +39,7 @@ mod multipart;
 pub mod product;
 pub mod protocol;
 pub mod tap;
+pub mod unit;
 #[cfg(feature = "sdk")]
 mod queue;
 #[cfg(feature = "sdk")]
@@ -55,6 +56,7 @@ pub use queue::{Attempt, CallQueue, QueueOptions};
 pub use multipart::Multipart;
 pub use product::{AcarsMessage, Page, PageFormat, Product, ProductCall, ProductData, Segment, Transcript, PRODUCT_KINDS, PRODUCT_TOPIC};
 pub use protocol::*;
+pub use unit::{UnitEvent, UnitWhat};
 pub use tap::{AirFrame, Carries, FrameErrors, Tap, TapChunk, TapData, TapInfo, TapNote, TapSet, TAPS, TAP_TOPIC};
 #[cfg(feature = "sdk")]
 pub use sdk::*;

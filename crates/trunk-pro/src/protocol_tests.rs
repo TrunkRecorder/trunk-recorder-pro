@@ -601,7 +601,7 @@ fn the_servers_messages() {
         };
         r.call_start(p25, &c, now - 10);
         r.call_end(p25, &c, now - 6);
-        r.message(p25, &trunk_core::trunk::Message { kind: trunk_core::trunk::MessageType::Affiliation, source: 7, talkgroup: 101, ..Default::default() }, now);
+        r.unit(p25, &trunk_recorder_plugin::UnitEvent { unit: 7, talkgroup: Some(101), what: trunk_recorder_plugin::UnitWhat::Affiliation, ..Default::default() }, now);
         r.concluded(p25, &serde_json::from_value(json!({ "freq": 851_012_500u64, "snr": 18.5, "errorList": [{ "frames": 50, "error_count": 2, "bad_frames": 0 }] })).unwrap(), now);
     }
     ctx.series.lock().unwrap().insert(&trunk_app::stats::Rollup { t: now / 60 * 60, values: [("sys/p25/cc/good".to_string(), [30.0, 28.0, 33.0])].into() });
@@ -745,6 +745,8 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     assert_eq!(keys("NotRecordedWhy"), NotRecorded::ALL.map(|f| f.key().to_string()));
     assert_eq!(keys("NotSavedWhy"), NotSaved::ALL.map(|f| f.key().to_string()));
     assert_eq!(keys("CallEndWhy"), CallEnd::ALL.map(|f| f.key().to_string()));
+    // (And what a radio did, as a unit event says it.)
+    assert_eq!(keys("UnitKind"), trunk_recorder_plugin::UnitWhat::ALL.map(|w| w.key.to_string()));
     // (And a plugin's states, and what became of a call at one.)
     assert_eq!(keys("PluginState"), trunk_recorder_plugin::State::ALL.map(|s| s.key().to_string()));
     use trunk_recorder_plugin::Outcome;
@@ -868,10 +870,12 @@ fn network_sources() -> Vec<trunk_app::config::Source> {
 /// that are left out when empty).
 #[test]
 fn a_unit_event_is_the_plugin_topics() {
-    use trunk_recorder_plugin::{HostMessage, UnitEvent};
-    let full = UnitEvent { system: 0, system_id: 3, short_name: "dcfd".into(), site: "north".into(), site_id: 7, kind: "affiliation".into(), unit: 1234, tag: "E1".into(), talkgroup: Some(101), alpha_tag: "Fire Dispatch".into(), emergency: false, time: 1.75e9 };
-    let bare = UnitEvent { site: String::new(), site_id: 0, kind: "registration".into(), tag: String::new(), talkgroup: None, alpha_tag: String::new(), ..full.clone() };
-    for e in [full, bare] {
+    use trunk_recorder_plugin::{HostMessage, UnitEvent, UnitWhat};
+    let full = UnitEvent { system: 0, system_id: 3, short_name: "dcfd".into(), site: "north".into(), site_id: 7, unit: 1234, tag: "E1".into(), talkgroup: Some(101), alpha_tag: "Fire Dispatch".into(), emergency: false, time: 1.75e9, what: UnitWhat::Affiliation };
+    let bare = UnitEvent { site: String::new(), site_id: 0, tag: String::new(), talkgroup: None, alpha_tag: String::new(), what: UnitWhat::Registration, ..full.clone() };
+    let position = UnitEvent { what: UnitWhat::Position { lat: 38.9, lon: -77.0 }, site: String::new(), site_id: 0, ..full.clone() };
+    let alias = UnitEvent { what: UnitWhat::Alias { text: "ENGINE 1".into() }, ..bare.clone() };
+    for e in [full, bare, position, alias] {
         let msg = ToClient::UnitEvent { event: e.clone() }.to_value();
         check("FromRecorder", &msg).unwrap();
         let mut plugin = serde_json::to_value(HostMessage::Unit(e)).unwrap();

@@ -162,20 +162,27 @@ ends; its files, if it was recorded, come later in `call.concluded`.
 
 ## `unit`
 
-A radio did something on the control channel.
+A radio did something: the control channel said it, or a call's voice or data carried it.
 
 ```json
 { "type": "unit", "system": 0, "system_id": 1, "short_name": "county", "site": "county", "site_id": 1, "kind": "affiliation", "unit": 1116707, "tag": "Engine 12", "talkgroup": 101, "alpha_tag": "Fire Dispatch", "emergency": false, "time": 1790771551.4 }
 ```
 
+A position, which no one site tells, and the radio's alias:
+
+```json
+{ "type": "unit", "system": 0, "system_id": 1, "short_name": "county", "kind": "position", "lat": 38.9072, "lon": -77.0369, "unit": 1116707, "talkgroup": 101, "emergency": false, "time": 1790771553.0 }
+{ "type": "unit", "system": 0, "system_id": 1, "short_name": "county", "kind": "alias", "text": "ENGINE 12", "unit": 1116707, "talkgroup": null, "emergency": false, "time": 1790771560.1 }
+```
+
 | Field | |
 |---|---|
-| `system`, `system_id`, `short_name`, `site`, `site_id` | [Its system](#systems-and-sites-in-events), and the site whose control channel told it |
-| `kind` | What it did (below) |
+| `system`, `system_id`, `short_name`, `site`, `site_id` | [Its system](#systems-and-sites-in-events), and the site whose control channel told it (none of a position or an alias) |
+| `kind` | What it did (below), with what it carries beside it |
 | `unit` | The radio's ID |
 | `tag` | Its name, as a call's would be (the units file, its talker alias); left out when there's none |
-| `talkgroup` | The talkgroup involved, for the kinds that have one (below); else `null` |
-| `alpha_tag` | The talkgroup's name, from the system's talkgroups; left out when there's none |
+| `talkgroup` | The talkgroup involved, for the kinds that have one (below), or the radio called; else `null` |
+| `alpha_tag` | The talkgroup's name, from the system's talkgroups; left out when there's none, or the radio is a radio called |
 | `emergency` | The message said it's an emergency (an emergency alarm, a data grant's options) |
 | `time` | Unix s |
 
@@ -187,11 +194,17 @@ A radio did something on the control channel.
 | `acknowledge` | It acknowledged the system | none |
 | `location` | It reported its location | the talkgroup |
 | `data_grant` | It was granted a data channel | none |
-| `answer_request` | Another radio asked to call it | the talkgroup |
+| `answer_request` | Another radio asked to call it | the radio called |
+| `private_call` | It was granted a call to another radio, or a telephone call | the radio called |
 | `call_alert` | It was paged | the talkgroup |
 | `emergency_alarm` | It sent an emergency alarm | the talkgroup |
+| `position` | It sent its position in a call's voice or a data message (`lat`, `lon`, decimal degrees) | the call's talkgroup |
+| `alias` | It was heard to be called this (`text`), as its talker alias is sent | the call's talkgroup |
+| `other` | A kind a newer recorder tells that this version doesn't know | |
 
-P25 systems report all of these. SmartNet systems report fewer.
+P25 systems report all of these. SmartNet systems report fewer. A group call's grant isn't a unit
+event (it's a call's), and a message that names no radio isn't one either. Handle the kinds you
+know and ignore `other`: the SDK's `UnitWhat` does it for you.
 
 ## `audio`
 

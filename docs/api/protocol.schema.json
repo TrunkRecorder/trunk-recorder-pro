@@ -12751,24 +12751,24 @@
         },
         "site": {
           "type": "string",
-          "description": "The site whose control channel told it (its name), and its id."
+          "description": "The site whose control channel told it (its name), and its id. None of a position or an alias."
         },
         "site_id": {
           "type": "number"
         },
         "kind": {
+          "$ref": "#/definitions/UnitKind"
+        },
+        "lat": {
+          "type": "number",
+          "description": "A position's coordinates (`kind: \"position\"`), decimal degrees."
+        },
+        "lon": {
+          "type": "number"
+        },
+        "text": {
           "type": "string",
-          "enum": [
-            "registration",
-            "deregistration",
-            "affiliation",
-            "acknowledge",
-            "location",
-            "data_grant",
-            "answer_request",
-            "call_alert",
-            "emergency_alarm"
-          ]
+          "description": "An alias (`kind: \"alias\"`): what the radio is called."
         },
         "unit": {
           "type": "number",
@@ -12782,7 +12782,7 @@
             "number",
             "null"
           ],
-          "description": "The talkgroup involved (affiliation, location, answer request, call alert, emergency alarm), and its name."
+          "description": "The talkgroup involved (affiliation, location, call alert, emergency alarm, a position or alias heard on a call), or the radio called (an answer request, a private call), and the talkgroup's name."
         },
         "alpha_tag": {
           "type": "string"
@@ -12807,7 +12807,25 @@
         "time"
       ],
       "additionalProperties": false,
-      "description": "Something a radio did on the control channel: the `unit` plugin topic's event, as it is (topic `unit`)."
+      "description": "Something a radio did, on the control channel or a call: the `unit` plugin topic's event, as it is (topic `unit`)."
+    },
+    "UnitKind": {
+      "type": "string",
+      "enum": [
+        "registration",
+        "deregistration",
+        "affiliation",
+        "acknowledge",
+        "location",
+        "data_grant",
+        "answer_request",
+        "private_call",
+        "call_alert",
+        "emergency_alarm",
+        "position",
+        "alias",
+        "other"
+      ]
     },
     "UnitName": {
       "type": "object",

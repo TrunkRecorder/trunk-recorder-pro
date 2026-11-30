@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 use trunk_core::metrics;
-use trunk_core::trunk::{heard_code, Call, CallLoss, ChannelKind, Engine, Event, Identity, LiveAudio, MessageType, NoteLevel, NotRecorded, NotSaved, ProtocolStatus, SystemId, TapSet};
+use trunk_core::trunk::{heard_code, Call, CallLoss, ChannelKind, Engine, Event, Identity, LiveAudio, NoteLevel, NotRecorded, NotSaved, ProtocolStatus, SystemId, TapSet};
 
 use crate::facts::CallFacts;
 use crate::filename;
@@ -20,7 +20,7 @@ use crate::stats::{NameBook, Rollup, SampleMeter, Shared, Stats, Topics};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use trunk_recorder_plugin::{CallInfo, HostMessage, SystemStatus as PluginSystemStatus, TalkgroupName, UnitEvent};
+use trunk_recorder_plugin::{CallInfo, HostMessage, SystemStatus as PluginSystemStatus, TalkgroupName, UnitEvent, UnitWhat};
 
 use crate::protocol::{log_topic, DroppedCall, LogLine, ToClient};
 
@@ -1628,6 +1628,43 @@ impl Session {
         }
     }
 
+    /// Radio `unit` did `what` (told by `site`'s control channel; none: heard on a call), at engine
+    /// time `time_s`: the one place a unit event is made and sent on. The radio registry and the
+    /// monitor's events, the `unit` topic (to interfaces watching it and plugins taking it)
+    /// and the browsers' `unitAlias` all have it from here. `talkgroup`: the talkgroup involved, or
+    /// for an answer request or a private call the radio called.
+    #[allow(clippy::too_many_arguments)]
+    fn unit_event(&mut self, system: u16, site: Option<u16>, unit: u32, talkgroup: Option<u32>, emergency: bool, time_s: f64, what: UnitWhat, out: &mut Vec<Output>) {
+        let watched = self.meas.topics.has(UNIT);
+        // (Names are looked up only for those who take them: the registry has no use for them.)
+        let named = watched || self.plugin_topics.units;
+        let group = talkgroup.filter(|_| !matches!(what, UnitWhat::AnswerRequest | UnitWhat::PrivateCall));
+        let e = UnitEvent {
+            system,
+            system_id: self.system_id(system).0,
+            short_name: self.system_name(system).to_string(),
+            site: self.site_name(site),
+            site_id: self.site_id(site),
+            unit,
+            tag: if named { self.unit_tag(system, unit) } else { String::new() },
+            talkgroup,
+            alpha_tag: group.filter(|_| named).map(|tg| self.alpha_tag(system, tg)).unwrap_or_default(),
+            emergency,
+            time: self.wall(time_s),
+            what,
+        };
+        self.meas.unit(&e, out);
+        if let UnitWhat::Alias { text } = &e.what {
+            out.push(Output::Message(ToClient::UnitAlias { system: e.short_name.clone(), unit, alias: text.clone() }));
+        }
+        if watched {
+            out.push(Output::Topic { topic: UNIT.into(), msg: ToClient::UnitEvent { event: e.clone() } });
+        }
+        if self.plugin_topics.units {
+            out.push(Output::Plugin(HostMessage::Unit(e)));
+        }
+    }
+
     /// A system's control messages are made log lines only while someone shows them.
     fn logging(&self, system: &str) -> bool {
         self.meas.topics.has("log") || self.meas.topics.has(&log_topic(system))
@@ -1645,23 +1682,9 @@ impl Session {
             Event::Message { site, msg: m } => {
                 let system = self.system_of(site);
                 let name = self.system_name(system).to_string();
-                // For plugins taking topic `unit`, and interfaces subscribed to it: the same event.
-                let watched = self.meas.topics.has(UNIT);
-                if self.plugin_topics.units || watched {
-                    if let Some(kind) = unit_kind(m.kind) {
-                        let talkgroup = matches!(kind, "affiliation" | "location" | "answer_request" | "call_alert" | "emergency_alarm").then_some(m.talkgroup).filter(|&tg| tg != 0);
-                        if m.source >= 0 {
-                            let unit = m.source as u32;
-                            let (tag, alpha_tag) = (self.unit_tag(system, unit), talkgroup.map(|tg| self.alpha_tag(system, tg)).unwrap_or_default());
-                            let e = UnitEvent { system, system_id: self.system_id(system).0, short_name: name.clone(), site: self.site_name(Some(site)), site_id: self.site_id(Some(site)), kind: kind.into(), unit, tag, talkgroup, alpha_tag, emergency: m.emergency, time: self.wall(m.time_s) };
-                            if watched {
-                                out.push(Output::Topic { topic: UNIT.into(), msg: ToClient::UnitEvent { event: e.clone() } });
-                            }
-                            if self.plugin_topics.units {
-                                out.push(Output::Plugin(HostMessage::Unit(e)));
-                            }
-                        }
-                    }
+                if let Some((unit, what)) = m.unit_what() {
+                    let talkgroup = Some(m.talkgroup).filter(|&tg| tg != 0 && matches!(what, UnitWhat::Affiliation | UnitWhat::Location | UnitWhat::AnswerRequest | UnitWhat::PrivateCall | UnitWhat::CallAlert | UnitWhat::EmergencyAlarm));
+                    self.unit_event(system, Some(site), unit, talkgroup, m.emergency, m.time_s, what, out);
                 }
                 self.records.push(Record::text(Level::Trace, Some(self.log_system(system, Some(site))), m.meta.clone()));
                 if self.logging(&name) {
@@ -1768,8 +1791,8 @@ impl Session {
             Event::UnitAlias { system, unit, alias, talkgroup } => {
                 let name = self.system_name(system).to_string();
                 self.records.push(Record::text(Level::Info, Some(self.log_system(system, None)), format!("Unit {unit} is \"{alias}\" (TG {talkgroup})")));
-                self.log.push(LogLine { time_s: self.engine.status().now_s, kind: "alias".into(), text: format!("Unit {unit} is \"{alias}\" (TG {talkgroup})"), system: Some(name.clone()), ..Default::default() });
-                out.push(Output::Message(ToClient::UnitAlias { system: name, unit, alias }));
+                self.log.push(LogLine { time_s: self.engine.status().now_s, kind: "alias".into(), text: format!("Unit {unit} is \"{alias}\" (TG {talkgroup})"), system: Some(name), ..Default::default() });
+                self.unit_event(system, None, unit, Some(talkgroup).filter(|&tg| tg != 0), false, self.engine.status().now_s, UnitWhat::Alias { text: alias }, out);
             }
             Event::UnitPosition { system, unit, lat, lon, talkgroup } => {
                 // (Each transmission may move it: a trace line, as control messages are.)
@@ -1779,6 +1802,7 @@ impl Session {
                 if self.logging(&name) {
                     self.log.push(LogLine { time_s: self.engine.status().now_s, kind: "position".into(), text, system: Some(name), ..Default::default() });
                 }
+                self.unit_event(system, None, unit, Some(talkgroup).filter(|&tg| tg != 0), false, self.engine.status().now_s, UnitWhat::Position { lat, lon }, out);
             }
             Event::Duplicate { call, kept } => {
                 let tag = call.talkgroup_info.as_ref().map_or(String::new(), |t| format!(" {}", t.alpha_tag));
@@ -2016,24 +2040,9 @@ impl Session {
     }
 }
 
-/// The unit events plugins hear about, by their name there.
-/// The topic of what radios do on the control channel (`unitEvent`), for interfaces.
+/// The topic of what radios do (`unitEvent`), for interfaces; plugins take it as `unit`
+/// ([`trunk_recorder_plugin::topic::UNIT`]).
 pub const UNIT: &str = "unit";
-
-fn unit_kind(k: MessageType) -> Option<&'static str> {
-    Some(match k {
-        MessageType::Registration => "registration",
-        MessageType::Deregistration => "deregistration",
-        MessageType::Affiliation => "affiliation",
-        MessageType::Acknowledge => "acknowledge",
-        MessageType::Location => "location",
-        MessageType::DataGrant => "data_grant",
-        MessageType::UuAnsReq => "answer_request",
-        MessageType::CallAlert => "call_alert",
-        MessageType::EmergencyAlarm => "emergency_alarm",
-        _ => return None,
-    })
-}
 
 /// A stored call's history entry (`concluded`, `history`, protocol.ts
 /// `CallEntry`): where it is under the recordings folder, and its record.
@@ -2730,7 +2739,7 @@ mod tone_tests {
         }))
         .unwrap();
         let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
-        let aff = trunk_core::trunk::Message { kind: MessageType::Affiliation, source: 1234, talkgroup: 101, ..Default::default() };
+        let aff = trunk_core::trunk::Message { kind: trunk_core::trunk::MessageType::Affiliation, source: 1234, talkgroup: 101, ..Default::default() };
         let sent = |s: &mut Session| {
             let mut out = Vec::new();
             s.handle(Event::Message { site: 0, msg: aff.clone() }, &mut out);
@@ -2748,7 +2757,43 @@ mod tone_tests {
         let (topic, plugin) = sent(&mut s);
         let (topic, e) = topic.expect("to the topic");
         assert!(plugin.is_none());
-        assert_eq!((topic.as_str(), e.short_name.as_str(), e.site.as_str(), e.kind.as_str(), e.unit, e.talkgroup), (UNIT, "dcfd", "north", "affiliation", 1234, Some(101)));
+        assert_eq!((topic.as_str(), e.short_name.as_str(), e.site.as_str(), e.what.key(), e.unit, e.talkgroup), (UNIT, "dcfd", "north", "affiliation", 1234, Some(101)));
+    }
+
+    /// What a radio does is one event, whichever part of the engine heard it: a control channel
+    /// message, a position in a call's voice or a data message, an alias; an emergency alarm and
+    /// a private call as the others. The `unit` topic has all of them as the registry does, and
+    /// a message that isn't one (a group grant, a status) none.
+    #[test]
+    fn what_a_radio_does_is_one_event() {
+        use trunk_core::trunk::{Message, MessageType};
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 858000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [{ "shortName": "dcfd", "type": "p25", "sites": [{ "name": "north", "controlChannelsHz": [857_987_500.0] }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        s.plugin_topics.units = true;
+        let mut out = Vec::new();
+        let msg = |kind, source, talkgroup, emergency| Event::Message { site: 0, msg: Message { kind, source, talkgroup, emergency, ..Default::default() } };
+        for ev in [
+            msg(MessageType::EmergencyAlarm, 77, 101, true),
+            msg(MessageType::UuVGrant, 78, 79, false),
+            msg(MessageType::Grant, 80, 101, false),
+            msg(MessageType::Registration, 0, 0, false),
+            Event::UnitPosition { system: 0, unit: 81, lat: 38.9, lon: -77.0, talkgroup: 101 },
+            Event::UnitAlias { system: 0, unit: 82, alias: "ENGINE 1".into(), talkgroup: 0 },
+        ] {
+            s.handle(ev, &mut out);
+        }
+        let told: Vec<UnitEvent> = out.iter().filter_map(|o| match o { Output::Plugin(HostMessage::Unit(e)) => Some(e.clone()), _ => None }).collect();
+        assert_eq!(told.iter().map(|e| (e.what.key(), e.unit)).collect::<Vec<_>>(), [("emergency_alarm", 77), ("private_call", 78), ("position", 81), ("alias", 82)], "a group grant, and a message of no radio, are none");
+        assert_eq!((told[0].emergency, told[0].talkgroup, told[0].site.as_str()), (true, Some(101), "north"));
+        assert_eq!((told[1].talkgroup, told[1].alpha_tag.as_str()), (Some(79), ""), "the radio called isn't a talkgroup");
+        assert_eq!((&told[2].what, told[2].talkgroup, told[2].site.as_str()), (&UnitWhat::Position { lat: 38.9, lon: -77.0 }, Some(101), ""), "no one site tells a position");
+        assert_eq!((&told[3].what, told[3].talkgroup), (&UnitWhat::Alias { text: "ENGINE 1".into() }, None));
+        // The browsers' alias comes from it, as the topic's does.
+        assert!(out.iter().any(|o| matches!(o, Output::Message(ToClient::UnitAlias { system, unit: 82, alias }) if system == "dcfd" && alias == "ENGINE 1")));
     }
 
     /// A tap's chunks go out named for their system; a stream is saved — one path from its

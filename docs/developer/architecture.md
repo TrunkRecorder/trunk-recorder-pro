@@ -1394,7 +1394,7 @@ wacn)>`, `nac: Option<u16>`. **`ChannelQuality`**: `sep`, `phase_err_deg` (what
 | `CallStart` / `CallUpdate` / `CallEnd` | `Call` | call lifecycle |
 | `CopyStart` / `CopyEnd` | `Call` | one site's copy of a call beginning or ending |
 | `Audio` | `call_id`, `system`, `talkgroup`, `samples: Vec<f32>`, `decrypted` | live audio, 8 kHz |
-| `UnitAlias` | `system`, `unit`, `alias`, `talkgroup` | talker alias heard |
+| `UnitAlias` | `system`, `unit`, `alias`, `talkgroup` | talker alias heard (a unit event, `UnitWhat::Alias`) |
 | `UnitPosition` | `system`, `unit`, `lat`, `lon`, `talkgroup` | a radio on a call gave a new GPS position |
 | `CallSign` | `system`, `freq_hz`, `call_sign` | a frequency is identified by an FCC call sign |
 | `TonePattern` | `PatternHeard` | a call's tones made a pattern |
@@ -1451,6 +1451,13 @@ of each site; `adjacent`, the DMR and NXDN detail and `patches` go out in `decod
 **`log::Record`**: `level`, `system: Option<String>`, `call: Option<CallTag { num, talkgroup,
 tag, encrypted, freq_hz }>`, `body: Body` (`Text`, `Recording`, `NotRecording`, `Concluded`,
 `Dropped`, `ControlChannel`, `DecodeRate`, `State`).
+
+**Unit events.** What a radio does is one `UnitEvent` (SDK, `unit.rs`; `what: UnitWhat`, its JSON
+`kind`): a control channel message that names one (`Message::unit_what`, the one rule for which
+messages are), a position, an alias. `Session::unit_event` makes it once and hands it to the radio
+registry and the monitor's `UnitAffiliated` (`Stats::unit`), to browsers watching topic `unit`, to
+plugins taking `unit`, and (an alias) to every browser as `unitAlias`. A group grant isn't one:
+it's a call's.
 
 ### 9.6 Call JSON (`CallRecord`, made by `record::call_record`)
 
@@ -1937,7 +1944,7 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 | On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
 | Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level), `quit` |
 | Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
-| Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and DMR / NXDN detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: each radio's control channel events, the `unit` plugin topic's) |
+| Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and DMR / NXDN detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
 | The sender only | `configSaved`, `devices`, `radios`, `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
 | Binary, to listeners | live audio frames |
 

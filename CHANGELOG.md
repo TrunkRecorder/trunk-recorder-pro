@@ -5,6 +5,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **What a radio does is one event, `UnitEvent` with `what: UnitWhat` (SDK, breaking).** The `unit` topic's event had
+  a free-text `kind`, a position was only a log line, an alias reached the browser and not plugins, a SmartNet
+  emergency reached plugins and not the radio registry, and three filters decided which control messages count. One
+  rule (`Message::unit_what`) makes the event once, and the `unit` topic (plugins and interfaces), the registry and
+  the monitor's feed all have it. `kind` keeps its spelling and gains `private_call`, `position` (with `lat`, `lon`),
+  `alias` (with `text`) and `other` (a kind a newer recorder tells), and an answer request or private call's
+  `talkgroup` is the radio called, with no `alpha_tag`. A radio's emergency alarm refreshes a radio the registry
+  knows. A group grant no longer registers or refreshes a radio there (its call's end does), and a message from radio
+  0 is no event.
 - **The archive knows who owes a report on a call.** It counted results down from the number of plugins a call
   went to, decided at plan time and again at dispatch; a plugin renewed or turned off for the system between, or a
   report from another plugin, could settle a call's files early or never. The call's takers are now decided once

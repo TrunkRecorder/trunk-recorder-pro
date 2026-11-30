@@ -29,7 +29,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use trunk_core::metrics::{key_part, system_key, Scoped, Sink};
 use trunk_core::dsp::inband::signal::{Heard, Signal};
-use trunk_core::trunk::{CallId, Engine, Event, MessageType, SystemId};
+use trunk_core::trunk::{CallId, Engine, Event, SystemId};
+use trunk_recorder_plugin::UnitEvent;
 
 use crate::config::Config;
 use crate::protocol::ToClient;
@@ -368,6 +369,18 @@ impl Stats {
         self.day.audio_bytes += bytes;
     }
 
+    /// What a radio did ([`UnitEvent`]: the one event the `unit` topic, the radio registry and
+    /// the monitor's feed all have): the registry learns of it, and an affiliation it hadn't is a
+    /// [`MonitorEvent::UnitAffiliated`] for watchers.
+    pub fn unit(&mut self, e: &UnitEvent, out: &mut Vec<Output>) {
+        let aff = self.shared.radio.lock().unwrap().unit(SystemId(e.system_id), e, self.now as i64);
+        if let Some((unit, talkgroup)) = aff {
+            if self.shared.monitor.lock().unwrap().wants_frequent() {
+                self.emit(MonitorEvent::UnitAffiliated { system: e.short_name.clone(), unit, talkgroup }, out);
+            }
+        }
+    }
+
     /// One of the session's events. `id`, `name`: its system's id and short name.
     pub fn observe(&mut self, ev: &Event, id: SystemId, name: &str, engine: &Engine, out: &mut Vec<Output>) {
         let t = self.now as i64;
@@ -406,20 +419,6 @@ impl Stats {
                 if self.shared.monitor.lock().unwrap().wants_frequent() {
                     for s in &c.sources {
                         self.emit(MonitorEvent::UnitActive { system: name.to_string(), unit: s.src, talkgroup: c.talkgroup }, out);
-                    }
-                }
-            }
-            Event::Message { msg, .. } => {
-                if !matches!(
-                    msg.kind,
-                    MessageType::Affiliation | MessageType::Location | MessageType::Registration | MessageType::Deregistration | MessageType::UuVGrant | MessageType::UuAnsReq | MessageType::PhoneGrant | MessageType::Grant | MessageType::Update
-                ) {
-                    return;
-                }
-                let aff = self.shared.radio.lock().unwrap().message(id, msg, t);
-                if let Some((unit, talkgroup)) = aff {
-                    if self.shared.monitor.lock().unwrap().wants_frequent() {
-                        self.emit(MonitorEvent::UnitAffiliated { system: name.to_string(), unit, talkgroup }, out);
                     }
                 }
             }
