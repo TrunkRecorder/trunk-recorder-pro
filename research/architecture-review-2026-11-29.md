@@ -110,10 +110,11 @@ its own. Seven themes, in order of what they cost today:
   `drop_noise` (`record.rs:619`) never applies to a trunked analog call
   (SmartNet FM, LTR). Needs tuning data before turning on.
   **Decided 2026-11-29: the noise verdict stays conventional-only (squelch-started calls).**
-- [ ] **R** EDACS ProVoice has no `TrackerOut::Ended`, so its calls split by
+- [x] **R** EDACS ProVoice has no `TrackerOut::Ended`, so its calls split by
   timeout only and `end_reason` is never `terminator`
   (`edacs/mod.rs:95-125`). Reuse the `Ending` gap detector
   (`trunk/voice.rs:1005-1030`).
+  **Confirmed, done (step 7, 1e392468): the ProVoice channel has an `Ending` (frames stopped for the transmission gap, 0.5 s) and says `Ended`; test `provoice_frames_stopping_end_the_transmission`. Not proven on air (no EDACS here).**
 - [x] **R** A duplicate and a skipped conventional call never become a
   `CallDropped` (`session.rs:1425-1614`).
   **Decided 2026-11-29: duplicates (`Event::Duplicate`) and skipped conventional calls are normal, not dropped calls.**
@@ -248,13 +249,16 @@ its own. Seven themes, in order of what they cost today:
   `shareable`, survey receivers, listen time, Setup field flags; exhaustive
   matches; the web's unions are `keyof typeof SYSTEM_KINDS`.
   **Step 6 did only the SDK's part: `SystemInfo.kind` and `SiteScope.protocol` are the SDK's `SystemKind` (with `conventional`; the config's trunked `SystemKind` stays, joined by `From`), a log line's `level` the one SDK `Level` (the recorder's own log levels too), a tap chunk's `voice_mode` an SDK `VoiceMode`. The survey, site check, sharing and Decode strings are still words.**
-- [ ] **R** Watched-site detail is a struct, a `json!` arm, a TS interface
+  **Done (step 7, 42975812): the identity fields are one list, `trunk_core::trunk::identity::site_fields(SystemKind)` (DMR: colour code, network, site; NXDN: SysID, site, RAN; LTR: site), which P25's, SmartNet's, EDACS's, NXDN Type-C's and DMR's control channels return (variants that state fewer say so: Capacity Plus, Type-D, and now LTR Standard, which states none, so a site lock can't hold one off for ever); `IdField::hex`, `IdField::own_field` (colour code, RAN: a site's own field). `KindInfo` carries `site_fields` and `site_lock()` (but own fields), `choice` (Setup's name), `shareable`, `listen_s`, all in `systemKinds.gen.ts`; `site_lock_fields` (unused) is gone. **Setup offers a site lock for DMR (network, site) and LTR (site)**, as decided. Typed now: the site check (`judge_all`/`quality` take `Option<SystemKind>`; LTR decodes as nothing, where it took any control channel), the survey's receivers (`Receivers::of(SystemKind)`), `LookFor.system_type`, sharing (`shareable`). The web's `SYSTEM_TYPES`, `KIND_LABEL`'s copy, `SHAREABLE`, `defaultListenS`'s numbers, Setup's `LOCK_INPUTS` and the Decode identity line's per-kind fields come from the table. Left: SDK `health.rs:332` (SDK frozen); Setup's per-kind fields (modulation for P25/SmartNet, bandplan, NXDN type) stay code; `survey::Kind::as_str` names decodes, not system kinds; `taps.rs:104` was already a `VoiceMode` (false).**
+- [x] **R** Watched-site detail is a struct, a `json!` arm, a TS interface
   and a component per protocol (`session.rs:1854-1900`,
   `dash/Systems.tsx:169,253,338`); EDACS shows nothing. One serde
   `WatchedDetail` from `WatchedSite::detail()`, one component.
+  **Confirmed, done (step 7, d56b6c22, 4bb17d7b): `session::WatchedDetail::of(&ProtocolStatus, name)` (kind, facts, numbered carriers with role / own code / calls, channel table, unknown numbers, DMR's `sysCode`), serde, in `decodeDetail.sites[].watched` and a capture's `trp:state`; one panel, `WatchedSites`; `protocol_detail`, the three TS interfaces, `DmrSites`/`NxdnSites`/`LtrSites`, `dmrText`/`nxdnText` are gone. Made from the status in trunk-app, not a `WatchedSite::detail()` in core (the status is core's, its page shape the app's). Left: EDACS still shows none: `ProtocolStatus::Edacs` carries no status (its site has no carriers table to report); adding one is protocol work.**
 - [ ] **R** Hand mirrors of Rust constants in `web/src/config.ts`
   (bandwidths, squelch limits, `watchedChannels` with LCN ranges, the
   short-name regex three times, defaults). Export through `rules.rs`.
+  **Left (step 7 was the engine and protocols): partly stale, `nameProblem` and the defaults already come through `rules.ts`; the bandwidth, squelch and `watchedChannels` copies remain.**
 
 ### Health and attention
 
@@ -333,20 +337,25 @@ its own. Seven themes, in order of what they cost today:
 
 ### Engine
 
-- [ ] **R** Two consumers of `TrackerOut`: `Core::apply_pending`
+- [x] **R** Two consumers of `TrackerOut`: `Core::apply_pending`
   (`engine.rs:2346-2494`) and conventional `collect`/`slot_heard`
   (`conventional.rs:1409-1464,1586-1735`), with small differences (live
   audio gate, decrypted flag, tone). One `heard(call, rec, out)` in
   `calls.rs`; each side keeps only its lifecycle.
-- [ ] **R** `VoiceSpec` built twice field by field (`engine.rs:1223`,
+  **Confirmed, done (step 7, 35809a11): `CallManager::heard(call, rec, samples, frames, now) -> Voiced { changed, patterns, live }` is a call's voice for both (recording, talkers named, tone patterns placed, played live or not); `LiveAudio::of` the one live-audio maker (fail-closed decrypted flag for a call that's gone), `Call::note_cipher` the one cipher rule. The differences: the live gate is now one rule (an encrypted transmission not decrypted isn't played live; a trunked one was); the decrypted flag was the same rule with the call present; the tone (sub-audible) stays conventional FM's (a trunked FM channel's connect tone would read as one). Each side keeps its own lifecycle and batching (conventional routes a run by its tone or codes first, so it gathers before it hears; trunked applies piece by piece). Corpus calls and audio identical.**
+- [x] **R** `VoiceSpec` built twice field by field (`engine.rs:1223`,
   `conventional.rs:1338`); trunked hard-codes `subaudible: false`.
-- [ ] **R** Conventional saves beside the multi-site path
+  **Done (step 7, 9921eb45): `VoiceSpec::for_channel(kind, rate, t0, freq, squelch, &Decoding)`, `Decoding` (vocoder, receivers, analog tuning, keys, taps) replacing `SysHost`'s four fields; conventional adds `subaudible`, `audio`, `ignore_hz`. `subaudible: false` on trunked is deliberate (SmartNet's connect tone), now said at `for_channel`. Tests' literal specs that set every field on purpose (`tape_file.rs`'s round trip, `p25/synth.rs`) kept.**
+- [x] **R** Conventional saves beside the multi-site path
   (`engine.rs:2269-2287`), so it never enters `Recent`; `Held::trim` runs
   twice on the trunked side.
-- [ ] **R** Stream sources: `push_audio` is a third copy of the feed loop and
+  **Confirmed, done (step 7, ef889471): `Core::save(call, held)` (`MultiSite::conclude` + `save_copies`) for both; `Held::ended` trims once as a copy ends; `save_call` no longer trims. A conventional call is never held by another (`Kept::holds` needs different sites), so nothing it saves changes; corpus identical.**
+- [x] **R** Stream sources: `push_audio` is a third copy of the feed loop and
   `(Front, pick)` is matched in five places. Methods on `Front`.
-- [ ] **R** Taps: one `Streams::sift` (good), two `OnAir` builders (trunked
+  **Done (step 7, d3ab20c9): `Engine::feed` is the loop (u8, float IQ, audio); `Front::power`, `Front::output`, `Front::open` and `dsp::Samples` replace the matches (conventional power, samples and open; the engine's `level`); the AM watch asks `Front::air()`. Not tested on a real internet stream (the engine tests' streams pass).**
+- [x] **R** Taps: one `Streams::sift` (good), two `OnAir` builders (trunked
   patches the unit at emission, not when cut) and five frame-note builders.
+  **Checked, left: the frame notes are one SDK type (`AirFrame`) already; P25's two share `air_frame`, and DMR's, NXDN's and ProVoice's fill it from their own encryption state, which is each protocol's own (not a repeat). The trunked `OnAir` takes its unit at emission because a channel's `OnSlot` doesn't follow its call's talker; filling it when cut would mean updating every channel's slot on each call update, and changes which talker a chunk names: left.**
 
 ### Radio drivers
 
@@ -371,22 +380,29 @@ its own. Seven themes, in order of what they cost today:
 
 ### Small repeats
 
-- [ ] **R** A second Golay(23,12) for DCS (`dsp/inband/subaudible.rs:237-300`)
+- [x] **R** A second Golay(23,12) for DCS (`dsp/inband/subaudible.rs:237-300`)
   beside `p25/fec.rs`. A crate-level `fec` with `max_errors`.
+  **Done (step 7, 93e2bba1): DCS decodes through `p25::fec::golay23_decode` (the same code sent backwards; checked equal to the old table over every 23-bit word before it went), keeping its two-bit limit by the result's `errs`; no crate-level move (the P25 module is the code's home and DMR has its own Golay(20,8)). The DCS encoder (`dcs_pattern`) stays: it is the sent word's layout.**
 - [x] **R** `Position::new(lat, lon) -> Option` as the one believability
   check (four today). **Done: Position::new(unit, lat, lon, source) (unit != 0, on the globe, not 0,0); dmr/gps, both hytera sites, p25/gps use it; test in position.rs.**
-- [ ] **R** `fn mhz` five times, learn-by-votes twice (EDACS, LTR), EDACS
+- [x] **R** `fn mhz` five times, learn-by-votes twice (EDACS, LTR), EDACS
   off `ChannelTable`.
-- [ ] **R** Eight frequency formatters in the web showing 4, 5 or 6
+  **Done (step 7, a09f3cf3): `trunk_core::mhz` (the five and about a dozen inline formats; P25 and SmartNet message text unchanged, EDACS's now five decimals); `message::Votes` for EDACS and LTR. Left, not a repeat: EDACS off `ChannelTable`: its table lets the air overrule the config (and rewrites the parser's list), `ChannelTable` lets the config stand.**
+- [x] **R** Eight frequency formatters in the web showing 4, 5 or 6
   decimals; four frequency parsers still off `hzOf` (`Rolloff.tsx:127`,
   `Identify.tsx:320`, `config.ts:611`, `directoryImport.tsx:80`).
+  **Done (step 7, 4d7a8320): shown by `formatMhz` (in `fmt.ts`; `fmt.mhz`, Identify's, Waterfall's and the filename preview's go through it), written into a text field by `mhzCell` (the channel table's and the directory import's own gone); Rolloff, Identify and the RadioReference CSV read through `hzOf`. Left: `mhzShort` (ranges, as short as they go) and the SmartNet import's band plan (`config.ts:581`: Trunk Recorder's spacing is MHz below 1, which `hzOf` would read as MHz up to 10 000).**
 - [ ] **R** `simd::both` oracle on 3 of about 9 AVX2 kernels.
-- [ ] **R** Products sidecar append bypasses `Folder` and fails silently
+  **Left: the kernels are x86_64 only and this Mac can't run them; tests written blind would be unproven.**
+- [x] **R** Products sidecar append bypasses `Folder` and fails silently
   (`products.rs:164`); `tape_file.rs` writes with its own errors.
-- [ ] **R** Filename rule stricter in the browser than in the recorder, two
+  **Partly true, done (step 7, 1d7eff7f): the sidecar did use `Folder::prepare` and `files::append`, but a failed append was dropped unsaid; `Folder::append` notes it as a call's file. `tape_file.rs` writes through `trunk_app::files`.**
+- [x] **R** Filename rule stricter in the browser than in the recorder, two
   token lists (`web/src/filenameFormat.ts`, `trunk-app/src/filename.rs`).
+  **Confirmed, done (step 7, d73738ca): `filename::parse` (pieces + problems), `Piece::problem`, `TOKENS`, ported from the editor's rules, through `rules.rs` (`filenameFormat`, `filenamePieceProblem`, `filenameTokens`); the editor's parser, rules and token list are gone. Left: the editor's preview still renders the sample with its own strftime (a preview, not a rule), its palette groups and `TEXT_NOT_ALLOWED` (a typing filter).**
 - [ ] **R** `server.rs`: move about 525 lines of auth routes to
   `access/routes.rs` and file serving out; one `blocking()` helper.
+  **Left: a move of server and access code, outside step 7's engine and protocols.**
 
 ## 3. November 20 tracker
 
@@ -432,7 +448,7 @@ shims.
    `Outcome::Declined` (done in step 2), `UnitWhat`. Then `Topic`.
 7. **Engine and protocols**: `heard()`, `VoiceSpec::for_channel`,
    conventional through the multi-site save, the system-kind descriptor and
-   `WatchedDetail`.
+   `WatchedDetail`. **Done (see Engine, Kind descriptors and Small repeats for what is left).**
 
 ## Open questions
 
@@ -442,4 +458,4 @@ All decided 2026-11-29:
 - Should `sitesOff` apply to calls and their audio? **No: plugin scope for calls stays per system.**
 - Is "lost calls say why" meant to show in the dashboard, or only in Trunk Monitor? **Lost calls show in the dashboard too.**
 - Noise verdict on trunked analog: **stays conventional-only** (squelch-started calls).
-- Site lock for DMR Tier III and LTR-Net: the engine can check it; **offer it** (step 7, with the system-kind descriptor).
+- Site lock for DMR Tier III and LTR-Net: the engine can check it; **offer it** (step 7, with the system-kind descriptor). **Done in step 7.**
