@@ -1782,6 +1782,8 @@ impl Channel {
             access: self.parsed_access().ok().flatten(),
             system: 0,
             analog: Demod::default().tuning(self),
+            // (Its system's: set by [`Config::engine_channels`].)
+            tone_steady_db: 0.0,
             pins: Default::default(),
             stereo: self.stereo,
         }
@@ -3245,12 +3247,14 @@ impl Config {
         let first = self.active_systems().count();
         for (k, v) in self.active_conventional().enumerate() {
             let tgs = default_talkgroups(&v.channels);
+            let steady_db = self.recording.with(&v.recording).tone_steady_db();
             for (c, tg) in v.channels.iter().zip(tgs).filter(|(c, _)| c.enabled) {
                 let mut e = c.engine_channel(tg);
                 e.system = first + k;
                 e.squelch_db = Some(e.squelch_db.unwrap_or(v.squelch_db));
                 e.auto_squelch = v.auto_squelch;
                 e.analog = v.demod.tuning(c);
+                e.tone_steady_db = steady_db;
                 e.pins = self.pins(&c.receive_on);
                 out.push(e);
             }
@@ -5052,6 +5056,33 @@ mod tests {
         assert_eq!(e[0].access, Some(Access::P25 { nac: Some(0x293), tg: Some(1) }));
         c.conventional[0].channels.push(p25("NAC 293 TG 2", None, None));
         assert_eq!(c.problem().as_deref(), Some("Conventional channel 154.32500 MHz has two rows for NAC 293 TG 2."));
+    }
+
+    /// A conventional system's tone steadiness (its own recording rules) is its channels': a
+    /// system without its own has the default.
+    #[test]
+    fn a_conventional_systems_tone_steadiness_is_its_channels() {
+        let row = |freq_hz: f64| Channel {
+            freq_hz,
+            mode: ConvMode::Fm,
+            name: String::new(),
+            talkgroup: None,
+            description: String::new(),
+            tag: String::new(),
+            group: String::new(),
+            squelch_db: None,
+            bandwidth_khz: None,
+            code: String::new(),
+            slot: None,
+            match_talkgroup: None,
+            enabled: true, auto_tune: false, receive_on: Vec::new(), stereo: Default::default(),
+        };
+        let mut c = Config { conventional: vec![Conventional::default(), Conventional::default()], ..Default::default() };
+        c.conventional[0].channels = vec![row(154_325_000.0), row(154_325_000.0)];
+        c.conventional[1].channels = vec![row(155_000_000.0)];
+        c.conventional[1].recording = RecordingOverride { tone_steady_db: Some(20.0), ..Default::default() };
+        let e = c.engine_channels();
+        assert_eq!(e.iter().map(|x| x.tone_steady_db).collect::<Vec<_>>(), [12.0, 12.0, 20.0]);
     }
 
     #[test]

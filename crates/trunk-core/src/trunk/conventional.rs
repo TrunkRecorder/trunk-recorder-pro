@@ -293,6 +293,9 @@ pub struct ConvChannel {
     pub system: usize,
     /// Analog: how it's demodulated (rows sharing a frequency share it).
     pub analog: AnalogTuning,
+    /// How much its tone may vary, dB, and still be one (its system's `toneSteadyDb`; 0: the
+    /// detector's default). Rows sharing a frequency share a system, so they share it.
+    pub tone_steady_db: f32,
     /// Its calls' carrier offsets score its source's AutoTune (digital
     /// rows: a repeater output to trust, not radios on simplex).
     pub tune_ref: bool,
@@ -521,7 +524,7 @@ impl ConvChannel {
     pub fn new(freq_hz: f64, mode: ConvMode) -> Self {
         let analog = if mode == ConvMode::Am { AnalogTuning::am(freq_hz) } else { AnalogTuning::default() };
         let default_talkgroup = Self::default_talkgroup(freq_hz);
-        ConvChannel { freq_hz, mode, talkgroup: None, default_talkgroup, info: None, squelch_db: None, auto_squelch: true, access: None, system: 0, analog, tune_ref: false, pins: Pins::any(), stereo: Stereo::Mix }
+        ConvChannel { freq_hz, mode, talkgroup: None, default_talkgroup, info: None, squelch_db: None, auto_squelch: true, access: None, system: 0, analog, tone_steady_db: 0.0, tune_ref: false, pins: Pins::any(), stereo: Stereo::Mix }
     }
 
     /// A row with no frequency: a stream's, heard on a source of audio ([`SourceConfig::audio`]).
@@ -842,6 +845,8 @@ struct Chan {
     /// The system its rows belong to ([`ConvChannel::system`]).
     system: usize,
     analog: AnalogTuning,
+    /// How much its tone may vary ([`ConvChannel::tone_steady_db`]).
+    steady_db: f32,
     shape: ChannelShape,
     /// The lowest open threshold any row sets (None: the default).
     squelch_db: Option<f64>,
@@ -1013,7 +1018,7 @@ impl Conventional {
             let tune_ref = !mode.analog() && rows.iter().any(|r| r.tune_ref);
             let watch = (mode == ConvMode::Am && pick.is_none()).then(am::LineWatch::default);
             let auto = rows.iter().all(|r| r.auto_squelch).then(AutoSquelch::default);
-            chans.push(Chan { freq_hz, chosen: mode, system, analog, shape, squelch_db, rows, routed, skipped: [None, None], tally: CopyTally::default(), source: src, tuning, tune_ref, offset_hz, pick, slice, power: 0.0, watch, ignored: Vec::new(), bar_db: bar, raised: false, auto, open: None });
+            chans.push(Chan { freq_hz, chosen: mode, system, analog, steady_db: c.tone_steady_db, shape, squelch_db, rows, routed, skipped: [None, None], tally: CopyTally::default(), source: src, tuning, tune_ref, offset_hz, pick, slice, power: 0.0, watch, ignored: Vec::new(), bar_db: bar, raised: false, auto, open: None });
         }
         if !outside.is_empty() {
             return Err(format!("Conventional channel(s) outside every source's bandwidth: {} MHz — move a center frequency or disable them.", outside.join(", ")));
@@ -1603,7 +1608,7 @@ impl Conventional {
         // (An auto decoder puts nothing out before it settles, so what was heard is a settled mode's.)
         let Some(voice) = mode.voice(slot as u8, h.color_code) else { return };
         let fm = (mode == ConvMode::Fm).then_some(ch.analog.deemph_tau_s);
-        let spec = InBandSpec { units: fm, subaudible: fm.is_some(), ..Default::default() };
+        let spec = InBandSpec { units: fm, subaudible: fm.is_some(), steady_db: ch.steady_db };
         let o = ch.open.as_mut().unwrap();
         // The talkgroup: the row's, else the air's, else the row's default.
         let r = h.row.unwrap_or(0);
@@ -1927,6 +1932,18 @@ mod tests {
 
     fn fm(freq_hz: f64, tg: u32) -> ConvChannel {
         ConvChannel { talkgroup: Some(tg), ..ConvChannel::new(freq_hz, ConvMode::Fm) }
+    }
+
+    /// A frequency's tone steadiness is its rows' (they share a system): the detector of
+    /// each analog call on it gets it, and a row without one gets the default (0).
+    #[test]
+    fn a_frequencys_tone_steadiness_is_its_rows() {
+        let src = || vec![SourceConfig { center_hz: 155_000_000.0, rate_hz: 1_200_000.0, guard_hz: 100_000.0, ..Default::default() }];
+        let set = ConvChannel { tone_steady_db: 12.0, ..fm(155_200_000.0, 1) };
+        let c = Conventional::new(&[set], &src(), ConvConfig::default(), BankConfig::default()).unwrap();
+        assert_eq!(c.chans[0].steady_db, 12.0);
+        let unset = Conventional::new(&[fm(155_200_000.0, 1)], &src(), ConvConfig::default(), BankConfig::default()).unwrap();
+        assert_eq!(unset.chans[0].steady_db, 0.0);
     }
 
     /// An encrypted P25 transmission on a conventional channel whose system
