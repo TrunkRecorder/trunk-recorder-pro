@@ -1839,7 +1839,7 @@ impl Core {
             cfg.systems.push(SystemConfig::conventional("conv"));
         }
         if let Some(c) = cfg.conventional.iter().find(|c| !cfg.systems[c.system].is_conventional()) {
-            return Err(format!("Conventional channel {:.5} MHz is in {}, a trunked system.", c.freq_hz / 1e6, cfg.systems[c.system].short_name));
+            return Err(format!("Conventional channel {} is in {}, a trunked system.", crate::mhz(c.freq_hz), cfg.systems[c.system].short_name));
         }
         if cfg.sources.is_empty() {
             return Err("no sources configured".into());

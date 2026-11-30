@@ -555,7 +555,7 @@ impl ConvChannel {
     /// Where it is, as a message says: "154.43000 MHz", "a stream", "a stream's left channel".
     pub fn place(&self) -> String {
         match (self.on_stream(), self.stereo) {
-            (false, _) => format!("{:.5} MHz", self.freq_hz / 1e6),
+            (false, _) => crate::mhz(self.freq_hz),
             (true, Stereo::Mix) => "on a stream".into(),
             (true, side) => format!("on a stream's {} channel", side.as_str()),
         }

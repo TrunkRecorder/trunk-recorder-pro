@@ -21,6 +21,7 @@
 //! From Bill Johnson's (photounit) check-sites (PR #95).
 
 use std::collections::BTreeMap;
+use crate::mhz;
 
 use crate::survey::{Candidate, Kind};
 use crate::trunk::identity::{site_fields, IdField, Identity};
@@ -216,7 +217,6 @@ pub fn judge_all(ty: Option<SystemKind>, sites: &[Site], heard: &[Candidate], pr
 }
 
 fn judge(ty: Option<SystemKind>, site: &Site, listened: &[f64], found: &[(f64, &Candidate)], shared: impl Fn(f64) -> bool, variant: Option<crate::dmr::Variant>) -> Judged {
-    let mhz = |f: f64| format!("{:.5} MHz", f / 1e6);
     let verdict = |verdict: Verdict, why: String, at: Option<(f64, &Candidate)>| Judged { verdict, why, freq_hz: at.map(|a| a.0), quality: at.map(|a| quality(ty, a.1)) };
     if listened.is_empty() {
         return verdict(Verdict::NotChecked, "none of its frequencies listened to".into(), None);

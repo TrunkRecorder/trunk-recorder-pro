@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **EDACS writes frequencies as everything else does.** Its log lines and control channel messages said "857.0500
+  MHz" where every other protocol says "857.05000 MHz": one helper (`trunk_core::mhz`) writes them all now. EDACS and
+  LTR learn a channel from the air by one rule of votes (`Votes`). Nothing else changes.
 - **A watched site's detail is one shape, whatever its protocol (`WatchedDetail`).** The Decode page's DMR, NXDN and
   LTR panels were a struct, a JSON shape, a type and a component each. Now `decodeDetail`'s `sites[].watched` is one
   shape (the site's `kind`, its `facts`, each frequency's `role`, `number`, `other` code and `calls`, the rest of its

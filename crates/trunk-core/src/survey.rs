@@ -1406,7 +1406,7 @@ impl Monitor {
                     .filter_map(|(&c, &n)| p.plan.rx_hz(c).map(|f| VoiceChannel { freq_hz: f, grants: n, tdma: false }))
                     .collect();
                 i.bandplan = if p.name == "400_custom" {
-                    format!("{} base {:.5} MHz, {} kHz steps from channel {}", p.name, p.base_hz / 1e6, p.spacing_hz / 1e3, p.offset)
+                    format!("{} base {}, {} kHz steps from channel {}", p.name, crate::mhz(p.base_hz), p.spacing_hz / 1e3, p.offset)
                 } else {
                     p.name.to_string()
                 };
@@ -1714,7 +1714,7 @@ impl Survey {
         if self.cfg.fixed_center_hz.is_some() {
             if (freq_hz - self.center_hz).abs() > self.cfg.rate_hz / 2.0 * USABLE {
                 self.stage = Stage::Done;
-                self.message = format!("{:.5} MHz is outside the capture.", freq_hz / 1e6);
+                self.message = format!("{} is outside the capture.", crate::mhz(freq_hz));
                 self.work = Work::None;
                 return;
             }

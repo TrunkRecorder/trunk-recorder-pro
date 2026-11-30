@@ -217,7 +217,7 @@ or ProVoice; `lcnTableHz` turns the number into a frequency. Every frequency of 
 `controlChannelsHz` and `lcnTableHz`) is watched at once, so the control channel is found wherever
 the site has moved it, and the list is checked against the air: when a call is assigned an LCN,
 the carrier that keys just then is that channel. Once three calls agree, the LCN is that frequency,
-whatever the list says, and the log says so ("LCN 4 is 860.1125 MHz on the air, not 857.0375 MHz
+whatever the list says, and the log says so ("LCN 4 is 860.11250 MHz on the air, not 857.03750 MHz
 as the channel list has it"); what was learned is kept in the store
 for the next start. Only listed frequencies are watched: a call on an LCN whose frequency is in
 neither list is logged once and not recorded, so add the frequency to `lcnTableHz`. A grant to the frequency the control channel is on is never
