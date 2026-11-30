@@ -12,7 +12,7 @@ use libloading::Library;
 use num_complex::Complex32;
 
 use super::{cstr, ppm_corrected, Deadline, DriverInfo, Handed};
-use crate::sdr::{Applied, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
+use crate::sdr::{Applied, Block, Control, Gain, Regained, Retuned, Silence, Sink, Tunable};
 
 type Handle = *mut c_void;
 type Err = c_int;
@@ -249,9 +249,6 @@ impl crate::sdr::Radio for UsrpConfig {
             self.gain_db = db as f64;
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(if self.agc { Gain::Agc } else { Gain::Db(self.gain_db as f32) })
-    }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
         stream_once(self, sink, stop, ctl)
     }
@@ -429,7 +426,7 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
         }
         s.tune(cfg.center_hz)?;
         if !cfg.agc {
-            sink.gained(cfg.gain(), s.gain_set());
+            sink.gained(s.gain_set());
         }
 
         // A B2xx on USB 2.0 (a port, a hub, a cable) is the usual cause of overflows at high rates.

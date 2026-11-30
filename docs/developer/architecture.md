@@ -1625,7 +1625,9 @@ label, which field names its radio, its rates, the one steady rate, its server's
 `SourceKind::info()` (`SourceInfo` in `trunk-app`'s config), written into `web/src/sourceKinds.gen.ts`
 (`TRP_WRITE=1 cargo test -p trunk-app the_webs_source_kinds_are_these`). The web adds only its copy (a
 new source, hints, how to install a library). Adding a kind starts with its `SourceInfo` entry and arm in
-`SourceKind::info`.
+`SourceKind::info`. What gain a source asks of its radio is one answer, `Source::gain()`: a radio is opened
+asked it (`Sink::asked`, said with what its driver set it to), a live change is it (`live_gain`), and a radio
+reopened after an error is asked the last gain it was set to while running.
 
 **Which source receives a frequency.** A system or a conventional channel may be kept on
 particular sources (`receiveOn`, by `Source::id`: the source, not its place in the list or what it opens;

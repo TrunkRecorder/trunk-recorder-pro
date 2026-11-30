@@ -130,9 +130,6 @@ impl Radio for RtlConfig {
             Gain::Stages(_) | Gain::Preset(..) | Gain::Step(_) | Gain::Soapy(_) => {}
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(self.gain_db.map_or(Gain::Agc, Gain::Db))
-    }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
         if let Some(server) = &self.server {
             super::rtltcp::stream_once(self, server, sink, stop, ctl)
@@ -232,7 +229,7 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
         OPEN.lock().unwrap().insert(s.clone());
     }
     let _using = Using(serial);
-    sink.gained(cfg.gain(), Some(gain_set(&dev)));
+    sink.gained(Some(gain_set(&dev)));
     let mut rx = dev.rx_stream_with(cfg.rx_buffers()).map_err(|e| format!("{name} USB transfers: {e}"))?;
     rx.start().wait().map_err(|e| format!("{name}: {e}"))?;
     let mut check = StreamCheck::new(cfg.rate_hz as f64);

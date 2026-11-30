@@ -43,9 +43,6 @@ impl Radio for StreamConfig {
     /// (Audio: nothing to tune, and no gain.)
     fn retune_to(&mut self, _hz: f64) {}
     fn gain_to(&mut self, _g: Gain) {}
-    fn gain(&self) -> Option<Gain> {
-        None
-    }
 
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, _ctl: Option<&Control>) -> Result<(), String> {
         let (url, authorization) = request_url(self.url.trim())?;

@@ -15,7 +15,7 @@ use libloading::Library;
 use num_complex::Complex32;
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
-use crate::sdr::{Applied, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
+use crate::sdr::{Applied, Control, Gain, Regained, Retuned, Silence, Sink, Tunable};
 
 type Dev = *mut c_void;
 
@@ -268,9 +268,6 @@ impl crate::sdr::Radio for BladerfConfig {
             self.gain_db = db as f64;
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(if self.agc { Gain::Agc } else { Gain::Db(self.gain_db as f32) })
-    }
     fn rate_hz(&self) -> f64 {
         self.rate_hz
     }
@@ -403,7 +400,7 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
         // its own (its gain table is reloaded for the band), and then neither the
         // gain nor AGC set beforehand would hold. Then say what the board reports.
         set_gain(a, d.dev, cfg)?;
-        sink.gained(cfg.gain(), gain_set(a, d.dev));
+        sink.gained(gain_set(a, d.dev));
         log::info!(
             "bladeRF {} ({board}): {:.4} MHz, {:.3} MSPS, bandwidth {:.3} MHz, {}",
             if cfg.serial.is_empty() { "(first)" } else { &cfg.serial },

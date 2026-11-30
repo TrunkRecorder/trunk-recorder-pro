@@ -565,9 +565,6 @@ impl Radio for SpyserverConfig {
             self.gain = n;
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(Gain::Step(self.gain))
-    }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
         stream_once(self, sink, stop, ctl)
     }
@@ -582,7 +579,7 @@ fn stream_once(cfg: &SpyserverConfig, sink: &mut Sink, stop: &AtomicBool, ctl: O
     sink.opened(format!("{:08X}", client.info.serial), client.info.model());
     let result = start(&mut client, cfg).and_then(|()| {
         // (The step it ended up at: clamped to the server's highest, or another client's.)
-        sink.gained(cfg.gain(), Some(Gain::Step(client.gain_index)));
+        sink.gained(Some(Gain::Step(client.gain_index)));
         run(&mut client, pending, sink, stop, ctl, cfg.center_hz)
     });
     client.shutdown();

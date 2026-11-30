@@ -5,6 +5,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **What gain a source asks of its radio is one answer, `Source::gain()`.** A source's gain was read out of its
+  settings at Start (each radio's configuration), again for a gain changed while recording, and once more by each of
+  eight drivers to say what it had been asked at open (so "asked vs set" could be said); the rules for an RTL-SDR,
+  a USRP and a bladeRF's AGC or dB, an Airspy's table or stages, a HackRF's stages and a SoapySDR radio's elements
+  were each written three times. `Source::gain()` is the one, and the drivers no longer have `Radio::gain`: a radio is
+  opened asked it (what its driver says it set it to goes with it), a live change is it, and a radio reopened after an
+  error is asked the last gain it was set to. The gain types (`Gain`, `Stages`, `Preset`, `SoapyGain`) moved to the
+  app's `gain` module with it. Nothing a user sees changes (a SoapySDR radio with an overall gain only, reopened after
+  a gain was changed while recording, no longer reads its overall gain back at that open).
 - **What a kind of source is, is one table, `SourceKind::info()`, written into the page.** A radio kind's name, which
   field names its radio, its sample rates, the one rate an RTL-SDR runs at dependably, its server's port, whether it
   has a gain and a crystal (a radio) or is a capture file or a stream, whether it is built in or needs a library,

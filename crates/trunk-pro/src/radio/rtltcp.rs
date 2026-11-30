@@ -234,7 +234,6 @@ impl Tunable for Conn {
 
 /// [`super::rtl`]'s stream, from a dongle behind `rtl_tcp`.
 pub(super) fn stream_once(cfg: &RtlConfig, server: &str, sink: &mut Sink, stop: &AtomicBool, ctl: Option<&Control>) -> Result<(), String> {
-    use crate::sdr::Radio;
     let name = cfg.name();
     // (Not under the lock radios open under: it keeps USB radios from being opened over each other.)
     let mut conn = {
@@ -250,7 +249,7 @@ pub(super) fn stream_once(cfg: &RtlConfig, server: &str, sink: &mut Sink, stop: 
         (Some(_), _) if conn.steps.is_none() => log::info!("{name}: the gain steps of a {} tuner with {} aren't known here: the gain is sent as asked", tuner_name(conn.greeting.tuner_code), conn.greeting.gains),
         _ => {}
     }
-    sink.gained(cfg.gain(), Some(set));
+    sink.gained(Some(set));
     conn.sock.set_read_timeout(Some(POLL)).map_err(|e| format!("{name}: {e}"))?;
 
     let mut buf = vec![0u8; 64 << 10];

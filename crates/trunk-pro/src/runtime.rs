@@ -32,7 +32,8 @@ use crate::config::{AirspyGain, AirspyGains, Config, SampleFormat, Source, Sourc
 use trunk_app::protocol::Phase;
 use crate::plugins::{self, FileRules, PluginHost};
 use crate::radio::{airspy, bladerf, hackrf, rtl, soapy, spyserver, stream, uhd};
-use crate::sdr::{self, Block, Control, Gain, Inbox, Preset, SoapyGain, SourceMsg, Stage, Stages};
+use crate::sdr::{self, Block, Control, Gain, Inbox, Preset, SoapyGain, SourceMsg};
+use trunk_app::gain::hackrf_stages;
 
 /// A message for the connected browsers, serialized once for all of them.
 pub enum Out {
@@ -457,44 +458,33 @@ pub struct Runner {
 /// The gain in dB always; AGC on or off only on an RTL-SDR, an Airspy or a
 /// HydraSDR (an RTL-SDR on USB or behind `rtl_tcp`; the others take that at the next start).
 pub fn live_gain(old: &Source, new: &Source) -> Option<Gain> {
-    // `old` with `new`'s gain: equal to `new` when only the gain differs (a name aside).
+    // `old` with `new`'s gain, where the radio takes it live: equal to `new` when only the gain differs (a name aside).
     let (mut o, new) = (old.radio(), &new.radio());
-    let gain = match (&mut o.kind, &new.kind) {
-        (SourceKind::Rtlsdr { gain_db, agc, .. }, SourceKind::Rtlsdr { gain_db: g, agc: a, .. }) => {
-            (*gain_db, *agc) = (*g, *a);
-            if *a { Gain::Agc } else { Gain::Db(*g as f32) }
-        }
-        (SourceKind::Airspy { gains, .. }, SourceKind::Airspy { gains: g, .. }) | (SourceKind::Hydrasdr { gains, .. }, SourceKind::Hydrasdr { gains: g, .. }) => {
-            *gains = *g;
-            airspy_gain(*g)
-        }
+    match (&mut o.kind, &new.kind) {
+        (SourceKind::Rtlsdr { gain_db, agc, .. }, SourceKind::Rtlsdr { gain_db: g, agc: a, .. }) => (*gain_db, *agc) = (*g, *a),
+        (SourceKind::Airspy { gains, .. }, SourceKind::Airspy { gains: g, .. }) | (SourceKind::Hydrasdr { gains, .. }, SourceKind::Hydrasdr { gains: g, .. }) => *gains = *g,
         (SourceKind::Usrp { gain_db, agc: false, .. }, SourceKind::Usrp { gain_db: g, agc: false, .. })
-        | (SourceKind::Bladerf { gain_db, agc: false, .. }, SourceKind::Bladerf { gain_db: g, agc: false, .. }) => {
-            *gain_db = *g;
-            Gain::Db(*g as f32)
-        }
-        (SourceKind::Spyserver { gain, .. }, SourceKind::Spyserver { gain: g, .. }) => {
-            *gain = *g;
-            Gain::Step(*g)
-        }
-        (SourceKind::Hackrf { lna_db, vga_db, amp, .. }, SourceKind::Hackrf { lna_db: l, vga_db: v, amp: a, .. }) => {
-            (*lna_db, *vga_db, *amp) = (*l, *v, *a);
-            Gain::Stages(hackrf_gain(*l, *v, *a))
-        }
-        // Its whole gain, overall and elements by name (the gain tuner's trials, and the setting it had after them).
+        | (SourceKind::Bladerf { gain_db, agc: false, .. }, SourceKind::Bladerf { gain_db: g, agc: false, .. }) => *gain_db = *g,
+        (SourceKind::Spyserver { gain, .. }, SourceKind::Spyserver { gain: g, .. }) => *gain = *g,
+        (SourceKind::Hackrf { lna_db, vga_db, amp, .. }, SourceKind::Hackrf { lna_db: l, vga_db: v, amp: a, .. }) => (*lna_db, *vga_db, *amp) = (*l, *v, *a),
         // Without an overall gain, what the new gain doesn't set can't be put back: an element dropped, or the
         // overall gain itself, waits for the start.
         (SourceKind::Soapy { gain_db, gains, agc: false, .. }, SourceKind::Soapy { gain_db: g, gains: gs, agc: false, .. }) => {
             if g.is_none() && (gain_db.is_some() || gains.keys().any(|k| !gs.contains_key(k))) {
                 return None;
             }
-            let whole = SoapyGain::new(*g, gs)?;
             (*gain_db, *gains) = (*g, gs.clone());
-            Gain::Soapy(whole)
         }
         _ => return None,
-    };
-    (o == *new).then_some(gain)
+    }
+    if o != *new {
+        return None;
+    }
+    match &new.kind {
+        // Its whole gain, overall and elements by name (the gain tuner's trials, and the setting it had after them).
+        SourceKind::Soapy { gain_db, gains, .. } => SoapyGain::new(*gain_db, gains).map(Gain::Soapy),
+        _ => new.gain(),
+    }
 }
 
 impl Ctx {
@@ -893,38 +883,39 @@ pub fn load_names(shared: &trunk_app::stats::Shared, cfg: &Config, names: &NameL
 /// start their sources this way.
 pub(crate) fn spawn_source(src: &Source, i: usize, center: f64, tx: SyncSender<SourceMsg>, stop: Arc<AtomicBool>, ctl: Option<Arc<sdr::Control>>, name: &str) -> std::io::Result<JoinHandle<()>> {
     let src = src.clone();
+    let asked = src.gain();
     std::thread::Builder::new().name(name.to_string()).spawn(move || {
         // (A radio on the network by its server, `host:port`: Source::server.)
         let server = src.server();
         let Source { kind, rate_hz, ppm, .. } = src;
         match kind {
             SourceKind::Rtlsdr { serial, gain_db, agc, bias_tee, buf_len, buffers, .. } => {
-                sdr::run_with(i, rtl::RtlConfig { serial, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, tx, stop, ctl)
+                sdr::run_with(i, rtl::RtlConfig { serial, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, asked, tx, stop, ctl)
             }
             SourceKind::Usrp { args, gain_db, agc, antenna, wire_format } => {
-                sdr::run_with(i, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, tx, stop, ctl)
+                sdr::run_with(i, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, asked, tx, stop, ctl)
             }
             SourceKind::Hackrf { serial, lna_db, vga_db, amp, bias_tee } => {
-                sdr::run_with(i, hackrf::HackrfConfig { serial, center_hz: center, rate_hz, gain: hackrf_gain(lna_db, vga_db, amp), bias_tee, ppm }, tx, stop, ctl)
+                sdr::run_with(i, hackrf::HackrfConfig { serial, center_hz: center, rate_hz, gain: hackrf_stages(lna_db, vga_db, amp), bias_tee, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Spyserver { iq_format, gain, digital_gain_db, .. } => {
-                sdr::run_with(i, spyserver::SpyserverConfig { server: server.clone().unwrap_or_default(), center_hz: center, rate_hz, format: iq_format, gain, digital_gain_db }, tx, stop, ctl)
+                sdr::run_with(i, spyserver::SpyserverConfig { server: server.clone().unwrap_or_default(), center_hz: center, rate_hz, format: iq_format, gain, digital_gain_db }, asked, tx, stop, ctl)
             }
             SourceKind::Airspy { serial, gains, bias_tee, packing } => {
-                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Airspy, serial, center_hz: center, rate_hz, gain: airspy_gain(gains), bias_tee, packing, rf_port: 0, ppm }, tx, stop, ctl)
+                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Airspy, serial, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port: 0, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Hydrasdr { serial, gains, bias_tee, packing, rf_port } => {
-                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, serial, center_hz: center, rate_hz, gain: airspy_gain(gains), bias_tee, packing, rf_port, ppm }, tx, stop, ctl)
+                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, serial, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Bladerf { serial, bandwidth_hz, gain_db, agc, bias_tee } => {
-                sdr::run_with(i, bladerf::BladerfConfig { serial, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, ppm }, tx, stop, ctl)
+                sdr::run_with(i, bladerf::BladerfConfig { serial, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Soapy { args, agc, gain_db, gains, antenna, settings } => {
                 let gains = gains.into_iter().collect();
-                sdr::run_with(i, soapy::SoapyConfig { args, center_hz: center, rate_hz, agc, gain_db, gains, antenna, settings, ppm }, tx, stop, ctl)
+                sdr::run_with(i, soapy::SoapyConfig { args, center_hz: center, rate_hz, agc, gain_db, gains, antenna, settings, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::File { path, realtime, format } => run_file(i, &path, rate_hz, realtime, SampleFormat::of(format, &path), tx, stop),
-            SourceKind::Stream { url } => sdr::run_with(i, stream::StreamConfig { url }, tx, stop, ctl),
+            SourceKind::Stream { url } => sdr::run_with(i, stream::StreamConfig { url }, asked, tx, stop, ctl),
         }
     })
 }
@@ -981,21 +972,6 @@ fn read_full(f: &mut fs::File, buf: &mut [u8]) -> usize {
         }
     }
     n
-}
-
-/// An Airspy (or HydraSDR) source's gain: a step of one of libairspy's tables, or its stages (its AGC running the LNA and mixer).
-pub fn airspy_gain(g: AirspyGains) -> Gain {
-    match g.gain_mode {
-        AirspyGain::Manual if g.agc => Gain::Stages(Stages::default().agc().with(Stage::Vga, g.vga_step as f32)),
-        AirspyGain::Manual => Gain::Stages(Stages::default().with(Stage::Lna, g.lna_step as f32).with(Stage::Mixer, g.mixer_step as f32).with(Stage::Vga, g.vga_step as f32)),
-        AirspyGain::Sensitivity => Gain::Preset(Preset::Sensitivity, g.gain_step),
-        AirspyGain::Linearity => Gain::Preset(Preset::Linearity, g.gain_step),
-    }
-}
-
-/// A HackRF source's stages: LNA and VGA dB, the amp's 14 dB or none.
-pub fn hackrf_gain(lna_db: u16, vga_db: u16, amp: bool) -> Stages {
-    Stages::default().with(Stage::Lna, lna_db as f32).with(Stage::Vga, vga_db as f32).with(Stage::Amp, if amp { 14.0 } else { 0.0 })
 }
 
 pub(crate) fn local_offset(t: i64) -> i32 {
@@ -1890,7 +1866,7 @@ mod live_tests {
 
     /// An Airspy's stages set by hand.
     fn manual(lna_step: u8, mixer_step: u8, vga_step: u8, agc: bool) -> Gain {
-        airspy_gain(AirspyGains { gain_mode: AirspyGain::Manual, lna_step, mixer_step, vga_step, agc, ..Default::default() })
+        AirspyGains { gain_mode: AirspyGain::Manual, lna_step, mixer_step, vga_step, agc, ..Default::default() }.gain()
     }
 
     #[test]
@@ -1915,7 +1891,7 @@ mod live_tests {
         assert_eq!(live_gain(&air(10), &hydra(false)), None, "an Airspy and a HydraSDR are other radios");
         let hackrf = |lna: u16, amp: bool| src("hackrf", json!({ "serial": "", "centerHz": 852e6, "rateHz": 8e6, "lnaDb": lna, "vgaDb": 20, "amp": amp }));
         let g = live_gain(&hackrf(16, false), &hackrf(24, true));
-        assert_eq!(g, Some(Gain::Stages(hackrf_gain(24, 20, true))), "a HackRF's stages, live");
+        assert_eq!(g, Some(Gain::Stages(hackrf_stages(24, 20, true))), "a HackRF's stages, live");
         assert_eq!(g.unwrap().to_string(), "AMP on · LNA 24 · VGA 20");
         assert_eq!(manual(0, 0, 7, true).to_string(), "AGC · VGA 7");
         // SoapySDR: its whole gain, overall and elements by their own names (the tuner's trials, and back).

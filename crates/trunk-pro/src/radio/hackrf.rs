@@ -97,9 +97,6 @@ impl Radio for HackrfConfig {
             self.gain = s;
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(Gain::Stages(self.gain))
-    }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
         stream_once(self, sink, stop, ctl)
     }
@@ -157,7 +154,7 @@ mod native {
 
     use super::{product_serial, release, HackrfConfig, FIRMWARE_MIN};
     use crate::radio::Deadline;
-    use crate::sdr::{Applied, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Stages, StreamCheck, Tunable};
+    use crate::sdr::{Applied, Control, Gain, Regained, Retuned, Silence, Sink, Stages, StreamCheck, Tunable};
 
     /// A HackRF that has sent no samples for this long has stopped ([`Silence`]).
     const SILENT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -222,7 +219,7 @@ mod native {
         };
         h.set_rate(cfg.rate_hz).and_then(|()| h.set_freq(&cfg.tune_request(cfg.center_hz)).map(drop)).and_then(|()| gain(&mut h)).map_err(|e| format!("{name}: {e}"))?;
         log::info!("{name} ({}, firmware {version}): {:.4} MHz, {:.3} MSPS, {}", h.label(), cfg.center_hz / 1e6, cfg.rate_hz / 1e6, cfg.gain);
-        sink.gained(cfg.gain(), Some(gain_set(h.stage_readings())));
+        sink.gained(Some(gain_set(h.stage_readings())));
         // (The driver's default transfers: 32 × 64 KiB in flight.)
         let mut stream = h.into_stream(0, 0).map_err(|e| format!("{name}: {}", e.error))?;
         stream.start().map_err(|e| format!("{name}: {e}"))?;

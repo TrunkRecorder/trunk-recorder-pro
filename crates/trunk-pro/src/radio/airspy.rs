@@ -186,9 +186,6 @@ impl crate::sdr::Radio for AirspyConfig {
             self.gain = g;
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(self.gain)
-    }
     fn rate_hz(&self) -> f64 {
         self.rate_hz
     }
@@ -330,7 +327,7 @@ fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl:
     live.tune(cfg.center_hz)?;
     // (As a gain set while running is: a reopened radio comes back the same.)
     let r = live.set_gain(cfg.gain)?;
-    sink.gained(Some(cfg.gain), r.gain);
+    sink.gained(r.gain);
     if lib == Lib::Hydrasdr {
         live.off_ant = cfg.rf_port != 0;
         live.d.set_rf_port(cfg.rf_port).map_err(|e| said("input", &e))?;
@@ -437,7 +434,7 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let t = std::thread::spawn({
                 let stop = stop.clone();
-                move || crate::sdr::run_with(0, cfg, tx, stop, None)
+                move || crate::sdr::run_with(0, cfg, None, tx, stop, None)
             });
             let (mut n, mut dropped, mut power, mut first, mut error) = (0u64, 0u64, 0f64, None, None);
             let until = Instant::now() + Duration::from_secs(3);

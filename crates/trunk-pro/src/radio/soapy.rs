@@ -19,7 +19,7 @@ use trunk_app::config::{soapy_driver_is, soapy_pairs};
 use trunk_app::gain::{Reported, ReportedStage};
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
-use crate::sdr::{Applied, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, SoapyGain, Tunable};
+use crate::sdr::{Applied, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
 
 type Dev = *mut c_void;
 type Stream = *mut c_void;
@@ -431,14 +431,6 @@ impl crate::sdr::Radio for SoapyConfig {
             _ => {}
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        if self.agc {
-            return Some(Gain::Agc);
-        }
-        // (By elements, when it sets any: the whole gain, as a trial sets and puts it back.)
-        let by_elements = (!self.gains.is_empty()).then(|| SoapyGain::new(self.gain_db, &self.gains.iter().cloned().collect())).flatten();
-        by_elements.map(Gain::Soapy).or_else(|| self.gain_db.map(|g| Gain::Db(g as f32)))
-    }
     fn rate_hz(&self) -> f64 {
         self.rate_hz
     }
@@ -681,8 +673,7 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
         }
         d.tune(cfg.center_hz)?;
         if !cfg.agc {
-            let asked = cfg.gain();
-            sink.gained(asked, asked.and_then(|g| d.gain_set(g)));
+            sink.gained(sink.asked.and_then(|g| d.gain_set(g)));
         }
 
         let chan = [0usize];
@@ -1068,9 +1059,6 @@ mod tests {
         }
         fn retune_to(&mut self, _: f64) {}
         fn gain_to(&mut self, _: Gain) {}
-        fn gain(&self) -> Option<Gain> {
-            None
-        }
         fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
             self.opens.fetch_add(1, Ordering::Relaxed);
             pump(&mut Still, &soapy(1e6), 10_000, 1000, sink, stop, ctl, Instant::now, empties_then_samples(self.empty), failed)
@@ -1088,7 +1076,7 @@ mod tests {
         let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let radio = Remote { opens: opens.clone(), empty: 500 };
         let s = stop.clone();
-        let t = std::thread::spawn(move || crate::sdr::run_with(0, radio, tx, s, None));
+        let t = std::thread::spawn(move || crate::sdr::run_with(0, radio, None, tx, s, None));
         let first = loop {
             match rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(SourceMsg::Samples { block, .. }) => break Ok(block.len()),
@@ -1256,18 +1244,6 @@ mod tests {
         let plan = GainPlan::of_with(&run, None, &trunk_app::gain::Reported { elements: reported.to_vec(), ..Default::default() }).unwrap();
         assert_eq!(radio.set(&run, &plan.apply(&run, &vec![10, 7, 3])), [10.0, 7.0, 9.0], "set by their own names");
         assert_eq!(radio.set(&run, &run), [20.0, 0.0, 0.0], "and back");
-    }
-
-    /// A source set by gain elements has them as its gain (so what's asked and what's set are
-    /// reported at open); one with an overall gain alone, that; the AGC, that.
-    #[test]
-    fn a_source_by_elements_has_them_as_its_gain() {
-        let cfg = |agc, gain_db, gains: &[(&str, f64)]| SoapyConfig { args: String::new(), center_hz: 0.0, rate_hz: 2e6, agc, gain_db, gains: gains.iter().map(|(k, v)| (k.to_string(), *v)).collect(), antenna: String::new(), settings: String::new(), ppm: 0.0 };
-        let Some(Gain::Soapy(g)) = Radio::gain(&cfg(false, None, &[("LNA", 24.0), ("VGA", 20.0)])) else { panic!("by elements") };
-        assert_eq!((g.overall, g.elements().collect::<Vec<_>>()), (None, vec![("LNA", 24.0), ("VGA", 20.0)]));
-        assert!(matches!(Radio::gain(&cfg(false, Some(30.0), &[])), Some(Gain::Db(d)) if d == 30.0));
-        assert_eq!(Radio::gain(&cfg(false, None, &[])), None);
-        assert_eq!(Radio::gain(&cfg(true, Some(30.0), &[("LNA", 1.0)])), Some(Gain::Agc));
     }
 
     /// trunk-app's copy of libairspy's tables (the gain tuner's steps for an Airspy through SoapySDR) is libairspy-rs's.
