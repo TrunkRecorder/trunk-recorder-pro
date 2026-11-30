@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **The log says why a call wasn't saved.** Every "Call not saved" line said "no audio, or shorter than the
+  minimum", encrypted and hiss-only calls included. It now gives the call's own reason: no audio, shorter than the
+  minimum, encrypted, its files couldn't be written, nothing decoded from it (data only), or hiss or a whistle.
 - **Fixed: a SoapySDR radio set by gain elements, and a SpyServer, report their gain at open.** A SoapySDR source
   with element gains (LNA, VGA) and no overall gain read back as having none, so nothing said what was asked and
   what was set; a SpyServer's gain step, clamped to the server's highest, was never reported. SoapySDR's gain

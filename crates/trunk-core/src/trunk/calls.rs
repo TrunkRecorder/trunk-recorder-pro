@@ -228,6 +228,18 @@ impl NotSaved {
             NotSaved::Noise => "noise",
         }
     }
+
+    /// Why, as the log words it after "Call not saved - ".
+    pub fn says(self) -> &'static str {
+        match self {
+            NotSaved::Silent => "no audio",
+            NotSaved::Short => "shorter than the minimum",
+            NotSaved::Encrypted => "encrypted",
+            NotSaved::WriteFailed => "its files couldn't be written",
+            NotSaved::NoData => "nothing was decoded from it (data only)",
+            NotSaved::Noise => "hiss or a whistle, not speech",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

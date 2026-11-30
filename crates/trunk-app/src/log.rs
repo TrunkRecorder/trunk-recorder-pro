@@ -94,8 +94,8 @@ pub enum Body {
         /// Why it ended (the record's `end_reason`; empty: not said).
         ended: String,
     },
-    /// A call ended without being saved (no audio, or shorter than the minimum).
-    Dropped,
+    /// A call ended without being saved, and why.
+    Dropped(trunk_core::trunk::NotSaved),
     /// Tuned a control channel.
     ControlChannel {
         freq_hz: f64,
@@ -293,7 +293,7 @@ pub fn line(r: &Record, f: &Format, color: bool) -> String {
                 s.push_str(&format!("\t Ended: {ended}"));
             }
         }
-        Body::Dropped => s.push_str(&format!("{}Call not saved{rst} - no audio, or shorter than the minimum", c(CYN))),
+        Body::Dropped(why) => s.push_str(&format!("{}Call not saved{rst} - {}", c(CYN), why.says())),
         Body::ControlChannel { freq_hz } => s.push_str(&format!("Tuned control channel: {}", f.freq(*freq_hz))),
         Body::DecodeRate { freq_hz, per_s, count } => {
             if let Some(hz) = freq_hz {
@@ -317,6 +317,22 @@ mod tests {
 
     fn call() -> CallTag {
         CallTag { num: 12, talkgroup: 3747, tag: "DCFD Disp".into(), encrypted: false, freq_hz: 857_987_500.0, ota: None }
+    }
+
+    /// A call not saved says why, each reason in its own words.
+    #[test]
+    fn a_call_not_saved_says_why() {
+        let f = Format::default();
+        let says: Vec<String> = trunk_core::trunk::NotSaved::ALL
+            .iter()
+            .map(|&why| line(&Record { level: Level::Info, system: None, call: None, body: Body::Dropped(why) }, &f, false))
+            .collect();
+        assert_eq!(says[1], "Call not saved - shorter than the minimum");
+        assert!(says[2].ends_with("encrypted") && says[5].contains("hiss"), "{says:?}");
+        let mut distinct = says.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), says.len(), "{says:?}");
     }
 
     #[test]

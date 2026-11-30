@@ -101,9 +101,9 @@ its own. Seven themes, in order of what they cost today:
   (`plugins/hold.rs:232-236`); on drop `result_at` decrements `left` for any
   label (`plugins/archive.rs:293`). A delayed plugin that only takes products
   can settle a call's files before a real taker reports. **Done: hold Item has a Kind (Call/Product); only a call takes an archive ticket, is released and reports Skipped.**
-- [ ] **V** The log says "no audio, or shorter than the minimum" for every
+- [x] **V** The log says "no audio, or shorter than the minimum" for every
   not-saved call, Encrypted and Noise included: `Body::Dropped` carries no
-  why (`trunk-app/src/log.rs:285`).
+  why (`trunk-app/src/log.rs:285`). **Done: Body::Dropped(NotSaved); text from NotSaved::says() (calls.rs); test in log.rs.**
 - [ ] **V** The noise verdict is conventional only. `steady` is set at
   `trunk-core/src/trunk/conventional.rs:1775` and nowhere else, so
   `drop_noise` (`record.rs:619`) never applies to a trunked analog call

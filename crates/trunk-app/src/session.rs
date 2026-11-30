@@ -1813,7 +1813,7 @@ impl Session {
                 if self.want_facts {
                     out.push(Output::Fact { on: "call.not_saved", facts: self.unsaved_facts(&u).facts() });
                 }
-                let r = self.call_record(Level::Info, &u.call, Body::Dropped);
+                let r = self.call_record(Level::Info, &u.call, Body::Dropped(u.why));
                 self.records.push(r);
                 let d = DroppedCall {
                     source: Some(u.on.source),
