@@ -98,6 +98,7 @@ message, and the developer pages cover the internals. Other pages link to them.
   [illustrated version](developer/architecture.html) has diagrams, and may lag the text.
 - [Testing](developer/testing.md): the test suites, regression captures and the IQ corpus
 - [Developer tools](developer/tools.md): the `tool` subcommands for measuring and synthesizing
+- [macOS signing](developer/macos-signing.md): the Developer ID certificate and notarization secrets for CI
 - [Performance](developer/performance.md): CPU use measured against Trunk Recorder
 - [Interface style](developer/ui-style.md)
 - Protocol notes: [Hytera XPT](developer/protocols/xpt.md), [DMR GPS and data](developer/protocols/dmr-gps.md)

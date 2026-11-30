@@ -12,6 +12,7 @@
 # (users confirm it once in System Settings → Privacy & Security):
 #   MACOS_CERT_P12 (base64 .p12), MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY,
 #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD
+# (docs/developer/macos-signing.md: making the certificate and setting them).
 name: build
 
 on:

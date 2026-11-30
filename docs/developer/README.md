@@ -7,6 +7,7 @@ How to build Trunk Recorder Pro from source, make a release, and find your way a
 | [Architecture](architecture.md) | How the recorder works inside, from the radio to a saved call ([illustrated version](architecture.html)) |
 | [Testing](testing.md) | The tests, the regression captures and the corpus; the house rules for a change |
 | [Developer tools](tools.md) | The `trunk-pro tool …` commands for measuring and testing the decoders |
+| [macOS signing](macos-signing.md) | The Developer ID certificate and notarization secrets CI signs the app with, and renewing them |
 | [Performance](performance.md) | CPU use measured against Trunk Recorder, and earlier verification |
 | [Interface style](ui-style.md) | How the interface looks and is organized |
 | [DMR GPS and data](protocols/dmr-gps.md) | GPS and Hytera packet/signalling formats, sources and validation |
@@ -87,7 +88,8 @@ and the changelog section. It then tells
 [trunkrecorder.pro](https://trunkrecorder.pro) to rebuild its download links
 and `/app/` (`SITE_DEPLOY_TOKEN`; without the token the site still finds the
 release within the hour). A tag with a suffix (`v0.2.1-rc.1`) makes a
-prerelease and leaves the site alone. Watch it with `gh run watch`.
+prerelease and leaves the site alone. Watch it with `gh run watch`. The macOS
+app is signed and notarized with the secrets in [macOS signing](macos-signing.md).
 
 The same tag starts `.github/workflows/docker.yml`, which builds the Docker
 image for linux/amd64 and linux/arm64 and pushes it to Docker Hub as
