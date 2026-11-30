@@ -1829,7 +1829,7 @@ export interface PluginRuntime {
   failed: number;
   lastFailure: string;
   /** Why calls were skipped, declined or failed (what the plugin said of each; never "ok"), most first. */
-  reasons?: { outcome: PluginOutcome; reason: string; calls: number }[];
+  reasons?: { outcome: PluginOutcome; reason: string | null; rest?: boolean; calls: number }[];
   /** The keys of its required settings left empty, for the recorder or some system it's on for: the recorder judges it, recording or not. It isn't started until they're filled in. */
   needs: string[];
   log: { time: number; level: LogLevel; text: string }[];

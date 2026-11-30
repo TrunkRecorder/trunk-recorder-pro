@@ -8,7 +8,7 @@ import { pluginOn, setView, useApp, type AppState } from "../controller.ts";
 import { Card, Choice, Fig, Figs, LiveSpark, Light, Stat, StackedBars, TimeSeries } from "../charts.tsx";
 import { ago, bytes, compact, dur, ms, num, pct } from "../fmt.ts";
 import type { PluginInfo, SeriesData } from "../protocol.ts";
-import { pluginCounted, sinceLabel } from "./counts.ts";
+import { pluginCounted, reasonText, sinceLabel } from "./counts.ts";
 import { ENDPOINT_LEVEL, K, perIn, perLive, pluginHealth, recentAvg, total, useHistory } from "./data.ts";
 
 /** "packetsSent" → "Packets sent", "bytes_out" → "Bytes out". */
@@ -151,9 +151,9 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
                 <span className="muted small">Why {o}, {counted.toLowerCase()}</span>
                 <ul className="line-list">
                   {rows.map((x) => (
-                    <li key={x.reason}>
+                    <li key={reasonText(x)}>
                       <Fig v={compact(x.calls)} level={o === "failed" ? "warn" : undefined} />
-                      <span>{x.reason}</span>
+                      <span>{reasonText(x)}</span>
                       {of > 0 && <span className="muted small">{pct((100 * x.calls) / of, 0)}</span>}
                     </li>
                   ))}

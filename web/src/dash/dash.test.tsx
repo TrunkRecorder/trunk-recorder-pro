@@ -644,6 +644,9 @@ test("Plugins: why calls were skipped and failed, by what the plugin said", () =
   // Failures get their own list, by their own share.
   page = show({ ok: 10, skipped: 466, failed: 4, reasons: [...skips, { outcome: "failed", reason: "gave up after 4 tries: audio upload: HTTP 503", calls: 4 }] });
   assert.match(page, /Why failed, this run\s*4\s*gave up after 4 tries: audio upload: HTTP 503\s*100%/);
+  // A plugin that gave no reason, and the reasons past those kept apart, are named by the page.
+  page = show({ skipped: 5, reasons: [{ outcome: "skipped", reason: null, calls: 3 }, { outcome: "skipped", reason: null, rest: true, calls: 2 }] });
+  assert.match(page, /Why skipped, this run\s*3\s*no reason given\s*60%\s*2\s*other reasons\s*40%/);
   // A service turning calls away as it means to (it has them) is its own count and list, not a skip.
   page = show({ ok: 5, declined: 3, reasons: [{ outcome: "declined", reason: "already have it", calls: 3 }] });
   assert.match(page, /Why declined, this run\s*3\s*already have it\s*100%/);

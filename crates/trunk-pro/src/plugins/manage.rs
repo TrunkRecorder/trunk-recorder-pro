@@ -126,17 +126,18 @@ impl Default for Runtime {
 }
 
 /// A reason a plugin gave for calls it skipped, declined or failed (its `call.result` message, as it
-/// said it), and how many.
+/// said it), and how many. None: it gave none. `rest`: the calls of all the reasons past those kept apart.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Reason {
     pub outcome: Outcome,
-    pub reason: String,
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rest: bool,
     pub calls: u64,
 }
 
 /// Reasons kept apart for each outcome; the rest are counted together.
 const REASONS: usize = 8;
-const OTHER_REASONS: &str = "other reasons";
 
 impl Runtime {
     /// A result: counted, in its minute, and (all but done) by what the plugin said.
@@ -172,14 +173,13 @@ impl Runtime {
                 self.last_fail = Some(t);
             }
         }
-        let mut why = Some(message.trim()).filter(|m| !m.is_empty()).unwrap_or("no reason given");
-        let named = self.reasons.iter().filter(|r| r.outcome == outcome && r.reason != OTHER_REASONS);
-        if !self.reasons.iter().any(|r| r.outcome == outcome && r.reason == why) && named.count() >= REASONS {
-            why = OTHER_REASONS;
-        }
-        match self.reasons.iter_mut().find(|r| r.outcome == outcome && r.reason == why) {
+        let said = Some(message.trim()).filter(|m| !m.is_empty());
+        let apart = |r: &Reason| r.outcome == outcome && !r.rest;
+        let known = self.reasons.iter().any(|r| apart(r) && r.reason.as_deref() == said);
+        let rest = !known && self.reasons.iter().filter(|r| apart(r)).count() >= REASONS;
+        match self.reasons.iter_mut().find(|r| r.outcome == outcome && if rest { r.rest } else { !r.rest && r.reason.as_deref() == said }) {
             Some(r) => r.calls += 1,
-            None => self.reasons.push(Reason { outcome, reason: why.to_string(), calls: 1 }),
+            None => self.reasons.push(Reason { outcome, reason: said.filter(|_| !rest).map(String::from), rest, calls: 1 }),
         }
         self.reasons.sort_by_key(|r| std::cmp::Reverse(r.calls));
     }
@@ -878,13 +878,13 @@ mod tests {
         for (o, m) in results {
             r.count(o, m);
         }
-        let got: Vec<(Outcome, &str, u64)> = r.reasons.iter().map(|x| (x.outcome, x.reason.as_str(), x.calls)).collect();
+        let got: Vec<(Outcome, Option<&str>, u64)> = r.reasons.iter().map(|x| (x.outcome, x.reason.as_deref(), x.calls)).collect();
         let want = [
-            (Outcome::Skipped, "already received", 3),
-            (Outcome::Skipped, "talkgroup filter", 1),
-            (Outcome::Failed, "talkgroup filter", 1),
-            (Outcome::Skipped, "no reason given", 1),
-            (Outcome::Declined, "already received", 1),
+            (Outcome::Skipped, Some("already received"), 3),
+            (Outcome::Skipped, Some("talkgroup filter"), 1),
+            (Outcome::Failed, Some("talkgroup filter"), 1),
+            (Outcome::Skipped, None, 1),
+            (Outcome::Declined, Some("already received"), 1),
         ];
         assert_eq!(got, want);
         assert_eq!((r.ok, r.skipped, r.declined, r.failed), (1, 5, 1, 1), "skipped and declined are counted apart");
@@ -893,7 +893,7 @@ mod tests {
         }
         let failed: Vec<&Reason> = r.reasons.iter().filter(|x| x.outcome == Outcome::Failed).collect();
         assert_eq!(failed.len(), REASONS + 1, "the first reason and 7 more apart, the rest together");
-        assert_eq!(failed.iter().find(|x| x.reason == OTHER_REASONS).map(|x| x.calls), Some(4));
+        assert_eq!(failed.iter().find(|x| x.rest).map(|x| (x.reason.clone(), x.calls)), Some((None, 4)), "the rest, which no reason names");
         assert_eq!(failed.iter().map(|x| x.calls).sum::<u64>(), r.failed);
         assert_eq!(r.reasons.iter().filter(|x| x.outcome == Outcome::Skipped).count(), 3, "skips keep their own");
     }

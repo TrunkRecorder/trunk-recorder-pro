@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A plugin's "why" counts say when it gave no reason, and when they are the rest, as data (`pluginRuntime.reasons`).**
+  A call result with no message was counted under the words "no reason given", and those past the eight kept apart
+  under "other reasons", so a plugin that said exactly those words was counted with them. A reason is now `null`
+  when none was given, `rest: true` for the others, and the page words both.
 - **"Needs setting up" is the recorder's answer, not a second one in the page.** What a plugin is started with (its
   settings, the systems it's on for and their settings) was worked out in one place at start and again, in part, when
   its settings changed; and the page judged separately which required settings were empty. Both come from one

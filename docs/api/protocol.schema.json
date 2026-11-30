@@ -7487,7 +7487,13 @@
                 "$ref": "#/definitions/PluginOutcome"
               },
               "reason": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rest": {
+                "type": "boolean"
               },
               "calls": {
                 "type": "number"
