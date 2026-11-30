@@ -135,7 +135,11 @@ The calls recorded, newest first: the 300 newest in the call store when the app 
 each new one. Click a call to play it now; the feed goes on after it. **Selected talkgroups only**
 hides the calls you wouldn't hear. **Load older** reads further back, 200 calls at a time, as far
 as the store keeps calls (`storage.retentionDays`, 120 days by default). In **Low-write** mode, or
-with the store off, only the recent calls are listed.
+with the store off, only the recent calls are listed. The filter box finds the listed calls by
+talkgroup (number or name), by a radio that talked on them (its ID, as shown, or its name or
+talker alias) or by what was decoded from them; **Load older** to look further back. A radio's
+own page on the dashboard (click it in a system's **Radios** table) lists every call it talked
+on, with **Play** and **Load older**.
 
 ### Talkgroups
 

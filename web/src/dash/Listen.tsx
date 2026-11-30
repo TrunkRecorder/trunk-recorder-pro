@@ -31,6 +31,7 @@ import {
   type Selection,
 } from "../listen.ts";
 import type { CallEntry, Config, RecordingOverride } from "../protocol.ts";
+import { unitIdMatches } from "../units.ts";
 import { BrowserStorage } from "../web/BrowserStorage.tsx";
 import { aliasOf, AirTg, unitIdOf } from "./Calls.tsx";
 import { Products } from "./Products.tsx";
@@ -112,15 +113,20 @@ function unitOf(s: ListenState, c: CallEntry): string {
 
 /**
  * Whether the calls list's filter `f` (trimmed, lower case) finds call `c`: by its talkgroup (number or name),
- * or what was decoded from it.
+ * what was decoded from it, or a radio that talked on it, by ID as shown (units.ts unitIdMatches) or by name
+ * (the name shown, or the talker alias heard).
  */
-export function callMatches(_s: Pick<AppState, "config" | "units" | "mdcUnits" | "unitNames">, c: CallEntry, f: string): boolean {
+export function callMatches(s: Pick<AppState, "config" | "units" | "mdcUnits" | "unitNames">, c: CallEntry, f: string): boolean {
   const r = c.record;
+  const system = systemOf(c);
+  const radio = (u: NonNullable<typeof r.srcList>[number]) =>
+    unitIdMatches(s.mdcUnits[system], u.src, f) || [aliasOf(s, system, u.src, u.tag || u.tag_ota), u.tag, u.tag_ota].some((x) => !!x && x.toLowerCase().includes(f));
   return (
     String(r.talkgroup).includes(f) ||
     labelOf(c).toLowerCase().includes(f) ||
     (r.talkgroup_description ?? "").toLowerCase().includes(f) ||
-    productsText(c).toLowerCase().includes(f)
+    productsText(c).toLowerCase().includes(f) ||
+    (r.srcList ?? []).some((u) => u.src > 0 && radio(u))
   );
 }
 
@@ -318,12 +324,12 @@ function CallList({ s }: { s: ListenState }) {
         (!onlySelected || selected(l.sel, c)) &&
         (!f || callMatches(s, c, f)),
     );
-  }, [l.calls, l.sel, onlySelected, filter]);
+  }, [l.calls, l.sel, onlySelected, filter, s.config, s.units, s.mdcUnits, s.unitNames]);
   const oldest = l.calls.at(-1)?.record.start_time_ms;
   return (
     <>
       <div className="row listen-tools">
-        <input className="search" placeholder="Filter talkgroup or text…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input className="search" placeholder="Filter talkgroup, radio or text…" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <label className="toggle">
           <input type="checkbox" checked={onlySelected} onChange={(e) => setOnlySelected(e.target.checked)} />
           <span>Selected talkgroups only</span>

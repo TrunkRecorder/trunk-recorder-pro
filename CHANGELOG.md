@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Listen: find calls by radio.** The filter box over the Listen page's calls finds a call by a radio that talked
+  on it too, by its ID as shown (an MDC1200 radio's in hex) or by its name or talker alias, as well as by talkgroup
+  or what was decoded from it (#180). It looks through the calls listed; a radio's page on the dashboard has all of
+  its calls.
 - **Dropped samples are counted by kind, beside how decoding keeps up.** A radio losing samples said so in one of
   two ways, neither of which told a slow USB bus from a slow computer: the RF page's **Dropped** counted everything
   together, and samples nobody reported were logged as "lost without its driver saying so — the USB bus or the
