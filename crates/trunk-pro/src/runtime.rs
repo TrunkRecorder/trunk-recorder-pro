@@ -28,11 +28,11 @@ use trunk_app::{Feeder, Output, Session};
 
 use crate::db::Change;
 use trunk_app::calls::{CallsPage, CallsQuery, StoredCall};
-use crate::config::{AirspyGain, AirspyGains, Config, SampleFormat, Source, SourceKind};
+use crate::config::{Config, SampleFormat, Source, SourceKind};
 use trunk_app::protocol::Phase;
 use crate::plugins::{self, FileRules, PluginHost};
 use crate::radio::{airspy, bladerf, hackrf, rtl, soapy, spyserver, stream, uhd};
-use crate::sdr::{self, Block, Control, Gain, Inbox, Preset, SoapyGain, SourceMsg};
+use crate::sdr::{self, Block, Control, Gain, Inbox, SoapyGain, SourceMsg};
 use trunk_app::gain::hackrf_stages;
 
 /// A message for the connected browsers, serialized once for all of them.
@@ -1788,6 +1788,8 @@ pub fn systems_for(cfg: &Config, name: &str) -> Vec<String> {
 #[cfg(test)]
 mod live_tests {
     use super::*;
+    use crate::config::{AirspyGain, AirspyGains};
+    use crate::sdr::Preset;
     use serde_json::json;
 
     /// A source of kind `kind` with the keys in `v`.

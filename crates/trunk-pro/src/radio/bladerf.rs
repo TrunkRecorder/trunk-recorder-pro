@@ -7,7 +7,7 @@
 //! show as gaps in the sample timestamps and are reported as dropped.
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ use libloading::Library;
 use num_complex::Complex32;
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
-use crate::sdr::{Applied, Control, Gain, Regained, Retuned, Silence, Sink, Tunable};
+use crate::sdr::{pump, Applied, Control, Gain, Regained, Retuned, Silence, Sink, Tunable};
 
 type Dev = *mut c_void;
 
@@ -71,9 +71,6 @@ const GAIN_MGC: c_int = 1;
 const META_FLAG_RX_NOW: u32 = 1 << 31;
 const META_STATUS_OVERRUN: u32 = 1 << 0;
 const ERR_TIMEOUT: c_int = -6;
-
-/// A bladeRF that has sent no samples for this long has stopped ([`Silence`]): about three 3.5 s reads.
-const SILENT: Duration = Duration::from_secs(10);
 
 struct Api {
     _lib: Library,
@@ -412,45 +409,46 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
 
         let mut raw = vec![0i16; per * 2];
         let mut next_t: Option<u64> = None;
-        let mut silence = Silence::new(SILENT);
-        while !stop.load(Ordering::Relaxed) {
-            if let Some(c) = ctl {
-                match c.apply(&mut d, cfg.center_hz, sink)? {
-                    // Samples already queued are from before the change: start over.
-                    Applied::Tuned => next_t = None,
-                    Applied::Closed => return Ok(()),
-                    Applied::Nothing => {}
+        // (A bladeRF that has sent no samples for this long has stopped: about three 3.5 s reads.)
+        pump(
+            sink,
+            stop,
+            ctl,
+            Silence::new(Silence::SLOW),
+            &mut d,
+            |d, c, sink| c.apply(d, cfg.center_hz, sink),
+            |d, sink, silence, applied| {
+                // Samples already queued are from before the change: start over.
+                if applied == Applied::Tuned {
+                    next_t = None;
                 }
-            }
-            let mut md = Metadata { timestamp: 0, flags: META_FLAG_RX_NOW, status: 0, actual_count: 0, reserved: [0; 32] };
-            let r = (a.sync_rx)(d.dev, raw.as_mut_ptr() as *mut c_void, per as c_uint, &mut md, 3500);
-            if r == ERR_TIMEOUT {
-                silence.check("bladeRF", Instant::now()).map_err(|e| format!("{e} (unplugged?)"))?;
-                continue;
-            }
-            check(a, "receive", r)?;
-            let at = Instant::now();
-            silence.heard(at);
-            let n = if md.status & META_STATUS_OVERRUN != 0 { (md.actual_count as usize).min(per) } else { per };
-            // Samples lost (an overrun) show as a jump in the sample counter.
-            let mut dropped = 0u64;
-            if let Some(want) = next_t {
-                dropped = md.timestamp.saturating_sub(want);
-            }
-            next_t = Some(md.timestamp + per as u64);
-            if md.status & META_STATUS_OVERRUN != 0 {
-                // The rest of this block is missing: counted with the next one.
-                next_t = Some(md.timestamp + n as u64);
-            }
-            if n == 0 {
-                continue;
-            }
-            let mut samples = sink.iq_buffer(n);
-            samples.vec().extend(raw[..n * 2].as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i as f32 / 2048.0, q as f32 / 2048.0)));
-            if !sink.send(crate::sdr::Block::Iq(samples), dropped, at) {
-                return Ok(());
-            }
-        }
+                let mut md = Metadata { timestamp: 0, flags: META_FLAG_RX_NOW, status: 0, actual_count: 0, reserved: [0; 32] };
+                let r = (a.sync_rx)(d.dev, raw.as_mut_ptr() as *mut c_void, per as c_uint, &mut md, 3500);
+                if r == ERR_TIMEOUT {
+                    return silence.check("bladeRF", Instant::now()).map_err(|e| format!("{e} (unplugged?)")).map(|()| true);
+                }
+                check(a, "receive", r)?;
+                let at = Instant::now();
+                silence.heard(at);
+                let n = if md.status & META_STATUS_OVERRUN != 0 { (md.actual_count as usize).min(per) } else { per };
+                // Samples lost (an overrun) show as a jump in the sample counter.
+                let mut dropped = 0u64;
+                if let Some(want) = next_t {
+                    dropped = md.timestamp.saturating_sub(want);
+                }
+                next_t = Some(md.timestamp + per as u64);
+                if md.status & META_STATUS_OVERRUN != 0 {
+                    // The rest of this block is missing: counted with the next one.
+                    next_t = Some(md.timestamp + n as u64);
+                }
+                if n == 0 {
+                    return Ok(true);
+                }
+                let mut samples = sink.iq_buffer(n);
+                samples.vec().extend(raw[..n * 2].as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i as f32 / 2048.0, q as f32 / 2048.0)));
+                Ok(sink.send(crate::sdr::Block::Iq(samples), dropped, at))
+            },
+        )?;
         drop(d);
     }
     Ok(())

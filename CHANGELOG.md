@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A radio's read loop is one function, `sdr::pump`, and how long a radio may be silent has three names.** Eight
+  drivers each wrote the same loop (stop, apply a retune or gain change, stop if the radio was released, read, note
+  samples or check the silence), with eight constants for how long no samples is an error (2, 3 or 10 s). The loop is
+  `sdr::pump`, which each driver gives its radio and its one read; the limits are `Silence::BLOCKS` (2 s: a USB radio's
+  blocks come every few ms), `LINK` (3 s: a socket, a USRP) and `SLOW` (10 s: reads that wait seconds, a bladeRF, SoapySDR,
+  an internet stream), each radio's what it was. SoapySDR's count of samples lost from its timestamps, the one that
+  notices a driver whose times don't keep to its samples, moved to `sdr` as `Stamps`. Nothing a user sees changes.
 - **What gain a source asks of its radio is one answer, `Source::gain()`.** A source's gain was read out of its
   settings at Start (each radio's configuration), again for a gain changed while recording, and once more by each of
   eight drivers to say what it had been asked at open (so "asked vs set" could be said); the rules for an RTL-SDR,

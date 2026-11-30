@@ -18,15 +18,15 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use rtlsdr_nusb::TunerKind;
 
-use super::net::{read_up_to, timed_out, CONNECT, POLL, SILENT};
+use super::net::{read_up_to, timed_out, CONNECT, POLL};
 use super::rtl::RtlConfig;
 use super::{Caps, Deadline, Rates};
-use crate::sdr::{Applied, Control, Gain, Regained, Retuned, Silence, Sink, Tunable, Wire};
+use crate::sdr::{pump, Control, Gain, Regained, Retuned, Silence, Sink, Tunable, Wire};
 
 /// How long to wait for the first bytes after the greeting, to see whether they're an `RSP0` block (a
 /// server that has nothing to send yet has none).
@@ -256,54 +256,44 @@ pub(super) fn stream_once(cfg: &RtlConfig, server: &str, sink: &mut Sink, stop: 
     // A byte left over when a read ends between an I and its Q: the pair is whole at the next read. (Sent
     // apart, they would swap I and Q for the rest of the stream.)
     let mut carry: Option<u8> = None;
-    let mut silence = Silence::new(SILENT);
     let mut ahead = std::mem::take(&mut conn.first);
-    let result = loop {
-        if stop.load(Ordering::Relaxed) {
-            break Ok(());
-        }
-        if let Some(c) = ctl {
-            match c.apply(&mut conn, cfg.center_hz as f64, sink) {
-                Err(e) => break Err(format!("{name}: {e}")),
-                Ok(Applied::Closed) => break Ok(()),
-                Ok(_) => {}
+    let result = pump(
+        sink,
+        stop,
+        ctl,
+        Silence::new(Silence::LINK),
+        &mut conn,
+        |conn, c, sink| c.apply(conn, cfg.center_hz as f64, sink).map_err(|e| format!("{name}: {e}")),
+        |conn, sink, silence, _| {
+            let start = usize::from(carry.is_some());
+            if let Some(b) = carry {
+                // (Kept in `carry` until a read has gone through: one that times out is made again.)
+                buf[0] = b;
             }
-        }
-        let start = usize::from(carry.is_some());
-        if let Some(b) = carry {
-            // (Kept in `carry` until a read has gone through: one that times out is made again.)
-            buf[0] = b;
-        }
-        let got = if !ahead.is_empty() {
-            let n = ahead.len().min(buf.len() - start);
-            buf[start..start + n].copy_from_slice(&ahead[..n]);
-            ahead.drain(..n);
-            n
-        } else {
-            match conn.sock.read(&mut buf[start..]) {
-                Ok(0) => break Err(format!("{name}: the server closed the connection")),
-                Ok(n) => n,
-                Err(e) if timed_out(&e) => {
-                    if let Err(e) = silence.check(&name, Instant::now()) {
-                        break Err(e);
-                    }
-                    continue;
+            let got = if !ahead.is_empty() {
+                let n = ahead.len().min(buf.len() - start);
+                buf[start..start + n].copy_from_slice(&ahead[..n]);
+                ahead.drain(..n);
+                n
+            } else {
+                match conn.sock.read(&mut buf[start..]) {
+                    Ok(0) => return Err(format!("{name}: the server closed the connection")),
+                    Ok(n) => n,
+                    Err(e) if timed_out(&e) => return silence.check(&name, Instant::now()).map(|()| true),
+                    Err(e) => return Err(format!("{name}: {e}")),
                 }
-                Err(e) => break Err(format!("{name}: {e}")),
+            };
+            let now = Instant::now();
+            silence.heard(now);
+            let mut end = start + got;
+            carry = None;
+            if end % 2 == 1 {
+                end -= 1;
+                carry = Some(buf[end]);
             }
-        };
-        let now = Instant::now();
-        silence.heard(now);
-        let mut end = start + got;
-        carry = None;
-        if end % 2 == 1 {
-            end -= 1;
-            carry = Some(buf[end]);
-        }
-        if end > 0 && !sink.bytes(Wire::Offset, &buf[..end], 0, now) {
-            break Ok(());
-        }
-    };
+            Ok(end == 0 || sink.bytes(Wire::Offset, &buf[..end], 0, now))
+        },
+    );
     if cfg.bias_tee {
         // (Best effort: the bias tee is left on for whoever connects next otherwise.)
         let _ = conn.send(Cmd::BiasTee, 0);

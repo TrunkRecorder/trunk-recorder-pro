@@ -19,7 +19,7 @@ use trunk_app::config::{soapy_driver_is, soapy_pairs};
 use trunk_app::gain::{Reported, ReportedStage};
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
-use crate::sdr::{Applied, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
+use crate::sdr::{pump, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Stamps, Tunable};
 
 type Dev = *mut c_void;
 type Stream = *mut c_void;
@@ -699,12 +699,9 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
             let ptrs = [buf.as_mut_ptr() as *mut c_void];
             (a.read_stream)(dev, stream, ptrs.as_ptr(), buf.len(), flags, t, 1_000_000)
         };
-        pump(&mut d, cfg, per, mtu, sink, stop, ctl, Instant::now, read, |e| check(a, "receive", e))
+        stream_blocks(&mut d, cfg, per, mtu, sink, stop, ctl, Instant::now, read, |e| check(a, "receive", e))
     }
 }
-
-/// A stream that has given no samples for this long (reads timing out or empty) has stopped ([`Silence`]): an error, and so a reopen.
-const SILENT: Duration = Duration::from_secs(10);
 
 /// An open, started stream's reads into `sink`, in blocks of `per` samples, until `stop`, the receiver
 /// going, or an error. `read` is SoapySDR's readStream (samples read, or an error code), `now` the clock,
@@ -712,12 +709,12 @@ const SILENT: Duration = Duration::from_secs(10);
 ///
 /// A read of 0 is nothing yet, not success: SoapyRemote's server starts sending at `setupStream`, before
 /// the stream is activated, so a remote Airspy's first reads are a backlog of empty packets. Those are
-/// read on (each still waits on the network), as reads that time out are: only [`SILENT`] without a
-/// sample is an error. Taking 0 as success ended the stream at once, without a word, and
+/// read on (each still waits on the network), as reads that time out are: only [`Silence::SLOW`] without a
+/// sample (reads timing out or empty) is an error, and so a reopen. Taking 0 as success ended the stream at once, without a word, and
 /// [`crate::sdr::run_with`] opened it again, which made a new backlog: about 8 reopens a second and no
 /// samples.
 #[allow(clippy::too_many_arguments)]
-fn pump<T: Tunable>(
+fn stream_blocks<T: Tunable>(
     d: &mut T,
     cfg: &SoapyConfig,
     per: usize,
@@ -731,15 +728,9 @@ fn pump<T: Tunable>(
 ) -> Result<(), String> {
     let mut stamps = Stamps::new(cfg.rate_hz);
     let mut overflowed = false;
-    // Since the last samples (or the start), and whether an empty read was said.
-    let mut silence = Silence::since(SILENT, now());
+    // (Whether an empty read was said.)
     let mut said_empty = false;
-    while !stop.load(Ordering::Relaxed) {
-        if let Some(c) = ctl
-            && c.apply(d, cfg.center_hz, sink)? == Applied::Closed
-        {
-            return Ok(());
-        }
+    pump(sink, stop, ctl, Silence::since(Silence::SLOW, now()), d, |d, c, sink| c.apply(d, cfg.center_hz, sink), |_, sink, silence, _| {
         let mut buf = sink.iq_buffer(per);
         buf.vec().resize(per, Complex32::default());
         let (mut got, mut dropped) = (0usize, 0u64);
@@ -771,247 +762,20 @@ fn pump<T: Tunable>(
                 TIMEOUT => break,
                 OVERFLOW => overflowed = true,
                 CORRUPTION | TIME_ERROR => {}
-                e => return failed(e),
+                e => return failed(e).map(|()| true),
             }
         }
         if got == 0 {
-            continue;
+            return Ok(true);
         }
         buf.vec().truncate(got);
-        if !sink.send(Block::Iq(buf), dropped, Instant::now()) {
-            return Ok(());
-        }
-    }
-    Ok(())
-}
-
-/// A stream's timestamps, as what they say of samples lost: a buffer that
-/// starts later than the samples before it end lost the difference.
-///
-/// A read without a time continues the one before: SoapyRemote stamps only
-/// the first read of a network buffer split over several (the rest of it
-/// comes back with no time), so those samples count too, or the next
-/// buffer's time looks ahead by them (#209). And timestamps that don't keep
-/// to the sample count are noticed over the first second, said once, and
-/// ignored: samples lost are then counted by overflows, as with none.
-///
-/// That's judged over windows of samples, not step by step: SoapyRTLSDR
-/// before 0.3.4 counts its buffers' times in bytes but the reads within one
-/// in samples, so over SoapyRemote's small reads most steps keep to the
-/// count and each buffer's first jumps by a buffer (#209: ~2.4 M "lost" a
-/// second). Over a window its times run at twice real time. The median
-/// window is taken, so a loss (the stream's first buffer, say) doesn't
-/// decide it.
-struct Stamps {
-    rate: f64,
-    /// Where the next sample's time should be, ns.
-    next_ns: Option<f64>,
-    /// Whether any read was stamped.
-    stamped: bool,
-    trust: Trust,
-    /// While learning: the window's first time and its samples since, each
-    /// window's time against its samples', and the samples the times say
-    /// were lost (counted once they're trusted).
-    window: Option<(f64, u64)>,
-    ratios: Vec<f64>,
-    held: u64,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Trust {
-    Learning,
-    Yes,
-    /// They run at this many times real time.
-    No(f64),
-}
-
-impl Stamps {
-    /// A window's samples, s, and the windows looked at before deciding.
-    const WINDOW_S: f64 = 0.1;
-    const WINDOWS: usize = 9;
-
-    fn new(rate: f64) -> Stamps {
-        Stamps { rate, next_ns: None, stamped: false, trust: Trust::Learning, window: None, ratios: Vec::new(), held: 0 }
-    }
-
-    /// Whether lost samples are going by the timestamps.
-    fn timed(&self) -> bool {
-        self.stamped && !matches!(self.trust, Trust::No(_))
-    }
-
-    /// `n` samples read, stamped `time_ns` (none: continuing the read
-    /// before); the samples lost before them.
-    fn read(&mut self, n: usize, time_ns: Option<i64>) -> u64 {
-        let rate = self.rate;
-        let ns = |k: u64| k as f64 * 1e9 / rate;
-        let Some(t) = time_ns.map(|t| t as f64) else {
-            if let Some((_, k)) = self.window.as_mut() {
-                *k += n as u64;
-            }
-            self.next_ns = self.next_ns.map(|x| x + ns(n as u64));
-            return 0;
-        };
-        let gap = self.next_ns.map_or(0, |want| ((t - want) * rate / 1e9).round().max(0.0) as u64);
-        if self.trust == Trust::Learning {
-            match self.window {
-                Some((t0, k)) if k as f64 >= rate * Self::WINDOW_S => {
-                    self.ratios.push((t - t0) / ns(k));
-                    self.window = Some((t, 0));
-                }
-                None => self.window = Some((t, 0)),
-                Some(_) => {}
-            }
-            if let Some((_, k)) = self.window.as_mut() {
-                *k += n as u64;
-            }
-            self.held += gap;
-            if self.ratios.len() >= Self::WINDOWS {
-                self.decide();
-            }
-        }
-        self.stamped = true;
-        self.next_ns = Some(t + ns(n as u64));
-        match self.trust {
-            Trust::Yes => gap + std::mem::take(&mut self.held),
-            Trust::No(_) | Trust::Learning => 0,
-        }
-    }
-
-    /// Times that keep to the samples over the median window, or a rate other than real time.
-    fn decide(&mut self) {
-        let mut r = std::mem::take(&mut self.ratios);
-        self.window = None;
-        r.sort_by(f64::total_cmp);
-        let median = r[r.len() / 2];
-        self.trust = if (median - 1.0).abs() < 0.05 { Trust::Yes } else { Trust::No(median) };
-        if let Trust::No(k) = self.trust {
-            self.held = 0;
-            let hint = if (k - 2.0).abs() < 0.1 { " (SoapyRTLSDR before 0.3.4 does: it counts bytes, not samples; update it)" } else { "" };
-            log::warn!("SoapySDR: this driver's timestamps run at {k:.2}× real time{hint}; going by the sample count instead");
-        }
-    }
+        Ok(sink.send(Block::Iq(buf), dropped, Instant::now()))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const RATE: f64 = 2_400_000.0;
-
-    /// Reads of `sizes`, as SoapyRemote gives them: a network buffer of `buf`
-    /// samples split over the reads asked for, only each buffer's first read
-    /// stamped; `scale`: the time's rate against real time; `lost`: buffers
-    /// (by number) the network lost. The samples lost, in all.
-    fn remote(stamps: &mut Stamps, reads: usize, ask: usize, buf: usize, scale: f64, lost: &[usize]) -> u64 {
-        let (mut total, mut b, mut left) = (0, 0usize, 0usize);
-        for _ in 0..reads {
-            let mut time = None;
-            if left == 0 {
-                while lost.contains(&b) {
-                    b += 1;
-                }
-                time = Some((b as f64 * buf as f64 * 1e9 / RATE * scale) as i64);
-                left = buf;
-                b += 1;
-            }
-            let n = ask.min(left);
-            left -= n;
-            total += stamps.read(n, time);
-        }
-        total
-    }
-
-    /// #209: SoapyRemote's buffers of 2012 split by reads of a 10 ms block:
-    /// the unstamped rest of each continues it, so nothing is lost.
-    #[test]
-    fn a_split_buffers_unstamped_rest_continues_it() {
-        let mut s = Stamps::new(RATE);
-        assert_eq!(remote(&mut s, 5000, 1500, 2012, 1.0, &[]), 0);
-        assert_eq!(s.trust, Trust::Yes);
-    }
-
-    /// A buffer the network lost: its samples, once.
-    #[test]
-    fn a_buffer_lost_is_counted() {
-        let mut s = Stamps::new(RATE);
-        assert_eq!(remote(&mut s, 5000, 1500, 2012, 1.0, &[500]), 2012);
-        // (While learning too: held until the times are trusted.)
-        let mut s = Stamps::new(RATE);
-        assert_eq!(remote(&mut s, 5000, 1500, 2012, 1.0, &[3]), 2012);
-    }
-
-    /// SoapyRTLSDR before 0.3.4: times at twice real time aren't believed, and nothing's counted lost.
-    #[test]
-    fn timestamps_at_twice_real_time_are_ignored() {
-        let mut s = Stamps::new(RATE);
-        assert_eq!(remote(&mut s, 5000, 16384, 16384, 2.0, &[]), 0);
-        assert!(matches!(s.trust, Trust::No(k) if (k - 2.0).abs() < 0.01), "{:?}", s.trust);
-        assert!(!s.timed(), "overflows count instead");
-    }
-
-    /// #209: SoapyRTLSDR 0.3.3 behind SoapyRemote. Its buffers' times count
-    /// bytes (each starts two buffers' worth of time after the last) while
-    /// the reads within one count samples, and the remote splits them into
-    /// network buffers of 2012, each stamped at its first sample: most steps
-    /// keep to the count, but over time the times run at twice real time.
-    #[test]
-    fn an_old_rtlsdr_behind_soapyremote_is_noticed() {
-        const DRIVER: usize = 16_384;
-        const NET: usize = 2012;
-        let mut s = Stamps::new(RATE);
-        let (mut lost, mut sample) = (0u64, 0usize);
-        // The network buffers, as (time, samples): within a driver buffer, never across one.
-        let net = (0..2_000).flat_map(|b| {
-            let base = b * 2 * DRIVER;
-            (0..DRIVER).step_by(NET).map(move |o| (((base + o) as f64 * 1e9 / RATE) as i64, NET.min(DRIVER - o)))
-        });
-        // Read 10 ms at a time, as the source does: a network buffer's rest comes unstamped.
-        let ask = (RATE / 100.0) as usize;
-        let mut left = 0usize;
-        let mut pending = net.peekable();
-        while sample < 2_000 * DRIVER - ask {
-            let mut got = 0;
-            while got < ask {
-                let time = if left == 0 {
-                    let (t, n) = pending.next().unwrap();
-                    left = n;
-                    Some(t)
-                } else {
-                    None
-                };
-                let n = (ask - got).min(left);
-                left -= n;
-                got += n;
-                lost += s.read(n, time);
-            }
-            sample += got;
-        }
-        assert!(matches!(s.trust, Trust::No(k) if (k - 2.0).abs() < 0.1), "{:?}", s.trust);
-        assert_eq!(lost, 0, "nothing counted lost: the times aren't believed");
-    }
-
-    /// SoapyRemote's first buffer comes late (#209: 54.6 ms): one window off,
-    /// the median keeps to the count, and the times are trusted.
-    #[test]
-    fn a_late_first_buffer_doesnt_decide_it() {
-        let late = (0.0546 * RATE) as usize;
-        let mut s = Stamps::new(RATE);
-        let (mut total, mut t) = (s.read(2012, Some(0)), 2012 + late);
-        for _ in 0..3000 {
-            total += s.read(2012, Some((t as f64 * 1e9 / RATE) as i64));
-            t += 2012;
-        }
-        assert_eq!(s.trust, Trust::Yes);
-        assert_eq!(total, late as u64, "the late start, once");
-    }
-
-    /// No timestamps at all: nothing from them.
-    #[test]
-    fn no_timestamps_counts_nothing() {
-        let mut s = Stamps::new(RATE);
-        assert_eq!((0..100).map(|_| s.read(2012, None)).sum::<u64>(), 0);
-        assert!(!s.timed());
-    }
 
     /// An open radio nothing is asked of.
     struct Still;
@@ -1061,7 +825,7 @@ mod tests {
         fn gain_to(&mut self, _: Gain) {}
         fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
             self.opens.fetch_add(1, Ordering::Relaxed);
-            pump(&mut Still, &soapy(1e6), 10_000, 1000, sink, stop, ctl, Instant::now, empties_then_samples(self.empty), failed)
+            stream_blocks(&mut Still, &soapy(1e6), 10_000, 1000, sink, stop, ctl, Instant::now, empties_then_samples(self.empty), failed)
         }
     }
 
@@ -1092,7 +856,7 @@ mod tests {
         assert_eq!(opened, 1, "the samples came on the first open");
     }
 
-    /// No samples for [`SILENT`] is an error, not a quiet end (which reopened at once): empty reads
+    /// No samples for [`Silence::SLOW`] is an error, not a quiet end (which reopened at once): empty reads
     /// (100 ms each on the network), reads timing out (1 s each), or the two mixed, on the one clock.
     #[test]
     fn no_samples_for_10_s_is_an_error() {
@@ -1110,11 +874,11 @@ mod tests {
                 clock.set(clock.get() + waits);
                 code
             };
-            let r = pump(&mut Still, &soapy(1e6), 10_000, 1000, &mut sink, &AtomicBool::new(false), None, || clock.get(), read, failed);
+            let r = stream_blocks(&mut Still, &soapy(1e6), 10_000, 1000, &mut sink, &AtomicBool::new(false), None, || clock.get(), read, failed);
             let e = r.expect_err(name);
             assert!(e.contains("no samples for 10 s"), "{name}: {e}");
             let waited = clock.get() - t0;
-            assert!(waited >= SILENT && waited <= SILENT + Duration::from_secs(1), "{name}: {waited:?}");
+            assert!(waited >= Silence::SLOW && waited <= Silence::SLOW + Duration::from_secs(1), "{name}: {waited:?}");
             drop(sink);
             assert!(rx.try_recv().is_err(), "{name}: nothing sent");
         }
@@ -1140,7 +904,7 @@ mod tests {
             }
             buf.len() as c_int
         };
-        let r = pump(&mut Still, &soapy(1e6), 10_000, 1000, &mut sink, &stop, None, || clock.get(), read, failed);
+        let r = stream_blocks(&mut Still, &soapy(1e6), 10_000, 1000, &mut sink, &stop, None, || clock.get(), read, failed);
         assert_eq!(r, Ok(()));
         drop(sink);
         assert_eq!(rx.try_iter().count(), 2, "both blocks sent");

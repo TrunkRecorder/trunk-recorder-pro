@@ -15,16 +15,16 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use num_complex::Complex32;
 use trunk_app::config::SampleFormat;
 
-use super::net::{timed_out, CONNECT, POLL, SILENT};
+use super::net::{timed_out, CONNECT, POLL};
 use super::{Caps, Deadline, Rates};
-use crate::sdr::{Applied, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
+use crate::sdr::{pump, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
 
 #[derive(Clone, Debug)]
 pub struct SpyserverConfig {
@@ -590,66 +590,64 @@ fn run(c: &mut Client, mut pending: Vec<u8>, sink: &mut Sink, stop: &AtomicBool,
     c.sock.set_read_timeout(Some(POLL)).map_err(|e| format!("{}: {e}", c.name))?;
     let mut buf = vec![0u8; 64 << 10];
     let mut samples: Vec<Complex32> = Vec::new();
-    let mut silence = Silence::new(SILENT);
     let mut pinged = Instant::now();
     // Messages the server skipped (it does when a client falls behind) show as a gap in the sequence.
     let mut last_seq: Option<u32> = None;
     let mut last_len = 0u64;
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        if let Some(ctl) = ctl {
-            match ctl.apply(c, center_hz, sink) {
+    pump(
+        sink,
+        stop,
+        ctl,
+        Silence::new(Silence::LINK),
+        c,
+        |c, ctl, sink| ctl.apply(c, center_hz, sink).map_err(|e| format!("{}: {e}", c.name)),
+        |c, sink, silence, _| {
+            if pinged.elapsed() >= PING_EVERY {
+                pinged = Instant::now();
+                c.ping()?;
+            }
+            match c.sock.read(&mut buf) {
+                Ok(0) => return Err(format!("{}: the server closed the connection (another client may have taken the receiver, or it lost it)", c.name)),
+                Ok(n) => {
+                    silence.heard(Instant::now());
+                    pending.extend_from_slice(&buf[..n]);
+                }
+                Err(e) if timed_out(&e) => silence.check(&c.name, Instant::now())?,
                 Err(e) => return Err(format!("{}: {e}", c.name)),
-                Ok(Applied::Closed) => return Ok(()),
-                Ok(_) => {}
             }
-        }
-        if pinged.elapsed() >= PING_EVERY {
-            pinged = Instant::now();
-            c.ping()?;
-        }
-        match c.sock.read(&mut buf) {
-            Ok(0) => return Err(format!("{}: the server closed the connection (another client may have taken the receiver, or it lost it)", c.name)),
-            Ok(n) => {
-                silence.heard(Instant::now());
-                pending.extend_from_slice(&buf[..n]);
-            }
-            Err(e) if timed_out(&e) => silence.check(&c.name, Instant::now())?,
-            Err(e) => return Err(format!("{}: {e}", c.name)),
-        }
-        let mut at = 0;
-        while let Some((h, total)) = next_message(&pending[at..]).map_err(|e| format!("{}: {e}", c.name))? {
-            let body = &pending[at + MSG_HEADER..at + total];
-            at += total;
-            match h.kind {
-                MSG_UINT8_IQ | MSG_INT16_IQ | MSG_FLOAT_IQ => {
-                    decode(h.kind, body, 10f32.powf(f32::from(h.flags) / 20.0), &mut samples).map_err(|e| format!("{}: {e}", c.name))?;
-                    let mut dropped = 0;
-                    if let Some(prev) = last_seq {
-                        let gap = h.sequence.wrapping_sub(prev).wrapping_sub(1);
-                        // (A big jump is a counter that started over, not that many lost messages.)
-                        if gap > 0 && gap < 1000 {
-                            dropped = u64::from(gap) * last_len;
+            let mut at = 0;
+            while let Some((h, total)) = next_message(&pending[at..]).map_err(|e| format!("{}: {e}", c.name))? {
+                let body = &pending[at + MSG_HEADER..at + total];
+                at += total;
+                match h.kind {
+                    MSG_UINT8_IQ | MSG_INT16_IQ | MSG_FLOAT_IQ => {
+                        decode(h.kind, body, 10f32.powf(f32::from(h.flags) / 20.0), &mut samples).map_err(|e| format!("{}: {e}", c.name))?;
+                        let mut dropped = 0;
+                        if let Some(prev) = last_seq {
+                            let gap = h.sequence.wrapping_sub(prev).wrapping_sub(1);
+                            // (A big jump is a counter that started over, not that many lost messages.)
+                            if gap > 0 && gap < 1000 {
+                                dropped = u64::from(gap) * last_len;
+                            }
+                        }
+                        last_seq = Some(h.sequence);
+                        last_len = samples.len() as u64;
+                        if !sink.iq(&samples, dropped, silence.last()) {
+                            return Ok(false);
                         }
                     }
-                    last_seq = Some(h.sequence);
-                    last_len = samples.len() as u64;
-                    if !sink.iq(&samples, dropped, silence.last()) {
-                        return Ok(());
+                    MSG_CLIENT_SYNC => {
+                        if let Ok(s) = parse_sync(body) {
+                            c.adopt(&s);
+                        }
                     }
+                    _ => {}
                 }
-                MSG_CLIENT_SYNC => {
-                    if let Ok(s) = parse_sync(body) {
-                        c.adopt(&s);
-                    }
-                }
-                _ => {}
             }
-        }
-        pending.drain(..at);
-    }
+            pending.drain(..at);
+            Ok(true)
+        },
+    )
 }
 
 #[cfg(test)]

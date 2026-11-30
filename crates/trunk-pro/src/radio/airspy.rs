@@ -10,7 +10,7 @@
 //! thread of the driver's keeping the USB transfers going. An RFOne has three inputs (ANT,
 //! with the bias-T, and CABLE1 / CABLE2).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use libairspy_rs::commands::SampleType;
 use libairspy_rs::{Device, Error, Family, Samples};
 
 use super::{ppm_corrected, Caps, Deadline, DriverInfo, Rates};
-use crate::sdr::{Applied, Control, Gain, Preset, Regained, Retuned, Silence, Sink, Stage, Stages, Tunable};
+use crate::sdr::{pump, Control, Gain, Preset, Regained, Retuned, Silence, Sink, Stage, Stages, Tunable};
 
 /// The family a source's radio is of: which USB ids, serials and firmware are its.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,9 +304,6 @@ fn settings(g: Gain) -> Vec<(Setting, u8)> {
     }
 }
 
-/// How long without a block before the radio is taken for stuck (a block is 7–52 ms of samples).
-const SILENT: Duration = Duration::from_secs(2);
-
 /// One run of a source's radio, from opening it to its stopping.
 fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
     let lib = cfg.lib;
@@ -340,33 +337,37 @@ fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl:
     live.d.start_rx_polled().map_err(|e| said("start", &e))?;
     log::info!("{what} {serial} (firmware {}): {:.4} MHz, {:.3} MSPS, {}", version.trim(), cfg.center_hz / 1e6, cfg.rate_hz / 1e6, cfg.gain);
     let wait = Duration::from_millis(if ctl.is_some() { 10 } else { 100 });
-    let mut silence = Silence::new(SILENT);
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        if let Some(c) = ctl
-            && let Applied::Closed = c.apply(&mut live, cfg.center_hz, sink)?
-        {
-            return Ok(());
-        }
-        let open = live.d.recv(wait, |t| match t.samples {
-            // (Dropped real samples, as IQ: half as many.)
-            Samples::Int16(s) => sink.real16(s, t.dropped_samples / 2, Instant::now()),
-            _ => true,
-        });
-        match open {
-            Ok(Some(true)) => silence.heard(Instant::now()),
-            Ok(Some(false)) => return Ok(()),
-            Ok(None) => silence.check(&what, Instant::now())?,
-            Err(_) => return Err(format!("{} stopped streaming (unplugged?)", lib.brand())),
-        }
-    }
+    // (No block for this long, a block being 7–52 ms of samples: the radio is stuck.)
+    pump(
+        sink,
+        stop,
+        ctl,
+        Silence::new(Silence::BLOCKS),
+        &mut live,
+        |live, c, sink| c.apply(live, cfg.center_hz, sink),
+        |live, sink, silence, _| {
+            let open = live.d.recv(wait, |t| match t.samples {
+                // (Dropped real samples, as IQ: half as many.)
+                Samples::Int16(s) => sink.real16(s, t.dropped_samples / 2, Instant::now()),
+                _ => true,
+            });
+            match open {
+                Ok(Some(true)) => {
+                    silence.heard(Instant::now());
+                    Ok(true)
+                }
+                Ok(Some(false)) => Ok(false),
+                Ok(None) => silence.check(&what, Instant::now()).map(|()| true),
+                Err(_) => Err(format!("{} stopped streaming (unplugged?)", lib.brand())),
+            }
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn model_from_firmware_or_rates() {
