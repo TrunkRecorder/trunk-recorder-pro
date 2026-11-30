@@ -34,8 +34,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use trunk_core::metrics::{key_part, system_key};
-use trunk_core::trunk::SiteStatus;
+use trunk_core::metrics::{source_key, system_key};
+use trunk_core::trunk::{SiteStatus, SourceId};
 
 use crate::gain::{GainPlan, Point, Setting};
 pub use crate::stats::CLIP_PCT;
@@ -53,11 +53,11 @@ pub const SNR_MARGIN_DB: f64 = 2.0;
 
 // ───────────────────────────── what's asked ─────────────────────────────
 
-/// `tuneGain`: tune source `source`'s gain.
+/// `tuneGain`: tune the gain of the source numbered `source` ([`crate::config::Source::id`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TuneRequest {
-    pub source: usize,
+    pub source: SourceId,
     /// Score only these systems (short names; none: all on the radio). The
     /// radio's others are still measured, and guarded ([`Self::protect`]).
     pub systems: Vec<String>,
@@ -86,7 +86,7 @@ pub struct TuneRequest {
 
 impl Default for TuneRequest {
     fn default() -> Self {
-        TuneRequest { source: 0, systems: vec![], protect: Some(5.0), slice_s: 15.0, settle_s: 4.0, rounds: 3, max_steps: 12, margin: 1.0, mode: None, try_setting: None, apply: false, check: false }
+        TuneRequest { source: SourceId(0), systems: vec![], protect: Some(5.0), slice_s: 15.0, settle_s: 4.0, rounds: 3, max_steps: 12, margin: 1.0, mode: None, try_setting: None, apply: false, check: false }
     }
 }
 
@@ -315,8 +315,8 @@ pub fn locked(values: &Values, w: &Watch) -> bool {
     w.cc_keys.iter().any(|k| num(values, &format!("{k}/cc/locked")).unwrap_or(0.0) >= 0.5)
 }
 
-/// Adds one second's `stats` values (covering `dt` seconds) to `step`; `src_label`: the radio's ([`crate::config::Source::label`]).
-pub fn tally(step: &mut Step, watches: &[Watch], src_label: &str, values: &Values, dt: f64) {
+/// Adds one second's `stats` values (covering `dt` seconds) to `step`; `src`: the radio's ([`crate::config::Source::id`]).
+pub fn tally(step: &mut Step, watches: &[Watch], src: SourceId, values: &Values, dt: f64) {
     let v = |k: &str| num(values, k);
     for w in watches {
         let t = step.systems.entry(w.short_name.clone()).or_default();
@@ -342,7 +342,7 @@ pub fn tally(step: &mut Step, watches: &[Watch], src_label: &str, values: &Value
         t.voice_frames += v(&format!("{sys}/voice/frames")).unwrap_or(0.0) * dt;
         t.voice_bad += v(&format!("{sys}/voice/bad")).unwrap_or(0.0) * dt;
     }
-    let src = format!("src/{}", key_part(src_label));
+    let src = source_key(src);
     step.src.seconds += dt;
     if let Some(c) = v(&format!("{src}/clipPct")) {
         step.src.clip.add(c);
@@ -582,7 +582,8 @@ pub struct TuneTry {
 #[serde(rename_all = "camelCase")]
 pub struct TuneReport {
     pub phase: TunePhase,
-    pub source: usize,
+    /// The radio's id.
+    pub source: SourceId,
     /// The radio's title ("Source 2 (Roof)").
     pub radio: String,
     /// The plan followed, in words: its stages in the order they're moved, and why.
@@ -641,7 +642,7 @@ mod tests {
         }));
         let mut s = Step::default();
         for _ in 0..3 {
-            tally(&mut s, &w, "airspy:1", &v, 1.0);
+            tally(&mut s, &w, SourceId(1), &v, 1.0);
         }
         let t = &s.systems["county"];
         assert_eq!((t.sites["North"].control(), t.sites["South"].control()), (1.0, 0.5));
@@ -658,7 +659,7 @@ mod tests {
         // One site: as before.
         let one = vec![Watch { short_name: "metro".into(), cc_keys: vec!["sys/metro".into()], sites: vec!["metro".into()] }];
         let mut m = Step::default();
-        tally(&mut m, &one, "airspy:1", &values(json!({ "sys/metro/cc/locked": 1, "sys/metro/cc/airSym": 2400 })), 1.0);
+        tally(&mut m, &one, SourceId(1), &values(json!({ "sys/metro/cc/locked": 1, "sys/metro/cc/airSym": 2400 })), 1.0);
         assert_eq!(m.systems["metro"].control(), 0.5);
         assert_eq!(figures(&m, &m, &["metro".into()], None).len(), 1);
     }
@@ -667,9 +668,9 @@ mod tests {
     fn a_second_of_stats_is_tallied() {
         let w = vec![Watch { short_name: "metro".into(), cc_keys: vec!["sys/metro".into()], sites: vec!["metro".into()] }];
         let mut s = Step::default();
-        let v = values(json!({ "sys/metro/cc/locked": 1, "sys/metro/cc/airSym": 2400, "sys/metro/cc/phaseErr": 12, "sys/metro/voice/frames": 100, "sys/metro/voice/bad": 5, "src/rtlsdr-1/clipPct": 0.1 }));
+        let v = values(json!({ "sys/metro/cc/locked": 1, "sys/metro/cc/airSym": 2400, "sys/metro/cc/phaseErr": 12, "sys/metro/voice/frames": 100, "sys/metro/voice/bad": 5, "src/1/clipPct": 0.1 }));
         for _ in 0..3 {
-            tally(&mut s, &w, "rtlsdr:1", &v, 1.0);
+            tally(&mut s, &w, SourceId(1), &v, 1.0);
         }
         let t = &s.systems["metro"];
         assert_eq!(t.control(), 0.5, "P25: coverage");
@@ -725,6 +726,6 @@ mod tests {
         let r = TuneRequest { rounds: 1, slice_s: 1.0, protect: Some(0.0), ..Default::default() }.clamped();
         assert_eq!((r.rounds, r.slice_s, r.protect), (2, 5.0, None));
         let parsed: TuneRequest = serde_json::from_value(json!({ "source": 1, "try": [["lna", 11.0]] })).unwrap();
-        assert_eq!((parsed.source, parsed.rounds), (1, 3));
+        assert_eq!((parsed.source, parsed.rounds), (SourceId(1), 3));
     }
 }

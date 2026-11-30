@@ -3,7 +3,7 @@
 // health rules — plain functions returning a level and why, the why worded as
 // a hint (what it means, what to try).
 
-import { activeSystems, autoTuneOn, configIndex, siteActive, siteNameOf, SOURCE_KINDS, sourceTitle, usableHalfWidth } from "../config.ts";
+import { activeSystems, autoTuneOn, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
 import { isRecording, can, setView, snapshot, statsQuery, useApp, usePolled, type AppState, type StatsRange, type View } from "../controller.ts";
 import { dur, keyPart, num, pct, signed } from "../fmt.ts";
 import { seriesPoints } from "../series.ts";
@@ -19,7 +19,8 @@ export const K = {
   cc: (site: DashSite, k: string) => `${site.key}/cc/${k}`,
   /** A conventional frequency's series key (the recorder's metrics::channel_key). */
   ch: (short: string, hz: number) => `sys/${keyPart(short)}/ch/${Math.round(hz)}`,
-  src: (label: string, k: string) => `src/${keyPart(label)}/${k}`,
+  /** A source's series key (the recorder's metrics::source_key: by its id). */
+  src: (id: number, k: string) => `src/${id}/${k}`,
   plg: (id: string, k: string) => `plg/${keyPart(id)}/${k}`,
 };
 
@@ -320,13 +321,13 @@ export const UNUSED_SOURCE_WHY = "The other sources reach every channel the conf
  * at a working gain).
  */
 export function gainOff(s: AppState, src: SourceStatus): { dir: "low" | "high"; why: string } | null {
-  const clip = recentAvg(K.src(src.label, "clipPct"), 10) ?? 0;
-  const peak = val(s, K.src(src.label, "peak"));
+  const clip = recentAvg(K.src(src.id, "clipPct"), 10) ?? 0;
+  const peak = val(s, K.src(src.id, "peak"));
   const off = (dir: "low" | "high", measured: string) => ({ dir, why: `Gain ${dir === "high" ? "too high" : "may be low"} · ${measured}${gainFix(s, dir, "")}` });
   if (clip > 0.5) return off("high", `${num(clip, 1)}% clipping`);
   if (peak !== null && peak > -1) return off("high", "peaks at full scale");
-  if (val(s, K.src(src.label, "quiet")) && !gainTuned(s, src)) {
-    const avg = recentAvg(K.src(src.label, "peak"), 60) ?? peak;
+  if (val(s, K.src(src.id, "quiet")) && !gainTuned(s, src)) {
+    const avg = recentAvg(K.src(src.id, "peak"), 60) ?? peak;
     return off("low", `peaks ${avg === null ? "—" : num(avg, 0)} dBFS`);
   }
   return null;
@@ -335,7 +336,7 @@ export function gainOff(s: AppState, src: SourceStatus): { dir: "low" | "high"; 
 /** The tuner has judged source `src`'s gain as it is: its tuning done, no gain tried better, and the radio not changed since. */
 export function gainTuned(s: AppState, src: SourceStatus): boolean {
   const t = s.tune;
-  return !!t && !!s.config && t.phase === "done" && !t.best && !t.outdated && t.tried.length > 0 && t.source === configIndex(s.sources, s.config, src);
+  return !!t && t.phase === "done" && !t.best && !t.outdated && t.tried.length > 0 && t.source === src.id;
 }
 
 /** What to do about a gain that's too `dir`, after " — ": nothing for who can't change it (a View user). `where`: where the tuner is, said from elsewhere. */
@@ -359,7 +360,7 @@ export function sourceHealth(s: AppState, src: SourceStatus): Health {
   if (!running(s)) return { level: "idle", why: "Not recording" };
   if (src.ended) return { level: "idle", why: "Ended" };
   if (src.released) return { level: "idle", why: `${RELEASED} — Resume opens it again` };
-  const drops = recentAvg(K.src(src.label, "dropped"), 10) ?? 0;
+  const drops = recentAvg(K.src(src.id, "dropped"), 10) ?? 0;
   if (drops > 0) return { level: "bad", why: "Dropping samples — CPU or USB can't keep up; calls lose audio" };
   if (src.lastError && src.lastErrorS && Date.now() / 1000 - src.lastErrorS < 60) return { level: "bad", why: src.lastError };
   const gain = gainOff(s, src);
@@ -475,7 +476,7 @@ export function sourceHover(src: SourceStatus): string {
  * SoapySDR's is its whole device arguments, which goes on hover. A source the config no longer has: its label.
  */
 export function sourceName(s: Pick<AppState, "sources" | "config">, src: SourceStatus): string {
-  const k = s.config ? configIndex(s.sources, s.config, src) : -1;
+  const k = s.config ? sourceIndex(s.config, src.id) : -1;
   if (k < 0) return src.label;
   const kind = src.settings && SOURCE_KINDS[src.settings.type]?.label;
   return kind ? `${sourceTitle(s.config!, k)} · ${kind}` : sourceTitle(s.config!, k);

@@ -12,7 +12,7 @@
 //! no capture is running. A capture's samples queue for a writer thread; a
 //! writer that falls behind ends the capture, it never holds up decoding.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -730,21 +730,11 @@ const CONVENTIONAL_KEYS: &[&str] = &["shortName", "enabled", "squelchDb", "demod
 const CHANNEL_KEYS: &[&str] = &["freqHz", "mode", "talkgroup", "code", "slot", "matchTalkgroup", "squelchDb", "bandwidthKhz", "enabled", "receiveOn", "autoTune"];
 pub(crate) const RADIO_KEYS: &[&str] = &["type", "rateHz", "ppm", "autoTune", "guardHz", "gainDb", "agc", "antenna", "wireFormat", "gainMode", "gainStep", "lnaStep", "mixerStep", "vgaStep", "lnaDb", "vgaDb", "amp", "biasTee", "gains", "bufLen", "buffers", "packing"];
 
-/// A list of source labels, as this capture calls them.
-fn relabel(v: &mut Value, labels: &BTreeMap<String, String>) {
-    if let Some(a) = v.get_mut("receiveOn").and_then(Value::as_array_mut) {
-        for l in a.iter_mut() {
-            *l = json!(l.as_str().and_then(|s| labels.get(s)).map_or("", String::as_str));
-        }
-    }
-}
-
 /// The config's systems and how they're recorded, as a config for this
 /// capture's files: what decoding them takes, and nothing else.
 fn decode_config(cfg: &Config, written: &[Written]) -> Value {
     let cfg_json = serde_json::to_value(cfg).unwrap_or_default();
     let centers = cfg.resolved_centers();
-    let labels: BTreeMap<String, String> = cfg.sources.iter().enumerate().map(|(i, s)| (s.label(), format!("file source-{i}.sigmf-data"))).collect();
     let sources: Vec<Value> = cfg
         .sources
         .iter()
@@ -755,7 +745,7 @@ fn decode_config(cfg: &Config, written: &[Written]) -> Value {
                 SampleFormat::Cs16 => "cs16",
                 SampleFormat::Cf32 => "cf32",
             };
-            json!({ "type": "file", "path": format!("source-{i}.sigmf-data"), "format": format, "realtime": false, "centerHz": centers[i], "rateHz": s.rate_hz, "autoTune": s.auto_tune, "guardHz": s.guard_hz, "name": format!("radio-{i}") })
+            json!({ "id": s.id, "type": "file", "path": format!("source-{i}.sigmf-data"), "format": format, "realtime": false, "centerHz": centers[i], "rateHz": s.rate_hz, "autoTune": s.auto_tune, "guardHz": s.guard_hz, "name": format!("radio-{i}") })
         })
         .collect();
     let clean = |row: &Value, keys: &[&str]| {
@@ -763,7 +753,6 @@ fn decode_config(cfg: &Config, written: &[Written]) -> Value {
         if let Some(r) = v.get_mut("recording") {
             *r = keep(r, RECORDING_KEYS);
         }
-        relabel(&mut v, &labels);
         v
     };
     let enabled = |v: &&Value| v["enabled"] != json!(false);
@@ -1266,11 +1255,11 @@ mod tests {
             "recording": { "captureDir": "/SECRET-PATH", "recordEncrypted": true, "vocoder": "mbelib", "normalizeAudio": false },
             "keys": { "a": { "file": "/SECRET-KEY-FILE" } },
             "systems": [{
-                "shortName": "dcfd", "name": "SECRET-SYSTEM-TITLE", "type": "p25", "keys": "a", "receiveOn": ["USRP addr=SECRET-ADDRESS,serial=SECRET-SERIAL"],
+                "shortName": "dcfd", "name": "SECRET-SYSTEM-TITLE", "type": "p25", "keys": "a", "receiveOn": [1],
                 "plugins": { "openmhz": { "settings": { "apiKey": "SECRET-API-KEY" } } },
                 "sites": [{ "controlChannelsHz": [857987500.0], "directoryId": "SECRET-DIRECTORY" }]
             }],
-            "conventional": [{ "shortName": "fire", "channelFile": "/SECRET-CHANNELS.csv", "channels": [{ "freqHz": 155000000.0, "mode": "fm", "name": "SECRET-CHANNEL-NAME", "tag": "SECRET-TAG", "receiveOn": ["USRP addr=SECRET-ADDRESS,serial=SECRET-SERIAL"] }] }],
+            "conventional": [{ "shortName": "fire", "channelFile": "/SECRET-CHANNELS.csv", "channels": [{ "freqHz": 155000000.0, "mode": "fm", "name": "SECRET-CHANNEL-NAME", "tag": "SECRET-TAG", "receiveOn": [1] }] }],
             "storage": { "backend": "postgres", "url": "postgres://SECRET-DB" }
         }))
         .unwrap()
@@ -1287,7 +1276,7 @@ mod tests {
         let source = keep(&serde_json::to_value(&cfg.sources[0]).unwrap(), RADIO_KEYS);
         let text = format!("{c}{source}");
         assert!(!text.contains("SECRET"), "{text}");
-        assert_eq!(c["systems"][0]["receiveOn"][0], "file source-0.sigmf-data", "pinned to its radio, by what the capture calls it");
+        assert_eq!((&c["systems"][0]["receiveOn"][0], &c["sources"][0]["id"]), (&json!(1), &json!(1)), "pinned to its radio, by its id, which the capture's file keeps");
         assert_eq!(source["gainDb"], 30.0, "how the radio was set is kept");
     }
 

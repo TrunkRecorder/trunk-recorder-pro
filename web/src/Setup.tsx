@@ -24,15 +24,14 @@ import {
   newSiteName,
   newSystem,
   resolvedCenters,
-  runningSource,
   autoTuneOn,
   sameOnTheAir,
   siteActive,
   siteNameOf,
   receiverOf,
-  sourceLabels,
   sourceNames,
   newStream,
+  numberSource,
   systemColor,
   usableHalfWidth,
   siteLockFields,
@@ -848,7 +847,7 @@ function UsbTransfers(props: { src: Extract<Source, { type: "rtlsdr" }>; edit: E
 function AutoTune(props: { c: Config; src: Source; i: number; edit: EditSource }) {
   const { c, src, i, edit } = props;
   const s = useApp();
-  const st = runningSource(s.sources, c, i);
+  const st = s.sources.find((x) => x.id === src.id);
   const err = st?.errorPpm ?? null;
   const apply = src.type !== "file" && err !== null && Math.abs(err) >= 0.3 ? st?.ppmApply ?? null : null;
   return (
@@ -1006,18 +1005,17 @@ function GainStages(props: { i: number; gains: Record<string, number>; disabled:
 /** `fresh`: just added (measuring its roll-off is offered). */
 /**
  * The sources a system or channel may be received on, as Setup offers them:
- * each radio by its label (what receiveOn names it by, wherever it is in the
+ * each source by its id (what receiveOn names it by, wherever it is in the
  * list), then any it names that isn't a source now, to take off.
  */
-function receiveChoices(c: Config, on: string[] | undefined): { label: string; name: string; gone: boolean }[] {
+function receiveChoices(c: Config, on: number[] | undefined): { id: number; name: string; gone: boolean }[] {
   const named = sourceNames(c);
-  const labels = named.map((x) => x.label);
-  const here = [...new Set(labels)].map((label) => ({ label, name: `${named.filter((x) => x.label === label).map((x) => x.title).join(", ")} · ${label}`, gone: false }));
-  return [...here, ...(on ?? []).filter((l) => !labels.includes(l)).map((label) => ({ label, name: `${label} (not a source now)`, gone: true }))];
+  const here = c.sources.map((x, i) => ({ id: x.id!, name: `${named[i].title} · ${named[i].label}`, gone: false }));
+  return [...here, ...(on ?? []).filter((id) => !c.sources.some((x) => x.id === id)).map((id) => ({ id, name: `Source ${id} (not a source now)`, gone: true }))];
 }
 
 /** A system's sources: none ticked, any that reaches its channels. Shown with two or more sources. */
-function ReceiveOn(props: { c: Config; on: string[] | undefined; onChange: (on: string[] | undefined) => void }) {
+function ReceiveOn(props: { c: Config; on: number[] | undefined; onChange: (on: number[] | undefined) => void }) {
   const on = props.on ?? [];
   if (props.c.sources.length < 2 && !on.length) return null;
   return (
@@ -1025,12 +1023,12 @@ function ReceiveOn(props: { c: Config; on: string[] | undefined; onChange: (on: 
       <span className="field-label">Receive on</span>
       <div className="row">
         {receiveChoices(props.c, on).map((x) => (
-          <label key={x.label} className={`toggle${x.gone ? " bad" : ""}`}>
+          <label key={x.id} className={`toggle${x.gone ? " bad" : ""}`}>
             <input
               type="checkbox"
-              checked={on.includes(x.label)}
+              checked={on.includes(x.id)}
               onChange={(e) => {
-                const next = e.target.checked ? [...on, x.label] : on.filter((l) => l !== x.label);
+                const next = e.target.checked ? [...on, x.id] : on.filter((id) => id !== x.id);
                 props.onChange(next.length ? next : undefined);
               }}
             />
@@ -1044,21 +1042,22 @@ function ReceiveOn(props: { c: Config; on: string[] | undefined; onChange: (on: 
 }
 
 /** A conventional channel's source: any that reaches it, or the one picked (a longer list from a hand-edited config is kept and shown). */
-function ReceiveOnSelect(props: { c: Config; ch: Channel; disabled?: boolean; onChange: (on: string[] | undefined) => void }) {
+function ReceiveOnSelect(props: { c: Config; ch: Channel; disabled?: boolean; onChange: (on: number[] | undefined) => void }) {
   const on = props.ch.receiveOn ?? [];
   const value = JSON.stringify(on);
   const choices = receiveChoices(props.c, on);
+  const longer = on.map((id) => choices.find((x) => x.id === id)?.name ?? `Source ${id}`).join(", ");
   return (
-    <select className="clip-options" value={on.length ? value : ""} disabled={props.disabled} aria-label="Source" onChange={(e) => props.onChange(e.target.value ? (JSON.parse(e.target.value) as string[]) : undefined)}>
+    <select className="clip-options" value={on.length ? value : ""} disabled={props.disabled} aria-label="Source" onChange={(e) => props.onChange(e.target.value ? (JSON.parse(e.target.value) as number[]) : undefined)}>
       <option value="">Any</option>
       {choices.map((x) => (
-        <option key={x.label} value={JSON.stringify([x.label])} title={x.name}>
+        <option key={x.id} value={JSON.stringify([x.id])} title={x.name}>
           {shorten(x.name)}
         </option>
       ))}
       {on.length > 1 && (
-        <option value={value} title={on.join(", ")}>
-          {shorten(on.join(", "))}
+        <option value={value} title={longer}>
+          {shorten(longer)}
         </option>
       )}
     </select>
@@ -1640,7 +1639,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
   const named = sourceNames(c);
   const streamOf = (ch: Channel): number | undefined => {
     if (ch.freqHz > 0) return undefined;
-    const at = c.sources.findIndex((x, i) => x.type === "stream" && (!ch.receiveOn?.length || ch.receiveOn.includes(named[i].label)));
+    const at = c.sources.findIndex((x) => x.type === "stream" && (!ch.receiveOn?.length || ch.receiveOn.includes(x.id!)));
     return at < 0 ? undefined : at;
   };
   // Adding a stream: its address, as it's typed (null: not adding one).
@@ -1696,11 +1695,12 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
   /** A stream at `url`, as a source, and a row recording it (under the next number no row uses: it has no frequency to be filed under). */
   const addStream = (url: string) => {
     updateConfig((x) => {
-      x.sources.push(newStream(url));
-      const label = sourceLabels(x)[x.sources.length - 1];
+      const stream = newStream(url);
+      x.sources.push(stream);
+      numberSource(x, stream);
       const v = x.conventional[k];
       const talkgroup = Math.max(0, ...v.channels.map((ch) => ch.talkgroup ?? 0)) + 1;
-      v.channels.push({ freqHz: 0, mode: "fm", name: "", enabled: true, talkgroup, receiveOn: [label] });
+      v.channels.push({ freqHz: 0, mode: "fm", name: "", enabled: true, talkgroup, receiveOn: [stream.id!] });
     });
     setStreamUrl(null);
   };
@@ -3700,6 +3700,7 @@ export function Setup() {
                   updateConfig((x) => {
                     const n = newDongle();
                     x.sources.push(n);
+                    numberSource(x, n);
                     addCard(c.sources.map(srcKey), srcKey(n, x.sources.length - 1, x.sources));
                   });
                 }}

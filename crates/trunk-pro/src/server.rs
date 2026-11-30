@@ -1638,9 +1638,8 @@ pub(crate) fn commit_config(ctx: &Ctx, expect: Option<u64>, edit: impl FnOnce(&m
 /// systems numbered above every one the call store keeps anything for (one restored from before
 /// a system was removed would give that system's id, and its calls, again; `floor`), a conventional
 /// system's linked channel file read again (a spreadsheet may have changed it), interfaces without
-/// a port given one, and, as `cur` (the config it changes) has them, sources relabelled (their
-/// serial, address or args edited) followed by what names them. What's wrong with it then, that
-/// `cur` hadn't (all of it: None, at startup, where it can only be said): its recording rules,
+/// a port given one. What's wrong with it then, that
+/// `cur` (the config it changes) hadn't (all of it: None, at startup, where it can only be said): its recording rules,
 /// how people sign in, its HTTPS files, its systems' names. Whoever changes it refuses what this says.
 pub(crate) fn accept(new: &mut Config, cur: Option<&Config>, config_path: &Path, floor: u32) -> Vec<String> {
     if new.keep_ids_from(floor) {
@@ -1649,9 +1648,6 @@ pub(crate) fn accept(new: &mut Config, cur: Option<&Config>, config_path: &Path,
     }
     new.load_channel_files(config_path);
     new.server.assign_ports();
-    if let Some(cur) = cur {
-        new.follow_source_labels(cur);
-    }
     let had = cur.map(|c| problems(c, config_path)).unwrap_or_default();
     let mut found = problems(new, config_path);
     found.retain(|p| !had.contains(p));
@@ -3488,8 +3484,8 @@ mod tests {
             (r#"{"type":"surveyStop"}"#, C),
             (r#"{"type":"tuneGain","source":0}"#, C),
             (r#"{"type":"tuneStop"}"#, C),
-            (r#"{"type":"releaseRadio","source":0}"#, C),
-            (r#"{"type":"resumeRadio","source":0}"#, C),
+            (r#"{"type":"releaseRadio","source":1}"#, C),
+            (r#"{"type":"resumeRadio","source":1}"#, C),
             (r#"{"type":"licenseQuery","id":1,"lat":0,"lon":0,"radiusM":1,"signals":[]}"#, C),
             (r#"{"type":"callSignQuery","id":1,"callSigns":[]}"#, C),
             (r#"{"type":"profileSource"}"#, C),

@@ -421,6 +421,7 @@ fn replay(a: &Args) {
     let mut sources = Vec::new();
     let format_of = |path: &str, given: Option<&str>| sample_format(path, given.or(a.get("format")));
     let file_source = |path: &str, format, center_hz, rate_hz, auto_tune, guard_hz| config::Source {
+        id: Default::default(),
         kind: config::SourceKind::File { path: path.into(), realtime: false, format: Some(format) },
         center_hz,
         rate_hz,
@@ -463,17 +464,9 @@ fn replay(a: &Args) {
             if c.sources.len() != sources.len() {
                 die(&format!("the capture was made with {} radios, and {} are given", c.sources.len(), sources.len()));
             }
-            // (Received on its radios, by label: the files' now.)
-            let relabel: Vec<(String, String)> = c.sources.iter().zip(&sources).map(|(old, new)| (old.label(), new.label())).collect();
-            for r in c.systems.iter_mut().map(|s| &mut s.receive_on).chain(c.conventional.iter_mut().flat_map(|v| v.channels.iter_mut().map(|ch| &mut ch.receive_on))) {
-                for l in r.iter_mut() {
-                    if let Some((_, new)) = relabel.iter().find(|(old, _)| old == l) {
-                        *l = new.clone();
-                    }
-                }
-            }
+            // (Received on its radios, by id: the files' now.)
             for (s, f) in c.sources.iter_mut().zip(&sources) {
-                *s = config::Source { name: s.name.clone(), ..f.clone() };
+                *s = config::Source { id: s.id, name: s.name.clone(), ..f.clone() };
             }
             (c, capture.as_ref().map(|c| c.names.clone()).unwrap_or_default())
         }

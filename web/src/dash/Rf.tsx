@@ -5,7 +5,7 @@
 // time.
 
 import { useState } from "react";
-import { autoTuneOn, configIndex, formatGain, formatMhz, placeText, SOURCE_KINDS, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
+import { autoTuneOn, formatGain, formatMhz, placeText, SOURCE_KINDS, sourceIndex, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
 import { can, mayEdit, releaseRadio, setView, tuneGain, tuneStop, useApp, useTopic, web, type AppState, type StatsRange } from "../controller.ts";
 import { BackBar, Card, Choice, Fig, Figs, Hint, Info, LiveSpark, Meter, Stat, TimeSeries, useWidth, type Line } from "../charts.tsx";
 import { compact, dur, mhz, num, signed } from "../fmt.ts";
@@ -54,12 +54,12 @@ function gainText(c: Source | undefined): string {
 export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: SourceStatus; i: number; compact?: boolean }) {
   const h = sourceHealth(s, src);
   const off = gainOff(s, src);
-  // Its place in Setup now, for its name and gain (both taken while recording), and what tuneGain names it by.
-  const k = s.config ? configIndex(s.sources, s.config, src) : -1;
-  const noise = val(s, K.src(src.label, "noise"));
-  const peak = val(s, K.src(src.label, "peak"));
-  const clip = val(s, K.src(src.label, "clipPct"));
-  const drops = recentAvg(K.src(src.label, "dropped"), 60) ?? 0;
+  // Its place in Setup now, for its name and gain (both taken while recording).
+  const k = s.config ? sourceIndex(s.config, src.id) : -1;
+  const noise = val(s, K.src(src.id, "noise"));
+  const peak = val(s, K.src(src.id, "peak"));
+  const clip = val(s, K.src(src.id, "clipPct"));
+  const drops = recentAvg(K.src(src.id, "dropped"), 60) ?? 0;
   // Its totals since start, or since this browser's Reset counts.
   const n = sourceCounts(s, src);
   // A stream: audio, demodulated already — no band, gain, crystal or ADC to show.
@@ -76,7 +76,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
           label={audio ? "Quiet floor" : "Noise floor"}
           value={num(noise)}
           unit="dBFS"
-          spark={<LiveSpark k={K.src(src.label, "noise")} color="var(--series-1)" minSpan={6} title={`${audio ? "Quiet floor" : "Noise floor"}, last 10 min`} />}
+          spark={<LiveSpark k={K.src(src.id, "noise")} color="var(--series-1)" minSpan={6} title={`${audio ? "Quiet floor" : "Noise floor"}, last 10 min`} />}
           hint={audio ? "Its audio's level between calls: a call opens when its rows' audio rises the squelch above it." : "Median power per FFT bin; rises with gain or interference."}
         />
         {!audio && (
@@ -107,7 +107,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
               ]}
             />
           }
-          spark={small ? undefined : <LiveSpark k={K.src(src.label, "ppm")} color="var(--series-2)" minSpan={1} title="Measured error, last 10 min" />}
+          spark={small ? undefined : <LiveSpark k={K.src(src.id, "ppm")} color="var(--series-2)" minSpan={1} title="Measured error, last 10 min" />}
           hint="Median of the last 20 measurements on control channels and digital calls. Steady: set ppm; drifting: temperature."
         />
         )}
@@ -151,7 +151,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
           <span className="muted">{off.why}</span>
         </div>
       )}
-      {k >= 0 && !audio && (!small || off) && mayEdit() && can("tuneGain") && running(s) && !src.ended && !src.released && <TuneGain s={s} k={k} off={off?.dir ?? null} />}
+      {k >= 0 && !audio && (!small || off) && mayEdit() && can("tuneGain") && running(s) && !src.ended && !src.released && <TuneGain s={s} id={src.id} off={off?.dir ?? null} />}
       {!small && (
         <div className="row src-facts">
           {/* (Gain: Setup's — the desktop recorder takes a new gain while recording.) */}
@@ -182,11 +182,11 @@ function ReleaseRadio({ s, src }: { s: AppState; src: SourceStatus }) {
   return (
     <div className="row src-note">
       {src.released ? (
-        <button className="btn primary small" title="Open the radio again, at the centre and gain it had" onClick={() => releaseRadio(src.index, false)}>
+        <button className="btn primary small" title="Open the radio again, at the centre and gain it had" onClick={() => releaseRadio(src.id, false)}>
           Resume
         </button>
       ) : (
-        <button className="btn ghost small" title="Close the radio so it can be swapped or looked at; the other radios record on. Not saved." onClick={() => releaseRadio(src.index, true)}>
+        <button className="btn ghost small" title="Close the radio so it can be swapped or looked at; the other radios record on. Not saved." onClick={() => releaseRadio(src.id, true)}>
           Release
         </button>
       )}
@@ -203,14 +203,14 @@ export function gainSettingText(g: GainSetting | undefined): string {
 }
 
 /**
- * Setup's source `k`'s gain tuned by what its systems decode (tuneGain, the
+ * Source `id`'s gain tuned by what its systems decode (tuneGain, the
  * best kept): the button, then how it's going (`tune`) and how it ended. `off`:
  * the gain looks low or high (gainOff), so the button stands out.
  */
-function TuneGain({ s, k, off }: { s: AppState; k: number; off: "low" | "high" | null }) {
+function TuneGain({ s, id, off }: { s: AppState; id: number; off: "low" | "high" | null }) {
   const t = s.tune;
   const busy = t?.phase === "running";
-  const mine = t?.source === k ? t : null;
+  const mine = t?.source === id ? t : null;
   if (mine && busy)
     return (
       <div className="row src-tune">
@@ -231,7 +231,7 @@ function TuneGain({ s, k, off }: { s: AppState; k: number; off: "low" | "high" |
   const kept = mine?.tried.filter((x) => x.kept).length ?? 0;
   return (
     <div className="row src-tune">
-      <button className={off ? "btn primary small" : "btn ghost small"} disabled={busy} title={busy ? `Tuning ${t?.radio}` : "Try gains on the air, scored by decoding; keeps the best"} onClick={() => tuneGain(k)}>
+      <button className={off ? "btn primary small" : "btn ghost small"} disabled={busy} title={busy ? `Tuning ${t?.radio}` : "Try gains on the air, scored by decoding; keeps the best"} onClick={() => tuneGain(id)}>
         Tune gain
       </button>
       {mine && (
@@ -491,7 +491,7 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
   const [range, setRange] = useState<StatsRange>("24h");
   const ranges = useRanges();
   useTopic(`rf:${i}`);
-  const k = (x: string) => K.src(src.label, x);
+  const k = (x: string) => K.src(src.id, x);
   const hist = useHistory([k("noise"), k("peak"), k("ppm"), k("tune"), k("dropped"), k("clipPct")], range, 360);
   const d = s.rfDetail[i];
   const color = (sys: string) => systemColor(s.config, sys);

@@ -84,6 +84,8 @@ export type Source = (
    */
   | { type: "stream"; url: string }
 ) & {
+  /** Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused. */
+  id?: number;
   /** Its centre, Hz; 0 = placed over the channels it's for. */
   centerHz: number;
   rateHz: number;
@@ -91,7 +93,7 @@ export type Source = (
   ppm: number;
   autoTune?: boolean;
   guardHz?: number;
-  /** A name for it, shown beside its number ("Source 2 (Whip)"; "Whip", "Multicoupler"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label. */
+  /** A name for it, shown beside its number ("Source 2 (Whip)"; "Whip", "Multicoupler"); absent: none. It only names it: changing it takes effect while recording. */
   name?: string;
 };
 
@@ -190,8 +192,8 @@ export interface Channel {
   /** FM / AM: the channel filter's width, kHz (4–20); absent = the mode's (FM 11, AM 11 or 16 from 225 MHz). */
   bandwidthKhz?: number;
   enabled: boolean;
-  /** The sources it may be received on, by label ("RTL-SDR SN 200", as a source's status names it: the radio, wherever it is in `sources`); absent: any that reaches it. Rows sharing a frequency share them. */
-  receiveOn?: string[];
+  /** The sources it may be received on, by their `id` (wherever they are in `sources`, whatever they are set to); absent: any that reaches it. Rows sharing a frequency share them. */
+  receiveOn?: number[];
   /** Digital rows: its calls' carrier offsets score its source's AutoTune (a repeater output to trust, not radios on simplex). Absent: off. */
   autoTune?: boolean;
   /** A stream's row: which of its audio channels it records; absent: both, mixed. */
@@ -276,8 +278,8 @@ export interface System {
   shortName: string;
   /** What people call it ("County Public Safety"); the short name is its folder. */
   name?: string;
-  /** The sources its channels may be received on, by label ("RTL-SDR SN 200", as a source's status names it: the radio, wherever it is in `sources`); absent: any that reaches them. */
-  receiveOn?: string[];
+  /** The sources its channels may be received on, by their `id` (wherever they are in `sources`, whatever they are set to); absent: any that reaches them. */
+  receiveOn?: number[];
   /** Its FCC licenses by frequency (control, voice): see FccLicenses. */
   fcc?: FccLicenses;
   /** Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, and the
@@ -620,6 +622,8 @@ export interface Config {
   nextSystemId?: number;
   /** The next site id the recorder gives, as `nextSystemId`. */
   nextSiteId?: number;
+  /** The next source id, as `nextSystemId`. */
+  nextSourceId?: number;
   recording: Recording;
   server: {
     /** The address every interface listens on. */
@@ -1070,6 +1074,9 @@ export interface EngineStatus {
 
 export interface SourceStatus {
   index: number;
+  /** Its number (`settings.id`): what its series (`src/<id>/…`), events and commands name it by, and how Setup's source is matched to it. */
+  id: number;
+  /** What it opens ("RTL-SDR SN 200"), for showing: it changes with its serial, address or arguments. */
   label: string;
   centerHz: number;
   rateHz: number;
@@ -2105,8 +2112,8 @@ export interface MonitorEventBody {
   text?: string;
   signals?: string[];
   freqHz?: number | null;
-  /** A source's series name (its label: the radio). */
-  source?: string;
+  /** A source's number (its `id`; its series are `src/<id>/…`). */
+  source?: number;
   /** Source events: what the source was called then ("Source 2 (roof)", Source::title). */
   title?: string;
   perS?: number;
@@ -2502,6 +2509,7 @@ export interface TuneTry {
 /** A radio's gain being tuned (`tuneGain`), each time it moves. `planned`: what it would do (`check`), nothing changed. */
 export interface TuneReport {
   phase: "planned" | "running" | "done" | "stopped" | "failed";
+  /** The radio's `id`. */
   source: number;
   radio: string;
   /** The plan for the radio's kind, a line a step: which stage moves first, which way, in what steps. */
@@ -2520,7 +2528,7 @@ export interface TuneReport {
   error?: string;
 }
 
-/** `tuneGain`: tune source `source`'s gain by what its systems decode, while recording. Each candidate goes on the air as a trial, not saved; at the end the radio goes back, or `apply` saves the best. */
+/** `tuneGain`: tune the gain of the source numbered `source` (its `id`) by what its systems decode, while recording. Each candidate goes on the air as a trial, not saved; at the end the radio goes back, or `apply` saves the best. */
 export interface TuneRequest {
   source: number;
   /** Score only these systems (short names); the radio's others are watched and guarded by `protect` (points). */
@@ -2866,7 +2874,7 @@ export type ToRecorder =
   | ({ type: "tuneGain" } & TuneRequest)
   /** Stop tuning: the radio goes back as it was. */
   | { type: "tuneStop" }
-  /** While recording: close radio `source` (its place in the run, as `status.sources[].index`) so it can be swapped or looked at, the others recording on. Not saved: Stop or the next Start takes it back. Radios only: not a capture file or a stream. */
+  /** While recording: close radio `source` (its `id`, as `status.sources[].id`) so it can be swapped or looked at, the others recording on. Not saved: Stop or the next Start takes it back. Radios only: not a capture file or a stream. */
   | { type: "releaseRadio"; source: number }
   /** Open released radio `source` again, at the centre and gain it had. */
   | { type: "resumeRadio"; source: number }

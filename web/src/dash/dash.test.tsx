@@ -4,7 +4,7 @@ import "../testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
-import { defaultConfig, newConventional, newSystem } from "../config.ts";
+import { defaultConfig, newConventional, newSoapy, newSystem } from "../config.ts";
 import { setView, snapshot, transport } from "../controller.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
@@ -132,7 +132,7 @@ test("RF: the control channels of adjacent sites on a source, faint, by address;
   twoSites();
   const radio = { type: "hackrf" as const, serial: "", centerHz: 852_000_000, rateHz: 4_000_000, lnaDb: 24, vgaDb: 30, amp: false, biasTee: false, ppm: 0 };
   transport.onMessage({ type: "config", config: { ...snapshot().config!, sources: [radio] }, version: 2 });
-  const src: SourceStatus = { index: 0, label: "RTL", centerHz: 852_000_000, rateHz: 4_000_000, rateMeasured: 4_000_000, dropped: 0, errors: 0, lastError: null, ended: false, clockPpm: null, settings: radio };
+  const src: SourceStatus = { index: 0, id: 1, label: "RTL", centerHz: 852_000_000, rateHz: 4_000_000, rateMeasured: 4_000_000, dropped: 0, errors: 0, lastError: null, ended: false, clockPpm: null, settings: radio };
   const status = (adjacent: AdjacentSite[]) =>
     transport.onMessage({ type: "status", status: { systems: twoSitesRunning(adjacent), recording: 0 } as unknown as EngineStatus, sources: [src], load: 0, calls: [] });
   status([]);
@@ -369,7 +369,7 @@ test("Radio: a warning of calls out of band links to the frequencies, on the Ove
 test("A frequency out of band: the nearest source, and how far past its usable edge", () => {
   twoSites();
   const settings = (centerHz: number): Source => ({ type: "rtlsdr", serial: "", gainDb: 25, agc: false, biasTee: false, centerHz, rateHz: 2_400_000, ppm: 0 });
-  const src = (index: number, label: string, centerHz: number): SourceStatus => ({ index, label, centerHz, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: settings(centerHz) });
+  const src = (index: number, label: string, centerHz: number): SourceStatus => ({ index, id: index + 1, label, centerHz, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: settings(centerHz) });
   const s = { ...snapshot(), sources: [src(0, "rtl0", 851_000_000), src(1, "rtl1", 855_000_000)] };
   // (2.4 MS/s less the 75 kHz guard each side: 1.125 MHz either side is usable.)
   const inside = coverage(s, 851_200_000)!;
@@ -680,7 +680,7 @@ test("RF: a HackRF's stages, and the sample clock's error once measured", () => 
   const c = defaultConfig();
   c.sources = [{ type: "hackrf", serial: "", centerHz: 851_000_000, rateHz: 8_000_000, lnaDb: 24, vgaDb: 30, amp: true, biasTee: false, ppm: 0 }];
   running(c, []);
-  const src = (clockPpm: number | null): SourceStatus => ({ index: 0, label: "HackRF", centerHz: 851_000_000, rateHz: 8_000_000, rateMeasured: 8_000_000, dropped: 0, errors: 0, lastError: null, ended: false, clockPpm, settings: c.sources[0] });
+  const src = (clockPpm: number | null): SourceStatus => ({ index: 0, id: 1, label: "HackRF", centerHz: 851_000_000, rateHz: 8_000_000, rateMeasured: 8_000_000, dropped: 0, errors: 0, lastError: null, ended: false, clockPpm, settings: c.sources[0] });
   const status = (clockPpm: number | null) =>
     transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [src(clockPpm)], load: 0, calls: [] });
   setView("rf");
@@ -693,13 +693,13 @@ test("RF: a HackRF's stages, and the sample clock's error once measured", () => 
 
 test("RF: where a radio's samples were lost, and how its decoding keeps up", () => {
   const c = defaultConfig();
-  c.sources = [{ type: "rtlsdr", serial: "1", gainDb: 30, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }];
+  c.sources = [{ id: 1, type: "rtlsdr", serial: "1", gainDb: 30, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }];
   running(c, []);
   const status = (more: Partial<SourceStatus>) =>
     transport.onMessage({
       type: "status",
       status: { systems: [], recording: 0 } as unknown as EngineStatus,
-      sources: [{ index: 0, label: "RTL-SDR SN 1", centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[0], ...more }],
+      sources: [{ index: 0, id: 1, label: "RTL-SDR SN 1", centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[0], ...more }],
       load: 0,
       calls: [],
     });
@@ -737,7 +737,7 @@ test("RF: a radio is released and resumed while recording; its card says what's 
   running(c, systems);
   transport.onMessage({ type: "hello", version: "test", platform: "test", api: 1, access: "control", surveyBands: [], capabilities: ["service", "drivers", "releaseRadio"] });
   const status = (i: number, label: string, more: Partial<SourceStatus> = {}): SourceStatus =>
-    ({ index: i, label, centerHz: c.sources[i].centerHz, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[i], ...more });
+    ({ index: i, id: i + 1, label, centerHz: c.sources[i].centerHz, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[i], ...more });
   const sources = [status(0, "RTL-SDR SN 1", { voiceChannels: 3 }), status(1, "RTL-SDR SN 2", { released: true }), status(2, "x.cu8")];
   transport.onMessage({ type: "status", status: { systems, recording: 0 } as unknown as EngineStatus, sources, load: 0, calls: [] });
   assert.deepEqual(sourceHealth(snapshot(), sources[1]), { level: "idle", why: "Radio released — Resume opens it again" });
@@ -757,12 +757,12 @@ test("RF: a radio is released and resumed while recording; its card says what's 
 
 test("RF: a source whose gain may be low suggests so (no warning) and offers Tune gain; the tuning's progress, then what it kept", () => {
   const c = defaultConfig();
-  c.sources = [{ type: "rtlsdr", serial: "1", gainDb: 25.4, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }];
+  c.sources = [{ id: 1, type: "rtlsdr", serial: "1", gainDb: 25.4, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }];
   running(c, []);
-  const src: SourceStatus = { index: 0, label: "RTL-SDR SN 1", centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[0] };
+  const src: SourceStatus = { index: 0, id: 1, label: "RTL-SDR SN 1", centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[0] };
   transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [src], load: 0, calls: [] });
   // The corpus capture: peaks about −32 dBFS, a minute of them (the recorder's `quiet`).
-  transport.onMessage({ type: "stats", t: Date.now() / 1000, values: { "src/RTL-SDR SN 1/peak": -32, "src/RTL-SDR SN 1/clipPct": 0, "src/RTL-SDR SN 1/quiet": 1 } });
+  transport.onMessage({ type: "stats", t: Date.now() / 1000, values: { "src/1/peak": -32, "src/1/clipPct": 0, "src/1/quiet": 1 } });
   setView("rf");
   let page = text(renderToString(<RfPage />));
   assert.match(page, /Gain may be low · peaks -32 dBFS — raise it in Setup/, "no tuner here: the fix by hand");
@@ -778,7 +778,7 @@ test("RF: a source whose gain may be low suggests so (no warning) and offers Tun
   page = text(renderToString(<RfPage />));
   assert.match(page, /Gain may be low · peaks -32 dBFS — Tune gain/);
   assert.match(renderToString(<RfPage />), /<button class="btn primary small"[^>]*>Tune gain<\/button>/, "the button, standing out");
-  const report = { source: 0, radio: "Source 1", plan: [], scored: ["dcfd"], watched: [], start: [["gain", 25.4]] as [string, number][], estimateS: 1482, applied: false };
+  const report = { source: 1, radio: "Source 1", plan: [], scored: ["dcfd"], watched: [], start: [["gain", 25.4]] as [string, number][], estimateS: 1482, applied: false };
   transport.onMessage({ type: "tune", ...report, phase: "running", tried: [], now: [["gain", 33.8]], elapsedS: 60 });
   page = text(renderToString(<RfPage />));
   assert.match(page, /Tuning Elapsed 1 m of ~25 m Tried 0 Trying 33\.8 dB Stop/);
@@ -796,7 +796,7 @@ test("RF: a source whose gain may be low suggests so (no warning) and offers Tun
   page = text(renderToString(<RfPage />));
   assert.match(page, /Gain may be low · peaks -32 dBFS — Tune gain/);
   assert.match(page, /Best changed since/);
-  assert.equal(eventText({ type: "monitorEvent", t: 0, level: "warn", kind: "sourceQuiet", source: "RTL-SDR SN 1", peakDb: -32 }), "RTL-SDR SN 1: gain may be low · peaks -32 dBFS");
+  assert.equal(eventText({ type: "monitorEvent", t: 0, level: "warn", kind: "sourceQuiet", source: 1, title: "Source 1", peakDb: -32 }), "Source 1: gain may be low · peaks -32 dBFS");
 });
 
 test("RF: each source card shows the serial its radio opened, and says so when the source names none (first free)", () => {
@@ -804,7 +804,7 @@ test("RF: each source card shows the serial its radio opened, and says so when t
   const rtl = (serial: string): Source => ({ type: "rtlsdr", serial, gainDb: 30, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 });
   c.sources = [rtl("00000201"), rtl(""), rtl("")];
   running(c, []);
-  const st = (i: number, label: string, opened?: SourceStatus["opened"]): SourceStatus => ({ index: i, label, centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[i], opened });
+  const st = (i: number, label: string, opened?: SourceStatus["opened"]): SourceStatus => ({ index: i, id: i + 1, label, centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[i], opened });
   const sources = [st(0, "RTL-SDR 00000201", { serial: "00000201", model: "Blog V4" }), st(1, "RTL-SDR (first)", { serial: "00000091", model: "RTL2838UHIDIR" }), st(2, "RTL-SDR (first)")];
   transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources, load: 0, calls: [] });
   setView("rf");
@@ -818,10 +818,10 @@ test("RF: each source card shows the serial its radio opened, and says so when t
 
 test("RF: a source nothing needs says it can probably go; one in use doesn't", () => {
   const c = defaultConfig();
-  const rtl = (serial: string, centerHz: number): Source => ({ type: "rtlsdr", serial, gainDb: 25, agc: false, biasTee: false, centerHz, rateHz: 2_400_000, ppm: 0 });
+  const rtl = (serial: string, centerHz: number): Source => ({ id: Number(serial), type: "rtlsdr", serial, gainDb: 25, agc: false, biasTee: false, centerHz, rateHz: 2_400_000, ppm: 0 });
   c.sources = [rtl("1", 851_000_000), rtl("2", 853_000_000)];
   running(c, []);
-  const src = (i: number, unused: boolean): SourceStatus => ({ index: i, label: `RTL-SDR SN ${i + 1}`, centerHz: c.sources[i].centerHz, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[i], voiceChannels: 0, unused });
+  const src = (i: number, unused: boolean): SourceStatus => ({ index: i, id: i + 1, label: `RTL-SDR SN ${i + 1}`, centerHz: c.sources[i].centerHz, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[i], voiceChannels: 0, unused });
   transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [src(0, false), src(1, true)], load: 0, calls: [] });
   setView("rf");
   const page = text(renderToString(<RfPage />));
@@ -831,10 +831,10 @@ test("RF: a source nothing needs says it can probably go; one in use doesn't", (
 
 test("RF: a source's card is called as Setup calls it, and its kind, a new name at once; its radio's label on hover", () => {
   const c = defaultConfig();
-  const rtl = (serial: string, name?: string): Source => ({ type: "rtlsdr", serial, gainDb: 25, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0, ...(name ? { name } : {}) });
+  const rtl = (serial: string, name?: string): Source => ({ id: Number(serial), type: "rtlsdr", serial, gainDb: 25, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0, ...(name ? { name } : {}) });
   c.sources = [rtl("1"), rtl("2", "Whip")];
   running(c, []);
-  const st = (i: number): SourceStatus => ({ index: i, label: `RTL-SDR SN ${i + 1}`, centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: rtl(String(i + 1)) });
+  const st = (i: number): SourceStatus => ({ index: i, id: i + 1, label: `RTL-SDR SN ${i + 1}`, centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: rtl(String(i + 1)) });
   transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [st(0), st(1)], load: 0, calls: [] });
   setView("rf");
   let html = renderToString(<RfPage />);
@@ -851,11 +851,11 @@ test("RF: a source's card is called as Setup calls it, and its kind, a new name 
 
 test("A running source is called by its title and kind, not its label; one the config no longer has, by its label", () => {
   const c = defaultConfig();
-  const rtl = (serial: string, name?: string): Source => ({ type: "rtlsdr", serial, gainDb: 25, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0, ...(name ? { name } : {}) });
+  const rtl = (serial: string, name?: string): Source => ({ id: Number(serial) + 1, type: "rtlsdr", serial, gainDb: 25, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0, ...(name ? { name } : {}) });
   const args = "driver=remote,remote=tcp://radio.example:55132,remote:driver=airspy";
-  const soapy: Source = { type: "soapy", args, agc: false, gainDb: null, gains: {}, antenna: "", settings: "", centerHz: 771_000_000, rateHz: 2_500_000, ppm: 0, name: "700-band" };
+  const soapy: Source = { id: 1, type: "soapy", args, agc: false, gainDb: null, gains: {}, antenna: "", settings: "", centerHz: 771_000_000, rateHz: 2_500_000, ppm: 0, name: "700-band" };
   c.sources = [soapy, rtl("1"), rtl("2", "roof")];
-  const st = (i: number, label: string, settings: Source): SourceStatus => ({ index: i, label, centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: { ...settings, name: undefined } });
+  const st = (i: number, label: string, settings: Source): SourceStatus => ({ index: i, id: i + 1, label, centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: { ...settings, name: undefined } });
   const sources = [st(0, `SoapySDR ${args}`, soapy), st(1, "RTL-SDR SN 1", rtl("1")), st(2, "RTL-SDR SN 2", rtl("2"))];
   assert.deepEqual(sources.map((x) => sourceName({ sources, config: c }, x)), ["Source 1 (700-band) · SoapySDR", "Source 2 · RTL-SDR", "Source 3 (roof) · RTL-SDR"]);
   // Removed from the config since Start (or no config yet): what the recorder calls its radio.
@@ -865,7 +865,9 @@ test("A running source is called by its title and kind, not its label; one the c
 
 test("Lately: a source event says what the source was called then, its radio only on hover", () => {
   const radio = "SoapySDR driver=remote,remote=tcp://radio.example:55132,remote:driver=airspy,remote:prot=tcp";
-  const ev = (kind: "sourceDrops" | "sourceClipping" | "sourceQuiet" | "sourceRecovered"): MonitorEvent => ({ type: "monitorEvent", t: Date.now() / 1000, level: "warn", kind, source: radio, title: "Source 2 (700-band)", pct: 2, peakDb: -32 });
+  const src: SourceStatus = { index: 0, id: 7, label: radio, centerHz: 0, rateHz: 0, rateMeasured: 0, dropped: 0, errors: 0, lastError: null, ended: false, settings: newSoapy() };
+  transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [src], load: 0, calls: [] });
+  const ev = (kind: "sourceDrops" | "sourceClipping" | "sourceQuiet" | "sourceRecovered"): MonitorEvent => ({ type: "monitorEvent", t: Date.now() / 1000, level: "warn", kind, source: 7, title: "Source 2 (700-band)", pct: 2, peakDb: -32 });
   const html = renderToString(<EventFeed events={[ev("sourceDrops"), ev("sourceClipping"), ev("sourceQuiet"), ev("sourceRecovered")]} />);
   const shown = text(html);
   assert.doesNotMatch(shown, /driver=|radio\.example/, "no device arguments in the line");

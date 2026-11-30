@@ -7,6 +7,7 @@
 
 use serde::Serialize;
 use serde_json::{json, Value};
+use trunk_core::trunk::SourceId;
 
 use super::ring::Ring;
 
@@ -51,19 +52,19 @@ pub enum MonitorEvent {
         freq_hz: Option<u64>,
     },
     /// A source dropped samples after a quiet spell. Each source event names it by `source`, its
-    /// series name (from [`crate::config::Source::label`]: the radio), and `title`, what it was called
-    /// then ([`crate::config::Source::title`], "Source 2 (roof)"), so the feed can say it after the
+    /// number ([`crate::config::Source::id`]), and `title`, what it was called then
+    /// ([`crate::config::Source::title`], "Source 2 (roof)"), so the feed can say it after the
     /// source has changed or gone.
     #[serde(rename_all = "camelCase")]
-    SourceDrops { source: String, title: String, per_s: f64 },
+    SourceDrops { source: SourceId, title: String, per_s: f64 },
     /// A source's samples hit the rails (gain too high?).
     #[serde(rename_all = "camelCase")]
-    SourceClipping { source: String, title: String, pct: f64 },
+    SourceClipping { source: SourceId, title: String, pct: f64 },
     /// A source's samples stayed tiny for a minute and it carried no call for a day (gain maybe low): `peak_db`, their peaks' average, dBFS.
     #[serde(rename_all = "camelCase")]
-    SourceQuiet { source: String, title: String, peak_db: f64 },
+    SourceQuiet { source: SourceId, title: String, peak_db: f64 },
     #[serde(rename_all = "camelCase")]
-    SourceRecovered { source: String, title: String },
+    SourceRecovered { source: SourceId, title: String },
     // ── the desktop host's own ──
     #[serde(rename_all = "camelCase")]
     PluginHealth { plugin: String, state: trunk_recorder_plugin::State, message: String },
@@ -110,6 +111,11 @@ pub enum MonitorEvent {
     /// set it, or the computer slept. Calls being recorded keep their clock.
     #[serde(rename_all = "camelCase")]
     ClockStep { by_ms: f64 },
+}
+
+/// The place among `sources` of the source a source event names (`e`: its JSON, [`MonitorEvent::to_json`]); none: it names none of them.
+pub fn source_place(e: &Value, sources: &[crate::config::Source]) -> Option<usize> {
+    crate::config::source_at(sources, SourceId(u32::try_from(e["source"].as_u64()?).ok()?))
 }
 
 impl MonitorEvent {

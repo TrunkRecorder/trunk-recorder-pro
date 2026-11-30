@@ -267,10 +267,10 @@ pub fn call_facts(r: &CallRecord) -> Value {
 }
 
 /// A recent event (a `monitorEvent`, [`trunk_app::stats::MonitorEvent::to_json`]) as a fact, if a
-/// rule could be on it. `labels`: the sources' series names, as events name them (a source's event
-/// of one not among them is no source's: no rule is on it).
-fn monitor_fact(e: &Value, labels: &[String]) -> Option<Fact> {
-    let source = |e: &Value| e["source"].as_str().and_then(|s| labels.iter().position(|l| l == s)).map(|index| json!({ "index": index, "pct": e["pct"], "per_s": e["perS"], "peak_db": e["peakDb"] }));
+/// rule could be on it. `sources`: the config's, which a source's event names it among by id (an
+/// event of one not among them is no source's: no rule is on it).
+fn monitor_fact(e: &Value, sources: &[trunk_app::config::Source]) -> Option<Fact> {
+    let source = |e: &Value| trunk_app::stats::source_place(e, sources).map(|index| json!({ "index": index, "pct": e["pct"], "per_s": e["perS"], "peak_db": e["peakDb"] }));
     let control = |e: &Value| json!({ "system": e["system"], "site": e["site"].as_str().unwrap_or(""), "freq_hz": e["freqHz"] });
     Some(match e["kind"].as_str()? {
         "controlLost" => Fact { on: "control.lost", facts: json!({ "control": control(e) }) },
@@ -299,7 +299,6 @@ struct Worker {
     ctx: Arc<Ctx>,
     cfg: Config,
     rules: RuleSet,
-    labels: Vec<String>,
     seen_t: f64,
     tapes: VecDeque<(Instant, VoiceTape)>,
     wanted: Vec<Wanted>,
@@ -499,7 +498,7 @@ impl Worker {
         let recent = self.ctx.shared.recent_events();
         let (seen, last) = (self.seen_t, recent.iter().filter_map(|e| e["t"].as_f64()).fold(self.seen_t, f64::max));
         for e in recent.iter().filter(|e| e["t"].as_f64().is_some_and(|t| t > seen)) {
-            if let Some(f) = monitor_fact(e, &self.labels) {
+            if let Some(f) = monitor_fact(e, &self.cfg.sources) {
                 self.fact(&f);
             }
         }
@@ -538,8 +537,7 @@ fn rule_json(rule: &CaptureRule) -> Value {
 pub fn spawn(ctx: Arc<Ctx>, cfg: &Config) -> Option<SyncSender<Fact>> {
     let rules = RuleSet::new(&cfg.diagnostics);
     let (tx, rx) = mpsc::sync_channel::<Fact>(256);
-    let labels = cfg.sources.iter().map(|s| trunk_core::metrics::key_part(&s.label())).collect();
-    let mut w = Worker { ctx, cfg: cfg.clone(), rules, labels, seen_t: crate::clock::unix_s(), tapes: VecDeque::new(), wanted: Vec::new(), later: Vec::new(), last_tick: Instant::now(), counts: BTreeMap::new(), taping: cfg.diagnostics.needs_tapes(), taping_since: Instant::now(), lookback_s: cfg.diagnostics.wideband_lookback(|d| seconds(d).unwrap_or(0.0)), counted: None };
+    let mut w = Worker { ctx, cfg: cfg.clone(), rules, seen_t: crate::clock::unix_s(), tapes: VecDeque::new(), wanted: Vec::new(), later: Vec::new(), last_tick: Instant::now(), counts: BTreeMap::new(), taping: cfg.diagnostics.needs_tapes(), taping_since: Instant::now(), lookback_s: cfg.diagnostics.wideband_lookback(|d| seconds(d).unwrap_or(0.0)), counted: None };
     let spawned = std::thread::Builder::new().name("iq-rules".into()).spawn(move || loop {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(f) => w.fact(&f),
@@ -672,14 +670,17 @@ mod tests {
     #[test]
     fn a_monitor_event_names_a_radio_by_number() {
         use trunk_app::stats::MonitorEvent;
-        let labels = ["RTL-SDR SN 200".to_string(), "RTL-SDR SN 91".to_string()];
+        use trunk_core::trunk::SourceId;
+        // (Sources 4 and 9, as the config numbers them: the id, not the place.)
+        let src = |id| trunk_app::config::Source { id: SourceId(id), ..Config::default().sources[0].clone() };
+        let sources = [src(4), src(9)];
         // (As the monitor has them: `type` monitorEvent, the event's `kind`.)
-        let f = monitor_fact(&MonitorEvent::SourceClipping { source: "RTL-SDR SN 91".into(), title: "Source 1".into(), pct: 2.5 }.to_json(1.0), &labels).unwrap();
+        let f = monitor_fact(&MonitorEvent::SourceClipping { source: SourceId(9), title: "Source 1".into(), pct: 2.5 }.to_json(1.0), &sources).unwrap();
         assert_eq!((f.on, &f.facts["source"]["index"], &f.facts["source"]["pct"]), ("source.clipping", &json!(1), &json!(2.5)));
-        let f = monitor_fact(&MonitorEvent::SourceQuiet { source: "RTL-SDR SN 91".into(), title: "Source 1".into(), peak_db: -32.0 }.to_json(1.0), &labels).unwrap();
+        let f = monitor_fact(&MonitorEvent::SourceQuiet { source: SourceId(9), title: "Source 1".into(), peak_db: -32.0 }.to_json(1.0), &sources).unwrap();
         assert_eq!((f.on, &f.facts["source"]["index"], &f.facts["source"]["peak_db"]), ("source.quiet", &json!(1), &json!(-32.0)));
         assert!(sample(f.on).is_some(), "a rule can be on it");
-        assert!(monitor_fact(&MonitorEvent::SourceClipping { source: "RTL-SDR SN 7".into(), title: "Source 3".into(), pct: 2.5 }.to_json(1.0), &labels).is_none(), "a source that isn't one of these is not source 0");
+        assert!(monitor_fact(&MonitorEvent::SourceClipping { source: SourceId(7), title: "Source 3".into(), pct: 2.5 }.to_json(1.0), &sources).is_none(), "a source that isn't one of these is not source 0");
         assert!(monitor_fact(&MonitorEvent::TgFirstSeen { system: "x".into(), talkgroup: 1, alpha_tag: String::new() }.to_json(1.0), &[]).is_none());
     }
 }

@@ -28,9 +28,18 @@ These work the same way on every type; each type's table below repeats them with
 named: Setup, the RF page, the survey, to-dos and the log. That way you can tell radios apart by what
 they are for (an antenna, a band) as well as by their position in the list. It only names the source: it
 changes nothing about how the source records, and changing it while recording takes effect at once, with
-no restart. A system kept on particular sources (`receiveOn`) names the radio by its label
-(`"RTL-SDR SN 200"`, shown beside the title on the RF page), so renaming a source never moves anything
-off it.
+no restart.
+
+### Id
+
+Every source has an `id` the recorder gives it when the config is first read or saved, and keeps: it
+stays the same when the source's serial, address or arguments are edited, or it moves in the list, and
+a removed source's is never given again (`nextSourceId` is kept above them all). It is what a system's
+or channel's `receiveOn` names the source by (`"receiveOn": [2]`), what the source's statistics series
+(`src/<id>/…`) and events are kept under, and what its saved AutoTune score is kept by. Leave the ids
+alone; to keep a system on a source in a file you edit by hand, look up its `id` here. A config that
+named its sources by label in `receiveOn` (`"RTL-SDR SN 200"`) is read as one that names them by id,
+and says so in the log.
 
 ### Center frequency and Auto
 

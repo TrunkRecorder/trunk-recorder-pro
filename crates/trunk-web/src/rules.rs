@@ -219,14 +219,21 @@ pub fn config_centers(json: &str) -> Vec<f64> {
     read(json).map_or_else(|_| Vec::new(), |c| c.resolved_centers())
 }
 
-/// Each source's label and title: JSON `[{ label, title }]`. The label
-/// ([`trunk_app::config::Source::label`], "RTL-SDR SN 200") is the radio: what
-/// a system's or channel's `receiveOn` names it by, and its status by. The
+/// Each source's label and title: JSON `[{ label, title }]`, for showing. The label
+/// ([`trunk_app::config::Source::label`], "RTL-SDR SN 200") is the radio it opens; the
 /// title ([`trunk_app::config::Source::title`], "Source 2 (Whip)") is what it's called.
+/// (A source is told from another by its id, which `receiveOn` and its status name it by.)
 #[wasm_bindgen(js_name = configSources)]
 pub fn config_sources(json: &str) -> String {
     let named = |c: Config| c.sources.iter().enumerate().map(|(i, s)| serde_json::json!({ "label": s.label(), "title": s.title(i) })).collect::<Vec<_>>();
     read(json).map_or_else(|_| "[]".into(), |c| serde_json::json!(named(c)).to_string())
+}
+
+/// The id a source added to config `json` now is given ([`Config::free_source_id`]).
+#[wasm_bindgen(js_name = configFreeSourceId)]
+pub fn config_free_source_id(json: &str) -> u32 {
+    // (As it is: reading it would number the sources a page has added and not numbered yet.)
+    serde_json::from_str::<Config>(json).unwrap_or_default().free_source_id().0
 }
 
 /// The radios found, as source `i` (-1: a new one, or one to scan with) may be set to them

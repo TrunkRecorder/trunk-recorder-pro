@@ -705,7 +705,7 @@ pub struct Session {
     last_plugin_totals_ms: f64,
     /// The codes conventional frequencies carried ([`crate::heard`]).
     heard: HeardCodes,
-    /// AutoTune scores by source label, as loaded and as last given to save.
+    /// AutoTune scores by source id, as loaded and as last given to save.
     tune: serde_json::Map<String, Value>,
     tune_saved: String,
     /// When what's kept between runs is next due ([`Session::due`]).
@@ -1195,7 +1195,7 @@ impl Session {
         self.tune = serde_json::from_str(json).unwrap_or_default();
         self.tune_saved = serde_json::to_string_pretty(&self.tune).unwrap_or_default();
         for (i, c) in self.cfg.sources.iter().enumerate() {
-            let v = self.tune.get(&c.label());
+            let v = self.tune.get(&c.id.to_string());
             let (e, at) = (v.and_then(|v| v["errorPpm"].as_f64()), v.and_then(|v| v["atPpm"].as_f64()));
             if let (true, Some(e), Some(at)) = (c.auto_tune, e, at) {
                 self.engine.seed_tune(i, e + (c.ppm - at));
@@ -1204,13 +1204,13 @@ impl Session {
     }
 
     /// Each source's AutoTune score, to keep for the next run, as JSON
-    /// `{label: {errorPpm, atPpm}}` (`atPpm`: the ppm set then), when it
+    /// `{id: {errorPpm, atPpm}}` (`atPpm`: the ppm set then), when it
     /// changed since the last call. Sources not measured keep what was loaded.
     fn tune_unsaved(&mut self) -> Option<String> {
         let st = self.engine.status();
         for (c, t) in self.cfg.sources.iter().zip(&st.sources) {
             if let Some(e) = t.error_ppm {
-                self.tune.insert(c.label(), json!({ "errorPpm": (e * 100.0).round() / 100.0, "atPpm": c.ppm }));
+                self.tune.insert(c.id.to_string(), json!({ "errorPpm": (e * 100.0).round() / 100.0, "atPpm": c.ppm }));
             }
         }
         let text = serde_json::to_string_pretty(&self.tune).unwrap_or_default();
@@ -1618,7 +1618,7 @@ impl Session {
                 Some(ChannelScope { key: metrics::channel_key(&short_name, c.freq_hz as f64), index: c.system, system_id: self.system_id(c.system).0, short_name, freq_hz: c.freq_hz, mode: mode.as_str().to_string(), names: c.names, access: c.access, source: c.source })
             })
             .collect();
-        let sources = self.cfg.sources.iter().enumerate().map(|(i, s)| SourceScope { key: format!("src/{}", metrics::key_part(&s.label())), index: i, name: s.label(), driver: s.kind_name().to_string(), auto_tune: s.auto_tune }).collect();
+        let sources = self.cfg.sources.iter().enumerate().map(|(i, s)| SourceScope { key: metrics::source_key(s.id), index: i, name: s.label(), driver: s.kind_name().to_string(), auto_tune: s.auto_tune }).collect();
         // The recorder's clock less the systems': the latest any site said.
         let system_offset_ms = self.radio_clocks().into_iter().filter(|c| c.valid).max_by(|a, b| a.at_s.total_cmp(&b.at_s)).map(|c| -c.offset_ms);
         let clock = (self.clock_sync.is_some() || system_offset_ms.is_some()).then(|| ClockState { sync: self.clock_sync.clone(), system_offset_ms });
@@ -1982,7 +1982,7 @@ impl Session {
                 let tune = st.sources.get(i).copied().unwrap_or_default();
                 // An error long past isn't news (its count stays).
                 let recent = ss.last_error.as_ref().filter(|_| ss.last_error_s == 0.0 || self.meas.now() - ss.last_error_s < ERROR_SHOWN_S);
-                json!({ "index": i, "label": label, "centerHz": sc.center_hz, "rateHz": sc.rate_hz, "rateMeasured": ss.rate_measured, "gainSet": ss.gain_set,
+                json!({ "index": i, "id": s.id, "label": label, "centerHz": sc.center_hz, "rateHz": sc.rate_hz, "rateMeasured": ss.rate_measured, "gainSet": ss.gain_set,
                         // The radio it opened: which, when it names none (the first found).
                         "opened": ss.opened,
                         "dropped": ss.dropped,

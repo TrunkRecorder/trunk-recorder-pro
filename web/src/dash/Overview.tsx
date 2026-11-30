@@ -220,7 +220,7 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
 
 export function eventText(e: MonitorEvent): string {
   // A source by what it was called then ("Source 2 (roof)"), its radio on hover (eventTip).
-  const source = () => e.title ?? e.source;
+  const source = () => e.title ?? `Source ${e.source}`;
   switch (e.kind) {
     case "tgFirstSeen":
       return `${e.system}: new talkgroup ${e.alphaTag || e.talkgroup}`;
@@ -273,6 +273,8 @@ export function eventText(e: MonitorEvent): string {
 
 /** The longer why behind an event, if any: its row's tooltip. */
 function eventTip(e: MonitorEvent): string | undefined {
+  // A source event's radio, as it's called now (its label), else what it was called then.
+  const radio = () => snapshot().sources.find((x) => x.id === e.source)?.label ?? e.title;
   switch (e.kind) {
     case "spoolRemoved":
       return spoolRemovedFix(e.spool);
@@ -283,12 +285,12 @@ function eventTip(e: MonitorEvent): string | undefined {
     case "clockStep":
       return (e.byMs ?? 0) > 0 ? "Its time service set it, or the computer slept" : undefined;
     case "sourceClipping":
-      return `${e.source}: samples at full scale${gainFix(snapshot(), "high", " on its RF card")}`;
+      return `${radio()}: samples at full scale${gainFix(snapshot(), "high", " on its RF card")}`;
     case "sourceQuiet":
-      return `${e.source}: samples a few ADC steps tall for a minute${gainFix(snapshot(), "low", " on its RF card")}`;
+      return `${radio()}: samples a few ADC steps tall for a minute${gainFix(snapshot(), "low", " on its RF card")}`;
     case "sourceDrops":
     case "sourceRecovered":
-      return e.source;
+      return radio();
     default:
       return undefined;
   }

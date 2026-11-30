@@ -1564,7 +1564,7 @@ by it. There is no limit on conventional systems.
 **Edits while recording.** The recorder keeps the config a run started with (`Ctx.run`; the
 browser build's worker keeps its own), and what its radios have taken since. An edit is held
 against it, not against the edit before: `Ctx::live_sources` finds each source's radio in the run
-by its label (`Config::same_radio`), wherever Setup has moved it, sets a gain the radio takes live
+by its id (`Config::source_at`), wherever Setup has moved it, sets a gain the radio takes live
 (`live_gain`), and the run then has it. `Config::needs_restart` compares what a run reads only
 when it starts — the sources as their radios take them (without a `name`), the systems and
 conventional systems without what applies live (plugins and delays, sharing and its link, FCC
@@ -1619,8 +1619,8 @@ channels. Each centre is then centred on what it reaches and stepped to either s
 12.5 kHz steps until no channel is within 25 kHz of DC (`off_dc`).
 
 **Which source receives a frequency.** A system or a conventional channel may be kept on
-particular sources (`receiveOn`, by `Source::label`: the radio, not its place in the list;
-`Config::pins` turns it into the engine's `Pins` by position, none when the radio named is gone,
+particular sources (`receiveOn`, by `Source::id`: the source, not its place in the list or what it opens;
+`Config::pins` turns it into the engine's `Pins` by position, none when the source named is gone,
 which `problem` reports). `Pins::first` is the one choice: the first source allowed that reaches
 the frequency. The engine opens channels by it (`Radio::source_for`, `Conventional::new`), and
 the app asks the same of the centres Start places (`place::receiver`): placement's targets are
@@ -1897,7 +1897,7 @@ WebAssembly, in both builds (the desktop app's page too). `crates/trunk-web/src/
 exports, over trunk-app's `config.rs`: `configNormalize` (a config as the recorder reads it,
 an older one upgraded, with its `notes`), `configTalkgroups` (the talkgroup files an older
 config held), `configProblem` (`Config::problem`), `configNameProblem`, `configCenters`
-(`resolved_centers`), `configReceivers` (`Config::receivers`), `configSources` (each source's label and `Source::title`),
+(`resolved_centers`), `configReceivers` (`Config::receivers`), `configSources` (each source's label and `Source::title`, for showing), `configFreeSourceId` (the id a source added now is given),
 `placeSources` (`place_sources`), `usableHalfWidth`, `channelsParse` /
 `channelsWrite` (the channel CSV) and `bandplanProblem`. `web/src/rules.ts` loads them before
 the page renders (`loadRules`) and keeps each answer for the store's config until it is replaced

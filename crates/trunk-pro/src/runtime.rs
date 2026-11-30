@@ -6,7 +6,7 @@
 use crate::kept;
 use trunk_app::config::{edit_names, NameLists, SystemNames};
 use trunk_app::protocol::TalkgroupEdit;
-use trunk_core::trunk::{edit_rows, edit_unit_names, replace_rows, NameRow, NotSaved, Origin, SystemId, TalkgroupRow, UnitNameRow};
+use trunk_core::trunk::{edit_rows, edit_unit_names, replace_rows, NameRow, NotSaved, Origin, SourceId, SystemId, TalkgroupRow, UnitNameRow};
 use trunk_app::saving::Kind;
 use std::collections::VecDeque;
 use std::fs;
@@ -500,14 +500,15 @@ pub fn live_gain(old: &Source, new: &Source) -> Option<Gain> {
 impl Ctx {
     /// Setup's sources went from `old` to `now` while recording: each this
     /// edit changed, by its place in `now`, with the gain its radio took at
-    /// once or None when the change waits for the next Start. A radio is
-    /// matched to the run's by its label ([`Config::same_radio`]), wherever
+    /// once or None when the change waits for the next Start. A source is
+    /// matched to the run's by its id ([`Config::source_at`]), wherever
     /// either list has it, and is held against what it runs with: a gain it
     /// can take live ([`live_gain`]) is set, and the run then has it.
     pub fn live_sources(&self, old: &Config, now: &Config) -> Vec<(usize, Option<Gain>)> {
         // (No radio changed: nothing to take, and no lock taken. The engine thread edits the config
         // too, a call sign heard, and Stop waits for it with the lifecycle held.)
-        if (0..now.sources.len()).all(|i| now.same_radio(i, &old.sources).is_some_and(|j| old.sources[j].radio() == now.sources[i].radio())) {
+        let unchanged = |s: &Source| old.source_at(s.id).is_some_and(|j| old.sources[j].radio() == s.radio());
+        if now.sources.iter().all(unchanged) {
             return vec![];
         }
         let l = self.lifecycle.lock().unwrap();
@@ -516,10 +517,10 @@ impl Ctx {
         let Some(run) = run.as_mut() else { return vec![] };
         let mut out = Vec::new();
         for (i, s) in now.sources.iter().enumerate() {
-            if now.same_radio(i, &old.sources).is_some_and(|j| old.sources[j].radio() == s.radio()) {
+            if unchanged(s) {
                 continue;
             }
-            let Some(k) = now.same_radio(i, &run.sources) else {
+            let Some(k) = run.source_at(s.id) else {
                 out.push((i, None));
                 continue;
             };
@@ -552,20 +553,21 @@ impl Ctx {
         Ok(gain)
     }
 
-    /// Release the run's source `k` (`on`) or resume it, while recording: a radio closed so it can
+    /// Release the run's source numbered `id` (`on`) or resume it, while recording: a radio closed so it can
     /// be swapped or looked at while the others record on, then opened again as it was
     /// ([`Control::hold`]). Not saved: Stop, or the next Start, takes it back.
-    pub fn release_radio(&self, k: usize, on: bool) -> Result<(), String> {
+    pub fn release_radio(&self, id: SourceId, on: bool) -> Result<(), String> {
         let l = self.lifecycle.lock().unwrap();
         let Some(r) = l.recording.as_ref().filter(|r| !r.finished()) else { return Err("not recording".into()) };
         let run = self.run.lock().unwrap();
-        let src = run.as_ref().and_then(|c| c.sources.get(k)).ok_or("the radio isn't recording")?;
+        let k = run.as_ref().and_then(|c| c.source_at(id)).ok_or("the radio isn't recording")?;
+        let src = &run.as_ref().ok_or("the radio isn't recording")?.sources[k];
         if matches!(src.kind, SourceKind::File { .. } | SourceKind::Stream { .. }) {
             return Err(format!("{}: only a radio can be released", src.title(k)));
         }
         r.controls.get(k).ok_or("the radio isn't recording")?.hold(on);
         if on {
-            self.tune.released(&src.label());
+            self.tune.released(src.id);
         }
         Ok(())
     }
@@ -1834,7 +1836,7 @@ mod live_tests {
     /// What waits for the next Start says so, edit after edit.
     #[test]
     fn live_edits_go_to_the_radio_they_name() {
-        let rtl = |serial: &str, gain: f64| src("rtlsdr", json!({ "serial": serial, "centerHz": 851000000, "rateHz": 2400000, "gainDb": gain }));
+        let rtl = |serial: &str, gain: f64| src("rtlsdr", json!({ "id": serial.parse::<u32>().unwrap(), "serial": serial, "centerHz": 851000000, "rateHz": 2400000, "gainDb": gain }));
         let run = Config { sources: vec![rtl("1", 30.0), rtl("2", 30.0)], ..Default::default() };
         let (ctx, controls, dir) = recording(&run, "rtl");
         let needs = |c: &Config| {
@@ -1865,24 +1867,24 @@ mod live_tests {
     fn a_radio_is_released_and_resumed_while_recording() {
         let run = Config {
             sources: vec![
-                src("rtlsdr", json!({ "serial": "1", "centerHz": 851000000, "rateHz": 2400000 })),
-                src("file", json!({ "path": "x.cu8", "centerHz": 851000000, "rateHz": 2400000, "realtime": true })),
+                src("rtlsdr", json!({ "id": 1, "serial": "1", "centerHz": 851000000, "rateHz": 2400000 })),
+                src("file", json!({ "id": 2, "path": "x.cu8", "centerHz": 851000000, "rateHz": 2400000, "realtime": true })),
             ],
             ..Default::default()
         };
         let (ctx, controls, dir) = recording(&run, "release");
-        ctx.release_radio(0, true).unwrap();
+        ctx.release_radio(SourceId(1), true).unwrap();
         assert!(controls[0].held());
         // (A gain tuned on a released radio would be scored on nothing.)
-        let tune = crate::tune::start(&ctx, trunk_app::tune::TuneRequest { source: 0, ..Default::default() });
+        let tune = crate::tune::start(&ctx, trunk_app::tune::TuneRequest { source: SourceId(1), ..Default::default() });
         assert!(tune.unwrap_err().contains("released"));
-        ctx.release_radio(0, false).unwrap();
+        ctx.release_radio(SourceId(1), false).unwrap();
         assert!(!controls[0].held());
-        assert!(ctx.release_radio(1, true).unwrap_err().contains("only a radio"));
+        assert!(ctx.release_radio(SourceId(2), true).unwrap_err().contains("only a radio"));
         assert!(!controls[1].held());
-        assert!(ctx.release_radio(2, true).is_err(), "no such source");
+        assert!(ctx.release_radio(SourceId(3), true).is_err(), "no such source");
         ctx.lifecycle.lock().unwrap().recording = None;
-        assert_eq!(ctx.release_radio(0, true), Err("not recording".into()));
+        assert_eq!(ctx.release_radio(SourceId(1), true), Err("not recording".into()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1944,8 +1946,8 @@ mod live_tests {
 
     #[test]
     fn several_airspys_each_take_their_own_gain() {
-        let air = |serial: &str, lna: u8| src("airspy", json!({ "serial": serial, "centerHz": 852e6, "rateHz": 6e6, "gainMode": "manual", "lnaStep": lna, "ppm": 0 }));
-        let lin = |serial: &str, step: u8| src("airspy", json!({ "serial": serial, "centerHz": 852e6, "rateHz": 6e6, "gainMode": "linearity", "gainStep": step, "ppm": 0 }));
+        let air = |serial: &str, lna: u8| src("airspy", json!({ "id": serial.as_bytes()[0] - b'A' + 1, "serial": serial, "centerHz": 852e6, "rateHz": 6e6, "gainMode": "manual", "lnaStep": lna, "ppm": 0 }));
+        let lin = |serial: &str, step: u8| src("airspy", json!({ "id": serial.as_bytes()[0] - b'A' + 1, "serial": serial, "centerHz": 852e6, "rateHz": 6e6, "gainMode": "linearity", "gainStep": step, "ppm": 0 }));
         let cfg = |sources: Vec<Source>| Config { sources, ..Default::default() };
         let old = cfg(vec![air("A1", 10), air("B2", 10), air("C3", 10)]);
         let (ctx, controls, dir) = recording(&old, "airspy");

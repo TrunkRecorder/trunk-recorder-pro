@@ -16,10 +16,10 @@ void sameKinds;
 export const kindLabel = (type: System["type"] | undefined) => SYSTEM_KINDS[type ?? "p25"].label;
 import { readUnitNamesFile } from "./units.ts";
 import { fromNow } from "./origins.ts";
-import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, sourceLabels, sourceNames, sourceRates, usableHalfWidth, hzOf, type RadioPick } from "./rules.ts";
+import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSourceId, sourceNames, sourceRates, usableHalfWidth, hzOf, type RadioPick } from "./rules.ts";
 
 // The recorder's rules, as it applies them (rules.ts):
-export { receivers, sourceInputs, sourceLabels, sourceNames, bandplanProblem, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
+export { receivers, sourceInputs, sourceNames, bandplanProblem, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
 export type { Advice, AdviceScore, Heard, RadioPick, Unpickable } from "./rules.ts";
 
 /** A new RTL-SDR's gain, dB (higher overloads its front end near strong transmitters). */
@@ -714,20 +714,13 @@ export function systemWithChannel(c: Config, hz: number): System | undefined {
 /** Whether its calls and control channels correct its frequency error (Trunk Recorder's autoTune). */
 export const autoTuneOn = (x: Source | undefined): boolean => !!x && "autoTune" in x && !!x.autoTune;
 
-/**
- * Config source `i` as it's running: the running source on the same radio,
- * by its label (the nth of that label, for two "first found"), not the one at
- * its place, since Setup may have added, removed or moved sources since Start.
- */
-export function runningSource(running: SourceStatus[], c: Config, i: number): SourceStatus | undefined {
-  const labels = sourceLabels(c);
-  const nth = labels.slice(0, i).filter((x) => x === labels[i]).length;
-  return running.filter((x) => x.label === labels[i])[nth];
-}
+/** Where in the config the source numbered `id` is (Config::source_at), or -1: Setup may have added, removed or moved sources since Start, so a running source is found by its id, not its place. */
+export const sourceIndex = (c: Config, id: number): number => c.sources.findIndex((x) => x.id === id);
 
-/** Where in the config running source `st`'s radio is ([`runningSource`]'s other way), or -1 when it's gone. */
-export function configIndex(running: SourceStatus[], c: Config, st: SourceStatus): number {
-  return c.sources.findIndex((_, k) => runningSource(running, c, k) === st);
+/** Number source `s`, just added to `c.sources`, as the recorder numbers one (Config::free_source_id): its id is what a system's receiveOn names it by, and its status and series. */
+export function numberSource(c: Config, s: Source): void {
+  s.id = freeSourceId(c);
+  c.nextSourceId = s.id + 1;
 }
 
 /** Whether a source of `s`'s rate and guard tuned to `center` reaches `hz` (Source::reaches). */
@@ -1199,7 +1192,10 @@ export function importTrunkRecorderConfig(
   }
   const addedSources: number[] = [];
   if (!merge) {
-    if (imported.length) cfg.sources = imported;
+    if (imported.length) {
+      cfg.sources = imported;
+      imported.forEach((src) => numberSource(cfg, src));
+    }
     addedSources.push(...cfg.sources.keys());
   } else {
     for (const src of imported) {
@@ -1208,6 +1204,7 @@ export function importTrunkRecorderConfig(
       if (same && same.centerHz === src.centerHz && same.rateHz === src.rateHz) continue;
       if (same) notes.push(`${dev!.replace(":", " ")} is already one of your radios, centred elsewhere: one device can't be both — change or remove one.`);
       addedSources.push(cfg.sources.push(src) - 1);
+      numberSource(cfg, src);
     }
     if (imported.length > addedSources.length) notes.push(`${imported.length - addedSources.length} of its radios ${imported.length - addedSources.length === 1 ? "is" : "are"} already here.`);
   }

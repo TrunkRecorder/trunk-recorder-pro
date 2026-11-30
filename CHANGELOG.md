@@ -5,6 +5,19 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A source is its id, not its label.** A source's label ("RTL-SDR SN 200", what it opens) changed with its serial, an
+  address or SoapySDR's arguments, and two on "the first found" shared one; yet its statistics series, events, saved
+  AutoTune score, gain tuner and a system's `receiveOn` were all named by it, with a rule here to follow a relabelled
+  source and another there to find the nth of a label. Each source now has an `id` (`SourceId`, as a site has), given
+  when the config is read or saved, the same through every edit and move, never given again after the source is removed.
+  `receiveOn`, `src/<id>/…` series, source events (`source`), `status.sources[].id`, `tuneGain` and
+  `releaseRadio` / `resumeRadio` name a source by it; the label and title are only what it is shown as. A radio
+  matched to the run's, a capture's receive-on and the tuner's keep need no label rule. **A running install:** a config
+  that names sources by label in `receiveOn` is read as one that names them by id, and says so in the log; the
+  statistics history of each source starts afresh (its series are `src/<id>/…` now, not `src/<label>/…`), as does a saved
+  AutoTune score (kept by id); a client that sent `tuneGain` or `releaseRadio` with a place in the list sends the source's `id`
+  (the place `trunk-pro tune --source N` takes is still Setup's). SDK messages keep their wire format: a source's `key` in
+  `Totals.sources` is `src/<id>`.
 - **A config comes in one way, whoever changes it; one that can't be saved still runs, and is said not to be kept.**
   Startup, the browser's `setConfig` and the recorder's own edits (a plugin or interface added or removed, a call sign
   heard, a gain tuned, Undo, a channel file linked) each did some of the same work: numbering new systems above those

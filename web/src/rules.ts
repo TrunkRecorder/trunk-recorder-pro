@@ -169,11 +169,11 @@ export const startProblem = perConfig((j) => rules().configProblem(j) ?? null);
 /** Two systems sharing a short name, or one without, or two sites of a system one name (Config::name_problem), or null. */
 export const nameProblem = perConfig((j) => rules().configNameProblem(j) ?? null);
 
-/** Each source's label (Source::label, "RTL-SDR SN 200"): the radio — what a system's or channel's receiveOn names it by, and its status by. A name doesn't change it. */
-export const sourceLabels = (c: Config): string[] => sourceNames(c).map((x) => x.label);
-
-/** Each source's label (as sourceLabels) and title ("Source 2 (Whip)", Source::title: what every message and page calls it). */
+/** Each source's label (Source::label, "RTL-SDR SN 200": the radio it opens) and title ("Source 2 (Whip)", Source::title: what every message and page calls it), for showing. A source is told from another by its `id`, not these. */
 export const sourceNames = perConfig((j) => JSON.parse(rules().configSources(j)) as { label: string; title: string }[]);
+
+/** The id a source added to `c` now is given: above every one it has and its `nextSourceId` (Config::free_source_id), as the recorder numbers one. */
+export const freeSourceId = perConfig((j) => rules().configFreeSourceId(j));
 
 /** A source, by its place in the config and its title ("Source 2 (Whip)"). */
 export interface SourceRef {

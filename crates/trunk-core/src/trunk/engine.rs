@@ -176,6 +176,22 @@ impl std::fmt::Display for SiteId {
     }
 }
 
+/// A source's number in the config, as [`SiteId`] is a site's: the same
+/// across edits (a serial, an address, a move in the list) and runs, never
+/// given twice, so it alone says which source. What a source's series,
+/// events, saved tune and `receiveOn` are kept by; its label and title are
+/// only what it is called. 0: none given. Within a run the engine knows
+/// sources by their place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct SourceId(pub u32);
+
+impl std::fmt::Display for SourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// A system: what it decides about its calls, once for all of it, and where
 /// they come from — its sites, each a control channel to follow, or (none)
 /// the conventional channels that name it ([`ConvChannel::system`]). A call
@@ -2887,16 +2903,15 @@ impl Engine {
     }
 
     /// What the engine has measured, for the dashboard's history: per source
-    /// (named by `source_names`) its noise floor and frequency error; per
+    /// (its series key in `source_keys`: [`metrics::source_key`]) its noise floor and frequency error; per
     /// trunked system its control channel's decoding and demodulation, and
     /// its calls now. See [`crate::metrics`]. (The engine's lock and each
     /// source's are taken one at a time.)
-    pub fn report(&self, source_names: &[String], sink: &mut dyn Sink) {
+    pub fn report(&self, source_keys: &[String], sink: &mut dyn Sink) {
         for (i, r) in self.shared.rx.iter().enumerate() {
             let r = r.lock().unwrap();
             let s = &r.src;
-            let name = source_names.get(i).cloned().unwrap_or_else(|| i.to_string());
-            let mut k = Scoped::new(sink, format!("src/{}", metrics::key_part(&name)));
+            let mut k = Scoped::new(sink, source_keys.get(i).cloned().unwrap_or_else(|| format!("src/{i}")));
             let mut p = vec![0.0f64; PROFILE_SLICES];
             s.front.noise_profile(&mut p);
             if s.front.sample_position() > 0 {

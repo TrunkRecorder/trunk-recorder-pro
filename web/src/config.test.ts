@@ -2,7 +2,7 @@
 // systems set up apart that are one on the air. `npm test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { kindLabel, siteLockFields, systemType, activeSites, adjacentIdentity, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, onNetwork, detectRadios, pickable, foundRadio, deviceId, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
+import { kindLabel, siteLockFields, systemType, activeSites, adjacentIdentity, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, numberSource, onNetwork, detectRadios, pickable, foundRadio, deviceId, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
 import type { Config, FoundRadio, Radios, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
 
 test("normalizeSystem: an older config's system gets its site; a system with sites keeps them", () => {
@@ -276,4 +276,19 @@ test("found radios as a source picks them, every kind alike (Config::radio_picks
   // Source 1's picks: Source 2 opens the first RTL-SDR found, so it may take any.
   assert.equal(pickable(c, 0, devices, radios).of("rtlsdr")[0].first?.title, "Source 2");
   assert.deepEqual(pickable(c, 0, [d(0, "")], null).of("rtlsdr"), [{ first: { index: 1, title: "Source 2" } }], "a lone dongle with no serial is the first found, and fine");
+});
+
+test("a source added in Setup is numbered as the recorder numbers one; a removed one's number isn't given again; a running source is found by its id", () => {
+  const c = defaultConfig();
+  assert.deepEqual([c.sources[0].id, c.nextSourceId], [1, 2], "numbered as read");
+  const a = SOURCE_KINDS.rtlsdr.fresh();
+  c.sources.push(a);
+  numberSource(c, a);
+  assert.deepEqual([a.id, c.nextSourceId], [2, 3]);
+  c.sources.splice(1, 1);
+  const b = SOURCE_KINDS.rtlsdr.fresh();
+  c.sources.push(b);
+  numberSource(c, b);
+  assert.equal(b.id, 3, "past the removed 2");
+  assert.deepEqual([sourceIndex(c, 3), sourceIndex(c, 2), sourceIndex(c, 1)], [1, -1, 0]);
 });

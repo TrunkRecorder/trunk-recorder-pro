@@ -66,6 +66,12 @@ pub fn system_key(short_name: &str) -> String {
     format!("sys/{}", key_part(short_name))
 }
 
+/// Where source `id`'s series go: `src/<id>`, and its series under it (`src/<id>/dropped`…).
+/// Its id, not its label: the label changes with its serial, address or arguments.
+pub fn source_key(id: crate::trunk::SourceId) -> String {
+    format!("src/{id}")
+}
+
 /// Where conventional frequency `hz` of system `short_name` has its series:
 /// `sys/<short name>/ch/<Hz>`.
 pub fn channel_key(short_name: &str, hz: f64) -> String {

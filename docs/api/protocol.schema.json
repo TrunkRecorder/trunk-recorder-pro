@@ -1256,9 +1256,9 @@
         "receiveOn": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "number"
           },
-          "description": "The sources it may be received on, by label (\"RTL-SDR SN 200\", as a source's status names it: the radio, wherever it is in `sources`); absent: any that reaches it. Rows sharing a frequency share them."
+          "description": "The sources it may be received on, by their `id` (wherever they are in `sources`, whatever they are set to); absent: any that reaches it. Rows sharing a frequency share them."
         },
         "autoTune": {
           "type": "boolean",
@@ -1666,6 +1666,10 @@
         "nextSiteId": {
           "type": "number",
           "description": "The next site id the recorder gives, as `nextSystemId`."
+        },
+        "nextSourceId": {
+          "type": "number",
+          "description": "The next source id, as `nextSystemId`."
         },
         "recording": {
           "$ref": "#/definitions/Recording"
@@ -3756,7 +3760,8 @@
               ]
             },
             "source": {
-              "type": "number"
+              "type": "number",
+              "description": "The radio's `id`."
             },
             "radio": {
               "type": "string"
@@ -4635,8 +4640,8 @@
               ]
             },
             "source": {
-              "type": "string",
-              "description": "A source's series name (its label: the radio)."
+              "type": "number",
+              "description": "A source's number (its `id`; its series are `src/<id>/…`)."
             },
             "title": {
               "type": "string",
@@ -9202,6 +9207,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -9221,7 +9230,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -9264,6 +9273,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -9283,7 +9296,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -9320,6 +9333,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -9339,7 +9356,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "gainMode": {
               "$ref": "#/definitions/AirspyGainMode"
@@ -9394,6 +9411,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -9413,7 +9434,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "gainMode": {
               "$ref": "#/definitions/AirspyGainMode"
@@ -9473,6 +9494,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -9492,7 +9517,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -9530,6 +9555,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -9549,7 +9578,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -9587,6 +9616,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -9606,7 +9639,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -9639,6 +9672,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -9658,7 +9695,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -9706,6 +9743,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -9725,7 +9766,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -9754,6 +9795,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -9773,7 +9818,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -9800,8 +9845,13 @@
         "index": {
           "type": "number"
         },
+        "id": {
+          "type": "number",
+          "description": "Its number (`settings.id`): what its series (`src/<id>/…`), events and commands name it by, and how Setup's source is matched to it."
+        },
         "label": {
-          "type": "string"
+          "type": "string",
+          "description": "What it opens (\"RTL-SDR SN 200\"), for showing: it changes with its serial, address or arguments."
         },
         "centerHz": {
           "type": "number"
@@ -9931,6 +9981,7 @@
       },
       "required": [
         "index",
+        "id",
         "label",
         "centerHz",
         "rateHz",
@@ -10837,9 +10888,9 @@
         "receiveOn": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "number"
           },
-          "description": "The sources its channels may be received on, by label (\"RTL-SDR SN 200\", as a source's status names it: the radio, wherever it is in `sources`); absent: any that reaches them."
+          "description": "The sources its channels may be received on, by their `id` (wherever they are in `sources`, whatever they are set to); absent: any that reaches them."
         },
         "fcc": {
           "$ref": "#/definitions/FccLicenses",

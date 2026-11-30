@@ -27,16 +27,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use trunk_core::metrics::{key_part, system_key, Scoped, Sink};
+use trunk_core::metrics::{source_key, system_key, Scoped, Sink};
 use trunk_core::dsp::inband::signal::{Heard, Signal};
-use trunk_core::trunk::{CallId, Engine, Event, SystemId};
+use trunk_core::trunk::{CallId, Engine, Event, SourceId, SystemId};
 use trunk_recorder_plugin::{Topic, UnitEvent};
 
 use crate::config::Config;
 use crate::protocol::ToClient;
 use crate::session::Output;
 pub use aggregate::{Aggregator, Rollup};
-pub use events::{Monitor, MonitorEvent, Watcher};
+pub use events::{source_place, Monitor, MonitorEvent, Watcher};
 pub use history::{Bucket, Buckets, History, HourRow, Span};
 pub use meter::SampleMeter;
 pub use radio::{Names, Registry, TgInfo};
@@ -270,8 +270,9 @@ pub struct Stats {
     agg: Aggregator,
     /// (Each behind a lock: a source's feeder thread meters it.)
     meters: Vec<Arc<Mutex<SampleMeter>>>,
-    /// Each source's series name (its label).
-    names: Vec<String>,
+    /// Each source's number and its series' key ([`source_key`]).
+    ids: Vec<SourceId>,
+    keys: Vec<String>,
     /// What each source is called (Source::title), for its events.
     titles: Vec<String>,
     tally: Tally,
@@ -302,15 +303,17 @@ pub struct Stats {
 
 impl Stats {
     pub fn new(cfg: &Config, shared: Arc<Shared>, local_offset: crate::session::LocalOffset) -> Stats {
-        let names: Vec<String> = cfg.sources.iter().map(|s| key_part(&s.label())).collect();
+        let ids: Vec<SourceId> = cfg.sources.iter().map(|s| s.id).collect();
+        let keys: Vec<String> = ids.iter().map(|&id| source_key(id)).collect();
         let titles = cfg.sources.iter().enumerate().map(|(i, s)| s.title(i)).collect();
         Stats {
             agg: Aggregator::default(),
-            meters: names.iter().map(|_| Default::default()).collect(),
-            trouble: vec![[false; 3]; names.len()],
-            released: vec![false; names.len()],
-            voice: vec![(0, None); names.len()],
-            names,
+            meters: keys.iter().map(|_| Default::default()).collect(),
+            trouble: vec![[false; 3]; keys.len()],
+            released: vec![false; keys.len()],
+            voice: vec![(0, None); keys.len()],
+            ids,
+            keys,
             titles,
             tally: Tally::default(),
             day: Day::default(),
@@ -463,7 +466,7 @@ impl Stats {
             self.minute_calls.clear();
             out.push(Output::Rollup(r));
         }
-        engine.report(&self.names, &mut self.agg);
+        engine.report(&self.keys, &mut self.agg);
         let status = engine.status();
         for (i, m) in self.meters.iter().enumerate() {
             // A source that carried a call lately has gain enough for its calls, however small its samples (meter::VOICE_VOUCHES_S).
@@ -473,7 +476,7 @@ impl Stats {
                 (*n, *at) = (opened, Some(self.now));
             }
             let voiced = at.is_some_and(|t| self.now - t < meter::VOICE_VOUCHES_S);
-            m.lock().unwrap().report(&mut Scoped::new(&mut self.agg, format!("src/{}", self.names[i])), voiced);
+            m.lock().unwrap().report(&mut Scoped::new(&mut self.agg, self.keys[i].clone()), voiced);
         }
         self.count_air(engine, site_names);
         self.tally.report(&mut self.agg);
@@ -541,15 +544,15 @@ impl Stats {
                 _ => {}
             }
         }
-        for i in 0..self.names.len() {
-            let n = &self.names[i];
-            let drops = self.agg.get(&format!("src/{n}/dropped")).unwrap_or(0.0) as f64;
-            let clip = self.agg.get(&format!("src/{n}/clipPct")).unwrap_or(0.0) as f64;
+        for i in 0..self.keys.len() {
+            let k = &self.keys[i];
+            let drops = self.agg.get(&format!("{k}/dropped")).unwrap_or(0.0) as f64;
+            let clip = self.agg.get(&format!("{k}/clipPct")).unwrap_or(0.0) as f64;
             let quiet = self.meters[i].lock().unwrap().quiet();
             let [was_d, was_c, was_q] = self.trouble[i];
             let (d, c, q) = (drops > 0.0, clip > CLIP_PCT, quiet.is_some());
             self.trouble[i] = [d, c, q];
-            let (source, title) = (n.clone(), self.titles[i].clone());
+            let (source, title) = (self.ids[i], self.titles[i].clone());
             if d && !was_d {
                 self.emit(MonitorEvent::SourceDrops { source, title, per_s: drops }, out);
             } else if c && !was_c {
@@ -564,7 +567,7 @@ impl Stats {
 
     /// `rfDetail` / `decodeDetail` for the topics someone watches.
     fn details(&self, engine: &Engine, site_names: &dyn Fn(u16, Option<u16>) -> (String, String), decode_sites: DecodeSites, out: &mut Vec<Output>) {
-        let rf: Vec<usize> = (0..self.names.len()).filter(|i| self.topics.has(&format!("rf:{i}"))).collect();
+        let rf: Vec<usize> = (0..self.keys.len()).filter(|i| self.topics.has(&format!("rf:{i}"))).collect();
         let decode: Vec<&str> = self.topics.iter().filter_map(|t| t.strip_prefix("decode:")).collect();
         if rf.is_empty() && decode.is_empty() {
             return;
