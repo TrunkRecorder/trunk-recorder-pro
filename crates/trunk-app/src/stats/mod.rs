@@ -304,7 +304,6 @@ pub struct Stats {
     /// Unix seconds now (set each poll).
     now: f64,
     last_tick_ms: Option<f64>,
-    busy_mark: f64,
     /// Control channels decoding at the last tick, by site.
     locked: HashMap<SiteId, bool>,
     /// Per source: dropping, clipping, quiet at the last tick (its events' edges).
@@ -359,7 +358,6 @@ impl Stats {
             topics: Topics::default(),
             now: 0.0,
             last_tick_ms: None,
-            busy_mark: 0.0,
             locked: HashMap::new(),
             minute_calls: BTreeMap::new(),
             air: HashMap::new(),
@@ -513,17 +511,17 @@ impl Stats {
     /// Once a second of wall clock (`now_ms`, the session's clock): the
     /// `stats` message with the problems, a [`Rollup`] each new minute, the
     /// detail messages someone is watching, and the edge-triggered events.
-    /// `busy_ms`: the session's decoding time so far (the load). `site_names`:
+    /// `load`: the busiest decoding thread's share of the time, 0–1 (the
+    /// session's, as its status says it). `site_names`:
     /// a call's system's short name and (by its site's number) site name.
     /// `decode_sites`: a system's sites' and patches' detail (by short name).
     /// `sources`: what the session knows of each source ([`SourceFacts`], the
     /// meters' figures filled in here), asked only when it ticks.
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, now_ms: f64, busy_ms: f64, engine: &Engine, site_names: &dyn Fn(u16, Option<u16>) -> (String, String), decode_sites: DecodeSites, sources: &dyn Fn() -> Vec<SourceFacts>, out: &mut Vec<Output>) {
+    pub fn tick(&mut self, now_ms: f64, load: f64, engine: &Engine, site_names: &dyn Fn(u16, Option<u16>) -> (String, String), decode_sites: DecodeSites, sources: &dyn Fn() -> Vec<SourceFacts>, out: &mut Vec<Output>) {
         if self.last_tick_ms.is_some_and(|t| now_ms - t < TICK_MS) {
             return;
         }
-        let dt = self.last_tick_ms.map_or(0.0, |t| now_ms - t);
         self.last_tick_ms = Some(now_ms);
         if let Some(r) = self.agg.begin(self.now) {
             if self.shared.monitor.lock().unwrap().wants_frequent() {
@@ -556,10 +554,7 @@ impl Stats {
         }
         self.count_air(engine, site_names);
         self.tally.report(&mut self.agg);
-        if dt > 0.0 {
-            self.agg.gauge("eng/load", ((busy_ms - self.busy_mark) / dt).clamp(0.0, 64.0));
-        }
-        self.busy_mark = busy_ms;
+        self.agg.gauge("eng/load", load);
         self.roll_day();
         self.agg.gauge("day/calls", self.day.calls as f64);
         self.agg.gauge("day/airS", self.day.air_s);
