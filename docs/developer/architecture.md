@@ -1618,6 +1618,15 @@ everything reached, a spare radio goes alongside the others, on the side with mo
 channels. Each centre is then centred on what it reaches and stepped to either side in widening
 12.5 kHz steps until no channel is within 25 kHz of DC (`off_dc`).
 
+**What a source is.** A source is told from another by its `id` (`SourceId`, kept by `Config::next_source_id`
+as a site's is; its label and title only say what it is called), and what a kind of source is — its key and
+label, which field names its radio, its rates, the one steady rate, its server's port, whether it is a radio
+(has a gain, a crystal, a radio to release), built in or loaded, and what SoapySDR calls it — is one table,
+`SourceKind::info()` (`SourceInfo` in `trunk-app`'s config), written into `web/src/sourceKinds.gen.ts`
+(`TRP_WRITE=1 cargo test -p trunk-app the_webs_source_kinds_are_these`). The web adds only its copy (a
+new source, hints, how to install a library). Adding a kind starts with its `SourceInfo` entry and arm in
+`SourceKind::info`.
+
 **Which source receives a frequency.** A system or a conventional channel may be kept on
 particular sources (`receiveOn`, by `Source::id`: the source, not its place in the list or what it opens;
 `Config::pins` turns it into the engine's `Pins` by position, none when the source named is gone,
@@ -1636,7 +1645,7 @@ and the dashboard says it can probably be removed.
 **Advice** (`place::advise`, `Config::advice`; research/source-advice.md): better centres and rates
 than the sources have, by re-running `place_sources`. A source's `Choices` say whether its set centre
 may move (not a capture file's) and its rates (`rates::offered`: its radio's, else its kind's from
-`rates::of_kind`, the one list the web's `SOURCE_KINDS` reads too). Sources are released to auto
+`SourceInfo::rates`, the one list the web's `SOURCE_KINDS` reads too). Sources are released to auto
 (none, each alone, all) and each one's rates tried in turn; ways are compared by `Score` (needs met,
 weight reached, radios needed, past the dependable rate, total rate, changes), and only a strict
 improvement is advice. `Config::targets_with` weighs it by what's heard (the registry's calls per

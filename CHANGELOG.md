@@ -5,6 +5,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **What a kind of source is, is one table, `SourceKind::info()`, written into the page.** A radio kind's name, which
+  field names its radio, its sample rates, the one rate an RTL-SDR runs at dependably, its server's port, whether it
+  has a gain and a crystal (a radio) or is a capture file or a stream, whether it is built in or needs a library,
+  whether its ppm is whole and what SoapySDR calls it were each kept in the recorder (`kind_name`, `radio_id`'s numbers,
+  `rates::of_kind`, `steady_max`, the label's prefixes, a list of names to read a `type` in any case) and again in the
+  page (`SOURCE_KINDS`, the rate lists asked of the recorder, 2.4 MSPS and the two ports retyped in Setup). The recorder's
+  table (`SourceInfo`) is now the one, and `web/src/sourceKinds.gen.ts` is written from it as the system kinds' is; the
+  page keeps only its own copy (a new source, hints, how to install a library). A `type` of `"STREAM"` now reads in any
+  case as the others do (it was missing from the list). Nothing else a user sees changes.
 - **A source is its id, not its label.** A source's label ("RTL-SDR SN 200", what it opens) changed with its serial, an
   address or SoapySDR's arguments, and two on "the first found" shared one; yet its statistics series, events, saved
   AutoTune score, gain tuner and a system's `receiveOn` were all named by it, with a rule here to follow a relabelled

@@ -292,3 +292,13 @@ test("a source added in Setup is numbered as the recorder numbers one; a removed
   assert.equal(b.id, 3, "past the removed 2");
   assert.deepEqual([sourceIndex(c, 3), sourceIndex(c, 2), sourceIndex(c, 1)], [1, -1, 0]);
 });
+
+test("what a kind of source is comes from the recorder's table (SourceKind::info): its rates, ports, steady rate and what is a radio", () => {
+  assert.deepEqual(SOURCE_KINDS.rtlsdr.rates.slice(0, 2), [2_400_000, 2_048_000], "the usual first");
+  assert.deepEqual([SOURCE_KINDS.rtlsdr.steadyMax, SOURCE_KINDS.airspy.steadyMax], [2_400_000, undefined]);
+  assert.deepEqual([SOURCE_KINDS.rtlsdr.port, SOURCE_KINDS.spyserver.port, SOURCE_KINDS.usrp.port], [1234, 5555, undefined]);
+  assert.deepEqual((Object.keys(SOURCE_KINDS) as Source["type"][]).filter((k) => !SOURCE_KINDS[k].radio), ["file", "stream"]);
+  assert.deepEqual(DRIVER_KINDS, ["usrp", "airspy", "hydrasdr", "bladerf", "hackrf", "soapy"], "the kinds a driver opens");
+  assert.ok(DRIVER_KINDS.filter((k) => SOURCE_KINDS[k].library).every((k) => SOURCE_KINDS[k].driver), "a library says how to install it");
+  assert.equal(SOURCE_KINDS.stream.fresh().rateHz, SOURCE_KINDS.stream.rates[0], "a stream's rate is its audio's");
+});

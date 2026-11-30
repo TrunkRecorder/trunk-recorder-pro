@@ -562,7 +562,7 @@ impl Ctx {
         let run = self.run.lock().unwrap();
         let k = run.as_ref().and_then(|c| c.source_at(id)).ok_or("the radio isn't recording")?;
         let src = &run.as_ref().ok_or("the radio isn't recording")?.sources[k];
-        if matches!(src.kind, SourceKind::File { .. } | SourceKind::Stream { .. }) {
+        if !src.kind.info().radio {
             return Err(format!("{}: only a radio can be released", src.title(k)));
         }
         r.controls.get(k).ok_or("the radio isn't recording")?.hold(on);

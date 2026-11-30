@@ -289,7 +289,7 @@ fn found_rates(found: &str) -> Option<trunk_app::rates::Rates> {
 /// (`found`, its JSON), else its kind's, the usual first.
 #[wasm_bindgen(js_name = sourceRates)]
 pub fn source_rates(kind: &str, found: &str) -> Vec<u32> {
-    trunk_app::rates::offered(kind, found_rates(found).as_ref())
+    trunk_app::config::SourceInfo::of(kind).map_or_else(Vec::new, |k| trunk_app::rates::offered(k, found_rates(found).as_ref()))
 }
 
 /// The inputs a source of kind `kind` picks from, by number (a HydraSDR's); none for the others.

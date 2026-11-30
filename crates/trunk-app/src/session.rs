@@ -1618,7 +1618,7 @@ impl Session {
                 Some(ChannelScope { key: metrics::channel_key(&short_name, c.freq_hz as f64), index: c.system, system_id: self.system_id(c.system).0, short_name, freq_hz: c.freq_hz, mode: mode.as_str().to_string(), names: c.names, access: c.access, source: c.source })
             })
             .collect();
-        let sources = self.cfg.sources.iter().enumerate().map(|(i, s)| SourceScope { key: metrics::source_key(s.id), index: i, name: s.label(), driver: s.kind_name().to_string(), auto_tune: s.auto_tune }).collect();
+        let sources = self.cfg.sources.iter().enumerate().map(|(i, s)| SourceScope { key: metrics::source_key(s.id), index: i, name: s.label(), driver: s.kind.info().key.to_string(), auto_tune: s.auto_tune }).collect();
         // The recorder's clock less the systems': the latest any site said.
         let system_offset_ms = self.radio_clocks().into_iter().filter(|c| c.valid).max_by(|a, b| a.at_s.total_cmp(&b.at_s)).map(|c| -c.offset_ms);
         let clock = (self.clock_sync.is_some() || system_offset_ms.is_some()).then(|| ClockState { sync: self.clock_sync.clone(), system_offset_ms });

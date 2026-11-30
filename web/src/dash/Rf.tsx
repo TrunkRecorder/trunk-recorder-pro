@@ -68,7 +68,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
   const name = sourceName(s, src);
   const sn = openedSerial(src);
   // A radio (not a capture file or a stream) can be released while recording, to swap or look at it.
-  const releasable = src.settings.type !== "file" && src.settings.type !== "stream" && mayEdit() && can("releaseRadio") && running(s) && !src.ended;
+  const releasable = SOURCE_KINDS[src.settings.type].radio && mayEdit() && can("releaseRadio") && running(s) && !src.ended;
   return (
     <Card title={<span title={sourceHover(src)}>{name}</span>} level={h.level} why={h.why} onTitle={() => setView("rf", i)} actions={<>{sn && <span className="badge-kind" title={sn.first ? "Names no serial: the first free radio, this one" : "The serial it opened"}>SN {sn.serial}{sn.first ? " · first free" : ""}</span>}<span className="badge-kind">{audio ? `Audio · ${num(src.rateHz / 1e3, 0)} kHz` : `${mhz(src.centerHz, 3)} MHz · ${num(src.rateHz / 1e6, 2)} MS/s`}</span></>}>
       <div className={small ? "src-grid small" : "src-grid"}>

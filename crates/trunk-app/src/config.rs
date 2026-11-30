@@ -410,6 +410,255 @@ pub struct Placed {
     pub listed: usize,
 }
 
+/// What names the radio a source opens, in its settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Device {
+    /// `serial`.
+    Serial,
+    /// `args`: device arguments.
+    Args,
+    /// `address`: a server's.
+    Address,
+}
+
+impl Device {
+    /// The settings' key for it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Device::Serial => "serial",
+            Device::Args => "args",
+            Device::Address => "address",
+        }
+    }
+}
+
+/// What a kind of source is, beside its settings: one table ([`SourceKind::info`]), which the
+/// interface's `web/src/sourceKinds.gen.ts` is written from (the test `the_webs_source_kinds_are_these`
+/// keeps it so), and which the rest of the recorder asks (its sample rates, how radios are told apart,
+/// whether it has a gain, which port its server listens on).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceInfo {
+    /// Its `type` in the config ("rtlsdr").
+    pub key: &'static str,
+    /// As people write it ("RTL-SDR"): Setup's choice of kind, and what its radios are called.
+    pub label: &'static str,
+    /// What names its radio ("" = the first found); none: it opens no radio a driver lists (a capture
+    /// file, a stream).
+    pub device: Option<Device>,
+    /// Its radios' ids are hex, in any case: an Airspy's, a HydraSDR's, a bladeRF's, a HackRF's.
+    pub hex_id: bool,
+    /// A radio may be named by the start of its id (a bladeRF's serial).
+    pub id_prefix: bool,
+    /// The sample rates offered, the usual first. Any other can be typed when `free_rate`; the rest run
+    /// at these.
+    pub rates: &'static [u32],
+    pub free_rate: bool,
+    /// The highest rate it runs at dependably: an RTL-SDR past 2.4 MSPS loses blocks of samples without
+    /// saying so once a second dongle streams beside it (measured on Pi, Mac and x86 hosts alike), which
+    /// breaks decoding (on USB or behind `rtl_tcp`). Advice never goes past it. None: any it offers.
+    pub steady_max: Option<u32>,
+    /// A radio (a driver's, or a server's), not a capture file or a stream: it has a gain, a crystal
+    /// error and a radio to release.
+    pub radio: bool,
+    /// The port its server listens on unless it's given one: where a source can be a radio on the
+    /// network (`address`). An RTL-SDR's is `rtl_tcp`'s.
+    pub port: Option<u16>,
+    /// It is only ever a radio on the network (a SpyServer).
+    pub network: bool,
+    /// A driver of its own, built in: nothing to install (desktop app only).
+    pub native: bool,
+    /// The library it needs, loaded at run time (desktop app only).
+    pub library: bool,
+    /// The name SoapySDR lists it under, when this source drives it natively.
+    pub soapy_driver: Option<&'static str>,
+    /// Its AGC switches on or off while recording too (else only with AGC off is the gain live).
+    pub live_agc: bool,
+    /// It powers an LNA through the antenna cable when `bias_tee` is on.
+    pub bias_t: bool,
+    /// Its ppm is set in whole numbers (an RTL-SDR's driver takes no fractions).
+    pub whole_ppm: bool,
+    /// It gives audio, demodulated already (a stream): no band, gain or crystal; its rows have no frequency.
+    pub audio: bool,
+}
+
+impl SourceInfo {
+    /// The starting point of a kind that is a radio a driver lists, with the usual settings.
+    const RADIO: SourceInfo = SourceInfo {
+        key: "",
+        label: "",
+        device: Some(Device::Serial),
+        hex_id: false,
+        id_prefix: false,
+        rates: &[],
+        free_rate: false,
+        steady_max: None,
+        radio: true,
+        port: None,
+        network: false,
+        native: false,
+        library: false,
+        soapy_driver: None,
+        live_agc: false,
+        bias_t: false,
+        whole_ppm: false,
+        audio: false,
+    };
+
+    pub const RTLSDR: SourceInfo = SourceInfo {
+        key: "rtlsdr",
+        label: "RTL-SDR",
+        rates: &[2_400_000, 2_048_000, 2_560_000, 3_200_000, 1_920_000, 1_024_000],
+        steady_max: Some(2_400_000),
+        port: Some(RTL_TCP_PORT),
+        soapy_driver: Some("rtlsdr"),
+        live_agc: true,
+        bias_t: true,
+        whole_ppm: true,
+        ..Self::RADIO
+    };
+    pub const USRP: SourceInfo = SourceInfo {
+        key: "usrp",
+        label: "USRP",
+        device: Some(Device::Args),
+        rates: &[2_400_000, 4_000_000, 5_000_000, 6_400_000, 8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000],
+        free_rate: true,
+        library: true,
+        soapy_driver: Some("uhd"),
+        ..Self::RADIO
+    };
+    pub const AIRSPY: SourceInfo = SourceInfo {
+        key: "airspy",
+        label: "Airspy",
+        hex_id: true,
+        // R2: 10 / 2.5; Mini: 6 / 3 (and 10 with newer firmware).
+        rates: &[10_000_000, 6_000_000, 3_000_000, 2_500_000],
+        native: true,
+        soapy_driver: Some("airspy"),
+        live_agc: true,
+        bias_t: true,
+        ..Self::RADIO
+    };
+    pub const HYDRASDR: SourceInfo = SourceInfo {
+        key: "hydrasdr",
+        label: "HydraSDR",
+        hex_id: true,
+        // RFOne: its firmware's rates (the radio lists them).
+        rates: &[10_000_000, 5_000_000, 2_500_000],
+        native: true,
+        soapy_driver: Some("hydrasdr"),
+        live_agc: true,
+        bias_t: true,
+        ..Self::RADIO
+    };
+    pub const BLADERF: SourceInfo = SourceInfo {
+        key: "bladerf",
+        label: "bladeRF",
+        hex_id: true,
+        id_prefix: true,
+        // (Up to 61.44 can be typed; past ~40 MSPS needs USB 3 and a fast CPU.)
+        rates: &[2_400_000, 4_000_000, 5_000_000, 6_000_000, 8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000, 25_000_000, 30_720_000],
+        free_rate: true,
+        library: true,
+        soapy_driver: Some("bladerf"),
+        bias_t: true,
+        ..Self::RADIO
+    };
+    pub const HACKRF: SourceInfo = SourceInfo {
+        key: "hackrf",
+        label: "HackRF",
+        hex_id: true,
+        rates: &[8_000_000, 10_000_000, 4_000_000, 2_000_000, 16_000_000, 20_000_000],
+        free_rate: true,
+        native: true,
+        soapy_driver: Some("hackrf"),
+        // (It has no AGC: its gain, in stages, is always live.)
+        live_agc: true,
+        bias_t: true,
+        ..Self::RADIO
+    };
+    pub const SPYSERVER: SourceInfo = SourceInfo {
+        key: "spyserver",
+        label: "SpyServer",
+        device: Some(Device::Address),
+        // A SpyServer offers its receiver's top rate halved (an Airspy R2: 10 / 5 / 2.5 / 1.25; a Mini: 6 / 3 / 1.5;
+        // an RTL-SDR: 2.4 / 1.2); the server says, when it opens, and refuses what it doesn't offer.
+        rates: &[2_500_000, 3_000_000, 2_400_000, 5_000_000, 6_000_000, 10_000_000, 1_250_000, 1_200_000],
+        free_rate: true,
+        port: Some(SPYSERVER_PORT),
+        network: true,
+        ..Self::RADIO
+    };
+    pub const SOAPY: SourceInfo = SourceInfo {
+        key: "soapy",
+        label: "SoapySDR",
+        device: Some(Device::Args),
+        rates: &[2_000_000, 2_400_000, 2_500_000, 3_000_000, 6_000_000, 8_000_000, 10_000_000],
+        free_rate: true,
+        library: true,
+        ..Self::RADIO
+    };
+    pub const FILE: SourceInfo = SourceInfo {
+        key: "file",
+        label: "Capture file",
+        device: None,
+        rates: &[2_400_000, 2_048_000, 2_560_000, 3_200_000, 1_920_000, 1_024_000, 8_000_000, 10_000_000],
+        radio: false,
+        ..Self::RADIO
+    };
+    pub const STREAM: SourceInfo = SourceInfo {
+        key: "stream",
+        label: "Internet stream",
+        device: None,
+        rates: &[8000],
+        radio: false,
+        audio: true,
+        ..Self::RADIO
+    };
+
+    /// Every kind, in the order Setup offers them.
+    pub const ALL: [&'static SourceInfo; 10] = [&Self::RTLSDR, &Self::USRP, &Self::AIRSPY, &Self::HYDRASDR, &Self::BLADERF, &Self::HACKRF, &Self::SPYSERVER, &Self::SOAPY, &Self::FILE, &Self::STREAM];
+
+    /// The kind whose `type` is `key`, in any case ("RTLSDR" is "rtlsdr").
+    pub fn of(key: &str) -> Option<&'static SourceInfo> {
+        Self::ALL.into_iter().find(|i| i.key.eq_ignore_ascii_case(key.trim()))
+    }
+
+    /// Whether a source's radios are told apart by what a driver lists (its serial, or device arguments).
+    fn listed(&self) -> bool {
+        matches!(self.device, Some(Device::Serial | Device::Args))
+    }
+
+    /// The radio named `id` ("" = the first found) of this kind, as radios are compared ([`Source::radio_id`]).
+    fn radio_id(&self, id: &str) -> Option<RadioId> {
+        let id = id.trim();
+        self.listed().then(|| ((self.key, false), if self.hex_id { id.to_lowercase() } else { id.to_string() }))
+    }
+}
+
+/// Which radios are the same family: a kind a driver opens, or (the `bool`) the same kind behind a server.
+type Family = (&'static str, bool);
+
+/// A radio, as radios are compared: its family and the id that names it ("" = the first found).
+type RadioId = (Family, String);
+
+impl SourceKind {
+    /// What this kind of source is: see [`SourceInfo`].
+    pub fn info(&self) -> &'static SourceInfo {
+        match self {
+            SourceKind::Rtlsdr { .. } => &SourceInfo::RTLSDR,
+            SourceKind::Usrp { .. } => &SourceInfo::USRP,
+            SourceKind::Airspy { .. } => &SourceInfo::AIRSPY,
+            SourceKind::Hydrasdr { .. } => &SourceInfo::HYDRASDR,
+            SourceKind::Bladerf { .. } => &SourceInfo::BLADERF,
+            SourceKind::Hackrf { .. } => &SourceInfo::HACKRF,
+            SourceKind::Spyserver { .. } => &SourceInfo::SPYSERVER,
+            SourceKind::Soapy { .. } => &SourceInfo::SOAPY,
+            SourceKind::File { .. } => &SourceInfo::FILE,
+            SourceKind::Stream { .. } => &SourceInfo::STREAM,
+        }
+    }
+}
+
 impl Source {
     /// How far from its centre a channel may be, Hz.
     pub fn usable_half_width(&self) -> f64 {
@@ -436,7 +685,7 @@ impl Source {
     }
     /// `ppm` as it can be set on it: an RTL-SDR (on USB or `rtl_tcp`) takes whole ppm, the others hundredths.
     pub fn settable_ppm(&self, ppm: f64) -> f64 {
-        if matches!(self.kind, SourceKind::Rtlsdr { .. }) {
+        if self.kind.info().whole_ppm {
             ppm.round()
         } else {
             (ppm * 100.0).round() / 100.0
@@ -450,24 +699,9 @@ impl Source {
         }
         Placing { rate_hz: self.rate_hz, guard_hz: self.guard_hz, fixed_hz: (self.center_hz > 0.0).then_some(self.center_hz), band: None }
     }
-    /// Its `type` ("rtlsdr", "airspy", …), as the config names it.
-    pub fn kind_name(&self) -> &'static str {
-        match self.kind {
-            SourceKind::Rtlsdr { .. } => "rtlsdr",
-            SourceKind::Usrp { .. } => "usrp",
-            SourceKind::Airspy { .. } => "airspy",
-            SourceKind::Hydrasdr { .. } => "hydrasdr",
-            SourceKind::Bladerf { .. } => "bladerf",
-            SourceKind::Hackrf { .. } => "hackrf",
-            SourceKind::Spyserver { .. } => "spyserver",
-            SourceKind::Soapy { .. } => "soapy",
-            SourceKind::File { .. } => "file",
-            SourceKind::Stream { .. } => "stream",
-        }
-    }
     /// It gives audio, demodulated already (a stream), not a radio's IQ ([`SourceConfig::audio`]).
     pub fn audio(&self) -> bool {
-        matches!(self.kind, SourceKind::Stream { .. })
+        self.kind.info().audio
     }
     /// Its sample rate, Hz: a stream's is its audio's, decoded to the rate every channel's audio is.
     pub fn rate(&self) -> f64 {
@@ -481,34 +715,32 @@ impl Source {
     /// in, and the rates it may run at (`found`: what its radio said). A
     /// capture file's are the recording's: neither.
     pub fn choices(&self, found: Option<&crate::rates::Rates>) -> Choices {
-        if matches!(self.kind, SourceKind::File { .. } | SourceKind::Stream { .. }) {
+        let info = self.kind.info();
+        if !info.radio {
             return Choices::default();
         }
-        let kind = self.kind_name();
-        Choices { movable: true, rates: crate::rates::offered(kind, found), steady_max: crate::rates::steady_max(kind) }
+        Choices { movable: true, rates: crate::rates::offered(info, found), steady_max: info.steady_max }
     }
     /// Its server, `host:port`, when it's a radio on the network: an RTL-SDR behind `rtl_tcp` (a port
     /// left off is 1234), a SpyServer (5555). The one answer to whether a source is one, and where.
     pub fn server(&self) -> Option<String> {
-        let (address, port) = match &self.kind {
-            SourceKind::Rtlsdr { address, .. } => (address, RTL_TCP_PORT),
-            SourceKind::Spyserver { address, .. } => (address, SPYSERVER_PORT),
-            _ => return None,
-        };
+        let (SourceKind::Rtlsdr { address, .. } | SourceKind::Spyserver { address, .. }) = &self.kind else { return None };
+        let port = self.kind.info().port?;
         (!address.trim().is_empty()).then(|| endpoint(address, port))
     }
 
     /// The radio it opens, as radios are compared: its family (kinds one driver opens alike
     /// share one) and what names it there ("" = the first found). None: a capture file.
-    fn radio_id(&self) -> Option<(u8, String)> {
+    fn radio_id(&self) -> Option<RadioId> {
+        let info = self.kind.info();
         // (A radio on the network by its server: one `rtl_tcp` serves one client at a time; a SpyServer's
         // second client can't move its receiver.)
         if let Some(server) = self.server() {
-            return Some((if matches!(self.kind, SourceKind::Spyserver { .. }) { 7 } else { 6 }, server.to_lowercase()));
+            return Some(((info.key, true), server.to_lowercase()));
         }
         match &self.kind {
             SourceKind::Rtlsdr { serial: id, .. } | SourceKind::Usrp { args: id, .. } | SourceKind::Airspy { serial: id, .. } | SourceKind::Hydrasdr { serial: id, .. } | SourceKind::Bladerf { serial: id, .. } | SourceKind::Soapy { args: id, .. } | SourceKind::Hackrf { serial: id, .. } => {
-                radio_id(self.kind_name(), id)
+                info.radio_id(id)
             }
             SourceKind::Spyserver { .. } | SourceKind::File { .. } | SourceKind::Stream { .. } => None,
         }
@@ -526,23 +758,21 @@ impl Source {
 
     /// For the interface: "RTL-SDR SN 200", "USRP serial=…", "file x.cu8".
     pub fn label(&self) -> String {
+        let info = self.kind.info();
         if let Some(server) = self.server() {
-            return format!("{} {server}", if matches!(self.kind, SourceKind::Spyserver { .. }) { "SpyServer" } else { "rtl_tcp" });
+            return format!("{} {server}", if info.network { info.label } else { "rtl_tcp" });
         }
+        let first_or_sn = |serial: &str| format!("{} {}", info.label, if serial.is_empty() { "(first)".into() } else { format!("SN {serial}") });
         match &self.kind {
-            SourceKind::Rtlsdr { serial, .. } => format!("RTL-SDR {}", if serial.is_empty() { "(first)".into() } else { format!("SN {serial}") }),
+            SourceKind::Rtlsdr { serial, .. } | SourceKind::Airspy { serial, .. } | SourceKind::Hydrasdr { serial, .. } | SourceKind::Bladerf { serial, .. } | SourceKind::Hackrf { serial, .. } => first_or_sn(serial),
             SourceKind::Usrp { args, .. } => {
                 // Which device, not how it's driven: buffer sizes and the like
                 // would rename it (and start its stats history afresh).
                 let which: Vec<&str> = args.split(',').map(str::trim).filter(|kv| ["serial=", "addr=", "type=", "product=", "name="].iter().any(|k| kv.starts_with(k))).collect();
-                format!("USRP {}", if which.is_empty() { "(first)".to_string() } else { which.join(",") })
+                format!("{} {}", info.label, if which.is_empty() { "(first)".to_string() } else { which.join(",") })
             }
-            SourceKind::Airspy { serial, .. } => format!("Airspy {}", if serial.is_empty() { "(first)".into() } else { format!("SN {serial}") }),
-            SourceKind::Hydrasdr { serial, .. } => format!("HydraSDR {}", if serial.is_empty() { "(first)".into() } else { format!("SN {serial}") }),
-            SourceKind::Bladerf { serial, .. } => format!("bladeRF {}", if serial.is_empty() { "(first)".into() } else { format!("SN {serial}") }),
-            SourceKind::Hackrf { serial, .. } => format!("HackRF {}", if serial.is_empty() { "(first)".into() } else { format!("SN {serial}") }),
-            SourceKind::Spyserver { .. } => "SpyServer (no address)".into(),
-            SourceKind::Soapy { args, .. } => format!("SoapySDR {}", if args.is_empty() { "(first)" } else { args }),
+            SourceKind::Spyserver { .. } => format!("{} (no address)", info.label),
+            SourceKind::Soapy { args, .. } => format!("{} {}", info.label, if args.is_empty() { "(first)" } else { args }),
             SourceKind::File { path, .. } => format!("file {}", path.rsplit(['/', '\\']).next().unwrap_or(path)),
             SourceKind::Stream { url } => format!("stream {}", stream_address(url)),
         }
@@ -830,26 +1060,9 @@ fn engine_signals(defs: &[SignalDef]) -> Vec<trunk_core::dsp::inband::signal::Si
     defs.iter().filter_map(SignalDef::engine).collect()
 }
 
-/// A radio of kind `kind` named `id` (a serial, or device arguments; "" = the first found), as
-/// radios are compared: its family and the id as its driver matches it (hex serials in any case;
-/// an Airspy source never opens a HydraSDR, nor the other way: each is a family of its own). None: not a radio a driver finds.
-fn radio_id(kind: &str, id: &str) -> Option<(u8, String)> {
-    let id = id.trim();
-    Some(match kind {
-        "rtlsdr" => (0, id.to_string()),
-        "usrp" => (1, id.to_string()),
-        "airspy" => (2, id.to_lowercase()),
-        "hydrasdr" => (8, id.to_lowercase()),
-        "bladerf" => (3, id.to_lowercase()),
-        "soapy" => (4, id.to_string()),
-        "hackrf" => (5, id.to_lowercase()),
-        _ => return None,
-    })
-}
-
 /// Whether two ids of family `k` name one radio: the same, or (a bladeRF's) one the start of the other.
-fn names_one(k: u8, a: &str, b: &str) -> bool {
-    a == b || (k == 3 && !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a)))
+fn names_one(k: Family, a: &str, b: &str) -> bool {
+    a == b || (SourceInfo::of(k.0).is_some_and(|i| i.id_prefix) && !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a)))
 }
 
 /// A radio a driver found (an RTL-SDR on USB, an Airspy, a SoapySDR device…): its kind and what
@@ -2969,13 +3182,11 @@ fn expand_home(path: &mut String) {
 
 /// A source's `type` names its kind (the tag of [`Source`]), read in any case
 /// as the other closed choices are (`"RTLSDR"` is `"rtlsdr"`).
-const SOURCE_TYPES: [&str; 9] = ["rtlsdr", "usrp", "airspy", "hydrasdr", "bladerf", "hackrf", "spyserver", "soapy", "file"];
-
 fn source_types(v: &mut serde_json::Value) {
     for s in v.get_mut("sources").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
         let Some(t) = s.get_mut("type") else { continue };
-        if let Some(name) = t.as_str().and_then(|t| SOURCE_TYPES.into_iter().find(|n| n.eq_ignore_ascii_case(t.trim()))) {
-            *t = name.into();
+        if let Some(info) = t.as_str().and_then(SourceInfo::of) {
+            *t = info.key.into();
         }
     }
 }
@@ -3561,8 +3772,8 @@ impl Config {
     /// same serial, with more than one plugged in), or that another source names, can't; and
     /// another source opening "the first found" of its family may take any of them.
     pub fn radio_picks(&self, i: Option<usize>, found: &[FoundRadio]) -> RadioPicks {
-        let ids: Vec<Option<(u8, String)>> = found.iter().map(|f| radio_id(&f.kind, &f.id)).collect();
-        let others: Vec<(usize, (u8, String))> = self.sources.iter().enumerate().filter(|(j, _)| Some(*j) != i).filter_map(|(j, s)| Some((j, s.radio_id()?))).collect();
+        let ids: Vec<Option<RadioId>> = found.iter().map(|f| SourceInfo::of(&f.kind).and_then(|k| k.radio_id(&f.id))).collect();
+        let others: Vec<(usize, RadioId)> = self.sources.iter().enumerate().filter(|(j, _)| Some(*j) != i).filter_map(|(j, s)| Some((j, s.radio_id()?))).collect();
         let source = |j: usize| SourceRef { index: j, title: self.sources[j].title(j) };
         let radios: Vec<RadioPick> = ids
             .iter()
@@ -4074,6 +4285,24 @@ fn system_kinds_ts() -> String {
     ts
 }
 
+/// The interface's table of source kinds (`web/src/sourceKinds.gen.ts`), from [`SourceKind::info`].
+#[cfg(test)]
+fn source_kinds_ts() -> String {
+    let mut ts = String::from("// Written from the recorder's table (trunk-app config.rs, SourceKind::info): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_source_kinds_are_these` writes it again.\n\n/** What each kind of source is, beside its settings. */\nexport const SOURCE_INFO = {\n");
+    for i in SourceInfo::ALL {
+        let rates: Vec<String> = i.rates.iter().map(u32::to_string).collect();
+        let device = i.device.map_or("undefined".to_string(), |d| format!("\"{}\"", d.key()));
+        let soapy = i.soapy_driver.map_or("undefined".to_string(), |d| format!("\"{d}\""));
+        let (steady, port) = (i.steady_max.map_or("undefined".to_string(), |m| m.to_string()), i.port.map_or("undefined".to_string(), |p| p.to_string()));
+        ts += &format!(
+            "  {}: {{ label: \"{}\", device: {device}, hexId: {}, rates: [{}], freeRate: {}, steadyMax: {steady}, radio: {}, port: {port}, network: {}, native: {}, library: {}, soapyDriver: {soapy}, liveAgc: {}, biasT: {}, wholePpm: {}, audio: {} }},\n",
+            i.key, i.label, i.hex_id, rates.join(", "), i.free_rate, i.radio, i.network, i.native, i.library, i.live_agc, i.bias_t, i.whole_ppm, i.audio
+        );
+    }
+    ts += "} as const;\n\nexport type SourceType = keyof typeof SOURCE_INFO;\n";
+    ts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4131,6 +4360,16 @@ mod tests {
         use trunk_recorder_plugin::SystemKind as Sdk;
         assert_eq!(SystemKind::ALL.iter().map(|k| Sdk::from(*k).name()).collect::<Vec<_>>(), SystemKind::ALL.iter().map(|k| k.name()).collect::<Vec<_>>());
         assert_eq!(Sdk::ALL.len(), SystemKind::ALL.len() + 1);
+    }
+
+    #[test]
+    fn the_webs_source_kinds_are_these() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/sourceKinds.gen.ts");
+        let ts = source_kinds_ts();
+        if std::env::var_os("TRP_WRITE").is_some() {
+            std::fs::write(&path, &ts).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), ts, "web/src/sourceKinds.gen.ts is out of date: TRP_WRITE=1 cargo test -p trunk-app the_webs_source_kinds_are_these");
     }
 
     #[test]
@@ -4739,7 +4978,7 @@ mod tests {
         assert_eq!(c.sources[0].kind, SourceKind::Rtlsdr { serial: String::new(), address: " Pi.local ".into(), gain_db: RTL_DEFAULT_GAIN_DB, agc: false, bias_tee: true, buf_len: 0, buffers: 0 });
         assert_eq!(c.sources[1].kind, SourceKind::Spyserver { address: "[::1]".into(), iq_format: SampleFormat::Cs16, gain: 14, digital_gain_db: None });
         assert_eq!((c.sources[0].label(), c.sources[1].label()), ("rtl_tcp Pi.local:1234".to_string(), "SpyServer [::1]:5555".to_string()));
-        assert_eq!((c.sources[0].kind_name(), c.sources[1].kind_name()), ("rtlsdr", "spyserver"));
+        assert_eq!((c.sources[0].kind.info().key, c.sources[1].kind.info().key), ("rtlsdr", "spyserver"));
         assert_eq!(c.sources[0].settable_ppm(2.4), 2.0, "whole ppm, as an RTL-SDR's");
         let j = serde_json::to_value(&c.sources[1]).unwrap();
         assert_eq!((&j["type"], &j["iqFormat"], j.get("digitalGainDb")), (&serde_json::json!("spyserver"), &serde_json::json!("cs16"), None));
@@ -5201,17 +5440,41 @@ mod tests {
         assert_eq!((c.sources[1].ppm, c.sources[1].guard_hz), (-2.0, DEFAULT_GUARD_HZ));
     }
 
-    /// Every kind of source is named in [`SOURCE_TYPES`] (or its `type` wouldn't read in any case).
+    /// Every kind of source is in [`SourceInfo::ALL`] (or its `type` wouldn't read in any case), and
+    /// each kind's table entry is the one its settings are told by.
     #[test]
     fn every_source_type_is_known() {
-        for t in SOURCE_TYPES {
+        let keys: Vec<&str> = SourceInfo::ALL.iter().map(|i| i.key).collect();
+        for t in &keys {
             let e = serde_json::from_value::<SourceKind>(serde_json::json!({ "type": t })).err().map(|e| e.to_string()).unwrap_or_default();
             assert!(!e.contains("unknown variant"), "{t}: {e}");
+            let kind: SourceKind = serde_json::from_value(serde_json::json!({ "type": t, "path": "x.cu8", "realtime": true, "url": "https://x/y" })).unwrap();
+            assert_eq!(kind.info().key, *t, "the table's entry for {t}");
+            assert_eq!(SourceInfo::of(&t.to_uppercase()).map(|i| i.key), Some(*t), "in any case");
         }
         let e = serde_json::from_value::<SourceKind>(serde_json::json!({ "type": "nope" })).unwrap_err().to_string();
-        for t in SOURCE_TYPES {
-            assert!(e.contains(t), "the source kinds are {SOURCE_TYPES:?}, serde lists: {e}");
+        for t in &keys {
+            assert!(e.contains(t), "the source kinds are {keys:?}, serde lists: {e}");
         }
+        assert_eq!(keys.len(), keys.iter().collect::<std::collections::HashSet<_>>().len(), "each once");
+    }
+
+    /// What the kinds say of themselves is consistent: a radio has a gain and a crystal, a capture file
+    /// and a stream aren't one; a server has a port; only an RTL-SDR takes whole ppm and has a steady rate.
+    #[test]
+    fn a_kind_says_what_it_is() {
+        for i in SourceInfo::ALL {
+            assert!(!i.rates.is_empty() && i.rates.iter().all(|&r| r > 0), "{}: its rates", i.key);
+            assert_eq!(i.radio, i.device.is_some(), "{}: a radio is named by something", i.key);
+            assert!(i.native as u8 + i.library as u8 + i.network as u8 <= 1, "{}: one way of being opened", i.key);
+            assert_eq!(i.port.is_some(), matches!(i.device, Some(Device::Address)) || i.key == "rtlsdr", "{}: a port where it can be a server", i.key);
+            if let Some(max) = i.steady_max {
+                assert!(i.rates.contains(&max), "{}: its steady rate is one it offers", i.key);
+            }
+        }
+        assert_eq!(SourceInfo::ALL.iter().filter(|i| i.whole_ppm || i.steady_max.is_some()).map(|i| i.key).collect::<Vec<_>>(), ["rtlsdr"]);
+        assert_eq!((SourceInfo::RTLSDR.port, SourceInfo::SPYSERVER.port), (Some(RTL_TCP_PORT), Some(SPYSERVER_PORT)));
+        assert_eq!(SourceInfo::ALL.iter().filter(|i| !i.radio).map(|i| i.key).collect::<Vec<_>>(), ["file", "stream"]);
     }
 
     #[test]

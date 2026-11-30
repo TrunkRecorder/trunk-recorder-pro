@@ -798,13 +798,13 @@ type EditSource = (fn: (x: Source) => void) => void;
 function PpmField(props: { src: Exclude<Source, { type: "file" }>; edit: EditSource }) {
   const { src, edit } = props;
   return (
-    <Field label="Correction, ppm" info={src.type === "rtlsdr" ? "Whole numbers only: an RTL-SDR's driver takes no fractions." : undefined}>
+    <Field label="Correction, ppm" info={SOURCE_KINDS[src.type].wholePpm ? "Whole numbers only: an RTL-SDR's driver takes no fractions." : undefined}>
       <NumberInput
         label="Frequency correction, ppm"
         value={src.ppm}
         onChange={(v) =>
           edit((x) => {
-            if (x.type !== "file") x.ppm = x.type === "rtlsdr" ? Math.round(v ?? 0) : v ?? 0;
+            if (x.type !== "file") x.ppm = SOURCE_KINDS[x.type].wholePpm ? Math.round(v ?? 0) : v ?? 0;
           })
         }
       />
@@ -1214,8 +1214,8 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
         {(viaNetwork || src.type === "spyserver") && (
           <Field
             label="Server address"
-            hint={netError ? <span className="warn-text" title={netError}>Not answering</span> : `host or host:port (${src.type === "spyserver" ? 5555 : 1234} if left off)`}
-            info={src.type === "spyserver" ? "Where spyserver is running. Any number can listen, but only the first to connect can tune the receiver." : "Where rtl_tcp is running. The port is 1234 unless the address gives one, as pi.local:4321. One client at a time."}
+            hint={netError ? <span className="warn-text" title={netError}>Not answering</span> : `host or host:port (${SOURCE_KINDS[src.type].port} if left off)`}
+            info={src.type === "spyserver" ? "Where spyserver is running. Any number can listen, but only the first to connect can tune the receiver." : `Where rtl_tcp is running. The port is ${SOURCE_KINDS.rtlsdr.port} unless the address gives one, as pi.local:4321. One client at a time.`}
             wide
           >
             <TextInput
@@ -1428,7 +1428,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
               <span className="warn-text" title={`This ${radioName(src.type, found)} runs at ${foundRates} MSPS, not ${src.rateHz / 1e6}`}>
                 Won&apos;t start · {radioName(src.type, found)}: {foundRates}
               </span>
-            ) : src.type === "rtlsdr" && src.rateHz > 2_400_000 ? (
+            ) : src.rateHz > (SOURCE_KINDS[src.type].steadyMax ?? Infinity) ? (
               <span className="warn-text" title="Past 2.4 MSPS an RTL-SDR loses samples without saying so, most of all beside another dongle: fine for a waterfall, not for decoding">
                 May drop samples · 2.4 is dependable
               </span>
@@ -1480,10 +1480,10 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           title="Gain"
           hint={
             <>
-              {SOURCE_KINDS[src.type].liveAgc || src.type === "hackrf" ? "Live, also while recording" : "dB live; AGC from next Start"}
+              {SOURCE_KINDS[src.type].liveAgc ? "Live, also while recording" : "dB live; AGC from next Start"}
               <Info>
                 {airspyGains(src) ? "A preset, or each stage set by hand. " : ""}Too little loses weak signals; too much overloads near strong ones.
-                {SOURCE_KINDS[src.type].liveAgc || src.type === "hackrf" ? "" : " The gain in dB applies at once, also while recording; AGC on or off when recording starts."}
+                {SOURCE_KINDS[src.type].liveAgc ? "" : " The gain in dB applies at once, also while recording; AGC on or off when recording starts."}
               </Info>
             </>
           }

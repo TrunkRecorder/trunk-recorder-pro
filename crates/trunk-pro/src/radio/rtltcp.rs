@@ -77,7 +77,7 @@ impl Greeting {
     /// What the server said of itself, as a radio's [`Caps`]: its tuner, an RTL-SDR's rates, the tuner's gains (dB).
     fn caps(&self) -> Caps {
         let gains = self.steps().map_or(Vec::new(), |s| s.iter().map(|&g| f64::from(g) / 10.0).collect());
-        Caps { model: tuner_name(self.tuner_code).into(), rates: Some(Rates::List(trunk_app::rates::of_kind("rtlsdr").to_vec())), gains: trunk_app::gain::Reported { steps: gains, ..Default::default() } }
+        Caps { model: tuner_name(self.tuner_code).into(), rates: Some(Rates::List(trunk_app::config::SourceInfo::RTLSDR.rates.to_vec())), gains: trunk_app::gain::Reported { steps: gains, ..Default::default() } }
     }
 }
 
