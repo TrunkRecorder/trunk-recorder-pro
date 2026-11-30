@@ -173,9 +173,9 @@ coloured light. Click one to go to the page about it. These are the events you c
 | `RAM spool full: … calls to the recordings folder` | red | Nothing was lost; those calls went to disk. Make the spool bigger, or find out why uploads are slow. |
 | `RAM spool OK · …% free` | green | Back to normal. |
 | `RAM spool deleted — calls go to the recordings folder` / `RAM spool deleted · made again` | amber / green | The spool's folder was removed while recording. Calls go to the recordings folder until the spool is made again. |
-| `The clock is … behind/ahead of <server>: call times are off by as much` | amber / red | The measured offset is 250 ms or more (red at 5 s). Check the operating system's time service. See [Clock](dashboard.md#clock). |
-| `The operating system says its clock isn't synchronized: …` | amber | The time service (chrony, systemd-timesyncd, ntpd) isn't running or can't reach its servers. |
-| `Calls are being stamped … behind/ahead of <site>'s radio system clock…` | amber / red | No time server answers, and a radio system that vouches for its time says this computer's clock is off. |
+| `The clock is … behind/ahead of <server>: call times are off by as much` | amber / red | The measured offset is 250 ms or more (red at 5 s). Check the operating system's time service: see [Troubleshooting](../troubleshooting.md#the-clock-is-off) and [Clock](dashboard.md#clock). |
+| `The operating system says its clock isn't synchronized: …` | amber | The time service (chrony, systemd-timesyncd, ntpd) isn't running or can't reach its servers. See [Troubleshooting](../troubleshooting.md#the-clock-is-off). |
+| `Calls are being stamped … behind/ahead of <site>'s radio system clock…` | amber / red | No time server answers, and a radio system that vouches for its time says this computer's clock is off. See [Troubleshooting](../troubleshooting.md#the-clock-is-off). |
 | `Clock jumped … forward` (hover: its time service set it, or the computer slept) / `Clock set back …` | amber | The wall clock jumped by half a second or more. Calls begun from then on are by the new time; a call being recorded keeps the time it began with until it ends. |
 | `Clock right again` | green | Back to normal. |
 

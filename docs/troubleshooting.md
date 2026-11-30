@@ -361,6 +361,73 @@ logout deletes it again. Run it as the [user service](install/linux.md#running-i
 `RemoveIPC=no` in /etc/systemd/logind.conf and restart (or `sudo systemctl restart
 systemd-logind`).
 
+## The clock is off
+
+The Platform light is amber or red with `The clock is … behind/ahead of <server>`, `The operating
+system says its clock isn't synchronized` or `Calls are being stamped … <site>'s radio system clock`.
+Calls processed while the latest clock check reports a problem say `"clock_off": true` in their
+JSON. A call being recorded keeps the time it began with, so one that began before the clock was set
+right can be off without the flag. The recorder hands calls to the plugins with the times they were stamped with: it
+doesn't hold them while the clock is off. It only watches the clock
+([Clock](guides/dashboard.md#clock)): the operating system keeps it, so that's where to fix it.
+
+**Windows**, on a computer that isn't in a domain, sets its clock from `time.windows.com`, by
+default about every 9 hours (since Windows 10 version 1703, the weekly interval in its settings is
+held to its longest polling interval), so it can wander in between. In a terminal run as
+administrator (if the Windows Time service is stopped, start it first with `net start w32time`):
+
+```bat
+w32tm /query /status
+w32tm /config /manualpeerlist:"pool.ntp.org,0x8" /syncfromflags:manual /update
+w32tm /resync
+```
+
+The first says which server it follows and when it last synchronized. The second replaces the
+configured manual peer list so it follows `pool.ntp.org` (or a time server on your network, often your
+router) at intervals Windows chooses itself, between about 17 minutes and 9 hours, without the
+fixed-interval flag; Microsoft documents this form as a workaround for a specific Windows Time
+SPIKE-state problem. The third synchronizes now. A computer in a domain follows its domain's time:
+leave it to whoever runs the domain.
+
+**Linux and Raspberry Pi:** `timedatectl` says `System clock synchronized: yes` and
+`NTP service: active` when a time service keeps the clock. On a system using systemd's time-service
+integration, `sudo timedatectl set-ntp true` enables and starts the first available network time
+synchronization service; that doesn't by itself guarantee a reachable or accurate source. With chrony, `chronyc tracking` says what it follows
+and how far off it is. A clock that stays unsynchronized usually can't reach its time servers
+(UDP port 123): point the time service at one on your network. In Docker the container has the
+host's clock, so fix the host's.
+
+**A Raspberry Pi just after power-up.** Without a battery-backed real-time clock, a Pi may start
+with an old time and remain wrong until its time service reaches a server. Calls recorded in the
+meantime may have wrong timestamps. The dashboard may report that the operating system isn't
+synchronized or show an offset from the time server. When the clock is corrected, a jump of at least
+half a second can produce a `Clock jumped` event; calls already in progress keep the time correction
+they began with. Check the clock again after synchronization. A Pi 5's real-time clock also works
+while main power is connected; its battery preserves the time when power is removed. To avoid it:
+
+- give a Pi 5 a battery for its clock (see Real Time Clock in the
+  [Raspberry Pi documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#real-time-clock-rtc)),
+  or add a clock board to an older Pi;
+- or, if you run the recorder as a
+  [system service](install/linux.md#as-a-system-service-under-an-account-of-its-own) and use
+  systemd-timesyncd, enabling
+  [`systemd-time-wait-sync.service`](https://www.freedesktop.org/software/systemd/man/260/systemd-time-wait-sync.html)
+  and ordering the recorder after
+  [`time-sync.target`](https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html)
+  can delay startup until synchronization. Test this on your system before relying on it: startup can
+  be delayed when the time server is unreachable, and ordering alone is not a guarantee that
+  synchronization succeeded. The packaged user service cannot order itself after the system
+  manager's target.
+
+**An offline site.** Without a reachable configured time server, the Clock card shows the query
+error; a previous measurement stops counting after an hour. On Linux, if the operating system reports
+that its clock isn't synchronized, the Platform light is at least amber and calls processed during
+that warning get `clock_off`, even if the clock happens to be right. A usable P25 Phase 2 radio
+reference may instead report a larger offset. A radio reference that is invalid, old, or ten minutes
+or more away is not used for the verdict. A local GPS-backed time service or a LAN time server can
+give the operating system a reference; configure `monitor.timeServer` separately if the recorder
+should measure against the LAN server. See [Clock](guides/dashboard.md#clock).
+
 ## Spotlight
 
 On macOS, the Platform page may say **Spotlight indexes recordings**. Spotlight reads
