@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Tone steadiness is a setting, per system (default 12 dB).** Tone detection kept a tone only if its level stayed
+  within 6 dB, so a tone that faded or dipped was missed whole: on patched analog talkgroups, a QC2 page's A and B
+  tones were lost in some transmissions. Setup → Recording now has **Tone steadiness, dB** (6–20; per system, like the
+  audio levels), and the default is 12. A tone already within the limit is detected the same as before; raising it only
+  adds tones that were missed.
+  Only trunked (P25 / DMR / NXDN) calls use it so far; conventional channels keep the 6 dB limit. See
+  [Recording](docs/configuration/recording.md).
 - **The dashboard's files are sent gzipped, and kept by the browser.** Nothing was compressed or cached before, so
   every visit fetched every file whole: the WebAssembly the settings run on alone is about 4.8 MB, about 38 s at
   1 Mbit/s. Now a browser that takes gzip gets text, scripts and the WebAssembly gzipped (about 1.7 MB for that one),

@@ -1896,6 +1896,10 @@ recording! {
             /// (Trunk Recorder's digitalLevels / analogLevels).
             pub digital_level_db: f64,
             pub analog_level_db: f64,
+            /// How much a tone's level may vary, dB, and still count as one (6–20). A tone
+            /// that fades or dips (a patched analog feed's) is missed at 6: raise it for
+            /// such a system.
+            pub tone_steady_db: f64,
             /// Keep each call's .wav once every upload plugin has handled
             /// it; off, it's deleted then (with `archive_m4a`, Trunk
             /// Recorder's audioArchive and compressWav: [`crate::migrate`]).
@@ -2056,6 +2060,7 @@ impl Default for Recording {
             normalize_audio: true,
             digital_level_db: 0.0,
             analog_level_db: 0.0,
+            tone_steady_db: 12.0,
             archive_wav: true,
             archive_m4a: false,
             call_log: true,
@@ -2077,6 +2082,11 @@ impl RecordingOverride {
 }
 
 impl Recording {
+    /// How much a tone's level may vary and still be one, dB, for the engine: [`SystemConfig::tone_steady_db`].
+    fn tone_steady_db(&self) -> f32 {
+        self.tone_steady_db.clamp(6.0, 20.0) as f32
+    }
+
     /// What the engine does with a finished call.
     fn save_rules(&self) -> SaveRules {
         SaveRules {
@@ -3857,6 +3867,7 @@ impl Config {
                     id: sys.id,
                     calls: rules.call_config(),
                     save: rules.save_rules(),
+                    tone_steady_db: rules.tone_steady_db(),
                     talkgroups: tg(sys.id),
                     unit_tags: units(sys.id, &sys.unit_names),
                     signals: engine_signals(&sys.signals),

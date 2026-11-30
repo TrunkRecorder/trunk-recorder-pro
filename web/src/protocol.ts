@@ -444,6 +444,8 @@ export interface RecordingRules {
   /** Then raise or lower digital / analog calls, dB (digitalLevels / analogLevels). */
   digitalLevelDb: number;
   analogLevelDb: number;
+  /** How much a tone's level may vary, dB, and still count as one (6–20). Raise it for a patched analog feed's fading tones. */
+  toneSteadyDb: number;
   /** Desktop: keep each call's .wav once every upload plugin has handled it (with archiveM4a, Trunk Recorder's audioArchive). */
   archiveWav: boolean;
   /** Desktop: keep an .m4a of each call (Trunk Recorder's compressWav). */

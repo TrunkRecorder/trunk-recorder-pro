@@ -187,6 +187,9 @@ pub struct SystemConfig {
     pub short_name: String,
     pub calls: CallConfig,
     pub save: SaveRules,
+    /// The most a tone's level may vary, dB, and still be one: a patched analog feed's tones fade
+    /// and dip more than a native P25 channel's (0: the detector's default, [`crate::dsp::inband`]).
+    pub tone_steady_db: f32,
     pub talkgroups: Talkgroups,
     /// Its own names for its radios (the unit names file).
     pub unit_tags: UnitTags,
@@ -218,6 +221,7 @@ impl SystemConfig {
             short_name: short_name.into(),
             calls: CallConfig::default(),
             save: SaveRules::default(),
+            tone_steady_db: 0.0,
             talkgroups: Talkgroups::default(),
             unit_tags: UnitTags::default(),
             keys: None,
@@ -1179,6 +1183,8 @@ struct SysHost<'a> {
     taps: TapSet,
     /// How its analog calls are demodulated ([`ControlChannel::analog`]).
     analog: AnalogTuning,
+    /// How much its tones may vary ([`SystemConfig::tone_steady_db`]).
+    tone_steady_db: f32,
 }
 
 impl SysHost<'_> {
@@ -1267,7 +1273,7 @@ impl SysHost<'_> {
             Recording {
                 // Analog: who is talking, by the unit IDs it sends (no sub-audible tone: a SmartNet
                 // channel's connect tone would read as one).
-                rec: Recorded::new(InBandSpec { units: call.voice.analog().then_some(self.analog.deemph_tau_s), subaudible: false }),
+                rec: Recorded::new(InBandSpec { units: call.voice.analog().then_some(self.analog.deemph_tau_s), subaudible: false, steady_db: self.tone_steady_db }),
                 on: RecordedOn { recorder: recorder_num, source: src },
                 decrypted: false,
             },
@@ -1428,7 +1434,7 @@ struct Trunk {
 
 impl Trunk {
     fn host<'a>(&self, radio: &'a mut Radio, sys: &SystemConfig) -> SysHost<'a> {
-        SysHost { radio, site: self.site, bank: self.cfg.bank, keys: sys.keys.clone(), taps: sys.taps, analog: self.cc().analog() }
+        SysHost { radio, site: self.site, bank: self.cfg.bank, keys: sys.keys.clone(), taps: sys.taps, analog: self.cc().analog(), tone_steady_db: sys.tone_steady_db }
     }
 
     /// A note about this site.

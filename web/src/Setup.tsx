@@ -3241,6 +3241,7 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
       { key: "normalizeAudio", kind: "bool", label: "Even out loudness" },
       { key: "digitalLevelDb", kind: "num", label: "Digital level, dB", min: -20, max: 20 },
       { key: "analogLevelDb", kind: "num", label: "Analog level, dB", min: -20, max: 20 },
+      { key: "toneSteadyDb", kind: "num", label: "Tone steadiness, dB", hint: "Raise for a patched analog feed's fading tones", min: 6, max: 20 },
     ],
   },
   {

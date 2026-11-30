@@ -31,6 +31,8 @@ pub struct InBandSpec {
     pub units: Option<f64>,
     /// Analog FM: its CTCSS tone or DCS code ([`Tap::Subaudible`]).
     pub subaudible: bool,
+    /// The most a tone's level may vary, dB, and still be one (0: the detector's default).
+    pub steady_db: f32,
 }
 
 /// What a call's voice newly carried.
@@ -79,7 +81,7 @@ impl std::fmt::Debug for InBand {
 
 impl InBand {
     pub fn new(spec: InBandSpec) -> Self {
-        let mut detectors: Vec<Box<dyn Detector>> = vec![Box::<AudioTones>::default()];
+        let mut detectors: Vec<Box<dyn Detector>> = vec![Box::new(AudioTones::with_steady_db(spec.steady_db))];
         if let Some(tau) = spec.units {
             detectors.push(Box::new(Signalling::with_deemphasis(tau)));
         }
@@ -350,7 +352,7 @@ mod tests {
     #[test]
     fn codes_are_found_with_the_tones() {
         use crate::dsp::inband::subaudible::Tone;
-        let mut t = InBand::new(InBandSpec { units: None, subaudible: true });
+        let mut t = InBand::new(InBandSpec { units: None, subaudible: true, ..Default::default() });
         let tone: Vec<f32> = (0..16000).map(|n| 0.1 * (2.0 * std::f32::consts::PI * 151.4 * n as f32 / 8000.0).sin()).collect();
         let mut code = None;
         for (k, c) in tone.chunks(FRAME_SAMPLES).enumerate() {
