@@ -17,6 +17,12 @@ and 56 MB of memory ([Performance](../developer/performance.md) has the details)
 - **Older Pis and the Pi Zero** aren't worth the trouble. They need a 64-bit OS too (below), and
   their USB is weak for SDRs.
 
+To save memory, lower **Pre-roll, s** in **Setup → Recording** (`recording.prerollS`, 1 s by
+default). Each radio keeps that much of its samples, 0.3 s at least: with one radio at 2.4 MS/s,
+0.3 s used about 17 MiB less than 1 s on a Pi 4. More radios or higher sample rates keep more.
+Trunked calls then start with less of the air from before their grant; conventional calls keep
+their 0.3 s either way.
+
 ## Power and heat
 
 Get a good power supply. A Pi that doesn't get enough power slows itself down, and dongles draw
@@ -159,6 +165,18 @@ card last:
 - If calls are only uploaded (by a plugin) and not kept, turn on **RAM spool** in **Setup → Recording**: calls wait for their upload on a RAM disk instead of the card.
   See [Recordings](../guides/recordings.md).
 - Boot from an SSD (a Pi 5 can boot from NVMe or USB).
+- Have the store write less, in **Setup → Data** ([Writing less](../configuration/storage.md#writing-less)).
+  On a busy system (a call a second) the store writes about 1.6 GB a day to a Pi's eMMC as
+  standard, by its own write test:
+  - **Writes: Low-write** (`storage.lowWrite`): 0.4 GB a day. The call list and searches answer
+    from the recent calls only, the dashboard's history is kept by the hour, and the store commits
+    once an hour.
+  - Or only **Radio call history** off (`storage.radioIndex: false`): 0.8 GB a day. A radio's call
+    list is then its recent calls; everything else stays.
+  - Keep **Write every, s** (`storage.commitSeconds`) at its 300 or raise it: more often writes
+    more ([Commits](../configuration/storage.md#commits)).
+
+  These are bytes written; how long a given card lasts wasn't measured.
 
 ## Where things are kept
 
