@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Docs: what pre-roll costs in memory.** Each radio keeps `prerollS` of its samples (0.3 s at least) whatever it
+  records; the settings page and the Pi page now say so. At 2.4 MS/s, 0.3 s used about 17 MiB less than the default
+  1 s per radio (measured on a Pi 4 and a PC). Trunked calls then start with less of the air from before their grant;
+  conventional calls keep their 0.3 s. See [Recording](docs/configuration/recording.md#recording-keys).
 - **Dropped samples are counted by kind, beside how decoding keeps up.** A radio losing samples said so in one of
   two ways, neither of which told a slow USB bus from a slow computer: the RF page's **Dropped** counted everything
   together, and samples nobody reported were logged as "lost without its driver saying so — the USB bus or the
