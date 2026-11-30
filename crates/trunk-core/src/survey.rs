@@ -574,16 +574,18 @@ pub struct Receivers {
 impl Receivers {
     pub const ALL: Receivers = Receivers { p25: true, smartnet: true, edacs: true, dmr: true, nxdn: true };
 
-    /// Just the receivers of a system type ("p25", "smartnet", "edacs", "dmr", "nxdn"); every one for another.
-    pub fn of_type(t: &str) -> Receivers {
+    /// Just the receivers of a kind of system; every one for a kind with none of its own (LTR, conventional),
+    /// to show what else is there.
+    pub fn of(kind: trunk_recorder_plugin::SystemKind) -> Receivers {
+        use trunk_recorder_plugin::SystemKind as K;
         let none = Receivers { p25: false, smartnet: false, edacs: false, dmr: false, nxdn: false };
-        match t {
-            "p25" => Receivers { p25: true, ..none },
-            "smartnet" => Receivers { smartnet: true, ..none },
-            "edacs" => Receivers { edacs: true, ..none },
-            "dmr" => Receivers { dmr: true, ..none },
-            "nxdn" => Receivers { nxdn: true, ..none },
-            _ => Receivers::ALL,
+        match kind {
+            K::P25 => Receivers { p25: true, ..none },
+            K::Smartnet => Receivers { smartnet: true, ..none },
+            K::Edacs => Receivers { edacs: true, ..none },
+            K::Dmr => Receivers { dmr: true, ..none },
+            K::Nxdn => Receivers { nxdn: true, ..none },
+            K::Ltr | K::Conventional => Receivers::ALL,
         }
     }
 }
@@ -2077,7 +2079,7 @@ mod tests {
                 fixed_center_hz: Some(851_000_000.0),
                 targets: targets.clone(),
                 probe_s: secs - SPECTRUM_S - 0.15,
-                receivers: Receivers::of_type("dmr"),
+                receivers: Receivers::of(trunk_recorder_plugin::SystemKind::Dmr),
                 threads,
                 ..Default::default()
             };
@@ -2109,7 +2111,7 @@ mod tests {
         let mut iq = crate::edacs::tests::modulate(&bits, fs, 2600.0, -200_000.0);
         crate::edacs::tests::noise(&mut iq, 0.1, 9);
         let secs = iq.len() as f64 / fs;
-        let cfg = SurveyConfig { rate_hz: fs, fixed_center_hz: Some(851_000_000.0), targets: vec![850_800_000.0], probe_s: secs - SPECTRUM_S - 0.1, receivers: Receivers::of_type("edacs"), ..Default::default() };
+        let cfg = SurveyConfig { rate_hz: fs, fixed_center_hz: Some(851_000_000.0), targets: vec![850_800_000.0], probe_s: secs - SPECTRUM_S - 0.1, receivers: Receivers::of(trunk_recorder_plugin::SystemKind::Edacs), ..Default::default() };
         let mut s = Survey::new(cfg);
         s.push_iq(&iq);
         let c = s.candidates().iter().find(|c| c.target.is_some()).expect("probed");

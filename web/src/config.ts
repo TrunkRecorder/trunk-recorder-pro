@@ -354,12 +354,13 @@ function dmrImport(sys: Record<string, unknown>): SystemInput {
 
 /**
  * The site-lock fields a system's protocol states (the recorder's
- * System::site_lock_fields): the lock compares only these. DMR and NXDN
- * Type-D state none (their sites are told apart by colour code / RAN).
+ * KindInfo::site_lock): the lock compares only these. NXDN Type-D states
+ * none (its repeaters are told apart by RAN); a DMR or LTR site that never
+ * states its network or site (Capacity Plus, LTR Standard) ignores them.
  */
 export function siteLockFields(sys: Pick<System, "type" | "nxdnType">): (keyof SiteIdentity)[] {
   if (sys.type === "nxdn" && sys.nxdnType === "typeD") return [];
-  return [...SYSTEM_KINDS[sys.type].siteLock];
+  return SYSTEM_KINDS[sys.type].siteLock.map((f) => f.key);
 }
 
 /** A system's type as written: "p25" for one this version doesn't know. */

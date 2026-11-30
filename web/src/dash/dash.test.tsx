@@ -97,7 +97,7 @@ test("Decode: each site's card shows its own copies' voice lost, not its system'
   assert.equal(voice("dcfd / dcfd"), "0.0", "the first site's, not the system's");
 });
 
-test("Decode: a DMR site's page says its colour code, network and site; an NXDN site's its RAN, system and site", () => {
+test("Decode: a DMR site's page says its colour code, network and site; an NXDN site's its system, site and RAN", () => {
   const c = defaultConfig();
   c.systems.push(newSystem(c, { shortName: "cap", type: "dmr", controlChannelsHz: [452_175_000] }), newSystem(c, { shortName: "nx", type: "nxdn", controlChannelsHz: [451_000_000] }));
   running(c, [
@@ -107,7 +107,7 @@ test("Decode: a DMR site's page says its colour code, network and site; an NXDN 
   setView("decode", "cap");
   assert.match(text(renderToString(<DecodePage />)), /CC 0 Network 1 Site 16/);
   setView("decode", "nx");
-  assert.match(text(renderToString(<DecodePage />)), /RAN 5 System 123 Site 2/);
+  assert.match(text(renderToString(<DecodePage />)), /SysID 123 Site 2 RAN 5/);
 });
 
 test("Decode: a site's neighbours by address (status); its patches once watched (decodeDetail)", () => {
@@ -171,6 +171,15 @@ test("Decode: a DMR site's identity on the one identity line: CC, network, site,
   // Before the site detail arrives: the identity and calls, no code.
   const bare = renderToString(<SiteIdentityLine kind="dmr" st={st} dmr={null} calls={0} active={0} />);
   assert.ok(!bare.includes("Sys code") && bare.includes("Network") && bare.includes("Calls"));
+});
+
+test("Decode: a site's identity line has the fields its kind states, hex where the air writes it so", () => {
+  const st = site(0, "s", { sysId: 0x2011, site: 3, nac: 0x293 });
+  const smartnet = renderToString(<SiteIdentityLine kind="smartnet" st={st} dmr={null} calls={0} active={0} />).replace(/<!-- -->/g, "");
+  assert.ok(smartnet.includes('SysID <b class="mono">2011') && smartnet.includes('Site <b class="mono">3'), smartnet);
+  assert.ok(!smartnet.includes("NAC") && !smartnet.includes("WACN"), "not P25's");
+  const p25 = renderToString(<SiteIdentityLine kind="p25" st={st} dmr={null} calls={0} active={0} />).replace(/<!-- -->/g, "");
+  assert.ok(p25.includes('NAC <b class="mono">293') && p25.includes("WACN") && !p25.includes("RFSS"), p25);
 });
 
 test("Decode: a DMR carrier sending control blocks is the rest channel where the site has one (Capacity Plus, XPT), else control", () => {

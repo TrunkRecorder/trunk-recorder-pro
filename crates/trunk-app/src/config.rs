@@ -15,7 +15,8 @@ use trunk_core::trunk::{
     SiteConfig, SystemConfig, Talkgroup, UnitTags, UnitTagsMode,
 };
 pub use trunk_core::trunk::{usable_half_width, SiteId, SourceId, SystemId, DEFAULT_GUARD_HZ};
-use trunk_core::trunk::{Tap, TapSet};
+use trunk_core::trunk::identity::site_fields;
+use trunk_core::trunk::{IdField, Tap, TapSet};
 use crate::place::{advise, coverage, place_sources, receiver, Advice, Choices, Coverage, Group, Placing, Targets, Weighted};
 use trunk_core::trunk::Pins;
 
@@ -1322,32 +1323,46 @@ impl From<SystemKind> for trunk_recorder_plugin::SystemKind {
 /// What a kind of system is, beside its name: one table, which the
 /// interface's `web/src/systemKinds.gen.ts` is written from (the test
 /// `the_webs_system_kinds_are_these` keeps it so).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KindInfo {
     /// As people write it ("SmartNet").
     pub label: &'static str,
+    /// As Setup offers it, with what else it covers ("SmartNet / SmartZone").
+    pub choice: &'static str,
     /// Its sites are watched whole, every frequency at once (DMR, NXDN,
     /// EDACS, LTR), not followed by one control channel.
     pub watched: bool,
-    /// The site-lock fields its control channel states ([`SiteIdentity`]'s,
-    /// as the config writes them), which Setup offers as its site lock. (NXDN
-    /// Type-D states none: [`System::site_lock_fields`]. DMR lists none, though
-    /// a site's `expect` in the config file is still checked.)
-    pub site_lock: &'static [&'static str],
+    /// What its sites state about themselves ([`trunk_core::trunk::identity::site_fields`]): what the dashboard
+    /// shows of a site, and (but its own fields, [`IdField::own_field`]) what Setup offers as its site lock
+    /// ([`KindInfo::site_lock`]).
+    pub site_fields: &'static [IdField],
+    /// Its sites can be shared with the directory ([`crate::share`]).
+    pub shareable: bool,
+    /// A survey looking for it listens to each frequency this long when not asked otherwise, s: long enough for
+    /// a control channel to say who it is; a DMR site without one (Capacity Plus) may only key up for a call.
+    pub listen_s: f64,
 }
 
 impl SystemKind {
     pub fn info(self) -> KindInfo {
+        let fields = site_fields(self.into());
         match self {
-            SystemKind::P25 => KindInfo { label: "P25", watched: false, site_lock: &["nac", "wacn", "sysId", "rfss", "site"] },
-            SystemKind::Smartnet => KindInfo { label: "SmartNet", watched: false, site_lock: &["sysId", "site"] },
-            // (Sites told apart by colour code, which a site field of its own holds.)
-            SystemKind::Dmr => KindInfo { label: "DMR", watched: true, site_lock: &[] },
-            SystemKind::Nxdn => KindInfo { label: "NXDN", watched: true, site_lock: &["sysId", "site"] },
-            SystemKind::Edacs => KindInfo { label: "EDACS", watched: true, site_lock: &["site"] },
-            // (LTR Standard names no site; LTR-Net and Passport do.)
-            SystemKind::Ltr => KindInfo { label: "LTR", watched: true, site_lock: &[] },
+            SystemKind::P25 => KindInfo { label: "P25", choice: "P25", watched: false, site_fields: fields, shareable: true, listen_s: 5.0 },
+            SystemKind::Smartnet => KindInfo { label: "SmartNet", choice: "SmartNet / SmartZone", watched: false, site_fields: fields, shareable: true, listen_s: 5.0 },
+            SystemKind::Dmr => KindInfo { label: "DMR", choice: "DMR (trunked)", watched: true, site_fields: fields, shareable: true, listen_s: 60.0 },
+            SystemKind::Nxdn => KindInfo { label: "NXDN", choice: "NXDN (trunked)", watched: true, site_fields: fields, shareable: true, listen_s: 5.0 },
+            SystemKind::Edacs => KindInfo { label: "EDACS", choice: "EDACS (analog / ProVoice)", watched: true, site_fields: fields, shareable: false, listen_s: 5.0 },
+            SystemKind::Ltr => KindInfo { label: "LTR", choice: "LTR / LTR-Net / Passport", watched: true, site_fields: fields, shareable: false, listen_s: 5.0 },
         }
+    }
+}
+
+impl KindInfo {
+    /// The fields a site lock may name: what its sites state, but those a site has a field of its own for
+    /// (DMR's colour code, NXDN's RAN). A lock field a site never states (a DMR Capacity Plus site's network,
+    /// an LTR Standard one's site) is ignored, so it can't hold a system off for ever.
+    pub fn site_lock(self) -> impl Iterator<Item = IdField> {
+        self.site_fields.iter().copied().filter(|f| !f.own_field())
     }
 }
 
@@ -1486,12 +1501,6 @@ impl System {
     }
     pub fn is_ltr(&self) -> bool {
         self.kind == SystemKind::Ltr
-    }
-
-    /// The site-lock fields its control channels state ([`KindInfo::site_lock`]):
-    /// its kind's, but none for NXDN Type-D (its repeaters are told apart by RAN).
-    pub fn site_lock_fields(&self) -> &'static [&'static str] {
-        if self.is_nxdn() && self.nxdn_type == NxdnType::TypeD { &[] } else { self.kind.info().site_lock }
     }
 
     /// Recording it: enabled, with a site that is.
@@ -4276,10 +4285,19 @@ pub fn talkgroups_path(dir: &Path, short_name: &str) -> PathBuf {
 #[cfg(test)]
 fn system_kinds_ts() -> String {
     let mut ts = String::from("// Written from the recorder's table (trunk-app config.rs, SystemKind::info): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_system_kinds_are_these` writes it again.\n\n/** What each kind of system is, beside its name. */\nexport const SYSTEM_KINDS = {\n");
+    // A field as the page writes and labels it ("SysID", "Site").
+    let field = |f: IdField| {
+        let l = f.label();
+        format!("{{ key: \"{}\", label: \"{}{}\", hex: {} }}", f.key(), l[..1].to_uppercase(), &l[1..], f.hex())
+    };
     for k in SystemKind::ALL {
         let i = k.info();
-        let lock: Vec<String> = i.site_lock.iter().map(|f| format!("\"{f}\"")).collect();
-        ts += &format!("  {}: {{ label: \"{}\", watched: {}, siteLock: [{}] }},\n", k.name(), i.label, i.watched, lock.join(", "));
+        let fields: Vec<String> = i.site_fields.iter().copied().map(field).collect();
+        let lock: Vec<String> = i.site_lock().map(field).collect();
+        ts += &format!(
+            "  {}: {{ label: \"{}\", choice: \"{}\", watched: {}, shareable: {}, listenS: {}, siteFields: [{}], siteLock: [{}] }},\n",
+            k.name(), i.label, i.choice, i.watched, i.shareable, i.listen_s, fields.join(", "), lock.join(", ")
+        );
     }
     ts += "} as const;\n\nexport type SystemKind = keyof typeof SYSTEM_KINDS;\n";
     ts

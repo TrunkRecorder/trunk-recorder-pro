@@ -5,6 +5,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A site lock for DMR Tier III and LTR-Net / Passport, and one table of what each kind of system is.** What a
+  kind's sites state about themselves was written four ways (each control channel, Setup's lock, the site check, the
+  Decode page), which disagreed: the recorder heard a DMR Tier III site's network and site and an LTR-Net site's
+  number, but Setup offered no lock for either, and the Decode page showed a SmartNet or EDACS site P25's NAC and WACN.
+  It's one list now (`identity::site_fields`), and the kind's table (`SystemKind::info`, written into
+  `web/src/systemKinds.gen.ts`) carries it with Setup's name for the kind, whether it can be shared with the directory
+  and how long a survey listens for it. **What changes:** Setup's **Site lock** offers network and site for DMR and site
+  for LTR; a lock field a site never states (a Capacity Plus site's network, an LTR Standard site's number) is ignored,
+  where an LTR Standard site locked by hand held its grants for ever. The Decode page shows each kind's own fields
+  (NXDN's as SysID, Site, RAN). The site check of an LTR system no longer takes another kind's control channel on its
+  frequency for its site (the survey can't decode LTR). The survey's `lookFor.type` is still the kind's name.
 - **What a call's voice does to it is one rule, trunked or conventional (`CallManager::heard`).** Trunked calls and
   conventional ones each took their voice into the recording, named its talker, found its tone patterns and played it
   live their own way. **What changes:** an encrypted transmission of a trunked call that isn't decrypted is no longer

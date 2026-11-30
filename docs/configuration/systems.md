@@ -289,9 +289,11 @@ Only the fields a protocol announces are compared:
   otherwise grants wait for it forever.
 - **NXDN Type-C**: `sysId` and `site`, from the site's SITE_INFO, and `ran`. **NXDN Type-D**: `ran`.
 - **EDACS**: `site`.
-- **LTR**: `site` (LTR-Net and Passport only; LTR Standard names none, so Setup offers no lock).
-- **DMR**: `colorCode`; Tier III and Capacity Max also `network` and `site`. Setup's **Site lock**
-  has no DMR fields: the site's own `colorCode` (or NXDN's `ran`) keeps sites apart.
+- **LTR**: `site` (LTR-Net and Passport; an LTR Standard site names none, so a lock on it is ignored).
+- **DMR**: `colorCode`; Tier III and Capacity Max also `network` and `site` (a Capacity Plus,
+  Connect Plus or XPT site states neither, so a lock on them is ignored there). Setup's **Site
+  lock** offers `network` and `site`: the site's own `colorCode` (or NXDN's `ran`) is a field of
+  its own.
 
 ## Multi-site
 

@@ -35,6 +35,7 @@ import {
   systemColor,
   usableHalfWidth,
   siteLockFields,
+  SYSTEM_KINDS,
   siteText,
   systemType,
   pickable,
@@ -2347,14 +2348,6 @@ function DemodGroup(props: { conv: Conventional; edit: (fn: (d: Demod) => void) 
 }
 
 /** The site-lock inputs, in order. */
-const LOCK_INPUTS: { key: keyof SiteIdentity; label: string; hex: boolean }[] = [
-  { key: "nac", label: "NAC", hex: true },
-  { key: "wacn", label: "WACN", hex: true },
-  { key: "sysId", label: "System ID", hex: true },
-  { key: "rfss", label: "RFSS", hex: false },
-  { key: "site", label: "Site", hex: false },
-];
-
 /** A site's voice channels: where the radios are placed (with its channel table's), recorded when a grant names one. */
 function VoiceChannelsField(props: { site: Site; edit: (fn: (x: Site) => void) => void }) {
   const { site, edit } = props;
@@ -2590,7 +2583,6 @@ function SmartnetFields(props: { site: Site; edit: (fn: (x: Site) => void) => vo
   );
 }
 
-const SYSTEM_TYPES: Record<System["type"], string> = { p25: "P25", smartnet: "SmartNet / SmartZone", dmr: "DMR (trunked)", nxdn: "NXDN (trunked)", edacs: "EDACS (analog / ProVoice)", ltr: "LTR / LTR-Net / Passport" };
 
 /** A system's own settings, as a confirm names them: making two systems one keeps the first's (plugin settings: see
  * [`joinPluginSettings`]). */
@@ -2669,6 +2661,8 @@ function SiteCard(props: { c: Config; i: number; k: number; onRemoveSystem: () =
   const dupName = sys.sites.some((x, j) => j !== k && siteNameOf(sys, x) === name);
   // The lock, on the fields this protocol states (others are ignored).
   const lockFields = siteLockFields(sys);
+  const lockInputs = SYSTEM_KINDS[sys.type].siteLock.filter((x) => lockFields.includes(x.key));
+  const lockHex = lockInputs.filter((x) => x.hex).map((x) => x.label);
   const lockedTo: SiteIdentity = Object.fromEntries(lockFields.filter((f) => site.expect[f] != null).map((f) => [f, site.expect[f]]));
   const locked = Object.keys(lockedTo).length > 0;
   // Its to-dos' fields: `site-<system>-<k>`, `cc-<system>-<k>`.
@@ -2799,12 +2793,12 @@ function SiteCard(props: { c: Config; i: number; k: number; onRemoveSystem: () =
               )}
               This site only, not a neighbour · empty: any{" "}
               <Info>
-                Follow only a control channel announcing this site.{" "}
-                {sys.type === "edacs" ? "The site number as the control channel says it." : sys.type === "smartnet" || sys.type === "nxdn" ? "System ID in hex." : "NAC, WACN and System ID in hex."}
+                Follow only a control channel announcing this site; a field its control channel never states is ignored.{" "}
+                {lockHex.length ? `${lockHex.join(", ")} in hex.` : "As the control channel says it."}
               </Info>
             </p>
             <div className="id-grid">
-              {LOCK_INPUTS.filter((x) => lockFields.includes(x.key)).map((x) => (
+              {lockInputs.map((x) => (
                 <Field key={x.key} label={x.label}>
                   <NumberInput label={x.label} hex={x.hex} value={site.expect[x.key] ?? undefined} onChange={(v) => setExpect(x.key, v)} />
                 </Field>
@@ -2932,7 +2926,7 @@ export function SystemCard(props: { c: Config; i: number }) {
             <h3>{sys.shortName || "(no name)"}</h3>
             <span className="set-card-sub">
               {sys.name?.trim() ? `${sys.name.trim()} · ` : ""}
-              {SYSTEM_TYPES[sys.type]}
+              {SYSTEM_KINDS[sys.type].choice}
             </span>
           </div>
           <div className="row set-card-chips">
@@ -3000,9 +2994,9 @@ export function SystemCard(props: { c: Config; i: number }) {
               })
             }
           >
-            {Object.entries(SYSTEM_TYPES).map(([k, label]) => (
+            {Object.entries(SYSTEM_KINDS).map(([k, { choice }]) => (
               <option key={k} value={k}>
-                {label}
+                {choice}
               </option>
             ))}
           </select>

@@ -4,7 +4,7 @@
 // so a bad channel, a band edge or a source's ppm shows up as a pattern.
 
 import { Fragment, useState, type ReactNode } from "react";
-import { formatMhz, placeText, siteNumber } from "../config.ts";
+import { formatMhz, placeText, siteNumber, SYSTEM_KINDS } from "../config.ts";
 import { radioQuery, setView, usePolled, useApp, useTopic, type AppState, type StatsRange } from "../controller.ts";
 import { BackBar, Card, Choice, Clip, Fig, Figs, HeatStrip, LiveSpark, Stat, SystemTag, TimeSeries, Trend, type Line } from "../charts.tsx";
 import { compact, mhz, num, signed } from "../fmt.ts";
@@ -450,20 +450,21 @@ export function DecodePage() {
   );
 }
 
-/** Under the graphs: what the site says it is (its identity, as each protocol states it; a DMR
- *  Tier III / Capacity Max site also its System Identity Code's model and category), its calls. */
+/** Under the graphs: what the site says it is (its identity, the fields its kind states: the recorder's
+ *  table; a DMR Tier III / Capacity Max site also its System Identity Code's model and category), its calls. */
 export function SiteIdentityLine(props: { kind: DashSystem["kind"]; st: SiteStatus | null; dmr: DmrSiteStatus | null; calls: number; since?: string; active: number }) {
   const { kind, st, dmr } = props;
   const id = st?.identity;
   const code = dmr?.sysCode;
   // [label, value, title]
-  const fields: [string, ReactNode, string?][] = !id
-    ? []
-    : kind === "dmr"
-      ? [
-          ["CC", id.colorCode],
-          ["Network", id.network],
-          ["Site", id.site],
+  const fields: [string, ReactNode, string?][] =
+    !id || kind === "conventional"
+      ? []
+      : [
+          // (P25's RFSS with its site, "1-2".)
+          ...SYSTEM_KINDS[kind].siteFields
+            .filter((f) => f.key !== "rfss")
+            .map((f): [string, ReactNode] => [f.label, f.key === "site" && kind === "p25" ? siteNumber(id) : f.hex ? (id[f.key] == null ? null : hex(id[f.key])) : id[f.key]]),
           ...(code
             ? ([
                 ["Sys code", code.code.toString(16).toUpperCase().padStart(4, "0"), "System Identity Code, from the control channel"],
@@ -471,21 +472,7 @@ export function SiteIdentityLine(props: { kind: DashSystem["kind"]; st: SiteStat
                 ["Category", code.category, "Which category of radio may use the site"],
               ] as [string, ReactNode, string][])
             : []),
-        ]
-      : kind === "nxdn"
-        ? [
-            ["RAN", id.ran],
-            ["System", id.sysId != null ? hex(id.sysId) : null],
-            ["Site", id.site],
-          ]
-        : kind === "ltr"
-          ? [["Site", id.site, "LTR-Net's site ID, Passport's site number"]]
-          : [
-            ["NAC", hex(id.nac)],
-            ["WACN", hex(id.wacn)],
-            ["SysID", hex(id.sysId)],
-            ["Site", siteNumber(id)],
-          ];
+        ];
   return (
     <div className="kv small">
       {fields.map(([k, v, title]) => (

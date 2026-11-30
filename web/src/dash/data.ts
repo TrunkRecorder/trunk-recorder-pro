@@ -9,6 +9,7 @@ import { dur, keyPart, num, pct, signed } from "../fmt.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
+import { SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
 import type { FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
@@ -137,7 +138,8 @@ export function runningSites(systems: SystemStatus[]): RunningSite[] {
   return systems.flatMap((y) => y.sites.map((x) => ({ ...x, shortName: y.shortName, label: x.name === y.shortName ? y.shortName : `${y.shortName}/${x.name}` })));
 }
 
-export const KIND_LABEL: Record<DashSystem["kind"], string> = { p25: "P25", smartnet: "SmartNet", dmr: "DMR", nxdn: "NXDN", edacs: "EDACS", ltr: "LTR", conventional: "Conventional" };
+/** A system's kind as people write it: the recorder's table's, and conventional. */
+export const KIND_LABEL: Record<DashSystem["kind"], string> = { ...(Object.fromEntries(Object.entries(SYSTEM_KINDS).map(([k, v]) => [k, v.label])) as Record<SystemKind, string>), conventional: "Conventional" };
 
 export const running = (s: AppState) => isRecording(s.phase);
 

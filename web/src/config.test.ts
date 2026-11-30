@@ -251,7 +251,9 @@ test("each kind of system is as the recorder's table says: named, and locked by 
   assert.deepEqual([kindLabel("edacs"), kindLabel("smartnet"), kindLabel(undefined)], ["EDACS", "SmartNet", "P25"]);
   assert.deepEqual([systemType("edacs"), systemType("nope"), systemType(3)], ["edacs", "p25", "p25"]);
   assert.deepEqual(siteLockFields({ type: "p25" }), ["nac", "wacn", "sysId", "rfss", "site"]);
-  assert.deepEqual([siteLockFields({ type: "nxdn" }), siteLockFields({ type: "nxdn", nxdnType: "typeD" }), siteLockFields({ type: "dmr" })], [["sysId", "site"], [], []]);
+  assert.deepEqual([siteLockFields({ type: "nxdn" }), siteLockFields({ type: "nxdn", nxdnType: "typeD" })], [["sysId", "site"], []]);
+  // DMR Tier III's network and site, LTR-Net's and Passport's site (the colour code is a field of its own).
+  assert.deepEqual([siteLockFields({ type: "dmr" }), siteLockFields({ type: "ltr" }), siteLockFields({ type: "edacs" })], [["network", "site"], ["site"], ["site"]]);
 });
 
 test("importing a Trunk Recorder source on rtl_tcp: an RTL-SDR with its server's address, bias-T as gr-osmosdr says", () => {
