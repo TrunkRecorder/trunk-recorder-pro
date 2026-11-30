@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **What a call's voice does to it is one rule, trunked or conventional (`CallManager::heard`).** Trunked calls and
+  conventional ones each took their voice into the recording, named its talker, found its tone patterns and played it
+  live their own way. **What changes:** an encrypted transmission of a trunked call that isn't decrypted is no longer
+  played live (the `audio` topic, live listening), as a conventional call's wasn't: it isn't saved either.
 - **A P25 control channel's coverage is one series, `cc/coverage`.** The share of its air decoded was worked out from
   `cc/airSym` by the gain tuner (over 4800 typed in) and again by the Decode page (over 48, as a %). The recorder now
   writes it once a second as `<site>/cc/coverage` (%, over the symbol rate its control channel says); the Decode page

@@ -400,6 +400,17 @@ pub struct LiveAudio {
     pub decrypted: bool,
 }
 
+impl LiveAudio {
+    /// Voice of call `call_id` of `system` (`call`: its copy, None when it's gone already), trunked or conventional;
+    /// `recorded_decrypted`: its recording found it decrypted ([`Call::decrypted_voice`]). Fail closed: digital voice
+    /// of a call that's gone is not known to be clear, and isn't given to a plugin as if it were.
+    pub fn of(call_id: CallId, system: u16, call: Option<&Call>, samples: Vec<f32>, frames: Vec<super::frames::VoiceFrame>, recorded_decrypted: bool) -> LiveAudio {
+        let decrypted = call.map_or(!frames.is_empty(), |c| c.decrypted_voice(recorded_decrypted));
+        let (talkgroup, unit) = call.map_or((0, 0), |c| (c.talkgroup, c.talker().map_or(0, |s| s.src)));
+        LiveAudio { call_id, system, talkgroup, unit, samples, frames, decrypted }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Event {
     /// Site `site` tuned a control channel.
@@ -2409,7 +2420,7 @@ impl Core {
                 continue;
             }
             // The call it's for, found once (gone already: it expired in this same block).
-            let call = t.calls.calls.iter_mut().find(|c| c.id == id);
+            let mut call = t.calls.calls.iter_mut().find(|c| c.id == id);
             let live = call.as_deref().map(LiveKey::of).filter(|_| self.drop_duplicates);
             let rec = self.radio.recordings.get_mut(&id);
             match o {
@@ -2421,27 +2432,26 @@ impl Core {
                         _ => unreachable!(),
                     };
                     let frames: Vec<_> = frame.into_iter().collect();
-                    let news = rec.rec.push(&samples, &frames, now);
-                    let unit = call.as_ref().and_then(|c| c.talker()).map_or(0, |s| s.src);
-                    // Fail closed: a digital call that is gone already is not known to be clear, and
-                    // its voice is not given to a plugin as if it were.
-                    let (tg, decrypted) = match call {
+                    let played = match call.as_deref_mut() {
                         Some(c) => {
                             c.note_audio(now);
-                            if CallManager::note_units(c, &mut rec.rec.tx, &news.units, now) {
+                            let v = CallManager::heard(c, &mut rec.rec, &samples, &frames, now);
+                            if v.changed {
                                 self.call_events.push(CallEvent::Update(c.clone()));
                             }
-                            let decrypted = c.decrypted_voice(rec.decrypted);
-                            if !news.patterns.is_empty() {
-                                heard.push((c.clone(), rec.rec.talkers(&c.sources, news.patterns), decrypted, now));
+                            if !v.patterns.is_empty() {
+                                heard.push((c.clone(), v.patterns, c.decrypted_voice(rec.decrypted), now));
                             }
-                            (c.talkgroup, decrypted)
+                            v.live
                         }
-                        None => (0, !frames.is_empty()),
+                        None => {
+                            rec.rec.push(&samples, &frames, now);
+                            !rec.rec.tx.current_dropped()
+                        }
                     };
-                    if live.is_none_or(|key| self.multisite.audio_lead(key, site, now)) {
+                    if played && live.is_none_or(|key| self.multisite.audio_lead(key, site, now)) {
                         // (By its call's id, as the calls in progress are: not this copy's.)
-                        self.events.push(Event::Audio(LiveAudio { call_id: self.multisite.call_of(id), system, talkgroup: tg, unit, samples, frames, decrypted }));
+                        self.events.push(Event::Audio(LiveAudio::of(self.multisite.call_of(id), system, call.as_deref(), samples, frames, rec.decrypted)));
                     }
                 }
                 TrackerOut::Info { source, flags } => match call {
@@ -2459,9 +2469,10 @@ impl Core {
                     None => {}
                 },
                 TrackerOut::Cipher(cipher) => {
-                    if let Some(c) = call.filter(|c| c.cipher != Some(cipher)) {
-                        c.cipher = Some(cipher);
-                        self.call_events.push(CallEvent::Update(c.clone()));
+                    if let Some(c) = call {
+                        if c.note_cipher(cipher) {
+                            self.call_events.push(CallEvent::Update(c.clone()));
+                        }
                     }
                 }
                 TrackerOut::WrongKey(c) => {
@@ -3707,6 +3718,28 @@ mod tests {
         let ev = e.drain_events();
         let k = ev.iter().find_map(|x| if let Event::Concluded(k) = x { Some(k) } else { None }).expect("the call is saved");
         assert!(k.record.to_json().contains("\"decrypted\":1"), "{}", k.record.to_json());
+    }
+
+    /// An encrypted transmission not decrypted isn't played live, trunked as conventional: it isn't saved either.
+    #[test]
+    fn encrypted_voice_not_decrypted_is_not_played_live() {
+        use crate::trunk::frames::{Codec, VoiceFrame};
+        let mut e = Core::new(one_site("d", |_| ())).unwrap();
+        handle(&mut e, 0, &[Message { kind: MessageType::Grant, time_s: 0.0, talkgroup: 101, freq_hz: 851_500_000, ..Default::default() }]);
+        let id = e.trunks[0].calls.calls[0].id;
+        let frame = || VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: crate::mbe::Kind::Voice, tone: None };
+        let played = |e: &mut Core| e.drain_events().iter().filter(|x| matches!(x, Event::Audio(_))).count();
+        e.radio.pending.push((0, id, TrackerOut::Audio(vec![0.0; 160], frame())));
+        e.apply_pending();
+        assert_eq!(played(&mut e), 1, "clear voice is played");
+        e.radio.pending.push((0, id, TrackerOut::Info { source: Some(7), flags: super::super::calls::Flags { encrypted: true, ..Default::default() } }));
+        e.radio.pending.push((0, id, TrackerOut::Audio(vec![0.0; 160], frame())));
+        e.apply_pending();
+        assert_eq!(played(&mut e), 0, "encrypted, not decrypted");
+        e.radio.pending.push((0, id, TrackerOut::Decrypted));
+        e.radio.pending.push((0, id, TrackerOut::Audio(vec![0.0; 160], frame())));
+        e.apply_pending();
+        assert_eq!(played(&mut e), 1, "decrypted");
     }
 
     fn saved(ev: &[Event]) -> Vec<CallId> {

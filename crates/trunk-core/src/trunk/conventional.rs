@@ -1696,9 +1696,8 @@ impl Conventional {
             *cc = Some(heard);
             changed = true;
         }
-        if h.cipher.is_some() && l.call.cipher != h.cipher {
-            l.call.cipher = h.cipher;
-            changed = true;
+        if let Some(cipher) = h.cipher {
+            changed |= l.call.note_cipher(cipher);
         }
         for (src, flags) in h.infos {
             changed |= CallManager::note_info(&mut l.call, Some(&mut l.rec.tx), src, flags, now_s);
@@ -1713,24 +1712,22 @@ impl Conventional {
         changed |= !updated.is_empty();
         // Its voice, and what that carried besides speech: who is talking, its tone or code, tone patterns
         // (none taken in for a call not recorded).
-        let mut patterns = Vec::new();
+        let (mut patterns, mut played) = (Vec::new(), false);
         if !h.audio.is_empty() && l.call.recording {
-            let news = l.rec.push(&h.audio, &h.frames, now_s);
-            changed |= CallManager::note_units(&mut l.call, &mut l.rec.tx, &news.units, now_s);
+            let v = CallManager::heard(&mut l.call, &mut l.rec, &h.audio, &h.frames, now_s);
+            changed |= v.changed;
             // A new tone or code is news; a firmer reading of the same one isn't.
             changed |= l.rec.subaudible(&h.low).code.is_some();
             l.call.tone = l.rec.inband.code();
-            patterns = news.patterns;
+            (patterns, played) = (v.patterns, v.live);
         }
         if changed {
             out.push(ConvOut::Call(CallEvent::Update(l.call.clone())));
         }
         Self::patterns_out(l, patterns, now_s, out);
-        // (An encrypted transmission's audio, unless decrypted, is left out
-        // when the call is saved, as a trunked call's is; it isn't played live.)
-        if !h.audio.is_empty() && l.call.recording && !l.rec.tx.current_dropped() {
+        if played {
             let c = &l.call;
-            out.push(ConvOut::Event(Event::Audio(LiveAudio { call_id: c.id, system: c.system, talkgroup: c.talkgroup, unit: c.talker().map_or(0, |s| s.src), samples: h.audio, frames: h.frames, decrypted: c.decrypted_voice(false) })));
+            out.push(ConvOut::Event(Event::Audio(LiveAudio::of(c.id, c.system, Some(c), h.audio, h.frames, false))));
         }
     }
 
@@ -1746,9 +1743,8 @@ impl Conventional {
     }
 
     /// Tone patterns call `l` heard by `now_s`, with who sent them.
-    fn patterns_out(l: &Live, patterns: Vec<crate::dsp::inband::pattern::Pattern>, now_s: f64, out: &mut Vec<ConvOut>) {
-        if !patterns.is_empty() {
-            let heard = l.rec.talkers(&l.call.sources, patterns);
+    fn patterns_out(l: &Live, heard: Vec<(crate::dsp::inband::pattern::Pattern, u32)>, now_s: f64, out: &mut Vec<ConvOut>) {
+        if !heard.is_empty() {
             out.push(ConvOut::Patterns { call: l.call.clone(), heard, decrypted: l.call.decrypted_voice(false), now_s });
         }
     }
@@ -1761,6 +1757,7 @@ impl Conventional {
         l.call.end = Some(why);
         // What it ended on.
         let patterns = l.rec.finish().patterns;
+        let patterns = l.rec.talkers(&l.call.sources, patterns);
         let at = l.call.last_audio_s;
         Self::patterns_out(&l, patterns, at, out);
         // Steady and unsignalled: hiss or a whistle. A page's tones and MDC are steady too, and named;

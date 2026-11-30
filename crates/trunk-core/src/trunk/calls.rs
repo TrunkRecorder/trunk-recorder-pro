@@ -454,6 +454,11 @@ impl Call {
         self.sources.last()
     }
 
+    /// Its voice's encryption sync named `cipher`. Whether that changed it.
+    pub fn note_cipher(&mut self, cipher: CipherId) -> bool {
+        self.cipher.replace(cipher) != Some(cipher)
+    }
+
     /// Audio of it was heard at `time_s`.
     pub fn note_audio(&mut self, time_s: f64) {
         self.last_audio_s = self.last_audio_s.max(time_s);
@@ -786,6 +791,27 @@ impl CallManager {
         }
         !std::mem::replace(&mut c.decrypted, true)
     }
+
+    /// Call `c`'s voice heard at `now_s` (`samples`, and the `frames` they were vocoded from), trunked or
+    /// conventional: into its recording `rec`, with who it says is talking ([`Self::note_units`]).
+    pub fn heard(c: &mut Call, rec: &mut super::recorded::Recorded, samples: &[f32], frames: &[super::frames::VoiceFrame], now_s: f64) -> Voiced {
+        let news = rec.push(samples, frames, now_s);
+        let changed = Self::note_units(c, &mut rec.tx, &news.units, now_s);
+        Voiced { changed, patterns: rec.talkers(&c.sources, news.patterns), live: !rec.tx.current_dropped() }
+    }
+}
+
+/// What a call's voice heard brought ([`CallManager::heard`]).
+pub struct Voiced {
+    /// The call changed (a talker named).
+    pub changed: bool,
+    /// Tone patterns it made, each with who sent it.
+    pub patterns: Vec<(crate::dsp::inband::pattern::Pattern, u32)>,
+    /// It is played live: not an encrypted transmission left undecrypted, which isn't saved either.
+    pub live: bool,
+}
+
+impl CallManager {
 
     /// Radio `p.unit` was at `p`, whatever carried it (GPS sent with its voice, a location report
     /// sent as data): kept on each of `calls` it's on ([`Self::note_position`]), each one that
