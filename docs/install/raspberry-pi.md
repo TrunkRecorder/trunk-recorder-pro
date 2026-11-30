@@ -165,6 +165,18 @@ card last:
 - If calls are only uploaded (by a plugin) and not kept, turn on **RAM spool** in **Setup → Recording**: calls wait for their upload on a RAM disk instead of the card.
   See [Recordings](../guides/recordings.md).
 - Boot from an SSD (a Pi 5 can boot from NVMe or USB).
+- Have the store write less, in **Setup → Data** ([Writing less](../configuration/storage.md#writing-less)).
+  On a busy system (a call a second) the store writes about 1.6 GB a day to a Pi's eMMC as
+  standard, by its own write test:
+  - **Writes: Low-write** (`storage.lowWrite`): 0.4 GB a day. The call list and searches answer
+    from the recent calls only, the dashboard's history is kept by the hour, and the store commits
+    once an hour.
+  - Or only **Radio call history** off (`storage.radioIndex: false`): 0.8 GB a day. A radio's call
+    list is then its recent calls; everything else stays.
+  - Keep **Write every, s** (`storage.commitSeconds`) at its 300 or raise it: more often writes
+    more ([Commits](../configuration/storage.md#commits)).
+
+  These are bytes written; how long a given card lasts wasn't measured.
 
 ## Where things are kept
 

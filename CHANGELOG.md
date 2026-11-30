@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Docs: the store's own write settings, on the Pi page.** "Saving the SD card" now names Setup → Data's **Writes:
+  Low-write**, **Radio call history** and **Write every, s**, with what each gives up and the store's own figures for
+  a busy system on a Pi's eMMC (1.6 GB a day standard, 0.8 without the radio index, 0.4 low-write). They're bytes
+  written: how long a card lasts wasn't measured. See [Saving the SD card](docs/install/raspberry-pi.md#saving-the-sd-card).
 - **Docs: what pre-roll costs in memory.** Each radio keeps `prerollS` of its samples (0.3 s at least) whatever it
   records; the settings page and the Pi page now say so. At 2.4 MS/s, 0.3 s used about 17 MiB less than the default
   1 s per radio (measured on a Pi 4 and a PC). Trunked calls then start with less of the air from before their grant;
