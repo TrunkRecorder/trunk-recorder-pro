@@ -70,11 +70,11 @@ its own. Seven themes, in order of what they cost today:
   (`trunk-app/src/protocol.rs:588-594`), and `/api/v1/storage` returns the
   database path to listen callers (`api_v1.rs:155`). Low severity. Fix: a
   Control-only part of `host`; drop `path` for Listen. **Done: reach is its own Control-audience ToClient::Reach message (greeting too, schema regenerated); storage path withheld from Listen callers.**
-- [ ] **V** The plain-HTTP refusal keeps its own list of what a credential
+- [x] **V** The plain-HTTP refusal keeps its own list of what a credential
   is: `tls.rs:319-333` covers `/api/login` and `/api/passkey/`, not
   `POST /api/app/token` (code + PKCE verifier) or `/api/app/approve`, which
   get a redirect instead. Fix: `access::carries_credential` beside
-  `identify`, sharing the sign-in path list.
+  `identify`, sharing the sign-in path list. **Done: access::carries_credential (path list SIGN_IN + Authorization/token/cookie/Cloudflare header), tls.rs uses it; tests in tls.rs. A configured proxy header isn't covered (tls has no config).**
 - [ ] **R** `call_file` confines by `Component::Normal` only and follows
   symlinks; `folder_file` canonicalises (`server.rs:1016-1048` vs
   `:1088-1130`; a third check in `interfaces/mod.rs:144-148`). One

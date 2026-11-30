@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Fixed: an app's sign-in sent over plain HTTP to an HTTPS port is refused too.** The refusal covered
+  `/api/login` and the passkey routes, but `POST /api/app/token` (an app's code and verifier), `/api/app/approve`,
+  `/api/app/revoke` and Cloudflare Access's token header got a redirect, so they crossed the network readable
+  and were sent again over HTTPS. One rule (`access::carries_credential`) now says what is a credential.
 - **Fixed: a View connection no longer learns where the recorder can be reached or where its store is.** The
   `host` message carried the recorder's bind address and every LAN, tailnet and tunnel URL to every connection;
   they are now a `reach` message of their own, sent to control access alone (Setup → Access reads it from there),

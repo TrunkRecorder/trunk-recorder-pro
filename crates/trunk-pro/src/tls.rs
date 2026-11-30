@@ -267,7 +267,7 @@ async fn handshake(tcp: TcpStream, acceptor: TlsAcceptor) -> io::Result<Option<T
 
 /// Plain HTTP on an HTTPS port: `GET /api/version` answered as ever (how a
 /// second launch, or a script, finds the recorder); one that carried a
-/// credential ([`credential_in`]) refused, not sent on (it crossed the
+/// credential ([`crate::access::carries_credential`]) refused, not sent on (it crossed the
 /// network readable: it's not to work, nor to be sent again over HTTPS
 /// without a word), told once a kind in the log; anything else sent to the
 /// same address over https:// (308, so a POST stays one).
@@ -290,7 +290,7 @@ async fn plain(mut tcp: TcpStream) -> io::Result<()> {
     let answer = |status: &str, headers: &str, body: &str| format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     let res = if method == "GET" && target.split('?').next() == Some("/api/version") {
         answer("200 OK", "Content-Type: application/json\r\n", &crate::server::version().to_string())
-    } else if let Some(kind) = credential_in(method, target, &headers) {
+    } else if let Some(kind) = crate::access::carries_credential(method, target, headers.iter().copied()) {
         static TOLD: Mutex<Vec<&str>> = Mutex::new(Vec::new());
         let mut told = TOLD.lock().unwrap();
         if !told.contains(&kind) {
@@ -311,25 +311,6 @@ async fn plain(mut tcp: TcpStream) -> io::Result<()> {
     };
     tcp.write_all(res.as_bytes()).await?;
     tcp.shutdown().await
-}
-
-/// What credential a plain HTTP request (`method`, `target`, `headers`)
-/// carries, if it does: an `Authorization` header, `?token=`, this
-/// recorder's session cookie (`trp_…`), or signing in itself (its body).
-fn credential_in(method: &str, target: &str, headers: &[(&str, &str)]) -> Option<&'static str> {
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let header = |name: &'static str| headers.iter().filter(move |(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
-    if header("authorization").next().is_some() {
-        Some("an Authorization header")
-    } else if query.split('&').any(|kv| kv.starts_with("token=")) {
-        Some("an access token (?token=)")
-    } else if header("cookie").flat_map(|c| c.split(';')).any(|c| c.trim().starts_with("trp_")) {
-        Some("a session cookie")
-    } else if method == "POST" && (path == "/api/login" || path.starts_with("/api/passkey/")) {
-        Some("signing in")
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -438,7 +419,10 @@ pub(crate) mod tests {
                             ("GET /api/v1/calls?a=1&token=trp_00 HTTP/1.1\r\nHost: localhost\r\n\r\n", "?token="),
                             ("GET / HTTP/1.1\r\nHost: localhost\r\nCookie: a=1; trp_0badc0de=luke.h.1.00\r\n\r\n", "a session cookie"),
                             ("POST /api/login HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n", "signing in"),
-                            ("POST /api/passkey/login/finish HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n", "signing in")] {
+                            ("POST /api/passkey/login/finish HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n", "signing in"),
+                            ("POST /api/app/token HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n", "signing in"),
+                            ("POST /api/app/approve HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n", "signing in"),
+                            ("GET /api/v1/calls HTTP/1.1\r\nHost: localhost\r\nCf-Access-Jwt-Assertion: eyJ\r\n\r\n", "a Cloudflare Access token")] {
             let res = http(addr, req).await;
             assert!(res.starts_with("HTTP/1.1 400") && !res.contains("Location") && res.contains(kind) && res.contains("unencrypted") && res.contains("made again"), "{req}: {res}");
         }
