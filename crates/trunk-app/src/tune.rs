@@ -38,7 +38,7 @@ use trunk_core::metrics::{source_key, system_key};
 use trunk_core::trunk::{SiteStatus, SourceId};
 
 use crate::gain::{GainPlan, Point, Setting};
-pub use crate::stats::CLIP_PCT;
+pub use crate::problems::CLIP_PCT;
 
 /// A control channel that was decoding, silent this long under a setting (s): the setting is given up.
 pub const ABANDON_S: f64 = 10.0;
@@ -609,6 +609,14 @@ pub struct TuneReport {
     pub outdated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+impl TuneReport {
+    /// The radio whose gain this tuning found as good as any it tried: done, none better, and the
+    /// radio not changed since. Its samples being small isn't its gain being low ([`crate::problems::source`]).
+    pub fn vouches(&self) -> Option<SourceId> {
+        (self.phase == TunePhase::Done && self.best.is_none() && !self.outdated && !self.tried.is_empty()).then_some(self.source)
+    }
 }
 
 #[cfg(test)]

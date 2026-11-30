@@ -29,10 +29,11 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use trunk_core::metrics::{source_key, system_key, Scoped, Sink};
 use trunk_core::dsp::inband::signal::{Heard, Signal};
-use trunk_core::trunk::{CallId, Engine, Event, SourceId, SystemId};
+use trunk_core::trunk::{CallId, Engine, Event, NotRecorded, SiteId, SourceId, SystemId};
 use trunk_recorder_plugin::{Topic, UnitEvent};
 
 use crate::config::Config;
+use crate::problems::{self, About, List, SiteFacts, SourceFacts, What};
 use crate::protocol::ToClient;
 use crate::session::Output;
 pub use aggregate::{Aggregator, Rollup};
@@ -40,12 +41,10 @@ pub use events::{source_place, Monitor, MonitorEvent, Watcher};
 pub use history::{Bucket, Buckets, History, HourRow, Span};
 pub use meter::SampleMeter;
 pub use radio::{Names, Registry, TgInfo};
+use ring::Ring;
 
 /// The `stats` message and the rollups come this often, ms of wall clock.
 const TICK_MS: f64 = 1000.0;
-/// A source clipping more than this share of samples, %, is an event (and a
-/// gain the tuner tries that clips so is refused, [`crate::tune`]).
-pub const CLIP_PCT: f64 = 0.5;
 
 /// What outlives a session: the radio registry, the names it answers with,
 /// and the event monitor (shared with the platform, which answers queries
@@ -257,6 +256,28 @@ fn air_since(air: &mut HashMap<CallId, (u64, u8)>, on: impl Iterator<Item = (Cal
     out
 }
 
+/// A site's control channel's last seconds: messages decoded a second over [`problems::RATE_S`],
+/// decoded and lost over [`problems::CONTROL_S`]; and its usual rate.
+struct SiteWatch {
+    /// Its series' key ([`trunk_core::trunk::SiteKey::stats_key`]).
+    key: String,
+    rate: Ring<f64>,
+    good: Ring<f64>,
+    bad: Ring<f64>,
+    usual: problems::Usual,
+}
+
+impl SiteWatch {
+    fn new() -> SiteWatch {
+        SiteWatch { key: String::new(), rate: Ring::new(problems::RATE_S), good: Ring::new(problems::CONTROL_S), bad: Ring::new(problems::CONTROL_S), usual: Default::default() }
+    }
+}
+
+/// A ring's average (none: empty).
+fn avg(r: &Ring<f64>) -> Option<f64> {
+    (!r.is_empty()).then(|| r.iter().sum::<f64>() / r.len() as f64)
+}
+
 /// Today's totals (local day), for the big numbers.
 #[derive(Default, Clone, Copy)]
 struct Day {
@@ -283,10 +304,20 @@ pub struct Stats {
     now: f64,
     last_tick_ms: Option<f64>,
     busy_mark: f64,
-    /// Control channels decoding at the last tick, by system.
-    locked: HashMap<String, bool>,
-    /// Per source: dropping, clipping, quiet at the last tick.
+    /// Control channels decoding at the last tick, by site.
+    locked: HashMap<SiteId, bool>,
+    /// Per source: dropping, clipping, quiet at the last tick (its events' edges).
     trouble: Vec<[bool; 3]>,
+    /// Per source: its last seconds' drops and clipping ([`problems::RECENT_S`]).
+    recent: Vec<[Ring<f64>; 2]>,
+    /// Per site: its control channel's last seconds, and its usual rate.
+    sites: HashMap<SiteId, SiteWatch>,
+    /// Per system: when it last lost a call for want of a recorder, and outside every band (Unix s).
+    missed: HashMap<SystemId, [Option<f64>; 2]>,
+    /// The radio the gain tuner found no better gain for ([`crate::tune::TuneReport::vouches`]).
+    tuned: Option<SourceId>,
+    /// Its sources', sites' and systems' problems, as last judged.
+    problems: List,
     /// Per source: released while recording ([`Stats::released`]).
     released: Vec<bool>,
     /// Per source: voice channels opened on it so far, and when the count last rose (unix s).
@@ -310,6 +341,11 @@ impl Stats {
             agg: Aggregator::default(),
             meters: keys.iter().map(|_| Default::default()).collect(),
             trouble: vec![[false; 3]; keys.len()],
+            recent: keys.iter().map(|_| [Ring::new(problems::RECENT_S), Ring::new(problems::RECENT_S)]).collect(),
+            sites: HashMap::new(),
+            missed: HashMap::new(),
+            tuned: None,
+            problems: List::default(),
             released: vec![false; keys.len()],
             voice: vec![(0, None); keys.len()],
             ids,
@@ -409,6 +445,15 @@ impl Stats {
                 }
             }
             Event::CallEnd(c) => {
+                // Not recorded for want of a recorder or a source: the system is missing calls ([`problems::system`]).
+                let missed = c.reason.filter(|_| !c.recording).and_then(|r| match r {
+                    NotRecorded::NoRecorder => Some(0),
+                    NotRecorded::NoSource => Some(1),
+                    _ => None,
+                });
+                if let Some(k) = missed {
+                    self.missed.entry(id).or_default()[k] = Some(self.now);
+                }
                 let secs = (c.last_update_s - c.start_s).max(0.0);
                 self.tally.add(format!("{sys}/calls"), 1);
                 self.tally.add("all/calls".into(), 1);
@@ -446,12 +491,15 @@ impl Stats {
     }
 
     /// Once a second of wall clock (`now_ms`, the session's clock): the
-    /// `stats` message, a [`Rollup`] each new minute, the detail messages
-    /// someone is watching, and the edge-triggered events. `busy_ms`: the
-    /// session's decoding time so far (the load). `site_names`: a call's
-    /// system's short name and (by its site's number) site name.
+    /// `stats` message with the problems, a [`Rollup`] each new minute, the
+    /// detail messages someone is watching, and the edge-triggered events.
+    /// `busy_ms`: the session's decoding time so far (the load). `site_names`:
+    /// a call's system's short name and (by its site's number) site name.
     /// `decode_sites`: a system's sites' and patches' detail (by short name).
-    pub fn tick(&mut self, now_ms: f64, busy_ms: f64, engine: &Engine, site_names: &dyn Fn(u16, Option<u16>) -> (String, String), decode_sites: DecodeSites, out: &mut Vec<Output>) {
+    /// `sources`: what the session knows of each source ([`SourceFacts`], the
+    /// meters' figures filled in here), asked only when it ticks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(&mut self, now_ms: f64, busy_ms: f64, engine: &Engine, site_names: &dyn Fn(u16, Option<u16>) -> (String, String), decode_sites: DecodeSites, sources: &dyn Fn() -> Vec<SourceFacts>, out: &mut Vec<Output>) {
         if self.last_tick_ms.is_some_and(|t| now_ms - t < TICK_MS) {
             return;
         }
@@ -464,6 +512,12 @@ impl Stats {
                 }
             }
             self.minute_calls.clear();
+            // Each control channel's minute, toward its usual rate.
+            for w in self.sites.values_mut() {
+                if let Some(v) = r.values.get(&format!("{}/cc/good", w.key)) {
+                    w.usual.minute(v[0] as f64);
+                }
+            }
             out.push(Output::Rollup(r));
         }
         engine.report(&self.keys, &mut self.agg);
@@ -488,8 +542,8 @@ impl Stats {
         self.agg.gauge("day/calls", self.day.calls as f64);
         self.agg.gauge("day/airS", self.day.air_s);
         self.agg.gauge("day/audioBytes", self.day.audio_bytes as f64);
-        self.edges(engine, out);
-        out.push(Output::Message(ToClient::Stats { t: (self.now * 10.0).round() / 10.0, values: self.agg.values_json() }));
+        self.judge(engine, &status, sources(), out);
+        out.push(Output::Message(ToClient::Stats { t: (self.now * 10.0).round() / 10.0, values: self.agg.values_json(), problems: self.problems.problems().to_vec() }));
         self.details(engine, site_names, decode_sites, out);
     }
 
@@ -521,47 +575,108 @@ impl Stats {
         }
     }
 
-    /// Events on a change of state: a control channel lost or regained, a
-    /// source starting to drop samples, clip or go quiet (gain too low).
-    fn edges(&mut self, engine: &Engine, out: &mut Vec<Output>) {
+    /// Its sources', sites' and systems' problems, as last judged.
+    pub fn problems(&self) -> &[problems::Problem] {
+        self.problems.problems()
+    }
+
+    /// The radio the gain tuner found no better gain for (none: no tuning vouches for one): its
+    /// samples being small isn't its gain being low.
+    pub fn set_tuned(&mut self, source: Option<SourceId>) {
+        self.tuned = source;
+    }
+
+    /// This second's problems ([`crate::problems`]): each source's (`sources`, the meters'
+    /// figures filled in), each site's and each system's; and the events on a change of state: a
+    /// control channel lost or regained, a source starting to drop samples, clip or go quiet.
+    fn judge(&mut self, engine: &Engine, status: &trunk_core::trunk::Status, mut sources: Vec<SourceFacts>, out: &mut Vec<Output>) {
+        let mut list = Vec::new();
+        for (i, f) in sources.iter_mut().enumerate().take(self.keys.len()) {
+            let k = &self.keys[i];
+            let [drops, clips] = &mut self.recent[i];
+            drops.push(self.agg.get(&format!("{k}/dropped")).unwrap_or(0.0) as f64);
+            clips.push(self.agg.get(&format!("{k}/clipPct")).unwrap_or(0.0) as f64);
+            (f.drops, f.clip_pct) = (avg(drops).unwrap_or(0.0), avg(clips).unwrap_or(0.0));
+            f.peak_db = self.agg.get(&format!("{k}/peak")).map(f64::from);
+            f.quiet_db = self.meters[i].lock().unwrap().quiet();
+            f.tuned = self.tuned == Some(self.ids[i]);
+            list.extend(problems::source(f));
+        }
         let systems = engine.systems();
-        let sites: Vec<_> = trunk_core::trunk::sites(&systems).collect();
-        for y in engine.status().sites {
-            let Some(&(system, cfg)) = sites.get(y.site as usize) else { continue };
-            let key = systems[system as usize].site_key(cfg);
+        for (system, cfg) in trunk_core::trunk::sites(&systems) {
+            let key = systems[system as usize].site_key(cfg).stats_key();
+            let y = status.sites.iter().find(|y| y.site_id == cfg.id);
+            let w = self.sites.entry(cfg.id).or_insert_with(SiteWatch::new);
+            w.key = key.clone();
+            let get = |n: &str| self.agg.get(&format!("{key}/cc/{n}")).map(f64::from);
+            let (good, bad) = (get("good"), get("bad"));
+            if let (Some(_), Some(v)) = (y, good) {
+                w.rate.push(v);
+                w.good.push(v);
+                w.bad.push(bad.unwrap_or(0.0));
+            }
+            let f = SiteFacts {
+                id: cfg.id,
+                running: y.is_some(),
+                released: y.and_then(|y| y.source).is_some_and(|i| self.released.get(i) == Some(&true)),
+                mismatch: y.and_then(|y| y.mismatch.clone()),
+                locked: get("locked").map(|l| l > 0.5),
+                rate: avg(&w.rate),
+                good: avg(&w.good).unwrap_or(0.0),
+                bad: avg(&w.bad).unwrap_or(0.0),
+                usual: w.usual.rate(),
+            };
+            list.extend(problems::site(&f));
+        }
+        for s in systems.iter() {
+            let [no_recorder, no_source] = self.missed.get(&s.id).copied().unwrap_or_default();
+            list.extend(problems::system(s.id, no_recorder, no_source, self.now));
+        }
+        self.problems.set(list, self.now);
+        let ps = self.problems.problems();
+        let on = |about: &About, what: fn(&What) -> Option<f64>| ps.iter().filter(|p| p.about == *about).find_map(|p| what(&p.what));
+        // A control channel lost or regained: one that said whether it's decoding.
+        let mut events = Vec::new();
+        for y in &status.sites {
             // (Its radio released: losing it is what was asked for. Its state is forgotten, so the wait
             // to lock again after Resume isn't news either.)
             if y.source.is_some_and(|i| self.released.get(i) == Some(&true)) {
-                self.locked.remove(&key.to_string());
+                self.locked.remove(&y.site_id);
                 continue;
             }
-            let Some(l) = self.agg.get(&format!("{}/cc/locked", key.stats_key())) else { continue };
-            let now = l > 0.5;
-            let (system, site, freq_hz) = (key.system.to_string(), key.own_name().map(str::to_string), y.control_channel_hz);
-            match (self.locked.insert(key.to_string(), now), now) {
-                (Some(true), false) => self.emit(MonitorEvent::ControlLost { system, site, freq_hz }, out),
-                (Some(false), true) => self.emit(MonitorEvent::ControlRegained { system, site, freq_hz }, out),
+            if self.agg.get(&format!("{}/cc/locked", y.key)).is_none() {
+                continue;
+            }
+            let now = on(&About::Site(y.site_id), |w| matches!(w, What::ControlLost).then_some(0.0)).is_none();
+            let (system, site, freq_hz) = (y.short_name.clone(), Some(y.site_name.clone()).filter(|n| !n.is_empty() && *n != y.short_name), y.control_channel_hz);
+            match (self.locked.insert(y.site_id, now), now) {
+                (Some(true), false) => events.push(MonitorEvent::ControlLost { system, site, freq_hz }),
+                (Some(false), true) => events.push(MonitorEvent::ControlRegained { system, site, freq_hz }),
                 _ => {}
             }
         }
+        // A source starting to drop samples, clip or go quiet (its gain maybe low), and clean again.
         for i in 0..self.keys.len() {
-            let k = &self.keys[i];
-            let drops = self.agg.get(&format!("{k}/dropped")).unwrap_or(0.0) as f64;
-            let clip = self.agg.get(&format!("{k}/clipPct")).unwrap_or(0.0) as f64;
-            let quiet = self.meters[i].lock().unwrap().quiet();
+            let src = About::Source(self.ids[i]);
+            let drops = on(&src, |w| if let What::Dropping { per_s } = w { Some(*per_s) } else { None });
+            let clip = on(&src, |w| if let What::Clipping { pct } = w { Some(*pct) } else { None });
+            let quiet = on(&src, |w| if let What::GainLow { peak_db } = w { Some(*peak_db) } else { None });
             let [was_d, was_c, was_q] = self.trouble[i];
-            let (d, c, q) = (drops > 0.0, clip > CLIP_PCT, quiet.is_some());
+            let (d, c, q) = (drops.is_some(), clip.is_some(), quiet.is_some());
             self.trouble[i] = [d, c, q];
             let (source, title) = (self.ids[i], self.titles[i].clone());
-            if d && !was_d {
-                self.emit(MonitorEvent::SourceDrops { source, title, per_s: drops }, out);
-            } else if c && !was_c {
-                self.emit(MonitorEvent::SourceClipping { source, title, pct: (clip * 10.0).round() / 10.0 }, out);
-            } else if let Some(db) = quiet.filter(|_| !was_q) {
-                self.emit(MonitorEvent::SourceQuiet { source, title, peak_db: db.round() }, out);
+            if let Some(per_s) = drops.filter(|_| !was_d) {
+                events.push(MonitorEvent::SourceDrops { source, title, per_s });
+            } else if let Some(pct) = clip.filter(|_| !was_c) {
+                events.push(MonitorEvent::SourceClipping { source, title, pct });
+            } else if let Some(peak_db) = quiet.filter(|_| !was_q) {
+                events.push(MonitorEvent::SourceQuiet { source, title, peak_db });
             } else if (was_d || was_c || was_q) && !d && !c && !q {
-                self.emit(MonitorEvent::SourceRecovered { source, title }, out);
+                events.push(MonitorEvent::SourceRecovered { source, title });
             }
+        }
+        for e in events {
+            self.emit(e, out);
         }
     }
 
@@ -657,7 +772,7 @@ mod tests {
             st.agg.begin(t);
             st.agg.gauge(&key, if locked { 1.0 } else { 0.0 });
             let mut out = Vec::new();
-            st.edges(&engine, &mut out);
+            st.judge(&engine, &engine.status(), Vec::new(), &mut out);
             st.shared.recent_events().iter().map(|e| e["kind"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>()
         };
         assert!(tick(&mut st, true).is_empty());

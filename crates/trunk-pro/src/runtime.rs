@@ -227,6 +227,8 @@ pub enum EngineCmd {
     IqControl { done: mpsc::Sender<(Vec<trunk_core::trunk::tape::ControlTape>, crate::iq_capture::Live)> },
     /// The sites running, each with the source its control channel is on (the gain tuner's systems).
     Sites { done: mpsc::Sender<Vec<trunk_core::trunk::SiteStatus>> },
+    /// The radio the gain tuner found no better gain for ([`trunk_app::tune::TuneReport::vouches`]).
+    GainTuned(Option<SourceId>),
 }
 
 impl Ctx {
@@ -616,6 +618,8 @@ pub fn start(ctx: Arc<Ctx>, mut cfg: Config) -> Result<Runner, String> {
     let names = ctx.names.lock().unwrap().clone();
     let mut session = Session::new(cfg.clone(), &names, epoch_ms, &|name| kept::read(&ctx.db, Kind::Bandplan, name), local_offset)?;
     session.attach(ctx.shared.clone());
+    // (A gain the tuner found none better than, the radio unchanged since: small samples aren't a low gain.)
+    session.gain_tuned(ctx.tune.vouched());
     if cfg.systems.iter().any(|s| s.share) {
         session.set_recorder(&crate::directory::recorder_id());
     }
@@ -1291,6 +1295,7 @@ fn command(ctx: &Ctx, session: &mut Session, c: EngineCmd, now_ms: f64, out: &mu
             session.set_share(&sys);
         }
         EngineCmd::Shared { short_name, result } => session.share_done(&short_name, now_ms, result),
+        EngineCmd::GainTuned(source) => session.gain_tuned(source),
         EngineCmd::Lost(l) => session.lost_by_platform(*l, out),
         EngineCmd::Saved { call, bytes } => session.saved(&call, bytes),
         EngineCmd::Forget { system, units, registry, done } => {
@@ -1526,7 +1531,7 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 if matches!(m, ToClient::Heard { .. }) {
                     *ctx.heard_last.lock().unwrap() = Some(m.clone());
                 }
-                if let ToClient::Stats { t, values } = &m {
+                if let ToClient::Stats { t, values, .. } = &m {
                     ctx.tune.stats(*t, values);
                 }
                 publish(&ctx.hub, m)

@@ -26,7 +26,7 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
 use crate::config::{source_at, Source, SourceId};
-use crate::runtime::{publish, Ctx, EngineCmd, Hub};
+use crate::runtime::{publish, Ctx, EngineCmd};
 use crate::{die, Args};
 
 /// The tuning going on, if one is, and its last report (with its radio's id).
@@ -67,8 +67,9 @@ impl Slot {
     }
 
     /// Setup changed source `src`: a tuning of it stops (the edit wins); one
-    /// done is outdated (what it found was about the gain it had), and the browsers are told.
-    pub fn edited(&self, hub: &Hub, src: &Source) {
+    /// done is outdated (what it found was about the gain it had), and the browsers
+    /// and the session (which no longer takes its word for the gain) are told.
+    pub fn edited(&self, ctx: &Ctx, src: &Source) {
         let tuned = self.active.lock().unwrap().as_ref().is_some_and(|a| a.id == src.id);
         if tuned {
             self.stop("its settings were changed in Setup");
@@ -77,8 +78,14 @@ impl Slot {
         let mut last = self.last.lock().unwrap();
         if let Some((_, r)) = last.as_mut().filter(|(id, r)| *id == src.id && !r.outdated) {
             r.outdated = true;
-            publish(hub, ToClient::Tune(r.clone()));
+            publish(&ctx.hub, ToClient::Tune(r.clone()));
+            ctx.tell_engine(EngineCmd::GainTuned(r.vouches()));
         }
+    }
+
+    /// The radio the last tuning found no better gain for ([`TuneReport::vouches`]).
+    pub fn vouched(&self) -> Option<SourceId> {
+        self.last.lock().unwrap().as_ref().and_then(|(_, r)| r.vouches())
     }
 
     /// Radio `id` was released while recording ([`Ctx::release_radio`]): a tuning of it stops, as
@@ -195,10 +202,11 @@ pub fn start(ctx: &Arc<Ctx>, req: TuneRequest) -> Result<Option<ToClient>, Strin
     Ok(None)
 }
 
-/// Tell the browsers how it's going.
+/// Tell the browsers how it's going, and the session what it vouches for.
 fn tell(ctx: &Ctx, id: SourceId, r: &TuneReport) {
     *ctx.tune.last.lock().unwrap() = Some((id, r.clone()));
     publish(&ctx.hub, ToClient::Tune(r.clone()));
+    ctx.tell_engine(EngineCmd::GainTuned(r.vouches()));
 }
 
 fn run(ctx: &Ctx, p: Plan, tried: Option<Point>, mut report: TuneReport, rx: &mpsc::Receiver<(f64, Values)>, stop: &Mutex<Option<String>>) {

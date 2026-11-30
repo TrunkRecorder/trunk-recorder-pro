@@ -5,6 +5,22 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **What's wrong with a source, a site or a system is the recorder's judgement, sent to the page as one list.** The
+  dashboard drew its own lines through the series to colour its lights (a source's drops, clipping over 0.5%, peaks at
+  full scale, its frequency error over 2 ppm, its rate 5% off; a site's control lost, 10% and 30% of its messages lost,
+  60% of its usual rate; a system's calls lost for want of a recorder or a band in the last 5 minutes), while the
+  recorder drew some of them again for its events (clipping, drops, quiet) and never heard of the rest. The recorder
+  now judges them all once (`trunk_app::problems`): each `stats` message carries `problems`, each `{ about, level,
+  what, since }`, naming what it is about by id (a source's `id`, a site's or system's config `id`), its `kind` and
+  figures, and `info` (a suggestion), `warning` or `error`. The dashboard's lights, cards and figures show that list and
+  judge nothing, and the source events (`sourceDrops`, `sourceClipping`, `sourceQuiet`, `sourceRecovered`) and the control
+  channel's (`controlLost`, `controlRegained`) are its edges. **What changes:** the gain tuner's verdict (no gain better
+  than the one it has) is the recorder's now, so a radio it vouches for no longer raises `sourceQuiet` while the
+  dashboard showed it fine; clipping and drops are judged over 10 s for events as for the lights (an event came on a
+  single second's); a control channel's usual rate is this run's last day (it was the stored history's, so a fresh
+  start has none for 90 minutes); a site's control channel figure is coloured by the recorder's problem. `stats` has a
+  new field, `problems`; nothing else in the browser protocol changed. `web/src/problems.gen.ts` is written from the
+  recorder's thresholds for what the page draws (the headroom meter's full scale).
 - **A radio's read loop is one function, `sdr::pump`, and how long a radio may be silent has three names.** Eight
   drivers each wrote the same loop (stop, apply a retune or gain change, stop if the radio was released, read, note
   samples or check the silence), with eight constants for how long no samples is an error (2, 3 or 10 s). The loop is

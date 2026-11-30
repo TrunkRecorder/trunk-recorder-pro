@@ -3,13 +3,13 @@
 // health rules — plain functions returning a level and why, the why worded as
 // a hint (what it means, what to try).
 
-import { activeSystems, autoTuneOn, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
+import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
 import { isRecording, can, setView, snapshot, statsQuery, useApp, usePolled, type AppState, type StatsRange, type View } from "../controller.ts";
 import { dur, keyPart, num, pct, signed } from "../fmt.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { diskCounted, pluginCounted } from "./counts.ts";
-import type { FolderRow, PluginInfo, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
+import type { FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
 
@@ -79,6 +79,8 @@ export function recentAvg(key: string, sinceS: number): number | null {
 // ── systems and sources ──────────────────────────────────────────────────────
 
 export interface DashSystem {
+  /** Its id (the config's): what the recorder's problems name it by. */
+  id?: number;
   name: string;
   kind: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional";
   /** The running system's status (trunked, once a control channel is open). */
@@ -92,6 +94,8 @@ export interface DashSystem {
 
 /** One site of a dashboard system. */
 export interface DashSite {
+  /** Its id (the config's): what the recorder's problems name it by. */
+  id?: number;
   name: string;
   /** Where its control channel's series are: see [`K.cc`]. */
   key: string;
@@ -109,15 +113,15 @@ export function dashSystems(s: AppState): DashSystem[] {
     const status = s.status?.systems.find((y) => y.shortName === x.shortName) ?? null;
     const sites = x.sites.filter(siteActive).map((site) => {
       const name = siteNameOf(x, site);
-      return { name, key: siteKey(x.shortName, name), status: status?.sites.find((y) => y.name === name) ?? null };
+      return { id: site.id, name, key: siteKey(x.shortName, name), status: status?.sites.find((y) => y.name === name) ?? null };
     });
-    return { name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key) };
+    return { id: x.id, name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key) };
   });
   for (const c of s.config.conventional) {
     if (c.enabled === false || !c.channels.some((ch) => ch.enabled)) continue;
     const status = s.status?.systems.find((y) => y.shortName === c.shortName) ?? null;
     const scopes = [...new Set(c.channels.filter((ch) => ch.enabled).map((ch) => K.ch(c.shortName, ch.freqHz)))];
-    out.push({ name: c.shortName, kind: "conventional", status, sites: [], scopes });
+    out.push({ id: c.id, name: c.shortName, kind: "conventional", status, sites: [], scopes });
   }
   return out;
 }
@@ -237,6 +241,64 @@ export function goTo(h: Health): (() => void) | undefined {
 }
 
 const OK = (why: string): Health => ({ level: "ok", why });
+
+/** The problems the recorder judges its sources, sites and systems to have now (crates/trunk-app/src/problems.rs): the page shows them and judges nothing. None while not recording. */
+export function problems(s: AppState): Problem[] {
+  return running(s) ? (s.stats?.problems ?? []) : [];
+}
+
+/** The problems about one thing (a source by its `id`, a site or a system by the config's `id`), worst first. */
+export function problemsOf(s: AppState, of: ProblemAbout["of"], id: number | undefined): Problem[] {
+  const rank = { error: 0, warning: 1, info: 2 } as const;
+  return problems(s).filter((p) => p.about.of === of && p.about.id === id).sort((a, b) => rank[a.level] - rank[b.level]);
+}
+
+/** The light a problem turns: a suggestion (`info`) turns none. */
+export const PROBLEM_LIGHT: Record<Problem["level"], Level> = { error: "bad", warning: "warn", info: "ok" };
+
+/** A system's Radio system page, at its frequencies out of band: `radio/<system>/outOfBand`. */
+export const OUT_OF_BAND = "outOfBand";
+
+/** A problem in words, pointing at the fix (`s`: what this browser may do about it). */
+export function problemText(s: AppState, p: Problem): string {
+  const w = p.what;
+  switch (w.kind) {
+    case "dropping":
+      return "Dropping samples — CPU or USB can't keep up; calls lose audio";
+    case "radioError":
+      return w.error;
+    case "clipping":
+      return `Gain too high · ${num(w.pct, 1)}% clipping${gainFix(s, "high", "")}`;
+    case "fullScale":
+      return `Gain too high · peaks at full scale${gainFix(s, "high", "")}`;
+    case "gainLow":
+      return `Gain may be low · peaks ${num(w.peakDb, 0)} dBFS${gainFix(s, "low", "")}`;
+    case "ppmOff":
+      return `${signed(w.ppm, 1)} ppm off — set ppm${w.apply != null ? ` to ${w.apply}` : ""} or turn on AutoTune`;
+    case "rateOff":
+      return `Delivering ${num(w.measuredHz / 1e6, 2)} of ${num(w.rateHz / 1e6, 2)} MS/s`;
+    case "noControlChannel":
+      return "No control channel — is one in a source's band?";
+    case "otherSystem":
+      return `Another system's control channel: ${w.why}`;
+    case "controlLost":
+      return "Control channel lost, hunting — check antenna, gain, frequency";
+    case "controlPoor":
+      return `${num(w.lostPct, 0)}% control lost — ${p.level === "error" ? "weak or distorted signal" : "multipath or marginal signal"}`;
+    case "underUsual":
+      return `${num(w.rate)} msg/s, ${Math.round((1 - w.rate / w.usual) * 100)}% under usual (${num(w.usual)}) — reception, if more are lost`;
+    case "noRecorder":
+      return "Missing calls: no free recorder — add recorders";
+    case "outOfBand":
+      return "Missing calls: outside every source's band";
+  }
+}
+
+/** The worst of a thing's problems as its health (none: `fine`); a suggestion is only its words. */
+function healthOf(s: AppState, ps: Problem[], fine: Health, at?: (p: Problem) => Place | undefined): Health {
+  const p = ps.find((x) => x.level !== "info");
+  return p ? { level: PROBLEM_LIGHT[p.level], why: problemText(s, p), at: at?.(p) } : fine;
+}
 const worst = (hs: Health[]): Health => {
   const order: Level[] = ["bad", "warn", "ok", "idle"];
   for (const l of order) {
@@ -257,37 +319,24 @@ export function worstOf<T>(items: T[], name: (x: T) => string, health: (x: T) =>
   }));
 }
 
-/**
- * A trunked system's control channels, each judged against its own usual
- * rate (`usual`, by series key): the worst site's, named when it has several.
- */
-export function systemHealth(s: AppState, x: DashSystem, usual: Record<string, Usual | null> = {}): Health {
+/** A trunked system's control channels: the worst site's, named when it has several. */
+export function systemHealth(s: AppState, x: DashSystem): Health {
   if (!running(s)) return { level: "idle", why: "Not recording" };
   if (x.kind === "conventional") return OK("Listening on its channels");
   if (!x.sites.length) return { level: "bad", why: "No site set up" };
-  return worstOf(x.sites, (site) => site.name, (site) => siteHealth(s, site, usual[K.cc(site, "good")]));
+  return worstOf(x.sites, (site) => site.name, (site) => siteHealth(s, site));
 }
 
-/** A site's control channel, judged against its own usual rate. */
-export function siteHealth(s: AppState, site: DashSite, usualRate?: Usual | null): Health {
+/** A site's control channel: the recorder's problem with it, else how it's decoding. */
+export function siteHealth(s: AppState, site: DashSite): Health {
   const st = site.status;
-  if (!st) return { level: "bad", why: "No control channel — is one in a source's band?" };
-  if (st.source != null && s.sources.find((x) => x.index === st.source)?.released) return { level: "idle", why: RELEASED };
-  if (st.mismatch) return { level: "bad", why: `Another system's control channel: ${st.mismatch}` };
-  const locked = val(s, K.cc(site, "locked"));
+  if (st && st.source != null && s.sources.find((x) => x.index === st.source)?.released) return { level: "idle", why: RELEASED };
   const rate = recentAvg(K.cc(site, "good"), 30);
   const bad = recentAvg(K.cc(site, "bad"), 60) ?? 0;
   const good = recentAvg(K.cc(site, "good"), 60) ?? 0;
-  const badPct = good + bad > 0 ? (100 * bad) / (good + bad) : 0;
-  if (locked === 0) return { level: "bad", why: "Control channel lost, hunting — check antenna, gain, frequency" };
-  if (rate === null) return { level: "ok", why: "Starting…" };
-  if (usualRate && usualRate.avg > 5 && rate < usualRate.avg * 0.6)
-    return { level: "warn", why: `${num(rate)} msg/s, ${Math.round((1 - rate / usualRate.avg) * 100)}% under usual (${num(usualRate.avg)}) — reception, if more are lost` };
-  if (badPct > 30) return { level: "bad", why: `${Math.round(badPct)}% control lost — weak or distorted signal` };
-  if (badPct > 10) return { level: "warn", why: `${Math.round(badPct)}% control lost — multipath or marginal signal` };
-  return OK(`${num(rate)} msg/s, ${Math.round(100 - badPct)}% decoded`);
+  const decoded = good + bad > 0 ? (100 * good) / (good + bad) : 100;
+  return healthOf(s, problemsOf(s, "site", site.id), rate === null ? OK("Starting…") : OK(`${num(rate)} msg/s, ${Math.round(decoded)}% decoded`));
 }
-
 
 /**
  * Where `hz` falls among the sources: the one it's deepest in, `depth` how
@@ -312,31 +361,14 @@ export const UNUSED_SOURCE = "Unused — probably removable";
 export const UNUSED_SOURCE_WHY = "The other sources reach every channel the config lists, and no call has used this one. You can probably remove it.";
 
 /**
- * A source's gain by its samples: too high (clipping over 0.5%, or peaks at
- * full scale) or maybe low (the recorder's `quiet`: a minute of peaks a few ADC
- * steps tall and no call on it for a day, stats/meter.rs, said as that minute's
- * average, as it decides), and the why, pointing at the fix; null: fine. Low
- * but tuned (gainTuned): fine, since no gain decoded better. High is a warning
- * (clipped samples lose calls); low only a suggestion (a band can be that quiet
- * at a working gain).
+ * A source's gain as the recorder judges it by its samples: too high (clipping, or peaks at full
+ * scale: a warning, clipped samples lose calls) or maybe low (a suggestion: a band can be that
+ * quiet at a working gain, and none when the gain tuner found no better gain), and the why,
+ * pointing at the fix; null: fine.
  */
 export function gainOff(s: AppState, src: SourceStatus): { dir: "low" | "high"; why: string } | null {
-  const clip = recentAvg(K.src(src.id, "clipPct"), 10) ?? 0;
-  const peak = val(s, K.src(src.id, "peak"));
-  const off = (dir: "low" | "high", measured: string) => ({ dir, why: `Gain ${dir === "high" ? "too high" : "may be low"} · ${measured}${gainFix(s, dir, "")}` });
-  if (clip > 0.5) return off("high", `${num(clip, 1)}% clipping`);
-  if (peak !== null && peak > -1) return off("high", "peaks at full scale");
-  if (val(s, K.src(src.id, "quiet")) && !gainTuned(s, src)) {
-    const avg = recentAvg(K.src(src.id, "peak"), 60) ?? peak;
-    return off("low", `peaks ${avg === null ? "—" : num(avg, 0)} dBFS`);
-  }
-  return null;
-}
-
-/** The tuner has judged source `src`'s gain as it is: its tuning done, no gain tried better, and the radio not changed since. */
-export function gainTuned(s: AppState, src: SourceStatus): boolean {
-  const t = s.tune;
-  return !!t && t.phase === "done" && !t.best && !t.outdated && t.tried.length > 0 && t.source === src.id;
+  const p = problemsOf(s, "source", src.id).find((x) => ["clipping", "fullScale", "gainLow"].includes(x.what.kind));
+  return p ? { dir: p.what.kind === "gainLow" ? "low" : "high", why: problemText(s, p) } : null;
 }
 
 /** What to do about a gain that's too `dir`, after " — ": nothing for who can't change it (a View user). `where`: where the tuner is, said from elsewhere. */
@@ -345,7 +377,6 @@ export function gainFix(s: AppState, dir: "low" | "high", where: string): string
   return ` — ${s.capabilities.includes("tuneGain") ? `Tune gain${where}` : `${dir === "low" ? "raise" : "lower"} it in Setup`}`;
 }
 
-/** A source: drops, gain too high (gainOff; low is only the card's suggestion), frequency error, sample rate; nothing wrong but nothing for it to do. */
 /** A radio released while recording (`releaseRadio`), and the sites whose control channel it had. */
 export const RELEASED = "Radio released";
 
@@ -356,19 +387,12 @@ export function onRadio(s: AppState, src: SourceStatus): string[] {
   return [...sites.map((n) => `${n} control channel`), ...(voice > 0 ? [`${voice} voice channel${voice === 1 ? "" : "s"} opened this run`] : [])];
 }
 
+/** A source: the recorder's problems with it (drops, an error, its gain too high, its frequency error, its rate; its gain maybe low is only the card's suggestion); nothing wrong but nothing for it to do. */
 export function sourceHealth(s: AppState, src: SourceStatus): Health {
   if (!running(s)) return { level: "idle", why: "Not recording" };
   if (src.ended) return { level: "idle", why: "Ended" };
   if (src.released) return { level: "idle", why: `${RELEASED} — Resume opens it again` };
-  const drops = recentAvg(K.src(src.id, "dropped"), 10) ?? 0;
-  if (drops > 0) return { level: "bad", why: "Dropping samples — CPU or USB can't keep up; calls lose audio" };
-  if (src.lastError && src.lastErrorS && Date.now() / 1000 - src.lastErrorS < 60) return { level: "bad", why: src.lastError };
-  const gain = gainOff(s, src);
-  if (gain?.dir === "high") return { level: "warn", why: gain.why };
-  if (src.errorPpm != null && !autoTuneOn(src.settings) && Math.abs(src.errorPpm - (src.tunePpm ?? 0)) > 2)
-    return { level: "warn", why: `${signed(src.errorPpm, 1)} ppm off — set ppm${src.ppmApply != null ? ` to ${src.ppmApply}` : ""} or turn on AutoTune` };
-  if (src.rateMeasured > 0 && Math.abs(src.rateMeasured / src.rateHz - 1) > 0.05) return { level: "warn", why: `Delivering ${num(src.rateMeasured / 1e6, 2)} of ${num(src.rateHz / 1e6, 2)} MS/s` };
-  return OK(src.unused ? UNUSED_SOURCE : "Clean");
+  return healthOf(s, problemsOf(s, "source", src.id), OK(src.unused ? UNUSED_SOURCE : "Clean"));
 }
 
 export function pluginHealth(p: PluginInfo, on: boolean): Health {
@@ -549,19 +573,11 @@ export function connectionsSummary(rows: Connection[]): { value: "Up" | "Partly"
   return { value: "Up", level: "ok", why: known.length === 1 ? `${known[0].name} answers` : `all ${known.length} answer` };
 }
 
-/** A system's Radio system page, at its frequencies out of band: `radio/<system>/outOfBand`. */
-export const OUT_OF_BAND = "outOfBand";
-
-/** A system's calls lost for want of a recorder or a source, last few minutes: which of the two. */
+/** A system's calls lost lately for want of a recorder or a source (the recorder's problems): which. */
 export function systemRadioHealth(s: AppState, x: DashSystem): Health {
   if (!running(s)) return { level: "idle", why: "Not recording" };
-  const busy = (recentSum(scoped(x.scopes, "calls/why/noRecorder"), 300) ?? 0) > 0;
-  const outside = (recentSum(scoped(x.scopes, "calls/why/noSource"), 300) ?? 0) > 0;
-  const at: Place = ["radio", x.name, OUT_OF_BAND];
-  if (busy && outside) return { level: "warn", why: "Missing calls: no free recorder, and outside every source's band", at };
-  if (busy) return { level: "warn", why: "Missing calls: no free recorder — add recorders" };
-  if (outside) return { level: "warn", why: "Missing calls: outside every source's band", at };
-  return OK("Recording what it hears");
+  const at = (p: Problem): Place | undefined => (p.what.kind === "outOfBand" ? ["radio", x.name, OUT_OF_BAND] : undefined);
+  return healthOf(s, problemsOf(s, "system", x.id), OK("Recording what it hears"), at);
 }
 
 /** Calls lost, any system: the system that loses them named. */
@@ -571,8 +587,8 @@ export function radioHealth(s: AppState): Health {
 }
 
 /** A system all told, as the Overview shows it: its control channels, and whether it's missing calls. */
-export function systemOverallHealth(s: AppState, x: DashSystem, usual: Record<string, Usual | null> = {}): Health {
-  return worst([systemHealth(s, x, usual), systemRadioHealth(s, x)]);
+export function systemOverallHealth(s: AppState, x: DashSystem): Health {
+  return worst([systemHealth(s, x), systemRadioHealth(s, x)]);
 }
 
 /** The health of a page, for the navigation's lights. */

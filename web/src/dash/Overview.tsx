@@ -93,7 +93,7 @@ function Today({ s }: { s: AppState }) {
 // ── a system ─────────────────────────────────────────────────────────────────
 
 function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSystem; usuals: Record<string, Usual | null>; summary?: RadioSummary; freqs?: FreqRow[] }) {
-  const h = systemOverallHealth(s, x, usuals);
+  const h = systemOverallHealth(s, x);
   // Its (first) site's control channel; with several, each in a row of its own too.
   const site = x.sites[0];
   const cc = (k: string) => (site ? K.cc(site, k) : K.sys(x.name, `cc/${k}`));

@@ -4404,12 +4404,19 @@
               "additionalProperties": {
                 "type": "number"
               }
+            },
+            "problems": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/Problem"
+              }
             }
           },
           "required": [
             "type",
             "t",
-            "values"
+            "values",
+            "problems"
           ],
           "additionalProperties": false
         },
@@ -7898,6 +7905,335 @@
       ],
       "additionalProperties": false,
       "description": "Something checked again and again and how it's been answering: an internet target, or the time server."
+    },
+    "Problem": {
+      "type": "object",
+      "properties": {
+        "about": {
+          "$ref": "#/definitions/ProblemAbout"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "what": {
+          "$ref": "#/definitions/ProblemWhat"
+        },
+        "since": {
+          "type": "number",
+          "description": "Since when, Unix s."
+        }
+      },
+      "required": [
+        "about",
+        "level",
+        "what",
+        "since"
+      ],
+      "additionalProperties": false,
+      "description": "Something wrong now, as the recorder judges it (crates/trunk-app/src/problems.rs): the page shows these and judges nothing. `level` `info` is a suggestion."
+    },
+    "ProblemAbout": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "source"
+            },
+            "id": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "site"
+            },
+            "id": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "system"
+            },
+            "id": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "What a problem is about, by id (crates/trunk-app/src/problems.rs `About`): a source (`settings.id`), a site or a system (the config's `id`). Its name is the page's to show."
+    },
+    "ProblemWhat": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "dropping"
+            },
+            "perS": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "perS"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "radioError"
+            },
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "clipping"
+            },
+            "pct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "pct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fullScale"
+            },
+            "peakDb": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "peakDb"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "gainLow"
+            },
+            "peakDb": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "peakDb"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ppmOff"
+            },
+            "ppm": {
+              "type": "number"
+            },
+            "apply": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "ppm",
+            "apply"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rateOff"
+            },
+            "measuredHz": {
+              "type": "number"
+            },
+            "rateHz": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "measuredHz",
+            "rateHz"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "noControlChannel"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "otherSystem"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "why"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "controlLost"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "controlPoor"
+            },
+            "lostPct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "lostPct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "underUsual"
+            },
+            "rate": {
+              "type": "number"
+            },
+            "usual": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "rate",
+            "usual"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "noRecorder"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "outOfBand"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "A problem's kind and its figures (crates/trunk-app/src/problems.rs `What`)."
     },
     "Product": {
       "anyOf": [

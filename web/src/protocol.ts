@@ -2063,6 +2063,49 @@ export interface ChannelSnapshot {
   squelchAuto?: boolean;
 }
 
+/** What a problem is about, by id (crates/trunk-app/src/problems.rs `About`): a source (`settings.id`), a site or a system (the config's `id`). Its name is the page's to show. */
+export type ProblemAbout = { of: "source"; id: number } | { of: "site"; id: number } | { of: "system"; id: number };
+
+/** A problem's kind and its figures (crates/trunk-app/src/problems.rs `What`). */
+export type ProblemWhat =
+  /** A source losing samples, a second: calls lose audio. */
+  | { kind: "dropping"; perS: number }
+  /** What its radio said went wrong (in the last minute). */
+  | { kind: "radioError"; error: string }
+  /** Its samples at full scale, %: its gain is too high. */
+  | { kind: "clipping"; pct: number }
+  /** Its peaks, dBFS, at full scale: its gain is too high. */
+  | { kind: "fullScale"; peakDb: number }
+  /** A suggestion: its samples a few ADC steps tall for a minute and no call on it for a day (`peakDb`: their average); not when the gain tuner found no better gain. */
+  | { kind: "gainLow"; peakDb: number }
+  /** Its frequency error, ppm (AutoTune off), and the ppm that removes it. */
+  | { kind: "ppmOff"; ppm: number; apply: number | null }
+  /** The rate it delivers samples at, and its own, Hz. */
+  | { kind: "rateOff"; measuredHz: number; rateHz: number }
+  /** A site whose control channel isn't in any source's band. */
+  | { kind: "noControlChannel" }
+  /** The control channel heard is another system's or site's: why. */
+  | { kind: "otherSystem"; why: string }
+  /** Its control channel stopped decoding: hunting. */
+  | { kind: "controlLost" }
+  /** Control messages lost, %. */
+  | { kind: "controlPoor"; lostPct: number }
+  /** Messages a second decoded, against its usual (this run's last day). */
+  | { kind: "underUsual"; rate: number; usual: number }
+  /** A system that lost calls in the last 5 minutes for want of a free recorder. */
+  | { kind: "noRecorder" }
+  /** A system that lost calls in the last 5 minutes outside every source's band. */
+  | { kind: "outOfBand" };
+
+/** Something wrong now, as the recorder judges it (crates/trunk-app/src/problems.rs): the page shows these and judges nothing. `level` `info` is a suggestion. */
+export interface Problem {
+  about: ProblemAbout;
+  level: "info" | "warning" | "error";
+  what: ProblemWhat;
+  /** Since when, Unix s. */
+  since: number;
+}
+
 /** Something notable (crates/trunk-app/src/stats/events.rs). Which fields come depends on `kind`. */
 export type MonitorEvent = { type: "monitorEvent" } & MonitorEventBody;
 
@@ -2798,8 +2841,8 @@ export type FromRecorder =
   | ({ type: "installProgress" } & InstallProgress)
   /** Control access only (as the plugin messages). */
   | ({ type: "interfaces" } & InterfacesList)
-  /** Every second while recording: each series' value now (see the series names above). */
-  | { type: "stats"; t: number; values: Record<string, number> }
+  /** Every second while recording: each series' value now (see the series names above), and the problems with its sources, sites and systems. */
+  | { type: "stats"; t: number; values: Record<string, number>; problems: Problem[] }
   /** Every 2 s (desktop app): the computer's and the plugins' series, and the computer's own figures. */
   | { type: "host"; t: number; values: Record<string, number>; platform: PlatformInfo }
   /** Every 2 s (desktop app), to control access only: where the built-in interface can be reached. */

@@ -12,6 +12,7 @@ import { compact, dur, mhz, num, signed } from "../fmt.ts";
 import type { ChannelSnapshot, GainSetting, Source, SourceStatus } from "../protocol.ts";
 import { Waterfall, type CcMark } from "../Waterfall.tsx";
 import { AdviceNote, useSourceAdvice } from "../sourceAdvice.tsx";
+import { THRESHOLDS } from "../problems.gen.ts";
 import { gainOff, K, onRadio, openedSerial, recentAvg, running, runningSites, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val } from "./data.ts";
 import { adjacentCcMarks, ccMarks } from "./Systems.tsx";
 import { systemChoices } from "./Calls.tsx";
@@ -86,8 +87,8 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
             {peak === null ? "—" : num(-peak, 0)}
             <span className="stat-unit">dB</span>
           </div>
-          <Meter value={peak === null ? null : peak + 60} max={60} zones={[54, 59]} title={`Peaks at ${num(peak)} dBFS`} label="peak level" />
-          <div className="stat-sub">{clip ? <Figs inline items={[{ k: "Clipping", v: num(clip, 2), u: "%", level: clip > 0.5 ? "warn" : undefined }]} /> : "No clipping"}</div>
+          <Meter value={peak === null ? null : peak + 60} max={60} zones={[54, 60 + THRESHOLDS.fullScaleDb]} title={`Peaks at ${num(peak)} dBFS`} label="peak level" />
+          <div className="stat-sub">{clip ? <Figs inline items={[{ k: "Clipping", v: num(clip, 2), u: "%", level: off?.dir === "high" ? "warn" : undefined }]} /> : "No clipping"}</div>
         </div>
         )}
         {!audio && (

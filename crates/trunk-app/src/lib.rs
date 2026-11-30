@@ -19,6 +19,7 @@ pub mod licenses;
 pub mod log;
 pub mod migrate;
 pub mod place;
+pub mod problems;
 pub mod profile;
 pub mod protocol;
 pub mod rates;

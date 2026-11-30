@@ -190,6 +190,36 @@ impl std::fmt::Display for OpenedRadio {
     }
 }
 
+/// The ppm that removes source `s`'s frequency error `error` (measured against the ppm this run opened its radio with).
+fn ppm_removing(s: &crate::config::Source, error: f64) -> f64 {
+    s.settable_ppm(s.ppm - error)
+}
+
+/// What the session knows of each source now (`now_s`: Unix s), for its problems
+/// ([`crate::problems::source`]; the meters' figures are the stats' to fill in).
+fn source_facts(cfg: &Config, engine: &Engine, stats: &[Arc<Mutex<SourceStats>>], now_s: f64) -> Vec<crate::problems::SourceFacts> {
+    let st = engine.status();
+    let run = cfg.sources.iter().zip(engine.sources()).zip(stats).enumerate();
+    run.map(|(i, ((s, sc), ss))| {
+        let ss = ss.lock().unwrap();
+        let tune = st.sources.get(i).copied().unwrap_or_default();
+        crate::problems::SourceFacts {
+            id: s.id,
+            error: ss.last_error.clone().map(|e| (e, now_s - ss.last_error_s)),
+            error_ppm: tune.error_ppm,
+            applied_ppm: tune.applied_ppm,
+            auto_tune: s.auto_tune,
+            ppm_apply: tune.error_ppm.map(|e| ppm_removing(s, e)),
+            rate_hz: sc.rate_hz,
+            rate_measured: ss.rate_measured,
+            released: ss.released,
+            ended: ss.ended,
+            ..Default::default()
+        }
+    })
+    .collect()
+}
+
 /// A source's counts this run ([`Session::source_counts`]).
 #[derive(Clone, Debug, Default)]
 pub struct SourceCounts {
@@ -1015,6 +1045,12 @@ impl Session {
         self.records.push(Record::text(Level::Error, None, text));
     }
 
+    /// The radio the gain tuner found no better gain for ([`crate::tune::TuneReport::vouches`]): its
+    /// samples being small is no problem of its gain.
+    pub fn gain_tuned(&mut self, source: Option<trunk_core::trunk::SourceId>) {
+        self.meas.set_tuned(source);
+    }
+
     /// Source `source`'s radio released (closed while recording goes on, so it can be swapped or
     /// looked at) or, `released` false, resumed: the status shows it and the log says so. To the
     /// engine it's a radio gone quiet, as an unplugged one is.
@@ -1093,11 +1129,12 @@ impl Session {
         }
         {
             let busy = self.busy_ms();
-            let (cfg, sites) = (&self.cfg, &self.sites);
+            let (cfg, sites, engine, stats) = (&self.cfg, &self.sites, &self.engine, &self.stats);
             let names = |system: u16, site: Option<u16>| {
                 (cfg.short_name_of(system).unwrap_or("conv").to_string(), site.and_then(|s| sites.get(s as usize)).map_or(String::new(), |s| s.1.clone()))
             };
-            self.meas.tick(now_ms, busy, &self.engine, &names, decode_sites, out);
+            let facts = || source_facts(cfg, engine, stats, now_ms / 1000.0);
+            self.meas.tick(now_ms, busy, engine, &names, decode_sites, &facts, out);
         }
         if now_ms - self.last_status_ms >= 500.0 {
             self.last_status_ms = now_ms;
@@ -1995,7 +2032,7 @@ impl Session {
                         "released": ss.released,
                         "errorPpm": tune.error_ppm, "tunePpm": tune.applied_ppm, "tuneSeeded": tune.seeded,
                         // The ppm that removes the error: it was measured against the ppm this run opened the radio with.
-                        "ppmApply": tune.error_ppm.map(|e| s.settable_ppm(s.ppm - e)),
+                        "ppmApply": tune.error_ppm.map(|e| ppm_removing(s, e)),
                         // The settings it runs with: Setup's may have changed since Start.
                         "settings": s,
                         "voiceChannels": tune.voice_channels,
@@ -2687,7 +2724,7 @@ mod tone_tests {
 
     /// An RTL-SDR whose samples hardly move (the corpus capture at 25 dB:
     /// ±3 counts) is a `sourceQuiet` event once, after a minute; turned up,
-    /// `sourceRecovered`. Clipping is still its own.
+    /// `sourceRecovered`. Clipping is still its own. A gain the tuner vouches for is neither.
     #[test]
     fn a_source_too_quiet_for_a_minute_is_an_event() {
         let cfg: Config = serde_json::from_value(json!({
@@ -2706,7 +2743,8 @@ mod tone_tests {
                 s.meas.meter(0).u8(b);
                 s.meas.set_now(t / 1000.0);
                 let mut out = Vec::new();
-                s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &mut out);
+                let facts = source_facts(&s.cfg, &s.engine, &s.stats, t / 1000.0);
+                s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &|| facts.clone(), &mut out);
                 kinds.extend(out.iter().filter_map(|o| match o { Output::Message(ToClient::MonitorEvent(b)) => Some((b["kind"].as_str().unwrap_or("").to_string(), b.get("peakDb").cloned())), _ => None }));
             }
             kinds
@@ -2715,6 +2753,12 @@ mod tone_tests {
         assert_eq!(seconds(&mut s, &iq(20), 60), [("sourceRecovered".to_string(), None)]);
         let rails: Vec<u8> = (0..4096).map(|i| if i % 2 == 0 { 255 } else { 0 }).collect();
         assert_eq!(seconds(&mut s, &rails, 3).first().map(|k| k.0.as_str()), Some("sourceClipping"));
+        // The gain tuner found none better: as quiet again, its gain isn't low (on the dashboard either).
+        s.gain_tuned(Some(s.cfg.sources[0].id));
+        assert!(seconds(&mut s, &iq(3), 70).iter().all(|k| k.0 != "sourceQuiet"));
+        assert!(s.meas.problems().is_empty(), "{:?}", s.meas.problems());
+        s.gain_tuned(None);
+        assert_eq!(seconds(&mut s, &iq(3), 1), [("sourceQuiet".to_string(), Some(json!(-31.0)))]);
     }
 
     /// Live voice's frames are built only while plugins take topic `voice` or

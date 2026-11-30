@@ -879,7 +879,7 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `state` | Recording starts / stops | `phase`, `error`, `ended`, `restartNeeded` |
 | `status` | ~2/s while running | `status` (`EngineStatus`: totals, `systemNames`: every system's short name by its number, `systems[]` (trunked, then conventional) with `share` (a system shared with the directory: `{ state: "needsCallSign" | "waiting" | "shared" | "error", lastShared, error }`, else null), and each site's control channel, decode counts `good`/`bad`, site identity, `callsigns` (the FCC call signs a Motorola control channel sends, each with its `freqHz`), `adjacent` (the neighbouring sites it announces, each `wacn`, `sysId`, `rfss`, `site`, `freqHz`: other systems' too); patches and the like are in `decodeDetail`), `sources[]` (each radio: its `id`, its `label` (what it opens), its rate as set and `rateMeasured`, drops (`dropped`; of them `droppedQueue`, for want of room in the queue to its decoder, and `droppedUnreported`, found against the clock), how its decoding keeps up over the last few seconds (`decodingPct`, the share of the time its decoding thread was busy; `queuePct`, its queue at its fullest; `waitedMs`, the longest a block took from its driver to its decoder), errors and the last (`lastError`, `lastErrorS`), frequency error measured `errorPpm` and the correction `tunePpm`, `released` while released with `releaseRadio`), `load` (share of real time the decoder is busy), `calls` (`CallView[]`, on the air now) |
 | `spectrum` | Topic `spectrum:<source>`: ~7/s while running | `source`, `centerHz`, `rateHz`, `bins`: 512 levels in dBFS, lowest frequency first, spanning `centerHz ± rateHz/2` |
-| `stats` | 1/s while running | `t` (Unix s), `values`: series name → value now ([Statistics and history](#statistics-and-history)) |
+| `stats` | 1/s while running | `t` (Unix s), `values`: series name → value now ([Statistics and history](#statistics-and-history)), `problems`: what the recorder judges wrong with its sources, sites and systems now ([Problems](#problems)) |
 | `host` | Every 2 s (desktop app) | `t`, `values` (the computer's and plugins' series), `platform` (OS, cores, container and its limits, `disks[]` (`{ name, path, mount, totalBytes, freeBytes }`; the RAM spool's as `spool`, with `kind` (`"RAM disk"`, `"tmpfs"` (/dev/shm), `"service"` (systemd's runtime folder) or `"folder"`), calls `overflowed` to disk, times it was `removed` while running, and `missing`: gone and not made again), `folders[]` (the folders calls are written to, `recordings` and, while it's on, `spool`: `{ name, path, ok }`, `ok` null until checked; while one can't be written to, `why` in a few words, `detail` (what was being done and what the system said), `fix`, `since` and `lost`: files not written since), `probes[]` (connectivity checks), `clock` (the clock's health: the operating system's sync and time service, a measured offset from `server`, `driftMs` (the recording's own clock against the wall clock: shown, not judged, since call times are corrected for it), the radio systems' clocks, and `problem`: the recorder's verdict), `spotlight` (macOS: whether Spotlight indexes the recordings folder), `unavailable`: what this platform can't tell and why). A listen-only connection's `platform` leaves out where on the computer things are kept: the disks' `path` and `mount`, the folders' `path`, `detail` and `fix`, and `spotlight`. |
 | `reach` | Every 2 s (desktop app); control access only | where the built-in interface can be reached this run: `now`, the address listened on, and `saved`, `server.bind` as saved, each `{ address, listen }` with `listen` `"thisComputer"`, `"every"` or `"one"`; `flag`: `now` is `--bind`'s; `routes[]`, `{ via, url, iface?, public, direct }`, `via` `"local"`, `"network"`, `"tailnet"`, `"tailscaleServe"`, `"funnel"`, `"cloudflare"` or `"hostname"`, `public` from anywhere on the internet, `direct` gone when it listens on this computer only |
 | `rfDetail` | Topic `rf:<source>`: 1/s | `source`, `profile` (the noise floor in 64 slices across the band, dBFS per FFT bin), `channels` (each channel on it: power, floor, SNR, carrier offset, the receiver's eye opening or CQPSK phase error) |
@@ -1230,6 +1230,34 @@ others, and `sys/<short>/ch/<Hz>` for a conventional channel; the
 `sys/<short>/cc/…` series are a site's too (`<site>/cc/…`). In a `statsResult`, `v`
 is each step's average, `lo` / `hi` its lowest and highest minute, and `n`
 the minutes measured in it — so a rate's amount over a step is `v × n × 60`.
+
+### Problems
+
+The recorder judges what's wrong, and the dashboard only shows it: an interface
+or app reads the same list rather than drawing its own lines through the
+series. Each problem is `{ about, level, what, since }`: `about` names what it
+is about by id (`{ "of": "source", "id": 1 }`, a source's `id`; `{ "of": "site", "id": 2 }`
+and `{ "of": "system", "id": 3 }`, the config's ids), `level` is `info` (a
+suggestion), `warning` or `error`, `what` is its `kind` with its figures, and
+`since` when it began (Unix s). While recording, each `stats` carries the
+session's:
+
+| `about` | `kind` and figures | When |
+|---|---|---|
+| source | `dropping` `perS` (error) | Samples lost, over the last 10 s |
+| source | `radioError` `error` (error) | Its radio's error, for a minute after it |
+| source | `clipping` `pct`; else `fullScale` `peakDb` (warning) | Over 0.5% of samples at full scale over the last 10 s; else peaks over −1 dBFS |
+| source | `gainLow` `peakDb` (info) | `src/<id>/quiet` (below), unless **Tune gain** found no better gain for it and it wasn't changed since |
+| source | `ppmOff` `ppm`, `apply` (warning) | AutoTune off and its error over 2 ppm from what's applied; `apply`: the ppm that removes it |
+| source | `rateOff` `measuredHz`, `rateHz` (warning) | Delivering its samples over 5% off its rate |
+| site | `noControlChannel` (error) | No control channel in any source's band |
+| site | `otherSystem` `why`, `controlLost` (error) | The control channel heard is another's; or it stopped decoding (hunting) |
+| site | `underUsual` `rate`, `usual` (warning) | Decoding under 60% of its usual (this run's last day, once it has 90 minutes, over 5 msg/s), over the last 30 s |
+| site | `controlPoor` `lostPct` (warning over 10%, error over 30%) | Control messages lost over the last minute |
+| system | `noRecorder`, `outOfBand` (warning) | A call lost in the last 5 minutes for want of a free recorder, or outside every source's band |
+
+A site has its worst problem only; a source or a system can have several. A
+released radio and its sites have none.
 
 The **radio registry** (`radioQuery`) is what the recorder has heard of each
 system: talkgroups (first and last heard, calls and airtime by hour, whether

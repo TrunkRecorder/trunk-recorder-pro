@@ -16,6 +16,7 @@ import type {
   Session,
   MonitorEvent,
   PlatformInfo,
+  Problem,
   Reach,
   RadioResult,
   ToRecorder,
@@ -196,8 +197,8 @@ export interface AppState {
   /** Which page is showing, and what in it (`#/rf/0` → page "rf", path ["0"]). */
   view: View;
   path: string[];
-  /** The dashboard: each series' value now (the recorder's `stats`, every second while recording). */
-  stats: { t: number; values: Record<string, number> } | null;
+  /** The dashboard: each series' value now (the recorder's `stats`, every second while recording), and the problems the recorder judges its sources, sites and systems to have. */
+  stats: { t: number; values: Record<string, number>; problems: Problem[] } | null;
   /** The computer's and the plugins' series, and the computer's own figures (desktop app, every 2 s). */
   host: { t: number; values: Record<string, number>; platform: PlatformInfo } | null;
   /** Where the built-in interface can be reached (desktop app; control access only, every 2 s). */
@@ -578,7 +579,7 @@ function take(m: FromRecorder): void {
       break;
     }
     case "stats":
-      set({ stats: { t: m.t, values: m.values } });
+      set({ stats: { t: m.t, values: m.values, problems: m.problems } });
       feedSeries(m.t, m.values);
       break;
     case "host":

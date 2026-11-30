@@ -258,8 +258,8 @@ pub enum ToClient {
     Store { kind: StoreKind, #[serde(flatten)] list: Body },
     /// An install from a store (or a GitHub release) as it goes, to everyone.
     InstallProgress { kind: StoreKind, key: String, id: String, stage: &'static str, message: Option<String> },
-    /// Every second while recording: each series' value now.
-    Stats { t: f64, values: Body },
+    /// Every second while recording: each series' value now, and the session's problems ([`crate::problems`]).
+    Stats { t: f64, values: Body, problems: Vec<crate::problems::Problem> },
     /// The computer's and the plugins' series, and the computer's own figures (desktop app).
     Host(Body),
     /// Where the built-in interface can be reached (desktop app; every 2 s, as `host`): addresses

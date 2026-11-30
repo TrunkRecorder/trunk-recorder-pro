@@ -8,7 +8,7 @@ import { defaultConfig, newConventional, newSoapy, newSystem } from "../config.t
 import { setView, snapshot, transport } from "../controller.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
-import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow } from "../protocol.ts";
+import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { DmrSites, LtrSites } from "./Systems.tsx";
 import { EventFeed, eventText, Overview } from "./Overview.tsx";
@@ -43,18 +43,24 @@ function running(c: Config, systems: SystemStatus[], calls: Partial<CallView>[] 
 }
 
 /** dcfd, a system of two sites (dcfd and south), and another of one. */
-/** dcfd (sites dcfd and south) and other, running; south announcing `adjacent`. */
+/** dcfd (id 1; sites dcfd and south, ids 1 and 2) and other (id 2, its site 3), running; south announcing `adjacent`. */
 function twoSites(calls: Partial<CallView>[] = [], adjacent: AdjacentSite[] = []): void {
   const c = defaultConfig();
   const dcfd = newSystem(c, { shortName: "dcfd", controlChannelsHz: [851_000_000] });
   dcfd.sites.push({ ...dcfd.sites[0], name: "south", controlChannelsHz: [851_500_000] });
-  c.systems.push(dcfd, newSystem(c, { shortName: "other", controlChannelsHz: [852_000_000] }));
+  const other = newSystem(c, { shortName: "other", controlChannelsHz: [852_000_000] });
+  [dcfd.id, dcfd.sites[0].id, dcfd.sites[1].id, other.id, other.sites[0].id] = [1, 1, 2, 2, 3];
+  c.systems.push(dcfd, other);
   running(c, twoSitesRunning(adjacent), calls);
 }
 const twoSitesRunning = (adjacent: AdjacentSite[] = []) => [
   system(0, "dcfd", [site(0, "dcfd", { site: 1 }), site(1, "south", { site: 2 }, adjacent)]),
   system(1, "other", [site(2, "other", { sysId: 0x999, site: 1 })]),
 ];
+
+/** The recorder's `stats`, these problems judged (and no figures). */
+const problems = (...ps: Problem[]) => transport.onMessage({ type: "stats", t: Date.now() / 1000, values: {}, problems: ps });
+const problem = (of: ProblemAbout["of"], id: number, level: Problem["level"], what: ProblemWhat): Problem => ({ about: { of, id } as ProblemAbout, level, what, since: 0 });
 
 const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 const titles = (html: string) => [...html.matchAll(/<h3>(.*?)<\/h3>/g)].map((m) => text(m[1]).trim());
@@ -313,7 +319,7 @@ test("Radio: a system's page goes back as Decode's does, with the systems beside
 
 test("Radio: calls missed on one of several systems name it, in the navigation's light and on its card", () => {
   twoSites();
-  feedSeries(Date.now() / 1000, { "sys/other/calls/why/noSource": 1 });
+  problems(problem("system", 2, "warning", { kind: "outOfBand" }));
   const h = pageHealth(snapshot()).radio;
   assert.equal(h.level, "warn");
   assert.match(h.why, /^other: .*outside every source's band/);
@@ -352,7 +358,7 @@ test("Radio: a system's Tones card names its signals and goes to them in Setup; 
 
 test("Radio: a warning of calls out of band links to the frequencies, on the Overview and the system's page", () => {
   twoSites();
-  feedSeries(Date.now() / 1000, { "sys/other/calls/why/noSource": 1 });
+  problems(problem("system", 2, "warning", { kind: "outOfBand" }));
   setView("overview");
   assert.match(renderToString(<Overview />), /<button class="linkish why-link">Missing calls: outside every source(?:'|&#x27;)s band(?:<!-- -->)? <span aria-hidden="true">→/);
   setView("radio", "other");
@@ -755,14 +761,40 @@ test("RF: a radio is released and resumed while recording; its card says what's 
   assert.match(page, /Released Closed/);
 });
 
+test("The dashboard shows the problems the recorder reports, and none it doesn't", () => {
+  twoSites();
+  const c = snapshot().config!;
+  c.sources = [{ id: 1, type: "rtlsdr", serial: "1", gainDb: 40, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }];
+  const src: SourceStatus = { index: 0, id: 1, label: "RTL-SDR SN 1", centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[0] };
+  transport.onMessage({ type: "status", status: { systems: twoSitesRunning(), recording: 0 } as unknown as EngineStatus, sources: [src], load: 0, calls: [] });
+  // Figures that once made the page warn by its own lines: the recorder judged nothing wrong, so nothing is.
+  transport.onMessage({ type: "stats", t: Date.now() / 1000, values: { "src/1/clipPct": 5, "src/1/peak": 0, "src/1/dropped": 1000, "sys/dcfd/site/south/cc/good": 10, "sys/dcfd/site/south/cc/bad": 90 }, problems: [] });
+  let h = pageHealth(snapshot());
+  assert.deepEqual([h.rf.level, h.decode.level, h.radio.level], ["ok", "ok", "ok"]);
+  setView("rf");
+  assert.doesNotMatch(text(renderToString(<RfPage />)), /Gain too high|Dropping/);
+  // The recorder's: its source clipping, south losing control messages.
+  problems(problem("source", 1, "warning", { kind: "clipping", pct: 5 }), problem("site", 2, "error", { kind: "controlPoor", lostPct: 90 }));
+  h = pageHealth(snapshot());
+  assert.equal(h.rf.level, "warn");
+  assert.match(h.rf.why, /^Gain too high · 5\.0% clipping/);
+  assert.deepEqual([h.decode.level, h.decode.why], ["bad", "dcfd: south: 90% control lost — weak or distorted signal"], "the site, by its id, named by its system and its own name");
+  setView("decode", "dcfd", "south");
+  const html = renderToString(<DecodePage />);
+  assert.match(html, /class="stat stat-kpi stat-bad"[^>]*title="Control messages not decoded/, "its figure, coloured as the recorder judged it");
+  problems();
+  assert.doesNotMatch(renderToString(<DecodePage />), /stat-bad/, "and not once it no longer does");
+});
+
 test("RF: a source whose gain may be low suggests so (no warning) and offers Tune gain; the tuning's progress, then what it kept", () => {
   const c = defaultConfig();
   c.sources = [{ id: 1, type: "rtlsdr", serial: "1", gainDb: 25.4, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }];
   running(c, []);
   const src: SourceStatus = { index: 0, id: 1, label: "RTL-SDR SN 1", centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[0] };
   transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [src], load: 0, calls: [] });
-  // The corpus capture: peaks about −32 dBFS, a minute of them (the recorder's `quiet`).
-  transport.onMessage({ type: "stats", t: Date.now() / 1000, values: { "src/1/peak": -32, "src/1/clipPct": 0, "src/1/quiet": 1 } });
+  // The corpus capture: peaks about −32 dBFS, a minute of them (the recorder's `quiet`): the recorder suggests more gain.
+  const low = problem("source", 1, "info", { kind: "gainLow", peakDb: -32 });
+  problems(low);
   setView("rf");
   let page = text(renderToString(<RfPage />));
   assert.match(page, /Gain may be low · peaks -32 dBFS — raise it in Setup/, "no tuner here: the fix by hand");
@@ -785,14 +817,16 @@ test("RF: a source whose gain may be low suggests so (no warning) and offers Tun
   transport.onMessage({ type: "tune", ...report, phase: "done", tried: [], best: [["gain", 33.8]], applied: true, elapsedS: 600 });
   page = text(renderToString(<RfPage />));
   assert.match(page, /Tune gain Kept 33\.8 dB Tried 0 Took 10 m/);
-  // Tuned and none better (the live WMATA RTL: its control channel decoded in full at every gain): low, but not a warning.
+  // Tuned and none better (the live WMATA RTL: its control channel decoded in full at every gain): the recorder suggests nothing.
   const tried = [{ candidate: [["gain", 33.8]] as [string, number][], against: report.start, kept: false, systems: [], clipPct: 0, cmp: { diff: 0, se: 0.2, incumbent: 99.8, candidate: 99.8 } }];
   transport.onMessage({ type: "tune", ...report, phase: "done", tried, elapsedS: 600 });
+  problems();
   page = text(renderToString(<RfPage />));
   assert.doesNotMatch(page, /Gain may be low/, "the tuner's word wins");
   assert.match(page, /Tune gain Best as it is Tried 1/);
-  // Setup changed the radio since: the warning is back.
+  // Setup changed the radio since: the recorder suggests it again.
   transport.onMessage({ type: "tune", ...report, phase: "done", tried, elapsedS: 600, outdated: true });
+  problems(low);
   page = text(renderToString(<RfPage />));
   assert.match(page, /Gain may be low · peaks -32 dBFS — Tune gain/);
   assert.match(page, /Best changed since/);

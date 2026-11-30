@@ -10,7 +10,7 @@ import { BackBar, Card, Choice, Clip, Fig, Figs, HeatStrip, LiveSpark, Stat, Sys
 import { compact, mhz, num, signed } from "../fmt.ts";
 import type { ChannelSnapshot, DmrSiteStatus, FreqRow, SeriesData, SiteStatus } from "../protocol.ts";
 import { modeInfo } from "../modes.ts";
-import { change, coverage, dashSystems, K, KIND_LABEL, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, type DashSite, type DashSystem, type Usual } from "./data.ts";
+import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, type DashSite, type DashSystem, type Usual } from "./data.ts";
 import { DmrSites, hex, LtrSites, Neighbours, NxdnSites, Patches } from "./Systems.tsx";
 import { callsCounted, sinceLabel } from "./counts.ts";
 
@@ -95,7 +95,9 @@ function freqHints(rows: FreqRow[], s: AppState): ReactNode[] {
 
 /** A site's control channel and its copies' voice (a conventional system: its voice), with `freqs` when given. */
 function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; site?: DashSite; usual: Usual | null; freqs?: FreqRow[] }) {
-  const h = site ? siteHealth(s, site, usual) : systemHealth(s, x);
+  const h = site ? siteHealth(s, site) : systemHealth(s, x);
+  // (How much control is lost, coloured as the recorder judges it.)
+  const poor = site ? problemsOf(s, "site", site.id).find((p) => p.what.kind === "controlPoor") : undefined;
   const k = (n: string) => K.sys(x.name, n);
   const cc = (n: string) => (site ? K.cc(site, n) : K.sys(x.name, `cc/${n}`));
   const good = recentAvg(cc("good"), 60) ?? 0;
@@ -146,7 +148,7 @@ function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; 
               label="Control lost"
               value={lost === null ? "—" : num(lost, 1)}
               unit="%"
-              level={lost !== null && lost > 10 ? (lost > 30 ? "bad" : "warn") : undefined}
+              level={poor && PROBLEM_LIGHT[poor.level]}
               spark={<LiveSpark k={cc("bad")} color="var(--serious)" lo={0} />}
               hint="Control messages not decoded; a few % is normal"
             />
