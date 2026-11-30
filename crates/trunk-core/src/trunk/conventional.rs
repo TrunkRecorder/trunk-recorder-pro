@@ -60,7 +60,6 @@
 
 use std::sync::Arc;
 
-use num_complex::Complex32;
 
 use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallIds, CallManager, CallSource, CarriesOn, Flags, Policy, Voice};
 use super::engine::{Event, LiveAudio, Pins, SourceConfig, SystemConfig, Tuning};
@@ -84,7 +83,7 @@ use crate::dsp::inband::subaudible::{Tone, ToneDetector};
 use crate::dsp::audio_in::Stereo;
 use crate::dsp::channelizer::floor_slice;
 use crate::dsp::front;
-use crate::dsp::{AnalogTuning, Front, HeadId};
+use crate::dsp::{AnalogTuning, Front, HeadId, Samples};
 use crate::mbe;
 use crate::nxdn::Rate;
 use crate::alias::Alias;
@@ -785,21 +784,6 @@ impl Open {
     }
 }
 
-/// A channel's samples for a block: a radio's IQ (its head's), or a stream's audio.
-enum Samples {
-    Iq(Vec<Complex32>),
-    Audio(Vec<f32>),
-}
-
-impl Samples {
-    fn len(&self) -> usize {
-        match self {
-            Samples::Iq(v) => v.len(),
-            Samples::Audio(v) => v.len(),
-        }
-    }
-}
-
 /// A channel that closed: its tape to the host.
 fn keep_tape(sink: &Tapes, o: &mut Open) {
     sink.keep(o.tape.take());
@@ -1196,17 +1180,13 @@ impl Conventional {
             let rules = &CallRules::of(system(ch.system));
             let floor = self.floors[source].slices[ch.slice].max(1e-30);
             // (A stream's channel: its audio's power.)
-            let bp = match (&*front, ch.pick) {
-                (Front::Audio(a), Some(pick)) => a.power(pick),
-                (Front::Air(chz), _) => chz.band_power(ch.offset_hz, ch.shape.detect_half_bw),
-                _ => continue,
-            };
+            let Some(bp) = front.power(ch.offset_hz, ch.shape.detect_half_bw, ch.pick) else { continue };
             ch.power = if ch.power == 0.0 { bp } else { ch.power + a * (bp - ch.power) };
-            let snr_db = match (&mut ch.watch, &*front) {
+            let snr_db = match (&mut ch.watch, front.air()) {
                 _ if gap => f64::NEG_INFINITY,
                 // AM: its carrier's line, above where noise alone puts the strongest bins
                 // (steady lines left out), or its band power, whichever is the stronger.
-                (Some(w), Front::Air(chz)) => {
+                (Some(w), Some(chz)) => {
                     let first = chz.band_bins(ch.offset_hz, ch.shape.detect_half_bw, &mut bins);
                     w.update(&bins, first, chz.bin_hz(), floor, chz.block_seconds(), a).max(10.0 * (ch.power / floor).log10())
                 }
@@ -1234,14 +1214,7 @@ impl Conventional {
             let o = ch.open.as_mut().unwrap();
             o.peak_db = o.peak_db.max(snr_db);
             let o = ch.open.as_ref().unwrap();
-            let samples = match (&*front, o.head, ch.pick) {
-                (Front::Air(chz), Some(head), _) => match chz.output(head) {
-                    Some(iq) => Samples::Iq(iq.to_vec()),
-                    None => continue,
-                },
-                (Front::Audio(a), _, Some(pick)) => Samples::Audio(a.output(pick).to_vec()),
-                _ => continue,
-            };
+            let Some(samples) = front.output(o.head, ch.pick) else { continue };
             if let Some(w) = &ch.watch {
                 // A spur learned while it's open isn't listened to either.
                 let ignore = w.ignored();
@@ -1322,17 +1295,7 @@ impl Conventional {
             ch.ignored = w.ignored();
         }
         // A frequency: a head in the channelizer, replaying its air from before; a stream's channel: its audio from before.
-        let (head, pre, start_sample) = match (&mut *front, ch.pick) {
-            (Front::Audio(a), Some(pick)) => {
-                let (pre, start) = a.preroll(pick, preroll_s);
-                (None, Samples::Audio(pre), start)
-            }
-            (Front::Air(chz), _) => {
-                let (head, pre, start) = chz.add_head(ch.offset_hz, ch.shape.head_cutoff_hz, preroll_s);
-                (Some(head), Samples::Iq(pre), start)
-            }
-            _ => return,
-        };
+        let Some((head, pre, start_sample)) = front.open(ch.offset_hz, ch.shape.head_cutoff_hz, ch.pick, preroll_s) else { return };
         let (rate, fs) = (front.output_rate(), front.fs());
         let kind = ch.mode().kind();
         // (On the engine's clock: `now_s` is this source's, offset included.)
@@ -1795,6 +1758,7 @@ impl Conventional {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use num_complex::Complex32;
 
     #[test]
     fn access_is_labelled_as_node_health_reports_give_it() {

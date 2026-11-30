@@ -5,8 +5,10 @@
 //! one type; what is the same of the two (time, blocks, the noise floor) is
 //! asked here.
 
+use num_complex::Complex32;
+
 use super::audio_in::{AudioIn, Stereo};
-use super::channelizer::{floor_slices, Channelizer};
+use super::channelizer::{floor_slices, Channelizer, HeadId};
 
 /// How many slices the noise floor of a source is taken in: a radio's band's
 /// at `fs` ([`floor_slices`]); a stream's (`audio`) mix, left and right.
@@ -17,6 +19,25 @@ pub fn slices(audio: bool, fs: f64) -> usize {
 pub enum Front {
     Air(Channelizer),
     Audio(AudioIn),
+}
+
+/// A channel's samples for a block: a radio's IQ (its head's), or a stream's audio.
+pub enum Samples {
+    Iq(Vec<Complex32>),
+    Audio(Vec<f32>),
+}
+
+impl Samples {
+    pub fn len(&self) -> usize {
+        match self {
+            Samples::Iq(v) => v.len(),
+            Samples::Audio(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 impl Front {
@@ -77,6 +98,45 @@ impl Front {
         match self {
             Front::Air(c) => c.noise_profile(out),
             Front::Audio(a) => a.noise_profile(out),
+        }
+    }
+
+    /// A channel's power this block: a radio's over ±`half_width_hz` at `offset_hz`
+    /// ([`Channelizer::band_power`]), a stream's audio `pick` ([`AudioIn::power`]). None: a
+    /// stream's channel that picks none.
+    pub fn power(&self, offset_hz: f64, half_width_hz: f64, pick: Option<Stereo>) -> Option<f64> {
+        match (self, pick) {
+            (Front::Audio(a), Some(pick)) => Some(a.power(pick)),
+            (Front::Air(c), _) => Some(c.band_power(offset_hz, half_width_hz)),
+            (Front::Audio(_), None) => None,
+        }
+    }
+
+    /// A channel's samples this block: its `head`'s (a radio's), its audio `pick` (a stream's).
+    /// None: it has neither here.
+    pub fn output(&self, head: Option<HeadId>, pick: Option<Stereo>) -> Option<Samples> {
+        match (self, head, pick) {
+            (Front::Air(c), Some(head), _) => c.output(head).map(|iq| Samples::Iq(iq.to_vec())),
+            (Front::Audio(a), _, Some(pick)) => Some(Samples::Audio(a.output(pick).to_vec())),
+            _ => None,
+        }
+    }
+
+    /// Open a channel, `preroll_s` of what came before replayed: a head at `offset_hz`,
+    /// `cutoff_hz` wide, in a radio's channelizer; a stream's audio `pick`. Its head (a
+    /// radio's), what's replayed, and the sample that starts at. None: a stream's channel
+    /// that picks none.
+    pub fn open(&mut self, offset_hz: f64, cutoff_hz: f64, pick: Option<Stereo>, preroll_s: f64) -> Option<(Option<HeadId>, Samples, u64)> {
+        match (self, pick) {
+            (Front::Audio(a), Some(pick)) => {
+                let (pre, start) = a.preroll(pick, preroll_s);
+                Some((None, Samples::Audio(pre), start))
+            }
+            (Front::Air(c), _) => {
+                let (head, pre, start) = c.add_head(offset_hz, cutoff_hz, preroll_s);
+                Some((Some(head), Samples::Iq(pre), start))
+            }
+            (Front::Audio(_), None) => None,
         }
     }
 

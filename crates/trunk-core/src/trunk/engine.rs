@@ -780,13 +780,10 @@ impl Source {
     /// (dBFS per FFT bin, `profile` its noise profile), a stream's audio `pick` (dBFS).
     fn level(&self, hz: f64, pick: Option<Stereo>, profile: &[f64]) -> (f64, f64) {
         let db = |p: f64| 10.0 * (p + 1e-14).log10();
-        match (&self.front, pick) {
-            (Front::Audio(a), Some(pick)) => (db(a.power(pick)), db(profile[pick as usize])),
-            (Front::Air(c), _) => {
-                let n = c.fft_size();
-                (metrics::bin_dbfs(c.band_power(self.offset(hz), CC_HALF_HZ), n), metrics::bin_dbfs(slice_at(profile, self, hz), n))
-            }
-            (Front::Audio(_), None) => (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        let Some(p) = self.front.power(self.offset(hz), CC_HALF_HZ, pick) else { return (f64::NEG_INFINITY, f64::NEG_INFINITY) };
+        match (self.front.air(), pick) {
+            (Some(c), _) => (metrics::bin_dbfs(p, c.fft_size()), metrics::bin_dbfs(slice_at(profile, self, hz), c.fft_size())),
+            (None, pick) => (db(p), pick.map_or(f64::NEG_INFINITY, |pick| db(profile[pick as usize]))),
         }
     }
     /// Where it puts channels now.
@@ -3087,6 +3084,27 @@ impl Engine {
         self.core().after_block(source, dsp, cc);
     }
 
+    /// Feed source `source` `len` samples: `step` takes those from `off` on, under its lock (how many it
+    /// took, and whether a block ran; None: it can't take them), and each block is followed as it runs.
+    fn feed(&self, source: usize, len: usize, mut step: impl FnMut(&mut SourceRx, usize) -> Option<(usize, bool)>) {
+        let rx = &self.shared.rx[source];
+        let mut off = 0;
+        while off < len {
+            let (used, block) = {
+                let mut r = rx.lock().unwrap();
+                let Some((used, ran)) = step(&mut r, off) else { return };
+                (used, ran.then(|| r.decode_block()))
+            };
+            off += used;
+            if let Some(b) = block {
+                self.follow_block(source, b);
+            }
+            if used == 0 {
+                break;
+            }
+        }
+    }
+
     /// Feed a source's RTL-SDR native u8 IQ (any length).
     pub fn push_u8(&self, source: usize, data: &[u8]) {
         let rx = &self.shared.rx[source];
@@ -3112,64 +3130,22 @@ impl Engine {
         if let Some(b) = first {
             self.follow_block(source, b);
         }
-        let mut off = 0;
-        while off < data.len() {
-            let (used, block) = {
-                let mut r = rx.lock().unwrap();
-                let (used, ran) = r.src.chz_mut().feed_u8(&data[off..]);
-                (used, ran.then(|| r.decode_block()))
-            };
-            off += used;
-            if let Some(b) = block {
-                self.follow_block(source, b);
-            }
-            if used == 0 {
-                break;
-            }
-        }
+        self.feed(source, data.len(), |r, off| Some(r.src.chz_mut().feed_u8(&data[off..])));
     }
 
     /// Feed a source's float IQ.
     pub fn push_iq(&self, source: usize, iq: &[Complex32]) {
-        let rx = &self.shared.rx[source];
-        let mut off = 0;
-        while off < iq.len() {
-            let (used, block) = {
-                let mut r = rx.lock().unwrap();
-                let (used, ran) = r.src.chz_mut().feed(&iq[off..]);
-                (used, ran.then(|| r.decode_block()))
-            };
-            off += used;
-            if let Some(b) = block {
-                self.follow_block(source, b);
-            }
-            if used == 0 {
-                break;
-            }
-        }
+        self.feed(source, iq.len(), |r, off| Some(r.src.chz_mut().feed(&iq[off..])));
     }
 
     /// Feed a stream's audio ([`SourceConfig::audio`]): at [`crate::dsp::fm::AUDIO_RATE`], `channels`
     /// interleaved (1: mono, 2: left and right). Its blocks run as a radio's do.
     pub fn push_audio(&self, source: usize, audio: &[f32], channels: usize) {
-        let rx = &self.shared.rx[source];
-        let mut off = 0;
-        while off < audio.len() {
-            let (used, block) = {
-                let mut r = rx.lock().unwrap();
-                let gap = r.src.in_gap;
-                let Front::Audio(a) = &mut r.src.front else { return };
-                let (used, ran) = a.feed(&audio[off..], channels, gap);
-                (used, ran.then(|| r.decode_block()))
-            };
-            off += used;
-            if let Some(b) = block {
-                self.follow_block(source, b);
-            }
-            if used == 0 {
-                break;
-            }
-        }
+        self.feed(source, audio.len(), |r, off| {
+            let gap = r.src.in_gap;
+            let Front::Audio(a) = &mut r.src.front else { return None };
+            Some(a.feed(&audio[off..], channels, gap))
+        });
     }
 
     /// `n` samples of `source` that never arrived — the driver dropped them,
