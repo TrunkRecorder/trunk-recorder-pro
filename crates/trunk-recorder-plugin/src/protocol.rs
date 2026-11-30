@@ -405,6 +405,7 @@ pub struct CallInfo {
     /// Recorded (false: only followed, or not recorded — see `reason`).
     pub recording: bool,
     /// Why it isn't recorded.
+    #[serde(deserialize_with = "crate::NotRecorded::known")]
     pub reason: Option<crate::NotRecorded>,
     /// Unix seconds.
     pub start_time: f64,
@@ -510,7 +511,7 @@ pub struct CallRecord {
     /// call timeout), `tooLong` (it carries on in the next call),
     /// `reassigned` (its channel given to another talkgroup, or a
     /// conventional channel's to another row), `stopped`. None: not said.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::CallEnd::known")]
     pub end_reason: Option<crate::CallEnd>,
     /// Hz.
     pub freq: u64,

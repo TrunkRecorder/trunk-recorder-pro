@@ -50,12 +50,6 @@ fn is_zero(v: &u32) -> bool {
     *v == 0
 }
 
-/// A stored `end_reason` this version has no name for is none, so the rest of the row's detail
-/// is still read.
-fn end_known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<trunk_recorder_plugin::CallEnd>, D::Error> {
-    Ok(Option::<String>::deserialize(d)?.and_then(|k| trunk_recorder_plugin::CallEnd::from_key(&k)))
-}
-
 /// The record's lists nothing queries: `calls.detail`.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -76,7 +70,7 @@ struct Detail {
     sites: Vec<SiteRef>,
     #[serde(skip_serializing_if = "is_zero")]
     site_id: u32,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "end_known")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "trunk_recorder_plugin::CallEnd::known")]
     end_reason: Option<trunk_recorder_plugin::CallEnd>,
     /// Fields of the record this version doesn't know.
     #[serde(skip_serializing_if = "Map::is_empty")]

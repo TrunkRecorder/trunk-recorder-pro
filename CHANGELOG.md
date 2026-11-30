@@ -13,6 +13,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   chunk's `voice_mode` is `Option<VoiceMode>`; `CallInfo.reason` is `NotRecorded` and `CallRecord.end_reason` is
   `Option<CallEnd>`; a call a service turned away is answered `Outcome::Declined`; and a plugin that wants the WAV
   lists `wav` in its manifest's `audio_formats`. A plugin in another language follows the same spellings in JSON.
+  SDK 0.19.1: a call's `end_reason` or `reason` with no name in this version (a record or a plugin's saved queue
+  written before these spellings, or a newer recorder's) is read as none rather than failing the whole call; the
+  recorder's store reads its rows by the same rule (`CallEnd::known`).
 - **A topic is one type, `Topic` (SDK 0.19.0, breaking for Rust plugins; the names on the wire don't change).** The topic
   names were string constants in the SDK, hand-matched into the recorder's own flags, and typed again as strings for
   the interface's subscriptions (`unit` was defined twice). `Topic` (`Topic::CallConcluded`, `Topic::Tap(tap)`,
