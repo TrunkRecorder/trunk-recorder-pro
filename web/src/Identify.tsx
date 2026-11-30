@@ -6,7 +6,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
-import { fccKey, trpBase } from "./config.ts";
+import { fccKey, formatMhz, trpBase } from "./config.ts";
+import { hzOf } from "./rules.ts";
 import { editFcc, findPlaces, identifySurvey, lookupCallSigns, lookupLicenses, lookupLicensesByFreq, mergeLookup, nameCallSigns, useApp, type FccTarget, type LicenseLookup, type Place } from "./controller.ts";
 import { LocationMap } from "./LocationMap.tsx";
 import type { FccLicense, FccLicenses, LicenseResultRow, SurveyLicense } from "./protocol.ts";
@@ -305,7 +306,6 @@ export function IdentifyBar(props: { licenses: LicenseLookup | null; canIdentify
   );
 }
 
-const mhzOf = (k: string) => (Number(k) / 1e6).toFixed(4);
 const FROM: Record<string, string> = { air: "heard", lookup: "lookup" };
 
 /** A system's FCC licenses by frequency, to edit: what's typed is the user's (never replaced). */
@@ -317,7 +317,7 @@ export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefine
       if (l) f[k] = l;
       else delete f[k];
     });
-  const hz = Math.round(Number(mhz) * 1e6);
+  const hz = hzOf(Number(mhz)) ?? 0;
   const add = () => {
     if (!(hz > 0)) return;
     const k = fccKey(hz);
@@ -341,16 +341,16 @@ export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefine
             <tbody>
               {rows.map(([k, l]) => (
                 <tr key={k}>
-                  <td className="mono">{mhzOf(k)}</td>
+                  <td className="mono">{formatMhz(Number(k))}</td>
                   <td>
-                    <input className="mono" value={l.callSign} aria-label={`Call sign on ${mhzOf(k)} MHz`} onChange={(e) => set(k, { ...l, callSign: e.target.value.toUpperCase().trim(), from: undefined })} />
+                    <input className="mono" value={l.callSign} aria-label={`Call sign on ${formatMhz(Number(k))} MHz`} onChange={(e) => set(k, { ...l, callSign: e.target.value.toUpperCase().trim(), from: undefined })} />
                   </td>
                   <td>
-                    <input value={l.name ?? ""} aria-label={`Licensee on ${mhzOf(k)} MHz`} onChange={(e) => set(k, { ...l, name: e.target.value || undefined, from: undefined })} />
+                    <input value={l.name ?? ""} aria-label={`Licensee on ${formatMhz(Number(k))} MHz`} onChange={(e) => set(k, { ...l, name: e.target.value || undefined, from: undefined })} />
                   </td>
                   <td className="muted small">{l.from ? FROM[l.from] : "yours"}</td>
                   <td className="actions">
-                    <button className="btn ghost small" onClick={() => set(k, null)} aria-label={`Remove ${mhzOf(k)} MHz`}>
+                    <button className="btn ghost small" onClick={() => set(k, null)} aria-label={`Remove ${formatMhz(Number(k))} MHz`}>
                       Remove
                     </button>
                   </td>
@@ -466,7 +466,7 @@ export function IdentifyDialog(props: { target: FccTarget; what: string; freqs: 
                     .sort(([a], [b]) => Number(a) - Number(b))
                     .map(([k, x]) => (
                       <li key={k} className="row licensee small">
-                        <span className="mono">{mhzOf(k)}</span>
+                        <span className="mono">{formatMhz(Number(k))}</span>
                         <span className="mono">{x.callSign}</span>
                         <span>{x.name}</span>
                         <span className="spacer" />

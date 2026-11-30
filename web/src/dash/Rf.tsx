@@ -8,7 +8,7 @@ import { useState } from "react";
 import { autoTuneOn, formatGain, formatMhz, placeText, SOURCE_KINDS, sourceIndex, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
 import { can, mayEdit, releaseRadio, setView, tuneGain, tuneStop, useApp, useTopic, web, type AppState, type StatsRange } from "../controller.ts";
 import { BackBar, Card, Choice, Fig, Figs, Hint, Info, LiveSpark, Meter, Stat, TimeSeries, useWidth, type Line } from "../charts.tsx";
-import { compact, dur, mhz, num, signed } from "../fmt.ts";
+import { compact, dur, num, signed } from "../fmt.ts";
 import type { ChannelSnapshot, GainSetting, Source, SourceStatus } from "../protocol.ts";
 import { Waterfall, type CcMark } from "../Waterfall.tsx";
 import { AdviceNote, useSourceAdvice } from "../sourceAdvice.tsx";
@@ -71,7 +71,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
   // A radio (not a capture file or a stream) can be released while recording, to swap or look at it.
   const releasable = SOURCE_KINDS[src.settings.type].radio && mayEdit() && can("releaseRadio") && running(s) && !src.ended;
   return (
-    <Card title={<span title={sourceHover(src)}>{name}</span>} level={h.level} why={h.why} onTitle={() => setView("rf", i)} actions={<>{sn && <span className="badge-kind" title={sn.first ? "Names no serial: the first free radio, this one" : "The serial it opened"}>SN {sn.serial}{sn.first ? " · first free" : ""}</span>}<span className="badge-kind">{audio ? `Audio · ${num(src.rateHz / 1e3, 0)} kHz` : `${mhz(src.centerHz, 3)} MHz · ${num(src.rateHz / 1e6, 2)} MS/s`}</span></>}>
+    <Card title={<span title={sourceHover(src)}>{name}</span>} level={h.level} why={h.why} onTitle={() => setView("rf", i)} actions={<>{sn && <span className="badge-kind" title={sn.first ? "Names no serial: the first free radio, this one" : "The serial it opened"}>SN {sn.serial}{sn.first ? " · first free" : ""}</span>}<span className="badge-kind">{audio ? `Audio · ${num(src.rateHz / 1e3, 0)} kHz` : `${formatMhz(src.centerHz, 3)} MHz · ${num(src.rateHz / 1e6, 2)} MS/s`}</span></>}>
       <div className={small ? "src-grid small" : "src-grid"}>
         <Stat
           label={audio ? "Quiet floor" : "Noise floor"}
@@ -302,33 +302,33 @@ function BandRow({ s, label, sources, ccs, conv, calls }: {
           <g key={i}>
             <rect x={x(src.centerHz - src.rateHz / 2)} width={x(src.centerHz + src.rateHz / 2) - x(src.centerHz - src.rateHz / 2)} y={30} height={20} rx={4} className="band-src" />
             <rect x={x(src.centerHz - half)} width={x(src.centerHz + half) - x(src.centerHz - half)} y={30} height={20} rx={4} className="band-usable">
-              <title>{`${sourceName(s, src)} (${src.label}): ${mhz(src.centerHz - src.rateHz / 2, 3)}–${mhz(src.centerHz + src.rateHz / 2, 3)} MHz (usable ${mhz(src.centerHz - half, 3)}–${mhz(src.centerHz + half, 3)})`}</title>
+              <title>{`${sourceName(s, src)} (${src.label}): ${formatMhz(src.centerHz - src.rateHz / 2, 3)}–${formatMhz(src.centerHz + src.rateHz / 2, 3)} MHz (usable ${formatMhz(src.centerHz - half, 3)}–${formatMhz(src.centerHz + half, 3)})`}</title>
             </rect>
           </g>
         );
       })}
       {conv.map((c, i) => (
         <line key={`v${i}`} x1={x(c.hz)} x2={x(c.hz)} y1={30} y2={50} className="band-conv" vectorEffect="non-scaling-stroke">
-          <title>{`${c.name}${c.label ? ` · ${c.label}` : ""} · ${mhz(c.hz)} MHz`}</title>
+          <title>{`${c.name}${c.label ? ` · ${c.label}` : ""} · ${formatMhz(c.hz)} MHz`}</title>
         </line>
       ))}
       {calls.map((c) => (
         <line key={`c${c.id}`} x1={x(c.freqHz)} x2={x(c.freqHz)} y1={22} y2={58} className={`band-call ${c.state}`} vectorEffect="non-scaling-stroke">
-          <title>{`${c.systemName} TG ${c.alphaTag || c.talkgroup} · ${mhz(c.freqHz)} MHz · ${c.state}`}</title>
+          <title>{`${c.systemName} TG ${c.alphaTag || c.talkgroup} · ${formatMhz(c.freqHz)} MHz · ${c.state}`}</title>
         </line>
       ))}
       {ccs.map((c) => (
         <g key={`${c.faint ? "a" : "cc"}${c.hz}`}>
           <line x1={x(c.hz)} x2={x(c.hz)} y1={14} y2={56} stroke={c.color} strokeWidth={c.faint ? 2 : 3} className={c.faint ? "band-adj" : undefined} vectorEffect="non-scaling-stroke">
-            <title>{`${c.title} · ${mhz(c.hz)} MHz`}</title>
+            <title>{`${c.title} · ${formatMhz(c.hz)} MHz`}</title>
           </line>
         </g>
       ))}
       <text x={2} y={70} className="axis">
-        {mhz(lo, 3)}
+        {formatMhz(lo, 3)}
       </text>
       <text x={W - 2} y={70} textAnchor="end" className="axis">
-        {mhz(hi, 3)} MHz
+        {formatMhz(hi, 3)} MHz
       </text>
     </svg>
   );
@@ -412,21 +412,21 @@ function ChannelPlot({ profile, channels, src, color }: { profile: number[]; cha
     <svg ref={measure} viewBox={`0 0 ${W} ${H}`} className="chplot" role="img" aria-label="noise floor and channel power">
       {profile.map((p, i) => (
         <rect key={i} x={i * bw + 1} width={bw - 2} y={y(p)} height={H - 18 - y(p)} className="floor-bar">
-          <title>{`${mhz(src.centerHz - src.rateHz / 2 + (i + 0.5) * (src.rateHz / profile.length), 3)} MHz: floor ${num(p)} dBFS`}</title>
+          <title>{`${formatMhz(src.centerHz - src.rateHz / 2 + (i + 0.5) * (src.rateHz / profile.length), 3)} MHz: floor ${num(p)} dBFS`}</title>
         </rect>
       ))}
       {channels.map((c) => (
         <g key={`${c.system}${c.freqHz}`}>
           <line x1={x(c.freqHz)} x2={x(c.freqHz)} y1={y(c.noiseDb)} y2={y(c.powerDb)} stroke={color(c.system)} strokeWidth={2} vectorEffect="non-scaling-stroke" />
           <circle cx={x(c.freqHz)} cy={y(c.powerDb)} r={c.kind === "control" ? 6 : 4} fill={color(c.system)} className="ring" />
-          <title>{`${c.system} ${c.kind} · ${mhz(c.freqHz)} MHz · ${num(c.snrDb)} dB above the floor${c.offsetHz !== null ? ` · ${signed(c.offsetHz, 0)} Hz off` : ""}`}</title>
+          <title>{`${c.system} ${c.kind} · ${formatMhz(c.freqHz)} MHz · ${num(c.snrDb)} dB above the floor${c.offsetHz !== null ? ` · ${signed(c.offsetHz, 0)} Hz off` : ""}`}</title>
         </g>
       ))}
       <text x={4} y={H - 4} className="axis">
-        {mhz(src.centerHz - src.rateHz / 2, 3)}
+        {formatMhz(src.centerHz - src.rateHz / 2, 3)}
       </text>
       <text x={W - 4} y={H - 4} textAnchor="end" className="axis">
-        {mhz(src.centerHz + src.rateHz / 2, 3)} MHz
+        {formatMhz(src.centerHz + src.rateHz / 2, 3)} MHz
       </text>
       <text x={4} y={12} className="axis">
         {hi} dBFS
@@ -591,7 +591,7 @@ export function RfPage() {
               inline
               items={[
                 { k: "Type", v: src.type },
-                { k: "Centre", v: src.centerHz ? mhz(src.centerHz, 3) : "auto", u: src.centerHz ? "MHz" : undefined },
+                { k: "Centre", v: src.centerHz ? formatMhz(src.centerHz, 3) : "auto", u: src.centerHz ? "MHz" : undefined },
                 { k: "Rate", v: num(src.rateHz / 1e6, 2), u: "MS/s" },
                 { k: "Gain", v: gainText(src) },
               ]}

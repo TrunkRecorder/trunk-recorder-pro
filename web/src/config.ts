@@ -1,5 +1,6 @@
 // Config helpers for the setup form (the recorder validates again).
 
+import { formatMhz } from "./fmt.ts";
 import type { AdjacentSite, Channel, Config, Conventional, Device, DirectoryLink, FccLicense, FccLicenses, FoundRadio, LogSettings, NetworkRadio, Radios, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
 import { readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
 import { SYSTEM_KINDS, type SystemKind } from "./systemKinds.gen.ts";
@@ -756,9 +757,7 @@ export function parseFreqList(text: string): number[] {
     .filter((v): v is number => v !== undefined);
 }
 
-export function formatMhz(hz: number, digits = 5): string {
-  return (hz / 1e6).toFixed(digits);
-}
+export { formatMhz };
 
 /** Where a call or a conventional channel is, as a list shows it: its frequency in MHz, or "stream" (a stream's has none). */
 export function placeText(hz: number, digits = 5): string {

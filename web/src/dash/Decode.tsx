@@ -7,7 +7,7 @@ import { Fragment, useState, type ReactNode } from "react";
 import { formatMhz, placeText, siteNumber, SYSTEM_KINDS } from "../config.ts";
 import { radioQuery, setView, usePolled, useApp, useTopic, type AppState, type StatsRange } from "../controller.ts";
 import { BackBar, Card, Choice, Clip, Fig, Figs, HeatStrip, LiveSpark, Stat, SystemTag, TimeSeries, Trend, type Line } from "../charts.tsx";
-import { compact, mhz, num, signed } from "../fmt.ts";
+import { compact, num, signed } from "../fmt.ts";
 import type { ChannelSnapshot, FreqRow, SeriesData, SiteStatus, WatchedDetail } from "../protocol.ts";
 import { modeInfo } from "../modes.ts";
 import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, type DashSite, type DashSystem, type Usual } from "./data.ts";
@@ -79,13 +79,13 @@ function freqHints(rows: FreqRow[], s: AppState): ReactNode[] {
       if (p && p.depth < 0.15)
         out.push(
           <>
-            <Fig v={mhz(r.freqHz)} u="MHz" /> loses <Fig v={num(r.badPct, 1)} u="%" level="warn" /> at <span title={sourceHover(p.src)}>{sourceName(s, p.src)}</span>'s band edge — move its centre toward it
+            <Fig v={formatMhz(r.freqHz)} u="MHz" /> loses <Fig v={num(r.badPct, 1)} u="%" level="warn" /> at <span title={sourceHover(p.src)}>{sourceName(s, p.src)}</span>'s band edge — move its centre toward it
           </>,
         );
       else
         out.push(
           <>
-            <Fig v={mhz(r.freqHz)} u="MHz" /> loses <Fig v={num(r.badPct, 1)} u="%" level="warn" /> (usual <Fig v={num(median, 1)} u="%" />) — interference or a weak path
+            <Fig v={formatMhz(r.freqHz)} u="MHz" /> loses <Fig v={num(r.badPct, 1)} u="%" level="warn" /> (usual <Fig v={num(median, 1)} u="%" />) — interference or a weak path
           </>,
         );
     }
@@ -216,7 +216,7 @@ function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; 
             ramp="hot"
             max={BAD_MAX}
             h={18}
-            titles={freqs.map((f) => `${mhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost · SNR ${num(f.snr)} dB · ${signed(f.freqError, 0)} Hz`)}
+            titles={freqs.map((f) => `${formatMhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost · SNR ${num(f.snr)} dB · ${signed(f.freqError, 0)} Hz`)}
             label="voice lost per frequency"
           />
           <span className="muted small">Voice lost per frequency · 24 h</span>

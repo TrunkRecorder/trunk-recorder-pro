@@ -3,6 +3,7 @@
 // takes `/` or `\` as a folder, so a macOS / Linux or a Windows style path
 // both work; the pieces are written back with `/`.
 
+import { formatMhz } from "./fmt.ts";
 import { filenameFormat, filenamePieceProblem, type FilenamePiece } from "./rules.ts";
 
 export type Piece = FilenamePiece;
@@ -132,7 +133,7 @@ export function pieceSample(p: Piece, when: Date): string {
     case "talkgroup_display":
       return String(c.talkgroup);
     case "freq_mhz":
-      return (c.freq as number / 1e6).toFixed(4);
+      return formatMhz(c.freq as number, 4);
     case "epoch":
       return String(Math.floor(when.getTime() / 1000));
     default:

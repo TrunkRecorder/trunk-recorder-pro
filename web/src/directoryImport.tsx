@@ -15,10 +15,11 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
-import { fccPrimary, kindLabel, newSiteName, normalizeSite, normalizeSystem, sameSystem, SITE_FIELDS, SYSTEM_KINDS, trpBase, type SystemInput } from "./config.ts";
+import { fccPrimary, kindLabel, mhzCell, newSiteName, normalizeSite, normalizeSystem, sameSystem, SITE_FIELDS, SYSTEM_KINDS, trpBase, type SystemInput } from "./config.ts";
 import { findOnAir, findPlaces, setTalkgroups, snapshot, updateConfig, useSelect } from "./controller.ts";
 import { bundleSiteName, lookForBundle } from "./lookFor.ts";
 import { cleanShortName } from "./fieldText.ts";
+import { hzOf } from "./rules.ts";
 import { webUrl } from "./StoreParts.tsx";
 import { Modal } from "./Identify.tsx";
 import type { Config, OriginFrom, Site, System, Talkgroup } from "./protocol.ts";
@@ -77,8 +78,8 @@ export function sitesFileBundle(text: string, fileName: string): Bundle | null {
     const f = splitCsvLine(line).map((x) => x.trim());
     const get = (c: number) => (c >= 0 && f[c] ? f[c] : undefined);
     const freqs = f.slice(fcol).flatMap((v, k) => {
-      const mhz = parseFloat(v.replace(/[ca]$/i, ""));
-      return mhz > 1 && /^\d+(\.\d+)?[ca]?$/i.test(v) ? [{ hz: Math.round((mhz * 1e6) / 50) * 50, control: /c$/i.test(v), at: k + 1 }] : [];
+      const hz = /^\d+(\.\d+)?[ca]?$/i.test(v) && parseFloat(v) > 1 ? hzOf(parseFloat(v)) : undefined;
+      return hz ? [{ hz: Math.round(hz / 50) * 50, control: /c$/i.test(v), at: k + 1 }] : [];
     });
     if (!freqs.length) continue;
     byPosition.push(/unconfirmed/i.test(get(cName) ?? "") ? {} : Object.fromEntries(freqs.filter((x) => x.at <= 25).map((x) => [x.at, x.hz])));
@@ -305,7 +306,6 @@ export function DirectoryImport() {
 
 /** FCC licensees are in capitals: "DISTRICT OF COLUMBIA" → "District of Columbia". */
 const titleCase = (s: string) => (s !== s.toUpperCase() ? s : s.toLowerCase().replace(/\b([a-z])([a-z']*)/g, (w, a: string, r: string, i: number) => (i > 0 && ["of", "and", "the", "for", "in", "on", "at", "to"].includes(w) ? w : a.toUpperCase() + r)));
-const mhz = (hz: number) => (hz / 1e6).toFixed(5).replace(/0{1,2}$/, "");
 /** What a bundle's system is called: its name, else who holds its licenses. */
 export const nameOf = (b: Bundle) => b.system.name || (b.source.licensee ? titleCase(b.source.licensee) : "") || b.system.shortName || "a system";
 
@@ -418,7 +418,7 @@ export function ImportDialog(props: { bundle: Bundle; sites?: number[]; onClose:
               <label key={k} className="toggle small">
                 <input type="checkbox" checked={sites.includes(k)} onChange={(e) => setSites(e.target.checked ? [...sites, k] : sites.filter((y) => y !== k))} />
                 <span>
-                  {bundleSiteName(x, k)} · <span className="mono">{(x.controlChannelsHz ?? []).map(mhz).join(", ")}</span> MHz
+                  {bundleSiteName(x, k)} · <span className="mono">{(x.controlChannelsHz ?? []).map(mhzCell).join(", ")}</span> MHz
                 </span>
               </label>
             ))}

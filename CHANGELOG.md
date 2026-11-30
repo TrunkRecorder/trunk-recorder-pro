@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **The page writes a frequency one way.** The dashboard showed 4 decimals, Setup 5, the FCC license table 4, a
+  channel table 5 with its zeros cut and the directory import its own; one helper (`formatMhz`, 5 decimals, as the
+  log) shows them, and a frequency in a text field is written as the recorder writes one in a file (`mhzCell`, 4 to 6
+  decimals). The roll-off profiler's frequency, an FCC license typed in and a RadioReference CSV are read as every other
+  field is (`hzOf`: MHz, or Hz). **What changes:** the dashboard's frequencies have a fifth decimal.
 - **A file name format is judged by one set of rules, the recorder's.** Setup's editor refused names Windows can't
   keep (`con`, a trailing dot or space, `:`), folders that go nowhere (`/` first or last, `//`, `..`) and unknown time
   codes, while the recorder checked only its tokens and braces, with its own list of them. The editor now reads a
