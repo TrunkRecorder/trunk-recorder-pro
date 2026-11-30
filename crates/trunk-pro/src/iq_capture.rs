@@ -856,8 +856,8 @@ fn engine_state(s: &Status, at_s: f64) -> Value {
         .iter()
         .map(|y| {
             let mut v = json!({ "system": y.short_name, "site": y.site_name, "active_calls": y.active_calls, "recording": y.recording });
-            if let Some((key, detail)) = trunk_app::session::protocol_detail(&y.protocol, &|tg| json!(tg)) {
-                v[key] = detail;
+            if let Some(w) = trunk_app::session::WatchedDetail::of(&y.protocol, &|_| String::new()) {
+                v["watched"] = json!(w);
             }
             v
         })
@@ -1466,8 +1466,8 @@ mod tests {
         s.sites.push(trunk_core::trunk::SiteStatus { short_name: "dcfd".into(), ..Default::default() });
         let v = engine_state(&s, -12.5);
         assert_eq!((&v["at_s"], &v["recording"], &v["sites"][0]["recording"]), (&json!(-12.5), &json!(2), &json!(2)));
-        assert_eq!(v["sites"][0]["dmr"]["channels"][0], json!({ "lcn": 1, "freqHz": 463_375_000u64, "configured": false }));
-        assert!(v["sites"][1].get("dmr").is_none(), "a P25 site has none");
+        assert_eq!(v["sites"][0]["watched"]["channels"][0], json!({ "number": 1, "freqHz": 463_375_000u64, "configured": false }));
+        assert!(v["sites"][1].get("watched").is_none(), "a P25 site has none");
     }
 
     #[test]

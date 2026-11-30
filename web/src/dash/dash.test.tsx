@@ -10,7 +10,7 @@ import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
 import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
-import { DmrSites, LtrSites } from "./Systems.tsx";
+import { WatchedSites } from "./Systems.tsx";
 import { EventFeed, eventText, Overview } from "./Overview.tsx";
 import { OriginNote, RadioPage, TalkgroupNamesEditor } from "./Radio.tsx";
 import { ToneTable } from "./Tones.tsx";
@@ -126,7 +126,7 @@ test("Decode: a site's neighbours by address (status); its patches once watched 
   const tg = (talkgroup: number, alphaTag = "") => ({ talkgroup, alphaTag });
   transport.onMessage({
     type: "decodeDetail", system: "dcfd", channels: [],
-    sites: [{ index: 1, name: "south", dmr: null, nxdn: null, ltr: null }],
+    sites: [{ index: 1, name: "south", watched: null }],
     patches: [{ supergroup: tg(60001), members: [tg(100, "Fire Dispatch"), tg(200)] }],
   });
   const page = text(renderToString(<DecodePage />));
@@ -162,53 +162,58 @@ test("RF: the control channels of adjacent sites on a source, faint, by address;
 
 test("Decode: a DMR site's identity on the one identity line: CC, network, site, then its system code's model and category, calls", () => {
   const st = site(0, "cap", { colorCode: 4, network: 12, site: 4 });
-  const dmr = { variant: "DMR Tier III", colorCode: 4, sysCode: { code: 0xb013, model: "Large" as const, category: "A+B" as const }, rest: null, keyed: false, channels: [], carriers: [] };
-  const html = renderToString(<SiteIdentityLine kind="dmr" st={st} dmr={dmr} calls={7} active={1} />).replace(/<!-- -->/g, "");
+  const sysCode = { code: 0xb013, model: "Large" as const, category: "A+B" as const };
+  const html = renderToString(<SiteIdentityLine kind="dmr" st={st} sysCode={sysCode} calls={7} active={1} />).replace(/<!-- -->/g, "");
   for (const want of ['CC <b class="mono">4', 'Network <b class="mono">12', 'Site <b class="mono">4', ">B013<", ">Large<", ">A+B<", "Calls <b>7", "Active <b>1"]) assert.ok(html.includes(want), `${want} in ${html}`);
   // Each said once: the type, rest channel and keyed are the DMR panel's.
   assert.equal(html.match(/CC </g)?.length, 1);
   assert.ok(!html.includes("Tier III"));
   // Before the site detail arrives: the identity and calls, no code.
-  const bare = renderToString(<SiteIdentityLine kind="dmr" st={st} dmr={null} calls={0} active={0} />);
+  const bare = renderToString(<SiteIdentityLine kind="dmr" st={st} sysCode={null} calls={0} active={0} />);
   assert.ok(!bare.includes("Sys code") && bare.includes("Network") && bare.includes("Calls"));
 });
 
 test("Decode: a site's identity line has the fields its kind states, hex where the air writes it so", () => {
   const st = site(0, "s", { sysId: 0x2011, site: 3, nac: 0x293 });
-  const smartnet = renderToString(<SiteIdentityLine kind="smartnet" st={st} dmr={null} calls={0} active={0} />).replace(/<!-- -->/g, "");
+  const smartnet = renderToString(<SiteIdentityLine kind="smartnet" st={st} sysCode={null} calls={0} active={0} />).replace(/<!-- -->/g, "");
   assert.ok(smartnet.includes('SysID <b class="mono">2011') && smartnet.includes('Site <b class="mono">3'), smartnet);
   assert.ok(!smartnet.includes("NAC") && !smartnet.includes("WACN"), "not P25's");
-  const p25 = renderToString(<SiteIdentityLine kind="p25" st={st} dmr={null} calls={0} active={0} />).replace(/<!-- -->/g, "");
+  const p25 = renderToString(<SiteIdentityLine kind="p25" st={st} sysCode={null} calls={0} active={0} />).replace(/<!-- -->/g, "");
   assert.ok(p25.includes('NAC <b class="mono">293') && p25.includes("WACN") && !p25.includes("RFSS"), p25);
 });
 
 test("Decode: a DMR carrier sending control blocks is the rest channel where the site has one (Capacity Plus, XPT), else control", () => {
-  const carrier = { freqHz: 463_375_000, control: true, colorCode: 1, slots: [null, null] };
-  const chip = (variant: string, rest: { lsn: number; freqHz: number | null } | null) => {
-    const dmr = { variant, colorCode: 1, sysCode: null, rest, keyed: false, channels: [], carriers: [carrier] };
-    const html = renderToString(<DmrSites sites={[{ label: "s", dmr } as unknown as DetailedSite]} />);
-    return html.match(/chip ok small">(\w+)</)?.[1];
-  };
-  assert.equal(chip("Hytera XPT", { lsn: 1, freqHz: 463_375_000 }), "rest");
-  assert.equal(chip("DMR Capacity Plus", { lsn: 3, freqHz: null }), "rest");
-  assert.equal(chip("DMR Connect Plus", null), "control");
+  // (The recorder's WatchedDetail says which: a site with a rest channel calls it so.)
+  const watched = (role: "rest" | "control", other: string | null) => ({
+    kind: "DMR Capacity Plus", facts: [{ label: "CC", value: "1" }, { label: "Rest LSN", value: "3", freqHz: 463_375_000 }], number: "Channel", slots: 2,
+    carriers: [{ freqHz: 463_375_000, role, number: 1, learned: true, other, calls: [{ talkgroup: 11, alphaTag: "Ops", source: 5 }, null] }],
+    channels: [{ number: 1, freqHz: 463_375_000, configured: false }, { number: 2, freqHz: 463_750_000, configured: true }], unknown: [], sysCode: null,
+  });
+  const html = (w: ReturnType<typeof watched>) => renderToString(<WatchedSites title="DMR" sites={[{ label: "s", watched: w } as unknown as DetailedSite]} />).replace(/<!-- -->/g, "");
+  assert.equal(html(watched("rest", null)).match(/chip ok small">(\w+)</)?.[1], "rest");
+  assert.equal(html(watched("control", "CC 3")).match(/chip ok small">(\w+)</)?.[1], "control");
+  const page = text(html(watched("rest", "CC 3")));
+  for (const want of ["Slot 1", "Slot 2", "CC 1 · Rest LSN 3 (463.37500)", "1 (learned)", "Ops (11) · 5", "CC 3", "2 → 463.75000"]) assert.ok(page.includes(want), `${want} in ${page}`);
 });
 
 test("Decode: an LTR site's repeaters, the LCN each is and its call", () => {
-  const ltr = {
-    flavor: "LTR Standard",
-    site: null,
-    channels: [{ lcn: 1, freqHz: 851_012_500, configured: true }, { lcn: 2, freqHz: 851_512_500, configured: false }],
-    unknownChannels: [7],
+  const watched = {
+    kind: "LTR Standard",
+    facts: [],
+    number: "LCN",
+    slots: 1,
+    channels: [{ number: 1, freqHz: 851_012_500, configured: true }, { number: 2, freqHz: 851_512_500, configured: false }],
+    unknown: [7],
     carriers: [
-      { freqHz: 851_012_500, heard: false, lcn: 1, call: null },
-      { freqHz: 851_512_500, heard: true, lcn: 2, call: { talkgroup: { talkgroup: 102_033, alphaTag: "Yard" }, source: 0 } },
+      { freqHz: 851_012_500, role: null, number: 1, learned: false, other: null, calls: [null] },
+      { freqHz: 851_512_500, role: "heard", number: 2, learned: true, other: null, calls: [{ talkgroup: 102_033, alphaTag: "Yard", source: 0 }] },
     ],
+    sysCode: null,
   };
-  const page = text(renderToString(<LtrSites sites={[{ label: "s", ltr } as unknown as DetailedSite]} />));
-  assert.ok(page.includes("LTR Standard"), page);
+  const page = text(renderToString(<WatchedSites title="LTR" sites={[{ label: "s", watched } as unknown as DetailedSite]} />));
+  assert.ok(page.includes("LTR Standard") && page.includes("LCN"), page);
   assert.ok(page.includes("2 (learned)") && page.includes("Yard"), page);
-  assert.ok(page.includes("LCNs not known: 7"), page);
+  assert.ok(page.includes("Not known: 7"), page);
 });
 
 test("Decode: a site's FCC call sign, once its control channel has said it", () => {

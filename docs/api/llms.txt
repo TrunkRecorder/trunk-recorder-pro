@@ -300,7 +300,7 @@ SiteStatus: one of its sites, each following its own control channel
   callsConcluded, mismatch, radioClock? (the system's clock against ours), callsigns (FCC call signs
   a Motorola control channel sends), adjacent ([{ wacn, sysId, rfss, site, freqHz }]: the
   neighbouring sites its control channel announces)
-  (dmr and nxdn detail, and patches, are in decodeDetail)
+  (a watched site's detail, and patches, are in decodeDetail)
 
 Systems and numbering
   config.systems[]: trunked systems ({ shortName, name?, type: "p25" |
@@ -353,7 +353,8 @@ From the recorder:
                newest line wins)
   unitEvent    topic unit:  { event: { system, system_id, short_name, site?, site_id?, kind, unit, tag?,
                talkgroup, alpha_tag?, emergency, time } }: a radio's registration, affiliation, location, …
-  decodeDetail topic decode:<shortName>: { system, channels, sites: [{ index, name, dmr, nxdn }],
+  decodeDetail topic decode:<shortName>: { system, channels, sites: [{ index, name, watched: { kind, facts, number, slots,
+               carriers, channels, unknown, sysCode } | null }],
                patches: [{ supergroup, members }] }
   state        { phase, error, ended, restartNeeded }: recording started / stopped
   status       ~2/s while running: { status, sources, load, calls }

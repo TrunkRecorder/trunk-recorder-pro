@@ -8,10 +8,10 @@ import { formatMhz, placeText, siteNumber, SYSTEM_KINDS } from "../config.ts";
 import { radioQuery, setView, usePolled, useApp, useTopic, type AppState, type StatsRange } from "../controller.ts";
 import { BackBar, Card, Choice, Clip, Fig, Figs, HeatStrip, LiveSpark, Stat, SystemTag, TimeSeries, Trend, type Line } from "../charts.tsx";
 import { compact, mhz, num, signed } from "../fmt.ts";
-import type { ChannelSnapshot, DmrSiteStatus, FreqRow, SeriesData, SiteStatus } from "../protocol.ts";
+import type { ChannelSnapshot, FreqRow, SeriesData, SiteStatus, WatchedDetail } from "../protocol.ts";
 import { modeInfo } from "../modes.ts";
 import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, type DashSite, type DashSystem, type Usual } from "./data.ts";
-import { DmrSites, hex, LtrSites, Neighbours, NxdnSites, Patches } from "./Systems.tsx";
+import { hex, Neighbours, Patches, WatchedSites } from "./Systems.tsx";
 import { callsCounted, sinceLabel } from "./counts.ts";
 
 /** `a / b` step by step (errors per frame from the two rates). */
@@ -263,7 +263,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
       </BackBar>
       <DecodeCard s={s} x={x} site={site} usual={usual[cc("good")]} freqs={rows} />
       {(st || (x.kind === "conventional" && x.status)) && (
-        <SiteIdentityLine kind={x.kind} st={st ?? null} dmr={here.find((y) => y.dmr)?.dmr ?? null} calls={x.status ? callsCounted(s, x.status) : 0} since={sinceLabel(s).toLowerCase()} active={x.status?.activeCalls ?? 0} />
+        <SiteIdentityLine kind={x.kind} st={st ?? null} sysCode={here.find((y) => y.watched?.sysCode)?.watched?.sysCode ?? null} calls={x.status ? callsCounted(s, x.status) : 0} since={sinceLabel(s).toLowerCase()} active={x.status?.activeCalls ?? 0} />
       )}
       {live && live.channels.length > 0 && (() => {
         // (Conventional channels: the open threshold each uses now, learned or set.)
@@ -418,9 +418,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
       </Card>
       {st && <Neighbours s={s} sites={shown} />}
       {live && <Patches patches={live.patches} />}
-      {here.some((y) => y.dmr) && <DmrSites sites={here} />}
-      {here.some((y) => y.nxdn) && <NxdnSites sites={here} />}
-      {here.some((y) => y.ltr) && <LtrSites sites={here} />}
+      {here.some((y) => y.watched) && <WatchedSites title={KIND_LABEL[x.kind]} sites={here} />}
     </div>
   );
 }
@@ -452,10 +450,10 @@ export function DecodePage() {
 
 /** Under the graphs: what the site says it is (its identity, the fields its kind states: the recorder's
  *  table; a DMR Tier III / Capacity Max site also its System Identity Code's model and category), its calls. */
-export function SiteIdentityLine(props: { kind: DashSystem["kind"]; st: SiteStatus | null; dmr: DmrSiteStatus | null; calls: number; since?: string; active: number }) {
-  const { kind, st, dmr } = props;
+export function SiteIdentityLine(props: { kind: DashSystem["kind"]; st: SiteStatus | null; sysCode: WatchedDetail["sysCode"]; calls: number; since?: string; active: number }) {
+  const { kind, st } = props;
   const id = st?.identity;
-  const code = dmr?.sysCode;
+  const code = props.sysCode;
   // [label, value, title]
   const fields: [string, ReactNode, string?][] =
     !id || kind === "conventional"

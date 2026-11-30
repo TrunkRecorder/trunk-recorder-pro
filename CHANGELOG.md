@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A watched site's detail is one shape, whatever its protocol (`WatchedDetail`).** The Decode page's DMR, NXDN and
+  LTR panels were a struct, a JSON shape, a type and a component each. Now `decodeDetail`'s `sites[].watched` is one
+  shape (the site's `kind`, its `facts`, each frequency's `role`, `number`, `other` code and `calls`, the rest of its
+  `channels`, `unknown` numbers, DMR's `sysCode`), drawn by one panel. **What changes:** `decodeDetail.sites[]` has
+  `watched` in place of `dmr`, `nxdn` and `ltr` (an alternate interface reading those must follow), and an IQ
+  capture's `trp:state` sites carry it as `watched` too.
 - **A site lock for DMR Tier III and LTR-Net / Passport, and one table of what each kind of system is.** What a
   kind's sites state about themselves was written four ways (each control channel, Setup's lock, the site check, the
   Decode page), which disagreed: the recorder heard a DMR Tier III site's network and site and an LTR-Net site's

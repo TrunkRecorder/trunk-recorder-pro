@@ -806,9 +806,9 @@ example to follow):
    `modulation`, `status`, `quality`; the rest have defaults), or, for a
    protocol that watches every carrier of its site, a `WatchedSite`
    implementation (DMR, NXDN and EDACS do). It sets the `CarrierPlan` and the
-   identity fields its site lock can use. If the dashboard shows more of
-   it, a `ProtocolStatus` variant, its JSON in the `decodeDetail` sites
-   (`session::decode_sites`), and its type in `protocol.ts`.
+   identity fields its site lock can use (and its kind's, `identity::site_fields`). If
+   the dashboard shows more of a watched site, a `ProtocolStatus` variant and its arm
+   in `session::WatchedDetail::of`: one shape for every protocol, which one panel draws.
 3. **Wiring it in:** a `Protocol` variant, and its line in `control::build`.
 4. **Its voice:** if the voice is new, a `Voice` variant (`calls.rs`, which
    its parser sets on a grant's `Message.voice`), a `VoiceKind` (its arm in
@@ -1416,7 +1416,7 @@ Conventional channels report with these same events.
 `identity`, `good`, `bad`, `modulation`, `active_calls`, `recording`, `calls_concluded`,
 `mismatch`, `adjacent: Vec<AdjacentSite { sys_id, rfss, site, freq_hz }>`, `patches`,
 `protocol: ProtocolStatus`. The session's `status` message groups them by system, with a summary
-of each site; `adjacent`, the DMR and NXDN detail and `patches` go out in `decodeDetail`.
+of each site; `adjacent`, a watched site's detail (`WatchedDetail`) and `patches` go out in `decodeDetail`.
 
 **`ChannelSnapshot`**: `system`, `site: Option<u16>`, `freq_hz`, `source`, `kind: ChannelKind`
 (`Control` | `Carrier` | `Voice` | `Conventional`), `power_db`, `noise_db`, `offset_hz`,
@@ -1968,7 +1968,7 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 | On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
 | Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level), `quit` |
 | Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
-| Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and DMR / NXDN detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
+| Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and watched detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
 | The sender only | `configSaved`, `devices`, `radios`, `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
 | Binary, to listeners | live audio frames |
 

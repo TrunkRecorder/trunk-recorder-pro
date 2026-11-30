@@ -2115,183 +2115,6 @@
       "additionalProperties": false,
       "description": "A system's record in the community directory: its ID. (Its version and when it was last shared are kept beside the config, not in it.)"
     },
-    "DmrSiteStatus": {
-      "type": "object",
-      "properties": {
-        "variant": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "\"DMR Capacity Plus\" | \"DMR Capacity Max\" | \"DMR Connect Plus\" | \"DMR Tier III\" | \"Hytera XPT\" | null (not known yet)."
-        },
-        "colorCode": {
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "sysCode": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "number"
-                },
-                "model": {
-                  "type": "string",
-                  "enum": [
-                    "Tiny",
-                    "Small",
-                    "Large",
-                    "Huge"
-                  ]
-                },
-                "category": {
-                  "type": "string",
-                  "enum": [
-                    "reserved",
-                    "A",
-                    "B",
-                    "A+B"
-                  ]
-                }
-              },
-              "required": [
-                "code",
-                "model",
-                "category"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Tier III / Capacity Max: the System Identity Code its control channel sends, its model (how it splits into the network and site the site's `identity` carries) and which category of radio may use the site."
-        },
-        "rest": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "lsn": {
-                  "type": "number"
-                },
-                "freqHz": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
-                "lsn",
-                "freqHz"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Capacity Plus and XPT: the rest channel's logical slot number, and its frequency once known."
-        },
-        "keyed": {
-          "type": "boolean",
-          "description": "Keyed CRCs (restricted access)."
-        },
-        "channels": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "lcn": {
-                "type": "number"
-              },
-              "freqHz": {
-                "type": "number"
-              },
-              "configured": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "lcn",
-              "freqHz",
-              "configured"
-            ],
-            "additionalProperties": false
-          },
-          "description": "Logical channel → frequency: from the config, or learned from the air."
-        },
-        "carriers": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "freqHz": {
-                "type": "number"
-              },
-              "control": {
-                "type": "boolean"
-              },
-              "colorCode": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "slots": {
-                "type": "array",
-                "items": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "talkgroup": {
-                          "$ref": "#/definitions/TalkgroupName"
-                        },
-                        "source": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "talkgroup",
-                        "source"
-                      ],
-                      "additionalProperties": false
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              }
-            },
-            "required": [
-              "freqHz",
-              "control",
-              "colorCode",
-              "slots"
-            ],
-            "additionalProperties": false
-          },
-          "description": "Every watched frequency: sending control blocks, and each slot's call now."
-        }
-      },
-      "required": [
-        "variant",
-        "colorCode",
-        "sysCode",
-        "rest",
-        "keyed",
-        "channels",
-        "carriers"
-      ],
-      "additionalProperties": false
-    },
     "DriverState": {
       "type": "object",
       "properties": {
@@ -6120,121 +5943,6 @@
       "additionalProperties": false,
       "description": "The log (desktop app), with Trunk Recorder's options (crates/trunk-app/src/config.rs LogSettings)."
     },
-    "LtrSiteStatus": {
-      "type": "object",
-      "properties": {
-        "flavor": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "LTR Standard",
-            "LTR-Net",
-            "Passport",
-            null
-          ],
-          "description": "As its words show (null: not known yet)."
-        },
-        "site": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "LTR-Net's site ID, Passport's site number."
-        },
-        "channels": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "lcn": {
-                "type": "number"
-              },
-              "freqHz": {
-                "type": "number"
-              },
-              "configured": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "lcn",
-              "freqHz",
-              "configured"
-            ],
-            "additionalProperties": false
-          },
-          "description": "LCN → frequency: from the config, or learned from the air."
-        },
-        "unknownChannels": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "description": "LCNs a call was named on whose frequency isn't known yet."
-        },
-        "carriers": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "freqHz": {
-                "type": "number"
-              },
-              "heard": {
-                "type": "boolean"
-              },
-              "lcn": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "call": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "talkgroup": {
-                        "$ref": "#/definitions/TalkgroupName"
-                      },
-                      "source": {
-                        "type": "number"
-                      }
-                    },
-                    "required": [
-                      "talkgroup",
-                      "source"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "freqHz",
-              "heard",
-              "lcn",
-              "call"
-            ],
-            "additionalProperties": false
-          },
-          "description": "Every repeater: heard lately, the LCN it is, and the call on it now."
-        }
-      },
-      "required": [
-        "flavor",
-        "site",
-        "channels",
-        "unknownChannels",
-        "carriers"
-      ],
-      "additionalProperties": false
-    },
     "MonitorSettings": {
       "type": "object",
       "properties": {
@@ -6359,187 +6067,26 @@
       ],
       "description": "Why a recorded call wasn't kept (`notSaved/why/<key>`): the recorder's `NotSaved`."
     },
-    "NxdnSiteStatus": {
+    "OnAir": {
       "type": "object",
       "properties": {
-        "kind": {
-          "type": "string",
-          "enum": [
-            "NXDN Type-C",
-            "NXDN Type-D"
-          ]
+        "talkgroup": {
+          "type": "number"
         },
-        "rate": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "nxdn48",
-            "nxdn96",
-            null
-          ],
-          "description": "The control channel's (Type-D: the repeaters') rate, once heard."
+        "alphaTag": {
+          "type": "string"
         },
-        "location": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "category": {
-                  "type": "number"
-                },
-                "system": {
-                  "type": "number"
-                },
-                "site": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "category",
-                "system",
-                "site"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "SITE_INFO: the site's location ID."
-        },
-        "ran": {
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "dfa": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "baseHz": {
-                  "type": "number"
-                },
-                "stepHz": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "baseHz",
-                "stepHz"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Direct Frequency Assignment, when the site uses it: grants carry frequencies from this base and step."
-        },
-        "channels": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "channel": {
-                "type": "number"
-              },
-              "freqHz": {
-                "type": "number"
-              },
-              "configured": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "channel",
-              "freqHz",
-              "configured"
-            ],
-            "additionalProperties": false
-          },
-          "description": "Channel number → frequency: from the config, or learned from the air."
-        },
-        "unknownChannels": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "description": "Channel numbers granted whose frequency isn't known yet."
-        },
-        "carriers": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "freqHz": {
-                "type": "number"
-              },
-              "control": {
-                "type": "boolean"
-              },
-              "ran": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "repeater": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "call": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "talkgroup": {
-                        "$ref": "#/definitions/TalkgroupName"
-                      },
-                      "source": {
-                        "type": "number"
-                      }
-                    },
-                    "required": [
-                      "talkgroup",
-                      "source"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "freqHz",
-              "control",
-              "ran",
-              "repeater",
-              "call"
-            ],
-            "additionalProperties": false
-          },
-          "description": "Every watched frequency: control (Type-C), its RAN, repeater number (Type-D), and the call on it now."
+        "source": {
+          "type": "number"
         }
       },
       "required": [
-        "kind",
-        "rate",
-        "location",
-        "ran",
-        "dfa",
-        "channels",
-        "unknownChannels",
-        "carriers"
+        "alphaTag",
+        "source",
+        "talkgroup"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "A call on a frequency now: its talkgroup and who is talking (0: not named yet)."
     },
     "OpenedRadio": {
       "type": "object",
@@ -9603,46 +9150,22 @@
         "name": {
           "type": "string"
         },
-        "dmr": {
+        "watched": {
           "anyOf": [
             {
-              "$ref": "#/definitions/DmrSiteStatus"
+              "$ref": "#/definitions/WatchedDetail"
             },
             {
               "type": "null"
             }
           ],
-          "description": "A trunked DMR site."
-        },
-        "nxdn": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/NxdnSiteStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "An NXDN site."
-        },
-        "ltr": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/LtrSiteStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "An LTR site."
+          "description": "A watched site's (DMR, NXDN, LTR); null for the others."
         }
       },
       "required": [
         "index",
         "name",
-        "dmr",
-        "nxdn",
-        "ltr"
+        "watched"
       ],
       "additionalProperties": false,
       "description": "One running site's detail (decodeDetail): what its control channel announces."
@@ -13927,6 +13450,192 @@
       ],
       "additionalProperties": false,
       "description": "One vocoder frame (20 ms) as the recorder decoded it: the `voice` plugin topic's, and a line of the `voice.frames` signal tap's sidecar."
+    },
+    "WatchedDetail": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "\"DMR Tier III\", \"NXDN Type-C\", \"LTR-Net\"…; null: not known yet."
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              },
+              "freqHz": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "additionalProperties": false
+          },
+          "description": "What it says of itself, in order: \"CC 14\", \"Rest LSN 2 (463.3750)\", \"Keyed\" (no value: a flag)."
+        },
+        "number": {
+          "type": "string",
+          "description": "What its frequencies are numbered by: \"Channel\", \"Repeater\", \"LCN\"."
+        },
+        "slots": {
+          "type": "number",
+          "description": "Calls a frequency carries at once: DMR's two slots, else one."
+        },
+        "carriers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "freqHz": {
+                "type": "number"
+              },
+              "role": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "control",
+                  "rest",
+                  "heard",
+                  null
+                ]
+              },
+              "number": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "learned": {
+                "type": "boolean"
+              },
+              "other": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "calls": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/OnAir"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "freqHz",
+              "role",
+              "number",
+              "learned",
+              "other",
+              "calls"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Every watched frequency: what it is now (\"control\", \"rest\", \"heard\"), its number (learned from the air or configured), its own code where it isn't the site's (\"CC 3\"), and each slot's call now."
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "number"
+              },
+              "freqHz": {
+                "type": "number"
+              },
+              "configured": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "number",
+              "freqHz",
+              "configured"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Number → frequency: from the config, or learned from the air."
+        },
+        "unknown": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "Numbers a call was named on whose frequency isn't known yet."
+        },
+        "sysCode": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "number"
+                },
+                "model": {
+                  "type": "string",
+                  "enum": [
+                    "Tiny",
+                    "Small",
+                    "Large",
+                    "Huge"
+                  ]
+                },
+                "category": {
+                  "type": "string",
+                  "enum": [
+                    "reserved",
+                    "A",
+                    "B",
+                    "A+B"
+                  ]
+                }
+              },
+              "required": [
+                "code",
+                "model",
+                "category"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "DMR Tier III / Capacity Max: the System Identity Code its control channel sends, its model (how it splits into the network and site the site's `identity` carries) and which category of radio may use the site."
+        }
+      },
+      "required": [
+        "kind",
+        "facts",
+        "number",
+        "slots",
+        "carriers",
+        "channels",
+        "unknown",
+        "sysCode"
+      ],
+      "additionalProperties": false,
+      "description": "A watched site's detail, one shape whatever its protocol (the recorder's WatchedDetail)."
     }
   }
 }

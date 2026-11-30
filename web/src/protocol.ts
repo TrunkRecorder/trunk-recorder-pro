@@ -997,60 +997,36 @@ export interface AdjacentSite {
 export interface SiteDetail {
   index: number;
   name: string;
-  /** A trunked DMR site. */
-  dmr: DmrSiteStatus | null;
-  /** An NXDN site. */
-  nxdn: NxdnSiteStatus | null;
-  /** An LTR site. */
-  ltr: LtrSiteStatus | null;
+  /** A watched site's (DMR, NXDN, LTR); null for the others. */
+  watched: WatchedDetail | null;
 }
 
-export interface DmrSiteStatus {
-  /** "DMR Capacity Plus" | "DMR Capacity Max" | "DMR Connect Plus" | "DMR Tier III" | "Hytera XPT" | null (not known yet). */
-  variant: string | null;
-  colorCode: number | null;
-  /** Tier III / Capacity Max: the System Identity Code its control channel sends, its model (how
+/** A watched site's detail, one shape whatever its protocol (the recorder's WatchedDetail). */
+export interface WatchedDetail {
+  /** "DMR Tier III", "NXDN Type-C", "LTR-Net"…; null: not known yet. */
+  kind: string | null;
+  /** What it says of itself, in order: "CC 14", "Rest LSN 2 (463.3750)", "Keyed" (no value: a flag). */
+  facts: { label: string; value?: string; freqHz?: number }[];
+  /** What its frequencies are numbered by: "Channel", "Repeater", "LCN". */
+  number: string;
+  /** Calls a frequency carries at once: DMR's two slots, else one. */
+  slots: number;
+  /** Every watched frequency: what it is now ("control", "rest", "heard"), its number (learned from the air or
+   *  configured), its own code where it isn't the site's ("CC 3"), and each slot's call now. */
+  carriers: { freqHz: number; role: "control" | "rest" | "heard" | null; number: number | null; learned: boolean; other: string | null; calls: (OnAir | null)[] }[];
+  /** Number → frequency: from the config, or learned from the air. */
+  channels: { number: number; freqHz: number; configured: boolean }[];
+  /** Numbers a call was named on whose frequency isn't known yet. */
+  unknown: number[];
+  /** DMR Tier III / Capacity Max: the System Identity Code its control channel sends, its model (how
    *  it splits into the network and site the site's `identity` carries) and which category of
    *  radio may use the site. */
   sysCode: { code: number; model: "Tiny" | "Small" | "Large" | "Huge"; category: "reserved" | "A" | "B" | "A+B" } | null;
-  /** Capacity Plus and XPT: the rest channel's logical slot number, and its frequency once known. */
-  rest: { lsn: number; freqHz: number | null } | null;
-  /** Keyed CRCs (restricted access). */
-  keyed: boolean;
-  /** Logical channel → frequency: from the config, or learned from the air. */
-  channels: { lcn: number; freqHz: number; configured: boolean }[];
-  /** Every watched frequency: sending control blocks, and each slot's call now. */
-  carriers: { freqHz: number; control: boolean; colorCode: number | null; slots: ({ talkgroup: TalkgroupName; source: number } | null)[] }[];
 }
 
-export interface NxdnSiteStatus {
-  kind: "NXDN Type-C" | "NXDN Type-D";
-  /** The control channel's (Type-D: the repeaters') rate, once heard. */
-  rate: "nxdn48" | "nxdn96" | null;
-  /** SITE_INFO: the site's location ID. */
-  location: { category: number; system: number; site: number } | null;
-  ran: number | null;
-  /** Direct Frequency Assignment, when the site uses it: grants carry frequencies from this base and step. */
-  dfa: { baseHz: number; stepHz: number } | null;
-  /** Channel number → frequency: from the config, or learned from the air. */
-  channels: { channel: number; freqHz: number; configured: boolean }[];
-  /** Channel numbers granted whose frequency isn't known yet. */
-  unknownChannels: number[];
-  /** Every watched frequency: control (Type-C), its RAN, repeater number (Type-D), and the call on it now. */
-  carriers: { freqHz: number; control: boolean; ran: number | null; repeater: number | null; call: { talkgroup: TalkgroupName; source: number } | null }[];
-}
-
-export interface LtrSiteStatus {
-  /** As its words show (null: not known yet). */
-  flavor: "LTR Standard" | "LTR-Net" | "Passport" | null;
-  /** LTR-Net's site ID, Passport's site number. */
-  site: number | null;
-  /** LCN → frequency: from the config, or learned from the air. */
-  channels: { lcn: number; freqHz: number; configured: boolean }[];
-  /** LCNs a call was named on whose frequency isn't known yet. */
-  unknownChannels: number[];
-  /** Every repeater: heard lately, the LCN it is, and the call on it now. */
-  carriers: { freqHz: number; heard: boolean; lcn: number | null; call: { talkgroup: TalkgroupName; source: number } | null }[];
+/** A call on a frequency now: its talkgroup and who is talking (0: not named yet). */
+export interface OnAir extends TalkgroupName {
+  source: number;
 }
 
 /** A talkgroup and its alpha tag from the system's talkgroup file ("" when not in it). */

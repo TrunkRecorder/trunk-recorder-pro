@@ -2156,17 +2156,14 @@ fn tg_names(names: &NameBook, system: SystemId, tgs: impl IntoIterator<Item = u3
 }
 
 /// A system's `decodeDetail` beyond its channels: each running site's
-/// DMR / NXDN channels and carriers, and the system's patches
+/// watched detail ([`WatchedDetail`]), and the system's patches
 /// (each site hears them: once each).
 fn decode_sites(engine: &Engine, names: &NameBook, system: &str) -> (Vec<Value>, Vec<Value>) {
     let (mut sites, mut patches) = (Vec::new(), Vec::<Value>::new());
     let id = engine.systems().iter().find(|s| s.short_name == system).map_or_else(Default::default, |s| s.id);
     for y in engine.status().sites.iter().filter(|y| y.short_name == system) {
-        let mut site = json!({ "index": y.site, "name": y.site_name, "dmr": null, "nxdn": null, "ltr": null });
-        if let Some((key, detail)) = protocol_detail(&y.protocol, &|tg| tg_names(names, id, [tg]).remove(0)) {
-            site[key] = detail;
-        }
-        sites.push(site);
+        let watched = WatchedDetail::of(&y.protocol, &|tg| names.alpha_tag(id, tg));
+        sites.push(json!({ "index": y.site, "name": y.site_name, "watched": watched }));
         for (sg, members) in &y.patches {
             let p = json!({ "supergroup": tg_names(names, id, [*sg])[0], "members": tg_names(names, id, members.iter().copied()) });
             if !patches.iter().any(|h| h["supergroup"] == p["supergroup"]) {
@@ -2177,56 +2174,179 @@ fn decode_sites(engine: &Engine, names: &NameBook, system: &str) -> (Vec<Value>,
     (sites, patches)
 }
 
-/// A DMR, NXDN or LTR site's channel table and carriers (its kind, colour
-/// code or RAN, rest channel…), under its key ("dmr", "nxdn", "ltr"); none
-/// for the others. `tg`: a talkgroup on a carrier as it's shown.
-pub fn protocol_detail(p: &ProtocolStatus, tg: &dyn Fn(u32) -> Value) -> Option<(&'static str, Value)> {
-    let call = |c: Option<(u32, u32)>| c.map(|(t, src)| json!({ "talkgroup": tg(t), "source": src }));
-    match p {
-        ProtocolStatus::Dmr(d) => Some((
-            "dmr",
-            json!({
-                "variant": d.variant.map(|v| v.name()),
-                "colorCode": d.color_code,
-                // Tier III / Capacity Max: its System Identity Code, beside the network and
-                // site it gives the identity.
-                "sysCode": d.sys_code.map(|c| json!({ "code": c.0, "model": c.model(), "category": c.category() })),
-                "rest": d.rest.map(|(lsn, hz)| json!({ "lsn": lsn, "freqHz": if hz > 0 { Some(hz) } else { None } })),
-                "keyed": d.keyed,
-                "channels": d.channels.iter().map(|c| json!({ "lcn": c.number, "freqHz": c.hz, "configured": c.configured })).collect::<Vec<_>>(),
-                "carriers": d.carriers.iter().map(|c| json!({
-                    "freqHz": c.hz, "control": c.control, "colorCode": c.color_code,
-                    "slots": c.slots.iter().map(|&s| call(s)).collect::<Vec<_>>(),
-                })).collect::<Vec<_>>(),
+/// A watched site's detail (DMR, NXDN, LTR), one shape whatever its protocol: what it says of itself, its
+/// frequencies (what each is now, its number, its calls) and its channel table. The Decode page's, and a
+/// capture's record of what the site had learned.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedDetail {
+    /// The kind of site its protocol says it is ("DMR Tier III", "NXDN Type-C", "LTR-Net"); None: not known yet.
+    pub kind: Option<&'static str>,
+    /// What it says of itself, in order: "CC 14", "Rest LSN 2 (463.3750)", "Keyed".
+    pub facts: Vec<Fact>,
+    /// What its frequencies are numbered by ("Channel", "Repeater", "LCN").
+    pub number: &'static str,
+    /// Calls a frequency carries at once: DMR's two slots, else one.
+    pub slots: usize,
+    pub carriers: Vec<WatchedCarrier>,
+    /// Number → frequency: from the config, or learned from the air.
+    pub channels: Vec<WatchedChannel>,
+    /// Numbers a call was named on whose frequency isn't known yet.
+    pub unknown: Vec<u32>,
+    /// DMR Tier III / Capacity Max: its System Identity Code (its model, how it splits into the network and site
+    /// the identity carries, and which category of radio may use the site).
+    pub sys_code: Option<SysCodeView>,
+}
+
+/// One thing a site says of itself: a label, its value (none: a flag), and a frequency it names.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fact {
+    pub label: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freq_hz: Option<u64>,
+}
+
+impl Fact {
+    fn of(label: &'static str, value: Option<impl ToString>) -> Fact {
+        Fact { label, value: Some(value.map_or("?".into(), |v| v.to_string())), freq_hz: None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedCarrier {
+    pub freq_hz: u64,
+    /// What it is now: "control" (sending control blocks), "rest" (Capacity Plus's and XPT's), "heard" (an LTR
+    /// repeater's words lately); none.
+    pub role: Option<&'static str>,
+    /// Its number ([`WatchedDetail::number`]), and whether that was learned from the air.
+    pub number: Option<u32>,
+    pub learned: bool,
+    /// Its own code where it isn't the site's ("CC 3", "RAN 4").
+    pub other: Option<String>,
+    /// Each slot's call now.
+    pub calls: Vec<Option<OnAir>>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedChannel {
+    pub number: u32,
+    pub freq_hz: u64,
+    pub configured: bool,
+}
+
+/// A call on a frequency now: its talkgroup (with its alpha tag, "": none) and who is talking (0: not named yet).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnAir {
+    pub talkgroup: u32,
+    pub alpha_tag: String,
+    pub source: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct SysCodeView {
+    pub code: u16,
+    pub model: &'static str,
+    pub category: &'static str,
+}
+
+impl WatchedDetail {
+    /// Site status `p`'s detail; none for a site not watched. `name`: a talkgroup's alpha tag.
+    pub fn of(p: &ProtocolStatus, name: &dyn Fn(u32) -> String) -> Option<WatchedDetail> {
+        let on_air = |c: Option<(u32, u32)>| c.map(|(t, source)| OnAir { talkgroup: t, alpha_tag: name(t), source });
+        let channels = |c: &[trunk_core::trunk::message::ChannelEntry]| c.iter().map(|c| WatchedChannel { number: c.number, freq_hz: c.hz, configured: c.configured }).collect::<Vec<_>>();
+        // A carrier's number, by the channel table: (number, learned).
+        let numbered = |c: &[trunk_core::trunk::message::ChannelEntry], hz: u64| c.iter().find(|e| e.hz == hz).map(|e| (e.number, !e.configured));
+        let differs = |what: &str, own: Option<u8>, site: Option<u8>| match (own, site) {
+            (Some(o), Some(s)) if o != s => Some(format!("{what} {o}")),
+            _ => None,
+        };
+        match p {
+            ProtocolStatus::Dmr(d) => {
+                let mut facts = vec![Fact::of("CC", d.color_code)];
+                if let Some((lsn, hz)) = d.rest {
+                    facts.push(Fact { freq_hz: (hz > 0).then_some(hz), ..Fact::of("Rest LSN", Some(lsn)) });
+                }
+                if d.keyed {
+                    facts.push(Fact { label: "Keyed", value: None, freq_hz: None });
+                }
+                Some(WatchedDetail {
+                    kind: d.variant.map(|v| v.name()),
+                    facts,
+                    number: "Channel",
+                    slots: 2,
+                    carriers: d
+                        .carriers
+                        .iter()
+                        .map(|c| {
+                            let (number, learned) = numbered(&d.channels, c.hz).unzip();
+                            WatchedCarrier {
+                                freq_hz: c.hz,
+                                role: c.control.then_some(if d.rest.is_some() { "rest" } else { "control" }),
+                                number,
+                                learned: learned.unwrap_or(false),
+                                other: differs("CC", c.color_code, d.color_code),
+                                calls: c.slots.iter().map(|&s| on_air(s)).collect(),
+                            }
+                        })
+                        .collect(),
+                    channels: channels(&d.channels),
+                    unknown: Vec::new(),
+                    sys_code: d.sys_code.map(|c| SysCodeView { code: c.0, model: c.model(), category: c.category() }),
+                })
+            }
+            ProtocolStatus::Nxdn(n) => {
+                let type_d = n.kind == trunk_core::nxdn::trunking::Kind::TypeD;
+                let mut facts = vec![Fact::of("Rate", n.rate.map(|r| r.name().to_uppercase()))];
+                if let Some((_, sys, site)) = n.location {
+                    facts.extend([Fact::of("SysID", Some(format!("{sys:X}"))), Fact::of("Site", Some(site))]);
+                }
+                facts.push(Fact::of("RAN", n.ran));
+                if let Some((base, step)) = n.dfa {
+                    facts.push(Fact { freq_hz: Some(base), ..Fact::of("DFA step", Some(format!("{} kHz", step as f64 / 1000.0))) });
+                }
+                Some(WatchedDetail {
+                    kind: Some(n.kind.name()),
+                    facts,
+                    number: if type_d { "Repeater" } else { "Channel" },
+                    slots: 1,
+                    carriers: n
+                        .carriers
+                        .iter()
+                        .map(|c| {
+                            let (number, learned) = if type_d { (c.repeater.map(u32::from), None) } else { numbered(&n.channels, c.hz).unzip() };
+                            WatchedCarrier { freq_hz: c.hz, role: c.control.then_some("control"), number, learned: learned.unwrap_or(false), other: differs("RAN", c.ran, n.ran), calls: vec![on_air(c.call)] }
+                        })
+                        .collect(),
+                    channels: channels(&n.channels),
+                    unknown: n.unknown.clone(),
+                    sys_code: None,
+                })
+            }
+            ProtocolStatus::Ltr(l) => Some(WatchedDetail {
+                kind: l.flavor.map(|f| f.name()),
+                facts: l.site.map(|s| Fact::of("Site", Some(s))).into_iter().collect(),
+                number: "LCN",
+                slots: 1,
+                carriers: l
+                    .carriers
+                    .iter()
+                    .map(|c| {
+                        let (number, learned) = numbered(&l.channels, c.hz).map_or((c.lcn, None), |(n, learned)| (Some(n), Some(learned)));
+                        WatchedCarrier { freq_hz: c.hz, role: c.heard.then_some("heard"), number, learned: learned.unwrap_or(false), other: None, calls: vec![on_air(c.call)] }
+                    })
+                    .collect(),
+                channels: channels(&l.channels),
+                unknown: l.unknown.clone(),
+                sys_code: None,
             }),
-        )),
-        ProtocolStatus::Nxdn(n) => Some((
-            "nxdn",
-            json!({
-                "kind": n.kind.name(),
-                "rate": n.rate.map(|r| r.name()),
-                "location": n.location.map(|(cat, sys, site)| json!({ "category": cat, "system": sys, "site": site })),
-                "ran": n.ran,
-                "dfa": n.dfa.map(|(base, step)| json!({ "baseHz": base, "stepHz": step })),
-                "channels": n.channels.iter().map(|c| json!({ "channel": c.number, "freqHz": c.hz, "configured": c.configured })).collect::<Vec<_>>(),
-                "unknownChannels": n.unknown,
-                "carriers": n.carriers.iter().map(|c| json!({
-                    "freqHz": c.hz, "control": c.control, "ran": c.ran, "repeater": c.repeater,
-                    "call": call(c.call),
-                })).collect::<Vec<_>>(),
-            }),
-        )),
-        ProtocolStatus::Ltr(l) => Some((
-            "ltr",
-            json!({
-                "flavor": l.flavor.map(|f| f.name()),
-                "site": l.site,
-                "channels": l.channels.iter().map(|c| json!({ "lcn": c.number, "freqHz": c.hz, "configured": c.configured })).collect::<Vec<_>>(),
-                "unknownChannels": l.unknown,
-                "carriers": l.carriers.iter().map(|c| json!({ "freqHz": c.hz, "heard": c.heard, "lcn": c.lcn, "call": call(c.call) })).collect::<Vec<_>>(),
-            }),
-        )),
-        _ => None,
+            ProtocolStatus::P25 | ProtocolStatus::SmartNet | ProtocolStatus::Edacs => None,
+        }
     }
 }
 
@@ -2940,6 +3060,35 @@ mod name_tests {
         let s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
         assert_eq!(s.alpha_tag(0, 155_200), "Fire Dispatch");
         assert_eq!(tg_names(&s.meas.shared().names.lock().unwrap(), s.system_id(0), [155_200, 7]), [json!({ "talkgroup": 155_200, "alphaTag": "Fire Dispatch" }), json!({ "talkgroup": 7, "alphaTag": "" })]);
+    }
+}
+
+#[cfg(test)]
+mod watched_tests {
+    use super::*;
+    use trunk_core::dmr::trunking::{CarrierStatus, SiteStatus, SysCode, Variant};
+    use trunk_core::trunk::message::ChannelEntry;
+
+    /// A DMR site's detail in the one shape: its facts, the rest channel named so, a carrier's own colour code,
+    /// both slots' calls, and its number from the channel table (learned).
+    #[test]
+    fn a_dmr_sites_detail_is_the_one_shape() {
+        let d = SiteStatus {
+            variant: Some(Variant::CapacityPlus),
+            color_code: Some(1),
+            sys_code: Some(SysCode(0xb013)),
+            rest: Some((3, 463_375_000)),
+            keyed: true,
+            channels: vec![ChannelEntry { number: 2, hz: 463_375_000, configured: false }],
+            carriers: vec![CarrierStatus { hz: 463_375_000, control: true, color_code: Some(3), slots: [Some((11, 5)), None] }],
+        };
+        let w = WatchedDetail::of(&ProtocolStatus::Dmr(d), &|tg| format!("TG {tg}")).unwrap();
+        assert_eq!(serde_json::to_value(&w.facts).unwrap(), json!([{ "label": "CC", "value": "1" }, { "label": "Rest LSN", "value": "3", "freqHz": 463_375_000u64 }, { "label": "Keyed" }]));
+        let c = &w.carriers[0];
+        assert_eq!((c.role, c.number, c.learned, c.other.as_deref()), (Some("rest"), Some(2), true, Some("CC 3")));
+        assert_eq!(c.calls, [Some(OnAir { talkgroup: 11, alpha_tag: "TG 11".into(), source: 5 }), None]);
+        assert_eq!((w.kind, w.number, w.slots, w.sys_code.as_ref().map(|c| c.model)), (Some("DMR Capacity Plus"), "Channel", 2, Some("Large")));
+        assert!(WatchedDetail::of(&ProtocolStatus::P25, &|_| String::new()).is_none());
     }
 }
 
