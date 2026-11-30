@@ -1013,7 +1013,7 @@ export interface WatchedDetail {
   slots: number;
   /** Every watched frequency: what it is now ("control", "rest", "heard"), its number (learned from the air or
    *  configured), its own code where it isn't the site's ("CC 3"), and each slot's call now. */
-  carriers: { freqHz: number; role: "control" | "rest" | "heard" | null; number: number | null; learned: boolean; other: string | null; calls: (OnAir | null)[] }[];
+  carriers: { freqHz: number; role: "control" | "rest" | "heard" | null; number: number | null; learned: boolean; other: string | null; calls: (CarrierCall | null)[] }[];
   /** Number → frequency: from the config, or learned from the air. */
   channels: { number: number; freqHz: number; configured: boolean }[];
   /** Numbers a call was named on whose frequency isn't known yet. */
@@ -1025,7 +1025,7 @@ export interface WatchedDetail {
 }
 
 /** A call on a frequency now: its talkgroup and who is talking (0: not named yet). */
-export interface OnAir extends TalkgroupName {
+export interface CarrierCall extends TalkgroupName {
   source: number;
 }
 

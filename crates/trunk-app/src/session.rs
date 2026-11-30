@@ -2228,7 +2228,7 @@ pub struct WatchedCarrier {
     /// Its own code where it isn't the site's ("CC 3", "RAN 4").
     pub other: Option<String>,
     /// Each slot's call now.
-    pub calls: Vec<Option<OnAir>>,
+    pub calls: Vec<Option<CarrierCall>>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -2242,7 +2242,7 @@ pub struct WatchedChannel {
 /// A call on a frequency now: its talkgroup (with its alpha tag, "": none) and who is talking (0: not named yet).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OnAir {
+pub struct CarrierCall {
     pub talkgroup: u32,
     pub alpha_tag: String,
     pub source: u32,
@@ -2258,7 +2258,7 @@ pub struct SysCodeView {
 impl WatchedDetail {
     /// Site status `p`'s detail; none for a site not watched. `name`: a talkgroup's alpha tag.
     pub fn of(p: &ProtocolStatus, name: &dyn Fn(u32) -> String) -> Option<WatchedDetail> {
-        let on_air = |c: Option<(u32, u32)>| c.map(|(t, source)| OnAir { talkgroup: t, alpha_tag: name(t), source });
+        let on_air = |c: Option<(u32, u32)>| c.map(|(t, source)| CarrierCall { talkgroup: t, alpha_tag: name(t), source });
         let channels = |c: &[trunk_core::trunk::message::ChannelEntry]| c.iter().map(|c| WatchedChannel { number: c.number, freq_hz: c.hz, configured: c.configured }).collect::<Vec<_>>();
         // A carrier's number, by the channel table: (number, learned).
         let numbered = |c: &[trunk_core::trunk::message::ChannelEntry], hz: u64| c.iter().find(|e| e.hz == hz).map(|e| (e.number, !e.configured));
@@ -3086,7 +3086,7 @@ mod watched_tests {
         assert_eq!(serde_json::to_value(&w.facts).unwrap(), json!([{ "label": "CC", "value": "1" }, { "label": "Rest LSN", "value": "3", "freqHz": 463_375_000u64 }, { "label": "Keyed" }]));
         let c = &w.carriers[0];
         assert_eq!((c.role, c.number, c.learned, c.other.as_deref()), (Some("rest"), Some(2), true, Some("CC 3")));
-        assert_eq!(c.calls, [Some(OnAir { talkgroup: 11, alpha_tag: "TG 11".into(), source: 5 }), None]);
+        assert_eq!(c.calls, [Some(CarrierCall { talkgroup: 11, alpha_tag: "TG 11".into(), source: 5 }), None]);
         assert_eq!((w.kind, w.number, w.slots, w.sys_code.as_ref().map(|c| c.model)), (Some("DMR Capacity Plus"), "Channel", 2, Some("Large")));
         assert!(WatchedDetail::of(&ProtocolStatus::P25, &|_| String::new()).is_none());
     }

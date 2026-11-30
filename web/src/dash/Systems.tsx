@@ -5,7 +5,7 @@ import { adjacentIdentity, formatMhz, reaches, roaming, sameSite, siteAddress, s
 import { Fig, Figs, Info, Light } from "../charts.tsx";
 import { addSite, mayEdit, setNotice, type AppState } from "../controller.ts";
 import { num } from "../fmt.ts";
-import type { AdjacentSite, Config, OnAir, Patch, SiteIdentity, TalkgroupName, WatchedDetail } from "../protocol.ts";
+import type { AdjacentSite, Config, CarrierCall, Patch, SiteIdentity, TalkgroupName, WatchedDetail } from "../protocol.ts";
 import type { CcMark } from "../Waterfall.tsx";
 import { K, recentAvg, runningSites, siteHealth, val, type DashSystem, type DetailedSite, type RunningSite } from "./data.ts";
 
@@ -166,7 +166,7 @@ export function factsText(w: WatchedDetail): string {
  *  call), the rest of its channel table, and numbers named whose frequency isn't known. */
 export function WatchedSites(props: { title: string; sites: DetailedSite[] }) {
   const sites = props.sites.filter((x) => x.watched);
-  const call = (c: OnAir | null | undefined) =>
+  const call = (c: CarrierCall | null | undefined) =>
     c ? (
       <span>
         {tgText(c)}

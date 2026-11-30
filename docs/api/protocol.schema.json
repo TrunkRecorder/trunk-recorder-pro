@@ -1197,6 +1197,27 @@
       ],
       "description": "What a capture asked for by hand records: every radio, one site's control channel (its `index`), or the next call on a system (on one of its talkgroups)."
     },
+    "CarrierCall": {
+      "type": "object",
+      "properties": {
+        "talkgroup": {
+          "type": "number"
+        },
+        "alphaTag": {
+          "type": "string"
+        },
+        "source": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "alphaTag",
+        "source",
+        "talkgroup"
+      ],
+      "additionalProperties": false,
+      "description": "A call on a frequency now: its talkgroup and who is talking (0: not named yet)."
+    },
     "Channel": {
       "type": "object",
       "properties": {
@@ -6066,27 +6087,6 @@
         "noise"
       ],
       "description": "Why a recorded call wasn't kept (`notSaved/why/<key>`): the recorder's `NotSaved`."
-    },
-    "OnAir": {
-      "type": "object",
-      "properties": {
-        "talkgroup": {
-          "type": "number"
-        },
-        "alphaTag": {
-          "type": "string"
-        },
-        "source": {
-          "type": "number"
-        }
-      },
-      "required": [
-        "alphaTag",
-        "source",
-        "talkgroup"
-      ],
-      "additionalProperties": false,
-      "description": "A call on a frequency now: its talkgroup and who is talking (0: not named yet)."
     },
     "OpenedRadio": {
       "type": "object",
@@ -13531,7 +13531,7 @@
                 "items": {
                   "anyOf": [
                     {
-                      "$ref": "#/definitions/OnAir"
+                      "$ref": "#/definitions/CarrierCall"
                     },
                     {
                       "type": "null"
