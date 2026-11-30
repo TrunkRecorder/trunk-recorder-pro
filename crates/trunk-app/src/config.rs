@@ -1334,18 +1334,17 @@ impl Site {
 
     /// The engine's protocol settings for it, as a site of `sys`.
     fn protocol(&self, sys: &System) -> Protocol {
-        if sys.is_dmr() {
-            Protocol::Dmr(self.dmr())
-        } else if sys.is_nxdn() {
-            Protocol::Nxdn(self.nxdn(sys))
-        } else if sys.is_edacs() {
-            Protocol::Edacs(self.edacs())
-        } else if sys.is_ltr() {
-            Protocol::Ltr(self.ltr())
-        } else if let Some(sn) = sys.is_smartnet().then(|| self.smartnet(sys).ok()).flatten() {
-            Protocol::SmartNet(sn)
-        } else {
-            Protocol::P25
+        match sys.kind {
+            SystemKind::P25 => Protocol::P25,
+            SystemKind::Dmr => Protocol::Dmr(self.dmr()),
+            SystemKind::Nxdn => Protocol::Nxdn(self.nxdn(sys)),
+            SystemKind::Edacs => Protocol::Edacs(self.edacs()),
+            SystemKind::Ltr => Protocol::Ltr(self.ltr()),
+            // (A band plan that doesn't work is [`Config::problem`]'s to say; the engine still gets a SmartNet site, on the standard 800 plan.)
+            SystemKind::Smartnet => Protocol::SmartNet(self.smartnet(sys).unwrap_or_else(|_| trunk_core::trunk::SmartnetConfig {
+                bandplan: trunk_core::smartnet::Bandplan::B800 { rebanded: false, splinter: false },
+                analog_default: sys.default_mode == SmartnetMode::Analog,
+            })),
         }
     }
 }
@@ -4559,6 +4558,22 @@ mod tests {
         assert!(matches!(ec.systems[0].sites[0].protocol, trunk_core::trunk::Protocol::Ltr(_)));
         c.systems[0].sites[0].lcn_table_hz.insert("4".into(), 856_000_000.0);
         assert!(c.problem().unwrap().contains("LTR frequencies outside"), "{:?}", c.problem());
+    }
+
+    /// A site's engine protocol is its system's kind, each its own: a SmartNet site whose band
+    /// plan doesn't work (which `problem` says) is still a SmartNet site, never a P25 one.
+    #[test]
+    fn a_sites_protocol_is_its_kinds() {
+        use trunk_core::trunk::Protocol;
+        let c = Config::from_json(
+            r#"{ "systems": [{ "shortName": "a", "type": "p25", "sites": [{ "controlChannelsHz": [851012500] }] },
+                             { "shortName": "b", "type": "smartnet", "sites": [{ "controlChannelsHz": [851512500], "bandplan": "nonsense" }] }] }"#,
+        )
+        .unwrap();
+        assert!(c.problem().is_some_and(|p| p.contains("band plan")), "{:?}", c.problem());
+        let ec = c.engine_config(0.0, &Default::default());
+        assert!(matches!(ec.systems[0].sites[0].protocol, Protocol::P25));
+        assert!(matches!(ec.systems[1].sites[0].protocol, Protocol::SmartNet(_)));
     }
 
     /// Advice for a config: a centre typed in that misses the site's voice
