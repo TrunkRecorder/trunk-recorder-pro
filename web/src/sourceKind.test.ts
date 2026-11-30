@@ -5,7 +5,9 @@ import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { defaultConfig, importTrunkRecorderConfig, newAirspy, newDongle, SOURCE_KINDS } from "./config.ts";
-import { cardKey, removeSource, setSourceKind, snapshot, transport, updateConfig } from "./controller.ts";
+import { cardKey } from "./cards.ts";
+import { snapshot, transport, updateConfig } from "./controller.ts";
+import { setSourceKind } from "./setAside.ts";
 import type { Source, ToRecorder } from "./protocol.ts";
 
 const ROOF = { ...newDongle(), name: "Roof", serial: "00000101", centerHz: 851_000_000, rateHz: 2_048_000, gainDb: 33.8, ppm: 12, biasTee: true } as Source;
@@ -86,7 +88,7 @@ test("each source has its own, and they go with it when a source before it is re
   kind(0, "rtlsdr");
   assert.deepEqual(bare(0), ROOF);
   kind(0, "airspy");
-  updateConfig((x) => removeSource(x, 0));
+  updateConfig((x) => void x.sources.splice(0, 1));
   kind(0, "rtlsdr");
   assert.deepEqual(bare(0), ATTIC, "the Attic's, now the first source");
 });
@@ -96,7 +98,7 @@ test("a source removed takes its settings with it: one added in its place starts
   kind(1, "airspy");
   edit(1, AIRSPY);
   kind(1, "rtlsdr");
-  updateConfig((x) => removeSource(x, 1));
+  updateConfig((x) => void x.sources.splice(1, 1));
   updateConfig((x) => void x.sources.push({ ...newDongle(), serial: "00000103" } as Source));
   kind(1, "airspy");
   assert.deepEqual(bare(1), newAirspy(), "not the removed Attic's Airspy");

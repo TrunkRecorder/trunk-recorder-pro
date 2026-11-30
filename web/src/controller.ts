@@ -84,8 +84,9 @@ import {
   siteNameOf,
   receiverOf,
   trpBase,
-  SOURCE_KINDS,
 } from "./config.ts";
+import { bare, keepCards } from "./cards.ts";
+import { forgetAll, forgetGone } from "./setAside.ts";
 import { WsTransport, type CallExt, type Transport } from "./transport.ts";
 import { mdcHeard, parseUnitsCsv, withUnitName, type MdcUnits, type UnitAliases } from "./units.ts";
 import { ignoreEdit, sameEdit, withEdit } from "./talkgroups.ts";
@@ -460,8 +461,8 @@ function take(m: FromRecorder): void {
       server = { config: m.config, version: m.version };
       // (Not over an edit of this browser's not saved yet: its answer says.)
       if (!pendingConfig && !saving) {
-        // Not this browser's edit coming back: its sources may not be the ones they were.
-        if (m.version !== basedOn) kindsHad.clear();
+        // Not this browser's edit coming back: its entries may not be the ones they were.
+        if (m.version !== basedOn) forgetAll();
         set({ config: keepCards(m.config, state.config) });
         basedOn = m.version;
       }
@@ -1250,7 +1251,7 @@ function sendConfig(): void {
     return;
   }
   saving = true;
-  transport.send({ type: "setConfig", config: sendable(state.config), version: basedOn });
+  transport.send({ type: "setConfig", config: bare(state.config), version: basedOn });
 }
 
 /** The answer to an edit: saved (its version now), or not (the config is the recorder's again, and why). */
@@ -1263,7 +1264,7 @@ function configSaved(version: number, error: string | undefined): void {
     if (pendingConfig) clearTimeout(pendingConfig);
     pendingConfig = null;
     undoNameMoves();
-    kindsHad.clear();
+    forgetAll();
     if (server.config) set({ config: keepCards(server.config, state.config) });
     basedOn = server.version;
     set({ error });
@@ -1283,7 +1284,7 @@ export function updateConfig(fn: (c: Config) => void): void {
   if (!state.config) return;
   const c = structuredClone(state.config);
   fn(c);
-  forgetGoneSources(c);
+  forgetGone(c);
   set({ config: c, saveStatus: "saving", saveError: null });
   if (pendingConfig) clearTimeout(pendingConfig);
   pendingConfig = setTimeout(() => {
@@ -1348,106 +1349,6 @@ export function downloadText(name: string, text: string, type = "text/csv"): voi
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
-// ── card keys ────────────────────────────────────────────────────────────────
-
-/** Where a config entry keeps its card key: on it, in this browser only (never sent). */
-const CARD = "_card";
-
-/**
- * A config entry's card key (a source, system, site or conventional system,
- * one of `among`): Setup's card for it, open or not, stays its own as other
- * entries come and go and as it is renamed. Taken from `seed` (what it is
- * now: a system's short name, a source's position) the first time it's
- * asked for, so a reload finds the same cards open; kept on the entry,
- * which edits copy.
- */
-export function cardKey(x: object, seed: string, among: readonly object[]): string {
-  const o = x as Record<string, unknown>;
-  if (typeof o[CARD] !== "string") {
-    const taken = (k: string) => among.some((y) => y !== x && (y as Record<string, unknown>)[CARD] === k);
-    let key = seed;
-    for (let n = 2; taken(key); n++) key = `${seed}#${n}`;
-    o[CARD] = key;
-  }
-  return o[CARD] as string;
-}
-
-/**
- * `next` (the recorder's copy of the config, which has no card keys) with
- * the card keys of the entries it replaces in `prev`: a card stays open,
- * or closed, when an edit comes back from the recorder — a system renamed
- * as its short name is typed keeps its card. Entries are matched by short
- * name (sites by name), else by place.
- */
-export function keepCards(next: Config, prev: Config | null): Config {
-  if (!prev) return next;
-  const carry = <T extends object>(to: T[], from: T[], id?: (x: T) => string) => {
-    const used = new Set<string>();
-    const keyOf = (y: T | undefined) => (y as Record<string, unknown> | undefined)?.[CARD];
-    to.forEach((x, i) => {
-      const was = [id && from.find((y) => id(y) === id(x)), from[i]].map((y) => keyOf(y || undefined)).find((k): k is string => typeof k === "string" && !used.has(k));
-      if (was === undefined) return;
-      used.add(was);
-      (x as Record<string, unknown>)[CARD] = was;
-    });
-  };
-  carry(next.sources, prev.sources);
-  carry(next.systems, prev.systems, (s) => s.shortName);
-  next.systems.forEach((s, i) => {
-    const was = prev.systems.find((p) => p.shortName === s.shortName) ?? prev.systems[i];
-    if (was) carry(s.sites, was.sites, (x) => x.name ?? "");
-  });
-  carry(next.conventional, prev.conventional, (v) => v.shortName);
-  return next;
-}
-
-/** `c` as the recorder takes it: without card keys. */
-function sendable(c: Config): Config {
-  return JSON.parse(JSON.stringify(c, (k, v) => (k === CARD ? undefined : v)));
-}
-
-// ── a source's kind ──────────────────────────────────────────────────────────
-
-/**
- * Each source's settings as each kind it has been, by its card key (which goes
- * with it as sources before it are removed, and comes back with the recorder's
- * copy of an edit): switched to another kind and back, a source has its
- * settings again (#261). Kept in this page only: gone with the source (an edit
- * that removes or replaces it), when the page is reloaded, and when the config
- * changes elsewhere (another browser, the recorder), since its sources may not
- * be the ones they were.
- */
-const kindsHad = new Map<string, Partial<Record<Source["type"], Source>>>();
-
-/** Source `i` of `x` made a `kind`, in an updateConfig: as it was as one (in this page), else a new one; at its centre frequency now. */
-export function setSourceKind(x: Config, i: number, kind: Source["type"]): void {
-  const old = x.sources[i];
-  const card = cardKey(old, `src:${i}`, x.sources);
-  const had = kindsHad.get(card) ?? {};
-  had[old.type] = structuredClone(old);
-  kindsHad.set(card, had);
-  const was = had[kind];
-  const next = { ...(was ? structuredClone(was) : SOURCE_KINDS[kind].fresh()), centerHz: old.centerHz } as Source;
-  (next as unknown as Record<string, unknown>)[CARD] = card;
-  x.sources[i] = next;
-}
-
-/**
- * After an edit (`c` as edited): the settings kept for sources no longer in it
- * go with them (one removed, or replaced by an import or the setup guide), as
- * a source put in one's place may get its card key.
- */
-function forgetGoneSources(c: Config): void {
-  if (!kindsHad.size) return;
-  const here = new Set(c.sources.map((x) => (x as unknown as Record<string, unknown>)[CARD]));
-  for (const card of kindsHad.keys()) if (!here.has(card)) kindsHad.delete(card);
-}
-
-/** Source `i` removed from `x`, in an updateConfig. */
-export function removeSource(x: Config, i: number): void {
-  x.sources.splice(i, 1);
 }
 
 // ── pages ────────────────────────────────────────────────────────────────────

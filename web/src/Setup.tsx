@@ -61,7 +61,6 @@ import {
 } from "./config.ts";
 import {
   can,
-  cardKey,
   currentView,
   dismissTodo,
   applyHeld,
@@ -76,9 +75,7 @@ import {
   newSiteOf,
   openGuide,
   refreshDevices,
-  removeSource,
   setChannelFile,
-  setSourceKind,
   setNotice,
   setSetupTab,
   setView,
@@ -89,6 +86,8 @@ import {
   web,
   type SetupTab,
 } from "./controller.ts";
+import { chanKey, convKey, siteKey, srcKey, sysKey } from "./cards.ts";
+import { setChannelMode, setRtlLink, setSourceKind } from "./setAside.ts";
 import { M4aSettings, PluginSetupPanel, SystemPluginSettings, useM4aPlugins } from "./Plugins.tsx";
 import { joinPluginSettings, renameSystemRefs } from "./pluginSettings.ts";
 import { SystemDelays } from "./Delays.tsx";
@@ -117,12 +116,6 @@ import { openTodos, waiting, type Waiting } from "./todo.ts";
 import { allModes, modeInfo } from "./modes.ts";
 import { folderProblem, parseAccess, sameAccess, sameChannel, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
 import { PrivacyCode, ToneName } from "./ToneName.tsx";
-
-/** Each card's key (the controller's `cardKey`), seeded from what its entry is now; `all`: its list. */
-const srcKey = (x: Source, i: number, all: Source[]) => cardKey(x, `src:${i}`, all);
-const sysKey = (x: System, _i: number, all: System[]) => cardKey(x, `sys:${x.shortName}`, all);
-const siteKey = (sys: System, x: Site) => cardKey(x, `site:${sys.shortName}/${siteNameOf(sys, x)}`, sys.sites);
-const convKey = (x: Conventional, _i: number, all: Conventional[]) => cardKey(x, `conv:${x.shortName}`, all);
 
 /** What an import left to do at a setup field (see todo.ts), or undefined. */
 function useNeed(): (target: string) => string | undefined {
@@ -1138,7 +1131,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
             onClick={async () => {
               if (!(await confirmed({ title: `Remove ${sourceTitle(c, i)}?`, question: "Its settings go with it.", action: "Remove" }))) return;
               web?.removeFile(i);
-              updateConfig((x) => removeSource(x, i));
+              updateConfig((x) => void x.sources.splice(i, 1));
             }}
           >
             Remove
@@ -1168,11 +1161,14 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
             <div className="seg small" role="radiogroup" aria-label={`${sourceTitle(c, i)} connection`}>
               <button role="radio" aria-checked={!viaNetwork} className={viaNetwork ? "" : "on"} onClick={() => {
                 setRtlNet(false);
-                edit((x) => x.type === "rtlsdr" && void delete x.address);
+                updateConfig((x) => setRtlLink(x, i, false));
               }}>
                 USB
               </button>
-              <button role="radio" aria-checked={viaNetwork} className={viaNetwork ? "on" : ""} onClick={() => setRtlNet(true)}>
+              <button role="radio" aria-checked={viaNetwork} className={viaNetwork ? "on" : ""} onClick={() => {
+                setRtlNet(true);
+                updateConfig((x) => setRtlLink(x, i, true));
+              }}>
                 rtl_tcp
               </button>
             </div>
@@ -1591,8 +1587,6 @@ function CoverageBar(props: { c: Config; center: number; rateHz: number; guardHz
   );
 }
 
-let nextRowId = 1;
-
 /**
  * The Conventional tab: each conventional system — its own short name,
  * channels (or channel file), squelch, names, uploads and recording rules.
@@ -1651,9 +1645,8 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
   };
   // Adding a stream: its address, as it's typed (null: not adding one).
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
-  // Stable row keys (each edit clones the config; a frequency input keeps its own text).
-  const ids = useRef<number[]>([]);
-  if (ids.current.length !== chans.length) ids.current = chans.map(() => nextRowId++);
+  // Each row's card key (cards.ts): its React key and whose editor is open, as rows come and go and the recorder's copy comes back.
+  const rowKey = (ch: Channel, i: number) => chanKey(conv, ch, i);
   const csvRef = useRef<HTMLInputElement>(null);
   const [bulk, setBulk] = useState("");
   const [pending, setPending] = useState<{ name: string; channels: Channel[]; notes: string[] } | null>(null);
@@ -1667,17 +1660,14 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
       fn(x.conventional[k]);
     });
   const editRow = (i: number, fn: (ch: Channel) => void) => edit((x) => fn(x.channels[i]));
-  const remove = (i: number) => {
-    ids.current.splice(i, 1);
-    edit((x) => void x.channels.splice(i, 1));
-  };
+  const remove = (i: number) => edit((x) => void x.channels.splice(i, 1));
   const heard = useApp().heard;
   const suggest = useNameSuggestions(conv);
   const listId = useId();
   const lists = { tag: `${listId}-tag`, group: `${listId}-group` };
-  /** The rows (by id) whose editor is open. */
-  const [editing, setEditing] = useState<Set<number>>(() => new Set());
-  const toggleEdit = (id: number) =>
+  /** The rows (by card key) whose editor is open. */
+  const [editing, setEditing] = useState<Set<string>>(() => new Set());
+  const toggleEdit = (id: string) =>
     setEditing((e) => {
       const n = new Set(e);
       if (!n.delete(id)) n.add(id);
@@ -1695,21 +1685,16 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
     // Analog: the next free number. Digital: the air's, until one is typed.
     if (!modeInfo(ch.mode).airNamesTalkgroup) row.talkgroup = nextTalkgroup(chans, ch.freqHz);
     if (ch.squelchDb !== undefined) row.squelchDb = ch.squelchDb;
-    const id = nextRowId++;
-    ids.current.splice(at + 1, 0, id);
+    const id = chanKey(conv, row, at + 1);
     // A new rule's editor opens, unless it came with its code.
     if (!access.code && access.matchTalkgroup === undefined) setEditing((e) => new Set(e).add(id));
     edit((x) => void x.channels.splice(at + 1, 0, row));
   };
   const talkgroups = defaultTalkgroups(chans);
   const shared = (i: number) => chans.some((o, k) => k !== i && sameChannel(o, chans[i]));
-  const add = (list: Channel[]) => {
-    ids.current.push(...list.map(() => nextRowId++));
-    edit((x) => void x.channels.push(...list));
-  };
+  const add = (list: Channel[]) => edit((x) => void x.channels.push(...list));
   /** A stream at `url`, as a source, and a row recording it (under the next number no row uses: it has no frequency to be filed under). */
   const addStream = (url: string) => {
-    ids.current.push(nextRowId++);
     updateConfig((x) => {
       x.sources.push(newStream(url));
       const label = sourceLabels(x)[x.sources.length - 1];
@@ -1719,10 +1704,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
     });
     setStreamUrl(null);
   };
-  const replaceAll = (list: Channel[]) => {
-    ids.current = list.map(() => nextRowId++);
-    edit((x) => void (x.channels = list));
-  };
+  const replaceAll = (list: Channel[]) => edit((x) => void (x.channels = list));
   const onCsv = async (f: File | undefined) => {
     if (!f) return;
     const { channels, notes, error } = parseChannelCsv(await f.text());
@@ -1954,7 +1936,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                 </thead>
                 <tbody>
                   {chans.map((ch, i) => (
-                    <Fragment key={ids.current[i]}>
+                    <Fragment key={rowKey(ch, i)}>
                     <tr className={`${ch.enabled ? "" : "st-monitoring"}${shared(i) ? " shared-freq" : ""}`}>
                       <td>
                         <input type="checkbox" disabled={linked} checked={ch.enabled} aria-label="Record this channel" onChange={(e) => editRow(i, (x) => void (x.enabled = e.target.checked))} />
@@ -1976,15 +1958,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                           disabled={linked}
                           aria-label="Mode"
                           onChange={(e) =>
-                            editRow(i, (x) => {
-                              x.mode = e.target.value as Channel["mode"];
-                              // A bandwidth is the mode's (AM's and FM's mean different channels); AM has no codes.
-                              delete x.bandwidthKhz;
-                              // The code is the mode's; Match TG only digital modes', Slot only DMR's.
-                              if (!modeInfo(x.mode).takesCode) delete x.code;
-                              if (!modeInfo(x.mode).matchesTalkgroup) delete x.matchTalkgroup;
-                              if (!modeInfo(x.mode).slotted) delete x.slot;
-                            })
+                            edit((x) => setChannelMode(x, i, e.target.value as Channel["mode"]))
                           }
                         >
                           {modeOptions(streamOf(ch) !== undefined)}
@@ -2025,14 +1999,14 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                         <MatchLine
                           ch={ch}
                           shared={shared(i)}
-                          open={editing.has(ids.current[i])}
-                          onToggle={() => toggleEdit(ids.current[i])}
+                          open={editing.has(rowKey(ch, i))}
+                          onToggle={() => toggleEdit(rowKey(ch, i))}
                         />
                       </td>
                       <td>
                         <TextInput value={ch.name} disabled={linked} placeholder="Name" aria-label="Name (alpha tag)" onChange={(v) => editRow(i, (x) => void (x.name = v))} />
                         {(ch.tag || ch.group || ch.description) && (
-                          <button type="button" className="row-meta small" title={ch.description || "Its description, tag and category — click to edit"} onClick={() => toggleEdit(ids.current[i])}>
+                          <button type="button" className="row-meta small" title={ch.description || "Its description, tag and category — click to edit"} onClick={() => toggleEdit(rowKey(ch, i))}>
                             {[ch.tag, ch.group].filter(Boolean).join(" · ") || ch.description}
                           </button>
                         )}
@@ -2097,9 +2071,9 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                         <span className="row-actions">
                           <button
                             className="btn ghost small"
-                            aria-expanded={editing.has(ids.current[i])}
+                            aria-expanded={editing.has(rowKey(ch, i))}
                             title="Its codes, and its description, tag and category"
-                            onClick={() => toggleEdit(ids.current[i])}
+                            onClick={() => toggleEdit(rowKey(ch, i))}
                           >
                             Edit
                           </button>
@@ -2123,7 +2097,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                         </span>
                         </td>
                       </tr>
-                      {(editing.has(ids.current[i]) || "error" in parseAccess(ch.mode, ch.code ?? "")) && (
+                      {(editing.has(rowKey(ch, i)) || "error" in parseAccess(ch.mode, ch.code ?? "")) && (
                         <RowEditor
                           key={`e${ch.mode}`}
                           ch={ch}
@@ -2132,7 +2106,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                           onAccess={(p) => editRow(i, (x) => setAccess(x, p))}
                           onName={(f, v) => editRow(i, (x) => void (v ? (x[f] = v) : delete x[f]))}
                           onAutoTune={(on) => editRow(i, (x) => void (on ? (x.autoTune = true) : delete x.autoTune))}
-                          onDone={() => setEditing((e) => (e.delete(ids.current[i]) ? new Set(e) : e))}
+                          onDone={() => setEditing((e) => (e.delete(rowKey(ch, i)) ? new Set(e) : e))}
                           span={multi ? 9 : 8}
                         />
                       )}
@@ -2157,7 +2131,6 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                   className="btn ghost small danger"
                   onClick={async () => {
                     if (!(await confirmed({ title: `Remove all ${chans.length} conventional channels?`, action: "Remove all" }))) return;
-                    ids.current = [];
                     edit((x) => void (x.channels = []));
                   }}
                 >

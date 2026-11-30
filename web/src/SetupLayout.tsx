@@ -78,7 +78,7 @@ export function Switch(props: { label: string; checked: boolean; onChange: (v: b
 }
 
 /*
- * Which cards are open, by card key (controller.ts `cardKey`: "sys:dcfd",
+ * Which cards are open, by card key (cards.ts `cardKey`: "sys:dcfd",
  * "src:0"…), remembered in this browser. A key not set falls back to the
  * card's default.
  */
