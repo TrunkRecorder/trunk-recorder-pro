@@ -23,6 +23,7 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 use trunk_app::protocol::{body, Audience, DroppedCall, ToClient};
 use trunk_app::saving::Saved;
+use trunk_recorder_plugin::Topic;
 use trunk_app::{Feeder, Output, Session};
 
 use crate::db::Change;
@@ -78,6 +79,11 @@ pub type Hub = broadcast::Sender<Arc<Out>>;
 /// goes this way.
 pub fn publish(hub: &Hub, m: ToClient) {
     let _ = hub.send(Arc::new(Out::of(&m)));
+}
+
+/// Send `m` to the browsers subscribed to `topic`, and only those (the way `Output::Topic` goes).
+pub fn publish_on(hub: &Hub, topic: &Topic, m: ToClient) {
+    let _ = hub.send(Arc::new(Out::Topic { topic: topic.name(), text: m.to_json() }));
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2353,6 +2359,27 @@ mod product_tests {
         let beside = fs::read_to_string(dir.join(format!("{rel}.{}", crate::products::SIDECAR))).unwrap();
         let lines: Vec<Product> = beside.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines.iter().map(|p| (p.kind(), p.transmission_id.as_str(), p.call_id)).collect::<Vec<_>>(), [("page", tx.as_str(), None), ("page", tx.as_str(), None), ("transcript", tx.as_str(), None)]);
+    }
+
+    /// What a plugin made of a call is told only to the browsers that subscribed to `product`.
+    #[test]
+    fn a_product_goes_to_those_subscribed_to_it() {
+        let dir = crate::db::TestDir::new("products-topic");
+        let ctx = test_ctx(&dir);
+        ctx.folders.recordings.set_path(&dir);
+        let mut heard = ctx.hub.subscribe();
+        let f = call(4, RULES, false);
+        let tx = f.record.transmission_id.clone();
+        finish_one(&ctx, &dir, None, f, None, &mpsc::channel().0);
+        ctx.products.take(&ctx, "whisper", Product::of(tx, Transcript { text: "hello".into(), ..Default::default() }));
+        let mut on = Vec::new();
+        while let Ok(o) = heard.try_recv() {
+            if let Out::Topic { topic, text } = &*o {
+                on.push((topic.clone(), text.contains("\"type\":\"product\"")));
+            }
+        }
+        assert_eq!(on, [("product".to_string(), true)]);
+        assert!(!ctx.topics().wants(&Topic::Product(None)), "(nobody here asked)");
     }
 
     /// With the call's JSON not kept, nothing is written beside it; the store still has it.

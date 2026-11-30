@@ -1,7 +1,7 @@
 //! Node health reports: telling a call-collecting service how well this recorder hears what it
 //! uploads (`docs/api/node-health.md`, version 1).
 //!
-//! The recorder sends the [`totals`](crate::topic::TOTALS) topic every 10 s: every series it
+//! The recorder sends the [`totals`](crate::Topic::Totals) topic every 10 s: every series it
 //! measures as a running total, and which sites, conventional channels and radios they're of
 //! ([`Totals`]). A plugin keeps them in a [`History`]
 //! and a [`Reporter`] for each node it reports on, which says when that node's next report is

@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use crate::topic::Topic;
 use crate::unit::UnitEvent;
 
 /// The protocol version. A plugin states the version it was built for in its
@@ -24,72 +25,6 @@ pub const API_VERSION: u32 = 1;
 /// shows the error and doesn't restart it until recording next starts.
 /// (Any other exit is a crash, and the plugin is restarted with backoff.)
 pub const EXIT_CONFIG: i32 = 78;
-
-/// What a plugin can subscribe to ([`Manifest::subscribe`]).
-pub mod topic {
-    /// A call started ([`super::CallInfo`]).
-    pub const CALL_START: &str = "call.start";
-    /// A call ended ([`super::CallInfo`]); its files follow in `call.concluded`.
-    pub const CALL_END: &str = "call.end";
-    /// A call changed while it runs ([`super::CallInfo`], all of it as it is now): whenever any of
-    /// it does — another radio talking (`sources` gains it), its flags (an emergency, encrypted),
-    /// its patched talkgroups, whether it's recorded, its key or its decryption, a radio's
-    /// position; on a conventional channel, its talkgroup from the air or its tone.
-    pub const CALL_UPDATE: &str = "call.update";
-    /// A recorded call's files are on disk ([`super::ConcludedCall`]).
-    pub const CALL_CONCLUDED: &str = "call.concluded";
-    /// A radio registered, affiliated, called, sent its position, … ([`crate::UnitEvent`]).
-    pub const UNIT: &str = "unit";
-    /// Live audio of recording calls ([`super::AudioChunk`]).
-    pub const AUDIO: &str = "audio";
-    /// Live voice of recording digital calls as the vocoder frames it was
-    /// made from ([`super::VoiceChunk`]): the same frames, at the same
-    /// moments, as the `audio` topic's PCM.
-    pub const VOICE: &str = "voice";
-    /// Every system's state, every few seconds ([`super::Status`]).
-    pub const STATUS: &str = "status";
-    /// Every series the recorder measures, as running totals since recording started, every
-    /// 10 s ([`super::Totals`]): node health reports ([`crate::health`]) are made of them. A
-    /// plugin off for a system or site isn't sent its sites', channels' or series; the radios' are.
-    pub const TOTALS: &str = "totals";
-    /// A call's tones made a pattern ([`super::TonePatternEvent`]): every page,
-    /// alert tone, DTMF string and Morse ID heard, named by the system's signals or not.
-    pub const TONE_PATTERN: &str = "tone_pattern";
-
-    /// Each line TRP logs, as its console shows it ([`super::LogLine`]): to send on
-    /// elsewhere. A plugin isn't sent its own lines.
-    pub const LOG: &str = "log";
-
-    /// A signal tap's chunks ([`crate::TapChunk`]) come on topic `tap.<id>`, one for each tap
-    /// ([`crate::TAPS`], [`crate::Tap::topic`]): `tap.fm.discriminator`, `tap.voice.air`, ….
-    /// Subscribing turns the tap on, for the systems the plugin is on for.
-    pub const TAP: &str = crate::tap::TAP_TOPIC;
-
-    /// What plugins made of calls ([`crate::Product`]): every kind, as each is kept. One kind
-    /// alone comes on `product.<kind>` ([`crate::ProductData::topic`]): `product.page`,
-    /// `product.transcript`, …. A plugin isn't sent its own.
-    pub const PRODUCT: &str = "product";
-
-    /// (The taps' topics are [`crate::TAPS`]', not listed here.)
-    /// (Nor one kind of product's: `product.<kind>`, any kind.)
-    pub const ALL: &[&str] = &[CALL_START, CALL_UPDATE, CALL_END, CALL_CONCLUDED, UNIT, AUDIO, VOICE, STATUS, TOTALS, TONE_PATTERN, LOG, PRODUCT];
-
-    /// A call's live media ([`AUDIO`], [`VOICE`]) and the taps' streams: late isn't live, so
-    /// a plugin delayed for the call, or catching up, isn't given it.
-    pub fn is_live(topic: &str) -> bool {
-        topic == AUDIO || topic == VOICE || topic.starts_with(TAP)
-    }
-
-    /// A topic the recorder has: one of [`ALL`], a tap's, or a kind of product's.
-    pub fn known(topic: &str) -> bool {
-        ALL.contains(&topic) || crate::Tap::of_topic(topic).is_some() || crate::product::kind_of_topic(topic).is_some()
-    }
-
-    /// Whether a subscription to `topic` takes products of `kind`: [`PRODUCT`] takes all.
-    pub fn takes_product(topic: &str, kind: &str) -> bool {
-        topic == PRODUCT || crate::product::kind_of_topic(topic) == Some(kind)
-    }
-}
 
 /// Audio formats a plugin can ask for ([`Manifest::audio_formats`]). A plugin
 /// that asks for none gets the WAV.
@@ -114,8 +49,8 @@ pub struct Manifest {
     pub description: String,
     /// The protocol version the plugin speaks ([`API_VERSION`]).
     pub api: u32,
-    /// Topics ([`topic`]) to receive. Nothing else is sent — or even built.
-    pub subscribe: Vec<String>,
+    /// Topics ([`Topic`]) to receive. Nothing else is sent — or even built. In JSON their names (`call.concluded`, `tap.voice.air`, …).
+    pub subscribe: Vec<Topic>,
     /// Extra audio formats ([`format`](mod@format)) for `call.concluded`. The recorder
     /// encodes each call once for every plugin that asks, when it can.
     pub audio_formats: Vec<String>,
@@ -196,8 +131,8 @@ pub struct Contribution {
 }
 
 impl Manifest {
-    pub fn subscribes(&self, topic: &str) -> bool {
-        self.subscribe.iter().any(|t| t == topic)
+    pub fn subscribes(&self, topic: &Topic) -> bool {
+        self.subscribe.contains(topic)
     }
     pub fn wants_format(&self, format: &str) -> bool {
         self.audio_formats.iter().any(|f| f == format)
@@ -1057,7 +992,7 @@ impl AudioChunk {
     }
 }
 
-/// A recording digital call's live voice ([`topic::VOICE`]): the vocoder
+/// A recording digital call's live voice ([`Topic::Voice`]): the vocoder
 /// frames one `audio` chunk's PCM was made from, FEC-corrected, in order,
 /// with who was talking.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -1216,7 +1151,7 @@ pub fn hex_bits(hex: &str, n: usize) -> Option<Vec<u8>> {
     Some(bits)
 }
 
-/// A line TRP logged ([`topic::LOG`]), at the level its log is set to.
+/// A line TRP logged ([`Topic::Log`]), at the level its log is set to.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct LogLine {
@@ -1321,7 +1256,7 @@ pub struct SiteScope {
 }
 
 /// Every series the recorder measures, as running totals since recording started
-/// ([`topic::TOTALS`]), and what their keys are of. A plugin takes the difference between two to
+/// ([`Topic::Totals`]), and what their keys are of. A plugin takes the difference between two to
 /// have a window of its own choosing ([`Totals::since`]); [`crate::health`] makes node health
 /// reports of them. The series are the dashboard's (`docs/developer/plugins/events.md#series`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

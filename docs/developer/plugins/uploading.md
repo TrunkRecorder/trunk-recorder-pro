@@ -50,7 +50,7 @@ Subscribe to `call.concluded`, and ask for M4A if the service takes it:
 fn manifest() -> Manifest {
     Manifest {
         name: "OpenMHz".into(),
-        subscribe: vec![topic::CALL_CONCLUDED.into()],
+        subscribe: vec![Topic::CallConcluded],
         audio_formats: vec![format::M4A.into()],
         ..trunk_recorder_plugin::manifest!()
     }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use trunk_recorder_plugin::{Outcome, State, SystemInfo};
+use trunk_recorder_plugin::{Outcome, State, SystemInfo, Topic};
 
 use super::store::{self, Listing};
 use super::{describe, executable, plugins_dir, AudioSettings, Note, PluginHost, Spec};
@@ -99,7 +99,7 @@ fn list(a: &Args) {
     for (id, e) in &all {
         let exe = executable(id, e);
         let what = match describe(&exe) {
-            Ok(m) => format!("{} {} — subscribes to {}", m.name, m.version, m.subscribe.join(", ")),
+            Ok(m) => format!("{} {} — subscribes to {}", m.name, m.version, m.subscribe.iter().map(Topic::name).collect::<Vec<_>>().join(", ")),
             Err(e) => format!("can't run: {e}"),
         };
         println!("  {id} [{}] {}\n    {what}", if e.enabled { "on" } else { "off" }, exe.display());

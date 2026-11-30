@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use trunk_core::metrics::{key_part, system_key, Scoped, Sink};
 use trunk_core::dsp::inband::signal::{Heard, Signal};
 use trunk_core::trunk::{CallId, Engine, Event, SystemId};
-use trunk_recorder_plugin::UnitEvent;
+use trunk_recorder_plugin::{Topic, UnitEvent};
 
 use crate::config::Config;
 use crate::protocol::ToClient;
@@ -201,7 +201,7 @@ impl NameBook {
 /// `subscribe`). Costly outputs are only made for these:
 /// `spectrum:<source>` (the waterfall), `log` (every control message as a
 /// line), `rf:<source>` (`rfDetail`), `decode:<shortName>` (`decodeDetail`),
-/// `unit` (`unitEvent`).
+/// `unit` (`unitEvent`: [`Topic::Unit`]), `voice` ([`Topic::Voice`]), `product`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Topics(BTreeSet<String>);
 
@@ -211,6 +211,10 @@ impl Topics {
     }
     pub fn has(&self, t: &str) -> bool {
         self.0.contains(t)
+    }
+    /// Whether `t`, a topic plugins have too, is watched.
+    pub fn wants(&self, t: &Topic) -> bool {
+        self.has(&t.name())
     }
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(String::as_str)

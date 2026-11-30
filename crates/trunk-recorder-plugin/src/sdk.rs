@@ -36,7 +36,7 @@ pub trait Plugin: Sized {
 
     fn call_start(&mut self, _call: CallInfo) {}
     /// A call changed while it runs (another radio talking, an emergency, a patch, …: see
-    /// [`topic::CALL_UPDATE`](crate::protocol::topic::CALL_UPDATE)): the call as it is now.
+    /// [`Topic::CallUpdate`](crate::Topic::CallUpdate)): the call as it is now.
     fn call_update(&mut self, _call: CallInfo) {}
     fn call_end(&mut self, _call: CallInfo) {}
     fn call_concluded(&mut self, _call: ConcludedCall) {}
@@ -52,7 +52,7 @@ pub trait Plugin: Sized {
     fn product(&mut self, _product: crate::Product) {}
     fn status(&mut self, _status: Status) {}
     /// Every series the recorder measures, as running totals since recording started, every
-    /// 10 s ([`topic::TOTALS`]). [`crate::health`] makes node health reports of them.
+    /// 10 s ([`Topic::Totals`](crate::Topic::Totals)). [`crate::health`] makes node health reports of them.
     fn totals(&mut self, _totals: Totals) {}
     /// A call's tones made a pattern: every one heard (subscribe to `tone_pattern`).
     fn tone_pattern(&mut self, _t: TonePatternEvent) {}
@@ -496,7 +496,7 @@ fn parse<T: DeserializeOwned>(v: Value, what: &str) -> Result<T, String> {
 ///
 /// ```ignore
 /// fn manifest() -> Manifest {
-///     Manifest { name: "OpenMHz".into(), subscribe: vec![topic::CALL_CONCLUDED.into()], ..trunk_recorder_plugin::manifest!() }
+///     Manifest { name: "OpenMHz".into(), subscribe: vec![Topic::CallConcluded], ..trunk_recorder_plugin::manifest!() }
 /// }
 /// ```
 #[macro_export]

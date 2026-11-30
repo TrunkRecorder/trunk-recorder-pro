@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A topic is one type, `Topic` (SDK, breaking for Rust plugins; the names on the wire don't change).** The topic
+  names were string constants in the SDK, hand-matched into the recorder's own flags, and typed again as strings for
+  the interface's subscriptions (`unit` was defined twice). `Topic` (`Topic::CallConcluded`, `Topic::Tap(tap)`,
+  `Topic::Product(kind)`) is what a manifest's `subscribe` holds (still the names in JSON; one that isn't ours is kept
+  as `Topic::Other` and never sent), what `PluginTopics` is made from, and what the interface's `unit`, `voice` and `log` are
+  named by. A product now goes only to the interfaces subscribed to topic `product` (the page holds it), as the others.
 - **A plugin's "why" counts say when it gave no reason, and when they are the rest, as data (`pluginRuntime.reasons`).**
   A call result with no message was counted under the words "no reason given", and those past the eight kept apart
   under "other reasons", so a plugin that said exactly those words was counted with them. A reason is now `null`

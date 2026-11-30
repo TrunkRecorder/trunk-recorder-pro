@@ -85,7 +85,7 @@ unit_whats! {
     }
 }
 
-/// Something a radio did: told on topic [`crate::topic::UNIT`] (and to interfaces watching it) as
+/// Something a radio did: told on topic [`crate::Topic::Unit`] (and to interfaces watching it) as
 /// it happens, as control channels, voice and data carry it. In JSON, `kind` (and what it
 /// carries) is [`UnitWhat`]'s, beside the rest.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

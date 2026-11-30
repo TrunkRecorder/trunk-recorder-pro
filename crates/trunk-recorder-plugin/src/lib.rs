@@ -7,7 +7,7 @@
 //! can be written in anything; this crate is the Rust side of it.
 //!
 //! ```no_run
-//! use trunk_recorder_plugin::{topic, ConcludedCall, Host, Manifest, NoConfig, Plugin, Setup};
+//! use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Plugin, Setup, Topic};
 //!
 //! struct Hello { host: Host }
 //!
@@ -15,7 +15,7 @@
 //!     type Config = NoConfig;
 //!     type SystemConfig = NoConfig;
 //!     fn manifest() -> Manifest {
-//!         Manifest { name: "Hello".into(), subscribe: vec![topic::CALL_CONCLUDED.into()], ..trunk_recorder_plugin::manifest!() }
+//!         Manifest { name: "Hello".into(), subscribe: vec![Topic::CallConcluded], ..trunk_recorder_plugin::manifest!() }
 //!     }
 //!     fn start(host: Host, _: Setup<NoConfig, NoConfig>) -> Result<Self, String> {
 //!         Ok(Hello { host })
@@ -39,6 +39,7 @@ mod multipart;
 pub mod product;
 pub mod protocol;
 pub mod tap;
+pub mod topic;
 pub mod unit;
 #[cfg(feature = "sdk")]
 mod queue;
@@ -56,6 +57,7 @@ pub use queue::{Attempt, CallQueue, QueueOptions};
 pub use multipart::Multipart;
 pub use product::{AcarsMessage, Page, PageFormat, Product, ProductCall, ProductData, Segment, Transcript, PRODUCT_KINDS, PRODUCT_TOPIC};
 pub use protocol::*;
+pub use topic::Topic;
 pub use unit::{UnitEvent, UnitWhat};
 pub use tap::{AirFrame, Carries, FrameErrors, Tap, TapChunk, TapData, TapInfo, TapNote, TapSet, VoiceMode, TAPS, TAP_TOPIC};
 #[cfg(feature = "sdk")]

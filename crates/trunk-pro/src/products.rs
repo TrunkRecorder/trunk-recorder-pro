@@ -20,7 +20,7 @@ use trunk_recorder_plugin::{CallRecord, Product, ProductCall};
 use crate::db::Change;
 use crate::plugins::delay::About;
 use crate::runtime::Ctx;
-use crate::runtime::publish;
+use crate::runtime::publish_on;
 
 /// How long the products of a running call wait for it to conclude: longer than any call runs.
 const LIVE_FOR: Duration = Duration::from_secs(30 * 60);
@@ -167,7 +167,7 @@ fn keep(ctx: &Ctx, d: &Done, mut p: Product) {
     for c in ctx.recent.lock().unwrap().iter_mut().filter(|c| c.record.transmission_id == p.transmission_id) {
         c.products.push(Product { call: None, ..p.clone() });
     }
-    publish(&ctx.hub, ToClient::Product(p.clone()));
+    publish_on(&ctx.hub, &trunk_recorder_plugin::Topic::Product(None), ToClient::Product(p.clone()));
     if let Some(h) = ctx.plugins.host() {
         h.product(&d.about, &d.call.path, &p);
     }

@@ -185,7 +185,7 @@ what's yours:
 fn manifest() -> Manifest {
     Manifest {
         name: "Pager".into(),
-        subscribe: vec![topic::CALL_START.into()],
+        subscribe: vec![Topic::CallStart],
         ..trunk_recorder_plugin::manifest!()
     }
 }
@@ -205,7 +205,10 @@ field is in [Plugin protocol](../developer/plugins/protocol.md#--describe).
 ### Topics
 
 A plugin subscribes to the topics it uses, and is sent nothing else. The recorder doesn't even
-build events nobody subscribed to, so subscribe only to what you use.
+build events nobody subscribed to, so subscribe only to what you use. In the SDK a topic is a
+`Topic` (`Topic::CallConcluded`, `Topic::Tap(Tap::VoiceAir)`, `Topic::Product(Some("page".into()))`), and
+in the manifest's JSON its name (`call.concluded`, `tap.voice.air`, `product.page`); a topic the
+recorder doesn't have is ignored.
 
 | To | Subscribe to |
 |---|---|
@@ -356,7 +359,7 @@ keeping some in `extra`), and so must one older than 0.7.0 that takes tone patte
 A plugin implements the `Plugin` trait and calls `run` from `main`:
 
 ```rust
-use trunk_recorder_plugin::{topic, ConcludedCall, Host, Manifest, NoConfig, Outcome, Plugin, Setup};
+use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Outcome, Plugin, Setup, Topic};
 
 struct Hello { host: Host }
 
@@ -364,7 +367,7 @@ impl Plugin for Hello {
     type Config = NoConfig;
     type SystemConfig = NoConfig;
     fn manifest() -> Manifest {
-        Manifest { name: "Hello".into(), subscribe: vec![topic::CALL_CONCLUDED.into()], ..trunk_recorder_plugin::manifest!() }
+        Manifest { name: "Hello".into(), subscribe: vec![Topic::CallConcluded], ..trunk_recorder_plugin::manifest!() }
     }
     fn start(host: Host, _: Setup<NoConfig, NoConfig>) -> Result<Self, String> {
         Ok(Hello { host })
@@ -674,7 +677,7 @@ both do. List it in the manifest:
 
 ```rust
 Manifest {
-    subscribe: vec![topic::CALL_CONCLUDED.into()],
+    subscribe: vec![Topic::CallConcluded],
     audio_formats: vec![format::M4A.into()],
     ..trunk_recorder_plugin::manifest!()
 }

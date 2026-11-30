@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use trunk_app::PluginTopics;
 use trunk_recorder_plugin::{
-    format, topic, Action, AudioChunk, CallFiles, CallRecord, CallsPage, CallsQuery, ConcludedCall, Hello, HostInfo, HostMessage, Level, LogLine, Manifest, Metrics, Outcome, PluginMessage, Product, Shutdown, State,
-    SiteInfo, Status, SystemInfo, TapChunk, TapSet, Totals, VoiceChunk, API_VERSION, EXIT_CONFIG,
+    format, Action, AudioChunk, CallFiles, CallRecord, CallsPage, CallsQuery, ConcludedCall, Hello, HostInfo, HostMessage, Level, LogLine, Manifest, Metrics, Outcome, PluginMessage, Product, Shutdown, State,
+    Status, TapChunk, Topic, Totals, VoiceChunk, API_VERSION, EXIT_CONFIG,
 };
 use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
 
@@ -210,7 +210,7 @@ pub struct PluginHost {
     supervisors: Vec<JoinHandle<()>>,
     /// What the session should build for plugins.
     pub topics: PluginTopics,
-    /// Some plugin wants calls' live media ([`topic::is_live`]: audio, voice).
+    /// Some plugin wants calls' live media ([`Topic::is_live`]: audio, voice).
     pub live: bool,
     /// The log's tap that hands its lines to the plugins taking `log` ([`crate::logging::tap`]).
     log_tap: Option<u64>,
@@ -324,7 +324,7 @@ impl PluginHost {
                 }
             }
         }
-        let wants_m4a = ready.iter().any(|(_, m, _)| m.subscribes(topic::CALL_CONCLUDED) && m.wants_format(format::M4A));
+        let wants_m4a = ready.iter().any(|(_, m, _)| m.subscribes(&Topic::CallConcluded) && m.wants_format(format::M4A));
         let encoder = if wants_m4a { Encoder::find(audio.encoder) } else { None };
         if wants_m4a && encoder.is_none() {
             let who: Vec<&str> = ready.iter().filter(|(_, m, _)| m.wants_format(format::M4A)).map(|(s, _, _)| s.id.as_str()).collect();
@@ -340,15 +340,8 @@ impl PluginHost {
         let mut plugins = Vec::new();
         let mut queues = Vec::new();
         for (s, m, launch) in ready {
-            topics.calls |= m.subscribes(topic::CALL_START) || m.subscribes(topic::CALL_END);
-            topics.call_updates |= m.subscribes(topic::CALL_UPDATE);
-            topics.units |= m.subscribes(topic::UNIT);
-            topics.status |= m.subscribes(topic::STATUS);
-            topics.totals |= m.subscribes(topic::TOTALS);
-            topics.tone_patterns |= m.subscribes(topic::TONE_PATTERN);
-            topics.voice |= m.subscribes(topic::VOICE);
-            topics.taps = topics.taps.and(TapSet::of_topics(m.subscribe.iter().map(String::as_str)));
-            live |= topic::ALL.iter().any(|&t| topic::is_live(t) && m.subscribes(t));
+            m.subscribe.iter().for_each(|t| topics.add(t));
+            live |= m.subscribe.iter().any(Topic::is_live);
             let data_dir = s.data_dir.clone().unwrap_or_else(|| super::data_dir(&s.id));
             if let Err(p) = trunk_app::files::make_dir(&data_dir) {
                 log::warn!("Plugin {}: its data folder can't be made, so it may not keep its state. {p}", s.id);
@@ -402,7 +395,7 @@ impl PluginHost {
             .collect();
         let encoder = encoder.map(|e| (e, audio.bitrate_kbps.clamp(8, 320)));
         // (These plugins' from now on: the ones they replace stop taking the lines.)
-        let log_tap = shared.plugins.iter().any(|p| p.manifest.subscribes(topic::LOG)).then(|| {
+        let log_tap = shared.plugins.iter().any(|p| p.manifest.subscribes(&Topic::Log)).then(|| {
             let sh = Arc::downgrade(&shared);
             crate::logging::tap(Arc::new(move |t: &crate::logging::Tapped| {
                 if let Some(sh) = sh.upgrade() {
@@ -445,15 +438,15 @@ impl PluginHost {
     pub fn event(&self, m: &HostMessage) {
         let sh = &self.shared;
         let t = match m {
-            HostMessage::CallStart(_) => topic::CALL_START,
-            HostMessage::CallUpdate(_) => topic::CALL_UPDATE,
-            HostMessage::CallEnd(_) => topic::CALL_END,
-            HostMessage::Unit(_) => topic::UNIT,
-            HostMessage::TonePattern(_) => topic::TONE_PATTERN,
+            HostMessage::CallStart(_) => Topic::CallStart,
+            HostMessage::CallUpdate(_) => Topic::CallUpdate,
+            HostMessage::CallEnd(_) => Topic::CallEnd,
+            HostMessage::Unit(_) => Topic::Unit,
+            HostMessage::TonePattern(_) => Topic::TonePattern,
             // (Every site's: each plugin is sent those it's on for. Never delayed.)
             HostMessage::Status(st) => {
                 let all = line(m);
-                for p in sh.plugins.iter().filter(|p| p.manifest.subscribes(topic::STATUS)) {
+                for p in sh.plugins.iter().filter(|p| p.manifest.subscribes(&Topic::Status)) {
                     let sc = p.scope();
                     let on = |x: &&trunk_recorder_plugin::SystemStatus| !sc.off(SystemId(x.scope.system_id), SiteId(x.scope.site_id));
                     let l = if st.systems.iter().all(|x| on(&x)) {
@@ -462,22 +455,22 @@ impl PluginHost {
                         let systems = st.systems.iter().filter(on).cloned().collect();
                         line(&HostMessage::Status(Status { systems, ..st.clone() }))
                     };
-                    sh.offer(p, topic::STATUS, &l, &About::default(), None, None);
+                    sh.offer(p, &Topic::Status, &l, &About::default(), None, None);
                 }
                 return;
             }
             // (Every system's figures: each plugin is sent those of the systems and sites it's on for.)
             HostMessage::Totals(totals) => {
-                if !sh.wants(topic::TOTALS) {
+                if !sh.wants(&Topic::Totals) {
                     return;
                 }
                 let all = line(m);
-                for p in sh.plugins.iter().filter(|p| p.manifest.subscribes(topic::TOTALS)) {
+                for p in sh.plugins.iter().filter(|p| p.manifest.subscribes(&Topic::Totals)) {
                     let l = match totals_for(totals, &p.scope()) {
                         None => all.clone(),
                         Some(t) => line(&HostMessage::Totals(t)),
                     };
-                    sh.offer(p, topic::TOTALS, &l, &About::default(), None, None);
+                    sh.offer(p, &Topic::Totals, &l, &About::default(), None, None);
                 }
                 return;
             }
@@ -490,8 +483,8 @@ impl PluginHost {
             HostMessage::CallEnd(c) => Some(Life::End(c.id)),
             _ => None,
         };
-        if sh.wants(t) {
-            sh.send_of(t, m, life);
+        if sh.wants(&t) {
+            sh.send_of(&t, m, life);
         }
     }
 
@@ -568,13 +561,13 @@ impl PluginHost {
         if !self.live {
             return;
         }
-        if self.shared.wants(topic::AUDIO) {
+        if self.shared.wants(&Topic::Audio) {
             let pcm = trunk_recorder_plugin::base64::encode(&trunk_core::wav::pcm16(&a.samples));
             let chunk = HostMessage::Audio(AudioChunk { call_id: a.call_id, system: a.system, system_id: system.0, short_name: short_name.to_string(), talkgroup: a.talkgroup, decrypted: a.decrypted, sample_rate: 8000, pcm });
-            self.shared.send_of(topic::AUDIO, &chunk, None);
+            self.shared.send_of(&Topic::Audio, &chunk, None);
         }
         if let Some(chunk) = voice.filter(|_| self.topics.voice) {
-            self.shared.send_of(topic::VOICE, &HostMessage::Voice(chunk.clone()), None);
+            self.shared.send_of(&Topic::Voice, &HostMessage::Voice(chunk.clone()), None);
         }
     }
 
@@ -598,7 +591,7 @@ impl PluginHost {
         let t = product.data.topic();
         let mut l = None;
         for p in sh.plugins.iter().filter(|p| super::parse_label(&p.id).0 != product.by) {
-            if p.manifest.subscribe.iter().any(|s| topic::takes_product(s, product.kind())) {
+            if p.manifest.subscribe.iter().any(|s| s.takes_product(product.kind())) {
                 let l = l.get_or_insert_with(|| line(&HostMessage::Product(product.clone())));
                 sh.offer(p, &t, l, about, Some(Filed::product(rel)), None);
             }
@@ -616,7 +609,7 @@ impl PluginHost {
         let takers: Vec<&Plugin> = sh
             .plugins
             .iter()
-            .filter(|p| about.as_ref().is_some_and(|a| p.manifest.subscribes(topic::CALL_CONCLUDED) && p.tx.lock().unwrap().is_some() && sh.may_take(p, a)))
+            .filter(|p| about.as_ref().is_some_and(|a| p.manifest.subscribes(&Topic::CallConcluded) && p.tx.lock().unwrap().is_some() && sh.may_take(p, a)))
             .collect();
         super::archive::PluginAudio { takers: takers.iter().map(|p| p.id.clone()).collect(), wav: takers.iter().any(|p| takes_wav(&p.manifest)), m4a: takers.iter().any(|p| p.manifest.wants_format(format::M4A)) }
     }
@@ -637,7 +630,7 @@ impl PluginHost {
         let sh = &self.shared;
         if takers.is_empty() {
             if record.decrypted {
-                sh.say_all_withheld(topic::CALL_CONCLUDED);
+                sh.say_all_withheld(&Topic::CallConcluded);
             }
             return Vec::new();
         }
@@ -646,7 +639,7 @@ impl PluginHost {
         let l = line(&call);
         takers
             .iter()
-            .filter(|label| !sh.plugins.iter().any(|p| &p.id == *label && p.tx.lock().unwrap().is_some() && sh.offer(p, topic::CALL_CONCLUDED, &l, &about, Some(Filed::call(rel)), None)))
+            .filter(|label| !sh.plugins.iter().any(|p| &p.id == *label && p.tx.lock().unwrap().is_some() && sh.offer(p, &Topic::CallConcluded, &l, &about, Some(Filed::call(rel)), None)))
             .cloned()
             .collect()
     }
@@ -792,7 +785,7 @@ impl Shared {
 
     /// A decrypted call came and no plugin that takes calls may have it: say so for each (they are
     /// otherwise passed over without a word, as nothing is sent to them at all).
-    fn say_all_withheld(&self, t: &str) {
+    fn say_all_withheld(&self, t: &Topic) {
         for p in self.plugins.iter().filter(|p| p.manifest.subscribes(t)) {
             self.say_withheld(p);
         }
@@ -815,14 +808,14 @@ impl Shared {
     }
 
     /// Message `m` (of topic `t`) to the plugins, by what it's about.
-    fn send_of(&self, t: &str, m: &HostMessage, life: Option<Life>) {
+    fn send_of(&self, t: &Topic, m: &HostMessage, life: Option<Life>) {
         if let Some(about) = self.about(m) {
             self.dispatch(t, &line(m), &about, None, life);
         }
     }
 
     /// Some plugin subscribes to topic `t`.
-    fn wants(&self, t: &str) -> bool {
+    fn wants(&self, t: &Topic) -> bool {
         self.plugins.iter().any(|p| p.manifest.subscribes(t))
     }
 
@@ -831,7 +824,7 @@ impl Shared {
     /// a call decrypted with our keys (or its live media) goes only to plugins with
     /// `shareDecrypted`; `filed`: it's of that finished call; `life`: it's a
     /// call's start or end, which a plugin is never left without.
-    fn dispatch(&self, t: &str, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) {
+    fn dispatch(&self, t: &Topic, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) {
         for p in self.plugins.iter().filter(|p| p.manifest.subscribes(t)) {
             self.offer(p, t, l, about, filed, life);
         }
@@ -839,7 +832,7 @@ impl Shared {
 
     /// [`Self::dispatch`]'s rules for one plugin: the one way anything about a
     /// system reaches a plugin. False: it may not have it.
-    fn offer(&self, p: &Plugin, t: &str, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) -> bool {
+    fn offer(&self, p: &Plugin, t: &Topic, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) -> bool {
         if !self.may_take(p, about) {
             let withheld = about.decrypted && {
                 let sc = p.scope();
@@ -852,7 +845,7 @@ impl Shared {
         }
         if let Some(h) = self.hold.as_ref().filter(|h| !h.delay(&p.id, about).is_zero()) {
             // Live media late isn't live: a delayed call's isn't streamed at all.
-            if topic::is_live(t) {
+            if t.is_live() {
                 if !p.audio_held_said.swap(true, Ordering::Relaxed) {
                     self.note_log(&p.id, Level::Info, "isn't given the live audio or voice of calls it's delayed for");
                 }
@@ -863,19 +856,19 @@ impl Shared {
             }
             return true;
         }
-        self.send(p, t, l, life);
+        self.send(p, t.is_live(), l, life);
         true
     }
 
     /// Give `l` to `p` now. What's owed comes after what's queued, so a
     /// call's end never passes its start; until it's caught up, it's spared
     /// the live audio, the bulk of what fills its queue.
-    fn send(&self, p: &Plugin, t: &str, l: &Arc<str>, life: Option<Life>) {
+    fn send(&self, p: &Plugin, live: bool, l: &Arc<str>, life: Option<Life>) {
         let mut owed = p.owed.lock().unwrap();
         match life {
             Some(life) if !owed.0.is_empty() || self.give(p, l) == Offer::Full => owed.add(life, l),
             Some(_) => {}
-            None if topic::is_live(t) && !owed.0.is_empty() => {
+            None if live && !owed.0.is_empty() => {
                 drop(owed);
                 self.dropped(p);
             }
@@ -936,11 +929,11 @@ impl Shared {
         });
         let Some(about) = self.about(&m) else { return };
         let l = line(&m);
-        for p in self.plugins.iter().filter(|p| p.manifest.subscribes(topic::LOG)) {
+        for p in self.plugins.iter().filter(|p| p.manifest.subscribes(&Topic::Log)) {
             if t.plugin == Some(p.id.as_str()) {
                 continue;
             }
-            self.offer(p, topic::LOG, &l, &about, None, None);
+            self.offer(p, &Topic::Log, &l, &about, None, None);
         }
     }
 
@@ -948,7 +941,7 @@ impl Shared {
     /// lost, and never waited for (the answer is given from the thread that
     /// reads what it says).
     fn answer(&self, p: &Plugin, l: &Arc<str>) {
-        self.send(p, "", l, Some(Life::Answer));
+        self.send(p, false, l, Some(Life::Answer));
     }
 
     /// Whether `p` may be given what's `about`, ever: not of a system it's
@@ -1233,6 +1226,7 @@ fn run_once(sh: &Shared, p: &Plugin, rx: Receiver<Arc<str>>) -> (Result<Ended, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trunk_recorder_plugin::{SiteInfo, SystemInfo};
 
     #[test]
     fn who_takes_the_wav_with_an_m4a_made() {
@@ -1253,7 +1247,7 @@ mod tests {
 
     fn test_plugin(id: &str, share_decrypted: bool) -> (Plugin, Receiver<Arc<str>>) {
         let (tx, rx) = mpsc::sync_channel::<Arc<str>>(8);
-        let manifest = Manifest { id: id.into(), subscribe: vec![topic::CALL_CONCLUDED.into(), topic::AUDIO.into()], ..Default::default() };
+        let manifest = Manifest { id: id.into(), subscribe: vec![Topic::CallConcluded, Topic::Audio], ..Default::default() };
         let p = Plugin {
             id: id.into(),
             manifest,
@@ -1315,11 +1309,11 @@ mod tests {
         };
         let msg: Arc<str> = "x\n".into();
         let (clear, decrypted) = (About { system: SystemId(1), ..Default::default() }, About { system: SystemId(1), decrypted: true, ..Default::default() });
-        sh.dispatch(topic::CALL_CONCLUDED, &msg, &clear, None, None);
+        sh.dispatch(&Topic::CallConcluded, &msg, &clear, None, None);
         assert!(local_rx.try_recv().is_ok() && public_rx.try_recv().is_ok(), "a clear call goes to both");
-        sh.dispatch(topic::CALL_CONCLUDED, &msg, &decrypted, None, None);
-        sh.dispatch(topic::AUDIO, &msg, &decrypted, None, None);
-        sh.say_all_withheld(topic::CALL_CONCLUDED);
+        sh.dispatch(&Topic::CallConcluded, &msg, &decrypted, None, None);
+        sh.dispatch(&Topic::Audio, &msg, &decrypted, None, None);
+        sh.say_all_withheld(&Topic::CallConcluded);
         assert!(local_rx.try_recv().is_ok() && local_rx.try_recv().is_ok(), "the plugin that was allowed gets the call and its audio");
         assert!(public_rx.try_recv().is_err(), "the public one gets neither");
         // It is told once, with how to allow it, never the key.
@@ -1335,7 +1329,7 @@ mod tests {
         let (mut all, all_rx) = test_plugin("mqtt", false);
         let (mut some, some_rx) = test_plugin("notify", false);
         for p in [&mut all, &mut some] {
-            p.manifest.subscribe.extend([topic::STATUS.to_string(), topic::CALL_START.to_string(), topic::UNIT.to_string(), topic::TOTALS.to_string()]);
+            p.manifest.subscribe.extend([Topic::Status, Topic::CallStart, Topic::Unit, Topic::Totals]);
         }
         some.scope.get_mut().unwrap().off.insert(SystemId(2));
         some.scope.get_mut().unwrap().sites_off.insert(SiteId(5));

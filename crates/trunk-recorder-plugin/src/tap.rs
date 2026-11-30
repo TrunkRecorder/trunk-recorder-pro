@@ -131,13 +131,8 @@ impl Tap {
     }
 
     /// The topic its chunks go to plugins on: `tap.<id>`.
-    pub fn topic(self) -> String {
-        format!("{TAP_TOPIC}{}", self.id())
-    }
-
-    /// The tap topic `topic` names, if it is one.
-    pub fn of_topic(topic: &str) -> Option<Tap> {
-        topic.strip_prefix(TAP_TOPIC).and_then(Tap::from_id)
+    pub fn topic(self) -> crate::Topic {
+        crate::Topic::Tap(self)
     }
 
     fn bit(self) -> u32 {
@@ -160,11 +155,6 @@ impl TapSet {
 
     pub fn of(taps: impl IntoIterator<Item = Tap>) -> TapSet {
         taps.into_iter().fold(TapSet::NONE, TapSet::with)
-    }
-
-    /// The taps the topics in `topics` name.
-    pub fn of_topics<'a>(topics: impl IntoIterator<Item = &'a str>) -> TapSet {
-        TapSet::of(topics.into_iter().filter_map(Tap::of_topic))
     }
 
     #[must_use]
@@ -524,12 +514,10 @@ mod tests {
         for i in TAPS {
             assert_eq!(serde_json::to_value(i.tap).unwrap(), i.id);
             assert_eq!(Tap::from_id(i.id), Some(i.tap));
-            assert_eq!(Tap::of_topic(&i.tap.topic()), Some(i.tap));
+            assert_eq!(crate::Topic::parse(&i.tap.topic().name()), i.tap.topic());
             assert!(i.id.contains('.') && !i.id.contains("raw"), "{}: <stage>.<what>", i.id);
         }
-        assert_eq!(Tap::of_topic("voice"), None);
-        assert_eq!(Tap::of_topic("tap.nothing"), None);
-        let set = TapSet::of_topics(["voice", "tap.voice.air"]);
+        let set = TapSet::of([Tap::VoiceAir]);
         assert!(set.has(Tap::VoiceAir) && !set.has(Tap::FmDiscriminator));
         assert_eq!(set.iter().collect::<Vec<_>>(), [Tap::VoiceAir]);
         assert!(TapSet::NONE.is_empty());

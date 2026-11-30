@@ -20,7 +20,7 @@ use crate::stats::{NameBook, Rollup, SampleMeter, Shared, Stats, Topics};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use trunk_recorder_plugin::{CallInfo, HostMessage, SystemStatus as PluginSystemStatus, TalkgroupName, UnitEvent, UnitWhat};
+use trunk_recorder_plugin::{CallInfo, HostMessage, SystemStatus as PluginSystemStatus, TalkgroupName, Topic, UnitEvent, UnitWhat};
 
 use crate::protocol::{log_topic, DroppedCall, LogLine, ToClient};
 
@@ -104,7 +104,7 @@ const STEP_TOLD_MS: f64 = 500.0;
 /// The most silence fed for one gap, s: a driver's count of samples lost.
 const MAX_GAP_S: f64 = 10.0;
 
-/// What plugins subscribe to, so nothing else is built.
+/// What plugins subscribe to, so nothing else is built ([`PluginTopics::add`] each one's topics).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PluginTopics {
     pub calls: bool,
@@ -117,6 +117,24 @@ pub struct PluginTopics {
     pub voice: bool,
     /// The signal taps subscribed to (topic `tap.<id>`): turned on for every system.
     pub taps: TapSet,
+}
+
+impl PluginTopics {
+    /// A plugin subscribed to `t`: what it takes is built from now on.
+    pub fn add(&mut self, t: &Topic) {
+        match t {
+            Topic::CallStart | Topic::CallEnd => self.calls = true,
+            Topic::CallUpdate => self.call_updates = true,
+            Topic::Unit => self.units = true,
+            Topic::Status => self.status = true,
+            Topic::Totals => self.totals = true,
+            Topic::TonePattern => self.tone_patterns = true,
+            Topic::Voice => self.voice = true,
+            Topic::Tap(tap) => self.taps = self.taps.with(*tap),
+            // (Concluded calls, live audio, the log and products are the platform's, not built for a plugin.)
+            Topic::CallConcluded | Topic::Audio | Topic::Log | Topic::Product(_) | Topic::Other(_) => {}
+        }
+    }
 }
 
 /// Live audio as the browsers take it, a binary frame: `[2][u16 system][u32 call][u32 tg][i16…]`.
@@ -1623,8 +1641,8 @@ impl Session {
         for (sys, lines) in each {
             out.push(Output::Topic { topic: log_topic(sys), msg: ToClient::Log { lines } });
         }
-        if self.meas.topics.has("log") {
-            out.push(Output::Topic { topic: "log".into(), msg: ToClient::Log { lines } });
+        if self.meas.topics.wants(&Topic::Log) {
+            out.push(Output::Topic { topic: Topic::Log.name(), msg: ToClient::Log { lines } });
         }
     }
 
@@ -1635,7 +1653,7 @@ impl Session {
     /// for an answer request or a private call the radio called.
     #[allow(clippy::too_many_arguments)]
     fn unit_event(&mut self, system: u16, site: Option<u16>, unit: u32, talkgroup: Option<u32>, emergency: bool, time_s: f64, what: UnitWhat, out: &mut Vec<Output>) {
-        let watched = self.meas.topics.has(UNIT);
+        let watched = self.meas.topics.wants(&Topic::Unit);
         // (Names are looked up only for those who take them: the registry has no use for them.)
         let named = watched || self.plugin_topics.units;
         let group = talkgroup.filter(|_| !matches!(what, UnitWhat::AnswerRequest | UnitWhat::PrivateCall));
@@ -1658,7 +1676,7 @@ impl Session {
             out.push(Output::Message(ToClient::UnitAlias { system: e.short_name.clone(), unit, alias: text.clone() }));
         }
         if watched {
-            out.push(Output::Topic { topic: UNIT.into(), msg: ToClient::UnitEvent { event: e.clone() } });
+            out.push(Output::Topic { topic: Topic::Unit.name(), msg: ToClient::UnitEvent { event: e.clone() } });
         }
         if self.plugin_topics.units {
             out.push(Output::Plugin(HostMessage::Unit(e)));
@@ -1667,7 +1685,7 @@ impl Session {
 
     /// A system's control messages are made log lines only while someone shows them.
     fn logging(&self, system: &str) -> bool {
-        self.meas.topics.has("log") || self.meas.topics.has(&log_topic(system))
+        self.meas.topics.wants(&Topic::Log) || self.meas.topics.has(&log_topic(system))
     }
 
     fn handle(&mut self, ev: Event, out: &mut Vec<Output>) {
@@ -1714,7 +1732,7 @@ impl Session {
                     return;
                 }
                 let short_name = self.system_name(audio.system).to_string();
-                let voice_listened = self.meas.topics.has("voice");
+                let voice_listened = self.meas.topics.wants(&Topic::Voice);
                 let voice = (self.plugin_topics.voice || voice_listened)
                     .then(|| {
                         let unit_name = if audio.unit != 0 { self.unit_tag(audio.system, audio.unit) } else { String::new() };
@@ -2039,10 +2057,6 @@ impl Session {
         ToClient::Status { status, sources, load, calls }
     }
 }
-
-/// The topic of what radios do (`unitEvent`), for interfaces; plugins take it as `unit`
-/// ([`trunk_recorder_plugin::topic::UNIT`]).
-pub const UNIT: &str = "unit";
 
 /// A stored call's history entry (`concluded`, `history`, protocol.ts
 /// `CallEntry`): where it is under the recordings folder, and its record.
@@ -2725,7 +2739,7 @@ mod tone_tests {
         s.plugin_topics.voice = true;
         assert_eq!(live(&mut s), (true, false), "plugins only");
         s.plugin_topics.voice = false;
-        s.set_topics(crate::stats::Topics::new(["voice".to_string()]));
+        s.set_topics(crate::stats::Topics::new([Topic::Voice.name()]));
         assert_eq!(live(&mut s), (true, true), "an interface listens with voice");
     }
 
@@ -2753,11 +2767,11 @@ mod tone_tests {
         let (topic, plugin) = sent(&mut s);
         assert!(topic.is_none() && plugin.is_some(), "plugins only");
         s.plugin_topics.units = false;
-        s.set_topics(crate::stats::Topics::new([UNIT.to_string()]));
+        s.set_topics(crate::stats::Topics::new([Topic::Unit.name()]));
         let (topic, plugin) = sent(&mut s);
         let (topic, e) = topic.expect("to the topic");
         assert!(plugin.is_none());
-        assert_eq!((topic.as_str(), e.short_name.as_str(), e.site.as_str(), e.what.key(), e.unit, e.talkgroup), (UNIT, "dcfd", "north", "affiliation", 1234, Some(101)));
+        assert_eq!((topic.as_str(), e.short_name.as_str(), e.site.as_str(), e.what.key(), e.unit, e.talkgroup), ("unit", "dcfd", "north", "affiliation", 1234, Some(101)));
     }
 
     /// What a radio does is one event, whichever part of the engine heard it: a control channel
