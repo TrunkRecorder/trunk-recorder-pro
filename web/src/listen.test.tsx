@@ -7,7 +7,7 @@ import { renderToString } from "react-dom/server";
 import { defaultConfig, newSystem } from "./config.ts";
 import { snapshot, transport } from "./controller.ts";
 import { callMatches, ListenPage, Talkgroups } from "./dash/Listen.tsx";
-import { avoid, readSelection, setAll, setFeed, setTalkgroupsOn, wanted } from "./listen.ts";
+import { avoid, playNow, readSelection, setAll, setFeed, setTalkgroupsOn, wanted } from "./listen.ts";
 import type { CallEntry, EngineStatus, FromRecorder, SiteIdentity, SiteStatus } from "./protocol.ts";
 import { readTalkgroupFile } from "./talkgroups.ts";
 
@@ -134,4 +134,41 @@ test("Listen: the calls filter finds a call by a radio that talked on it, its ID
   assert.ok(!callMatches(s, tac, "0"), "a talker not known (0) isn't a radio");
   // The box says so.
   assert.match(renderToString(<ListenPage />), /placeholder="Filter talkgroup, radio or text…"/);
+});
+
+test("Listen: a call that carried a system's signals shows them by name, on its row and on the display, and is found by them (#289)", () => {
+  twoSites();
+  setAll(true, [], []);
+  assert.doesNotMatch(showing(), /Signals only/, "no system has signals: no toggle");
+  const c = structuredClone(snapshot().config!);
+  c.systems[0].signals = [
+    { id: "STA_4", name: "Station 4", pattern: "two_tone", tonesHz: [788.5, 879] },
+    { id: "ALERT", pattern: "long", tonesHz: [1000] },
+  ];
+  transport.onMessage({ type: "config", config: c, version: 2 });
+  // Heard in this order; OLD_PAGE is a signal dcfd had when the call was recorded, and has no longer.
+  const paged = call("dcfd", 300, "Tac 3", 30);
+  paged.record = { ...paged.record, signals: ["STA_4", "ALERT", "OLD_PAGE"] };
+  const plain = call("dcfd", 300, "Tac 3", 31);
+  concluded(paged);
+  concluded(plain);
+  playNow(paged);
+  const html = renderToString(<ListenPage />);
+  const badges = (h: string) => [...h.matchAll(/class="badge signal" title="([^"]*)">([^<]*)</g)].map((m) => `${m[2]} (${m[1]})`);
+  const display = html.slice(html.indexOf('class="scan-display"'), html.indexOf('class="scan-controls"'));
+  const rows = html.slice(html.indexOf('class="listen-calls"'));
+  const all = ["Station 4 (dcfd:STA_4)", "ALERT (dcfd:ALERT)", "OLD_PAGE (dcfd:OLD_PAGE)"];
+  assert.deepEqual(badges(display), all, "the display: each signal by its name, else its id, as heard");
+  assert.deepEqual(badges(rows), all, "its row too, and no other call's");
+  assert.match(text(html), /Signals only/, "a system has signals: the toggle");
+
+  // The filter box finds it by a signal's name or id; not the call without.
+  const s = { config: snapshot().config, units: {}, mdcUnits: {}, unitNames: {} };
+  assert.ok(callMatches(s, paged, "station 4") && callMatches(s, paged, "sta_4"), "by a signal's name, or its id");
+  assert.ok(callMatches(s, paged, "alert") && callMatches(s, paged, "old_page"), "an unnamed one, or one no longer the system's, by its id");
+  assert.ok(!callMatches(s, plain, "station") && !callMatches(s, paged, "4 sta"), "nothing else");
+  assert.ok(callMatches(s, plain, "tac 3"), "the talkgroup, as before");
+  // Another system's STA_4 is its own: dcfd's name isn't it.
+  const other = { ...paged, path: "other/300-30", record: { ...paged.record, short_name: "other" } };
+  assert.ok(callMatches(s, other, "sta_4") && !callMatches(s, other, "station 4"), "dcfd's name for STA_4 isn't another system's");
 });
