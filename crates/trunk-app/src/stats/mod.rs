@@ -542,6 +542,7 @@ impl Stats {
         self.agg.gauge("day/calls", self.day.calls as f64);
         self.agg.gauge("day/airS", self.day.air_s);
         self.agg.gauge("day/audioBytes", self.day.audio_bytes as f64);
+        self.coverage(&status);
         self.judge(engine, &status, sources(), out);
         out.push(Output::Message(ToClient::Stats { t: (self.now * 10.0).round() / 10.0, values: self.agg.values_json(), problems: self.problems.problems().to_vec() }));
         self.details(engine, site_names, decode_sites, out);
@@ -572,6 +573,16 @@ impl Stats {
     pub fn released(&mut self, source: usize, on: bool) {
         if let Some(r) = self.released.get_mut(source) {
             *r = on;
+        }
+    }
+
+    /// Each control channel that counts the air its blocks account for (P25): the share of it
+    /// decoded this second, % (`cc/coverage`: the dashboard's figure and the gain tuner's score).
+    fn coverage(&mut self, status: &trunk_core::trunk::Status) {
+        for y in &status.sites {
+            if let (Some(rate), Some(air)) = (y.symbol_rate, self.agg.get(&format!("{}/cc/airSym", y.key))) {
+                self.agg.gauge(&format!("{}/cc/coverage", y.key), (f64::from(air) / f64::from(rate) * 100.0).min(100.0));
+            }
         }
     }
 
@@ -782,6 +793,27 @@ mod tests {
         assert!(tick(&mut st, false).is_empty(), "resumed, still locking");
         assert_eq!(tick(&mut st, true), ["controlRegained"], "locked again, as at Start");
         assert_eq!(tick(&mut st, false), ["controlRegained", "controlLost"], "lost after that: news");
+    }
+
+    /// A P25 control channel's coverage is the air it decoded over its symbol rate, as the engine says it.
+    #[test]
+    fn coverage_is_the_air_decoded_over_the_symbol_rate() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 851000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [{ "shortName": "a", "sites": [{ "controlChannelsHz": [851012500] }] }]
+        }))
+        .unwrap();
+        let engine = Engine::new(cfg.engine_config(0.0, &Default::default())).unwrap();
+        let status = engine.status();
+        assert_eq!(status.sites[0].symbol_rate, Some(4800));
+        let key = format!("{}/cc/airSym", status.sites[0].key);
+        let mut st = Stats::new(&cfg, Shared::new(), |_| 0);
+        for (t, total) in [(1.0, 0), (2.0, 3600)] {
+            st.agg.begin(t);
+            st.agg.counter(&key, total);
+        }
+        st.coverage(&status);
+        assert_eq!(st.agg.get(&format!("{}/cc/coverage", status.sites[0].key)), Some(75.0));
     }
 
     #[test]

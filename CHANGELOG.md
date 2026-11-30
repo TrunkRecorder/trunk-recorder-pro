@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A P25 control channel's coverage is one series, `cc/coverage`.** The share of its air decoded was worked out from
+  `cc/airSym` by the gain tuner (over 4800 typed in) and again by the Decode page (over 48, as a %). The recorder now
+  writes it once a second as `<site>/cc/coverage` (%, over the symbol rate its control channel says); the Decode page
+  shows it and the tuner scores by it. **What changes:** the Decode page's coverage chart starts from this version's
+  history (`airSym` stays, for what was stored before).
 - **`GET /api/v1/problems`: what's wrong now, the dashboard's list.** An interface, the Trunk Monitor app or a status
   board can read the recorder's judgement (`{ problems }`: the recording's, then the computer's, the store's and the
   plugins'; listen access isn't told the plugins') instead of drawing its own lines through the series. New route; nothing

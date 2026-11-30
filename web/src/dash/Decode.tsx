@@ -21,10 +21,10 @@ function ratio(a: SeriesData | undefined, b: SeriesData | undefined, mul = 1): S
   return { t0: a.t0, stepS: a.stepS, v: a.v.map((x, i) => f(x, b.v[i])), lo: a.v.map(() => null), hi: a.v.map(() => null), n: a.n };
 }
 
-/** `a` times `mul` (its averages and each step's lowest and highest), capped at `cap`. */
-function scaled(a: SeriesData | undefined, mul: number, cap = Infinity): SeriesData | null {
+/** `a` times `mul` (its averages and each step's lowest and highest). */
+function scaled(a: SeriesData | undefined, mul: number): SeriesData | null {
   if (!a) return null;
-  const f = (x: number | null) => (x === null ? null : Math.min(cap, x * mul));
+  const f = (x: number | null) => (x === null ? null : x * mul);
   return { ...a, v: a.v.map(f), lo: a.lo.map(f), hi: a.hi.map(f) };
 }
 
@@ -103,11 +103,9 @@ function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; 
   const good = recentAvg(cc("good"), 60) ?? 0;
   const bad = recentAvg(cc("bad"), 60) ?? 0;
   const lost = good + bad > 0 ? (100 * bad) / (good + bad) : null;
-  // P25: symbols of air decoded a second, over 4800: the share of the
-  // channel accounted for, which messages a second can't show where an MBT
-  // takes several TSBKs' air.
-  const airSym = recentAvg(cc("airSym"), 60);
-  const air = airSym === null ? null : Math.min(100, airSym / 48);
+  // P25: the share of the channel's air decoded (the recorder's `coverage`), which messages a
+  // second can't show where an MBT takes several TSBKs' air.
+  const air = recentAvg(cc("coverage"), 60);
   const scopes = site ? [site.key] : x.scopes;
   const vbad = voiceBadPct(scopes);
   const vf = recentSum(voiceKeys(scopes, "frames"), 600) ?? 0;
@@ -157,7 +155,7 @@ function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; 
                 label="Coverage"
                 value={air === null ? "—" : num(air, 1)}
                 unit="%"
-                spark={<LiveSpark k={cc("airSym")} mul={1 / 48} lo={0} hi={100} title="Coverage, last 10 min (0–100 %)" />}
+                spark={<LiveSpark k={cc("coverage")} lo={0} hi={100} title="Coverage, last 10 min (0–100 %)" />}
                 hint="Share of the control channel's air decoded, estimated from timing; frames never caught count against it. Reads alike on every system, unlike msg/s. 96–98% is healthy."
               />
             )}
@@ -240,7 +238,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
   // Voice: the site's own copies (a conventional system: all its channels').
   const scopes = site ? [site.key] : x?.scopes ?? [];
   const [vFrames, vBad] = [voiceKeys(scopes, "frames"), voiceKeys(scopes, "bad")];
-  const hist = useHistory([cc("good"), cc("bad"), cc("airSym"), cc("sep"), cc("phaseErr"), cc("snr"), cc("offset"), ...vFrames, ...vBad, k("calls"), k("airMs")], range, 360);
+  const hist = useHistory([cc("good"), cc("bad"), cc("coverage"), cc("sep"), cc("phaseErr"), cc("snr"), cc("offset"), ...vFrames, ...vBad, k("calls"), k("airMs")], range, 360);
   const usual = useUsual([cc("good")]);
   // (The registry keeps a week of each frequency's hours: a longer span shows that week.)
   const freqHours = range === "1h" || range === "24h" ? 24 : 168;
@@ -327,11 +325,11 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
         )}
         {x.kind === "p25" && (
           <Card title="Control channel coverage">
-            {/* Symbols of air decoded a second, over 4800: the share of the
-                channel accounted for. Unlike "Lost /s" it counts frames never
-                synced on, and weighs a message by its air. */}
+            {/* The share of the channel's air decoded (the recorder's `coverage`).
+                Unlike "Lost /s" it counts frames never synced on, and weighs a
+                message by its air. */}
             <TimeSeries
-              lines={[{ label: "Coverage, %", color: "var(--series-1)", data: scaled(hist?.[cc("airSym")], 1 / 48, 100), band: true }]}
+              lines={[{ label: "Coverage, %", color: "var(--series-1)", data: hist?.[cc("coverage")] ?? null, band: true }]}
               hi={100}
               fmt={(v) => v.toFixed(1)}
               empty="No coverage measured yet."

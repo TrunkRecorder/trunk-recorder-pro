@@ -46,8 +46,6 @@ pub const ABANDON_S: f64 = 10.0;
 const MIN_VOICE_FRAMES: f64 = 250.0;
 /// How much of a system's score is its control channel, when its voice counts (the rest is voice).
 const CC_WEIGHT: f64 = 0.7;
-/// Control channel symbols a second (P25): what its coverage is out of.
-const P25_SYM_S: f64 = 4800.0;
 /// A setting that decodes no worse is better when it lifts the control channel's SNR by more than this, dB.
 pub const SNR_MARGIN_DB: f64 = 2.0;
 
@@ -117,8 +115,9 @@ pub struct CcTally {
     pub locked_s: f64,
     pub good: f64,
     pub bad: f64,
-    /// P25: symbols decoded; `None` when the system doesn't report them.
-    pub air_sym: Option<f64>,
+    /// P25: its coverage (`cc/coverage`, the share of its air decoded) summed over the seconds,
+    /// share-seconds; `None` when the system doesn't report it.
+    pub covered: Option<f64>,
     pub snr: Mean,
     pub phase_err: Mean,
 }
@@ -174,8 +173,8 @@ impl CcTally {
         self.locked_s += o.locked_s;
         self.good += o.good;
         self.bad += o.bad;
-        if let Some(s) = o.air_sym {
-            *self.air_sym.get_or_insert(0.0) += s;
+        if let Some(s) = o.covered {
+            *self.covered.get_or_insert(0.0) += s;
         }
         self.snr.merge(&o.snr);
         self.phase_err.merge(&o.phase_err);
@@ -188,8 +187,8 @@ impl CcTally {
         if self.seconds <= 0.0 {
             return 0.0;
         }
-        match self.air_sym {
-            Some(sym) => (sym / (P25_SYM_S * self.seconds)).min(1.0),
+        match self.covered {
+            Some(c) => (c / self.seconds).min(1.0),
             None if self.good + self.bad > 0.0 => self.good / (self.good + self.bad) * (self.locked_s / self.seconds),
             None => 0.0,
         }
@@ -325,8 +324,8 @@ pub fn tally(step: &mut Step, watches: &[Watch], src: SourceId, values: &Values,
             c.seconds += dt;
             c.good += v(&format!("{k}/cc/good")).unwrap_or(0.0) * dt;
             c.bad += v(&format!("{k}/cc/bad")).unwrap_or(0.0) * dt;
-            if let Some(s) = v(&format!("{k}/cc/airSym")) {
-                *c.air_sym.get_or_insert(0.0) += s * dt;
+            if let Some(pct) = v(&format!("{k}/cc/coverage")) {
+                *c.covered.get_or_insert(0.0) += pct / 100.0 * dt;
             }
             if v(&format!("{k}/cc/locked")).unwrap_or(0.0) >= 0.5 {
                 c.locked_s += dt;
@@ -645,8 +644,8 @@ mod tests {
     fn a_weak_site_isnt_hidden_by_its_systems_other_sites() {
         let w = vec![Watch { short_name: "county".into(), cc_keys: vec!["sys/county/site/North".into(), "sys/county/site/South".into()], sites: vec!["North".into(), "South".into()] }];
         let v = values(json!({
-            "sys/county/site/North/cc/locked": 1, "sys/county/site/North/cc/airSym": 4800, "sys/county/site/North/cc/snr": 20,
-            "sys/county/site/South/cc/locked": 1, "sys/county/site/South/cc/airSym": 2400, "sys/county/site/South/cc/snr": 6,
+            "sys/county/site/North/cc/locked": 1, "sys/county/site/North/cc/coverage": 100, "sys/county/site/North/cc/snr": 20,
+            "sys/county/site/South/cc/locked": 1, "sys/county/site/South/cc/coverage": 50, "sys/county/site/South/cc/snr": 6,
         }));
         let mut s = Step::default();
         for _ in 0..3 {
@@ -659,7 +658,7 @@ mod tests {
         assert_eq!(s.snr_of(None), Some(6.0), "the weakest site's SNR breaks ties");
         // Reported site by site, after the system.
         let mut better = s.clone();
-        better.systems.get_mut("county").unwrap().sites.get_mut("South").unwrap().air_sym = Some(4800.0 * 3.0);
+        better.systems.get_mut("county").unwrap().sites.get_mut("South").unwrap().covered = Some(3.0);
         let rows = figures(&s, &better, &["county".into()], None);
         let shown: Vec<(&str, [f64; 2])> = rows.iter().map(|r| (r.system.as_str(), r.control_pct)).collect();
         assert_eq!(shown[1..], [("county · North", [100.0, 100.0]), ("county · South", [50.0, 100.0])]);
@@ -667,7 +666,7 @@ mod tests {
         // One site: as before.
         let one = vec![Watch { short_name: "metro".into(), cc_keys: vec!["sys/metro".into()], sites: vec!["metro".into()] }];
         let mut m = Step::default();
-        tally(&mut m, &one, SourceId(1), &values(json!({ "sys/metro/cc/locked": 1, "sys/metro/cc/airSym": 2400 })), 1.0);
+        tally(&mut m, &one, SourceId(1), &values(json!({ "sys/metro/cc/locked": 1, "sys/metro/cc/coverage": 50 })), 1.0);
         assert_eq!(m.systems["metro"].control(), 0.5);
         assert_eq!(figures(&m, &m, &["metro".into()], None).len(), 1);
     }
@@ -676,7 +675,7 @@ mod tests {
     fn a_second_of_stats_is_tallied() {
         let w = vec![Watch { short_name: "metro".into(), cc_keys: vec!["sys/metro".into()], sites: vec!["metro".into()] }];
         let mut s = Step::default();
-        let v = values(json!({ "sys/metro/cc/locked": 1, "sys/metro/cc/airSym": 2400, "sys/metro/cc/phaseErr": 12, "sys/metro/voice/frames": 100, "sys/metro/voice/bad": 5, "src/1/clipPct": 0.1 }));
+        let v = values(json!({ "sys/metro/cc/locked": 1, "sys/metro/cc/coverage": 50, "sys/metro/cc/phaseErr": 12, "sys/metro/voice/frames": 100, "sys/metro/voice/bad": 5, "src/1/clipPct": 0.1 }));
         for _ in 0..3 {
             tally(&mut s, &w, SourceId(1), &v, 1.0);
         }
@@ -689,8 +688,8 @@ mod tests {
 
     #[test]
     fn the_weakest_system_counts_twice_and_clipping_refuses() {
-        let sys = |sym: f64| SysTally { sites: BTreeMap::from([("x".into(), CcTally { seconds: 1.0, air_sym: Some(sym), ..Default::default() })]), ..Default::default() };
-        let mut s = Step { systems: BTreeMap::from([("a".into(), sys(4800.0)), ("b".into(), sys(2400.0))]), ..Default::default() };
+        let sys = |share: f64| SysTally { sites: BTreeMap::from([("x".into(), CcTally { seconds: 1.0, covered: Some(share), ..Default::default() })]), ..Default::default() };
+        let mut s = Step { systems: BTreeMap::from([("a".into(), sys(1.0)), ("b".into(), sys(0.5))]), ..Default::default() };
         assert!((s.score_of(None).unwrap() - (100.0 + 50.0 + 50.0) / 3.0).abs() < 1e-9);
         assert_eq!(s.score_of(Some(&["a".to_string()])), Some(100.0));
         s.src.clip.add(CLIP_PCT * 2.0);
@@ -723,8 +722,8 @@ mod tests {
 
     #[test]
     fn a_protected_system_that_loses_too_much_refuses_the_candidate() {
-        let step = |sym: f64| Step { systems: BTreeMap::from([("other".into(), SysTally { sites: BTreeMap::from([("x".into(), CcTally { seconds: 1.0, air_sym: Some(sym), ..Default::default() })]), ..Default::default() })]), ..Default::default() };
-        let rounds = vec![(step(4800.0), step(4000.0))];
+        let step = |share: f64| Step { systems: BTreeMap::from([("other".into(), SysTally { sites: BTreeMap::from([("x".into(), CcTally { seconds: 1.0, covered: Some(share), ..Default::default() })]), ..Default::default() })]), ..Default::default() };
+        let rounds = vec![(step(1.0), step(4000.0 / 4800.0))];
         assert_eq!(harmed(&rounds, &["other".into()], 5.0), Some("hurts other -16.7".into()));
         assert_eq!(harmed(&rounds, &["other".into()], 20.0), None);
     }
