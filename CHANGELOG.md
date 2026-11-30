@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Docs: the store's own write settings, on the Pi page.** "Saving the SD card" now names Setup → Data's **Writes:
+  Low-write**, **Radio call history** and **Write every, s**, with what each gives up and the store's own figures for
+  a busy system on a Pi's eMMC (1.6 GB a day standard, 0.8 without the radio index, 0.4 low-write). They're bytes
+  written: how long a card lasts wasn't measured. See [Saving the SD card](docs/install/raspberry-pi.md#saving-the-sd-card).
 - **Dropped samples are counted by kind, beside how decoding keeps up.** A radio losing samples said so in one of
   two ways, neither of which told a slow USB bus from a slow computer: the RF page's **Dropped** counted everything
   together, and samples nobody reported were logged as "lost without its driver saying so — the USB bus or the
