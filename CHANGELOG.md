@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Fixed: a plugin taking `log` is no longer sent lines of a system or site it is off or delayed for.** A line about
+  a site with a name of its own ("dcfd/south") matched no system, so it arrived at once and whatever the plugin's
+  scope said. Log lines now carry the system's and site's ids, and one about a system the run doesn't have is sent
+  to no plugin. Tone patterns go by their system's id too.
 - **Undo a change that needs a restart.** While recording, the "Change requires restart" banner has **Undo
   changes** beside **Restart** (#300, from robertlynch3's #301). It puts back what a recording reads only at Start
   (sources, systems, conventional channels, recording settings) as this one started with them, so no restart is

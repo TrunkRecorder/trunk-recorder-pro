@@ -113,18 +113,29 @@ pub enum Body {
     },
 }
 
+/// The system (and site) a record is about: by id, which is what plugins' scope and delays go by,
+/// and as the line names it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogSystem {
+    pub id: trunk_core::trunk::SystemId,
+    /// 0: not of one site, or of one that has no name of its own.
+    pub site: trunk_core::trunk::SiteId,
+    /// "dcfd", or "dcfd/south".
+    pub label: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record {
     pub level: Level,
-    /// The system's short name.
-    pub system: Option<String>,
+    /// None: about no one system (the recorder's own).
+    pub system: Option<LogSystem>,
     pub call: Option<CallTag>,
     pub body: Body,
 }
 
 impl Record {
-    pub fn text(level: Level, system: Option<&str>, text: impl Into<String>) -> Record {
-        Record { level, system: system.map(str::to_string), call: None, body: Body::Text(text.into()) }
+    pub fn text(level: Level, system: Option<LogSystem>, text: impl Into<String>) -> Record {
+        Record { level, system, call: None, body: Body::Text(text.into()) }
     }
 }
 
@@ -246,7 +257,7 @@ pub fn line(r: &Record, f: &Format, color: bool) -> String {
     let rst = c(RST);
     let mut s = String::new();
     if let Some(sys) = &r.system {
-        s.push_str(&format!("[{sys}]\t"));
+        s.push_str(&format!("[{}]\t", sys.label));
     }
     if let Some(call) = &r.call {
         s.push_str(&format!("{}{}C{rst}\tTG: {}\tFreq: {}\t", c(BLU), call.num, f.talkgroup(call, color), f.freq(call.freq_hz)));
@@ -311,7 +322,7 @@ mod tests {
     #[test]
     fn trunk_recorders_lines() {
         let f = Format::default();
-        let r = Record { level: Level::Info, system: Some("dcfd".into()), call: Some(call()), body: Body::Recording { kind: "P25", slot: None } };
+        let r = Record { level: Level::Info, system: Some(LogSystem { label: "dcfd".into(), ..Default::default() }), call: Some(call()), body: Body::Recording { kind: "P25", slot: None } };
         assert_eq!(
             full_line("2026-10-02 14:03:07.123456", &r, &f, false),
             "[2026-10-02 14:03:07.123456] (info)   [dcfd]\t12C\tTG:       3747\tFreq: 857.987500 MHz\tStarting P25 Recorder"

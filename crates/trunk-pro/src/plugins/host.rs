@@ -429,7 +429,9 @@ impl PluginHost {
             HostMessage::CallEnd(c) => (topic::CALL_END, on(sh.id_at(c.system), Some(c.talkgroup))),
             HostMessage::Unit(u) => (topic::UNIT, About { sites: vec![SiteId(u.site_id)], ..on(sh.id_at(u.system), u.talkgroup) }),
             // (Its tones may have been heard in decrypted voice: only plugins allowed that get it.)
-            HostMessage::TonePattern(t) => (topic::TONE_PATTERN, About { decrypted: t.decrypted, ..on(sh.id_named(&t.short_name), Some(t.talkgroup)) }),
+            // (Of a system the run doesn't have: no one's to send it to.)
+            HostMessage::TonePattern(t) if !sh.knows(SystemId(t.system_id)) => return,
+            HostMessage::TonePattern(t) => (topic::TONE_PATTERN, About { decrypted: t.decrypted, ..on(SystemId(t.system_id), Some(t.talkgroup)) }),
             // (Every site's: each plugin is sent those it's on for. Never delayed.)
             HostMessage::Status(st) => {
                 let all = line(m);
@@ -896,6 +898,11 @@ impl Shared {
         self.systems.iter().find(|y| y.info.short_name == short_name).map_or_else(SystemId::default, |y| y.id)
     }
 
+    /// Whether `id` is one of the run's systems.
+    fn knows(&self, id: SystemId) -> bool {
+        self.systems.iter().any(|y| y.id == id)
+    }
+
     /// Some plugin subscribes to topic `t`.
     fn wants(&self, t: &str) -> bool {
         self.plugins.iter().any(|p| p.manifest.subscribes(t))
@@ -995,11 +1002,16 @@ impl Shared {
 
     /// A line TRP logged: to each plugin taking `log`, but not its own notes.
     /// One about a system, or a call of it, is delayed as that system's (that
-    /// talkgroup's) calls are for the plugin.
+    /// talkgroup's) calls are for the plugin, and goes to none that's off for it
+    /// or its site; one about a system the run doesn't have goes to none.
     fn log_line(&self, t: &crate::logging::Tapped) {
-        let m = HostMessage::Log(LogLine { time: t.time, level: t.level.as_str().into(), system: t.system.unwrap_or_default().into(), text: t.text.into(), line: t.line.into() });
+        let m = HostMessage::Log(LogLine { time: t.time, level: t.level.as_str().into(), system: t.system.map_or("", |s| &s.label).into(), text: t.text.into(), line: t.line.into() });
         let l = line(&m);
-        let about = About { system: t.system.map_or_else(SystemId::default, |s| self.id_named(s)), talkgroup: t.talkgroup, ..Default::default() };
+        let about = match t.system {
+            None => About { talkgroup: t.talkgroup, ..Default::default() },
+            Some(s) if self.knows(s.id) => About { system: s.id, talkgroup: t.talkgroup, sites: Some(s.site).filter(|s| s.0 != 0).into_iter().collect(), ..Default::default() },
+            Some(_) => return,
+        };
         for p in self.plugins.iter().filter(|p| p.manifest.subscribes(topic::LOG)) {
             if t.plugin == Some(p.id.as_str()) {
                 continue;
@@ -1811,7 +1823,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A plugin taking `log` is sent TRP's lines, not its own.
+    /// A plugin taking `log` is sent TRP's lines, not its own; of a system it is off for or delayed
+    /// for (a site with a name of its own too), or one the run doesn't have, it is sent none.
     #[cfg(unix)]
     #[test]
     fn the_log_reaches_plugins_that_take_it() {
@@ -1823,26 +1836,36 @@ mod tests {
         let manifest = r#"{"id":"logger","name":"L","version":"1.0.0","api":1,"subscribe":["log"]}"#;
         std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\nread line\necho '{{\"type\":\"ready\"}}'\nwhile read l; do echo \"$l\" >> lines.jsonl; done\n")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let spec = Spec { id: "logger".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
+        let spec = Spec { id: "logger".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: [SystemId(2)].into(), sites_off: [SiteId(7)].into() };
         let hold = Hold::new(Arc::default());
         let cfg = serde_json::json!({ "systems": [{ "shortName": "held", "pluginDelays": [{ "delayS": 3600 }] }] });
         hold.set_delays(super::super::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
-        let held = [RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "held".into(), kind: "p25".into(), ..Default::default() } }];
+        let system = |id, index, name: &str| RunSystem { id: SystemId(id), info: SystemInfo { index, short_name: name.into(), kind: "p25".into(), ..Default::default() } };
+        let held = [system(1, 0, "held"), system(2, 1, "gone"), system(3, 2, "open")];
         let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &held, &dir, super::super::notes_to_log(), Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
         hold.attach(Some(host.outlet()));
         crate::logging::text(trunk_app::log::Level::Warning, "info", "log-topic-test: TRP said");
         // One about a system the plugin is delayed for waits as its calls do.
-        crate::logging::record(&trunk_app::log::Record::text(trunk_app::log::Level::Warning, Some("held"), "log-topic-test: of a delayed system"));
+        let about = |id, site, label: &str, text: &str| crate::logging::record(&trunk_app::log::Record::text(trunk_app::log::Level::Warning, Some(trunk_app::log::LogSystem { id: SystemId(id), site: SiteId(site), label: label.into() }), text));
+        about(1, 0, "held", "log-topic-test: of a delayed system");
+        // (By id: a site with a name of its own isn't the system's name.)
+        about(1, 9, "held/south", "log-topic-test: of a delayed system's site");
+        about(2, 0, "gone", "log-topic-test: of a system it is off for");
+        about(2, 5, "gone/north", "log-topic-test: of a site of a system it is off for");
+        about(3, 7, "open/east", "log-topic-test: of a site it is off for");
+        about(99, 0, "nowhere", "log-topic-test: of a system the run doesn't have");
         crate::logging::plugin_note("logger", trunk_app::log::Level::Info, "log-topic-test: its own");
+        about(3, 8, "open/west", "log-topic-test: of a site it is on for");
         let t0 = Instant::now();
         let lines = || std::fs::read_to_string(dir.join("data/lines.jsonl")).unwrap_or_default();
-        while !lines().contains("TRP said") && t0.elapsed() < Duration::from_secs(5) {
+        while !lines().contains("it is on for") && t0.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(10));
         }
         host.shutdown(Duration::from_secs(1));
         let got: Vec<Value> = lines().lines().filter(|l| l.contains("log-topic-test")).filter_map(|l| serde_json::from_str(l).ok()).collect();
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!((got[0]["type"].as_str(), got[0]["level"].as_str(), got[0]["text"].as_str()), (Some("log"), Some("warning"), Some("log-topic-test: TRP said")));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0]["text"].as_str().unwrap().ends_with("TRP said") && got[1]["text"].as_str().unwrap().ends_with("of a site it is on for"), "{got:?}");
+        assert_eq!((got[0]["type"].as_str(), got[0]["level"].as_str(), got[1]["system"].as_str()), (Some("log"), Some("warning"), Some("open/west")));
         assert!(got[0]["line"].as_str().unwrap().contains("(warning)   log-topic-test"));
         let _ = std::fs::remove_dir_all(&dir);
     }

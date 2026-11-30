@@ -9,7 +9,7 @@ use trunk_core::trunk::{heard_code, Call, ChannelKind, Engine, Event, Identity, 
 
 use crate::filename;
 use sdr_core::clock::{ClockConfig, ClockEvent, SampleClock};
-use crate::log::{Body, CallState, CallTag, Level, Record};
+use crate::log::{Body, CallState, CallTag, Level, LogSystem, Record};
 use crate::heard::HeardCodes;
 use crate::saving::Saved;
 use trunk_core::Complex32;
@@ -1105,9 +1105,11 @@ impl Session {
         site.and_then(|s| self.sites.get(s as usize)).map_or(0, |s| s.2 .0)
     }
 
-    /// How the log names system `system` (its site `site`): "dcfd", or "dcfd/south".
-    fn site_label(&self, system: u16, site: Option<u16>) -> String {
-        trunk_core::trunk::SiteKey { system: self.system_name(system), site: &self.site_name(site) }.to_string()
+    /// What a log line about system `system` (its site `site`) is about: its ids, and how the log
+    /// names it, "dcfd", or "dcfd/south".
+    fn log_system(&self, system: u16, site: Option<u16>) -> LogSystem {
+        let label = trunk_core::trunk::SiteKey { system: self.system_name(system), site: &self.site_name(site) }.to_string();
+        LogSystem { id: self.system_id(system), site: trunk_core::trunk::SiteId(self.site_id(site)), label }
     }
 
     /// The talkgroups patched with call `c`'s, named (its own aside: the call names that one),
@@ -1190,7 +1192,7 @@ impl Session {
     }
 
     fn call_record(&self, level: Level, c: &Call, body: Body) -> Record {
-        Record { level, system: Some(self.site_label(c.system, c.site)), call: Some(Self::call_tag(c)), body }
+        Record { level, system: Some(self.log_system(c.system, c.site)), call: Some(Self::call_tag(c)), body }
     }
 
     /// Trunk Recorder's control channel decode rate check, and its status summary.
@@ -1212,7 +1214,7 @@ impl Session {
             self.rate_at[i] = (y.now_s, y.good);
             let level = if per_s < warn { Level::Error } else if warn == -1.0 { Level::Info } else { continue };
             let body = Body::DecodeRate { freq_hz: y.control_channel_hz.map(|f| f as f64), per_s, count: y.good - n0 };
-            self.records.push(Record { level, system: Some(self.site_label(y.system, Some(y.site))), call: None, body });
+            self.records.push(Record { level, system: Some(self.log_system(y.system, Some(y.site))), call: None, body });
         }
         if st.now_s < self.next_status_s {
             return;
@@ -1230,7 +1232,7 @@ impl Session {
         for y in &st.sites {
             let freq = y.control_channel_hz.map_or("-".to_string(), |f| self.cfg.log.format().freq(f as f64));
             let rate = if y.now_s > 0.0 { y.good as f64 / y.now_s } else { 0.0 };
-            self.records.push(Record::text(Level::Info, Some(&self.site_label(y.system, Some(y.site))), format!("{freq}\t{rate:.1} msg/sec")));
+            self.records.push(Record::text(Level::Info, Some(self.log_system(y.system, Some(y.site))), format!("{freq}\t{rate:.1} msg/sec")));
         }
     }
 
@@ -1385,7 +1387,7 @@ impl Session {
                         }
                     }
                 }
-                self.records.push(Record::text(Level::Trace, Some(&self.site_label(system, Some(site))), m.meta.clone()));
+                self.records.push(Record::text(Level::Trace, Some(self.log_system(system, Some(site))), m.meta.clone()));
                 if self.logging(&name) {
                     self.log.push(LogLine { time_s: m.time_s, kind: m.kind.as_str().into(), text: m.meta, site: self.site_name(Some(site)), system: Some(name), ..Default::default() })
                 }
@@ -1393,7 +1395,7 @@ impl Session {
             Event::ControlChannel { site, freq_hz } => {
                 let system = self.system_of(site);
                 let name = self.system_name(system).to_string();
-                self.records.push(Record { level: Level::Info, system: Some(self.site_label(system, Some(site))), call: None, body: Body::ControlChannel { freq_hz: freq_hz as f64 } });
+                self.records.push(Record { level: Level::Info, system: Some(self.log_system(system, Some(site))), call: None, body: Body::ControlChannel { freq_hz: freq_hz as f64 } });
                 self.log.push(LogLine { kind: "control".into(), text: format!("Control channel {:.5} MHz", freq_hz as f64 / 1e6), site: self.site_name(Some(site)), system: Some(name), ..Default::default() })
             }
             Event::Note { system, site, level, text } => {
@@ -1405,7 +1407,7 @@ impl Session {
                     NoteLevel::Info => (Level::Info, "note"),
                     NoteLevel::Warning => (Level::Warning, "error"),
                 };
-                self.records.push(Record::text(level, Some(&self.site_label(system, site)), text.clone()));
+                self.records.push(Record::text(level, Some(self.log_system(system, site)), text.clone()));
                 self.log.push(LogLine { time_s: self.engine.status().now_s, kind: kind.into(), text, site: self.site_name(site), system: Some(name), ..Default::default() })
             }
             Event::Audio(audio) => {
@@ -1470,7 +1472,7 @@ impl Session {
                 if self.call_signs.get(&(system, freq_hz)) != Some(&call_sign) {
                     self.call_signs.insert((system, freq_hz), call_sign.clone());
                     let name = self.system_name(system).to_string();
-                    self.records.push(Record::text(Level::Info, Some(&name), format!("{:.4} MHz is call sign {call_sign} (base station ID)", freq_hz as f64 / 1e6)));
+                    self.records.push(Record::text(Level::Info, Some(self.log_system(system, None)), format!("{:.4} MHz is call sign {call_sign} (base station ID)", freq_hz as f64 / 1e6)));
                     out.push(Output::CallSign { short_name: name, freq_hz: freq_hz as f64, call_sign });
                 }
             }
@@ -1481,7 +1483,7 @@ impl Session {
                 // Its talkgroup named as its call is (a conventional channel's by its row).
                 let tag = if t.alpha_tag.is_empty() { String::new() } else { format!(" {}", t.alpha_tag) };
                 let text = format!("TG {}{tag}: {}{}", t.talkgroup, pattern.text, if named.is_empty() { String::new() } else { format!(" = {named}") });
-                self.records.push(Record::text(Level::Info, Some(&self.site_label(t.system, t.site)), text.clone()));
+                self.records.push(Record::text(Level::Info, Some(self.log_system(t.system, t.site)), text.clone()));
                 self.log.push(LogLine { time_s: t.time_s, kind: "tonePattern".into(), text, site: self.site_name(t.site), system: Some(name.clone()), ..Default::default() });
                 if self.plugin_topics.tone_patterns {
                     let alpha_tag = t.alpha_tag.clone();
@@ -1492,7 +1494,7 @@ impl Session {
             }
             Event::UnitAlias { system, unit, alias, talkgroup } => {
                 let name = self.system_name(system).to_string();
-                self.records.push(Record::text(Level::Info, Some(&name), format!("Unit {unit} is \"{alias}\" (TG {talkgroup})")));
+                self.records.push(Record::text(Level::Info, Some(self.log_system(system, None)), format!("Unit {unit} is \"{alias}\" (TG {talkgroup})")));
                 self.log.push(LogLine { time_s: self.engine.status().now_s, kind: "alias".into(), text: format!("Unit {unit} is \"{alias}\" (TG {talkgroup})"), system: Some(name.clone()), ..Default::default() });
                 out.push(Output::Message(ToClient::UnitAlias { system: name, unit, alias }));
             }
@@ -1500,7 +1502,7 @@ impl Session {
                 // (Each transmission may move it: a trace line, as control messages are.)
                 let name = self.system_name(system).to_string();
                 let text = if talkgroup == 0 { format!("Unit {unit} at {lat:.5}, {lon:.5}") } else { format!("Unit {unit} at {lat:.5}, {lon:.5} (TG {talkgroup})") };
-                self.records.push(Record::text(Level::Trace, Some(&name), text.clone()));
+                self.records.push(Record::text(Level::Trace, Some(self.log_system(system, None)), text.clone()));
                 if self.logging(&name) {
                     self.log.push(LogLine { time_s: self.engine.status().now_s, kind: "position".into(), text, system: Some(name), ..Default::default() });
                 }
@@ -1509,7 +1511,7 @@ impl Session {
                 let tag = call.talkgroup_info.as_ref().map_or(String::new(), |t| format!(" {}", t.alpha_tag));
                 let (kept_at, also_at) = (self.site_name(kept.site), self.site_name(call.site));
                 let text = format!("TG {}{tag} was heard on sites {kept_at} and {also_at}: saved {kept_at}'s copy", call.talkgroup);
-                self.records.push(Record::text(Level::Info, Some(&self.site_label(call.system, call.site)), text.clone()));
+                self.records.push(Record::text(Level::Info, Some(self.log_system(call.system, call.site)), text.clone()));
                 self.log.push(LogLine { time_s: call.start_s, kind: "duplicate".into(), text, system: Some(self.system_name(call.system).to_string()), site: also_at, ..Default::default() });
             }
             Event::CopyStart(c) => {

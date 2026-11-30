@@ -1,0 +1,410 @@
+# Architecture review, 2026-11-29
+
+Reviewed at main `fcbe55c4`, 331 commits after the last review
+(`architecture-review-2026-11-20.md`, merged as `1c40343`). The question this
+time was narrower: where did the last week's code duplicate something or
+bolt a feature on beside a general mechanism, and what would the one shared
+type, rule or path be. Nine read-only reviewers: radio drivers, gain / survey
+/ squelch, the engine's call lifecycle, protocols, session / config / files,
+server / access, plugins / SDK, the web, and one tracing five concepts end to
+end. Nothing was built, run or changed.
+
+How to read the marks:
+
+- **V**: I read the cited code myself and the claim holds (by reading; no
+  failing run backs any of these).
+- **R**: a reviewer reported it; not re-checked. Confirm before fixing.
+- Open items of the November 20 tracker are not repeated unless they changed.
+
+## Verdict
+
+What the last review built held up. `Watched<S>` took LTR with no special
+case. `may_take` is the one plugin predicate. `apply_config` is still the one
+apply step. `GainPlan` absorbed SoapySDR elements, network radios and HackRF.
+`sdr::Radio`/`run_with`, `Silence`, `radio::open`, `files`/`Folder`,
+`HzRange`/`ScanRange`, tones, `radio_picks`, `Caller`, `Command::needs`, and
+the wasm rules bridge are each one mechanism that the new code used.
+
+The duplication is where no such mechanism existed yet, so each PR brought
+its own. Seven themes, in order of what they cost today:
+
+1. **A call's fate has five enums and six spellings.** `Reason`, `NotSaved`,
+   `CallEnd`, `DropStage`, `Attempt`/`Outcome`, each with its own strings, and
+   two exits for a lost call that do different things. The dashboard shows
+   none of the new ones.
+2. **Identity by label came back.** System ids went through the run; sources
+   never got one, and the features since (log topic, dropped calls, monitor
+   events, tuner keep, undo) key by source label, short name or
+   `system/site` text. One of those lookups reopens the plugin `log` leak.
+3. **Two descriptors are missing.** Radio kind has no `KindInfo` (about 12
+   string tables in Rust, about 110 `src.type ===` tests in the web), and the
+   system-kind descriptor from the last review covers too little, so LTR
+   falls through string defaults in survey, site check and sharing.
+4. **Health is judged twice.** The recorder raises events from its
+   thresholds; the browser re-derives the lights from raw series with its
+   own. Several problems reach the user only as log lines.
+5. **Config has three ways in, each with a different set of rules.**
+6. **The plugin gate's inputs are hand-built.** The predicate is one; the
+   `About` it reads is built at ten sites from three keys, and the archive
+   counts results instead of knowing who owes one.
+7. **Trunked and conventional still consume decoder output twice**, and each
+   feature of the week was added to both, or to one.
+
+## 1. Bugs found on the way
+
+### Privacy and access
+
+- [x] **V** Plugin `log` topic skips scope and delays for a site with its own
+  name. A record's system is `"<system>/<site>"` (`trunk-app/src/session.rs:1109`,
+  used at `:1193`); `Shared::log_line` resolves it with an exact short-name
+  match (`trunk-pro/src/plugins/host.rs:894,1002`), gets "no system", and
+  then `may_take` passes it and `Delays::delay` answers zero
+  (`plugins/delay.rs:148`). Call start and end lines of a system the plugin
+  is off for, or delayed for, arrive at once. Fix: records carry `SystemId`
+  and site id; an unknown system fails closed. TonePattern uses the same
+  lookup (`host.rs:432`). **Done: log records carry LogSystem (SystemId, SiteId, label) from the session; host fails closed on an unknown system; TonePattern goes by its system_id.**
+- [ ] **V** The View allow-list has two gaps. `listen_config` withholds bind,
+  origins and machine paths (`trunk-pro/src/access/view.rs:36-38`), but the
+  `host` message carries `reach` (bind and every LAN, tailnet and tunnel
+  URL, `monitor.rs:141-142`) to audience Everyone
+  (`trunk-app/src/protocol.rs:588-594`), and `/api/v1/storage` returns the
+  database path to listen callers (`api_v1.rs:155`). Low severity. Fix: a
+  Control-only part of `host`; drop `path` for Listen.
+- [ ] **V** The plain-HTTP refusal keeps its own list of what a credential
+  is: `tls.rs:319-333` covers `/api/login` and `/api/passkey/`, not
+  `POST /api/app/token` (code + PKCE verifier) or `/api/app/approve`, which
+  get a redirect instead. Fix: `access::carries_credential` beside
+  `identify`, sharing the sign-in path list.
+- [ ] **R** `call_file` confines by `Component::Normal` only and follows
+  symlinks; `folder_file` canonicalises (`server.rs:1016-1048` vs
+  `:1088-1130`; a third check in `interfaces/mod.rs:144-148`). One
+  `confined(root, rel)`.
+- [ ] **R** `sitesOff` never applies to call start / update / end, audio,
+  voice or taps: their `About` is built without `sites` though `CallInfo`
+  has `site_id` (`host.rs:425-432`). Confirm intended behaviour first.
+
+### Calls lost or miscounted
+
+- [ ] **V** A call lost on the host side is half-reported. The engine's
+  `Event::NotSaved` emits the capture fact, a `Body::Dropped` record, the
+  `DroppedCall` and both tallies (`session.rs:1553-1568`). The host's
+  WriteFailed and NoData paths (`trunk-pro/src/runtime.rs:1354-1358,
+  1407-1411`) reach only `Session::not_saved` (system tally, `:1611`) and
+  `call_dropped`. A capture rule on `writeFailed`/`noData` can never fire,
+  the per-site series never counts them, and the "saved" signals (the
+  `call.end` fact, audio bytes, `heard.note`) have already fired.
+- [ ] **V** A failed M4A whose WAV fallback also fails is listed as saved:
+  indexed and published at `runtime.rs:1422-1423`, the fallback result only
+  sets `wav_written` (`:1438-1441`).
+- [ ] **V** A held product is booked as a held call. `PluginHost::product`
+  passes `Some(rel)` (`host.rs:584-594`); the hold takes an archive ticket
+  (`plugins/hold.rs:232-236`); on drop `result_at` decrements `left` for any
+  label (`plugins/archive.rs:293`). A delayed plugin that only takes products
+  can settle a call's files before a real taker reports.
+- [ ] **V** The log says "no audio, or shorter than the minimum" for every
+  not-saved call, Encrypted and Noise included: `Body::Dropped` carries no
+  why (`trunk-app/src/log.rs:285`).
+- [ ] **V** The noise verdict is conventional only. `steady` is set at
+  `trunk-core/src/trunk/conventional.rs:1775` and nowhere else, so
+  `drop_noise` (`record.rs:619`) never applies to a trunked analog call
+  (SmartNet FM, LTR). Needs tuning data before turning on.
+- [ ] **R** EDACS ProVoice has no `TrackerOut::Ended`, so its calls split by
+  timeout only and `end_reason` is never `terminator`
+  (`edacs/mod.rs:95-125`). Reuse the `Ending` gap detector
+  (`trunk/voice.rs:1005-1030`).
+- [ ] **R** A duplicate and a skipped conventional call never become a
+  `CallDropped` (`session.rs:1425-1614`).
+
+### Sources
+
+- [ ] **V** Two sources with the same label share one stats series and one
+  event `source` (`stats/mod.rs:300`); the gain tuner saves to the first
+  source of that label though it was handed the index
+  (`trunk-pro/src/tune.rs:290`); a capture rule turns an unmatched label into
+  source 0 (`iq_rules.rs:272`).
+- [ ] **V** A SoapySDR source with element gains and no overall gain reads
+  back as no gain (`radio/soapy.rs:434`), so nothing reports asked vs set at
+  open. **R**: SpyServer never calls `sink.gained` though it clamps
+  (`spyserver.rs:404`).
+- [ ] **R** SoapySDR remembers gain elements only when the rate listing
+  succeeded (`soapy.rs:642-644`), leaving the tuner without elements.
+
+### Protocols and config
+
+- [ ] **V** A survey for an LTR system loses its type: the list at
+  `trunk-app/src/survey.rs:101` has no `"ltr"`, so it runs all five other
+  receivers.
+- [ ] **V** `Site::protocol` ends in `else Protocol::P25`
+  (`trunk-app/src/config.rs:1337-1349`); a SmartNet config error becomes P25
+  too.
+- [ ] **V** A failed save leaves different states: `SetConfig` swaps and
+  applies anyway (`server.rs:1747-1753`), `edit_config` reverts
+  (`:1594-1597`).
+- [ ] **R** `UndoRestart` and 12 other `edit_config` callers skip
+  `auth.problem()`, `iq_rules`, the id floor and label following.
+  `name_problem` never runs on `setConfig`.
+- [ ] **V** `keep_ids_from` floors system ids only; site ids have none
+  (`config.rs:3022-3038`).
+- [ ] **R** A DMR LC position out of range is accepted where P25 refuses it
+  (`dmr/gps.rs:16-31` vs `p25/gps.rs:26`).
+
+### Web
+
+- [ ] **V** `callDropped`, `history.dropped`, `unitEvent`, `notSaved/why/*`
+  and `end_reason` are typed in `web/src/protocol.ts` and used nowhere:
+  "lost calls say why" has no dashboard side. Confirm it isn't meant for
+  Trunk Monitor alone.
+- [ ] **V** A failed save is detected by a regex on the message text
+  (`web/src/controller.ts:559`).
+- [ ] **R** `licenseWaiting`/`callSignWaiting` time out without deleting
+  their entries (`controller.ts:1827,1840`).
+
+## 2. Structure
+
+### A call's fate: one type, one exit
+
+- [ ] **V** Five enums: `Reason` with two spellings (`as_str` snake, `key`
+  camel; `trunk/calls.rs:155-193`), `NotSaved` (`:198-231`), `CallEnd`
+  (`:310-339`), `DropStage` + `why: &'static str`
+  (`trunk-app/src/protocol.rs:40-118`), `Attempt` (6) collapsing to
+  `Outcome` (3) + free text (`trunk-recorder-plugin/src/queue.rs:466-484`).
+  `session.rs:1534-1538` matches the strings `"no_source"`/`"no_recorder"`.
+  The SDK got `CallRecord.end_reason: String`.
+  **One type**: an SDK `CallOutcome { stage, why, detail }` with one serde
+  spelling, re-exported by core; `DroppedCall`, `Body::Dropped`,
+  `CallInfo.reason`, `end_reason` and the series keys derive from it.
+  `Outcome` gains `Declined` and a reason code.
+- [ ] **V** **One exit**: `Session::lost(record, why, detail)` for the engine
+  event and the host's `EngineCmd::NotSaved`; the "saved" side effects move
+  after the write. Closes the two lost-call bugs and the M4A one.
+- [ ] **R** notSaved is counted twice (`stats/mod.rs:368-371`,
+  `trunk/tally.rs:80`), disagreeing by reason. Count once by (system, site,
+  why); the system figure is the sum.
+- [ ] **R** `DroppedCall` and `CallFacts` each have two hand-built
+  constructors (from `Call`, from `CallRecord`), plus `CALL_KEYS` in
+  `iq_capture.rs:847`. One `From<&CallRecord>`.
+- [ ] One generated label table in the web for both stages (replaces
+  `REASONS` in `dash/Radio.tsx:29` and `reasonText` in `dash/Calls.tsx:78`).
+
+### Identity
+
+- [ ] **V** Sources: eight keys (index, `label()`, `key_part(label)`, title,
+  name, `radio_id`, opened serial, SDK `SourceScope`) and three rules for
+  "which source has this label" (first match, nth of that label in
+  `Config::same_radio` and again in TS `runningSource`, all matches).
+  `.label()` call sites went 26 → 36. `follow_source_labels`
+  (`config.rs:3602`) patches one consumer.
+  **One id**: `SourceId` assigned as `SiteId` is; stats, AutoTune, tuner
+  keep, `receiveOn`, events, Release/Resume and `DroppedCall` key by it;
+  label and title are display only. Deletes `follow_source_labels`,
+  `same_radio`, `runningSource`, `configIndex`.
+- [ ] **V** Systems and sites, new by-name keys since `SystemId`: log topic
+  `log:<shortName>`, log records' `system/site` text, `DroppedCall.system` /
+  `.site`, MonitorEvent `system`/`site`, per-site series
+  `sys/<name>/site/<siteName>`, `preferredSite` by name (renames followed
+  only in the browser, `web/src/Setup.tsx:2683`). The plugin host uses three
+  lookups (`id_at`, `id_named`, `system_id`-else-name).
+  **One ref**: SDK `SystemRef { id, short_name }` / `SiteRef` on every host
+  message and log record, so `About` needs no name lookup.
+
+### Kind descriptors
+
+- [ ] **R** Radio kind: `kind_name`, `radio_id` (string → family number),
+  `label`, `rates::of_kind(&str)`, `steady_max`, `gain.rs:422-550`,
+  `runtime.rs:884-910`, survey, `radio/mod.rs:325-380`, plus
+  `SOURCE_KINDS`/`DRIVER_KINDS` in `web/src/config.ts` and `src.type ===`
+  tests in Setup (74), Survey (13), Onboarding (10), the wasm worker (6).
+  Ports and the 2.4 MSPS limit are retyped in Setup (`:1218`, `:1432`).
+  **One table**: `SourceKind::info()` as `SystemKind::info()` is (name,
+  family, id field, rates, steady max, port, tunable, releasable, gain
+  knobs), generated to TS; `radio_id` and `rates` take the enum.
+- [ ] **V/R** System kind: kind still a string in survey
+  (`trunk-app/src/survey.rs:69-101`, `trunk-core/src/survey.rs:575`), site
+  check (`sitecheck.rs:144-179`), sharing (`share.rs:312`), SDK health
+  (`health.rs:332`), taps (`trunk-app/src/taps.rs:104`). Identity fields
+  answered four ways that disagree (`control.rs` per protocol,
+  `KindInfo.site_lock`, sitecheck, `dash/Decode.tsx:460-488`): the engine
+  says DMR Tier III and LTR-Net state a site, Setup offers no lock. Labels
+  exist five times (`SYSTEM_TYPES`, `KIND_LABEL`, Onboarding's list).
+  **Extend the descriptor**: identity fields (with label and hex),
+  `shareable`, survey receivers, listen time, Setup field flags; exhaustive
+  matches; the web's unions are `keyof typeof SYSTEM_KINDS`.
+- [ ] **R** Watched-site detail is a struct, a `json!` arm, a TS interface
+  and a component per protocol (`session.rs:1854-1900`,
+  `dash/Systems.tsx:169,253,338`); EDACS shows nothing. One serde
+  `WatchedDetail` from `WatchedSite::detail()`, one component.
+- [ ] **R** Hand mirrors of Rust constants in `web/src/config.ts`
+  (bandwidths, squelch limits, `watchedChannels` with LCN ranges, the
+  short-name regex three times, defaults). Export through `rules.rs`.
+
+### Health and attention
+
+- [ ] **V/R** Thresholds decided twice: clip (`stats/mod.rs:47` vs
+  `dash/data.ts:326`, `Rf.tsx:90`), disk (5% vs 5/10%), spool; CPU, memory,
+  temperature and "peaks at full scale" exist only in TS, so no event,
+  plugin or Trunk Monitor hears of them. The tuner's "this gain is fine"
+  exists only in TS (`gainTuned`), so the quiet alert fires where the
+  dashboard is green.
+- [ ] **R** Log-only problems: store off, writer stopped, failed batch,
+  backup or retention failed, no M4A encoder, not shared with the directory,
+  capture rules not started.
+- [ ] **One list**: the recorder holds `Problem { about, severity, what, fix,
+  since }` per source, site, plugin, folder, store and host, as it already
+  does for the clock and folders. Events are its edges; the browser's
+  `Health` is the worst of the list; api_v1 serves it.
+- [ ] **R** Control-channel decode share computed three ways with 4800 baud
+  typed in (`trunk-app/src/tune.rs:50,187`, `dash/Decode.tsx:104`,
+  `dash/Overview.tsx:103`) beside SDK `CcReport`. `CcReport::decoded_share()`.
+
+### Config: one way in
+
+- [ ] **V** Three paths: `SetConfig` (`server.rs:1722-1756`), `edit_config`
+  (`:1586-1602`), startup (`main.rs:1024-1052`), each with its own subset of
+  `iq_rules`, `auth.problem`, `tls::problem`, `keep_ids_from`,
+  `load_channel_files`, `follow_source_labels`, `name_problem`, version
+  check and save-failure policy. **One**: `Config::accept(new, cur, env)`
+  (checks then normalisers, refuse-or-warn per rule) under one
+  `commit_config`. Decision needed: what a failed save does.
+- [ ] **V** "Applies without a restart" is two hand lists: `at_start()` and
+  `undo_restart()` (`config.rs:3440-3501`). One `live_parts(from)`.
+- [ ] **R** Host and origin parsing in seven places with different edge
+  handling (`server.rs:891-944`, `reach.rs:120-247`, `access/app.rs:121-169`,
+  `config.rs:2418-2450`, `tls.rs:302`); scheme answered three ways (request
+  for OAuth issuer, config for passkeys). One `Origin` type.
+- [ ] **R** "A person with Control on the built-in page" restated in six
+  routes (`server.rs:443,546,695,738,801`). Extractors per level.
+
+### Plugins and the SDK
+
+- [ ] **V/R** `About` is hand-built at about ten sites; the "off" test is
+  re-implemented for Status and Totals. `About::of(&HostMessage)`.
+- [ ] **V** The archive counts (`Pending.left`) instead of holding the set of
+  labels that owe a result; takers are counted at plan time and again at
+  dispatch, with `renew` able to change scope between. `owed: BTreeSet`.
+- [ ] **R** Hold `Item.call: Option<String>` means "is the concluded line";
+  give it a kind so only a call touches the archive.
+- [ ] **R** Topics: SDK consts, `PluginTopics` bools filled by hand, browser
+  `Subs` strings; plugin `log` and browser `log` are different things with
+  two `LogLine` types. One `Topic` enum (L).
+- [ ] **R** `Runtime.state` is a `&'static str` ranked by array position
+  though SDK `State` exists; the web matches the strings again.
+- [ ] **R** Start, `renew` and settle each redo part of setup; a renewed
+  plugin keeps stale topic demand. One `Plan::of(cfg, manifest)`.
+- [ ] **R** "Needs setting up" answered by the host (`host.rs:801-820`) and
+  again by the web (`Plugins.tsx:78-118`).
+- [ ] **V** Unit events fork four ways from the engine (SDK `UnitEvent` with
+  a string kind, `LogLine`, the stats registry, MonitorEvents) through three
+  different `MessageType` filters. GPS becomes only a log line
+  (`session.rs:1499-1506`); the SmartNet emergency reaches plugins and not
+  the registry; `UnitAlias` reaches the browser and not plugins. One
+  `UnitEvent { what: UnitWhat }` with Position, Alias and Emergency.
+
+### Engine
+
+- [ ] **R** Two consumers of `TrackerOut`: `Core::apply_pending`
+  (`engine.rs:2346-2494`) and conventional `collect`/`slot_heard`
+  (`conventional.rs:1409-1464,1586-1735`), with small differences (live
+  audio gate, decrypted flag, tone). One `heard(call, rec, out)` in
+  `calls.rs`; each side keeps only its lifecycle.
+- [ ] **R** `VoiceSpec` built twice field by field (`engine.rs:1223`,
+  `conventional.rs:1338`); trunked hard-codes `subaudible: false`.
+- [ ] **R** Conventional saves beside the multi-site path
+  (`engine.rs:2269-2287`), so it never enters `Recent`; `Held::trim` runs
+  twice on the trunked side.
+- [ ] **R** Stream sources: `push_audio` is a third copy of the feed loop and
+  `(Front, pick)` is matched in five places. Methods on `Front`.
+- [ ] **R** Taps: one `Streams::sift` (good), two `OnAir` builders (trunked
+  patches the unit at emission, not when cut) and five frame-note builders.
+
+### Radio drivers
+
+- [ ] **V/R** The loop preamble (stop, `ctl.apply`, closed, silence) is hand
+  copied in eight drivers with eight `SILENT` constants (2, 3 or 10 s);
+  `stream.rs` ignores `ctl`. One `sdr::pump(dev, read_block)`; limits as
+  named classes.
+- [ ] **V/R** Config → gain written four times (start, `live_gain`, tuner
+  `read`/`apply`, each driver's `gain()`). One `Source::gain()`.
+- [ ] **R** Found radios are two messages with per-kind JSON (`Devices` for
+  RTL, `Radios` for the rest); busy only for RTL. One `FoundRadio`.
+- [ ] **R** `Caps` remembered by 5 of 8 drivers under five key formats;
+  serials formatted four ways. `sink.opened(OpenedRadio, Caps)`.
+- [ ] **R** Dropped-sample counting three ways; SoapySDR's `Stamps` is the
+  robust one (`soapy.rs:803-891`). Move it to `sdr.rs`.
+- [ ] **R** The survey's gain sweep is RTL only with its own rule
+  (`trunk-core/src/survey.rs:1473-1536`) beside `GainPlan`. Take candidates
+  from the plan.
+
+### Small repeats
+
+- [ ] **R** A second Golay(23,12) for DCS (`dsp/inband/subaudible.rs:237-300`)
+  beside `p25/fec.rs`. A crate-level `fec` with `max_errors`.
+- [ ] **R** `Position::new(lat, lon) -> Option` as the one believability
+  check (four today).
+- [ ] **R** `fn mhz` five times, learn-by-votes twice (EDACS, LTR), EDACS
+  off `ChannelTable`.
+- [ ] **R** Eight frequency formatters in the web showing 4, 5 or 6
+  decimals; four frequency parsers still off `hzOf` (`Rolloff.tsx:127`,
+  `Identify.tsx:320`, `config.ts:611`, `directoryImport.tsx:80`).
+- [ ] **R** `simd::both` oracle on 3 of about 9 AVX2 kernels.
+- [ ] **R** Products sidecar append bypasses `Folder` and fails silently
+  (`products.rs:164`); `tape_file.rs` writes with its own errors.
+- [ ] **R** Filename rule stricter in the browser than in the recorder, two
+  token lists (`web/src/filenameFormat.ts`, `trunk-app/src/filename.rs`).
+- [ ] **R** `server.rs`: move about 525 lines of auth routes to
+  `access/routes.rs` and file serving out; one `blocking()` helper.
+
+## 3. November 20 tracker
+
+- Largely fixed in passing: "a failed WAV or JSON write drops the call with
+  one warning" (now counted, sent as `callDropped`, raises
+  `FolderUnwritable`; still half-reported, see above).
+- Fixed: `call_takers` and `dispatch` now agree (`may_take`).
+- Still open as written: failed store batch only logged; `clean_voice_pct`;
+  `takes_wav` hard-codes `upload-script`; `TRIGGER_KEYS` omits `peak_db`;
+  `result_at` counts down without a label check.
+- Worse: `Source::label()` identity (26 → 36 sites); `json!` in `session.rs`
+  (45 → 55); stringly SDK fields (+ `end_reason`); by-name keys.
+
+## 4. Leave alone
+
+`Watched<S>`/`WatchedSite`, `ChannelTable`, CRCs on `bits`, `Position` and
+`Alias` types, `GainPlan`/`Walk`, the one squelch decision and the
+`AutoSquelch` learner, `HzRange`/`ScanRange`, tones through wasm,
+`sdr::Radio`/`run_with`, `radio::open`, `Silence`, `net.rs`, `radio_picks`,
+the Airspy/HydraSDR driver, `Event`, the duplicate rule (`Kept::holds`),
+`CallEnd::of`, `CopyTally`, `Crypt`, `Caller`, `Command::needs`,
+`ToClient::audience`, `listen_config`'s `shown!`, `api_v1` access,
+`reach()`, `files`/`Folder`, `store::Shelf`, `may_take`/`may_have`, the
+web's save pipeline, `todo.ts`, `asking.ts`, `setAside.ts`, `counts.ts`,
+and "build a system from facts" (now one path). `migrate.rs` got no new
+shims.
+
+## 5. Suggested order
+
+1. **Fixes that stand alone** (each small): log and tone lines by
+   `SystemId`, failing closed; products out of the archive count; `reach`
+   and paths to Control only; `carries_credential`; `"ltr"` in the survey
+   list; SoapySDR gain readback; tuner keep by index; the Dropped log line
+   says why.
+2. **Call outcome**: the SDK type, `Session::lost`, one count, the web's
+   label table and a place to show it. Breaks the SDK wire.
+3. **Config**: `Config::accept` + `commit_config`, `live_parts`.
+4. **Sources**: `SourceId`, then `SourceKind::info()` generated to TS, then
+   `Source::gain()` and `sdr::pump`.
+5. **Problems list**: thresholds to Rust, store and encoder problems on it,
+   the tuner's verdict, api_v1.
+6. **Plugins**: `SystemRef`/`SiteRef` on messages, `About::of`, `owed` set,
+   `Outcome::Declined`, `UnitWhat`. Then `Topic`.
+7. **Engine and protocols**: `heard()`, `VoiceSpec::for_channel`,
+   conventional through the multi-site save, the system-kind descriptor and
+   `WatchedDetail`.
+
+## Open questions
+
+- A failed config save: keep running the new config (SetConfig today) or
+  revert (`edit_config` today)?
+- Should `sitesOff` apply to calls and their audio? It does not today.
+- Is "lost calls say why" meant to show in the dashboard, or only in Trunk
+  Monitor?
+- Noise verdict on trunked analog: wanted, given no tuning data for it?
+- Site lock for DMR Tier III and LTR-Net: the engine can check it; offer it?

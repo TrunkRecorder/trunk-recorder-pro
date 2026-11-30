@@ -16,7 +16,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
 
 use chrono::{Datelike, Local};
 use trunk_app::config::LogSettings;
-use trunk_app::log::{full_line, Format, Level, Record};
+use trunk_app::log::{full_line, Format, Level, LogSystem, Record};
 
 const ROTATE_BYTES: u64 = 100 * 1024 * 1024;
 
@@ -181,8 +181,8 @@ pub struct Tapped<'a> {
     /// When it was logged, Unix seconds: the time its `line` shows.
     pub time: f64,
     pub level: Level,
-    /// The system it's about (its short name).
-    pub system: Option<&'a str>,
+    /// The system (and site) it's about.
+    pub system: Option<&'a LogSystem>,
     /// The talkgroup of the call it's about.
     pub talkgroup: Option<u32>,
     /// The plugin whose note it is ([`plugin_note`]).
@@ -253,7 +253,7 @@ fn record_from(r: &Record, plugin: Option<&str>) {
     // (No lock held: what it does may log.)
     if let Some((f, text, line)) = tapped {
         TAPPING.with(|t| t.set(true));
-        f(&Tapped { time: now.timestamp_micros() as f64 / 1e6, level: r.level, system: r.system.as_deref(), talkgroup: r.call.as_ref().map(|c| c.talkgroup), plugin, text: &text, line: &line });
+        f(&Tapped { time: now.timestamp_micros() as f64 / 1e6, level: r.level, system: r.system.as_ref(), talkgroup: r.call.as_ref().map(|c| c.talkgroup), plugin, text: &text, line: &line });
         TAPPING.with(|t| t.set(false));
     }
 }
@@ -400,11 +400,11 @@ mod tests {
         let s2 = seen.clone();
         let id = tap(Arc::new(move |t: &Tapped| {
             if t.text.contains("tap-test") {
-                s2.lock().unwrap().push((format!("{} {} {}", t.level.as_str(), t.system.unwrap_or("-"), t.plugin.unwrap_or("-")), t.line.to_string()));
+                s2.lock().unwrap().push((format!("{} {} {}", t.level.as_str(), t.system.map_or("-", |s| &s.label), t.plugin.unwrap_or("-")), t.line.to_string()));
                 record(&Record::text(Level::Warning, None, "tap-test: from inside the tap"));
             }
         }));
-        record(&Record::text(Level::Info, Some("clmrn-I"), "tap-test: a line"));
+        record(&Record::text(Level::Info, Some(LogSystem { label: "clmrn-I".into(), ..Default::default() }), "tap-test: a line"));
         record(&Record::text(Level::Debug, None, "tap-test: below the log's level"));
         plugin_note("mqtt", Level::Info, "tap-test: a plugin's note");
         untap(id);
