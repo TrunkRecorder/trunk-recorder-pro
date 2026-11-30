@@ -994,6 +994,13 @@ pub struct FccLicense {
     pub from: FccFrom,
 }
 
+impl From<FccLicense> for trunk_recorder_plugin::FccLicense {
+    /// What plugins are told of it: who, not where we learned it.
+    fn from(l: FccLicense) -> Self {
+        Self { call_sign: l.call_sign, name: l.name }
+    }
+}
+
 /// A frequency's key in [`FccLicenses`]: Hz on the 6.25 kHz raster.
 pub fn fcc_key(freq_hz: f64) -> String {
     (((freq_hz / 6250.0).round() * 6250.0) as u64).to_string()
@@ -1047,6 +1054,20 @@ choice! {
         Edacs = "edacs",
         /// LTR Standard, LTR-Net or Passport (analog voice; every repeater listed).
         Ltr = "ltr",
+    }
+}
+
+impl From<SystemKind> for trunk_recorder_plugin::SystemKind {
+    /// The kind plugins and call JSON name it (the config's are the trunked ones).
+    fn from(k: SystemKind) -> Self {
+        match k {
+            SystemKind::P25 => Self::P25,
+            SystemKind::Smartnet => Self::Smartnet,
+            SystemKind::Dmr => Self::Dmr,
+            SystemKind::Nxdn => Self::Nxdn,
+            SystemKind::Edacs => Self::Edacs,
+            SystemKind::Ltr => Self::Ltr,
+        }
     }
 }
 
@@ -1334,18 +1355,17 @@ impl Site {
 
     /// The engine's protocol settings for it, as a site of `sys`.
     fn protocol(&self, sys: &System) -> Protocol {
-        if sys.is_dmr() {
-            Protocol::Dmr(self.dmr())
-        } else if sys.is_nxdn() {
-            Protocol::Nxdn(self.nxdn(sys))
-        } else if sys.is_edacs() {
-            Protocol::Edacs(self.edacs())
-        } else if sys.is_ltr() {
-            Protocol::Ltr(self.ltr())
-        } else if let Some(sn) = sys.is_smartnet().then(|| self.smartnet(sys).ok()).flatten() {
-            Protocol::SmartNet(sn)
-        } else {
-            Protocol::P25
+        match sys.kind {
+            SystemKind::P25 => Protocol::P25,
+            SystemKind::Dmr => Protocol::Dmr(self.dmr()),
+            SystemKind::Nxdn => Protocol::Nxdn(self.nxdn(sys)),
+            SystemKind::Edacs => Protocol::Edacs(self.edacs()),
+            SystemKind::Ltr => Protocol::Ltr(self.ltr()),
+            // (A band plan that doesn't work is [`Config::problem`]'s to say; the engine still gets a SmartNet site, on the standard 800 plan.)
+            SystemKind::Smartnet => Protocol::SmartNet(self.smartnet(sys).unwrap_or_else(|_| trunk_core::trunk::SmartnetConfig {
+                bandplan: trunk_core::smartnet::Bandplan::B800 { rebanded: false, splinter: false },
+                analog_default: sys.default_mode == SmartnetMode::Analog,
+            })),
         }
     }
 }
@@ -2572,8 +2592,8 @@ pub struct CallSystem<'a> {
     /// Its number in the config: what's kept of it goes by.
     pub id: SystemId,
     pub short_name: &'a str,
-    /// "p25", "smartnet", "dmr", "nxdn", "edacs", "ltr" or "conventional".
-    pub kind: &'static str,
+    /// Which kind of system it is.
+    pub kind: trunk_recorder_plugin::SystemKind,
     /// Its own recording rules (over the config's).
     pub recording: &'a RecordingOverride,
     /// Its plugin settings, by plugin id.
@@ -3825,8 +3845,8 @@ impl Config {
     /// conventional ones. The one place that number is worked out for a
     /// config — the engine, plugins, status and the interface all go by it.
     pub fn call_systems(&self) -> Vec<CallSystem<'_>> {
-        let trunked = self.active_systems().map(|s| (s.id, &s.short_name, s.kind.name(), &s.recording, &s.plugins, &s.plugin_delays[..]));
-        let conventional = self.active_conventional().map(|c| (c.id, &c.short_name, "conventional", &c.recording, &c.plugins, &c.plugin_delays[..]));
+        let trunked = self.active_systems().map(|s| (s.id, &s.short_name, s.kind.into(), &s.recording, &s.plugins, &s.plugin_delays[..]));
+        let conventional = self.active_conventional().map(|c| (c.id, &c.short_name, trunk_recorder_plugin::SystemKind::Conventional, &c.recording, &c.plugins, &c.plugin_delays[..]));
         trunked
             .chain(conventional)
             .enumerate()
@@ -4108,6 +4128,14 @@ mod tests {
     }
 
     /// The interface's table of system kinds is this one's (`TRP_WRITE=1` writes it).
+    /// The config's trunked kinds are the SDK's, by name, and the SDK's one more: conventional.
+    #[test]
+    fn the_config_kinds_are_the_sdks() {
+        use trunk_recorder_plugin::SystemKind as Sdk;
+        assert_eq!(SystemKind::ALL.iter().map(|k| Sdk::from(*k).name()).collect::<Vec<_>>(), SystemKind::ALL.iter().map(|k| k.name()).collect::<Vec<_>>());
+        assert_eq!(Sdk::ALL.len(), SystemKind::ALL.len() + 1);
+    }
+
     #[test]
     fn the_webs_system_kinds_are_these() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/systemKinds.gen.ts");
@@ -4559,6 +4587,22 @@ mod tests {
         assert!(matches!(ec.systems[0].sites[0].protocol, trunk_core::trunk::Protocol::Ltr(_)));
         c.systems[0].sites[0].lcn_table_hz.insert("4".into(), 856_000_000.0);
         assert!(c.problem().unwrap().contains("LTR frequencies outside"), "{:?}", c.problem());
+    }
+
+    /// A site's engine protocol is its system's kind, each its own: a SmartNet site whose band
+    /// plan doesn't work (which `problem` says) is still a SmartNet site, never a P25 one.
+    #[test]
+    fn a_sites_protocol_is_its_kinds() {
+        use trunk_core::trunk::Protocol;
+        let c = Config::from_json(
+            r#"{ "systems": [{ "shortName": "a", "type": "p25", "sites": [{ "controlChannelsHz": [851012500] }] },
+                             { "shortName": "b", "type": "smartnet", "sites": [{ "controlChannelsHz": [851512500], "bandplan": "nonsense" }] }] }"#,
+        )
+        .unwrap();
+        assert!(c.problem().is_some_and(|p| p.contains("band plan")), "{:?}", c.problem());
+        let ec = c.engine_config(0.0, &Default::default());
+        assert!(matches!(ec.systems[0].sites[0].protocol, Protocol::P25));
+        assert!(matches!(ec.systems[1].sites[0].protocol, Protocol::SmartNet(_)));
     }
 
     /// Advice for a config: a centre typed in that misses the site's voice

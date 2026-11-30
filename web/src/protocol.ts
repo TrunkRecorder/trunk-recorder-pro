@@ -415,7 +415,7 @@ export interface PluginSetup {
   shareDecrypted?: boolean;
   /** The systems (by `id`) it's turned off for: nothing about them is sent to it (of `totals`, their sites' and channels' figures; the radios' still are). */
   systemsOff?: number[];
-  /** The sites (by `id`) it's turned off for: their unit events and status aren't sent, nor a recorded call only they heard. */
+  /** The sites (by `id`) it's turned off for: their unit events, status and log lines aren't sent (calls are their system's). */
   sitesOff?: number[];
 }
 
@@ -498,9 +498,13 @@ export interface Origin {
 /** Where a list sent came from (`setTalkgroups`, `setUnitNames`): the recorder gives it the time. */
 export type OriginFrom = Omit<Origin, "at">;
 
+/** How serious a log line is, least first: the SDK's `Level`. */
+export const LOG_LEVELS = ["trace", "debug", "info", "warning", "error", "fatal"] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
 /** The log (desktop app), with Trunk Recorder's options (crates/trunk-app/src/config.rs LogSettings). */
 export interface LogSettings {
-  level: "trace" | "debug" | "info" | "warning" | "error" | "fatal";
+  level: LogLevel;
   console: boolean;
   file: boolean;
   /** "" = logs/ beside the config. */
@@ -1133,7 +1137,7 @@ export interface CallView {
   /** Conventional FM: the CTCSS tone ("151.4 Hz") or DCS code ("D023N") heard. */
   tone?: string | null;
   state: "recording" | "monitoring";
-  reason: "ignored" | "unknown_tg" | "encrypted" | "no_source" | "no_recorder" | null;
+  reason: NotRecordedWhy | null;
   encrypted: boolean;
   /** Its encrypted voice is being decrypted (the system has the key). */
   decrypted: boolean;
@@ -1151,7 +1155,7 @@ export interface LogLine {
   timeS: number;
   /** The recorder's own lines (not the decoder's): when, Unix seconds, and how serious ("info", "warning", "error"…). Warnings and errors go to every connection, the rest to those watching `log`. */
   time?: number;
-  level?: string;
+  level?: LogLevel;
   kind: string;
   text: string;
   /** The system's short name, for its messages, and the site's name. */
@@ -1194,21 +1198,44 @@ export interface VoiceChunk {
   frames: VoiceFrame[];
 }
 
-/** Something a radio did on the control channel: the `unit` plugin topic's event, as it is (topic `unit`). */
+/** What a radio did: the SDK's `UnitWhat` keys, in the order the recorder lists them (`kind`). */
+export const UNIT_KINDS = [
+  "registration",
+  "deregistration",
+  "affiliation",
+  "acknowledge",
+  "location",
+  "data_grant",
+  "answer_request",
+  "private_call",
+  "call_alert",
+  "emergency_alarm",
+  "position",
+  "alias",
+  "other",
+] as const;
+export type UnitKind = (typeof UNIT_KINDS)[number];
+
+/** Something a radio did, on the control channel or a call: the `unit` plugin topic's event, as it is (topic `unit`). */
 export interface UnitEvent {
   /** Its system's number this run. */
   system: number;
   /** Its system's id: the same across renames and runs. */
   system_id: number;
   short_name: string;
-  /** The site whose control channel told it (its name), and its id. */
+  /** The site whose control channel told it (its name), and its id. None of a position or an alias. */
   site?: string;
   site_id?: number;
-  kind: "registration" | "deregistration" | "affiliation" | "acknowledge" | "location" | "data_grant" | "answer_request" | "call_alert" | "emergency_alarm";
+  kind: UnitKind;
+  /** A position's coordinates (`kind: "position"`), decimal degrees. */
+  lat?: number;
+  lon?: number;
+  /** An alias (`kind: "alias"`): what the radio is called. */
+  text?: string;
   /** Radio ID, and its name (the units file, its talker alias). */
   unit: number;
   tag?: string;
-  /** The talkgroup involved (affiliation, location, answer request, call alert, emergency alarm), and its name. */
+  /** The talkgroup involved (affiliation, location, call alert, emergency alarm, a position or alias heard on a call), or the radio called (an answer request, a private call), and the talkgroup's name. */
   talkgroup: number | null;
   alpha_tag?: string;
   /** The message said it is an emergency (an emergency alarm, a data grant's options). */
@@ -1224,7 +1251,7 @@ export interface CallRecord {
   /** The same on every copy of one transmission saved from a system's sites: `<shortName>-<talkgroup>-<radio>-<start ms>`. */
   transmission_id?: string;
   /** Why it ended (absent: not said). */
-  end_reason?: "terminator" | "squelch" | "next_transmission" | "timeout" | "too_long" | "reassigned" | "stopped";
+  end_reason?: CallEndWhy;
   short_name?: string;
   /** The site its copy was kept from (a system of one site: its short name). */
   site?: string;
@@ -1317,8 +1344,14 @@ export interface CallRecord {
   signals?: string[];
 }
 
-/** Why a recorded call wasn't kept (`notSaved/why/<key>`). */
+/** Why a call wasn't recorded (`calls/why/<key>`, a call's `reason`): the recorder's `NotRecorded`, labels from `callFates()`. */
+export type NotRecordedWhy = "ignored" | "unknownTg" | "encrypted" | "noSource" | "noRecorder" | "noFrequency";
+
+/** Why a recorded call wasn't kept (`notSaved/why/<key>`): the recorder's `NotSaved`. */
 export type NotSavedWhy = "silent" | "short" | "encrypted" | "writeFailed" | "noData" | "noise";
+
+/** How a call ended (`end_reason`): the recorder's `CallEnd`. */
+export type CallEndWhy = "terminator" | "squelch" | "nextTransmission" | "timeout" | "tooLong" | "reassigned" | "stopped";
 
 /**
  * A call lost (`callDropped`, `history.dropped`): recorded and then not kept
@@ -1343,8 +1376,9 @@ export interface DroppedCall {
   startTime: number;
   /** Seconds from its grant until it was lost. */
   lengthS: number;
+  /** Where it was lost: the recorder's `CallLoss`, a `notSaved` call with a {@link NotSavedWhy}, a `notRecorded` one with a {@link NotRecordedWhy}. */
   stage: "notSaved" | "notRecorded";
-  why: NotSavedWhy | "noSource" | "noRecorder";
+  why: NotSavedWhy | NotRecordedWhy;
   /** The recorder's own words (a write's error). */
   detail?: string;
   /** dBFS while recorded (`notSaved`). */
@@ -1353,6 +1387,13 @@ export interface DroppedCall {
   /** Voice frames decoded, and how many were bad (`notSaved`, but not `writeFailed` or `noData`). */
   voiceFrames?: number;
   badFrames?: number;
+}
+
+/** What a call's fates are called, from the recorder (`callFates()` in rules.ts): its SDK's `fates()`. */
+export interface CallFates {
+  notRecorded: { key: NotRecordedWhy; label: string }[];
+  notSaved: { key: NotSavedWhy; label: string }[];
+  callEnd: { key: CallEndWhy; label: string }[];
 }
 
 /** A recorded call: `path` (no extension) under the capture folder. */
@@ -1769,17 +1810,29 @@ export interface PluginMetrics {
   extra?: Record<string, unknown>;
 }
 
+/** How a plugin is doing, worst last: the SDK's `State` (a plugin says ok, warning or error; the recorder says off and starting). */
+export const PLUGIN_STATES = ["off", "starting", "ok", "warning", "error"] as const;
+export type PluginState = (typeof PLUGIN_STATES)[number];
+
+/** What became of a call at a plugin: the SDK's `Outcome`. */
+export type PluginOutcome = "ok" | "skipped" | "declined" | "failed";
+
 /** How a plugin is doing while recording. */
 export interface PluginRuntime {
-  state: "off" | "starting" | "ok" | "warning" | "error";
+  state: PluginState;
   message: string;
   ok: number;
+  /** Not for it (a system it isn't set up for, a filtered talkgroup). */
   skipped: number;
+  /** The service answered and turned it away, as it means to (it has the call already). */
+  declined: number;
   failed: number;
   lastFailure: string;
-  /** Why calls were skipped or failed (what the plugin said of each), most first. */
-  reasons?: { outcome: "skipped" | "failed"; reason: string; calls: number }[];
-  log: { time: number; level: "error" | "warn" | "info"; text: string }[];
+  /** Why calls were skipped, declined or failed (what the plugin said of each; never "ok"), most first. */
+  reasons?: { outcome: PluginOutcome; reason: string | null; rest?: boolean; calls: number }[];
+  /** The keys of its required settings left empty, for the recorder or some system it's on for: the recorder judges it, recording or not. It isn't started until they're filled in. */
+  needs: string[];
+  log: { time: number; level: LogLevel; text: string }[];
   metrics?: PluginMetrics | null;
   /** Unix seconds of its last result, success, failure. */
   lastResult?: number | null;
@@ -1791,10 +1844,10 @@ export interface PluginRuntime {
   uptimeS?: number | null;
   /** Finished calls waiting out a delay for it. */
   held?: number;
-  /** Results per minute, the last hour: [minute start (Unix s), [ok, skipped, failed]]. */
-  minutes?: [number, [number, number, number]][];
+  /** Results per minute, the last hour: [minute start (Unix s), [ok, skipped, declined, failed]]. */
+  minutes?: [number, [number, number, number, number]][];
   /** What it says stays true until it says otherwise (settings to fix), beside `message`; `state` is the worst of these and its status. */
-  notices?: { state: "ok" | "warning" | "error"; message: string }[];
+  notices?: { state: PluginState; message: string }[];
 }
 
 export type PluginValues = Record<string, unknown>;
@@ -1952,13 +2005,13 @@ export interface DirListing {
 //   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,syncLossSym,phaseErr}
 //   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency>
 //                      voice/<imbe|ambe>/{frames,bad,errors}   (each copy of a call, where it was heard)
-//                      notSaved/why/<silent|short|encrypted|noise>  (writeFailed, noData: by system alone)
+//                      notSaved, notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>  (a system's: the sum of its sites' and channels')
 //   <channel>/{open,signal,closed,noise,snr}
 //     <site> = sys/<shortName>, or sys/<shortName>/site/<site> (several sites); <channel> = sys/<shortName>/ch/<Hz>
 //   all/{calls,airMs,audioBytes}  day/{calls,airS,audioBytes}  eng/{load,recording,channels,recorders}
 //   plat/{cpu,proCpu,proCores,proMem,mem,memAvail,swap,memPsi,memLevel,load1,temp,throttledUs,piThrottled}
 //   plat/disk/<recordings|data>/{free,freePct}  net/{rx,tx,errors,up,rtt,dns}
-//   plg/<id>/{state,ok,skipped,failed,dropped,restarts,held,queued,latency,bytes}
+//   plg/<id>/{state,ok,skipped,declined,failed,dropped,restarts,held,queued,latency,bytes}
 // Running totals arrive as rates per second; everything else as it is.
 
 /** What a dashboard watches: `spectrum:<source>`, `log` (every system's log lines) or `log:<shortName>` (one system's), `rf:<source>`, `decode:<shortName>`, `platform`, `unit`. */
@@ -2061,7 +2114,7 @@ export interface MonitorEventBody {
   /** sourceQuiet: its peaks over the last minute, averaged, dBFS (gain may be low: no call on it for a day). */
   peakDb?: number;
   plugin?: string;
-  state?: string;
+  state?: PluginState;
   message?: string;
   target?: string;
   downS?: number;
@@ -2092,7 +2145,8 @@ export interface MonitorEventBody {
 export interface FolderRow {
   /** "recordings", "spool" (while it's on). */
   name: string;
-  path: string;
+  /** Where: not sent to listen-only connections, nor `detail` and `fix`, which name it. */
+  path?: string;
   /** null: not checked yet. */
   ok: boolean | null;
   /** While it fails: why in a few words, what the system said, what to do, since (Unix s), and files not written since. */
@@ -2142,9 +2196,9 @@ export interface PlatformInfo {
   memTotal: number;
   uptimeS: number;
   /** "recordings", "data", and "spool" (the RAM spool, with its `kind`, calls `overflowed` to the disk, times it was `removed` while running, and `missing`: gone and not made again). */
-  disks: { name: string; path: string; mount: string; totalBytes: number; freeBytes: number; kind?: string; overflowed?: number; removed?: number; missing?: boolean }[];
+  disks: { name: string; /** (Not sent to listen-only connections: where on the computer.) */ path?: string; mount?: string; totalBytes: number; freeBytes: number; kind?: string; overflowed?: number; removed?: number; missing?: boolean }[];
   folders?: FolderRow[];
-  /** macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS). */
+  /** macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS; not sent to listen-only connections). */
   spotlight?: { path: string; state: "indexed" | "excluded" | "unknown"; why: string } | null;
   /** A newer release on GitHub than the one running (checked once a day); null when up to date, not checked yet, or `monitor.checkUpdates` is off. */
   update?: { version: string; url: string } | null;
@@ -2154,8 +2208,6 @@ export interface PlatformInfo {
   perCore: number[] | null;
   interfaces: { name: string; rx: number; tx: number; state: string }[] | null;
   unavailable: { field: string; why: string }[];
-  /** Where the built-in interface can be reached (desktop app). */
-  reach?: Reach;
   /** The store (desktop app): each table's and index's size, measured every 15 minutes; absent until measured, or with the store off. */
   store?: {
     backend: "sqlite" | "postgres";
@@ -2725,7 +2777,8 @@ export type FromRecorder =
   | ({ type: "dir" } & DirListing)
   /** A Trunk Recorder config.json and the talkgroup / channel files it names, by the name it gives (answers readTrConfig). */
   | { type: "trConfig"; path: string; text?: string; files?: Record<string, string>; error: string | null }
-  | { type: "error"; message: string }
+  /** `save`: something this browser changed couldn't be saved (the config, a talkgroup edit). */
+  | { type: "error"; message: string; save?: boolean }
   | { type: "notice"; message: string }
   | ({ type: "plugins" } & PluginsList)
   | { type: "pluginRuntime"; id: string; runtime: PluginRuntime }
@@ -2741,6 +2794,8 @@ export type FromRecorder =
   | { type: "stats"; t: number; values: Record<string, number> }
   /** Every 2 s (desktop app): the computer's and the plugins' series, and the computer's own figures. */
   | { type: "host"; t: number; values: Record<string, number>; platform: PlatformInfo }
+  /** Every 2 s (desktop app), to control access only: where the built-in interface can be reached. */
+  | ({ type: "reach" } & Reach)
   /** Topic rf:<source>, every second: the noise floor across the band (64 slices, dBFS per bin) and the channels on it. */
   | { type: "rfDetail"; source: number; profile: number[]; channels: ChannelSnapshot[] }
   /** Topic decode:<shortName>, every second: a system's decoding, for those watching its `decode:<short name>` topic: its channels, each running site's detail, the patches standing now (each once, however many sites hear it). */

@@ -624,7 +624,7 @@ pub enum ConvOut {
 struct Channel;
 
 impl super::calls::RecorderHost for Channel {
-    fn record(&mut self, _call: &Call) -> Result<(), super::calls::Reason> {
+    fn record(&mut self, _call: &Call) -> Result<(), super::calls::NotRecorded> {
         Ok(())
     }
     fn release(&mut self, _call: &Call) {}
@@ -773,7 +773,7 @@ impl Open {
                 call_id: call.map(|c| c.id),
                 talkgroup: call.map(|c| c.talkgroup).or_else(|| voice.air(slot & 1).talkgroup),
                 unit: call.and_then(|c| c.talker()).map(|s| s.src).filter(|&u| u != 0),
-                voice_mode: voice.resolved().map_or("", VoiceKind::name),
+                voice_mode: voice.resolved().and_then(VoiceKind::mode),
             }
         };
         let mut chunks = Vec::new();
@@ -1575,7 +1575,7 @@ impl Conventional {
         if o.live[slot].as_ref().is_some_and(|l| !l.rec.audio.is_empty()) {
             let l = o.live[slot].take().unwrap();
             o.held_until_s = now_s + rules.calls.call_timeout_s;
-            let why = CallEnd::ended(l.call.voice);
+            let why = CarriesOn::Terminated.end(l.call.voice);
             let speech = Self::end(l, why, ch.on(num as usize), ch.tune_ref, out);
             Open::judged(&mut ch.open.as_mut().unwrap().judged, speech);
         }
@@ -1634,7 +1634,7 @@ impl Conventional {
             if new_tg || new_row || carry_on.is_some() {
                 let l = o.live[slot].take().unwrap();
                 let why = match &carry_on {
-                    Some((_, how)) if !(new_tg || new_row) => CallEnd::of(*how, l.call.voice),
+                    Some((_, how)) if !(new_tg || new_row) => how.end(l.call.voice),
                     _ => CallEnd::Reassigned,
                 };
                 let next = carry_on.filter(|_| !(new_tg || new_row)).map(|(talking, how)| {

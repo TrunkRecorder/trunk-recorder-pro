@@ -99,6 +99,8 @@ impl Slot {
 struct Plan {
     /// The radio's place in the run.
     k: usize,
+    /// Its place in the config (Setup's), where the gain is saved.
+    source: usize,
     plan: GainPlan,
     /// The radio as the run has it (what each candidate changes the gain of).
     base: Source,
@@ -187,7 +189,7 @@ pub fn start(ctx: &Arc<Ctx>, req: TuneRequest) -> Result<Option<ToClient>, Strin
         }
         *active = Some(Active { label: base.label(), ticks, stop: stop.clone() });
     }
-    let p = Plan { k, plan, label: base.label(), base, start, as_it_is, watches, names, scored, protected, req };
+    let p = Plan { k, source: i, plan, label: base.label(), base, start, as_it_is, watches, names, scored, protected, req };
     let ctx2 = ctx.clone();
     std::thread::Builder::new().name("tune".into()).spawn(move || run(&ctx2, p, tried, report, &rx, &stop)).map_err(|e| e.to_string())?;
     Ok(None)
@@ -243,7 +245,7 @@ fn run(ctx: &Ctx, p: Plan, tried: Option<Point>, mut report: TuneReport, rx: &mp
             report.best = better.then(|| p.plan.setting(&found.best));
             report.phase = TunePhase::Done;
             if better && p.req.apply {
-                match keep(ctx, p.k, &p.label, &p.plan, &found.best) {
+                match keep(ctx, p.k, p.source, &p.label, &p.plan, &found.best) {
                     Ok(()) => report.applied = true,
                     Err(e) => report.error = Some(e),
                 }
@@ -280,14 +282,15 @@ fn put_back(ctx: &Ctx, p: &Plan, report: &mut TuneReport) {
     }
 }
 
-/// Keep `best` on run source `k` (labelled `label`): the run has it, and the config is saved with it.
-fn keep(ctx: &Ctx, k: usize, label: &str, plan: &GainPlan, best: &Point) -> Result<(), String> {
+/// Keep `best` on run source `k` (labelled `label`): the run has it, and the config is saved with
+/// it, on source `source` there (none if a Setup edit since has put another radio in its place).
+fn keep(ctx: &Ctx, k: usize, source: usize, label: &str, plan: &GainPlan, best: &Point) -> Result<(), String> {
     if let Some(r) = ctx.run.lock().unwrap().as_mut().and_then(|r| r.sources.get_mut(k)) {
         *r = plan.apply(r, best);
     }
     let mut found = false;
     crate::server::edit_config(ctx, |c| {
-        if let Some(s) = c.sources.iter_mut().find(|s| s.label() == label) {
+        if let Some(s) = c.sources.get_mut(source).filter(|s| s.label() == label) {
             *s = plan.apply(s, best);
             found = true;
         }
@@ -739,7 +742,7 @@ mod tests {
         *ctx.run.lock().unwrap() = Some(run);
         let plan = GainPlan::of(&rtl, None).unwrap();
         let best = plan.point_of(&plan.point(&rtl), &trunk_app::gain::Setting::parse("gain=33.8").unwrap()).unwrap();
-        keep(&ctx, 0, &rtl.label(), &plan, &best).unwrap();
+        keep(&ctx, 0, 0, &rtl.label(), &plan, &best).unwrap();
         let gain = |s: &Source| match s.kind {
             crate::config::SourceKind::Rtlsdr { gain_db, agc, .. } => (gain_db, agc),
             _ => panic!(),
@@ -749,6 +752,27 @@ mod tests {
         assert_eq!((gain(&saved), saved.name.as_str()), ((33.8, false), "Roof"), "the gain changed, nothing else");
         let file = std::fs::read_to_string(dir.join("config.json")).unwrap();
         assert!(file.contains("33.8"), "{file}");
+    }
+
+    /// Two sources with one label: the gain is saved to the one that was tuned, not the first.
+    #[test]
+    fn the_gain_is_saved_to_the_source_tuned() {
+        let dir = crate::db::TestDir::new("tune-keep-twin");
+        let ctx = crate::runtime::test_ctx(&dir);
+        let rtl: Source = serde_json::from_value(serde_json::json!({ "type": "rtlsdr", "serial": "200", "gainDb": 28, "agc": false, "centerHz": 858.3e6, "rateHz": 2.4e6 })).unwrap();
+        let sources = vec![rtl.clone(), Source { name: "Other".into(), ..rtl.clone() }];
+        ctx.config.lock().unwrap().sources = sources.clone();
+        *ctx.run.lock().unwrap() = Some(ctx.config.lock().unwrap().clone());
+        let plan = GainPlan::of(&rtl, None).unwrap();
+        let best = plan.point_of(&plan.point(&rtl), &trunk_app::gain::Setting::parse("gain=33.8").unwrap()).unwrap();
+        keep(&ctx, 1, 1, &sources[1].label(), &plan, &best).unwrap();
+        let gain = |s: &Source| match s.kind {
+            crate::config::SourceKind::Rtlsdr { gain_db, .. } => gain_db,
+            _ => panic!(),
+        };
+        let saved = ctx.config.lock().unwrap().sources.clone();
+        assert_eq!((gain(&saved[0]), gain(&saved[1])), (28.0, 33.8), "the second, not the first of its label");
+        assert!(keep(&ctx, 1, 5, &sources[1].label(), &plan, &best).is_err(), "no such source in the config");
     }
 
     #[test]

@@ -44,9 +44,9 @@ pub struct CallFacts {
     pub source: i64,
 }
 
-impl CallFacts {
-    /// A saved call's, from its record.
-    pub fn of_record(r: &CallRecord) -> CallFacts {
+/// What a call's record says of it (a call that wasn't kept says the rest: [`CallFacts::not_saved`]).
+impl From<&CallRecord> for CallFacts {
+    fn from(r: &CallRecord) -> CallFacts {
         CallFacts {
             system: r.short_name.clone(),
             site: r.site.clone(),
@@ -73,6 +73,13 @@ impl CallFacts {
             source: r.source_num,
             ..Default::default()
         }
+    }
+}
+
+impl CallFacts {
+    /// The names of its fields, as a condition names them (and a capture keeps them).
+    pub fn keys() -> Vec<String> {
+        serde_json::to_value(CallFacts::default()).ok().and_then(|v| v.as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default()
     }
 
     /// As a condition sees it: `call`.

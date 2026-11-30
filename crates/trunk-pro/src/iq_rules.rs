@@ -263,20 +263,21 @@ impl RuleSet {
 
 /// A call's facts, as conditions see them: nothing from it is stored unless a rule keeps a capture.
 pub fn call_facts(r: &CallRecord) -> Value {
-    CallFacts::of_record(r).facts()
+    CallFacts::from(r).facts()
 }
 
 /// A recent event (a `monitorEvent`, [`trunk_app::stats::MonitorEvent::to_json`]) as a fact, if a
-/// rule could be on it. `labels`: the sources' series names, as events name them.
+/// rule could be on it. `labels`: the sources' series names, as events name them (a source's event
+/// of one not among them is no source's: no rule is on it).
 fn monitor_fact(e: &Value, labels: &[String]) -> Option<Fact> {
-    let source = |e: &Value| json!({ "index": e["source"].as_str().and_then(|s| labels.iter().position(|l| l == s)).unwrap_or(0), "pct": e["pct"], "per_s": e["perS"], "peak_db": e["peakDb"] });
+    let source = |e: &Value| e["source"].as_str().and_then(|s| labels.iter().position(|l| l == s)).map(|index| json!({ "index": index, "pct": e["pct"], "per_s": e["perS"], "peak_db": e["peakDb"] }));
     let control = |e: &Value| json!({ "system": e["system"], "site": e["site"].as_str().unwrap_or(""), "freq_hz": e["freqHz"] });
     Some(match e["kind"].as_str()? {
         "controlLost" => Fact { on: "control.lost", facts: json!({ "control": control(e) }) },
         "controlRegained" => Fact { on: "control.regained", facts: json!({ "control": control(e) }) },
-        "sourceClipping" => Fact { on: "source.clipping", facts: json!({ "source": source(e) }) },
-        "sourceDrops" => Fact { on: "source.drops", facts: json!({ "source": source(e) }) },
-        "sourceQuiet" => Fact { on: "source.quiet", facts: json!({ "source": source(e) }) },
+        "sourceClipping" => Fact { on: "source.clipping", facts: json!({ "source": source(e)? }) },
+        "sourceDrops" => Fact { on: "source.drops", facts: json!({ "source": source(e)? }) },
+        "sourceQuiet" => Fact { on: "source.quiet", facts: json!({ "source": source(e)? }) },
         _ => return None,
     })
 }
@@ -678,6 +679,7 @@ mod tests {
         let f = monitor_fact(&MonitorEvent::SourceQuiet { source: "RTL-SDR SN 91".into(), title: "Source 1".into(), peak_db: -32.0 }.to_json(1.0), &labels).unwrap();
         assert_eq!((f.on, &f.facts["source"]["index"], &f.facts["source"]["peak_db"]), ("source.quiet", &json!(1), &json!(-32.0)));
         assert!(sample(f.on).is_some(), "a rule can be on it");
+        assert!(monitor_fact(&MonitorEvent::SourceClipping { source: "RTL-SDR SN 7".into(), title: "Source 3".into(), pct: 2.5 }.to_json(1.0), &labels).is_none(), "a source that isn't one of these is not source 0");
         assert!(monitor_fact(&MonitorEvent::TgFirstSeen { system: "x".into(), talkgroup: 1, alpha_tag: String::new() }.to_json(1.0), &[]).is_none());
     }
 }

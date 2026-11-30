@@ -42,7 +42,7 @@ export function countTotals(s: AppState): Record<string, number> {
   for (const p of s.plugins?.plugins ?? []) {
     const r = p.runtime;
     for (const c of PLUGIN_COUNTS) t[K.plg(p.id, c)] = r[c] ?? 0;
-    for (const x of r.reasons ?? []) t[K.plg(p.id, `why/${x.outcome}/${x.reason}`)] = x.calls;
+    for (const x of r.reasons ?? []) t[K.plg(p.id, `why/${x.outcome}/${reasonText(x)}`)] = x.calls;
   }
   const spool = s.host?.platform.disks.find((d) => d.name === "spool");
   if (spool) {
@@ -77,11 +77,14 @@ export function callsCounted(s: AppState, sys?: SystemStatus): number {
   return s.status ? since(s, K.calls, s.status.callsConcluded) : 0;
 }
 
+/** What a reason is called: what the plugin said, or that it said none, or the rest of them. */
+export const reasonText = (x: { reason: string | null; rest?: boolean }) => x.reason ?? (x.rest ? "other reasons" : "no reason given");
+
 /** A plugin with its results (sent, skipped, failed, why, restarts, fell behind) since the reset. */
 export function pluginCounted(s: AppState, p: PluginInfo): PluginInfo {
   if (!s.countsReset) return p;
   const r = p.runtime;
-  const runtime: PluginRuntime = { ...r, reasons: r.reasons?.map((x) => ({ ...x, calls: since(s, K.plg(p.id, `why/${x.outcome}/${x.reason}`), x.calls) })).filter((x) => x.calls > 0) };
+  const runtime: PluginRuntime = { ...r, reasons: r.reasons?.map((x) => ({ ...x, calls: since(s, K.plg(p.id, `why/${x.outcome}/${reasonText(x)}`), x.calls) })).filter((x) => x.calls > 0) };
   for (const c of PLUGIN_COUNTS) runtime[c] = since(s, K.plg(p.id, c), r[c] ?? 0);
   return { ...p, runtime };
 }

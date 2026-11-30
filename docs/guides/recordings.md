@@ -95,7 +95,7 @@ It is written on a single line.
 |---|---|
 | `call_num` | The call's number |
 | `transmission_id` | The same on every copy of one transmission saved from a system's sites: `<shortName>-<talkgroup>-<radio>-<start ms>` (the first radio heard talking on the best copy, with half a second of its audio, `0` for none; the first copy's start). With conversations on, the call's first transmission names it |
-| `end_reason` | Why it ended: `terminator` (its voice channel's, with conversations off: P25, DMR, NXDN), `squelch` (analog, with conversations off: its squelch shut for half a second), `next_transmission` (the next one's audio on its channel), `timeout` (nothing heard of it for the call timeout), `too_long` (it carries on in the next call), `reassigned` (its channel given to another talkgroup, or a conventional channel's to another row), `stopped` (recording stopped). The log's **Concluding Recorded Call** line ends with it too |
+| `end_reason` | Why it ended: `terminator` (its voice channel's, with conversations off: P25, DMR, NXDN), `squelch` (analog, with conversations off: its squelch shut for half a second), `nextTransmission` (the next one's audio on its channel), `timeout` (nothing heard of it for the call timeout), `tooLong` (it carries on in the next call), `reassigned` (its channel given to another talkgroup, or a conventional channel's to another row), `stopped` (recording stopped). The log's **Concluding Recorded Call** line ends with it too |
 | `freq` | Frequency, Hz |
 | `freq_error` | How far off the channel the voice was, Hz (0 when not measured). Conventional P25, DMR and NXDN calls have it too; conventional analog receivers don't measure one |
 | `signal`, `noise` | The channel's power during the call and the noise floor under it, dBFS, one decimal; `null` if not measured |
@@ -248,7 +248,8 @@ What "the plugins are done" means:
 
 - **Every plugin that takes finished calls answers on each call**: done (it uploaded, streamed or
   handled it), skipped (it deliberately didn't, for example a system it has no settings for, an
-  encrypted call or a filtered talkgroup) or failed (it gave up). **Done and skipped count the
+  encrypted call or a filtered talkgroup), declined (the service turned it away, as it means to:
+  it has the call already) or failed (it gave up). **Done, skipped and declined count the
   same**: the plugin is finished with the call. Only a failure matters, and only with **Keep when a
   plugin fails** on.
 - **Nothing is deleted until every one of them has answered.**

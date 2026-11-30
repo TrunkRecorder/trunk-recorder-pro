@@ -50,6 +50,12 @@ fn is_zero(v: &u32) -> bool {
     *v == 0
 }
 
+/// A stored `end_reason` this version has no name for is none, so the rest of the row's detail
+/// is still read.
+fn end_known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<trunk_recorder_plugin::CallEnd>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.and_then(|k| trunk_recorder_plugin::CallEnd::from_key(&k)))
+}
+
 /// The record's lists nothing queries: `calls.detail`.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -70,8 +76,8 @@ struct Detail {
     sites: Vec<SiteRef>,
     #[serde(skip_serializing_if = "is_zero")]
     site_id: u32,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    end_reason: String,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "end_known")]
+    end_reason: Option<trunk_recorder_plugin::CallEnd>,
     /// Fields of the record this version doesn't know.
     #[serde(skip_serializing_if = "Map::is_empty")]
     extra: Map<String, Value>,
@@ -97,7 +103,7 @@ pub fn call_values(row: &CallRow) -> Vec<V> {
         patched_talkgroups: r.patched_talkgroups.clone(),
         sites: r.sites.clone(),
         site_id: r.site_id,
-        end_reason: r.end_reason.clone(),
+        end_reason: r.end_reason,
         extra: r.extra.clone(),
     };
     vec![
@@ -275,6 +281,14 @@ pub fn stored_call(r: &Row, at: usize, short_name: String, src_list: Vec<SrcEntr
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_detail_with_an_end_it_doesnt_know_keeps_the_rest() {
+        let d: Detail = serde_json::from_str(r#"{ "signals": ["a"], "end_reason": "next_transmission" }"#).unwrap();
+        assert_eq!((d.signals, d.end_reason), (vec!["a".to_string()], None));
+        let d: Detail = serde_json::from_str(r#"{ "end_reason": "terminator" }"#).unwrap();
+        assert_eq!(d.end_reason, Some(trunk_recorder_plugin::CallEnd::Terminator));
+    }
 
     pub(crate) fn record(tg: u32, start_ms: i64) -> CallRecord {
         CallRecord {

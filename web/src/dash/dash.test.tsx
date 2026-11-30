@@ -8,7 +8,7 @@ import { defaultConfig, newConventional, newSystem } from "../config.ts";
 import { setView, snapshot, transport } from "../controller.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
-import type { AdjacentSite, CallView, Channel, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow } from "../protocol.ts";
+import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { DmrSites, LtrSites } from "./Systems.tsx";
 import { EventFeed, eventText, Overview } from "./Overview.tsx";
@@ -243,6 +243,25 @@ test("Radio: a system's page has its calls on the air now, saying the site and t
   assert.match(page, /Active calls Listen live .*100 Fire · south also on dcfd/);
   assert.doesNotMatch(page, /Elsewhere/, "another system's call isn't here");
   assert.match(page, /Control channel log/);
+});
+
+test("Radio: a system's page names why a call on the air isn't recorded, and lists its lost calls, by the recorder's own words", () => {
+  twoSites([
+    { id: 9, system: 0, systemName: "dcfd", site: "dcfd", alsoOn: [], talkgroup: 100, alphaTag: "Fire", freqHz: 851_600_000, slot: null, state: "monitoring", reason: "noSource", sources: [], startS: 1 },
+  ]);
+  const lost = (callNum: number, system: string, rest: object) => ({ callNum, system, talkgroup: 100, alphaTag: "Fire", freqHz: 851_600_000, startTime: Date.now() / 1000 - 90, lengthS: 12, ...rest }) as DroppedCall;
+  // On connecting (the greeting's history), then as it happens.
+  transport.onMessage({ type: "history", entries: [], dropped: [lost(5, "dcfd", { stage: "notRecorded", why: "noRecorder" }), lost(4, "other", { stage: "notSaved", why: "silent" })] });
+  transport.onMessage({ type: "callDropped", ...lost(6, "dcfd", { stage: "notSaved", why: "writeFailed", detail: "Disk full" }) });
+  setView("radio", "dcfd");
+  const html = renderToString(<RadioPage />);
+  const page = text(html);
+  assert.match(page, /out of band/, "the call on the air: why, as the recorder names it");
+  assert.match(page, /Lost calls 2 Talkgroup Why Length Lost Fire Write failed 12 s 1 m ago Fire No recorder 12 s 1 m ago/, "newest first, a system's own");
+  assert.match(html, /title="Disk full"/, "what the recorder said of the write");
+  assert.doesNotMatch(page, /Silent/, "another system's isn't here");
+  setView("radio", "other");
+  assert.match(text(renderToString(<RadioPage />)), /Lost calls 1 .* Silent/);
 });
 
 test("Radio: an MDC1200 radio's ID is shown in hex, as radios are programmed (#167); the same number elsewhere in decimal", () => {
@@ -571,7 +590,7 @@ function uploader(id: string): void {
   const p: PluginInfo = {
     id, path: `/plugins/${id}/${id}`, custom: false, problem: null,
     manifest: { id, name: "Broadcastify Calls", version: "0.1.7", description: "", api: 1, subscribe: ["call.concluded"], audio_formats: [] },
-    runtime: { state: "ok", message: "", ok: 30, skipped: 0, failed: 0, lastFailure: "", log: [] },
+    runtime: { state: "ok", message: "", ok: 30, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: [], log: [] },
   };
   running(c, []);
   transport.onMessage({ type: "plugins", encoderFound: null, plugins: [p] });
@@ -607,7 +626,7 @@ test("Plugins: why calls were skipped and failed, by what the plugin said", () =
     const p: PluginInfo = {
       id: "broadcastify", path: "/plugins/broadcastify/broadcastify", custom: false, problem: null,
       manifest: { id: "broadcastify", name: "Broadcastify Calls", version: "0.2.2", description: "", api: 1, subscribe: ["call.concluded"], audio_formats: [] },
-      runtime: { state: "ok", message: "", ok: 0, skipped: 0, failed: 0, lastFailure: "", log: [], ...runtime },
+      runtime: { state: "ok", message: "", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: [], log: [], ...runtime },
     };
     transport.onMessage({ type: "plugins", encoderFound: null, plugins: [p] });
     setView("plugins");
@@ -625,9 +644,17 @@ test("Plugins: why calls were skipped and failed, by what the plugin said", () =
   // Failures get their own list, by their own share.
   page = show({ ok: 10, skipped: 466, failed: 4, reasons: [...skips, { outcome: "failed", reason: "gave up after 4 tries: audio upload: HTTP 503", calls: 4 }] });
   assert.match(page, /Why failed, this run\s*4\s*gave up after 4 tries: audio upload: HTTP 503\s*100%/);
-  // Nothing skipped or failed: nothing said of it.
+  // A plugin that gave no reason, and the reasons past those kept apart, are named by the page.
+  page = show({ skipped: 5, reasons: [{ outcome: "skipped", reason: null, calls: 3 }, { outcome: "skipped", reason: null, rest: true, calls: 2 }] });
+  assert.match(page, /Why skipped, this run\s*3\s*no reason given\s*60%\s*2\s*other reasons\s*40%/);
+  // A service turning calls away as it means to (it has them) is its own count and list, not a skip.
+  page = show({ ok: 5, declined: 3, reasons: [{ outcome: "declined", reason: "already have it", calls: 3 }] });
+  assert.match(page, /Why declined, this run\s*3\s*already have it\s*100%/);
+  assert.match(page, /Declined 3/);
+  assert.doesNotMatch(page, /Why skipped/);
+  // Nothing skipped, declined or failed: nothing said of it.
   uploader("broadcastify");
-  assert.doesNotMatch(text(renderToString(<PluginHealthPage manage={null} />)), /Why (skipped|failed)/);
+  assert.doesNotMatch(text(renderToString(<PluginHealthPage manage={null} />)), /Why (skipped|declined|failed)/);
 });
 
 test("A chart of one line says what it is and in what unit, as one of several does", () => {

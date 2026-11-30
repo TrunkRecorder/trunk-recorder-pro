@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use num_complex::Complex32;
 
-use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, Policy, Reason, RecorderHost};
+use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost};
 use super::conventional::{ConvChannel, ConvConfig, ConvMode, ConvOut, Conventional};
 use super::message::{AdjacentSite, Message, MessageType, Neighbours};
 use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
@@ -39,7 +39,7 @@ use super::record::{save_call, RecordedOn, SaveContext};
 use super::recorded::Recorded;
 use super::inband::InBandSpec;
 use super::record::{Concluded, SaveRules};
-use super::tally::FrameCount;
+use super::tally::{self, FrameCount};
 use super::talkgroups::Talkgroups;
 
 use super::wall::WallEpoch;
@@ -51,6 +51,7 @@ use super::identity::{IdField, Identity};
 use super::control::{self, CarrierPlan, ControlChannel, Protocol, ProtocolStatus, Step};
 use super::voice::{self, ChannelQuality, CipherId, VoiceDecoder, VoiceKind, VoiceParams, VoiceSpec};
 use crate::alias::Alias;
+use trunk_recorder_plugin::SystemKind;
 use crate::dsp::inband::pattern::{Pattern, PatternKind};
 use crate::dsp::inband::signal::{matching, Signal};
 use crate::dsp::channelizer::{floor_slice, floor_slices};
@@ -465,8 +466,8 @@ pub struct SiteStatus {
     pub site_id: SiteId,
     /// Its series' key ([`SiteKey::stats_key`]).
     pub key: String,
-    /// Its protocol, as calls name it (`p25`, `smartnet`…: [`Protocol::kind`]).
-    pub kind: &'static str,
+    /// Its protocol, as calls name it ([`Protocol::kind`]).
+    pub kind: SystemKind,
     /// Its control channel's clock.
     pub now_s: f64,
     pub control_channel_hz: Option<u64>,
@@ -804,7 +805,7 @@ impl Channel {
 /// (Its talker is the call's to say: [`Core::emit_taps`].)
 fn on_slot(calls: &[Option<OnSlot>; 2], voice: &dyn VoiceDecoder, slot: u8) -> OnAir {
     let c = calls[slot as usize & 1];
-    OnAir { call_id: c.map(|c| c.id), talkgroup: c.map(|c| c.talkgroup).or_else(|| voice.air(slot & 1).talkgroup), unit: None, voice_mode: voice.resolved().map_or("", VoiceKind::name) }
+    OnAir { call_id: c.map(|c| c.id), talkgroup: c.map(|c| c.talkgroup).or_else(|| voice.air(slot & 1).talkgroup), unit: None, voice_mode: voice.resolved().and_then(VoiceKind::mode) }
 }
 
 /// A voice channel's outputs for a slot no call is on, a pre-roll's worth,
@@ -1253,10 +1254,10 @@ impl SysHost<'_> {
     }
 
     /// Record `call`: a recorder of the pool, its voice channel opened.
-    fn take_recorder(&mut self, call: &Call) -> Result<(), Reason> {
+    fn take_recorder(&mut self, call: &Call) -> Result<(), NotRecorded> {
         let r = &mut *self.radio;
         let Some(src) = r.source_for(call.system as usize, call.freq_hz as f64) else {
-            return Err(Reason::NoSource);
+            return Err(NotRecorded::NoSource);
         };
         let recorder_num = r.free_nums.pop().unwrap_or_else(|| {
             r.next_num += 1;
@@ -1278,14 +1279,14 @@ impl SysHost<'_> {
 }
 
 impl RecorderHost for SysHost<'_> {
-    fn record(&mut self, call: &Call) -> Result<(), Reason> {
+    fn record(&mut self, call: &Call) -> Result<(), NotRecorded> {
         if self.radio.recordings.len() >= self.radio.max_recorders {
-            return Err(Reason::NoRecorder);
+            return Err(NotRecorded::NoRecorder);
         }
         self.take_recorder(call)
     }
 
-    fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), Reason> {
+    fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), NotRecorded> {
         self.take_recorder(new)
     }
 
@@ -2089,6 +2090,12 @@ impl Core {
             k.gauge("active", active as f64);
             k.gauge("recording", recording as f64);
         }
+        // A system's calls not kept: its sites' and channels' together.
+        for (i, s) in self.systems.iter().enumerate() {
+            let sites = self.trunks.iter().filter(|t| t.system as usize == i).map(|t| &t.calls.tally);
+            let channels = self.conv.channels().filter(|c| c.system == i).map(|c| c.tally);
+            tally::report_not_saved(sites.chain(channels), &mut Scoped::new(sink, metrics::system_key(&s.cfg.short_name)));
+        }
         for t in self.trunks.iter() {
             let key = self.systems[t.system as usize].cfg.site_key(&t.cfg).stats_key();
             let mut k = Scoped::new(sink, key.clone());
@@ -2679,7 +2686,7 @@ impl Core {
                 rules: sys.cfg.save,
                 keep_encrypted: sys.cfg.calls.record_encrypted,
                 short_name: &sys.cfg.short_name,
-                system_type: trunk.map_or("conventional", |t| t.cfg.protocol.kind()),
+                system_type: trunk.map_or(SystemKind::Conventional, |t| t.cfg.protocol.kind()),
                 system_id: sys.cfg.id,
                 site: trunk.map_or("", |t| &t.cfg.name),
                 site_id: trunk.map_or_else(SiteId::default, |t| t.cfg.id),
@@ -2706,14 +2713,19 @@ impl Core {
         }
     }
 
-    /// Call `u` was lost: recorded and not kept. Counted where it was heard (its
-    /// site, or its conventional channel), and told ([`Event::NotSaved`]).
+    /// Call `u` was lost: recorded and not kept. Counted, and told ([`Event::NotSaved`]).
     fn not_saved(&mut self, u: super::record::Unsaved) {
-        match u.call.site.and_then(|s| self.trunks.get_mut(s as usize)) {
-            Some(t) => t.calls.tally.not_saved(u.why),
-            None => self.conv.not_saved(&u.call, u.why),
-        }
+        self.count_not_saved(&u.call, u.why);
         self.events.push(Event::NotSaved(u));
+    }
+
+    /// Count call `c`, recorded where it was heard (its site, or its conventional channel), as
+    /// not kept for `why`: the one count, by site or channel and why, that a system's is the sum of.
+    fn count_not_saved(&mut self, c: &Call, why: NotSaved) {
+        match c.site.and_then(|s| self.trunks.get_mut(s as usize)) {
+            Some(t) => t.calls.tally.not_saved(why),
+            None => self.conv.not_saved(c, why),
+        }
     }
 }
 
@@ -2806,6 +2818,11 @@ impl Engine {
     /// Everything that happened since the last call.
     pub fn drain_events(&self) -> Vec<Event> {
         self.core().drain_events()
+    }
+    /// A call the engine saved was lost after all (its files couldn't be written; nothing was
+    /// decoded from a data-only one): counted with the ones the engine lost itself.
+    pub fn count_not_saved(&self, c: &Call, why: NotSaved) {
+        self.core().count_not_saved(c, why)
     }
     /// Power spectrum (dBFS, fft-shifted) of a source's latest block — for the waterfall.
     pub fn spectrum(&self, source: usize, bins: usize) -> Vec<f32> {
@@ -3183,7 +3200,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::calls::Voice;
+    use super::super::calls::{CallEnd, Voice};
 
     /// An engine with one stream (a source of audio) and conventional `rows` on it, of system `sys`.
     fn on_a_stream(sys: SystemConfig, rows: Vec<ConvChannel>) -> Engine {
@@ -3899,7 +3916,7 @@ mod tests {
         let ev = e.drain_events();
         let saved = concluded(&ev);
         assert_eq!(saved.len(), 1, "saved at its terminator, the control channel still mentioning it");
-        assert_eq!((saved[0].record.end_reason.as_str(), saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>()), ("terminator", vec![7]));
+        assert_eq!((saved[0].record.end_reason, saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>()), (Some(CallEnd::Terminator), vec![7]));
         assert!(ev.iter().any(|x| matches!(x, Event::CallEnd(c) if c.talkgroup == 101)), "the call is over");
         assert!(!ev.iter().any(|x| matches!(x, Event::CallStart(_) | Event::CopyStart(_))), "the channel kept is no call yet");
         assert_eq!(e.trunks[0].calls.calls.len(), 1, "its channel kept");
@@ -3917,7 +3934,7 @@ mod tests {
         let ev = e.drain_events();
         let saved = concluded(&ev);
         assert_eq!(saved.len(), 1);
-        assert_eq!((saved[0].record.end_reason.as_str(), saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>(), saved[0].audio.len()), ("timeout", vec![9], mbe::FRAME_SAMPLES * 15), "all its audio");
+        assert_eq!((saved[0].record.end_reason, saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>(), saved[0].audio.len()), (Some(CallEnd::Timeout), vec![9], mbe::FRAME_SAMPLES * 15), "all its audio");
 
         // A terminator, then nothing: the channel kept goes without a word.
         say(&mut e, 0, MessageType::Grant, 20.0, ch, 11);
@@ -3944,7 +3961,7 @@ mod tests {
         assert!(concluded(&e.drain_events()).is_empty());
         tick(&mut e, 0, 10.0);
         e.emit_call_events();
-        assert_eq!(concluded(&e.drain_events()).iter().map(|k| k.record.end_reason.as_str()).collect::<Vec<_>>(), ["timeout"]);
+        assert_eq!(concluded(&e.drain_events()).iter().map(|k| k.record.end_reason).collect::<Vec<_>>(), [Some(CallEnd::Timeout)]);
     }
 
     fn three_sites(conversation: bool) -> Core {

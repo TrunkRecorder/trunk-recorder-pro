@@ -17,6 +17,13 @@ pub fn signal_taps() -> String {
     serde_json::json!(trunk_core::trunk::taps::TAPS).to_string()
 }
 
+/// Every fate of a call (why it wasn't recorded or kept, how it ended) with its label, as JSON
+/// ([`trunk_core::trunk::calls::fates`]): the dashboard's one table of them.
+#[wasm_bindgen(js_name = callFates)]
+pub fn call_fates() -> String {
+    serde_json::json!(trunk_core::trunk::calls::fates()).to_string()
+}
+
 fn read(json: &str) -> Result<Config, String> {
     Config::from_json(json).map_err(|e| format!("Bad config: {e}"))
 }

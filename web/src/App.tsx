@@ -4,7 +4,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { startProblem } from "./config.ts";
 import { ARRIVED_TO_IMPORT, DirectoryImport } from "./directoryImport.tsx";
-import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, web, type View } from "./controller.ts";
+import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, useTopic, web, type View } from "./controller.ts";
 import { clockAt } from "./fmt.ts";
 import { guideWanted, SetupGuide } from "./Onboarding.tsx";
 import { InterfacesPage } from "./Interfaces.tsx";
@@ -110,6 +110,8 @@ function Page({ view }: { view: View }) {
 }
 
 export function App() {
+  // What plugins make of calls comes to those that ask, and every page lists them with their calls.
+  useTopic("product");
   const s0 = useSelect((x) => ({
     connected: x.connected,
     quit: x.quit,

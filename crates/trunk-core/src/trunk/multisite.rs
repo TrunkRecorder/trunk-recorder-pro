@@ -751,7 +751,7 @@ mod tests {
     fn a_call_is_told_as_its_copies_together_have_it() {
         let src = |src, time_s| CallSource { src, time_s, ..Default::default() };
         let mut m = MultiSite::default();
-        let first = Call { reason: Some(crate::trunk::calls::Reason::NoSource), sources: vec![src(7, 0.0)], ..call(1, 0, 0.0) };
+        let first = Call { reason: Some(crate::trunk::calls::NotRecorded::NoSource), sources: vec![src(7, 0.0)], ..call(1, 0, 0.0) };
         begin(&mut m, first.clone());
         let second = Call { recording: true, freq_hz: 851_000_000, sources: vec![src(9, 0.5)], ..call(2, 1, 0.4) };
         let Some(Event::CallUpdate(c)) = begin(&mut m, second.clone()) else { panic!("it's being recorded after all") };

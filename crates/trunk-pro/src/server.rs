@@ -1110,19 +1110,23 @@ async fn folder_file(root: &Path, rel: &str, uri: &Uri) -> Response {
     let Ok(root) = tokio::fs::canonicalize(root).await else {
         return not_found(&format!("The interface's folder {} isn't there.", root.display()));
     };
-    let mut path = root.join(rel);
-    if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) {
+    let found = |p: PathBuf| {
+        let root = root.clone();
+        async move { tokio::task::spawn_blocking(move || crate::paths::confined(&root, &p)).await.ok().flatten() }
+    };
+    let mut want = rel.to_path_buf();
+    let there = found(want.clone()).await;
+    if there.as_ref().is_some_and(|r| r.is_dir()) {
         // Its pages' relative links need the slash.
         if !uri.path().ends_with('/') {
             return Redirect::permanent(&format!("{}/", uri.path())).into_response();
         }
-        path = path.join("index.html");
-    } else if rel.extension().is_none() && tokio::fs::metadata(&path).await.is_err() {
-        path = root.join("index.html");
+        want = want.join("index.html");
+    } else if rel.extension().is_none() && there.is_none() {
+        want = PathBuf::from("index.html");
     }
-    let real = match tokio::fs::canonicalize(&path).await {
-        Ok(r) if r.starts_with(&root) => r,
-        _ => return not_found(&format!("{} isn't in the interface's folder {}.", uri.path(), root.display())),
+    let Some(real) = found(want).await else {
+        return not_found(&format!("{} isn't in the interface's folder {}.", uri.path(), root.display()));
     };
     match tokio::fs::read(&real).await {
         Ok(bytes) => {
@@ -1190,7 +1194,9 @@ async fn call_file(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes=")).map(String::from);
     for r in &tries {
         for d in &dirs {
-            if let Ok(bytes) = tokio::fs::read(d.join(r)).await {
+            let (root, rel) = (d.clone(), r.clone());
+            let Some(real) = tokio::task::spawn_blocking(move || crate::paths::confined(&root, &rel)).await.ok().flatten() else { continue };
+            if let Ok(bytes) = tokio::fs::read(real).await {
                 let mime = mime_guess::from_path(r).first_or_octet_stream().as_ref().to_string();
                 let len = bytes.len();
                 let Some(spec) = range.as_deref() else {
@@ -1413,6 +1419,7 @@ pub(crate) fn greeting_now(ctx: &Ctx, devices: Option<Value>, radios: Value, his
     // The dashboard: recent notable events (oldest first), the computer as last sampled.
     m.extend(ctx.shared.recent_events().into_iter().map(|e| ToClient::MonitorEvent(body(e))));
     m.extend(ctx.host_last.lock().unwrap().clone());
+    m.extend(ctx.reach_last.lock().unwrap().clone());
     if let Some(devices) = devices {
         m.push(ToClient::Devices { devices });
         // Key containers waiting for a password, and which are unlocked.
@@ -1426,7 +1433,7 @@ pub(crate) fn text_for(out: &Out, control: bool) -> Option<String> {
     match out {
         Out::Text(s) => Some(s.clone()),
         Out::Control(s) => control.then(|| s.clone()),
-        Out::Config { full, listen } => Some(if control { full } else { listen }.clone()),
+        Out::Split { full, listen } => Some(if control { full } else { listen }.clone()),
         Out::Topic { .. } | Out::Audio { .. } | Out::Quit => None,
     }
 }
@@ -1551,7 +1558,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                         Out::Control(s) if control => Message::Text(s.clone().into()),
                         Out::Control(_) => continue,
                         // The config changed: so may this connection's access.
-                        Out::Config { full, listen } => {
+                        Out::Split { full, listen } => {
                             if caller.access(&ctx) != Some(access) {
                                 send(&mut socket, Message::Close(None)).await;
                                 return;
@@ -1948,7 +1955,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 }
             });
             if let Err(e) = saved {
-                return Some(ToClient::error(e));
+                return Some(ToClient::save_error(e));
             }
             failed(r)
         }
@@ -1957,7 +1964,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let Some(run) = ctx.run.lock().unwrap().clone() else { return Some(ToClient::error("Not recording: nothing waits for a restart.")) };
             let ctx2 = ctx.clone();
             let saved = tokio::task::spawn_blocking(move || edit_config(&ctx2, |c| *c = c.undo_restart(&run))).await.unwrap_or_else(|e| Err(e.to_string()));
-            saved.err().map(ToClient::error)
+            saved.err().map(ToClient::save_error)
         }
         Command::Start => {
             let ctx2 = ctx.clone();
@@ -2101,7 +2108,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 })
                 .await;
                 if let Ok(Some(e)) = r {
-                    publish(&ctx2.hub, ToClient::error(e));
+                    publish(&ctx2.hub, ToClient::save_error(e));
                 }
                 crate::interfaces::serve::reconcile(ctx2).await;
             });
@@ -2554,10 +2561,10 @@ mod tests {
                 break;
             }
         }
-        assert!(ctx.topics().has(trunk_app::session::UNIT), "the engine is told");
-        let e = trunk_recorder_plugin::UnitEvent { short_name: "dcfd".into(), kind: "registration".into(), unit: 7, ..Default::default() };
+        assert!(ctx.topics().wants(&trunk_recorder_plugin::Topic::Unit), "the engine is told");
+        let e = trunk_recorder_plugin::UnitEvent { short_name: "dcfd".into(), unit: 7, ..Default::default() };
         let msg = trunk_app::protocol::ToClient::UnitEvent { event: e };
-        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_app::session::UNIT.into(), text: msg.to_json() }));
+        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_recorder_plugin::Topic::Unit.name(), text: msg.to_json() }));
         crate::runtime::publish(&ctx.hub, trunk_app::protocol::ToClient::notice("after".to_string()));
         assert_eq!(units_until(subscriber, "after").await, [7]);
         assert!(units_until(plain, "after").await.is_empty(), "not for a connection that didn't ask");

@@ -29,7 +29,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use trunk_core::metrics::{key_part, system_key, Scoped, Sink};
 use trunk_core::dsp::inband::signal::{Heard, Signal};
-use trunk_core::trunk::{CallId, Engine, Event, MessageType, NotSaved, SystemId};
+use trunk_core::trunk::{CallId, Engine, Event, SystemId};
+use trunk_recorder_plugin::{Topic, UnitEvent};
 
 use crate::config::Config;
 use crate::protocol::ToClient;
@@ -200,7 +201,7 @@ impl NameBook {
 /// `subscribe`). Costly outputs are only made for these:
 /// `spectrum:<source>` (the waterfall), `log` (every control message as a
 /// line), `rf:<source>` (`rfDetail`), `decode:<shortName>` (`decodeDetail`),
-/// `unit` (`unitEvent`).
+/// `unit` (`unitEvent`: [`Topic::Unit`]), `voice` ([`Topic::Voice`]), `product`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Topics(BTreeSet<String>);
 
@@ -210,6 +211,10 @@ impl Topics {
     }
     pub fn has(&self, t: &str) -> bool {
         self.0.contains(t)
+    }
+    /// Whether `t`, a topic plugins have too, is watched.
+    pub fn wants(&self, t: &Topic) -> bool {
+        self.has(&t.name())
     }
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(String::as_str)
@@ -359,15 +364,25 @@ impl Stats {
         }
     }
 
-    /// A recorded call of system `name` (its short name) not kept, for `why`:
-    /// `notSaved`, the total, and `notSaved/why/<why>` beside it.
-    pub fn call_not_saved(&mut self, name: &str, why: NotSaved) {
-        self.not_saved(&system_key(name), why);
+    /// A call of system `name` (its short name) is saved: its audio (`bytes`, as a WAV) is on disk.
+    /// (Calls not kept are counted by the engine, by site and why: [`trunk_core::trunk::tally`].)
+    pub fn call_saved(&mut self, name: &str, bytes: u64) {
+        self.tally.add(format!("{}/audioBytes", system_key(name)), bytes);
+        self.tally.add("all/audioBytes".into(), bytes);
+        self.roll_day();
+        self.day.audio_bytes += bytes;
     }
 
-    fn not_saved(&mut self, sys: &str, why: NotSaved) {
-        self.tally.add(format!("{sys}/notSaved"), 1);
-        self.tally.add(format!("{sys}/notSaved/why/{}", why.key()), 1);
+    /// What a radio did ([`UnitEvent`]: the one event the `unit` topic, the radio registry and
+    /// the monitor's feed all have): the registry learns of it, and an affiliation it hadn't is a
+    /// [`MonitorEvent::UnitAffiliated`] for watchers.
+    pub fn unit(&mut self, e: &UnitEvent, out: &mut Vec<Output>) {
+        let aff = self.shared.radio.lock().unwrap().unit(SystemId(e.system_id), e, self.now as i64);
+        if let Some((unit, talkgroup)) = aff {
+            if self.shared.monitor.lock().unwrap().wants_frequent() {
+                self.emit(MonitorEvent::UnitAffiliated { system: e.short_name.clone(), unit, talkgroup }, out);
+            }
+        }
     }
 
     /// One of the session's events. `id`, `name`: its system's id and short name.
@@ -411,20 +426,6 @@ impl Stats {
                     }
                 }
             }
-            Event::Message { msg, .. } => {
-                if !matches!(
-                    msg.kind,
-                    MessageType::Affiliation | MessageType::Location | MessageType::Registration | MessageType::Deregistration | MessageType::UuVGrant | MessageType::UuAnsReq | MessageType::PhoneGrant | MessageType::Grant | MessageType::Update
-                ) {
-                    return;
-                }
-                let aff = self.shared.radio.lock().unwrap().message(id, msg, t);
-                if let Some((unit, talkgroup)) = aff {
-                    if self.shared.monitor.lock().unwrap().wants_frequent() {
-                        self.emit(MonitorEvent::UnitAffiliated { system: name.to_string(), unit, talkgroup }, out);
-                    }
-                }
-            }
             Event::TonePattern(h) => {
                 let p = trunk_core::trunk::record::tone_pattern(&h.pattern, h.src, h.signals.clone());
                 self.shared.radio.lock().unwrap().tone_pattern(id, h.talkgroup, &p, t);
@@ -434,15 +435,8 @@ impl Stats {
                 }
             }
             Event::Concluded(k) => {
-                let record = &k.record;
-                let bytes = 44 + k.audio.len() as u64 * 2;
-                self.tally.add(format!("{sys}/audioBytes"), bytes);
-                self.tally.add("all/audioBytes".into(), bytes);
-                self.roll_day();
-                self.day.audio_bytes += bytes;
-                self.shared.radio.lock().unwrap().concluded(id, record, t);
+                self.shared.radio.lock().unwrap().concluded(id, &k.record, t);
             }
-            Event::NotSaved(u) => self.not_saved(&sys, u.why),
             Event::Duplicate { .. } => self.tally.add(format!("{sys}/dup"), 1),
             _ => {}
         }

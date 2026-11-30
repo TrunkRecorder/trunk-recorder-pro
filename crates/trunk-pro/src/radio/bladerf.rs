@@ -360,11 +360,11 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
         sink.opened(if known { carr(&info.serial) } else { String::new() }, if known && !carr(&info.product).is_empty() { carr(&info.product) } else { board.clone() });
         if known && (a.get_sample_rate_range)(d.dev, RX0, &mut range) == 0 && !range.is_null() {
             let r = &*range;
-            let caps = Caps { model: carr(&info.product), rates: Rates::Range { min: r.min as f64 * r.scale as f64, max: r.max as f64 * r.scale as f64 }, gains: Default::default() };
+            let caps = Caps { model: carr(&info.product), rates: Some(Rates::Range { min: r.min as f64 * r.scale as f64, max: r.max as f64 * r.scale as f64 }), gains: Default::default() };
             super::remember(&key(&carr(&info.serial)), caps.clone());
-            if !caps.rates.allows(cfg.rate_hz) {
+            if let Some(rates) = caps.rates.as_ref().filter(|r| !r.allows(cfg.rate_hz)) {
                 let what = if caps.model.is_empty() { "bladeRF".to_string() } else { caps.model.clone() };
-                return Err(super::rate_refusal(&what, &caps.rates, cfg.rate_hz));
+                return Err(super::rate_refusal(&what, rates, cfg.rate_hz));
             }
         }
 

@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use trunk_core::trunk::calls::Reason;
+use trunk_core::trunk::calls::NotRecorded;
 use trunk_core::trunk::{Call, SiteStatus, Talkgroup, Talkgroups};
 
 use crate::config::{FccFrom, System, SystemKind};
@@ -208,7 +208,7 @@ impl Ledger {
             h.sites.insert(s);
             let v = e.voice.entry((s, c.freq_hz)).or_default();
             v.grants += 1;
-            v.out_of_band += (c.reason == Some(Reason::NoSource)) as u32;
+            v.out_of_band += (c.reason == Some(NotRecorded::NoSource)) as u32;
             e.changed |= e.known_voice.insert((s, c.freq_hz));
         }
         e.changed |= e.known_talkgroups.insert(c.talkgroup);
@@ -557,7 +557,7 @@ mod tests {
         l.copy("dcfd", &grant(Some(0), 101, 851_000_000, false));
         l.copy("dcfd", &grant(Some(1), 101, 852_000_000, false));
         granted(&mut l, &grant(Some(1), 202, 852_000_000, true));
-        granted(&mut l, &Call { reason: Some(Reason::NoSource), ..grant(Some(1), 202, 869_000_000, true) });
+        granted(&mut l, &Call { reason: Some(NotRecorded::NoSource), ..grant(Some(1), 202, 869_000_000, true) });
         let mut tgs = Talkgroups::default();
         tgs.insert(101, Talkgroup { number: 101, alpha_tag: "Dispatch".into(), description: "From a website".into(), ..Talkgroup::default() });
         let (north, mut south, unheard) = (site(0, "north", 50), site(1, "south", 9), site(2, "east", 0));

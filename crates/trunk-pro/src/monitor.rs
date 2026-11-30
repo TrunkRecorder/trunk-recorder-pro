@@ -139,7 +139,8 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
             });
         }
         let reach = crate::reach::reach(&ctx.config.lock().unwrap().server, ctx.bind, port, ctx.bind_flag, &addrs, &found.lock().unwrap(), p["container"].is_string());
-        p["reach"] = serde_json::to_value(reach).unwrap_or(Value::Null);
+        // (Addresses: told to control access alone, as a message of its own.)
+        let reach = ToClient::Reach(body(serde_json::to_value(reach).unwrap_or(Value::Null)));
         // The store's tables and indexes, measured on a thread of their own:
         // in the platform message (Platform → Storage) and its history (`store/<name>`).
         if !ctx.db.is_disabled() && sized.is_none_or(|at| at.elapsed() >= SIZES_EVERY) {
@@ -187,6 +188,8 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         let msg = message(t, &agg, p);
         *ctx.host_last.lock().unwrap() = Some(msg.clone());
         publish(&ctx.hub, msg);
+        *ctx.reach_last.lock().unwrap() = Some(reach.clone());
+        publish(&ctx.hub, reach);
         std::thread::sleep(EVERY);
     }
 }

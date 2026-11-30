@@ -14,8 +14,9 @@ use serde_json::{json, Value};
 use trunk_core::p25::crypt::algid_name;
 use trunk_core::trunk::SystemId;
 use trunk_core::dsp::inband::signal::Heard;
-use trunk_core::trunk::calls::Reason;
-use trunk_core::trunk::{Call, Message, MessageType};
+use trunk_core::trunk::calls::NotRecorded;
+use trunk_core::trunk::Call;
+use trunk_recorder_plugin::{UnitEvent, UnitWhat};
 
 /// Caps per system: the least talkgroups kept ([`Caps`] sets the rest), and frequencies and logs.
 const MAX_TGS: usize = 5000;
@@ -609,7 +610,7 @@ impl Registry {
             g.note_name(c);
             firsts.tg = new && base;
         }
-        if c.reason == Some(Reason::NoSource) {
+        if c.reason == Some(NotRecorded::NoSource) {
             s.changed.freq(c.freq_hz);
             let f = s.freqs.entry(c.freq_hz).or_default();
             f.out_of_band += 1;
@@ -704,45 +705,44 @@ impl Registry {
         firsts
     }
 
-    /// A control channel message about a radio: affiliation, registration,
-    /// location, grants. Returns the talkgroup on an affiliation.
-    pub fn message(&mut self, system: SystemId, m: &Message, t: i64) -> Option<(u32, u32)> {
-        if m.source <= 0 {
-            return None;
-        }
-        let unit = m.source as u32;
-        match m.kind {
-            MessageType::Affiliation | MessageType::Location => {
+    /// What a radio did ([`UnitEvent`]): affiliation, registration, a private call, … Returns the
+    /// radio and talkgroup of an affiliation it hadn't.
+    pub fn unit(&mut self, system: SystemId, e: &UnitEvent, t: i64) -> Option<(u32, u32)> {
+        let unit = e.unit;
+        match &e.what {
+            UnitWhat::Affiliation | UnitWhat::Location => {
+                let talkgroup = e.talkgroup.unwrap_or(0);
                 let s = self.sys(system, t);
                 let (u, _) = s.unit(unit, t);
-                let changed = u.aff != Some(m.talkgroup);
-                u.aff = Some(m.talkgroup);
+                let changed = u.aff != Some(talkgroup);
+                u.aff = Some(talkgroup);
                 u.aff_t = t;
                 if changed {
-                    append(&mut s.affiliations, &[(t, unit, m.talkgroup)], MAX_AFFILIATIONS);
+                    append(&mut s.affiliations, &[(t, unit, talkgroup)], MAX_AFFILIATIONS);
                     s.changed.affiliations += 1;
                 }
-                changed.then_some((unit, m.talkgroup))
+                changed.then_some((unit, talkgroup))
             }
-            MessageType::Registration | MessageType::Deregistration => {
+            UnitWhat::Registration | UnitWhat::Deregistration => {
                 let s = self.sys(system, t);
                 let (u, _) = s.unit(unit, t);
-                u.reg = Some(m.kind == MessageType::Registration);
-                if m.kind == MessageType::Deregistration {
+                u.reg = Some(e.what == UnitWhat::Registration);
+                if e.what == UnitWhat::Deregistration {
                     u.aff = None;
                 }
                 None
             }
-            MessageType::UuVGrant | MessageType::UuAnsReq | MessageType::PhoneGrant => {
+            // (The radio it called is one too.)
+            UnitWhat::PrivateCall | UnitWhat::AnswerRequest => {
                 let s = self.sys(system, t);
                 s.unit(unit, t);
-                if m.talkgroup != 0 {
-                    s.unit(m.talkgroup, t);
+                if let Some(called) = e.talkgroup {
+                    s.unit(called, t);
                 }
                 None
             }
-            MessageType::Grant | MessageType::Update | MessageType::Acknowledge | MessageType::DataGrant | MessageType::CallAlert => {
-                // Only when it's already known: grants repeat many times a call.
+            UnitWhat::Acknowledge | UnitWhat::DataGrant | UnitWhat::CallAlert | UnitWhat::EmergencyAlarm => {
+                // Only when it's already known: these repeat.
                 if let Some(s) = self.systems.get_mut(&system) {
                     if let Some(u) = s.units.get_mut(&unit) {
                         u.last = u.last.max(t);
@@ -751,7 +751,8 @@ impl Registry {
                 }
                 None
             }
-            _ => None,
+            // (Where it is, and what it's called, are the engine's and the call's.)
+            UnitWhat::Position { .. } | UnitWhat::Alias { .. } | UnitWhat::Other => None,
         }
     }
 
@@ -1315,12 +1316,26 @@ mod tests {
         assert_eq!((q["rows"][0]["alphaTag"].as_str(), q["rows"][0]["known"].as_bool()), (Some("Townville (other)"), Some(false)));
     }
 
+    /// A radio's emergency alarm, and the other things it does that repeat, refresh a radio the
+    /// registry knows and never add one; a position and an alias are the engine's to keep.
+    #[test]
+    fn a_radios_emergency_refreshes_it() {
+        let mut r = Registry::default();
+        let did = |unit, what| UnitEvent { unit, talkgroup: Some(100), what, ..Default::default() };
+        r.unit(sid("x"), &did(7, UnitWhat::Registration), 10);
+        r.unit(sid("x"), &did(7, UnitWhat::EmergencyAlarm), 50);
+        r.unit(sid("x"), &did(9, UnitWhat::EmergencyAlarm), 50);
+        assert_eq!(r.unit(sid("x"), &did(7, UnitWhat::Position { lat: 38.9, lon: -77.0 }), 90), None);
+        let x = &r.systems[&sid("x")];
+        assert_eq!((x.units[&7].last, x.units.contains_key(&9)), (50, false), "a known radio is refreshed by its alarm, an unknown one isn't made");
+    }
+
     #[test]
     fn affiliations_and_saving() {
         let mut r = Registry::default();
-        let m = Message { kind: MessageType::Affiliation, source: 42, talkgroup: 100, ..Default::default() };
-        assert_eq!(r.message(sid("x"), &m, 10), Some((42, 100)));
-        assert_eq!(r.message(sid("x"), &m, 11), None, "the same again isn't news");
+        let m = UnitEvent { unit: 42, talkgroup: Some(100), what: UnitWhat::Affiliation, ..Default::default() };
+        assert_eq!(r.unit(sid("x"), &m, 10), Some((42, 100)));
+        assert_eq!(r.unit(sid("x"), &m, 11), None, "the same again isn't news");
         let rec = trunk_recorder_plugin::CallRecord {
             freq: 851_000_000,
             snr: Some(20.0),
@@ -1372,12 +1387,12 @@ mod tests {
     fn frequencies_no_source_covered_are_listed_apart_from_decoding() {
         let mut r = Registry::default();
         let t0 = 1_700_000_000;
-        let oob = |hz| Call { freq_hz: hz, reason: Some(Reason::NoSource), ..call(100, &[], 0.0, 1.0) };
+        let oob = |hz| Call { freq_hz: hz, reason: Some(NotRecorded::NoSource), ..call(100, &[], 0.0, 1.0) };
         for (hz, at) in [(860_000_000, t0), (860_000_000, t0 + 60), (861_000_000, t0 + 7200)] {
             r.call_start(sid("x"), &oob(hz), at);
         }
         // Another reason isn't out of band.
-        r.call_start(sid("x"), &Call { freq_hz: 862_000_000, reason: Some(Reason::NoRecorder), ..call(100, &[], 0.0, 1.0) }, t0);
+        r.call_start(sid("x"), &Call { freq_hz: 862_000_000, reason: Some(NotRecorded::NoRecorder), ..call(100, &[], 0.0, 1.0) }, t0);
         r.concluded(sid("x"), &trunk_recorder_plugin::CallRecord { freq: 851_000_000, ..Default::default() }, t0);
         let (tg, unit) = names();
         let n = Names { tg: &tg, unit: &unit, signals: &no_signals, name: &sname, id: &sidof };
@@ -1416,7 +1431,7 @@ mod tests {
         }
         // Radio 1 went, and is heard again.
         r.call_end(sid("x"), &call(100, &[(1, 0.0)], 0.0, 2.0), 100_000);
-        r.message(sid("x"), &Message { kind: MessageType::Affiliation, source: 1, talkgroup: 300, ..Default::default() }, 100_001);
+        r.unit(sid("x"), &UnitEvent { unit: 1, talkgroup: Some(300), what: UnitWhat::Affiliation, ..Default::default() }, 100_001);
         r.tone_pattern(sid("x"), 100, &trunk_recorder_plugin::TonePattern { origin: "frame".into(), ..Default::default() }, 100_002);
         r.concluded(sid("x"), &trunk_recorder_plugin::CallRecord { freq: 851_000_000, ..Default::default() }, 100_003);
         let changes = r.take_changes();

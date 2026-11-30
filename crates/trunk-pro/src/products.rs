@@ -20,7 +20,7 @@ use trunk_recorder_plugin::{CallRecord, Product, ProductCall};
 use crate::db::Change;
 use crate::plugins::delay::About;
 use crate::runtime::Ctx;
-use crate::runtime::publish;
+use crate::runtime::publish_on;
 
 /// How long the products of a running call wait for it to conclude: longer than any call runs.
 const LIVE_FOR: Duration = Duration::from_secs(30 * 60);
@@ -64,9 +64,9 @@ struct Done {
 }
 
 impl Done {
-    fn of(system: SystemId, rel: &str, r: &CallRecord, decrypted: bool, sidecar: bool) -> Done {
+    fn of(system: SystemId, rel: &str, r: &CallRecord, sidecar: bool) -> Done {
         let call = ProductCall { system_id: system.0, short_name: r.short_name.clone(), talkgroup: r.talkgroup, talkgroup_tag: r.talkgroup_tag.clone(), freq_hz: r.freq as f64, path: rel.replace('\\', "/") };
-        Done { call_num: r.call_num, transmission_id: r.transmission_id.clone(), call, about: About { decrypted, ..crate::plugins::about_record(system, r) }, sidecar }
+        Done { call_num: r.call_num, transmission_id: r.transmission_id.clone(), call, about: About::record(r), sidecar }
     }
 }
 
@@ -115,7 +115,7 @@ impl Products {
         }
         let path = p.call.as_ref().map(|c| c.path.as_str()).filter(|p| !p.is_empty())?;
         let c = ctx.db.one(path).ok().flatten().filter(|c| c.record.transmission_id == p.transmission_id)?;
-        Some(Arc::new(Done::of(SystemId(c.record.system_id), &c.path, &c.record, c.record.decrypted, c.json)))
+        Some(Arc::new(Done::of(SystemId(c.record.system_id), &c.path, &c.record, c.json)))
     }
 
     /// Whether anything was made of running call `call_num`, waiting up to `most` for it (a
@@ -128,12 +128,12 @@ impl Products {
 
     /// Call `record` of `system` concluded and was filed under `rel` (`sidecar`: its JSON is
     /// kept): what was made of it while it ran is kept now, and what comes later finds it.
-    pub fn concluded(&self, ctx: &Ctx, system: SystemId, rel: &str, record: &CallRecord, decrypted: bool, sidecar: bool) {
+    pub fn concluded(&self, ctx: &Ctx, system: SystemId, rel: &str, record: &CallRecord, sidecar: bool) {
         if record.transmission_id.is_empty() {
             self.dropped(record.call_num);
             return;
         }
-        let d = Arc::new(Done::of(system, rel, record, decrypted, sidecar));
+        let d = Arc::new(Done::of(system, rel, record, sidecar));
         let waiting = {
             let mut st = self.state.lock().unwrap();
             st.done.push_back(d.clone());
@@ -167,7 +167,7 @@ fn keep(ctx: &Ctx, d: &Done, mut p: Product) {
     for c in ctx.recent.lock().unwrap().iter_mut().filter(|c| c.record.transmission_id == p.transmission_id) {
         c.products.push(Product { call: None, ..p.clone() });
     }
-    publish(&ctx.hub, ToClient::Product(p.clone()));
+    publish_on(&ctx.hub, &trunk_recorder_plugin::Topic::Product(None), ToClient::Product(p.clone()));
     if let Some(h) = ctx.plugins.host() {
         h.product(&d.about, &d.call.path, &p);
     }

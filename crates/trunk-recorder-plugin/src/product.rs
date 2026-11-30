@@ -15,7 +15,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 /// The topic prefix of the products: a plugin subscribes to `product.<kind>`
-/// ([`ProductData::topic`]), or to [`crate::topic::PRODUCT`] for every kind.
+/// ([`ProductData::topic`]), or to [`crate::Topic::Product`] of none for every kind.
 pub const PRODUCT_TOPIC: &str = "product.";
 
 /// Something a plugin made of a call.
@@ -132,8 +132,8 @@ impl ProductData {
     }
 
     /// The topic it goes to plugins on: `product.<kind>`.
-    pub fn topic(&self) -> String {
-        format!("{PRODUCT_TOPIC}{}", self.kind())
+    pub fn topic(&self) -> crate::Topic {
+        crate::Topic::Product(Some(self.kind().to_string()))
     }
 
     /// What it says, plainly: what a list shows and a search looks in.
@@ -328,11 +328,6 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-/// The kind a product topic names (`product.page` → `page`), if it is one.
-pub fn kind_of_topic(topic: &str) -> Option<&str> {
-    topic.strip_prefix(PRODUCT_TOPIC).filter(|k| !k.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,7 +341,7 @@ mod tests {
         assert_eq!(v, json!({"call_id": 7, "time": 1_700_000_000.5, "kind": "page", "data": {"protocol": "pocsag", "baud": 1200, "address": 1234567, "function": 3, "format": "alpha", "text": "ENGINE 4 RESPOND"}}));
         let back: Product = serde_json::from_value(v).unwrap();
         assert_eq!(back, p);
-        assert_eq!((back.kind(), back.text(), back.data.topic().as_str()), ("page", "ENGINE 4 RESPOND", "product.page"));
+        assert_eq!((back.kind(), back.text(), back.data.topic().name().as_str()), ("page", "ENGINE 4 RESPOND", "product.page"));
         assert_eq!(back.data, ProductData::Page(page));
     }
 
@@ -376,12 +371,5 @@ mod tests {
         let odd: Product = serde_json::from_value(json!({"time": 1.0, "kind": "page", "data": {"address": "not a number"}})).unwrap();
         assert!(matches!(odd.data, ProductData::Other { .. }));
         assert_eq!(odd.kind(), "page");
-    }
-
-    #[test]
-    fn topics_name_kinds() {
-        assert_eq!(kind_of_topic("product.page"), Some("page"));
-        assert_eq!(kind_of_topic("product."), None);
-        assert_eq!(kind_of_topic("tap.fm.discriminator"), None);
     }
 }

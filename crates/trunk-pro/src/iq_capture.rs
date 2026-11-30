@@ -719,8 +719,8 @@ fn iso(ms: f64) -> String {
 }
 
 /// Only `keys` of an object.
-pub(crate) fn keep(v: &Value, keys: &[&str]) -> Value {
-    Value::Object(keys.iter().filter_map(|k| v.get(*k).map(|x| (k.to_string(), x.clone()))).collect::<Map<_, _>>())
+pub(crate) fn keep<K: AsRef<str>>(v: &Value, keys: &[K]) -> Value {
+    Value::Object(keys.iter().filter_map(|k| v.get(k.as_ref()).map(|x| (k.as_ref().to_string(), x.clone()))).collect::<Map<_, _>>())
 }
 
 pub(crate) const RECORDING_KEYS: &[&str] = &["callTimeoutS", "conversationMode", "recordUnknown", "recordEncrypted", "recordUnitToUnit", "keepSilentCalls", "minCallS", "maxCallS", "minTransmissionS", "prerollS", "maxRecorders", "vocoder", "normalizeAudio", "digitalLevelDb", "analogLevelDb", "dropDuplicateCalls"];
@@ -837,18 +837,19 @@ fn live_summary(from: &Counts, after: &Status, after_ms: f64, start_ms: f64) -> 
 /// (`trp:trigger`), by allow-lists as `trp:config` is: a note's text stays
 /// out (it could say anything; the rule's condition says what it looked for).
 const TRIGGER_KEYS: &[(&str, &[&str])] = &[
-    ("call", CALL_KEYS),
     ("control", &["system", "site", "freq_hz"]),
     ("source", &["index", "pct", "per_s"]),
     ("note", &["system", "site"]),
     ("site", &["system", "name", "good", "bad", "failed_pct", "messages"]),
 ];
-/// Of [`trunk_app::facts::CallFacts`]: all of it, as a call's JSON has it (the talkgroup and radios by number).
-const CALL_KEYS: &[&str] = &["system", "site", "talkgroup", "freq", "start_time", "stop_time", "call_length", "clean_voice_pct", "snr", "signal", "noise", "freq_error", "encrypted", "decrypted", "emergency", "analog", "voice", "tdma_slot", "units", "unit_ids", "not_saved", "audio_s", "frames", "bad_frames", "recorder", "source"];
 
 /// What set a rule off, `on` with `facts`, at `at_ms` (Unix ms), as its capture keeps it.
 pub fn trigger(on: &str, facts: &Value, at_ms: f64) -> Value {
     let mut t = json!({ "on": on, "at_unix_ms": at_ms.round() as i64 });
+    // (A call: all of [`trunk_app::facts::CallFacts`], the talkgroup and radios by number.)
+    if let Some(v) = facts.get("call") {
+        t["call"] = keep(v, &trunk_app::facts::CallFacts::keys());
+    }
     for (k, keys) in TRIGGER_KEYS {
         if let Some(v) = facts.get(*k) {
             t[*k] = keep(v, keys);
@@ -1462,13 +1463,6 @@ mod tests {
         let t = trigger("call.not_saved", &facts, 1_234_567.4);
         assert_eq!((&t["on"], &t["at_unix_ms"], &t["call"]["talkgroup"], &t["call"]["unit_ids"], &t["call"]["not_saved"], &t["call"]["recorder"]), (&json!("call.not_saved"), &json!(1_234_567), &json!(7), &json!([1201]), &json!("silent"), &json!(3)));
         assert!(!t.to_string().contains("SECRET"));
-        // Every fact of a call is one the allow-list decided on.
-        // (Sorted: a workspace build has serde_json's preserve_order.)
-        let mut fields: Vec<String> = serde_json::to_value(trunk_app::facts::CallFacts::default()).unwrap().as_object().unwrap().keys().cloned().collect();
-        fields.sort();
-        let mut listed: Vec<String> = CALL_KEYS.iter().map(|k| k.to_string()).collect();
-        listed.sort();
-        assert_eq!(fields, listed);
         let t = trigger("note.warning", &json!({ "note": { "system": "x", "site": "y", "text": "SECRET-ALIAS" } }), 0.0);
         assert!(!t.to_string().contains("SECRET") && t["note"]["site"] == "y", "a note's text stays out");
         assert_eq!(trigger("schedule", &json!({}), 5.0), json!({ "on": "schedule", "at_unix_ms": 5 }));

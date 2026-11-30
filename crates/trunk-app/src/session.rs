@@ -5,11 +5,12 @@
 
 use serde_json::{json, Value};
 use trunk_core::metrics;
-use trunk_core::trunk::{heard_code, Call, ChannelKind, Engine, Event, Identity, LiveAudio, MessageType, NoteLevel, ProtocolStatus, SystemId, TapSet};
+use trunk_core::trunk::{heard_code, Call, CallLoss, ChannelKind, Engine, Event, Identity, LiveAudio, NoteLevel, NotRecorded, NotSaved, ProtocolStatus, SystemId, TapSet};
 
+use crate::facts::CallFacts;
 use crate::filename;
 use sdr_core::clock::{ClockConfig, ClockEvent, SampleClock};
-use crate::log::{Body, CallState, CallTag, Level, Record};
+use crate::log::{Body, CallState, CallTag, Level, LogSystem, Record};
 use crate::heard::HeardCodes;
 use crate::saving::Saved;
 use trunk_core::Complex32;
@@ -19,27 +20,28 @@ use crate::stats::{NameBook, Rollup, SampleMeter, Shared, Stats, Topics};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use trunk_recorder_plugin::{CallInfo, HostMessage, SystemStatus as PluginSystemStatus, TalkgroupName, UnitEvent};
+use trunk_recorder_plugin::{CallInfo, HostMessage, SystemStatus as PluginSystemStatus, TalkgroupName, Topic, UnitEvent, UnitWhat};
 
-use crate::protocol::{log_topic, DropStage, DroppedCall, LogLine, ToClient};
-use trunk_core::trunk::calls::Reason;
+use crate::protocol::{log_topic, DroppedCall, LogLine, ToClient};
 
 pub enum Output {
     /// A message for the interface.
     Message(ToClient),
     /// Live audio of a call of `audio.system` — that system's number for this
     /// run (from 0, trunked then conventional: `status.systemNames`) — whose
-    /// short name, its identity, is `short_name`. (A call heard on several
+    /// identity is `system` and short name `short_name`. (A call heard on several
     /// sites of a system plays from one of them at a time.) `voice`: its
     /// vocoder frames ([`voice_chunk`]) while plugins take topic `voice` or
     /// interfaces listen with it (`voice_listened`); none for analog.
-    Audio { short_name: String, audio: LiveAudio, voice: Option<trunk_recorder_plugin::VoiceChunk>, voice_listened: bool },
+    Audio { system: SystemId, short_name: String, audio: LiveAudio, voice: Option<trunk_recorder_plugin::VoiceChunk>, voice_listened: bool },
     /// A concluded call to store at `<rel>.wav` / `<rel>.json` (relative to
     /// the recordings folder); `record` is its call JSON, and [`call_entry`]
     /// its history entry, which the platform sends as a `concluded` message
     /// once the files are stored.
-    /// `decrypted`: some of it was decrypted with our keys.
-    File { rel: String, system: u16, wav: Vec<u8>, record: trunk_recorder_plugin::CallRecord, decrypted: bool },
+    /// `call`: the call as the engine had it (`call.decrypted`: some of it was decrypted with our keys).
+    /// What counts the call as saved (its audio bytes, the frequency's codes heard) waits for its files:
+    /// [`Session::saved`], or [`Session::lost`] when they can't be written.
+    File { rel: String, call: Call, wav: Vec<u8>, record: trunk_recorder_plugin::CallRecord },
     /// An event for plugins (only those [`Session::plugin_topics`] asks for).
     Plugin(HostMessage),
     /// A piece of a signal tap's stream, for the plugins subscribed to its topic. `save`: its
@@ -67,6 +69,18 @@ pub enum Output {
     Share { short_name: String, observation: Value, site_names: Vec<String> },
 }
 
+/// A call lost after it was recorded ([`Session::lost`]): what it was, and why it wasn't kept.
+#[derive(Clone, Debug)]
+pub struct LostCall {
+    pub call: Call,
+    pub record: trunk_recorder_plugin::CallRecord,
+    pub why: NotSaved,
+    /// The platform's own words (a write's error).
+    pub detail: Option<String>,
+    /// Its voice frames and how many were bad (the engine's: the platform has no counts).
+    pub frames: Option<(u64, u64)>,
+}
+
 /// Trunk Recorder's status summary comes this often (engine time), s.
 const STATUS_EVERY_S: f64 = 200.0;
 /// The control channel decode rate is checked over this long, s.
@@ -90,7 +104,7 @@ const STEP_TOLD_MS: f64 = 500.0;
 /// The most silence fed for one gap, s: a driver's count of samples lost.
 const MAX_GAP_S: f64 = 10.0;
 
-/// What plugins subscribe to, so nothing else is built.
+/// What plugins subscribe to, so nothing else is built ([`PluginTopics::add`] each one's topics).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PluginTopics {
     pub calls: bool,
@@ -103,6 +117,24 @@ pub struct PluginTopics {
     pub voice: bool,
     /// The signal taps subscribed to (topic `tap.<id>`): turned on for every system.
     pub taps: TapSet,
+}
+
+impl PluginTopics {
+    /// A plugin subscribed to `t`: what it takes is built from now on.
+    pub fn add(&mut self, t: &Topic) {
+        match t {
+            Topic::CallStart | Topic::CallEnd => self.calls = true,
+            Topic::CallUpdate => self.call_updates = true,
+            Topic::Unit => self.units = true,
+            Topic::Status => self.status = true,
+            Topic::Totals => self.totals = true,
+            Topic::TonePattern => self.tone_patterns = true,
+            Topic::Voice => self.voice = true,
+            Topic::Tap(tap) => self.taps = self.taps.with(*tap),
+            // (Concluded calls, live audio, the log and products are the platform's, not built for a plugin.)
+            Topic::CallConcluded | Topic::Audio | Topic::Log | Topic::Product(_) | Topic::Other(_) => {}
+        }
+    }
 }
 
 /// Live audio as the browsers take it, a binary frame: `[2][u16 system][u32 call][u32 tg][i16…]`.
@@ -1116,6 +1148,11 @@ impl Session {
         for ev in self.engine.drain_events() {
             self.handle(ev, out);
         }
+        self.flush(out);
+    }
+
+    /// What the session has to log and say to the log's watchers, now.
+    pub fn flush(&mut self, out: &mut Vec<Output>) {
         out.extend(self.records.drain(..).map(Output::Log));
         self.flush_log(out);
     }
@@ -1362,9 +1399,11 @@ impl Session {
         site.and_then(|s| self.sites.get(s as usize)).map_or(0, |s| s.2 .0)
     }
 
-    /// How the log names system `system` (its site `site`): "dcfd", or "dcfd/south".
-    fn site_label(&self, system: u16, site: Option<u16>) -> String {
-        trunk_core::trunk::SiteKey { system: self.system_name(system), site: &self.site_name(site) }.to_string()
+    /// What a log line about system `system` (its site `site`) is about: its ids, and how the log
+    /// names it, "dcfd", or "dcfd/south".
+    fn log_system(&self, system: u16, site: Option<u16>) -> LogSystem {
+        let label = trunk_core::trunk::SiteKey { system: self.system_name(system), site: &self.site_name(site) }.to_string();
+        LogSystem { id: self.system_id(system), site: trunk_core::trunk::SiteId(self.site_id(site)), label }
     }
 
     /// The talkgroups patched with call `c`'s, named (its own aside: the call names that one),
@@ -1447,7 +1486,7 @@ impl Session {
     }
 
     fn call_record(&self, level: Level, c: &Call, body: Body) -> Record {
-        Record { level, system: Some(self.site_label(c.system, c.site)), call: Some(Self::call_tag(c)), body }
+        Record { level, system: Some(self.log_system(c.system, c.site)), call: Some(Self::call_tag(c)), body }
     }
 
     /// Trunk Recorder's control channel decode rate check, and its status summary.
@@ -1469,7 +1508,7 @@ impl Session {
             self.rate_at[i] = (y.now_s, y.good);
             let level = if per_s < warn { Level::Error } else if warn == -1.0 { Level::Info } else { continue };
             let body = Body::DecodeRate { freq_hz: y.control_channel_hz.map(|f| f as f64), per_s, count: y.good - n0 };
-            self.records.push(Record { level, system: Some(self.site_label(y.system, Some(y.site))), call: None, body });
+            self.records.push(Record { level, system: Some(self.log_system(y.system, Some(y.site))), call: None, body });
         }
         if st.now_s < self.next_status_s {
             return;
@@ -1478,7 +1517,7 @@ impl Session {
         let calls = self.engine.active_calls();
         self.records.push(Record::text(Level::Info, None, format!("Active Calls: {}", calls.len())));
         for c in &calls {
-            let state = if c.recording { CallState::Recording } else { CallState::Monitoring(c.reason.map_or("", |r| r.as_str())) };
+            let state = if c.recording { CallState::Recording } else { CallState::Monitoring(c.reason) };
             let r = self.call_record(Level::Info, c, Body::State { elapsed_s: (st.now_s - c.start_s).max(0.0), state });
             self.records.push(r);
         }
@@ -1487,7 +1526,7 @@ impl Session {
         for y in &st.sites {
             let freq = y.control_channel_hz.map_or("-".to_string(), |f| self.cfg.log.format().freq(f as f64));
             let rate = if y.now_s > 0.0 { y.good as f64 / y.now_s } else { 0.0 };
-            self.records.push(Record::text(Level::Info, Some(&self.site_label(y.system, Some(y.site))), format!("{freq}\t{rate:.1} msg/sec")));
+            self.records.push(Record::text(Level::Info, Some(self.log_system(y.system, Some(y.site))), format!("{freq}\t{rate:.1} msg/sec")));
         }
     }
 
@@ -1514,7 +1553,7 @@ impl Session {
             packet: c.mode,
             priority: c.priority,
             recording: c.recording,
-            reason: c.reason.map(|r| r.as_str().to_string()),
+            reason: c.reason,
             start_time: self.wall_of(c.start_s, c.start_s),
             units: c.sources.iter().map(|s| s.src).collect(),
             sources: c
@@ -1556,7 +1595,7 @@ impl Session {
             site_name: y.site_name.clone(),
             site_id: y.site_id.0,
             key: y.key.clone(),
-            protocol: y.kind.to_string(),
+            protocol: y.kind,
             control_channel_hz: y.control_channel_hz,
             source: y.source,
             symbol_rate: y.symbol_rate,
@@ -1576,7 +1615,7 @@ impl Session {
             .filter_map(|c| {
                 let ChannelKind::Conventional(mode) = c.kind else { return None };
                 let short_name = self.system_name(c.system).to_string();
-                Some(ChannelScope { key: metrics::channel_key(&short_name, c.freq_hz as f64), index: c.system, short_name, freq_hz: c.freq_hz, mode: mode.as_str().to_string(), names: c.names, access: c.access, source: c.source })
+                Some(ChannelScope { key: metrics::channel_key(&short_name, c.freq_hz as f64), index: c.system, system_id: self.system_id(c.system).0, short_name, freq_hz: c.freq_hz, mode: mode.as_str().to_string(), names: c.names, access: c.access, source: c.source })
             })
             .collect();
         let sources = self.cfg.sources.iter().enumerate().map(|(i, s)| SourceScope { key: format!("src/{}", metrics::key_part(&s.label())), index: i, name: s.label(), driver: s.kind_name().to_string(), auto_tune: s.auto_tune }).collect();
@@ -1602,14 +1641,51 @@ impl Session {
         for (sys, lines) in each {
             out.push(Output::Topic { topic: log_topic(sys), msg: ToClient::Log { lines } });
         }
-        if self.meas.topics.has("log") {
-            out.push(Output::Topic { topic: "log".into(), msg: ToClient::Log { lines } });
+        if self.meas.topics.wants(&Topic::Log) {
+            out.push(Output::Topic { topic: Topic::Log.name(), msg: ToClient::Log { lines } });
+        }
+    }
+
+    /// Radio `unit` did `what` (told by `site`'s control channel; none: heard on a call), at engine
+    /// time `time_s`: the one place a unit event is made and sent on. The radio registry and the
+    /// monitor's events, the `unit` topic (to interfaces watching it and plugins taking it)
+    /// and the browsers' `unitAlias` all have it from here. `talkgroup`: the talkgroup involved, or
+    /// for an answer request or a private call the radio called.
+    #[allow(clippy::too_many_arguments)]
+    fn unit_event(&mut self, system: u16, site: Option<u16>, unit: u32, talkgroup: Option<u32>, emergency: bool, time_s: f64, what: UnitWhat, out: &mut Vec<Output>) {
+        let watched = self.meas.topics.wants(&Topic::Unit);
+        // (Names are looked up only for those who take them: the registry has no use for them.)
+        let named = watched || self.plugin_topics.units;
+        let group = talkgroup.filter(|_| !matches!(what, UnitWhat::AnswerRequest | UnitWhat::PrivateCall));
+        let e = UnitEvent {
+            system,
+            system_id: self.system_id(system).0,
+            short_name: self.system_name(system).to_string(),
+            site: self.site_name(site),
+            site_id: self.site_id(site),
+            unit,
+            tag: if named { self.unit_tag(system, unit) } else { String::new() },
+            talkgroup,
+            alpha_tag: group.filter(|_| named).map(|tg| self.alpha_tag(system, tg)).unwrap_or_default(),
+            emergency,
+            time: self.wall(time_s),
+            what,
+        };
+        self.meas.unit(&e, out);
+        if let UnitWhat::Alias { text } = &e.what {
+            out.push(Output::Message(ToClient::UnitAlias { system: e.short_name.clone(), unit, alias: text.clone() }));
+        }
+        if watched {
+            out.push(Output::Topic { topic: Topic::Unit.name(), msg: ToClient::UnitEvent { event: e.clone() } });
+        }
+        if self.plugin_topics.units {
+            out.push(Output::Plugin(HostMessage::Unit(e)));
         }
     }
 
     /// A system's control messages are made log lines only while someone shows them.
     fn logging(&self, system: &str) -> bool {
-        self.meas.topics.has("log") || self.meas.topics.has(&log_topic(system))
+        self.meas.topics.wants(&Topic::Log) || self.meas.topics.has(&log_topic(system))
     }
 
     fn handle(&mut self, ev: Event, out: &mut Vec<Output>) {
@@ -1624,25 +1700,11 @@ impl Session {
             Event::Message { site, msg: m } => {
                 let system = self.system_of(site);
                 let name = self.system_name(system).to_string();
-                // For plugins taking topic `unit`, and interfaces subscribed to it: the same event.
-                let watched = self.meas.topics.has(UNIT);
-                if self.plugin_topics.units || watched {
-                    if let Some(kind) = unit_kind(m.kind) {
-                        let talkgroup = matches!(kind, "affiliation" | "location" | "answer_request" | "call_alert" | "emergency_alarm").then_some(m.talkgroup).filter(|&tg| tg != 0);
-                        if m.source >= 0 {
-                            let unit = m.source as u32;
-                            let (tag, alpha_tag) = (self.unit_tag(system, unit), talkgroup.map(|tg| self.alpha_tag(system, tg)).unwrap_or_default());
-                            let e = UnitEvent { system, system_id: self.system_id(system).0, short_name: name.clone(), site: self.site_name(Some(site)), site_id: self.site_id(Some(site)), kind: kind.into(), unit, tag, talkgroup, alpha_tag, emergency: m.emergency, time: self.wall(m.time_s) };
-                            if watched {
-                                out.push(Output::Topic { topic: UNIT.into(), msg: ToClient::UnitEvent { event: e.clone() } });
-                            }
-                            if self.plugin_topics.units {
-                                out.push(Output::Plugin(HostMessage::Unit(e)));
-                            }
-                        }
-                    }
+                if let Some((unit, what)) = m.unit_what() {
+                    let talkgroup = Some(m.talkgroup).filter(|&tg| tg != 0 && matches!(what, UnitWhat::Affiliation | UnitWhat::Location | UnitWhat::AnswerRequest | UnitWhat::PrivateCall | UnitWhat::CallAlert | UnitWhat::EmergencyAlarm));
+                    self.unit_event(system, Some(site), unit, talkgroup, m.emergency, m.time_s, what, out);
                 }
-                self.records.push(Record::text(Level::Trace, Some(&self.site_label(system, Some(site))), m.meta.clone()));
+                self.records.push(Record::text(Level::Trace, Some(self.log_system(system, Some(site))), m.meta.clone()));
                 if self.logging(&name) {
                     self.log.push(LogLine { time_s: m.time_s, kind: m.kind.as_str().into(), text: m.meta, site: self.site_name(Some(site)), system: Some(name), ..Default::default() })
                 }
@@ -1650,7 +1712,7 @@ impl Session {
             Event::ControlChannel { site, freq_hz } => {
                 let system = self.system_of(site);
                 let name = self.system_name(system).to_string();
-                self.records.push(Record { level: Level::Info, system: Some(self.site_label(system, Some(site))), call: None, body: Body::ControlChannel { freq_hz: freq_hz as f64 } });
+                self.records.push(Record { level: Level::Info, system: Some(self.log_system(system, Some(site))), call: None, body: Body::ControlChannel { freq_hz: freq_hz as f64 } });
                 self.log.push(LogLine { kind: "control".into(), text: format!("Control channel {:.5} MHz", freq_hz as f64 / 1e6), site: self.site_name(Some(site)), system: Some(name), ..Default::default() })
             }
             Event::Note { system, site, level, text } => {
@@ -1662,7 +1724,7 @@ impl Session {
                     NoteLevel::Info => (Level::Info, "note"),
                     NoteLevel::Warning => (Level::Warning, "error"),
                 };
-                self.records.push(Record::text(level, Some(&self.site_label(system, site)), text.clone()));
+                self.records.push(Record::text(level, Some(self.log_system(system, site)), text.clone()));
                 self.log.push(LogLine { time_s: self.engine.status().now_s, kind: kind.into(), text, site: self.site_name(site), system: Some(name), ..Default::default() })
             }
             Event::Audio(audio) => {
@@ -1670,14 +1732,14 @@ impl Session {
                     return;
                 }
                 let short_name = self.system_name(audio.system).to_string();
-                let voice_listened = self.meas.topics.has("voice");
+                let voice_listened = self.meas.topics.wants(&Topic::Voice);
                 let voice = (self.plugin_topics.voice || voice_listened)
                     .then(|| {
                         let unit_name = if audio.unit != 0 { self.unit_tag(audio.system, audio.unit) } else { String::new() };
                         voice_chunk(self.system_id(audio.system).0, &short_name, &unit_name, &audio)
                     })
                     .flatten();
-                out.push(Output::Audio { short_name, audio, voice, voice_listened });
+                out.push(Output::Audio { system: self.system_id(audio.system), short_name, audio, voice, voice_listened });
             }
             Event::Tap { time_s, mut chunk } => {
                 let id = self.system_id(chunk.system);
@@ -1699,9 +1761,6 @@ impl Session {
                 self.heard.note(freq_hz, &code, false, ms);
             }
             Event::Concluded(k) => {
-                if let Some(code) = heard_code(&k.call) {
-                    self.heard.note(k.call.freq_hz, &code, true, self.wall_of(k.call.start_s, k.call.start_s) * 1000.0);
-                }
                 // Trunk Recorder's layout: <shortName>/<year>/<month>/<day>/, local time; or the system's filename format.
                 let r = &k.record;
                 let offset = (self.local_offset)(r.start_time);
@@ -1715,10 +1774,10 @@ impl Session {
                     // (A format's tokens are the record's field names.)
                     filename::render(format, &serde_json::to_value(r).unwrap_or_default(), k.call.system, offset)
                 };
-                let body = Body::Concluded { length_s: k.audio.len() as f64 / 8000.0, signal_db: r.signal, noise_db: r.noise, snr_db: r.snr, clean_pct: r.clean_voice_pct, ended: r.end_reason.clone() };
-                out.push(Output::File { rel, system: k.call.system, wav: trunk_core::wav::encode(&k.audio, 8000), record: k.record, decrypted: k.call.decrypted });
+                let body = Body::Concluded { length_s: k.audio.len() as f64 / 8000.0, signal_db: r.signal, noise_db: r.noise, snr_db: r.snr, clean_pct: r.clean_voice_pct, ended: r.end_reason };
                 let r = self.call_record(Level::Info, &k.call, body);
                 self.records.push(r);
+                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), record: k.record, call: k.call });
             }
             // Once a run for each frequency and call sign: the platform takes it into the config.
             Event::CallSign { system, freq_hz, call_sign } => {
@@ -1727,7 +1786,7 @@ impl Session {
                 if self.call_signs.get(&(system, freq_hz)) != Some(&call_sign) {
                     self.call_signs.insert((system, freq_hz), call_sign.clone());
                     let name = self.system_name(system).to_string();
-                    self.records.push(Record::text(Level::Info, Some(&name), format!("{:.4} MHz is call sign {call_sign} (base station ID)", freq_hz as f64 / 1e6)));
+                    self.records.push(Record::text(Level::Info, Some(self.log_system(system, None)), format!("{:.4} MHz is call sign {call_sign} (base station ID)", freq_hz as f64 / 1e6)));
                     out.push(Output::CallSign { short_name: name, freq_hz: freq_hz as f64, call_sign });
                 }
             }
@@ -1738,35 +1797,36 @@ impl Session {
                 // Its talkgroup named as its call is (a conventional channel's by its row).
                 let tag = if t.alpha_tag.is_empty() { String::new() } else { format!(" {}", t.alpha_tag) };
                 let text = format!("TG {}{tag}: {}{}", t.talkgroup, pattern.text, if named.is_empty() { String::new() } else { format!(" = {named}") });
-                self.records.push(Record::text(Level::Info, Some(&self.site_label(t.system, t.site)), text.clone()));
+                self.records.push(Record::text(Level::Info, Some(self.log_system(t.system, t.site)), text.clone()));
                 self.log.push(LogLine { time_s: t.time_s, kind: "tonePattern".into(), text, site: self.site_name(t.site), system: Some(name.clone()), ..Default::default() });
                 if self.plugin_topics.tone_patterns {
                     let alpha_tag = t.alpha_tag.clone();
                     let time = (self.wall(t.time_s) * 1000.0).round() / 1000.0;
-                    let ev = trunk_recorder_plugin::TonePatternEvent { short_name: name, system_id: self.system_id(t.system).0, site: self.site_name(t.site), call_num: t.call_id as u64, talkgroup: t.talkgroup, alpha_tag, src_tag: self.unit_tag(t.system, t.src), decrypted: t.decrypted, time, pattern };
+                    let ev = trunk_recorder_plugin::TonePatternEvent { short_name: name, system_id: self.system_id(t.system).0, site: self.site_name(t.site), site_id: self.site_id(t.site), call_num: t.call_id as u64, talkgroup: t.talkgroup, alpha_tag, src_tag: self.unit_tag(t.system, t.src), decrypted: t.decrypted, time, pattern };
                     out.push(Output::Plugin(HostMessage::TonePattern(ev)));
                 }
             }
             Event::UnitAlias { system, unit, alias, talkgroup } => {
                 let name = self.system_name(system).to_string();
-                self.records.push(Record::text(Level::Info, Some(&name), format!("Unit {unit} is \"{alias}\" (TG {talkgroup})")));
-                self.log.push(LogLine { time_s: self.engine.status().now_s, kind: "alias".into(), text: format!("Unit {unit} is \"{alias}\" (TG {talkgroup})"), system: Some(name.clone()), ..Default::default() });
-                out.push(Output::Message(ToClient::UnitAlias { system: name, unit, alias }));
+                self.records.push(Record::text(Level::Info, Some(self.log_system(system, None)), format!("Unit {unit} is \"{alias}\" (TG {talkgroup})")));
+                self.log.push(LogLine { time_s: self.engine.status().now_s, kind: "alias".into(), text: format!("Unit {unit} is \"{alias}\" (TG {talkgroup})"), system: Some(name), ..Default::default() });
+                self.unit_event(system, None, unit, Some(talkgroup).filter(|&tg| tg != 0), false, self.engine.status().now_s, UnitWhat::Alias { text: alias }, out);
             }
             Event::UnitPosition { system, unit, lat, lon, talkgroup } => {
                 // (Each transmission may move it: a trace line, as control messages are.)
                 let name = self.system_name(system).to_string();
                 let text = if talkgroup == 0 { format!("Unit {unit} at {lat:.5}, {lon:.5}") } else { format!("Unit {unit} at {lat:.5}, {lon:.5} (TG {talkgroup})") };
-                self.records.push(Record::text(Level::Trace, Some(&name), text.clone()));
+                self.records.push(Record::text(Level::Trace, Some(self.log_system(system, None)), text.clone()));
                 if self.logging(&name) {
                     self.log.push(LogLine { time_s: self.engine.status().now_s, kind: "position".into(), text, system: Some(name), ..Default::default() });
                 }
+                self.unit_event(system, None, unit, Some(talkgroup).filter(|&tg| tg != 0), false, self.engine.status().now_s, UnitWhat::Position { lat, lon }, out);
             }
             Event::Duplicate { call, kept } => {
                 let tag = call.talkgroup_info.as_ref().map_or(String::new(), |t| format!(" {}", t.alpha_tag));
                 let (kept_at, also_at) = (self.site_name(kept.site), self.site_name(call.site));
                 let text = format!("TG {}{tag} was heard on sites {kept_at} and {also_at}: saved {kept_at}'s copy", call.talkgroup);
-                self.records.push(Record::text(Level::Info, Some(&self.site_label(call.system, call.site)), text.clone()));
+                self.records.push(Record::text(Level::Info, Some(self.log_system(call.system, call.site)), text.clone()));
                 self.log.push(LogLine { time_s: call.start_s, kind: "duplicate".into(), text, system: Some(self.system_name(call.system).to_string()), site: also_at, ..Default::default() });
             }
             Event::CopyStart(c) => {
@@ -1788,12 +1848,12 @@ impl Session {
                         self.call_record(Level::Info, &c, Body::Recording { kind, slot })
                     }
                     Some(why) => {
-                        let level = match why.as_str() {
-                            "no_source" => Level::Error,
-                            "no_recorder" => Level::Warning,
+                        let level = match why {
+                            NotRecorded::NoSource => Level::Error,
+                            NotRecorded::NoRecorder => Level::Warning,
                             _ => Level::Info,
                         };
-                        self.call_record(level, &c, Body::NotRecording(why.as_str()))
+                        self.call_record(level, &c, Body::NotRecording(why))
                     }
                     None => self.call_record(Level::Debug, &c, Body::Text("Following (not recorded)".into())),
                 };
@@ -1807,29 +1867,14 @@ impl Session {
                     out.push(Output::Plugin(HostMessage::CallStart(self.call_info(&c))));
                 }
             }
-            Event::NotSaved(u) => {
-                if self.want_facts {
-                    out.push(Output::Fact { on: "call.not_saved", facts: self.unsaved_facts(&u).facts() });
-                }
-                let r = self.call_record(Level::Info, &u.call, Body::Dropped);
-                self.records.push(r);
-                let d = DroppedCall {
-                    source: Some(u.on.source),
-                    signal: u.reception.signal_db(),
-                    noise: u.reception.noise_db(),
-                    voice_frames: Some(u.frames),
-                    bad_frames: Some(u.bad_frames),
-                    ..self.dropped(&u.call, u.call_num as u64, DropStage::NotSaved, u.why.key())
-                };
-                out.push(Output::Message(ToClient::CallDropped(d)));
-            }
+            Event::NotSaved(u) => self.lost(LostCall { call: u.call, record: u.record, why: u.why, detail: None, frames: Some((u.frames, u.bad_frames)) }, out),
             Event::CallEnd(c) => {
                 if self.plugin_topics.calls {
                     out.push(Output::Plugin(HostMessage::CallEnd(self.call_info(&c))));
                 }
                 // Followed, and never recorded for want of a radio (calls passed over on purpose aren't lost).
-                if let Some(why) = c.reason.filter(|r| !c.recording && matches!(r, Reason::NoSource | Reason::NoRecorder)) {
-                    out.push(Output::Message(ToClient::CallDropped(self.dropped(&c, c.id as u64, DropStage::NotRecorded, why.key()))));
+                if let Some(why) = c.reason.filter(|r| !c.recording && matches!(r, NotRecorded::NoSource | NotRecorded::NoRecorder)) {
+                    out.push(Output::Message(ToClient::CallDropped(DroppedCall::of(&self.unrecorded_record(&c), CallLoss::NotRecorded(why), None))));
                 }
             }
             Event::CallUpdate(c) => {
@@ -1840,70 +1885,73 @@ impl Session {
         }
     }
 
-    /// Call `c` (its call's number `call_num`), lost at `stage` for `why`: what
-    /// any lost call says (what it had when recorded is the caller's).
-    fn dropped(&self, c: &Call, call_num: u64, stage: DropStage, why: &'static str) -> DroppedCall {
-        DroppedCall {
-            call_num,
-            system: self.system_name(c.system).to_string(),
-            site: Some(self.site_name(c.site)).filter(|s| !s.is_empty()),
-            talkgroup: c.talkgroup,
-            alpha_tag: c.talkgroup_info.as_ref().map_or(String::new(), |t| t.alpha_tag.clone()),
-            freq_hz: c.freq_hz,
-            source: None,
-            start_time: self.wall_of(c.start_s, c.start_s),
-            length_s: (c.last_update_s - c.start_s).max(0.0),
-            stage,
-            why,
-            detail: None,
-            signal: None,
-            noise: None,
-            voice_frames: None,
-            bad_frames: None,
+    /// A call lost: recorded, and not kept (the engine's verdict, or the platform's: its files couldn't
+    /// be written). The one exit for every such call: capture rules hear it (`call.not_saved`), the log
+    /// says it, interfaces are told ([`ToClient::CallDropped`]). (The engine counts it, by site and why:
+    /// its own in [`Event::NotSaved`], the platform's by [`Session::lost_by_platform`].)
+    fn lost(&mut self, l: LostCall, out: &mut Vec<Output>) {
+        let LostCall { call, record, why, detail, frames } = l;
+        if self.want_facts {
+            let mut facts = CallFacts::from(&record);
+            // (On the air, not the audio saved.)
+            facts.call_length = (record.stop_time_ms - record.start_time_ms).max(0) as f64 / 1000.0;
+            facts.not_saved = why.key().to_string();
+            (facts.frames, facts.bad_frames) = frames.unwrap_or_default();
+            out.push(Output::Fact { on: "call.not_saved", facts: facts.facts() });
         }
+        let r = self.call_record(Level::Info, &call, Body::Dropped(why));
+        self.records.push(r);
+        let mut d = DroppedCall::of(&record, CallLoss::NotSaved(why), detail);
+        (d.voice_frames, d.bad_frames) = (frames.map(|f| f.0), frames.map(|f| f.1));
+        out.push(Output::Message(ToClient::CallDropped(d)));
     }
 
-    /// A call of system `system` saved by the engine whose files then couldn't be
-    /// written (the platform writes them): counted as not saved.
-    pub fn not_saved(&mut self, system: u16, why: trunk_core::trunk::NotSaved) {
-        let name = self.system_name(system).to_string();
-        self.meas.call_not_saved(&name, why);
+    /// A call the engine saved, and the platform couldn't keep: counted with the engine's own, then
+    /// lost as they are ([`Session::lost`]).
+    pub fn lost_by_platform(&mut self, l: LostCall, out: &mut Vec<Output>) {
+        self.engine.count_not_saved(&l.call, l.why);
+        self.lost(l, out);
     }
 
-    /// A call not saved, as capture rules see it.
-    fn unsaved_facts(&self, u: &trunk_core::trunk::Unsaved) -> crate::facts::CallFacts {
-        let c = &u.call;
-        let wall = |s: f64| self.wall_of(s, c.start_s);
-        let db = |v: Option<f64>| v.unwrap_or(0.0);
-        let units: Vec<u32> = c.sources.iter().map(|s| s.src).collect();
-        crate::facts::CallFacts {
-            system: self.system_name(c.system).to_string(),
-            site: self.site_name(c.site),
-            talkgroup: c.talkgroup,
-            freq: c.freq_hz,
-            start_time: wall(c.start_s),
-            stop_time: wall(c.last_update_s.max(c.start_s)),
-            call_length: (c.last_update_s - c.start_s).max(0.0),
-            clean_voice_pct: if u.frames > 0 { (u.frames - u.bad_frames) as f64 / u.frames as f64 * 100.0 } else { 0.0 },
-            snr: db(u.reception.snr_db()),
-            signal: db(u.reception.signal_db()),
-            noise: db(u.reception.noise_db()),
-            encrypted: c.encrypted,
-            decrypted: c.decrypted,
-            emergency: c.emergency,
-            analog: c.voice.analog(),
-            voice: c.voice.mode_name().to_string(),
-            tdma_slot: c.voice.slot().unwrap_or(0) as i64,
-            units: units.len(),
-            unit_ids: units,
-            not_saved: u.why.key().to_string(),
-            audio_s: u.audio_s,
-            frames: u.frames,
-            bad_frames: u.bad_frames,
-            recorder: u.on.recorder as i64,
-            source: u.on.source as i64,
-            ..Default::default()
+    /// A call's audio is on disk (`bytes`, as a WAV): what a saved call counts, now it is one.
+    pub fn saved(&mut self, call: &Call, bytes: u64) {
+        if let Some(code) = heard_code(call) {
+            self.heard.note(call.freq_hz, &code, true, self.wall_of(call.start_s, call.start_s) * 1000.0);
         }
+        let name = self.system_name(call.system).to_string();
+        self.meas.call_saved(&name, bytes);
+    }
+
+    /// The record a call never recorded has, as far as it goes: what it is, where and when, and no
+    /// radio (`source_num` −1). What a lost call says of itself ([`DroppedCall::of`]).
+    fn unrecorded_record(&self, c: &Call) -> trunk_recorder_plugin::CallRecord {
+        let (site, errors) = (self.site_name(c.site), trunk_core::trunk::frames::FrameErrors::default());
+        let info = trunk_core::trunk::record::ConcludeInfo {
+            short_name: self.system_name(c.system),
+            system_type: self.cfg.call_systems().get(c.system as usize).map_or_else(Default::default, |s| s.kind),
+            system_id: self.system_id(c.system),
+            site: &site,
+            site_id: trunk_core::trunk::SiteId(self.site_id(c.site)),
+            sites: &[],
+            epoch_ms_at_zero: self.engine.wall_epoch_at(c.start_s),
+            audio_seconds: 0.0,
+            errors: &errors,
+            tones: &[],
+            patterns: &[],
+            signals: &[],
+            on: Default::default(),
+            end_s: c.last_update_s,
+            units: None,
+            unit_tags: None,
+            freq_error_hz: 0,
+            reception: Default::default(),
+            first_s: None,
+            call_num: None,
+            first_talker: None,
+        };
+        let mut r = trunk_core::trunk::record::call_record(c, &info).0;
+        (r.source_num, r.recorder_num) = (-1, -1);
+        r
     }
 
     /// The system an event is counted for in the stats.
@@ -2010,25 +2058,6 @@ impl Session {
     }
 }
 
-/// The unit events plugins hear about, by their name there.
-/// The topic of what radios do on the control channel (`unitEvent`), for interfaces.
-pub const UNIT: &str = "unit";
-
-fn unit_kind(k: MessageType) -> Option<&'static str> {
-    Some(match k {
-        MessageType::Registration => "registration",
-        MessageType::Deregistration => "deregistration",
-        MessageType::Affiliation => "affiliation",
-        MessageType::Acknowledge => "acknowledge",
-        MessageType::Location => "location",
-        MessageType::DataGrant => "data_grant",
-        MessageType::UuAnsReq => "answer_request",
-        MessageType::CallAlert => "call_alert",
-        MessageType::EmergencyAlarm => "emergency_alarm",
-        _ => return None,
-    })
-}
-
 /// A stored call's history entry (`concluded`, `history`, protocol.ts
 /// `CallEntry`): where it is under the recordings folder, and its record.
 pub fn call_entry(rel: &str, record: &trunk_recorder_plugin::CallRecord) -> Value {
@@ -2063,7 +2092,7 @@ fn call_view(c: &Call, system_name: &str, patched: Vec<Value>) -> Value {
         // "151.4 Hz" or "D023N".
         "tone": c.tone.map(|h| h.tone.label()),
         "state": if c.recording { "recording" } else { "monitoring" },
-        "reason": c.reason.map(|r| r.as_str()),
+        "reason": c.reason,
         "encrypted": c.encrypted,
         "decrypted": c.decrypted,
         "emergency": c.emergency,
@@ -2593,7 +2622,6 @@ mod tone_tests {
     /// had), or never recorded for want of a radio; one passed over on purpose doesn't.
     #[test]
     fn a_lost_call_is_said_once_with_why() {
-        use trunk_core::trunk::record::{RecordedOn, Reception};
         let cfg: Config = serde_json::from_value(json!({
             "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
             "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire Dispatch" }] }]
@@ -2601,11 +2629,12 @@ mod tone_tests {
         .unwrap();
         let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
         let call = |id, reason| Call { id, talkgroup: 1, freq_hz: 155_200_000, start_s: 1.0, last_update_s: 16.0, reason, ..Default::default() };
-        let unsaved = trunk_core::trunk::Unsaved { call: Call { recording: true, ..call(7, None) }, call_num: 7, why: trunk_core::trunk::NotSaved::Silent, audio_s: 0.0, frames: 0, bad_frames: 0, on: RecordedOn { recorder: 0, source: 0 }, reception: Reception::default() };
+        let record = trunk_recorder_plugin::CallRecord { call_num: 7, short_name: "wood".into(), talkgroup: 1, freq: 155_200_000, start_time_ms: 1_000, stop_time_ms: 16_000, source_num: 0, recorder_num: 0, ..Default::default() };
+        let unsaved = trunk_core::trunk::Unsaved { call: Call { recording: true, ..call(7, None) }, call_num: 7, why: trunk_core::trunk::NotSaved::Silent, record, frames: 0, bad_frames: 0 };
         let mut out = Vec::new();
         s.handle(Event::NotSaved(unsaved), &mut out);
-        s.handle(Event::CallEnd(call(8, Some(Reason::NoRecorder))), &mut out);
-        s.handle(Event::CallEnd(call(9, Some(Reason::Encrypted))), &mut out);
+        s.handle(Event::CallEnd(call(8, Some(NotRecorded::NoRecorder))), &mut out);
+        s.handle(Event::CallEnd(call(9, Some(NotRecorded::Encrypted))), &mut out);
         let dropped: Vec<Value> = out.iter().filter_map(|o| match o { Output::Message(m @ ToClient::CallDropped(_)) => Some(m.to_value()), _ => None }).collect();
         assert_eq!(dropped.len(), 2, "the encrypted grant isn't lost: {dropped:?}");
         let pick = |v: &Value| (v["callNum"].clone(), v["system"].clone(), v["stage"].clone(), v["why"].clone(), v["lengthS"].clone());
@@ -2613,6 +2642,47 @@ mod tone_tests {
         assert_eq!((&dropped[0]["source"], &dropped[0]["voiceFrames"], dropped[0].get("site")), (&json!(0), &json!(0), None), "what it had; a conventional call has no site");
         assert_eq!(pick(&dropped[1]), (json!(8), json!("wood"), json!("notRecorded"), json!("noRecorder"), json!(15.0)));
         assert_eq!((dropped[1].get("source"), dropped[1].get("voiceFrames")), (None, None), "never recorded");
+    }
+
+    /// A call the platform couldn't keep is lost as the engine's are: capture rules hear it, the log
+    /// says it, interfaces are told, and it is counted once, by its channel and why, with its system's
+    /// figure the sum.
+    #[test]
+    fn a_call_the_platform_lost_is_lost_as_the_engines_are() {
+        use trunk_core::metrics::Sink;
+        #[derive(Default)]
+        struct Counters(std::collections::BTreeMap<String, u64>);
+        impl Sink for Counters {
+            fn counter(&mut self, name: &str, total: u64) {
+                self.0.insert(name.to_string(), total);
+            }
+            fn gauge(&mut self, _: &str, _: f64) {}
+        }
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire Dispatch" }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        s.want_facts = true;
+        let call = Call { id: 7, talkgroup: 1, freq_hz: 155_200_000, start_s: 1.0, last_update_s: 16.0, recording: true, ..Default::default() };
+        let record = trunk_recorder_plugin::CallRecord { call_num: 7, short_name: "wood".into(), talkgroup: 1, freq: 155_200_000, start_time_ms: 1_000, stop_time_ms: 16_000, call_length: 4.0, ..Default::default() };
+        let mut out = Vec::new();
+        s.lost_by_platform(LostCall { call: call.clone(), record: record.clone(), why: NotSaved::WriteFailed, detail: Some("Disk full".into()), frames: None }, &mut out);
+        s.lost_by_platform(LostCall { call, record, why: NotSaved::NoData, detail: None, frames: None }, &mut out);
+        s.flush(&mut out);
+        let facts: Vec<&Value> = out.iter().filter_map(|o| match o { Output::Fact { on: "call.not_saved", facts } => Some(facts), _ => None }).collect();
+        assert_eq!(facts.len(), 2);
+        assert_eq!((&facts[0]["call"]["not_saved"], &facts[0]["call"]["call_length"], &facts[0]["call"]["audio_s"]), (&json!("writeFailed"), &json!(15.0), &json!(4.0)), "on the air, and the audio it had");
+        let logged: Vec<&Body> = out.iter().filter_map(|o| match o { Output::Log(r) if matches!(r.body, Body::Dropped(_)) => Some(&r.body), _ => None }).collect();
+        assert_eq!(logged, [&Body::Dropped(NotSaved::WriteFailed), &Body::Dropped(NotSaved::NoData)]);
+        let dropped: Vec<Value> = out.iter().filter_map(|o| match o { Output::Message(m @ ToClient::CallDropped(_)) => Some(m.to_value()), _ => None }).collect();
+        assert_eq!((dropped[0]["why"].clone(), dropped[0]["detail"].clone(), dropped[1]["why"].clone()), (json!("writeFailed"), json!("Disk full"), json!("noData")));
+        let mut c = Counters::default();
+        s.engine.report(&[String::from("src")], &mut c);
+        let get = |k: &str| c.0.get(k).copied();
+        assert_eq!((get("sys/wood/ch/155200000/notSaved/why/writeFailed"), get("sys/wood/ch/155200000/notSaved/why/noData")), (Some(1), Some(1)), "counted where it was heard");
+        assert_eq!((get("sys/wood/notSaved"), get("sys/wood/notSaved/why/writeFailed"), get("sys/wood/notSaved/why/noData")), (Some(2), Some(1), Some(1)), "its system's is the sum");
     }
 
     /// An RTL-SDR whose samples hardly move (the corpus capture at 25 dB:
@@ -2669,7 +2739,7 @@ mod tone_tests {
         s.plugin_topics.voice = true;
         assert_eq!(live(&mut s), (true, false), "plugins only");
         s.plugin_topics.voice = false;
-        s.set_topics(crate::stats::Topics::new(["voice".to_string()]));
+        s.set_topics(crate::stats::Topics::new([Topic::Voice.name()]));
         assert_eq!(live(&mut s), (true, true), "an interface listens with voice");
     }
 
@@ -2683,7 +2753,7 @@ mod tone_tests {
         }))
         .unwrap();
         let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
-        let aff = trunk_core::trunk::Message { kind: MessageType::Affiliation, source: 1234, talkgroup: 101, ..Default::default() };
+        let aff = trunk_core::trunk::Message { kind: trunk_core::trunk::MessageType::Affiliation, source: 1234, talkgroup: 101, ..Default::default() };
         let sent = |s: &mut Session| {
             let mut out = Vec::new();
             s.handle(Event::Message { site: 0, msg: aff.clone() }, &mut out);
@@ -2697,11 +2767,47 @@ mod tone_tests {
         let (topic, plugin) = sent(&mut s);
         assert!(topic.is_none() && plugin.is_some(), "plugins only");
         s.plugin_topics.units = false;
-        s.set_topics(crate::stats::Topics::new([UNIT.to_string()]));
+        s.set_topics(crate::stats::Topics::new([Topic::Unit.name()]));
         let (topic, plugin) = sent(&mut s);
         let (topic, e) = topic.expect("to the topic");
         assert!(plugin.is_none());
-        assert_eq!((topic.as_str(), e.short_name.as_str(), e.site.as_str(), e.kind.as_str(), e.unit, e.talkgroup), (UNIT, "dcfd", "north", "affiliation", 1234, Some(101)));
+        assert_eq!((topic.as_str(), e.short_name.as_str(), e.site.as_str(), e.what.key(), e.unit, e.talkgroup), ("unit", "dcfd", "north", "affiliation", 1234, Some(101)));
+    }
+
+    /// What a radio does is one event, whichever part of the engine heard it: a control channel
+    /// message, a position in a call's voice or a data message, an alias; an emergency alarm and
+    /// a private call as the others. The `unit` topic has all of them as the registry does, and
+    /// a message that isn't one (a group grant, a status) none.
+    #[test]
+    fn what_a_radio_does_is_one_event() {
+        use trunk_core::trunk::{Message, MessageType};
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 858000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [{ "shortName": "dcfd", "type": "p25", "sites": [{ "name": "north", "controlChannelsHz": [857_987_500.0] }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        s.plugin_topics.units = true;
+        let mut out = Vec::new();
+        let msg = |kind, source, talkgroup, emergency| Event::Message { site: 0, msg: Message { kind, source, talkgroup, emergency, ..Default::default() } };
+        for ev in [
+            msg(MessageType::EmergencyAlarm, 77, 101, true),
+            msg(MessageType::UuVGrant, 78, 79, false),
+            msg(MessageType::Grant, 80, 101, false),
+            msg(MessageType::Registration, 0, 0, false),
+            Event::UnitPosition { system: 0, unit: 81, lat: 38.9, lon: -77.0, talkgroup: 101 },
+            Event::UnitAlias { system: 0, unit: 82, alias: "ENGINE 1".into(), talkgroup: 0 },
+        ] {
+            s.handle(ev, &mut out);
+        }
+        let told: Vec<UnitEvent> = out.iter().filter_map(|o| match o { Output::Plugin(HostMessage::Unit(e)) => Some(e.clone()), _ => None }).collect();
+        assert_eq!(told.iter().map(|e| (e.what.key(), e.unit)).collect::<Vec<_>>(), [("emergency_alarm", 77), ("private_call", 78), ("position", 81), ("alias", 82)], "a group grant, and a message of no radio, are none");
+        assert_eq!((told[0].emergency, told[0].talkgroup, told[0].site.as_str()), (true, Some(101), "north"));
+        assert_eq!((told[1].talkgroup, told[1].alpha_tag.as_str()), (Some(79), ""), "the radio called isn't a talkgroup");
+        assert_eq!((&told[2].what, told[2].talkgroup, told[2].site.as_str()), (&UnitWhat::Position { lat: 38.9, lon: -77.0 }, Some(101), ""), "no one site tells a position");
+        assert_eq!((&told[3].what, told[3].talkgroup), (&UnitWhat::Alias { text: "ENGINE 1".into() }, None));
+        // The browsers' alias comes from it, as the topic's does.
+        assert!(out.iter().any(|o| matches!(o, Output::Message(ToClient::UnitAlias { system, unit: 82, alias }) if system == "dcfd" && alias == "ENGINE 1")));
     }
 
     /// A tap's chunks go out named for their system; a stream is saved — one path from its
@@ -2734,7 +2840,7 @@ mod tone_tests {
             call_id: None,
             talkgroup: None,
             unit: None,
-            voice_mode: String::new(),
+            voice_mode: None,
             decrypted: false,
             time: 0.0,
             data: TapData::Pcm { rate: 22_050, samples: vec![0; 4] },

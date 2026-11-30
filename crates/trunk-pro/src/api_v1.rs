@@ -16,6 +16,7 @@ use axum::{Json, Router};
 use serde_json::json;
 
 use crate::access::Caller;
+use crate::config::ApiAccess;
 use trunk_app::protocol::CallsQuery;
 use crate::runtime::{self, Ctx};
 
@@ -150,17 +151,23 @@ async fn storage(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Calle
         (cfg.storage.retention_days, cfg.storage.commit_seconds)
     };
     match read(&ctx, |db| db.info()).await {
-        Ok(i) => Json(json!({
-            "backend": ctx.db.backend(),
-            "path": i.location,
-            "schemaVersion": i.schema_version,
-            "calls": i.calls,
-            "oldestMs": i.oldest_ms,
-            "newestMs": i.newest_ms,
-            "retentionDays": retention_days,
-            "commitSeconds": commit_seconds,
-        }))
-        .into_response(),
+        Ok(i) => {
+            let mut v = json!({
+                "backend": ctx.db.backend(),
+                "path": i.location,
+                "schemaVersion": i.schema_version,
+                "calls": i.calls,
+                "oldestMs": i.oldest_ms,
+                "newestMs": i.newest_ms,
+                "retentionDays": retention_days,
+                "commitSeconds": commit_seconds,
+            });
+            // (Where the store is on the computer, or its server and login: for control access alone.)
+            if caller.access(&ctx) != Some(ApiAccess::Control) {
+                v.as_object_mut().map(|m| m.remove("path"));
+            }
+            Json(v).into_response()
+        }
         Err(r) => r.into_response(),
     }
 }
@@ -318,6 +325,11 @@ mod tests {
             let (code, body) = get_as(&ctx, door.clone(), p).await;
             assert_eq!(code, 200, "{p}: {body}");
         }
+        // Where the store is, for control access alone.
+        let (_, listen) = get_as(&ctx, door.clone(), "/api/v1/storage").await;
+        let (_, control) = get(&ctx, "/api/v1/storage").await;
+        assert!(json_of(&listen).get("path").is_none() && json_of(&listen)["backend"].is_string(), "{listen}");
+        assert!(json_of(&control)["path"].is_string(), "{control}");
         set(false);
         for p in ["/api/v1/calls", "/api/v1/calls/ohmarcs/a", "/api/v1/storage"] {
             let (code, body) = get_as(&ctx, door.clone(), p).await;

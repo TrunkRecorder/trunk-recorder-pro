@@ -11,7 +11,7 @@
 //! What a connection may hear and send by its access (listen or control) is
 //! decided here too: [`ToClient::audience`], [`Command::needs`].
 
-use trunk_core::trunk::Origin;
+use trunk_core::trunk::{CallLoss, Origin};
 use serde::{Deserialize, Serialize};
 pub use crate::calls::{CallsPage, CallsQuery, StoredCall};
 use serde_json::{Map, Value};
@@ -58,10 +58,10 @@ pub struct DroppedCall {
     pub start_time: f64,
     /// Seconds from its grant until it was lost.
     pub length_s: f64,
-    pub stage: DropStage,
-    /// `notSaved`: a [`trunk_core::trunk::NotSaved`] key; `notRecorded`: a
-    /// [`trunk_core::trunk::calls::Reason`] key (`noSource`, `noRecorder`).
-    pub why: &'static str,
+    /// Where it was lost and why: `stage` `notSaved` with a [`trunk_core::trunk::NotSaved`] key as `why`,
+    /// or `notRecorded` with a [`trunk_core::trunk::NotRecorded`] one (`noSource`, `noRecorder`).
+    #[serde(flatten)]
+    pub lost: CallLoss,
     /// The recorder's own words (a write's error).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -77,20 +77,10 @@ pub struct DroppedCall {
     pub bad_frames: Option<u64>,
 }
 
-/// Where a [`DroppedCall`] was lost.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum DropStage {
-    /// Recorded, then not kept.
-    NotSaved,
-    /// Never recorded.
-    NotRecorded,
-}
-
 impl DroppedCall {
-    /// A concluded call's record that wasn't kept after all: its files couldn't be written
-    /// (`detail`: why), or nothing was decoded from a data-only one.
-    pub fn not_saved(r: &trunk_recorder_plugin::CallRecord, why: trunk_core::trunk::NotSaved, detail: Option<String>) -> DroppedCall {
+    /// A call lost (`lost`), from its record: what it was when it was recorded, or (never
+    /// recorded) the stub the session makes of it. `detail`: the recorder's own words.
+    pub fn of(r: &trunk_recorder_plugin::CallRecord, lost: CallLoss, detail: Option<String>) -> DroppedCall {
         DroppedCall {
             call_num: r.call_num,
             system: r.short_name.clone(),
@@ -100,9 +90,8 @@ impl DroppedCall {
             freq_hz: r.freq,
             source: usize::try_from(r.source_num).ok(),
             start_time: r.start_time_ms as f64 / 1000.0,
-            length_s: r.call_length,
-            stage: DropStage::NotSaved,
-            why: why.key(),
+            length_s: (r.stop_time_ms - r.start_time_ms).max(0) as f64 / 1000.0,
+            lost,
             detail,
             signal: r.signal,
             noise: r.noise,
@@ -139,7 +128,7 @@ pub struct LogLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub level: Option<&'static str>,
+    pub level: Option<trunk_recorder_plugin::Level>,
     pub kind: String,
     pub text: String,
     /// The system's short name, and the site's name.
@@ -256,7 +245,8 @@ pub enum ToClient {
     Devices { devices: Value },
     Dir(Body),
     TrConfig(Body),
-    Error { message: String },
+    /// `save`: something the browser changed couldn't be saved (the config, a talkgroup edit): its save failed.
+    Error { message: String, #[serde(default, skip_serializing_if = "std::ops::Not::not")] save: bool },
     Notice { message: String },
     Plugins(Body),
     PluginRuntime { id: String, runtime: Value },
@@ -271,6 +261,9 @@ pub enum ToClient {
     Stats { t: f64, values: Body },
     /// The computer's and the plugins' series, and the computer's own figures (desktop app).
     Host(Body),
+    /// Where the built-in interface can be reached (desktop app; every 2 s, as `host`): addresses
+    /// of the computer and its tunnels, so to control access only.
+    Reach(Body),
     RfDetail { source: usize, profile: Vec<f64>, channels: Vec<Value> },
     /// A system's decoding (the `decode:<short name>` topic): its channels,
     /// each running site's neighbours and DMR / NXDN detail, its patches.
@@ -588,13 +581,18 @@ impl ToClient {
     pub fn audience(&self) -> Audience {
         use ToClient::*;
         match self {
-            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | Tune(_) => Audience::Control,
+            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | Tune(_) | Reach(_) => Audience::Control,
             _ => Audience::Everyone,
         }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
-        ToClient::Error { message: message.into() }
+        ToClient::Error { message: message.into(), save: false }
+    }
+
+    /// [`Self::error`] of a save that failed.
+    pub fn save_error(message: impl Into<String>) -> Self {
+        ToClient::Error { message: message.into(), save: true }
     }
 
     pub fn notice(message: impl Into<String>) -> Self {
@@ -934,6 +932,13 @@ mod tests {
         assert_eq!(Command::parse(r#"{"type":"iqCaptureCancel","id":1,"key":3}"#).unwrap().needs(), ApiAccess::Control);
     }
 
+    /// An error says whether it's of a save that failed (and says nothing when it isn't).
+    #[test]
+    fn an_error_says_whether_a_save_failed() {
+        assert_eq!(ToClient::error("x").to_value(), serde_json::json!({ "type": "error", "message": "x" }));
+        assert_eq!(ToClient::save_error("x").to_value(), serde_json::json!({ "type": "error", "message": "x", "save": true }));
+    }
+
     /// Who hears each message, decided for every one: control access alone
     /// for plugin and interface management and key containers; everyone else
     /// (a View user too) the rest, each reviewed for what it carries (the
@@ -952,6 +957,7 @@ mod tests {
             ToClient::InstallProgress { kind: StoreKind::Plugin, key: "x".into(), id: "x".into(), stage: "done", message: None },
             ToClient::Keys { sources: Value::Null },
             ToClient::Tune(Default::default()),
+            ToClient::Reach(Body::new()),
         ];
         for m in &control {
             assert_eq!(m.audience(), Audience::Control, "{}", m.kind());

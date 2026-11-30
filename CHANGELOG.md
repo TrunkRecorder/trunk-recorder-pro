@@ -5,6 +5,124 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A topic is one type, `Topic` (SDK, breaking for Rust plugins; the names on the wire don't change).** The topic
+  names were string constants in the SDK, hand-matched into the recorder's own flags, and typed again as strings for
+  the interface's subscriptions (`unit` was defined twice). `Topic` (`Topic::CallConcluded`, `Topic::Tap(tap)`,
+  `Topic::Product(kind)`) is what a manifest's `subscribe` holds (still the names in JSON; one that isn't ours is kept
+  as `Topic::Other` and never sent), what `PluginTopics` is made from, and what the interface's `unit`, `voice` and `log` are
+  named by. A product now goes only to the interfaces subscribed to topic `product` (the page holds it), as the others.
+- **A plugin's "why" counts say when it gave no reason, and when they are the rest, as data (`pluginRuntime.reasons`).**
+  A call result with no message was counted under the words "no reason given", and those past the eight kept apart
+  under "other reasons", so a plugin that said exactly those words was counted with them. A reason is now `null`
+  when none was given, `rest: true` for the others, and the page words both.
+- **"Needs setting up" is the recorder's answer, not a second one in the page.** What a plugin is started with (its
+  settings, the systems it's on for and their settings) was worked out in one place at start and again, in part, when
+  its settings changed; and the page judged separately which required settings were empty. Both come from one
+  `Launch` now, and the recorder says which required settings are empty (`pluginRuntime.needs`), recording or not,
+  and again when a config change moves them; the page shows that. A plugin that is given its settings anew
+  also says again that it isn't given decrypted calls, as it did at its first start.
+- **No plugin is known by its id for the WAV it takes.** The recorder wrote the WAV beside an M4A for the plugin
+  `upload-script` by its name, because its manifest asked for M4A alone. It goes by the manifest now (`audio_formats`
+  with `wav`, as for any plugin), so upload-script's own manifest has to say `["m4a", "wav"]` (its next release
+  does); until then it gets the WAV only when the user keeps WAVs.
+- **A system's kind, a log level and a voice mode are one closed type each (SDK, breaking).** `SystemInfo.kind` and
+  `status`' `protocol` are the SDK's `SystemKind` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `conventional`),
+  a `log` line's `level` and a plugin's `log` message's are one `Level` (`trace`, `debug`, `info`, `warning`, `error`,
+  `fatal`; `warn` is still read, and a plugin's `warn` is now sent as `warning`), the recorder's own log levels are
+  that type, and a tap chunk's `voice_mode` is `VoiceMode` (left out until known, as before). `status`' `protocol` is
+  always present. In the recorder a system's licenses, kind and levels have one conversion each, and a call's
+  `voice_mode` and a tap's come from the same names.
+- **What a radio does is one event, `UnitEvent` with `what: UnitWhat` (SDK, breaking).** The `unit` topic's event had
+  a free-text `kind`, a position was only a log line, an alias reached the browser and not plugins, a SmartNet
+  emergency reached plugins and not the radio registry, and three filters decided which control messages count. One
+  rule (`Message::unit_what`) makes the event once, and the `unit` topic (plugins and interfaces), the registry and
+  the monitor's feed all have it. `kind` keeps its spelling and gains `private_call`, `position` (with `lat`, `lon`),
+  `alias` (with `text`) and `other` (a kind a newer recorder tells), and an answer request or private call's
+  `talkgroup` is the radio called, with no `alpha_tag`. A radio's emergency alarm refreshes a radio the registry
+  knows. A group grant no longer registers or refreshes a radio there (its call's end does), and a message from radio
+  0 is no event.
+- **The archive knows who owes a report on a call.** It counted results down from the number of plugins a call
+  went to, decided at plan time and again at dispatch; a plugin renewed or turned off for the system between, or a
+  report from another plugin, could settle a call's files early or never. The call's takers are now decided once
+  (their labels), the call is given to those alone, and a result from a plugin that doesn't owe one changes nothing;
+  a taker the host can't give the call to after all reports it skipped at once.
+- **A plugin is off for a system's calls by the system alone; the gate reads one `About` off every message.** The
+  host built what a message is about by hand in ten places and tested "off for this system or site" in four. It is
+  now `About::of(message)` and `Scope::off(system, site)`, read by ids. A concluded call used to be left out for a
+  plugin off for every site that heard it; it follows its system like a call start, update and end, its audio,
+  voice and taps, and `sitesOff` is for a site's unit events, status, totals and log lines. A message of a system
+  the run doesn't have goes to no plugin.
+- **Every message to a plugin names its system and site by id (SDK, breaking).** The plugin host found a system by its
+  number or its name for some messages, and a log line named its system only in words. `log` lines now carry
+  `system_id`, `site_id` and the call's `talkgroup` (`system` stays, to show), `tone_pattern` has `site_id`, a
+  `totals` channel has `system_id`, and `audio` says `decrypted` as `voice` does. The host reads every scope off the
+  ids; the `system` number is for display only, and a log line of a system the run doesn't have is still sent to no
+  plugin.
+- **A plugin's card counts calls the service turned away apart from calls skipped (SDK, breaking).** A service that
+  answered and declined a call as it means to (it has it already, from another recorder) was reported `skipped`,
+  the same as a call not for the plugin. `call.result` now has an `outcome` of `declined` (`Attempt::Declined`),
+  counted as **Declined** on the plugin's card, in `plg/<id>/declined`, in the minute bars and in **Why declined**;
+  it counts as done, as skipped does. A plugin's `state` is the SDK's `State` (which gains `off` and `starting`,
+  the recorder's words for a plugin that isn't up) in the recorder, the `pluginHealth` event and the page.
+- **Lost calls are on the dashboard.** A system's Radio page lists the calls it lost in the last 30 minutes (**Lost
+  calls**: talkgroup, why, length, when), counts the recorded calls not kept by why in **Call outcomes** (**Not kept**),
+  and names why a call on the air isn't recorded as the recorder does (**out of band**, **no recorder**). How a
+  call ended is on its length in the Listen list and a talkgroup's calls. The names are the recorder's own, one
+  table (`fates()` in the SDK).
+- **A listen-only connection is no longer told where on the computer things are kept.** The `host` message's
+  disks and folders carried their paths and mount points, what the system said of a folder (which names it) and
+  Spotlight's note on the recordings folder to every connection; a View connection now gets the figures without them.
+- **Every lost call is told the same way, and counted once.** A call whose files couldn't be written, or a
+  data-only call nothing was decoded from, was half-reported: it reached the system's `notSaved` count and a
+  `callDropped`, but a capture rule on `call.not_saved` never saw it, the log didn't say it, and its site's
+  series didn't count it. Now the engine's lost calls and the platform's take one exit: a `call.not_saved`
+  fact, a "Call not saved" log line, a `callDropped`, and one count by site (or channel) and reason, of which a
+  system's `notSaved` and `notSaved/why/<why>` are the sum (a site's series now include `writeFailed`, `noData`
+  and `noise` too).
+- **Fixed: a call is saved only when its audio is.** A call whose .m4a failed and whose WAV fallback failed too
+  was listed, announced as concluded and sent to plugins as saved. It is now lost (`writeFailed`, its JSON
+  removed), and the concluded message, the history entry, `call.end`, the audio count and the plugins' copy
+  wait for the audio to be on disk (so they follow an .m4a's encoding, a moment later than before).
+- **Why a call wasn't recorded, wasn't kept, or ended is one spelling everywhere (SDK, breaking).** A call's
+  `reason` (`CallInfo.reason`), its record's `end_reason`, a lost call's `why` and the series keys had two
+  spellings (`unknown_tg` and `unknownTg`, `next_transmission` and `nextTransmission`). Each is now one typed
+  enum in the SDK (`NotRecorded`, `NotSaved`, `CallEnd`, `CallLoss`) with one camelCase spelling: a call's
+  `reason` is `unknownTg`, `noSource`, `noRecorder`; its `end_reason` `nextTransmission`, `tooLong`. The call
+  store's detail keeps the new spelling, so the detail of a call stored before reads as none.
+- **Setup's "Couldn't save" no longer goes by the wording of an error.** The browser took any error that began
+  "Couldn't save" or "Couldn't delete" for a failed save, so a plugin folder that couldn't be deleted looked like
+  an unsaved config. An error now says itself whether it is of a save (`save` on `error`). A license or call
+  sign lookup that timed out also forgets its waiting entry.
+- **The log says why a call wasn't saved.** Every "Call not saved" line said "no audio, or shorter than the
+  minimum", encrypted and hiss-only calls included. It now gives the call's own reason: no audio, shorter than the
+  minimum, encrypted, its files couldn't be written, nothing decoded from it (data only), or hiss or a whistle.
+- **Fixed: a SoapySDR radio set by gain elements, and a SpyServer, report their gain at open.** A SoapySDR source
+  with element gains (LNA, VGA) and no overall gain read back as having none, so nothing said what was asked and
+  what was set; a SpyServer's gain step, clamped to the server's highest, was never reported. SoapySDR's gain
+  elements are also remembered when the device doesn't list its sample rates, so the gain tuner has them.
+- **Fixed: two radios with one label no longer swap a gain or a rule.** The gain tuner saved its result to the
+  first source with the label, not the one it tuned, and a capture rule on a source event of a label it didn't
+  know fired as if it were the first radio's.
+- **Fixed: a survey for an LTR system keeps its type.** The list of types a survey accepted had no `ltr`, so one
+  looked for an LTR system as if its type were unknown. The list is now the system kinds themselves.
+- **Fixed: a link in the recordings folder can't lead out of it.** Serving a call's file checked the path's parts
+  but followed a symbolic link out of the folder; it, an interface's files and its screenshots now go through
+  one check that resolves the path first and refuses what ends outside the folder.
+- **Fixed: an app's sign-in sent over plain HTTP to an HTTPS port is refused too.** The refusal covered
+  `/api/login` and the passkey routes, but `POST /api/app/token` (an app's code and verifier), `/api/app/approve`,
+  `/api/app/revoke` and Cloudflare Access's token header got a redirect, so they crossed the network readable
+  and were sent again over HTTPS. One rule (`access::carries_credential`) now says what is a credential.
+- **Fixed: a View connection no longer learns where the recorder can be reached or where its store is.** The
+  `host` message carried the recorder's bind address and every LAN, tailnet and tunnel URL to every connection;
+  they are now a `reach` message of their own, sent to control access alone (Setup → Access reads it from there),
+  and `GET /api/v1/storage` leaves out `path` for a caller with listen access.
+- **Fixed: a product held for a delay no longer counts as a held call.** A plugin delayed for a system that only
+  takes products (a transcript, say) held its product as if it were the call, so when the product was dropped the
+  call's files could be settled before the plugins that really owed a result had reported.
+- **Fixed: a plugin taking `log` is no longer sent lines of a system or site it is off or delayed for.** A line about
+  a site with a name of its own ("dcfd/south") matched no system, so it arrived at once and whatever the plugin's
+  scope said. Log lines now carry the system's and site's ids, and one about a system the run doesn't have is sent
+  to no plugin. Tone patterns go by their system's id too.
 - **The dashboard's files are sent gzipped, and kept by the browser.** Nothing was compressed or cached before, so
   every visit fetched every file whole: the WebAssembly the settings run on alone is about 4.8 MB, about 38 s at
   1 Mbit/s. Now a browser that takes gzip gets text, scripts and the WebAssembly gzipped (about 1.7 MB for that one),

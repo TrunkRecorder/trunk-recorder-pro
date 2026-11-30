@@ -16,12 +16,14 @@ import type {
   Session,
   MonitorEvent,
   PlatformInfo,
+  Reach,
   RadioResult,
   ToRecorder,
   HeardCode,
   AudioChunk,
   CallEntry,
   CallView,
+  DroppedCall,
   CaptureRule,
   CaptureWhat,
   Config,
@@ -130,6 +132,8 @@ export interface AppState {
   /** Each system's control channel log, by short name: the lines that came while its page showed it. */
   log: Record<string, LogLine[]>;
   history: CallEntry[];
+  /** Calls lost lately, newest first (`history.dropped`, then each `callDropped`): recorded and not kept, or never recorded for want of a radio. */
+  dropped: DroppedCall[];
   /** Each system's radios' talker aliases, by short name. */
   units: Record<string, UnitAliases>;
   /** Each system's radios whose IDs came in MDC1200, by short name: shown in hex (unitIdOf). */
@@ -196,6 +200,8 @@ export interface AppState {
   stats: { t: number; values: Record<string, number> } | null;
   /** The computer's and the plugins' series, and the computer's own figures (desktop app, every 2 s). */
   host: { t: number; values: Record<string, number>; platform: PlatformInfo } | null;
+  /** Where the built-in interface can be reached (desktop app; control access only, every 2 s). */
+  reach: Reach | null;
   /** Notable events, oldest first (the last 200). */
   events: MonitorEvent[];
   /** The latest `rfDetail` per source and `decodeDetail` per system (only while watched). */
@@ -264,6 +270,7 @@ let state: AppState = {
   spectra: [],
   log: {},
   history: [],
+  dropped: [],
   units: {},
   mdcUnits: {},
   heard: {},
@@ -299,6 +306,7 @@ let state: AppState = {
   ...routeFromHash(),
   stats: null,
   host: null,
+  reach: null,
   events: [],
   rfDetail: {},
   decodeDetail: {},
@@ -452,7 +460,7 @@ function take(m: FromRecorder): void {
       for (const u of unanswered) sendNameEdit(u);
       break;
     case "state":
-      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
+      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], dropped: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
       // A new run counts from nothing: what it counts is all since the reset.
       if (m.phase === "starting") keepCountsReset((k) => !runCounted(k));
       if (m.phase === "idle") set({ nowPlaying: null, stats: null });
@@ -489,7 +497,10 @@ function take(m: FromRecorder): void {
       set({ mdcUnits: { ...state.mdcUnits, [m.system]: { ...state.mdcUnits[m.system], ...Object.fromEntries(m.units.map((u) => [u, true])) } } });
       break;
     case "history":
-      set({ history: m.entries, mdcUnits: mdcHeard(state.mdcUnits, m.entries) });
+      set({ history: m.entries, dropped: m.dropped, mdcUnits: mdcHeard(state.mdcUnits, m.entries) });
+      break;
+    case "callDropped":
+      set({ dropped: [m, ...state.dropped].slice(0, DROPPED_KEPT) });
       break;
     case "status":
       set({ status: m.status, sources: m.sources, load: m.load, calls: m.calls });
@@ -556,7 +567,7 @@ function take(m: FromRecorder): void {
       break;
     }
     case "error":
-      set({ error: m.message, ...(/^Couldn't (save|delete) /.test(m.message) ? { saveStatus: "failed" as const, saveError: m.message } : {}) });
+      set({ error: m.message, ...(m.save ? { saveStatus: "failed" as const, saveError: m.message } : {}) });
       break;
     case "notice":
       set({ notice: m.message });
@@ -574,6 +585,11 @@ function take(m: FromRecorder): void {
       set({ host: { t: m.t, values: m.values, platform: m.platform } });
       feedSeries(m.t, m.values);
       break;
+    case "reach": {
+      const { type: _, ...reach } = m;
+      set({ reach });
+      break;
+    }
     case "rfDetail":
       set({ rfDetail: { ...state.rfDetail, [m.source]: m } });
       break;
@@ -1610,6 +1626,9 @@ export function settingsOpened(): void {
   set({ pluginJustInstalled: null });
 }
 
+/** How many lost calls the page keeps (the recorder's greeting gives its last 200). */
+const DROPPED_KEPT = 200;
+
 export function dismissError(): void {
   set({ error: null, runError: null });
 }
@@ -1823,6 +1842,15 @@ export interface LicenseLookup {
 /** A frequency to look up, and how wide its signal is. */
 export type LicenseSignal = { freqHz: number; widthHz?: number };
 
+/** Answer asker `id` with `none` when nothing came in 30 s (the recorder went away), and forget it. */
+function giveUpOn<T>(waiting: Map<number, (r: T) => void>, id: number, none: T): void {
+  setTimeout(() => {
+    const answer = waiting.get(id);
+    waiting.delete(id);
+    answer?.(none);
+  }, 30_000);
+}
+
 let licenseIds = 0;
 const licenseWaiting = new Map<number, (r: { results: LicenseResultRow[]; error: string | null }) => void>();
 
@@ -1832,7 +1860,7 @@ export function lookupLicenses(lat: number, lon: number, radiusM: number, signal
   return new Promise((resolve) => {
     licenseWaiting.set(id, resolve);
     // No answer (the recorder went away): say so rather than wait for ever.
-    setTimeout(() => licenseWaiting.get(id)?.({ results: [], error: "No answer from the license lookup." }), 30_000);
+    giveUpOn(licenseWaiting, id, { results: [], error: "No answer from the license lookup." });
     transport.send({ type: "licenseQuery", id, lat, lon, radiusM, signals });
   });
 }
@@ -1857,7 +1885,7 @@ export function lookupCallSigns(callSigns: string[]): Promise<{ results: CallSig
   const id = ++licenseIds;
   return new Promise((resolve) => {
     callSignWaiting.set(id, resolve);
-    setTimeout(() => callSignWaiting.get(id)?.({ results: [], error: "No answer from the license lookup." }), 30_000);
+    giveUpOn(callSignWaiting, id, { results: [], error: "No answer from the license lookup." });
     transport.send({ type: "callSignQuery", id, callSigns });
   });
 }

@@ -231,10 +231,20 @@ Stages in order. Thread in brackets.
    - `Log` → logging; `Rollup` → stats store.
 10. **Finish** [`finish-N`]. `plugins::plan` decides once which of the call's files are written
    and kept (its system's file rules and what the plugins take). The finisher writes them (to the
-   RAM spool what only plugins need), publishes `concluded` to browsers (so the UI never lists a
-   call that isn't on disk), adds it to history, encodes the .m4a (to keep, or for a plugin; the
-   WAV instead should that fail), registers it with the Archive and hands the plugin host the
-   finished files (`call.concluded`).
+   RAM spool what only plugins need) and encodes the .m4a (to keep, or for a plugin; the WAV
+   instead should that fail). Only once the call's audio is on disk is it saved: it is published
+   as `concluded` to browsers (so the UI never lists a call that isn't on disk), added to
+   history, told to capture rules as `call.end`, counted as saved (`EngineCmd::Saved`:
+   `Session::saved`: audio bytes, the codes heard on its frequency), registered with the Archive
+   and handed to the plugin host as the finished files (`call.concluded`). A call whose files
+   can't be had (a write failed, or the .m4a and then its WAV; a data-only call with nothing
+   decoded from it) is lost instead: `lose` sends `EngineCmd::Lost`, the same exit the engine's
+   own `Event::NotSaved` takes, `Session::lost`. Every lost call is one `call.not_saved` fact for
+   capture rules, one log line (`Body::Dropped`), one `callDropped` for interfaces, and one count
+   by (site or channel, why) in the engine's `CopyTally`; a system's `notSaved` series are the
+   sum of its sites'. The why is `NotSaved`, a call that was never recorded `NotRecorded`, how it
+   ended `CallEnd` (all in the plugin SDK, `fate.rs`, with one camelCase spelling and one label
+   each, which the dashboard reads through `callFates()`).
 11. **Plugins** [plugin processes]. Upload or stream the call, answer `call.result`. The Archive
    deletes files that are not to be kept once every taker has answered.
 
@@ -841,18 +851,18 @@ In order, the first that applies wins:
 1. The talkgroup row has `Ignore` (or priority < 0, read as Ignore) → not recorded, reason
    `ignored`.
 2. The talkgroup is not in a non-empty talkgroup file (nor a patch member) and `recordUnknown`
-   is off → `unknown_tg`.
+   is off → `unknownTg`.
 3. Encrypted and `recordEncrypted` is off, unless the system has keys (`Policy::can_decrypt`)
    and its voice can be decrypted (`Voice::decryptable`: P25 Phase 1 or 2) → `encrypted`; the
    engine may **follow** it (`RecorderHost::follow`: open a channel without a recording, to
    collect units and aliases) while recordings plus followed calls are under `maxRecorders`,
    never on analog.
 4. Otherwise `RecorderHost::record(call)` (`SysHost::record`):
-   1. `recordings.len() ≥ maxRecorders` → `no_recorder`.
-   2. `Radio::source_for(freq)` finds no source covering it → `no_source`.
+   1. `recordings.len() ≥ maxRecorders` → `noRecorder`.
+   2. `Radio::source_for(freq)` finds no source covering it → `noSource`.
    3. Take a recorder number, insert a `Recording`, `open_channel`.
 
-There is no priority and no preemption: a call refused for `no_recorder` stays monitored until it
+There is no priority and no preemption: a call refused for `noRecorder` stays monitored until it
 times out and is not retried. The talkgroup CSV `Priority` column only matters when negative
 (ignore). `Message.priority` is copied to the call JSON and used nowhere else.
 
@@ -1060,6 +1070,7 @@ U+FFFD), so a stray byte never stops the reading.
 |---|---|
 | `mod.rs` | specs, copies, labels, `--describe` |
 | `host.rs` | `PluginHost`: processes, queues, dispatch, handing finished calls on, shutdown |
+| `launch.rs` | `Launch::of(spec, manifest, systems)`: what a plugin is started with, and again when its settings are renewed (settings, systems and their settings, scope), and the required settings it leaves empty: the one answer to "needs setting up" (`Runtime::needs`), which the interface shows |
 | `manage.rs` | `Plugins`: runtime state for the UI, reloads (`Plugins::host()` hands out the running host), stats, installs |
 | `store.rs` | the plugin registry, over the shared `trunk-pro/src/store.rs` |
 | `archive.rs` | `plan` (which of a call's files are written and kept); follows each finished call to its plugins: their `call.result`s decide when files can be deleted, and time each delivery |
@@ -1073,6 +1084,16 @@ stdin from the 1,024-line queue, and a stderr reader. Events are serialised once
 plugin is handed a call's files as the finish pool wrote them (`CallFiles`); the host writes or
 encodes nothing itself. A call decrypted with the recorder's keys goes only to plugins with
 `shareDecrypted`.
+
+**Who may have what** (`delay.rs`, `host.rs`). Every message to a plugin carries its system's id (and
+a site's, where it's of one), and `About::of(&HostMessage)` is the one place that reads what a
+message is about from them (its system, talkgroup, decrypted, and its site): a stored call's is
+`About::record`. The host never finds a system by name or number. `Shared::may_take(plugin, about)` is the one
+rule (`shareDecrypted`, then `Scope::off(system, site)`, the plugin's `systemsOff` and `sitesOff`),
+for what's sent, held, queried (`calls.query`), waited on (the takers of a finished call) and,
+with `Scope::off` alone, what `hello`, `status` and `totals` leave out. A call, with its audio,
+voice, taps and tone patterns, is of its system alone (a site off changes nothing for it): only a
+unit's event and a log line are of a site. A message of a system the run doesn't have goes to no plugin.
 
 **Delays** (`delay.rs`, `hold.rs`; `pluginDelays`). What a plugin is to have late goes to the
 hold instead of its queue, and is given to it when due (a finished call is kept on disk until
@@ -1090,7 +1111,7 @@ then, across restarts).
    (with json / wav / m4a paths), `unit`, `audio`, `voice`, `status` (every 5 s), `totals` (every
    10 s), `tone_pattern` and `log`.
 4. Plugin → `log`, `status` { ok | warning | error }, `metrics`, and `call.result` { path,
-   ok | skipped | failed, message, url } for each `call.concluded`.
+   ok | skipped | declined | failed, message, url } for each `call.concluded`.
 5. Host → `shutdown` { grace_s } behind whatever is queued; stdin closes after it. The plugin
    gets its grace from when it has read it (after up to 30 s to drain), then is killed.
 
@@ -1105,10 +1126,14 @@ then, across restarts).
 
 ### 8.5 Archive
 
-For each call its finisher calls `archive.expect(rel, takers, rules, …)`, where takers = live
-processes subscribed to `call.concluded`, and says whether a WAV was written. Each `call.result`
-counts down. At zero the call's `archiveWav`, `archiveM4a`, `callLog` and `archiveFilesOnFailure`
-rules are applied (delete, or move out of the RAM spool): `ok` and `skipped` count the same, and
+For each call its finisher calls `archive.expect(rel, takers, rules, …)`, where takers = the labels
+of the live plugins subscribed to `call.concluded` that may have the call (`PluginHost::plugin_audio`
+decides them once, when the call's files are planned; the call is given to those and no others), and
+says whether a WAV was written. Each taker's `call.result` removes its label from the call's owed
+set; a result from any other label, or a second one, changes nothing. A taker the host can't give
+the call to after all (its settings were renewed in between, or it gave up) is reported skipped at
+once. When none is owed the call's `archiveWav`, `archiveM4a`, `callLog` and `archiveFilesOnFailure`
+rules are applied (delete, or move out of the RAM spool): `ok`, `skipped` and `declined` count the same, and
 only a `failed` keeps the files (with `archiveFilesOnFailure`). An unsettled call counts as failed
 after 1 h. With no takers, `archive::plan` writes only what the Keep rules keep, and the call
 settles at once.
@@ -1197,7 +1222,7 @@ What a plugin makes of a call (a transcript, decoded pages, ACARS messages) come
   kept as its JSON. Every kind has a `text()`.
 - **Which call**: a transmission id (a plugin handed the concluded call) or a running call's id
   (a decoder on a tap). `Products` is the ledger: products of running calls wait in `live` until
-  `concluded` (called by `finish_one` once the call is listed) gives them their transmission id,
+  `concluded` (called by `finish_one` once the call is listed, its audio on disk) gives them their transmission id,
   or `dropped` takes them; the last 2,048 concluded calls are remembered, an older one is found
   in the store by the path the plugin gives.
 - **Kept** (`keep`): `Change::Product` → table `call_products` (by transmission id, deleted with
@@ -1206,7 +1231,7 @@ What a plugin makes of a call (a transcript, decoded pages, ACARS messages) come
   `PluginHost::product` to plugins subscribed to `product.<kind>` under the call's rules
   (system off, `shareDecrypted`). `calls_of` attaches them to every `StoredCall` it reads.
 - **Data only** (`recording.dataOnly`, per system): `finish_one` waits `DATA_WAIT` for a product
-  of the call; none, the call is dropped as `NotSaved::NoData`; else it is saved with no audio
+  of the call; none, the call is lost as `NotSaved::NoData` (`lose`, below); else it is saved with no audio
   kept and isn't sent to plugins as `call.concluded`.
 
 ---
@@ -1304,7 +1329,7 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 | `unit_to_unit` | bool | |
 | `recording` | bool | has a recorder |
 | `followed` | bool | has a channel without a recorder (encrypted, followed for its link control) |
-| `reason` | `Option<Reason>` | why not recorded: `ignored`, `unknown_tg`, `encrypted`, `no_source`, `no_recorder` |
+| `reason` | `Option<NotRecorded>` | why not recorded: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder` |
 | `encrypted`, `emergency` | bool | latched |
 | `cipher` | `Option<CipherId>` | the ALGID / key ID its voice named |
 | `decrypted` | bool | some of its voice was decrypted |
@@ -1370,12 +1395,12 @@ wacn)>`, `nac: Option<u16>`. **`ChannelQuality`**: `sep`, `phase_err_deg` (what
 | `CallStart` / `CallUpdate` / `CallEnd` | `Call` | call lifecycle |
 | `CopyStart` / `CopyEnd` | `Call` | one site's copy of a call beginning or ending |
 | `Audio` | `call_id`, `system`, `talkgroup`, `samples: Vec<f32>`, `decrypted` | live audio, 8 kHz |
-| `UnitAlias` | `system`, `unit`, `alias`, `talkgroup` | talker alias heard |
+| `UnitAlias` | `system`, `unit`, `alias`, `talkgroup` | talker alias heard (a unit event, `UnitWhat::Alias`) |
 | `UnitPosition` | `system`, `unit`, `lat`, `lon`, `talkgroup` | a radio on a call gave a new GPS position |
 | `CallSign` | `system`, `freq_hz`, `call_sign` | a frequency is identified by an FCC call sign |
 | `TonePattern` | `PatternHeard` | a call's tones made a pattern |
 | `Concluded` | `Concluded` | a call to save |
-| `NotSaved` | `record::Unsaved` (`call`, `why`, …) | too short / silent |
+| `NotSaved` | `record::Unsaved` (`call`, `record`, `why`, frames) | recorded and not kept: too short, silent, encrypted, hiss |
 | `Duplicate` | `call`, `kept` | another site's copy kept |
 | `ConvSkipped` | `freq_hz`, `code` | conventional traffic no row took |
 
@@ -1427,6 +1452,13 @@ of each site; `adjacent`, the DMR and NXDN detail and `patches` go out in `decod
 **`log::Record`**: `level`, `system: Option<String>`, `call: Option<CallTag { num, talkgroup,
 tag, encrypted, freq_hz }>`, `body: Body` (`Text`, `Recording`, `NotRecording`, `Concluded`,
 `Dropped`, `ControlChannel`, `DecodeRate`, `State`).
+
+**Unit events.** What a radio does is one `UnitEvent` (SDK, `unit.rs`; `what: UnitWhat`, its JSON
+`kind`): a control channel message that names one (`Message::unit_what`, the one rule for which
+messages are), a position, an alias. `Session::unit_event` makes it once and hands it to the radio
+registry and the monitor's `UnitAffiliated` (`Stats::unit`), to browsers watching topic `unit`, to
+plugins taking `unit`, and (an alias) to every browser as `unitAlias`. A group grant isn't one:
+it's a call's.
 
 ### 9.6 Call JSON (`CallRecord`, made by `record::call_record`)
 
@@ -1913,7 +1945,7 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 | On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
 | Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level), `quit` |
 | Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
-| Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and DMR / NXDN detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: each radio's control channel events, the `unit` plugin topic's) |
+| Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and DMR / NXDN detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
 | The sender only | `configSaved`, `devices`, `radios`, `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
 | Binary, to listeners | live audio frames |
 

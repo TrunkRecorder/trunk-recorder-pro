@@ -3,8 +3,8 @@
 //! Cloudflare Tunnel, or `server.hostname`. A direct way (an address of this
 //! computer's) depends on the address the recorder listens on (`--bind`,
 //! else `server.bind`); a tunnel or proxy running here reaches it on
-//! localhost whatever that is. Sent with the platform figures
-//! (`platform.reach`): Setup → Access and the Interfaces page show it.
+//! localhost whatever that is. Sent as the `reach` message, to control
+//! access alone: Setup → Access and the Interfaces page show it.
 //!
 //! What's found, not what's configured: the computer's addresses (as the
 //! platform sampler reads them), `tailscale status` and `tailscale serve

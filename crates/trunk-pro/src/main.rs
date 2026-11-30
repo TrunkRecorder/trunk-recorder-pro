@@ -673,7 +673,7 @@ fn replay(a: &Args) {
         }
     }
     session.finish(&mut out);
-    written += write_calls(&mut out, &session, &out_dir, multi, quiet, &tap_files);
+    written += write_calls(&mut out, &mut session, &out_dir, multi, quiet, &tap_files);
     let (st, plans) = session.status_and_bandplans();
     if let Some(dir) = a.get("tapes") {
         write_tapes(&session, &st, &plans, std::path::Path::new(dir), capture.as_ref()).unwrap_or_else(|e| die(&e));
@@ -903,7 +903,7 @@ fn print_event(ev: &Event, engine: &Engine, quiet: bool, messages: bool) {
             },
             if let Voice::P25Tdma { slot } = c.voice { format!(" slot {slot}") } else { String::new() },
             if c.patched_talkgroups.is_empty() { String::new() } else { format!(" patched {:?}", c.patched_talkgroups) },
-            if c.recording { "recording".into() } else { format!("monitoring ({})", c.reason.map_or("", |r| r.as_str())) }
+            if c.recording { "recording".into() } else { format!("monitoring ({})", c.reason.map_or("", |r| r.key())) }
         ),
         Event::UnitAlias { system, unit, alias, talkgroup } if !quiet => println!("{}ALIAS unit {unit} = \"{alias}\" (TG {talkgroup})", system_tag(engine, *system)),
         Event::CopyEnd(c) if !quiet => {
@@ -919,7 +919,7 @@ fn print_event(ev: &Event, engine: &Engine, quiet: bool, messages: bool) {
 
 /// The calls among `out` (the rest let go), written to `out_dir` as the
 /// recorder names them (several systems: each in `<out>/<shortName>/`). How many.
-fn write_calls(out: &mut Vec<Output>, session: &Session, out_dir: &str, multi: bool, quiet: bool, taps: &taps::TapFiles) -> usize {
+fn write_calls(out: &mut Vec<Output>, session: &mut Session, out_dir: &str, multi: bool, quiet: bool, taps: &taps::TapFiles) -> usize {
     let mut written = 0;
     let dir_of = |short_name: &str| {
         let dir = if multi { Path::new(out_dir).join(short_name) } else { Path::new(out_dir).to_path_buf() };
@@ -941,8 +941,10 @@ fn write_calls(out: &mut Vec<Output>, session: &Session, out_dir: &str, multi: b
             }
             continue;
         }
-        let Output::File { rel, system, wav, record, .. } = o else { continue };
-        let dir = dir_of(session.config().short_name_of(system).unwrap_or("conv"));
+        let Output::File { rel, call, wav, record } = o else { continue };
+        let dir = dir_of(session.config().short_name_of(call.system).unwrap_or("conv"));
+        // (Written: saved, as the recorder counts it.)
+        session.saved(&call, wav.len() as u64);
         // (Its name as the recorder gives it, without the date folders. Appended, not
         // with_extension: a TDMA base name ends in ".<slot>".)
         let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
@@ -1107,7 +1109,7 @@ fn serve(a: &Args) {
     {
         // (A change people made that couldn't be saved is told to them.)
         let hub = hub.clone();
-        db.on_failure(move |why| runtime::publish(&hub, trunk_app::protocol::ToClient::error(why)));
+        db.on_failure(move |why| runtime::publish(&hub, trunk_app::protocol::ToClient::save_error(why)));
     }
     // TEMPORARY (trunk_app::migrate::files_into_store): talkgroup files and
     // unit names an older version kept beside or in the config, into the
@@ -1160,6 +1162,7 @@ fn serve(a: &Args) {
         topics: Mutex::new(Default::default()),
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
+        reach_last: Mutex::new(None),
         spool: Mutex::new(None),
         folders: Default::default(),
         taps: Default::default(),
@@ -1207,7 +1210,7 @@ fn serve(a: &Args) {
         let _ = ctx.folders.recordings.check();
         log::info!("Call store: {}", ctx.db.describe().unwrap_or_else(|| "off (the call files and recent calls only)".into()));
         let dir = if l.dir.is_empty() { config_path.parent().unwrap_or(Path::new(".")).join("logs") } else { config_path.parent().unwrap_or(Path::new(".")).join(&l.dir) };
-        log::info!("Log Level: {} · Log to File: {}{} · System log: {}", level.unwrap_or(l.level).as_str(), l.file, if l.file { format!(" ({})", dir.display()) } else { String::new() }, l.syslog);
+        log::info!("Log Level: {} · Log to File: {}{} · System log: {}", level.unwrap_or(l.level).name(), l.file, if l.file { format!(" ({})", dir.display()) } else { String::new() }, l.syslog);
     }
     monitor::start(ctx.clone());
     let auto = a.flag("start") || ctx.config.lock().unwrap().server.auto_start;
