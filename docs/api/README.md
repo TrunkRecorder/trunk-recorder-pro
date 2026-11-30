@@ -1270,7 +1270,7 @@ each `host` (a plugin has its worst only):
 | disk (`recordings`, `data`) | `diskFull` `usedPct` | Under 10% free (warning), under 5% (error) |
 | disk `spool` | `spoolGone` (error); `spoolRemoved` `times` (warning); `spoolFilling` `usedPct` | Gone and not made again; deleted while running, the last time within a day; under 25% free (warning: uploads aren't keeping up), under 10% (error) |
 | computer | `memoryShort` `usedPct` | Over 90% used, the OS's pressure stall over 10% or its word low (warning); over 97% or its word critical (error) |
-| computer | `cpuBusy` `pct`, `throttled`, `hot` `celsius` (warning) | CPU over 90%; a Raspberry Pi throttled; over 80 °C |
+| computer | `cpuBusy` `pct`, `throttled`, `hot` `celsius` (warning) | CPU over 90%, averaged over a minute; a Raspberry Pi throttled; over 80 °C, averaged over a minute |
 | computer | `hostsDown` `upPct` | Some of the hosts checked (`monitor.checkHosts`) don't answer (warning), none do (error) |
 | clock | `clockOff` `why` | The clock's verdict (`host.platform.clock.problem`): warning, or error when badly off |
 | computer | `noEncoder` `off` (warning) | Calls are to be kept as M4A (`archiveM4a`, or a plugin that's on takes it) and can't be: encoding off (`m4a.encoder` `none`), or no encoder found; they're kept as WAV |

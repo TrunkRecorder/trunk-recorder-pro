@@ -56,6 +56,8 @@ pub const MEM_SHORT_PCT: f64 = 97.0;
 pub const MEM_PSI: f64 = 10.0;
 /// CPU busy over this, %: decoding may fall behind.
 pub const CPU_PCT: f64 = 90.0;
+/// Seconds the CPU's share and the heat are averaged over: a busy moment isn't a problem (nor an event each).
+pub const STEADY_S: f64 = 60.0;
 /// Hotter than this, °C.
 pub const HOT_C: f64 = 80.0;
 /// A plugin failing more than this share of its calls (of at least [`PLUGIN_TRIES`], its last hour).

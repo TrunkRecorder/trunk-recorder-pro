@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use trunk_app::problems::{self, DiskFacts, Edge, HostFacts, Level, Problem, SpoolFacts, What};
+use trunk_app::stats::ring::Ring;
 use trunk_app::stats::{Aggregator, MonitorEvent};
 use trunk_core::metrics::Sink;
 
@@ -69,6 +70,9 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
     let mut agg = Aggregator::default();
     let mut problems = problems::List::default();
     let mut encoder: Option<(Instant, Option<bool>)> = None;
+    // The CPU's share and the heat, their last [`problems::STEADY_S`].
+    let steady = || Ring::new((problems::STEADY_S / EVERY.as_secs_f64()) as usize);
+    let (mut cpu, mut temp) = (steady(), steady());
     let mut spool = SpoolWatch::default();
     let spotlight: Arc<Mutex<Option<Value>>> = Default::default();
     let mut spotlight_for: Option<(String, Instant)> = None;
@@ -185,6 +189,7 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         }
         let mut facts = host_facts(&p, &agg, spool.removed_at.map(|at| at.elapsed().as_secs_f64()), ctx.clock.verdict());
         (facts.no_encoder, facts.store) = (encoder.and_then(|(_, e)| e), ctx.db.facts());
+        (facts.cpu_pct, facts.temp_c) = (averaged(&mut cpu, facts.cpu_pct), averaged(&mut temp, facts.temp_c));
         let mut list = problems::host(&facts);
         list.extend(ctx.plugins.problems(&ctx.config.lock().unwrap()));
         let spool_free = facts.spool.as_ref().map(|s| 100.0 * s.disk.free / s.disk.total.max(1.0));
@@ -250,6 +255,12 @@ impl SpoolWatch {
         sink.gauge("plat/disk/spool/free", free as f64);
         sink.gauge("plat/disk/spool/freePct", 100.0 * free as f64 / total as f64);
     }
+}
+
+/// A figure's average over a ring of its last ticks, this tick's `v` added (none: not measured).
+fn averaged(ring: &mut Ring<f64>, v: Option<f64>) -> Option<f64> {
+    ring.push(v?);
+    Some(ring.iter().sum::<f64>() / ring.len() as f64)
 }
 
 /// What's known of the computer this tick, for its problems: the platform message `p` (its disks,
