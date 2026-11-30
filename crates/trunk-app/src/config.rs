@@ -3452,39 +3452,16 @@ impl Config {
         move |receive_on, hz| receiver(&sources, &placed, &self.pins(receive_on), hz)
     }
 
-    /// What a run reads only when it starts: its sources as the radios take
-    /// them ([`Source::radio`]), the systems and conventional systems without
-    /// what applies while recording (plugins and their delays, sharing and
-    /// its directory link, FCC call signs — the recorder learns them as it
-    /// hears them — a channel file's status), and the recording rules.
-    fn at_start(&self) -> serde_json::Value {
-        let mut c = self.clone();
-        for s in &mut c.systems {
-            (s.plugins, s.plugin_delays, s.share, s.directory, s.fcc) = Default::default();
-            for x in &mut s.sites {
-                x.directory_id.clear();
-            }
-        }
-        for v in &mut c.conventional {
-            (v.plugins, v.plugin_delays, v.fcc, v.channel_file_status) = Default::default();
-        }
-        serde_json::json!({ "sources": c.sources.iter().map(Source::radio).collect::<Vec<_>>(), "systems": c.systems, "conventional": c.conventional, "recording": c.recording })
-    }
-
-    /// Whether this config, edited since `run` (the one recording started
-    /// with, and what its radios have taken since: a gain set live), waits
-    /// for the next Start. The desktop recorder's server and the browser
-    /// build's worker both say so ([`crate::protocol::ToClient::State`]).
-    pub fn needs_restart(&self, run: &Config) -> bool {
-        self.at_start() != run.at_start()
-    }
-
-    /// This config with what a run reads only when it starts put back as `run` has it
-    /// (the one recording started with), so it no longer waits for the next Start
-    /// ([`Config::needs_restart`]). What applies while recording stays as edited: a
-    /// system's plugins, sharing and its link, its call signs, a source's name, and every
-    /// other part of the config. The restart banner's Undo.
-    pub fn undo_restart(&self, run: &Config) -> Config {
+    /// `run` (the config recording started with, and what its radios have taken since:
+    /// a gain set live) with what applies while recording as it is here: a system's
+    /// plugins and their delays, sharing and its directory link, its FCC call signs (the
+    /// recorder learns them as it hears them), a channel file's status, a source's name,
+    /// and every other part of the config. What's left of the run's is what it reads only
+    /// when it starts: its sources as the radios take them ([`Source::radio`]), the
+    /// systems and conventional systems, and the recording rules. The one answer to what
+    /// of an edit applies live: [`Config::needs_restart`] is when it isn't this config
+    /// itself, and the restart banner's Undo takes it as the config.
+    pub fn live_parts(&self, run: &Config) -> Config {
         let mut c = self.clone();
         c.recording = run.recording.clone();
         c.sources = run.sources.iter().enumerate().map(|(i, s)| Source { name: run.same_radio(i, &self.sources).map_or_else(|| s.name.clone(), |j| self.sources[j].name.clone()), ..s.clone() }).collect();
@@ -3518,6 +3495,13 @@ impl Config {
             })
             .collect();
         c
+    }
+
+    /// Whether this config, edited since `run` (the one recording started with, and what
+    /// its radios have taken since), waits for the next Start. The desktop recorder's
+    /// server and the browser build's worker both say so ([`crate::protocol::ToClient::State`]).
+    pub fn needs_restart(&self, run: &Config) -> bool {
+        *self != self.live_parts(run)
     }
 
     /// The radios found (`found`), as source `i` (None: a new one, or a radio to scan with) may be
@@ -4871,7 +4855,7 @@ mod tests {
         now.conventional[0].plugins.insert("rdio".into(), serde_json::json!({}));
         now.server.port = 9090;
         assert!(now.needs_restart(&run));
-        let undone = now.undo_restart(&run);
+        let undone = now.live_parts(&run);
         assert!(!undone.needs_restart(&run), "no restart needed");
         assert_eq!(undone.sources[0].center_hz, 851e6);
         assert_eq!(undone.systems.len(), 1, "the system added since is taken out");
@@ -4887,7 +4871,7 @@ mod tests {
         // A system taken out since comes back, with its own settings.
         let mut gone = run.clone();
         gone.systems.clear();
-        assert_eq!(gone.undo_restart(&run).systems, run.systems);
+        assert_eq!(gone.live_parts(&run).systems, run.systems);
     }
 
     /// Keys are read for the systems that record: not for a conventional

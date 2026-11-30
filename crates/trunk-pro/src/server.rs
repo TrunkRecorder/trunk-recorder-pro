@@ -1877,7 +1877,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             // (The run's config taken first: `run` is never held while another lock is.)
             let Some(run) = ctx.run.lock().unwrap().clone() else { return Some(ToClient::error("Not recording: nothing waits for a restart.")) };
             let ctx2 = ctx.clone();
-            let saved = tokio::task::spawn_blocking(move || edit_config(&ctx2, |c| *c = c.undo_restart(&run))).await.unwrap_or_else(|e| Err(e.to_string()));
+            let saved = tokio::task::spawn_blocking(move || edit_config(&ctx2, |c| *c = c.live_parts(&run))).await.unwrap_or_else(|e| Err(e.to_string()));
             saved.err().map(ToClient::save_error)
         }
         Command::Start => {

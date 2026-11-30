@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **"What applies without a restart" is one list, `Config::live_parts`.** The banner's "needs a restart" and its Undo
+  each kept a hand list of what a run reads only when it starts (the radios' settings, the systems, the recording
+  rules) and what applies while recording (plugins and their delays, sharing, call signs, a source's name); a change
+  to one could leave the other behind. Both are now the same function: a config needs a restart when it isn't its own
+  `live_parts` of the run, and Undo takes that. Nothing a user sees changes.
 - **A topic is one type, `Topic` (SDK, breaking for Rust plugins; the names on the wire don't change).** The topic
   names were string constants in the SDK, hand-matched into the recorder's own flags, and typed again as strings for
   the interface's subscriptions (`unit` was defined twice). `Topic` (`Topic::CallConcluded`, `Topic::Tap(tap)`,
