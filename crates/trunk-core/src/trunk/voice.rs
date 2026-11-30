@@ -588,7 +588,7 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             carrier: false,
             ending: Ending::new(spec.rate),
         }),
-        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.vocoder).tapped(spec.taps), t0: spec.t0, air: None }),
+        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.vocoder).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate) }),
         VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz).tapped(spec.taps.has(Tap::AmEnvelope).then_some(DISCRIMINATOR_RATE))), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate) }),
         VoiceKind::Auto => Auto::new(spec),
     }
@@ -997,6 +997,8 @@ struct ProVoice {
     t0: f64,
     /// The air with voice in the last push.
     air: Option<(f64, f64)>,
+    /// It sends no terminator: a transmission is over when its frames stop, as analog voice's is.
+    ending: Ending,
 }
 
 impl VoiceDecoder for ProVoice {
@@ -1012,6 +1014,9 @@ impl VoiceDecoder for ProVoice {
                 self.air = Some((self.air.map_or(o.t, |a| a.0), o.t + 0.02));
             }
             out.push(VoiceOut { slot: 0, out: o.out });
+        }
+        if self.ending.after(iq.len(), self.air.is_some()) {
+            out.push(VoiceOut { slot: 0, out: TrackerOut::Ended });
         }
     }
     fn air(&self, slot: u8) -> AirInfo {
@@ -1047,9 +1052,10 @@ struct Analog {
     ending: Ending,
 }
 
-/// Analog voice has no terminator: a transmission is over once the squelch
-/// has been shut for [`super::record::TRANSMISSION_GAP_S`] after its audio,
-/// the gap that tells one transmission from the next ([`TrackerOut::Ended`]).
+/// Analog voice and ProVoice have no terminator: a transmission is over once
+/// no audio has come for [`super::record::TRANSMISSION_GAP_S`] after its audio
+/// (the squelch shut, the frames stopped), the gap that tells one transmission
+/// from the next ([`TrackerOut::Ended`]).
 struct Ending {
     /// Samples at the channel's rate since the squelch shut, and the gap's.
     shut: usize,

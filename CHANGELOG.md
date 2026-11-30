@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **An EDACS ProVoice transmission ends when its frames stop.** ProVoice sends no terminator, so with conversations
+  off its calls ran on to the call timeout and never ended as `terminator`. Its channel now says a transmission is over
+  once its frames have stopped for half a second, as an analog channel does when its squelch shuts. **What changes:**
+  with `conversationMode` off, an EDACS ProVoice call ends then (`end_reason` `terminator`), not on the timeout.
 - **The page writes a frequency one way.** The dashboard showed 4 decimals, Setup 5, the FCC license table 4, a
   channel table 5 with its zeros cut and the directory import its own; one helper (`formatMhz`, 5 decimals, as the
   log) shows them, and a frequency in a text field is written as the recorder writes one in a file (`mhzCell`, 4 to 6
