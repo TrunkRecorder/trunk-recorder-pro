@@ -129,8 +129,9 @@ its own. Seven themes, in order of what they cost today:
   back as no gain (`radio/soapy.rs:434`), so nothing reports asked vs set at
   open. **R**: SpyServer never calls `sink.gained` though it clamps
   (`spyserver.rs:404`). **Done: SoapyConfig::gain returns Gain::Soapy; gain_set(asked); SpyServer calls sink.gained after start; Caps.rates is Option so elements are remembered when rates failed. Test for gain().**
-- [ ] **R** SoapySDR remembers gain elements only when the rate listing
+- [x] **R** SoapySDR remembers gain elements only when the rate listing
   succeeded (`soapy.rs:642-644`), leaving the tuner without elements.
+  **Was true; already fixed by the earlier readback commit (bee76e16: `Caps.rates` an `Option`, remembered when either the rates or the elements were listed). Step 4 pinned it: `caps_of` and a test that elements alone are remembered and reach `reported_gains`.**
 
 ### Protocols and config
 
@@ -202,7 +203,7 @@ its own. Seven themes, in order of what they cost today:
 
 ### Identity
 
-- [ ] **V** Sources: eight keys (index, `label()`, `key_part(label)`, title,
+- [x] **V** Sources: eight keys (index, `label()`, `key_part(label)`, title,
   name, `radio_id`, opened serial, SDK `SourceScope`) and three rules for
   "which source has this label" (first match, nth of that label in
   `Config::same_radio` and again in TS `runningSource`, all matches).
@@ -212,6 +213,7 @@ its own. Seven themes, in order of what they cost today:
   keep, `receiveOn`, events, Release/Resume and `DroppedCall` key by it;
   label and title are display only. Deletes `follow_source_labels`,
   `same_radio`, `runningSource`, `configIndex`.
+  **Done (step 4): `SourceId` (trunk-core, as `SiteId`), `Source.id` and `Config.next_source_id`, assigned with the systems' and sites' (`assign_source_ids`, never reused; a browser that adds a source numbers it with `configFreeSourceId`); `receiveOn` is `Vec<SourceId>` (an older config's labels are read as ids, `migrate::source_ids`); series `src/<id>/…` (`metrics::source_key`), source events (`source`: id, `title` kept), `status.sources[].id`, the saved tune (by id), the tuner (`keep` finds it by id), `tuneGain`/`TuneReport`/`releaseRadio`/`resumeRadio` and a `DroppedCall`'s `source` all by id. `follow_source_labels`, `same_radio`, `runningSource` and `configIndex` are gone (`Config::source_at`, `sourceIndex`). A capture's decode config keeps the ids, so its `receiveOn` needs no relabelling. The SDK's `SourceScope` keeps its fields (its `key` is `src/<id>`); a `source_id` on it is a suggested SDK addition, not made.**
 - [ ] **V** Systems and sites, new by-name keys since `SystemId`: log topic
   `log:<shortName>`, log records' `system/site` text, `DroppedCall.system` /
   `.site`, MonitorEvent `system`/`site`, per-site series
@@ -224,7 +226,7 @@ its own. Seven themes, in order of what they cost today:
 
 ### Kind descriptors
 
-- [ ] **R** Radio kind: `kind_name`, `radio_id` (string → family number),
+- [x] **R** Radio kind: `kind_name`, `radio_id` (string → family number),
   `label`, `rates::of_kind(&str)`, `steady_max`, `gain.rs:422-550`,
   `runtime.rs:884-910`, survey, `radio/mod.rs:325-380`, plus
   `SOURCE_KINDS`/`DRIVER_KINDS` in `web/src/config.ts` and `src.type ===`
@@ -233,6 +235,7 @@ its own. Seven themes, in order of what they cost today:
   **One table**: `SourceKind::info()` as `SystemKind::info()` is (name,
   family, id field, rates, steady max, port, tunable, releasable, gain
   knobs), generated to TS; `radio_id` and `rates` take the enum.
+  **Done for what is a fact of the kind (step 4): `SourceKind::info()` → `SourceInfo` (key, label, device field, hex ids, rates, free rate, steady rate, radio or not, port, network, native/library, SoapySDR name, live AGC, bias-T, whole ppm, audio), written into `web/src/sourceKinds.gen.ts`; `kind_name`, `rates::of_kind`, `steady_max`, `radio_id(&str)`, `SOURCE_TYPES` (which lacked `stream`), soapy's `NATIVE`, and the web's hand copy of labels, rates, ports, 2.4 MSPS and bias-T/AGC flags are gone (the web keeps its copy: a new source, hints, install commands). Left, as code and not a table: the per-kind arms of `GainPlan::of` (gain knobs: axes depend on the config, not only the kind), of `spawn_source` and of the survey's RTL-only gain sweep (see Radio drivers), and Setup's per-kind fields (`src.type === "usrp"` shows the antenna).**
 - [ ] **V/R** System kind: kind still a string in survey
   (`trunk-app/src/survey.rs:69-101`, `trunk-core/src/survey.rs:575`), site
   check (`sitecheck.rs:144-179`), sharing (`share.rs:312`), SDK health
@@ -343,18 +346,21 @@ its own. Seven themes, in order of what they cost today:
 
 ### Radio drivers
 
-- [ ] **V/R** The loop preamble (stop, `ctl.apply`, closed, silence) is hand
+- [x] **V/R** The loop preamble (stop, `ctl.apply`, closed, silence) is hand
   copied in eight drivers with eight `SILENT` constants (2, 3 or 10 s);
   `stream.rs` ignores `ctl`. One `sdr::pump(dev, read_block)`; limits as
   named classes.
-- [ ] **V/R** Config → gain written four times (start, `live_gain`, tuner
+  **Done (step 4), without hardware: `sdr::pump(sink, stop, ctl, silence, radio, apply, read)` is the loop (RTL-SDR, `rtl_tcp`, Airspy/HydraSDR, bladeRF, HackRF, USRP, SpyServer and SoapySDR use it; each driver's own read, its error words and its way out are as they were); `Silence::BLOCKS` (2 s), `LINK` (3 s), `SLOW` (10 s) replace the eight constants. `stream.rs` is not a read loop (its decoder pulls bytes through `Silence`) and stays as it was: it has no radio to retune or release. Not hardware-proved: HackRF's `Live` now holds `&mut Stream` (a borrow change only).**
+- [x] **V/R** Config → gain written four times (start, `live_gain`, tuner
   `read`/`apply`, each driver's `gain()`). One `Source::gain()`.
+  **Done for three of the four (step 4): `Source::gain()` (with `Gain`, `Stages`, `Preset`, `SoapyGain` moved to the app's `gain` module); the drivers' `Radio::gain()` are gone (a radio is asked `Sink::asked`: the source's, or the last it was set to while running, as `gain_to` already applied it); `live_gain` takes its value from it; Airspy and HackRF gains come from `AirspyGains::gain` and `hackrf_stages`. Left: the tuner's `GainPlan::point`/`apply` read and write a `Point` of axis values, not a `Gain`, and each driver still applies its own config fields at open (`spawn_source`'s per-kind configuration), which only hardware would prove if changed.**
 - [ ] **R** Found radios are two messages with per-kind JSON (`Devices` for
   RTL, `Radios` for the rest); busy only for RTL. One `FoundRadio`.
 - [ ] **R** `Caps` remembered by 5 of 8 drivers under five key formats;
   serials formatted four ways. `sink.opened(OpenedRadio, Caps)`.
 - [ ] **R** Dropped-sample counting three ways; SoapySDR's `Stamps` is the
   robust one (`soapy.rs:803-891`). Move it to `sdr.rs`.
+  **Partly (step 4): `Stamps` (and its tests) moved to `sdr.rs`; every count still reaches the by-kind totals the one way it did (a driver's `dropped` to `Sink`, the queue's `shed`, the clock's unreported). Left: bladeRF and the USRP count their gaps by hand from their timestamps (identical formulae), and a SpyServer by its sequence; moving the first two onto `Stamps` adds its trust learning (the first second's gaps held back, timestamps that don't keep to the samples ignored), which changes what they report on a real radio and wants hardware to judge.**
 - [ ] **R** The survey's gain sweep is RTL only with its own rule
   (`trunk-core/src/survey.rs:1473-1536`) beside `GainPlan`. Take candidates
   from the plan.
@@ -415,7 +421,7 @@ shims.
    label table and a place to show it. Breaks the SDK wire.
 3. **Config**: `Config::accept` + `commit_config`, `live_parts`.
 4. **Sources**: `SourceId`, then `SourceKind::info()` generated to TS, then
-   `Source::gain()` and `sdr::pump`.
+   `Source::gain()` and `sdr::pump`. **Done (see Sources, Identity, Kind descriptors, Radio drivers for what is left).**
 5. **Problems list**: thresholds to Rust, store and encoder problems on it,
    the tuner's verdict, api_v1.
 6. **Plugins**: `SystemRef`/`SiteRef` on messages, `About::of`, `owed` set,

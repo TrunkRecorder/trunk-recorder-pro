@@ -328,9 +328,6 @@ pub fn search_paths() -> Vec<String> {
     a.list_search_paths.map(|f| unsafe { strings(a, f) }).unwrap_or_default()
 }
 
-/// Drivers this recorder has its own source for: better used that way.
-const NATIVE: &[(&str, &str)] = &[("rtlsdr", "RTL-SDR"), ("hackrf", "HackRF"), ("airspy", "Airspy"), ("hydrasdr", "HydraSDR"), ("bladerf", "bladeRF"), ("uhd", "USRP")];
-
 /// Devices the loaded modules can see: [{args, label, driver}]. A real
 /// search (USB, network): some modules take seconds, so it runs only when asked.
 pub fn find() -> Result<Vec<serde_json::Value>, String> {
@@ -359,8 +356,9 @@ pub fn find() -> Result<Vec<serde_json::Value>, String> {
             _ => kv.iter().filter(|(k, _)| k != "label").map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","),
         };
         let mut label = get("label").unwrap_or_else(|| driver.clone());
-        if let Some((_, native)) = NATIVE.iter().find(|(d, _)| *d == driver) {
-            label.push_str(&format!(" — the {native} source is recommended"));
+        // (A driver this recorder has its own source for: better used that way.)
+        if let Some(own) = trunk_app::config::SourceInfo::ALL.iter().find(|i| i.soapy_driver == Some(driver.as_str())) {
+            label.push_str(&format!(" — the {} source is recommended", own.label));
         }
         let mut j = serde_json::json!({ "args": args, "label": label, "driver": driver });
         if let Some(c) = super::known(&key(&args)) {
