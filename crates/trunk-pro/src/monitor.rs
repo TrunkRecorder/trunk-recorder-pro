@@ -36,6 +36,8 @@ const SPOTLIGHT_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// Where the app's releases are, and how often it asks for the latest (`monitor.checkUpdates`).
 const APP_REPO: &str = "TrunkRecorder/trunk-recorder-pro";
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
+/// How often whether M4A can be made where it's wanted is asked again (finding an encoder looks through PATH).
+const ENCODER_EVERY: Duration = Duration::from_secs(60);
 /// How often the store's tables and indexes are measured (SQLite reads
 /// each page's header to, so not every tick).
 const SIZES_EVERY: Duration = Duration::from_secs(15 * 60);
@@ -66,6 +68,7 @@ fn run(ctx: Arc<Ctx>) {
 fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
     let mut agg = Aggregator::default();
     let mut problems = problems::List::default();
+    let mut encoder: Option<(Instant, Option<bool>)> = None;
     let mut spool = SpoolWatch::default();
     let spotlight: Arc<Mutex<Option<Value>>> = Default::default();
     let mut spotlight_for: Option<(String, Instant)> = None;
@@ -173,8 +176,15 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
             };
             p["store"] = json!({ "backend": ctx.db.backend(), "radioIndex": ctx.db.indexes_radios(), "talkgroupIndex": ctx.db.indexes_talkgroups(), "registry": ctx.shared.names.lock().unwrap().lookups(|names| ctx.shared.radio.lock().unwrap().fill(names)), "sizes": s, "written": written });
         }
-        // What's wrong: the computer's and the plugins'; the events its edges are.
-        let facts = host_facts(&p, &agg, spool.removed_at.map(|at| at.elapsed().as_secs_f64()), ctx.clock.verdict());
+        // What's wrong: the computer's, the store's and the plugins'; the events its edges are.
+        if encoder.is_none_or(|(at, _)| at.elapsed() >= ENCODER_EVERY) {
+            let cfg = ctx.config.lock().unwrap().clone();
+            let wanted = cfg.recordings().iter().any(|r| r.archive_m4a) || ctx.plugins.wants_m4a(&cfg);
+            let none = wanted && crate::plugins::Encoder::find(cfg.recording.m4a.encoder).is_none();
+            encoder = Some((Instant::now(), none.then_some(cfg.recording.m4a.encoder == crate::config::M4aEncoder::None)));
+        }
+        let mut facts = host_facts(&p, &agg, spool.removed_at.map(|at| at.elapsed().as_secs_f64()), ctx.clock.verdict());
+        (facts.no_encoder, facts.store) = (encoder.and_then(|(_, e)| e), ctx.db.facts());
         let mut list = problems::host(&facts);
         list.extend(ctx.plugins.problems(&ctx.config.lock().unwrap()));
         let spool_free = facts.spool.as_ref().map(|s| 100.0 * s.disk.free / s.disk.total.max(1.0));
@@ -243,7 +253,7 @@ impl SpoolWatch {
 
 /// What's known of the computer this tick, for its problems: the platform message `p` (its disks,
 /// the spool's among them, and folders), the series in `agg`, when the spool was last deleted (s
-/// ago) and the clock's verdict.
+/// ago) and the clock's verdict (the encoder's and the store's are the caller's).
 fn host_facts(p: &Value, agg: &Aggregator, spool_removed_ago: Option<f64>, clock: Option<crate::clock::Problem>) -> HostFacts {
     let rows = |k: &str| p[k].as_array().cloned().unwrap_or_default();
     let disk = |d: &Value| DiskFacts { name: d["name"].as_str().unwrap_or_default().to_string(), total: d["totalBytes"].as_f64().unwrap_or(0.0), free: d["freeBytes"].as_f64().unwrap_or(0.0) };
@@ -261,25 +271,28 @@ fn host_facts(p: &Value, agg: &Aggregator, spool_removed_ago: Option<f64>, clock
         throttled: get("plat/piThrottled").is_some_and(|v| v > 0.0),
         hosts_up: get("net/up"),
         clock: clock.map(|c| (c.bad, c.why)),
+        ..Default::default()
     }
 }
 
 /// The event an edge of the computer's problems is, where it isn't told where it's found (a
 /// folder's, the spool's going or overflowing, the clock's, a host's, a plugin's): a disk filling,
 /// the spool filling and recovering (`spool_free`: its share free now, %), and for memory, CPU,
-/// heat and a Pi throttled, the problem itself.
+/// heat, a Pi throttled, M4A that can't be made and the call store, the problem itself.
 fn event(e: &Edge, spool_free: Option<f64>) -> Option<MonitorEvent> {
     let free = |used: f64| ((100.0 - used) * 10.0).round() / 10.0;
     match e {
         Edge::Raised(p) => match (&p.what, &p.about) {
             (What::DiskFull { used_pct }, problems::About::Disk(name)) => Some(MonitorEvent::DiskLow { path: name.clone(), free_pct: free(*used_pct) }),
             (What::SpoolFilling { used_pct }, _) => Some(MonitorEvent::SpoolLow { free_pct: free(*used_pct), critical: p.level == Level::Error }),
-            (What::MemoryShort { .. } | What::CpuBusy { .. } | What::Hot { .. } | What::Throttled, _) => Some(MonitorEvent::Problem { problem: p.clone() }),
+            (What::MemoryShort { .. } | What::CpuBusy { .. } | What::Hot { .. } | What::Throttled | What::NoEncoder { .. }, _) => Some(MonitorEvent::Problem { problem: p.clone() }),
+            (_, problems::About::Store) => Some(MonitorEvent::Problem { problem: p.clone() }),
             _ => None,
         },
         Edge::Gone(p) => match &p.what {
             What::SpoolFilling { .. } => spool_free.map(|f| MonitorEvent::SpoolRecovered { free_pct: (f * 10.0).round() / 10.0 }),
-            What::MemoryShort { .. } | What::CpuBusy { .. } | What::Hot { .. } | What::Throttled => Some(MonitorEvent::ProblemGone { problem: p.clone() }),
+            What::MemoryShort { .. } | What::CpuBusy { .. } | What::Hot { .. } | What::Throttled | What::NoEncoder { .. } => Some(MonitorEvent::ProblemGone { problem: p.clone() }),
+            _ if p.about == problems::About::Store => Some(MonitorEvent::ProblemGone { problem: p.clone() }),
             _ => None,
         },
     }

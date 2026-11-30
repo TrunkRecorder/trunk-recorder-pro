@@ -324,7 +324,7 @@ impl PluginHost {
                 }
             }
         }
-        let wants_m4a = ready.iter().any(|(_, m, _)| m.subscribes(&Topic::CallConcluded) && m.wants_format(format::M4A));
+        let wants_m4a = ready.iter().any(|(_, m, _)| super::takes_m4a(m));
         let encoder = if wants_m4a { Encoder::find(audio.encoder) } else { None };
         if wants_m4a && encoder.is_none() {
             let who: Vec<&str> = ready.iter().filter(|(_, m, _)| m.wants_format(format::M4A)).map(|(s, _, _)| s.id.as_str()).collect();

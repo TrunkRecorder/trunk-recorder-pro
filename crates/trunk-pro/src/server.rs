@@ -1248,10 +1248,6 @@ pub(crate) async fn greeting(ctx: &Arc<Ctx>, access: ApiAccess, user: Option<Str
         let cfg = ctx.config.lock().unwrap().clone();
         m.push(ctx.interfaces.list(&cfg, &ctx.config_path));
     }
-    // (A store that couldn't open: said to everyone who connects, until it's fixed.)
-    if let Some(why) = ctx.db.failure() {
-        m.push(ToClient::error(format!("The store couldn't be opened ({why}). Nothing is kept until it opens: talkgroups, aliases, the radio registry, the call index and the dashboard's history. Recording goes on.")));
-    }
     m.push(ToClient::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
         platform: std::env::consts::OS.into(),

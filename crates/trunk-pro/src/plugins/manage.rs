@@ -461,6 +461,11 @@ impl Plugins {
         .collect()
     }
 
+    /// Whether a plugin that's on takes an .m4a of each call ([`super::takes_m4a`]).
+    pub fn wants_m4a(&self, cfg: &Config) -> bool {
+        cfg.plugins.iter().filter(|(_, e)| e.enabled).any(|(id, e)| self.manifest(&executable(id, e)).is_ok_and(|m| super::takes_m4a(&m)))
+    }
+
     /// Start the config's enabled plugins for a recording.
     /// `calls`: answers the plugins' `calls.query`; `saves`: saves their `settings.save`;
     /// `products`: takes their `call.product`.

@@ -616,6 +616,9 @@ test("The computer and the plugins: the page shows the problems the recorder rep
   assert.match(html, /class="stat stat-hero stat-warn"/, "CPU, as the recorder judged it");
   assert.match(html, /<dt>Free<\/dt><dd><span class="fig fig-bad">/, "the disk's room, as the recorder judged it");
   assert.equal(eventText({ type: "monitorEvent", t: now(), level: "warn", kind: "problem", problem: problem("computer", undefined, "warning", { kind: "hot", celsius: 85 }) }), "Running hot: 85 °C");
+  // The call store, once only in the log: the computer's light, in the recorder's words.
+  at({}, [problem("store", undefined, "error", { kind: "writeFailed", error: "disk I/O error" })]);
+  assert.deepEqual(pageHealth(snapshot()).platform, { level: "bad", why: "The call store couldn't write: disk I/O error" });
   assert.equal(eventText({ type: "monitorEvent", t: now(), level: "ok", kind: "problemGone", problem: problem("computer", undefined, "warning", { kind: "throttled" }) }), "Cleared · The Pi is throttled (under-voltage or heat)");
 });
 

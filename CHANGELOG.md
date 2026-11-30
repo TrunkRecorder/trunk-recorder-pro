@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **The call store's and the M4A encoder's problems are on the list, not only in the log.** A call store that couldn't
+  be opened was said in the log and as an `error` message to each connection; its writer stopping, a batch of writes,
+  the daily backup or retention failing, and calls to be kept as M4A with no encoder (or encoding off) were only log
+  lines. Each is now a problem in `host` (`storeOff`, `writerStopped`, `writeFailed`, `backupFailed`, `retentionFailed`
+  about the store; `noEncoder` about the computer), on the Computer page's light, and a `problem` / `problemGone` event
+  as it comes and goes; the failures clear at the next success. **What changes:** a connection to a recorder whose
+  store is off no longer gets the `error` message in its greeting: `host.problems` has `storeOff`.
 - **What's wrong with the computer and the plugins is the recorder's judgement too, in each `host` message.** The
   Computer page and the lights judged memory (90% and 97%, the pressure stall, the OS's word), CPU over 90%, heat over
   80 °C, a Pi throttled, the hosts checked, a disk 10% and 5% from full and the RAM spool 25% and 10% from full in the

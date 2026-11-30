@@ -2063,7 +2063,7 @@ export interface ChannelSnapshot {
   squelchAuto?: boolean;
 }
 
-/** What a problem is about, by id (crates/trunk-app/src/problems.rs `About`): a source (`settings.id`), a site or a system (the config's `id`); a plugin (its id), a folder calls are written to or a disk watched (as `host.platform` names them: `recordings`, `spool`, `data`); the computer; the clock. Its name is the page's to show. */
+/** What a problem is about, by id (crates/trunk-app/src/problems.rs `About`): a source (`settings.id`), a site or a system (the config's `id`); a plugin (its id), a folder calls are written to or a disk watched (as `host.platform` names them: `recordings`, `spool`, `data`); the computer; the clock; the call store. Its name is the page's to show. */
 export type ProblemAbout =
   | { of: "source"; id: number }
   | { of: "site"; id: number }
@@ -2072,7 +2072,8 @@ export type ProblemAbout =
   | { of: "folder"; id: string }
   | { of: "disk"; id: string }
   | { of: "computer" }
-  | { of: "clock" };
+  | { of: "clock" }
+  | { of: "store" };
 
 /** A problem's kind and its figures (crates/trunk-app/src/problems.rs `What`). */
 export type ProblemWhat =
@@ -2126,6 +2127,18 @@ export type ProblemWhat =
   | { kind: "hostsDown"; upPct: number }
   /** The clock's verdict (`host.platform.clock.problem`), in its words. */
   | { kind: "clockOff"; why: string }
+  /** Calls are to be kept as M4A (`archiveM4a`, or a plugin that's on takes it) and can't be: encoding is off (`m4a.encoder` none), or no encoder was found. They're kept as WAV. */
+  | { kind: "noEncoder"; off: boolean }
+  /** The call store couldn't be opened, what it said: nothing is kept until it opens (the calls' index, talkgroups, aliases, the radio registry, the dashboard's history). */
+  | { kind: "storeOff"; error: string }
+  /** The call store's writer stopped: nothing more is written to it. */
+  | { kind: "writerStopped" }
+  /** The call store's last batch of writes failed, what it said (lost to it until the next start indexes the calls from their files). */
+  | { kind: "writeFailed"; error: string }
+  /** Its daily backup of what can't be rebuilt failed. */
+  | { kind: "backupFailed"; error: string }
+  /** Cutting calls past `storage.retentionDays` failed. */
+  | { kind: "retentionFailed"; error: string }
   /** A plugin that's on can't be run: why. */
   | { kind: "pluginProblem"; why: string }
   /** A service a plugin talks to isn't answering. */

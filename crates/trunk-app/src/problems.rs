@@ -8,8 +8,8 @@
 //!
 //! The session judges its sources, sites and systems ([`source`], [`site`],
 //! [`system`]) into each `stats` message; the desktop app judges the computer,
-//! its disks, folders and clock ([`host`]) and the plugins ([`plugin`]) into
-//! each `host` message. Events are the list's edges ([`List::set`]): what
+//! its disks, folders and clock, the call store ([`host`]) and the plugins
+//! ([`plugin`]) into each `host` message. Events are the list's edges ([`List::set`]): what
 //! appeared or got worse, and what went.
 
 use serde::Serialize;
@@ -87,9 +87,11 @@ pub enum About {
     Folder(String),
     /// A disk watched (`recordings`, `data`, `spool`), as its `disks` name it.
     Disk(String),
-    /// The computer: its memory, CPU, heat, the hosts it checks.
+    /// The computer: its memory, CPU, heat, the hosts it checks, its M4A encoder.
     Computer,
     Clock,
+    /// The call store.
+    Store,
 }
 
 /// A problem's kind and its figures: `{"kind": "clipping", "pct": 2.5}`.
@@ -149,6 +151,22 @@ pub enum What {
     HostsDown { up_pct: f64 },
     /// The clock is off or not synchronized: the clock's verdict, in its words.
     ClockOff { why: String },
+    /// Calls are to be kept as M4A (`archiveM4a`, or a plugin that's on takes it) and can't be:
+    /// encoding is off (`m4a.encoder` none), or no encoder was found. They're kept as WAV.
+    NoEncoder { off: bool },
+    // ── the call store ──
+    /// It couldn't be opened: nothing is kept until it opens (the calls' index, talkgroups,
+    /// aliases, the radio registry, the dashboard's history). What it said.
+    StoreOff { error: String },
+    /// Its writer stopped: nothing more is written to it.
+    WriterStopped,
+    /// Its last batch of writes failed, what it said (they're lost to it until the next start
+    /// indexes the calls from their files).
+    WriteFailed { error: String },
+    /// Its daily backup of what can't be rebuilt failed.
+    BackupFailed { error: String },
+    /// Cutting calls past `retentionDays` failed.
+    RetentionFailed { error: String },
     // ── a plugin ──
     /// It can't be run (its description couldn't be read).
     PluginProblem { why: String },
@@ -394,6 +412,19 @@ pub struct HostFacts {
     pub hosts_up: Option<f64>,
     /// The clock's verdict: badly off, and why.
     pub clock: Option<(bool, String)>,
+    /// M4A is wanted and can't be made: encoding off (`true`), or no encoder found.
+    pub no_encoder: Option<bool>,
+    pub store: StoreFacts,
+}
+
+/// The call store: off (why), its writer stopped, and what it's failing at (what it said).
+#[derive(Clone, Debug, Default)]
+pub struct StoreFacts {
+    pub off: Option<String>,
+    pub writer_stopped: bool,
+    pub batch: Option<String>,
+    pub backup: Option<String>,
+    pub retention: Option<String>,
 }
 
 /// The computer's problems.
@@ -451,6 +482,24 @@ pub fn host(f: &HostFacts) -> Vec<Problem> {
     }
     if let Some((bad, why)) = &f.clock {
         add(About::Clock, if *bad { Level::Error } else { Level::Warning }, What::ClockOff { why: why.clone() });
+    }
+    if let Some(off) = f.no_encoder {
+        add(About::Computer, Level::Warning, What::NoEncoder { off });
+    }
+    let st = &f.store;
+    if let Some(error) = &st.off {
+        add(About::Store, Level::Error, What::StoreOff { error: error.clone() });
+    } else if st.writer_stopped {
+        add(About::Store, Level::Error, What::WriterStopped);
+    }
+    if let Some(error) = &st.batch {
+        add(About::Store, Level::Error, What::WriteFailed { error: error.clone() });
+    }
+    if let Some(error) = &st.backup {
+        add(About::Store, Level::Warning, What::BackupFailed { error: error.clone() });
+    }
+    if let Some(error) = &st.retention {
+        add(About::Store, Level::Warning, What::RetentionFailed { error: error.clone() });
     }
     out
 }
@@ -605,7 +654,7 @@ mod tests {
 
     /// The computer: a folder, a disk 10% and 5% from full, the spool (gone, deleted lately, 25% and
     /// 10% from full), memory by its share or the OS's word, CPU, a Pi throttled, the hosts checked,
-    /// heat, and the clock's verdict.
+    /// heat, the clock's verdict, M4A that can't be made; and the call store.
     #[test]
     fn the_computers_problems() {
         let disk = |name: &str, free: f64| DiskFacts { name: name.into(), total: 100.0, free };
@@ -626,6 +675,10 @@ mod tests {
         assert_eq!(k(HostFacts { hosts_up: Some(0.5), ..f.clone() }), ["hostsDown:warning"]);
         assert_eq!(k(HostFacts { hosts_up: Some(0.0), ..f.clone() }), ["hostsDown:error"]);
         assert_eq!(k(HostFacts { clock: Some((true, "badly off".into())), ..f.clone() }), ["clockOff:error"]);
+        assert_eq!(k(HostFacts { no_encoder: Some(false), ..f.clone() }), ["noEncoder:warning"]);
+        let store = |st: StoreFacts| k(HostFacts { store: st, ..f.clone() });
+        assert_eq!(store(StoreFacts { off: Some("locked".into()), writer_stopped: true, ..Default::default() }), ["storeOff:error"], "off: no writer to stop");
+        assert_eq!(store(StoreFacts { writer_stopped: true, batch: Some("disk I/O error".into()), backup: Some("no room".into()), retention: Some("busy".into()), ..Default::default() }), ["writerStopped:error", "writeFailed:error", "backupFailed:warning", "retentionFailed:warning"]);
         let p = &host(&HostFacts { disks: vec![disk("data", 4.0)], ..f })[0];
         assert_eq!(serde_json::to_value(p).unwrap()["about"], serde_json::json!({ "of": "disk", "id": "data" }));
         assert_eq!(serde_json::to_value(Problem { about: About::Computer, ..p.clone() }).unwrap()["about"], serde_json::json!({ "of": "computer" }));

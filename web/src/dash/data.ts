@@ -327,6 +327,18 @@ export function problemText(s: AppState, p: Problem): string {
       return w.upPct === 0 ? "No host checked answers (monitor.checkHosts)" : "Some hosts checked don't answer (monitor.checkHosts)";
     case "clockOff":
       return w.why;
+    case "noEncoder":
+      return w.off ? "M4A encoding is off: calls are kept as WAV only" : "No M4A encoder found (install ffmpeg): calls are kept as WAV only";
+    case "storeOff":
+      return `The call store couldn't be opened (${w.error}): nothing is kept until it opens`;
+    case "writerStopped":
+      return "The call store's writer stopped: nothing more is kept";
+    case "writeFailed":
+      return `The call store couldn't write: ${w.error}`;
+    case "backupFailed":
+      return `The call store's backup failed: ${w.error}`;
+    case "retentionFailed":
+      return `Removing calls past their days failed: ${w.error}`;
     case "pluginProblem":
       return w.why;
     case "serviceDown":
@@ -474,10 +486,10 @@ export function folderWhy(f: FolderRow): string {
   return [f.detail, f.fix].filter(Boolean).join(". ");
 }
 
-/** The computer: the recorder's problems with its folders, disks, memory, CPU, heat, the hosts it checks and its clock. */
+/** The computer: the recorder's problems with its folders, disks, memory, CPU, heat, the hosts it checks, its clock and the call store. */
 export function platformHealth(s: AppState): Health {
   if (!s.host) return { level: "idle", why: "Waiting for the first sample" };
-  const ps = problems(s).filter((p) => ["folder", "disk", "computer", "clock"].includes(p.about.of) && p.level !== "info");
+  const ps = problems(s).filter((p) => ["folder", "disk", "computer", "clock", "store"].includes(p.about.of) && p.level !== "info");
   return ps.length ? worst(ps.map((p) => ({ level: PROBLEM_LIGHT[p.level], why: problemText(s, p) }))) : OK("All normal");
 }
 
