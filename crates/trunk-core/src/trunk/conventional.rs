@@ -73,7 +73,7 @@ use super::taps::{OnAir, Streams, TapSet};
 use super::voice::CipherId;
 use super::talkgroups::{Talkgroup, Talkgroups};
 use super::voice::TrackerOut;
-use super::voice::{self, VoiceDecoder, VoiceKind, VoiceOut, VoiceParams, VoiceSpec};
+use super::voice::{self, Decoding, VoiceDecoder, VoiceKind, VoiceOut, VoiceParams, VoiceSpec};
 use super::frames::VoiceFrame;
 use super::auto_squelch::AutoSquelch;
 use crate::dsp::am;
@@ -1335,23 +1335,16 @@ impl Conventional {
         };
         let (rate, fs) = (front.output_rate(), front.fs());
         let kind = ch.mode().kind();
+        // (On the engine's clock: `now_s` is this source's, offset included.)
+        let t0 = start_sample as f64 / fs + (now_s - front.sample_position() as f64 / fs);
+        let decoding = Decoding { vocoder, bank: bank_cfg, analog: ch.analog, keys: rules.keys.cloned(), taps: rules.taps };
+        // (FM: its squelch set on every run, from the noise floor.)
         let spec = VoiceSpec {
-            kind,
-            rate,
-            // (On the engine's clock: `now_s` is this source's, offset included.)
-            t0: start_sample as f64 / fs + (now_s - front.sample_position() as f64 / fs),
-            seed: ch.freq_hz as u32,
-            vocoder,
-            bank: bank_cfg,
-            // (FM: set on every run, from the noise floor.)
-            squelch: meter_thr,
             // For the tone detector.
             subaudible: ch.mode().has_fm(),
-            analog: ch.analog,
             audio: ch.pick.is_some(),
             ignore_hz: ch.ignored.clone(),
-            keys: rules.keys.cloned(),
-            taps: rules.taps,
+            ..VoiceSpec::for_channel(kind, rate, t0, ch.freq_hz, meter_thr, &decoding)
         };
         let voice = voice::build(&spec);
         // (A tape is of the air: a stream's audio is kept as its calls are.)

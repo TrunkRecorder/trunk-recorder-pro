@@ -452,6 +452,45 @@ pub struct VoiceSpec {
     pub taps: TapSet,
 }
 
+/// What a system's voice channels are decoded with, whichever channel it is: trunked or conventional.
+#[derive(Clone, Debug, Default)]
+pub struct Decoding {
+    pub vocoder: mbe::Profile,
+    /// The P25 receivers to run.
+    pub bank: BankConfig,
+    /// Analog: bandwidth, de-emphasis, AM level, squelch timing.
+    pub analog: AnalogTuning,
+    /// The system's keys.
+    pub keys: Option<Arc<Keyring>>,
+    /// Its signal taps.
+    pub taps: TapSet,
+}
+
+impl VoiceSpec {
+    /// A channel of `kind` on `freq_hz` at `rate`, its first sample at air time `t0`, decoded with `d`; analog, its
+    /// squelch opening at `squelch`. Nothing more of the air than its voice: a conventional channel asks for its
+    /// sub-audible tones too (a trunked FM channel's connect tone would read as one), the audio of a stream, the
+    /// bands its squelch doesn't listen to.
+    pub fn for_channel(kind: VoiceKind, rate: f64, t0: f64, freq_hz: f64, squelch: f32, d: &Decoding) -> VoiceSpec {
+        VoiceSpec {
+            kind,
+            rate,
+            t0,
+            // (As Trunk Recorder does.)
+            seed: freq_hz as u32,
+            vocoder: d.vocoder,
+            bank: d.bank,
+            squelch,
+            subaudible: false,
+            analog: d.analog,
+            audio: false,
+            ignore_hz: Vec::new(),
+            keys: d.keys.clone(),
+            taps: d.taps,
+        }
+    }
+}
+
 /// One voice channel's decoding: channel IQ in, outputs for the calls on
 /// its slots out.
 pub trait VoiceDecoder: Send {

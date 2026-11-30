@@ -49,14 +49,14 @@ use super::voice::TrackerOut;
 use super::units::{UnitAlias, UnitAliases, UnitNameRow, UnitTags};
 use super::identity::{IdField, Identity};
 use super::control::{self, CarrierPlan, ControlChannel, Protocol, ProtocolStatus, Step};
-use super::voice::{self, ChannelQuality, CipherId, VoiceDecoder, VoiceKind, VoiceParams, VoiceSpec};
+use super::voice::{self, ChannelQuality, CipherId, Decoding, VoiceDecoder, VoiceKind, VoiceParams, VoiceSpec};
 use crate::alias::Alias;
 use trunk_recorder_plugin::SystemKind;
 use crate::dsp::inband::pattern::{Pattern, PatternKind};
 use crate::dsp::inband::signal::{matching, Signal};
 use crate::dsp::channelizer::{floor_slice, floor_slices};
 use crate::dsp::audio_in::{AudioIn, Stereo};
-use crate::dsp::{AnalogTuning, Channelizer, Front, HeadId};
+use crate::dsp::{Channelizer, Front, HeadId};
 use crate::mbe;
 use crate::metrics::{self, Scoped, Sink};
 use crate::p25::alias::AliasLc;
@@ -1201,12 +1201,9 @@ impl Radio {
 struct SysHost<'a> {
     radio: &'a mut Radio,
     site: u16,
-    bank: BankConfig,
-    keys: Option<Arc<Keyring>>,
-    /// Its system's signal taps.
-    taps: TapSet,
-    /// How its analog calls are demodulated ([`ControlChannel::analog`]).
-    analog: AnalogTuning,
+    /// What its voice channels are decoded with: its analog calls demodulated as its control channel says
+    /// ([`ControlChannel::analog`]), its system's keys and signal taps.
+    decoding: Decoding,
 }
 
 impl SysHost<'_> {
@@ -1248,29 +1245,16 @@ impl SysHost<'_> {
         s.chz().noise_profile(&mut prof);
         let slice = floor_slice(n, s.cfg().rate_hz, call.freq_hz as f64 - s.cfg().center_hz);
         let noise = s.chz().noise_in_band(prof[slice].max(1e-30), ChannelFilter::noise_bandwidth());
-        let spec = VoiceSpec {
-            kind,
-            rate,
-            t0: start_sample as f64 / s.cfg().rate_hz + s.clock_offset_s,
-            seed: call.freq_hz as u32,
-            vocoder: r.vocoder,
-            bank: self.bank,
-            // Analog squelch: this far above the noise under the channel.
-            squelch: s.chz().threshold(prof[slice].max(1e-30), ChannelFilter::noise_bandwidth(), ANALOG_SQUELCH_DB),
-            subaudible: false,
-            analog: self.analog,
-            audio: false,
-            ignore_hz: Vec::new(),
-            keys: self.keys.clone(),
-            taps: self.taps,
-        };
+        // Analog squelch: this far above the noise under the channel.
+        let squelch = s.chz().threshold(prof[slice].max(1e-30), ChannelFilter::noise_bandwidth(), ANALOG_SQUELCH_DB);
+        let spec = VoiceSpec::for_channel(kind, rate, start_sample as f64 / s.cfg().rate_hz + s.clock_offset_s, call.freq_hz as f64, squelch, &self.decoding);
         let voice = voice::build(&spec);
         let tape = r.tape_sink.on().then(|| VoiceTape::new(spec, call.freq_hz as f64));
         let mut calls = [None, None];
         calls[slot] = Some(OnSlot::of(call));
         let keep = (r.preroll_s * rate) as u64;
         let unclaimed = [Unclaimed::new(keep), Unclaimed::new(keep)];
-        let streams = Streams::new(self.taps, call.system, call.freq_hz as f64, rate);
+        let streams = Streams::new(self.decoding.taps, call.system, call.freq_hz as f64, rate);
         let mut ch = Channel { site: self.site, head, calls, voice, freq_hz: call.freq_hz as f64, tuning, meter: ChannelFilter::new(rate), noise, tape, unclaimed, streams };
         // Pre-roll: decode the replayed air now.
         let params = rx.voice_params.get(self.site as usize).copied().unwrap_or_default();
@@ -1295,7 +1279,7 @@ impl SysHost<'_> {
             Recording {
                 // Analog: who is talking, by the unit IDs it sends (no sub-audible tone: a SmartNet
                 // channel's connect tone would read as one).
-                rec: Recorded::new(InBandSpec { units: call.voice.analog().then_some(self.analog.deemph_tau_s), subaudible: false }),
+                rec: Recorded::new(InBandSpec { units: call.voice.analog().then_some(self.decoding.analog.deemph_tau_s), subaudible: false }),
                 on: RecordedOn { recorder: recorder_num, source: src },
                 decrypted: false,
             },
@@ -1456,7 +1440,8 @@ struct Trunk {
 
 impl Trunk {
     fn host<'a>(&self, radio: &'a mut Radio, sys: &SystemConfig) -> SysHost<'a> {
-        SysHost { radio, site: self.site, bank: self.cfg.bank, keys: sys.keys.clone(), taps: sys.taps, analog: self.cc().analog() }
+        let decoding = Decoding { vocoder: radio.vocoder, bank: self.cfg.bank, analog: self.cc().analog(), keys: sys.keys.clone(), taps: sys.taps };
+        SysHost { radio, site: self.site, decoding }
     }
 
     /// A note about this site.
