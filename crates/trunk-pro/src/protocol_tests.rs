@@ -606,7 +606,7 @@ fn the_servers_messages() {
     }
     ctx.series.lock().unwrap().insert(&trunk_app::stats::Rollup { t: now / 60 * 60, values: [("sys/p25/cc/good".to_string(), [30.0, 28.0, 33.0])].into() });
     ctx.event(trunk_app::stats::MonitorEvent::ControlLost { system: "p25".into(), site: Some("south".into()), freq_hz: Some(851_012_500) });
-    ctx.event(trunk_app::stats::MonitorEvent::PluginHealth { plugin: "openmhz".into(), state: "warning".into(), message: "3 uploads waiting".into() });
+    ctx.event(trunk_app::stats::MonitorEvent::PluginHealth { plugin: "openmhz".into(), state: trunk_recorder_plugin::State::Warning, message: "3 uploads waiting".into() });
     let mut agg = trunk_app::stats::Aggregator::default();
     let mut platform = crate::platform::Platform::new(vec![crate::platform::Watched { name: "data", path: dir.clone() }], Arc::new(crate::platform::Probes::default()), Default::default());
     agg.begin(now as f64);
@@ -745,6 +745,10 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     assert_eq!(keys("CallEndWhy"), CallEnd::ALL.map(|f| f.key().to_string()));
 }
 
+    // (And a plugin's states, and what became of a call at one.)
+    assert_eq!(keys("PluginState"), trunk_recorder_plugin::State::ALL.map(|s| s.key().to_string()));
+    use trunk_recorder_plugin::Outcome;
+    assert_eq!(keys("PluginOutcome"), [Outcome::Ok, Outcome::Skipped, Outcome::Declined, Outcome::Failed].map(|o| serde_json::to_value(o).unwrap().as_str().unwrap().to_string()), "the SDK's Outcome");
 /// What the interface sends is what the server reads (the shapes, as the docs give them).
 #[test]
 fn messages_to_the_recorder() {

@@ -1547,7 +1547,7 @@ pub enum PluginMessage {
     CallResult {
         path: String,
         outcome: Outcome,
-        /// Why it was skipped or failed, in a few words, the same each time it's so ("talkgroup
+        /// Why it was skipped, declined or failed, in a few words, the same each time it's so ("talkgroup
         /// filter", not "talkgroup 101 filtered out"): the plugin's card counts calls by it. The
         /// call's own details (its talkgroup, a file, a server's error text) go in a log line.
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1677,9 +1677,15 @@ pub enum Level {
     Debug,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+/// How a plugin is doing, worst last. A plugin says `Ok`, `Warning` or `Error`; the recorder says
+/// `Off` and `Starting` of one that isn't up.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
+    /// Not running: disabled, or the recorder isn't recording.
+    Off,
+    /// Started, not yet answering.
+    Starting,
     /// Working.
     Ok,
     /// Working, but something needs attention (a service down, calls queued).
@@ -1688,13 +1694,34 @@ pub enum State {
     Error,
 }
 
+impl State {
+    /// Every state, worst last.
+    pub const ALL: [State; 5] = [State::Off, State::Starting, State::Ok, State::Warning, State::Error];
+
+    /// Its JSON spelling (`off`, `starting`, `ok`, `warning`, `error`).
+    pub fn key(self) -> &'static str {
+        match self {
+            State::Off => "off",
+            State::Starting => "starting",
+            State::Ok => "ok",
+            State::Warning => "warning",
+            State::Error => "error",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
     /// Done (uploaded, sent, stored).
     Ok,
-    /// Deliberately not handled (a system it isn't set up for, a filtered talkgroup).
+    /// Deliberately not handled: not for this plugin (a system it isn't set up for, a filtered
+    /// talkgroup).
     Skipped,
+    /// The service answered and turned it away, as it means to (it has the call already, from
+    /// another recorder hearing the system, or doesn't take that kind). Not a failure, and the
+    /// service is up.
+    Declined,
     /// Gave up on it.
     Failed,
 }

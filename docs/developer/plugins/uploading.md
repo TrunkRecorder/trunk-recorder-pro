@@ -171,7 +171,7 @@ Calls saved by the last shutdown are put in the lane the closure names for them 
 With [settings for each site](../../plugins/writing-plugins.md#settings-for-each-site), one call
 can go to more than one account: `system.targets(&call.call)` lists them. Try each, and make one
 outcome of the tries with `Attempt::together`: tried again if any should be (waiting the longest
-any service asked), else failed if any failed, else done if any took it, else skipped.
+any service asked), else failed if any failed, else done if any took it, else declined if any turned it away, else skipped.
 
 ```rust
 // In the work function, with the setup's systems moved into it:
@@ -202,12 +202,12 @@ Your upload function decides what each outcome means:
 |---|---|---|
 | `Attempt::Done { url }` | It worked. `url` links to the call on the service, if there's one (else `String::new()`) | Reported `ok` |
 | `Attempt::Skip(why)` | Not for this plugin: a system without a key, a talkgroup the service ignores | Reported `skipped` |
-| `Attempt::Declined(why)` | The service answered and turned it away, as it means to: it has the call already (another recorder on the system sent it), or doesn't take that kind | Reported `skipped`; the service counts as answering (**up**) |
+| `Attempt::Declined(why)` | The service answered and turned it away, as it means to: it has the call already (another recorder on the system sent it), or doesn't take that kind | Reported `declined`; the service counts as answering (**up**) |
 | `Attempt::Retry(why)` | It might work later: no network, a timeout, a 5xx | Retried; `failed` after the last retry |
 | `Attempt::Wait(why, wait)` | The service is busy and said how long to wait (a 429 or 503 with `Retry-After`) | Retried no sooner than `wait` (at most an hour) |
 | `Attempt::Fail(why)` | It won't work: a wrong key, an unknown system, a file it refuses | Reported `failed`, now |
 
-`why` is the call's reason on the plugin's card, which counts skipped and failed calls by it:
+`why` is the call's reason on the plugin's card, which counts skipped, declined and failed calls by it:
 keep it short and the same each time it's so ("talkgroup filter", "already received", "API key
 refused"). A talkgroup number, a file path or a server's error text would make each call a reason
 of its own; log those with `host.warn` instead.

@@ -1100,7 +1100,7 @@ then, across restarts).
    (with json / wav / m4a paths), `unit`, `audio`, `voice`, `status` (every 5 s), `totals` (every
    10 s), `tone_pattern` and `log`.
 4. Plugin → `log`, `status` { ok | warning | error }, `metrics`, and `call.result` { path,
-   ok | skipped | failed, message, url } for each `call.concluded`.
+   ok | skipped | declined | failed, message, url } for each `call.concluded`.
 5. Host → `shutdown` { grace_s } behind whatever is queued; stdin closes after it. The plugin
    gets its grace from when it has read it (after up to 30 s to drain), then is killed.
 
@@ -1118,7 +1118,7 @@ then, across restarts).
 For each call its finisher calls `archive.expect(rel, takers, rules, …)`, where takers = live
 processes subscribed to `call.concluded`, and says whether a WAV was written. Each `call.result`
 counts down. At zero the call's `archiveWav`, `archiveM4a`, `callLog` and `archiveFilesOnFailure`
-rules are applied (delete, or move out of the RAM spool): `ok` and `skipped` count the same, and
+rules are applied (delete, or move out of the RAM spool): `ok`, `skipped` and `declined` count the same, and
 only a `failed` keeps the files (with `archiveFilesOnFailure`). An unsettled call counts as failed
 after 1 h. With no takers, `archive::plan` writes only what the Keep rules keep, and the call
 settles at once.

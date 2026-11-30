@@ -590,7 +590,7 @@ function uploader(id: string): void {
   const p: PluginInfo = {
     id, path: `/plugins/${id}/${id}`, custom: false, problem: null,
     manifest: { id, name: "Broadcastify Calls", version: "0.1.7", description: "", api: 1, subscribe: ["call.concluded"], audio_formats: [] },
-    runtime: { state: "ok", message: "", ok: 30, skipped: 0, failed: 0, lastFailure: "", log: [] },
+    runtime: { state: "ok", message: "", ok: 30, skipped: 0, declined: 0, failed: 0, lastFailure: "", log: [] },
   };
   running(c, []);
   transport.onMessage({ type: "plugins", encoderFound: null, plugins: [p] });
@@ -626,7 +626,7 @@ test("Plugins: why calls were skipped and failed, by what the plugin said", () =
     const p: PluginInfo = {
       id: "broadcastify", path: "/plugins/broadcastify/broadcastify", custom: false, problem: null,
       manifest: { id: "broadcastify", name: "Broadcastify Calls", version: "0.2.2", description: "", api: 1, subscribe: ["call.concluded"], audio_formats: [] },
-      runtime: { state: "ok", message: "", ok: 0, skipped: 0, failed: 0, lastFailure: "", log: [], ...runtime },
+      runtime: { state: "ok", message: "", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", log: [], ...runtime },
     };
     transport.onMessage({ type: "plugins", encoderFound: null, plugins: [p] });
     setView("plugins");
@@ -644,9 +644,14 @@ test("Plugins: why calls were skipped and failed, by what the plugin said", () =
   // Failures get their own list, by their own share.
   page = show({ ok: 10, skipped: 466, failed: 4, reasons: [...skips, { outcome: "failed", reason: "gave up after 4 tries: audio upload: HTTP 503", calls: 4 }] });
   assert.match(page, /Why failed, this run\s*4\s*gave up after 4 tries: audio upload: HTTP 503\s*100%/);
-  // Nothing skipped or failed: nothing said of it.
+  // A service turning calls away as it means to (it has them) is its own count and list, not a skip.
+  page = show({ ok: 5, declined: 3, reasons: [{ outcome: "declined", reason: "already have it", calls: 3 }] });
+  assert.match(page, /Why declined, this run\s*3\s*already have it\s*100%/);
+  assert.match(page, /Declined 3/);
+  assert.doesNotMatch(page, /Why skipped/);
+  // Nothing skipped, declined or failed: nothing said of it.
   uploader("broadcastify");
-  assert.doesNotMatch(text(renderToString(<PluginHealthPage manage={null} />)), /Why (skipped|failed)/);
+  assert.doesNotMatch(text(renderToString(<PluginHealthPage manage={null} />)), /Why (skipped|declined|failed)/);
 });
 
 test("A chart of one line says what it is and in what unit, as one of several does", () => {

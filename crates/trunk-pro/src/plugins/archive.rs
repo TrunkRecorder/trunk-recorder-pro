@@ -10,8 +10,8 @@
 //! | Keep call JSON (`callLog`) | kept | deleted |
 //! | Keep when a plugin fails (`archiveFilesOnFailure`) | any plugin's failure keeps every file written | failures change nothing |
 //!
-//! Every plugin that takes finished calls reports on each one: Ok and
-//! Skipped both mean it's done, Failed that it gave up. A plugin that
+//! Every plugin that takes finished calls reports on each one: Ok,
+//! Skipped and Declined all mean it's done, Failed that it gave up. A plugin that
 //! doesn't report within [`GIVE_UP`] has failed. With no plugin taking
 //! calls there's nothing to wait for: the two Keep settings alone decide
 //! ([`plan`] writes nothing that won't be kept). One kind of audio kept and
@@ -405,9 +405,10 @@ mod tests {
     const BOOLS: [bool; 2] = [false, true];
 
     /// What a plugin may answer, or (None) never answer.
-    const ANSWERS: [&[Option<Outcome>]; 9] = [
+    const ANSWERS: [&[Option<Outcome>]; 10] = [
         &[Some(Outcome::Ok)],
         &[Some(Outcome::Skipped)],
+        &[Some(Outcome::Declined)],
         &[Some(Outcome::Failed)],
         &[Some(Outcome::Ok), Some(Outcome::Skipped)],
         &[Some(Outcome::Ok), Some(Outcome::Failed)],
@@ -445,7 +446,7 @@ mod tests {
                 for o in answers.iter().flatten() {
                     a.result(&rel, "p", *o, None);
                 }
-                let failed = answers.iter().any(|o| *o != Some(Outcome::Ok) && *o != Some(Outcome::Skipped));
+                let failed = answers.iter().any(|o| !matches!(o, Some(Outcome::Ok | Outcome::Skipped | Outcome::Declined)));
                 if answers.contains(&None) {
                     // A plugin that never answers: an hour on, the next call settles it.
                     a.pending.lock().unwrap().get_mut(&rel).unwrap().since = Instant::now() - GIVE_UP;
@@ -474,14 +475,14 @@ mod tests {
         assert_eq!(r(&serde_json::to_string(&now).unwrap()), now);
     }
 
-    /// Skipped is the same as Ok, whatever the settings.
+    /// Skipped and Declined are the same as Ok, whatever the settings.
     #[test]
     fn skipped_counts_as_done() {
         let dir = folder("skipped");
         for (audio, json, on_failure) in BOOLS.iter().flat_map(|&a| BOOLS.iter().flat_map(move |&j| BOOLS.map(|f| (a, j, f)))) {
             let r = rules(audio, false, json, on_failure);
             let mut got = Vec::new();
-            for o in [Outcome::Ok, Outcome::Skipped] {
+            for o in [Outcome::Ok, Outcome::Skipped, Outcome::Declined] {
                 let base = dir.join(format!("{audio}{json}{on_failure}{o:?}"));
                 write(&base, &["wav", "json"]);
                 let a = Archive::default();
@@ -489,7 +490,7 @@ mod tests {
                 a.result("x", "p", o, None);
                 got.push(left(&base));
             }
-            assert_eq!(got[0], got[1], "audio {audio} json {json} keep-on-failure {on_failure}");
+            assert_eq!((&got[0], &got[0]), (&got[1], &got[2]), "audio {audio} json {json} keep-on-failure {on_failure}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

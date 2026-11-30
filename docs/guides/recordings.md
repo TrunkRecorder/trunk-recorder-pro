@@ -248,7 +248,8 @@ What "the plugins are done" means:
 
 - **Every plugin that takes finished calls answers on each call**: done (it uploaded, streamed or
   handled it), skipped (it deliberately didn't, for example a system it has no settings for, an
-  encrypted call or a filtered talkgroup) or failed (it gave up). **Done and skipped count the
+  encrypted call or a filtered talkgroup), declined (the service turned it away, as it means to:
+  it has the call already) or failed (it gave up). **Done, skipped and declined count the
   same**: the plugin is finished with the call. Only a failure matters, and only with **Keep when a
   plugin fails** on.
 - **Nothing is deleted until every one of them has answered.**

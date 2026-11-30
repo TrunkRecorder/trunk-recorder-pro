@@ -1783,16 +1783,26 @@ export interface PluginMetrics {
   extra?: Record<string, unknown>;
 }
 
+/** How a plugin is doing, worst last: the SDK's `State` (a plugin says ok, warning or error; the recorder says off and starting). */
+export const PLUGIN_STATES = ["off", "starting", "ok", "warning", "error"] as const;
+export type PluginState = (typeof PLUGIN_STATES)[number];
+
+/** What became of a call at a plugin: the SDK's `Outcome`. */
+export type PluginOutcome = "ok" | "skipped" | "declined" | "failed";
+
 /** How a plugin is doing while recording. */
 export interface PluginRuntime {
-  state: "off" | "starting" | "ok" | "warning" | "error";
+  state: PluginState;
   message: string;
   ok: number;
+  /** Not for it (a system it isn't set up for, a filtered talkgroup). */
   skipped: number;
+  /** The service answered and turned it away, as it means to (it has the call already). */
+  declined: number;
   failed: number;
   lastFailure: string;
-  /** Why calls were skipped or failed (what the plugin said of each), most first. */
-  reasons?: { outcome: "skipped" | "failed"; reason: string; calls: number }[];
+  /** Why calls were skipped, declined or failed (what the plugin said of each; never "ok"), most first. */
+  reasons?: { outcome: PluginOutcome; reason: string; calls: number }[];
   log: { time: number; level: "error" | "warn" | "info"; text: string }[];
   metrics?: PluginMetrics | null;
   /** Unix seconds of its last result, success, failure. */
@@ -1805,10 +1815,10 @@ export interface PluginRuntime {
   uptimeS?: number | null;
   /** Finished calls waiting out a delay for it. */
   held?: number;
-  /** Results per minute, the last hour: [minute start (Unix s), [ok, skipped, failed]]. */
-  minutes?: [number, [number, number, number]][];
+  /** Results per minute, the last hour: [minute start (Unix s), [ok, skipped, declined, failed]]. */
+  minutes?: [number, [number, number, number, number]][];
   /** What it says stays true until it says otherwise (settings to fix), beside `message`; `state` is the worst of these and its status. */
-  notices?: { state: "ok" | "warning" | "error"; message: string }[];
+  notices?: { state: PluginState; message: string }[];
 }
 
 export type PluginValues = Record<string, unknown>;
@@ -1972,7 +1982,7 @@ export interface DirListing {
 //   all/{calls,airMs,audioBytes}  day/{calls,airS,audioBytes}  eng/{load,recording,channels,recorders}
 //   plat/{cpu,proCpu,proCores,proMem,mem,memAvail,swap,memPsi,memLevel,load1,temp,throttledUs,piThrottled}
 //   plat/disk/<recordings|data>/{free,freePct}  net/{rx,tx,errors,up,rtt,dns}
-//   plg/<id>/{state,ok,skipped,failed,dropped,restarts,held,queued,latency,bytes}
+//   plg/<id>/{state,ok,skipped,declined,failed,dropped,restarts,held,queued,latency,bytes}
 // Running totals arrive as rates per second; everything else as it is.
 
 /** What a dashboard watches: `spectrum:<source>`, `log` (every system's log lines) or `log:<shortName>` (one system's), `rf:<source>`, `decode:<shortName>`, `platform`, `unit`. */
@@ -2075,7 +2085,7 @@ export interface MonitorEventBody {
   /** sourceQuiet: its peaks over the last minute, averaged, dBFS (gain may be low: no call on it for a day). */
   peakDb?: number;
   plugin?: string;
-  state?: string;
+  state?: PluginState;
   message?: string;
   target?: string;
   downS?: number;

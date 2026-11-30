@@ -20,7 +20,7 @@ it. This is how the dashboard tells "the system is quiet tonight" from "receptio
 ### Reset counts
 
 Some numbers are totals since Start: a radio's dropped samples and errors, the calls concluded, a plugin's sent,
-skipped and failed (and why), its restarts and events it fell behind on, and the RAM spool's overflows and
+skipped, declined and failed (and why), its restarts and events it fell behind on, and the RAM spool's overflows and
 deletions. **Reset counts**, in the top bar while recording, counts them from now: they read **Since 14:05** in
 place of **Since start**, so a single dropped sample after a fix stands out. Only this browser counts from the
 reset; the recorder, its history and everyone else's view don't change. Press it again to count from a later
@@ -315,12 +315,12 @@ The **Health** tab has a card for each plugin that's on (**Install & settings** 
 
 | Number | What it is |
 |---|---|
-| **Sent** | Calls it handled this run, and how many it skipped |
+| **Sent** | Calls it handled this run, and how many it skipped (not for it) and, when there are some, **Declined** (the service turned them away, as it means to: it has them already) |
 | **Failed** | Calls it failed on, as a share of tries. Hover for the last failure. |
 | **Waiting** | Calls queued for it (amber over 20), and how many are waiting to retry |
 | **Age at delivery** | How long after a call ended the plugin finished with it, over the last 5 minutes (or the hour, when nothing was delivered in the last 5), and its parts: **held** by your delay rules, **waiting** (the call's files being finished, the plugin's queue, failed tries) and the plugin's own **upload**. Then the hour's longest. A plugin built before SDK 0.6 doesn't say its upload time, so only the age shows. All by this computer's clock: no service reports it. |
 
-Under them: how much it has sent this run, a bar per minute for the last hour (sent, skipped, failed), **Why failed** and **Why skipped** (each reason the plugin gave this run, with how many calls), each service the plugin
+Under them: how much it has sent this run, a bar per minute for the last hour (sent, skipped, declined, failed), **Why failed**, **Why declined** and **Why skipped** (each reason the plugin gave this run, with how many calls), each service the plugin
 talks to with its state, any figures of its own the plugin reports (simplestream's packets sent and
 dropped, for example), and when it last succeeded and failed. **Restarts** means the plugin
 crashed and was restarted; **Fell behind** (N events) means it was too slow to take events and some

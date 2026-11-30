@@ -12,7 +12,7 @@ import type { Config, PluginInfo, PluginManifest } from "./protocol.ts";
 const plugin = (id: string, more: Partial<PluginInfo>): PluginInfo => ({
   id, path: `/plugins/${id}/${id}`, custom: false, problem: null,
   manifest: { id, name: id, version: "1.0.0", description: "", api: 1, subscribe: [], audio_formats: [] },
-  runtime: { state: "off", message: "", ok: 0, skipped: 0, failed: 0, lastFailure: "", log: [] },
+  runtime: { state: "off", message: "", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", log: [] },
   ...more,
 });
 
@@ -30,7 +30,7 @@ test("Plugins: a plugin's notices show under its status, the one its status alre
   c.plugins = { up: { enabled: true, settings: {} } };
   transport.onMessage({ type: "config", config: c, version: 1 });
   const notices = [{ state: "warning" as const, message: "System 77 is uploading 2 sites." }, { state: "error" as const, message: "Key refused." }];
-  const runtime = { state: "error" as const, message: "Key refused.", ok: 0, skipped: 0, failed: 0, lastFailure: "", log: [], notices };
+  const runtime = { state: "error" as const, message: "Key refused.", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", log: [], notices };
   transport.onMessage({ type: "plugins", encoderFound: null, plugins: [plugin("up", { runtime })] });
   const page = renderToString(<PluginsPage />);
   assert.match(page, /plugin-notice warn-text">System 77 is uploading 2 sites\.</);

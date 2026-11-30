@@ -39,15 +39,18 @@ use crate::runtime::{publish, Hub};
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Runtime {
-    /// "off" (not recording, or disabled) | "starting" | "ok" | "warning" | "error"
-    pub state: &'static str,
+    /// Off (not recording, or disabled), starting, or what it said, worst of its copies' and notices'.
+    pub state: State,
     pub message: String,
     /// Calls handled since recording started.
     pub ok: u64,
+    /// Not for it.
     pub skipped: u64,
+    /// The service turned it away, as it means to.
+    pub declined: u64,
     pub failed: u64,
     pub last_failure: String,
-    /// Why calls were skipped or failed (what the plugin said of each), most first.
+    /// Why calls were skipped, declined or failed (what the plugin said of each), most first.
     pub reasons: Vec<Reason>,
     /// Its recent log lines.
     pub log: VecDeque<LogEntry>,
@@ -63,8 +66,8 @@ pub struct Runtime {
     pub uptime_s: Option<f64>,
     /// Finished calls waiting out a delay for it (its copies' too).
     pub held: usize,
-    /// Results per minute, the last hour: (minute start, Unix s; [ok, skipped, failed]).
-    pub minutes: VecDeque<(i64, [u32; 3])>,
+    /// Results per minute, the last hour: (minute start, Unix s; [ok, skipped, declined, failed]).
+    pub minutes: VecDeque<(i64, [u32; 4])>,
     /// What it says stays true until it says otherwise (settings to fix), beside `message`:
     /// `state` is the worst of its status and these.
     pub notices: Vec<RuntimeNotice>,
@@ -72,37 +75,29 @@ pub struct Runtime {
     /// and message, and figures, by copy (0: the first). `state`, `message`
     /// and `metrics` are what they come to.
     #[serde(skip)]
-    copies: BTreeMap<usize, (&'static str, String)>,
+    copies: BTreeMap<usize, (State, String)>,
     #[serde(skip)]
     copy_metrics: BTreeMap<usize, Metrics>,
     /// Each copy's notices, by key.
     #[serde(skip)]
-    copy_notices: BTreeMap<(usize, String), (&'static str, String)>,
+    copy_notices: BTreeMap<(usize, String), (State, String)>,
 }
 
-/// A plugin's [`State`] as the interface names it.
-fn state_name(s: State) -> &'static str {
-    match s {
-        State::Ok => "ok",
-        State::Warning => "warning",
-        State::Error => "error",
-    }
-}
-
-/// One of a plugin's notices: "warning" or "error" (or "ok"), and what it says.
+/// One of a plugin's notices: its state (warning, error, or ok), and what it says.
 #[derive(Clone, Debug, Serialize)]
 pub struct RuntimeNotice {
-    pub state: &'static str,
+    pub state: State,
     pub message: String,
 }
 
 impl Default for Runtime {
     fn default() -> Self {
         Runtime {
-            state: "off",
+            state: State::Off,
             message: String::new(),
             ok: 0,
             skipped: 0,
+            declined: 0,
             failed: 0,
             last_failure: String::new(),
             reasons: Vec::new(),
@@ -124,7 +119,7 @@ impl Default for Runtime {
     }
 }
 
-/// A reason a plugin gave for calls it skipped or failed (its `call.result` message, as it
+/// A reason a plugin gave for calls it skipped, declined or failed (its `call.result` message, as it
 /// said it), and how many.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Reason {
@@ -138,13 +133,13 @@ const REASONS: usize = 8;
 const OTHER_REASONS: &str = "other reasons";
 
 impl Runtime {
-    /// A result: counted, in its minute, and (skipped or failed) by what the plugin said.
+    /// A result: counted, in its minute, and (all but done) by what the plugin said.
     fn count(&mut self, outcome: Outcome, message: &str) {
         let t = crate::clock::unix_s();
         self.last_result = Some(t);
         let m = (t as i64).div_euclid(60) * 60;
         if self.minutes.back().is_none_or(|b| b.0 != m) {
-            self.minutes.push_back((m, [0; 3]));
+            self.minutes.push_back((m, [0; 4]));
             while self.minutes.front().is_some_and(|f| f.0 <= m - 3600) {
                 self.minutes.pop_front();
             }
@@ -161,8 +156,12 @@ impl Runtime {
                 b[1] += 1;
                 self.skipped += 1;
             }
-            Outcome::Failed => {
+            Outcome::Declined => {
                 b[2] += 1;
+                self.declined += 1;
+            }
+            Outcome::Failed => {
+                b[3] += 1;
                 self.failed += 1;
                 self.last_fail = Some(t);
             }
@@ -180,13 +179,13 @@ impl Runtime {
     }
 
     /// Copy `copy`'s state: the plugin's is the worst of its copies' and their notices.
-    fn set_state(&mut self, copy: usize, state: &'static str, message: &str) {
+    fn set_state(&mut self, copy: usize, state: State, message: &str) {
         self.copies.insert(copy, (state, message.to_string()));
         self.fold();
     }
 
     /// Copy `copy`'s notice `key` (None: its notices, all of them), or with no `state`, none.
-    fn set_notice(&mut self, copy: usize, key: Option<&str>, state: Option<&'static str>, message: &str) {
+    fn set_notice(&mut self, copy: usize, key: Option<&str>, state: Option<State>, message: &str) {
         match (key, state) {
             (Some(k), Some(st)) => {
                 self.copy_notices.insert((copy, k.to_string()), (st, message.to_string()));
@@ -202,16 +201,15 @@ impl Runtime {
     /// `state` and `message`: the worst of the copies' states and notices (of equals, a state
     /// before a notice, and the first copy's).
     fn fold(&mut self) {
-        let rank = |s: &str| ["off", "starting", "ok", "warning", "error"].iter().position(|x| *x == s).unwrap_or(0);
         let said = |c: usize, m: &str| if c == 0 { m.to_string() } else { format!("copy {}: {m}", c + 1) };
         let states = self.copies.iter().map(|(c, (s, m))| (*c, *s, m));
         let notices = self.copy_notices.iter().map(|((c, _), (s, m))| (*c, *s, m));
         let all: Vec<_> = states.chain(notices).collect();
-        if let Some((c, st, msg)) = all.into_iter().rev().max_by_key(|(_, s, _)| rank(s)) {
+        if let Some((c, st, msg)) = all.into_iter().rev().max_by_key(|(_, s, _)| *s) {
             self.state = st;
             self.message = said(c, msg);
         }
-        self.notices = self.copy_notices.iter().map(|((c, _), (s, m))| RuntimeNotice { state: s, message: said(*c, m) }).collect();
+        self.notices = self.copy_notices.iter().map(|((c, _), (s, m))| RuntimeNotice { state: *s, message: said(*c, m) }).collect();
     }
 
     /// Copy `copy`'s figures: the plugin's are its copies' together.
@@ -248,10 +246,10 @@ impl Runtime {
     /// For the dashboard's series: 0 ok, 1 warning, 2 error (off: nothing).
     fn state_code(&self) -> Option<f64> {
         match self.state {
-            "ok" | "starting" => Some(0.0),
-            "warning" => Some(1.0),
-            "error" => Some(2.0),
-            _ => None,
+            State::Ok | State::Starting => Some(0.0),
+            State::Warning => Some(1.0),
+            State::Error => Some(2.0),
+            State::Off => None,
         }
     }
 }
@@ -429,8 +427,8 @@ impl Plugins {
         }
         let mut rt = self.runtime.lock().unwrap();
         for r in rt.values_mut() {
-            if r.state != "error" || r.message.is_empty() {
-                r.state = "off";
+            if r.state != State::Error || r.message.is_empty() {
+                r.state = State::Off;
                 r.message.clear();
             }
         }
@@ -497,7 +495,7 @@ impl Plugins {
                 if fresh {
                     *r = Runtime { log: std::mem::take(&mut r.log), ..Default::default() };
                 }
-                r.state = if e.enabled { "starting" } else { "off" };
+                r.state = if e.enabled { State::Starting } else { State::Off };
                 r.message.clear();
                 r.copies.clear();
                 r.copy_metrics.clear();
@@ -560,6 +558,7 @@ impl Plugins {
             sink.gauge(&format!("{k}/state"), code);
             sink.counter(&format!("{k}/ok"), r.ok);
             sink.counter(&format!("{k}/skipped"), r.skipped);
+            sink.counter(&format!("{k}/declined"), r.declined);
             sink.counter(&format!("{k}/failed"), r.failed);
             sink.counter(&format!("{k}/dropped"), r.dropped);
             sink.counter(&format!("{k}/restarts"), r.restarts);
@@ -605,9 +604,9 @@ impl Plugins {
             let id = id.to_string();
             let tell = |text: &str| if copy == 0 { text.to_string() } else { format!("copy {}: {text}", copy + 1) };
             // A change of health is an event (not every "ok" of a starting plugin).
-            let health_event = |was: &'static str, r: &Runtime| {
-                if was != r.state && !(was == "starting" || was == "off") || r.state == "error" && was != "error" {
-                    let e = trunk_app::stats::MonitorEvent::PluginHealth { plugin: id.clone(), state: r.state.to_string(), message: r.message.clone() };
+            let health_event = |was: State, r: &Runtime| {
+                if was != r.state && !matches!(was, State::Starting | State::Off) || r.state == State::Error && was != State::Error {
+                    let e = trunk_app::stats::MonitorEvent::PluginHealth { plugin: id.clone(), state: r.state, message: r.message.clone() };
                     if let Some(v) = monitor.emit(crate::clock::unix_s(), e) {
                         publish(&hub, ToClient::MonitorEvent(body(v)));
                     }
@@ -633,12 +632,12 @@ impl Plugins {
                     }
                     Note::State { state, message, .. } => {
                         let was = r.state;
-                        r.set_state(copy, state_name(*state), message);
+                        r.set_state(copy, *state, message);
                         health_event(was, r);
                     }
                     Note::Notice { key, state, message, .. } => {
                         let was = r.state;
-                        r.set_notice(copy, key.as_deref(), state.map(state_name), message);
+                        r.set_notice(copy, key.as_deref(), *state, message);
                         health_event(was, r);
                     }
                     Note::Result { outcome, message, path, .. } => {
@@ -791,21 +790,21 @@ mod tests {
     #[test]
     fn a_notice_outlasts_the_status() {
         let mut r = Runtime::default();
-        r.set_state(0, "ok", "running");
-        r.set_notice(0, Some("sites"), Some("warning"), "system 77 is uploading 2 sites");
-        assert_eq!((r.state, r.message.as_str()), ("warning", "system 77 is uploading 2 sites"));
-        r.set_state(0, "ok", "retries cleared");
-        assert_eq!(r.state, "warning", "an ok status doesn't hide it");
-        r.set_state(0, "error", "refused");
-        assert_eq!((r.state, r.message.as_str()), ("error", "refused"));
+        r.set_state(0, State::Ok, "running");
+        r.set_notice(0, Some("sites"), Some(State::Warning), "system 77 is uploading 2 sites");
+        assert_eq!((r.state, r.message.as_str()), (State::Warning, "system 77 is uploading 2 sites"));
+        r.set_state(0, State::Ok, "retries cleared");
+        assert_eq!(r.state, State::Warning, "an ok status doesn't hide it");
+        r.set_state(0, State::Error, "refused");
+        assert_eq!((r.state, r.message.as_str()), (State::Error, "refused"));
         assert_eq!(r.notices.len(), 1, "still shown beside it");
-        r.set_state(0, "ok", "running");
-        r.set_notice(1, Some("sites"), Some("warning"), "the other");
+        r.set_state(0, State::Ok, "running");
+        r.set_notice(1, Some("sites"), Some(State::Warning), "the other");
         assert_eq!(r.notices.iter().map(|n| n.message.as_str()).collect::<Vec<_>>(), ["system 77 is uploading 2 sites", "copy 2: the other"]);
         r.set_notice(0, Some("sites"), None, "");
-        assert_eq!((r.state, r.message.as_str()), ("warning", "copy 2: the other"));
+        assert_eq!((r.state, r.message.as_str()), (State::Warning, "copy 2: the other"));
         r.set_notice(1, None, None, "");
-        assert_eq!((r.state, r.message.as_str(), r.notices.len()), ("ok", "running", 0));
+        assert_eq!((r.state, r.message.as_str(), r.notices.len()), (State::Ok, "running", 0));
     }
 
     /// Skipped and failed calls are counted by what the plugin said, each outcome apart, most
@@ -821,6 +820,7 @@ mod tests {
             (Outcome::Failed, "talkgroup filter"),
             (Outcome::Skipped, " "),
             (Outcome::Skipped, "already received"),
+            (Outcome::Declined, "already received"),
         ];
         for (o, m) in results {
             r.count(o, m);
@@ -831,9 +831,10 @@ mod tests {
             (Outcome::Skipped, "talkgroup filter", 1),
             (Outcome::Failed, "talkgroup filter", 1),
             (Outcome::Skipped, "no reason given", 1),
+            (Outcome::Declined, "already received", 1),
         ];
         assert_eq!(got, want);
-        assert_eq!((r.ok, r.skipped, r.failed), (1, 5, 1));
+        assert_eq!((r.ok, r.skipped, r.declined, r.failed), (1, 5, 1, 1), "skipped and declined are counted apart");
         for i in 0..REASONS + 3 {
             r.count(Outcome::Failed, &format!("reason {i}"));
         }

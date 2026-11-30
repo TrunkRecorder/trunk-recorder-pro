@@ -4656,7 +4656,7 @@
               "type": "string"
             },
             "state": {
-              "type": "string"
+              "$ref": "#/definitions/PluginState"
             },
             "message": {
               "type": "string"
@@ -7441,18 +7441,21 @@
       "additionalProperties": false,
       "description": "What a plugin says of its work (its `metrics` message; every field optional)."
     },
+    "PluginOutcome": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "skipped",
+        "declined",
+        "failed"
+      ],
+      "description": "What became of a call at a plugin: the SDK's `Outcome`."
+    },
     "PluginRuntime": {
       "type": "object",
       "properties": {
         "state": {
-          "type": "string",
-          "enum": [
-            "off",
-            "starting",
-            "ok",
-            "warning",
-            "error"
-          ]
+          "$ref": "#/definitions/PluginState"
         },
         "message": {
           "type": "string"
@@ -7461,7 +7464,12 @@
           "type": "number"
         },
         "skipped": {
-          "type": "number"
+          "type": "number",
+          "description": "Not for it (a system it isn't set up for, a filtered talkgroup)."
+        },
+        "declined": {
+          "type": "number",
+          "description": "The service answered and turned it away, as it means to (it has the call already)."
         },
         "failed": {
           "type": "number"
@@ -7475,11 +7483,7 @@
             "type": "object",
             "properties": {
               "outcome": {
-                "type": "string",
-                "enum": [
-                  "skipped",
-                  "failed"
-                ]
+                "$ref": "#/definitions/PluginOutcome"
               },
               "reason": {
                 "type": "string"
@@ -7495,7 +7499,7 @@
             ],
             "additionalProperties": false
           },
-          "description": "Why calls were skipped or failed (what the plugin said of each), most first."
+          "description": "Why calls were skipped, declined or failed (what the plugin said of each; never \"ok\"), most first."
         },
         "log": {
           "type": "array",
@@ -7585,13 +7589,13 @@
                 "items": {
                   "type": "number"
                 },
-                "minItems": 3,
-                "maxItems": 3
+                "minItems": 4,
+                "maxItems": 4
               }
             ],
             "maxItems": 2
           },
-          "description": "Results per minute, the last hour: [minute start (Unix s), [ok, skipped, failed]]."
+          "description": "Results per minute, the last hour: [minute start (Unix s), [ok, skipped, declined, failed]]."
         },
         "notices": {
           "type": "array",
@@ -7599,12 +7603,7 @@
             "type": "object",
             "properties": {
               "state": {
-                "type": "string",
-                "enum": [
-                  "ok",
-                  "warning",
-                  "error"
-                ]
+                "$ref": "#/definitions/PluginState"
               },
               "message": {
                 "type": "string"
@@ -7624,6 +7623,7 @@
         "message",
         "ok",
         "skipped",
+        "declined",
         "failed",
         "lastFailure",
         "log"
@@ -7813,6 +7813,16 @@
       ],
       "additionalProperties": false,
       "description": "A plugin, as the config has it: on or off, and its settings for the whole recorder."
+    },
+    "PluginState": {
+      "type": "string",
+      "enum": [
+        "off",
+        "starting",
+        "ok",
+        "warning",
+        "error"
+      ]
     },
     "PluginValues": {
       "type": "object",

@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A plugin's card counts calls the service turned away apart from calls skipped (SDK, breaking).** A service that
+  answered and declined a call as it means to (it has it already, from another recorder) was reported `skipped`,
+  the same as a call not for the plugin. `call.result` now has an `outcome` of `declined` (`Attempt::Declined`),
+  counted as **Declined** on the plugin's card, in `plg/<id>/declined`, in the minute bars and in **Why declined**;
+  it counts as done, as skipped does. A plugin's `state` is the SDK's `State` (which gains `off` and `starting`,
+  the recorder's words for a plugin that isn't up) in the recorder, the `pluginHealth` event and the page.
 - **Lost calls are on the dashboard.** A system's Radio page lists the calls it lost in the last 30 minutes (**Lost
   calls**: talkgroup, why, length, when), counts the recorded calls not kept by why in **Call outcomes** (**Not kept**),
   and names why a call on the air isn't recorded as the recorder does (**out of band**, **no recorder**). How a

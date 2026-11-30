@@ -23,7 +23,7 @@ happens, and stops it when recording stops. Some things that follow from that:
 - **They only watch.** A plugin hears the events it subscribed to: calls starting and ending,
   recorded calls landing on disk, radios registering and affiliating, live audio, system status.
   It can answer with log lines, a health status, and what became of each call (uploaded,
-  skipped, failed). Nothing a plugin says changes what gets recorded.
+  skipped, declined, failed). Nothing a plugin says changes what gets recorded.
 - **A plugin that crashes is restarted.** If its process exits, the recorder starts it again
   after a second, then waits twice as long after each further crash, up to a minute (back to a
   second once it has run for a minute). Events wait for it meanwhile. The one exception is a
@@ -196,8 +196,8 @@ fdkaac). Without one, OpenMHz and Broadcastify won't start, and say why; others 
 
 ## What happens to the files
 
-Every plugin that takes recorded calls answers on each one: done, skipped or failed. **Done and
-skipped count the same**: the plugin is finished with the call. Once all of them have answered (or
+Every plugin that takes recorded calls answers on each one: done, skipped, declined or failed. **Done, skipped
+and declined count the same**: the plugin is finished with the call. Once all of them have answered (or
 an hour has passed), the **Archive** settings on Setup's **Recording** tab decide what stays. See
 [The archive](../guides/recordings.md#the-archive-whats-kept-and-whats-deleted).
 
@@ -226,7 +226,7 @@ On **Plugins** > **Install & settings**, each installed plugin's card shows:
   waiting to retry), **Not running**, **Starting…**, **Off**, **Can't run** (the recorder
   couldn't run it, with why), or **Needs setting up**
 - its latest status message, from the plugin
-- what it has done this recording: so many done, skipped and failed, and the last failure
+- what it has done this recording: so many done, skipped, declined and failed, and the last failure
 - what it listens to (**Hears recorded calls**, **live audio**, …) and **Uploads M4A audio** if it
   asks for M4A
 - **Log (N)**: its last 50 log lines
@@ -244,8 +244,8 @@ A plugin's log lines (except debug ones) also go to the recorder's log, prefixed
 
 - **Sent**, **Failed**, **Waiting** (calls queued, and how many are waiting to retry) and
   **Upload time**
-- a bar per minute for the last hour: sent, skipped and failed
-- **Why failed** and **Why skipped**, this run: each reason the plugin gave, with how many calls
+- a bar per minute for the last hour: sent, skipped, declined and failed
+- **Why failed**, **Why declined** and **Why skipped**, this run: each reason the plugin gave, with how many calls
   and what share. A Broadcastify node whose calls another node already sends shows them all
   skipped as **already received**: see [Broadcastify](broadcastify.md#when-an-upload-fails)
 - the services it talks to, each **up**, **degraded** or **down**, with the last success and

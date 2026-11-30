@@ -1228,7 +1228,7 @@ function PluginCard(props: { p: PluginInfo; recording: boolean; listing?: Plugin
   const st = stateOf(p, on, recording);
   const r = p.runtime;
   const message = p.problem ?? (on && r.message && r.message !== "running" ? r.message : "");
-  const counted = r.ok + r.skipped + r.failed > 0;
+  const counted = r.ok + r.skipped + r.declined + r.failed > 0;
   const needsM4a = m?.audio_formats.includes("m4a");
   const needs = on && m && s.config ? pluginNeeds(m, s.config, p.id) : [];
   // A newer version in the registry (not for a build of the user's own, or a plugin from elsewhere).
@@ -1274,6 +1274,7 @@ function PluginCard(props: { p: PluginInfo; recording: boolean; listing?: Plugin
           <span>{recording ? "This recording" : "Last recording"}</span>
           <Fig v={r.ok.toLocaleString()} u="done" />
           {r.skipped > 0 && <Fig v={r.skipped} u="skipped" />}
+          {r.declined > 0 && <Fig v={r.declined} u="declined" />}
           {r.failed > 0 && <Fig v={r.failed} u="failed" level="bad" />}
           {r.failed > 0 && r.lastFailure && <span className="plugin-last-failure bad-text">{r.lastFailure}</span>}
         </p>

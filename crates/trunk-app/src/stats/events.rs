@@ -66,7 +66,7 @@ pub enum MonitorEvent {
     SourceRecovered { source: String, title: String },
     // ── the desktop host's own ──
     #[serde(rename_all = "camelCase")]
-    PluginHealth { plugin: String, state: String, message: String },
+    PluginHealth { plugin: String, state: trunk_recorder_plugin::State, message: String },
     #[serde(rename_all = "camelCase")]
     LinkDown { target: String },
     #[serde(rename_all = "camelCase")]
@@ -125,9 +125,9 @@ impl MonitorEvent {
             MonitorEvent::SpoolLow { critical, .. } | MonitorEvent::ClockOff { bad: critical, .. } => if *critical { "bad" } else { "warn" },
             MonitorEvent::SpoolRemoved { remade, .. } => if *remade { "warn" } else { "bad" },
             MonitorEvent::SourceDrops { .. } | MonitorEvent::SourceClipping { .. } | MonitorEvent::ClockStep { .. } => "warn",
-            MonitorEvent::PluginHealth { state, .. } => match state.as_str() {
-                "error" => "bad",
-                "warning" => "warn",
+            MonitorEvent::PluginHealth { state, .. } => match state {
+                trunk_recorder_plugin::State::Error => "bad",
+                trunk_recorder_plugin::State::Warning => "warn",
                 _ => "ok",
             },
             MonitorEvent::ControlRegained { .. } | MonitorEvent::LinkUp { .. } | MonitorEvent::SourceRecovered { .. } | MonitorEvent::SpoolRecovered { .. } | MonitorEvent::FolderWritable { .. } | MonitorEvent::ClockOk {} => "ok",

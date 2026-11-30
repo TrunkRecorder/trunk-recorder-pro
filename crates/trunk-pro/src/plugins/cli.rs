@@ -317,27 +317,17 @@ fn print_note(n: Note) {
             eprintln!("[{who}] {lv}: {text}");
         }
         Note::State { plugin, state, message } => {
-            let s = match state {
-                State::Ok => "ok",
-                State::Warning => "warning",
-                State::Error => "error",
-            };
-            eprintln!("[{plugin}] status {s}: {message}");
+            eprintln!("[{plugin}] status {}: {message}", state.key());
         }
         Note::Notice { plugin, key: Some(key), state, message } => {
-            let s = match state {
-                Some(State::Ok) => "ok",
-                Some(State::Warning) => "warning",
-                Some(State::Error) => "error",
-                None => "cleared",
-            };
+            let s = state.map_or("cleared", State::key);
             eprintln!("[{plugin}] notice {key} {s}: {message}");
         }
         Note::Notice { .. } => {}
         Note::Result { plugin, path, outcome, message, url, .. } => {
             let mark = match outcome {
                 Outcome::Ok => "✓",
-                Outcome::Skipped => "–",
+                Outcome::Skipped | Outcome::Declined => "–",
                 Outcome::Failed => "✗",
             };
             let extra = [message, url].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
