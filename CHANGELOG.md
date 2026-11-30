@@ -305,18 +305,20 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   - Each radio's drops are counted by kind: **Driver** (reported by its driver: its buffers
     overflowed or USB transfers failed), **Queue full** (the queue to its decoder had no room: decoding fell behind)
     and **Unreported** (reported by nobody, found as the radio's sample clock fell behind the computer's: often USB
-    or a busy computer). The RF page shows them under **Dropped**, and the status sends them as `droppedQueue` and
-    `droppedUnreported`.
+    or a busy computer). The RF page shows them under **Dropped**, the status sends them as `lost`
+    (`{ driver, queue, unreported }`, beside the total `dropped`), and the stats keep them by the minute
+    (`<source>/dropped/driver`, `…/queue`, `…/unreported`), so a past hour can be looked at.
   - Beside them, **Decoding** is the share of the time the radio's decoding thread was busy (near 100 % it can't
     keep up), **Queue** its queue to the decoder at its fullest (each block now says how many were queued as it went
     in), and **Waited** the longest a block took from the driver to the decoder (`decodingPct`, `queuePct`,
     `waitedMs`).
   - A minute that lost samples is summed up in the log once, by kind, with those figures and what the biggest share
     most likely points at; so is a minute that lost nothing but came close (decoding busy 80 % of the time or more, or
-    the queue half full or more). Shortfalls nobody reported are still logged as they're found, now worded as what
-    the clock shows, with its likely causes.
-  - The Airspy's real-to-IQ conversion, done on its decoding thread, now counts as decoding time, so **Decoding
-    load** takes it in too.
+    the queue half full or more). That summary is the one loss message: a shortfall nobody reported is no longer
+    logged as it's found (every few seconds, for the report this came from).
+  - **Decoding load** on the Overview (and the status's `load`) is now the busiest decoding thread's share of the
+    last few seconds, the same figure as that radio's **Decoding**; it was the busiest thread's average since Start.
+    The Airspy's real-to-IQ conversion, done on its decoding thread, counts in it.
   See [Dropped samples](docs/troubleshooting.md#dropped-samples).
 - **Undo a change that needs a restart.** While recording, the "Change requires restart" banner has **Undo
   changes** beside **Restart** (#300, from robertlynch3's #301). It puts back what a recording reads only at Start

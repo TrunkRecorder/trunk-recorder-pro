@@ -762,20 +762,20 @@ test("RF: where a radio's samples were lost, and how its decoding keeps up", () 
   let page = text(renderToString(<RfPage />));
   assert.doesNotMatch(page, /Decoding \d|Queue \d|Waited \d|Unreported \d|Queue full \d|Driver \d/);
   // The field report: nobody reported them, while decoding and its queue had room.
-  status({ dropped: 30_000_000, droppedQueue: 0, droppedUnreported: 30_000_000, decodingPct: 41.2, queuePct: 1.2, waitedMs: 9 });
+  status({ dropped: 30_000_000, lost: { driver: 0, queue: 0, unreported: 30_000_000 }, decodingPct: 41.2, queuePct: 1.2, waitedMs: 9 });
   page = text(renderToString(<RfPage />));
   assert.match(page, /Since start 30\.0M Unreported 30\.0M/);
   assert.doesNotMatch(page, /Queue full \d|Driver \d/);
   assert.match(page, /Decoding 41 % busy Queue 1 % full Waited 9 ms/);
   // Decoding fell behind: its queue overflowed (and the driver lost some too).
-  status({ dropped: 90, droppedQueue: 60, droppedUnreported: 0, decodingPct: 97, queuePct: 100, waitedMs: 2600 });
+  status({ dropped: 90, lost: { driver: 30, queue: 60, unreported: 0 }, decodingPct: 97, queuePct: 100, waitedMs: 2600 });
   const html = renderToString(<RfPage />);
   assert.match(text(html), /Since start 90 Driver 30 Queue full 60/);
   assert.match(text(html), /Decoding 97 % busy Queue 100 % full Waited 2600 ms/);
   assert.match(html, /<dt>Decoding<\/dt><dd><span class="fig fig-bad">/, "busy nearly all the time: bad");
   assert.match(html, /<dt>Queue<\/dt><dd><span class="fig fig-bad">/, "full: bad");
   // Half full, and busy 80 % of the time: warnings.
-  status({ dropped: 90, droppedQueue: 60, droppedUnreported: 0, decodingPct: 80, queuePct: 50, waitedMs: 1300 });
+  status({ dropped: 90, lost: { driver: 30, queue: 60, unreported: 0 }, decodingPct: 80, queuePct: 50, waitedMs: 1300 });
   const warn = renderToString(<RfPage />);
   assert.match(warn, /<dt>Queue<\/dt><dd><span class="fig fig-warn">/);
   assert.match(warn, /<dt>Decoding<\/dt><dd><span class="fig fig-warn">/);
