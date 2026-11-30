@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use trunk_core::p25::crypt::algid_name;
 use trunk_core::trunk::SystemId;
 use trunk_core::dsp::inband::signal::Heard;
-use trunk_core::trunk::calls::Reason;
+use trunk_core::trunk::calls::NotRecorded;
 use trunk_core::trunk::{Call, Message, MessageType};
 
 /// Caps per system: the least talkgroups kept ([`Caps`] sets the rest), and frequencies and logs.
@@ -609,7 +609,7 @@ impl Registry {
             g.note_name(c);
             firsts.tg = new && base;
         }
-        if c.reason == Some(Reason::NoSource) {
+        if c.reason == Some(NotRecorded::NoSource) {
             s.changed.freq(c.freq_hz);
             let f = s.freqs.entry(c.freq_hz).or_default();
             f.out_of_band += 1;
@@ -1372,12 +1372,12 @@ mod tests {
     fn frequencies_no_source_covered_are_listed_apart_from_decoding() {
         let mut r = Registry::default();
         let t0 = 1_700_000_000;
-        let oob = |hz| Call { freq_hz: hz, reason: Some(Reason::NoSource), ..call(100, &[], 0.0, 1.0) };
+        let oob = |hz| Call { freq_hz: hz, reason: Some(NotRecorded::NoSource), ..call(100, &[], 0.0, 1.0) };
         for (hz, at) in [(860_000_000, t0), (860_000_000, t0 + 60), (861_000_000, t0 + 7200)] {
             r.call_start(sid("x"), &oob(hz), at);
         }
         // Another reason isn't out of band.
-        r.call_start(sid("x"), &Call { freq_hz: 862_000_000, reason: Some(Reason::NoRecorder), ..call(100, &[], 0.0, 1.0) }, t0);
+        r.call_start(sid("x"), &Call { freq_hz: 862_000_000, reason: Some(NotRecorded::NoRecorder), ..call(100, &[], 0.0, 1.0) }, t0);
         r.concluded(sid("x"), &trunk_recorder_plugin::CallRecord { freq: 851_000_000, ..Default::default() }, t0);
         let (tg, unit) = names();
         let n = Names { tg: &tg, unit: &unit, signals: &no_signals, name: &sname, id: &sidof };

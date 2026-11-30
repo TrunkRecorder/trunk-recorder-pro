@@ -11,7 +11,7 @@
 //! What a connection may hear and send by its access (listen or control) is
 //! decided here too: [`ToClient::audience`], [`Command::needs`].
 
-use trunk_core::trunk::Origin;
+use trunk_core::trunk::{CallLoss, Origin};
 use serde::{Deserialize, Serialize};
 pub use crate::calls::{CallsPage, CallsQuery, StoredCall};
 use serde_json::{Map, Value};
@@ -58,10 +58,10 @@ pub struct DroppedCall {
     pub start_time: f64,
     /// Seconds from its grant until it was lost.
     pub length_s: f64,
-    pub stage: DropStage,
-    /// `notSaved`: a [`trunk_core::trunk::NotSaved`] key; `notRecorded`: a
-    /// [`trunk_core::trunk::calls::Reason`] key (`noSource`, `noRecorder`).
-    pub why: &'static str,
+    /// Where it was lost and why: `stage` `notSaved` with a [`trunk_core::trunk::NotSaved`] key as `why`,
+    /// or `notRecorded` with a [`trunk_core::trunk::NotRecorded`] one (`noSource`, `noRecorder`).
+    #[serde(flatten)]
+    pub lost: CallLoss,
     /// The recorder's own words (a write's error).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -75,16 +75,6 @@ pub struct DroppedCall {
     pub voice_frames: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bad_frames: Option<u64>,
-}
-
-/// Where a [`DroppedCall`] was lost.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum DropStage {
-    /// Recorded, then not kept.
-    NotSaved,
-    /// Never recorded.
-    NotRecorded,
 }
 
 impl DroppedCall {
@@ -101,8 +91,7 @@ impl DroppedCall {
             source: usize::try_from(r.source_num).ok(),
             start_time: r.start_time_ms as f64 / 1000.0,
             length_s: r.call_length,
-            stage: DropStage::NotSaved,
-            why: why.key(),
+            lost: CallLoss::NotSaved(why),
             detail,
             signal: r.signal,
             noise: r.noise,

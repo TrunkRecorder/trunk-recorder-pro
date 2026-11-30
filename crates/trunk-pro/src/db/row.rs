@@ -70,8 +70,8 @@ struct Detail {
     sites: Vec<SiteRef>,
     #[serde(skip_serializing_if = "is_zero")]
     site_id: u32,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    end_reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_reason: Option<trunk_recorder_plugin::CallEnd>,
     /// Fields of the record this version doesn't know.
     #[serde(skip_serializing_if = "Map::is_empty")]
     extra: Map<String, Value>,
@@ -97,7 +97,7 @@ pub fn call_values(row: &CallRow) -> Vec<V> {
         patched_talkgroups: r.patched_talkgroups.clone(),
         sites: r.sites.clone(),
         site_id: r.site_id,
-        end_reason: r.end_reason.clone(),
+        end_reason: r.end_reason,
         extra: r.extra.clone(),
     };
     vec![

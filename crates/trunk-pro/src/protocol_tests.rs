@@ -704,7 +704,7 @@ fn the_servers_messages() {
         ToClient::Quit,
         // A call lost: a write that failed (the platform's), and one no radio took (the session's own are made by a run above).
         ToClient::CallDropped(trunk_app::protocol::DroppedCall::not_saved(&trunk_recorder_plugin::CallRecord { call_num: 178_192, short_name: "wmata".into(), talkgroup: 34992, freq: 496_612_500, start_time_ms: 1_795_809_540_000, call_length: 14.9, signal: Some(-61.2), noise: Some(-84.0), ..Default::default() }, trunk_core::trunk::NotSaved::WriteFailed, Some("Disk full: no space left on device".into()))),
-        ToClient::CallDropped(trunk_app::protocol::DroppedCall { call_num: 7, system: "dcfd".into(), site: Some("south".into()), talkgroup: 101, alpha_tag: "FD Disp".into(), freq_hz: 853_000_000, source: None, start_time: 1_795_809_540.0, length_s: 3.0, stage: trunk_app::protocol::DropStage::NotRecorded, why: "noRecorder", detail: None, signal: None, noise: None, voice_frames: None, bad_frames: None }),
+        ToClient::CallDropped(trunk_app::protocol::DroppedCall { call_num: 7, system: "dcfd".into(), site: Some("south".into()), talkgroup: 101, alpha_tag: "FD Disp".into(), freq_hz: 853_000_000, source: None, start_time: 1_795_809_540.0, length_s: 3.0, lost: trunk_core::trunk::CallLoss::NotRecorded(trunk_core::trunk::NotRecorded::NoRecorder), detail: None, signal: None, noise: None, voice_frames: None, bad_frames: None }),
         ToClient::TokenCreated { id: 4, name: "luke".into(), secret: Some(secret), error: None },
         ToClient::TokenCreated { id: 5, name: "luke".into(), secret: None, error: Some("There's a user named \"luke\" already.".into()) },
         ToClient::LicenseResult { id: 1, results: vec![json!({ "freqHz": 857_987_500, "historical": false, "licenses": [{ "callSign": "WPXT459", "licensee": "DISTRICT OF COLUMBIA", "serviceCode": "YE", "serviceDesc": null, "freqHz": 857_987_500, "emission": "8K10F1E", "distanceM": 1374, "bearingDeg": 115, "bearingCardinal": "ESE", "city": "WASHINGTON", "state": "DC", "status": "A", "locationKind": "fixed" }] })], error: None },
@@ -733,6 +733,16 @@ fn every_message_type_is_declared() {
     let (to, read) = (declared("ToRecorder"), names(Command::TYPES));
     assert_eq!(read.difference(&to).collect::<Vec<_>>(), Vec::<&String>::new(), "read but not in protocol.ts's ToRecorder");
     assert_eq!(to.difference(&read).collect::<Vec<_>>(), Vec::<&String>::new(), "in protocol.ts's ToRecorder but not read");
+}
+
+/// protocol.ts names a call's fates as the recorder's enums spell them (`why`, `reason`, `end_reason`).
+#[test]
+fn the_fates_protocol_ts_names_are_the_recorders() {
+    use trunk_core::trunk::{CallEnd, NotRecorded, NotSaved};
+    let keys = |ty: &str| schema()["definitions"][ty]["enum"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(keys("NotRecordedWhy"), NotRecorded::ALL.map(|f| f.key().to_string()));
+    assert_eq!(keys("NotSavedWhy"), NotSaved::ALL.map(|f| f.key().to_string()));
+    assert_eq!(keys("CallEndWhy"), CallEnd::ALL.map(|f| f.key().to_string()));
 }
 
 /// What the interface sends is what the server reads (the shapes, as the docs give them).

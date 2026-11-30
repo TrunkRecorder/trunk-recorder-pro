@@ -1133,7 +1133,7 @@ export interface CallView {
   /** Conventional FM: the CTCSS tone ("151.4 Hz") or DCS code ("D023N") heard. */
   tone?: string | null;
   state: "recording" | "monitoring";
-  reason: "ignored" | "unknown_tg" | "encrypted" | "no_source" | "no_recorder" | null;
+  reason: NotRecordedWhy | null;
   encrypted: boolean;
   /** Its encrypted voice is being decrypted (the system has the key). */
   decrypted: boolean;
@@ -1224,7 +1224,7 @@ export interface CallRecord {
   /** The same on every copy of one transmission saved from a system's sites: `<shortName>-<talkgroup>-<radio>-<start ms>`. */
   transmission_id?: string;
   /** Why it ended (absent: not said). */
-  end_reason?: "terminator" | "squelch" | "next_transmission" | "timeout" | "too_long" | "reassigned" | "stopped";
+  end_reason?: CallEndWhy;
   short_name?: string;
   /** The site its copy was kept from (a system of one site: its short name). */
   site?: string;
@@ -1317,8 +1317,14 @@ export interface CallRecord {
   signals?: string[];
 }
 
-/** Why a recorded call wasn't kept (`notSaved/why/<key>`). */
+/** Why a call wasn't recorded (`calls/why/<key>`, a call's `reason`): the recorder's `NotRecorded`, labels from `callFates()`. */
+export type NotRecordedWhy = "ignored" | "unknownTg" | "encrypted" | "noSource" | "noRecorder" | "noFrequency";
+
+/** Why a recorded call wasn't kept (`notSaved/why/<key>`): the recorder's `NotSaved`. */
 export type NotSavedWhy = "silent" | "short" | "encrypted" | "writeFailed" | "noData" | "noise";
+
+/** How a call ended (`end_reason`): the recorder's `CallEnd`. */
+export type CallEndWhy = "terminator" | "squelch" | "nextTransmission" | "timeout" | "tooLong" | "reassigned" | "stopped";
 
 /**
  * A call lost (`callDropped`, `history.dropped`): recorded and then not kept
@@ -1343,8 +1349,9 @@ export interface DroppedCall {
   startTime: number;
   /** Seconds from its grant until it was lost. */
   lengthS: number;
+  /** Where it was lost: the recorder's `CallLoss`, a `notSaved` call with a {@link NotSavedWhy}, a `notRecorded` one with a {@link NotRecordedWhy}. */
   stage: "notSaved" | "notRecorded";
-  why: NotSavedWhy | "noSource" | "noRecorder";
+  why: NotSavedWhy | NotRecordedWhy;
   /** The recorder's own words (a write's error). */
   detail?: string;
   /** dBFS while recorded (`notSaved`). */

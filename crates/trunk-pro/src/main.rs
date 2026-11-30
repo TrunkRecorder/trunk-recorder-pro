@@ -903,7 +903,7 @@ fn print_event(ev: &Event, engine: &Engine, quiet: bool, messages: bool) {
             },
             if let Voice::P25Tdma { slot } = c.voice { format!(" slot {slot}") } else { String::new() },
             if c.patched_talkgroups.is_empty() { String::new() } else { format!(" patched {:?}", c.patched_talkgroups) },
-            if c.recording { "recording".into() } else { format!("monitoring ({})", c.reason.map_or("", |r| r.as_str())) }
+            if c.recording { "recording".into() } else { format!("monitoring ({})", c.reason.map_or("", |r| r.key())) }
         ),
         Event::UnitAlias { system, unit, alias, talkgroup } if !quiet => println!("{}ALIAS unit {unit} = \"{alias}\" (TG {talkgroup})", system_tag(engine, *system)),
         Event::CopyEnd(c) if !quiet => {

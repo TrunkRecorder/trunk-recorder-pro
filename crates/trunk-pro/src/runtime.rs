@@ -2337,8 +2337,8 @@ mod product_tests {
         finish_one(&ctx, &dir, None, silent, None);
         assert!(ctx.recent.lock().unwrap().is_empty());
         assert!(!dir.join(format!("{rel}.json")).exists() && !dir.join(format!("{rel}.wav")).exists());
-        let dropped = ctx.dropped.lock().unwrap().front().map(|d| (d.call_num, d.why));
-        assert_eq!(dropped, Some((1, NotSaved::NoData.key())));
+        let dropped = ctx.dropped.lock().unwrap().front().map(|d| (d.call_num, d.lost));
+        assert_eq!(dropped, Some((1, trunk_core::trunk::CallLoss::NotSaved(NotSaved::NoData))));
 
         ctx.products.take(&ctx, "pager", Product::live(2, 1002.5, page("MEDIC 9")));
         let heard = call(2, RULES, true);

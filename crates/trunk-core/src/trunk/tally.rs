@@ -4,7 +4,7 @@
 //! (every copy's, saved or not). They go out as series under the site's or channel's key
 //! ([`CopyTally::report`]): a system's figures are the sum of its sites' and channels'.
 
-use super::calls::{Call, NotSaved, Reason};
+use super::calls::{Call, NotSaved, NotRecorded};
 use super::frames::{Codec, FrameErrors};
 use crate::metrics::{Scoped, Sink};
 
@@ -31,8 +31,8 @@ pub struct CopyTally {
     pub started: u64,
     /// Of those, recorded.
     pub recorded: u64,
-    /// Of those, not recorded, by why ([`Reason::ALL`]'s order).
-    not_recorded: [u64; Reason::ALL.len()],
+    /// Of those, not recorded, by why ([`NotRecorded::ALL`]'s order).
+    not_recorded: [u64; NotRecorded::ALL.len()],
     /// Recorded copies not kept, by why ([`NotSaved::ALL`]'s order; a call not kept for
     /// its files is counted by its system alone, which writes them).
     not_saved: [u64; NotSaved::ALL.len()],
@@ -42,8 +42,8 @@ pub struct CopyTally {
     voice: [FrameCount; 2],
 }
 
-fn slot(r: Reason) -> usize {
-    Reason::ALL.iter().position(|&x| x == r).unwrap_or(0)
+fn slot(r: NotRecorded) -> usize {
+    NotRecorded::ALL.iter().position(|&x| x == r).unwrap_or(0)
 }
 
 fn codec_slot(c: Codec) -> usize {
@@ -67,12 +67,12 @@ impl CopyTally {
     }
 
     /// A call that never became one, for reason `r` (a grant on a channel never resolved).
-    pub fn missed(&mut self, r: Reason) {
+    pub fn missed(&mut self, r: NotRecorded) {
         self.started += 1;
         self.not_recorded[slot(r)] += 1;
     }
 
-    pub fn not_recorded(&self, r: Reason) -> u64 {
+    pub fn not_recorded(&self, r: NotRecorded) -> u64 {
         self.not_recorded[slot(r)]
     }
 
@@ -85,7 +85,7 @@ impl CopyTally {
         self.voice[codec_slot(c)]
     }
 
-    /// As series: `calls/{started,recorded,skipped}`, `calls/why/<reason>` ([`Reason::key`]),
+    /// As series: `calls/{started,recorded,skipped}`, `calls/why/<reason>` ([`NotRecorded::key`]),
     /// `notSaved/why/<why>` ([`NotSaved::key`]), `voice/<imbe|ambe>/{frames,bad,errors}`. A count is reported once it has counted
     /// something (a series that appears counts from 0).
     pub fn report(&self, sink: &mut dyn Sink) {
@@ -96,7 +96,7 @@ impl CopyTally {
             calls.counter("skipped", self.skipped);
         }
         let mut why = Scoped::new(&mut calls, "why");
-        for r in Reason::ALL {
+        for r in NotRecorded::ALL {
             if self.not_recorded(r) > 0 {
                 why.counter(r.key(), self.not_recorded(r));
             }
@@ -140,9 +140,9 @@ mod tests {
         let frames = FrameCount { frames: 50, bad: 2, errors: 30 };
         // Refused as unknown, then patched to a known talkgroup and recorded.
         t.copy_end(&Call { recording: true, reason: None, voice: Voice::P25, ..Default::default() }, frames);
-        t.copy_end(&Call { reason: Some(Reason::NoRecorder), voice: Voice::P25Tdma { slot: 0 }, ..Default::default() }, FrameCount::default());
+        t.copy_end(&Call { reason: Some(NotRecorded::NoRecorder), voice: Voice::P25Tdma { slot: 0 }, ..Default::default() }, FrameCount::default());
         t.copy_end(&Call { recording: true, voice: Voice::P25Tdma { slot: 1 }, ..Default::default() }, frames);
-        t.missed(Reason::NoFrequency);
+        t.missed(NotRecorded::NoFrequency);
         t.not_saved(NotSaved::Silent);
         t.not_saved(NotSaved::Silent);
         t.not_saved(NotSaved::Short);

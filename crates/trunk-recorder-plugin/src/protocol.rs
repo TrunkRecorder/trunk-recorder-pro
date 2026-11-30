@@ -434,8 +434,8 @@ pub struct CallInfo {
     pub priority: u8,
     /// Recorded (false: only followed, or not recorded — see `reason`).
     pub recording: bool,
-    /// Why it isn't recorded: "encrypted", "unknown_tg", "no_recorder", "no_source", …
-    pub reason: Option<String>,
+    /// Why it isn't recorded.
+    pub reason: Option<crate::NotRecorded>,
     /// Unix seconds.
     pub start_time: f64,
     /// Radios heard on the call so far.
@@ -535,13 +535,13 @@ pub struct CallRecord {
     pub transmission_id: String,
     /// Why it ended: `terminator` (its voice channel's, conversation mode
     /// off: P25, DMR, NXDN), `squelch` (analog, conversation mode off: its
-    /// squelch shut for the transmission gap), `next_transmission` (the next
+    /// squelch shut for the transmission gap), `nextTransmission` (the next
     /// one's audio on its channel), `timeout` (nothing heard of it for the
-    /// call timeout), `too_long` (it carries on in the next call),
+    /// call timeout), `tooLong` (it carries on in the next call),
     /// `reassigned` (its channel given to another talkgroup, or a
-    /// conventional channel's to another row), `stopped`. Empty: not said.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub end_reason: String,
+    /// conventional channel's to another row), `stopped`. None: not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<crate::CallEnd>,
     /// Hz.
     pub freq: u64,
     /// How far off its channel the voice carrier came in, Hz (the mean over the call).
@@ -676,7 +676,7 @@ impl Default for CallRecord {
         CallRecord {
             call_num: 0,
             transmission_id: String::new(),
-            end_reason: String::new(),
+            end_reason: None,
             freq: 0,
             freq_error: 0,
             signal: None,

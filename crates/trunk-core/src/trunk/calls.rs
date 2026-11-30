@@ -151,96 +151,7 @@ impl CallIds {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reason {
-    /// Marked Ignore in the talkgroup file.
-    Ignored,
-    UnknownTg,
-    Encrypted,
-    NoSource,
-    NoRecorder,
-    /// Its grants named a channel never turned into a frequency (no channel
-    /// table for its band): never a call, only counted ([`super::tally::CopyTally`]).
-    NoFrequency,
-}
-
-impl Reason {
-    pub const ALL: [Reason; 6] = [Reason::Ignored, Reason::UnknownTg, Reason::Encrypted, Reason::NoSource, Reason::NoRecorder, Reason::NoFrequency];
-
-    /// As calls carry it (Trunk Recorder's words).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Reason::Ignored => "ignored",
-            Reason::UnknownTg => "unknown_tg",
-            Reason::Encrypted => "encrypted",
-            Reason::NoSource => "no_source",
-            Reason::NoRecorder => "no_recorder",
-            Reason::NoFrequency => "no_frequency",
-        }
-    }
-
-    /// As series keys name it (`calls/why/noRecorder`), the way node health reports do.
-    pub fn key(self) -> &'static str {
-        match self {
-            Reason::Ignored => "ignored",
-            Reason::UnknownTg => "unknownTg",
-            Reason::Encrypted => "encrypted",
-            Reason::NoSource => "noSource",
-            Reason::NoRecorder => "noRecorder",
-            Reason::NoFrequency => "noFrequency",
-        }
-    }
-}
-
-/// Why a recorded call wasn't kept: the counterpart of [`Reason`] for calls
-/// that were recorded. As series keys and messages name it ([`NotSaved::key`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotSaved {
-    /// No audio decoded, and its system doesn't keep silent calls.
-    Silent,
-    /// Shorter than its system's minimum (`minCallS`), once transmissions
-    /// shorter than `minTransmissionS` were left out.
-    Short,
-    /// Its voice turned out encrypted after it was recorded (the grant didn't
-    /// say), and its system doesn't record encrypted calls.
-    Encrypted,
-    /// Its files couldn't be written (the platform's: the engine never says it).
-    WriteFailed,
-    /// Its system keeps what's decoded from its calls and not their audio (`dataOnly`), and
-    /// nothing was decoded from it (the platform's, as [`NotSaved::WriteFailed`] is).
-    NoData,
-    /// An analog conventional call that held one steady sound throughout: hiss, or a whistle (two
-    /// carriers beating), not speech ([`crate::dsp::content`]); its system doesn't keep them (`keepNoiseCalls`).
-    Noise,
-}
-
-impl NotSaved {
-    pub const ALL: [NotSaved; 6] = [NotSaved::Silent, NotSaved::Short, NotSaved::Encrypted, NotSaved::WriteFailed, NotSaved::NoData, NotSaved::Noise];
-
-    /// `notSaved/why/<key>`, `callDropped.why`, and the capture rules' `call.not_saved`.
-    pub fn key(self) -> &'static str {
-        match self {
-            NotSaved::Silent => "silent",
-            NotSaved::Short => "short",
-            NotSaved::Encrypted => "encrypted",
-            NotSaved::WriteFailed => "writeFailed",
-            NotSaved::NoData => "noData",
-            NotSaved::Noise => "noise",
-        }
-    }
-
-    /// Why, as the log words it after "Call not saved - ".
-    pub fn says(self) -> &'static str {
-        match self {
-            NotSaved::Silent => "no audio",
-            NotSaved::Short => "shorter than the minimum",
-            NotSaved::Encrypted => "encrypted",
-            NotSaved::WriteFailed => "its files couldn't be written",
-            NotSaved::NoData => "nothing was decoded from it (data only)",
-            NotSaved::Noise => "hiss or a whistle, not speech",
-        }
-    }
-}
+pub use trunk_recorder_plugin::{CallEnd, CallLoss, NotRecorded, NotSaved};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallSource {
@@ -317,53 +228,15 @@ pub enum CarriesOn {
     Terminated,
 }
 
-/// Why a call ended: in its record (`end_reason`) and the log.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CallEnd {
-    /// Its voice channel's terminator (conversation mode off: a call is one transmission).
-    Terminator,
-    /// Analog, which has no terminator: its squelch shut for the transmission gap (conversation mode off).
-    Squelch,
-    /// The next transmission's audio on its channel (conversation mode off).
-    NextTransmission,
-    /// Nothing heard of it, on the control channel or its voice, for the call timeout.
-    Timeout,
-    /// It ran as long as a call may, and carries on in a new one.
-    TooLong,
-    /// Its channel was given to another talkgroup.
-    Reassigned,
-    /// The recording stopped.
-    Stopped,
-}
-
-impl CallEnd {
-    pub fn as_str(self) -> &'static str {
+impl CarriesOn {
+    /// Why a call on `voice` that carries on this way ended.
+    pub fn end(self, voice: Voice) -> CallEnd {
         match self {
-            CallEnd::Terminator => "terminator",
-            CallEnd::Squelch => "squelch",
-            CallEnd::NextTransmission => "next_transmission",
-            CallEnd::Timeout => "timeout",
-            CallEnd::TooLong => "too_long",
-            CallEnd::Reassigned => "reassigned",
-            CallEnd::Stopped => "stopped",
-        }
-    }
-}
-
-impl CallEnd {
-    /// Why a call on `voice` that carries on (`how`) ended.
-    pub fn of(how: CarriesOn, voice: Voice) -> CallEnd {
-        match how {
             CarriesOn::TooLong => CallEnd::TooLong,
             CarriesOn::NewTransmission => CallEnd::NextTransmission,
             CarriesOn::Terminated if voice.analog() => CallEnd::Squelch,
             CarriesOn::Terminated => CallEnd::Terminator,
         }
-    }
-
-    /// Its transmission's end, as [`super::voice::TrackerOut::Ended`] says it for `voice`.
-    pub fn ended(voice: Voice) -> CallEnd {
-        Self::of(CarriesOn::Terminated, voice)
     }
 }
 
@@ -388,7 +261,7 @@ pub struct Call {
     /// Followed without a recorder (its voice channel's link control only:
     /// encrypted, not recorded).
     pub followed: bool,
-    pub reason: Option<Reason>,
+    pub reason: Option<NotRecorded>,
     pub encrypted: bool,
     /// The cipher its voice's encryption sync named (the latest, if more than one).
     pub cipher: Option<CipherId>,
@@ -676,14 +549,14 @@ impl CallConfig {
     /// Why call `c` isn't recorded (Trunk Recorder's start_recorder() gates,
     /// in its order), or None: record it. A talkgroup not in the file is
     /// recorded while it's patched with one that is.
-    pub fn gate(&self, c: &Call, p: Policy) -> Option<Reason> {
+    pub fn gate(&self, c: &Call, p: Policy) -> Option<NotRecorded> {
         let known = c.talkgroup_info.is_some() || c.patched_talkgroups.iter().any(|g| p.talkgroups.contains_key(g));
         if c.talkgroup_info.as_ref().is_some_and(|t| t.ignore) {
-            Some(Reason::Ignored)
+            Some(NotRecorded::Ignored)
         } else if !known && !self.record_unknown && !p.talkgroups.is_empty() {
-            Some(Reason::UnknownTg)
+            Some(NotRecorded::UnknownTg)
         } else if c.encrypted && !self.record_encrypted && !(p.can_decrypt && c.voice.decryptable()) {
-            Some(Reason::Encrypted)
+            Some(NotRecorded::Encrypted)
         } else {
             None
         }
@@ -696,7 +569,7 @@ impl CallConfig {
 pub trait RecorderHost {
     /// Record `call`: a recorder of the pool, its voice channel opened; `Err`
     /// when out of band / no recorder free / unsupported.
-    fn record(&mut self, call: &Call) -> Result<(), Reason>;
+    fn record(&mut self, call: &Call) -> Result<(), NotRecorded>;
     /// Follow a call that isn't recorded — its voice channel's link control
     /// only (who talks, talker aliases); true when a channel was opened.
     fn follow(&mut self, _call: &Call) -> bool {
@@ -708,7 +581,7 @@ pub trait RecorderHost {
     fn release(&mut self, call: &Call);
     /// A long call goes on as `new`: record it on `old`'s channel. `old`'s
     /// recorder is freed as it ends, so this takes none more from the pool.
-    fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), Reason> {
+    fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), NotRecorded> {
         self.record(new)
     }
 }
@@ -834,7 +707,7 @@ impl CallManager {
                             // as unknown gets another look.
                             for c in self.calls.iter_mut() {
                                 if c.note_patch(self.patches.members_of(c.talkgroup)) {
-                                    if c.reason == Some(Reason::UnknownTg) {
+                                    if c.reason == Some(NotRecorded::UnknownTg) {
                                         Self::admit(c, &self.cfg, policy, host);
                                     }
                                     ev.push(CallEvent::Update(c.clone()));
@@ -977,7 +850,7 @@ impl CallManager {
         self.unresolved.retain(|u| {
             let over = now_s - u.heard_s > timeout;
             if over && u.first_s - start >= NO_FREQUENCY_GRACE_S {
-                tally.missed(Reason::NoFrequency);
+                tally.missed(NotRecorded::NoFrequency);
             }
             !over
         });
@@ -1010,7 +883,7 @@ impl CallManager {
             Ok(()) => c.recording = true,
             Err(r) => c.reason = Some(r),
         }
-        let why = CallEnd::of(how, self.calls[i].voice);
+        let why = how.end(self.calls[i].voice);
         Self::close(self.calls.remove(i), why, host, ev);
         // (A channel kept after a terminator is a call once it has audio.)
         c.untold = how == CarriesOn::Terminated;
@@ -1183,7 +1056,7 @@ impl CallManager {
         match c.reason {
             // No audio to record, but its terminators' link control is in
             // the clear: who spoke, and their talker aliases.
-            Some(Reason::Encrypted) => c.followed = host.follow(c),
+            Some(NotRecorded::Encrypted) => c.followed = host.follow(c),
             Some(_) => {}
             None if c.recording => {}
             None => match host.record(c) {
@@ -1202,7 +1075,7 @@ mod tests {
 
     struct Host;
     impl RecorderHost for Host {
-        fn record(&mut self, _: &Call) -> Result<(), Reason> {
+        fn record(&mut self, _: &Call) -> Result<(), NotRecorded> {
             Ok(())
         }
         fn release(&mut self, _: &Call) {}
@@ -1260,7 +1133,7 @@ mod tests {
         // Start-up: grants before the channel tables come round aren't counted.
         m.handle(&[unresolved(0.0, 101)], &mut Host, &mut ev);
         m.tick(1.0 + timeout, &mut Host, &mut ev);
-        let missed = |m: &CallManager| m.tally.not_recorded(Reason::NoFrequency);
+        let missed = |m: &CallManager| m.tally.not_recorded(NotRecorded::NoFrequency);
         assert_eq!(missed(&m), 0, "in the start-up grace");
         // After the grace: a call granted again and again, never resolved, counts once.
         for t in [20.0, 20.5, 21.0, 21.5] {
@@ -1293,7 +1166,7 @@ mod tests {
         // Patch gone (no repeats): a new call on the supergroup isn't recorded.
         m.tick(20.0, &mut Host, &mut ev);
         m.handle(&[msg(MessageType::Grant, 20.0, 65001)], &mut Host, &mut ev);
-        assert_eq!(m.calls[0].reason, Some(Reason::UnknownTg));
+        assert_eq!(m.calls[0].reason, Some(NotRecorded::UnknownTg));
         assert!(m.calls[0].patched_talkgroups.is_empty());
     }
 
@@ -1302,7 +1175,7 @@ mod tests {
         let mut m = manager();
         let mut ev = Vec::new();
         m.handle(&[msg(MessageType::Grant, 0.0, 32816)], &mut Host, &mut ev);
-        assert_eq!(m.calls[0].reason, Some(Reason::UnknownTg));
+        assert_eq!(m.calls[0].reason, Some(NotRecorded::UnknownTg));
         ev.clear();
         m.handle(&[patch(0.1, 32816, [101, 0, 0])], &mut Host, &mut ev);
         assert!(m.calls[0].recording && m.calls[0].reason.is_none());
@@ -1413,14 +1286,14 @@ mod tests {
         let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
         let mut ev = Vec::new();
         m.handle(&[enc(0.0, 101, false)], &mut Host, &mut ev);
-        assert_eq!(m.calls[0].reason, Some(Reason::Encrypted));
+        assert_eq!(m.calls[0].reason, Some(NotRecorded::Encrypted));
         m.can_decrypt = true;
         // P25: recorded, to see whether a key fits; DMR not yet.
         let dmr = Message { voice: Voice::Dmr { slot: 0, color_code: Some(1) }, ..enc(0.0, 104, false) };
         m.handle(&[enc(0.0, 102, false), enc(0.0, 103, true), dmr], &mut Host, &mut ev);
         assert!(m.calls[1].recording && m.calls[1].reason.is_none());
         assert!(m.calls[2].recording && m.calls[2].reason.is_none());
-        assert_eq!(m.calls[3].reason, Some(Reason::Encrypted));
+        assert_eq!(m.calls[3].reason, Some(NotRecorded::Encrypted));
     }
 
     #[test]
@@ -1429,7 +1302,7 @@ mod tests {
         let mut m = Sys::new(CallConfig::default(), tgs);
         let mut ev = Vec::new();
         m.handle(&[msg(MessageType::Grant, 0.0, 101), Message { freq_hz: 851_012_500, ..msg(MessageType::Grant, 0.0, 102) }], &mut Host, &mut ev);
-        assert_eq!((m.calls[0].recording, m.calls[0].reason), (false, Some(Reason::Ignored)));
+        assert_eq!((m.calls[0].recording, m.calls[0].reason), (false, Some(NotRecorded::Ignored)));
         assert!(m.calls[1].recording, "talkgroups not in the file are as before");
     }
 

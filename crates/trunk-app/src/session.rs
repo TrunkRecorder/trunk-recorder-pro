@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 use trunk_core::metrics;
-use trunk_core::trunk::{heard_code, Call, ChannelKind, Engine, Event, Identity, LiveAudio, MessageType, NoteLevel, ProtocolStatus, SystemId, TapSet};
+use trunk_core::trunk::{heard_code, Call, CallLoss, ChannelKind, Engine, Event, Identity, LiveAudio, MessageType, NoteLevel, NotRecorded, ProtocolStatus, SystemId, TapSet};
 
 use crate::filename;
 use sdr_core::clock::{ClockConfig, ClockEvent, SampleClock};
@@ -21,8 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use trunk_recorder_plugin::{CallInfo, HostMessage, SystemStatus as PluginSystemStatus, TalkgroupName, UnitEvent};
 
-use crate::protocol::{log_topic, DropStage, DroppedCall, LogLine, ToClient};
-use trunk_core::trunk::calls::Reason;
+use crate::protocol::{log_topic, DroppedCall, LogLine, ToClient};
 
 pub enum Output {
     /// A message for the interface.
@@ -1480,7 +1479,7 @@ impl Session {
         let calls = self.engine.active_calls();
         self.records.push(Record::text(Level::Info, None, format!("Active Calls: {}", calls.len())));
         for c in &calls {
-            let state = if c.recording { CallState::Recording } else { CallState::Monitoring(c.reason.map_or("", |r| r.as_str())) };
+            let state = if c.recording { CallState::Recording } else { CallState::Monitoring(c.reason) };
             let r = self.call_record(Level::Info, c, Body::State { elapsed_s: (st.now_s - c.start_s).max(0.0), state });
             self.records.push(r);
         }
@@ -1516,7 +1515,7 @@ impl Session {
             packet: c.mode,
             priority: c.priority,
             recording: c.recording,
-            reason: c.reason.map(|r| r.as_str().to_string()),
+            reason: c.reason,
             start_time: self.wall_of(c.start_s, c.start_s),
             units: c.sources.iter().map(|s| s.src).collect(),
             sources: c
@@ -1717,7 +1716,7 @@ impl Session {
                     // (A format's tokens are the record's field names.)
                     filename::render(format, &serde_json::to_value(r).unwrap_or_default(), k.call.system, offset)
                 };
-                let body = Body::Concluded { length_s: k.audio.len() as f64 / 8000.0, signal_db: r.signal, noise_db: r.noise, snr_db: r.snr, clean_pct: r.clean_voice_pct, ended: r.end_reason.clone() };
+                let body = Body::Concluded { length_s: k.audio.len() as f64 / 8000.0, signal_db: r.signal, noise_db: r.noise, snr_db: r.snr, clean_pct: r.clean_voice_pct, ended: r.end_reason };
                 out.push(Output::File { rel, system: k.call.system, wav: trunk_core::wav::encode(&k.audio, 8000), record: k.record, decrypted: k.call.decrypted });
                 let r = self.call_record(Level::Info, &k.call, body);
                 self.records.push(r);
@@ -1790,12 +1789,12 @@ impl Session {
                         self.call_record(Level::Info, &c, Body::Recording { kind, slot })
                     }
                     Some(why) => {
-                        let level = match why.as_str() {
-                            "no_source" => Level::Error,
-                            "no_recorder" => Level::Warning,
+                        let level = match why {
+                            NotRecorded::NoSource => Level::Error,
+                            NotRecorded::NoRecorder => Level::Warning,
                             _ => Level::Info,
                         };
-                        self.call_record(level, &c, Body::NotRecording(why.as_str()))
+                        self.call_record(level, &c, Body::NotRecording(why))
                     }
                     None => self.call_record(Level::Debug, &c, Body::Text("Following (not recorded)".into())),
                 };
@@ -1821,7 +1820,7 @@ impl Session {
                     noise: u.reception.noise_db(),
                     voice_frames: Some(u.frames),
                     bad_frames: Some(u.bad_frames),
-                    ..self.dropped(&u.call, u.call_num as u64, DropStage::NotSaved, u.why.key())
+                    ..self.dropped(&u.call, u.call_num as u64, CallLoss::NotSaved(u.why))
                 };
                 out.push(Output::Message(ToClient::CallDropped(d)));
             }
@@ -1830,8 +1829,8 @@ impl Session {
                     out.push(Output::Plugin(HostMessage::CallEnd(self.call_info(&c))));
                 }
                 // Followed, and never recorded for want of a radio (calls passed over on purpose aren't lost).
-                if let Some(why) = c.reason.filter(|r| !c.recording && matches!(r, Reason::NoSource | Reason::NoRecorder)) {
-                    out.push(Output::Message(ToClient::CallDropped(self.dropped(&c, c.id as u64, DropStage::NotRecorded, why.key()))));
+                if let Some(why) = c.reason.filter(|r| !c.recording && matches!(r, NotRecorded::NoSource | NotRecorded::NoRecorder)) {
+                    out.push(Output::Message(ToClient::CallDropped(self.dropped(&c, c.id as u64, CallLoss::NotRecorded(why)))));
                 }
             }
             Event::CallUpdate(c) => {
@@ -1844,7 +1843,7 @@ impl Session {
 
     /// Call `c` (its call's number `call_num`), lost at `stage` for `why`: what
     /// any lost call says (what it had when recorded is the caller's).
-    fn dropped(&self, c: &Call, call_num: u64, stage: DropStage, why: &'static str) -> DroppedCall {
+    fn dropped(&self, c: &Call, call_num: u64, lost: CallLoss) -> DroppedCall {
         DroppedCall {
             call_num,
             system: self.system_name(c.system).to_string(),
@@ -1855,8 +1854,7 @@ impl Session {
             source: None,
             start_time: self.wall_of(c.start_s, c.start_s),
             length_s: (c.last_update_s - c.start_s).max(0.0),
-            stage,
-            why,
+            lost,
             detail: None,
             signal: None,
             noise: None,
@@ -2065,7 +2063,7 @@ fn call_view(c: &Call, system_name: &str, patched: Vec<Value>) -> Value {
         // "151.4 Hz" or "D023N".
         "tone": c.tone.map(|h| h.tone.label()),
         "state": if c.recording { "recording" } else { "monitoring" },
-        "reason": c.reason.map(|r| r.as_str()),
+        "reason": c.reason,
         "encrypted": c.encrypted,
         "decrypted": c.decrypted,
         "emergency": c.emergency,
@@ -2606,8 +2604,8 @@ mod tone_tests {
         let unsaved = trunk_core::trunk::Unsaved { call: Call { recording: true, ..call(7, None) }, call_num: 7, why: trunk_core::trunk::NotSaved::Silent, audio_s: 0.0, frames: 0, bad_frames: 0, on: RecordedOn { recorder: 0, source: 0 }, reception: Reception::default() };
         let mut out = Vec::new();
         s.handle(Event::NotSaved(unsaved), &mut out);
-        s.handle(Event::CallEnd(call(8, Some(Reason::NoRecorder))), &mut out);
-        s.handle(Event::CallEnd(call(9, Some(Reason::Encrypted))), &mut out);
+        s.handle(Event::CallEnd(call(8, Some(NotRecorded::NoRecorder))), &mut out);
+        s.handle(Event::CallEnd(call(9, Some(NotRecorded::Encrypted))), &mut out);
         let dropped: Vec<Value> = out.iter().filter_map(|o| match o { Output::Message(m @ ToClient::CallDropped(_)) => Some(m.to_value()), _ => None }).collect();
         assert_eq!(dropped.len(), 2, "the encrypted grant isn't lost: {dropped:?}");
         let pick = |v: &Value| (v["callNum"].clone(), v["system"].clone(), v["stage"].clone(), v["why"].clone(), v["lengthS"].clone());

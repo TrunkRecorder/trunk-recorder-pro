@@ -105,8 +105,8 @@ Fields worth knowing:
   **`transmission_id`**. A system with `conversationMode` off makes each transmission a call of its
   own.
 - **`end_reason`** says why it ended: `terminator` (its voice channel's, with conversations off),
-  `squelch` (analog, with conversations off), `next_transmission`, `timeout`, `too_long`,
-  `reassigned` or `stopped`; empty when not said (a recorder before it). (Since SDK 0.16.1.)
+  `squelch` (analog, with conversations off), `nextTransmission`, `timeout`, `tooLong`,
+  `reassigned` or `stopped`; absent when not said (a recorder before it). (Since SDK 0.16.1.)
 
 Only recorded calls conclude. Calls the recorder didn't record (encrypted, no free recorder, an
 unknown talkgroup when those aren't recorded) have no files.
@@ -152,7 +152,7 @@ ends; its files, if it was recorded, come later in `call.concluded`.
 | `decrypted` | Some of its voice was decrypted with the system's keys |
 | `duplex`, `packet`, `priority` | The grant's service options. Priority 1 is lowest, 4 the default, 7 highest; 0 not given |
 | `recording` | Whether it's recorded |
-| `reason` | Why not: `encrypted`, `unknown_tg` (not in the talkgroup list, and unknown talkgroups aren't recorded), `no_recorder` (all in use), `no_source` (no radio covers its frequency). More may be added |
+| `reason` | Why not: `encrypted`, `unknownTg` (not in the talkgroup list, and unknown talkgroups aren't recorded), `noRecorder` (all in use), `noSource` (no radio covers its frequency). More may be added |
 | `start_time` | Unix s |
 | `units` | Radios heard on the call so far. At `call.end`, all of them |
 | `sources` | The same radios, in order, each with its name (`tag`, as the call JSON's `srcList` will have it), when it was first heard (`time`), and what its own transmission said of itself: `emergency`, `encrypted`, `duplex`, `packet`, `priority` |

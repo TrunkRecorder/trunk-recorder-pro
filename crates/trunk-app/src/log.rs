@@ -9,6 +9,8 @@
 //! `talkgroupDisplayFormat` (id / id_tag / tag_id), `statusAsString` and
 //! colour (ANSI, as Trunk Recorder's console has it).
 
+use trunk_core::trunk::{CallEnd, NotRecorded, NotSaved};
+
 
 choice! {
     /// Trunk Recorder's (boost's) levels.
@@ -69,8 +71,8 @@ pub struct CallTag {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallState {
     Recording,
-    /// Not recorded, and why (the call view's reason: "unknown_tg", …).
-    Monitoring(&'static str),
+    /// Not recorded, and why (none: followed, no reason given).
+    Monitoring(Option<NotRecorded>),
 }
 
 /// What happened.
@@ -82,8 +84,8 @@ pub enum Body {
         kind: &'static str,
         slot: Option<u8>,
     },
-    /// A call is not recorded, and why (the call view's reason).
-    NotRecording(&'static str),
+    /// A call is not recorded, and why.
+    NotRecording(NotRecorded),
     /// A call was saved.
     Concluded {
         length_s: f64,
@@ -91,11 +93,11 @@ pub enum Body {
         noise_db: Option<f64>,
         snr_db: Option<f64>,
         clean_pct: Option<f64>,
-        /// Why it ended (the record's `end_reason`; empty: not said).
-        ended: String,
+        /// Why it ended (the record's `end_reason`).
+        ended: Option<CallEnd>,
     },
     /// A call ended without being saved, and why.
-    Dropped(trunk_core::trunk::NotSaved),
+    Dropped(NotSaved),
     /// Tuned a control channel.
     ControlChannel {
         freq_hz: f64,
@@ -230,11 +232,11 @@ impl Format {
             CallState::Recording => format!("{}Recording{rst}", c(RED)),
             CallState::Monitoring(why) => {
                 let (tone, what) = match why {
-                    "unknown_tg" => ("", "UNKNOWN TG"),
-                    "ignored" => ("", "IGNORED TG"),
-                    "no_source" => (YEL, "NO SOURCE COVERING FREQ"),
-                    "no_recorder" => (YEL, "NO RECORDER AVAILABLE"),
-                    "encrypted" => (RED, "ENCRYPTED"),
+                    Some(NotRecorded::UnknownTg) => ("", "UNKNOWN TG"),
+                    Some(NotRecorded::Ignored) => ("", "IGNORED TG"),
+                    Some(NotRecorded::NoSource) => (YEL, "NO SOURCE COVERING FREQ"),
+                    Some(NotRecorded::NoRecorder) => (YEL, "NO RECORDER AVAILABLE"),
+                    Some(NotRecorded::Encrypted) => (RED, "ENCRYPTED"),
                     _ => ("", ""),
                 };
                 if what.is_empty() {
@@ -271,13 +273,13 @@ pub fn line(r: &Record, f: &Format, color: bool) -> String {
             }
         }
         Body::NotRecording(why) => {
-            let (tone, what) = match *why {
-                "unknown_tg" => (YEL, "TG not in Talkgroup File"),
-                "ignored" => (YEL, "TG marked Ignore"),
-                "encrypted" => (RED, "ENCRYPTED"),
-                "no_source" => (CYN, "no source covering Freq"),
-                "no_recorder" => (YEL, "no recorder available"),
-                other => (YEL, other),
+            let (tone, what) = match why {
+                NotRecorded::UnknownTg => (YEL, "TG not in Talkgroup File"),
+                NotRecorded::Ignored => (YEL, "TG marked Ignore"),
+                NotRecorded::Encrypted => (RED, "ENCRYPTED"),
+                NotRecorded::NoSource => (CYN, "no source covering Freq"),
+                NotRecorded::NoRecorder => (YEL, "no recorder available"),
+                NotRecorded::NoFrequency => (YEL, "no channel table for its band"),
             };
             s.push_str(&format!("{}Not Recording: {what}{rst}", c(tone)));
         }
@@ -289,8 +291,8 @@ pub fn line(r: &Record, f: &Format, color: bool) -> String {
             if let Some(p) = clean_pct {
                 s.push_str(&format!("\t Clean voice: {p:.0}%"));
             }
-            if !ended.is_empty() {
-                s.push_str(&format!("\t Ended: {ended}"));
+            if let Some(e) = ended {
+                s.push_str(&format!("\t Ended: {}", e.key()));
             }
         }
         Body::Dropped(why) => s.push_str(&format!("{}Call not saved{rst} - {}", c(CYN), why.says())),
@@ -347,12 +349,12 @@ mod tests {
         let f = Format { frequency: FrequencyFormat::Exp, talkgroup: TalkgroupFormat::IdTag, status_as_string: true };
         assert_eq!(line(&r, &f, false), "[dcfd]\t12C\tTG:       3747 (              DCFD Disp)\tFreq: 8.579875e+08\tStarting P25 Recorder");
         let f = Format { frequency: FrequencyFormat::Hz, talkgroup: TalkgroupFormat::TagId, status_as_string: false };
-        let st = Record { body: Body::State { elapsed_s: 4.0, state: CallState::Monitoring("unknown_tg") }, ..r.clone() };
+        let st = Record { body: Body::State { elapsed_s: 4.0, state: CallState::Monitoring(Some(NotRecorded::UnknownTg)) }, ..r.clone() };
         assert_eq!(line(&st, &f, false), "[dcfd]\t12C\tTG:               DCFD Disp (      3747)\tFreq: 857987500 Hz\tElapsed:    4 State: 0");
         let f = Format::default();
         assert_eq!(line(&st, &f, false).rsplit('\t').next(), Some("Elapsed:    4 State: Monitoring: UNKNOWN TG"));
         let done =
-            Record { body: Body::Concluded { length_s: 8.46, signal_db: Some(-22.4), noise_db: Some(-51.9), snr_db: Some(29.5), clean_pct: Some(100.0), ended: "terminator".into() }, ..r.clone() };
+            Record { body: Body::Concluded { length_s: 8.46, signal_db: Some(-22.4), noise_db: Some(-51.9), snr_db: Some(29.5), clean_pct: Some(100.0), ended: Some(CallEnd::Terminator) }, ..r.clone() };
         assert!(
             line(&done, &f, false).ends_with("Concluding Recorded Call - Call Length: 8.5s\t Signal: -22dBFS\t Noise: -52dBFS\t SNR: 30dB\t Clean voice: 100%\t Ended: terminator")
         );

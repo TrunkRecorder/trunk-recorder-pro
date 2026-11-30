@@ -253,6 +253,19 @@
       ],
       "additionalProperties": false
     },
+    "CallEndWhy": {
+      "type": "string",
+      "enum": [
+        "terminator",
+        "squelch",
+        "nextTransmission",
+        "timeout",
+        "tooLong",
+        "reassigned",
+        "stopped"
+      ],
+      "description": "How a call ended (`end_reason`): the recorder's `CallEnd`."
+    },
     "CallEntry": {
       "type": "object",
       "properties": {
@@ -296,16 +309,7 @@
           "description": "The same on every copy of one transmission saved from a system's sites: `<shortName>-<talkgroup>-<radio>-<start ms>`."
         },
         "end_reason": {
-          "type": "string",
-          "enum": [
-            "terminator",
-            "squelch",
-            "next_transmission",
-            "timeout",
-            "too_long",
-            "reassigned",
-            "stopped"
-          ],
+          "$ref": "#/definitions/CallEndWhy",
           "description": "Why it ended (absent: not said)."
         },
         "short_name": {
@@ -958,17 +962,13 @@
           ]
         },
         "reason": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "ignored",
-            "unknown_tg",
-            "encrypted",
-            "no_source",
-            "no_recorder",
-            null
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NotRecordedWhy"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "encrypted": {
@@ -2360,7 +2360,8 @@
           "enum": [
             "notSaved",
             "notRecorded"
-          ]
+          ],
+          "description": "Where it was lost: the recorder's `CallLoss`, a `notSaved` call with a  {@link  NotSavedWhy } , a `notRecorded` one with a  {@link  NotRecordedWhy } ."
         },
         "why": {
           "anyOf": [
@@ -2368,12 +2369,7 @@
               "$ref": "#/definitions/NotSavedWhy"
             },
             {
-              "type": "string",
-              "const": "noSource"
-            },
-            {
-              "type": "string",
-              "const": "noRecorder"
+              "$ref": "#/definitions/NotRecordedWhy"
             }
           ]
         },
@@ -3199,7 +3195,8 @@
               "enum": [
                 "notSaved",
                 "notRecorded"
-              ]
+              ],
+              "description": "Where it was lost: the recorder's `CallLoss`, a `notSaved` call with a  {@link  NotSavedWhy } , a `notRecorded` one with a  {@link  NotRecordedWhy } ."
             },
             "why": {
               "anyOf": [
@@ -3207,12 +3204,7 @@
                   "$ref": "#/definitions/NotSavedWhy"
                 },
                 {
-                  "type": "string",
-                  "const": "noSource"
-                },
-                {
-                  "type": "string",
-                  "const": "noRecorder"
+                  "$ref": "#/definitions/NotRecordedWhy"
                 }
               ]
             },
@@ -6315,6 +6307,18 @@
       "additionalProperties": false,
       "description": "A radio on the network a source names (an RTL-SDR's `rtl_tcp` server, a SpyServer): what it said when it was last opened, or when asked (a search, or its address entered); `error` when it couldn't be; neither: not asked yet."
     },
+    "NotRecordedWhy": {
+      "type": "string",
+      "enum": [
+        "ignored",
+        "unknownTg",
+        "encrypted",
+        "noSource",
+        "noRecorder",
+        "noFrequency"
+      ],
+      "description": "Why a call wasn't recorded (`calls/why/<key>`, a call's `reason`): the recorder's `NotRecorded`, labels from `callFates()`."
+    },
     "NotSavedWhy": {
       "type": "string",
       "enum": [
@@ -6325,7 +6329,7 @@
         "noData",
         "noise"
       ],
-      "description": "Why a recorded call wasn't kept (`notSaved/why/<key>`)."
+      "description": "Why a recorded call wasn't kept (`notSaved/why/<key>`): the recorder's `NotSaved`."
     },
     "NxdnSiteStatus": {
       "type": "object",

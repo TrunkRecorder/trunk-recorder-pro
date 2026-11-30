@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Why a call wasn't recorded, wasn't kept, or ended is one spelling everywhere (SDK, breaking).** A call's
+  `reason` (`CallInfo.reason`), its record's `end_reason`, a lost call's `why` and the series keys had two
+  spellings (`unknown_tg` and `unknownTg`, `next_transmission` and `nextTransmission`). Each is now one typed
+  enum in the SDK (`NotRecorded`, `NotSaved`, `CallEnd`, `CallLoss`) with one camelCase spelling: a call's
+  `reason` is `unknownTg`, `noSource`, `noRecorder`; its `end_reason` `nextTransmission`, `tooLong`. The call
+  store's detail keeps the new spelling, so the detail of a call stored before reads as none.
 - **Setup's "Couldn't save" no longer goes by the wording of an error.** The browser took any error that began
   "Couldn't save" or "Couldn't delete" for a failed save, so a plugin folder that couldn't be deleted looked like
   an unsaved config. An error now says itself whether it is of a save (`save` on `error`). A license or call

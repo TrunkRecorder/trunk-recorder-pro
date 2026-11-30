@@ -80,11 +80,11 @@ export function reasonText(c: CallView): string {
   switch (c.reason) {
     case "encrypted":
       return "encrypted";
-    case "no_source":
+    case "noSource":
       return "out of range";
-    case "no_recorder":
+    case "noRecorder":
       return "no free recorder";
-    case "unknown_tg":
+    case "unknownTg":
       return "not in file";
     case "ignored":
       return "ignored";

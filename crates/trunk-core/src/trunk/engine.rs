@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use num_complex::Complex32;
 
-use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, Policy, Reason, RecorderHost};
+use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, NotRecorded, Policy, RecorderHost};
 use super::conventional::{ConvChannel, ConvConfig, ConvMode, ConvOut, Conventional};
 use super::message::{AdjacentSite, Message, MessageType, Neighbours};
 use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
@@ -1253,10 +1253,10 @@ impl SysHost<'_> {
     }
 
     /// Record `call`: a recorder of the pool, its voice channel opened.
-    fn take_recorder(&mut self, call: &Call) -> Result<(), Reason> {
+    fn take_recorder(&mut self, call: &Call) -> Result<(), NotRecorded> {
         let r = &mut *self.radio;
         let Some(src) = r.source_for(call.system as usize, call.freq_hz as f64) else {
-            return Err(Reason::NoSource);
+            return Err(NotRecorded::NoSource);
         };
         let recorder_num = r.free_nums.pop().unwrap_or_else(|| {
             r.next_num += 1;
@@ -1278,14 +1278,14 @@ impl SysHost<'_> {
 }
 
 impl RecorderHost for SysHost<'_> {
-    fn record(&mut self, call: &Call) -> Result<(), Reason> {
+    fn record(&mut self, call: &Call) -> Result<(), NotRecorded> {
         if self.radio.recordings.len() >= self.radio.max_recorders {
-            return Err(Reason::NoRecorder);
+            return Err(NotRecorded::NoRecorder);
         }
         self.take_recorder(call)
     }
 
-    fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), Reason> {
+    fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), NotRecorded> {
         self.take_recorder(new)
     }
 
@@ -3183,7 +3183,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::calls::Voice;
+    use super::super::calls::{CallEnd, Voice};
 
     /// An engine with one stream (a source of audio) and conventional `rows` on it, of system `sys`.
     fn on_a_stream(sys: SystemConfig, rows: Vec<ConvChannel>) -> Engine {
@@ -3899,7 +3899,7 @@ mod tests {
         let ev = e.drain_events();
         let saved = concluded(&ev);
         assert_eq!(saved.len(), 1, "saved at its terminator, the control channel still mentioning it");
-        assert_eq!((saved[0].record.end_reason.as_str(), saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>()), ("terminator", vec![7]));
+        assert_eq!((saved[0].record.end_reason, saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>()), (Some(CallEnd::Terminator), vec![7]));
         assert!(ev.iter().any(|x| matches!(x, Event::CallEnd(c) if c.talkgroup == 101)), "the call is over");
         assert!(!ev.iter().any(|x| matches!(x, Event::CallStart(_) | Event::CopyStart(_))), "the channel kept is no call yet");
         assert_eq!(e.trunks[0].calls.calls.len(), 1, "its channel kept");
@@ -3917,7 +3917,7 @@ mod tests {
         let ev = e.drain_events();
         let saved = concluded(&ev);
         assert_eq!(saved.len(), 1);
-        assert_eq!((saved[0].record.end_reason.as_str(), saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>(), saved[0].audio.len()), ("timeout", vec![9], mbe::FRAME_SAMPLES * 15), "all its audio");
+        assert_eq!((saved[0].record.end_reason, saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>(), saved[0].audio.len()), (Some(CallEnd::Timeout), vec![9], mbe::FRAME_SAMPLES * 15), "all its audio");
 
         // A terminator, then nothing: the channel kept goes without a word.
         say(&mut e, 0, MessageType::Grant, 20.0, ch, 11);
@@ -3944,7 +3944,7 @@ mod tests {
         assert!(concluded(&e.drain_events()).is_empty());
         tick(&mut e, 0, 10.0);
         e.emit_call_events();
-        assert_eq!(concluded(&e.drain_events()).iter().map(|k| k.record.end_reason.as_str()).collect::<Vec<_>>(), ["timeout"]);
+        assert_eq!(concluded(&e.drain_events()).iter().map(|k| k.record.end_reason).collect::<Vec<_>>(), [Some(CallEnd::Timeout)]);
     }
 
     fn three_sites(conversation: bool) -> Core {

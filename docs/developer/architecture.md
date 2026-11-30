@@ -841,18 +841,18 @@ In order, the first that applies wins:
 1. The talkgroup row has `Ignore` (or priority < 0, read as Ignore) → not recorded, reason
    `ignored`.
 2. The talkgroup is not in a non-empty talkgroup file (nor a patch member) and `recordUnknown`
-   is off → `unknown_tg`.
+   is off → `unknownTg`.
 3. Encrypted and `recordEncrypted` is off, unless the system has keys (`Policy::can_decrypt`)
    and its voice can be decrypted (`Voice::decryptable`: P25 Phase 1 or 2) → `encrypted`; the
    engine may **follow** it (`RecorderHost::follow`: open a channel without a recording, to
    collect units and aliases) while recordings plus followed calls are under `maxRecorders`,
    never on analog.
 4. Otherwise `RecorderHost::record(call)` (`SysHost::record`):
-   1. `recordings.len() ≥ maxRecorders` → `no_recorder`.
-   2. `Radio::source_for(freq)` finds no source covering it → `no_source`.
+   1. `recordings.len() ≥ maxRecorders` → `noRecorder`.
+   2. `Radio::source_for(freq)` finds no source covering it → `noSource`.
    3. Take a recorder number, insert a `Recording`, `open_channel`.
 
-There is no priority and no preemption: a call refused for `no_recorder` stays monitored until it
+There is no priority and no preemption: a call refused for `noRecorder` stays monitored until it
 times out and is not retried. The talkgroup CSV `Priority` column only matters when negative
 (ignore). `Message.priority` is copied to the call JSON and used nowhere else.
 
@@ -1304,7 +1304,7 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 | `unit_to_unit` | bool | |
 | `recording` | bool | has a recorder |
 | `followed` | bool | has a channel without a recorder (encrypted, followed for its link control) |
-| `reason` | `Option<Reason>` | why not recorded: `ignored`, `unknown_tg`, `encrypted`, `no_source`, `no_recorder` |
+| `reason` | `Option<NotRecorded>` | why not recorded: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder` |
 | `encrypted`, `emergency` | bool | latched |
 | `cipher` | `Option<CipherId>` | the ALGID / key ID its voice named |
 | `decrypted` | bool | some of its voice was decrypted |

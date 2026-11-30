@@ -31,6 +31,7 @@
 //! ```
 
 // (The recorder matches talkgroups as plugins do: its plugin delays.)
+pub mod fate;
 pub mod filter;
 pub mod health;
 pub mod http;
@@ -46,6 +47,7 @@ pub mod schema;
 mod sdk;
 #[cfg(feature = "sdk")]
 pub mod testing;
+pub use fate::{fates, CallEnd, CallLoss, FateInfo, Fates, NotRecorded, NotSaved};
 pub use filter::{TalkgroupFilter, Talkgroups};
 #[cfg(feature = "sdk")]
 pub use queue::{Attempt, CallQueue, QueueOptions};
