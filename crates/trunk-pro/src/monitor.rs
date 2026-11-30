@@ -193,6 +193,7 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
                 ctx.event(e);
             }
         }
+        ctx.problems.lock().unwrap().host = problems.problems().to_vec();
         let msg = message(t, &agg, p, problems.problems());
         *ctx.host_last.lock().unwrap() = Some(msg.clone());
         publish(&ctx.hub, msg);

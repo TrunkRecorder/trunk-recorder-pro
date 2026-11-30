@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **`GET /api/v1/problems`: what's wrong now, the dashboard's list.** An interface, the Trunk Monitor app or a status
+  board can read the recorder's judgement (`{ problems }`: the recording's, then the computer's, the store's and the
+  plugins'; listen access isn't told the plugins') instead of drawing its own lines through the series. New route; nothing
+  else changes.
 - **The call store's and the M4A encoder's problems are on the list, not only in the log.** A call store that couldn't
   be opened was said in the log and as an `error` message to each connection; its writer stopping, a batch of writes,
   the daily backup or retention failing, and calls to be kept as M4A with no encoder (or encoding off) were only log

@@ -498,6 +498,7 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         topics: Mutex::new(Default::default()),
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
+        problems: Default::default(),
         reach_last: Mutex::new(None),
         spool: Mutex::new(None),
         folders: Default::default(),

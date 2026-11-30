@@ -65,9 +65,15 @@ pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
         without(p, &["spotlight"]);
     }
     if let Some(ps) = b.get_mut("problems").and_then(Value::as_array_mut) {
-        ps.retain(|p| p["about"]["of"] != "plugin");
+        listen_problems(ps);
     }
     b
+}
+
+/// Problems (as JSON) as a listen-only page or caller is told them: without the plugins' (whose
+/// messages, like the plugins list, are control access's).
+pub fn listen_problems(ps: &mut Vec<serde_json::Value>) {
+    ps.retain(|p| p["about"]["of"] != "plugin");
 }
 
 /// A stream's address can hold its login: withheld (its label, which the pages show, has none).

@@ -1095,6 +1095,7 @@ over their own channel instead: `calls.query`, in the plugin SDK.)
 | `GET /api/v1/calls` | `{ entries, next?, error? }`, the page `callsResult` has: `CallEntry`s, newest first. With the call store off it answers 200 with the recent calls and an `error`, "the call store is off: only the recent calls". Parameters, all optional: `system` (short name; its sites' old names too), `talkgroup`, `unit` (a radio), `from` (start time, Unix ms, inclusive), `to` (exclusive), `cursor` (pass the last answer's `next` for the next page), `limit` (1 to 500, default 100). A parameter given empty counts as not given; a bad number answers 400 `{"error": "<name> must be a number"}`. |
 | `GET /api/v1/calls/<path>` | One `CallEntry`: `{ path, record, audio, json, products? }`, for the `path` its entry has (slashes stay slashes); 404 `{"error": "no such call"}` when there is none. With the call store off it answers a recent call if it has it, else 404. |
 | `GET /api/v1/storage` | `{ backend, path, schemaVersion, calls, oldestMs, newestMs, retentionDays, commitSeconds }`: which backend (`sqlite`, `postgres`) and, to a caller with control access (`path` is left out for the rest), where the store is (a PostgreSQL database without its password), how many calls it holds and the start times of the oldest and newest committed (`null` when empty), and the settings `storage.retentionDays` and `storage.commitSeconds`. |
+| `GET /api/v1/problems` | `{ problems }`: what's wrong now, the list the dashboard shows ([Problems](#problems)): the recording's sources, sites and systems (none while it isn't recording), then the computer's, the call store's and the plugins'. A caller with listen access isn't told the plugins'. For a status board or an alert that goes by the recorder's judgement, not lines of its own. |
 | `GET /api/v1/export/{table}` | A table as a CSV file (Setup → Data's Export), control access only: `calls`, `transmissions`, `talkgroups`, `unit-names`, `talker-aliases`, `radios`, `heard-talkgroups` or `dashboard-history`; `?system=<id>` (the config's system `id`) for one system's. Times are local; it's named `<system or all>-<table>-<date>-<time>.csv`. `dataSummary` says what each system has, `deleteData` deletes it. |
 
 The routes are described in
@@ -1239,8 +1240,9 @@ series. Each problem is `{ about, level, what, since }`: `about` names what it
 is about by id (`{ "of": "source", "id": 1 }`, a source's `id`; `{ "of": "site", "id": 2 }`
 and `{ "of": "system", "id": 3 }`, the config's ids), `level` is `info` (a
 suggestion), `warning` or `error`, `what` is its `kind` with its figures, and
-`since` when it began (Unix s). While recording, each `stats` carries the
-session's:
+`since` when it began (Unix s). `GET /api/v1/problems` answers the whole list
+([The call store over HTTP](#the-call-store-over-http)). While recording, each
+`stats` carries the session's:
 
 | `about` | `kind` and figures | When |
 |---|---|---|

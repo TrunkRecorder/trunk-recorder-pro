@@ -160,6 +160,8 @@ pub struct Ctx {
     pub engine: Mutex<Option<mpsc::Sender<EngineCmd>>>,
     /// The latest `host` message (the computer and plugins), for browsers that connect.
     pub host_last: Mutex<Option<ToClient>>,
+    /// The problems as last judged, the dashboard's and `GET /api/v1/problems`'s.
+    pub problems: Mutex<Judged>,
     /// The latest `reach` message (control access only), for browsers that connect.
     pub reach_last: Mutex<Option<ToClient>>,
     /// The RAM spool (`recording.ramSpool`), as last opened.
@@ -190,6 +192,22 @@ pub struct Ctx {
 
 /// Something for the running session to do: the one way into the engine
 /// thread, which waits on it ([`Ctx::engine`]).
+/// The problems as last judged ([`trunk_app::problems`]): the recording's, as its last `stats` had
+/// them (none while it isn't recording), and the computer's, the store's and the plugins', as the
+/// last `host` had them.
+#[derive(Default)]
+pub struct Judged {
+    pub session: Vec<trunk_app::problems::Problem>,
+    pub host: Vec<trunk_app::problems::Problem>,
+}
+
+impl Judged {
+    /// Every one: the recording's, then the computer's.
+    pub fn all(&self) -> Vec<trunk_app::problems::Problem> {
+        self.session.iter().chain(&self.host).cloned().collect()
+    }
+}
+
 pub enum EngineCmd {
     /// A source's error or end, by way of its decoding thread.
     Source(SourceMsg),
@@ -302,9 +320,10 @@ impl Ctx {
     }
 
     pub fn set_phase(&self, phase: Phase, error: Option<String>, ended: bool) {
-        // A gain being tuned stops with the recording (the radio is closed: nothing to put back).
+        // A gain being tuned stops with the recording (the radio is closed: nothing to put back), and its problems go.
         if phase != Phase::Running {
             self.tune.recording_ended();
+            self.problems.lock().unwrap().session.clear();
         }
         if phase == Phase::Idle {
             *self.run.lock().unwrap() = None;
@@ -1531,8 +1550,9 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 if matches!(m, ToClient::Heard { .. }) {
                     *ctx.heard_last.lock().unwrap() = Some(m.clone());
                 }
-                if let ToClient::Stats { t, values, .. } = &m {
+                if let ToClient::Stats { t, values, problems } = &m {
                     ctx.tune.stats(*t, values);
+                    ctx.problems.lock().unwrap().session = problems.clone();
                 }
                 publish(&ctx.hub, m)
             }
