@@ -5,7 +5,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- **A topic is one type, `Topic` (SDK, breaking for Rust plugins; the names on the wire don't change).** The topic
+- **SDK 0.19.0: what a plugin changes.** The entries below marked SDK 0.19.0 change what goes between the recorder
+  and a plugin, so a plugin built on 0.18 or older needs this recorder's SDK, and one built on 0.19 needs this
+  recorder. In a Rust plugin: `Manifest.subscribe` holds `Topic`s (`Topic::CallConcluded`, `Topic::Tap(tap)`,
+  `Topic::Product(kind)`) where it held the `topic::` string constants; a `unit` event is matched on `what:
+  UnitWhat`; `Level::Warn` is `Level::Warning`; `SystemInfo.kind` and a site's `protocol` are `SystemKind`, a tap
+  chunk's `voice_mode` is `Option<VoiceMode>`; `CallInfo.reason` is `NotRecorded` and `CallRecord.end_reason` is
+  `Option<CallEnd>`; a call a service turned away is answered `Outcome::Declined`; and a plugin that wants the WAV
+  lists `wav` in its manifest's `audio_formats`. A plugin in another language follows the same spellings in JSON.
+- **A topic is one type, `Topic` (SDK 0.19.0, breaking for Rust plugins; the names on the wire don't change).** The topic
   names were string constants in the SDK, hand-matched into the recorder's own flags, and typed again as strings for
   the interface's subscriptions (`unit` was defined twice). `Topic` (`Topic::CallConcluded`, `Topic::Tap(tap)`,
   `Topic::Product(kind)`) is what a manifest's `subscribe` holds (still the names in JSON; one that isn't ours is kept
@@ -25,14 +33,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   `upload-script` by its name, because its manifest asked for M4A alone. It goes by the manifest now (`audio_formats`
   with `wav`, as for any plugin), so upload-script's own manifest has to say `["m4a", "wav"]` (its next release
   does); until then it gets the WAV only when the user keeps WAVs.
-- **A system's kind, a log level and a voice mode are one closed type each (SDK, breaking).** `SystemInfo.kind` and
+- **A system's kind, a log level and a voice mode are one closed type each (SDK 0.19.0, breaking).** `SystemInfo.kind` and
   `status`' `protocol` are the SDK's `SystemKind` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `conventional`),
   a `log` line's `level` and a plugin's `log` message's are one `Level` (`trace`, `debug`, `info`, `warning`, `error`,
   `fatal`; `warn` is still read, and a plugin's `warn` is now sent as `warning`), the recorder's own log levels are
   that type, and a tap chunk's `voice_mode` is `VoiceMode` (left out until known, as before). `status`' `protocol` is
   always present. In the recorder a system's licenses, kind and levels have one conversion each, and a call's
   `voice_mode` and a tap's come from the same names.
-- **What a radio does is one event, `UnitEvent` with `what: UnitWhat` (SDK, breaking).** The `unit` topic's event had
+- **What a radio does is one event, `UnitEvent` with `what: UnitWhat` (SDK 0.19.0, breaking).** The `unit` topic's event had
   a free-text `kind`, a position was only a log line, an alias reached the browser and not plugins, a SmartNet
   emergency reached plugins and not the radio registry, and three filters decided which control messages count. One
   rule (`Message::unit_what`) makes the event once, and the `unit` topic (plugins and interfaces), the registry and
@@ -52,13 +60,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   plugin off for every site that heard it; it follows its system like a call start, update and end, its audio,
   voice and taps, and `sitesOff` is for a site's unit events, status, totals and log lines. A message of a system
   the run doesn't have goes to no plugin.
-- **Every message to a plugin names its system and site by id (SDK, breaking).** The plugin host found a system by its
+- **Every message to a plugin names its system and site by id (SDK 0.19.0, breaking).** The plugin host found a system by its
   number or its name for some messages, and a log line named its system only in words. `log` lines now carry
   `system_id`, `site_id` and the call's `talkgroup` (`system` stays, to show), `tone_pattern` has `site_id`, a
   `totals` channel has `system_id`, and `audio` says `decrypted` as `voice` does. The host reads every scope off the
   ids; the `system` number is for display only, and a log line of a system the run doesn't have is still sent to no
   plugin.
-- **A plugin's card counts calls the service turned away apart from calls skipped (SDK, breaking).** A service that
+- **A plugin's card counts calls the service turned away apart from calls skipped (SDK 0.19.0, breaking).** A service that
   answered and declined a call as it means to (it has it already, from another recorder) was reported `skipped`,
   the same as a call not for the plugin. `call.result` now has an `outcome` of `declined` (`Attempt::Declined`),
   counted as **Declined** on the plugin's card, in `plg/<id>/declined`, in the minute bars and in **Why declined**;
@@ -83,7 +91,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   was listed, announced as concluded and sent to plugins as saved. It is now lost (`writeFailed`, its JSON
   removed), and the concluded message, the history entry, `call.end`, the audio count and the plugins' copy
   wait for the audio to be on disk (so they follow an .m4a's encoding, a moment later than before).
-- **Why a call wasn't recorded, wasn't kept, or ended is one spelling everywhere (SDK, breaking).** A call's
+- **Why a call wasn't recorded, wasn't kept, or ended is one spelling everywhere (SDK 0.19.0, breaking).** A call's
   `reason` (`CallInfo.reason`), its record's `end_reason`, a lost call's `why` and the series keys had two
   spellings (`unknown_tg` and `unknownTg`, `next_transmission` and `nextTransmission`). Each is now one typed
   enum in the SDK (`NotRecorded`, `NotSaved`, `CallEnd`, `CallLoss`) with one camelCase spelling: a call's

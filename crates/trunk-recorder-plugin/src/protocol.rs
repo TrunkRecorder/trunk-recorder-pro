@@ -1353,7 +1353,7 @@ pub struct ChannelScope {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SourceScope {
-    /// Its series' key (`src/<label>`): `<key>/{samples,dropped,clipPct,ppm,tune}`.
+    /// Its series' key (`src/…`, as `status.sources[].key`): `<key>/{samples,dropped,clipPct,ppm,tune}`.
     pub key: String,
     pub index: usize,
     /// Its label, as Setup shows it.
