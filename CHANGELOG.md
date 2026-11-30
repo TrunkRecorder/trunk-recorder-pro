@@ -27,7 +27,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   whether its ppm is whole and what SoapySDR calls it were each kept in the recorder (`kind_name`, `radio_id`'s numbers,
   `rates::of_kind`, `steady_max`, the label's prefixes, a list of names to read a `type` in any case) and again in the
   page (`SOURCE_KINDS`, the rate lists asked of the recorder, 2.4 MSPS and the two ports retyped in Setup). The recorder's
-  table (`SourceInfo`) is now the one, and `web/src/sourceKinds.gen.ts` is written from it as the system kinds' is; the
+  table (`SourceInfo`) is now the one (the list of drivers SoapySDR has its own source for among them), and `web/src/sourceKinds.gen.ts` is written from it as the system kinds' is; the
   page keeps only its own copy (a new source, hints, how to install a library). A `type` of `"STREAM"` now reads in any
   case as the others do (it was missing from the list). Nothing else a user sees changes.
 - **A source is its id, not its label.** A source's label ("RTL-SDR SN 200", what it opens) changed with its serial, an
