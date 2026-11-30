@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Undo a change that needs a restart.** While recording, the "Change requires restart" banner has **Undo
+  changes** beside **Restart** (#300, from robertlynch3's #301). It puts back what a recording reads only at Start
+  (sources, systems, conventional channels, recording settings) as this one started with them, so no restart is
+  needed. Changes that apply while recording stay: plugin settings, sharing, a source's name, the rest of the config.
+  The recorder does it (`undoRestart`), so it works from any browser, after a reload, and in the browser version.
 - **A weak DCS code still reads.** A DCS word is Golay-coded; the detector read it through one wrong bit, now two,
   so a fading carrier's code is still found (in a noise test, 78 of 112 codes read where 15 did before). Golay
   corrects three, but then a steady 192.8 Hz CTCSS tone reads as a DCS code too. (PR #288 by devicenull.)

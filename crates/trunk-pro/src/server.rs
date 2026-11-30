@@ -1866,6 +1866,13 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             }
             failed(r)
         }
+        Command::UndoRestart => {
+            // (The run's config taken first: `run` is never held while another lock is.)
+            let Some(run) = ctx.run.lock().unwrap().clone() else { return Some(ToClient::error("Not recording: nothing waits for a restart.")) };
+            let ctx2 = ctx.clone();
+            let saved = tokio::task::spawn_blocking(move || edit_config(&ctx2, |c| *c = c.undo_restart(&run))).await.unwrap_or_else(|e| Err(e.to_string()));
+            saved.err().map(ToClient::error)
+        }
         Command::Start => {
             let ctx2 = ctx.clone();
             tokio::task::spawn_blocking(move || ctx2.begin_recording()).await.ok().and_then(Result::err).map(ToClient::error)
@@ -2205,6 +2212,38 @@ mod tests {
             Some(ToClient::ConfigSaved { version: 2, error: Some(_) }) => {}
             r => panic!("not refused: {:?}", r.map(|m| m.to_value())),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Undo, while recording: what waits for the next Start goes back as the run started with
+    /// it, saved and told like any edit, and no restart is needed; a live edit stays. Not
+    /// recording: nothing to undo.
+    #[tokio::test]
+    async fn undo_restart_puts_back_what_waits_for_the_next_start() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        assert!(matches!(command(&ctx, Command::UndoRestart, &mut listen, &mut subs).await, Some(ToClient::Error { .. })), "not recording");
+        *ctx.run.lock().unwrap() = Some(ctx.config.lock().unwrap().clone());
+        let was = ctx.config.lock().unwrap().recording.min_call_s;
+        super::edit_config(&ctx, |c| {
+            c.recording.min_call_s = was + 3.0;
+            c.conventional[0].plugins.insert("rdio".into(), serde_json::json!({ "key": "k" }));
+        })
+        .unwrap();
+        assert!(ctx.phase.lock().unwrap().restart_needed);
+        let version = ctx.config_version.load(Ordering::SeqCst);
+        assert!(command(&ctx, Command::UndoRestart, &mut listen, &mut subs).await.is_none());
+        let c = ctx.config.lock().unwrap().clone();
+        assert_eq!(c.recording.min_call_s, was, "put back");
+        assert!(c.conventional[0].plugins.contains_key("rdio"), "the plugin's settings stay");
+        assert!(!ctx.phase.lock().unwrap().restart_needed, "no restart needed");
+        assert_eq!(ctx.config_version.load(Ordering::SeqCst), version + 1, "told as an edit");
+        assert_eq!(trunk_app::Config::from_json(&std::fs::read_to_string(&ctx.config_path).unwrap()).unwrap().recording.min_call_s, was, "saved");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3316,6 +3355,7 @@ mod tests {
             (r#"{"type":"setUnitNames","system":"x","unitNames":[]}"#, C),
             (r#"{"type":"setUnitName","system":"x","unit":1,"name":"a"}"#, C),
             (r#"{"type":"setTalkgroup","system":"x","talkgroup":1,"edit":{}}"#, C),
+            (r#"{"type":"undoRestart"}"#, C),
             (r#"{"type":"start"}"#, C),
             (r#"{"type":"stop"}"#, C),
             (r#"{"type":"devices"}"#, C),

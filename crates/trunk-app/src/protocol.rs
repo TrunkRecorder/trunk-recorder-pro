@@ -690,6 +690,10 @@ pub enum Command {
     /// (a row added when there's none). Answered to every interface with
     /// `talkgroupEdited`.
     SetTalkgroup { system: String, talkgroup: u32, edit: TalkgroupEdit },
+    /// While recording: put back what waits for the next Start as the recording
+    /// started with it, keeping the rest ([`crate::config::Config::undo_restart`]).
+    /// Answered with the config, as any edit's.
+    UndoRestart,
     Start,
     Stop,
     Devices,
