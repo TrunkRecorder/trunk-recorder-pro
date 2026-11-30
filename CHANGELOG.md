@@ -9,6 +9,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   records; the settings page and the Pi page now say so. At 2.4 MS/s, 0.3 s used about 17 MiB less than the default
   1 s per radio (measured on a Pi 4 and a PC). Trunked calls then start with less of the air from before their grant;
   conventional calls keep their 0.3 s. See [Recording](docs/configuration/recording.md#recording-keys).
+- **Docs: don't expose the web interface to the internet** (#290). A new page, [Keeping the recorder
+  safe](docs/guides/security.md), says what anyone who reaches the interface can do while signing in is off, and what
+  to do instead: keep it on this computer or your network (`server.bind`, a Docker port published on `127.0.0.1`),
+  and for remote use go through a VPN, an SSH tunnel, or a reverse proxy with authentication and HTTPS. The README,
+  Getting started, Installing and the Docker page point to it.
 - **Dropped samples are counted by kind, beside how decoding keeps up.** A radio losing samples said so in one of
   two ways, neither of which told a slow USB bus from a slow computer: the RF page's **Dropped** counted everything
   together, and samples nobody reported were logged as "lost without its driver saying so — the USB bus or the

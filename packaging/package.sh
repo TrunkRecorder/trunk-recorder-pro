@@ -18,7 +18,7 @@
 #
 # macOS signing (optional; otherwise the app is signed ad hoc):
 #   MACOS_SIGN_IDENTITY   "Developer ID Application: …" (in the keychain)
-#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   notarize and staple the DMG
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   notarize and staple the DMG (CI: release tags only)
 set -euo pipefail
 
 kind=$1 version=$2 bin=$3 out=$4
