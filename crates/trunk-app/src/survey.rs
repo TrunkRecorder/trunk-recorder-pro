@@ -57,7 +57,7 @@ pub struct Request {
 pub struct LookFor {
     pub freqs_hz: Vec<f64>,
     pub sites: Vec<Site>,
-    /// "p25", "smartnet", "edacs", "dmr", "nxdn"; None: not known (every receiver runs).
+    /// A system kind's name ([`crate::config::SystemKind`]); None: not known (every receiver runs).
     pub system_type: Option<String>,
     /// How long each frequency is listened to, s.
     pub listen_s: f64,
@@ -98,7 +98,7 @@ impl LookFor {
         if freqs_hz.is_empty() {
             return None;
         }
-        let system_type = v["type"].as_str().filter(|t| ["p25", "smartnet", "edacs", "dmr", "nxdn"].contains(t)).map(str::to_string);
+        let system_type = v["type"].as_str().and_then(|t| crate::config::SystemKind::ALL.iter().find(|k| k.name() == t)).map(|k| k.name().to_string());
         let listen_s = v["listenS"].as_f64().filter(|&s| s > 0.0).unwrap_or_else(|| default_listen_s(system_type.as_deref())).clamp(0.5, 600.0);
         Some(LookFor { freqs_hz, sites, system_type, listen_s })
     }
@@ -454,6 +454,16 @@ mod tests {
         for f in &voice[..5] {
             assert!(Placing { rate_hz: 2_400_000.0, guard_hz: DEFAULT_GUARD_HZ, fixed_hz: None, band: None }.reaches(c, *f), "{f} outside {c}");
         }
+    }
+
+    /// Every kind of system is one a survey is told it looks for (none forgotten as kinds are added).
+    #[test]
+    fn a_survey_looks_for_each_kind_of_system() {
+        for k in crate::config::SystemKind::ALL {
+            let l = LookFor::from_json(&json!({ "freqsHz": [851_012_500.0], "type": k.name() })).unwrap();
+            assert_eq!(l.system_type.as_deref(), Some(k.name()));
+        }
+        assert_eq!(LookFor::from_json(&json!({ "freqsHz": [851_012_500.0], "type": "conventional" })).unwrap().system_type, None);
     }
 
     #[test]

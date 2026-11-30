@@ -131,12 +131,12 @@ its own. Seven themes, in order of what they cost today:
 
 ### Protocols and config
 
-- [ ] **V** A survey for an LTR system loses its type: the list at
+- [x] **V** A survey for an LTR system loses its type: the list at
   `trunk-app/src/survey.rs:101` has no `"ltr"`, so it runs all five other
-  receivers.
-- [ ] **V** `Site::protocol` ends in `else Protocol::P25`
+  receivers. **Done: survey type parsed through SystemKind::ALL; test over every kind.**
+- [x] **V** `Site::protocol` ends in `else Protocol::P25`
   (`trunk-app/src/config.rs:1337-1349`); a SmartNet config error becomes P25
-  too.
+  too. **Done: exhaustive match on SystemKind; SmartNet with a bad plan stays SmartNet (standard 800 plan), problem() still reports it; test.**
 - [ ] **V** A failed save leaves different states: `SetConfig` swaps and
   applies anyway (`server.rs:1747-1753`), `edit_config` reverts
   (`:1594-1597`).

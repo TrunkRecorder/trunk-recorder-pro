@@ -5,6 +5,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Fixed: a survey for an LTR system keeps its type.** The list of types a survey accepted had no `ltr`, so one
+  looked for an LTR system as if its type were unknown. The list is now the system kinds themselves.
 - **Fixed: a link in the recordings folder can't lead out of it.** Serving a call's file checked the path's parts
   but followed a symbolic link out of the folder; it, an interface's files and its screenshots now go through
   one check that resolves the path first and refuses what ends outside the folder.
