@@ -1377,7 +1377,7 @@ export interface DroppedCall {
   /** Its talkgroup's name ("": none). */
   alphaTag: string;
   freqHz: number;
-  /** The source it was recorded on; absent when none was. */
+  /** The source it was recorded on (its `id`); absent when none was. */
   source?: number;
   /** Unix seconds. */
   startTime: number;

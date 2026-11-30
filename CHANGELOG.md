@@ -36,7 +36,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   source and another there to find the nth of a label. Each source now has an `id` (`SourceId`, as a site has), given
   when the config is read or saved, the same through every edit and move, never given again after the source is removed.
   `receiveOn`, `src/<id>/…` series, source events (`source`), `status.sources[].id`, `tuneGain` and
-  `releaseRadio` / `resumeRadio` name a source by it; the label and title are only what it is shown as. A radio
+  `releaseRadio` / `resumeRadio` and a lost call's `source` (`callDropped`) name a source by it; the label and title are only what it is shown as. A radio
   matched to the run's, a capture's receive-on and the tuner's keep need no label rule. **A running install:** a config
   that names sources by label in `receiveOn` is read as one that names them by id, and says so in the log; the
   statistics history of each source starts afresh (its series are `src/<id>/…` now, not `src/<label>/…`), as does a saved

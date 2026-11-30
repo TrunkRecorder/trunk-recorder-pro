@@ -51,9 +51,9 @@ pub struct DroppedCall {
     /// Its talkgroup's name ("": none).
     pub alpha_tag: String,
     pub freq_hz: u64,
-    /// The source it was recorded on (by its place in the config); none when it wasn't.
+    /// The source it was recorded on (its id); none when it wasn't.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<usize>,
+    pub source: Option<trunk_core::trunk::SourceId>,
     /// Unix seconds.
     pub start_time: f64,
     /// Seconds from its grant until it was lost.
@@ -79,8 +79,9 @@ pub struct DroppedCall {
 
 impl DroppedCall {
     /// A call lost (`lost`), from its record: what it was when it was recorded, or (never
-    /// recorded) the stub the session makes of it. `detail`: the recorder's own words.
-    pub fn of(r: &trunk_recorder_plugin::CallRecord, lost: CallLoss, detail: Option<String>) -> DroppedCall {
+    /// recorded) the stub the session makes of it. `source`: the source it was recorded on (the session
+    /// says: the record has only its place in the run). `detail`: the recorder's own words.
+    pub fn of(r: &trunk_recorder_plugin::CallRecord, source: Option<trunk_core::trunk::SourceId>, lost: CallLoss, detail: Option<String>) -> DroppedCall {
         DroppedCall {
             call_num: r.call_num,
             system: r.short_name.clone(),
@@ -88,7 +89,7 @@ impl DroppedCall {
             talkgroup: r.talkgroup,
             alpha_tag: r.talkgroup_tag.clone(),
             freq_hz: r.freq,
-            source: usize::try_from(r.source_num).ok(),
+            source,
             start_time: r.start_time_ms as f64 / 1000.0,
             length_s: (r.stop_time_ms - r.start_time_ms).max(0) as f64 / 1000.0,
             lost,

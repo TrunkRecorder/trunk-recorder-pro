@@ -611,6 +611,13 @@ impl Device {
     }
 }
 
+/// What a radio said of itself when it was opened, for [`super::remember`]: what it runs at and its gain
+/// elements, either one without the other (a module may list its elements and no rates, or the rates and
+/// no elements: the gain tuner needs the elements, the list of radios the rates); none: it said neither.
+fn caps_of(rates: Option<Rates>, elements: Vec<ReportedStage>) -> Option<Caps> {
+    (rates.is_some() || !elements.is_empty()).then(|| Caps { model: String::new(), rates, gains: Reported { elements, ..Default::default() } })
+}
+
 fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<&Control>) -> Result<(), String> {
     let a = api()?;
     // Modules load here rather than inside make, so a broken one is reported.
@@ -640,9 +647,8 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
     unsafe {
         // What it runs at, for the list of radios and the refusal; its gain elements, for the gain tuner.
         let rates = d.rates();
-        let elements = d.elements();
-        if rates.is_some() || !elements.is_empty() {
-            super::remember(&key(&cfg.args), Caps { model: String::new(), rates: rates.clone(), gains: Reported { elements, ..Default::default() } });
+        if let Some(caps) = caps_of(rates.clone(), d.elements()) {
+            super::remember(&key(&cfg.args), caps);
         }
         check(a, "sample rate", (a.set_sample_rate)(d.dev, RX, 0, cfg.rate_hz))?;
         let actual = (a.get_sample_rate)(d.dev, RX, 0);
@@ -1008,6 +1014,21 @@ mod tests {
         let plan = GainPlan::of_with(&run, None, &trunk_app::gain::Reported { elements: reported.to_vec(), ..Default::default() }).unwrap();
         assert_eq!(radio.set(&run, &plan.apply(&run, &vec![10, 7, 3])), [10.0, 7.0, 9.0], "set by their own names");
         assert_eq!(radio.set(&run, &run), [20.0, 0.0, 0.0], "and back");
+    }
+
+    /// A module that lists its gain elements and no sample rates still has them remembered, for the gain tuner
+    /// (they were kept only when the rates were listed too).
+    #[test]
+    fn gain_elements_are_remembered_without_rates() {
+        let el = |name: &str| ReportedStage { name: name.into(), min: 0.0, max: 30.0, step: 1.0 };
+        let args = "driver=lime,serial=elements-without-rates";
+        let caps = caps_of(None, vec![el("LNA"), el("TIA")]).expect("elements alone are kept");
+        assert_eq!(caps.rates, None);
+        super::super::remember(&key(args), caps);
+        let src = source(serde_json::json!({ "args": args, "agc": false, "gainDb": 20 }));
+        assert_eq!(super::super::reported_gains(&src).elements, vec![el("LNA"), el("TIA")]);
+        assert!(caps_of(Some(Rates::List(vec![2_000_000])), vec![]).is_some_and(|c| c.gains.elements.is_empty()), "rates alone, too");
+        assert!(caps_of(None, vec![]).is_none(), "neither: nothing to remember");
     }
 
     /// trunk-app's copy of libairspy's tables (the gain tuner's steps for an Airspy through SoapySDR) is libairspy-rs's.

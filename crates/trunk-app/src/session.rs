@@ -1874,7 +1874,7 @@ impl Session {
                 }
                 // Followed, and never recorded for want of a radio (calls passed over on purpose aren't lost).
                 if let Some(why) = c.reason.filter(|r| !c.recording && matches!(r, NotRecorded::NoSource | NotRecorded::NoRecorder)) {
-                    out.push(Output::Message(ToClient::CallDropped(DroppedCall::of(&self.unrecorded_record(&c), CallLoss::NotRecorded(why), None))));
+                    out.push(Output::Message(ToClient::CallDropped(DroppedCall::of(&self.unrecorded_record(&c), None, CallLoss::NotRecorded(why), None))));
                 }
             }
             Event::CallUpdate(c) => {
@@ -1901,7 +1901,7 @@ impl Session {
         }
         let r = self.call_record(Level::Info, &call, Body::Dropped(why));
         self.records.push(r);
-        let mut d = DroppedCall::of(&record, CallLoss::NotSaved(why), detail);
+        let mut d = DroppedCall::of(&record, usize::try_from(record.source_num).ok().and_then(|i| self.cfg.sources.get(i)).map(|s| s.id), CallLoss::NotSaved(why), detail);
         (d.voice_frames, d.bad_frames) = (frames.map(|f| f.0), frames.map(|f| f.1));
         out.push(Output::Message(ToClient::CallDropped(d)));
     }
@@ -2623,7 +2623,7 @@ mod tone_tests {
     #[test]
     fn a_lost_call_is_said_once_with_why() {
         let cfg: Config = serde_json::from_value(json!({
-            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "sources": [{ "id": 5, "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
             "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire Dispatch" }] }]
         }))
         .unwrap();
@@ -2639,7 +2639,7 @@ mod tone_tests {
         assert_eq!(dropped.len(), 2, "the encrypted grant isn't lost: {dropped:?}");
         let pick = |v: &Value| (v["callNum"].clone(), v["system"].clone(), v["stage"].clone(), v["why"].clone(), v["lengthS"].clone());
         assert_eq!(pick(&dropped[0]), (json!(7), json!("wood"), json!("notSaved"), json!("silent"), json!(15.0)));
-        assert_eq!((&dropped[0]["source"], &dropped[0]["voiceFrames"], dropped[0].get("site")), (&json!(0), &json!(0), None), "what it had; a conventional call has no site");
+        assert_eq!((&dropped[0]["source"], &dropped[0]["voiceFrames"], dropped[0].get("site")), (&json!(5), &json!(0), None), "what it had (its source by id, not its place); a conventional call has no site");
         assert_eq!(pick(&dropped[1]), (json!(8), json!("wood"), json!("notRecorded"), json!("noRecorder"), json!(15.0)));
         assert_eq!((dropped[1].get("source"), dropped[1].get("voiceFrames")), (None, None), "never recorded");
     }

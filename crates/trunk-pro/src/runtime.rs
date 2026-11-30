@@ -2401,7 +2401,7 @@ mod product_tests {
         ctx.folders.recordings.set_path(&dir);
         ctx.products.take(&ctx, "pager", Product::live(4, 0.0, page("x")));
         assert!(ctx.products.wait(4, Duration::ZERO));
-        call_dropped(&ctx, DroppedCall::of(&call(4, RULES, false).record, trunk_core::trunk::CallLoss::NotSaved(NotSaved::WriteFailed), None));
+        call_dropped(&ctx, DroppedCall::of(&call(4, RULES, false).record, None, trunk_core::trunk::CallLoss::NotSaved(NotSaved::WriteFailed), None));
         assert!(!ctx.products.wait(4, Duration::ZERO));
     }
 
