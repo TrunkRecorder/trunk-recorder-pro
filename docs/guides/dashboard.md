@@ -50,7 +50,7 @@ restarts):
 | **Audio today** | Size of today's audio, and how much an hour right now |
 | **Recorders** | Calls being recorded now, of **Recorders** in Setup, and how many channels are open. Amber when they're all busy. |
 | **Missed, 24 h** | Calls not recorded because no recorder was free or no source covered the frequency. Click to see the Radio system page. |
-| **Decoding load** | How much of one CPU core decoding takes. Over 100% means it's using more than one core, which is fine on a multi-core computer. |
+| **Decoding load** | The share of the last few seconds the busiest decoding thread was busy (each radio decodes on a thread of its own: the RF page's **Decoding** shows each). Near 100%, that radio's decoding can't keep up. |
 
 While stopped, the top row says **Not recording** (with **Start** and **Setup** buttons), and each
 system card shows **Last 24 h** instead of live numbers.

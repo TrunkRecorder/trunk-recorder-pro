@@ -5968,6 +5968,27 @@
       "additionalProperties": false,
       "description": "The log (desktop app), with Trunk Recorder's options (crates/trunk-app/src/config.rs LogSettings)."
     },
+    "Lost": {
+      "type": "object",
+      "properties": {
+        "driver": {
+          "type": "number"
+        },
+        "queue": {
+          "type": "number"
+        },
+        "unreported": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "driver",
+        "queue",
+        "unreported"
+      ],
+      "additionalProperties": false,
+      "description": "A source's samples lost, by where: reported by its driver, dropped for want of room in the queue to its decoder, and reported by nobody (found as its sample clock fell behind the computer's)."
+    },
     "MonitorSettings": {
       "type": "object",
       "properties": {
@@ -10246,15 +10267,11 @@
         },
         "dropped": {
           "type": "number",
-          "description": "Samples lost this run: reported by its driver, dropped for want of room in the queue to its decoder (`droppedQueue`), or reported by nobody and found against the clock (`droppedUnreported`)."
+          "description": "Samples lost this run, in all (`lost`: by where)."
         },
-        "droppedQueue": {
-          "type": "number",
-          "description": "Of `dropped`, the samples the queue to its decoder had no room for: its decoding fell behind."
-        },
-        "droppedUnreported": {
-          "type": "number",
-          "description": "Of `dropped`, the samples nobody reported, found as its sample clock fell behind the computer's. Often the USB bus or the computer too busy to collect them; a driver that undercounts its losses looks the same."
+        "lost": {
+          "$ref": "#/definitions/Lost",
+          "description": "Its samples lost this run, by where (`lossKinds`, in rules.ts, says what each is and most likely points at)."
         },
         "decodingPct": {
           "type": [
@@ -10268,7 +10285,7 @@
             "number",
             "null"
           ],
-          "description": "Its queue to the decoder at its fullest over the last few seconds, % of the blocks it holds: at 100, blocks are dropped (`droppedQueue`). Null until measured."
+          "description": "Its queue to the decoder at its fullest over the last few seconds, % of the blocks it holds: at 100, blocks are dropped (`lost.queue`). Null until measured."
         },
         "waitedMs": {
           "type": [

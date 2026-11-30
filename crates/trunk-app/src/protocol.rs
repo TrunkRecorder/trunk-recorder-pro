@@ -77,6 +77,113 @@ pub struct DroppedCall {
     pub bad_frames: Option<u64>,
 }
 
+/// A source's samples lost, by where ([`LossKind`]): the status's `lost` (its `dropped` is the
+/// total), and its counters in the stats (`<source>/dropped/<kind>`, by the source's series key).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Lost {
+    pub driver: u64,
+    pub queue: u64,
+    pub unreported: u64,
+}
+
+impl Lost {
+    pub fn total(self) -> u64 {
+        self.driver + self.queue + self.unreported
+    }
+
+    pub fn get(self, k: LossKind) -> u64 {
+        match k {
+            LossKind::Driver => self.driver,
+            LossKind::Queue => self.queue,
+            LossKind::Unreported => self.unreported,
+        }
+    }
+
+    pub fn add(&mut self, k: LossKind, n: u64) {
+        *match k {
+            LossKind::Driver => &mut self.driver,
+            LossKind::Queue => &mut self.queue,
+            LossKind::Unreported => &mut self.unreported,
+        } += n;
+    }
+
+    /// What `o` counts, counted too.
+    pub fn count(&mut self, o: Lost) {
+        for k in LossKind::ALL {
+            self.add(k, o.get(k));
+        }
+    }
+
+    /// What was lost since `then` (a count taken earlier).
+    pub fn since(self, then: Lost) -> Lost {
+        Lost { driver: self.driver.saturating_sub(then.driver), queue: self.queue.saturating_sub(then.queue), unreported: self.unreported.saturating_sub(then.unreported) }
+    }
+}
+
+/// Where a source's samples were lost ([`Lost`]): what each is called, and what it most likely
+/// points at. The one wording, for the log's summary and the dashboard (`lossKinds`, through the
+/// page's rules).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LossKind {
+    /// Reported by the radio's driver.
+    Driver,
+    /// The queue to its decoder had no room for them.
+    Queue,
+    /// Nobody reported them: found as its sample clock fell behind the computer's.
+    Unreported,
+}
+
+impl LossKind {
+    pub const ALL: [LossKind; 3] = [LossKind::Driver, LossKind::Queue, LossKind::Unreported];
+
+    /// Its key: in the status's `lost`, and its stats counter's name (`dropped/<key>`).
+    pub fn key(self) -> &'static str {
+        match self {
+            LossKind::Driver => "driver",
+            LossKind::Queue => "queue",
+            LossKind::Unreported => "unreported",
+        }
+    }
+
+    /// Its name on the dashboard.
+    pub fn label(self) -> &'static str {
+        match self {
+            LossKind::Driver => "Driver",
+            LossKind::Queue => "Queue full",
+            LossKind::Unreported => "Unreported",
+        }
+    }
+
+    /// How the log says them ("15 ms …").
+    pub fn counted(self) -> &'static str {
+        match self {
+            LossKind::Driver => "reported by its driver",
+            LossKind::Queue => "for want of room in the queue to its decoder",
+            LossKind::Unreported => "not reported, found against the clock",
+        }
+    }
+
+    /// What it most likely points at: a likely cause, not a finding.
+    pub fn cause(self) -> &'static str {
+        match self {
+            LossKind::Driver => "its driver reported them: its buffers overflowed (the thread reading the radio ran late) or USB transfers failed",
+            LossKind::Queue => "decoding fell behind: a lower sample rate, fewer channels on this radio or a faster computer",
+            LossKind::Unreported => "nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; a driver that undercounts its losses looks the same",
+        }
+    }
+}
+
+/// Where a [`DroppedCall`] was lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DropStage {
+    /// Recorded, then not kept.
+    NotSaved,
+    /// Never recorded.
+    NotRecorded,
+}
+
 impl DroppedCall {
     /// A call lost (`lost`), from its record: what it was when it was recorded, or (never
     /// recorded) the stub the session makes of it. `source`: the source it was recorded on (the session

@@ -1098,12 +1098,12 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
     let mut rx = Inbox::new(rx);
     rx.timed(feeder.busy());
     let take = |m: SourceMsg| match m {
-        SourceMsg::Samples { source, block, dropped, shed, queued, mut slot, at } => {
+        SourceMsg::Samples { source, block, dropped, queue_lost, queued, mut slot, at } => {
             debug_assert_eq!(source, feeder.source());
             slot.taken();
             // How full its queue was as it went in, and how long since its driver handed it over.
             feeder.took(queued, QUEUE_BLOCKS, at.elapsed());
-            feeder.shed(shed);
+            feeder.queue_lost(queue_lost);
             air.keep_up(&stop);
             tap.samples(&block, dropped, at);
             match &block {
