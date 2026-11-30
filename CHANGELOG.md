@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A plugin is off for a system's calls by the system alone; the gate reads one `About` off every message.** The
+  host built what a message is about by hand in ten places and tested "off for this system or site" in four. It is
+  now `About::of(message)` and `Scope::off(system, site)`, read by ids. A concluded call used to be left out for a
+  plugin off for every site that heard it; it follows its system like a call start, update and end, its audio,
+  voice and taps, and `sitesOff` is for a site's unit events, status, totals and log lines. A message of a system
+  the run doesn't have goes to no plugin.
 - **Every message to a plugin names its system and site by id (SDK, breaking).** The plugin host found a system by its
   number or its name for some messages, and a log line named its system only in words. `log` lines now carry
   `system_id`, `site_id` and the call's `talkgroup` (`system` stays, to show), `tone_pattern` has `site_id`, a

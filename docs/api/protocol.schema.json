@@ -7803,7 +7803,7 @@
           "items": {
             "type": "number"
           },
-          "description": "The sites (by `id`) it's turned off for: their unit events and status aren't sent, nor a recorded call only they heard."
+          "description": "The sites (by `id`) it's turned off for: their unit events, status and log lines aren't sent (calls are their system's)."
         }
       },
       "required": [

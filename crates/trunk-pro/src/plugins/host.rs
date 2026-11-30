@@ -114,6 +114,13 @@ impl Scope {
     fn of(s: &Spec) -> Scope {
         Scope { share_decrypted: s.share_decrypted, off: s.off.clone(), sites_off: s.sites_off.clone() }
     }
+
+    /// Whether the plugin is off for `system`, or (`site` isn't 0) for that site of it: the one
+    /// rule for what's sent ([`Shared::may_take`]), what's told in `hello` ([`systems_for`]) and
+    /// what's left out of `status` and `totals`.
+    fn off(&self, system: SystemId, site: SiteId) -> bool {
+        self.off.contains(&system) || (site.0 != 0 && self.sites_off.contains(&site))
+    }
 }
 
 impl Plugin {
@@ -422,22 +429,18 @@ impl PluginHost {
     /// An event from the session.
     pub fn event(&self, m: &HostMessage) {
         let sh = &self.shared;
-        let on = |system: u32, talkgroup: Option<u32>| About { system: SystemId(system), talkgroup, ..Default::default() };
-        let (t, about) = match m {
-            HostMessage::CallStart(c) => (topic::CALL_START, on(c.system_id, Some(c.talkgroup))),
-            HostMessage::CallUpdate(c) => (topic::CALL_UPDATE, on(c.system_id, Some(c.talkgroup))),
-            HostMessage::CallEnd(c) => (topic::CALL_END, on(c.system_id, Some(c.talkgroup))),
-            HostMessage::Unit(u) => (topic::UNIT, About { sites: vec![SiteId(u.site_id)], ..on(u.system_id, u.talkgroup) }),
-            // (Its tones may have been heard in decrypted voice: only plugins allowed that get it.)
-            // (Of a system the run doesn't have: no one's to send it to.)
-            HostMessage::TonePattern(t) if !sh.knows(SystemId(t.system_id)) => return,
-            HostMessage::TonePattern(t) => (topic::TONE_PATTERN, About { decrypted: t.decrypted, ..on(t.system_id, Some(t.talkgroup)) }),
+        let t = match m {
+            HostMessage::CallStart(_) => topic::CALL_START,
+            HostMessage::CallUpdate(_) => topic::CALL_UPDATE,
+            HostMessage::CallEnd(_) => topic::CALL_END,
+            HostMessage::Unit(_) => topic::UNIT,
+            HostMessage::TonePattern(_) => topic::TONE_PATTERN,
             // (Every site's: each plugin is sent those it's on for. Never delayed.)
             HostMessage::Status(st) => {
                 let all = line(m);
                 for p in sh.plugins.iter().filter(|p| p.manifest.subscribes(topic::STATUS)) {
                     let sc = p.scope();
-                    let on = |x: &&trunk_recorder_plugin::SystemStatus| !sc.off.contains(&SystemId(x.scope.system_id)) && !sc.sites_off.contains(&SiteId(x.scope.site_id));
+                    let on = |x: &&trunk_recorder_plugin::SystemStatus| !sc.off(SystemId(x.scope.system_id), SiteId(x.scope.site_id));
                     let l = if st.systems.iter().all(|x| on(&x)) {
                         all.clone()
                     } else {
@@ -455,8 +458,7 @@ impl PluginHost {
                 }
                 let all = line(m);
                 for p in sh.plugins.iter().filter(|p| p.manifest.subscribes(topic::TOTALS)) {
-                    let sc = p.scope();
-                    let l = match totals_for(totals, |system| sc.off.contains(&SystemId(system)), |site| sc.sites_off.contains(&SiteId(site))) {
+                    let l = match totals_for(totals, &p.scope()) {
                         None => all.clone(),
                         Some(t) => line(&HostMessage::Totals(t)),
                     };
@@ -473,8 +475,8 @@ impl PluginHost {
             HostMessage::CallEnd(c) => Some(Life::End(c.id)),
             _ => None,
         };
-        if self.shared.wants(t) {
-            self.shared.dispatch(t, &line(m), &about, None, life);
+        if sh.wants(t) {
+            sh.send_of(t, m, life);
         }
     }
 
@@ -556,14 +558,13 @@ impl PluginHost {
         if !self.live {
             return;
         }
-        let about = About { system, talkgroup: Some(a.talkgroup), decrypted: a.decrypted, ..Default::default() };
         if self.shared.wants(topic::AUDIO) {
             let pcm = trunk_recorder_plugin::base64::encode(&trunk_core::wav::pcm16(&a.samples));
-            let chunk = AudioChunk { call_id: a.call_id, system: a.system, system_id: system.0, short_name: short_name.to_string(), talkgroup: a.talkgroup, decrypted: a.decrypted, sample_rate: 8000, pcm };
-            self.shared.dispatch(topic::AUDIO, &line(&HostMessage::Audio(chunk)), &about, None, None);
+            let chunk = HostMessage::Audio(AudioChunk { call_id: a.call_id, system: a.system, system_id: system.0, short_name: short_name.to_string(), talkgroup: a.talkgroup, decrypted: a.decrypted, sample_rate: 8000, pcm });
+            self.shared.send_of(topic::AUDIO, &chunk, None);
         }
         if let Some(chunk) = voice.filter(|_| self.topics.voice) {
-            self.shared.dispatch(topic::VOICE, &line(&HostMessage::Voice(chunk.clone())), &about, None, None);
+            self.shared.send_of(topic::VOICE, &HostMessage::Voice(chunk.clone()), None);
         }
     }
 
@@ -576,8 +577,7 @@ impl PluginHost {
         if !self.shared.wants(&t) {
             return;
         }
-        let about = About { system: SystemId(chunk.system_id), talkgroup: chunk.talkgroup, decrypted: chunk.decrypted, ..Default::default() };
-        self.shared.dispatch(&t, &line(&HostMessage::Tap(chunk.clone())), &about, None, None);
+        self.shared.send_of(&t, &HostMessage::Tap(chunk.clone()), None);
     }
 
     /// What a plugin made of a call (`about`: the call; `rel`: where it's filed), to the plugins
@@ -596,24 +596,23 @@ impl PluginHost {
     }
 
     /// The plugins that take finished call `record` (each reports on every one it's given); not
-    /// one that gave up (a config error), nor one off for its system. (`decrypted`: a call
-    /// decrypted with our keys, which only plugins with `shareDecrypted` take.)
-    pub fn call_takers(&self, record: &CallRecord, decrypted: bool) -> usize {
-        self.takers(record, decrypted).count()
+    /// one that gave up (a config error), nor one off for its system, nor, for a call decrypted
+    /// with our keys, one without `shareDecrypted`.
+    pub fn call_takers(&self, record: &CallRecord) -> usize {
+        self.takers(record).count()
     }
 
     /// [`Self::call_takers`]: those of the plugins that take concluded calls that may have it.
-    fn takers(&self, record: &CallRecord, decrypted: bool) -> impl Iterator<Item = &Plugin> {
+    fn takers(&self, record: &CallRecord) -> impl Iterator<Item = &Plugin> {
         let sh = &self.shared;
-        let about = About { decrypted, ..about_record(SystemId(record.system_id), record) };
-        sh.plugins.iter().filter(move |p| p.manifest.subscribes(topic::CALL_CONCLUDED) && p.tx.lock().unwrap().is_some() && sh.may_take(p, &about))
+        let about = sh.known(About::record(record));
+        sh.plugins.iter().filter(move |p| about.as_ref().is_some_and(|a| p.manifest.subscribes(topic::CALL_CONCLUDED) && p.tx.lock().unwrap().is_some() && sh.may_take(p, a)))
     }
 
-    /// What the plugins take of finished call `record` (`decrypted`: one decrypted with our keys,
-    /// which only plugins with `shareDecrypted` take): how many, and whether one takes the WAV, one
-    /// wants an .m4a ([`super::archive::plan`] says what's written for them).
-    pub fn plugin_audio(&self, record: &CallRecord, decrypted: bool) -> super::archive::PluginAudio {
-        let takers: Vec<&Plugin> = self.takers(record, decrypted).collect();
+    /// What the plugins take of finished call `record`: how many, and whether one takes the WAV,
+    /// one wants an .m4a ([`super::archive::plan`] says what's written for them).
+    pub fn plugin_audio(&self, record: &CallRecord) -> super::archive::PluginAudio {
+        let takers: Vec<&Plugin> = self.takers(record).collect();
         super::archive::PluginAudio { takers: takers.len(), wav: takers.iter().any(|p| takes_wav(&p.manifest)), m4a: takers.iter().any(|p| p.manifest.wants_format(format::M4A)) }
     }
 
@@ -625,18 +624,18 @@ impl PluginHost {
     /// A concluded call (`rel`: relative to the capture folder, no
     /// extension), its record and its files as they are on disk now (the
     /// finish thread wrote what [`super::archive::plan`] said): to the
-    /// plugins that take it. `system`: its system's [`SystemInfo::index`]; `decrypted`: some of it
-    /// was decrypted with our keys.
-    pub fn concluded(&self, system: u16, rel: &str, record: CallRecord, files: CallFiles, decrypted: bool) {
-        if self.call_takers(&record, decrypted) == 0 {
-            if decrypted {
+    /// plugins that take it. `system`: its system's [`SystemInfo::index`].
+    pub fn concluded(&self, system: u16, rel: &str, record: CallRecord, files: CallFiles) {
+        if self.call_takers(&record) == 0 {
+            if record.decrypted {
                 self.shared.say_all_withheld(topic::CALL_CONCLUDED);
             }
             return;
         }
-        let about = About { decrypted, ..about_record(SystemId(record.system_id), &record) };
-        let call = ConcludedCall { path: rel.to_string(), system, call: record, files };
-        self.shared.dispatch(topic::CALL_CONCLUDED, &line(&HostMessage::CallConcluded(call)), &about, Some(Filed::call(rel)), None);
+        let call = HostMessage::CallConcluded(ConcludedCall { path: rel.to_string(), system, call: record, files });
+        if let Some(about) = self.shared.about(&call) {
+            self.shared.dispatch(topic::CALL_CONCLUDED, &line(&call), &about, Some(Filed::call(rel)), None);
+        }
     }
 
     /// Tell every plugin to stop, and give each `grace` to
@@ -703,21 +702,22 @@ pub const OVERRIDE: &str = "override";
 /// own (by site id): `{ "apiKey": "…", "perSite": { "3": { "systemId": 77 } } }`.
 pub const PER_SITE: &str = "perSite";
 
-/// `t` without the systems (by [`SystemInfo::id`]) and sites a plugin is off for: their sites
+/// `t` without the systems and sites a plugin is off for ([`Scope::off`]): their sites
 /// and channels, and every series under their keys. A radio's stay, shared as it may be. (A
 /// system's own series, of all its sites, stay with a site off.) None: nothing is left out.
-fn totals_for(t: &Totals, system_off: impl Fn(u32) -> bool, site_off: impl Fn(u32) -> bool) -> Option<Totals> {
+fn totals_for(t: &Totals, scope: &Scope) -> Option<Totals> {
     // A system's key: its site's or channel's, up to the site or frequency.
     let system_key = |key: &str| key.split_once("/site/").or_else(|| key.split_once("/ch/")).map_or(key, |(k, _)| k).to_string();
     let mut gone: BTreeSet<String> = BTreeSet::new();
     for s in &t.sites {
-        if system_off(s.system_id) {
+        let system = SystemId(s.system_id);
+        if scope.off(system, SiteId(0)) {
             gone.insert(system_key(&s.key));
-        } else if site_off(s.site_id) {
+        } else if scope.off(system, SiteId(s.site_id)) {
             gone.insert(s.key.clone());
         }
     }
-    gone.extend(t.channels.iter().filter(|c| system_off(c.system_id)).map(|c| system_key(&c.key)));
+    gone.extend(t.channels.iter().filter(|c| scope.off(SystemId(c.system_id), SiteId(0))).map(|c| system_key(&c.key)));
     gone.retain(|k| !k.is_empty());
     if gone.is_empty() {
         return None;
@@ -729,16 +729,6 @@ fn totals_for(t: &Totals, system_off: impl Fn(u32) -> bool, site_off: impl Fn(u3
         channels: t.channels.iter().filter(|c| !under(&c.key)).cloned().collect(),
         ..t.clone()
     })
-}
-
-/// What recorded call `r` of `system` is about: its talkgroup, and the sites
-/// that heard it (none named: its own, if any).
-pub fn about_record(system: SystemId, r: &CallRecord) -> About {
-    let mut sites: Vec<SiteId> = r.sites.iter().map(|s| SiteId(s.id)).filter(|s| s.0 != 0).collect();
-    if sites.is_empty() && r.site_id != 0 {
-        sites.push(SiteId(r.site_id));
-    }
-    About { system, talkgroup: Some(r.talkgroup), decrypted: r.decrypted, sites }
 }
 
 /// Each site's settings for a plugin, from a system's own (`own`, which
@@ -891,6 +881,24 @@ impl Shared {
         self.systems.iter().any(|y| y.id == id)
     }
 
+    /// What `m` is about ([`About::of`]), unless it's of a system the run doesn't have: a message
+    /// of one is sent to no plugin.
+    fn about(&self, m: &HostMessage) -> Option<About> {
+        self.known(About::of(m))
+    }
+
+    /// `about`, if its system is one of the run's (or none).
+    fn known(&self, about: About) -> Option<About> {
+        (about.system == SystemId::default() || self.knows(about.system)).then_some(about)
+    }
+
+    /// Message `m` (of topic `t`) to the plugins, by what it's about.
+    fn send_of(&self, t: &str, m: &HostMessage, life: Option<Life>) {
+        if let Some(about) = self.about(m) {
+            self.dispatch(t, &line(m), &about, None, life);
+        }
+    }
+
     /// Some plugin subscribes to topic `t`.
     fn wants(&self, t: &str) -> bool {
         self.plugins.iter().any(|p| p.manifest.subscribes(t))
@@ -913,7 +921,7 @@ impl Shared {
         if !self.may_take(p, about) {
             let withheld = about.decrypted && {
                 let sc = p.scope();
-                !sc.share_decrypted && !sc.off.contains(&about.system)
+                !sc.share_decrypted && !sc.off(about.system, about.site)
             };
             if withheld {
                 self.say_withheld(p);
@@ -1003,12 +1011,8 @@ impl Shared {
             text: t.text.into(),
             line: t.line.into(),
         });
+        let Some(about) = self.about(&m) else { return };
         let l = line(&m);
-        let about = match t.system {
-            None => About { talkgroup: t.talkgroup, ..Default::default() },
-            Some(s) if self.knows(s.id) => About { system: s.id, talkgroup: t.talkgroup, sites: Some(s.site).filter(|s| s.0 != 0).into_iter().collect(), ..Default::default() },
-            Some(_) => return,
-        };
         for p in self.plugins.iter().filter(|p| p.manifest.subscribes(topic::LOG)) {
             if t.plugin == Some(p.id.as_str()) {
                 continue;
@@ -1030,7 +1034,7 @@ impl Shared {
     /// queried ([`Self::may_have`]) and waited on ([`PluginHost::call_takers`]).
     fn may_take(&self, p: &Plugin, about: &About) -> bool {
         let sc = p.scope();
-        (!about.decrypted || sc.share_decrypted) && !sc.off.contains(&about.system) && (about.sites.is_empty() || about.sites.iter().any(|s| !sc.sites_off.contains(s)))
+        (!about.decrypted || sc.share_decrypted) && !sc.off(about.system, about.site)
     }
 
     /// Whether `p` may be given stored call `c` now, as it would have been
@@ -1038,7 +1042,7 @@ impl Shared {
     /// the call ended has passed.
     fn may_have(&self, p: &Plugin, c: &trunk_recorder_plugin::StoredCall, now_s: i64) -> bool {
         let r = &c.record;
-        let about = About { decrypted: r.decrypted, ..about_record(SystemId(r.system_id), r) };
+        let Some(about) = self.known(About::record(r)) else { return false };
         if !self.may_take(p, &about) {
             return false;
         }
@@ -1090,9 +1094,10 @@ fn systems_for(s: &Spec, m: &Manifest, systems: &[RunSystem], notes: &Notes) -> 
         Some((_, on)) => on.push(system.to_string()),
         None => unset.push((field, vec![system.to_string()])),
     };
+    let scope = Scope::of(s);
     let mut own_settings = BTreeMap::new();
     let mut site_settings: BTreeMap<SiteId, Value> = BTreeMap::new();
-    for (id, entry) in s.systems.clone().into_iter().filter(|(id, _)| !s.off.contains(id)) {
+    for (id, entry) in s.systems.clone().into_iter().filter(|(id, _)| !scope.off(*id, SiteId(0))) {
         let name = systems.iter().find(|y| y.id == id).map_or_else(|| format!("system {id}"), |y| y.info.short_name.clone());
         let (mut own, merged, ignored) = resolve(m.config.as_ref(), &m.system_overrides, &s.config, entry);
         for k in ignored {
@@ -1121,7 +1126,7 @@ fn systems_for(s: &Spec, m: &Manifest, systems: &[RunSystem], notes: &Notes) -> 
     }
     Ok(systems
         .iter()
-        .filter(|y| !s.off.contains(&y.id))
+        .filter(|y| !scope.off(y.id, SiteId(0)))
         .map(|y| SystemInfo {
             config: own_settings.get(&y.id).cloned().unwrap_or(Value::Null),
             settings: settings.get(&y.id).cloned().unwrap_or(Value::Null),
@@ -1130,7 +1135,7 @@ fn systems_for(s: &Spec, m: &Manifest, systems: &[RunSystem], notes: &Notes) -> 
                 .info
                 .sites
                 .iter()
-                .filter(|t| !s.sites_off.contains(&SiteId(t.id)))
+                .filter(|t| !scope.off(y.id, SiteId(t.id)))
                 .map(|t| SiteInfo { config: site_settings.get(&SiteId(t.id)).cloned().unwrap_or(Value::Null), ..t.clone() })
                 .collect(),
             ..y.info.clone()
@@ -1489,9 +1494,12 @@ mod tests {
         };
         let host = PluginHost { shared: Arc::new(sh), encoder: None, supervisors: Vec::new(), topics: Default::default(), live: true, log_tap: None, done: true };
         let got = |rx: &Receiver<Arc<str>>| -> Vec<serde_json::Value> { rx.try_iter().map(|l| serde_json::from_str(&l).unwrap()).collect() };
+        // (A call of a site it's off for still comes: calls are the system's.)
         for (system, system_id) in [(0, 1), (1, 2)] {
-            host.event(&HostMessage::CallStart(trunk_recorder_plugin::CallInfo { system, system_id, talkgroup: 5, ..Default::default() }));
+            host.event(&HostMessage::CallStart(trunk_recorder_plugin::CallInfo { system, system_id, site_id: 5, talkgroup: 5, ..Default::default() }));
         }
+        // (Of a system the run doesn't have, to no one.)
+        host.event(&HostMessage::CallStart(trunk_recorder_plugin::CallInfo { system: 0, system_id: 9, talkgroup: 5, ..Default::default() }));
         let scope = |index: u16| trunk_recorder_plugin::SiteScope { index, system_id: index as u32 + 1, ..Default::default() };
         host.event(&HostMessage::Status(Status { time: 1.0, systems: vec![trunk_recorder_plugin::SystemStatus { scope: scope(0), ..Default::default() }, trunk_recorder_plugin::SystemStatus { scope: scope(1), ..Default::default() }] }));
         let (to_all, to_some) = (got(&all_rx), got(&some_rx));
@@ -1502,12 +1510,13 @@ mod tests {
         assert_eq!(to_some[1]["systems"].as_array().unwrap().iter().map(|x| x["index"].as_u64().unwrap()).collect::<Vec<_>>(), [0], "only the systems it's on for");
         // Its calls aren't waited on, or encoded, for it.
         let rec = |system_id| CallRecord { system_id, ..Default::default() };
-        assert_eq!((host.call_takers(&rec(1), false), host.call_takers(&rec(2), false)), (2, 1));
-        assert_eq!(host.plugin_audio(&rec(2), false).takers, 1);
-        // Off for a site: a call only it heard isn't for it, one another site heard too is.
-        let heard = |ids: &[u32]| CallRecord { system_id: 1, sites: ids.iter().map(|&id| trunk_recorder_plugin::SiteRef { id, name: String::new() }).collect(), ..Default::default() };
-        assert_eq!((host.call_takers(&heard(&[5]), false), host.call_takers(&heard(&[5, 6]), false)), (1, 2));
-        assert_eq!(host.call_takers(&CallRecord { system_id: 1, site_id: 5, ..Default::default() }, false), 1, "the kept copy's site, when none are listed");
+        assert_eq!((host.call_takers(&rec(1)), host.call_takers(&rec(2))), (2, 1));
+        assert_eq!(host.plugin_audio(&rec(2)).takers, 1);
+        // Off for a site: its calls are still the system's (decided 2026-11-29), whichever sites heard them.
+        let heard = |ids: &[u32]| CallRecord { system_id: 1, site_id: ids[0], sites: ids.iter().map(|&id| trunk_recorder_plugin::SiteRef { id, name: String::new() }).collect(), ..Default::default() };
+        assert_eq!((host.call_takers(&heard(&[5])), host.call_takers(&heard(&[5, 6]))), (2, 2));
+        // A system the run doesn't have has no takers.
+        assert_eq!(host.call_takers(&rec(9)), 0);
         // Nor its unit events.
         host.event(&HostMessage::Unit(trunk_recorder_plugin::UnitEvent { system: 0, system_id: 1, site_id: 5, ..Default::default() }));
         host.event(&HostMessage::Unit(trunk_recorder_plugin::UnitEvent { system: 0, system_id: 1, site_id: 6, ..Default::default() }));
@@ -1627,7 +1636,7 @@ mod tests {
         };
         until(&|| !read("a", "hellos.jsonl").is_empty() && !read("b", "hellos.jsonl").is_empty());
         assert!(host.renew(vec![spec("a", "2")]));
-        host.concluded(0, "dcfd/after", CallRecord { talkgroup: 5, short_name: "dcfd".into(), system_id: 1, ..Default::default() }, CallFiles::default(), false);
+        host.concluded(0, "dcfd/after", CallRecord { talkgroup: 5, short_name: "dcfd".into(), system_id: 1, ..Default::default() }, CallFiles::default());
         until(&|| read("a", "hellos.jsonl").lines().count() == 2 && read("a", "got.jsonl").contains("dcfd/after"));
         let hellos: Vec<Value> = read("a", "hellos.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(hellos.iter().map(|h| h["config"]["server"].as_str().unwrap()).collect::<Vec<_>>(), ["1", "2"], "started again with its new settings");
@@ -1664,7 +1673,7 @@ mod tests {
         let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &systems, &dir, notes, Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
         hold.attach(Some(host.outlet()));
         let call = |rel: &str, tg: u32| {
-            host.concluded(0, rel, CallRecord { talkgroup: tg, short_name: "dcfd".into(), system_id: 1, ..Default::default() }, CallFiles::default(), false);
+            host.concluded(0, rel, CallRecord { talkgroup: tg, short_name: "dcfd".into(), system_id: 1, ..Default::default() }, CallFiles::default());
         };
         call("dcfd/held", 5);
         call("dcfd/now", 6);

@@ -660,7 +660,7 @@ export function SystemPluginSettings(props: { system: SystemRef }) {
                         className={`chip tick${off ? "" : " on"}`}
                         aria-pressed={!off}
                         disabled={site.id === undefined}
-                        title={site.id === undefined ? "Saved first" : off ? `Off for ${name}: a call only it heard isn't sent` : `On for ${name}`}
+                        title={site.id === undefined ? "Saved first" : off ? `Off for ${name}: its radio activity, status and log lines aren't sent` : `On for ${name}`}
                         onClick={() => setPluginSiteOn(p.id, site.id!, off)}
                       >
                         {name}

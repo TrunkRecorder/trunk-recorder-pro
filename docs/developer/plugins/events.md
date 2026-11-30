@@ -542,9 +542,9 @@ their series (the radios', shared by systems, stay), `log` lines about it aren't
 no one system still are), and `calls.query` doesn't find its calls.
 
 A site it's off for isn't among its system's `sites` in `hello`, and its unit events, `status`
-entry and `totals` site and series aren't sent (the system's own series, of all its sites, still
-are), nor a recorded call only it heard (a call another site heard as well still comes). Calls as
-they go (`call.start`, `call.update`, `call.end`, live audio) are the system's, and still come.
+entry, `log` lines and `totals` site and series aren't sent (the system's own series, of all its
+sites, still are). Calls are the system's whichever site heard them: `call.start`, `call.update`,
+`call.end`, `call.concluded`, live audio and voice, taps and tone patterns still come.
 
 There's nothing to do in the plugin. Just don't count on hearing of every system or site.
 

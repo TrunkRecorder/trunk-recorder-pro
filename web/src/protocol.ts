@@ -415,7 +415,7 @@ export interface PluginSetup {
   shareDecrypted?: boolean;
   /** The systems (by `id`) it's turned off for: nothing about them is sent to it (of `totals`, their sites' and channels' figures; the radios' still are). */
   systemsOff?: number[];
-  /** The sites (by `id`) it's turned off for: their unit events and status aren't sent, nor a recorded call only they heard. */
+  /** The sites (by `id`) it's turned off for: their unit events, status and log lines aren't sent (calls are their system's). */
   sitesOff?: number[];
 }
 

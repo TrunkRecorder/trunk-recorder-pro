@@ -149,7 +149,7 @@ A plugin is on for every system and site until you turn it off for some.
   about that system is sent to the plugin. Of `totals`, its sites' and channels' figures are left
   out; the radios' stay.
 - **Sites.** On a multi-site system's card, a **Sites** row of chips under the plugin: turn a site
-  off and its radio activity and status aren't sent, nor a recorded call only it heard.
+  off and its radio activity, status and log lines aren't sent. Calls are the system's: they still come.
 - **Shared settings.** A plugin that lets a system set again some of its recorder-wide settings
   (an uploader's server, say) has **<plugin> shared settings** on the system's card. Empty means
   the recorder-wide setting. A setting the plugin doesn't let a system set shows under
