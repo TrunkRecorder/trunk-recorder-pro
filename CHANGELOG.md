@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Fixed: two radios with one label no longer swap a gain or a rule.** The gain tuner saved its result to the
+  first source with the label, not the one it tuned, and a capture rule on a source event of a label it didn't
+  know fired as if it were the first radio's.
 - **Fixed: a survey for an LTR system keeps its type.** The list of types a survey accepted had no `ltr`, so one
   looked for an LTR system as if its type were unknown. The list is now the system kinds themselves.
 - **Fixed: a link in the recordings folder can't lead out of it.** Serving a call's file checked the path's parts

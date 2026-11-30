@@ -117,11 +117,11 @@ its own. Seven themes, in order of what they cost today:
 
 ### Sources
 
-- [ ] **V** Two sources with the same label share one stats series and one
+- [x] **V** Two sources with the same label share one stats series and one
   event `source` (`stats/mod.rs:300`); the gain tuner saves to the first
   source of that label though it was handed the index
   (`trunk-pro/src/tune.rs:290`); a capture rule turns an unmatched label into
-  source 0 (`iq_rules.rs:272`).
+  source 0 (`iq_rules.rs:272`). **Done: tuner saves by config index (label must still match); iq_rules monitor_fact returns None for an unmatched label; stats/mod.rs left alone as asked.**
 - [ ] **V** A SoapySDR source with element gains and no overall gain reads
   back as no gain (`radio/soapy.rs:434`), so nothing reports asked vs set at
   open. **R**: SpyServer never calls `sink.gained` though it clamps
