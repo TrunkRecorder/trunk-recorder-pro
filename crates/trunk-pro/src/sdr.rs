@@ -8,7 +8,7 @@
 //! not the driver's own buffer (which an RTL-SDR would overflow unseen).
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,8 +23,11 @@ use crate::radio::priority;
 pub enum SourceMsg {
     /// Samples, the samples lost just before them (the driver's count, and
     /// blocks the queue had no room for), and when the driver handed them
-    /// over (the source's clock is measured by it).
-    Samples { source: usize, block: Block, dropped: u64, at: Instant },
+    /// over (the source's clock is measured by it). `shed`: of `dropped`, those
+    /// the queue had no room for (its decoding fell behind), not the driver's.
+    /// `queued`: the blocks in the queue as this one went in, itself included;
+    /// `slot` counts it out of the queue when it's taken (dropped).
+    Samples { source: usize, block: Block, dropped: u64, shed: u64, queued: usize, slot: Slot, at: Instant },
     /// A [`Control`] request was applied: the samples after this are at
     /// `center_hz`, and the radio made `gap` samples' worth of quiet on purpose
     /// for it (an RTL-SDR's halt), not lost.
@@ -56,6 +59,27 @@ pub enum Block {
     Real16(Pooled<i16>),
     /// A stream's audio ([`crate::radio::stream`]): 8 kHz, `channels` interleaved.
     Audio { samples: Pooled<f32>, channels: usize },
+}
+
+/// A block's place in its source's queue ([`SourceMsg::Samples`]): the [`Sink`] counts it in as
+/// it sends the block, and dropping this (the block taken, or never sent) counts it out. So the
+/// [`Sink`]'s count is the blocks in the queue, and each block says how many there were as it
+/// went in.
+pub struct Slot(Option<Arc<AtomicUsize>>);
+
+impl Slot {
+    /// Taken from the queue: counted out now (once), not when dropped.
+    pub fn taken(&mut self) {
+        if let Some(n) = self.0.take() {
+            n.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.taken();
+    }
 }
 
 impl Block {
@@ -149,8 +173,12 @@ pub struct Sink {
     tx: SyncSender<SourceMsg>,
     /// A radio: never waits for room (a capture file played as fast as it can be does).
     live: bool,
-    /// Samples in blocks the queue had no room for, told with the next one.
+    /// Samples to tell with the next block: the driver's count that came with a block the queue
+    /// had no room for, and the samples of such blocks ([`SourceMsg::Samples`]'s `shed`).
     lost: u64,
+    shed: u64,
+    /// The blocks of samples in the queue now ([`Slot`]).
+    queued: Arc<AtomicUsize>,
     closed: bool,
     bytes: Pool<u8>,
     iq: Pool<Complex32>,
@@ -167,7 +195,7 @@ impl Sink {
     /// For source `source` at `rate_hz`; `live`: a radio (see [`Sink::live`]).
     pub fn new(source: usize, tx: SyncSender<SourceMsg>, rate_hz: f64, live: bool) -> Sink {
         let gather = ((rate_hz * 2.0 * GATHER.as_secs_f64()) as usize).clamp(16 << 10, 1 << 20);
-        Sink { source, tx, live, lost: 0, closed: false, bytes: Pool::default(), iq: Pool::default(), real: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None }
+        Sink { source, tx, live, lost: 0, shed: 0, queued: Arc::default(), closed: false, bytes: Pool::default(), iq: Pool::default(), real: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None }
     }
 
     /// An empty buffer for `n` I/Q samples, to fill and [`Sink::send`].
@@ -230,13 +258,17 @@ impl Sink {
             // The driver's threads are all running by now.
             priority::raise_new(&b);
         }
-        let dropped = dropped + std::mem::take(&mut self.lost);
-        let msg = SourceMsg::Samples { source: self.source, block, dropped, at };
+        let shed = std::mem::take(&mut self.shed);
+        let dropped = dropped + std::mem::take(&mut self.lost) + shed;
+        // (Counted in now; its slot counts it out again if there's no room for it.)
+        let queued = self.queued.fetch_add(1, Ordering::Relaxed) + 1;
+        let msg = SourceMsg::Samples { source: self.source, block, dropped, shed, queued, slot: Slot(Some(self.queued.clone())), at };
         let sent = if self.live {
             match self.tx.try_send(msg) {
-                Err(TrySendError::Full(SourceMsg::Samples { block, dropped, .. })) => {
+                Err(TrySendError::Full(SourceMsg::Samples { block, dropped, shed, .. })) => {
                     // Dropped here, where it's counted, not in the driver's buffer, where it isn't.
-                    self.lost = dropped + block.len() as u64;
+                    self.lost = dropped - shed;
+                    self.shed = shed + block.len() as u64;
                     Ok(())
                 }
                 Err(TrySendError::Full(_)) => Ok(()),
@@ -290,12 +322,20 @@ pub struct Inbox {
     rx: Receiver<SourceMsg>,
     real: Option<trunk_core::dsp::real_iq::RealToIq>,
     iq: Pool<Complex32>,
+    /// Its thread's time spent decoding, when it's counted ([`Inbox::timed`]).
+    busy: Option<Arc<trunk_app::session::Busy>>,
 }
 
 impl Inbox {
     /// One source's queue.
     pub fn new(rx: Receiver<SourceMsg>) -> Inbox {
-        Inbox { rx, real: None, iq: Pool::default() }
+        Inbox { rx, real: None, iq: Pool::default(), busy: None }
+    }
+
+    /// Turning real samples into I/Q counts in `busy`, its thread's time spent decoding
+    /// ([`trunk_app::Feeder::busy`]).
+    pub fn timed(&mut self, busy: Arc<trunk_app::session::Busy>) {
+        self.busy = Some(busy);
     }
 
     pub fn recv_timeout(&mut self, d: Duration) -> Result<SourceMsg, RecvTimeoutError> {
@@ -307,10 +347,18 @@ impl Inbox {
     }
 
     fn iq_of(&mut self, m: SourceMsg) -> SourceMsg {
-        let SourceMsg::Samples { source, block: Block::Real16(s), dropped, at } = m else { return m };
+        let SourceMsg::Samples { source, block: Block::Real16(s), dropped, shed, queued, mut slot, at } = m else { return m };
+        // (Out of the queue before it's made I/Q: taken.)
+        slot.taken();
+        if let Some(b) = &self.busy {
+            b.begin();
+        }
         let mut iq = self.iq.take(s.len() / 2 + 64);
         self.real.get_or_insert_with(trunk_core::dsp::real_iq::RealToIq::new).push(&s, iq.vec());
-        SourceMsg::Samples { source, block: Block::Iq(iq), dropped, at }
+        if let Some(b) = &self.busy {
+            b.end();
+        }
+        SourceMsg::Samples { source, block: Block::Iq(iq), dropped, shed, queued, slot, at }
     }
 }
 
@@ -797,8 +845,8 @@ mod tests {
     }
 
     /// A full queue never holds a live radio up: the block is dropped and its
-    /// samples told with the next one; small transfers are gathered; signed
-    /// bytes arrive offset.
+    /// samples told with the next one, as the queue's (`shed`), apart from the
+    /// driver's own count; small transfers are gathered; signed bytes arrive offset.
     #[test]
     fn a_live_sink_never_waits_and_counts_what_it_drops() {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -810,12 +858,18 @@ mod tests {
         b.vec().resize(10, Complex32::default());
         assert!(s.send(Block::Iq(b), 0, t), "full: dropped, not waited for");
         let take = |rx: &Receiver<SourceMsg>| match rx.try_recv() {
-            Ok(SourceMsg::Samples { block, dropped, .. }) => (block.len(), dropped),
+            Ok(SourceMsg::Samples { block, dropped, shed, .. }) => (block.len(), dropped, shed),
             _ => panic!("samples"),
         };
-        assert_eq!(take(&rx), (0, 3));
+        assert_eq!(take(&rx), (0, 3, 0), "the driver's 3: not the queue's");
         s.iq(&[Complex32::default(); 2], 1, t);
-        assert_eq!(take(&rx), (2, 1 + 10), "the dropped block's 10 told with the next");
+        assert_eq!(take(&rx), (2, 1 + 10, 10), "the dropped block's 10 told with the next, as the queue's");
+        // A block dropped with the driver's count on it: the count is still the driver's, the block the queue's.
+        s.iq(&[Complex32::default(); 3], 0, t);
+        s.iq(&[Complex32::default(); 5], 7, t);
+        assert_eq!(take(&rx), (3, 0, 0));
+        s.iq(&[Complex32::default(); 4], 2, t);
+        assert_eq!(take(&rx), (4, 2 + 7 + 5, 5), "the driver's 7 and 2, the queue's 5");
         // 2.4 MS/s: gathered into ~120 KB messages.
         s.bytes(Wire::Signed, &[0, 1, 0x80, 0xff], 0, t);
         s.bytes(Wire::Signed, &[5; 16384], 0, t);
@@ -827,6 +881,34 @@ mod tests {
         }
         drop(rx);
         assert!(!s.iq(&[], 0, t), "nobody takes them: stop");
+    }
+
+    /// How full the queue is: each block says how many were in it as it went in, itself
+    /// included; a block taken, or one there was no room for, is counted out.
+    #[test]
+    fn each_block_says_how_full_the_queue_was() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(3);
+        let mut s = Sink::new(0, tx, 10e6, true);
+        let t = Instant::now();
+        for _ in 0..4 {
+            s.iq(&[Complex32::default(); 2], 0, t);
+        }
+        assert_eq!(s.queued.load(Ordering::Relaxed), 3, "the 4th had no room: counted out");
+        let mut inbox = Inbox::new(rx);
+        let queued = |m: SourceMsg| match m {
+            SourceMsg::Samples { queued, .. } => queued,
+            _ => panic!("samples"),
+        };
+        assert_eq!(queued(inbox.try_recv().unwrap()), 1);
+        s.iq(&[Complex32::default(); 2], 0, t);
+        let got: Vec<usize> = (0..3).map(|_| queued(inbox.try_recv().unwrap())).collect();
+        assert_eq!(got, [2, 3, 3], "one taken, one more in");
+        assert_eq!(s.queued.load(Ordering::Relaxed), 0);
+        // An Airspy's block is out of the queue once taken, before it's made I/Q.
+        s.real16(&[1000i16; 4096], 0, t);
+        let m = inbox.try_recv().unwrap();
+        assert_eq!(s.queued.load(Ordering::Relaxed), 0, "taken, though still held");
+        assert_eq!(queued(m), 1);
     }
 
     #[test]
