@@ -12,7 +12,7 @@
 //! no capture is running. A capture's samples queue for a writer thread; a
 //! writer that falls behind ends the capture, it never holds up decoding.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -719,8 +719,8 @@ fn iso(ms: f64) -> String {
 }
 
 /// Only `keys` of an object.
-pub(crate) fn keep(v: &Value, keys: &[&str]) -> Value {
-    Value::Object(keys.iter().filter_map(|k| v.get(*k).map(|x| (k.to_string(), x.clone()))).collect::<Map<_, _>>())
+pub(crate) fn keep<K: AsRef<str>>(v: &Value, keys: &[K]) -> Value {
+    Value::Object(keys.iter().filter_map(|k| v.get(k.as_ref()).map(|x| (k.as_ref().to_string(), x.clone()))).collect::<Map<_, _>>())
 }
 
 pub(crate) const RECORDING_KEYS: &[&str] = &["callTimeoutS", "conversationMode", "recordUnknown", "recordEncrypted", "recordUnitToUnit", "keepSilentCalls", "minCallS", "maxCallS", "minTransmissionS", "prerollS", "maxRecorders", "vocoder", "normalizeAudio", "digitalLevelDb", "analogLevelDb", "toneSteadyDb", "dropDuplicateCalls"];
@@ -730,21 +730,11 @@ const CONVENTIONAL_KEYS: &[&str] = &["shortName", "enabled", "squelchDb", "demod
 const CHANNEL_KEYS: &[&str] = &["freqHz", "mode", "talkgroup", "code", "slot", "matchTalkgroup", "squelchDb", "bandwidthKhz", "enabled", "receiveOn", "autoTune"];
 pub(crate) const RADIO_KEYS: &[&str] = &["type", "rateHz", "ppm", "autoTune", "guardHz", "gainDb", "agc", "antenna", "wireFormat", "gainMode", "gainStep", "lnaStep", "mixerStep", "vgaStep", "lnaDb", "vgaDb", "amp", "biasTee", "gains", "bufLen", "buffers", "packing"];
 
-/// A list of source labels, as this capture calls them.
-fn relabel(v: &mut Value, labels: &BTreeMap<String, String>) {
-    if let Some(a) = v.get_mut("receiveOn").and_then(Value::as_array_mut) {
-        for l in a.iter_mut() {
-            *l = json!(l.as_str().and_then(|s| labels.get(s)).map_or("", String::as_str));
-        }
-    }
-}
-
 /// The config's systems and how they're recorded, as a config for this
 /// capture's files: what decoding them takes, and nothing else.
 fn decode_config(cfg: &Config, written: &[Written]) -> Value {
     let cfg_json = serde_json::to_value(cfg).unwrap_or_default();
     let centers = cfg.resolved_centers();
-    let labels: BTreeMap<String, String> = cfg.sources.iter().enumerate().map(|(i, s)| (s.label(), format!("file source-{i}.sigmf-data"))).collect();
     let sources: Vec<Value> = cfg
         .sources
         .iter()
@@ -755,7 +745,7 @@ fn decode_config(cfg: &Config, written: &[Written]) -> Value {
                 SampleFormat::Cs16 => "cs16",
                 SampleFormat::Cf32 => "cf32",
             };
-            json!({ "type": "file", "path": format!("source-{i}.sigmf-data"), "format": format, "realtime": false, "centerHz": centers[i], "rateHz": s.rate_hz, "autoTune": s.auto_tune, "guardHz": s.guard_hz, "name": format!("radio-{i}") })
+            json!({ "id": s.id, "type": "file", "path": format!("source-{i}.sigmf-data"), "format": format, "realtime": false, "centerHz": centers[i], "rateHz": s.rate_hz, "autoTune": s.auto_tune, "guardHz": s.guard_hz, "name": format!("radio-{i}") })
         })
         .collect();
     let clean = |row: &Value, keys: &[&str]| {
@@ -763,7 +753,6 @@ fn decode_config(cfg: &Config, written: &[Written]) -> Value {
         if let Some(r) = v.get_mut("recording") {
             *r = keep(r, RECORDING_KEYS);
         }
-        relabel(&mut v, &labels);
         v
     };
     let enabled = |v: &&Value| v["enabled"] != json!(false);
@@ -837,18 +826,19 @@ fn live_summary(from: &Counts, after: &Status, after_ms: f64, start_ms: f64) -> 
 /// (`trp:trigger`), by allow-lists as `trp:config` is: a note's text stays
 /// out (it could say anything; the rule's condition says what it looked for).
 const TRIGGER_KEYS: &[(&str, &[&str])] = &[
-    ("call", CALL_KEYS),
     ("control", &["system", "site", "freq_hz"]),
     ("source", &["index", "pct", "per_s"]),
     ("note", &["system", "site"]),
     ("site", &["system", "name", "good", "bad", "failed_pct", "messages"]),
 ];
-/// Of [`trunk_app::facts::CallFacts`]: all of it, as a call's JSON has it (the talkgroup and radios by number).
-const CALL_KEYS: &[&str] = &["system", "site", "talkgroup", "freq", "start_time", "stop_time", "call_length", "clean_voice_pct", "snr", "signal", "noise", "freq_error", "encrypted", "decrypted", "emergency", "analog", "voice", "tdma_slot", "units", "unit_ids", "not_saved", "audio_s", "frames", "bad_frames", "recorder", "source"];
 
 /// What set a rule off, `on` with `facts`, at `at_ms` (Unix ms), as its capture keeps it.
 pub fn trigger(on: &str, facts: &Value, at_ms: f64) -> Value {
     let mut t = json!({ "on": on, "at_unix_ms": at_ms.round() as i64 });
+    // (A call: all of [`trunk_app::facts::CallFacts`], the talkgroup and radios by number.)
+    if let Some(v) = facts.get("call") {
+        t["call"] = keep(v, &trunk_app::facts::CallFacts::keys());
+    }
     for (k, keys) in TRIGGER_KEYS {
         if let Some(v) = facts.get(*k) {
             t[*k] = keep(v, keys);
@@ -866,8 +856,8 @@ fn engine_state(s: &Status, at_s: f64) -> Value {
         .iter()
         .map(|y| {
             let mut v = json!({ "system": y.short_name, "site": y.site_name, "active_calls": y.active_calls, "recording": y.recording });
-            if let Some((key, detail)) = trunk_app::session::protocol_detail(&y.protocol, &|tg| json!(tg)) {
-                v[key] = detail;
+            if let Some(w) = trunk_app::session::WatchedDetail::of(&y.protocol, &|_| String::new()) {
+                v["watched"] = json!(w);
             }
             v
         })
@@ -1265,11 +1255,11 @@ mod tests {
             "recording": { "captureDir": "/SECRET-PATH", "recordEncrypted": true, "vocoder": "mbelib", "normalizeAudio": false },
             "keys": { "a": { "file": "/SECRET-KEY-FILE" } },
             "systems": [{
-                "shortName": "dcfd", "name": "SECRET-SYSTEM-TITLE", "type": "p25", "keys": "a", "receiveOn": ["USRP addr=SECRET-ADDRESS,serial=SECRET-SERIAL"],
+                "shortName": "dcfd", "name": "SECRET-SYSTEM-TITLE", "type": "p25", "keys": "a", "receiveOn": [1],
                 "plugins": { "openmhz": { "settings": { "apiKey": "SECRET-API-KEY" } } },
                 "sites": [{ "controlChannelsHz": [857987500.0], "directoryId": "SECRET-DIRECTORY" }]
             }],
-            "conventional": [{ "shortName": "fire", "channelFile": "/SECRET-CHANNELS.csv", "channels": [{ "freqHz": 155000000.0, "mode": "fm", "name": "SECRET-CHANNEL-NAME", "tag": "SECRET-TAG", "receiveOn": ["USRP addr=SECRET-ADDRESS,serial=SECRET-SERIAL"] }] }],
+            "conventional": [{ "shortName": "fire", "channelFile": "/SECRET-CHANNELS.csv", "channels": [{ "freqHz": 155000000.0, "mode": "fm", "name": "SECRET-CHANNEL-NAME", "tag": "SECRET-TAG", "receiveOn": [1] }] }],
             "storage": { "backend": "postgres", "url": "postgres://SECRET-DB" }
         }))
         .unwrap()
@@ -1286,7 +1276,7 @@ mod tests {
         let source = keep(&serde_json::to_value(&cfg.sources[0]).unwrap(), RADIO_KEYS);
         let text = format!("{c}{source}");
         assert!(!text.contains("SECRET"), "{text}");
-        assert_eq!(c["systems"][0]["receiveOn"][0], "file source-0.sigmf-data", "pinned to its radio, by what the capture calls it");
+        assert_eq!((&c["systems"][0]["receiveOn"][0], &c["sources"][0]["id"]), (&json!(1), &json!(1)), "pinned to its radio, by its id, which the capture's file keeps");
         assert_eq!(source["gainDb"], 30.0, "how the radio was set is kept");
     }
 
@@ -1462,13 +1452,6 @@ mod tests {
         let t = trigger("call.not_saved", &facts, 1_234_567.4);
         assert_eq!((&t["on"], &t["at_unix_ms"], &t["call"]["talkgroup"], &t["call"]["unit_ids"], &t["call"]["not_saved"], &t["call"]["recorder"]), (&json!("call.not_saved"), &json!(1_234_567), &json!(7), &json!([1201]), &json!("silent"), &json!(3)));
         assert!(!t.to_string().contains("SECRET"));
-        // Every fact of a call is one the allow-list decided on.
-        // (Sorted: a workspace build has serde_json's preserve_order.)
-        let mut fields: Vec<String> = serde_json::to_value(trunk_app::facts::CallFacts::default()).unwrap().as_object().unwrap().keys().cloned().collect();
-        fields.sort();
-        let mut listed: Vec<String> = CALL_KEYS.iter().map(|k| k.to_string()).collect();
-        listed.sort();
-        assert_eq!(fields, listed);
         let t = trigger("note.warning", &json!({ "note": { "system": "x", "site": "y", "text": "SECRET-ALIAS" } }), 0.0);
         assert!(!t.to_string().contains("SECRET") && t["note"]["site"] == "y", "a note's text stays out");
         assert_eq!(trigger("schedule", &json!({}), 5.0), json!({ "on": "schedule", "at_unix_ms": 5 }));
@@ -1483,8 +1466,8 @@ mod tests {
         s.sites.push(trunk_core::trunk::SiteStatus { short_name: "dcfd".into(), ..Default::default() });
         let v = engine_state(&s, -12.5);
         assert_eq!((&v["at_s"], &v["recording"], &v["sites"][0]["recording"]), (&json!(-12.5), &json!(2), &json!(2)));
-        assert_eq!(v["sites"][0]["dmr"]["channels"][0], json!({ "lcn": 1, "freqHz": 463_375_000u64, "configured": false }));
-        assert!(v["sites"][1].get("dmr").is_none(), "a P25 site has none");
+        assert_eq!(v["sites"][0]["watched"]["channels"][0], json!({ "number": 1, "freqHz": 463_375_000u64, "configured": false }));
+        assert!(v["sites"][1].get("watched").is_none(), "a P25 site has none");
     }
 
     #[test]

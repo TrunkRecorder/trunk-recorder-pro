@@ -3,7 +3,7 @@
 // pairs one with an <input>.
 import { hzOf, rangesOf } from "./rules.ts";
 import type { HzRange } from "./protocol.ts";
-import { formatGain, formatMhz, parseFreqList } from "./config.ts";
+import { formatGain, formatMhz, mhzCell, parseFreqList } from "./config.ts";
 
 export interface TextCodec<T> {
   format: (v: T) => string;
@@ -83,7 +83,7 @@ export const mhzList: TextCodec<number[]> = {
 export const lcnTable: TextCodec<Record<string, number>> = {
   format: (t) =>
     Object.entries(t)
-      .map(([k, v]) => `${k}=${(v / 1e6).toFixed(5).replace(/0+$/, "")}`)
+      .map(([k, v]) => `${k}=${mhzCell(v)}`)
       .join(", "),
   parse: (text) => {
     const t: Record<string, number> = {};

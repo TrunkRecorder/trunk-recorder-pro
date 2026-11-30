@@ -206,9 +206,9 @@ impl Parser {
         m.emergency = emergency;
         m.voice = if analog { Voice::Fm } else { Voice::P25 };
         m.meta = format!(
-            "{} tg {tg} {:.5} MHz{}{}{}{}",
+            "{} tg {tg} {}{}{}{}{}",
             if kind == MessageType::Grant { "grant" } else { "update" },
-            freq_hz as f64 / 1e6,
+            crate::mhz(freq_hz as f64),
             src.map_or(String::new(), |s| format!(" src {s}")),
             if analog { " analog" } else { " digital" },
             if encrypted { " enc" } else { "" },
@@ -233,7 +233,7 @@ impl Parser {
         if changed {
             let mut m = self.msg(MessageType::SysId, t);
             m.freq_hz = cc.unwrap_or(0);
-            m.meta = format!("system {sys:04x}{}", cc.map_or(String::new(), |f| format!(" control channel {:.5} MHz", f as f64 / 1e6)));
+            m.meta = format!("system {sys:04x}{}", cc.map_or(String::new(), |f| format!(" control channel {}", crate::mhz(f as f64))));
             out.push(m);
         }
     }

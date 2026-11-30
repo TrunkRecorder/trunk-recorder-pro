@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::protocol::*;
 use crate::schema;
+use crate::unit::UnitEvent;
 
 /// A plugin. Every method runs on the one thread that reads the recorder's
 /// messages, one message at a time: return quickly, and hand slow work
@@ -35,7 +36,7 @@ pub trait Plugin: Sized {
 
     fn call_start(&mut self, _call: CallInfo) {}
     /// A call changed while it runs (another radio talking, an emergency, a patch, …: see
-    /// [`topic::CALL_UPDATE`](crate::protocol::topic::CALL_UPDATE)): the call as it is now.
+    /// [`Topic::CallUpdate`](crate::Topic::CallUpdate)): the call as it is now.
     fn call_update(&mut self, _call: CallInfo) {}
     fn call_end(&mut self, _call: CallInfo) {}
     fn call_concluded(&mut self, _call: ConcludedCall) {}
@@ -51,7 +52,7 @@ pub trait Plugin: Sized {
     fn product(&mut self, _product: crate::Product) {}
     fn status(&mut self, _status: Status) {}
     /// Every series the recorder measures, as running totals since recording started, every
-    /// 10 s ([`topic::TOTALS`]). [`crate::health`] makes node health reports of them.
+    /// 10 s ([`Topic::Totals`](crate::Topic::Totals)). [`crate::health`] makes node health reports of them.
     fn totals(&mut self, _totals: Totals) {}
     /// A call's tones made a pattern: every one heard (subscribe to `tone_pattern`).
     fn tone_pattern(&mut self, _t: TonePatternEvent) {}
@@ -127,8 +128,8 @@ pub struct System<C, S> {
     pub id: u32,
     /// Unique among the recorder's systems, and what users know it by (it changes when it's renamed).
     pub short_name: String,
-    /// "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional"
-    pub kind: String,
+    /// Which kind of system it is ([`SystemInfo::kind`]).
+    pub kind: SystemKind,
     /// What people call it; empty when the user gave no name.
     pub name: String,
     /// Its FCC licenses by frequency (Hz, as a string), and the call sign
@@ -254,7 +255,7 @@ impl Host {
         self.log(Level::Error, message)
     }
     pub fn warn(&self, message: impl Into<String>) {
-        self.log(Level::Warn, message)
+        self.log(Level::Warning, message)
     }
     pub fn info(&self, message: impl Into<String>) {
         self.log(Level::Info, message)
@@ -495,7 +496,7 @@ fn parse<T: DeserializeOwned>(v: Value, what: &str) -> Result<T, String> {
 ///
 /// ```ignore
 /// fn manifest() -> Manifest {
-///     Manifest { name: "OpenMHz".into(), subscribe: vec![topic::CALL_CONCLUDED.into()], ..trunk_recorder_plugin::manifest!() }
+///     Manifest { name: "OpenMHz".into(), subscribe: vec![Topic::CallConcluded], ..trunk_recorder_plugin::manifest!() }
 /// }
 /// ```
 #[macro_export]
@@ -556,7 +557,7 @@ mod tests {
             index: 0,
             id: 1,
             short_name: "s".into(),
-            kind: "p25".into(),
+            kind: SystemKind::P25,
             name: String::new(),
             fcc: Default::default(),
             fcc_call_sign: String::new(),
@@ -580,7 +581,7 @@ mod tests {
     fn a_system_can_override_the_plugins_settings() {
         let dir = testing::temp_dir("sdk");
         let mut h = testing::hello(&dir, json!({ "server": "https://a", "retries": 3 }));
-        h.systems.push(SystemInfo { index: 1, short_name: "sys2".into(), kind: "p25".into(), settings: json!({ "server": "https://b", "retries": 3 }), ..Default::default() });
+        h.systems.push(SystemInfo { index: 1, short_name: "sys2".into(), kind: SystemKind::P25, settings: json!({ "server": "https://b", "retries": 3 }), ..Default::default() });
         let out = testing::run::<Servers>([HostMessage::Hello(h)]);
         assert!(out.ready());
         let said: Vec<String> = out.logs().into_iter().map(|(_, t)| t).collect();

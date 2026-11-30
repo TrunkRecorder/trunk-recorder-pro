@@ -1,4 +1,4 @@
-// Where the recorder can be reached (the recorder's `platform.reach`,
+// Where the recorder can be reached (the recorder's `reach` message,
 // crates/trunk-pro/src/reach.rs): the address it listens on (server.bind,
 // switched here between this computer and every address, from the next start;
 // a --bind on the command line overrides it), and every way to the built-in
@@ -40,7 +40,7 @@ const VIA_INFO: Record<Route["via"], string> = {
 };
 
 /** The recorder's last word on where it can be reached (none: an older recorder, or not yet sampled). */
-export const useReach = () => useSelect((x) => x.host?.platform.reach ?? null, (a, b) => JSON.stringify(a) === JSON.stringify(b));
+export const useReach = () => useSelect((x) => x.reach, (a, b) => JSON.stringify(a) === JSON.stringify(b));
 
 /**
  * Direct connections (server.bind): this computer only, or other devices too. Then where it can be

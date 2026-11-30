@@ -188,6 +188,14 @@ impl Held {
         Held { call, rec, on, audio, stretches }
     }
 
+    /// [`Held::new`], trimmed to what the saved call will have (`min_tx_s`: its system's shortest transmission
+    /// kept), as it is weighed against other copies and saved: trunked or conventional, once.
+    pub fn ended(call: Call, rec: Recorded, on: super::record::RecordedOn, min_tx_s: f64) -> Held {
+        let mut h = Held::new(call, rec, on);
+        h.trim(min_tx_s);
+        h
+    }
+
     /// When it was heard: its audio's first to last, else (none) its call's
     /// grant to last mention ([`Span::of`]).
     pub fn heard(&self) -> Span {
@@ -751,7 +759,7 @@ mod tests {
     fn a_call_is_told_as_its_copies_together_have_it() {
         let src = |src, time_s| CallSource { src, time_s, ..Default::default() };
         let mut m = MultiSite::default();
-        let first = Call { reason: Some(crate::trunk::calls::Reason::NoSource), sources: vec![src(7, 0.0)], ..call(1, 0, 0.0) };
+        let first = Call { reason: Some(crate::trunk::calls::NotRecorded::NoSource), sources: vec![src(7, 0.0)], ..call(1, 0, 0.0) };
         begin(&mut m, first.clone());
         let second = Call { recording: true, freq_hz: 851_000_000, sources: vec![src(9, 0.5)], ..call(2, 1, 0.4) };
         let Some(Event::CallUpdate(c)) = begin(&mut m, second.clone()) else { panic!("it's being recorded after all") };

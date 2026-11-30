@@ -106,7 +106,7 @@ Each system:
 | `index` | The `system` events carry for it, for this run only: from 0, the trunked systems then the conventional ones |
 | `id` | Its identity, the same across runs and renames; events carry it as `system_id` |
 | `short_name` | Unique among the recorder's systems, and what users know it by; it changes when the system is renamed |
-| `kind` | `p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional` |
+| `kind` | `p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr` or `conventional` (the SDK's `SystemKind`) |
 | `name` | What people call it. Optional, and often missing |
 | `fcc`, `fcc_call_sign`, `fcc_name` | Its FCC licenses by frequency (Hz, as a string: `call_sign`, `name`), and the call sign and licensee that name it. Optional, and often missing |
 | `sites` | Trunked systems only, not those the plugin is off for: each site's `id` (permanent, as a system's; events carry it as `site_id`), its `name` (events carry it as `site`), and, when the site sets some of the keys `site_overrides` names, `config`: the system's `config` with those changes |
@@ -190,7 +190,7 @@ It read `hello` and is running.
 { "type": "log", "level": "info", "message": "Uploading calls for county" }
 ```
 
-`level` is `error`, `warn`, `info` or `debug`. All but `debug` go to the plugin's log in the
+`level` is `error`, `warning` (`warn` is read too), `info` or `debug` (the SDK's `Level`, which also has `trace` and `fatal`: the log's own). All but `debug` go to the plugin's log in the
 interface and to the recorder's log; `debug` is dropped.
 
 ### `status`
@@ -199,7 +199,7 @@ interface and to the recorder's log; `debug` is dropped.
 { "type": "status", "state": "warning", "message": "OpenMHz isn't answering; 12 calls waiting" }
 ```
 
-`state` is `ok`, `warning` or `error`. It's shown on the plugin's card until the next status.
+`state` is `ok`, `warning` or `error` (the recorder itself says `off` and `starting` of a plugin that isn't up). It's shown on the plugin's card until the next status.
 
 ### `notice`
 
@@ -221,8 +221,8 @@ away; all go when the plugin stops or restarts. (Since SDK 0.16.0.)
 | Field | |
 |---|---|
 | `path` | The `path` of the `call.concluded` |
-| `outcome` | `ok`, `skipped` (not handled, on purpose) or `failed` (given up on) |
-| `message` | Optional: why it was skipped or failed, in a few words, the same each time (`talkgroup filter`, not `talkgroup 101 filtered out`). The card counts calls by it, so the call's own details (its talkgroup, a file, a server's error text) go in a [`log`](#log) line |
+| `outcome` | `ok`, `skipped` (not handled, on purpose: not for this plugin), `declined` (the service answered and turned it away, as it means to: it has the call already, or doesn't take that kind) or `failed` (given up on). Skipped and declined are counted apart on the plugin's card, and both count as done |
+| `message` | Optional: why it was skipped, declined or failed, in a few words, the same each time (`talkgroup filter`, not `talkgroup 101 filtered out`). The card counts calls by it, so the call's own details (its talkgroup, a file, a server's error text) go in a [`log`](#log) line |
 | `url` | Optional: where the call can be found now |
 | `took_ms` | Optional: how long the work on the call took (an upload's last try), so the dashboard tells uploading from waiting |
 

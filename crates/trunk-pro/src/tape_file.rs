@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
 use trunk_app::config::{Config, NameLists};
+use trunk_app::files;
 use trunk_core::trunk::control::{self, ControlChannel};
 use trunk_core::trunk::tape::{ControlTape, TapeMark, VoiceTape};
 use trunk_core::trunk::voice::{self, TrackerOut};
@@ -41,8 +42,8 @@ fn iq_bytes(iq: impl Iterator<Item = Complex32>) -> Vec<u8> {
 
 /// A folder holding one recording, as a capture's would.
 fn write_folder(dir: &Path, global: Value, freq_hz: f64, annotations: Vec<Value>, data: &[u8]) -> Result<(), String> {
-    let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
-    fs::create_dir_all(dir).map_err(fail)?;
+    let fail = |p: files::Problem| p.to_string();
+    files::make_dir(dir).map_err(fail)?;
     let mut g = json!({
         "core:datatype": "cf32_le",
         "core:version": "1.2.0",
@@ -58,10 +59,10 @@ fn write_folder(dir: &Path, global: Value, freq_hz: f64, annotations: Vec<Value>
     }
     let meta = json!({ "global": g, "captures": [{ "core:sample_start": 0, "core:global_index": 0, "core:frequency": freq_hz }], "annotations": annotations });
     let text = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
-    fs::write(dir.join("source-0.sigmf-data"), data).map_err(fail)?;
-    fs::write(dir.join("source-0.sigmf-meta"), &text).map_err(fail)?;
+    files::write(&dir.join("source-0.sigmf-data"), data).map_err(fail)?;
+    files::write(&dir.join("source-0.sigmf-meta"), &text).map_err(fail)?;
     let collection = json!({ "collection": { "core:version": "1.2.0", "core:streams": [{ "name": "source-0", "hash": hex(&Sha512::digest(text.as_bytes())) }] } });
-    fs::write(dir.join(COLLECTION), serde_json::to_string_pretty(&collection).map_err(|e| e.to_string())?).map_err(fail)
+    files::write(&dir.join(COLLECTION), serde_json::to_string_pretty(&collection).map_err(|e| e.to_string())?).map_err(fail)
 }
 
 /// `extra`: what else its metadata says (why it was made).

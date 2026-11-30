@@ -21,13 +21,14 @@ use std::collections::BTreeMap;
 use num_complex::Complex32;
 
 use super::engine::{NoteLevel, SmartnetConfig, SiteConfig};
-use super::identity::{IdField, Identity};
+use super::identity::{site_fields, IdField, Identity};
 use super::message::{Message, MessageType, P25Parser};
 use super::patches;
 use super::voice::VoiceParams;
 use crate::dmr;
 use crate::dsp::AnalogTuning;
 use crate::edacs;
+use trunk_recorder_plugin::SystemKind;
 use crate::ltr;
 use crate::metrics::{Instrumented, Sink};
 use crate::nxdn;
@@ -55,16 +56,16 @@ pub enum Protocol {
 }
 
 impl Protocol {
-    /// Its name as the config's `type` gives it, and as plugins and the call
-    /// JSON's `system_type` have it (a conventional system's is "conventional").
-    pub fn kind(&self) -> &'static str {
+    /// Its kind, as plugins and the call JSON's `system_type` (its name) have it (a conventional
+    /// system's is [`SystemKind::Conventional`]).
+    pub fn kind(&self) -> SystemKind {
         match self {
-            Protocol::P25 => "p25",
-            Protocol::SmartNet(_) => "smartnet",
-            Protocol::Dmr(_) => "dmr",
-            Protocol::Nxdn(_) => "nxdn",
-            Protocol::Edacs(_) => "edacs",
-            Protocol::Ltr(_) => "ltr",
+            Protocol::P25 => SystemKind::P25,
+            Protocol::SmartNet(_) => SystemKind::Smartnet,
+            Protocol::Dmr(_) => SystemKind::Dmr,
+            Protocol::Nxdn(_) => SystemKind::Nxdn,
+            Protocol::Edacs(_) => SystemKind::Edacs,
+            Protocol::Ltr(_) => SystemKind::Ltr,
         }
     }
 
@@ -404,7 +405,7 @@ impl ControlChannel for P25 {
         true
     }
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::Nac, IdField::Wacn, IdField::SysId, IdField::Rfss, IdField::Site]
+        site_fields(SystemKind::P25)
     }
     fn voice_params(&self, id: &Identity) -> VoiceParams {
         let tdma_key = match (id.nac(), id.sys_id(), id.wacn()) {
@@ -484,7 +485,7 @@ impl ControlChannel for Smartnet {
         Default::default()
     }
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::SysId, IdField::Site]
+        site_fields(SystemKind::Smartnet)
     }
     fn modulation(&self) -> &'static str {
         "2FSK"
@@ -663,7 +664,7 @@ impl WatchedSite for edacs::site::Site {
         "messages"
     }
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::Site]
+        site_fields(SystemKind::Edacs)
     }
     fn modulation(&self) -> &'static str {
         "2FSK 9600"
@@ -734,7 +735,7 @@ impl WatchedSite for dmr::Site {
     fn identity_fields(&self) -> &'static [IdField] {
         match self.variant {
             Some(dmr::Variant::CapacityPlus | dmr::Variant::ConnectPlus | dmr::Variant::Xpt) => &[IdField::ColorCode],
-            _ => &[IdField::ColorCode, IdField::Network, IdField::Site],
+            _ => site_fields(SystemKind::Dmr),
         }
     }
     fn modulation(&self) -> &'static str {
@@ -799,7 +800,7 @@ impl WatchedSite for nxdn::trunking::Site {
     }
     fn identity_fields(&self) -> &'static [IdField] {
         match self.kind() {
-            nxdn::trunking::Kind::TypeC => &[IdField::SysId, IdField::Site, IdField::Ran],
+            nxdn::trunking::Kind::TypeC => site_fields(SystemKind::Nxdn),
             nxdn::trunking::Kind::TypeD => &[IdField::Ran],
         }
     }
@@ -857,8 +858,13 @@ impl WatchedSite for ltr::Site {
     fn blocks(&self) -> &'static str {
         "words"
     }
+    /// LTR-Net's and Passport's site (and a site's not known yet); LTR Standard names none, so a site lock
+    /// can't hold one off for ever.
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::Site]
+        match self.flavor() {
+            Some(ltr::Flavor::Standard) => &[],
+            _ => site_fields(SystemKind::Ltr),
+        }
     }
     fn modulation(&self) -> &'static str {
         self.flavor().map_or("LTR", ltr::Flavor::name)

@@ -5,9 +5,9 @@
 import { formatMhz } from "../config.ts";
 import { can, mayEdit, pluginOn, radioQuery, statsSince, setView, snapshot, start, usePolled, useApp, type AppState } from "../controller.ts";
 import { Card, Fig, Figs, HeatStrip, LiveSpark, Light, Meter, Sparkline, Stat, SystemTag, Trend } from "../charts.tsx";
-import { ago, bytes, compact, hmm, mhz, ms, num, pct } from "../fmt.ts";
+import { ago, bytes, compact, hmm, ms, num, pct } from "../fmt.ts";
 import type { FreqRow, MonitorEvent, RadioSummary } from "../protocol.ts";
-import { FOLDER_LABEL, change, connections, connectionsSummary, gainFix, goTo, rateOver, dashSystems, K, KIND_LABEL, pluginHealth, platformHealth, scoped, spoolRemovedFix, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, type DashSystem, type Usual } from "./data.ts";
+import { FOLDER_LABEL, change, connections, connectionsSummary, gainFix, goTo, rateOver, dashSystems, K, KIND_LABEL, METER_ZONES, problemText, pluginHealth, platformHealth, scoped, spoolRemovedFix, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, type DashSystem, type Usual } from "./data.ts";
 import { SourceCard } from "./Rf.tsx";
 import { SiteRows } from "./Systems.tsx";
 import { BAD_MAX, badLevel, voiceBadPct } from "./Decode.tsx";
@@ -93,7 +93,7 @@ function Today({ s }: { s: AppState }) {
 // ── a system ─────────────────────────────────────────────────────────────────
 
 function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSystem; usuals: Record<string, Usual | null>; summary?: RadioSummary; freqs?: FreqRow[] }) {
-  const h = systemOverallHealth(s, x, usuals);
+  const h = systemOverallHealth(s, x);
   // Its (first) site's control channel; with several, each in a row of its own too.
   const site = x.sites[0];
   const cc = (k: string) => (site ? K.cc(site, k) : K.sys(x.name, `cc/${k}`));
@@ -205,7 +205,7 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
             v={freqs.map((f) => f.badPct)}
             ramp="hot"
             max={BAD_MAX}
-            titles={freqs.map((f) => `${mhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost${f.snr !== null ? ` · SNR ${num(f.snr)} dB` : ""}`)}
+            titles={freqs.map((f) => `${formatMhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost${f.snr !== null ? ` · SNR ${num(f.snr)} dB` : ""}`)}
             onCell={() => setView("decode", x.name)}
             label="voice lost per frequency"
           />
@@ -220,7 +220,7 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
 
 export function eventText(e: MonitorEvent): string {
   // A source by what it was called then ("Source 2 (roof)"), its radio on hover (eventTip).
-  const source = () => e.title ?? e.source;
+  const source = () => e.title ?? `Source ${e.source}`;
   switch (e.kind) {
     case "tgFirstSeen":
       return `${e.system}: new talkgroup ${e.alphaTag || e.talkgroup}`;
@@ -229,7 +229,7 @@ export function eventText(e: MonitorEvent): string {
     case "tonePattern":
       return `${e.system}: ${e.signals?.length ? `${e.signals.join(", ")} (${e.text})` : e.text} on talkgroup ${e.alphaTag || e.talkgroup}`;
     case "controlLost":
-      return `${e.system}${e.site ? ` site ${e.site}` : ""}: control channel lost${e.freqHz ? ` · ${mhz(e.freqHz)} MHz` : ""}`;
+      return `${e.system}${e.site ? ` site ${e.site}` : ""}: control channel lost${e.freqHz ? ` · ${formatMhz(e.freqHz)} MHz` : ""}`;
     case "controlRegained":
       return `${e.system}${e.site ? ` site ${e.site}` : ""}: control channel back`;
     case "sourceDrops":
@@ -266,6 +266,10 @@ export function eventText(e: MonitorEvent): string {
       return "Clock right again";
     case "clockStep":
       return (e.byMs ?? 0) > 0 ? `Clock jumped ${ms(e.byMs)} forward` : `Clock set back ${ms(e.byMs)}`;
+    case "problem":
+      return e.problem ? problemText(snapshot(), e.problem) : e.kind;
+    case "problemGone":
+      return e.problem ? `Cleared · ${problemText(snapshot(), e.problem)}` : e.kind;
     default:
       return `${e.kind}${e.system ? ` (${e.system})` : ""}`;
   }
@@ -273,6 +277,8 @@ export function eventText(e: MonitorEvent): string {
 
 /** The longer why behind an event, if any: its row's tooltip. */
 function eventTip(e: MonitorEvent): string | undefined {
+  // A source event's radio, as it's called now (its label), else what it was called then.
+  const radio = () => snapshot().sources.find((x) => x.id === e.source)?.label ?? e.title;
   switch (e.kind) {
     case "spoolRemoved":
       return spoolRemovedFix(e.spool);
@@ -283,12 +289,12 @@ function eventTip(e: MonitorEvent): string | undefined {
     case "clockStep":
       return (e.byMs ?? 0) > 0 ? "Its time service set it, or the computer slept" : undefined;
     case "sourceClipping":
-      return `${e.source}: samples at full scale${gainFix(snapshot(), "high", " on its RF card")}`;
+      return `${radio()}: samples at full scale${gainFix(snapshot(), "high", " on its RF card")}`;
     case "sourceQuiet":
-      return `${e.source}: samples a few ADC steps tall for a minute${gainFix(snapshot(), "low", " on its RF card")}`;
+      return `${radio()}: samples a few ADC steps tall for a minute${gainFix(snapshot(), "low", " on its RF card")}`;
     case "sourceDrops":
     case "sourceRecovered":
-      return e.source;
+      return radio();
     default:
       return undefined;
   }
@@ -352,7 +358,7 @@ function PluginsLine({ s }: { s: AppState }) {
         <ul className="line-list">
           {on.map((plugin) => {
             const p = pluginCounted(s, plugin);
-            const h = pluginHealth(p, true);
+            const h = pluginHealth(s, p, true);
             const m = p.runtime.metrics;
             return (
               <li key={p.id}>
@@ -379,25 +385,25 @@ function PlatformLine({ s }: { s: AppState }) {
       <div className="meters">
         <label>
           <span>CPU</span>
-          <Meter value={v["plat/cpu"] ?? null} max={100} zones={[75, 90]} label="CPU" />
+          <Meter value={v["plat/cpu"] ?? null} max={100} zones={METER_ZONES.cpu} label="CPU" />
           <b>{pct(v["plat/cpu"])}</b>
         </label>
         <label>
           <span>Memory</span>
-          <Meter value={v["plat/mem"] ?? null} max={100} zones={[85, 95]} label="memory" />
+          <Meter value={v["plat/mem"] ?? null} max={100} zones={METER_ZONES.memory} label="memory" />
           <b>{pct(v["plat/mem"])}</b>
         </label>
         {disk && (
           <label>
             <span>Disk</span>
-            <Meter value={100 - (100 * disk.freeBytes) / Math.max(1, disk.totalBytes)} max={100} zones={[90, 95]} label="disk" />
+            <Meter value={100 - (100 * disk.freeBytes) / Math.max(1, disk.totalBytes)} max={100} zones={METER_ZONES.disk} label="disk" />
             <b>{bytes(disk.freeBytes)} free</b>
           </label>
         )}
         {spool && (
           <label>
             <span>RAM spool</span>
-            <Meter value={spool.missing ? null : 100 - (100 * spool.freeBytes) / Math.max(1, spool.totalBytes)} max={100} zones={[75, 90]} label="RAM spool" />
+            <Meter value={spool.missing ? null : 100 - (100 * spool.freeBytes) / Math.max(1, spool.totalBytes)} max={100} zones={METER_ZONES.spool} label="RAM spool" />
             <b>{spool.missing ? "gone" : `${bytes(spool.freeBytes)} free`}</b>
           </label>
         )}

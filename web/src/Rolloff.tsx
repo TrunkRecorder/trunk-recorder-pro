@@ -9,6 +9,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { activeSites, DEFAULT_GUARD_HZ, enabledChannels, formatMhz, kindLabel, resolvedCenters, siteNameOf, watchedChannels } from "./config.ts";
 import { isRecording, profileSource, updateConfig, useApp } from "./controller.ts";
 import { decimal, type TextCodec } from "./fieldText.ts";
+import { hzOf } from "./rules.ts";
 import { Figs, Info } from "./charts.tsx";
 import { DraftInput } from "./inputs.tsx";
 import type { Config, Source, SourceProfile } from "./protocol.ts";
@@ -124,7 +125,7 @@ function Profiler(props: { c: Config; i: number; src: Source; guard: number; dra
   const s = useApp();
   const center = resolvedCenters(c)[i];
   const [text, setText] = useState(center ? formatMhz(center) : "");
-  const lookAt = src.type === "file" ? (center ?? 0) : Math.round(parseFloat(text) * 1e6) || 0;
+  const lookAt = src.type === "file" ? (center ?? 0) : (hzOf(parseFloat(text)) ?? 0);
   const busy = s.profiling === i;
   const profile = s.profile?.source === i ? s.profile : null;
   const result = profile && "suggestedGuardHz" in profile ? profile : null;

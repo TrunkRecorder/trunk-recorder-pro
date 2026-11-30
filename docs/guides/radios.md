@@ -261,8 +261,8 @@ the first source that covers it. Where two radios overlap, the one higher in the
 channels in the overlap.
 
 To keep a trunked system on particular radios (a band on one antenna, say), tick them under **Receive on** in
-its Setup page, or list their labels in its `receiveOn` (`["RTL-SDR SN 200"]`, as the dashboard names
-them). A pin names the radio, so moving it in the list keeps it; taking it out stops Start until the
+its Setup page, or list their ids in its `receiveOn` (`[1, 3]`, see [Id](../configuration/sources.md#id)).
+A pin names the source, so moving it in the list, or changing its serial, keeps it; taking it out stops Start until the
 system's sources are chosen again, rather than letting another radio stand in. Its control and voice
 channels are then taken only from those radios, still the first that reaches each, and a channel none of
 them reaches isn't recorded. A conventional system is kept to radios channel by channel instead: each

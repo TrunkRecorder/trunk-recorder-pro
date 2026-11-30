@@ -9,7 +9,8 @@
 //! NXDN       a Type-C control channel decodes (and its system and site match)
 //! DMR        DMR on any of its frequencies, of the system's kind of trunking
 //!            and its colour code (a Capacity Plus site is quiet between calls:
-//!            listen longer)
+//!            listen longer; Tier III's network and site match)
+//! LTR        nothing decodes it: a carrier at most
 //! ```
 //!
 //! The sites are judged together: a frequency more than one of them lists
@@ -20,9 +21,11 @@
 //! From Bill Johnson's (photounit) check-sites (PR #95).
 
 use std::collections::BTreeMap;
+use crate::mhz;
 
 use crate::survey::{Candidate, Kind};
-use crate::trunk::identity::{IdField, Identity};
+use crate::trunk::identity::{site_fields, IdField, Identity};
+use trunk_recorder_plugin::SystemKind;
 
 /// A carrier counts as there when it's up at least this share of the time.
 const SOME_UP: f64 = 0.02;
@@ -140,20 +143,22 @@ fn identity(c: &Candidate) -> Identity {
     id
 }
 
-/// Whether `c` decodes as a system of type `ty` ("p25", "smartnet", "edacs", "dmr", "nxdn").
-fn decodes_as(ty: &str, c: &Candidate) -> bool {
+/// Whether `c` decodes as a system of kind `ty` (None: not known, any control channel does).
+fn decodes_as(ty: Option<SystemKind>, c: &Candidate) -> bool {
     match ty {
-        "p25" => c.kind == Kind::Control,
-        "smartnet" => c.kind == Kind::SmartNet,
-        "edacs" => c.kind == Kind::Edacs,
-        "dmr" => matches!(c.kind, Kind::Dmr | Kind::DmrControl),
-        "nxdn" => c.kind == Kind::NxdnControl,
-        _ => matches!(c.kind, Kind::Control | Kind::SmartNet | Kind::Edacs | Kind::DmrControl | Kind::NxdnControl),
+        Some(SystemKind::P25) => c.kind == Kind::Control,
+        Some(SystemKind::Smartnet) => c.kind == Kind::SmartNet,
+        Some(SystemKind::Edacs) => c.kind == Kind::Edacs,
+        Some(SystemKind::Dmr) => matches!(c.kind, Kind::Dmr | Kind::DmrControl),
+        Some(SystemKind::Nxdn) => c.kind == Kind::NxdnControl,
+        // (The survey has no LTR receiver.)
+        Some(SystemKind::Ltr | SystemKind::Conventional) => false,
+        None => matches!(c.kind, Kind::Control | Kind::SmartNet | Kind::Edacs | Kind::DmrControl | Kind::NxdnControl),
     }
 }
 
-/// How well `c` decoded as a system of type `ty`.
-pub fn quality(ty: &str, c: &Candidate) -> Quality {
+/// How well `c` decoded as a system of kind `ty`.
+pub fn quality(ty: Option<SystemKind>, c: &Candidate) -> Quality {
     if c.kind == Kind::Other {
         return Quality::Poor;
     }
@@ -168,19 +173,14 @@ pub fn quality(ty: &str, c: &Candidate) -> Quality {
     }
 }
 
-/// The identity fields a system of type `ty` says about its sites.
-fn fields(ty: &str) -> &'static [IdField] {
-    match ty {
-        "p25" => &[IdField::Nac, IdField::Wacn, IdField::SysId, IdField::Rfss, IdField::Site],
-        "smartnet" | "nxdn" => &[IdField::SysId, IdField::Site],
-        "edacs" => &[IdField::Site],
-        _ => &[],
-    }
+/// The identity fields a system of kind `ty` says about its sites ([`site_fields`]; not known: none).
+fn fields(ty: Option<SystemKind>) -> &'static [IdField] {
+    ty.map_or(&[], site_fields)
 }
 
 /// Every site judged by what the survey found (`heard`: its candidates;
 /// `probed`: the frequencies listened to so far), for a system of type `ty`.
-pub fn judge_all(ty: &str, sites: &[Site], heard: &[Candidate], probed: &[f64]) -> Vec<Judged> {
+pub fn judge_all(ty: Option<SystemKind>, sites: &[Site], heard: &[Candidate], probed: &[f64]) -> Vec<Judged> {
     let key = |f: f64| (f / 100.0).round() as u64;
     // What each target showed.
     let on: BTreeMap<u64, &Candidate> = heard.iter().filter_map(|c| Some((key(c.target?), c))).collect();
@@ -194,7 +194,7 @@ pub fn judge_all(ty: &str, sites: &[Site], heard: &[Candidate], probed: &[f64]) 
         }
     }
     // The system's kind of DMR: the most common among the decodes on frequencies only one site has.
-    let variant = (ty == "dmr")
+    let variant = (ty == Some(SystemKind::Dmr))
         .then(|| {
             let mut votes: Vec<(crate::dmr::Variant, usize)> = Vec::new();
             for v in on.iter().filter(|(f, _)| sharing.get(f) == Some(&1)).filter_map(|(_, c)| c.dmr.and_then(|d| d.variant)) {
@@ -216,8 +216,7 @@ pub fn judge_all(ty: &str, sites: &[Site], heard: &[Candidate], probed: &[f64]) 
         .collect()
 }
 
-fn judge(ty: &str, site: &Site, listened: &[f64], found: &[(f64, &Candidate)], shared: impl Fn(f64) -> bool, variant: Option<crate::dmr::Variant>) -> Judged {
-    let mhz = |f: f64| format!("{:.5} MHz", f / 1e6);
+fn judge(ty: Option<SystemKind>, site: &Site, listened: &[f64], found: &[(f64, &Candidate)], shared: impl Fn(f64) -> bool, variant: Option<crate::dmr::Variant>) -> Judged {
     let verdict = |verdict: Verdict, why: String, at: Option<(f64, &Candidate)>| Judged { verdict, why, freq_hz: at.map(|a| a.0), quality: at.map(|a| quality(ty, a.1)) };
     if listened.is_empty() {
         return verdict(Verdict::NotChecked, "none of its frequencies listened to".into(), None);
@@ -248,7 +247,7 @@ fn judge(ty: &str, site: &Site, listened: &[f64], found: &[(f64, &Candidate)], s
         return verdict(Verdict::Unconfirmed, format!("{} on {}, which other sites list too", describe(c), mhz(f)), Some((f, c)));
     }
     // Something there, not of its kind: another kind's decode, or a carrier.
-    let bar = if ty == "dmr" { SOME_UP } else { CONTROL_UP / 2.0 };
+    let bar = if ty == Some(SystemKind::Dmr) { SOME_UP } else { CONTROL_UP / 2.0 };
     let carrier = found.iter().copied().filter(|(_, c)| c.kind != Kind::Other || c.up.unwrap_or(0.0) >= bar).max_by(|a, b| a.1.up.unwrap_or(0.0).total_cmp(&b.1.up.unwrap_or(0.0)));
     if let Some((f, c)) = carrier {
         let up = c.up.map_or(String::new(), |u| format!(", up {:.0} % of the time", u * 100.0));
@@ -299,7 +298,7 @@ mod tests {
         let id = Identity::default().with(IdField::Nac, 0x212).with(IdField::Rfss, 1).with(IdField::Site, 3);
         let found = [heard(851.0125e6, Kind::Control, |c| c.identity = id.clone()), heard(852.5e6, Kind::Control, |c| c.identity = id.clone()), heard(853.0e6, Kind::Other, |c| c.up = Some(0.95))];
         let probed = [851.0125e6, 852.5e6, 853.0e6];
-        let v: Vec<Verdict> = judge_all("p25", &[a, b, c, d], &found, &probed).iter().map(|j| j.verdict).collect();
+        let v: Vec<Verdict> = judge_all(Some(SystemKind::P25), &[a, b, c, d], &found, &probed).iter().map(|j| j.verdict).collect();
         assert_eq!(v, [Verdict::Active, Verdict::OtherSite, Verdict::Unconfirmed, Verdict::NotChecked]);
     }
 
@@ -310,21 +309,39 @@ mod tests {
         let sites = [site("A", &[452.1e6]), site("B", &[452.2e6]), site("C", &[452.3e6]), site("D", &[452.3e6]), site("E", &[452.4e6]), site("F", &[452.5e6])];
         let found = [heard(452.1e6, Kind::DmrControl, plus), heard(452.2e6, Kind::DmrControl, plus), heard(452.3e6, Kind::DmrControl, plus), heard(452.4e6, Kind::DmrControl, tier3)];
         let probed = [452.1e6, 452.2e6, 452.3e6, 452.4e6, 452.5e6];
-        let v: Vec<Verdict> = judge_all("dmr", &sites, &found, &probed).iter().map(|j| j.verdict).collect();
+        let v: Vec<Verdict> = judge_all(Some(SystemKind::Dmr), &sites, &found, &probed).iter().map(|j| j.verdict).collect();
         assert_eq!(v, [Verdict::Active, Verdict::Active, Verdict::Unconfirmed, Verdict::Unconfirmed, Verdict::Unconfirmed, Verdict::Inactive]);
         // Another colour code: another site.
         let mut g = site("G", &[452.1e6]);
         g.color_code = Some(5);
-        assert_eq!(judge_all("dmr", &[g], &found, &probed)[0].verdict, Verdict::OtherSite);
+        assert_eq!(judge_all(Some(SystemKind::Dmr), &[g], &found, &probed)[0].verdict, Verdict::OtherSite);
+    }
+
+    /// A DMR Tier III site lock on network and site; an LTR site, which nothing in the survey decodes, isn't
+    /// confirmed by another kind's control channel.
+    #[test]
+    fn dmr_network_and_site_and_ltr_by_its_kind() {
+        let id = Identity::default().with(IdField::ColorCode, 1).with(IdField::Network, 12).with(IdField::Site, 4);
+        let tier3 = |c: &mut Candidate| {
+            c.dmr = Some(DmrFound { variant: Some(Variant::TierIII), color_code: Some(1) });
+            c.identity = id.clone();
+        };
+        let found = [heard(452.1e6, Kind::DmrControl, tier3)];
+        let mut other = site("A", &[452.1e6]);
+        other.expect = Identity::default().with(IdField::Network, 12).with(IdField::Site, 5);
+        assert_eq!(judge_all(Some(SystemKind::Dmr), &[other], &found, &[452.1e6])[0].verdict, Verdict::OtherSite);
+        let p25 = [heard(851e6, Kind::Control, |_| {})];
+        assert_eq!(judge_all(Some(SystemKind::Ltr), &[site("L", &[851e6])], &p25, &[851e6])[0].verdict, Verdict::Unconfirmed);
+        assert_eq!(judge_all(None, &[site("L", &[851e6])], &p25, &[851e6])[0].verdict, Verdict::Active);
     }
 
     #[test]
     fn decode_grades() {
         let good = heard(851e6, Kind::Control, |_| {});
-        assert_eq!(quality("p25", &good), Quality::Good);
-        assert_eq!(quality("p25", &heard(851e6, Kind::Control, |c| c.snr_db = 8.0)), Quality::Marginal);
-        assert_eq!(quality("p25", &heard(851e6, Kind::Control, |c| (c.good, c.bad) = (3, 7))), Quality::Poor);
-        assert_eq!(quality("p25", &heard(851e6, Kind::P25, |_| {})), Quality::Marginal);
-        assert_eq!(quality("p25", &heard(851e6, Kind::Other, |_| {})), Quality::Poor);
+        assert_eq!(quality(Some(SystemKind::P25), &good), Quality::Good);
+        assert_eq!(quality(Some(SystemKind::P25), &heard(851e6, Kind::Control, |c| c.snr_db = 8.0)), Quality::Marginal);
+        assert_eq!(quality(Some(SystemKind::P25), &heard(851e6, Kind::Control, |c| (c.good, c.bad) = (3, 7))), Quality::Poor);
+        assert_eq!(quality(Some(SystemKind::P25), &heard(851e6, Kind::P25, |_| {})), Quality::Marginal);
+        assert_eq!(quality(Some(SystemKind::P25), &heard(851e6, Kind::Other, |_| {})), Quality::Poor);
     }
 }

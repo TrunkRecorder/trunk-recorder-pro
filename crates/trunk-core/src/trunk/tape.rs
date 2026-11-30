@@ -174,13 +174,10 @@ impl ControlTape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsp::AnalogTuning;
-    use crate::mbe;
-    use crate::p25::diversity::BankConfig;
     use crate::trunk::voice::VoiceKind;
 
     fn spec(rate: f64) -> VoiceSpec {
-        VoiceSpec { kind: VoiceKind::Fdma, rate, t0: 0.0, seed: 1, vocoder: mbe::Profile::Fixed, bank: BankConfig::default(), squelch: 0.5, subaudible: false, analog: AnalogTuning::default(), audio: false, ignore_hz: Vec::new(), keys: None, taps: Default::default() }
+        VoiceSpec::for_channel(VoiceKind::Fdma, rate, 0.0, 1.0, 0.5, &Default::default())
     }
 
     #[test]

@@ -25,10 +25,7 @@ pub fn lc(lc: &Lc, talker: Option<u32>) -> Option<Position> {
     // Sign extend before scaling: two's complement, not sign/magnitude.
     let lon = ((field(&lc.0, 23, 48) << 7) as i32 >> 7) as f64 * 360.0 / (1u32 << 25) as f64;
     let lat = ((field(&lc.0, 48, 72) << 8) as i32 >> 8) as f64 * 180.0 / (1u32 << 24) as f64;
-    if (lat, lon) == (0.0, 0.0) {
-        return None;
-    }
-    Some(Position { unit: talker.filter(|&u| u != 0)?, lat, lon, source })
+    Position::new(talker.unwrap_or(0), lat, lon, source)
 }
 
 #[cfg(test)]

@@ -28,8 +28,8 @@ pub mod units;
 pub mod voice;
 pub mod wall;
 
-pub use calls::{Call, CallConfig, CallId, CallSource, Flags, NotSaved, Policy, Voice};
-pub use engine::{SiteId, SystemId};
+pub use calls::{Call, CallConfig, CallEnd, CallId, CallLoss, CallSource, Flags, NotRecorded, NotSaved, Policy, Voice};
+pub use engine::{SiteId, SourceId, SystemId};
 pub use control::{Protocol, ProtocolStatus};
 pub use conventional::{check_channels, heard_code, Access, ConvChannel, ConvConfig, ConvMode};
 pub use identity::{IdField, Identity};

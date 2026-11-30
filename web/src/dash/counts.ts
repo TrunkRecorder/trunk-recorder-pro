@@ -13,7 +13,8 @@ import type { PlatformInfo, PluginInfo, PluginRuntime, SourceStatus, SystemStatu
 type Disk = PlatformInfo["disks"][number];
 
 const K = {
-  src: (label: string, what: "dropped" | "droppedQueue" | "droppedUnreported" | "errors") => `src/${label}/${what}`,
+  // (A source's by its number, not its series' key: these are its row's counts this run, whichever radio it opened.)
+  src: (id: number, what: "dropped" | "droppedQueue" | "droppedUnreported" | "errors") => `src/${id}/${what}`,
   calls: "calls",
   sys: (shortName: string) => `sys/${shortName}/calls`,
   plg: (id: string, what: string) => `plg/${id}/${what}`,
@@ -30,10 +31,10 @@ export function runCounted(key: string): boolean {
 export function countTotals(s: AppState): Record<string, number> {
   const t: Record<string, number> = {};
   for (const src of s.sources) {
-    t[K.src(src.label, "dropped")] = src.dropped;
-    t[K.src(src.label, "droppedQueue")] = src.droppedQueue ?? 0;
-    t[K.src(src.label, "droppedUnreported")] = src.droppedUnreported ?? 0;
-    t[K.src(src.label, "errors")] = src.errors;
+    t[K.src(src.id, "dropped")] = src.dropped;
+    t[K.src(src.id, "droppedQueue")] = src.droppedQueue ?? 0;
+    t[K.src(src.id, "droppedUnreported")] = src.droppedUnreported ?? 0;
+    t[K.src(src.id, "errors")] = src.errors;
   }
   if (s.status) {
     t[K.calls] = s.status.callsConcluded;
@@ -42,7 +43,7 @@ export function countTotals(s: AppState): Record<string, number> {
   for (const p of s.plugins?.plugins ?? []) {
     const r = p.runtime;
     for (const c of PLUGIN_COUNTS) t[K.plg(p.id, c)] = r[c] ?? 0;
-    for (const x of r.reasons ?? []) t[K.plg(p.id, `why/${x.outcome}/${x.reason}`)] = x.calls;
+    for (const x of r.reasons ?? []) t[K.plg(p.id, `why/${x.outcome}/${reasonText(x)}`)] = x.calls;
   }
   const spool = s.host?.platform.disks.find((d) => d.name === "spool");
   if (spool) {
@@ -65,10 +66,10 @@ export function sinceLabel(s: AppState): string {
 
 /** A radio's dropped samples and errors since the reset; of the dropped, where (`driver`: the rest of them). */
 export function sourceCounts(s: AppState, src: SourceStatus): { dropped: number; queue: number; unreported: number; driver: number; errors: number } {
-  const dropped = since(s, K.src(src.label, "dropped"), src.dropped);
-  const queue = since(s, K.src(src.label, "droppedQueue"), src.droppedQueue ?? 0);
-  const unreported = since(s, K.src(src.label, "droppedUnreported"), src.droppedUnreported ?? 0);
-  return { dropped, queue, unreported, driver: Math.max(0, dropped - queue - unreported), errors: since(s, K.src(src.label, "errors"), src.errors) };
+  const dropped = since(s, K.src(src.id, "dropped"), src.dropped);
+  const queue = since(s, K.src(src.id, "droppedQueue"), src.droppedQueue ?? 0);
+  const unreported = since(s, K.src(src.id, "droppedUnreported"), src.droppedUnreported ?? 0);
+  return { dropped, queue, unreported, driver: Math.max(0, dropped - queue - unreported), errors: since(s, K.src(src.id, "errors"), src.errors) };
 }
 
 /** The calls concluded since the reset: every system's, or one's. */
@@ -77,11 +78,14 @@ export function callsCounted(s: AppState, sys?: SystemStatus): number {
   return s.status ? since(s, K.calls, s.status.callsConcluded) : 0;
 }
 
+/** What a reason is called: what the plugin said, or that it said none, or the rest of them. */
+export const reasonText = (x: { reason: string | null; rest?: boolean }) => x.reason ?? (x.rest ? "other reasons" : "no reason given");
+
 /** A plugin with its results (sent, skipped, failed, why, restarts, fell behind) since the reset. */
 export function pluginCounted(s: AppState, p: PluginInfo): PluginInfo {
   if (!s.countsReset) return p;
   const r = p.runtime;
-  const runtime: PluginRuntime = { ...r, reasons: r.reasons?.map((x) => ({ ...x, calls: since(s, K.plg(p.id, `why/${x.outcome}/${x.reason}`), x.calls) })).filter((x) => x.calls > 0) };
+  const runtime: PluginRuntime = { ...r, reasons: r.reasons?.map((x) => ({ ...x, calls: since(s, K.plg(p.id, `why/${x.outcome}/${reasonText(x)}`), x.calls) })).filter((x) => x.calls > 0) };
   for (const c of PLUGIN_COUNTS) runtime[c] = since(s, K.plg(p.id, c), r[c] ?? 0);
   return { ...p, runtime };
 }

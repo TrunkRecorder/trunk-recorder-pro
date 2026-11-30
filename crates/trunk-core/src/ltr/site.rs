@@ -23,13 +23,14 @@
 //! plainly the site's, the other is dropped.
 
 use std::collections::{BTreeMap, BTreeSet};
+use crate::mhz;
 
 use num_complex::Complex32;
 
 use super::{ltr_label, Flavor, Receiver, Status, Word};
 use crate::trunk::engine::NoteLevel;
 use crate::trunk::identity::{IdField, Identity};
-use crate::trunk::message::{ChannelEntry, ChannelTable, LastCall, Message, MessageType};
+use crate::trunk::message::{ChannelEntry, ChannelTable, LastCall, Message, MessageType, Votes};
 use crate::trunk::Voice;
 
 /// One word read by several slicers ends within this of the others, s.
@@ -96,7 +97,8 @@ pub struct Site {
     carriers: Vec<Carrier>,
     table: ChannelTable,
     /// (LCN, carrier) → the words heard there naming it.
-    votes: BTreeMap<(u32, usize), f32>,
+    /// Which LCN each repeater is, by its words.
+    votes: Votes<usize, u32>,
     /// Each LCN's call, as last reported.
     calls: BTreeMap<u32, LastCall>,
     unknown: BTreeSet<u32>,
@@ -109,10 +111,6 @@ pub struct Site {
     notes: Vec<(NoteLevel, String)>,
     now_s: f64,
     identity: Identity,
-}
-
-fn mhz(hz: u64) -> String {
-    format!("{:.5} MHz", hz as f64 / 1e6)
 }
 
 impl Site {
@@ -129,7 +127,7 @@ impl Site {
         Site {
             carriers,
             table: ChannelTable::new(cfg.lcn_table),
-            votes: BTreeMap::new(),
+            votes: Votes::new(LEARN_VOTES),
             calls: BTreeMap::new(),
             unknown: BTreeSet::new(),
             kinds: [0; 2],
@@ -279,7 +277,7 @@ impl Site {
                 m.freq_hz = hz;
                 m.talkgroup = tg;
                 m.source = if talker != 0 { talker as i64 } else { -1 };
-                m.meta = format!("{} talkgroup {} on LCN {lcn} ({})", if data { "Data" } else { "Voice" }, label(tg), mhz(hz));
+                m.meta = format!("{} talkgroup {} on LCN {lcn} ({})", if data { "Data" } else { "Voice" }, label(tg), mhz(hz as f64));
                 out.push(m);
             }
             Status::End { tg } => {
@@ -333,18 +331,15 @@ impl Site {
 
     /// A word on carrier `i` names LCN `lcn`: once it plainly names one most, that's its LCN.
     fn vote(&mut self, lcn: u32, i: usize, weight: f32) {
-        *self.votes.entry((lcn, i)).or_default() += weight;
-        let mut v: Vec<(f32, u32)> = self.votes.iter().filter(|&(&(_, c), _)| c == i).map(|(&(l, _), &n)| (n, l)).collect();
-        v.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        let (best, l) = v[0];
-        if best >= LEARN_VOTES && best >= 2.0 * v.get(1).map_or(0.0, |x| x.0) && self.table.resolve(l) != Some(self.carriers[i].hz) {
+        self.votes.add(i, lcn, weight);
+        if let Some(l) = self.votes.winner(i).filter(|&l| self.table.resolve(l) != Some(self.carriers[i].hz)) {
             self.learn(l, self.carriers[i].hz, "its repeater's words say");
         }
     }
 
     fn learn(&mut self, lcn: u32, hz: u64, why: &str) {
         if self.table.learn(lcn, hz) {
-            self.notes.push((NoteLevel::Info, format!("LCN {lcn} is {} ({why})", mhz(hz))));
+            self.notes.push((NoteLevel::Info, format!("LCN {lcn} is {} ({why})", mhz(hz as f64))));
         }
     }
 }

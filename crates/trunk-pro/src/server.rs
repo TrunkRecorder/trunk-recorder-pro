@@ -1110,19 +1110,23 @@ async fn folder_file(root: &Path, rel: &str, uri: &Uri) -> Response {
     let Ok(root) = tokio::fs::canonicalize(root).await else {
         return not_found(&format!("The interface's folder {} isn't there.", root.display()));
     };
-    let mut path = root.join(rel);
-    if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) {
+    let found = |p: PathBuf| {
+        let root = root.clone();
+        async move { tokio::task::spawn_blocking(move || crate::paths::confined(&root, &p)).await.ok().flatten() }
+    };
+    let mut want = rel.to_path_buf();
+    let there = found(want.clone()).await;
+    if there.as_ref().is_some_and(|r| r.is_dir()) {
         // Its pages' relative links need the slash.
         if !uri.path().ends_with('/') {
             return Redirect::permanent(&format!("{}/", uri.path())).into_response();
         }
-        path = path.join("index.html");
-    } else if rel.extension().is_none() && tokio::fs::metadata(&path).await.is_err() {
-        path = root.join("index.html");
+        want = want.join("index.html");
+    } else if rel.extension().is_none() && there.is_none() {
+        want = PathBuf::from("index.html");
     }
-    let real = match tokio::fs::canonicalize(&path).await {
-        Ok(r) if r.starts_with(&root) => r,
-        _ => return not_found(&format!("{} isn't in the interface's folder {}.", uri.path(), root.display())),
+    let Some(real) = found(want).await else {
+        return not_found(&format!("{} isn't in the interface's folder {}.", uri.path(), root.display()));
     };
     match tokio::fs::read(&real).await {
         Ok(bytes) => {
@@ -1190,7 +1194,9 @@ async fn call_file(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes=")).map(String::from);
     for r in &tries {
         for d in &dirs {
-            if let Ok(bytes) = tokio::fs::read(d.join(r)).await {
+            let (root, rel) = (d.clone(), r.clone());
+            let Some(real) = tokio::task::spawn_blocking(move || crate::paths::confined(&root, &rel)).await.ok().flatten() else { continue };
+            if let Ok(bytes) = tokio::fs::read(real).await {
                 let mime = mime_guess::from_path(r).first_or_octet_stream().as_ref().to_string();
                 let len = bytes.len();
                 let Some(spec) = range.as_deref() else {
@@ -1328,10 +1334,6 @@ pub(crate) async fn greeting(ctx: &Arc<Ctx>, access: ApiAccess, user: Option<Str
         let cfg = ctx.config.lock().unwrap().clone();
         m.push(ctx.interfaces.list(&cfg, &ctx.config_path));
     }
-    // (A store that couldn't open: said to everyone who connects, until it's fixed.)
-    if let Some(why) = ctx.db.failure() {
-        m.push(ToClient::error(format!("The store couldn't be opened ({why}). Nothing is kept until it opens: talkgroups, aliases, the radio registry, the call index and the dashboard's history. Recording goes on.")));
-    }
     m.push(ToClient::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
         platform: std::env::consts::OS.into(),
@@ -1413,6 +1415,7 @@ pub(crate) fn greeting_now(ctx: &Ctx, devices: Option<Value>, radios: Value, his
     // The dashboard: recent notable events (oldest first), the computer as last sampled.
     m.extend(ctx.shared.recent_events().into_iter().map(|e| ToClient::MonitorEvent(body(e))));
     m.extend(ctx.host_last.lock().unwrap().clone());
+    m.extend(ctx.reach_last.lock().unwrap().clone());
     if let Some(devices) = devices {
         m.push(ToClient::Devices { devices });
         // Key containers waiting for a password, and which are unlocked.
@@ -1426,7 +1429,7 @@ pub(crate) fn text_for(out: &Out, control: bool) -> Option<String> {
     match out {
         Out::Text(s) => Some(s.clone()),
         Out::Control(s) => control.then(|| s.clone()),
-        Out::Config { full, listen } => Some(if control { full } else { listen }.clone()),
+        Out::Split { full, listen } => Some(if control { full } else { listen }.clone()),
         Out::Topic { .. } | Out::Audio { .. } | Out::Quit => None,
     }
 }
@@ -1551,7 +1554,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                         Out::Control(s) if control => Message::Text(s.clone().into()),
                         Out::Control(_) => continue,
                         // The config changed: so may this connection's access.
-                        Out::Config { full, listen } => {
+                        Out::Split { full, listen } => {
                             if caller.access(&ctx) != Some(access) {
                                 send(&mut socket, Message::Close(None)).await;
                                 return;
@@ -1667,29 +1670,82 @@ async fn expiry(until: Option<u64>) {
 }
 
 /// Change the config on the recorder's side (a plugin added or removed, a
-/// call sign heard, a gain tuned): saved, sent to every browser, and applied
-/// as a browser's edit is ([`apply_config`]).
-pub(crate) fn edit_config(ctx: &Ctx, f: impl FnOnce(&mut crate::config::Config)) -> Result<(), String> {
-    let mut cfg = ctx.config.lock().unwrap();
-    let old = cfg.clone();
-    f(&mut cfg);
-    if *cfg == old {
-        return Ok(());
+/// call sign heard, a gain tuned): committed as a browser's edit is
+/// ([`commit_config`]); one that can't be saved is told to every browser.
+/// Err: the change isn't accepted (nothing changed).
+pub(crate) fn edit_config(ctx: &Ctx, f: impl FnOnce(&mut Config)) -> Result<(), String> {
+    if let Some(why) = commit_config(ctx, None, f)?.unsaved {
+        publish(&ctx.hub, ToClient::save_error(why));
     }
-    if let Err(e) = cfg.save(&ctx.config_path) {
-        *cfg = old;
-        return Err(format!("Couldn't save the config: {e}"));
-    }
-    ctx.config_changed(&cfg);
-    let c = cfg.clone();
-    drop(cfg);
-    apply_config(ctx, &old, &c);
     Ok(())
+}
+
+/// What [`commit_config`] did: the config's version now, and why it isn't saved if it isn't
+/// (it is the one running all the same).
+pub(crate) struct Committed {
+    pub version: u64,
+    pub unsaved: Option<String>,
+}
+
+/// The one way a config changes while running, whoever changes it (a browser's `setConfig`, the
+/// recorder's own [`edit_config`]): `edit` made of the config as it is (a change of version
+/// `expect`, when said: another's since isn't lost), [`accept`]ed, saved, told to every browser
+/// ([`Ctx::config_changed`]) and applied ([`apply_config`]). A save that fails doesn't stop it: the new config is
+/// the one that runs, and `unsaved` says why it isn't kept. Err: the change isn't accepted.
+/// Blocks (plugins may restart, files are read and written): not from async code.
+pub(crate) fn commit_config(ctx: &Ctx, expect: Option<u64>, edit: impl FnOnce(&mut Config)) -> Result<Committed, String> {
+    let mut cur = ctx.config.lock().unwrap();
+    let at = ctx.config_version.load(Ordering::SeqCst);
+    if expect.is_some_and(|v| v != at) {
+        return Err("The config was changed elsewhere meanwhile, so this edit wasn't saved: here it is as it is now.".into());
+    }
+    let mut new = cur.clone();
+    edit(&mut new);
+    if new == *cur {
+        return Ok(Committed { version: at, unsaved: None });
+    }
+    if let Some(why) = accept(&mut new, Some(&cur), &ctx.config_path, ctx.db.first_free_system_id()).into_iter().next() {
+        return Err(why);
+    }
+    let unsaved = new.save(&ctx.config_path).err().map(|e| format!("Couldn't save the config: {e}. It runs as edited, but is as it was when Trunk Recorder Pro next starts."));
+    let old = std::mem::replace(&mut *cur, new.clone());
+    let version = ctx.config_changed(&cur);
+    drop(cur);
+    apply_config(ctx, &old, &new);
+    Ok(Committed { version, unsaved })
+}
+
+/// The one way a config comes in, whichever way (read at startup, a browser's edit, the
+/// recorder's own): made right, then judged. It is made right for what it runs in: new
+/// systems numbered above every one the call store keeps anything for (one restored from before
+/// a system was removed would give that system's id, and its calls, again; `floor`), a conventional
+/// system's linked channel file read again (a spreadsheet may have changed it), interfaces without
+/// a port given one. What's wrong with it then, that
+/// `cur` (the config it changes) hadn't (all of it: None, at startup, where it can only be said): its recording rules,
+/// how people sign in, its HTTPS files, its systems' names. Whoever changes it refuses what this says.
+pub(crate) fn accept(new: &mut Config, cur: Option<&Config>, config_path: &Path, floor: u32) -> Vec<String> {
+    if new.keep_ids_from(floor) {
+        log::info!("{}: new systems are numbered from {floor}, above those the call store keeps", config_path.display());
+        new.numbered = true;
+    }
+    new.load_channel_files(config_path);
+    new.server.assign_ports();
+    let had = cur.map(|c| problems(c, config_path)).unwrap_or_default();
+    let mut found = problems(new, config_path);
+    found.retain(|p| !had.contains(p));
+    found
+}
+
+/// What's wrong with `cfg` that a recording can't make up for ([`accept`]), in the order it's said.
+fn problems(cfg: &Config, config_path: &Path) -> Vec<String> {
+    let rules = crate::iq_rules::check_all(&cfg.diagnostics).err();
+    let signing_in = cfg.server.auth.problem().map(|why| format!("Signing in: {why}"));
+    rules.into_iter().chain(signing_in).chain(crate::tls::problem(cfg, config_path)).chain(cfg.name_problem()).collect()
 }
 
 /// The config, saved and told ([`Ctx::config_changed`]), went from `old` to
 /// `new`: what takes it at once does. The one way a change is applied,
-/// whoever made it (a browser's `setConfig`, the recorder's own [`edit_config`]).
+/// whoever made it ([`commit_config`]).
 /// Blocks (plugins may restart): not from async code.
 pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::config::Config) {
     if old.log != new.log {
@@ -1721,7 +1777,7 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     // rest at the next start, which the log says; the banner says whether a restart waits.
     for (i, g) in ctx.live_sources(old, new) {
         // A radio whose gain is being tuned: the edit wins.
-        ctx.tune.edited(&ctx.hub, &new.sources[i]);
+        ctx.tune.edited(ctx, &new.sources[i]);
         if let Some(g) = g {
             log::info!("{}: gain changed while recording, applied now: {g}", new.sources[i].title(i));
         } else {
@@ -1805,41 +1861,19 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let ctx2 = ctx.clone();
             tokio::task::spawn_blocking(move || runtime::calls_query(&ctx2, id, &query)).await.ok()
         }
-        Command::SetConfig { config, version } => match Config::from_value(config) {
-            Ok(c) if crate::iq_rules::check_all(&c.diagnostics).is_err() => {
-                let error = crate::iq_rules::check_all(&c.diagnostics).err();
-                Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error })
-            }
-            Ok(c) if c.server.auth.problem().is_some() => Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: c.server.auth.problem() }),
-            Ok(c) if crate::tls::problem(&c, &ctx.config_path).is_some() => Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: crate::tls::problem(&c, &ctx.config_path) }),
-            Ok(mut c) => {
-                // New systems above every one the call store keeps anything for (one restored from
-                // before a system was removed would give that system's id, and its calls, again).
-                c.keep_ids_from(ctx.db.first_free_system_id());
-                // While linked, a conventional system's channels are its file's
-                // (re-read: a spreadsheet may have changed it). Files are linked
-                // with "channelFile".
-                c.load_channel_files(&ctx.config_path);
-                // Only an edit of the config as it is now: another browser's change since isn't lost.
-                let (old, saved, now) = {
-                    let mut cur = ctx.config.lock().unwrap();
-                    let at = ctx.config_version.load(Ordering::SeqCst);
-                    if version != at {
-                        let error = "The config was changed elsewhere meanwhile, so this edit wasn't saved: here it is as it is now.".to_string();
-                        return Some(ToClient::ConfigSaved { version: at, error: Some(error) });
-                    }
-                    // A source relabelled (its serial, address or args edited): what received on it still does.
-                    c.follow_source_labels(&cur);
-                    let saved = c.save(&ctx.config_path);
-                    let old = std::mem::replace(&mut *cur, c.clone());
-                    (old, saved, ctx.config_changed(&cur))
-                };
-                let ctx2 = ctx.clone();
-                let _ = tokio::task::spawn_blocking(move || apply_config(&ctx2, &old, &c)).await;
-                Some(ToClient::ConfigSaved { version: now, error: saved.err().map(|e| format!("Couldn't save the config: {e}")) })
-            }
-            Err(e) => Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: Some(format!("Bad config: {e}")) }),
-        },
+        Command::SetConfig { config, version } => {
+            let ctx2 = ctx.clone();
+            let done = tokio::task::spawn_blocking(move || match Config::from_value(config) {
+                Ok(c) => commit_config(&ctx2, Some(version), |cur| *cur = c),
+                Err(e) => Err(format!("Bad config: {e}")),
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            Some(match done {
+                Ok(c) => ToClient::ConfigSaved { version: c.version, error: c.unsaved },
+                Err(error) => ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: Some(error) },
+            })
+        }
         // (Written beside the config; a recording takes it at once.)
         // (Off the async workers: the store's queue can be full, and the edit holds the talkgroups' lock while it hands over.)
         Command::SetTalkgroups { system, talkgroups, from } => {
@@ -1948,7 +1982,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 }
             });
             if let Err(e) = saved {
-                return Some(ToClient::error(e));
+                return Some(ToClient::save_error(e));
             }
             failed(r)
         }
@@ -1956,8 +1990,8 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             // (The run's config taken first: `run` is never held while another lock is.)
             let Some(run) = ctx.run.lock().unwrap().clone() else { return Some(ToClient::error("Not recording: nothing waits for a restart.")) };
             let ctx2 = ctx.clone();
-            let saved = tokio::task::spawn_blocking(move || edit_config(&ctx2, |c| *c = c.undo_restart(&run))).await.unwrap_or_else(|e| Err(e.to_string()));
-            saved.err().map(ToClient::error)
+            let saved = tokio::task::spawn_blocking(move || edit_config(&ctx2, |c| *c = c.live_parts(&run))).await.unwrap_or_else(|e| Err(e.to_string()));
+            saved.err().map(ToClient::save_error)
         }
         Command::Start => {
             let ctx2 = ctx.clone();
@@ -2101,7 +2135,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 })
                 .await;
                 if let Ok(Some(e)) = r {
-                    publish(&ctx2.hub, ToClient::error(e));
+                    publish(&ctx2.hub, ToClient::save_error(e));
                 }
                 crate::interfaces::serve::reconcile(ctx2).await;
             });
@@ -2463,6 +2497,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A config that can't be saved is the one that runs all the same, by either way it changes: the
+    /// failure is told to the one who set it (`configSaved`), or, of the recorder's own edit, to every browser.
+    #[tokio::test]
+    async fn a_config_that_cant_be_saved_runs_all_the_same() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        let dir = std::env::temp_dir().join(format!("trunk-pro-unsaved-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("config.json")).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        let mut edited = serde_json::to_value(crate::protocol_tests::conventional_config()).unwrap();
+        edited["recording"]["minCallS"] = 3.into();
+        match command(&ctx, Command::SetConfig { config: edited, version: 1 }, &mut listen, &mut subs).await {
+            Some(ToClient::ConfigSaved { version: 2, error: Some(e) }) => assert!(e.contains("Couldn't save the config"), "{e}"),
+            r => panic!("not told: {:?}", r.map(|m| m.to_value())),
+        }
+        assert_eq!(ctx.config.lock().unwrap().recording.min_call_s, 3.0, "the new config runs");
+        let mut rx = ctx.hub.subscribe();
+        super::edit_config(&ctx, |c| c.recording.min_call_s = 4.0).unwrap();
+        assert_eq!(ctx.config.lock().unwrap().recording.min_call_s, 4.0, "so does the recorder's own edit");
+        let mut told = false;
+        while let Ok(m) = rx.try_recv() {
+            told |= matches!(&*m, crate::runtime::Out::Text(t) if t.contains(r#""type":"error""#) && t.contains(r#""save":true"#));
+        }
+        assert!(told, "told to every browser");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A config comes in one way: a change that brings a problem (two systems with a name) is refused
+    /// whoever makes it, one the config had already isn't a reason to refuse an edit that leaves it alone, and
+    /// the recorder's own edit numbers new systems above those the call store keeps, as a browser's does.
+    #[tokio::test]
+    async fn a_config_is_accepted_one_way() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        let dir = std::env::temp_dir().join(format!("trunk-pro-accept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        let system = |name: &str| trunk_app::Config::from_json(&format!(r#"{{"conventional":[{{"shortName":"{name}","channels":[]}}]}}"#)).unwrap().conventional.remove(0);
+        let e = super::edit_config(&ctx, |c| c.conventional.push(system("conv"))).unwrap_err();
+        assert!(e.contains("Two systems are named \"conv\""), "{e}");
+        assert_eq!(ctx.config.lock().unwrap().conventional.len(), 1, "nothing changed");
+        let mut edited = ctx.config.lock().unwrap().clone();
+        edited.conventional.push(system("conv"));
+        match command(&ctx, Command::SetConfig { config: serde_json::to_value(&edited).unwrap(), version: 1 }, &mut listen, &mut subs).await {
+            Some(ToClient::ConfigSaved { version: 1, error: Some(e) }) => assert!(e.contains("Two systems are named"), "{e}"),
+            r => panic!("not refused: {:?}", r.map(|m| m.to_value())),
+        }
+        // Already so (a hand-edited file, read at startup): an edit that doesn't touch it goes through.
+        *ctx.config.lock().unwrap() = edited;
+        super::edit_config(&ctx, |c| c.recording.min_call_s = 5.0).unwrap();
+        assert_eq!(ctx.config.lock().unwrap().recording.min_call_s, 5.0);
+        super::edit_config(&ctx, |c| c.conventional[1].short_name = "other".into()).unwrap();
+        // A system new in the recorder's own edit, with the store keeping system 9 for one gone from the config.
+        let before = trunk_app::Config::from_json(r#"{"conventional":[{"shortName":"gone","id":9,"channels":[]}]}"#).unwrap();
+        ctx.db.set_systems(&before);
+        ctx.db.flush().unwrap();
+        let mut json = serde_json::to_value(&*ctx.config.lock().unwrap()).unwrap();
+        json["conventional"].as_array_mut().unwrap().push(serde_json::json!({ "shortName": "new", "channels": [] }));
+        let grown = trunk_app::Config::from_value(json).unwrap();
+        super::edit_config(&ctx, |c| *c = grown).unwrap();
+        let ids: Vec<(String, u32)> = ctx.config.lock().unwrap().conventional.iter().map(|v| (v.short_name.clone(), v.id.0)).collect();
+        assert!(ids[2].0 == "new" && ids[2].1 >= 10, "{ids:?}: above every one the store keeps");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A connection that falls behind (a tab frozen in the background) is
     /// closed, not carried on with gaps as if what it shows were live: it
     /// reconnects and is greeted afresh (#54).
@@ -2554,10 +2655,10 @@ mod tests {
                 break;
             }
         }
-        assert!(ctx.topics().has(trunk_app::session::UNIT), "the engine is told");
-        let e = trunk_recorder_plugin::UnitEvent { short_name: "dcfd".into(), kind: "registration".into(), unit: 7, ..Default::default() };
+        assert!(ctx.topics().wants(&trunk_recorder_plugin::Topic::Unit), "the engine is told");
+        let e = trunk_recorder_plugin::UnitEvent { short_name: "dcfd".into(), unit: 7, ..Default::default() };
         let msg = trunk_app::protocol::ToClient::UnitEvent { event: e };
-        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_app::session::UNIT.into(), text: msg.to_json() }));
+        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_recorder_plugin::Topic::Unit.name(), text: msg.to_json() }));
         crate::runtime::publish(&ctx.hub, trunk_app::protocol::ToClient::notice("after".to_string()));
         assert_eq!(units_until(subscriber, "after").await, [7]);
         assert!(units_until(plain, "after").await.is_empty(), "not for a connection that didn't ask");
@@ -3182,7 +3283,14 @@ mod tests {
         };
         assert_eq!((&hello["access"], &hello["user"]), (&"control".into(), &"luke".into()));
         let ctx2 = ctx.clone();
-        tokio::task::spawn_blocking(move || super::edit_config(&ctx2, |c| drop(c.server.auth.users.remove("luke")))).await.unwrap().unwrap();
+        tokio::task::spawn_blocking(move || super::edit_config(&ctx2, |c| {
+            // (Another who can sign in stays: a config nobody could turn signing in off again isn't accepted.)
+            c.server.auth.users.remove("luke");
+            drop(crate::access::add_user(&mut c.server.auth, "admin", crate::config::ApiAccess::Control));
+        }))
+        .await
+        .unwrap()
+        .unwrap();
         let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 match ws.next().await {
@@ -3556,8 +3664,8 @@ mod tests {
             (r#"{"type":"surveyStop"}"#, C),
             (r#"{"type":"tuneGain","source":0}"#, C),
             (r#"{"type":"tuneStop"}"#, C),
-            (r#"{"type":"releaseRadio","source":0}"#, C),
-            (r#"{"type":"resumeRadio","source":0}"#, C),
+            (r#"{"type":"releaseRadio","source":1}"#, C),
+            (r#"{"type":"resumeRadio","source":1}"#, C),
             (r#"{"type":"licenseQuery","id":1,"lat":0,"lon":0,"radiusM":1,"signals":[]}"#, C),
             (r#"{"type":"callSignQuery","id":1,"callSigns":[]}"#, C),
             (r#"{"type":"profileSource"}"#, C),
@@ -3719,6 +3827,7 @@ mod tests {
             ("/api/v1/calls", "GET", "/api/v1/calls", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
             ("/api/v1/calls/{*path}", "GET", "/api/v1/calls/nope.json", None, None, ["404", "g", "404", "404", "404"], Some(["404", "g", "404", "404", "404"])),
             ("/api/v1/storage", "GET", "/api/v1/storage", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
+            ("/api/v1/problems", "GET", "/api/v1/problems", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
             ("/api/v1/export/{table}", "GET", "/api/v1/export/calls", None, None, ["200", "g", "403", "403", "200"], Some(["403", "g", "403", "403", "403"])),
             ("/calls/{*path}", "GET", "/calls/x.wav", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
             ("/store/screenshots/{sha256}", "GET", "/store/screenshots/00", None, None, ["404", "g", "403", "403", "404"], None),

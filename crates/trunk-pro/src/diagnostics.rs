@@ -19,14 +19,14 @@ use crate::iq_capture::{keep, Activity, Live, QUEUE, RADIO_KEYS, RECORDING_KEYS}
 const EVENT_KINDS: &[&str] = &["controlLost", "controlRegained", "sourceDrops", "sourceClipping", "sourceQuiet", "sourceRecovered", "clockOff", "clockOk", "clockStep", "diskLow", "folderUnwritable", "folderWritable", "linkDown", "linkUp", "spoolLow", "spoolFull", "spoolRecovered", "spoolRemoved"];
 const EVENT_KEYS: &[&str] = &["kind", "t", "level", "perS", "pct", "peakDb", "freePct", "critical", "calls", "bad", "byMs", "remade", "downS"];
 
-/// `e`, a `monitorEvent` ([`trunk_app::stats::MonitorEvent::to_json`]); `labels`: the sources' series names.
-fn event(e: &Value, labels: &[String]) -> Option<Value> {
+/// `e`, a `monitorEvent` ([`trunk_app::stats::MonitorEvent::to_json`]); `sources`: the config's, which a source event names its radio among by id.
+fn event(e: &Value, sources: &[trunk_app::config::Source]) -> Option<Value> {
     let kind = e["kind"].as_str()?;
     if !EVENT_KINDS.contains(&kind) {
         return None;
     }
     let mut v = keep(e, EVENT_KEYS);
-    if let Some(i) = e["source"].as_str().and_then(|s| labels.iter().position(|l| l == s)) {
+    if let Some(i) = trunk_app::stats::source_place(e, sources) {
         v["source"] = json!(i);
     }
     Some(v)
@@ -174,14 +174,13 @@ fn radios(cfg: &Config, live: &Live) -> Vec<Value> {
 
 /// `diagnostics.json`, from what's known now.
 pub fn build(cfg: &Config, names: &NameLists, live: &Live, recent: &[Value]) -> Value {
-    let labels: Vec<String> = cfg.sources.iter().map(|s| trunk_core::metrics::key_part(&s.label())).collect();
     json!({
         "version": 1,
         "app": { "name": "Trunk Recorder Pro", "version": env!("CARGO_PKG_VERSION"), "target": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH) },
         "host": host(),
         "radios": radios(cfg, live),
         "config": config_shape(cfg, names),
-        "events": recent.iter().filter_map(|e| event(e, &labels)).collect::<Vec<_>>(),
+        "events": recent.iter().filter_map(|e| event(e, &cfg.sources)).collect::<Vec<_>>(),
     })
 }
 
@@ -209,15 +208,15 @@ mod tests {
         let mut names = NameLists::new();
         names.insert(cfg.id_of("SECRET-SHORT").unwrap(), SystemNames { talkgroups: vec![trunk_core::trunk::TalkgroupRow { tg: trunk_core::trunk::Talkgroup { number: 7, alpha_tag: "SECRET-TG".into(), ..Default::default() }, ..Default::default() }], ..Default::default() });
         use trunk_app::stats::MonitorEvent as E;
-        // (As the monitor has them: by the source's series name.)
-        let source = trunk_core::metrics::key_part(&cfg.sources[0].label());
+        // (As the monitor has them: by the source's id.)
+        let source = cfg.sources[0].id;
         let recent = [
-            E::SourceDrops { source: source.clone(), title: cfg.sources[0].title(0), per_s: 12.5 }.to_json(1.0),
+            E::SourceDrops { source, title: cfg.sources[0].title(0), device: Some(trunk_core::metrics::Device { kind: "usrp".into(), id: trunk_core::metrics::DeviceId::Serial("SECRET-SN".into()) }), per_s: 12.5 }.to_json(1.0),
             E::DiskLow { path: "/SECRET-DISK".into(), free_pct: 3.0 }.to_json(2.0),
             E::LinkDown { target: "SECRET.example.com".into() }.to_json(3.0),
             E::ClockOff { why: "SECRET-WHY".into(), bad: true }.to_json(4.0),
             E::TgFirstSeen { system: "SECRET-SHORT".into(), talkgroup: 7, alpha_tag: "SECRET-FIRST".into() }.to_json(5.0),
-            E::SourceQuiet { source, title: cfg.sources[0].title(0), peak_db: -32.0 }.to_json(6.0),
+            E::SourceQuiet { source, title: cfg.sources[0].title(0), device: None, peak_db: -32.0 }.to_json(6.0),
         ];
         let live = Live { status: Default::default(), bandplans: vec![], sources: vec![Default::default()] };
         let v = build(&cfg, &names, &live, &recent);

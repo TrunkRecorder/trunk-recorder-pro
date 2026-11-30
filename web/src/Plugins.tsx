@@ -106,18 +106,6 @@ function copiesSetUp(m: PluginManifest, copies: PluginValues[], every: PluginVal
   return copies.length ? copies.every((v) => copySetUp(m, v, every)) : copySetUp(m, undefined, every);
 }
 
-/** The plugin's required settings left empty for the whole recorder that
- * some system it's on and set up for doesn't fill in either (with no system
- * set up for it: all of them). */
-function pluginNeeds(m: PluginManifest, c: Config, id: string): string[] {
-  const every = c.plugins?.[id]?.settings;
-  const copies = systemsOf(c)
-    .filter((x) => !offFor(c, id, x.id))
-    .flatMap((x) => x.copies(id));
-  const unset = requiredOf(m.config).filter((k) => emptyValue(every?.[k]));
-  return copies.length ? unset.filter((k) => copies.some((v) => emptyValue(overrideOf(m, v)[k]))) : unset;
-}
-
 /** The systems that set again settings of plugin `id` it doesn't let them (ignored by the recorder), by short name. */
 function ignoringSystems(m: PluginManifest, c: Config, id: string): string[] {
   return systemsOf(c)
@@ -660,7 +648,7 @@ export function SystemPluginSettings(props: { system: SystemRef }) {
                         className={`chip tick${off ? "" : " on"}`}
                         aria-pressed={!off}
                         disabled={site.id === undefined}
-                        title={site.id === undefined ? "Saved first" : off ? `Off for ${name}: a call only it heard isn't sent` : `On for ${name}`}
+                        title={site.id === undefined ? "Saved first" : off ? `Off for ${name}: its radio activity, status and log lines aren't sent` : `On for ${name}`}
                         onClick={() => setPluginSiteOn(p.id, site.id!, off)}
                       >
                         {name}
@@ -1016,7 +1004,7 @@ function usePluginStatus(p: PluginInfo, c: Config) {
   const on = pluginOn(c, p.id);
   const recording = isRecording(s.phase);
   const st = stateOf(p, on, recording);
-  const needs = p.manifest ? pluginNeeds(p.manifest, c, p.id) : [];
+  const needs = p.runtime.needs;
   return { on, recording, st, needs, state: needs.length && on ? "Needs setting up" : st.text };
 }
 
@@ -1228,9 +1216,9 @@ function PluginCard(props: { p: PluginInfo; recording: boolean; listing?: Plugin
   const st = stateOf(p, on, recording);
   const r = p.runtime;
   const message = p.problem ?? (on && r.message && r.message !== "running" ? r.message : "");
-  const counted = r.ok + r.skipped + r.failed > 0;
+  const counted = r.ok + r.skipped + r.declined + r.failed > 0;
   const needsM4a = m?.audio_formats.includes("m4a");
-  const needs = on && m && s.config ? pluginNeeds(m, s.config, p.id) : [];
+  const needs = on ? p.runtime.needs : [];
   // A newer version in the registry (not for a build of the user's own, or a plugin from elsewhere).
   const update = listing && m && !p.custom && !p.unlistedFrom && !listing.unavailable && newer(listing.version, m.version) ? listing : null;
   // Taken again from where it came (the newer version, if there is one): the user's file, the
@@ -1274,6 +1262,7 @@ function PluginCard(props: { p: PluginInfo; recording: boolean; listing?: Plugin
           <span>{recording ? "This recording" : "Last recording"}</span>
           <Fig v={r.ok.toLocaleString()} u="done" />
           {r.skipped > 0 && <Fig v={r.skipped} u="skipped" />}
+          {r.declined > 0 && <Fig v={r.declined} u="declined" />}
           {r.failed > 0 && <Fig v={r.failed} u="failed" level="bad" />}
           {r.failed > 0 && r.lastFailure && <span className="plugin-last-failure bad-text">{r.lastFailure}</span>}
         </p>
