@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::protocol::{ChannelScope, Codec, SiteScope, SourceScope, Total, Totals};
+use crate::protocol::{ChannelScope, Codec, SiteScope, SourceScope, SystemKind, Total, Totals};
 
 /// This format's version.
 pub const VERSION: u32 = 1;
@@ -329,7 +329,7 @@ impl Scope<'_> {
 fn site_id(s: &SiteScope) -> BTreeMap<String, u32> {
     let Ok(Value::Object(m)) = serde_json::to_value(s.identity) else { return BTreeMap::new() };
     m.into_iter()
-        .filter_map(|(k, v)| Some((if k == "sysId" && s.protocol == "nxdn" { "system".to_string() } else { k }, v.as_u64()? as u32)))
+        .filter_map(|(k, v)| Some((if k == "sysId" && s.protocol == SystemKind::Nxdn { "system".to_string() } else { k }, v.as_u64()? as u32)))
         .collect()
 }
 
@@ -339,7 +339,7 @@ fn site(w: &Totals, s: &SiteScope) -> SiteReport {
     let air_sym = k.count("cc/airSym");
     SiteReport {
         name: s.site_name.clone(),
-        protocol: s.protocol.clone(),
+        protocol: s.protocol.name().to_string(),
         receiver: None,
         id,
         cc: CcReport {
@@ -676,7 +676,7 @@ mod tests {
             ("src/800/tune".to_string(), g(1.1, up)),
             ("src/vhf/samples".to_string(), Total { sum: 1e9, s: up, now: None }),
         ];
-        let site = |name: &str, key: &str| SiteScope { short_name: "dcfd".into(), site_name: name.into(), key: key.into(), protocol: "p25".into(), ..Default::default() };
+        let site = |name: &str, key: &str| SiteScope { short_name: "dcfd".into(), site_name: name.into(), key: key.into(), protocol: SystemKind::P25, ..Default::default() };
         Totals {
             time,
             since: 1000.0,
@@ -740,9 +740,9 @@ mod tests {
         t.sites[1].identity.site = Some(9);
         let r = report(None, &t, &Select::system("dcfd"), Value::Null, Recorder::default(), 0).unwrap();
         assert!(r.sites.iter().all(|s| s.receiver.is_none()));
-        let nxdn = SiteScope { protocol: "nxdn".into(), identity: SiteIdentity { sys_id: Some(123), site: Some(2), ran: Some(5), ..Default::default() }, ..Default::default() };
+        let nxdn = SiteScope { protocol: SystemKind::Nxdn, identity: SiteIdentity { sys_id: Some(123), site: Some(2), ran: Some(5), ..Default::default() }, ..Default::default() };
         assert_eq!(site_id(&nxdn), [("ran".to_string(), 5), ("site".into(), 2), ("system".into(), 123)].into());
-        let dmr = SiteScope { protocol: "dmr".into(), identity: SiteIdentity { color_code: Some(1), ..Default::default() }, ..Default::default() };
+        let dmr = SiteScope { protocol: SystemKind::Dmr, identity: SiteIdentity { color_code: Some(1), ..Default::default() }, ..Default::default() };
         assert_eq!(site_id(&dmr), [("colorCode".to_string(), 1)].into());
     }
 

@@ -105,7 +105,7 @@ fn to_browsers(level: Level, kind: &str, text: &str) {
         return;
     }
     let time = crate::clock::unix_s();
-    let line = LogLine { time: Some((time * 10.0).round() / 10.0), level: Some(level.as_str()), kind: kind.into(), text: text.into(), ..Default::default() };
+    let line = LogLine { time: Some((time * 10.0).round() / 10.0), level: Some(level), kind: kind.into(), text: text.into(), ..Default::default() };
     let m = ToClient::Log { lines: vec![line] };
     if level >= Level::Warning {
         crate::runtime::publish(hub, m);
@@ -381,7 +381,7 @@ impl Syslog {
     fn send(&self, level: Level, line: &str) {
         let Ok(msg) = std::ffi::CString::new(line.replace('\0', "")) else { return };
         // SAFETY: a "%s" format and one C string.
-        unsafe { libc_syslog::syslog(level.syslog_severity() as std::os::raw::c_int | libc_syslog::LOG_USER, c"%s".as_ptr(), msg.as_ptr()) };
+        unsafe { libc_syslog::syslog(trunk_app::log::syslog_severity(level) as std::os::raw::c_int | libc_syslog::LOG_USER, c"%s".as_ptr(), msg.as_ptr()) };
     }
     #[cfg(not(unix))]
     fn send(&self, _: Level, _: &str) {}
@@ -400,7 +400,7 @@ mod tests {
         let s2 = seen.clone();
         let id = tap(Arc::new(move |t: &Tapped| {
             if t.text.contains("tap-test") {
-                s2.lock().unwrap().push((format!("{} {} {}", t.level.as_str(), t.system.map_or("-", |s| &s.label), t.plugin.unwrap_or("-")), t.line.to_string()));
+                s2.lock().unwrap().push((format!("{} {} {}", t.level.name(), t.system.map_or("-", |s| &s.label), t.plugin.unwrap_or("-")), t.line.to_string()));
                 record(&Record::text(Level::Warning, None, "tap-test: from inside the tap"));
             }
         }));

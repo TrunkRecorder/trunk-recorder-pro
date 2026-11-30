@@ -57,6 +57,6 @@ pub use multipart::Multipart;
 pub use product::{AcarsMessage, Page, PageFormat, Product, ProductCall, ProductData, Segment, Transcript, PRODUCT_KINDS, PRODUCT_TOPIC};
 pub use protocol::*;
 pub use unit::{UnitEvent, UnitWhat};
-pub use tap::{AirFrame, Carries, FrameErrors, Tap, TapChunk, TapData, TapInfo, TapNote, TapSet, TAPS, TAP_TOPIC};
+pub use tap::{AirFrame, Carries, FrameErrors, Tap, TapChunk, TapData, TapInfo, TapNote, TapSet, VoiceMode, TAPS, TAP_TOPIC};
 #[cfg(feature = "sdk")]
 pub use sdk::*;

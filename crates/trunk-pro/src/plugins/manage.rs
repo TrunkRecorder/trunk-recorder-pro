@@ -258,7 +258,7 @@ impl Runtime {
 pub struct LogEntry {
     /// Unix seconds.
     pub time: f64,
-    pub level: &'static str,
+    pub level: Level,
     pub text: String,
 }
 
@@ -624,7 +624,7 @@ impl Plugins {
                     }
                     Note::Log { level, text, .. } => {
                         if *level != Level::Debug {
-                            r.log.push_back(LogEntry { time: crate::clock::unix_s(), level: level_name(*level), text: tell(text) });
+                            r.log.push_back(LogEntry { time: crate::clock::unix_s(), level: *level, text: tell(text) });
                             if r.log.len() > LOG_LINES {
                                 r.log.pop_front();
                             }
@@ -753,15 +753,6 @@ fn shellexpand_home(p: &str) -> String {
     match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(h)) => format!("{}/{rest}", Path::new(&h).display()),
         _ => p.to_string(),
-    }
-}
-
-fn level_name(l: Level) -> &'static str {
-    match l {
-        Level::Error => "error",
-        Level::Warn => "warn",
-        Level::Info => "info",
-        Level::Debug => "debug",
     }
 }
 

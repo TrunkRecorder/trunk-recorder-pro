@@ -72,7 +72,7 @@ mod tests {
             call_id: None,
             talkgroup: None,
             unit: None,
-            voice_mode: "fm".into(),
+            voice_mode: Some(trunk_recorder_plugin::VoiceMode::Fm),
             decrypted: false,
             time: 1_800_000_000.0,
             data: TapData::Pcm { rate: 22_050, samples: vec![5, 6] },

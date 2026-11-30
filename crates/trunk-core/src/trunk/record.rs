@@ -2,7 +2,7 @@
 //! create_call_json) so existing tooling reads it, and TR's file base name.
 
 
-pub use trunk_recorder_plugin::{CallRecord, ErrorInterval, FreqEntry, SiteRef, SrcEntry, ToneEntry, TonePattern};
+pub use trunk_recorder_plugin::{CallRecord, ErrorInterval, FreqEntry, SiteRef, SrcEntry, SystemKind, ToneEntry, TonePattern};
 
 use super::calls::{Call, NotSaved};
 use crate::dsp::inband::signal::{matching, Signal};
@@ -17,7 +17,7 @@ use crate::{loudness, mbe};
 pub struct ConcludeInfo<'a> {
     pub short_name: &'a str,
     /// Its system's kind ([`super::Protocol::kind`], or "conventional").
-    pub system_type: &'a str,
+    pub system_type: SystemKind,
     /// Its system's id ([`CallRecord::system_id`]).
     pub system_id: super::SystemId,
     /// Its site's name and id (empty, 0: a conventional system's call, which has none).
@@ -261,8 +261,8 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
         tone_detected: call.tone.map_or(String::new(), |t| t.tone.to_string()),
         tone_confidence: call.tone.map_or(0.0, |t| t.confidence as f64),
         audio_type: if call.voice.analog() { "analog" } else if call.voice.tdma() { "digital tdma" } else { "digital" }.into(),
-        system_type: info.system_type.to_string(),
-        voice_mode: call.voice.mode_name().to_string(),
+        system_type: info.system_type.name().to_string(),
+        voice_mode: call.voice.mode().name().to_string(),
         short_name: info.short_name.to_string(),
         system_id: info.system_id.0,
         site: info.site.to_string(),
@@ -450,7 +450,7 @@ mod tests {
         let errors = FrameErrors::default();
         let info = ConcludeInfo {
             short_name: "s",
-            system_type: "p25",
+            system_type: SystemKind::P25,
             system_id: Default::default(),
             site: "",
             site_id: Default::default(),
@@ -555,7 +555,7 @@ pub struct SaveContext<'a> {
     pub keep_encrypted: bool,
     pub short_name: &'a str,
     /// Its system's kind ([`super::Protocol::kind`], or "conventional").
-    pub system_type: &'a str,
+    pub system_type: SystemKind,
     /// Its system's id.
     pub system_id: super::SystemId,
     /// The site's name and id (empty, 0: conventional).

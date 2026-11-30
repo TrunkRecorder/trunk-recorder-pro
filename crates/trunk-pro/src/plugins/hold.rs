@@ -286,7 +286,7 @@ impl Hold {
         match serde_json::to_vec(item).map_err(|e| e.to_string()).and_then(|b| trunk_app::files::write_atomic(&path, &b).map_err(String::from)) {
             Ok(()) => Some(path),
             Err(e) => {
-                self.note(&item.plugin, Level::Warn, format!("couldn't keep a held call on disk ({e}): it's lost if the recorder restarts first"));
+                self.note(&item.plugin, Level::Warning, format!("couldn't keep a held call on disk ({e}): it's lost if the recorder restarts first"));
                 None
             }
         }
@@ -402,7 +402,7 @@ impl Hold {
             }
         }
         for (plugin, n) in said {
-            self.note(plugin, Level::Warn, format!("{n} held call(s) dropped: it isn't running, or may no longer have them"));
+            self.note(plugin, Level::Warning, format!("{n} held call(s) dropped: it isn't running, or may no longer have them"));
         }
     }
 }

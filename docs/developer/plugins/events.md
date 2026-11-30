@@ -421,7 +421,7 @@ several, with the same `index`, `system_id` and `short_name` and its own `site_n
 | `index`, `system_id`, `short_name` | [Its system](#systems-and-sites-in-events) |
 | `site_name`, `site_id` | This site's name (a system of one site: its short name) and id |
 | `key` | Where the site's series are in [`totals`](#series) |
-| `protocol` | `p25`, `smartnet`, `edacs`, `dmr` or `nxdn` |
+| `protocol` | Its system's `kind`: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `ltr` |
 | `control_channel_hz` | The control channel being decoded; `null` while it searches |
 | `source` | The radio it's heard on (`SourceScope::index`) |
 | `symbol_rate` | The control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`) |

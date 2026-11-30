@@ -498,9 +498,13 @@ export interface Origin {
 /** Where a list sent came from (`setTalkgroups`, `setUnitNames`): the recorder gives it the time. */
 export type OriginFrom = Omit<Origin, "at">;
 
+/** How serious a log line is, least first: the SDK's `Level`. */
+export const LOG_LEVELS = ["trace", "debug", "info", "warning", "error", "fatal"] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
 /** The log (desktop app), with Trunk Recorder's options (crates/trunk-app/src/config.rs LogSettings). */
 export interface LogSettings {
-  level: "trace" | "debug" | "info" | "warning" | "error" | "fatal";
+  level: LogLevel;
   console: boolean;
   file: boolean;
   /** "" = logs/ beside the config. */
@@ -1151,7 +1155,7 @@ export interface LogLine {
   timeS: number;
   /** The recorder's own lines (not the decoder's): when, Unix seconds, and how serious ("info", "warning", "error"…). Warnings and errors go to every connection, the rest to those watching `log`. */
   time?: number;
-  level?: string;
+  level?: LogLevel;
   kind: string;
   text: string;
   /** The system's short name, for its messages, and the site's name. */
@@ -1826,7 +1830,7 @@ export interface PluginRuntime {
   lastFailure: string;
   /** Why calls were skipped, declined or failed (what the plugin said of each; never "ok"), most first. */
   reasons?: { outcome: PluginOutcome; reason: string; calls: number }[];
-  log: { time: number; level: "error" | "warn" | "info"; text: string }[];
+  log: { time: number; level: LogLevel; text: string }[];
   metrics?: PluginMetrics | null;
   /** Unix seconds of its last result, success, failure. */
   lastResult?: number | null;

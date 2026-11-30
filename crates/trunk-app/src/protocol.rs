@@ -128,7 +128,7 @@ pub struct LogLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub level: Option<&'static str>,
+    pub level: Option<trunk_recorder_plugin::Level>,
     pub kind: String,
     pub text: String,
     /// The system's short name, and the site's name.

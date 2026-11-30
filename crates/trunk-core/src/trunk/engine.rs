@@ -51,6 +51,7 @@ use super::identity::{IdField, Identity};
 use super::control::{self, CarrierPlan, ControlChannel, Protocol, ProtocolStatus, Step};
 use super::voice::{self, ChannelQuality, CipherId, VoiceDecoder, VoiceKind, VoiceParams, VoiceSpec};
 use crate::alias::Alias;
+use trunk_recorder_plugin::SystemKind;
 use crate::dsp::inband::pattern::{Pattern, PatternKind};
 use crate::dsp::inband::signal::{matching, Signal};
 use crate::dsp::channelizer::{floor_slice, floor_slices};
@@ -465,8 +466,8 @@ pub struct SiteStatus {
     pub site_id: SiteId,
     /// Its series' key ([`SiteKey::stats_key`]).
     pub key: String,
-    /// Its protocol, as calls name it (`p25`, `smartnet`…: [`Protocol::kind`]).
-    pub kind: &'static str,
+    /// Its protocol, as calls name it ([`Protocol::kind`]).
+    pub kind: SystemKind,
     /// Its control channel's clock.
     pub now_s: f64,
     pub control_channel_hz: Option<u64>,
@@ -804,7 +805,7 @@ impl Channel {
 /// (Its talker is the call's to say: [`Core::emit_taps`].)
 fn on_slot(calls: &[Option<OnSlot>; 2], voice: &dyn VoiceDecoder, slot: u8) -> OnAir {
     let c = calls[slot as usize & 1];
-    OnAir { call_id: c.map(|c| c.id), talkgroup: c.map(|c| c.talkgroup).or_else(|| voice.air(slot & 1).talkgroup), unit: None, voice_mode: voice.resolved().map_or("", VoiceKind::name) }
+    OnAir { call_id: c.map(|c| c.id), talkgroup: c.map(|c| c.talkgroup).or_else(|| voice.air(slot & 1).talkgroup), unit: None, voice_mode: voice.resolved().and_then(VoiceKind::mode) }
 }
 
 /// A voice channel's outputs for a slot no call is on, a pre-roll's worth,
@@ -2685,7 +2686,7 @@ impl Core {
                 rules: sys.cfg.save,
                 keep_encrypted: sys.cfg.calls.record_encrypted,
                 short_name: &sys.cfg.short_name,
-                system_type: trunk.map_or("conventional", |t| t.cfg.protocol.kind()),
+                system_type: trunk.map_or(SystemKind::Conventional, |t| t.cfg.protocol.kind()),
                 system_id: sys.cfg.id,
                 site: trunk.map_or("", |t| &t.cfg.name),
                 site_id: trunk.map_or_else(SiteId::default, |t| t.cfg.id),

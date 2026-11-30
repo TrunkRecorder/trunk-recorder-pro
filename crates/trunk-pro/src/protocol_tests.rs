@@ -717,7 +717,7 @@ fn the_servers_messages() {
         ToClient::UnitNames { system: "dcfd".into(), unit_names: trunk_core::trunk::replace_rows(&[], trunk_core::trunk::read_unit_names("1234,Engine 12\n/^7(\\d{3})$/,Medic $1\n").unit_names, Some(&trunk_core::trunk::Origin { name: "units.csv".into(), at: 1_762_500_000, ..Default::default() })) },
         ToClient::UnitNameEdited { system: "dcfd".into(), unit: 1234, name: "Bus 14".into(), origin: trunk_core::trunk::Origin::edited(1_762_500_000) },
         // What the recorder itself logs (logging::to_browsers).
-        ToClient::Log { lines: vec![trunk_app::protocol::LogLine { time: Some(1_750_000_000.5), level: Some("warning"), kind: "error".into(), text: "No RAM spool".into(), ..Default::default() }] },
+        ToClient::Log { lines: vec![trunk_app::protocol::LogLine { time: Some(1_750_000_000.5), level: Some(trunk_recorder_plugin::Level::Warning), kind: "error".into(), text: "No RAM spool".into(), ..Default::default() }] },
     ];
     let msgs: Vec<Value> = greeting.into_iter().chain(msgs.iter().map(ToClient::to_value)).chain(queries).chain(ctx.shared.recent_events()).collect();
     let _ = std::fs::remove_dir_all(&dir);
@@ -745,6 +745,7 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     assert_eq!(keys("NotRecordedWhy"), NotRecorded::ALL.map(|f| f.key().to_string()));
     assert_eq!(keys("NotSavedWhy"), NotSaved::ALL.map(|f| f.key().to_string()));
     assert_eq!(keys("CallEndWhy"), CallEnd::ALL.map(|f| f.key().to_string()));
+    assert_eq!(keys("LogLevel"), trunk_recorder_plugin::Level::ALL.map(|l| l.name().to_string()));
     // (And what a radio did, as a unit event says it.)
     assert_eq!(keys("UnitKind"), trunk_recorder_plugin::UnitWhat::ALL.map(|w| w.key.to_string()));
     // (And a plugin's states, and what became of a call at one.)

@@ -106,7 +106,7 @@ Each system:
 | `index` | The `system` events carry for it, for this run only: from 0, the trunked systems then the conventional ones |
 | `id` | Its identity, the same across runs and renames; events carry it as `system_id` |
 | `short_name` | Unique among the recorder's systems, and what users know it by; it changes when the system is renamed |
-| `kind` | `p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional` |
+| `kind` | `p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr` or `conventional` (the SDK's `SystemKind`) |
 | `name` | What people call it. Optional, and often missing |
 | `fcc`, `fcc_call_sign`, `fcc_name` | Its FCC licenses by frequency (Hz, as a string: `call_sign`, `name`), and the call sign and licensee that name it. Optional, and often missing |
 | `sites` | Trunked systems only, not those the plugin is off for: each site's `id` (permanent, as a system's; events carry it as `site_id`), its `name` (events carry it as `site`), and, when the site sets some of the keys `site_overrides` names, `config`: the system's `config` with those changes |
@@ -190,7 +190,7 @@ It read `hello` and is running.
 { "type": "log", "level": "info", "message": "Uploading calls for county" }
 ```
 
-`level` is `error`, `warn`, `info` or `debug`. All but `debug` go to the plugin's log in the
+`level` is `error`, `warning` (`warn` is read too), `info` or `debug` (the SDK's `Level`, which also has `trace` and `fatal`: the log's own). All but `debug` go to the plugin's log in the
 interface and to the recorder's log; `debug` is dropped.
 
 ### `status`

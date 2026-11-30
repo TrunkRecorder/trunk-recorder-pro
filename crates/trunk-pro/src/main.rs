@@ -1210,7 +1210,7 @@ fn serve(a: &Args) {
         let _ = ctx.folders.recordings.check();
         log::info!("Call store: {}", ctx.db.describe().unwrap_or_else(|| "off (the call files and recent calls only)".into()));
         let dir = if l.dir.is_empty() { config_path.parent().unwrap_or(Path::new(".")).join("logs") } else { config_path.parent().unwrap_or(Path::new(".")).join(&l.dir) };
-        log::info!("Log Level: {} · Log to File: {}{} · System log: {}", level.unwrap_or(l.level).as_str(), l.file, if l.file { format!(" ({})", dir.display()) } else { String::new() }, l.syslog);
+        log::info!("Log Level: {} · Log to File: {}{} · System log: {}", level.unwrap_or(l.level).name(), l.file, if l.file { format!(" ({})", dir.display()) } else { String::new() }, l.syslog);
     }
     monitor::start(ctx.clone());
     let auto = a.flag("start") || ctx.config.lock().unwrap().server.auto_start;

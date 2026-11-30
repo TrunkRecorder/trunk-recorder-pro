@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A system's kind, a log level and a voice mode are one closed type each (SDK, breaking).** `SystemInfo.kind` and
+  `status`' `protocol` are the SDK's `SystemKind` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `conventional`),
+  a `log` line's `level` and a plugin's `log` message's are one `Level` (`trace`, `debug`, `info`, `warning`, `error`,
+  `fatal`; `warn` is still read, and a plugin's `warn` is now sent as `warning`), the recorder's own log levels are
+  that type, and a tap chunk's `voice_mode` is `VoiceMode` (left out until known, as before). `status`' `protocol` is
+  always present. In the recorder a system's licenses, kind and levels have one conversion each, and a call's
+  `voice_mode` and a tap's come from the same names.
 - **What a radio does is one event, `UnitEvent` with `what: UnitWhat` (SDK, breaking).** The `unit` topic's event had
   a free-text `kind`, a position was only a log line, an alias reached the browser and not plugins, a SmartNet
   emergency reached plugins and not the radio registry, and three filters decided which control messages count. One

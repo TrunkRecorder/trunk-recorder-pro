@@ -12,44 +12,18 @@
 use trunk_core::trunk::{CallEnd, NotRecorded, NotSaved};
 
 
-choice! {
-    /// Trunk Recorder's (boost's) levels.
-    #[derive(PartialOrd, Ord, Hash)]
-    pub enum Level {
-        Trace = "trace",
-        Debug = "debug",
-        #[default]
-        Info = "info",
-        Warning = "warning" | "warn",
-        Error = "error",
-        Fatal = "fatal",
-    }
-}
+/// Trunk Recorder's (boost's) levels: the SDK's, which plugins' log messages and the `log` topic's lines
+/// have too.
+pub use trunk_recorder_plugin::Level;
 
-impl Level {
-    pub fn as_str(self) -> &'static str {
-        self.name()
-    }
-    pub fn parse(s: &str) -> Option<Level> {
-        Some(match s.trim().to_ascii_lowercase().as_str() {
-            "trace" => Level::Trace,
-            "debug" => Level::Debug,
-            "info" => Level::Info,
-            "warning" | "warn" => Level::Warning,
-            "error" => Level::Error,
-            "fatal" => Level::Fatal,
-            _ => return None,
-        })
-    }
-    /// The syslog severity (RFC 5424).
-    pub fn syslog_severity(self) -> u8 {
-        match self {
-            Level::Trace | Level::Debug => 7,
-            Level::Info => 6,
-            Level::Warning => 4,
-            Level::Error => 3,
-            Level::Fatal => 2,
-        }
+/// The syslog severity of `level` (RFC 5424).
+pub fn syslog_severity(level: Level) -> u8 {
+    match level {
+        Level::Trace | Level::Debug => 7,
+        Level::Info => 6,
+        Level::Warning => 4,
+        Level::Error => 3,
+        Level::Fatal => 2,
     }
 }
 
@@ -310,7 +284,7 @@ pub fn line(r: &Record, f: &Format, color: bool) -> String {
 
 /// The whole line, given the time as the logger writes it.
 pub fn full_line(time: &str, r: &Record, f: &Format, color: bool) -> String {
-    format!("[{time}] ({})   {}", r.level.as_str(), line(r, f, color))
+    format!("[{time}] ({})   {}", r.level.name(), line(r, f, color))
 }
 
 #[cfg(test)]

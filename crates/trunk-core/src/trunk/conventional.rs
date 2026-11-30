@@ -773,7 +773,7 @@ impl Open {
                 call_id: call.map(|c| c.id),
                 talkgroup: call.map(|c| c.talkgroup).or_else(|| voice.air(slot & 1).talkgroup),
                 unit: call.and_then(|c| c.talker()).map(|s| s.src).filter(|&u| u != 0),
-                voice_mode: voice.resolved().map_or("", VoiceKind::name),
+                voice_mode: voice.resolved().and_then(VoiceKind::mode),
             }
         };
         let mut chunks = Vec::new();

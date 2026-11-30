@@ -28,6 +28,7 @@ use super::voice::VoiceParams;
 use crate::dmr;
 use crate::dsp::AnalogTuning;
 use crate::edacs;
+use trunk_recorder_plugin::SystemKind;
 use crate::ltr;
 use crate::metrics::{Instrumented, Sink};
 use crate::nxdn;
@@ -55,16 +56,16 @@ pub enum Protocol {
 }
 
 impl Protocol {
-    /// Its name as the config's `type` gives it, and as plugins and the call
-    /// JSON's `system_type` have it (a conventional system's is "conventional").
-    pub fn kind(&self) -> &'static str {
+    /// Its kind, as plugins and the call JSON's `system_type` (its name) have it (a conventional
+    /// system's is [`SystemKind::Conventional`]).
+    pub fn kind(&self) -> SystemKind {
         match self {
-            Protocol::P25 => "p25",
-            Protocol::SmartNet(_) => "smartnet",
-            Protocol::Dmr(_) => "dmr",
-            Protocol::Nxdn(_) => "nxdn",
-            Protocol::Edacs(_) => "edacs",
-            Protocol::Ltr(_) => "ltr",
+            Protocol::P25 => SystemKind::P25,
+            Protocol::SmartNet(_) => SystemKind::Smartnet,
+            Protocol::Dmr(_) => SystemKind::Dmr,
+            Protocol::Nxdn(_) => SystemKind::Nxdn,
+            Protocol::Edacs(_) => SystemKind::Edacs,
+            Protocol::Ltr(_) => SystemKind::Ltr,
         }
     }
 

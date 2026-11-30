@@ -994,6 +994,13 @@ pub struct FccLicense {
     pub from: FccFrom,
 }
 
+impl From<FccLicense> for trunk_recorder_plugin::FccLicense {
+    /// What plugins are told of it: who, not where we learned it.
+    fn from(l: FccLicense) -> Self {
+        Self { call_sign: l.call_sign, name: l.name }
+    }
+}
+
 /// A frequency's key in [`FccLicenses`]: Hz on the 6.25 kHz raster.
 pub fn fcc_key(freq_hz: f64) -> String {
     (((freq_hz / 6250.0).round() * 6250.0) as u64).to_string()
@@ -1047,6 +1054,20 @@ choice! {
         Edacs = "edacs",
         /// LTR Standard, LTR-Net or Passport (analog voice; every repeater listed).
         Ltr = "ltr",
+    }
+}
+
+impl From<SystemKind> for trunk_recorder_plugin::SystemKind {
+    /// The kind plugins and call JSON name it (the config's are the trunked ones).
+    fn from(k: SystemKind) -> Self {
+        match k {
+            SystemKind::P25 => Self::P25,
+            SystemKind::Smartnet => Self::Smartnet,
+            SystemKind::Dmr => Self::Dmr,
+            SystemKind::Nxdn => Self::Nxdn,
+            SystemKind::Edacs => Self::Edacs,
+            SystemKind::Ltr => Self::Ltr,
+        }
     }
 }
 
@@ -2571,8 +2592,8 @@ pub struct CallSystem<'a> {
     /// Its number in the config: what's kept of it goes by.
     pub id: SystemId,
     pub short_name: &'a str,
-    /// "p25", "smartnet", "dmr", "nxdn", "edacs", "ltr" or "conventional".
-    pub kind: &'static str,
+    /// Which kind of system it is.
+    pub kind: trunk_recorder_plugin::SystemKind,
     /// Its own recording rules (over the config's).
     pub recording: &'a RecordingOverride,
     /// Its plugin settings, by plugin id.
@@ -3824,8 +3845,8 @@ impl Config {
     /// conventional ones. The one place that number is worked out for a
     /// config — the engine, plugins, status and the interface all go by it.
     pub fn call_systems(&self) -> Vec<CallSystem<'_>> {
-        let trunked = self.active_systems().map(|s| (s.id, &s.short_name, s.kind.name(), &s.recording, &s.plugins, &s.plugin_delays[..]));
-        let conventional = self.active_conventional().map(|c| (c.id, &c.short_name, "conventional", &c.recording, &c.plugins, &c.plugin_delays[..]));
+        let trunked = self.active_systems().map(|s| (s.id, &s.short_name, s.kind.into(), &s.recording, &s.plugins, &s.plugin_delays[..]));
+        let conventional = self.active_conventional().map(|c| (c.id, &c.short_name, trunk_recorder_plugin::SystemKind::Conventional, &c.recording, &c.plugins, &c.plugin_delays[..]));
         trunked
             .chain(conventional)
             .enumerate()
@@ -4107,6 +4128,14 @@ mod tests {
     }
 
     /// The interface's table of system kinds is this one's (`TRP_WRITE=1` writes it).
+    /// The config's trunked kinds are the SDK's, by name, and the SDK's one more: conventional.
+    #[test]
+    fn the_config_kinds_are_the_sdks() {
+        use trunk_recorder_plugin::SystemKind as Sdk;
+        assert_eq!(SystemKind::ALL.iter().map(|k| Sdk::from(*k).name()).collect::<Vec<_>>(), SystemKind::ALL.iter().map(|k| k.name()).collect::<Vec<_>>());
+        assert_eq!(Sdk::ALL.len(), SystemKind::ALL.len() + 1);
+    }
+
     #[test]
     fn the_webs_system_kinds_are_these() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/systemKinds.gen.ts");

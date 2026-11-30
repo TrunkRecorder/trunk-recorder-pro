@@ -319,8 +319,8 @@ pub struct SystemInfo {
     /// folder, and what users know it by (it changes when it's renamed).
     /// Every event carries it.
     pub short_name: String,
-    /// "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional"
-    pub kind: String,
+    /// Which kind of system it is (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr` or `conventional`).
+    pub kind: SystemKind,
     /// What people call it ("County Public Safety"); empty when the user gave no name.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
@@ -349,6 +349,39 @@ pub struct SystemInfo {
     /// Null: as in `Hello::config`.
     #[serde(skip_serializing_if = "Value::is_null")]
     pub settings: Value,
+}
+
+/// A kind of system: its protocol, or `conventional` (channels with no control channel). In JSON
+/// its lowercase name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SystemKind {
+    #[default]
+    P25,
+    Smartnet,
+    Dmr,
+    Nxdn,
+    Edacs,
+    Ltr,
+    Conventional,
+}
+
+impl SystemKind {
+    /// Every kind.
+    pub const ALL: [SystemKind; 7] = [SystemKind::P25, SystemKind::Smartnet, SystemKind::Dmr, SystemKind::Nxdn, SystemKind::Edacs, SystemKind::Ltr, SystemKind::Conventional];
+
+    /// Its JSON spelling (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `conventional`).
+    pub fn name(self) -> &'static str {
+        match self {
+            SystemKind::P25 => "p25",
+            SystemKind::Smartnet => "smartnet",
+            SystemKind::Dmr => "dmr",
+            SystemKind::Nxdn => "nxdn",
+            SystemKind::Edacs => "edacs",
+            SystemKind::Ltr => "ltr",
+            SystemKind::Conventional => "conventional",
+        }
+    }
 }
 
 /// A site, by its id and its name ([`CallRecord::sites`]).
@@ -1190,7 +1223,7 @@ pub struct LogLine {
     /// Unix seconds.
     pub time: f64,
     /// `trace`, `debug`, `info`, `warning`, `error` or `fatal`.
-    pub level: String,
+    pub level: Level,
     /// The system it's about, as the log names it (its short name, "dcfd", or with a site of its
     /// own, "dcfd/south"), when it's one's: to show. Know it by `system_id` and `site_id`.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -1273,9 +1306,8 @@ pub struct SiteScope {
     /// and `<key>/voice/…`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
-    /// [`SystemInfo::kind`]: `p25`, `smartnet`, `edacs`, `dmr`, `nxdn`.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub protocol: String,
+    /// Its system's [`SystemInfo::kind`] (a trunked one: not `conventional`).
+    pub protocol: SystemKind,
     /// The control channel being decoded (none: searching).
     pub control_channel_hz: Option<u64>,
     /// The radio it's heard on ([`SourceScope::index`]).
@@ -1650,13 +1682,54 @@ pub enum EndpointState {
     Down,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+/// How serious a line of a log is: the recorder's own log levels, a plugin's `log` messages' and
+/// a `log` topic line's. Least serious first. In JSON `trace`, `debug`, `info`, `warning`, `error`
+/// or `fatal` (a plugin may say `warn`).
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
-    Error,
-    Warn,
-    Info,
+    Trace,
     Debug,
+    #[default]
+    Info,
+    Warning,
+    Error,
+    Fatal,
+}
+
+impl Level {
+    /// Every level, least serious first.
+    pub const ALL: [Level; 6] = [Level::Trace, Level::Debug, Level::Info, Level::Warning, Level::Error, Level::Fatal];
+
+    /// Its JSON spelling.
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Trace => "trace",
+            Level::Debug => "debug",
+            Level::Info => "info",
+            Level::Warning => "warning",
+            Level::Error => "error",
+            Level::Fatal => "fatal",
+        }
+    }
+
+    /// The level `s` names (any case; `warn` is `warning`).
+    pub fn parse(s: &str) -> Option<Level> {
+        let s = s.trim().to_ascii_lowercase();
+        Level::ALL.into_iter().find(|l| l.name() == s).or((s == "warn").then_some(Level::Warning))
+    }
+}
+
+/// (Read as a person writes it: any case, `warn`, and nothing is the default, as the config's
+/// log level has always been.)
+impl<'de> Deserialize<'de> for Level {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Level, D::Error> {
+        let text = String::deserialize(d)?;
+        if text.trim().is_empty() {
+            return Ok(Level::default());
+        }
+        Level::parse(&text).ok_or_else(|| serde::de::Error::unknown_variant(&text, &["trace", "debug", "info", "warning", "error", "fatal"]))
+    }
 }
 
 /// How a plugin is doing, worst last. A plugin says `Ok`, `Warning` or `Error`; the recorder says
@@ -1754,6 +1827,26 @@ pub mod base64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A system's kind and a log line's level are closed sets, spelled as they always were; a
+    /// level is read as a person writes it.
+    #[test]
+    fn kinds_and_levels_are_closed_sets() {
+        for k in SystemKind::ALL {
+            assert_eq!((serde_json::to_value(k).unwrap(), serde_json::from_value::<SystemKind>(serde_json::json!(k.name())).unwrap()), (k.name().into(), k));
+        }
+        assert!(serde_json::from_str::<SystemKind>("\"nxdn96\"").is_err());
+        let line: LogLine = serde_json::from_value(serde_json::json!({ "level": "warning", "text": "x" })).unwrap();
+        assert_eq!(line.level, Level::Warning);
+        assert_eq!(serde_json::to_value(&line).unwrap()["level"], "warning");
+        for (text, level) in [("WARN", Level::Warning), (" Error ", Level::Error), ("", Level::Info), ("trace", Level::Trace)] {
+            assert_eq!(serde_json::from_value::<Level>(serde_json::json!(text)).unwrap(), level, "{text:?}");
+        }
+        assert!(serde_json::from_value::<Level>(serde_json::json!("loud")).is_err());
+        assert!(Level::Trace < Level::Info && Level::Warning < Level::Error && Level::Error < Level::Fatal, "least serious first");
+        // A plugin's old spelling is still read.
+        assert!(matches!(serde_json::from_str::<PluginMessage>(r#"{"type":"log","level":"warn","message":"m"}"#), Ok(PluginMessage::Log { level: Level::Warning, .. })));
+    }
 
     /// A plugin can be off for a system unless it takes every system's
     /// figures; it offers no system its settings unless it names them.

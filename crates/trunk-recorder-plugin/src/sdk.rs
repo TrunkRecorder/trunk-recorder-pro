@@ -128,8 +128,8 @@ pub struct System<C, S> {
     pub id: u32,
     /// Unique among the recorder's systems, and what users know it by (it changes when it's renamed).
     pub short_name: String,
-    /// "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional"
-    pub kind: String,
+    /// Which kind of system it is ([`SystemInfo::kind`]).
+    pub kind: SystemKind,
     /// What people call it; empty when the user gave no name.
     pub name: String,
     /// Its FCC licenses by frequency (Hz, as a string), and the call sign
@@ -255,7 +255,7 @@ impl Host {
         self.log(Level::Error, message)
     }
     pub fn warn(&self, message: impl Into<String>) {
-        self.log(Level::Warn, message)
+        self.log(Level::Warning, message)
     }
     pub fn info(&self, message: impl Into<String>) {
         self.log(Level::Info, message)
@@ -557,7 +557,7 @@ mod tests {
             index: 0,
             id: 1,
             short_name: "s".into(),
-            kind: "p25".into(),
+            kind: SystemKind::P25,
             name: String::new(),
             fcc: Default::default(),
             fcc_call_sign: String::new(),
@@ -581,7 +581,7 @@ mod tests {
     fn a_system_can_override_the_plugins_settings() {
         let dir = testing::temp_dir("sdk");
         let mut h = testing::hello(&dir, json!({ "server": "https://a", "retries": 3 }));
-        h.systems.push(SystemInfo { index: 1, short_name: "sys2".into(), kind: "p25".into(), settings: json!({ "server": "https://b", "retries": 3 }), ..Default::default() });
+        h.systems.push(SystemInfo { index: 1, short_name: "sys2".into(), kind: SystemKind::P25, settings: json!({ "server": "https://b", "retries": 3 }), ..Default::default() });
         let out = testing::run::<Servers>([HostMessage::Hello(h)]);
         assert!(out.ready());
         let said: Vec<String> = out.logs().into_iter().map(|(_, t)| t).collect();

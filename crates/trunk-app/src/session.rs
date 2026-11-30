@@ -1577,7 +1577,7 @@ impl Session {
             site_name: y.site_name.clone(),
             site_id: y.site_id.0,
             key: y.key.clone(),
-            protocol: y.kind.to_string(),
+            protocol: y.kind,
             control_channel_hz: y.control_channel_hz,
             source: y.source,
             symbol_rate: y.symbol_rate,
@@ -1910,7 +1910,7 @@ impl Session {
         let (site, errors) = (self.site_name(c.site), trunk_core::trunk::frames::FrameErrors::default());
         let info = trunk_core::trunk::record::ConcludeInfo {
             short_name: self.system_name(c.system),
-            system_type: "",
+            system_type: self.cfg.call_systems().get(c.system as usize).map_or_else(Default::default, |s| s.kind),
             system_id: self.system_id(c.system),
             site: &site,
             site_id: trunk_core::trunk::SiteId(self.site_id(c.site)),
@@ -2826,7 +2826,7 @@ mod tone_tests {
             call_id: None,
             talkgroup: None,
             unit: None,
-            voice_mode: String::new(),
+            voice_mode: None,
             decrypted: false,
             time: 0.0,
             data: TapData::Pcm { rate: 22_050, samples: vec![0; 4] },

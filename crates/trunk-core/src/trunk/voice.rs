@@ -36,6 +36,7 @@ use crate::dsp::{AnalogTuning, Receiver, Symbol};
 use crate::mbe;
 use crate::nxdn::voice::{NxdnVoice, VCH_S};
 use crate::nxdn::Rate;
+use trunk_recorder_plugin::VoiceMode;
 use crate::p25::alias::AliasLc;
 use crate::p25::crypt::{KeyCheck, Keyring, Keystream, Phase, SyncCheck, Verdict};
 use crate::p25::voice::EncryptionSync;
@@ -107,18 +108,25 @@ impl VoiceKind {
         }
     }
 
+    /// What its voice is, as a call's JSON and a tap's chunks name it (none: [`VoiceKind::Auto`],
+    /// which is any of them until one is heard).
+    pub fn mode(self) -> Option<VoiceMode> {
+        Some(match self {
+            VoiceKind::Fdma => VoiceMode::P25,
+            VoiceKind::Tdma => VoiceMode::P25Phase2,
+            VoiceKind::Analog => VoiceMode::Fm,
+            VoiceKind::Am => VoiceMode::Am,
+            VoiceKind::Dmr => VoiceMode::Dmr,
+            VoiceKind::Nxdn(Rate::N48) => VoiceMode::Nxdn48,
+            VoiceKind::Nxdn(Rate::N96) => VoiceMode::Nxdn96,
+            VoiceKind::ProVoice => VoiceMode::Provoice,
+            VoiceKind::Auto => return None,
+        })
+    }
+
     /// As a voice tape names it.
     pub fn name(self) -> &'static str {
-        match self {
-            VoiceKind::Fdma => "p25",
-            VoiceKind::Tdma => "p25_phase2",
-            VoiceKind::Analog => "fm",
-            VoiceKind::Am => "am",
-            VoiceKind::Dmr => "dmr",
-            VoiceKind::Nxdn(r) => r.name(),
-            VoiceKind::ProVoice => "provoice",
-            VoiceKind::Auto => "auto",
-        }
+        self.mode().map_or("auto", VoiceMode::name)
     }
 
     /// The kind [`VoiceKind::name`] names.
@@ -1099,6 +1107,24 @@ impl VoiceDecoder for Analog {
     }
     fn quality(&self) -> ChannelQuality {
         ChannelQuality::default()
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    /// Each kind of voice has one name, the SDK's `VoiceMode`'s (what a call's JSON and a tap's chunks say), but `auto`, which is
+    /// none until one is heard; a call's voice says the same.
+    #[test]
+    fn a_voice_is_named_by_its_mode() {
+        for k in VoiceKind::ALL {
+            assert_eq!(k.mode().map_or("auto", VoiceMode::name), k.name());
+            assert_eq!(VoiceKind::from_name(k.name()), Some(k));
+        }
+        assert_eq!(VoiceKind::ALL.iter().filter_map(|k| k.mode()).count(), VoiceMode::ALL.len(), "every mode is some kind's");
+        let call_voices = [super::super::calls::Voice::P25, super::super::calls::Voice::Fm, super::super::calls::Voice::Am, super::super::calls::Voice::ProVoice, super::super::calls::Voice::Nxdn(Rate::N96)];
+        assert_eq!(call_voices.map(|v| v.mode().name()), ["p25", "fm", "am", "provoice", "nxdn96"]);
     }
 }
 

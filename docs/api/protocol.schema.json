@@ -5984,6 +5984,17 @@
       "additionalProperties": false,
       "description": "A key source that is a key container with no password file: unlocked with a password typed in (desktop)."
     },
+    "LogLevel": {
+      "type": "string",
+      "enum": [
+        "trace",
+        "debug",
+        "info",
+        "warning",
+        "error",
+        "fatal"
+      ]
+    },
     "LogLine": {
       "type": "object",
       "properties": {
@@ -5996,7 +6007,7 @@
           "description": "The recorder's own lines (not the decoder's): when, Unix seconds, and how serious (\"info\", \"warning\", \"error\"…). Warnings and errors go to every connection, the rest to those watching `log`."
         },
         "level": {
-          "type": "string"
+          "$ref": "#/definitions/LogLevel"
         },
         "kind": {
           "type": "string"
@@ -6023,15 +6034,7 @@
       "type": "object",
       "properties": {
         "level": {
-          "type": "string",
-          "enum": [
-            "trace",
-            "debug",
-            "info",
-            "warning",
-            "error",
-            "fatal"
-          ]
+          "$ref": "#/definitions/LogLevel"
         },
         "console": {
           "type": "boolean"
@@ -7508,12 +7511,7 @@
                 "type": "number"
               },
               "level": {
-                "type": "string",
-                "enum": [
-                  "error",
-                  "warn",
-                  "info"
-                ]
+                "$ref": "#/definitions/LogLevel"
               },
               "text": {
                 "type": "string"

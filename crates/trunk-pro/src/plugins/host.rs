@@ -278,28 +278,28 @@ impl PluginHost {
             match describe(&s.exe) {
                 Ok(m) => {
                     if m.id != s.id && s.copy == 0 {
-                        notes(Note::Log { plugin: s.id.clone(), level: Level::Warn, text: format!("{} says it is \"{}\"", s.exe.display(), m.id) });
+                        notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("{} says it is \"{}\"", s.exe.display(), m.id) });
                     }
                     // From here on a copy goes by its label: its notes, its data folder.
                     s.id = super::copy_label(&s.id, s.copy);
                     // Said every time it starts.
                     if s.share_decrypted {
-                        notes(Note::Log { plugin: s.id.clone(), level: Level::Warn, text: "is given calls decrypted with your keys (shareDecrypted)".into() });
+                        notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: "is given calls decrypted with your keys (shareDecrypted)".into() });
                     }
                     let site_props = m.system_config.as_ref().and_then(|c| c.get("properties")).and_then(Value::as_object);
                     for k in m.site_overrides.iter().filter(|k| !site_props.is_some_and(|p| p.contains_key(*k))) {
-                        notes(Note::Log { plugin: s.id.clone(), level: Level::Warn, text: format!("says a site can set \"{k}\" again, but it has no such setting for a system") });
+                        notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("says a site can set \"{k}\" again, but it has no such setting for a system") });
                     }
                     let props = m.config.as_ref().and_then(|c| c.get("properties")).and_then(Value::as_object);
                     for k in m.system_overrides.iter().filter(|k| !props.is_some_and(|p| p.contains_key(*k))) {
-                        notes(Note::Log { plugin: s.id.clone(), level: Level::Warn, text: format!("says a system can set \"{k}\" again, but it has no such setting") });
+                        notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("says a system can set \"{k}\" again, but it has no such setting") });
                     }
                     match systems_for(&s, &m, systems, &notes) {
                         Ok(told) => ready.push((s, m, told)),
                         // Not set up yet (the interface says so too): it would only fail.
                         Err(text) => {
                             notes(Note::State { plugin: s.id.clone(), state: State::Warning, message: text.clone() });
-                            notes(Note::Log { plugin: s.id, level: Level::Warn, text });
+                            notes(Note::Log { plugin: s.id, level: Level::Warning, text });
                         }
                     }
                 }
@@ -318,7 +318,7 @@ impl PluginHost {
             } else {
                 format!("No M4A encoder found (install ffmpeg): {} get WAV only", who.join(", "))
             };
-            notes(Note::Log { plugin: String::new(), level: Level::Warn, text });
+            notes(Note::Log { plugin: String::new(), level: Level::Warning, text });
         }
         let mut topics = PluginTopics::default();
         let mut live = false;
@@ -674,7 +674,7 @@ impl PluginHost {
                 killed[i] = true;
                 if let Some(c) = p.child.lock().unwrap().as_mut() {
                     if c.try_wait().ok().flatten().is_none() {
-                        sh.note_log(&p.id, Level::Warn, "didn't stop in time: killed");
+                        sh.note_log(&p.id, Level::Warning, "didn't stop in time: killed");
                         let _ = c.kill();
                     }
                 }
@@ -855,7 +855,7 @@ impl Shared {
             std::thread::sleep(Duration::from_millis(100));
         }
         if same() && !self.stopping.load(Ordering::Relaxed) && let Some(c) = p.child.lock().unwrap().as_mut() {
-            self.note_log(&p.id, Level::Warn, format!("didn't stop within {} s for its new settings; stopped", RENEW_GRACE.as_secs()));
+            self.note_log(&p.id, Level::Warning, format!("didn't stop within {} s for its new settings; stopped", RENEW_GRACE.as_secs()));
             let _ = c.kill();
         }
     }
@@ -1007,7 +1007,7 @@ impl Shared {
     fn log_line(&self, t: &crate::logging::Tapped) {
         let m = HostMessage::Log(LogLine {
             time: t.time,
-            level: t.level.as_str().into(),
+            level: t.level,
             system: t.system.map_or("", |s| &s.label).into(),
             system_id: t.system.map_or(0, |s| s.id.0),
             site_id: t.system.map_or(0, |s| s.site.0),
@@ -1072,7 +1072,7 @@ impl Shared {
         let mut last = p.last_drop_note.lock().unwrap();
         if last.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
             *last = Some(Instant::now());
-            self.note_log(&p.id, Level::Warn, format!("is falling behind: {n} event(s) dropped so far"));
+            self.note_log(&p.id, Level::Warning, format!("is falling behind: {n} event(s) dropped so far"));
         }
     }
 }
@@ -1105,11 +1105,11 @@ fn systems_for(s: &Spec, m: &Manifest, systems: &[RunSystem], notes: &Notes) -> 
         let name = systems.iter().find(|y| y.id == id).map_or_else(|| format!("system {id}"), |y| y.info.short_name.clone());
         let (mut own, merged, ignored) = resolve(m.config.as_ref(), &m.system_overrides, &s.config, entry);
         for k in ignored {
-            notes(Note::Log { plugin: s.id.clone(), level: Level::Warn, text: format!("{name}: \"{k}\" can't be set for one system (the plugin doesn't offer it); ignored") });
+            notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("{name}: \"{k}\" can't be set for one system (the plugin doesn't offer it); ignored") });
         }
         let (sites, ignored) = resolve_sites(m.system_config.as_ref(), &m.site_overrides, &mut own);
         for k in ignored {
-            notes(Note::Log { plugin: s.id.clone(), level: Level::Warn, text: format!("{name}: \"{k}\" can't be set for one site (the plugin doesn't offer it); ignored") });
+            notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("{name}: \"{k}\" can't be set for one site (the plugin doesn't offer it); ignored") });
         }
         site_settings.extend(sites);
         for f in unset_required(m.config.as_ref(), merged.as_ref().unwrap_or(&s.config)) {
@@ -1327,7 +1327,7 @@ fn run_once(sh: &Shared, p: &Plugin, rx: Receiver<Arc<str>>) -> (Result<Ended, S
             Ok(PluginMessage::SettingsSave { request, settings }) => {
                 let saved = sh.save(p, settings);
                 if let Err(e) = &saved {
-                    sh.note_log(&p.id, Level::Warn, format!("couldn't save its settings: {e}"));
+                    sh.note_log(&p.id, Level::Warning, format!("couldn't save its settings: {e}"));
                 }
                 let (ok, message) = match saved {
                     Ok(()) => (true, String::new()),
@@ -1662,7 +1662,7 @@ mod tests {
             exe
         };
         let spec = |id: &str, server: &str| Spec { id: id.into(), copy: 0, exe: exe(id), config: json!({ "server": server }), systems: BTreeMap::new(), data_dir: Some(dir.join(format!("{id}-data"))), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
-        let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: "p25".into(), ..Default::default() } }];
+        let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } }];
         let mut host = PluginHost::start_when(vec![spec("a", "1"), spec("b", "1")], &super::super::AudioSettings::default(), &systems, &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, None, None, None);
         let read = |id: &str, f: &str| std::fs::read_to_string(dir.join(format!("{id}-data/{f}"))).unwrap_or_default();
         let until = |what: &dyn Fn() -> bool| {
@@ -1704,7 +1704,7 @@ mod tests {
         let hold = Hold::new(Arc::default());
         let cfg = json!({ "systems": [{ "shortName": "dcfd", "pluginDelays": [{ "talkgroups": ["5"], "delayS": 3600 }] }] });
         hold.set_delays(super::super::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
-        let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: "p25".into(), ..Default::default() } }];
+        let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } }];
         let spec = Spec { id: "taker".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let notes: Notes = Arc::new(|_| {});
         let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &systems, &dir, notes, Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
@@ -1752,7 +1752,7 @@ mod tests {
         let systems: Vec<RunSystem> = ["a", "b"]
             .iter()
             .enumerate()
-            .map(|(i, n)| RunSystem { id: SystemId(i as u32 + 1), info: SystemInfo { index: i as u16, short_name: n.to_string(), kind: "p25".into(), sites: vec![site(7 + 2 * i as u32, "north"), site(8 + 2 * i as u32, "south")], ..Default::default() } })
+            .map(|(i, n)| RunSystem { id: SystemId(i as u32 + 1), info: SystemInfo { index: i as u16, short_name: n.to_string(), kind: trunk_recorder_plugin::SystemKind::P25, sites: vec![site(7 + 2 * i as u32, "north"), site(8 + 2 * i as u32, "south")], ..Default::default() } })
             .collect();
         let spec = |config: Value, a: Value, b: Value, data: &str| Spec {
             id: "keeper".into(),
@@ -1882,7 +1882,7 @@ mod tests {
         let hold = Hold::new(Arc::default());
         let cfg = serde_json::json!({ "systems": [{ "shortName": "held", "pluginDelays": [{ "delayS": 3600 }] }] });
         hold.set_delays(super::super::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
-        let system = |id, index, name: &str| RunSystem { id: SystemId(id), info: SystemInfo { index, short_name: name.into(), kind: "p25".into(), ..Default::default() } };
+        let system = |id, index, name: &str| RunSystem { id: SystemId(id), info: SystemInfo { index, short_name: name.into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } };
         let held = [system(1, 0, "held"), system(2, 1, "gone"), system(3, 2, "open")];
         let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &held, &dir, super::super::notes_to_log(), Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
         hold.attach(Some(host.outlet()));

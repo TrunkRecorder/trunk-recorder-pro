@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use trunk_recorder_plugin::{Level, Outcome, State, SystemInfo};
+use trunk_recorder_plugin::{Outcome, State, SystemInfo};
 
 use super::store::{self, Listing};
 use super::{describe, executable, plugins_dir, AudioSettings, Note, PluginHost, Spec};
@@ -270,7 +270,7 @@ fn run_calls(a: &Args) {
         if !systems.iter().any(|s| s.info.short_name == name) {
             // (An id no system of the config has.)
             let id = trunk_core::trunk::SystemId(cfg.next_system_id.max(1) + systems.len() as u32);
-            systems.push(super::RunSystem { id, info: SystemInfo { index: systems.len() as u16, short_name: name, kind: "p25".into(), ..Default::default() } });
+            systems.push(super::RunSystem { id, info: SystemInfo { index: systems.len() as u16, short_name: name, kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } });
         }
     }
     let notes: super::host::Notes = Arc::new(print_note);
@@ -310,13 +310,7 @@ fn print_note(n: Note) {
     match n {
         Note::Log { plugin, level, text } => {
             let who = if plugin.is_empty() { "host".to_string() } else { plugin };
-            let lv = match level {
-                Level::Error => "error",
-                Level::Warn => "warn",
-                Level::Info => "info",
-                Level::Debug => "debug",
-            };
-            eprintln!("[{who}] {lv}: {text}");
+            eprintln!("[{who}] {}: {text}", level.name());
         }
         Note::State { plugin, state, message } => {
             eprintln!("[{plugin}] status {}: {message}", state.key());
