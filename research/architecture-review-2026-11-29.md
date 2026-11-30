@@ -217,6 +217,7 @@ its own. Seven themes, in order of what they cost today:
   lookups (`id_at`, `id_named`, `system_id`-else-name).
   **One ref**: SDK `SystemRef { id, short_name }` / `SiteRef` on every host
   message and log record, so `About` needs no name lookup.
+  **Done for plugins (step 6): every host message already carried `system_id` and `short_name` (and calls, units, tone patterns `site_id`); the ones that didn't now do (`LogLine` `system_id`, `site_id`, `talkgroup`; `TonePatternEvent` `site_id`; `ChannelScope` `system_id`; `AudioChunk` `decrypted`), so no `SystemRef` type was added (flat fields, as `CallInfo` has them) and the host's `id_at`, `id_named` and the system-id-else-name lookups are gone; `systems_of` finds a system by id. Not done: the browser-side by-name keys (`log:<shortName>`, `DroppedCall.system`, MonitorEvent, `sys/<name>/site/<site>` series, `preferredSite`).**
 
 ### Kind descriptors
 
@@ -240,6 +241,7 @@ its own. Seven themes, in order of what they cost today:
   **Extend the descriptor**: identity fields (with label and hex),
   `shareable`, survey receivers, listen time, Setup field flags; exhaustive
   matches; the web's unions are `keyof typeof SYSTEM_KINDS`.
+  **Step 6 did only the SDK's part: `SystemInfo.kind` and `SiteScope.protocol` are the SDK's `SystemKind` (with `conventional`; the config's trunked `SystemKind` stays, joined by `From`), a log line's `level` the one SDK `Level` (the recorder's own log levels too), a tap chunk's `voice_mode` an SDK `VoiceMode`. The survey, site check, sharing and Decode strings are still words.**
 - [ ] **R** Watched-site detail is a struct, a `json!` arm, a TS interface
   and a component per protocol (`session.rs:1854-1900`,
   `dash/Systems.tsx:169,253,338`); EDACS shows nothing. One serde
@@ -287,29 +289,35 @@ its own. Seven themes, in order of what they cost today:
 
 ### Plugins and the SDK
 
-- [ ] **V/R** `About` is hand-built at about ten sites; the "off" test is
+- [x] **V/R** `About` is hand-built at about ten sites; the "off" test is
   re-implemented for Status and Totals. `About::of(&HostMessage)`.
-- [ ] **V** The archive counts (`Pending.left`) instead of holding the set of
+  **Done: `About::of(&HostMessage)` (and `About::record` for a stored call), `Scope::off(system, site)` for may_take, hello, status and totals; calls (concluded included) have no site in an `About`, as decided; a message of a system the run doesn't have goes to no plugin (`Shared::known`).**
+- [x] **V** The archive counts (`Pending.left`) instead of holding the set of
   labels that owe a result; takers are counted at plan time and again at
   dispatch, with `renew` able to change scope between. `owed: BTreeSet`.
-- [ ] **R** Hold `Item.call: Option<String>` means "is the concluded line";
-  give it a kind so only a call touches the archive.
-- [ ] **R** Topics: SDK consts, `PluginTopics` bools filled by hand, browser
+  **Done: `PluginAudio.takers` is the set of labels, decided once; `concluded` gives the call to those alone and returns the ones it couldn't (reported skipped at once); `result` ignores a label that doesn't owe one. A plugin killed while owing still fails after the hour.**
+- [x] **R** Hold `Item.call: Option<String>` means "is the concluded line";
+  give it a kind so only a call touches the archive. **Done in step 1 (`hold::Kind`).**
+- [x] **R** Topics: SDK consts, `PluginTopics` bools filled by hand, browser
   `Subs` strings; plugin `log` and browser `log` are different things with
   two `LogLine` types. One `Topic` enum (L).
+  **Done: SDK `Topic` (Manifest.subscribe, `PluginTopics::add`, `Topics::wants`; `session::UNIT` gone; products only to `product` subscribers). Not merged: the two `LogLine`s (the browser's is the decoder's structured control log, the plugin's the logger's formatted line, from different pipelines); the browser's parametrised topics (`spectrum:<n>`, `rf:`, `decode:`, `log:<system>`, `platform`) are still strings.**
 - [x] **R** `Runtime.state` is a `&'static str` ranked by array position
   though SDK `State` exists; the web matches the strings again.
   **Done (2026-11-29): `Runtime.state`, its notices and `MonitorEvent::PluginHealth` are the SDK's `State`, which gains `Off` and `Starting` and is ordered worst last (the rank array is gone); the web's `PluginState` is one `PLUGIN_STATES` list, checked against `State::ALL` by a protocol test.**
-- [ ] **R** Start, `renew` and settle each redo part of setup; a renewed
+- [x] **R** Start, `renew` and settle each redo part of setup; a renewed
   plugin keeps stale topic demand. One `Plan::of(cfg, manifest)`.
-- [ ] **R** "Needs setting up" answered by the host (`host.rs:801-820`) and
+  **Done as `Launch::of(spec, manifest, systems)` (start and renew; settle shares `unset_required`). Partly false: topic demand, formats and the encoder depend on manifests and the audio settings, never on a plugin's settings, so a renewed plugin couldn't keep them stale; what did go stale was `withheld_said`, now reset on adopting a launch.**
+- [x] **R** "Needs setting up" answered by the host (`host.rs:801-820`) and
   again by the web (`Plugins.tsx:78-118`).
-- [ ] **V** Unit events fork four ways from the engine (SDK `UnitEvent` with
+  **Done for the plugin as a whole: `Runtime.needs` (keys), judged by `Launch` from the config, recording or not, told when it changes; the page shows it. Left in the page: the per-system and per-copy hints (`systemSetUp`, `copySetUp`), which also ask about the plugin's own per-system required fields the host never judges.**
+- [x] **V** Unit events fork four ways from the engine (SDK `UnitEvent` with
   a string kind, `LogLine`, the stats registry, MonitorEvents) through three
   different `MessageType` filters. GPS becomes only a log line
   (`session.rs:1499-1506`); the SmartNet emergency reaches plugins and not
   the registry; `UnitAlias` reaches the browser and not plugins. One
   `UnitEvent { what: UnitWhat }` with Position, Alias and Emergency.
+  **Done: `Message::unit_what` is the one rule, `Session::unit_event` the one maker; the `unit` topic, the registry (`Registry::unit`), `UnitAffiliated` and `unitAlias` all have it. `EmergencyAlarm` is the emergency (no second variant); `PrivateCall`, `Position`, `Alias`, `Other` added. The control channel log lines stay log lines. A group grant no longer touches the registry; no MonitorEvent for an emergency (none existed).**
 
 ### Engine
 
@@ -372,8 +380,8 @@ its own. Seven themes, in order of what they cost today:
   `FolderUnwritable`; still half-reported, see above).
 - Fixed: `call_takers` and `dispatch` now agree (`may_take`).
 - Still open as written: failed store batch only logged; `clean_voice_pct`;
-  `takes_wav` hard-codes `upload-script`; `TRIGGER_KEYS` omits `peak_db`;
-  `result_at` counts down without a label check.
+  `TRIGGER_KEYS` omits `peak_db`. Done in step 6: `takes_wav` goes by the manifest (upload-script's must say `["m4a", "wav"]`);
+  `result_at` ignores a label that owes none.
 - Worse: `Source::label()` identity (26 → 36 sites); `json!` in `session.rs`
   (45 → 55); stringly SDK fields (+ `end_reason`); by-name keys.
 
