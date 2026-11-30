@@ -231,10 +231,20 @@ Stages in order. Thread in brackets.
    - `Log` → logging; `Rollup` → stats store.
 10. **Finish** [`finish-N`]. `plugins::plan` decides once which of the call's files are written
    and kept (its system's file rules and what the plugins take). The finisher writes them (to the
-   RAM spool what only plugins need), publishes `concluded` to browsers (so the UI never lists a
-   call that isn't on disk), adds it to history, encodes the .m4a (to keep, or for a plugin; the
-   WAV instead should that fail), registers it with the Archive and hands the plugin host the
-   finished files (`call.concluded`).
+   RAM spool what only plugins need) and encodes the .m4a (to keep, or for a plugin; the WAV
+   instead should that fail). Only once the call's audio is on disk is it saved: it is published
+   as `concluded` to browsers (so the UI never lists a call that isn't on disk), added to
+   history, told to capture rules as `call.end`, counted as saved (`EngineCmd::Saved`:
+   `Session::saved`: audio bytes, the codes heard on its frequency), registered with the Archive
+   and handed to the plugin host as the finished files (`call.concluded`). A call whose files
+   can't be had (a write failed, or the .m4a and then its WAV; a data-only call with nothing
+   decoded from it) is lost instead: `lose` sends `EngineCmd::Lost`, the same exit the engine's
+   own `Event::NotSaved` takes, `Session::lost`. Every lost call is one `call.not_saved` fact for
+   capture rules, one log line (`Body::Dropped`), one `callDropped` for interfaces, and one count
+   by (site or channel, why) in the engine's `CopyTally`; a system's `notSaved` series are the
+   sum of its sites'. The why is `NotSaved`, a call that was never recorded `NotRecorded`, how it
+   ended `CallEnd` (all in the plugin SDK, `fate.rs`, with one camelCase spelling and one label
+   each, which the dashboard reads through `callFates()`).
 11. **Plugins** [plugin processes]. Upload or stream the call, answer `call.result`. The Archive
    deletes files that are not to be kept once every taker has answered.
 
@@ -1197,7 +1207,7 @@ What a plugin makes of a call (a transcript, decoded pages, ACARS messages) come
   kept as its JSON. Every kind has a `text()`.
 - **Which call**: a transmission id (a plugin handed the concluded call) or a running call's id
   (a decoder on a tap). `Products` is the ledger: products of running calls wait in `live` until
-  `concluded` (called by `finish_one` once the call is listed) gives them their transmission id,
+  `concluded` (called by `finish_one` once the call is listed, its audio on disk) gives them their transmission id,
   or `dropped` takes them; the last 2,048 concluded calls are remembered, an older one is found
   in the store by the path the plugin gives.
 - **Kept** (`keep`): `Change::Product` → table `call_products` (by transmission id, deleted with
@@ -1206,7 +1216,7 @@ What a plugin makes of a call (a transcript, decoded pages, ACARS messages) come
   `PluginHost::product` to plugins subscribed to `product.<kind>` under the call's rules
   (system off, `shareDecrypted`). `calls_of` attaches them to every `StoredCall` it reads.
 - **Data only** (`recording.dataOnly`, per system): `finish_one` waits `DATA_WAIT` for a product
-  of the call; none, the call is dropped as `NotSaved::NoData`; else it is saved with no audio
+  of the call; none, the call is lost as `NotSaved::NoData` (`lose`, below); else it is saved with no audio
   kept and isn't sent to plugins as `call.concluded`.
 
 ---
@@ -1375,7 +1385,7 @@ wacn)>`, `nac: Option<u16>`. **`ChannelQuality`**: `sep`, `phase_err_deg` (what
 | `CallSign` | `system`, `freq_hz`, `call_sign` | a frequency is identified by an FCC call sign |
 | `TonePattern` | `PatternHeard` | a call's tones made a pattern |
 | `Concluded` | `Concluded` | a call to save |
-| `NotSaved` | `record::Unsaved` (`call`, `why`, …) | too short / silent |
+| `NotSaved` | `record::Unsaved` (`call`, `record`, `why`, frames) | recorded and not kept: too short, silent, encrypted, hiss |
 | `Duplicate` | `call`, `kept` | another site's copy kept |
 | `ConvSkipped` | `freq_hz`, `code` | conventional traffic no row took |
 

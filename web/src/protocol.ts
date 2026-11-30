@@ -1959,7 +1959,7 @@ export interface DirListing {
 //   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,syncLossSym,phaseErr}
 //   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency>
 //                      voice/<imbe|ambe>/{frames,bad,errors}   (each copy of a call, where it was heard)
-//                      notSaved/why/<silent|short|encrypted|noise>  (writeFailed, noData: by system alone)
+//                      notSaved, notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>  (a system's: the sum of its sites' and channels')
 //   <channel>/{open,signal,closed,noise,snr}
 //     <site> = sys/<shortName>, or sys/<shortName>/site/<site> (several sites); <channel> = sys/<shortName>/ch/<Hz>
 //   all/{calls,airMs,audioBytes}  day/{calls,airS,audioBytes}  eng/{load,recording,channels,recorders}

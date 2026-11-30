@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use trunk_core::metrics::{key_part, system_key, Scoped, Sink};
 use trunk_core::dsp::inband::signal::{Heard, Signal};
-use trunk_core::trunk::{CallId, Engine, Event, MessageType, NotSaved, SystemId};
+use trunk_core::trunk::{CallId, Engine, Event, MessageType, SystemId};
 
 use crate::config::Config;
 use crate::protocol::ToClient;
@@ -359,15 +359,13 @@ impl Stats {
         }
     }
 
-    /// A recorded call of system `name` (its short name) not kept, for `why`:
-    /// `notSaved`, the total, and `notSaved/why/<why>` beside it.
-    pub fn call_not_saved(&mut self, name: &str, why: NotSaved) {
-        self.not_saved(&system_key(name), why);
-    }
-
-    fn not_saved(&mut self, sys: &str, why: NotSaved) {
-        self.tally.add(format!("{sys}/notSaved"), 1);
-        self.tally.add(format!("{sys}/notSaved/why/{}", why.key()), 1);
+    /// A call of system `name` (its short name) is saved: its audio (`bytes`, as a WAV) is on disk.
+    /// (Calls not kept are counted by the engine, by site and why: [`trunk_core::trunk::tally`].)
+    pub fn call_saved(&mut self, name: &str, bytes: u64) {
+        self.tally.add(format!("{}/audioBytes", system_key(name)), bytes);
+        self.tally.add("all/audioBytes".into(), bytes);
+        self.roll_day();
+        self.day.audio_bytes += bytes;
     }
 
     /// One of the session's events. `id`, `name`: its system's id and short name.
@@ -434,15 +432,8 @@ impl Stats {
                 }
             }
             Event::Concluded(k) => {
-                let record = &k.record;
-                let bytes = 44 + k.audio.len() as u64 * 2;
-                self.tally.add(format!("{sys}/audioBytes"), bytes);
-                self.tally.add("all/audioBytes".into(), bytes);
-                self.roll_day();
-                self.day.audio_bytes += bytes;
-                self.shared.radio.lock().unwrap().concluded(id, record, t);
+                self.shared.radio.lock().unwrap().concluded(id, &k.record, t);
             }
-            Event::NotSaved(u) => self.not_saved(&sys, u.why),
             Event::Duplicate { .. } => self.tally.add(format!("{sys}/dup"), 1),
             _ => {}
         }

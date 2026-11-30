@@ -5,8 +5,9 @@
 
 use serde_json::{json, Value};
 use trunk_core::metrics;
-use trunk_core::trunk::{heard_code, Call, CallLoss, ChannelKind, Engine, Event, Identity, LiveAudio, MessageType, NoteLevel, NotRecorded, ProtocolStatus, SystemId, TapSet};
+use trunk_core::trunk::{heard_code, Call, CallLoss, ChannelKind, Engine, Event, Identity, LiveAudio, MessageType, NoteLevel, NotRecorded, NotSaved, ProtocolStatus, SystemId, TapSet};
 
+use crate::facts::CallFacts;
 use crate::filename;
 use sdr_core::clock::{ClockConfig, ClockEvent, SampleClock};
 use crate::log::{Body, CallState, CallTag, Level, LogSystem, Record};
@@ -37,8 +38,10 @@ pub enum Output {
     /// the recordings folder); `record` is its call JSON, and [`call_entry`]
     /// its history entry, which the platform sends as a `concluded` message
     /// once the files are stored.
-    /// `decrypted`: some of it was decrypted with our keys.
-    File { rel: String, system: u16, wav: Vec<u8>, record: trunk_recorder_plugin::CallRecord, decrypted: bool },
+    /// `call`: the call as the engine had it (`call.decrypted`: some of it was decrypted with our keys).
+    /// What counts the call as saved (its audio bytes, the frequency's codes heard) waits for its files:
+    /// [`Session::saved`], or [`Session::lost`] when they can't be written.
+    File { rel: String, call: Call, wav: Vec<u8>, record: trunk_recorder_plugin::CallRecord },
     /// An event for plugins (only those [`Session::plugin_topics`] asks for).
     Plugin(HostMessage),
     /// A piece of a signal tap's stream, for the plugins subscribed to its topic. `save`: its
@@ -64,6 +67,18 @@ pub enum Output {
     /// links the answer into the config (`site_names`: the share's sites, in
     /// order: [`Config::link_shared`]) and says how it went ([`Session::share_done`]).
     Share { short_name: String, observation: Value, site_names: Vec<String> },
+}
+
+/// A call lost after it was recorded ([`Session::lost`]): what it was, and why it wasn't kept.
+#[derive(Clone, Debug)]
+pub struct LostCall {
+    pub call: Call,
+    pub record: trunk_recorder_plugin::CallRecord,
+    pub why: NotSaved,
+    /// The platform's own words (a write's error).
+    pub detail: Option<String>,
+    /// Its voice frames and how many were bad (the engine's: the platform has no counts).
+    pub frames: Option<(u64, u64)>,
 }
 
 /// Trunk Recorder's status summary comes this often (engine time), s.
@@ -1115,6 +1130,11 @@ impl Session {
         for ev in self.engine.drain_events() {
             self.handle(ev, out);
         }
+        self.flush(out);
+    }
+
+    /// What the session has to log and say to the log's watchers, now.
+    pub fn flush(&mut self, out: &mut Vec<Output>) {
         out.extend(self.records.drain(..).map(Output::Log));
         self.flush_log(out);
     }
@@ -1700,9 +1720,6 @@ impl Session {
                 self.heard.note(freq_hz, &code, false, ms);
             }
             Event::Concluded(k) => {
-                if let Some(code) = heard_code(&k.call) {
-                    self.heard.note(k.call.freq_hz, &code, true, self.wall_of(k.call.start_s, k.call.start_s) * 1000.0);
-                }
                 // Trunk Recorder's layout: <shortName>/<year>/<month>/<day>/, local time; or the system's filename format.
                 let r = &k.record;
                 let offset = (self.local_offset)(r.start_time);
@@ -1717,9 +1734,9 @@ impl Session {
                     filename::render(format, &serde_json::to_value(r).unwrap_or_default(), k.call.system, offset)
                 };
                 let body = Body::Concluded { length_s: k.audio.len() as f64 / 8000.0, signal_db: r.signal, noise_db: r.noise, snr_db: r.snr, clean_pct: r.clean_voice_pct, ended: r.end_reason };
-                out.push(Output::File { rel, system: k.call.system, wav: trunk_core::wav::encode(&k.audio, 8000), record: k.record, decrypted: k.call.decrypted });
                 let r = self.call_record(Level::Info, &k.call, body);
                 self.records.push(r);
+                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), record: k.record, call: k.call });
             }
             // Once a run for each frequency and call sign: the platform takes it into the config.
             Event::CallSign { system, freq_hz, call_sign } => {
@@ -1808,29 +1825,14 @@ impl Session {
                     out.push(Output::Plugin(HostMessage::CallStart(self.call_info(&c))));
                 }
             }
-            Event::NotSaved(u) => {
-                if self.want_facts {
-                    out.push(Output::Fact { on: "call.not_saved", facts: self.unsaved_facts(&u).facts() });
-                }
-                let r = self.call_record(Level::Info, &u.call, Body::Dropped(u.why));
-                self.records.push(r);
-                let d = DroppedCall {
-                    source: Some(u.on.source),
-                    signal: u.reception.signal_db(),
-                    noise: u.reception.noise_db(),
-                    voice_frames: Some(u.frames),
-                    bad_frames: Some(u.bad_frames),
-                    ..self.dropped(&u.call, u.call_num as u64, CallLoss::NotSaved(u.why))
-                };
-                out.push(Output::Message(ToClient::CallDropped(d)));
-            }
+            Event::NotSaved(u) => self.lost(LostCall { call: u.call, record: u.record, why: u.why, detail: None, frames: Some((u.frames, u.bad_frames)) }, out),
             Event::CallEnd(c) => {
                 if self.plugin_topics.calls {
                     out.push(Output::Plugin(HostMessage::CallEnd(self.call_info(&c))));
                 }
                 // Followed, and never recorded for want of a radio (calls passed over on purpose aren't lost).
                 if let Some(why) = c.reason.filter(|r| !c.recording && matches!(r, NotRecorded::NoSource | NotRecorded::NoRecorder)) {
-                    out.push(Output::Message(ToClient::CallDropped(self.dropped(&c, c.id as u64, CallLoss::NotRecorded(why)))));
+                    out.push(Output::Message(ToClient::CallDropped(DroppedCall::of(&self.unrecorded_record(&c), CallLoss::NotRecorded(why), None))));
                 }
             }
             Event::CallUpdate(c) => {
@@ -1841,69 +1843,73 @@ impl Session {
         }
     }
 
-    /// Call `c` (its call's number `call_num`), lost at `stage` for `why`: what
-    /// any lost call says (what it had when recorded is the caller's).
-    fn dropped(&self, c: &Call, call_num: u64, lost: CallLoss) -> DroppedCall {
-        DroppedCall {
-            call_num,
-            system: self.system_name(c.system).to_string(),
-            site: Some(self.site_name(c.site)).filter(|s| !s.is_empty()),
-            talkgroup: c.talkgroup,
-            alpha_tag: c.talkgroup_info.as_ref().map_or(String::new(), |t| t.alpha_tag.clone()),
-            freq_hz: c.freq_hz,
-            source: None,
-            start_time: self.wall_of(c.start_s, c.start_s),
-            length_s: (c.last_update_s - c.start_s).max(0.0),
-            lost,
-            detail: None,
-            signal: None,
-            noise: None,
-            voice_frames: None,
-            bad_frames: None,
+    /// A call lost: recorded, and not kept (the engine's verdict, or the platform's: its files couldn't
+    /// be written). The one exit for every such call: capture rules hear it (`call.not_saved`), the log
+    /// says it, interfaces are told ([`ToClient::CallDropped`]). (The engine counts it, by site and why:
+    /// its own in [`Event::NotSaved`], the platform's by [`Session::lost_by_platform`].)
+    fn lost(&mut self, l: LostCall, out: &mut Vec<Output>) {
+        let LostCall { call, record, why, detail, frames } = l;
+        if self.want_facts {
+            let mut facts = CallFacts::from(&record);
+            // (On the air, not the audio saved.)
+            facts.call_length = (record.stop_time_ms - record.start_time_ms).max(0) as f64 / 1000.0;
+            facts.not_saved = why.key().to_string();
+            (facts.frames, facts.bad_frames) = frames.unwrap_or_default();
+            out.push(Output::Fact { on: "call.not_saved", facts: facts.facts() });
         }
+        let r = self.call_record(Level::Info, &call, Body::Dropped(why));
+        self.records.push(r);
+        let mut d = DroppedCall::of(&record, CallLoss::NotSaved(why), detail);
+        (d.voice_frames, d.bad_frames) = (frames.map(|f| f.0), frames.map(|f| f.1));
+        out.push(Output::Message(ToClient::CallDropped(d)));
     }
 
-    /// A call of system `system` saved by the engine whose files then couldn't be
-    /// written (the platform writes them): counted as not saved.
-    pub fn not_saved(&mut self, system: u16, why: trunk_core::trunk::NotSaved) {
-        let name = self.system_name(system).to_string();
-        self.meas.call_not_saved(&name, why);
+    /// A call the engine saved, and the platform couldn't keep: counted with the engine's own, then
+    /// lost as they are ([`Session::lost`]).
+    pub fn lost_by_platform(&mut self, l: LostCall, out: &mut Vec<Output>) {
+        self.engine.count_not_saved(&l.call, l.why);
+        self.lost(l, out);
     }
 
-    /// A call not saved, as capture rules see it.
-    fn unsaved_facts(&self, u: &trunk_core::trunk::Unsaved) -> crate::facts::CallFacts {
-        let c = &u.call;
-        let wall = |s: f64| self.wall_of(s, c.start_s);
-        let db = |v: Option<f64>| v.unwrap_or(0.0);
-        let units: Vec<u32> = c.sources.iter().map(|s| s.src).collect();
-        crate::facts::CallFacts {
-            system: self.system_name(c.system).to_string(),
-            site: self.site_name(c.site),
-            talkgroup: c.talkgroup,
-            freq: c.freq_hz,
-            start_time: wall(c.start_s),
-            stop_time: wall(c.last_update_s.max(c.start_s)),
-            call_length: (c.last_update_s - c.start_s).max(0.0),
-            clean_voice_pct: if u.frames > 0 { (u.frames - u.bad_frames) as f64 / u.frames as f64 * 100.0 } else { 0.0 },
-            snr: db(u.reception.snr_db()),
-            signal: db(u.reception.signal_db()),
-            noise: db(u.reception.noise_db()),
-            encrypted: c.encrypted,
-            decrypted: c.decrypted,
-            emergency: c.emergency,
-            analog: c.voice.analog(),
-            voice: c.voice.mode_name().to_string(),
-            tdma_slot: c.voice.slot().unwrap_or(0) as i64,
-            units: units.len(),
-            unit_ids: units,
-            not_saved: u.why.key().to_string(),
-            audio_s: u.audio_s,
-            frames: u.frames,
-            bad_frames: u.bad_frames,
-            recorder: u.on.recorder as i64,
-            source: u.on.source as i64,
-            ..Default::default()
+    /// A call's audio is on disk (`bytes`, as a WAV): what a saved call counts, now it is one.
+    pub fn saved(&mut self, call: &Call, bytes: u64) {
+        if let Some(code) = heard_code(call) {
+            self.heard.note(call.freq_hz, &code, true, self.wall_of(call.start_s, call.start_s) * 1000.0);
         }
+        let name = self.system_name(call.system).to_string();
+        self.meas.call_saved(&name, bytes);
+    }
+
+    /// The record a call never recorded has, as far as it goes: what it is, where and when, and no
+    /// radio (`source_num` −1). What a lost call says of itself ([`DroppedCall::of`]).
+    fn unrecorded_record(&self, c: &Call) -> trunk_recorder_plugin::CallRecord {
+        let (site, errors) = (self.site_name(c.site), trunk_core::trunk::frames::FrameErrors::default());
+        let info = trunk_core::trunk::record::ConcludeInfo {
+            short_name: self.system_name(c.system),
+            system_type: "",
+            system_id: self.system_id(c.system),
+            site: &site,
+            site_id: trunk_core::trunk::SiteId(self.site_id(c.site)),
+            sites: &[],
+            epoch_ms_at_zero: self.engine.wall_epoch_at(c.start_s),
+            audio_seconds: 0.0,
+            errors: &errors,
+            tones: &[],
+            patterns: &[],
+            signals: &[],
+            on: Default::default(),
+            end_s: c.last_update_s,
+            units: None,
+            unit_tags: None,
+            freq_error_hz: 0,
+            reception: Default::default(),
+            first_s: None,
+            call_num: None,
+            first_talker: None,
+        };
+        let mut r = trunk_core::trunk::record::call_record(c, &info).0;
+        (r.source_num, r.recorder_num) = (-1, -1);
+        r
     }
 
     /// The system an event is counted for in the stats.
@@ -2593,7 +2599,6 @@ mod tone_tests {
     /// had), or never recorded for want of a radio; one passed over on purpose doesn't.
     #[test]
     fn a_lost_call_is_said_once_with_why() {
-        use trunk_core::trunk::record::{RecordedOn, Reception};
         let cfg: Config = serde_json::from_value(json!({
             "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
             "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire Dispatch" }] }]
@@ -2601,7 +2606,8 @@ mod tone_tests {
         .unwrap();
         let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
         let call = |id, reason| Call { id, talkgroup: 1, freq_hz: 155_200_000, start_s: 1.0, last_update_s: 16.0, reason, ..Default::default() };
-        let unsaved = trunk_core::trunk::Unsaved { call: Call { recording: true, ..call(7, None) }, call_num: 7, why: trunk_core::trunk::NotSaved::Silent, audio_s: 0.0, frames: 0, bad_frames: 0, on: RecordedOn { recorder: 0, source: 0 }, reception: Reception::default() };
+        let record = trunk_recorder_plugin::CallRecord { call_num: 7, short_name: "wood".into(), talkgroup: 1, freq: 155_200_000, start_time_ms: 1_000, stop_time_ms: 16_000, source_num: 0, recorder_num: 0, ..Default::default() };
+        let unsaved = trunk_core::trunk::Unsaved { call: Call { recording: true, ..call(7, None) }, call_num: 7, why: trunk_core::trunk::NotSaved::Silent, record, frames: 0, bad_frames: 0 };
         let mut out = Vec::new();
         s.handle(Event::NotSaved(unsaved), &mut out);
         s.handle(Event::CallEnd(call(8, Some(NotRecorded::NoRecorder))), &mut out);
@@ -2613,6 +2619,47 @@ mod tone_tests {
         assert_eq!((&dropped[0]["source"], &dropped[0]["voiceFrames"], dropped[0].get("site")), (&json!(0), &json!(0), None), "what it had; a conventional call has no site");
         assert_eq!(pick(&dropped[1]), (json!(8), json!("wood"), json!("notRecorded"), json!("noRecorder"), json!(15.0)));
         assert_eq!((dropped[1].get("source"), dropped[1].get("voiceFrames")), (None, None), "never recorded");
+    }
+
+    /// A call the platform couldn't keep is lost as the engine's are: capture rules hear it, the log
+    /// says it, interfaces are told, and it is counted once, by its channel and why, with its system's
+    /// figure the sum.
+    #[test]
+    fn a_call_the_platform_lost_is_lost_as_the_engines_are() {
+        use trunk_core::metrics::Sink;
+        #[derive(Default)]
+        struct Counters(std::collections::BTreeMap<String, u64>);
+        impl Sink for Counters {
+            fn counter(&mut self, name: &str, total: u64) {
+                self.0.insert(name.to_string(), total);
+            }
+            fn gauge(&mut self, _: &str, _: f64) {}
+        }
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire Dispatch" }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        s.want_facts = true;
+        let call = Call { id: 7, talkgroup: 1, freq_hz: 155_200_000, start_s: 1.0, last_update_s: 16.0, recording: true, ..Default::default() };
+        let record = trunk_recorder_plugin::CallRecord { call_num: 7, short_name: "wood".into(), talkgroup: 1, freq: 155_200_000, start_time_ms: 1_000, stop_time_ms: 16_000, call_length: 4.0, ..Default::default() };
+        let mut out = Vec::new();
+        s.lost_by_platform(LostCall { call: call.clone(), record: record.clone(), why: NotSaved::WriteFailed, detail: Some("Disk full".into()), frames: None }, &mut out);
+        s.lost_by_platform(LostCall { call, record, why: NotSaved::NoData, detail: None, frames: None }, &mut out);
+        s.flush(&mut out);
+        let facts: Vec<&Value> = out.iter().filter_map(|o| match o { Output::Fact { on: "call.not_saved", facts } => Some(facts), _ => None }).collect();
+        assert_eq!(facts.len(), 2);
+        assert_eq!((&facts[0]["call"]["not_saved"], &facts[0]["call"]["call_length"], &facts[0]["call"]["audio_s"]), (&json!("writeFailed"), &json!(15.0), &json!(4.0)), "on the air, and the audio it had");
+        let logged: Vec<&Body> = out.iter().filter_map(|o| match o { Output::Log(r) if matches!(r.body, Body::Dropped(_)) => Some(&r.body), _ => None }).collect();
+        assert_eq!(logged, [&Body::Dropped(NotSaved::WriteFailed), &Body::Dropped(NotSaved::NoData)]);
+        let dropped: Vec<Value> = out.iter().filter_map(|o| match o { Output::Message(m @ ToClient::CallDropped(_)) => Some(m.to_value()), _ => None }).collect();
+        assert_eq!((dropped[0]["why"].clone(), dropped[0]["detail"].clone(), dropped[1]["why"].clone()), (json!("writeFailed"), json!("Disk full"), json!("noData")));
+        let mut c = Counters::default();
+        s.engine.report(&[String::from("src")], &mut c);
+        let get = |k: &str| c.0.get(k).copied();
+        assert_eq!((get("sys/wood/ch/155200000/notSaved/why/writeFailed"), get("sys/wood/ch/155200000/notSaved/why/noData")), (Some(1), Some(1)), "counted where it was heard");
+        assert_eq!((get("sys/wood/notSaved"), get("sys/wood/notSaved/why/writeFailed"), get("sys/wood/notSaved/why/noData")), (Some(2), Some(1), Some(1)), "its system's is the sum");
     }
 
     /// An RTL-SDR whose samples hardly move (the corpus capture at 25 dB:

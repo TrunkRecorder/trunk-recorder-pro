@@ -595,12 +595,11 @@ pub struct Unsaved {
     pub call_num: super::CallId,
     /// Silent, short, encrypted or noise (never [`NotSaved::WriteFailed`] or [`NotSaved::NoData`]: the platform's).
     pub why: NotSaved,
-    /// Seconds of audio, its voice frames and how many were bad: what was left once short and encrypted transmissions were.
-    pub audio_s: f64,
+    /// What it had: its record as a saved call's is (its length is the audio left once short and encrypted
+    /// transmissions were), and its voice frames and how many were bad.
+    pub record: CallRecord,
     pub frames: u64,
     pub bad_frames: u64,
-    pub on: RecordedOn,
-    pub reception: Reception,
 }
 
 /// A finished call made ready to save: transmissions shorter than its
@@ -615,6 +614,34 @@ pub fn save_call(mut h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let freq_error_hz = h.rec.freq_error_hz();
     let Held { call, rec, on, .. } = h;
     let Recorded { mut audio, frames, inband, reception, steady, .. } = rec;
+    let record_of = |call: &Call, audio_seconds: f64| {
+        call_record(
+            call,
+            &ConcludeInfo {
+                short_name: cx.short_name,
+                system_type: cx.system_type,
+                system_id: cx.system_id,
+                site: cx.site,
+                site_id: cx.site_id,
+                sites: cx.sites,
+                epoch_ms_at_zero: cx.epoch_ms_at_zero,
+                audio_seconds,
+                errors: &frames.errors,
+                tones: inband.segs(),
+                patterns: inband.patterns(),
+                signals: cx.signals,
+                on,
+                end_s: call.last_audio_s,
+                units: cx.units,
+                unit_tags: cx.unit_tags,
+                reception,
+                freq_error_hz: freq_error_hz.map_or(0, |e| e.round() as i32),
+                first_s: cx.first_s,
+                call_num: cx.call_num,
+                first_talker: cx.first_talker,
+            },
+        )
+    };
     let short = (audio.len() as f64) < rules.min_call_s * mbe::SAMPLE_RATE as f64 && !audio.is_empty();
     let noise = rules.drop_noise && steady == Some(true);
     if (audio.is_empty() && !(rules.keep_silent || call.encrypted && cx.keep_encrypted)) || short || noise {
@@ -628,7 +655,8 @@ pub fn save_call(mut h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
         } else {
             NotSaved::Silent
         };
-        return Err(Unsaved { call_num: cx.call_num.unwrap_or(call.id), why, audio_s: audio.len() as f64 / mbe::SAMPLE_RATE as f64, frames: frames.count() as u64, bad_frames, on, reception, call });
+        let record = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64).0;
+        return Err(Unsaved { call_num: cx.call_num.unwrap_or(call.id), why, record, frames: frames.count() as u64, bad_frames, call });
     }
     let gain_db = if call.voice.analog() { rules.analog_gain_db } else { rules.digital_gain_db } as f64;
     if rules.normalize {
@@ -636,31 +664,6 @@ pub fn save_call(mut h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     } else {
         loudness::gain(&mut audio, mbe::SAMPLE_RATE, gain_db);
     }
-    let (record, base_name) = call_record(
-        &call,
-        &ConcludeInfo {
-            short_name: cx.short_name,
-            system_type: cx.system_type,
-            system_id: cx.system_id,
-            site: cx.site,
-            site_id: cx.site_id,
-            sites: cx.sites,
-            epoch_ms_at_zero: cx.epoch_ms_at_zero,
-            audio_seconds: audio.len() as f64 / mbe::SAMPLE_RATE as f64,
-            errors: &frames.errors,
-            tones: inband.segs(),
-            patterns: inband.patterns(),
-            signals: cx.signals,
-            on,
-            end_s: call.last_audio_s,
-            units: cx.units,
-            unit_tags: cx.unit_tags,
-            reception,
-            freq_error_hz: freq_error_hz.map_or(0, |e| e.round() as i32),
-            first_s: cx.first_s,
-            call_num: cx.call_num,
-            first_talker: cx.first_talker,
-        },
-    );
+    let (record, base_name) = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64);
     Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio })
 }

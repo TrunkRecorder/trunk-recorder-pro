@@ -1214,7 +1214,7 @@ default). The live values come in `stats` (and `host`); the history answers
 | `sys/<short>/notSaved/why/<why>` | Calls not saved a second, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`; together, `notSaved` |
 | `<site>/calls/started`, `recorded`, `skipped` | Each copy of a call, where it was heard: started, recorded, skipped (a second) |
 | `<site>/calls/why/<reason>` | Calls not recorded a second, by why: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency` |
-| `<site>/notSaved/why/<why>` | Calls recorded there and not saved a second, by why: `silent`, `short`, `encrypted` (a write that failed is counted by its system alone) |
+| `<site>/notSaved`, `<site>/notSaved/why/<why>` | Calls recorded there and not saved a second, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`: counted once, where the call was heard, and a system's figure is their sum |
 | `<site>/voice/<imbe\|ambe>/frames`, `bad`, `errors` | Voice frames decoded, frames lost, bit errors corrected (a second) |
 | `all/…`, `day/…`, `eng/…` | Every system together; this run's totals today; the decoder's load and recorders |
 | `plat/cpu`, `proCpu`, `mem`, `memAvail`, `swap`, `memPsi`, `memLevel`, `temp`, `disk/<name>/free`, `freePct` (the RAM spool's as `disk/spool/…`), … | The computer (desktop app) |

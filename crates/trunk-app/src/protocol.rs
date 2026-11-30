@@ -78,9 +78,9 @@ pub struct DroppedCall {
 }
 
 impl DroppedCall {
-    /// A concluded call's record that wasn't kept after all: its files couldn't be written
-    /// (`detail`: why), or nothing was decoded from a data-only one.
-    pub fn not_saved(r: &trunk_recorder_plugin::CallRecord, why: trunk_core::trunk::NotSaved, detail: Option<String>) -> DroppedCall {
+    /// A call lost (`lost`), from its record: what it was when it was recorded, or (never
+    /// recorded) the stub the session makes of it. `detail`: the recorder's own words.
+    pub fn of(r: &trunk_recorder_plugin::CallRecord, lost: CallLoss, detail: Option<String>) -> DroppedCall {
         DroppedCall {
             call_num: r.call_num,
             system: r.short_name.clone(),
@@ -90,8 +90,8 @@ impl DroppedCall {
             freq_hz: r.freq,
             source: usize::try_from(r.source_num).ok(),
             start_time: r.start_time_ms as f64 / 1000.0,
-            length_s: r.call_length,
-            lost: CallLoss::NotSaved(why),
+            length_s: (r.stop_time_ms - r.start_time_ms).max(0) as f64 / 1000.0,
+            lost,
             detail,
             signal: r.signal,
             noise: r.noise,

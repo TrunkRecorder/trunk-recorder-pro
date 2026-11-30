@@ -5,6 +5,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Every lost call is told the same way, and counted once.** A call whose files couldn't be written, or a
+  data-only call nothing was decoded from, was half-reported: it reached the system's `notSaved` count and a
+  `callDropped`, but a capture rule on `call.not_saved` never saw it, the log didn't say it, and its site's
+  series didn't count it. Now the engine's lost calls and the platform's take one exit: a `call.not_saved`
+  fact, a "Call not saved" log line, a `callDropped`, and one count by site (or channel) and reason, of which a
+  system's `notSaved` and `notSaved/why/<why>` are the sum (a site's series now include `writeFailed`, `noData`
+  and `noise` too).
+- **Fixed: a call is saved only when its audio is.** A call whose .m4a failed and whose WAV fallback failed too
+  was listed, announced as concluded and sent to plugins as saved. It is now lost (`writeFailed`, its JSON
+  removed), and the concluded message, the history entry, `call.end`, the audio count and the plugins' copy
+  wait for the audio to be on disk (so they follow an .m4a's encoding, a moment later than before).
 - **Why a call wasn't recorded, wasn't kept, or ended is one spelling everywhere (SDK, breaking).** A call's
   `reason` (`CallInfo.reason`), its record's `end_reason`, a lost call's `why` and the series keys had two
   spellings (`unknown_tg` and `unknownTg`, `next_transmission` and `nextTransmission`). Each is now one typed

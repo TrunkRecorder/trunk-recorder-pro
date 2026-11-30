@@ -101,12 +101,7 @@ impl CopyTally {
                 why.counter(r.key(), self.not_recorded(r));
             }
         }
-        let mut unsaved = Scoped::new(sink, "notSaved/why");
-        for (w, &n) in NotSaved::ALL.iter().zip(&self.not_saved) {
-            if n > 0 {
-                unsaved.counter(w.key(), n);
-            }
-        }
+        report_not_saved(std::iter::once(self), sink);
         for codec in Codec::ALL {
             let n = self.voice(codec);
             if n.frames > 0 {
@@ -115,6 +110,29 @@ impl CopyTally {
                 v.counter("bad", n.bad);
                 v.counter("errors", n.errors);
             }
+        }
+    }
+}
+
+/// What `tallies` didn't keep, together, as series: `notSaved` and `notSaved/why/<why>`
+/// ([`NotSaved::key`]), each once it has counted something. A site's or channel's own, or (all
+/// of a system's) the system's, which is their sum.
+pub fn report_not_saved<'a>(tallies: impl Iterator<Item = &'a CopyTally>, sink: &mut dyn Sink) {
+    let mut by_why = [0u64; NotSaved::ALL.len()];
+    for t in tallies {
+        for (n, m) in by_why.iter_mut().zip(&t.not_saved) {
+            *n += m;
+        }
+    }
+    let total: u64 = by_why.iter().sum();
+    if total == 0 {
+        return;
+    }
+    sink.counter("notSaved", total);
+    let mut why = Scoped::new(sink, "notSaved/why");
+    for (w, &n) in NotSaved::ALL.iter().zip(&by_why) {
+        if n > 0 {
+            why.counter(w.key(), n);
         }
     }
 }
@@ -154,5 +172,22 @@ mod tests {
         assert_eq!((get("voice/imbe/frames"), get("voice/ambe/frames"), get("voice/ambe/errors")), (Some(50), Some(50), Some(30)));
         assert_eq!(get("calls/skipped"), None, "trunked: none");
         assert_eq!((get("notSaved/why/silent"), get("notSaved/why/short"), get("notSaved/why/encrypted")), (Some(2), Some(1), None), "a reason once it counts");
+        assert_eq!(get("notSaved"), Some(3), "and the total");
+    }
+
+    /// A system's calls not kept are its sites' and channels' together, once each.
+    #[test]
+    fn a_systems_not_saved_is_the_sum_of_its_sites() {
+        let (mut north, mut south) = (CopyTally::default(), CopyTally::default());
+        north.not_saved(NotSaved::Silent);
+        north.not_saved(NotSaved::WriteFailed);
+        south.not_saved(NotSaved::Silent);
+        let mut c = Counters::default();
+        report_not_saved([&north, &south].into_iter(), &mut c);
+        let get = |k: &str| c.0.get(k).copied();
+        assert_eq!((get("notSaved"), get("notSaved/why/silent"), get("notSaved/why/writeFailed"), get("notSaved/why/short")), (Some(3), Some(2), Some(1), None));
+        let mut none = Counters::default();
+        report_not_saved([&CopyTally::default()].into_iter(), &mut none);
+        assert!(none.0.is_empty(), "nothing until something is not saved");
     }
 }

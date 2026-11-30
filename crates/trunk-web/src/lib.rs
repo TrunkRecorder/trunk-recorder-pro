@@ -119,6 +119,18 @@ pub struct WebSession {
     history: History,
 }
 
+impl WebSession {
+    /// The outputs for the page. (A call's file is stored by the page as it's given: saved, as the session counts it.)
+    fn hand_over(&mut self) -> Array {
+        for o in &self.out {
+            if let Output::File { call, wav, .. } = o {
+                self.s.saved(call, wav.len() as u64);
+            }
+        }
+        to_js(&mut self.out, &mut self.history)
+    }
+}
+
 #[wasm_bindgen]
 impl WebSession {
     /// `config_json`: the interface's Config. `names_json`: each system's names, `{shortName: {talkgroups, unitNames}}`.
@@ -215,11 +227,11 @@ impl WebSession {
     /// Outputs since the last poll: [{t:"text",json}|{t:"audio",system,tg,frame}|{t:"file",rel,wav,json,entry}].
     pub fn poll(&mut self, now_ms: f64) -> Array {
         self.s.poll(now_ms, &mut self.out);
-        to_js(&mut self.out, &mut self.history)
+        self.hand_over()
     }
     pub fn finish(&mut self) -> Array {
         self.s.finish(&mut self.out);
-        to_js(&mut self.out, &mut self.history)
+        self.hand_over()
     }
     /// Preload talker aliases: JSON `{shortName: csv}` saved from a previous
     /// run ([`WebSession::due`]).

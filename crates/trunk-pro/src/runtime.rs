@@ -195,9 +195,11 @@ pub enum EngineCmd {
     ShareSystem(trunk_app::config::System),
     /// How a system's share went.
     Shared { short_name: String, result: Result<Option<trunk_app::share::Linked>, String> },
-    /// A call of system `system` concluded and wasn't kept after all (its files couldn't be
-    /// written; a data-only one nothing was decoded from): counted so.
-    NotSaved { system: u16, why: trunk_core::trunk::NotSaved },
+    /// A call the engine saved wasn't kept after all (its files couldn't be written; a data-only
+    /// one nothing was decoded from): lost as any call is ([`Session::lost_by_platform`]).
+    Lost(Box<trunk_app::session::LostCall>),
+    /// A call's audio (`bytes`, as a WAV) is on disk: counted as saved ([`Session::saved`]).
+    Saved { call: Box<trunk_core::trunk::Call>, bytes: u64 },
     /// Forget system `system`'s (none: every system's) talker aliases and
     /// radio registry, as `units` and `registry` say (deleted in Setup →
     /// Data): here, so nothing the session holds of them is saved after.
@@ -1154,7 +1156,8 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
             std::thread::Builder::new().name(format!("dsp-{i}")).spawn(move || feed_source(f, q, ctl, stop, epoch, air, tap)).expect("thread")
         })
         .collect();
-    drop(ctl_tx);
+    // (The finishers' too: they tell it which calls were kept.)
+    let told = ctl_tx;
     let dir = PathBuf::from(&cfg.recording.capture_dir);
     // Each system's file rules, by a call's `system` (trunked or conventional), and its id as this
     // run's config has it: what the store files its calls under, a rename meanwhile or not.
@@ -1175,8 +1178,8 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
     let fin_rx = Arc::new(Mutex::new(fin_rx));
     let finishers: Vec<JoinHandle<()>> = (0..finishers())
         .map(|i| {
-            let (ctx, dir, spool, encoder, rx) = (ctx.clone(), dir.clone(), spool.clone(), encoder.clone(), fin_rx.clone());
-            std::thread::Builder::new().name(format!("finish-{i}")).spawn(move || finish_calls(&ctx, &dir, spool.as_deref(), &rx, encoder.as_ref())).expect("thread")
+            let (ctx, dir, spool, encoder, rx, told) = (ctx.clone(), dir.clone(), spool.clone(), encoder.clone(), fin_rx.clone(), told.clone());
+            std::thread::Builder::new().name(format!("finish-{i}")).spawn(move || finish_calls(&ctx, &dir, spool.as_deref(), &rx, encoder.as_ref(), &told)).expect("thread")
         })
         .collect();
     let fin = |f: Finish| {
@@ -1192,7 +1195,7 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
                     f = back;
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                Err(mpsc::TrySendError::Full(back)) => return finish_one(&ctx, &dir, spool.as_deref(), back, encoder.as_ref()),
+                Err(mpsc::TrySendError::Full(back)) => return finish_one(&ctx, &dir, spool.as_deref(), back, encoder.as_ref(), &told),
                 Err(mpsc::TrySendError::Disconnected(_)) => return,
             }
         }
@@ -1208,65 +1211,8 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
         // (What the sources decoded meanwhile is collected below, every 20 ms at most.)
         let mut next = rx.recv_timeout(Duration::from_millis(20)).ok();
         while let Some(c) = next {
-            match c {
-                EngineCmd::Source(SourceMsg::Error { source, error }) => session.source_error(source, &error),
-                // (The one place a radio's gain set is weighed against the gain asked for.)
-                EngineCmd::Source(SourceMsg::Gain { source, asked, set }) => session.source_gain(source, &asked.to_string(), (!asked.same(&set)).then(|| set.to_string())),
-                EngineCmd::Source(SourceMsg::Released { source, released }) => session.source_released(source, released),
-                EngineCmd::Source(SourceMsg::Opened { source, radio }) => session.source_opened(source, radio),
-                EngineCmd::Source(SourceMsg::End { source }) => {
-                    if session.source_ended(source) {
-                        // (Not "ended" when the user stopped it: the file thread ends on stop too.)
-                        ended_all = !stop.load(Ordering::Relaxed);
-                    }
-                }
-                EngineCmd::Source(_) => {}
-                EngineCmd::Topics(t) => session.set_topics(t),
-                EngineCmd::Talkgroups { system, rows } => {
-                    if session.set_talkgroups(system, &rows) {
-                        log::info!("[{}] Talkgroups updated", session.short_name(system));
-                    }
-                }
-                EngineCmd::Talkgroup { system, number, row } => {
-                    session.set_talkgroup(system, number, row);
-                }
-                EngineCmd::UnitNames { system, rows } => {
-                    if session.set_unit_names(system, &rows) {
-                        log::info!("[{}] Radio names updated", session.short_name(system));
-                    }
-                }
-                EngineCmd::Keys { system, ring } => {
-                    session.set_keys(system, ring);
-                }
-                EngineCmd::ShareSystem(sys) => {
-                    if sys.share {
-                        session.set_recorder(&crate::directory::recorder_id());
-                    }
-                    session.set_share(&sys);
-                }
-                EngineCmd::Shared { short_name, result } => session.share_done(&short_name, now_ms(), result),
-                EngineCmd::NotSaved { system, why } => session.not_saved(system, why),
-                EngineCmd::Forget { system, units, registry, done } => {
-                    if units {
-                        session.forget_units(system);
-                    }
-                    let gone = if registry { ctx.shared.radio.lock().unwrap().forget(system) } else { (0, 0) };
-                    let _ = done.send(gone);
-                }
-                EngineCmd::IqLive { done } => {
-                    let _ = done.send(iq_live(&session));
-                }
-                EngineCmd::IqTapes { done } => {
-                    let _ = done.send(session.take_voice_tapes());
-                }
-                EngineCmd::IqControl { done } => {
-                    let _ = done.send((session.control_tapes(), iq_live(&session)));
-                }
-                EngineCmd::IqKeepTapes { on } => session.keep_tapes(on),
-                EngineCmd::Sites { done } => {
-                    let _ = done.send(session.sites());
-                }
-            }
+            // (Not "ended" when the user stopped it: the file thread ends on stop too.)
+            ended_all |= command(&ctx, &mut session, c, now_ms(), &mut out) && !stop.load(Ordering::Relaxed);
             next = rx.try_recv().ok();
         }
         if ended_all {
@@ -1304,6 +1250,12 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
     for f in finishers {
         let _ = f.join();
     }
+    // (What the finishers said of their calls meanwhile: a call lost as it stopped is still lost.)
+    while let Ok(c) = rx.try_recv() {
+        command(&ctx, &mut session, c, now_ms(), &mut out);
+    }
+    session.flush(&mut out);
+    deliver(&ctx, &mut out, None, &rules, &|_| {});
     // Uploads in flight get a moment to finish.
     ctx.plugins.stop(Duration::from_secs(10));
     save_due(&ctx, &mut session, now_ms(), true);
@@ -1316,17 +1268,77 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
     ctx.set_phase(Phase::Idle, None, ended_all);
 }
 
+/// One command for the running session. True when it was its last source's end.
+fn command(ctx: &Ctx, session: &mut Session, c: EngineCmd, now_ms: f64, out: &mut Vec<Output>) -> bool {
+    match c {
+        EngineCmd::Source(SourceMsg::Error { source, error }) => session.source_error(source, &error),
+        // (The one place a radio's gain set is weighed against the gain asked for.)
+        EngineCmd::Source(SourceMsg::Gain { source, asked, set }) => session.source_gain(source, &asked.to_string(), (!asked.same(&set)).then(|| set.to_string())),
+        EngineCmd::Source(SourceMsg::Released { source, released }) => session.source_released(source, released),
+        EngineCmd::Source(SourceMsg::Opened { source, radio }) => session.source_opened(source, radio),
+        EngineCmd::Source(SourceMsg::End { source }) => return session.source_ended(source),
+        EngineCmd::Source(_) => {}
+        EngineCmd::Topics(t) => session.set_topics(t),
+        EngineCmd::Talkgroups { system, rows } => {
+            if session.set_talkgroups(system, &rows) {
+                log::info!("[{}] Talkgroups updated", session.short_name(system));
+            }
+        }
+        EngineCmd::Talkgroup { system, number, row } => {
+            session.set_talkgroup(system, number, row);
+        }
+        EngineCmd::UnitNames { system, rows } => {
+            if session.set_unit_names(system, &rows) {
+                log::info!("[{}] Radio names updated", session.short_name(system));
+            }
+        }
+        EngineCmd::Keys { system, ring } => {
+            session.set_keys(system, ring);
+        }
+        EngineCmd::ShareSystem(sys) => {
+            if sys.share {
+                session.set_recorder(&crate::directory::recorder_id());
+            }
+            session.set_share(&sys);
+        }
+        EngineCmd::Shared { short_name, result } => session.share_done(&short_name, now_ms, result),
+        EngineCmd::Lost(l) => session.lost_by_platform(*l, out),
+        EngineCmd::Saved { call, bytes } => session.saved(&call, bytes),
+        EngineCmd::Forget { system, units, registry, done } => {
+            if units {
+                session.forget_units(system);
+            }
+            let gone = if registry { ctx.shared.radio.lock().unwrap().forget(system) } else { (0, 0) };
+            let _ = done.send(gone);
+        }
+        EngineCmd::IqLive { done } => {
+            let _ = done.send(iq_live(&session));
+        }
+        EngineCmd::IqTapes { done } => {
+            let _ = done.send(session.take_voice_tapes());
+        }
+        EngineCmd::IqControl { done } => {
+            let _ = done.send((session.control_tapes(), iq_live(&session)));
+        }
+        EngineCmd::IqKeepTapes { on } => session.keep_tapes(on),
+        EngineCmd::Sites { done } => {
+            let _ = done.send(session.sites());
+        }
+    }
+    false
+}
+
 /// A concluded call, for [`finish_calls`] to store.
 struct Finish {
     rel: String,
-    system: u16,
+    /// The call as the engine had it (`call.decrypted`: some of it was decrypted with our keys, so
+    /// only plugins with `shareDecrypted` take it).
+    call: trunk_core::trunk::Call,
     /// Its system's id (none: not one of the run's config).
     system_id: Option<SystemId>,
     wav: Vec<u8>,
     record: trunk_recorder_plugin::CallRecord,
     rules: FileRules,
-    /// Some of it was decrypted with our keys: only plugins with `shareDecrypted` take it.
-    decrypted: bool,
     /// Its system's calls are data (`dataOnly`): kept for what was decoded from it, without its audio.
     data_only: bool,
 }
@@ -1343,20 +1355,23 @@ const DATA_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 20
 const FINISH_WAIT: Duration = Duration::from_secs(5);
 
 /// A finish thread: each call it's given, until the recording ends.
-fn finish_calls(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, rx: &Mutex<mpsc::Receiver<Finish>>, encoder: Option<&(plugins::Encoder, u32)>) {
+fn finish_calls(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, rx: &Mutex<mpsc::Receiver<Finish>>, encoder: Option<&(plugins::Encoder, u32)>, told: &mpsc::Sender<EngineCmd>) {
     loop {
         let Ok(f) = rx.lock().unwrap().recv() else { return };
-        finish_one(ctx, dir, spool, f, encoder);
+        finish_one(ctx, dir, spool, f, encoder, told);
     }
 }
 
 /// A call's files, all of them, as its [`plugins::plan`] says: what's kept
 /// goes to the recordings folder, what only the plugins need to the spool
-/// when there is one with room. Then the `concluded` message and history,
-/// the .m4a (to keep, or for a plugin; its WAV instead should that fail),
-/// and the plugins, handed the files as they are; their results settle
-/// what's kept ([`crate::plugins::Archive`]).
-fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f: Finish, encoder: Option<&(plugins::Encoder, u32)>) {
+/// when there is one with room; the .m4a (to keep, or for a plugin; its WAV
+/// instead should that fail). Once its audio is on disk: the `concluded`
+/// message and history, the capture rules' `call.end`, the session's count
+/// of it as saved, and the plugins, handed the files as they are; their
+/// results settle what's kept ([`crate::plugins::Archive`]). A call whose
+/// files can't be had is lost, as any is ([`lose`]). `told`: the engine's
+/// commands.
+fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f: Finish, encoder: Option<&(plugins::Encoder, u32)>, told: &mpsc::Sender<EngineCmd>) {
     let mut host = ctx.plugins.host();
     let mut r = f.rules;
     if f.data_only {
@@ -1364,18 +1379,17 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
         // or not at all; its audio is for nobody, the plugins that upload calls included.
         if !ctx.products.wait(f.record.call_num, DATA_WAIT) {
             log::debug!("Call {} not saved: no data", f.rel);
-            ctx.tell_engine(EngineCmd::NotSaved { system: f.system, why: NotSaved::NoData });
-            call_dropped(ctx, DroppedCall::not_saved(&f.record, NotSaved::NoData, None));
-            return;
+            return lose(told, f, NotSaved::NoData, None);
         }
         (r.archive_wav, r.archive_m4a, host) = (false, false, None);
     }
-    let to_plugins = host.as_ref().map_or(Default::default(), |h| h.plugin_audio(f.system, &f.record, f.decrypted));
+    let to_plugins = host.as_ref().map_or(Default::default(), |h| h.plugin_audio(f.call.system, &f.record, f.call.decrypted));
     let p = plugins::plan(r, to_plugins, encoder.is_some());
     let (keep_wav, keep_m4a, keep_json, keep_audio) = (p.keep_wav, p.keep_m4a, p.keep_json, p.keep_audio);
     let base = dir.join(&f.rel);
     // Stamped while the clock was off: said with it, for whoever matches it with others' calls.
     f.record.clock_off = ctx.clock.off();
+    let bytes = f.wav.len() as u64;
     // (The record written once, as the .json file has it.)
     let json = f.record.to_json();
     // Tags on its audio: the WAV's here, the .m4a's as it's made.
@@ -1414,12 +1428,10 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     };
     let (wav_at, json_at) = match written {
         Ok(w) => w,
-        // Not saved after all: counted so, and said as any call lost is.
+        // Not saved after all.
         Err(e) => {
             log::debug!("Call {} not saved", f.rel);
-            ctx.tell_engine(EngineCmd::NotSaved { system: f.system, why: NotSaved::WriteFailed });
-            call_dropped(ctx, DroppedCall::not_saved(&f.record, NotSaved::WriteFailed, Some(e.to_string())));
-            return;
+            return lose(told, f, NotSaved::WriteFailed, Some(e.to_string()));
         }
     };
     // Where the rest goes (made later, or not at all): the folder, and the path.
@@ -1429,12 +1441,8 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     };
     let (wav_at, json_at) = (wav_at.unwrap_or_else(|| place(keep_wav, "wav").1), json_at.unwrap_or_else(|| place(keep_json, "json").1));
     let (m4a_folder, m4a_at) = place(keep_m4a, "m4a");
-    // Whether its audio and JSON stay once the plugins are done (a plugin's failure may keep them after all: archive::settle).
-    let call = index_call(ctx, f.system_id, &f.rel, &f.record, keep_audio, keep_json);
-    publish(&ctx.hub, ToClient::Concluded { entry: serde_json::to_value(&call).unwrap_or_default() });
-    // (After the call is listed: what was made of it while it ran goes on its entry.)
-    ctx.products.concluded(ctx, f.system_id.unwrap_or(SystemId(f.record.system_id)), &f.rel, &f.record, f.decrypted, keep_json);
     let mut wav_written = p.write_wav;
+    let mut wav_error = None;
     let mut m4a = None;
     if let Some((e, kbps)) = encoder.filter(|_| p.make_m4a) {
         // (Its folder not made: the folder said why; "" here.)
@@ -1448,15 +1456,40 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
                 // The call's audio is then the WAV.
                 if !wav_written {
                     let (folder, wav_at) = place(keep_wav, "wav");
-                    wav_written = folder.write(&wav_at, &f.wav).is_ok();
+                    match folder.write(&wav_at, &f.wav) {
+                        Ok(_) => wav_written = true,
+                        Err(e) => wav_error = Some(e.to_string()),
+                    }
                 }
             }
         }
     }
+    // Saved is when its audio is: not a WAV that failed after an .m4a that did.
+    if (p.write_wav || p.make_m4a) && !wav_written && m4a.is_none() {
+        log::debug!("Call {} not saved: no audio", f.rel);
+        // (Its JSON, if it was written, doesn't make a call of it.)
+        if let Some(j) = p.write_json.then_some(&json_at) {
+            let _ = fs::remove_file(j);
+        }
+        return lose(told, f, NotSaved::WriteFailed, wav_error);
+    }
+    // Whether its audio and JSON stay once the plugins are done (a plugin's failure may keep them after all: archive::settle).
+    let call = index_call(ctx, f.system_id, &f.rel, &f.record, keep_audio, keep_json);
+    publish(&ctx.hub, ToClient::Concluded { entry: serde_json::to_value(&call).unwrap_or_default() });
+    // (After the call is listed: what was made of it while it ran goes on its entry.)
+    ctx.products.concluded(ctx, f.system_id.unwrap_or(SystemId(f.record.system_id)), &f.rel, &f.record, f.call.decrypted, keep_json);
+    ctx.iq.fact(crate::iq_rules::Fact { on: "call.end", facts: crate::iq_rules::call_facts(&f.record) });
+    let _ = told.send(EngineCmd::Saved { call: Box::new(f.call.clone()), bytes });
     ctx.plugins.archive.expect(&f.rel, to_plugins.takers, r, &base, spooled.as_deref(), Some(wav_written), Some(f.record.stop_time_ms.max(0) as u64));
     if let Some(h) = host {
-        h.concluded(f.system, &f.rel, f.record, trunk_recorder_plugin::CallFiles { json: json_at, wav: wav_at, m4a }, f.decrypted);
+        h.concluded(f.call.system, &f.rel, f.record, trunk_recorder_plugin::CallFiles { json: json_at, wav: wav_at, m4a }, f.call.decrypted);
     }
+}
+
+/// A call whose audio couldn't be kept (`why`: its files couldn't be written, or nothing was
+/// decoded from a data-only one): lost, as any call is, and the engine told ([`Session::lost_by_platform`]).
+fn lose(told: &mpsc::Sender<EngineCmd>, f: Finish, why: NotSaved, detail: Option<String>) {
+    let _ = told.send(EngineCmd::Lost(Box::new(trunk_app::session::LostCall { call: f.call, record: f.record, why, detail, frames: None })));
 }
 
 /// An .m4a couldn't be made: said, at most once a minute.
@@ -1547,10 +1580,9 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 let ctx = ctx.clone();
                 let _ = std::thread::Builder::new().name("share".into()).spawn(move || share(&ctx, short_name, observation, site_names));
             }
-            Output::File { rel, system, wav, record, decrypted } => {
-                ctx.iq.fact(crate::iq_rules::Fact { on: "call.end", facts: crate::iq_rules::call_facts(&record) });
-                let ((rules, data_only), system_id) = rules(system);
-                finish(Finish { rel, system, system_id, wav, record, rules, decrypted, data_only })
+            Output::File { rel, call, wav, record } => {
+                let ((rules, data_only), system_id) = rules(call.system);
+                finish(Finish { rel, call, system_id, wav, record, rules, data_only })
             }
         }
     }
@@ -2213,17 +2245,50 @@ mod folder_tests {
         fs::write(&dir, b"in the way").unwrap();
         ctx.folders.recordings.set_path(&dir);
         let rules = FileRules { archive_wav: true, archive_m4a: false, call_log: true, archive_files_on_failure: true };
-        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/22/{n}-1"), system: 0, system_id: None, wav: b"RIFF".to_vec(), record: Default::default(), rules, decrypted: false, data_only: false };
-        finish_one(&ctx, &dir, None, call(1), None);
+        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/22/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), record: Default::default(), rules, data_only: false };
+        let (told, said) = mpsc::channel();
+        finish_one(&ctx, &dir, None, call(1), None, &told);
         let r = ctx.folders.report();
         assert_eq!((r[0]["ok"].as_bool(), r[0]["why"].as_str(), r[0]["lost"].as_u64()), (Some(false), Some("Not a folder"), Some(1)));
         assert!(ctx.recent.lock().unwrap().is_empty(), "not listed as a call kept");
+        assert!(matches!(said.try_recv(), Ok(EngineCmd::Lost(l)) if l.why == NotSaved::WriteFailed && l.detail.is_some()), "lost, and says why");
         fs::remove_file(&dir).unwrap();
-        finish_one(&ctx, &dir, None, call(2), None);
+        finish_one(&ctx, &dir, None, call(2), None, &told);
+        assert!(matches!(said.try_recv(), Ok(EngineCmd::Saved { bytes: 4, .. })), "saved once its audio is");
         assert_eq!(ctx.folders.report()[0]["ok"], true);
         assert!(dir.join("ohmarcs/2026/11/22/2-1.wav").exists() && dir.join("ohmarcs/2026/11/22/2-1.json").exists());
         assert_eq!(ctx.recent.lock().unwrap().len(), 1);
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod audio_tests {
+    use super::*;
+
+    /// A call is saved once its audio is on disk: with its .m4a failing, as its WAV; with the WAV
+    /// failing too, not at all (lost, not listed, not told as concluded, its JSON gone).
+    #[test]
+    fn a_call_is_saved_only_with_its_audio() {
+        let dir = crate::db::TestDir::new("finish-audio");
+        let ctx = test_ctx(&dir);
+        ctx.folders.recordings.set_path(&dir);
+        let rules = FileRules { archive_wav: false, archive_m4a: true, call_log: true, archive_files_on_failure: true };
+        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/29/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), record: Default::default(), rules, data_only: false };
+        // (An encoder that isn't there.)
+        let encoder = (plugins::Encoder::Ffmpeg(PathBuf::from("/nonexistent/ffmpeg")), 64);
+        let (told, said) = mpsc::channel();
+        finish_one(&ctx, &dir, None, call(1), Some(&encoder), &told);
+        assert!(dir.join("ohmarcs/2026/11/29/1-1.wav").exists(), "the WAV is its audio then");
+        assert!(matches!(said.try_recv(), Ok(EngineCmd::Saved { bytes: 4, .. })));
+        assert_eq!(ctx.recent.lock().unwrap().len(), 1);
+        // The WAV's place taken by a folder: it can't be written there either.
+        fs::create_dir_all(dir.join("ohmarcs/2026/11/29/2-1.wav")).unwrap();
+        finish_one(&ctx, &dir, None, call(2), Some(&encoder), &told);
+        assert!(matches!(said.try_recv(), Ok(EngineCmd::Lost(l)) if l.why == NotSaved::WriteFailed && l.detail.is_some()));
+        assert!(said.try_recv().is_err(), "and not saved as well");
+        assert_eq!(ctx.recent.lock().unwrap().len(), 1, "not listed");
+        assert!(!dir.join("ohmarcs/2026/11/29/2-1.json").exists(), "its JSON doesn't make a call of it");
     }
 }
 
@@ -2236,7 +2301,7 @@ mod product_tests {
 
     fn call(n: u64, rules: FileRules, data_only: bool) -> Finish {
         let record = CallRecord { call_num: n, transmission_id: format!("ohmarcs-1-0-{n}"), short_name: "ohmarcs".into(), talkgroup: 1, start_time: 1000 + n as i64, ..Default::default() };
-        Finish { rel: format!("ohmarcs/2026/11/28/{n}-1"), system: 0, system_id: None, wav: b"RIFF".to_vec(), record, rules, decrypted: false, data_only }
+        Finish { rel: format!("ohmarcs/2026/11/28/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), record, rules, data_only }
     }
 
     fn page(text: &str) -> Page {
@@ -2266,7 +2331,7 @@ mod product_tests {
         assert!(ctx.recent.lock().unwrap().is_empty());
         let f = call(7, RULES, false);
         let (rel, tx) = (f.rel.clone(), f.record.transmission_id.clone());
-        finish_one(&ctx, &dir, None, f, None);
+        finish_one(&ctx, &dir, None, f, None, &mpsc::channel().0);
         assert_eq!(stored(&ctx, &rel), [was("page", "pager", "ENGINE 4 RESPOND")]);
 
         ctx.products.take(&ctx, "pager#2", Product::live(7, 1009.0, page("LAST ONE")));
@@ -2290,7 +2355,7 @@ mod product_tests {
         ctx.folders.recordings.set_path(&dir);
         let f = call(3, FileRules { call_log: false, ..RULES }, false);
         let (rel, tx) = (f.rel.clone(), f.record.transmission_id.clone());
-        finish_one(&ctx, &dir, None, f, None);
+        finish_one(&ctx, &dir, None, f, None, &mpsc::channel().0);
         ctx.products.take(&ctx, "whisper", Product::of(tx, Transcript { text: "hello".into(), ..Default::default() }));
         assert_eq!(stored(&ctx, &rel), [was("transcript", "whisper", "hello")]);
         assert!(!dir.join(format!("{rel}.{}", crate::products::SIDECAR)).exists());
@@ -2321,7 +2386,7 @@ mod product_tests {
         ctx.folders.recordings.set_path(&dir);
         ctx.products.take(&ctx, "pager", Product::live(4, 0.0, page("x")));
         assert!(ctx.products.wait(4, Duration::ZERO));
-        call_dropped(&ctx, DroppedCall::not_saved(&call(4, RULES, false).record, NotSaved::WriteFailed, None));
+        call_dropped(&ctx, DroppedCall::of(&call(4, RULES, false).record, trunk_core::trunk::CallLoss::NotSaved(NotSaved::WriteFailed), None));
         assert!(!ctx.products.wait(4, Duration::ZERO));
     }
 
@@ -2334,16 +2399,16 @@ mod product_tests {
         ctx.folders.recordings.set_path(&dir);
         let silent = call(1, RULES, true);
         let rel = silent.rel.clone();
-        finish_one(&ctx, &dir, None, silent, None);
+        let (told, said) = mpsc::channel();
+        finish_one(&ctx, &dir, None, silent, None, &told);
         assert!(ctx.recent.lock().unwrap().is_empty());
         assert!(!dir.join(format!("{rel}.json")).exists() && !dir.join(format!("{rel}.wav")).exists());
-        let dropped = ctx.dropped.lock().unwrap().front().map(|d| (d.call_num, d.lost));
-        assert_eq!(dropped, Some((1, trunk_core::trunk::CallLoss::NotSaved(NotSaved::NoData))));
+        assert!(matches!(said.try_recv(), Ok(EngineCmd::Lost(l)) if l.why == NotSaved::NoData && l.record.call_num == 1), "lost, and says why");
 
         ctx.products.take(&ctx, "pager", Product::live(2, 1002.5, page("MEDIC 9")));
         let heard = call(2, RULES, true);
         let rel = heard.rel.clone();
-        finish_one(&ctx, &dir, None, heard, None);
+        finish_one(&ctx, &dir, None, heard, None, &told);
         assert!(dir.join(format!("{rel}.json")).exists() && !dir.join(format!("{rel}.wav")).exists(), "its JSON, not its audio");
         assert_eq!(stored(&ctx, &rel), [was("page", "pager", "MEDIC 9")]);
         let listed = ctx.recent.lock().unwrap()[0].clone();

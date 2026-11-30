@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use num_complex::Complex32;
 
-use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, NotRecorded, Policy, RecorderHost};
+use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost};
 use super::conventional::{ConvChannel, ConvConfig, ConvMode, ConvOut, Conventional};
 use super::message::{AdjacentSite, Message, MessageType, Neighbours};
 use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
@@ -39,7 +39,7 @@ use super::record::{save_call, RecordedOn, SaveContext};
 use super::recorded::Recorded;
 use super::inband::InBandSpec;
 use super::record::{Concluded, SaveRules};
-use super::tally::FrameCount;
+use super::tally::{self, FrameCount};
 use super::talkgroups::Talkgroups;
 
 use super::wall::WallEpoch;
@@ -2089,6 +2089,12 @@ impl Core {
             k.gauge("active", active as f64);
             k.gauge("recording", recording as f64);
         }
+        // A system's calls not kept: its sites' and channels' together.
+        for (i, s) in self.systems.iter().enumerate() {
+            let sites = self.trunks.iter().filter(|t| t.system as usize == i).map(|t| &t.calls.tally);
+            let channels = self.conv.channels().filter(|c| c.system == i).map(|c| c.tally);
+            tally::report_not_saved(sites.chain(channels), &mut Scoped::new(sink, metrics::system_key(&s.cfg.short_name)));
+        }
         for t in self.trunks.iter() {
             let key = self.systems[t.system as usize].cfg.site_key(&t.cfg).stats_key();
             let mut k = Scoped::new(sink, key.clone());
@@ -2706,14 +2712,19 @@ impl Core {
         }
     }
 
-    /// Call `u` was lost: recorded and not kept. Counted where it was heard (its
-    /// site, or its conventional channel), and told ([`Event::NotSaved`]).
+    /// Call `u` was lost: recorded and not kept. Counted, and told ([`Event::NotSaved`]).
     fn not_saved(&mut self, u: super::record::Unsaved) {
-        match u.call.site.and_then(|s| self.trunks.get_mut(s as usize)) {
-            Some(t) => t.calls.tally.not_saved(u.why),
-            None => self.conv.not_saved(&u.call, u.why),
-        }
+        self.count_not_saved(&u.call, u.why);
         self.events.push(Event::NotSaved(u));
+    }
+
+    /// Count call `c`, recorded where it was heard (its site, or its conventional channel), as
+    /// not kept for `why`: the one count, by site or channel and why, that a system's is the sum of.
+    fn count_not_saved(&mut self, c: &Call, why: NotSaved) {
+        match c.site.and_then(|s| self.trunks.get_mut(s as usize)) {
+            Some(t) => t.calls.tally.not_saved(why),
+            None => self.conv.not_saved(c, why),
+        }
     }
 }
 
@@ -2806,6 +2817,11 @@ impl Engine {
     /// Everything that happened since the last call.
     pub fn drain_events(&self) -> Vec<Event> {
         self.core().drain_events()
+    }
+    /// A call the engine saved was lost after all (its files couldn't be written; nothing was
+    /// decoded from a data-only one): counted with the ones the engine lost itself.
+    pub fn count_not_saved(&self, c: &Call, why: NotSaved) {
+        self.core().count_not_saved(c, why)
     }
     /// Power spectrum (dBFS, fft-shifted) of a source's latest block — for the waterfall.
     pub fn spectrum(&self, source: usize, bins: usize) -> Vec<f32> {

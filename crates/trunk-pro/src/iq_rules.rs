@@ -263,7 +263,7 @@ impl RuleSet {
 
 /// A call's facts, as conditions see them: nothing from it is stored unless a rule keeps a capture.
 pub fn call_facts(r: &CallRecord) -> Value {
-    CallFacts::of_record(r).facts()
+    CallFacts::from(r).facts()
 }
 
 /// A recent event (a `monitorEvent`, [`trunk_app::stats::MonitorEvent::to_json`]) as a fact, if a

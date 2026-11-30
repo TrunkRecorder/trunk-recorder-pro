@@ -673,7 +673,7 @@ fn replay(a: &Args) {
         }
     }
     session.finish(&mut out);
-    written += write_calls(&mut out, &session, &out_dir, multi, quiet, &tap_files);
+    written += write_calls(&mut out, &mut session, &out_dir, multi, quiet, &tap_files);
     let (st, plans) = session.status_and_bandplans();
     if let Some(dir) = a.get("tapes") {
         write_tapes(&session, &st, &plans, std::path::Path::new(dir), capture.as_ref()).unwrap_or_else(|e| die(&e));
@@ -919,7 +919,7 @@ fn print_event(ev: &Event, engine: &Engine, quiet: bool, messages: bool) {
 
 /// The calls among `out` (the rest let go), written to `out_dir` as the
 /// recorder names them (several systems: each in `<out>/<shortName>/`). How many.
-fn write_calls(out: &mut Vec<Output>, session: &Session, out_dir: &str, multi: bool, quiet: bool, taps: &taps::TapFiles) -> usize {
+fn write_calls(out: &mut Vec<Output>, session: &mut Session, out_dir: &str, multi: bool, quiet: bool, taps: &taps::TapFiles) -> usize {
     let mut written = 0;
     let dir_of = |short_name: &str| {
         let dir = if multi { Path::new(out_dir).join(short_name) } else { Path::new(out_dir).to_path_buf() };
@@ -941,8 +941,10 @@ fn write_calls(out: &mut Vec<Output>, session: &Session, out_dir: &str, multi: b
             }
             continue;
         }
-        let Output::File { rel, system, wav, record, .. } = o else { continue };
-        let dir = dir_of(session.config().short_name_of(system).unwrap_or("conv"));
+        let Output::File { rel, call, wav, record } = o else { continue };
+        let dir = dir_of(session.config().short_name_of(call.system).unwrap_or("conv"));
+        // (Written: saved, as the recorder counts it.)
+        session.saved(&call, wav.len() as u64);
         // (Its name as the recorder gives it, without the date folders. Appended, not
         // with_extension: a TDMA base name ends in ".<slot>".)
         let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
