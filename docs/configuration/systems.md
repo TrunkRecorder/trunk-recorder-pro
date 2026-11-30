@@ -39,7 +39,7 @@ a system of its own.)
 | `sites` | | `[]` | array | Where it is recorded from: one entry per site. See [Keys for each site](#keys-for-each-site) |
 | `preferredSite` | | `""` | string | Multi-site: a site's `name` (a site with none: the system's `shortName`), the one to keep calls from for the talkgroups whose row names no `Preferred Site` or `Preferred NAC`. See [Multi-site](#multi-site) |
 | `unitNames` | | empty | object | Which names the system's radios go by. See [Unit names](#unit-names) |
-| `receiveOn` | | `[]` | array | The sources its control channels and voice channels may be received on, by label (`"RTL-SDR SN 200"`, as the dashboard names a source: the radio, wherever it is in `sources`). Empty: any source that reaches a channel. A label that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). A source's label edited in Setup (its serial, address or args) is followed here. See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
+| `receiveOn` | | `[]` | array | The sources its control channels and voice channels may be received on, by source `id` (`[1, 3]`; see [Id](sources.md#id): it stays the same wherever the source is in `sources` and whatever it is set to). Empty: any source that reaches a channel. An id that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
 | `keys` | | `""` | string | P25: the encryption keys it decrypts with, a key source's name (desktop app only; not in the interface). See [Encryption keys](#encryption-keys-keys) |
 | `recording` | | `{}` | object | This system's own call rules; a rule left out follows the global `recording`. See [recording.md](recording.md#per-system-rules) |
 | `plugins` | | `{}` | object | This system's plugin settings, by plugin id. See [plugins.md](plugins.md#per-system-settings) |
@@ -217,7 +217,7 @@ or ProVoice; `lcnTableHz` turns the number into a frequency. Every frequency of 
 `controlChannelsHz` and `lcnTableHz`) is watched at once, so the control channel is found wherever
 the site has moved it, and the list is checked against the air: when a call is assigned an LCN,
 the carrier that keys just then is that channel. Once three calls agree, the LCN is that frequency,
-whatever the list says, and the log says so ("LCN 4 is 860.1125 MHz on the air, not 857.0375 MHz
+whatever the list says, and the log says so ("LCN 4 is 860.11250 MHz on the air, not 857.03750 MHz
 as the channel list has it"); what was learned is kept in the store
 for the next start. Only listed frequencies are watched: a call on an LCN whose frequency is in
 neither list is logged once and not recorded, so add the frequency to `lcnTableHz`. A grant to the frequency the control channel is on is never
@@ -289,9 +289,11 @@ Only the fields a protocol announces are compared:
   otherwise grants wait for it forever.
 - **NXDN Type-C**: `sysId` and `site`, from the site's SITE_INFO, and `ran`. **NXDN Type-D**: `ran`.
 - **EDACS**: `site`.
-- **LTR**: `site` (LTR-Net and Passport only; LTR Standard names none, so Setup offers no lock).
-- **DMR**: `colorCode`; Tier III and Capacity Max also `network` and `site`. Setup's **Site lock**
-  has no DMR fields: the site's own `colorCode` (or NXDN's `ran`) keeps sites apart.
+- **LTR**: `site` (LTR-Net and Passport; an LTR Standard site names none, so a lock on it is ignored).
+- **DMR**: `colorCode`; Tier III and Capacity Max also `network` and `site` (a Capacity Plus,
+  Connect Plus or XPT site states neither, so a lock on them is ignored there). Setup's **Site
+  lock** offers `network` and `site`: the site's own `colorCode` (or NXDN's `ran`) is a field of
+  its own.
 
 ## Multi-site
 

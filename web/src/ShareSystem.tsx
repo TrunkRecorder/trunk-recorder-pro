@@ -15,7 +15,6 @@ import { Toggle } from "./inputs.tsx";
 import { SYSTEM_KINDS } from "./systemKinds.gen.ts";
 
 /** Protocols the directory takes shares of. */
-export const SHAREABLE: System["type"][] = ["p25", "smartnet", "dmr", "nxdn"];
 
 /** The directory's page for a system, on the API base the config names. */
 export function directoryUrl(c: Config, id: string): string {
@@ -28,7 +27,7 @@ export function ShareSystem(props: { c: Config; i: number }) {
   const app = useApp();
   const [identifying, setIdentifying] = useState(false);
   const [noCallSign, setNoCallSign] = useState(false);
-  const can = SHAREABLE.includes(sys.type);
+  const can = SYSTEM_KINDS[sys.type].shareable;
   const status = app.status?.systems.find((y) => y.shortName === sys.shortName)?.share ?? null;
   const set = (on: boolean) =>
     updateConfig((x) => {

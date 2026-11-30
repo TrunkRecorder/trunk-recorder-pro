@@ -73,6 +73,8 @@ struct Inner {
     written: Arc<AtomicU64>,
     /// Who's told when a change people made couldn't be saved.
     report: Reporter,
+    /// What the writer is failing at ([`Db::faults`]).
+    faults: Arc<std::sync::Mutex<writer::Faults>>,
     /// The config's systems: each short name its calls were filed under (a
     /// system's own, and its sites' from before it had them) to its id.
     systems: std::sync::RwLock<Systems>,
@@ -167,7 +169,8 @@ impl Db {
         let commits = Arc::new(AtomicU64::new(0));
         let written = Arc::new(AtomicU64::new(u64::MAX));
         let report: Reporter = Default::default();
-        let writer = writer::spawn(store.clone(), rx, commits.clone(), written.clone(), batch, retention_days, report.clone());
+        let faults: Arc<std::sync::Mutex<writer::Faults>> = Default::default();
+        let writer = writer::spawn(store.clone(), rx, commits.clone(), written.clone(), batch, retention_days, report.clone(), faults.clone());
         Db(
             Some(Arc::new(Inner {
             store,
@@ -178,6 +181,7 @@ impl Db {
             index_radios: true,
             index_talkgroups: true,
             report,
+            faults,
             backfill_running: AtomicBool::new(false),
             systems: Default::default(),
             written,
@@ -229,6 +233,15 @@ impl Db {
     /// There is no store: it couldn't be opened (or a test has none).
     pub fn is_disabled(&self) -> bool {
         self.0.is_none()
+    }
+
+    /// The store's problems now ([`trunk_app::problems::StoreFacts`]): off, its writer stopped
+    /// (nothing is written), and what the writer is failing at.
+    pub fn facts(&self) -> trunk_app::problems::StoreFacts {
+        let Some(i) = self.0.as_deref() else { return trunk_app::problems::StoreFacts { off: self.failure().map(str::to_string), ..Default::default() } };
+        let f = i.faults.lock().unwrap().clone();
+        let stopped = i.writer.as_ref().is_none_or(|w| w.is_finished());
+        trunk_app::problems::StoreFacts { off: None, writer_stopped: stopped, batch: f.batch, backup: f.backup, retention: f.retention }
     }
 
     /// The store keeps the call index (not in low-write mode).
@@ -1013,6 +1026,21 @@ mod tests {
             assert!(i.index && i.table == "calls" && i.bytes > 0);
             assert!(s.file_bytes > 0);
         }
+    }
+
+    /// The store's problems: off (and why) when it couldn't open; none while it runs; its writer gone, stopped.
+    #[test]
+    fn the_stores_problems() {
+        let off = Db::failed("database is locked").facts();
+        assert_eq!((off.off.as_deref(), off.writer_stopped), (Some("database is locked"), false));
+        let (db, _) = Db::for_test("facts");
+        let f = db.facts();
+        assert!(f.off.is_none() && !f.writer_stopped && f.batch.is_none() && f.backup.is_none() && f.retention.is_none(), "{f:?}");
+        let mut db = db;
+        if let Some(inner) = db.0.as_mut().and_then(Arc::get_mut) {
+            inner.writer = None;
+        }
+        assert!(db.facts().writer_stopped);
     }
 
     /// Without the radio or talkgroup index (`storage.radioIndex`,

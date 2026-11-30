@@ -10,6 +10,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Clip, SystemDot, useWidth } from "./charts.tsx";
+import { formatMhz } from "./fmt.ts";
 import type { CallView, Spectrum } from "./protocol.ts";
 
 /** A control channel marker. */
@@ -239,7 +240,7 @@ export function Waterfall(props: { radio: Spectrum | undefined; label?: string; 
         {read && (
           <div className="wf-cursor" style={{ left: `${read.x * 100}%` }}>
             <i className={`mono${read.x > 0.75 ? " left" : ""}`}>
-              {(read.hz / 1e6).toFixed(4)} MHz{read.overDb !== null && <span className="muted"> · +{read.overDb.toFixed(0)} dB</span>}
+              {formatMhz(read.hz, 4)} MHz{read.overDb !== null && <span className="muted"> · +{read.overDb.toFixed(0)} dB</span>}
               {near >= 0 && <span className="wf-tip">{hovered[near].tip}</span>}
             </i>
           </div>
@@ -247,7 +248,7 @@ export function Waterfall(props: { radio: Spectrum | undefined; label?: string; 
       </div>
       {radio && (
         <div className="wf-axis mono">
-          <span>{((radio.centerHz - radio.rateHz / 2) / 1e6).toFixed(3)}</span>
+          <span>{formatMhz(radio.centerHz - radio.rateHz / 2, 3)}</span>
           <span className="wf-axis-mid">
             {props.label ? (
               <>
@@ -256,9 +257,9 @@ export function Waterfall(props: { radio: Spectrum | undefined; label?: string; 
             ) : (
               ""
             )}
-            {(radio.centerHz / 1e6).toFixed(3)} MHz
+            {formatMhz(radio.centerHz, 3)} MHz
           </span>
-          <span>{((radio.centerHz + radio.rateHz / 2) / 1e6).toFixed(3)}</span>
+          <span>{formatMhz(radio.centerHz + radio.rateHz / 2, 3)}</span>
         </div>
       )}
     </div>

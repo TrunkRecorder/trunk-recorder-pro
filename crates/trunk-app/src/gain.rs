@@ -51,6 +51,186 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::config::{AirspyGain, AirspyGains, Source, SourceKind};
 
+/// A gain for a running radio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gain {
+    /// Its AGC (an RTL-SDR's tuner AGC; an Airspy's runs its LNA and mixer, see [`Stages::agc`]).
+    Agc,
+    /// One overall gain, dB: the radio spreads it over its stages.
+    Db(f32),
+    /// Stage by stage (an Airspy's, a HackRF's).
+    Stages(Stages),
+    /// A step of one of the radio's own gain tables (libairspy's).
+    Preset(Preset, u8),
+    /// A step of a server's own gain index (a SpyServer's), 0 up.
+    Step(u32),
+    /// A SoapySDR device's gain, whole: its overall gain and every gain element it sets.
+    Soapy(SoapyGain),
+}
+
+/// A SoapySDR device's gain as a source has it: the overall gain, dB (None: left as the device
+/// has it), then each element it sets by the name its driver gave it (MIXER, TIA …), which the
+/// overall gain alone would undo. Whole, so setting it puts the device back exactly as the source
+/// has it: elements a trial set and the source doesn't are filled by the overall gain again.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SoapyGain {
+    pub overall: Option<f64>,
+    elements: [(ElementName, f64); SOAPY_MAX_ELEMENTS],
+    n: u8,
+}
+
+impl SoapyGain {
+    /// None: more than [`SOAPY_MAX_ELEMENTS`] elements, or a name that doesn't fit ([`ElementName`]).
+    pub fn new(overall: Option<f64>, elements: &BTreeMap<String, f64>) -> Option<SoapyGain> {
+        let mut g = SoapyGain { overall, ..Default::default() };
+        for (k, v) in elements {
+            *g.elements.get_mut(usize::from(g.n))? = (ElementName::new(k)?, *v);
+            g.n += 1;
+        }
+        Some(g)
+    }
+    /// Each element it sets, by name, in name order.
+    pub fn elements(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.elements[..usize::from(self.n)].iter().map(|(k, v)| (k.as_str(), *v))
+    }
+}
+
+impl std::fmt::Display for SoapyGain {
+    /// "31 dB · LNA 9 · MIX 6 · VGA 10".
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let overall = self.overall.map(|db| format!("{} dB", (db * 10.0).round() / 10.0));
+        let parts: Vec<String> = overall.into_iter().chain(self.elements().map(|(k, v)| format!("{k} {v}"))).collect();
+        f.write_str(&parts.join(" · "))
+    }
+}
+
+/// A radio's own table of gains, one step setting every stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Preset {
+    Linearity,
+    Sensitivity,
+}
+
+/// Gain stage by stage ([`Stage`]: sdr-core's names), each in the radio's
+/// own count — an Airspy's steps (LNA 0–14, mixer and VGA 0–15), a HackRF's
+/// dB (its amp 0 or 14) — and whether its AGC runs the stages left out.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stages {
+    levels: [Option<f32>; 5],
+    pub agc: bool,
+}
+
+impl Stages {
+    /// These, with `stage` at `level`.
+    pub fn with(mut self, stage: Stage, level: f32) -> Stages {
+        self.levels[stage.index()] = Some(level);
+        self
+    }
+    /// These, the radio's AGC running the stages left out.
+    pub fn agc(mut self) -> Stages {
+        self.agc = true;
+        self
+    }
+    /// The level set for `stage`, if any.
+    pub fn get(&self, stage: Stage) -> Option<f32> {
+        self.levels[stage.index()]
+    }
+}
+
+impl std::fmt::Display for Stages {
+    /// "AGC · VGA 10", "LNA 16 · VGA 20 · AMP on".
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let mut parts: Vec<String> = self.agc.then(|| "AGC".to_string()).into_iter().collect();
+        for s in Stage::ALL {
+            if let Some(v) = self.get(s) {
+                parts.push(match s {
+                    Stage::Amp => format!("AMP {}", if v > 0.0 { "on" } else { "off" }),
+                    _ => format!("{} {v}", s.label()),
+                });
+            }
+        }
+        write!(f, "{}", parts.join(" · "))
+    }
+}
+
+impl std::fmt::Display for Gain {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Gain::Agc => write!(f, "AGC"),
+            Gain::Db(db) => write!(f, "{} dB", (db * 10.0).round() / 10.0),
+            Gain::Stages(s) => write!(f, "{s}"),
+            Gain::Preset(Preset::Linearity, step) => write!(f, "linearity {step}"),
+            Gain::Preset(Preset::Sensitivity, step) => write!(f, "sensitivity {step}"),
+            Gain::Step(step) => write!(f, "step {step}"),
+            Gain::Soapy(g) => write!(f, "{g}"),
+        }
+    }
+}
+
+impl Gain {
+    /// The same gain, but for float rounding (an RTL-SDR's step is an f32: 33.799999…).
+    pub fn same(&self, o: &Gain) -> bool {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+        match (self, o) {
+            (Gain::Db(a), Gain::Db(b)) => near(*a, *b),
+            (Gain::Stages(a), Gain::Stages(b)) => {
+                a.agc == b.agc
+                    && Stage::ALL.iter().all(|&s| match (a.get(s), b.get(s)) {
+                        (Some(x), Some(y)) => near(x, y),
+                        (x, y) => x.is_none() && y.is_none(),
+                    })
+            }
+            _ => self == o,
+        }
+    }
+}
+
+/// A HackRF source's stages: LNA and VGA dB, the amp's 14 dB or none.
+pub fn hackrf_stages(lna_db: u16, vga_db: u16, amp: bool) -> Stages {
+    Stages::default().with(Stage::Lna, lna_db as f32).with(Stage::Vga, vga_db as f32).with(Stage::Amp, if amp { f32::from(HACKRF_AMP_DB) } else { 0.0 })
+}
+
+impl AirspyGains {
+    /// The gain an Airspy or a HydraSDR source asks for: a table's step, or its stages by hand (its VGA
+    /// only, with the radio's AGC running the others).
+    pub fn gain(&self) -> Gain {
+        match self.gain_mode {
+            AirspyGain::Manual if self.agc => Gain::Stages(Stages::default().agc().with(Stage::Vga, self.vga_step as f32)),
+            AirspyGain::Manual => Gain::Stages(Stages::default().with(Stage::Lna, self.lna_step as f32).with(Stage::Mixer, self.mixer_step as f32).with(Stage::Vga, self.vga_step as f32)),
+            AirspyGain::Sensitivity => Gain::Preset(Preset::Sensitivity, self.gain_step),
+            AirspyGain::Linearity => Gain::Preset(Preset::Linearity, self.gain_step),
+        }
+    }
+}
+
+impl Gain {
+    /// An overall gain, or the radio's AGC when it's on (an RTL-SDR's, a USRP's, a bladeRF's).
+    pub fn db_or_agc(db: f64, agc: bool) -> Gain {
+        if agc { Gain::Agc } else { Gain::Db(db as f32) }
+    }
+}
+
+impl Source {
+    /// The gain it asks of its radio, as the radio is opened with it: the one answer to what gain a
+    /// source is set to (what the radio says it set it to is the driver's). None: a capture file or a
+    /// stream has none, nor does a SoapySDR radio set to leave its gain as the device has it.
+    pub fn gain(&self) -> Option<Gain> {
+        Some(match &self.kind {
+            SourceKind::Rtlsdr { gain_db, agc, .. } | SourceKind::Usrp { gain_db, agc, .. } | SourceKind::Bladerf { gain_db, agc, .. } => Gain::db_or_agc(*gain_db, *agc),
+            SourceKind::Airspy { gains, .. } | SourceKind::Hydrasdr { gains, .. } => gains.gain(),
+            SourceKind::Hackrf { lna_db, vga_db, amp, .. } => Gain::Stages(hackrf_stages(*lna_db, *vga_db, *amp)),
+            SourceKind::Spyserver { gain, .. } => Gain::Step(*gain),
+            // (By its elements, when it sets any: the whole gain, as a trial sets and puts it back.)
+            SourceKind::Soapy { agc: true, .. } => Gain::Agc,
+            SourceKind::Soapy { gain_db, gains, .. } => match (!gains.is_empty()).then(|| SoapyGain::new(*gain_db, gains)).flatten() {
+                Some(whole) => Gain::Soapy(whole),
+                None => Gain::Db((*gain_db)? as f32),
+            },
+            SourceKind::File { .. } | SourceKind::Stream { .. } => return None,
+        })
+    }
+}
+
 /// An R820T / R828D's gains, dB: what an RTL-SDR's gain is set to (the
 /// nearest). The driver's table (`rtlsdr-nusb`'s `r82xx` GAINS, in tenths).
 pub const R82XX_DB: [f64; 29] = [
@@ -976,6 +1156,34 @@ mod tests {
         // Its AGC on: as before.
         let agc = src(serde_json::json!({ "type": "soapy", "args": "driver=lime", "agc": true }));
         assert!(GainPlan::of_with(&agc, None, &Reported { elements: reported.to_vec(), ..Default::default() }).unwrap_err().contains("AGC"));
+    }
+
+    /// A source says what gain it asks of its radio, kind by kind: its AGC or its dB, an Airspy's table step
+    /// or stages, a HackRF's stages, a server's step; a SoapySDR radio by its elements as its whole gain, else
+    /// by its overall gain, the AGC when on, and none when it leaves its gain as the device has it; a capture
+    /// file and a stream ask none.
+    #[test]
+    fn a_source_says_what_gain_it_asks() {
+        let g = |v: serde_json::Value| src(v).gain();
+        assert_eq!(g(serde_json::json!({ "type": "rtlsdr", "gainDb": 33.8, "agc": false })), Some(Gain::Db(33.8)));
+        assert_eq!(g(serde_json::json!({ "type": "rtlsdr", "gainDb": 33.8, "agc": true })), Some(Gain::Agc));
+        assert_eq!(g(serde_json::json!({ "type": "usrp", "gainDb": 40, "agc": false })), Some(Gain::Db(40.0)));
+        assert_eq!(g(serde_json::json!({ "type": "bladerf", "gainDb": 30, "agc": true })), Some(Gain::Agc));
+        assert_eq!(g(serde_json::json!({ "type": "airspy", "gainMode": "linearity", "gainStep": 14 })), Some(Gain::Preset(Preset::Linearity, 14)));
+        assert_eq!(g(serde_json::json!({ "type": "hydrasdr", "gainMode": "sensitivity", "gainStep": 9 })), Some(Gain::Preset(Preset::Sensitivity, 9)));
+        let manual = g(serde_json::json!({ "type": "airspy", "gainMode": "manual", "lnaStep": 10, "mixerStep": 6, "vgaStep": 4 }));
+        assert_eq!(manual, Some(Gain::Stages(Stages::default().with(Stage::Lna, 10.0).with(Stage::Mixer, 6.0).with(Stage::Vga, 4.0))));
+        let by_agc = g(serde_json::json!({ "type": "airspy", "gainMode": "manual", "agc": true, "vgaStep": 4 }));
+        assert_eq!(by_agc, Some(Gain::Stages(Stages::default().agc().with(Stage::Vga, 4.0))), "its AGC runs the stages left out");
+        assert_eq!(g(serde_json::json!({ "type": "hackrf", "lnaDb": 24, "vgaDb": 20, "amp": true })), Some(Gain::Stages(hackrf_stages(24, 20, true))));
+        assert_eq!(g(serde_json::json!({ "type": "spyserver", "address": "pi", "gain": 14 })), Some(Gain::Step(14)));
+        let by_elements = g(serde_json::json!({ "type": "soapy", "agc": false, "gainDb": null, "gains": { "LNA": 24, "VGA": 20 } }));
+        let Some(Gain::Soapy(whole)) = by_elements else { panic!("by elements: {by_elements:?}") };
+        assert_eq!((whole.overall, whole.elements().collect::<Vec<_>>()), (None, vec![("LNA", 24.0), ("VGA", 20.0)]));
+        assert_eq!(g(serde_json::json!({ "type": "soapy", "agc": false, "gainDb": 30 })), Some(Gain::Db(30.0)), "an overall gain alone");
+        assert_eq!(g(serde_json::json!({ "type": "soapy", "agc": false, "gainDb": null })), None, "left as the device has it");
+        assert_eq!(g(serde_json::json!({ "type": "soapy", "agc": true, "gainDb": 30, "gains": { "LNA": 1 } })), Some(Gain::Agc));
+        assert_eq!((g(serde_json::json!({ "type": "file", "path": "x.cu8", "realtime": true })), g(serde_json::json!({ "type": "stream", "url": "https://x/y" }))), (None, None));
     }
 
     #[test]

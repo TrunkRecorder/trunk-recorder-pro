@@ -358,7 +358,7 @@ pub struct OnNetwork<'a> {
 pub fn on_network(src: &Source) -> Option<OnNetwork<'_>> {
     let server = src.server()?;
     let (SourceKind::Rtlsdr { address, .. } | SourceKind::Spyserver { address, .. }) = &src.kind else { return None };
-    let kind = src.kind_name();
+    let kind = src.kind.info().key;
     Some(OnNetwork { kind, address: address.trim(), key: net::key(kind, &server), server })
 }
 

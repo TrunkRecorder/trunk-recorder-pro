@@ -2,14 +2,14 @@
 //! `rtl_tcp` server ([`super::rtltcp`]): one radio, set up the same either way.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use rtlsdr_nusb::{Device, GainConfig, MaybeFuture, RawIq, RxBuffers, RxStream};
 
 use super::Deadline;
-use crate::sdr::{Applied, Control, Gain, Radio, Regained, Retuned, Silence, Sink, StreamCheck, Tunable, Wire};
+use crate::sdr::{pump, Control, Gain, Radio, Regained, Retuned, Silence, Sink, StreamCheck, Tunable, Wire};
 
 #[derive(Clone, Debug)]
 pub struct RtlConfig {
@@ -33,9 +33,6 @@ pub struct RtlConfig {
 /// About this much is kept in flight when only the transfer size is set:
 /// what the driver's 128 × 16 KiB default holds, about 440 ms at 2.4 MS/s.
 const RTL_IN_FLIGHT: usize = 2 << 20;
-
-/// A dongle that has sent no samples for this long has stopped ([`Silence`]).
-const SILENT: Duration = Duration::from_secs(2);
 
 impl RtlConfig {
     /// The USB transfers to ask for: as set, else the driver's; a size alone
@@ -129,9 +126,6 @@ impl Radio for RtlConfig {
             Gain::Db(db) => self.gain_db = Some(db),
             Gain::Stages(_) | Gain::Preset(..) | Gain::Step(_) | Gain::Soapy(_) => {}
         }
-    }
-    fn gain(&self) -> Option<Gain> {
-        Some(self.gain_db.map_or(Gain::Agc, Gain::Db))
     }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
         if let Some(server) = &self.server {
@@ -232,38 +226,31 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
         OPEN.lock().unwrap().insert(s.clone());
     }
     let _using = Using(serial);
-    sink.gained(cfg.gain(), Some(gain_set(&dev)));
+    sink.gained(Some(gain_set(&dev)));
     let mut rx = dev.rx_stream_with(cfg.rx_buffers()).map_err(|e| format!("{name} USB transfers: {e}"))?;
     rx.start().wait().map_err(|e| format!("{name}: {e}"))?;
     let mut check = StreamCheck::new(cfg.rate_hz as f64);
-    let mut silence = Silence::new(SILENT);
-    let result = loop {
-        if stop.load(Ordering::Relaxed) {
-            break Ok(());
-        }
-        if let Some(c) = ctl {
-            match c.apply(&mut Rtl { dev: &mut dev, rx: &mut rx, rate: cfg.rate_hz as f64 }, cfg.center_hz as f64, sink) {
-                Err(e) => break Err(e),
-                Ok(Applied::Closed) => break Ok(()),
-                Ok(_) => {}
-            }
-        }
-        match rx.next_block(Some(SILENT)).wait() {
-            Ok(Some(block)) => {
-                silence.heard(Instant::now());
-                match take(&mut check, sink, block.raw_bytes(), block.dropped_samples(), Instant::now()) {
-                    Err(e) => break Err(format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in")),
-                    Ok(false) => break Ok(()),
-                    Ok(true) => {}
+    // (A dongle that has sent no samples for this long has stopped.)
+    let silent = Silence::BLOCKS;
+    let result = {
+        let mut radio = Rtl { dev: &mut dev, rx: &mut rx, rate: cfg.rate_hz as f64 };
+        pump(
+            sink,
+            stop,
+            ctl,
+            Silence::new(silent),
+            &mut radio,
+            |radio, c, sink| c.apply(radio, cfg.center_hz as f64, sink),
+            |radio, sink, silence, _| match radio.rx.next_block(Some(silent)).wait() {
+                Ok(Some(block)) => {
+                    silence.heard(Instant::now());
+                    take(&mut check, sink, block.raw_bytes(), block.dropped_samples(), Instant::now())
+                        .map_err(|e| format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in"))
                 }
-            }
-            Ok(None) => {
-                if let Err(e) = silence.check(&name, Instant::now()) {
-                    break Err(e);
-                }
-            }
-            Err(e) => break Err(format!("{name} USB: {e}")),
-        }
+                Ok(None) => silence.check(&name, Instant::now()).map(|()| true),
+                Err(e) => Err(format!("{name} USB: {e}")),
+            },
+        )
     };
     let stats = rx.close().wait().unwrap_or_else(|_| rx_stats_unknown());
     let link = dev.link_stats();

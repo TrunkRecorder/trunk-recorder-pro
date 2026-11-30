@@ -51,9 +51,9 @@ pub struct DroppedCall {
     /// Its talkgroup's name ("": none).
     pub alpha_tag: String,
     pub freq_hz: u64,
-    /// The source it was recorded on (by its place in the config); none when it wasn't.
+    /// The source it was recorded on (its id); none when it wasn't.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<usize>,
+    pub source: Option<trunk_core::trunk::SourceId>,
     /// Unix seconds.
     pub start_time: f64,
     /// Seconds from its grant until it was lost.
@@ -79,8 +79,9 @@ pub struct DroppedCall {
 
 impl DroppedCall {
     /// A call lost (`lost`), from its record: what it was when it was recorded, or (never
-    /// recorded) the stub the session makes of it. `detail`: the recorder's own words.
-    pub fn of(r: &trunk_recorder_plugin::CallRecord, lost: CallLoss, detail: Option<String>) -> DroppedCall {
+    /// recorded) the stub the session makes of it. `source`: the source it was recorded on (the session
+    /// says: the record has only its place in the run). `detail`: the recorder's own words.
+    pub fn of(r: &trunk_recorder_plugin::CallRecord, source: Option<trunk_core::trunk::SourceId>, lost: CallLoss, detail: Option<String>) -> DroppedCall {
         DroppedCall {
             call_num: r.call_num,
             system: r.short_name.clone(),
@@ -88,7 +89,7 @@ impl DroppedCall {
             talkgroup: r.talkgroup,
             alpha_tag: r.talkgroup_tag.clone(),
             freq_hz: r.freq,
-            source: usize::try_from(r.source_num).ok(),
+            source,
             start_time: r.start_time_ms as f64 / 1000.0,
             length_s: (r.stop_time_ms - r.start_time_ms).max(0) as f64 / 1000.0,
             lost,
@@ -257,8 +258,8 @@ pub enum ToClient {
     Store { kind: StoreKind, #[serde(flatten)] list: Body },
     /// An install from a store (or a GitHub release) as it goes, to everyone.
     InstallProgress { kind: StoreKind, key: String, id: String, stage: &'static str, message: Option<String> },
-    /// Every second while recording: each series' value now.
-    Stats { t: f64, values: Body },
+    /// Every second while recording: each series' value now, and the session's problems ([`crate::problems`]).
+    Stats { t: f64, values: Body, problems: Vec<crate::problems::Problem> },
     /// The computer's and the plugins' series, and the computer's own figures (desktop app).
     Host(Body),
     /// Where the built-in interface can be reached (desktop app; every 2 s, as `host`): addresses
@@ -689,7 +690,7 @@ pub enum Command {
     /// `talkgroupEdited`.
     SetTalkgroup { system: String, talkgroup: u32, edit: TalkgroupEdit },
     /// While recording: put back what waits for the next Start as the recording
-    /// started with it, keeping the rest ([`crate::config::Config::undo_restart`]).
+    /// started with it, keeping the rest ([`crate::config::Config::live_parts`]).
     /// Answered with the config, as any edit's.
     UndoRestart,
     Start,
@@ -725,11 +726,11 @@ pub enum Command {
     TuneGain(crate::tune::TuneRequest),
     /// Stop tuning: the radio goes back as it was.
     TuneStop,
-    /// Release the run's source `source` while recording: its radio is closed (to swap or look at
+    /// Release the run's source numbered `source` while recording: its radio is closed (to swap or look at
     /// it) and the other sources record on. Not saved: Stop or the next Start takes it back.
-    ReleaseRadio { source: usize },
+    ReleaseRadio { source: trunk_core::trunk::SourceId },
     /// Open a released radio again, at the centre and gain it had.
-    ResumeRadio { source: usize },
+    ResumeRadio { source: trunk_core::trunk::SourceId },
     /// Who is licensed on `signals` within `radius_m` of the location the
     /// user gave (sent to trunkrecorder.pro): answered with `licenseResult`.
     LicenseQuery { id: u64, lat: f64, lon: f64, radius_m: f64, signals: Vec<crate::licenses::Signal> },

@@ -73,9 +73,11 @@ when a neighbouring site, or another system, is on or near one of them.
 
 It's under **Site lock** at the bottom of each site's card. Fill in only what you need; an empty
 field matches anything. Which fields there are depends on what the protocol announces (P25 has
-all five: NAC, WACN, System ID, RFSS and Site; SmartNet, NXDN Type-C and EDACS fewer; DMR and NXDN
-Type-D none in Setup, where colour code and RAN keep their sites apart). Each protocol's fields
-are listed in [Site lock](../configuration/systems.md#site-lock-expect).
+all five: NAC, WACN, System ID, RFSS and Site; SmartNet, NXDN Type-C, EDACS, LTR-Net and Passport
+fewer; DMR Tier III and Capacity Max a network and site; NXDN Type-D none, its RAN keeps its sites
+apart). A field the site never announces (a Capacity Plus site's network, an LTR Standard site's
+number) is ignored. Each protocol's fields are listed in
+[Site lock](../configuration/systems.md#site-lock-expect).
 
 What happens:
 

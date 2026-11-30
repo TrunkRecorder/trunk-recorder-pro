@@ -103,7 +103,7 @@ test("Setup: a USRP's editor offers the wire format", () => {
 });
 
 test("Setup's AutoTune: the ppm to set is measured against the radio's as running, so setting it twice doesn't move it twice", () => {
-  const rtl = (serial: string, ppm: number) => ({ ...SOURCE_KINDS.rtlsdr.fresh(), serial, ppm, autoTune: true }) as Config["sources"][number];
+  const rtl = (serial: string, ppm: number) => ({ ...SOURCE_KINDS.rtlsdr.fresh(), id: serial === "200" ? 1 : 2, serial, ppm, autoTune: true }) as Config["sources"][number];
   const c = defaultConfig();
   c.sources = [rtl("200", 2), rtl("91", 0)];
   setup(c);
@@ -112,7 +112,7 @@ test("Setup's AutoTune: the ppm to set is measured against the radio's as runnin
     transport.onMessage({
       type: "status",
       status: { systems: [], recording: 0 } as unknown as EngineStatus,
-      sources: settings.map((s, index) => ({ index, label: `RTL-SDR SN ${"serial" in s ? s.serial : ""}`, centerHz: 851e6, rateHz: 2.4e6, rateMeasured: 2.4e6, dropped: 0, errors: 0, lastError: null, ended: false, settings: s, ...(index === 0 ? { errorPpm: 3.6, ppmApply: -2, tunePpm: 3.6 } : {}) })),
+      sources: settings.map((s, index) => ({ index, id: index + 1, label: `RTL-SDR SN ${"serial" in s ? s.serial : ""}`, centerHz: 851e6, rateHz: 2.4e6, rateMeasured: 2.4e6, dropped: 0, errors: 0, lastError: null, ended: false, settings: s, ...(index === 0 ? { errorPpm: 3.6, ppmApply: -2, tunePpm: 3.6 } : {}) })),
       load: 0,
       calls: [],
     });
