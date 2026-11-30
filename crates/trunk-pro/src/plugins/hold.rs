@@ -50,6 +50,32 @@ const LIVE_MAX: usize = 100_000;
 /// A plugin that's behind is offered what's due again after this.
 const RETRY: Duration = Duration::from_secs(1);
 
+/// What a finished thing held for a plugin is: only a call is the archive's to follow (it
+/// reports on it, and its files wait for that); what a plugin made of one isn't.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    #[default]
+    Call,
+    Product,
+}
+
+/// A finished thing held, for the hold to keep on disk: the path of its call, and what it is.
+#[derive(Clone, Copy, Debug)]
+pub struct Filed<'a> {
+    pub rel: &'a str,
+    pub kind: Kind,
+}
+
+impl<'a> Filed<'a> {
+    pub fn call(rel: &'a str) -> Filed<'a> {
+        Filed { rel, kind: Kind::Call }
+    }
+    pub fn product(rel: &'a str) -> Filed<'a> {
+        Filed { rel, kind: Kind::Product }
+    }
+}
+
 /// Something held for a plugin.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,15 +88,22 @@ struct Item {
     /// The message, as the plugin is to read it (a JSON line).
     #[serde(with = "shared_str")]
     line: Arc<str>,
-    /// A finished call (its path): kept on disk, given after a restart.
+    /// A finished call, or a product of one (the call's path): kept on disk, given after a restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     call: Option<String>,
-    /// What the archive does with its files.
+    /// What `call` is of.
+    #[serde(default, skip_serializing_if = "is_call")]
+    kind: Kind,
+    /// What the archive does with its files (a call's only).
     #[serde(skip_serializing_if = "Option::is_none")]
     ticket: Option<Ticket>,
     /// Its file in the hold folder.
     #[serde(skip)]
     file: Option<PathBuf>,
+}
+
+fn is_call(k: &Kind) -> bool {
+    *k == Kind::Call
 }
 
 /// An `Arc<str>` as a string.
@@ -156,7 +189,7 @@ impl Hold {
         }
         // The archive forgot them with the run before: what's to be done with each call's files, once its plugins have it.
         let mut by_call: BTreeMap<&str, (usize, Option<&Ticket>)> = BTreeMap::new();
-        for i in &items {
+        for i in items.iter().filter(|i| i.kind == Kind::Call) {
             let e = by_call.entry(i.call.as_deref().unwrap()).or_default();
             e.0 += 1;
             e.1 = e.1.or(i.ticket.as_ref());
@@ -217,22 +250,24 @@ impl Hold {
         self.wake.notify_all();
     }
 
-    /// Hold `line` for plugin `label` (`call`: it's that finished call's).
+    /// Hold `line` for plugin `label` (`filed`: it's of that finished call).
     /// False: too much is held already, and it's dropped.
-    pub fn push(self: &Arc<Self>, label: &str, about: &About, line: &Arc<str>, call: Option<&str>) -> bool {
-        if call.is_none() && self.state.lock().unwrap().live >= LIVE_MAX {
+    pub fn push(self: &Arc<Self>, label: &str, about: &About, line: &Arc<str>, filed: Option<Filed>) -> bool {
+        if filed.is_none() && self.state.lock().unwrap().live >= LIVE_MAX {
             return false;
         }
-        self.keep(label, about, line, call);
+        self.keep(label, about, line, filed);
         true
     }
 
     /// As [`push`](Self::push), but never refused: a call's start or end.
-    pub fn keep(self: &Arc<Self>, label: &str, about: &About, line: &Arc<str>, call: Option<&str>) {
-        let mut item = Item { plugin: label.to_string(), about: about.clone(), at_ms: crate::clock::unix_ms(), line: line.clone(), call: call.map(str::to_string), ticket: None, file: None };
-        if let Some(rel) = call {
-            item.ticket = self.archive.ticket(rel);
-            self.archive.hold(rel);
+    pub fn keep(self: &Arc<Self>, label: &str, about: &About, line: &Arc<str>, filed: Option<Filed>) {
+        let mut item = Item { plugin: label.to_string(), about: about.clone(), at_ms: crate::clock::unix_ms(), line: line.clone(), call: filed.map(|f| f.rel.to_string()), kind: filed.map_or(Kind::Call, |f| f.kind), ticket: None, file: None };
+        if let Some(f) = filed {
+            if f.kind == Kind::Call {
+                item.ticket = self.archive.ticket(f.rel);
+                self.archive.hold(f.rel);
+            }
             item.file = self.save(&item);
         }
         let mut st = self.state.lock().unwrap();
@@ -344,7 +379,7 @@ impl Hold {
     /// What was given and dropped: its files go, and the archive is told.
     fn settle(&self, given: Vec<Item>, dropped: Vec<Item>) {
         let now = crate::clock::unix_ms();
-        for i in &given {
+        for i in given.iter().filter(|i| i.kind == Kind::Call) {
             if let Some(rel) = &i.call {
                 // (How long it was held is its part of the call's delivery time.)
                 self.archive.release(rel, &i.plugin, now.saturating_sub(i.at_ms));
@@ -354,8 +389,10 @@ impl Hold {
         let mut said: BTreeMap<&str, usize> = BTreeMap::new();
         for i in &dropped {
             if let Some(rel) = &i.call {
-                self.archive.release(rel, &i.plugin, 0);
-                self.archive.result(rel, &i.plugin, trunk_recorder_plugin::Outcome::Skipped, None);
+                if i.kind == Kind::Call {
+                    self.archive.release(rel, &i.plugin, 0);
+                    self.archive.result(rel, &i.plugin, trunk_recorder_plugin::Outcome::Skipped, None);
+                }
                 *said.entry(&i.plugin).or_default() += 1;
             }
         }
@@ -440,9 +477,9 @@ mod tests {
         let hold = Hold::new(archive);
         let out = Arc::new(Plugins { got: Mutex::default(), full: Mutex::new(true) });
         hold.attach(Some(out.clone()));
-        hold.push("openmhz", &about(1), &"a\n".into(), Some("dcfd/a"));
-        hold.push("gone", &about(1), &"b\n".into(), Some("dcfd/b"));
-        hold.push("openmhz", &About { decrypted: true, ..about(1) }, &"c\n".into(), Some("dcfd/c"));
+        hold.push("openmhz", &about(1), &"a\n".into(), Some(Filed::call("dcfd/a")));
+        hold.push("gone", &about(1), &"b\n".into(), Some(Filed::call("dcfd/b")));
+        hold.push("openmhz", &About { decrypted: true, ..about(1) }, &"c\n".into(), Some(Filed::call("dcfd/c")));
         assert!(wait_for(|| !hold.calls().contains_key("gone") && hold.calls().get("openmhz") == Some(&1)), "the one not there, and the decrypted one, dropped");
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(hold.calls().get("openmhz"), Some(&1), "the full one waits");
@@ -462,7 +499,7 @@ mod tests {
         hold.attach(Some(out.clone()));
         let rules = super::super::FileRules { archive_wav: true, archive_m4a: true, call_log: true, archive_files_on_failure: false };
         archive.expect("dcfd/a", 1, rules, &std::env::temp_dir().join("trunk-pro-hold-timed"), None, Some(false), Some(crate::clock::unix_ms()));
-        hold.push("openmhz", &about(1), &"call\n".into(), Some("dcfd/a"));
+        hold.push("openmhz", &about(1), &"call\n".into(), Some(Filed::call("dcfd/a")));
         assert!(wait_for(|| out.got.lock().unwrap().len() == 1));
         std::thread::sleep(Duration::from_millis(200));
         archive.result("dcfd/a", "openmhz", trunk_recorder_plugin::Outcome::Ok, Some(150));
@@ -475,7 +512,7 @@ mod tests {
     #[test]
     fn calls_wait_for_a_recording() {
         let hold = Hold::new(Arc::default());
-        hold.push("openmhz", &about(1), &"call\n".into(), Some("dcfd/a"));
+        hold.push("openmhz", &about(1), &"call\n".into(), Some(Filed::call("dcfd/a")));
         hold.push("openmhz", &about(1), &"live\n".into(), None);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(hold.calls().get("openmhz"), Some(&1));
@@ -483,6 +520,25 @@ mod tests {
         hold.attach(Some(out.clone()));
         assert!(wait_for(|| out.got.lock().unwrap().len() == 1));
         assert_eq!(out.got.lock().unwrap()[0].1, "call\n");
+    }
+
+    /// A product held for its call's rel isn't the call: dropped, it reports nothing for it, so
+    /// the call's files wait for the plugins that really owe a result.
+    #[test]
+    fn a_held_product_is_not_a_held_call() {
+        let archive: Arc<Archive> = Arc::default();
+        let hold = Hold::new(archive.clone());
+        let rules = super::super::FileRules { archive_wav: false, archive_m4a: false, call_log: false, archive_files_on_failure: false };
+        archive.expect("dcfd/a", 1, rules, &std::env::temp_dir().join("trunk-pro-hold-product"), None, Some(false), None);
+        let out = Arc::new(Plugins { got: Mutex::default(), full: Mutex::new(false) });
+        hold.attach(Some(out.clone()));
+        hold.push("gone", &about(1), &"product\n".into(), Some(Filed::product("dcfd/a")));
+        hold.push("openmhz", &about(1), &"product\n".into(), Some(Filed::product("dcfd/a")));
+        assert!(wait_for(|| hold.calls().is_empty() && out.got.lock().unwrap().len() == 1), "one dropped, one given");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(archive.ticket("dcfd/a").is_some(), "the call still waits for its plugin");
+        archive.result("dcfd/a", "taker", trunk_recorder_plugin::Outcome::Ok, None);
+        assert!(archive.ticket("dcfd/a").is_none(), "its plugin's report settles it");
     }
 
     /// Finished calls are kept on disk, and a new run takes them back, with
@@ -499,7 +555,7 @@ mod tests {
         let hold = Hold::new(archive);
         hold.open(&dir.join("hold"));
         hold.set_delays(delays(json!({ "pluginDelays": [{ "delayS": 3600 }] })));
-        hold.push("openmhz", &about(1), &"call\n".into(), Some("dcfd/a"));
+        hold.push("openmhz", &about(1), &"call\n".into(), Some(Filed::call("dcfd/a")));
         assert_eq!(std::fs::read_dir(dir.join("hold")).unwrap().count(), 1);
 
         // The next run.

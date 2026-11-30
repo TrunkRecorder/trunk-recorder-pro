@@ -28,7 +28,7 @@ use trunk_recorder_plugin::{
 use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
 
 use super::delay::About;
-use super::hold::{Hold, Offer, Outlet};
+use super::hold::{Filed, Hold, Offer, Outlet};
 use super::{describe, executable, Encoder, RunSystem};
 
 /// What the plugins are up to, for the interface (or the terminal).
@@ -590,7 +590,7 @@ impl PluginHost {
         for p in sh.plugins.iter().filter(|p| super::parse_label(&p.id).0 != product.by) {
             if p.manifest.subscribe.iter().any(|s| topic::takes_product(s, product.kind())) {
                 let l = l.get_or_insert_with(|| line(&HostMessage::Product(product.clone())));
-                sh.offer(p, &t, l, about, Some(rel), None);
+                sh.offer(p, &t, l, about, Some(Filed::product(rel)), None);
             }
         }
     }
@@ -638,7 +638,7 @@ impl PluginHost {
         }
         let about = About { decrypted, ..about_record(self.shared.id_at(system), &record) };
         let call = ConcludedCall { path: rel.to_string(), system, call: record, files };
-        self.shared.dispatch(topic::CALL_CONCLUDED, &line(&HostMessage::CallConcluded(call)), &about, Some(rel), None);
+        self.shared.dispatch(topic::CALL_CONCLUDED, &line(&HostMessage::CallConcluded(call)), &about, Some(Filed::call(rel)), None);
     }
 
     /// Tell every plugin to stop, and give each `grace` to
@@ -911,17 +911,17 @@ impl Shared {
     /// Send `l` (of topic `t`) to each plugin that subscribed to it, now or,
     /// when its delays say so, later (by the hold). `about`: what it's about —
     /// a call decrypted with our keys (or its live media) goes only to plugins with
-    /// `shareDecrypted`; `call`: it's that finished call; `life`: it's a
+    /// `shareDecrypted`; `filed`: it's of that finished call; `life`: it's a
     /// call's start or end, which a plugin is never left without.
-    fn dispatch(&self, t: &str, l: &Arc<str>, about: &About, call: Option<&str>, life: Option<Life>) {
+    fn dispatch(&self, t: &str, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) {
         for p in self.plugins.iter().filter(|p| p.manifest.subscribes(t)) {
-            self.offer(p, t, l, about, call, life);
+            self.offer(p, t, l, about, filed, life);
         }
     }
 
     /// [`Self::dispatch`]'s rules for one plugin: the one way anything about a
     /// system reaches a plugin.
-    fn offer(&self, p: &Plugin, t: &str, l: &Arc<str>, about: &About, call: Option<&str>, life: Option<Life>) {
+    fn offer(&self, p: &Plugin, t: &str, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) {
         if !self.may_take(p, about) {
             let withheld = about.decrypted && {
                 let sc = p.scope();
@@ -939,8 +939,8 @@ impl Shared {
                     self.note_log(&p.id, Level::Info, "isn't given the live audio or voice of calls it's delayed for");
                 }
             } else if life.is_some() {
-                h.keep(&p.id, about, l, call);
-            } else if !h.push(&p.id, about, l, call) {
+                h.keep(&p.id, about, l, filed);
+            } else if !h.push(&p.id, about, l, filed) {
                 self.dropped(p);
             }
             return;

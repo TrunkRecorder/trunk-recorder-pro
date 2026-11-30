@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Fixed: a product held for a delay no longer counts as a held call.** A plugin delayed for a system that only
+  takes products (a transcript, say) held its product as if it were the call, so when the product was dropped the
+  call's files could be settled before the plugins that really owed a result had reported.
 - **Fixed: a plugin taking `log` is no longer sent lines of a system or site it is off or delayed for.** A line about
   a site with a name of its own ("dcfd/south") matched no system, so it arrived at once and whatever the plugin's
   scope said. Log lines now carry the system's and site's ids, and one about a system the run doesn't have is sent

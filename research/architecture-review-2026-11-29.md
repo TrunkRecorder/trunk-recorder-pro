@@ -96,11 +96,11 @@ its own. Seven themes, in order of what they cost today:
 - [ ] **V** A failed M4A whose WAV fallback also fails is listed as saved:
   indexed and published at `runtime.rs:1422-1423`, the fallback result only
   sets `wav_written` (`:1438-1441`).
-- [ ] **V** A held product is booked as a held call. `PluginHost::product`
+- [x] **V** A held product is booked as a held call. `PluginHost::product`
   passes `Some(rel)` (`host.rs:584-594`); the hold takes an archive ticket
   (`plugins/hold.rs:232-236`); on drop `result_at` decrements `left` for any
   label (`plugins/archive.rs:293`). A delayed plugin that only takes products
-  can settle a call's files before a real taker reports.
+  can settle a call's files before a real taker reports. **Done: hold Item has a Kind (Call/Product); only a call takes an archive ticket, is released and reports Skipped.**
 - [ ] **V** The log says "no audio, or shorter than the minimum" for every
   not-saved call, Encrypted and Noise included: `Body::Dropped` carries no
   why (`trunk-app/src/log.rs:285`).
