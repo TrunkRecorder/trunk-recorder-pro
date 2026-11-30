@@ -4443,6 +4443,41 @@
         },
         {
           "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "now": {
+              "$ref": "#/definitions/Bind",
+              "description": "Listened on this run."
+            },
+            "saved": {
+              "$ref": "#/definitions/Bind",
+              "description": "`server.bind` as saved: the next start's, unless `--bind` is given then."
+            },
+            "flag": {
+              "type": "boolean",
+              "description": "This run's address is `--bind`'s, on the command line."
+            },
+            "routes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/Route"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "reach"
+            }
+          },
+          "required": [
+            "flag",
+            "now",
+            "routes",
+            "saved",
+            "type"
+          ]
+        },
+        {
+          "type": "object",
           "properties": {
             "type": {
               "type": "string",
@@ -6875,10 +6910,6 @@
             "additionalProperties": false
           }
         },
-        "reach": {
-          "$ref": "#/definitions/Reach",
-          "description": "Where the built-in interface can be reached (desktop app)."
-        },
         "store": {
           "type": "object",
           "properties": {
@@ -8154,37 +8185,6 @@
         "baseline"
       ],
       "additionalProperties": false
-    },
-    "Reach": {
-      "type": "object",
-      "properties": {
-        "now": {
-          "$ref": "#/definitions/Bind",
-          "description": "Listened on this run."
-        },
-        "saved": {
-          "$ref": "#/definitions/Bind",
-          "description": "`server.bind` as saved: the next start's, unless `--bind` is given then."
-        },
-        "flag": {
-          "type": "boolean",
-          "description": "This run's address is `--bind`'s, on the command line."
-        },
-        "routes": {
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/Route"
-          }
-        }
-      },
-      "required": [
-        "now",
-        "saved",
-        "flag",
-        "routes"
-      ],
-      "additionalProperties": false,
-      "description": "Where the built-in interface can be reached this run."
     },
     "Recording": {
       "type": "object",

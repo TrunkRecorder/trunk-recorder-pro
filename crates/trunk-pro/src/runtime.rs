@@ -148,6 +148,8 @@ pub struct Ctx {
     pub engine: Mutex<Option<mpsc::Sender<EngineCmd>>>,
     /// The latest `host` message (the computer and plugins), for browsers that connect.
     pub host_last: Mutex<Option<ToClient>>,
+    /// The latest `reach` message (control access only), for browsers that connect.
+    pub reach_last: Mutex<Option<ToClient>>,
     /// The RAM spool (`recording.ramSpool`), as last opened.
     pub spool: Mutex<Option<Arc<crate::spool::Spool>>>,
     /// The folders calls are written to, and how writing to them goes ([`crate::folder`]).

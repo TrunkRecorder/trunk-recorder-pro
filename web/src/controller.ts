@@ -16,6 +16,7 @@ import type {
   Session,
   MonitorEvent,
   PlatformInfo,
+  Reach,
   RadioResult,
   ToRecorder,
   HeardCode,
@@ -196,6 +197,8 @@ export interface AppState {
   stats: { t: number; values: Record<string, number> } | null;
   /** The computer's and the plugins' series, and the computer's own figures (desktop app, every 2 s). */
   host: { t: number; values: Record<string, number>; platform: PlatformInfo } | null;
+  /** Where the built-in interface can be reached (desktop app; control access only, every 2 s). */
+  reach: Reach | null;
   /** Notable events, oldest first (the last 200). */
   events: MonitorEvent[];
   /** The latest `rfDetail` per source and `decodeDetail` per system (only while watched). */
@@ -299,6 +302,7 @@ let state: AppState = {
   ...routeFromHash(),
   stats: null,
   host: null,
+  reach: null,
   events: [],
   rfDetail: {},
   decodeDetail: {},
@@ -574,6 +578,11 @@ function take(m: FromRecorder): void {
       set({ host: { t: m.t, values: m.values, platform: m.platform } });
       feedSeries(m.t, m.values);
       break;
+    case "reach": {
+      const { type: _, ...reach } = m;
+      set({ reach });
+      break;
+    }
     case "rfDetail":
       set({ rfDetail: { ...state.rfDetail, [m.source]: m } });
       break;

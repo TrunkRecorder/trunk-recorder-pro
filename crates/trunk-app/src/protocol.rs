@@ -271,6 +271,9 @@ pub enum ToClient {
     Stats { t: f64, values: Body },
     /// The computer's and the plugins' series, and the computer's own figures (desktop app).
     Host(Body),
+    /// Where the built-in interface can be reached (desktop app; every 2 s, as `host`): addresses
+    /// of the computer and its tunnels, so to control access only.
+    Reach(Body),
     RfDetail { source: usize, profile: Vec<f64>, channels: Vec<Value> },
     /// A system's decoding (the `decode:<short name>` topic): its channels,
     /// each running site's neighbours and DMR / NXDN detail, its patches.
@@ -588,7 +591,7 @@ impl ToClient {
     pub fn audience(&self) -> Audience {
         use ToClient::*;
         match self {
-            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | Tune(_) => Audience::Control,
+            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | Tune(_) | Reach(_) => Audience::Control,
             _ => Audience::Everyone,
         }
     }
@@ -952,6 +955,7 @@ mod tests {
             ToClient::InstallProgress { kind: StoreKind::Plugin, key: "x".into(), id: "x".into(), stage: "done", message: None },
             ToClient::Keys { sources: Value::Null },
             ToClient::Tune(Default::default()),
+            ToClient::Reach(Body::new()),
         ];
         for m in &control {
             assert_eq!(m.audience(), Audience::Control, "{}", m.kind());

@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Fixed: a View connection no longer learns where the recorder can be reached or where its store is.** The
+  `host` message carried the recorder's bind address and every LAN, tailnet and tunnel URL to every connection;
+  they are now a `reach` message of their own, sent to control access alone (Setup → Access reads it from there),
+  and `GET /api/v1/storage` leaves out `path` for a caller with listen access.
 - **Fixed: a product held for a delay no longer counts as a held call.** A plugin delayed for a system that only
   takes products (a transcript, say) held its product as if it were the call, so when the product was dropped the
   call's files could be settled before the plugins that really owed a result had reported.

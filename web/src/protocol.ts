@@ -2143,8 +2143,6 @@ export interface PlatformInfo {
   perCore: number[] | null;
   interfaces: { name: string; rx: number; tx: number; state: string }[] | null;
   unavailable: { field: string; why: string }[];
-  /** Where the built-in interface can be reached (desktop app). */
-  reach?: Reach;
   /** The store (desktop app): each table's and index's size, measured every 15 minutes; absent until measured, or with the store off. */
   store?: {
     backend: "sqlite" | "postgres";
@@ -2730,6 +2728,8 @@ export type FromRecorder =
   | { type: "stats"; t: number; values: Record<string, number> }
   /** Every 2 s (desktop app): the computer's and the plugins' series, and the computer's own figures. */
   | { type: "host"; t: number; values: Record<string, number>; platform: PlatformInfo }
+  /** Every 2 s (desktop app), to control access only: where the built-in interface can be reached. */
+  | ({ type: "reach" } & Reach)
   /** Topic rf:<source>, every second: the noise floor across the band (64 slices, dBFS per bin) and the channels on it. */
   | { type: "rfDetail"; source: number; profile: number[]; channels: ChannelSnapshot[] }
   /** Topic decode:<shortName>, every second: a system's decoding, for those watching its `decode:<short name>` topic: its channels, each running site's detail, the patches standing now (each once, however many sites hear it). */

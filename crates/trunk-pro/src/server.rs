@@ -1327,6 +1327,7 @@ pub(crate) fn greeting_now(ctx: &Ctx, devices: Option<Value>, radios: Value, his
     // The dashboard: recent notable events (oldest first), the computer as last sampled.
     m.extend(ctx.shared.recent_events().into_iter().map(|e| ToClient::MonitorEvent(body(e))));
     m.extend(ctx.host_last.lock().unwrap().clone());
+    m.extend(ctx.reach_last.lock().unwrap().clone());
     if let Some(devices) = devices {
         m.push(ToClient::Devices { devices });
         // Key containers waiting for a password, and which are unlocked.

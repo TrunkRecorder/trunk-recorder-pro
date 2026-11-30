@@ -1160,6 +1160,7 @@ fn serve(a: &Args) {
         topics: Mutex::new(Default::default()),
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
+        reach_last: Mutex::new(None),
         spool: Mutex::new(None),
         folders: Default::default(),
         taps: Default::default(),

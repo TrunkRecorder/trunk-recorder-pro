@@ -497,6 +497,7 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         topics: Mutex::new(Default::default()),
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
+        reach_last: Mutex::new(None),
         spool: Mutex::new(None),
         folders: Default::default(),
         taps: Default::default(),
@@ -611,6 +612,7 @@ fn the_servers_messages() {
     agg.begin(now as f64);
     let p = platform.sample(&mut agg, true);
     *ctx.host_last.lock().unwrap() = Some(crate::monitor::message(now as f64, &agg, p));
+    *ctx.reach_last.lock().unwrap() = Some(ToClient::Reach(trunk_app::protocol::body(json!({ "now": { "address": "0.0.0.0", "listen": "every" }, "saved": { "address": "0.0.0.0", "listen": "every" }, "flag": false, "routes": [{ "via": "network", "url": "http://192.168.1.5:8080", "public": false, "direct": true }] }))));
     let unit_names = trunk_core::trunk::read_unit_names("7,Engine 7\n").unit_names;
     *ctx.names.lock().unwrap() = [(p25, trunk_app::config::SystemNames { talkgroups: trunk_core::trunk::parse_rows("101,Fire Dispatch\n"), unit_names })].into();
     // (The name book knows the systems as the server sets it from the config.)
@@ -627,10 +629,10 @@ fn the_servers_messages() {
     let (all, some) = (kinds(&greeting), kinds(&listening));
     assert_eq!(all.last().map(String::as_str), Some("hello"));
     assert_eq!(all.iter().filter(|k| *k == "monitorEvent").count(), 2);
-    for k in ["state", "config", "talkgroups", "heard", "history", "radios", "survey", "host", "devices", "keys", "plugins", "interfaces"] {
+    for k in ["state", "config", "talkgroups", "heard", "history", "radios", "survey", "host", "reach", "devices", "keys", "plugins", "interfaces"] {
         assert!(all.iter().any(|a| a == k), "the greeting has no {k}: {all:?}");
     }
-    for k in ["devices", "keys", "plugins", "interfaces"] {
+    for k in ["devices", "keys", "plugins", "interfaces", "reach"] {
         assert!(!some.iter().any(|a| a == k), "a listen-only greeting has {k}");
     }
     // `host` is every connection's heartbeat (transport.ts's frozen and behind checks): it goes to
@@ -638,6 +640,7 @@ fn the_servers_messages() {
     let host = ctx.host_last.lock().unwrap().clone().unwrap();
     assert!(matches!(crate::runtime::Out::of(&host), crate::runtime::Out::Text(_)), "host is sent to some connections only");
     assert!(listening.iter().find(|m| m["type"] == "host").unwrap()["t"].is_number());
+    assert!(!listening.iter().any(|m| m.to_string().contains("192.168.1.5")) && !listening.iter().find(|m| m["type"] == "host").unwrap()["platform"].as_object().unwrap().contains_key("reach"), "a listen-only connection is told no address of the recorder");
     assert!(greeting.last().unwrap()["configPath"].is_string() && listening.last().unwrap().get("configPath").is_none());
     assert_eq!((&greeting.last().unwrap()["access"], &greeting.last().unwrap()["user"], &listening.last().unwrap()["access"]), (&json!("control"), &json!("luke"), &json!("listen")));
     assert!(listening.last().unwrap().get("user").is_none());

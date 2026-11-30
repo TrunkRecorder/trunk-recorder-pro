@@ -63,13 +63,13 @@ its own. Seven themes, in order of what they cost today:
   is off for, or delayed for, arrive at once. Fix: records carry `SystemId`
   and site id; an unknown system fails closed. TonePattern uses the same
   lookup (`host.rs:432`). **Done: log records carry LogSystem (SystemId, SiteId, label) from the session; host fails closed on an unknown system; TonePattern goes by its system_id.**
-- [ ] **V** The View allow-list has two gaps. `listen_config` withholds bind,
+- [x] **V** The View allow-list has two gaps. `listen_config` withholds bind,
   origins and machine paths (`trunk-pro/src/access/view.rs:36-38`), but the
   `host` message carries `reach` (bind and every LAN, tailnet and tunnel
   URL, `monitor.rs:141-142`) to audience Everyone
   (`trunk-app/src/protocol.rs:588-594`), and `/api/v1/storage` returns the
   database path to listen callers (`api_v1.rs:155`). Low severity. Fix: a
-  Control-only part of `host`; drop `path` for Listen.
+  Control-only part of `host`; drop `path` for Listen. **Done: reach is its own Control-audience ToClient::Reach message (greeting too, schema regenerated); storage path withheld from Listen callers.**
 - [ ] **V** The plain-HTTP refusal keeps its own list of what a credential
   is: `tls.rs:319-333` covers `/api/login` and `/api/passkey/`, not
   `POST /api/app/token` (code + PKCE verifier) or `/api/app/approve`, which
