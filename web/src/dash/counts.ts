@@ -13,6 +13,7 @@ import type { PlatformInfo, PluginInfo, PluginRuntime, SourceStatus, SystemStatu
 type Disk = PlatformInfo["disks"][number];
 
 const K = {
+  // (A source's by its number, not its series' key: these are its row's counts this run, whichever radio it opened.)
   src: (id: number, what: "dropped" | "droppedQueue" | "droppedUnreported" | "errors") => `src/${id}/${what}`,
   calls: "calls",
   sys: (shortName: string) => `sys/${shortName}/calls`,

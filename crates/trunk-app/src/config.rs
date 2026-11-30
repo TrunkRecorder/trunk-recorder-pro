@@ -19,6 +19,7 @@ use trunk_core::trunk::identity::site_fields;
 use trunk_core::trunk::{IdField, Tap, TapSet};
 use crate::place::{advise, coverage, place_sources, receiver, Advice, Choices, Coverage, Group, Placing, Targets, Weighted};
 use trunk_core::trunk::Pins;
+use trunk_core::metrics::{self, DeviceId};
 
 /// A source: the radio or capture it reads ([`SourceKind`]), where and how fast.
 /// Stored flat — `{"type": "rtlsdr", "serial": "…", "centerHz": …}` — the
@@ -767,8 +768,7 @@ impl Source {
         match &self.kind {
             SourceKind::Rtlsdr { serial, .. } | SourceKind::Airspy { serial, .. } | SourceKind::Hydrasdr { serial, .. } | SourceKind::Bladerf { serial, .. } | SourceKind::Hackrf { serial, .. } => first_or_sn(serial),
             SourceKind::Usrp { args, .. } => {
-                // Which device, not how it's driven: buffer sizes and the like
-                // would rename it (and start its stats history afresh).
+                // Which device, not how it's driven: buffer sizes and the like would rename it.
                 let which: Vec<&str> = args.split(',').map(str::trim).filter(|kv| ["serial=", "addr=", "type=", "product=", "name="].iter().any(|k| kv.starts_with(k))).collect();
                 format!("{} {}", info.label, if which.is_empty() { "(first)".to_string() } else { which.join(",") })
             }
@@ -778,6 +778,36 @@ impl Source {
             SourceKind::Stream { url } => format!("stream {}", stream_address(url)),
         }
     }
+
+    /// The radio its series and its events go by ([`trunk_core::metrics::source_keys`]), once known: a
+    /// radio on the network by its kind and address, without a login (an `rtl_tcp` or SpyServer server,
+    /// a SoapyRemote one, a stream's host and path), known from the start; any other by its kind and
+    /// the serial it opened (`opened`: None until it opens, "" when it gives none). Some(None): none to
+    /// go by (a capture file, a radio that gives no serial). None: not known yet.
+    pub fn device(&self, opened: Option<&str>) -> Option<Option<metrics::Device>> {
+        let kind = self.kind.info().key.to_string();
+        let at = |address: &str| Some(Some(metrics::Device { kind: kind.clone(), id: DeviceId::Address(without_login(address).to_string()) }));
+        if let Some(server) = self.server() {
+            return at(&server);
+        }
+        match &self.kind {
+            SourceKind::Stream { url } => return at(&stream_address(url)),
+            SourceKind::Soapy { args, .. } => {
+                if let Some((_, remote)) = soapy_pairs(args).into_iter().find(|(k, v)| k.eq_ignore_ascii_case("remote") && !v.is_empty()) {
+                    return at(remote.split_once("://").map_or(remote.as_str(), |(_, a)| a));
+                }
+            }
+            SourceKind::File { .. } => return Some(None),
+            _ => {}
+        }
+        let serial = opened?.trim();
+        Some((!serial.is_empty()).then(|| metrics::Device { kind, id: DeviceId::Serial(serial.to_string()) }))
+    }
+}
+
+/// An address without the login before its host (`user:password@host:port` → `host:port`).
+fn without_login(address: &str) -> &str {
+    address.trim().rsplit_once('@').map_or(address.trim(), |(_, host)| host)
 }
 
 /// Give every source without an id (or with one another has) the next from `next`, which stays above
@@ -4978,6 +5008,33 @@ mod tests {
         assert_eq!(why(&c.radio_picks(None, &[f("rtlsdr", ""), f("rtlsdr", "")])), [Some(Unpickable::NoSerial { twin: None }), Some(Unpickable::NoSerial { twin: Some(0) })]);
         let fine = c.radio_picks(Some(1), &[f("rtlsdr", "00000002"), f("rtlsdr", "00000003")]);
         assert_eq!((why(&fine), fine.free_serial), (vec![None, None], None));
+    }
+
+    /// A source's series and events go by its radio: one on USB by the serial it opened (known once it
+    /// opens), one on the network by its address without a login (known from the start); by its number
+    /// when it has none or shares one ([`metrics::source_keys`]).
+    #[test]
+    fn a_source_goes_by_its_radio() {
+        let src = |v: serde_json::Value| -> Source { serde_json::from_value(v).unwrap() };
+        let usb = src(serde_json::json!({ "type": "rtlsdr", "serial": "", "centerHz": 0, "rateHz": 2400000 }));
+        let tcp = src(serde_json::json!({ "type": "rtlsdr", "address": "luke@Pi.local", "centerHz": 0, "rateHz": 2400000 }));
+        let spy = src(serde_json::json!({ "type": "spyserver", "address": "pi.local:6000", "centerHz": 0, "rateHz": 2500000 }));
+        let remote = src(serde_json::json!({ "type": "soapy", "args": "driver=remote,remote=tcp://me@server:55132,remote:driver=airspy", "centerHz": 0, "rateHz": 2500000 }));
+        let stream = src(serde_json::json!({ "type": "stream", "url": "https://user:pw@feeds.example.com/123?key=abc" }));
+        let file = src(serde_json::json!({ "type": "file", "path": "/tmp/a.cu8", "realtime": false, "centerHz": 0, "rateHz": 2400000 }));
+        let json = |d: Option<Option<metrics::Device>>| serde_json::to_value(d.flatten()).unwrap();
+        assert_eq!(usb.device(None), None, "not opened: not known yet");
+        assert_eq!(usb.device(Some(" ")), Some(None), "opened, no serial");
+        assert_eq!(json(usb.device(Some("00000200"))), serde_json::json!({ "kind": "rtlsdr", "serial": "00000200" }));
+        assert_eq!(json(tcp.device(None)), serde_json::json!({ "kind": "rtlsdr", "address": "Pi.local:1234" }), "its login left out");
+        assert_eq!(json(spy.device(Some("1A2B"))), serde_json::json!({ "kind": "spyserver", "address": "pi.local:6000" }), "by its address, not the serial it says");
+        assert_eq!(json(remote.device(None)), serde_json::json!({ "kind": "soapy", "address": "server:55132" }));
+        assert_eq!(json(stream.device(None)), serde_json::json!({ "kind": "stream", "address": "feeds.example.com/123" }));
+        assert_eq!(file.device(None), Some(None));
+        // Two dongles that say one serial: each by its number; the rest by their radios.
+        let rows = [(SourceId(1), usb.device(Some("00000001"))), (SourceId(2), usb.device(Some("00000001"))), (SourceId(3), stream.device(None)), (SourceId(4), file.device(None)), (SourceId(5), usb.device(None))];
+        let keys = metrics::source_keys(&rows.iter().map(|(id, d)| (*id, d.as_ref().map(Option::as_ref))).collect::<Vec<_>>());
+        assert_eq!(keys, [Some("src/1".to_string()), Some("src/2".into()), Some("src/stream-feeds.example.com_123".into()), Some("src/4".into()), None]);
     }
 
     /// A radio on the network is named by its address (the port left off is its server's usual one), is

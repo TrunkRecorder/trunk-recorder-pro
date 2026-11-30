@@ -675,12 +675,12 @@ mod tests {
         let src = |id| trunk_app::config::Source { id: SourceId(id), ..Config::default().sources[0].clone() };
         let sources = [src(4), src(9)];
         // (As the monitor has them: `type` monitorEvent, the event's `kind`.)
-        let f = monitor_fact(&MonitorEvent::SourceClipping { source: SourceId(9), title: "Source 1".into(), pct: 2.5 }.to_json(1.0), &sources).unwrap();
+        let f = monitor_fact(&MonitorEvent::SourceClipping { source: SourceId(9), title: "Source 1".into(), device: None, pct: 2.5 }.to_json(1.0), &sources).unwrap();
         assert_eq!((f.on, &f.facts["source"]["index"], &f.facts["source"]["pct"]), ("source.clipping", &json!(1), &json!(2.5)));
-        let f = monitor_fact(&MonitorEvent::SourceQuiet { source: SourceId(9), title: "Source 1".into(), peak_db: -32.0 }.to_json(1.0), &sources).unwrap();
+        let f = monitor_fact(&MonitorEvent::SourceQuiet { source: SourceId(9), title: "Source 1".into(), device: None, peak_db: -32.0 }.to_json(1.0), &sources).unwrap();
         assert_eq!((f.on, &f.facts["source"]["index"], &f.facts["source"]["peak_db"]), ("source.quiet", &json!(1), &json!(-32.0)));
         assert!(sample(f.on).is_some(), "a rule can be on it");
-        assert!(monitor_fact(&MonitorEvent::SourceClipping { source: SourceId(7), title: "Source 3".into(), pct: 2.5 }.to_json(1.0), &sources).is_none(), "a source that isn't one of these is not source 0");
+        assert!(monitor_fact(&MonitorEvent::SourceClipping { source: SourceId(7), title: "Source 3".into(), device: None, pct: 2.5 }.to_json(1.0), &sources).is_none(), "a source that isn't one of these is not source 0");
         assert!(monitor_fact(&MonitorEvent::TgFirstSeen { system: "x".into(), talkgroup: 1, alpha_tag: String::new() }.to_json(1.0), &[]).is_none());
     }
 }

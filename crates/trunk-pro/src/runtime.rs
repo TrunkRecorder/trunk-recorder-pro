@@ -243,8 +243,9 @@ pub enum EngineCmd {
     IqKeepTapes { on: bool },
     /// The control channels' latest tapes, and what a capture keeps of the session.
     IqControl { done: mpsc::Sender<(Vec<trunk_core::trunk::tape::ControlTape>, crate::iq_capture::Live)> },
-    /// The sites running, each with the source its control channel is on (the gain tuner's systems).
-    Sites { done: mpsc::Sender<Vec<trunk_core::trunk::SiteStatus>> },
+    /// The sites running, each with the source its control channel is on (the gain tuner's systems),
+    /// and source `source`'s series key, once its radio is known (what the tuner reads its radio's figures by).
+    Sites { source: usize, done: mpsc::Sender<(Vec<trunk_core::trunk::SiteStatus>, Option<String>)> },
     /// The radio the gain tuner found no better gain for ([`trunk_app::tune::TuneReport::vouches`]).
     GainTuned(Option<SourceId>),
 }
@@ -1334,8 +1335,8 @@ fn command(ctx: &Ctx, session: &mut Session, c: EngineCmd, now_ms: f64, out: &mu
             let _ = done.send((session.control_tapes(), iq_live(&session)));
         }
         EngineCmd::IqKeepTapes { on } => session.keep_tapes(on),
-        EngineCmd::Sites { done } => {
-            let _ = done.send(session.sites());
+        EngineCmd::Sites { source, done } => {
+            let _ = done.send((session.sites(), session.source_key(source)));
         }
     }
     false

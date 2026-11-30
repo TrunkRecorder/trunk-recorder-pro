@@ -57,10 +57,10 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
   const off = gainOff(s, src);
   // Its place in Setup now, for its name and gain (both taken while recording).
   const k = s.config ? sourceIndex(s.config, src.id) : -1;
-  const noise = val(s, K.src(src.id, "noise"));
-  const peak = val(s, K.src(src.id, "peak"));
-  const clip = val(s, K.src(src.id, "clipPct"));
-  const drops = recentAvg(K.src(src.id, "dropped"), 60) ?? 0;
+  const noise = val(s, K.src(src, "noise"));
+  const peak = val(s, K.src(src, "peak"));
+  const clip = val(s, K.src(src, "clipPct"));
+  const drops = recentAvg(K.src(src, "dropped"), 60) ?? 0;
   // Its totals since start, or since this browser's Reset counts.
   const n = sourceCounts(s, src);
   // A stream: audio, demodulated already — no band, gain, crystal or ADC to show.
@@ -77,7 +77,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
           label={audio ? "Quiet floor" : "Noise floor"}
           value={num(noise)}
           unit="dBFS"
-          spark={<LiveSpark k={K.src(src.id, "noise")} color="var(--series-1)" minSpan={6} title={`${audio ? "Quiet floor" : "Noise floor"}, last 10 min`} />}
+          spark={<LiveSpark k={K.src(src, "noise")} color="var(--series-1)" minSpan={6} title={`${audio ? "Quiet floor" : "Noise floor"}, last 10 min`} />}
           hint={audio ? "Its audio's level between calls: a call opens when its rows' audio rises the squelch above it." : "Median power per FFT bin; rises with gain or interference."}
         />
         {!audio && (
@@ -108,7 +108,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
               ]}
             />
           }
-          spark={small ? undefined : <LiveSpark k={K.src(src.id, "ppm")} color="var(--series-2)" minSpan={1} title="Measured error, last 10 min" />}
+          spark={small ? undefined : <LiveSpark k={K.src(src, "ppm")} color="var(--series-2)" minSpan={1} title="Measured error, last 10 min" />}
           hint="Median of the last 20 measurements on control channels and digital calls. Steady: set ppm; drifting: temperature."
         />
         )}
@@ -492,8 +492,8 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
   const [range, setRange] = useState<StatsRange>("24h");
   const ranges = useRanges();
   useTopic(`rf:${i}`);
-  const k = (x: string) => K.src(src.id, x);
-  const hist = useHistory([k("noise"), k("peak"), k("ppm"), k("tune"), k("dropped"), k("clipPct")], range, 360);
+  const k = (x: string) => K.src(src, x);
+  const hist = useHistory([k("noise"), k("peak"), k("ppm"), k("tune"), k("dropped"), k("clipPct")].filter(Boolean), range, 360);
   const d = s.rfDetail[i];
   const color = (sys: string) => systemColor(s.config, sys);
   const line = (key: string, label: string, c: string, extra: Partial<Line> = {}): Line => ({ label, color: c, data: hist?.[key] ?? null, ...extra });

@@ -833,6 +833,7 @@ impl Session {
             session.records.push(Record::text(Level::Error, None, format!("Not started: {why}")));
         }
         session.left_out = aside;
+        session.key_sources();
         Ok(session)
     }
 
@@ -844,6 +845,7 @@ impl Session {
     /// registry and the event monitor, instead of this session's own.
     pub fn attach(&mut self, shared: Arc<Shared>) {
         self.meas = Stats::new(&self.cfg, shared, self.local_offset);
+        self.key_sources();
         let mut book = self.meas.shared().names.lock().unwrap();
         book.set_systems(&self.engine.systems());
         book.set_rows(&self.cfg);
@@ -884,6 +886,22 @@ impl Session {
     /// The sites running, each with the source its control channel is on.
     pub fn sites(&self) -> Vec<trunk_core::trunk::SiteStatus> {
         self.engine.status().sites
+    }
+
+    /// Source `i`'s series key, once its radio is known ([`Session::key_sources`]).
+    pub fn source_key(&self, i: usize) -> Option<String> {
+        self.meas.source_key(i).0.map(str::to_string)
+    }
+
+    /// Each source's series key and radio to the stats ([`crate::config::Source::device`],
+    /// [`metrics::source_keys`]): at Start (a radio on the network, a capture file and a stream are
+    /// known then) and as each radio opens (the serial it opened). A key stays for the run unless
+    /// its radio changes: resumed onto another, or another opened that says the same serial (both
+    /// then go by their numbers).
+    fn key_sources(&mut self) {
+        let devices: Vec<_> = self.cfg.sources.iter().zip(&self.stats).map(|(s, st)| s.device(st.lock().unwrap().opened.as_ref().map(|o| o.serial.as_str()))).collect();
+        let keys = metrics::source_keys(&self.cfg.sources.iter().zip(&devices).map(|(s, d)| (s.id, d.as_ref().map(Option::as_ref))).collect::<Vec<_>>());
+        self.meas.key_sources(keys, devices.into_iter().map(Option::flatten).collect());
     }
 
     pub fn set_unit_names(&mut self, system: SystemId, rows: &[trunk_core::trunk::UnitNameRow]) -> bool {
@@ -1090,6 +1108,8 @@ impl Session {
             self.records.push(Record::text(Level::Info, None, format!("{title}: opened {what}")));
         }
         st.opened = Some(radio);
+        drop(st);
+        self.key_sources();
     }
 
     /// A finite source ran out; true when all have.
@@ -1655,7 +1675,14 @@ impl Session {
                 Some(ChannelScope { key: metrics::channel_key(&short_name, c.freq_hz as f64), index: c.system, system_id: self.system_id(c.system).0, short_name, freq_hz: c.freq_hz, mode: mode.as_str().to_string(), names: c.names, access: c.access, source: c.source })
             })
             .collect();
-        let sources = self.cfg.sources.iter().enumerate().map(|(i, s)| SourceScope { key: metrics::source_key(s.id), index: i, name: s.label(), driver: s.kind.info().key.to_string(), auto_tune: s.auto_tune }).collect();
+        // (A source whose radio isn't known yet has no series: it isn't one of them.)
+        let sources = self
+            .cfg
+            .sources
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some(SourceScope { key: self.source_key(i)?, index: i, name: s.label(), driver: s.kind.info().key.to_string(), auto_tune: s.auto_tune }))
+            .collect();
         // The recorder's clock less the systems': the latest any site said.
         let system_offset_ms = self.radio_clocks().into_iter().filter(|c| c.valid).max_by(|a, b| a.at_s.total_cmp(&b.at_s)).map(|c| -c.offset_ms);
         let clock = (self.clock_sync.is_some() || system_offset_ms.is_some()).then(|| ClockState { sync: self.clock_sync.clone(), system_offset_ms });
@@ -2019,9 +2046,12 @@ impl Session {
                 let tune = st.sources.get(i).copied().unwrap_or_default();
                 // An error long past isn't news (its count stays).
                 let recent = ss.last_error.as_ref().filter(|_| ss.last_error_s == 0.0 || self.meas.now() - ss.last_error_s < ERROR_SHOWN_S);
+                let (key, device) = self.meas.source_key(i);
                 json!({ "index": i, "id": s.id, "label": label, "centerHz": sc.center_hz, "rateHz": sc.rate_hz, "rateMeasured": ss.rate_measured, "gainSet": ss.gain_set,
                         // The radio it opened: which, when it names none (the first found).
                         "opened": ss.opened,
+                        // Its series' key and the radio it goes by, once known.
+                        "key": key, "device": device,
                         "dropped": ss.dropped,
                         // Of them, where: the queue to its decoder full, and nobody reporting them (the rest are its driver's).
                         "droppedQueue": ss.shed, "droppedUnreported": ss.unreported,
@@ -2836,10 +2866,35 @@ mod tone_tests {
         let dropped: Vec<Value> = out.iter().filter_map(|o| match o { Output::Message(m @ ToClient::CallDropped(_)) => Some(m.to_value()), _ => None }).collect();
         assert_eq!((dropped[0]["why"].clone(), dropped[0]["detail"].clone(), dropped[1]["why"].clone()), (json!("writeFailed"), json!("Disk full"), json!("noData")));
         let mut c = Counters::default();
-        s.engine.report(&[String::from("src")], &mut c);
+        s.engine.report(&[Some(String::from("src"))], &mut c);
         let get = |k: &str| c.0.get(k).copied();
         assert_eq!((get("sys/wood/ch/155200000/notSaved/why/writeFailed"), get("sys/wood/ch/155200000/notSaved/why/noData")), (Some(1), Some(1)), "counted where it was heard");
         assert_eq!((get("sys/wood/notSaved"), get("sys/wood/notSaved/why/writeFailed"), get("sys/wood/notSaved/why/noData")), (Some(2), Some(1), Some(1)), "its system's is the sum");
+    }
+
+    /// A source's series go by the radio it opened, known as it opens: two that say one serial go by
+    /// their numbers; one resumed onto another radio goes by that one, its meter's totals from 0.
+    #[test]
+    fn a_source_goes_by_the_radio_it_opened() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "id": 4, "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000 }, { "id": 9, "type": "rtlsdr", "serial": "", "centerHz": 158000000, "rateHz": 2400000 }],
+            "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm" }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let keys = |s: &Session| (s.source_key(0), s.source_key(1));
+        let opened = |serial: &str| OpenedRadio { serial: serial.into(), model: "Blog V4".into() };
+        assert_eq!(keys(&s), (None, None), "not opened: not known");
+        s.source_opened(0, opened("00000001"));
+        assert_eq!(keys(&s), (Some("src/rtlsdr-00000001".into()), None));
+        s.meas.meter(0).u8(&[255, 0]);
+        s.source_opened(1, opened("00000001"));
+        assert_eq!(keys(&s), (Some("src/4".into()), Some("src/9".into())), "one serial: by their numbers");
+        assert_eq!(s.meas.meter(0).samples, 0, "its series start afresh");
+        s.source_opened(1, opened("00000300"));
+        assert_eq!(keys(&s), (Some("src/rtlsdr-00000001".into()), Some("src/rtlsdr-00000300".into())), "resumed onto another radio");
+        let status = s.status_message(0.0).to_value();
+        assert_eq!((&status["sources"][1]["key"], &status["sources"][1]["device"]), (&json!("src/rtlsdr-00000300"), &json!({ "kind": "rtlsdr", "serial": "00000300" })));
     }
 
     /// An RTL-SDR whose samples hardly move (the corpus capture at 25 dB:
@@ -2853,6 +2908,8 @@ mod tone_tests {
         }))
         .unwrap();
         let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        // (Its series and events go by the radio it opens.)
+        s.source_opened(0, OpenedRadio { serial: "00000201".into(), model: String::new() });
         let iq = |counts: u8| (0..4096).map(|i| if i % 2 == 0 { 128 + counts } else { 127 - counts }).collect::<Vec<u8>>();
         let mut t = 1.75e12;
         // (Its meter and ticks alone: a second of 2.4 MS/s through the engine each would be slow.)
@@ -2870,6 +2927,8 @@ mod tone_tests {
             kinds
         };
         assert_eq!(seconds(&mut s, &iq(3), 70), [("sourceQuiet".to_string(), Some(json!(-31.0)))]);
+        let recent = s.meas.shared().monitor.lock().unwrap().recent();
+        assert_eq!((&recent[0]["source"], &recent[0]["device"]), (&json!(s.cfg.sources[0].id), &json!({ "kind": "rtlsdr", "serial": "00000201" })), "by its number and its radio");
         assert_eq!(seconds(&mut s, &iq(20), 60), [("sourceRecovered".to_string(), None)]);
         let rails: Vec<u8> = (0..4096).map(|i| if i % 2 == 0 { 255 } else { 0 }).collect();
         assert_eq!(seconds(&mut s, &rails, 3).first().map(|k| k.0.as_str()), Some("sourceClipping"));

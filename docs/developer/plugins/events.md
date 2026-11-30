@@ -444,7 +444,7 @@ Since SDK 0.12.0.
   },
   "sites": [{ "index": 0, "system_id": 1, "short_name": "county", "site_name": "county", "site_id": 1, "key": "sys/county", "protocol": "p25", "control_channel_hz": 851012500, "identity": {} }],
   "channels": [],
-  "sources": [{ "key": "src/800", "index": 0, "name": "800", "driver": "airspy", "auto_tune": false }]
+  "sources": [{ "key": "src/airspy-26A464DC2B2F1B53", "index": 0, "name": "Airspy SN 26A464DC2B2F1B53", "driver": "airspy", "auto_tune": false }]
 }
 ```
 
@@ -481,12 +481,14 @@ its sites' and channels'.
 | `<site>/voice/<imbe\|ambe>/{frames,bad,errors}` | The vocoder frames of every copy recorded (saved or not), by codec |
 | `<channel>/{calls,voice}/…` | As for a site, with `calls/skipped`: transmissions no row took |
 | `<channel>/{open,signal,closed,noise,snr}` | Gauges: open (1/0), its level while open and while closed, the floor beside it, open over the floor |
-| `src/<id>/{samples,dropped,clipPct,ppm,tune}` | Each radio: samples and samples lost (their `s`: seconds running, and seconds losing any), clipping, its frequency error and AutoTune's correction |
+| `<source>/{samples,dropped,clipPct,ppm,tune}` | Each radio: samples and samples lost (their `s`: seconds running, and seconds losing any), clipping, its frequency error and AutoTune's correction |
 | `sys/<short name>/{calls,airMs,audioBytes,notSaved,dup}` | Each system's calls (once each, however many sites heard them) |
 | `sys/<short name>/notSaved/why/<why>` | Its calls not saved, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise` (adding up to `notSaved`, and to its sites' and channels') |
 
 `<site>` is the site's `key` (`sys/<short name>`, or `sys/<short name>/site/<site>` for a system
-of several), `<channel>` a channel's (`sys/<short name>/ch/<Hz>`), and `src/<id>` a radio's (its `key` in `sources`: the number its config gives it). A
+of several), `<channel>` a channel's (`sys/<short name>/ch/<Hz>`), and `<source>` a radio's (its `key` in `sources`): `src/<kind>-<serial>` by the radio it opened, `src/<kind>-<address>`
+for one on the network, or `src/<id>` (the number its config gives it) for a capture file, a radio with no serial and
+radios that say the same serial. A radio on USB is in `sources` once it has opened. A
 series appears once it has counted something.
 
 ## `tone_pattern`

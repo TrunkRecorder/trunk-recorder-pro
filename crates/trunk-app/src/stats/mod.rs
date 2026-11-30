@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use trunk_core::metrics::{source_key, system_key, Scoped, Sink};
+use trunk_core::metrics::{system_key, Device, Scoped, Sink};
 use trunk_core::dsp::inband::signal::{Heard, Signal};
 use trunk_core::trunk::{CallId, Engine, Event, NotRecorded, SiteId, SourceId, SystemId};
 use trunk_recorder_plugin::{Topic, UnitEvent};
@@ -291,9 +291,10 @@ pub struct Stats {
     agg: Aggregator,
     /// (Each behind a lock: a source's feeder thread meters it.)
     meters: Vec<Arc<Mutex<SampleMeter>>>,
-    /// Each source's number and its series' key ([`source_key`]).
+    /// Each source's number, and its series' key and its radio once known ([`Stats::key_sources`]).
     ids: Vec<SourceId>,
-    keys: Vec<String>,
+    keys: Vec<Option<String>>,
+    devices: Vec<Option<Device>>,
     /// What each source is called (Source::title), for its events.
     titles: Vec<String>,
     tally: Tally,
@@ -335,7 +336,7 @@ pub struct Stats {
 impl Stats {
     pub fn new(cfg: &Config, shared: Arc<Shared>, local_offset: crate::session::LocalOffset) -> Stats {
         let ids: Vec<SourceId> = cfg.sources.iter().map(|s| s.id).collect();
-        let keys: Vec<String> = ids.iter().map(|&id| source_key(id)).collect();
+        let keys: Vec<Option<String>> = vec![None; ids.len()];
         let titles = cfg.sources.iter().enumerate().map(|(i, s)| s.title(i)).collect();
         Stats {
             agg: Aggregator::default(),
@@ -348,6 +349,7 @@ impl Stats {
             problems: List::default(),
             released: vec![false; keys.len()],
             voice: vec![(0, None); keys.len()],
+            devices: vec![None; ids.len()],
             ids,
             keys,
             titles,
@@ -367,6 +369,24 @@ impl Stats {
 
     pub fn shared(&self) -> &Arc<Shared> {
         &self.shared
+    }
+
+    /// Each source's series key and radio, as now known ([`crate::config::Source::device`],
+    /// [`trunk_core::metrics::source_keys`]): a source whose key isn't known yet reports none. A source
+    /// whose key changes (resumed onto another radio, or another opened with the same serial) starts
+    /// its new key's series afresh: its meter's totals from 0, so the new key isn't given the old one's.
+    pub fn key_sources(&mut self, keys: Vec<Option<String>>, devices: Vec<Option<Device>>) {
+        for (i, k) in keys.iter().enumerate() {
+            if self.keys.get(i).is_some_and(|old| old.is_some() && old != k) {
+                *self.meters[i].lock().unwrap() = SampleMeter::default();
+            }
+        }
+        (self.keys, self.devices) = (keys, devices);
+    }
+
+    /// Source `i`'s series key (none: its radio isn't known yet) and its radio, as [`Stats::key_sources`] has them.
+    pub fn source_key(&self, i: usize) -> (Option<&str>, Option<&Device>) {
+        (self.keys.get(i).and_then(|k| k.as_deref()), self.devices.get(i).and_then(Option::as_ref))
     }
 
     /// Source `i`'s sample meter (the session feeds it).
@@ -530,7 +550,9 @@ impl Stats {
                 (*n, *at) = (opened, Some(self.now));
             }
             let voiced = at.is_some_and(|t| self.now - t < meter::VOICE_VOUCHES_S);
-            m.lock().unwrap().report(&mut Scoped::new(&mut self.agg, self.keys[i].clone()), voiced);
+            if let Some(k) = &self.keys[i] {
+                m.lock().unwrap().report(&mut Scoped::new(&mut self.agg, k.clone()), voiced);
+            }
         }
         self.count_air(engine, site_names);
         self.tally.report(&mut self.agg);
@@ -603,12 +625,13 @@ impl Stats {
     fn judge(&mut self, engine: &Engine, status: &trunk_core::trunk::Status, mut sources: Vec<SourceFacts>, out: &mut Vec<Output>) {
         let mut list = Vec::new();
         for (i, f) in sources.iter_mut().enumerate().take(self.keys.len()) {
-            let k = &self.keys[i];
+            let get = |n: &str| self.keys[i].as_ref().and_then(|k| self.agg.get(&format!("{k}/{n}")));
+            let (dropped, clip_pct, peak) = (get("dropped"), get("clipPct"), get("peak"));
             let [drops, clips] = &mut self.recent[i];
-            drops.push(self.agg.get(&format!("{k}/dropped")).unwrap_or(0.0) as f64);
-            clips.push(self.agg.get(&format!("{k}/clipPct")).unwrap_or(0.0) as f64);
+            drops.push(dropped.unwrap_or(0.0) as f64);
+            clips.push(clip_pct.unwrap_or(0.0) as f64);
             (f.drops, f.clip_pct) = (avg(drops).unwrap_or(0.0), avg(clips).unwrap_or(0.0));
-            f.peak_db = self.agg.get(&format!("{k}/peak")).map(f64::from);
+            f.peak_db = peak.map(f64::from);
             f.quiet_db = self.meters[i].lock().unwrap().quiet();
             f.tuned = self.tuned == Some(self.ids[i]);
             list.extend(problems::source(f));
@@ -675,15 +698,15 @@ impl Stats {
             let [was_d, was_c, was_q] = self.trouble[i];
             let (d, c, q) = (drops.is_some(), clip.is_some(), quiet.is_some());
             self.trouble[i] = [d, c, q];
-            let (source, title) = (self.ids[i], self.titles[i].clone());
+            let (source, title, device) = (self.ids[i], self.titles[i].clone(), self.devices[i].clone());
             if let Some(per_s) = drops.filter(|_| !was_d) {
-                events.push(MonitorEvent::SourceDrops { source, title, per_s });
+                events.push(MonitorEvent::SourceDrops { source, title, device, per_s });
             } else if let Some(pct) = clip.filter(|_| !was_c) {
-                events.push(MonitorEvent::SourceClipping { source, title, pct });
+                events.push(MonitorEvent::SourceClipping { source, title, device, pct });
             } else if let Some(peak_db) = quiet.filter(|_| !was_q) {
-                events.push(MonitorEvent::SourceQuiet { source, title, peak_db });
+                events.push(MonitorEvent::SourceQuiet { source, title, device, peak_db });
             } else if (was_d || was_c || was_q) && !d && !c && !q {
-                events.push(MonitorEvent::SourceRecovered { source, title });
+                events.push(MonitorEvent::SourceRecovered { source, title, device });
             }
         }
         for e in events {

@@ -912,6 +912,13 @@ export interface OpenedRadio {
   model: string;
 }
 
+/** A radio as its series and a source's events go by it: its kind (a source's `type`) and the serial it opened, or a radio on the network's address (`host:port`, a stream's host and path; no login). */
+export interface SourceDevice {
+  kind: Source["type"];
+  serial?: string;
+  address?: string;
+}
+
 export interface Device {
   index: number;
   serial: string;
@@ -1050,8 +1057,12 @@ export interface EngineStatus {
 
 export interface SourceStatus {
   index: number;
-  /** Its number (`settings.id`): what its series (`src/<id>/…`), events and commands name it by, and how Setup's source is matched to it. */
+  /** Its number (`settings.id`): what its events, problems and commands name it by, and how Setup's source is matched to it. */
   id: number;
+  /** Its series' key (`key/noise`…): its radio's (`src/rtlsdr-200`, so its history follows the radio), or `src/<id>` when its radio gives no serial or another source's says the same one. Null until its radio opens (a radio on the network, a stream and a capture file have one from the start). */
+  key?: string | null;
+  /** The radio it goes by, once known (absent: none, or not opened yet). */
+  device?: SourceDevice | null;
   /** What it opens ("RTL-SDR SN 200"), for showing: it changes with its serial, address or arguments. */
   label: string;
   centerHz: number;
@@ -1983,7 +1994,7 @@ export interface DirListing {
 // ── The dashboard ────────────────────────────────────────────────────────────
 //
 // Series are named by `/`-separated keys (crates/trunk-app/src/stats):
-//   src/<label>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune}
+//   <source>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune}   (<source>: SourceStatus.key, src/<kind>-<serial or address> or src/<id>)
 //   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>
 //   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,coverage,syncLossSym,phaseErr}
 //   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency>
@@ -2184,8 +2195,10 @@ export interface MonitorEventBody {
   text?: string;
   signals?: string[];
   freqHz?: number | null;
-  /** A source's number (its `id`; its series are `src/<id>/…`). */
+  /** A source's number (its `id`). */
   source?: number;
+  /** Source events: its radio, when known (what its series go by: SourceStatus.key). */
+  device?: SourceDevice;
   /** Source events: what the source was called then ("Source 2 (roof)", Source::title). */
   title?: string;
   perS?: number;

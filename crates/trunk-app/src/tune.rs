@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use trunk_core::metrics::{source_key, system_key};
+use trunk_core::metrics::system_key;
 use trunk_core::trunk::{SiteStatus, SourceId};
 
 use crate::gain::{GainPlan, Point, Setting};
@@ -314,8 +314,8 @@ pub fn locked(values: &Values, w: &Watch) -> bool {
     w.cc_keys.iter().any(|k| num(values, &format!("{k}/cc/locked")).unwrap_or(0.0) >= 0.5)
 }
 
-/// Adds one second's `stats` values (covering `dt` seconds) to `step`; `src`: the radio's ([`crate::config::Source::id`]).
-pub fn tally(step: &mut Step, watches: &[Watch], src: SourceId, values: &Values, dt: f64) {
+/// Adds one second's `stats` values (covering `dt` seconds) to `step`; `src`: the radio's series key ([`trunk_core::metrics::source_keys`]).
+pub fn tally(step: &mut Step, watches: &[Watch], src: &str, values: &Values, dt: f64) {
     let v = |k: &str| num(values, k);
     for w in watches {
         let t = step.systems.entry(w.short_name.clone()).or_default();
@@ -341,7 +341,6 @@ pub fn tally(step: &mut Step, watches: &[Watch], src: SourceId, values: &Values,
         t.voice_frames += v(&format!("{sys}/voice/frames")).unwrap_or(0.0) * dt;
         t.voice_bad += v(&format!("{sys}/voice/bad")).unwrap_or(0.0) * dt;
     }
-    let src = source_key(src);
     step.src.seconds += dt;
     if let Some(c) = v(&format!("{src}/clipPct")) {
         step.src.clip.add(c);
@@ -649,7 +648,7 @@ mod tests {
         }));
         let mut s = Step::default();
         for _ in 0..3 {
-            tally(&mut s, &w, SourceId(1), &v, 1.0);
+            tally(&mut s, &w, "src/1", &v, 1.0);
         }
         let t = &s.systems["county"];
         assert_eq!((t.sites["North"].control(), t.sites["South"].control()), (1.0, 0.5));
@@ -666,7 +665,7 @@ mod tests {
         // One site: as before.
         let one = vec![Watch { short_name: "metro".into(), cc_keys: vec!["sys/metro".into()], sites: vec!["metro".into()] }];
         let mut m = Step::default();
-        tally(&mut m, &one, SourceId(1), &values(json!({ "sys/metro/cc/locked": 1, "sys/metro/cc/coverage": 50 })), 1.0);
+        tally(&mut m, &one, "src/1", &values(json!({ "sys/metro/cc/locked": 1, "sys/metro/cc/coverage": 50 })), 1.0);
         assert_eq!(m.systems["metro"].control(), 0.5);
         assert_eq!(figures(&m, &m, &["metro".into()], None).len(), 1);
     }
@@ -677,7 +676,7 @@ mod tests {
         let mut s = Step::default();
         let v = values(json!({ "sys/metro/cc/locked": 1, "sys/metro/cc/coverage": 50, "sys/metro/cc/phaseErr": 12, "sys/metro/voice/frames": 100, "sys/metro/voice/bad": 5, "src/1/clipPct": 0.1 }));
         for _ in 0..3 {
-            tally(&mut s, &w, SourceId(1), &v, 1.0);
+            tally(&mut s, &w, "src/1", &v, 1.0);
         }
         let t = &s.systems["metro"];
         assert_eq!(t.control(), 0.5, "P25: coverage");

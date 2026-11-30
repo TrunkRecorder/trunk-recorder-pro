@@ -812,10 +812,10 @@ test("The dashboard shows the problems the recorder reports, and none it doesn't
   twoSites();
   const c = snapshot().config!;
   c.sources = [{ id: 1, type: "rtlsdr", serial: "1", gainDb: 40, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }];
-  const src: SourceStatus = { index: 0, id: 1, label: "RTL-SDR SN 1", centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[0] };
+  const src: SourceStatus = { index: 0, id: 1, key: "src/rtlsdr-1", label: "RTL-SDR SN 1", centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[0] };
   transport.onMessage({ type: "status", status: { systems: twoSitesRunning(), recording: 0 } as unknown as EngineStatus, sources: [src], load: 0, calls: [] });
   // Figures that once made the page warn by its own lines: the recorder judged nothing wrong, so nothing is.
-  transport.onMessage({ type: "stats", t: Date.now() / 1000, values: { "src/1/clipPct": 5, "src/1/peak": 0, "src/1/dropped": 1000, "sys/dcfd/site/south/cc/good": 10, "sys/dcfd/site/south/cc/bad": 90 }, problems: [] });
+  transport.onMessage({ type: "stats", t: Date.now() / 1000, values: { "src/rtlsdr-1/clipPct": 5, "src/rtlsdr-1/peak": 0, "src/rtlsdr-1/dropped": 1000, "sys/dcfd/site/south/cc/good": 10, "sys/dcfd/site/south/cc/bad": 90 }, problems: [] });
   let h = pageHealth(snapshot());
   assert.deepEqual([h.rf.level, h.decode.level, h.radio.level], ["ok", "ok", "ok"]);
   setView("rf");
@@ -831,6 +831,23 @@ test("The dashboard shows the problems the recorder reports, and none it doesn't
   assert.match(html, /class="stat stat-kpi stat-bad"[^>]*title="Control messages not decoded/, "its figure, coloured as the recorder judged it");
   problems();
   assert.doesNotMatch(renderToString(<DecodePage />), /stat-bad/, "and not once it no longer does");
+});
+
+test("RF: a source's figures are read by the series key the recorder gave it, none before its radio opens", () => {
+  const c = defaultConfig();
+  c.sources = [{ id: 3, type: "rtlsdr", serial: "", gainDb: 40, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }];
+  running(c, []);
+  const src: SourceStatus = { index: 0, id: 3, key: null, label: "RTL-SDR (first)", centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[0] };
+  const values = { "src/3/peak": -20, "src/3/clipPct": 3, "src/rtlsdr-00000201/peak": -12, "src/rtlsdr-00000201/clipPct": 1.5 };
+  const page = (key: string | null) => {
+    transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [{ ...src, key }], load: 0, calls: [] });
+    transport.onMessage({ type: "stats", t: Date.now() / 1000, values, problems: [] });
+    setView("rf");
+    return text(renderToString(<RfPage />));
+  };
+  assert.match(page(null), /Headroom — dB No clipping/, "not opened: no key, none of them");
+  assert.match(page("src/rtlsdr-00000201"), /Headroom 12 dB .*Clipping 1\.50 %/, "its radio's, not its number's");
+  assert.match(page("src/3"), /Headroom 20 dB .*Clipping 3\.00 %/, "by its number when the recorder says so");
 });
 
 test("RF: a source whose gain may be low suggests so (no warning) and offers Tune gain; the tuning's progress, then what it kept", () => {

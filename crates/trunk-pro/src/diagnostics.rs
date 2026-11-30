@@ -211,12 +211,12 @@ mod tests {
         // (As the monitor has them: by the source's id.)
         let source = cfg.sources[0].id;
         let recent = [
-            E::SourceDrops { source, title: cfg.sources[0].title(0), per_s: 12.5 }.to_json(1.0),
+            E::SourceDrops { source, title: cfg.sources[0].title(0), device: Some(trunk_core::metrics::Device { kind: "usrp".into(), id: trunk_core::metrics::DeviceId::Serial("SECRET-SN".into()) }), per_s: 12.5 }.to_json(1.0),
             E::DiskLow { path: "/SECRET-DISK".into(), free_pct: 3.0 }.to_json(2.0),
             E::LinkDown { target: "SECRET.example.com".into() }.to_json(3.0),
             E::ClockOff { why: "SECRET-WHY".into(), bad: true }.to_json(4.0),
             E::TgFirstSeen { system: "SECRET-SHORT".into(), talkgroup: 7, alpha_tag: "SECRET-FIRST".into() }.to_json(5.0),
-            E::SourceQuiet { source, title: cfg.sources[0].title(0), peak_db: -32.0 }.to_json(6.0),
+            E::SourceQuiet { source, title: cfg.sources[0].title(0), device: None, peak_db: -32.0 }.to_json(6.0),
         ];
         let live = Live { status: Default::default(), bandplans: vec![], sources: vec![Default::default()] };
         let v = build(&cfg, &names, &live, &recent);

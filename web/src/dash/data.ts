@@ -20,8 +20,8 @@ export const K = {
   cc: (site: DashSite, k: string) => `${site.key}/cc/${k}`,
   /** A conventional frequency's series key (the recorder's metrics::channel_key). */
   ch: (short: string, hz: number) => `sys/${keyPart(short)}/ch/${Math.round(hz)}`,
-  /** A source's series key (the recorder's metrics::source_key: by its id). */
-  src: (id: number, k: string) => `src/${id}/${k}`,
+  /** A source's series, by the key the recorder gave it (SourceStatus.key; none until its radio opens: ""). */
+  src: (src: SourceStatus, k: string) => (src.key ? `${src.key}/${k}` : ""),
   plg: (id: string, k: string) => `plg/${keyPart(id)}/${k}`,
 };
 

@@ -4501,7 +4501,11 @@
             },
             "source": {
               "type": "number",
-              "description": "A source's number (its `id`; its series are `src/<id>/…`)."
+              "description": "A source's number (its `id`)."
+            },
+            "device": {
+              "$ref": "#/definitions/SourceDevice",
+              "description": "Source events: its radio, when known (what its series go by: SourceStatus.key)."
             },
             "title": {
               "type": "string",
@@ -10161,6 +10165,37 @@
       ],
       "description": "A radio, or a capture to replay (`type`), its own keys beside the ones every source has: `centerHz`, `rateHz`, `ppm`, and `autoTune`: correct its channels for the frequency error measured on the control channels (Trunk Recorder's autoTune); the error is measured and shown either way. And `guardHz`: left unused at each edge of its band, where the anti-alias filter rolls off (default 75 000; Setup can measure it — `profileSource`). And `name`: what to call it beside its number."
     },
+    "SourceDevice": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "rtlsdr",
+            "usrp",
+            "airspy",
+            "hydrasdr",
+            "bladerf",
+            "hackrf",
+            "spyserver",
+            "soapy",
+            "file",
+            "stream"
+          ]
+        },
+        "serial": {
+          "type": "string"
+        },
+        "address": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "description": "A radio as its series and a source's events go by it: its kind (a source's `type`) and the serial it opened, or a radio on the network's address (`host:port`, a stream's host and path; no login)."
+    },
     "SourceStatus": {
       "type": "object",
       "properties": {
@@ -10169,7 +10204,25 @@
         },
         "id": {
           "type": "number",
-          "description": "Its number (`settings.id`): what its series (`src/<id>/…`), events and commands name it by, and how Setup's source is matched to it."
+          "description": "Its number (`settings.id`): what its events, problems and commands name it by, and how Setup's source is matched to it."
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its series' key (`key/noise`…): its radio's (`src/rtlsdr-200`, so its history follows the radio), or `src/<id>` when its radio gives no serial or another source's says the same one. Null until its radio opens (a radio on the network, a stream and a capture file have one from the start)."
+        },
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SourceDevice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The radio it goes by, once known (absent: none, or not opened yet)."
         },
         "label": {
           "type": "string",

@@ -35,8 +35,11 @@ no restart.
 Every source has an `id` the recorder gives it when the config is first read or saved, and keeps: it
 stays the same when the source's serial, address or arguments are edited, or it moves in the list, and
 a removed source's is never given again (`nextSourceId` is kept above them all). It is what a system's
-or channel's `receiveOn` names the source by (`"receiveOn": [2]`), what the source's statistics series
-(`src/<id>/…`) and events are kept under, and what its saved AutoTune score is kept by. Leave the ids
+or channel's `receiveOn` names the source by (`"receiveOn": [2]`), what its events and problems name it
+by, and what its saved AutoTune score is kept by. Its statistics series go by its radio instead
+(`src/rtlsdr-00000200/…`: its kind and the serial it opened, or a network radio's address), so their
+history follows the radio; by its id (`src/<id>/…`) when the radio gives no serial or another says
+the same one ([Statistics and history](../api/README.md#statistics-and-history)). Leave the ids
 alone; to keep a system on a source in a file you edit by hand, look up its `id` here. A config that
 named its sources by label in `receiveOn` (`"RTL-SDR SN 200"`) is read as one that names them by id,
 and says so in the log.

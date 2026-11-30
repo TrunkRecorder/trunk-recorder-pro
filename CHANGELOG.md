@@ -5,6 +5,19 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A source's statistics go by its radio.** Its series were kept by its row (`src/<id>/…`), so moving a radio to
+  another row, or putting another radio in it, mixed two radios' history. They go by the radio now: its kind and the
+  serial it opened (`src/rtlsdr-00000200/…`), or a radio on the network's address without a login
+  (`src/spyserver-pi.local:5555/…`, a SoapyRemote server's, a stream's host and path). A capture file, a radio that
+  gives no serial, and radios that say the same serial (dongles left at `00000001`) go by their row's id (`src/<id>/…`),
+  so no two share one. A radio on USB has its key once it opens; resumed onto another radio, it has that one's from
+  then on, its series starting afresh. The recorder says each source's `key` and `device` in `status.sources[]`, and the
+  dashboard reads its figures by it; `sourceDrops`, `sourceClipping`, `sourceQuiet` and `sourceRecovered` carry the
+  radio as `device` (`kind`, `serial` or `address`) beside `source`; a plugin's `Totals.sources` lists a source once
+  its key is known. `receiveOn`, `tuneGain`, `releaseRadio` / `resumeRadio`, `callDropped.source` and the problems
+  list still name the row by its id. **What changes:** a running install's source history under `src/<id>/…` isn't
+  carried over (each radio's starts afresh under its own key); a client reading `src/<id>/…` reads `status.sources[].key`.
+
 - **An EDACS ProVoice transmission ends when its frames stop.** ProVoice sends no terminator, so with conversations
   off its calls ran on to the call timeout and never ended as `terminator`. Its channel now says a transmission is over
   once its frames have stopped for half a second, as an analog channel does when its squelch shuts. **What changes:**
@@ -123,14 +136,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   AutoTune score, gain tuner and a system's `receiveOn` were all named by it, with a rule here to follow a relabelled
   source and another there to find the nth of a label. Each source now has an `id` (`SourceId`, as a site has), given
   when the config is read or saved, the same through every edit and move, never given again after the source is removed.
-  `receiveOn`, `src/<id>/…` series, source events (`source`), `status.sources[].id`, `tuneGain` and
+  `receiveOn`, source events (`source`), `status.sources[].id`, `tuneGain` and
   `releaseRadio` / `resumeRadio` and a lost call's `source` (`callDropped`) name a source by it; the label and title are only what it is shown as. A radio
   matched to the run's, a capture's receive-on and the tuner's keep need no label rule. **A running install:** a config
   that names sources by label in `receiveOn` is read as one that names them by id, and says so in the log; the
-  statistics history of each source starts afresh (its series are `src/<id>/…` now, not `src/<label>/…`), as does a saved
+  statistics history of each source starts afresh (its series go by its radio now, not `src/<label>/…`: below), as does a saved
   AutoTune score (kept by id); a client that sent `tuneGain` or `releaseRadio` with a place in the list sends the source's `id`
   (the place `trunk-pro tune --source N` takes is still Setup's). SDK messages keep their wire format: a source's `key` in
-  `Totals.sources` is `src/<id>`.
+  `Totals.sources` is its series' key.
 - **A config comes in one way, whoever changes it; one that can't be saved still runs, and is said not to be kept.**
   Startup, the browser's `setConfig` and the recorder's own edits (a plugin or interface added or removed, a call sign
   heard, a gain tuned, Undo, a channel file linked) each did some of the same work: numbering new systems above those

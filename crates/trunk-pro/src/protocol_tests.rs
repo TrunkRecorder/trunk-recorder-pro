@@ -120,6 +120,7 @@ pub(crate) fn conventional_config() -> Config {
 fn a_recording_sessions_messages() {
     let mut s = Session::new(conventional_config(), &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
     s.set_topics(trunk_app::stats::Topics::new(["spectrum:0", "log", "rf:0", "decode:conv"].map(String::from)));
+    s.source_opened(0, trunk_app::session::OpenedRadio { serial: "00000201".into(), model: "Blog V4".into() });
     let (mut out, mut msgs) = (Vec::new(), Vec::new());
     air(2_400_000.0, 4.5, |iq, t| {
         s.push_iq(0, iq, 0, 1.75e12 + t * 1000.0);
@@ -136,7 +137,7 @@ fn a_recording_sessions_messages() {
     }
     assert!(msgs.iter().any(|m| m["type"] == "status" && !m["calls"].as_array().unwrap().is_empty()), "no status with a call in it");
     let stats = msgs.iter().rfind(|m| m["type"] == "stats").unwrap();
-    assert!(stats["values"]["src/1/noise"].is_number(), "{stats}");
+    assert!(stats["values"]["src/rtlsdr-00000201/noise"].is_number(), "by the radio it opened: {stats}");
     assert!(stats["values"]["sys/conv/calls"].is_number() || stats["values"]["all/calls"].is_number(), "{stats}");
     check_all("FromRecorder", &msgs);
 }
@@ -902,6 +903,7 @@ fn totals_make_a_node_health_report() {
     let epoch = 1.75e12;
     let mut s = Session::new(conventional_config(), &Default::default(), epoch, &|_| None, |_| 0).unwrap();
     s.plugin_topics.totals = true;
+    s.source_opened(0, trunk_app::session::OpenedRadio { serial: "00000201".into(), model: "Blog V4".into() });
     let (mut out, mut health) = (Vec::new(), Vec::new());
     let mut take = |out: &mut Vec<Output>| {
         health.extend(out.drain(..).filter_map(|o| if let Output::Plugin(trunk_recorder_plugin::HostMessage::Totals(h)) = o { Some(h) } else { None }));

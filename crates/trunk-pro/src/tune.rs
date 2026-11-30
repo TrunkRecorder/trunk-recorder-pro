@@ -108,6 +108,8 @@ struct Plan {
     k: usize,
     /// Its id, which finds it in the config (Setup's), where the gain is saved.
     id: SourceId,
+    /// Its series' key: its clipping and drops are read by it.
+    key: String,
     plan: GainPlan,
     /// The radio as the run has it (what each candidate changes the gain of).
     base: Source,
@@ -151,8 +153,9 @@ pub fn start(ctx: &Arc<Ctx>, req: TuneRequest) -> Result<Option<ToClient>, Strin
     }
     // The systems: those whose control channels the engine runs on this radio.
     let (tx, rx) = mpsc::channel();
-    ctx.tell_engine(EngineCmd::Sites { done: tx });
-    let sites = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "The recording didn't answer.".to_string())?;
+    ctx.tell_engine(EngineCmd::Sites { source: k, done: tx });
+    let (sites, key) = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "The recording didn't answer.".to_string())?;
+    let key = key.ok_or_else(|| format!("{title} hasn't opened its radio yet."))?;
     let watches = tn::watches(&sites, k);
     if watches.is_empty() {
         return Err(format!("{title} receives no system's control channel now: there's nothing to score it by."));
@@ -196,7 +199,7 @@ pub fn start(ctx: &Arc<Ctx>, req: TuneRequest) -> Result<Option<ToClient>, Strin
         }
         *active = Some(Active { id, ticks, stop: stop.clone() });
     }
-    let p = Plan { k, id, plan, base, start, as_it_is, watches, names, scored, protected, req };
+    let p = Plan { k, id, key, plan, base, start, as_it_is, watches, names, scored, protected, req };
     let ctx2 = ctx.clone();
     std::thread::Builder::new().name("tune".into()).spawn(move || run(&ctx2, p, tried, report, &rx, &stop)).map_err(|e| e.to_string())?;
     Ok(None)
@@ -409,7 +412,7 @@ impl Feed<'_> {
                 settled += dt;
                 continue;
             }
-            tn::tally(&mut step, &p.watches, p.id, &values, dt);
+            tn::tally(&mut step, &p.watches, &p.key, &values, dt);
             if step.src.clip.get().is_some_and(|c| c > 4.0 * tn::CLIP_PCT) && step.src.seconds >= 5.0 {
                 step.abandoned = Some(format!("clipping ({:.1}% of samples at full scale)", step.src.clip.get().unwrap_or(0.0)));
                 return Ok(step);
