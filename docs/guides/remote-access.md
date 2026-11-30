@@ -41,6 +41,11 @@ same way, each at its own port (`:8081`, …), which the firewall must let throu
 service on Linux, Docker or a Pi, the install pages say where the flag goes
 ([Linux](../install/linux.md#remote-access), [Docker](../install/docker.md#security)).
 
+Over a slow link (a phone, a VPN), the dashboard's files are sent gzipped to a browser that takes
+gzip, as browsers do: the largest, the WebAssembly its settings run on, goes from about 4.8 MB to
+about 1.7 MB. The browser keeps the files under `assets/`, which are named by their contents, for a
+year; it checks index.html again each time the page is opened.
+
 **Signing in is off by default.** Until you turn it on, anyone who can reach the built-in
 interface's port can change the settings, start and stop recording, quit the app, listen, and
 download your recordings. Turn it on with **Sign-in** in Setup → **Access**
