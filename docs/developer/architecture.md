@@ -1911,7 +1911,7 @@ hub skips the oldest without notice.
 
 | Area | Commands |
 |---|---|
-| Recording | `setConfig`, `setTalkgroups`, `setUnitNames`, `setUnitName`, `setTalkgroup`, `start`, `stop`, `quit`, `channelFile`, `tuneGain`, `tuneStop` |
+| Recording | `setConfig`, `setTalkgroups`, `setUnitNames`, `setUnitName`, `setTalkgroup`, `undoRestart`, `start`, `stop`, `quit`, `channelFile`, `tuneGain`, `tuneStop` |
 | Watching | `subscribe`, `listen`, `statsQuery`, `radioQuery`, `callsQuery` |
 | Setup | `devices`, `findRadios`, `listDir`, `readTrConfig`, `profileSource`, `surveyStart`, `surveyListen`, `surveyRescan`, `surveyStop`, `licenseQuery`, `callSignQuery`, `iqCapture*`, `iqRuleCheck`, `dataSummary`, `deleteData`, `compactData`, `createToken` (docs/api/README.md lists them all) |
 | Plugins and interfaces | `plugins`, `addPlugin`, `removePlugin`, `pluginAction`, `interfaces`, `addInterface`, `removeInterface`; their stores: `store {kind, refresh?}`, `install {kind, id}` or `{kind, repository, tag?}` (progress in `installProgress {kind, key, id, stage, message}`), `kind` `plugin` or `interface` |

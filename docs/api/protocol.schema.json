@@ -11450,6 +11450,19 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "undoRestart"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "start"
             }
           },

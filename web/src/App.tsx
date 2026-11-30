@@ -4,7 +4,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { startProblem } from "./config.ts";
 import { ARRIVED_TO_IMPORT, DirectoryImport } from "./directoryImport.tsx";
-import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, resetCounts, setNotice, setView, start, stop, useApp, useSelect, web, type View } from "./controller.ts";
+import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, web, type View } from "./controller.ts";
 import { clockAt } from "./fmt.ts";
 import { guideWanted, SetupGuide } from "./Onboarding.tsx";
 import { InterfacesPage } from "./Interfaces.tsx";
@@ -210,9 +210,14 @@ export function App() {
             {!edit ? null : running ? (
               <>
                 {s.restartNeeded && (
-                  <button className="btn ghost" onClick={start} title="Stop and start again, with the settings as they are now">
-                    Restart
-                  </button>
+                  <>
+                    <button className="btn ghost" onClick={undoRestartChanges} title="Put back what needs a restart as the recording started with it; other changes stay">
+                      Undo changes
+                    </button>
+                    <button className="btn ghost" onClick={start} title="Stop and start again, with the settings as they are now">
+                      Restart
+                    </button>
+                  </>
                 )}
                 <button className="btn primary" onClick={stop}>
                   Stop

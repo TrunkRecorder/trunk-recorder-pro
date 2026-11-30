@@ -197,6 +197,15 @@ pub fn config_needs_restart(json: &str, run_json: &str) -> bool {
     matches!((read(json), read(run_json)), (Ok(c), Ok(run)) if c.needs_restart(&run))
 }
 
+/// Config `json` with what waits for the next Start put back as `run_json` has it
+/// ([`Config::undo_restart`]): the browser build's `undoRestart`, as the desktop
+/// recorder's. None when either can't be read.
+#[wasm_bindgen(js_name = configUndoRestart)]
+pub fn config_undo_restart(json: &str, run_json: &str) -> Option<String> {
+    let (c, run) = (read(json).ok()?, read(run_json).ok()?);
+    serde_json::to_string(&c.undo_restart(&run)).ok()
+}
+
 /// Each source's centre, Hz: as set, or where Start places it (0: nowhere it fits).
 #[wasm_bindgen(js_name = configCenters)]
 pub fn config_centers(json: &str) -> Vec<f64> {

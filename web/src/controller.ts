@@ -1287,6 +1287,13 @@ export function updateConfig(fn: (c: Config) => void): void {
   }, 300);
 }
 
+/** Put back what waits for the next Start as the recording started with it (so no restart is needed), keeping every other edit: the recorder does it (Config::undo_restart), after this browser's edit not sent yet. */
+export function undoRestartChanges(): void {
+  if (!state.restartNeeded) return;
+  flushConfig();
+  transport.send({ type: "undoRestart" });
+}
+
 function flushConfig(): void {
   if (pendingConfig && state.config) {
     clearTimeout(pendingConfig);
