@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A call's products sidecar that can't be written is said, as its own files are.** The `.products.jsonl` beside a
+  saved call was appended outside the recordings folder's writer, so a failure went unsaid. It goes through the folder
+  now (`Folder::append`): logged, `folderUnwritable`, counted. A voice or control tape (`.sigmf`) writes through
+  `trunk_app::files`, so its error says what failed and how to fix it.
 - **EDACS writes frequencies as everything else does.** Its log lines and control channel messages said "857.0500
   MHz" where every other protocol says "857.05000 MHz": one helper (`trunk_core::mhz`) writes them all now. EDACS and
   LTR learn a channel from the air by one rule of votes (`Votes`). Nothing else changes.

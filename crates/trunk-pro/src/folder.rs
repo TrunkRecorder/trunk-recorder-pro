@@ -187,6 +187,13 @@ impl Folder {
         r
     }
 
+    /// Add `bytes` to the end of `file` (in this folder; it and its own folders made as needed).
+    pub fn append(&self, file: &Path, bytes: &[u8]) -> Result<(), Problem> {
+        let r = self.make_parent(file).and_then(|_| files::append(file)).and_then(|mut f| f.write_all(bytes).map_err(|e| Problem::of(Doing::Write, file, &e)));
+        self.note(&r, true);
+        r
+    }
+
     /// The folders `file` goes in, made, so something else can write it there
     /// (an encoder); said as a write is when they can't be.
     pub fn prepare(&self, file: &Path) -> Result<(), Problem> {
