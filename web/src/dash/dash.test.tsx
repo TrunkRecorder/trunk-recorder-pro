@@ -5,10 +5,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, newConventional, newSoapy, newSystem } from "../config.ts";
-import { setView, snapshot, transport } from "../controller.ts";
+import { setSystemEnabled, setView, snapshot, transport } from "../controller.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
-import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow } from "../protocol.ts";
+import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
 import { EventFeed, eventText, Overview } from "./Overview.tsx";
@@ -73,7 +73,32 @@ test("Overview: a card per system; one of several sites has a row per site", () 
   const page = text(html);
   assert.match(page, /Control channels .* 2 sites/);
   assert.match(page, /dcfd 851\.0+ .* south 851\.5+/);
-  assert.match(page, /other P25 Control channel — msg\/s Decoded … CC 852\.0+ MHz/, "a system of one site, as before");
+  assert.match(page, /other P25 Stop Control channel — msg\/s Decoded … CC 852\.0+ MHz/, "a system of one site, as before, with its Stop");
+});
+
+test("Overview: a system switched off while recording keeps its card, Not recording, with a Start that switches it on", () => {
+  const c = defaultConfig();
+  c.systems.push(newSystem(c, { shortName: "dcfd", controlChannelsHz: [851_000_000] }), newSystem(c, { shortName: "other", controlChannelsHz: [852_000_000] }));
+  // Its switch turned off in Setup (or by its Stop): the run still has it, off.
+  c.systems[1].enabled = false;
+  running(c, [system(0, "dcfd", [site(0, "dcfd", { site: 1 })]), { ...system(1, "other", []), enabled: false }]);
+  const xs = dashSystems(snapshot());
+  assert.deepEqual(xs.map((x) => [x.name, x.enabled]), [["dcfd", true], ["other", false]]);
+  assert.equal(pageHealth(snapshot()).decode.level === "bad", false, "a system switched off is nothing wrong");
+  setView("overview");
+  const page = text(renderToString(<Overview />));
+  assert.match(page, /dcfd P25 Stop /);
+  assert.match(page, /other P25 Start Not recording — The other systems record on\. Its radios stay open/);
+  // Its Start: the recorder switches it on (setSystemEnabled), as Setup's Record would.
+  const sent: ToRecorder[] = [];
+  const send = transport.send.bind(transport);
+  transport.send = (m) => void sent.push(m);
+  setSystemEnabled("other", true);
+  transport.send = send;
+  assert.deepEqual(sent, [{ type: "setSystemEnabled", system: "other", enabled: true }]);
+  // Not recording: a system switched off has no card.
+  transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
+  assert.deepEqual(dashSystems(snapshot()).map((x) => x.name), ["dcfd"]);
 });
 
 test("Decode: a card per site; a system's page picks the site", () => {
@@ -762,20 +787,20 @@ test("RF: where a radio's samples were lost, and how its decoding keeps up", () 
   let page = text(renderToString(<RfPage />));
   assert.doesNotMatch(page, /Decoding \d|Queue \d|Waited \d|Unreported \d|Queue full \d|Driver \d/);
   // The field report: nobody reported them, while decoding and its queue had room.
-  status({ dropped: 30_000_000, droppedQueue: 0, droppedUnreported: 30_000_000, decodingPct: 41.2, queuePct: 1.2, waitedMs: 9 });
+  status({ dropped: 30_000_000, lost: { driver: 0, queue: 0, unreported: 30_000_000 }, decodingPct: 41.2, queuePct: 1.2, waitedMs: 9 });
   page = text(renderToString(<RfPage />));
   assert.match(page, /Since start 30\.0M Unreported 30\.0M/);
   assert.doesNotMatch(page, /Queue full \d|Driver \d/);
   assert.match(page, /Decoding 41 % busy Queue 1 % full Waited 9 ms/);
   // Decoding fell behind: its queue overflowed (and the driver lost some too).
-  status({ dropped: 90, droppedQueue: 60, droppedUnreported: 0, decodingPct: 97, queuePct: 100, waitedMs: 2600 });
+  status({ dropped: 90, lost: { driver: 30, queue: 60, unreported: 0 }, decodingPct: 97, queuePct: 100, waitedMs: 2600 });
   const html = renderToString(<RfPage />);
   assert.match(text(html), /Since start 90 Driver 30 Queue full 60/);
   assert.match(text(html), /Decoding 97 % busy Queue 100 % full Waited 2600 ms/);
   assert.match(html, /<dt>Decoding<\/dt><dd><span class="fig fig-bad">/, "busy nearly all the time: bad");
   assert.match(html, /<dt>Queue<\/dt><dd><span class="fig fig-bad">/, "full: bad");
   // Half full, and busy 80 % of the time: warnings.
-  status({ dropped: 90, droppedQueue: 60, droppedUnreported: 0, decodingPct: 80, queuePct: 50, waitedMs: 1300 });
+  status({ dropped: 90, lost: { driver: 30, queue: 60, unreported: 0 }, decodingPct: 80, queuePct: 50, waitedMs: 1300 });
   const warn = renderToString(<RfPage />);
   assert.match(warn, /<dt>Queue<\/dt><dd><span class="fig fig-warn">/);
   assert.match(warn, /<dt>Decoding<\/dt><dd><span class="fig fig-warn">/);

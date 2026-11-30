@@ -1470,6 +1470,33 @@ impl Trunk {
         }
     }
 
+    /// Stop (its system switched off while the run goes on): its calls end, and it listens to
+    /// nothing ([`Trunk::unlisten`]). [`Trunk::start`] opens it again.
+    fn stop(&mut self, radio: &mut Radio, sys: &SystemConfig, call_events: &mut Vec<CallEvent>) {
+        let mut host = self.host(radio, sys);
+        self.calls.end_all(&mut host, call_events);
+        self.unlisten(radio);
+        self.cc_hz = None;
+        self.cc_offset_hz = None;
+    }
+
+    /// What it listens to now (a hunt, or the carriers it watches) taken off their sources, heads
+    /// and taps: it listens to nothing. What it was listening to, as it was.
+    fn unlisten(&mut self, radio: &mut Radio) -> Listening {
+        let was = std::mem::replace(&mut self.listening, Listening::Off);
+        let heads: Vec<(usize, HeadId)> = match &was {
+            Listening::Hunting(h) => vec![(h.source, h.head)],
+            Listening::Watching(carriers) => carriers.iter().map(|c| (c.source, c.head)).collect(),
+            Listening::Off => vec![],
+        };
+        for (src, head) in heads {
+            let mut rx = radio.rx(src);
+            rx.src.chz_mut().remove_head(head);
+            rx.remove_taps(self.site);
+        }
+        was
+    }
+
     /// Its control channel decoding, for what isn't asked every block
     /// (starting, a new control channel, status, the dashboard's figures):
     /// each block's results come in its [`CcResult`], read by the source's
@@ -1516,11 +1543,8 @@ impl Trunk {
         let (hz, src) = list[index];
         // (When it last reopened at a correction, from one control channel to the next.)
         let mut retuned_s = 0.0;
-        if let Listening::Hunting(old) = &self.listening {
+        if let Listening::Hunting(old) = self.unlisten(radio) {
             retuned_s = old.retuned_s;
-            let mut rx = radio.rx(old.source);
-            rx.src.chz_mut().remove_head(old.head);
-            rx.remove_taps(self.site);
         }
         let retune = self.cc_hz.is_some();
         let (hunt, rate) = {
@@ -1800,6 +1824,9 @@ struct System {
     cfg: SystemConfig,
     aliases: UnitAliases,
     concluded: u64,
+    /// Its switch (`enabled`, [`Engine::set_system_enabled`]): off while the run goes on, its sites
+    /// listen to nothing and its calls have ended.
+    enabled: bool,
 }
 
 /// Everything the engine follows calls with (behind [`Engine`]'s lock).
@@ -1932,7 +1959,7 @@ impl Core {
             t.start(&mut radio, sys, &mut events)?;
             trunks.push(t);
         }
-        let systems = std::mem::take(&mut cfg.systems).into_iter().map(|cfg| System { cfg, aliases: UnitAliases::default(), concluded: 0 }).collect();
+        let systems = std::mem::take(&mut cfg.systems).into_iter().map(|cfg| System { cfg, aliases: UnitAliases::default(), concluded: 0, enabled: true }).collect();
         Ok(Core {
             systems,
             radio,
@@ -1949,6 +1976,49 @@ impl Core {
             wall: WallEpoch::new(cfg.epoch_ms_at_zero),
             drop_duplicates: cfg.drop_duplicates,
         })
+    }
+
+    /// System `system` switched off or on (`on`) while the others go on. Off: its calls end (and
+    /// are saved as at a Stop), its sites and conventional channels close, and nothing of it opens
+    /// until it's on again. On: its sites hunt (or watch) as at the start; Err (it stays off): a
+    /// site couldn't start. Its radios stay open either way: the other systems may use them, and a
+    /// radio is let go of by releasing it.
+    fn set_system_enabled(&mut self, system: u16, on: bool) -> Result<(), String> {
+        let s = self.systems.get_mut(system as usize).ok_or_else(|| format!("no system {system} in this run"))?;
+        if s.enabled == on {
+            return Ok(());
+        }
+        s.enabled = on;
+        let mut out = std::mem::take(&mut self.conv_out);
+        let heads = self.conv.set_enabled(system as usize, on, self.now_s, &self.call_ids, &|i| &self.systems[i].cfg, &mut out);
+        if on {
+            self.conv_out = out;
+            let mut result = Ok(());
+            for t in self.trunks.iter_mut().filter(|t| t.system == system) {
+                t.now_s = t.now_s.max(self.now_s);
+                t.last_good_s = t.now_s;
+                if let Err(e) = t.start(&mut self.radio, &self.systems[system as usize].cfg, &mut self.events) {
+                    result = Err(e);
+                }
+            }
+            if result.is_err() {
+                let _ = self.set_system_enabled(system, false);
+            }
+            return result;
+        }
+        for (src, head) in heads {
+            if let Some(chz) = self.radio.rx(src).src.front.air_mut() {
+                chz.remove_head(head);
+            }
+        }
+        for t in self.trunks.iter_mut().filter(|t| t.system == system) {
+            t.stop(&mut self.radio, &self.systems[system as usize].cfg, &mut self.call_events);
+        }
+        self.apply_pending();
+        self.emit_call_events();
+        self.emit_taps();
+        self.emit_conv(out);
+        Ok(())
     }
 
     /// The systems' configs, as they are now.
@@ -2226,6 +2296,10 @@ impl Core {
         }
         for c in self.conv.channels() {
             add(c.system as u16, c.calls, 0, c.open);
+        }
+        // A system stopped while the run goes on is still the run's (its card says so).
+        for (i, _) in self.systems.iter().enumerate().filter(|(_, s)| !s.enabled) {
+            add(i as u16, 0, 0, false);
         }
         out.sort_by_key(|v| v.system);
         out
@@ -3012,6 +3086,17 @@ impl Engine {
     pub fn seed_tune(&self, source: usize, ppm: f64) {
         self.core().seed_tune(source, ppm)
     }
+    /// System `system` (a call's number) switched off or on (`on`, its `enabled`) while the
+    /// others go on. Off: its calls end as at the end of input, and its control and conventional
+    /// channels close. On: it starts as it did. Its radios stay open. Err: no such system, or (it
+    /// stays off) it couldn't start: no control channel inside any source.
+    pub fn set_system_enabled(&self, system: u16, on: bool) -> Result<(), String> {
+        self.core().set_system_enabled(system, on)
+    }
+    /// Whether system `system` is on ([`Engine::set_system_enabled`]); one not in the run isn't.
+    pub fn system_enabled(&self, system: u16) -> bool {
+        self.core().systems.get(system as usize).is_some_and(|s| s.enabled)
+    }
     /// End of input: release what the receivers still hold and end every call.
     pub fn finish(&self) {
         self.core().finish()
@@ -3230,6 +3315,29 @@ mod tests {
         let secs = c.audio.len() as f64 / 8000.0;
         assert!((2.0..2.7).contains(&secs), "its voice, and little of the quiet: {secs} s");
         assert!((c.call.start_s - 3.0).abs() < 0.4, "it began when the voice did: {}", c.call.start_s);
+    }
+
+    /// A conventional system switched off mid-call: the call ends then, saved, and its channel
+    /// opens on nothing more until it's switched on again.
+    #[test]
+    fn a_conventional_system_switched_off_ends_its_call_and_opens_on_nothing() {
+        let e = on_a_stream(SystemConfig::conventional("feed"), vec![stream_row(7)]);
+        let mut audio = tone(1000.0, -80.0, 3.0);
+        audio.extend(tone(1000.0, -20.0, 2.0));
+        e.push_audio(0, &audio, 1);
+        assert!(concluded(&e.drain_events()).is_empty(), "still up");
+        e.set_system_enabled(0, false).unwrap();
+        assert!(!e.system_enabled(0));
+        assert_eq!(concluded(&e.drain_events()).len(), 1, "the call ended with it");
+        e.push_audio(0, &tone(1000.0, -20.0, 2.0), 1);
+        e.push_audio(0, &tone(1000.0, -80.0, 6.0), 1);
+        assert!(concluded(&e.drain_events()).is_empty(), "nothing opens while it's off");
+        e.set_system_enabled(0, true).unwrap();
+        assert!(e.system_enabled(0));
+        let mut audio = tone(1000.0, -20.0, 2.0);
+        audio.extend(tone(1000.0, -80.0, 6.0));
+        e.push_audio(0, &audio, 1);
+        assert_eq!(concluded(&e.drain_events()).len(), 1, "on again, it records");
     }
 
     /// The quiet floor is the feed's own: a feed quiet at −100 dBFS opens on voice at −88; one
@@ -3558,6 +3666,53 @@ mod tests {
         let ids = CallIds::default();
         let (x, y) = (ids.clone(), ids);
         assert_eq!([x.next(), y.next(), x.next()], [1, 2, 3]);
+    }
+
+    /// Two systems, each on a source of its own: "a" on 851 MHz (source 0), "b" on 770 MHz (source 1).
+    fn two_systems() -> Core {
+        let src = |hz: f64| SourceConfig { center_hz: hz, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false };
+        let site = |cc: f64| SiteConfig { control_channels: vec![cc], ..Default::default() };
+        let cfg = EngineConfig {
+            systems: vec![SystemConfig::trunked("a", vec![site(851.0125e6)]), SystemConfig::trunked("b", vec![site(770.0125e6)])],
+            sources: vec![src(851e6), src(770e6)],
+            ..Default::default()
+        };
+        Core::new(cfg).unwrap()
+    }
+
+    fn grant(e: &mut Core, site: usize, t: f64, tg: u32, f: u64) {
+        handle(e, site, &[Message { kind: MessageType::Grant, time_s: t, talkgroup: tg, freq_hz: f, ..Default::default() }]);
+    }
+
+    /// Switching a system off ends its calls and closes its control channel; the other system
+    /// goes on, and the radios stay open (another system's call on the off one's radio included).
+    /// Switched on again, it hunts as at the start.
+    #[test]
+    fn a_system_switched_off_and_on_while_the_other_goes_on() {
+        let mut e = two_systems();
+        grant(&mut e, 0, 0.0, 101, 851_500_000);
+        grant(&mut e, 1, 0.0, 201, 770_500_000);
+        e.emit_call_events();
+        e.drain_events();
+        assert_eq!(e.radio.rx(0).channels.len(), 1);
+        e.set_system_enabled(0, false).unwrap();
+        let ended: Vec<u32> = e.drain_events().into_iter().filter_map(|x| if let Event::CopyEnd(c) = x { Some(c.talkgroup) } else { None }).collect();
+        assert_eq!(ended, [101], "a's call ended, b's goes on");
+        assert!(!e.trunks[0].running() && e.trunks[1].running());
+        {
+            let rx = e.radio.rx(0);
+            assert!(rx.channels.is_empty() && rx.taps.is_empty(), "nothing of a's left on its source");
+        }
+        assert_eq!(e.trunks[1].calls.calls.len(), 1);
+        // The radio stays open: b's call on a's source (pins: any) opens there.
+        assert_eq!(e.radio.source_for(1, 851.5e6), Some(0));
+        grant(&mut e, 1, 1.0, 202, 851_600_000);
+        assert_eq!(e.radio.rx(0).channels.len(), 1, "b records on a's radio");
+        // (Switching it off twice is switching it off once.)
+        e.set_system_enabled(0, false).unwrap();
+        e.set_system_enabled(0, true).unwrap();
+        assert!(e.trunks[0].running() && e.trunks[0].control_source() == Some(0));
+        assert!(e.set_system_enabled(7, false).is_err() && e.set_system_enabled(7, true).is_err(), "no such system");
     }
 
     /// Three sites grant TG 101: east and west of one system, far of another.

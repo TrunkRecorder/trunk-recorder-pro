@@ -950,6 +950,8 @@ export interface SystemStatus {
   callsConcluded: number;
   /** Its sharing with the community directory; null when it isn't shared. */
   share?: ShareStatus | null;
+  /** Its switch (`enabled`): false while recording goes on without it (switched off since Start): its calls ended and its channels closed; its radios stay open. */
+  enabled?: boolean;
   /** Its sites following their control channels, in order (conventional: none). */
   sites: SiteStatus[];
 }
@@ -1036,6 +1038,12 @@ export interface CarrierCall extends TalkgroupName {
   source: number;
 }
 
+/** Where a source's samples were lost (the recorder's LossKind). */
+export type LossKind = "driver" | "queue" | "unreported";
+
+/** A source's samples lost, by where: reported by its driver, dropped for want of room in the queue to its decoder, and reported by nobody (found as its sample clock fell behind the computer's). */
+export type Lost = Record<LossKind, number>;
+
 /** A talkgroup and its alpha tag from the system's talkgroup file ("" when not in it). */
 export interface TalkgroupName {
   talkgroup: number;
@@ -1070,15 +1078,13 @@ export interface SourceStatus {
   rateMeasured: number;
   /** The gain its radio is set to, when that isn't the gain asked for (the radio's nearest step, or within its range here). */
   gainSet?: string | null;
-  /** Samples lost this run: reported by its driver, dropped for want of room in the queue to its decoder (`droppedQueue`), or reported by nobody and found against the clock (`droppedUnreported`). */
+  /** Samples lost this run, in all (`lost`: by where). */
   dropped: number;
-  /** Of `dropped`, the samples the queue to its decoder had no room for: its decoding fell behind. */
-  droppedQueue?: number;
-  /** Of `dropped`, the samples nobody reported, found as its sample clock fell behind the computer's. Often the USB bus or the computer too busy to collect them; a driver that undercounts its losses looks the same. */
-  droppedUnreported?: number;
+  /** Its samples lost this run, by where (`lossKinds`, in rules.ts, says what each is and most likely points at). */
+  lost?: Lost;
   /** The share of the time its decoding thread was busy over the last few seconds, % (time in decoding work, waits for a CPU included: not CPU use): near 100, decoding can't keep up. Null until measured, and for a source not fed from a thread of its own. */
   decodingPct?: number | null;
-  /** Its queue to the decoder at its fullest over the last few seconds, % of the blocks it holds: at 100, blocks are dropped (`droppedQueue`). Null until measured. */
+  /** Its queue to the decoder at its fullest over the last few seconds, % of the blocks it holds: at 100, blocks are dropped (`lost.queue`). Null until measured. */
   queuePct?: number | null;
   /** The longest a block took from its driver to its decoder over the last few seconds, ms: its time in the queue, and any time spent making it ready. Null until measured. */
   waitedMs?: number | null;
@@ -2963,6 +2969,8 @@ export type ToRecorder =
   | { type: "tuneStop" }
   /** While recording: close radio `source` (its `id`, as `status.sources[].id`) so it can be swapped or looked at, the others recording on. Not saved: Stop or the next Start takes it back. Radios only: not a capture file or a stream. */
   | { type: "releaseRadio"; source: number }
+  /** System `system` (its short name, trunked or conventional) switched on or off, as Setup's Record switch: saved, and while recording it acts at once, the others recording on. Off: its calls end and are saved and its channels close; its radios stay open (`releaseRadio` lets one go). On: it starts again when it's part of the recording (else at the next Start: the restart banner says so). */
+  | { type: "setSystemEnabled"; system: string; enabled: boolean }
   /** Open released radio `source` again, at the centre and gain it had. */
   | { type: "resumeRadio"; source: number }
   /** Who is licensed on these frequencies within `radiusM` of (lat, lon): sent to trunkrecorder.pro; answered with licenseResult. */

@@ -196,6 +196,7 @@ new TrunkClient({ server?, secure?, historyLimit?, token? })
  Methods:
   rec.start() / rec.stop()           start / stop recording
   rec.releaseRadio(i) / rec.resumeRadio(i)  close radio i while recording (swap it), open it again
+  rec.setSystemEnabled(name, enabled)  a system's switch (enabled): acts at once while recording
   rec.listen()                       live audio of every call
   rec.listen({ talkgroup })          one talkgroup's
   rec.listen({ system, talkgroup })  one system's (its short name) talkgroup's

@@ -12,7 +12,7 @@
 // each time.
 
 import init, * as wasm from "./web/pkg/trunk_web.js";
-import type { CallFates, Channel, Config, FoundRadio, HzRange, Origin, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
+import type { CallFates, Channel, Config, FoundRadio, HzRange, LossKind, Origin, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
 
 let ready = false;
 
@@ -415,6 +415,19 @@ export interface ModeFacts {
 }
 
 /** Every conventional mode, in the order Setup lists them (modes.ts adds how each is shown). */
+/** Where a source's samples can be lost (its status's `lost`): what each is called and most likely points at, as the log says it (lossKinds). */
+export interface LossKindInfo {
+  kind: LossKind;
+  label: string;
+  cause: string;
+}
+
+let kinds: LossKindInfo[] | null = null;
+/** The kinds of loss, in the order the recorder lists them. */
+export function lossKinds(): LossKindInfo[] {
+  return (kinds ??= JSON.parse(rules().lossKinds()) as LossKindInfo[]);
+}
+
 export function convModes(): ModeFacts[] {
   return JSON.parse(rules().convModes()) as ModeFacts[];
 }

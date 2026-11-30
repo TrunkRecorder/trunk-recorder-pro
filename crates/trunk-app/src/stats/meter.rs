@@ -37,7 +37,8 @@ pub struct SampleMeter {
     clipped: u64,
     /// Running totals.
     pub samples: u64,
-    pub dropped: u64,
+    /// Samples lost, by where.
+    pub lost: crate::protocol::Lost,
     pub errors: u64,
     /// Fed 8-bit samples ([`Self::u8`]).
     eight_bit: bool,
@@ -89,11 +90,14 @@ impl SampleMeter {
     /// Report under the source's scope and start the next window: `peak`
     /// (dBFS), `clipPct` (% of samples at the rails), `quiet` (1 while it is,
     /// [`Self::quiet`]), and the totals `samples` (→ the measured rate),
-    /// `dropped`, `errors`. `voiced`: it carried a call within
+    /// `dropped` (and by where, `dropped/driver`, `dropped/queue`, `dropped/unreported`), `errors`. `voiced`: it carried a call within
     /// [`VOICE_VOUCHES_S`], so it isn't quiet.
     pub fn report(&mut self, sink: &mut dyn Sink, voiced: bool) {
         sink.counter("samples", self.samples);
-        sink.counter("dropped", self.dropped);
+        sink.counter("dropped", self.lost.total());
+        for k in crate::protocol::LossKind::ALL {
+            sink.counter(&format!("dropped/{}", k.key()), self.lost.get(k));
+        }
         sink.counter("errors", self.errors);
         if self.looked > 0 {
             let peak = 20.0 * (self.peak.max(1e-6) as f64).log10();
