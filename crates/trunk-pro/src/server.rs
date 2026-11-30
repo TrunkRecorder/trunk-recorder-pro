@@ -1869,7 +1869,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 }
             });
             if let Err(e) = saved {
-                return Some(ToClient::error(e));
+                return Some(ToClient::save_error(e));
             }
             failed(r)
         }
@@ -1878,7 +1878,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let Some(run) = ctx.run.lock().unwrap().clone() else { return Some(ToClient::error("Not recording: nothing waits for a restart.")) };
             let ctx2 = ctx.clone();
             let saved = tokio::task::spawn_blocking(move || edit_config(&ctx2, |c| *c = c.undo_restart(&run))).await.unwrap_or_else(|e| Err(e.to_string()));
-            saved.err().map(ToClient::error)
+            saved.err().map(ToClient::save_error)
         }
         Command::Start => {
             let ctx2 = ctx.clone();
@@ -2022,7 +2022,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 })
                 .await;
                 if let Ok(Some(e)) = r {
-                    publish(&ctx2.hub, ToClient::error(e));
+                    publish(&ctx2.hub, ToClient::save_error(e));
                 }
                 crate::interfaces::serve::reconcile(ctx2).await;
             });

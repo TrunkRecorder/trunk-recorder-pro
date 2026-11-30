@@ -1107,7 +1107,7 @@ fn serve(a: &Args) {
     {
         // (A change people made that couldn't be saved is told to them.)
         let hub = hub.clone();
-        db.on_failure(move |why| runtime::publish(&hub, trunk_app::protocol::ToClient::error(why)));
+        db.on_failure(move |why| runtime::publish(&hub, trunk_app::protocol::ToClient::save_error(why)));
     }
     // TEMPORARY (trunk_app::migrate::files_into_store): talkgroup files and
     // unit names an older version kept beside or in the config, into the

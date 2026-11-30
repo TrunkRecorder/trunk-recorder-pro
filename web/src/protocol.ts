@@ -2723,7 +2723,8 @@ export type FromRecorder =
   | ({ type: "dir" } & DirListing)
   /** A Trunk Recorder config.json and the talkgroup / channel files it names, by the name it gives (answers readTrConfig). */
   | { type: "trConfig"; path: string; text?: string; files?: Record<string, string>; error: string | null }
-  | { type: "error"; message: string }
+  /** `save`: something this browser changed couldn't be saved (the config, a talkgroup edit). */
+  | { type: "error"; message: string; save?: boolean }
   | { type: "notice"; message: string }
   | ({ type: "plugins" } & PluginsList)
   | { type: "pluginRuntime"; id: string; runtime: PluginRuntime }

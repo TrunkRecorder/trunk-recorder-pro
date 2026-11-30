@@ -256,7 +256,8 @@ pub enum ToClient {
     Devices { devices: Value },
     Dir(Body),
     TrConfig(Body),
-    Error { message: String },
+    /// `save`: something the browser changed couldn't be saved (the config, a talkgroup edit): its save failed.
+    Error { message: String, #[serde(default, skip_serializing_if = "std::ops::Not::not")] save: bool },
     Notice { message: String },
     Plugins(Body),
     PluginRuntime { id: String, runtime: Value },
@@ -597,7 +598,12 @@ impl ToClient {
     }
 
     pub fn error(message: impl Into<String>) -> Self {
-        ToClient::Error { message: message.into() }
+        ToClient::Error { message: message.into(), save: false }
+    }
+
+    /// [`Self::error`] of a save that failed.
+    pub fn save_error(message: impl Into<String>) -> Self {
+        ToClient::Error { message: message.into(), save: true }
     }
 
     pub fn notice(message: impl Into<String>) -> Self {
@@ -935,6 +941,13 @@ mod tests {
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":30,"problem":true,"what":{"kind":"control","site":2}}"#), (CaptureWhat::Control { site: 2 }, true));
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":0,"what":{"kind":"call","system":"dcfd","talkgroup":101}}"#).0, CaptureWhat::Call { system: "dcfd".into(), talkgroup: Some(101) });
         assert_eq!(Command::parse(r#"{"type":"iqCaptureCancel","id":1,"key":3}"#).unwrap().needs(), ApiAccess::Control);
+    }
+
+    /// An error says whether it's of a save that failed (and says nothing when it isn't).
+    #[test]
+    fn an_error_says_whether_a_save_failed() {
+        assert_eq!(ToClient::error("x").to_value(), serde_json::json!({ "type": "error", "message": "x" }));
+        assert_eq!(ToClient::save_error("x").to_value(), serde_json::json!({ "type": "error", "message": "x", "save": true }));
     }
 
     /// Who hears each message, decided for every one: control access alone

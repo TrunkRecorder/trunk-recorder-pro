@@ -154,15 +154,15 @@ its own. Seven themes, in order of what they cost today:
   and `end_reason` are typed in `web/src/protocol.ts` and used nowhere:
   "lost calls say why" has no dashboard side. Confirm it isn't meant for
   Trunk Monitor alone.
-- [ ] **V** A failed save is detected by a regex on the message text
-  (`web/src/controller.ts:559`).
-- [ ] **R** `licenseWaiting`/`callSignWaiting` time out without deleting
+- [x] **V** A failed save is detected by a regex on the message text
+  (`web/src/controller.ts:559`). **Done: ToClient::Error.save (save_error) set by the store's failure report and edit_config's direct callers; regex removed.**
+- [x] **R** `licenseWaiting`/`callSignWaiting` time out without deleting
   their entries (`controller.ts:1827,1840`).
 
 ## 2. Structure
 
 ### A call's fate: one type, one exit
-
+ **Done: giveUpOn() deletes the entry on timeout (no test: needs fake timers).**
 - [ ] **V** Five enums: `Reason` with two spellings (`as_str` snake, `key`
   camel; `trunk/calls.rs:155-193`), `NotSaved` (`:198-231`), `CallEnd`
   (`:310-339`), `DropStage` + `why: &'static str`

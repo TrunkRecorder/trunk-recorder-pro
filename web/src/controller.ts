@@ -560,7 +560,7 @@ function take(m: FromRecorder): void {
       break;
     }
     case "error":
-      set({ error: m.message, ...(/^Couldn't (save|delete) /.test(m.message) ? { saveStatus: "failed" as const, saveError: m.message } : {}) });
+      set({ error: m.message, ...(m.save ? { saveStatus: "failed" as const, saveError: m.message } : {}) });
       break;
     case "notice":
       set({ notice: m.message });
@@ -1832,6 +1832,15 @@ export interface LicenseLookup {
 /** A frequency to look up, and how wide its signal is. */
 export type LicenseSignal = { freqHz: number; widthHz?: number };
 
+/** Answer asker `id` with `none` when nothing came in 30 s (the recorder went away), and forget it. */
+function giveUpOn<T>(waiting: Map<number, (r: T) => void>, id: number, none: T): void {
+  setTimeout(() => {
+    const answer = waiting.get(id);
+    waiting.delete(id);
+    answer?.(none);
+  }, 30_000);
+}
+
 let licenseIds = 0;
 const licenseWaiting = new Map<number, (r: { results: LicenseResultRow[]; error: string | null }) => void>();
 
@@ -1841,7 +1850,7 @@ export function lookupLicenses(lat: number, lon: number, radiusM: number, signal
   return new Promise((resolve) => {
     licenseWaiting.set(id, resolve);
     // No answer (the recorder went away): say so rather than wait for ever.
-    setTimeout(() => licenseWaiting.get(id)?.({ results: [], error: "No answer from the license lookup." }), 30_000);
+    giveUpOn(licenseWaiting, id, { results: [], error: "No answer from the license lookup." });
     transport.send({ type: "licenseQuery", id, lat, lon, radiusM, signals });
   });
 }
@@ -1866,7 +1875,7 @@ export function lookupCallSigns(callSigns: string[]): Promise<{ results: CallSig
   const id = ++licenseIds;
   return new Promise((resolve) => {
     callSignWaiting.set(id, resolve);
-    setTimeout(() => callSignWaiting.get(id)?.({ results: [], error: "No answer from the license lookup." }), 30_000);
+    giveUpOn(callSignWaiting, id, { results: [], error: "No answer from the license lookup." });
     transport.send({ type: "callSignQuery", id, callSigns });
   });
 }

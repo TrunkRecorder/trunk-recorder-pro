@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Setup's "Couldn't save" no longer goes by the wording of an error.** The browser took any error that began
+  "Couldn't save" or "Couldn't delete" for a failed save, so a plugin folder that couldn't be deleted looked like
+  an unsaved config. An error now says itself whether it is of a save (`save` on `error`). A license or call
+  sign lookup that timed out also forgets its waiting entry.
 - **The log says why a call wasn't saved.** Every "Call not saved" line said "no audio, or shorter than the
   minimum", encrypted and hiss-only calls included. It now gives the call's own reason: no audio, shorter than the
   minimum, encrypted, its files couldn't be written, nothing decoded from it (data only), or hiss or a whistle.

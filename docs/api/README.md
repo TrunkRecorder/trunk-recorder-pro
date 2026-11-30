@@ -921,7 +921,7 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `dataSummary` | Answers `dataSummary` | `id`, `systems[]`: what the store keeps of each system it has (the config's, and those removed from it whose data stayed): `id`, `shortName`, `inConfig`, and counts of `calls`, `talkgroups`, `unitNames`, `talkerAliases`, `radios`, `heardTalkgroups`, `historySeries`; `error` when it couldn't say |
 | `dataDeleted` | Answers `deleteData` | `id`, `deleted`: how much went (the same counts); `error`: not all of it did |
 | `dataCompacted` | Answers `compactData` | `id`, `beforeBytes`, `afterBytes`: the store's size (SQLite: its files; PostgreSQL: its tables and indexes); `error`: it couldn't |
-| `error` | A command failed | `message`, for the user |
+| `error` | A command failed | `message`, for the user; `save: true` when it is of a change that couldn't be saved (the config, a talkgroup edit) |
 | `notice` | A command worked and has something to say | `message` |
 | `quit` | The recorder is exiting (it may be restarted) | — |
 
