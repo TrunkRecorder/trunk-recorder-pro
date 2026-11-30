@@ -151,7 +151,8 @@ Stages in order. Thread in brackets.
 
    What every radio shares lives in `sdr.rs` and `radio/mod.rs`. A radio sends through a `Sink`,
    which never blocks a live radio: if the queue to the decoding thread is full, the block is
-   dropped and counted, and the next block carries the count as `dropped`. A capture file's sink
+   dropped and counted, and the next block carries the count as `dropped`, with the queue's own
+   share of it as `shed` (the rest is the driver's). A capture file's sink
    (`live: false`) waits instead. A radio's gain is one `Gain` (`sdr.rs`): `Agc`, `Db`, `Stages`
    (sdr-core's `gain::Stage` names, each in the radio's own count) or a `Preset` step of the
    radio's own table; there is no per-radio gain type. `radio::open(key,
@@ -177,6 +178,18 @@ Stages in order. Thread in brackets.
 3. **`Feeder::push` / `push_iq`** [`dsp-N`]. Records drops (`Feeder::gap` feeds them to
    `Engine::push_gap` as faint noise), feeds the wall-clock fit (`ClockFit`) and the sample meter,
    then calls `Engine::push_u8` / `push_iq`. `Feeder::idle` fills in a source quiet for over 1 s.
+   Each block carries how many blocks its queue held as it went in (`queued`, counted by the
+   `Sink` and counted out by its `Slot` once taken). Before each block, `feed_source` tells the
+   feeder that and how long since the driver handed the block over (`Feeder::took`), the queue's
+   share of its drops (`Feeder::shed`, counted with them by `push` under one lock). `push`, and
+   the `Inbox` making real samples IQ, mark their work begun and ended in the thread's `Busy`
+   (`Feeder::busy`), which can be read at any instant with the work under way included. That gives
+   the share of the time each source's decoding thread is busy, between two reads (not per sample
+   received: filling in for lost samples is work too; and time in decoding work, waits for a CPU
+   included, not CPU use). The status reports it,
+   the queue's fill and the longest wait, with the drops by kind (`droppedQueue`,
+   `droppedUnreported`; the rest are the driver's), and the log sums up a minute that lost samples,
+   or came close to it, by kind and how decoding kept up.
 4. **Channelizer** [`dsp-N`, under the source's lock]. One per source (in its `SourceRx`).
    Collects 12,288 new samples (one block), runs one 16,384-point FFT and stores the spectrum for
    pre-roll.
@@ -980,7 +993,7 @@ begun nearest it. Every copy saved gets the same `transmission_id`, from the fir
 
 | Queue | Capacity | Producer → consumer | When full |
 |---|---|---|---|
-| Source → decoding | 256 messages per source | `source-N` → `dsp-N` | a live radio's block is dropped and counted (`dropped`, gap-filled); a capture file's sender waits |
+| Source → decoding | 256 messages per source | `source-N` → `dsp-N` | a live radio's block is dropped and counted (`dropped`, gap-filled; told apart from the driver's as `shed`); a capture file's sender waits |
 | rtlsdr-nusb USB transfers | 128 × 16 KiB (`bufLen` / `buffers`) | USB → source thread | device FIFO overflows; the chip's own count is read at each retune, the rest caught by `ClockFit` as unreported loss |
 | UHD receive frames | 1024 frames | USRP → UHD | overflow `O`; counted from the timestamp gap |
 | Engine commands (`EngineCmd`) | unbounded | decoding threads, server → engine | — |

@@ -664,6 +664,43 @@ test("RF: a HackRF's stages, and the sample clock's error once measured", () => 
   assert.match(text(renderToString(<RfPage />)), /LNA 24 · VGA 30 · amp/);
 });
 
+test("RF: where a radio's samples were lost, and how its decoding keeps up", () => {
+  const c = defaultConfig();
+  c.sources = [{ type: "rtlsdr", serial: "1", gainDb: 30, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }];
+  running(c, []);
+  const status = (more: Partial<SourceStatus>) =>
+    transport.onMessage({
+      type: "status",
+      status: { systems: [], recording: 0 } as unknown as EngineStatus,
+      sources: [{ index: 0, label: "RTL-SDR SN 1", centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[0], ...more }],
+      load: 0,
+      calls: [],
+    });
+  setView("rf");
+  // Not measured yet: no figures, no split.
+  status({});
+  let page = text(renderToString(<RfPage />));
+  assert.doesNotMatch(page, /Decoding \d|Queue \d|Waited \d|Unreported \d|Queue full \d|Driver \d/);
+  // The field report: nobody reported them, while decoding and its queue had room.
+  status({ dropped: 30_000_000, droppedQueue: 0, droppedUnreported: 30_000_000, decodingPct: 41.2, queuePct: 1.2, waitedMs: 9 });
+  page = text(renderToString(<RfPage />));
+  assert.match(page, /Since start 30\.0M Unreported 30\.0M/);
+  assert.doesNotMatch(page, /Queue full \d|Driver \d/);
+  assert.match(page, /Decoding 41 % busy Queue 1 % full Waited 9 ms/);
+  // Decoding fell behind: its queue overflowed (and the driver lost some too).
+  status({ dropped: 90, droppedQueue: 60, droppedUnreported: 0, decodingPct: 97, queuePct: 100, waitedMs: 2600 });
+  const html = renderToString(<RfPage />);
+  assert.match(text(html), /Since start 90 Driver 30 Queue full 60/);
+  assert.match(text(html), /Decoding 97 % busy Queue 100 % full Waited 2600 ms/);
+  assert.match(html, /<dt>Decoding<\/dt><dd><span class="fig fig-bad">/, "busy nearly all the time: bad");
+  assert.match(html, /<dt>Queue<\/dt><dd><span class="fig fig-bad">/, "full: bad");
+  // Half full, and busy 80 % of the time: warnings.
+  status({ dropped: 90, droppedQueue: 60, droppedUnreported: 0, decodingPct: 80, queuePct: 50, waitedMs: 1300 });
+  const warn = renderToString(<RfPage />);
+  assert.match(warn, /<dt>Queue<\/dt><dd><span class="fig fig-warn">/);
+  assert.match(warn, /<dt>Decoding<\/dt><dd><span class="fig fig-warn">/);
+});
+
 test("RF: a radio is released and resumed while recording; its card says what's on it, its site is idle", () => {
   const c = defaultConfig();
   const rtl = (serial: string, centerHz: number): Source => ({ type: "rtlsdr", serial, gainDb: 30, agc: false, biasTee: false, centerHz, rateHz: 2_400_000, ppm: 0 });

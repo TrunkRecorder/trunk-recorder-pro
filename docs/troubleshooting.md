@@ -269,16 +269,54 @@ the RF page shows **Dropped** above zero, and the event feed says
 `<source>: dropping samples`. `trunk-pro capture` prints how many it dropped too.
 
 The radio delivers samples at a fixed rate and the driver has only a small buffer: if the app
-doesn't collect them in time, they're lost. Causes, most likely first:
+doesn't collect them in time, they're lost.
 
-- **CPU.** Check the Platform page and **Decoding load** on the Overview. A lower sample rate,
-  fewer sources, or a faster computer helps.
-- **USB.** Several dongles on one hub or one bus, a long or poor cable, or a Raspberry Pi with a weak
-  power supply. Spread dongles across ports. An RTL-SDR reports the samples its chip dropped at each
-  retune or gain change; losses the driver doesn't report show up as samples falling behind the
-  clock and are logged as "lost without its driver saying so".
-- **A busy computer.** If the queue to the decoder is full, the block is dropped there and counted
-  (the gap is filled), rather than letting the radio's own buffer overflow unseen. Receive threads run
+**Where they were counted** points at which cause to look at first. The recorder counts each kind
+apart:
+
+| Kind | What it means | Look at first |
+|---|---|---|
+| **Queue full** | The source's decoder fell behind, its queue (256 blocks, a few seconds of samples) filled, and blocks were dropped there. | CPU: decoding for this radio |
+| **Driver** | The radio's driver reported them lost: its buffers overflowed because the thread reading the radio ran late, or USB transfers failed. | A busy computer, then USB |
+| **Unreported** | Nobody reported them: they show up as the radio's sample clock falling behind the computer's. | USB, then a busy computer |
+
+**Unreported** is only what the clock shows, not where the samples went. It most often means the
+USB bus, or the computer too busy to collect them in time, but a driver that undercounts its own
+losses looks the same, and kinds can come together. So read it beside the other kinds and the
+figures below.
+
+The RF page shows the kinds under **Dropped** for each radio. Beside them are three figures for how
+its decoding keeps up:
+
+- **Decoding**: the share of the time its decoding thread was busy (in decoding work, including any wait for
+  a CPU, so not the same as CPU use). Near 100 %, it can't keep up.
+- **Queue**: its queue to the decoder at its fullest. Full, and blocks are dropped.
+- **Waited**: the longest a block took from the driver to the decoder.
+
+A minute that lost samples is summed up in the log, by kind, with the same figures and what the
+biggest share most likely points at:
+
+```text
+Source 1: 3000 ms of samples lost in the last minute (3000 ms not reported, found against the clock); decoding kept its thread busy 41 % of the time, its queue was up to 1 % full, blocks waited up to 9 ms — nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; a driver that undercounts its losses looks the same
+```
+
+Here decoding had plenty of time and its queue stayed nearly empty, so decoding is an unlikely cause.
+A minute with decoding busy 80 % of the time or more, or its queue half full or more, is logged too,
+as nothing lost but close to it. Each shortfall nobody reported is also logged as it's found, as
+`… samples (… ms) missing that nobody reported as lost (its sample clock fell behind the computer's)`.
+
+Causes, most likely first:
+
+- **CPU.** **Queue full**, with **Decoding** near 100 % or **Queue** near full. Check the
+  Platform page and **Decoding load** on the Overview too. A lower sample rate, fewer channels on
+  that radio, fewer sources, or a faster computer helps.
+- **USB.** **Unreported** (or **Driver**) while decoding keeps up. Several dongles on one hub or one
+  bus, a long or poor cable, or a Raspberry Pi with a weak power supply. Spread dongles across
+  ports. An RTL-SDR reports the samples its chip dropped at each retune or gain change.
+- **A busy computer.** **Driver** or **Unreported** while this radio's decoding keeps up: something
+  kept the thread reading the radio from running in time (other sources' decoding, other programs,
+  power saving). If the queue to the decoder is full, the block is dropped there and counted as
+  **Queue full** (the gap is filled), rather than letting the radio's own buffer overflow unseen. Receive threads run
   at real-time priority on macOS and Linux. On Linux that needs `CAP_SYS_NICE`; if it is refused, the log
   says once "can't run at real-time priority". Allow it with
   `sudo setcap cap_sys_nice+ep $(which trunk-pro)` (again after each update). A user systemd unit

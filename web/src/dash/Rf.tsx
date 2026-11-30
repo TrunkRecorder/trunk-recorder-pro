@@ -116,8 +116,19 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
           value={compact(drops)}
           unit="samples/s"
           level={drops > 0 ? "bad" : undefined}
-          sub={<Figs inline items={[{ k: sinceLabel(s), v: compact(n.dropped), level: n.dropped > 0 ? "warn" : undefined }]} />}
-          hint="Lost by the driver (USB or CPU); calls lose audio"
+          sub={
+            <Figs
+              inline
+              items={[
+                { k: sinceLabel(s), v: compact(n.dropped), level: n.dropped > 0 ? "warn" : undefined },
+                // Where they went, once any did.
+                n.driver > 0 && { k: "Driver", v: compact(n.driver), title: "Reported by its driver: its buffers overflowed (the thread reading the radio ran late) or USB transfers failed" },
+                n.queue > 0 && { k: "Queue full", v: compact(n.queue), title: "Dropped for want of room in the queue to its decoder: decoding fell behind" },
+                n.unreported > 0 && { k: "Unreported", v: compact(n.unreported), title: "Nobody reported them; found as its sample clock fell behind the computer's. Often the USB bus or the computer too busy to collect them; a driver that undercounts its losses looks the same" },
+              ]}
+            />
+          }
+          hint="Samples lost; calls lose audio. Under it, where they were counted: reported by the driver, dropped because the decoder fell behind (Queue full), or reported by nobody and found against the clock (Unreported: often USB or a busy computer)."
         />
       </div>
       {src.released && (
@@ -151,6 +162,10 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
               audio
                 ? { k: "Rate", v: num(src.rateMeasured / 1e3, 2), u: `of ${num(src.rateHz / 1e3, 0)} kS/s`, level: src.rateMeasured > 0 && Math.abs(src.rateMeasured / src.rateHz - 1) > 0.05 ? "warn" : undefined }
                 : { k: "Rate", v: num(src.rateMeasured / 1e6, 3), u: `of ${num(src.rateHz / 1e6, 3)} MS/s`, level: src.rateMeasured > 0 && Math.abs(src.rateMeasured / src.rateHz - 1) > 0.05 ? "warn" : undefined },
+              // How its decoding keeps up: busy nearly all the time, it can't; with its queue full, blocks are dropped.
+              src.decodingPct != null && { k: "Decoding", v: num(src.decodingPct, 0), u: "% busy", level: src.decodingPct >= 95 ? "bad" : src.decodingPct >= 80 ? "warn" : undefined, title: "The share of the time its decoding thread was busy, last few seconds" },
+              src.queuePct != null && { k: "Queue", v: num(src.queuePct, 0), u: "% full", level: src.queuePct >= 100 ? "bad" : src.queuePct >= 50 ? "warn" : undefined, title: "Its queue to the decoder at its fullest, last few seconds: full, and blocks are dropped" },
+              src.waitedMs != null && { k: "Waited", v: num(src.waitedMs, 0), u: "ms", title: "The longest a block took from its driver to its decoder, last few seconds" },
               n.errors > 0 && { k: "Errors", v: n.errors, level: "bad", title: src.lastError ?? undefined },
             ]}
           />
