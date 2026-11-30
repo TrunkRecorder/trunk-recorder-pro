@@ -17,7 +17,7 @@
 //! off), it's dropped, and said. While nothing is recording, finished calls
 //! wait for the next recording, and live events are dropped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -188,15 +188,15 @@ impl Hold {
             return;
         }
         // The archive forgot them with the run before: what's to be done with each call's files, once its plugins have it.
-        let mut by_call: BTreeMap<&str, (usize, Option<&Ticket>)> = BTreeMap::new();
+        let mut by_call: BTreeMap<&str, (BTreeSet<String>, Option<&Ticket>)> = BTreeMap::new();
         for i in items.iter().filter(|i| i.kind == Kind::Call) {
             let e = by_call.entry(i.call.as_deref().unwrap()).or_default();
-            e.0 += 1;
+            e.0.insert(i.plugin.clone());
             e.1 = e.1.or(i.ticket.as_ref());
         }
-        for (rel, (n, t)) in by_call {
+        for (rel, (held, t)) in by_call {
             if let Some(t) = t {
-                self.archive.restore(rel, n, t.clone());
+                self.archive.restore(rel, held, t.clone());
             }
         }
         log::info!("Plugin hold: {} call(s) still held for plugins", items.len());
@@ -266,7 +266,7 @@ impl Hold {
         if let Some(f) = filed {
             if f.kind == Kind::Call {
                 item.ticket = self.archive.ticket(f.rel);
-                self.archive.hold(f.rel);
+                self.archive.hold(f.rel, label);
             }
             item.file = self.save(&item);
         }
@@ -498,7 +498,7 @@ mod tests {
         let out = Arc::new(Plugins { got: Mutex::default(), full: Mutex::new(false) });
         hold.attach(Some(out.clone()));
         let rules = super::super::FileRules { archive_wav: true, archive_m4a: true, call_log: true, archive_files_on_failure: false };
-        archive.expect("dcfd/a", 1, rules, &std::env::temp_dir().join("trunk-pro-hold-timed"), None, Some(false), Some(crate::clock::unix_ms()));
+        archive.expect("dcfd/a", &["openmhz".to_string()].into(), rules, &std::env::temp_dir().join("trunk-pro-hold-timed"), None, Some(false), Some(crate::clock::unix_ms()));
         hold.push("openmhz", &about(1), &"call\n".into(), Some(Filed::call("dcfd/a")));
         assert!(wait_for(|| out.got.lock().unwrap().len() == 1));
         std::thread::sleep(Duration::from_millis(200));
@@ -529,7 +529,7 @@ mod tests {
         let archive: Arc<Archive> = Arc::default();
         let hold = Hold::new(archive.clone());
         let rules = super::super::FileRules { archive_wav: false, archive_m4a: false, call_log: false, archive_files_on_failure: false };
-        archive.expect("dcfd/a", 1, rules, &std::env::temp_dir().join("trunk-pro-hold-product"), None, Some(false), None);
+        archive.expect("dcfd/a", &["taker".to_string()].into(), rules, &std::env::temp_dir().join("trunk-pro-hold-product"), None, Some(false), None);
         let out = Arc::new(Plugins { got: Mutex::default(), full: Mutex::new(false) });
         hold.attach(Some(out.clone()));
         hold.push("gone", &about(1), &"product\n".into(), Some(Filed::product("dcfd/a")));
@@ -551,7 +551,7 @@ mod tests {
         let base = dir.join("rec/dcfd/a");
         std::fs::create_dir_all(base.parent().unwrap()).unwrap();
         std::fs::write(base.with_extension("wav"), b"x").unwrap();
-        archive.expect("dcfd/a", 1, rules, &base, None, Some(true), None);
+        archive.expect("dcfd/a", &["openmhz".to_string()].into(), rules, &base, None, Some(true), None);
         let hold = Hold::new(archive);
         hold.open(&dir.join("hold"));
         hold.set_delays(delays(json!({ "pluginDelays": [{ "delayS": 3600 }] })));

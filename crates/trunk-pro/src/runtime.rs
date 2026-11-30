@@ -1389,7 +1389,7 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
         (r.archive_wav, r.archive_m4a, host) = (false, false, None);
     }
     let to_plugins = host.as_ref().map_or(Default::default(), |h| h.plugin_audio(&f.record));
-    let p = plugins::plan(r, to_plugins, encoder.is_some());
+    let p = plugins::plan(r, &to_plugins, encoder.is_some());
     let (keep_wav, keep_m4a, keep_json, keep_audio) = (p.keep_wav, p.keep_m4a, p.keep_json, p.keep_audio);
     let base = dir.join(&f.rel);
     // Stamped while the clock was off: said with it, for whoever matches it with others' calls.
@@ -1485,9 +1485,12 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     ctx.products.concluded(ctx, f.system_id.unwrap_or(SystemId(f.record.system_id)), &f.rel, &f.record, keep_json);
     ctx.iq.fact(crate::iq_rules::Fact { on: "call.end", facts: crate::iq_rules::call_facts(&f.record) });
     let _ = told.send(EngineCmd::Saved { call: Box::new(f.call.clone()), bytes });
-    ctx.plugins.archive.expect(&f.rel, to_plugins.takers, r, &base, spooled.as_deref(), Some(wav_written), Some(f.record.stop_time_ms.max(0) as u64));
+    ctx.plugins.archive.expect(&f.rel, &to_plugins.takers, r, &base, spooled.as_deref(), Some(wav_written), Some(f.record.stop_time_ms.max(0) as u64));
     if let Some(h) = host {
-        h.concluded(f.call.system, &f.rel, f.record, trunk_recorder_plugin::CallFiles { json: json_at, wav: wav_at, m4a });
+        // (A plugin that can't be given it after all, its scope having changed since, has skipped it.)
+        for label in h.concluded(f.call.system, &f.rel, f.record, trunk_recorder_plugin::CallFiles { json: json_at, wav: wav_at, m4a }, &to_plugins.takers) {
+            ctx.plugins.archive.result(&f.rel, &label, trunk_recorder_plugin::Outcome::Skipped, None);
+        }
     }
 }
 

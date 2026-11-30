@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **The archive knows who owes a report on a call.** It counted results down from the number of plugins a call
+  went to, decided at plan time and again at dispatch; a plugin renewed or turned off for the system between, or a
+  report from another plugin, could settle a call's files early or never. The call's takers are now decided once
+  (their labels), the call is given to those alone, and a result from a plugin that doesn't owe one changes nothing;
+  a taker the host can't give the call to after all reports it skipped at once.
 - **A plugin is off for a system's calls by the system alone; the gate reads one `About` off every message.** The
   host built what a message is about by hand in ten places and tested "off for this system or site" in four. It is
   now `About::of(message)` and `Scope::off(system, site)`, read by ids. A concluded call used to be left out for a

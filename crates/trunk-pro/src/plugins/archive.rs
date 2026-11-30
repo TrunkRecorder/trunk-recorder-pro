@@ -10,9 +10,11 @@
 //! | Keep call JSON (`callLog`) | kept | deleted |
 //! | Keep when a plugin fails (`archiveFilesOnFailure`) | any plugin's failure keeps every file written | failures change nothing |
 //!
-//! Every plugin that takes finished calls reports on each one: Ok,
-//! Skipped and Declined all mean it's done, Failed that it gave up. A plugin that
-//! doesn't report within [`GIVE_UP`] has failed. With no plugin taking
+//! Every plugin that takes a finished call reports on it: Ok,
+//! Skipped and Declined all mean it's done, Failed that it gave up. The archive knows who owes
+//! a report (the labels of the plugins the call goes to, decided once, when its files are
+//! planned) and a report from any other changes nothing. A plugin that doesn't report within
+//! [`GIVE_UP`] has failed; one the host can't give the call to after all reports it skipped. With no plugin taking
 //! calls there's nothing to wait for: the two Keep settings alone decide
 //! ([`plan`] writes nothing that won't be kept). One kind of audio kept and
 //! not there (no .m4a could be made), the other is kept in its place: a
@@ -30,7 +32,7 @@
 //! where a call's delivery is timed ([`super::timing`]): from the call's end,
 //! less what the hold kept it, to each plugin's Ok.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -104,10 +106,10 @@ pub struct Plan {
 }
 
 /// What the plugins take of a finished call ([`super::PluginHost::plugin_audio`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PluginAudio {
-    /// The plugins it goes to.
-    pub takers: usize,
+    /// The plugins it goes to, by label: each will report on it, and it's given to these alone.
+    pub takers: BTreeSet<String>,
     /// One takes the WAV file.
     pub wav: bool,
     /// One wants an .m4a.
@@ -118,8 +120,8 @@ pub struct PluginAudio {
 /// written: by its system's `rules`, what its `plugins` take, and whether
 /// there's an `encoder` (for an .m4a). The finish thread writes them, and
 /// the plugins are handed them as they are.
-pub fn plan(rules: FileRules, plugins: PluginAudio, encoder: bool) -> Plan {
-    let to_plugins = plugins.takers > 0;
+pub fn plan(rules: FileRules, plugins: &PluginAudio, encoder: bool) -> Plan {
+    let to_plugins = !plugins.takers.is_empty();
     let (keep_wav, keep_m4a, keep_json) = (rules.archive_wav, rules.archive_m4a, rules.call_log);
     let keep_audio = keep_wav || keep_m4a;
     Plan {
@@ -146,10 +148,10 @@ impl FileRules {
 }
 
 struct Pending {
-    /// Plugins still to report.
-    left: usize,
+    /// The plugins (their labels) still to report.
+    owed: BTreeSet<String>,
     /// Of those, the ones it's held back from (not given up on meanwhile).
-    held: usize,
+    held: BTreeSet<String>,
     failed: bool,
     rules: FileRules,
     /// The files, without the extension.
@@ -218,16 +220,16 @@ impl Archive {
     }
 
     /// Call `rel` (at `base`, and `spooled`; `wav`: whether a WAV was
-    /// written; `ended_ms`: when it ended, Unix ms) goes to `plugins`
-    /// plugins, each of which will report on it. With none, it's settled now.
+    /// written; `ended_ms`: when it ended, Unix ms) goes to the plugins `owed`
+    /// (by label), each of which will report on it. With none, it's settled now.
     #[allow(clippy::too_many_arguments)]
-    pub fn expect(&self, rel: &str, plugins: usize, rules: FileRules, base: &Path, spooled: Option<&Path>, wav: Option<bool>, ended_ms: Option<u64>) {
-        let x = Pending { left: plugins, held: 0, failed: false, rules, base: base.to_path_buf(), spooled: spooled.map(Path::to_path_buf), wav, since: Instant::now(), ended_ms, held_ms: Vec::new() };
+    pub fn expect(&self, rel: &str, owed: &BTreeSet<String>, rules: FileRules, base: &Path, spooled: Option<&Path>, wav: Option<bool>, ended_ms: Option<u64>) {
+        let x = Pending { owed: owed.clone(), held: BTreeSet::new(), failed: false, rules, base: base.to_path_buf(), spooled: spooled.map(Path::to_path_buf), wav, since: Instant::now(), ended_ms, held_ms: Vec::new() };
         let mut p = self.pending.lock().unwrap();
         // Calls a plugin never reported on: failed.
-        let lost: Vec<(String, Pending)> = p.extract_if(|_, x| x.held == 0 && x.since.elapsed() >= GIVE_UP).collect();
+        let lost: Vec<(String, Pending)> = p.extract_if(|_, x| x.held.is_empty() && x.since.elapsed() >= GIVE_UP).collect();
         // (Followed even when nothing waits on its files: its delivery is timed.)
-        let now = if plugins == 0 {
+        let now = if owed.is_empty() {
             Some(x)
         } else {
             p.insert(rel.to_string(), x);
@@ -250,10 +252,10 @@ impl Archive {
         self.pending.lock().unwrap().get(rel).map(|x| Ticket { rules: x.rules, base: x.base.clone(), spooled: x.spooled.clone(), wav: x.wav, ended_ms: x.ended_ms })
     }
 
-    /// Call `rel` is held back from one of its plugins.
-    pub fn hold(&self, rel: &str) {
+    /// Call `rel` is held back from its plugin `label`.
+    pub fn hold(&self, rel: &str, label: &str) {
         if let Some(x) = self.pending.lock().unwrap().get_mut(rel) {
-            x.held += 1;
+            x.held.insert(label.to_string());
         }
     }
 
@@ -261,21 +263,22 @@ impl Archive {
     /// (whose hour to report starts now).
     pub fn release(&self, rel: &str, label: &str, held_ms: u64) {
         if let Some(x) = self.pending.lock().unwrap().get_mut(rel) {
-            x.held = x.held.saturating_sub(1);
+            x.held.remove(label);
             x.since = Instant::now();
             x.held_ms.push((label.to_string(), held_ms));
         }
     }
 
-    /// After a restart: call `rel` is still held back from `plugins` plugins.
+    /// After a restart: call `rel` is still held back from the plugins `held` (by label).
     /// (Those that had it already are forgotten with the run before.)
-    pub fn restore(&self, rel: &str, plugins: usize, t: Ticket) {
-        let x = Pending { left: plugins, held: plugins, failed: false, rules: t.rules, base: t.base, spooled: t.spooled, wav: t.wav, since: Instant::now(), ended_ms: t.ended_ms, held_ms: Vec::new() };
+    pub fn restore(&self, rel: &str, held: BTreeSet<String>, t: Ticket) {
+        let x = Pending { owed: held.clone(), held, failed: false, rules: t.rules, base: t.base, spooled: t.spooled, wav: t.wav, since: Instant::now(), ended_ms: t.ended_ms, held_ms: Vec::new() };
         self.pending.lock().unwrap().insert(rel.to_string(), x);
     }
 
     /// Plugin `label` (a copy's: `openmhz#2`) reported on call `rel`, its own
-    /// time on it `took_ms` when it said.
+    /// time on it `took_ms` when it said. A report from one that doesn't owe it (not a plugin the
+    /// call went to, or one that has reported already) changes nothing.
     pub fn result(&self, rel: &str, label: &str, outcome: Outcome, took_ms: Option<u64>) {
         self.result_at(rel, label, outcome, took_ms, crate::clock::unix_ms());
     }
@@ -283,15 +286,15 @@ impl Archive {
     /// The same, at `now_ms` (Unix ms).
     fn result_at(&self, rel: &str, label: &str, outcome: Outcome, took_ms: Option<u64>, now_ms: u64) {
         let mut p = self.pending.lock().unwrap();
-        let Some(x) = p.get_mut(rel) else { return };
+        let Some(x) = p.get_mut(rel).filter(|x| x.owed.contains(label)) else { return };
+        x.owed.remove(label);
         let held = x.held_ms.iter().position(|(l, _)| l == label).map_or(0, |i| x.held_ms.swap_remove(i).1);
         if let (Outcome::Ok, Some(ended)) = (outcome, x.ended_ms) {
             let id = super::parse_label(label).0.to_string();
             self.timing.lock().unwrap().entry(id).or_default().delivered(now_ms.saturating_sub(ended), held, took_ms);
         }
         x.failed |= outcome == Outcome::Failed;
-        x.left = x.left.saturating_sub(1);
-        if x.left == 0 {
+        if x.owed.is_empty() {
             let x = p.remove(rel).unwrap();
             drop(p);
             let (audio, json) = self.settle(&x);
@@ -370,6 +373,14 @@ mod tests {
     fn left(base: &Path) -> Vec<&'static str> {
         ["wav", "m4a", "json"].into_iter().filter(|e| Path::new(&format!("{}.{e}", base.display())).exists()).collect()
     }
+    /// The plugins `labels`, owing a report.
+    fn owe(labels: &[&str]) -> BTreeSet<String> {
+        labels.iter().map(|l| l.to_string()).collect()
+    }
+    /// `n` plugins, `p0`, `p1`, ….
+    fn plugins(n: usize) -> BTreeSet<String> {
+        (0..n).map(|i| format!("p{i}")).collect()
+    }
     fn rules(wav: bool, m4a: bool, json: bool, on_failure: bool) -> FileRules {
         FileRules { archive_wav: wav, archive_m4a: m4a, call_log: json, archive_files_on_failure: on_failure }
     }
@@ -380,7 +391,7 @@ mod tests {
         let a = Archive::default();
         let keep = rules(true, true, true, false);
         let base = std::env::temp_dir().join("trunk-pro-archive-timed");
-        a.expect("dcfd/a", 3, keep, &base, None, Some(false), Some(10_000));
+        a.expect("dcfd/a", &owe(&["broadcastify", "openmhz#2", "rdioscanner"]), keep, &base, None, Some(false), Some(10_000));
         a.result_at("dcfd/a", "broadcastify", Outcome::Ok, Some(400), 12_500);
         a.release("dcfd/a", "openmhz#2", 60_000);
         a.result_at("dcfd/a", "openmhz#2", Outcome::Ok, Some(300), 71_200);
@@ -392,11 +403,11 @@ mod tests {
         assert_eq!(a.timing("rdioscanner").delivered, 0, "only a delivery is timed");
         assert!(a.ticket("dcfd/a").is_none(), "every plugin has said: settled, though nothing waited on its files");
         // Held through a restart: the ticket keeps when it ended.
-        a.expect("dcfd/b", 1, keep, &base, None, Some(false), Some(20_000));
+        a.expect("dcfd/b", &owe(&["openmhz"]), keep, &base, None, Some(false), Some(20_000));
         let t = a.ticket("dcfd/b").unwrap();
         assert_eq!(t.ended_ms, Some(20_000));
         let next = Archive::default();
-        next.restore("dcfd/b", 1, t);
+        next.restore("dcfd/b", owe(&["openmhz"]), t);
         next.release("dcfd/b", "openmhz", 5000);
         next.result_at("dcfd/b", "openmhz", Outcome::Ok, None, 26_000);
         assert_eq!((next.timing("openmhz").age_ms, next.timing("openmhz").held_ms, next.timing("openmhz").uploads), (6000, 5000, 0));
@@ -442,15 +453,17 @@ mod tests {
                 let told = std::sync::Arc::new(Mutex::new(None));
                 let t = told.clone();
                 a.on_settle(Box::new(move |_, audio, json| *t.lock().unwrap() = Some((audio, json))));
-                a.expect(&rel, answers.len(), r, &base, None, None, None);
-                for o in answers.iter().flatten() {
-                    a.result(&rel, "p", *o, None);
+                a.expect(&rel, &plugins(answers.len()), r, &base, None, None, None);
+                for (i, o) in answers.iter().enumerate() {
+                    if let Some(o) = o {
+                        a.result(&rel, &format!("p{i}"), *o, None);
+                    }
                 }
                 let failed = answers.iter().any(|o| !matches!(o, Some(Outcome::Ok | Outcome::Skipped | Outcome::Declined)));
                 if answers.contains(&None) {
                     // A plugin that never answers: an hour on, the next call settles it.
                     a.pending.lock().unwrap().get_mut(&rel).unwrap().since = Instant::now() - GIVE_UP;
-                    a.expect("next", 0, rules(true, true, true, true), &dir.join("next"), None, None, None);
+                    a.expect("next", &owe(&[]), rules(true, true, true, true), &dir.join("next"), None, None, None);
                 }
                 let (keep_wav, keep_m4a, keep_json) = kept(r, failed);
                 let want: Vec<&str> = [("wav", keep_wav), ("m4a", keep_m4a), ("json", keep_json)].into_iter().filter(|x| x.1).map(|x| x.0).collect();
@@ -486,7 +499,7 @@ mod tests {
                 let base = dir.join(format!("{audio}{json}{on_failure}{o:?}"));
                 write(&base, &["wav", "json"]);
                 let a = Archive::default();
-                a.expect("x", 1, r, &base, None, None, None);
+                a.expect("x", &owe(&["p"]), r, &base, None, None, None);
                 a.result("x", "p", o, None);
                 got.push(left(&base));
             }
@@ -502,14 +515,32 @@ mod tests {
         let base = dir.join("a");
         write(&base, &["wav", "json"]);
         let a = Archive::default();
-        a.expect("a", 3, rules(false, false, false, true), &base, None, None, None);
-        a.result("a", "p", Outcome::Ok, None);
-        a.result("a", "p", Outcome::Skipped, None);
+        a.expect("a", &plugins(3), rules(false, false, false, true), &base, None, None, None);
+        a.result("a", "p0", Outcome::Ok, None);
+        a.result("a", "p1", Outcome::Skipped, None);
         assert_eq!(left(&base), ["wav", "json"]);
-        a.result("a", "p", Outcome::Ok, None);
+        a.result("a", "p2", Outcome::Ok, None);
         assert!(left(&base).is_empty());
         // An answer about a call that isn't waiting changes nothing.
-        a.result("a", "p", Outcome::Failed, None);
+        a.result("a", "p0", Outcome::Failed, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Who owes a report is the set decided when the call was planned: one from any other plugin,
+    /// or a second from one that reported, changes nothing, nor does a report once it's settled.
+    #[test]
+    fn only_a_plugin_that_owes_a_report_counts() {
+        let dir = folder("owed");
+        let base = dir.join("a");
+        write(&base, &["wav", "json"]);
+        let a = Archive::default();
+        a.expect("a", &owe(&["openmhz", "rdioscanner"]), rules(false, false, false, true), &base, None, None, None);
+        a.result("a", "broadcastify", Outcome::Failed, None);
+        a.result("a", "openmhz", Outcome::Ok, None);
+        a.result("a", "openmhz", Outcome::Ok, None);
+        assert_eq!(left(&base), ["wav", "json"], "a stranger's failure, and openmhz twice, don't settle it or fail it");
+        a.result("a", "rdioscanner", Outcome::Skipped, None);
+        assert!(left(&base).is_empty() && a.ticket("a").is_none(), "settled by the two it waited on, as if all was well");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -523,12 +554,12 @@ mod tests {
             let base = dir.join(format!("{audio}{json}{on_failure}"));
             write(&base, &["wav", "json"]);
             let a = Archive::default();
-            a.expect("x", 0, r, &base, None, None, None);
+            a.expect("x", &owe(&[]), r, &base, None, None, None);
             let want: Vec<&str> = [("wav", audio), ("json", json)].into_iter().filter(|x| x.1).map(|x| x.0).collect();
             assert_eq!(left(&base), want, "audio {audio} json {json} keep-on-failure {on_failure}");
             assert!(a.pending.lock().unwrap().is_empty());
             for (wav, m4a, encoder) in [(false, false, false), (true, true, true), (false, true, true)] {
-                let p = plan(r, PluginAudio { takers: 0, wav, m4a }, encoder);
+                let p = plan(r, &PluginAudio { takers: owe(&[]), wav, m4a }, encoder);
                 assert_eq!((p.write_wav, p.write_json, p.make_m4a, p.spool), (audio, json, false, false));
             }
         }
@@ -545,7 +576,7 @@ mod tests {
             let r = rules(wav, m4a, json, on_failure);
             for takers in [0, 1, 2] {
                 for (takes_wav, wants_m4a, encoder) in BOOLS.iter().flat_map(|&w| BOOLS.iter().flat_map(move |&m| BOOLS.map(|e| (w, m, e)))) {
-                    let p = plan(r, PluginAudio { takers, wav: takes_wav, m4a: wants_m4a }, encoder);
+                    let p = plan(r, &PluginAudio { takers: plugins(takers), wav: takes_wav, m4a: wants_m4a }, encoder);
                     let plugins = takers > 0;
                     let case = format!("wav {wav} m4a {m4a} json {json} keep-on-failure {on_failure}, {takers} plugins taking WAV {takes_wav} M4A {wants_m4a}, encoder {encoder}: {p:?}");
                     assert_eq!((p.keep_wav, p.keep_m4a, p.keep_json, p.keep_audio), (wav, m4a, json, wav || m4a), "{case}");
@@ -575,35 +606,35 @@ mod tests {
         };
         // Done: nothing is left anywhere.
         let (b, s) = call("a", &[], &["json", "m4a"]);
-        a.expect("a", 1, plugins_only, &b, Some(&s), None, None);
+        a.expect("a", &owe(&["p"]), plugins_only, &b, Some(&s), None, None);
         a.result("a", "p", Outcome::Ok, None);
         assert!(left(&b).is_empty() && left(&s).is_empty());
         // Failed: the M4A (the only audio) and the JSON move to the recordings folder.
         let (b, s) = call("b", &[], &["json", "m4a"]);
-        a.expect("b", 1, plugins_only, &b, Some(&s), None, None);
+        a.expect("b", &owe(&["p"]), plugins_only, &b, Some(&s), None, None);
         a.result("b", "p", Outcome::Failed, None);
         assert_eq!((left(&b), left(&s)), (vec!["m4a", "json"], vec![]));
         // Failed, but failures change nothing: gone.
         let (b, s) = call("c", &[], &["json", "m4a"]);
-        a.expect("c", 1, rules(false, false, false, false), &b, Some(&s), None, None);
+        a.expect("c", &owe(&["p"]), rules(false, false, false, false), &b, Some(&s), None, None);
         a.result("c", "p", Outcome::Failed, None);
         assert!(left(&b).is_empty() && left(&s).is_empty());
         // The JSON kept, written to the recordings folder; the spooled M4A goes.
         let (b, s) = call("d", &["json"], &["m4a"]);
-        a.expect("d", 1, rules(false, false, true, true), &b, Some(&s), None, None);
+        a.expect("d", &owe(&["p"]), rules(false, false, true, true), &b, Some(&s), None, None);
         a.result("d", "p", Outcome::Skipped, None);
         assert_eq!((left(&b), left(&s)), (vec!["json"], vec![]));
         // Never answered: after an hour it has failed, so it moves to the recordings folder…
         let (b, s) = call("e", &[], &["json", "m4a"]);
-        a.expect("e", 1, plugins_only, &b, Some(&s), None, None);
+        a.expect("e", &owe(&["p"]), plugins_only, &b, Some(&s), None, None);
         a.pending.lock().unwrap().get_mut("e").unwrap().since = Instant::now() - GIVE_UP;
-        a.expect("next", 0, plugins_only, &capture.join("sys/next"), None, None, None);
+        a.expect("next", &owe(&[]), plugins_only, &capture.join("sys/next"), None, None, None);
         assert_eq!((left(&b), left(&s)), (vec!["m4a", "json"], vec![]));
         // …or, with failures changing nothing, goes.
         let (b, s) = call("f", &[], &["json", "m4a"]);
-        a.expect("f", 1, rules(false, false, false, false), &b, Some(&s), None, None);
+        a.expect("f", &owe(&["p"]), rules(false, false, false, false), &b, Some(&s), None, None);
         a.pending.lock().unwrap().get_mut("f").unwrap().since = Instant::now() - GIVE_UP;
-        a.expect("next", 0, plugins_only, &capture.join("sys/next"), None, None, None);
+        a.expect("next", &owe(&[]), plugins_only, &capture.join("sys/next"), None, None, None);
         assert!(left(&b).is_empty() && left(&s).is_empty() && a.pending.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1125,9 +1125,13 @@ then, across restarts).
 
 ### 8.5 Archive
 
-For each call its finisher calls `archive.expect(rel, takers, rules, …)`, where takers = live
-processes subscribed to `call.concluded`, and says whether a WAV was written. Each `call.result`
-counts down. At zero the call's `archiveWav`, `archiveM4a`, `callLog` and `archiveFilesOnFailure`
+For each call its finisher calls `archive.expect(rel, takers, rules, …)`, where takers = the labels
+of the live plugins subscribed to `call.concluded` that may have the call (`PluginHost::plugin_audio`
+decides them once, when the call's files are planned; the call is given to those and no others), and
+says whether a WAV was written. Each taker's `call.result` removes its label from the call's owed
+set; a result from any other label, or a second one, changes nothing. A taker the host can't give
+the call to after all (its settings were renewed in between, or it gave up) is reported skipped at
+once. When none is owed the call's `archiveWav`, `archiveM4a`, `callLog` and `archiveFilesOnFailure`
 rules are applied (delete, or move out of the RAM spool): `ok`, `skipped` and `declined` count the same, and
 only a `failed` keeps the files (with `archiveFilesOnFailure`). An unsettled call counts as failed
 after 1 h. With no takers, `archive::plan` writes only what the Keep rules keep, and the call

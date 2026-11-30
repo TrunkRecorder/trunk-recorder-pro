@@ -595,25 +595,20 @@ impl PluginHost {
         }
     }
 
-    /// The plugins that take finished call `record` (each reports on every one it's given); not
-    /// one that gave up (a config error), nor one off for its system, nor, for a call decrypted
-    /// with our keys, one without `shareDecrypted`.
-    pub fn call_takers(&self, record: &CallRecord) -> usize {
-        self.takers(record).count()
-    }
-
-    /// [`Self::call_takers`]: those of the plugins that take concluded calls that may have it.
-    fn takers(&self, record: &CallRecord) -> impl Iterator<Item = &Plugin> {
+    /// What the plugins take of finished call `record`: which (their labels: each reports on it,
+    /// and it's given to these alone: nobody else is waited on, whatever changes meanwhile), and
+    /// whether one takes the WAV, one wants an .m4a ([`super::archive::plan`] says what's written
+    /// for them). Not a plugin that gave up (a config error), nor one off for its system, nor, for
+    /// a call decrypted with our keys, one without `shareDecrypted`.
+    pub fn plugin_audio(&self, record: &CallRecord) -> super::archive::PluginAudio {
         let sh = &self.shared;
         let about = sh.known(About::record(record));
-        sh.plugins.iter().filter(move |p| about.as_ref().is_some_and(|a| p.manifest.subscribes(topic::CALL_CONCLUDED) && p.tx.lock().unwrap().is_some() && sh.may_take(p, a)))
-    }
-
-    /// What the plugins take of finished call `record`: how many, and whether one takes the WAV,
-    /// one wants an .m4a ([`super::archive::plan`] says what's written for them).
-    pub fn plugin_audio(&self, record: &CallRecord) -> super::archive::PluginAudio {
-        let takers: Vec<&Plugin> = self.takers(record).collect();
-        super::archive::PluginAudio { takers: takers.len(), wav: takers.iter().any(|p| takes_wav(&p.manifest)), m4a: takers.iter().any(|p| p.manifest.wants_format(format::M4A)) }
+        let takers: Vec<&Plugin> = sh
+            .plugins
+            .iter()
+            .filter(|p| about.as_ref().is_some_and(|a| p.manifest.subscribes(topic::CALL_CONCLUDED) && p.tx.lock().unwrap().is_some() && sh.may_take(p, a)))
+            .collect();
+        super::archive::PluginAudio { takers: takers.iter().map(|p| p.id.clone()).collect(), wav: takers.iter().any(|p| takes_wav(&p.manifest)), m4a: takers.iter().any(|p| p.manifest.wants_format(format::M4A)) }
     }
 
     /// The encoder and bitrate this host's plugins get .m4a files from, if any.
@@ -623,19 +618,27 @@ impl PluginHost {
 
     /// A concluded call (`rel`: relative to the capture folder, no
     /// extension), its record and its files as they are on disk now (the
-    /// finish thread wrote what [`super::archive::plan`] said): to the
-    /// plugins that take it. `system`: its system's [`SystemInfo::index`].
-    pub fn concluded(&self, system: u16, rel: &str, record: CallRecord, files: CallFiles) {
-        if self.call_takers(&record) == 0 {
+    /// finish thread wrote what [`super::archive::plan`] said): to the `takers` of
+    /// [`Self::plugin_audio`] (their labels), and no others. `system`: its system's
+    /// [`SystemInfo::index`]. The takers it can't give the call to after all (a plugin that is off
+    /// for its system now, or gave up) are returned: each owes a report, which the caller makes
+    /// for it (skipped).
+    pub fn concluded(&self, system: u16, rel: &str, record: CallRecord, files: CallFiles, takers: &BTreeSet<String>) -> Vec<String> {
+        let sh = &self.shared;
+        if takers.is_empty() {
             if record.decrypted {
-                self.shared.say_all_withheld(topic::CALL_CONCLUDED);
+                sh.say_all_withheld(topic::CALL_CONCLUDED);
             }
-            return;
+            return Vec::new();
         }
         let call = HostMessage::CallConcluded(ConcludedCall { path: rel.to_string(), system, call: record, files });
-        if let Some(about) = self.shared.about(&call) {
-            self.shared.dispatch(topic::CALL_CONCLUDED, &line(&call), &about, Some(Filed::call(rel)), None);
-        }
+        let Some(about) = sh.about(&call) else { return takers.iter().cloned().collect() };
+        let l = line(&call);
+        takers
+            .iter()
+            .filter(|label| !sh.plugins.iter().any(|p| &p.id == *label && p.tx.lock().unwrap().is_some() && sh.offer(p, topic::CALL_CONCLUDED, &l, &about, Some(Filed::call(rel)), None)))
+            .cloned()
+            .collect()
     }
 
     /// Tell every plugin to stop, and give each `grace` to
@@ -916,8 +919,8 @@ impl Shared {
     }
 
     /// [`Self::dispatch`]'s rules for one plugin: the one way anything about a
-    /// system reaches a plugin.
-    fn offer(&self, p: &Plugin, t: &str, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) {
+    /// system reaches a plugin. False: it may not have it.
+    fn offer(&self, p: &Plugin, t: &str, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) -> bool {
         if !self.may_take(p, about) {
             let withheld = about.decrypted && {
                 let sc = p.scope();
@@ -926,7 +929,7 @@ impl Shared {
             if withheld {
                 self.say_withheld(p);
             }
-            return;
+            return false;
         }
         if let Some(h) = self.hold.as_ref().filter(|h| !h.delay(&p.id, about).is_zero()) {
             // Live media late isn't live: a delayed call's isn't streamed at all.
@@ -939,9 +942,10 @@ impl Shared {
             } else if !h.push(&p.id, about, l, filed) {
                 self.dropped(p);
             }
-            return;
+            return true;
         }
         self.send(p, t, l, life);
+        true
     }
 
     /// Give `l` to `p` now. What's owed comes after what's queued, so a
@@ -1390,6 +1394,12 @@ mod tests {
         assert!(unset_required(None, &Value::Null).is_empty());
     }
 
+    /// A call concluded, to the plugins that take it as its planning decides.
+    fn conclude(host: &PluginHost, rel: &str, record: CallRecord) {
+        let takers = host.plugin_audio(&record).takers;
+        host.concluded(0, rel, record, CallFiles::default(), &takers);
+    }
+
     fn test_plugin(id: &str, share_decrypted: bool) -> (Plugin, Receiver<Arc<str>>) {
         let (tx, rx) = mpsc::sync_channel::<Arc<str>>(8);
         let manifest = Manifest { id: id.into(), subscribe: vec![topic::CALL_CONCLUDED.into(), topic::AUDIO.into()], ..Default::default() };
@@ -1510,13 +1520,13 @@ mod tests {
         assert_eq!(to_some[1]["systems"].as_array().unwrap().iter().map(|x| x["index"].as_u64().unwrap()).collect::<Vec<_>>(), [0], "only the systems it's on for");
         // Its calls aren't waited on, or encoded, for it.
         let rec = |system_id| CallRecord { system_id, ..Default::default() };
-        assert_eq!((host.call_takers(&rec(1)), host.call_takers(&rec(2))), (2, 1));
-        assert_eq!(host.plugin_audio(&rec(2)).takers, 1);
+        let takers = |system_id| host.plugin_audio(&rec(system_id)).takers.into_iter().collect::<Vec<_>>();
+        assert_eq!((takers(1), takers(2)), (["mqtt", "notify"].map(String::from).to_vec(), vec!["mqtt".to_string()]));
         // Off for a site: its calls are still the system's (decided 2026-11-29), whichever sites heard them.
         let heard = |ids: &[u32]| CallRecord { system_id: 1, site_id: ids[0], sites: ids.iter().map(|&id| trunk_recorder_plugin::SiteRef { id, name: String::new() }).collect(), ..Default::default() };
-        assert_eq!((host.call_takers(&heard(&[5])), host.call_takers(&heard(&[5, 6]))), (2, 2));
+        assert_eq!((host.plugin_audio(&heard(&[5])).takers.len(), host.plugin_audio(&heard(&[5, 6])).takers.len()), (2, 2));
         // A system the run doesn't have has no takers.
-        assert_eq!(host.call_takers(&rec(9)), 0);
+        assert!(takers(9).is_empty());
         // Nor its unit events.
         host.event(&HostMessage::Unit(trunk_recorder_plugin::UnitEvent { system: 0, system_id: 1, site_id: 5, ..Default::default() }));
         host.event(&HostMessage::Unit(trunk_recorder_plugin::UnitEvent { system: 0, system_id: 1, site_id: 6, ..Default::default() }));
@@ -1541,6 +1551,33 @@ mod tests {
         let off = About { system: SystemId(2), ..Default::default() };
         assert_eq!(Outlet::offer(&*host.shared, "notify", &"x\n".into(), &off), Offer::Gone);
         assert_eq!(Outlet::offer(&*host.shared, "mqtt", &"x\n".into(), &off), Offer::Sent);
+    }
+
+    /// A finished call is given to the plugins decided as takers when its files were planned, and
+    /// to no others, and one that can't be given it after all (its settings renewed between: off
+    /// for the system now) is named, to be reported skipped; the call isn't waiting on a count.
+    #[test]
+    fn a_call_goes_to_those_decided_at_plan_time() {
+        let (a, a_rx) = test_plugin("alpha", false);
+        let (b, b_rx) = test_plugin("beta", false);
+        let (late, late_rx) = test_plugin("late", false);
+        let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "a".into(), ..Default::default() } }];
+        let sh = Shared { plugins: vec![a, b, late], systems, stopping: AtomicBool::new(false), go: Arc::new(AtomicBool::new(true)), notes: Arc::new(|_| {}), hold: None, answers: Default::default(), requests: AtomicU64::new(0), calls: None, saves: None, products: None };
+        let host = PluginHost { shared: Arc::new(sh), encoder: None, supervisors: Vec::new(), topics: Default::default(), live: true, log_tap: None, done: true };
+        let record = CallRecord { system_id: 1, talkgroup: 5, ..Default::default() };
+        // "late" is not a taker when the call is planned (it was off for the system), "beta" is.
+        host.shared.plugins[2].scope.write().unwrap().off.insert(SystemId(1));
+        let planned = host.plugin_audio(&record).takers;
+        assert_eq!(planned.iter().map(String::as_str).collect::<Vec<_>>(), ["alpha", "beta"]);
+        // Then the settings are renewed: "late" is on for it now, and "beta" off.
+        host.shared.plugins[2].scope.write().unwrap().off.clear();
+        host.shared.plugins[1].scope.write().unwrap().off.insert(SystemId(1));
+        let unserved = host.concluded(0, "a/x", record, CallFiles::default(), &planned);
+        assert_eq!(unserved, ["beta"], "it can't be given it any more: it owes nothing it can't do");
+        assert_eq!((a_rx.try_iter().count(), b_rx.try_iter().count(), late_rx.try_iter().count()), (1, 0, 0), "given to alpha alone: not to beta, nor to late, which wasn't decided on");
+        // No takers: nothing is given, nothing owed.
+        assert!(host.concluded(0, "a/y", CallRecord { system_id: 1, ..Default::default() }, CallFiles::default(), &Default::default()).is_empty());
+        assert_eq!(a_rx.try_iter().count(), 0);
     }
 
     /// What a system sets again of a plugin's settings, kept apart from its
@@ -1636,7 +1673,7 @@ mod tests {
         };
         until(&|| !read("a", "hellos.jsonl").is_empty() && !read("b", "hellos.jsonl").is_empty());
         assert!(host.renew(vec![spec("a", "2")]));
-        host.concluded(0, "dcfd/after", CallRecord { talkgroup: 5, short_name: "dcfd".into(), system_id: 1, ..Default::default() }, CallFiles::default());
+        conclude(&host, "dcfd/after", CallRecord { talkgroup: 5, short_name: "dcfd".into(), system_id: 1, ..Default::default() });
         until(&|| read("a", "hellos.jsonl").lines().count() == 2 && read("a", "got.jsonl").contains("dcfd/after"));
         let hellos: Vec<Value> = read("a", "hellos.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(hellos.iter().map(|h| h["config"]["server"].as_str().unwrap()).collect::<Vec<_>>(), ["1", "2"], "started again with its new settings");
@@ -1673,7 +1710,7 @@ mod tests {
         let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &systems, &dir, notes, Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
         hold.attach(Some(host.outlet()));
         let call = |rel: &str, tg: u32| {
-            host.concluded(0, rel, CallRecord { talkgroup: tg, short_name: "dcfd".into(), system_id: 1, ..Default::default() }, CallFiles::default());
+            conclude(&host, rel, CallRecord { talkgroup: tg, short_name: "dcfd".into(), system_id: 1, ..Default::default() });
         };
         call("dcfd/held", 5);
         call("dcfd/now", 6);
