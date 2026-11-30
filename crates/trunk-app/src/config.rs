@@ -4760,7 +4760,7 @@ mod tests {
         assert_eq!(c.call_systems().iter().map(|s| (s.index, s.short_name)).collect::<Vec<_>>(), [(0, "fire"), (1, "police")]);
         // A file name format with a token no one knows: refused, the config's or a system's own.
         c.recording.filename_format = "{short_name}/{nope}".into();
-        assert!(c.problem().unwrap().contains("File name format: Unknown token: {nope}"), "{:?}", c.problem());
+        assert!(c.problem().unwrap().contains("File name format: Unknown token {nope}"), "{:?}", c.problem());
         c.recording.filename_format.clear();
         c.conventional[1].recording.filename_format = Some("{tg".into());
         assert!(c.problem().unwrap().starts_with("police's file name format"), "{:?}", c.problem());

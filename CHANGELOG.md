@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A file name format is judged by one set of rules, the recorder's.** Setup's editor refused names Windows can't
+  keep (`con`, a trailing dot or space, `:`), folders that go nowhere (`/` first or last, `//`, `..`) and unknown time
+  codes, while the recorder checked only its tokens and braces, with its own list of them. The editor now reads a
+  format through the recorder (`filename::parse`, by WebAssembly), and the recorder checks all of it. **What changes:**
+  a hand-edited config whose format breaks one of those rules is told so at Start (as a warning, since it had it
+  already) and an edit that brings one is refused; an unknown token is said `Unknown token {x}.` per token.
 - **A call's products sidecar that can't be written is said, as its own files are.** The `.products.jsonl` beside a
   saved call was appended outside the recordings folder's writer, so a failure went unsaid. It goes through the folder
   now (`Folder::append`): logged, `folderUnwritable`, counted. A voice or control tape (`.sigmf`) writes through

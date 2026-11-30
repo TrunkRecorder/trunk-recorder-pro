@@ -2,8 +2,10 @@
 // systems set up apart that are one on the air. `npm test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { kindLabel, siteLockFields, systemType, activeSites, adjacentIdentity, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, numberSource, onNetwork, detectRadios, pickable, foundRadio, deviceId, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
+import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, adjacentIdentity, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, numberSource, onNetwork, detectRadios, pickable, foundRadio, deviceId, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
 import type { Config, FoundRadio, Radios, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
+import { parseFormat, pieceProblem } from "./filenameFormat.ts";
+import { filenameTokens } from "./rules.ts";
 
 test("normalizeSystem: an older config's system gets its site; a system with sites keeps them", () => {
   const old = normalizeSystem({ shortName: "a", type: "dmr", controlChannelsHz: [452175000], colorCode: 3, modulation: "qpsk", enabled: false, future: 1 } as never);
@@ -303,4 +305,15 @@ test("what a kind of source is comes from the recorder's table (SourceKind::info
   assert.deepEqual(DRIVER_KINDS, ["usrp", "airspy", "hydrasdr", "bladerf", "hackrf", "soapy"], "the kinds a driver opens");
   assert.ok(DRIVER_KINDS.filter((k) => SOURCE_KINDS[k].library).every((k) => SOURCE_KINDS[k].driver), "a library says how to install it");
   assert.equal(SOURCE_KINDS.stream.fresh().rateHz, SOURCE_KINDS.stream.rates[0], "a stream's rate is its audio's");
+});
+
+test("a filename format is judged by the recorder's rules, as strict in Setup as at Start", () => {
+  assert.equal(filenameProblem("{short_name}/{time:%Y}/{talkgroup} {freq}"), null);
+  assert.match(filenameProblem("con/{talkgroup}") ?? "", /Windows reserves/);
+  assert.match(filenameProblem("{shortName}") ?? "", /Unknown token \{shortName\}/);
+  const { pieces } = parseFormat("a:b/{time:%Q}");
+  assert.deepEqual(pieces.map((p) => p.kind), ["text", "sep", "time"]);
+  assert.match(pieceProblem(pieces[0]) ?? "", /isn't allowed/);
+  assert.match(pieceProblem(pieces[2]) ?? "", /Unknown time code %Q/);
+  assert.ok(filenameTokens().includes("talkgroup_alpha_tag") && filenameTokens().includes("voice_mode"));
 });

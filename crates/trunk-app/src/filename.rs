@@ -120,23 +120,162 @@ pub fn numbered(path: &str, call_num: u64) -> String {
     format!("{path}-call_{call_num}")
 }
 
-/// Why a format can't be used, or None. Unknown tokens are named.
+/// Why a format can't be used (every problem, in a sentence each), or None.
 pub fn problem(format: &str) -> Option<String> {
-    let mut rest = format;
-    let mut unknown = Vec::new();
-    while let Some(open) = rest.find('{') {
-        let Some(close) = rest[open..].find('}') else { return Some("A { has no closing }.".into()) };
-        let t = &rest[open + 1..open + close];
-        let known = t.starts_with("time:") || t.starts_with("ztime:") || TOKENS.contains(&t);
-        if !known {
-            unknown.push(format!("{{{t}}}"));
-        }
-        rest = &rest[open + close + 1..];
-    }
-    (!unknown.is_empty()).then(|| format!("Unknown token{}: {}.", if unknown.len() == 1 { "" } else { "s" }, unknown.join(", ")))
+    let problems = parse(format).1;
+    (!problems.is_empty()).then(|| problems.join(" "))
 }
 
-const TOKENS: &[&str] = &[
+/// A format's pieces: tokens, start times, folder separators and plain text. Setup's
+/// editor shows a format as these (`web/src/filenameFormat.ts`, through `trunk-web`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Piece {
+    Token { name: String },
+    /// `{time:FMT}` (local) or `{ztime:FMT}` (UTC).
+    Time { utc: bool, fmt: String },
+    /// A folder: `/` or `\`.
+    Sep,
+    Text { text: String },
+}
+
+/// strftime letters [`strftime`] knows; `-` after the % drops the padding (`%-m`).
+const TIME_CODES: &str = "YymdeHIpMSfjaAbhBFTszZ%";
+
+/// What a file or folder name can't hold on Windows (macOS and Linux take most, but a recordings folder gets
+/// copied around): these and control characters.
+const BAD_CHARS: &[char] = &[':', '*', '?', '"', '<', '>', '|'];
+
+/// The format as pieces, and what's wrong with it (empty: it's fine), each said once.
+pub fn parse(format: &str) -> (Vec<Piece>, Vec<String>) {
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+    let text = |pieces: &mut Vec<Piece>, s: &str| match pieces.last_mut() {
+        Some(Piece::Text { text }) => text.push_str(s),
+        _ => pieces.push(Piece::Text { text: s.into() }),
+    };
+    let mut rest = format;
+    while let Some(ch) = rest.chars().next() {
+        let n = ch.len_utf8();
+        match ch {
+            '/' | '\\' => pieces.push(Piece::Sep),
+            '{' => {
+                let Some(close) = rest.find('}') else {
+                    problems.push("A { has no closing }.".into());
+                    text(&mut pieces, rest);
+                    break;
+                };
+                let t = &rest[1..close];
+                pieces.push(match t.strip_prefix("time:").map(|f| (false, f)).or_else(|| t.strip_prefix("ztime:").map(|f| (true, f))) {
+                    Some((utc, fmt)) => Piece::Time { utc, fmt: fmt.into() },
+                    None => Piece::Token { name: t.into() },
+                });
+                rest = &rest[close + 1..];
+                continue;
+            }
+            '}' => {
+                problems.push("A } has no opening {.".into());
+                text(&mut pieces, "}");
+            }
+            _ => text(&mut pieces, &rest[..n]),
+        }
+        rest = &rest[n..];
+    }
+    problems.extend(path_problems(&pieces));
+    let mut seen = std::collections::HashSet::new();
+    problems.retain(|p| seen.insert(p.clone()));
+    (pieces, problems)
+}
+
+impl Piece {
+    /// What's wrong with this piece on its own, if anything.
+    pub fn problem(&self) -> Option<String> {
+        match self {
+            Piece::Token { name } if !TOKENS.contains(&name.as_str()) => Some(format!("Unknown token {{{name}}}.")),
+            Piece::Time { utc, fmt } => {
+                if fmt.is_empty() {
+                    return Some(format!("{{{}:}} needs a format, %Y-%m-%d say.", if *utc { "ztime" } else { "time" }));
+                }
+                if fmt == "iso" || fmt == "iso_ms" {
+                    return None;
+                }
+                let mut chars = fmt.chars();
+                while let Some(c) = chars.next() {
+                    if c != '%' {
+                        continue;
+                    }
+                    let code = match chars.next() {
+                        Some('-') => chars.next(),
+                        c => c,
+                    };
+                    match code {
+                        None => return Some("A time format can't end with %.".into()),
+                        Some(c) if !TIME_CODES.contains(c) => return Some(format!("Unknown time code %{c}.")),
+                        _ => {}
+                    }
+                }
+                fmt.contains(['*', '?', '"', '<', '>', '|']).then(|| "A time format can't hold * ? \" < > |.".into())
+            }
+            Piece::Text { text } => text.chars().find(|&c| BAD_CHARS.contains(&c) || c < ' ').map(|c| {
+                if c < ' ' { "Text can't hold control characters.".into() } else { format!("\"{c}\" isn't allowed in a file or folder name on Windows.") }
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// A name Windows keeps for a device (`con`, `nul`, `com1`…), with or without an extension.
+fn reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").to_ascii_lowercase();
+    let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.len() == 1 && ('1'..='9').contains(&n.chars().next().unwrap()));
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul") || numbered("com") || numbered("lpt")
+}
+
+/// Each piece's problems, and the whole path's: where its folders go.
+fn path_problems(pieces: &[Piece]) -> Vec<String> {
+    let mut out: Vec<String> = pieces.iter().filter_map(Piece::problem).collect();
+    let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else { return out };
+    if *first == Piece::Sep {
+        out.push("Starts with /: drop it (always inside the recordings folder)".into());
+    }
+    if let Piece::Text { text } = first {
+        let b = text.as_bytes();
+        if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            out.push("No drive (C:): always inside the recordings folder".into());
+        }
+        if text.starts_with('~') {
+            out.push("~ isn't home here: always inside the recordings folder".into());
+        }
+    }
+    if *last == Piece::Sep {
+        out.push("Ends with /: the file name goes last".into());
+    }
+    // Folder by folder (the last one is the file name, which -call_<number> follows).
+    let segments: Vec<&[Piece]> = pieces.split(|p| *p == Piece::Sep).collect();
+    for (k, seg) in segments.iter().enumerate() {
+        let inner = k > 0 && k < segments.len() - 1;
+        if seg.is_empty() && inner {
+            out.push("Two / in a row: a folder with no name".into());
+        }
+        let literal: Option<String> = seg.iter().map(|p| if let Piece::Text { text } = p { Some(text.as_str()) } else { None }).collect();
+        let named = literal.as_deref().map(str::trim);
+        match named {
+            Some(n @ ("." | "..")) => out.push(format!("A folder can't be named \"{n}\".")),
+            Some(n) if reserved(n) => out.push(format!("\"{n}\" is a name Windows reserves.")),
+            Some("") if !seg.is_empty() => out.push("A folder name can't be only spaces.".into()),
+            _ => {}
+        }
+        if let (true, Some(Piece::Text { text })) = (k < segments.len() - 1, seg.last()) {
+            if (text.ends_with(' ') || text.ends_with('.')) && !matches!(named, Some("." | "..")) {
+                out.push(format!("Windows drops a space or dot at the end of a folder name (\"{text}\")."));
+            }
+        }
+    }
+    out
+}
+
+/// The tokens a format may use.
+pub const TOKENS: &[&str] = &[
     "talkgroup",
     "talkgroup_ota",
     "talkgroup_tag",
@@ -426,7 +565,26 @@ mod tests {
     #[test]
     fn mistakes_are_named() {
         assert_eq!(problem("{short_name}/{time:%Y}/{talkgroup}"), None);
-        assert_eq!(problem("{shortName}/{tg}").as_deref(), Some("Unknown tokens: {shortName}, {tg}."));
+        assert_eq!(problem("{shortName}/{tg}").as_deref(), Some("Unknown token {shortName}. Unknown token {tg}."));
         assert!(problem("{talkgroup").is_some());
+        // As strict as Setup's editor: what Windows can't name, and folders that go nowhere.
+        for (bad, why) in [
+            ("/{talkgroup}", "Starts with /"),
+            ("{talkgroup}/", "Ends with /"),
+            ("C:/{talkgroup}", "No drive"),
+            ("~/{talkgroup}", "~ isn't home"),
+            ("a//{talkgroup}", "Two / in a row"),
+            ("../{talkgroup}", "can't be named \"..\""),
+            ("con/{talkgroup}", "Windows reserves"),
+            ("fire. /{talkgroup}", "drops a space or dot"),
+            ("{talkgroup}:{freq}", "\":\" isn't allowed"),
+            ("{time:%Q}", "Unknown time code %Q"),
+            ("{time:}", "needs a format"),
+            ("{talkgroup}}", "no opening {"),
+        ] {
+            assert!(problem(bad).is_some_and(|p| p.contains(why)), "{bad}: {:?}", problem(bad));
+        }
+        assert_eq!(problem("{short_name}/{time:%-m}/{talkgroup} {freq}-x"), None, "a space between tokens");
+        assert_eq!(parse("a/{time:%Y}").0, [Piece::Text { text: "a".into() }, Piece::Sep, Piece::Time { utc: false, fmt: "%Y".into() }]);
     }
 }

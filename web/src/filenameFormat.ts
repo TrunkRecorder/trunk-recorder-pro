@@ -3,59 +3,16 @@
 // takes `/` or `\` as a folder, so a macOS / Linux or a Windows style path
 // both work; the pieces are written back with `/`.
 
-/** The call tokens, as filename.rs knows them. */
-export const FILENAME_TOKENS = [
-  "talkgroup", "talkgroup_ota", "talkgroup_tag", "talkgroup_alpha_tag", "talkgroup_description", "talkgroup_group", "talkgroup_display", "short_name", "site", "freq", "freq_mhz",
-  "call_num", "tdma_slot", "sys_num", "epoch", "source_num", "recorder_num", "audio_type", "emergency", "encrypted", "priority", "signal", "noise", "nac", "color_code", "ran", "system_type", "voice_mode",
-];
+import { filenameFormat, filenamePieceProblem, type FilenamePiece } from "./rules.ts";
 
-export type Piece =
-  | { kind: "token"; name: string }
-  /** `{time:FMT}` (local) or `{ztime:FMT}` (UTC). */
-  | { kind: "time"; utc: boolean; fmt: string }
-  /** A folder: `/` or `\`. */
-  | { kind: "sep" }
-  | { kind: "text"; text: string };
+export type Piece = FilenamePiece;
 
-/** strftime letters filename.rs knows; `-` after the % drops the padding (%-m). */
-const TIME_CODES = "YymdeHIpMSfjaAbhBFTszZ%";
-
-/** Characters a name can't have on Windows (macOS and Linux are fine with most, but a recording folder gets copied around). */
-const BAD_CHARS = /[:*?"<>|\u0000-\u001f]/;
-/** What plain text may not hold: those, the folder separators and the token braces. */
+/** What plain text typed in may not hold: what Windows can't name, control characters, the folder separators and the token braces. */
 export const TEXT_NOT_ALLOWED = /[:*?"<>|\u0000-\u001f/\\{}]/g;
-const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
-/** The format as pieces, and what's wrong with it (empty: it's fine). */
+/** The format as pieces, and what's wrong with it (empty: it's fine): the recorder's reading. */
 export function parseFormat(format: string): { pieces: Piece[]; problems: string[] } {
-  const pieces: Piece[] = [];
-  const problems: string[] = [];
-  const text = (s: string) => {
-    const last = pieces[pieces.length - 1];
-    if (last?.kind === "text") last.text += s;
-    else pieces.push({ kind: "text", text: s });
-  };
-  for (let i = 0; i < format.length; i++) {
-    const ch = format[i];
-    if (ch === "/" || ch === "\\") pieces.push({ kind: "sep" });
-    else if (ch === "{") {
-      const close = format.indexOf("}", i);
-      if (close < 0) {
-        problems.push("A { has no closing }.");
-        text(format.slice(i));
-        break;
-      }
-      const t = format.slice(i + 1, close);
-      const time = /^(z?)time:(.*)$/s.exec(t);
-      pieces.push(time ? { kind: "time", utc: time[1] === "z", fmt: time[2] } : { kind: "token", name: t });
-      i = close;
-    } else if (ch === "}") {
-      problems.push("A } has no opening {.");
-      text(ch);
-    } else text(ch);
-  }
-  problems.push(...pieceProblems(pieces));
-  return { pieces, problems: [...new Set(problems)] };
+  return filenameFormat(format);
 }
 
 /** The pieces as a format, folders written `/`. */
@@ -65,61 +22,9 @@ export function formatToString(pieces: Piece[]): string {
     .join("");
 }
 
-/** The problem with one piece on its own, or null. */
+/** The problem with one piece on its own, or null (the recorder's). */
 export function pieceProblem(p: Piece): string | null {
-  if (p.kind === "token" && !FILENAME_TOKENS.includes(p.name)) return `Unknown token {${p.name}}.`;
-  if (p.kind === "time") {
-    if (!p.fmt) return `{${p.utc ? "ztime" : "time"}:} needs a format, %Y-%m-%d say.`;
-    if (p.fmt === "iso" || p.fmt === "iso_ms") return null;
-    for (let i = 0; i < p.fmt.length; i++) {
-      if (p.fmt[i] !== "%") continue;
-      let c = p.fmt[++i];
-      if (c === "-") c = p.fmt[++i];
-      if (c === undefined) return `A time format can't end with %.`;
-      if (!TIME_CODES.includes(c)) return `Unknown time code %${c}.`;
-    }
-    if (/[*?"<>|]/.test(p.fmt)) return `A time format can't hold * ? " < > |.`;
-  }
-  if (p.kind === "text") {
-    const bad = BAD_CHARS.exec(p.text);
-    if (bad) return bad[0] < " " ? "Text can't hold control characters." : `"${bad[0]}" isn't allowed in a file or folder name on Windows.`;
-  }
-  return null;
-}
-
-/** Whole-path problems: where the folders go. */
-function pieceProblems(pieces: Piece[]): string[] {
-  const out: string[] = [];
-  for (const p of pieces) {
-    const why = pieceProblem(p);
-    if (why) out.push(why);
-  }
-  if (!pieces.length) return out;
-  if (pieces[0].kind === "sep") out.push("Starts with /: drop it (always inside the recordings folder)");
-  const first = pieces[0];
-  if (first.kind === "text" && /^[A-Za-z]:$/.test(first.text)) out.push("No drive (C:): always inside the recordings folder");
-  if (first.kind === "text" && first.text.startsWith("~")) out.push("~ isn't home here: always inside the recordings folder");
-  if (pieces[pieces.length - 1].kind === "sep") out.push("Ends with /: the file name goes last");
-  // Folder by folder (the last one is the file name, which -call_<number> follows).
-  const segments: Piece[][] = [[]];
-  for (const p of pieces) {
-    if (p.kind === "sep") segments.push([]);
-    else segments[segments.length - 1].push(p);
-  }
-  segments.forEach((seg, k) => {
-    const inner = k > 0 && k < segments.length - 1;
-    if (!seg.length && inner) out.push("Two / in a row: a folder with no name");
-    const literal = seg.every((p) => p.kind === "text") ? seg.map((p) => (p as { text: string }).text).join("") : null;
-    if (literal !== null) {
-      if (literal.trim() === "." || literal.trim() === "..") out.push(`A folder can't be named "${literal.trim()}".`);
-      else if (RESERVED.test(literal.trim())) out.push(`"${literal.trim()}" is a name Windows reserves.`);
-      else if (seg.length && !literal.trim()) out.push("A folder name can't be only spaces.");
-    }
-    const last = seg[seg.length - 1];
-    if (k < segments.length - 1 && last?.kind === "text" && /[ .]$/.test(last.text) && literal?.trim() !== "." && literal?.trim() !== "..")
-      out.push(`Windows drops a space or dot at the end of a folder name ("${last.text}").`);
-  });
-  return out;
+  return filenamePieceProblem(p);
 }
 
 /** Why a format can't be used, or null. */

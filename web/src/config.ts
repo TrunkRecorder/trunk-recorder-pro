@@ -519,7 +519,7 @@ export function storedConfig(raw: unknown): Config {
 }
 
 /** Why a filename format can't be used, or null: filenameFormat.ts. */
-export { FILENAME_TOKENS, filenameProblem } from "./filenameFormat.ts";
+export { filenameProblem } from "./filenameFormat.ts";
 
 /** A site being recorded: enabled, with a control channel. */
 export const siteActive = (x: Site) => x.enabled && x.controlChannelsHz.length > 0;

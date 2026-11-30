@@ -24,6 +24,25 @@ pub fn call_fates() -> String {
     serde_json::json!(trunk_core::trunk::calls::fates()).to_string()
 }
 
+/// A filename format as the recorder reads it ([`trunk_app::filename::parse`]): JSON `{ pieces, problems }`.
+#[wasm_bindgen(js_name = filenameFormat)]
+pub fn filename_format(format: &str) -> String {
+    let (pieces, problems) = trunk_app::filename::parse(format);
+    serde_json::json!({ "pieces": pieces, "problems": problems }).to_string()
+}
+
+/// What's wrong with one piece of a format (JSON, as [`filename_format`] gives them) on its own: "" nothing.
+#[wasm_bindgen(js_name = filenamePieceProblem)]
+pub fn filename_piece_problem(piece: &str) -> String {
+    serde_json::from_str::<trunk_app::filename::Piece>(piece).ok().and_then(|p| p.problem()).unwrap_or_default()
+}
+
+/// The tokens a filename format may use, as JSON.
+#[wasm_bindgen(js_name = filenameTokens)]
+pub fn filename_tokens() -> String {
+    serde_json::json!(trunk_app::filename::TOKENS).to_string()
+}
+
 fn read(json: &str) -> Result<Config, String> {
     Config::from_json(json).map_err(|e| format!("Bad config: {e}"))
 }
