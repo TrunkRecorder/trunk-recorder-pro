@@ -101,7 +101,8 @@ pub fn site_fields(kind: SystemKind) -> &'static [IdField] {
         SystemKind::Edacs => &[IdField::Site],
         // (LTR-Net's site ID, Passport's site number.)
         SystemKind::Ltr => &[IdField::Site],
-        SystemKind::Conventional => &[],
+        // (`Other` is a plugin's reading of a newer recorder's kind: this one never makes it.)
+        SystemKind::Conventional | SystemKind::Other => &[],
     }
 }
 
