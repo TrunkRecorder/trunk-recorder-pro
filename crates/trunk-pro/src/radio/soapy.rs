@@ -19,7 +19,7 @@ use trunk_app::config::{soapy_driver_is, soapy_pairs};
 use trunk_app::gain::{Reported, ReportedStage};
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
-use crate::sdr::{Applied, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
+use crate::sdr::{Applied, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, SoapyGain, Tunable};
 
 type Dev = *mut c_void;
 type Stream = *mut c_void;
@@ -432,7 +432,12 @@ impl crate::sdr::Radio for SoapyConfig {
         }
     }
     fn gain(&self) -> Option<Gain> {
-        if self.agc { Some(Gain::Agc) } else { self.gain_db.map(|g| Gain::Db(g as f32)) }
+        if self.agc {
+            return Some(Gain::Agc);
+        }
+        // (By elements, when it sets any: the whole gain, as a trial sets and puts it back.)
+        let by_elements = (!self.gains.is_empty()).then(|| SoapyGain::new(self.gain_db, &self.gains.iter().cloned().collect())).flatten();
+        by_elements.map(Gain::Soapy).or_else(|| self.gain_db.map(|g| Gain::Db(g as f32)))
     }
     fn rate_hz(&self) -> f64 {
         self.rate_hz
@@ -512,7 +517,7 @@ impl Tunable for Device {
         let Some(overall) = take_gain(&mut self.stages, g) else { return Ok(Regained::LEFT_ALONE) };
         // SAFETY: an open device.
         unsafe { self.gain(overall) }?;
-        Ok(Regained { gap: 0, gain: if let Gain::Db(_) = g { self.gain_set() } else { Some(g) } })
+        Ok(Regained { gap: 0, gain: self.gain_set(g) })
     }
 }
 
@@ -574,10 +579,14 @@ impl Device {
             (serial, model)
         }
     }
-    /// The overall gain it's set to, when its SoapySDR can say.
-    fn gain_set(&self) -> Option<Gain> {
-        // SAFETY: an open device.
-        self.a.get_gain.map(|get| Gain::Db(unsafe { get(self.dev, RX, 0) } as f32))
+    /// The gain it's set to when `asked` was: an overall gain's as its SoapySDR says it (when it
+    /// can); one by elements is as asked, each of them having been set.
+    fn gain_set(&self, asked: Gain) -> Option<Gain> {
+        match asked {
+            // SAFETY: an open device.
+            Gain::Db(_) => self.a.get_gain.map(|get| Gain::Db(unsafe { get(self.dev, RX, 0) } as f32)),
+            g => Some(g),
+        }
     }
     /// The rates its module says it runs at: a span (min to max of its ranges) when one is a
     /// span, else the rates themselves.
@@ -639,8 +648,9 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
     unsafe {
         // What it runs at, for the list of radios and the refusal; its gain elements, for the gain tuner.
         let rates = d.rates();
-        if let Some(r) = &rates {
-            super::remember(&key(&cfg.args), Caps { model: String::new(), rates: r.clone(), gains: Reported { elements: d.elements(), ..Default::default() } });
+        let elements = d.elements();
+        if rates.is_some() || !elements.is_empty() {
+            super::remember(&key(&cfg.args), Caps { model: String::new(), rates: rates.clone(), gains: Reported { elements, ..Default::default() } });
         }
         check(a, "sample rate", (a.set_sample_rate)(d.dev, RX, 0, cfg.rate_hz))?;
         let actual = (a.get_sample_rate)(d.dev, RX, 0);
@@ -671,7 +681,8 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
         }
         d.tune(cfg.center_hz)?;
         if !cfg.agc {
-            sink.gained(cfg.gain(), d.gain_set());
+            let asked = cfg.gain();
+            sink.gained(asked, asked.and_then(|g| d.gain_set(g)));
         }
 
         let chan = [0usize];
@@ -1245,6 +1256,18 @@ mod tests {
         let plan = GainPlan::of_with(&run, None, &trunk_app::gain::Reported { elements: reported.to_vec(), ..Default::default() }).unwrap();
         assert_eq!(radio.set(&run, &plan.apply(&run, &vec![10, 7, 3])), [10.0, 7.0, 9.0], "set by their own names");
         assert_eq!(radio.set(&run, &run), [20.0, 0.0, 0.0], "and back");
+    }
+
+    /// A source set by gain elements has them as its gain (so what's asked and what's set are
+    /// reported at open); one with an overall gain alone, that; the AGC, that.
+    #[test]
+    fn a_source_by_elements_has_them_as_its_gain() {
+        let cfg = |agc, gain_db, gains: &[(&str, f64)]| SoapyConfig { args: String::new(), center_hz: 0.0, rate_hz: 2e6, agc, gain_db, gains: gains.iter().map(|(k, v)| (k.to_string(), *v)).collect(), antenna: String::new(), settings: String::new(), ppm: 0.0 };
+        let Some(Gain::Soapy(g)) = Radio::gain(&cfg(false, None, &[("LNA", 24.0), ("VGA", 20.0)])) else { panic!("by elements") };
+        assert_eq!((g.overall, g.elements().collect::<Vec<_>>()), (None, vec![("LNA", 24.0), ("VGA", 20.0)]));
+        assert!(matches!(Radio::gain(&cfg(false, Some(30.0), &[])), Some(Gain::Db(d)) if d == 30.0));
+        assert_eq!(Radio::gain(&cfg(false, None, &[])), None);
+        assert_eq!(Radio::gain(&cfg(true, Some(30.0), &[("LNA", 1.0)])), Some(Gain::Agc));
     }
 
     /// trunk-app's copy of libairspy's tables (the gain tuner's steps for an Airspy through SoapySDR) is libairspy-rs's.

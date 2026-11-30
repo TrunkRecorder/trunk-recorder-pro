@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Fixed: a SoapySDR radio set by gain elements, and a SpyServer, report their gain at open.** A SoapySDR source
+  with element gains (LNA, VGA) and no overall gain read back as having none, so nothing said what was asked and
+  what was set; a SpyServer's gain step, clamped to the server's highest, was never reported. SoapySDR's gain
+  elements are also remembered when the device doesn't list its sample rates, so the gain tuner has them.
 - **Fixed: two radios with one label no longer swap a gain or a rule.** The gain tuner saved its result to the
   first source with the label, not the one it tuned, and a capture rule on a source event of a label it didn't
   know fired as if it were the first radio's.

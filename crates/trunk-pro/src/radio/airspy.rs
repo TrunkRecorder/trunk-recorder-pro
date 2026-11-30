@@ -90,7 +90,7 @@ fn identify(lib: Lib, d: &Device) -> (Caps, String) {
         Lib::Airspy => model_of(&version, &rates),
         Lib::Hydrasdr => "RFOne",
     };
-    let caps = Caps { model: model.to_string(), rates: Rates::List(rates), gains: Default::default() };
+    let caps = Caps { model: model.to_string(), rates: Some(Rates::List(rates)), gains: Default::default() };
     if let Ok(id) = d.partid_serialno() {
         super::remember(&key(lib, serial_of(&id.serial_no)), caps.clone());
     }
@@ -318,8 +318,8 @@ fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl:
     let what = name(lib, &caps.model);
     // (Its serial as Setup lists and a source names it.)
     sink.opened(d.partid_serialno().map(|id| format!("{:016X}", serial_of(&id.serial_no))).unwrap_or_default(), &what);
-    if !caps.rates.allows(cfg.rate_hz) {
-        return Err(super::rate_refusal(&what, &caps.rates, cfg.rate_hz));
+    if let Some(rates) = caps.rates.as_ref().filter(|r| !r.allows(cfg.rate_hz)) {
+        return Err(super::rate_refusal(&what, rates, cfg.rate_hz));
     }
     let said = |what: &str, e: &Error| said(lib, what, e);
     let serial = if cfg.serial.is_empty() { "(first)" } else { &cfg.serial };
@@ -385,13 +385,13 @@ mod tests {
 
     #[test]
     fn device_json_carries_model_and_rates() {
-        let r2 = Caps { model: "R2".into(), rates: Rates::List(vec![10_000_000, 2_500_000]), gains: Default::default() };
+        let r2 = Caps { model: "R2".into(), rates: Some(Rates::List(vec![10_000_000, 2_500_000])), gains: Default::default() };
         let d = describe(Lib::Airspy, 0x735863DC2F650AE3, Some(&r2));
         assert_eq!(d["serial"], "735863DC2F650AE3");
         assert_eq!(d["label"], "Airspy R2 · SN 735863DC2F650AE3");
         assert_eq!(d["model"], "R2");
         assert_eq!(d["rates"], serde_json::json!([10_000_000, 2_500_000]));
-        let rfone = Caps { model: "RFOne".into(), rates: Rates::List(vec![10_000_000, 5_000_000, 2_500_000]), gains: Default::default() };
+        let rfone = Caps { model: "RFOne".into(), rates: Some(Rates::List(vec![10_000_000, 5_000_000, 2_500_000])), gains: Default::default() };
         assert_eq!(describe(Lib::Hydrasdr, 0x1A2B3C4D5E6F7081, Some(&rfone))["label"], "HydraSDR RFOne · SN 1A2B3C4D5E6F7081");
         // One not asked yet that couldn't be opened (another program has it): by serial only.
         let d = describe(Lib::Airspy, 1, None);

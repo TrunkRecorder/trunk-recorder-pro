@@ -122,10 +122,10 @@ its own. Seven themes, in order of what they cost today:
   source of that label though it was handed the index
   (`trunk-pro/src/tune.rs:290`); a capture rule turns an unmatched label into
   source 0 (`iq_rules.rs:272`). **Done: tuner saves by config index (label must still match); iq_rules monitor_fact returns None for an unmatched label; stats/mod.rs left alone as asked.**
-- [ ] **V** A SoapySDR source with element gains and no overall gain reads
+- [x] **V** A SoapySDR source with element gains and no overall gain reads
   back as no gain (`radio/soapy.rs:434`), so nothing reports asked vs set at
   open. **R**: SpyServer never calls `sink.gained` though it clamps
-  (`spyserver.rs:404`).
+  (`spyserver.rs:404`). **Done: SoapyConfig::gain returns Gain::Soapy; gain_set(asked); SpyServer calls sink.gained after start; Caps.rates is Option so elements are remembered when rates failed. Test for gain().**
 - [ ] **R** SoapySDR remembers gain elements only when the rate listing
   succeeded (`soapy.rs:642-644`), leaving the tuner without elements.
 
