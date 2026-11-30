@@ -1347,7 +1347,7 @@ pub(crate) fn text_for(out: &Out, control: bool) -> Option<String> {
     match out {
         Out::Text(s) => Some(s.clone()),
         Out::Control(s) => control.then(|| s.clone()),
-        Out::Config { full, listen } => Some(if control { full } else { listen }.clone()),
+        Out::Split { full, listen } => Some(if control { full } else { listen }.clone()),
         Out::Topic { .. } | Out::Audio { .. } | Out::Quit => None,
     }
 }
@@ -1472,7 +1472,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                         Out::Control(s) if control => Message::Text(s.clone().into()),
                         Out::Control(_) => continue,
                         // The config changed: so may this connection's access.
-                        Out::Config { full, listen } => {
+                        Out::Split { full, listen } => {
                             if caller.access(&ctx) != Some(access) {
                                 send(&mut socket, Message::Close(None)).await;
                                 return;

@@ -69,7 +69,7 @@ its own. Seven themes, in order of what they cost today:
   URL, `monitor.rs:141-142`) to audience Everyone
   (`trunk-app/src/protocol.rs:588-594`), and `/api/v1/storage` returns the
   database path to listen callers (`api_v1.rs:155`). Low severity. Fix: a
-  Control-only part of `host`; drop `path` for Listen. **Done: reach is its own Control-audience ToClient::Reach message (greeting too, schema regenerated); storage path withheld from Listen callers.**
+  Control-only part of `host`; drop `path` for Listen. **Done: reach is its own Control-audience ToClient::Reach message (greeting too, schema regenerated); storage path withheld from Listen callers. Follow-up (step 2): the `host` message's `platform` still named the disks', folders' and Spotlight's paths to View; it is now `Out::Split` (as the config is) and `access::view::listen_host` leaves out `path`, `mount`, a folder's `detail` and `fix`, and `spotlight`.**
 - [x] **V** The plain-HTTP refusal keeps its own list of what a credential
   is: `tls.rs:319-333` covers `/api/login` and `/api/passkey/`, not
   `POST /api/app/token` (code + PKCE verifier) or `/api/app/approve`, which
@@ -79,13 +79,14 @@ its own. Seven themes, in order of what they cost today:
   symlinks; `folder_file` canonicalises (`server.rs:1016-1048` vs
   `:1088-1130`; a third check in `interfaces/mod.rs:144-148`). One
   `confined(root, rel)`. **Done: paths::confined(root, rel) canonicalises; call_file, folder_file and Manifest::screenshot use it; test in paths.rs.**
-- [ ] **R** `sitesOff` never applies to call start / update / end, audio,
+- [x] **R** `sitesOff` never applies to call start / update / end, audio,
   voice or taps: their `About` is built without `sites` though `CallInfo`
   has `site_id` (`host.rs:425-432`). Confirm intended behaviour first.
+  **Decided 2026-11-29: plugin scope for calls stays per system; `sitesOff` does not apply to calls.**
 
 ### Calls lost or miscounted
 
-- [ ] **V** A call lost on the host side is half-reported. The engine's
+- [x] **V** A call lost on the host side is half-reported. The engine's
   `Event::NotSaved` emits the capture fact, a `Body::Dropped` record, the
   `DroppedCall` and both tallies (`session.rs:1553-1568`). The host's
   WriteFailed and NoData paths (`trunk-pro/src/runtime.rs:1354-1358,
@@ -93,7 +94,7 @@ its own. Seven themes, in order of what they cost today:
   `call_dropped`. A capture rule on `writeFailed`/`noData` can never fire,
   the per-site series never counts them, and the "saved" signals (the
   `call.end` fact, audio bytes, `heard.note`) have already fired.
-- [ ] **V** A failed M4A whose WAV fallback also fails is listed as saved:
+- [x] **V** A failed M4A whose WAV fallback also fails is listed as saved:
   indexed and published at `runtime.rs:1422-1423`, the fallback result only
   sets `wav_written` (`:1438-1441`).
 - [x] **V** A held product is booked as a held call. `PluginHost::product`
@@ -104,16 +105,18 @@ its own. Seven themes, in order of what they cost today:
 - [x] **V** The log says "no audio, or shorter than the minimum" for every
   not-saved call, Encrypted and Noise included: `Body::Dropped` carries no
   why (`trunk-app/src/log.rs:285`). **Done: Body::Dropped(NotSaved); text from NotSaved::says() (calls.rs); test in log.rs.**
-- [ ] **V** The noise verdict is conventional only. `steady` is set at
+- [x] **V** The noise verdict is conventional only. `steady` is set at
   `trunk-core/src/trunk/conventional.rs:1775` and nowhere else, so
   `drop_noise` (`record.rs:619`) never applies to a trunked analog call
   (SmartNet FM, LTR). Needs tuning data before turning on.
+  **Decided 2026-11-29: the noise verdict stays conventional-only (squelch-started calls).**
 - [ ] **R** EDACS ProVoice has no `TrackerOut::Ended`, so its calls split by
   timeout only and `end_reason` is never `terminator`
   (`edacs/mod.rs:95-125`). Reuse the `Ending` gap detector
   (`trunk/voice.rs:1005-1030`).
-- [ ] **R** A duplicate and a skipped conventional call never become a
+- [x] **R** A duplicate and a skipped conventional call never become a
   `CallDropped` (`session.rs:1425-1614`).
+  **Decided 2026-11-29: duplicates (`Event::Duplicate`) and skipped conventional calls are normal, not dropped calls.**
 
 ### Sources
 
@@ -139,7 +142,7 @@ its own. Seven themes, in order of what they cost today:
   too. **Done: exhaustive match on SystemKind; SmartNet with a bad plan stays SmartNet (standard 800 plan), problem() still reports it; test.**
 - [ ] **V** A failed save leaves different states: `SetConfig` swaps and
   applies anyway (`server.rs:1747-1753`), `edit_config` reverts
-  (`:1594-1597`).
+  (`:1594-1597`). **Decided 2026-11-29: a failed config save keeps running the new config** (step 3 makes `edit_config` do as `SetConfig` does).
 - [ ] **R** `UndoRestart` and 12 other `edit_config` callers skip
   `auth.problem()`, `iq_rules`, the id floor and label following.
   `name_problem` never runs on `setConfig`.
@@ -150,10 +153,13 @@ its own. Seven themes, in order of what they cost today:
 
 ### Web
  **Done: same Position::new; note: DMR's signed fields can't exceed the globe, so no behaviour change, the check is now shared.**
-- [ ] **V** `callDropped`, `history.dropped`, `unitEvent`, `notSaved/why/*`
+- [x] **V** `callDropped`, `history.dropped`, `unitEvent`, `notSaved/why/*`
   and `end_reason` are typed in `web/src/protocol.ts` and used nowhere:
   "lost calls say why" has no dashboard side. Confirm it isn't meant for
-  Trunk Monitor alone.
+  Trunk Monitor alone. **Decided 2026-11-29: lost calls show in the dashboard too.**
+  **Done for calls: `callDropped` / `history.dropped` are the controller's `dropped`, listed as Lost calls
+  on a system's Radio page; `notSaved/why/*` is Not kept in its Call outcomes; `end_reason` a hover on a
+  call's length (Listen, a talkgroup's Calls). `unitEvent` is for step 6 (the Unit topic).**
 - [x] **V** A failed save is detected by a regex on the message text
   (`web/src/controller.ts:559`). **Done: ToClient::Error.save (save_error) set by the store's failure report and edit_config's direct callers; regex removed.**
 - [x] **R** `licenseWaiting`/`callSignWaiting` time out without deleting
@@ -163,7 +169,7 @@ its own. Seven themes, in order of what they cost today:
 
 ### A call's fate: one type, one exit
  **Done: giveUpOn() deletes the entry on timeout (no test: needs fake timers).**
-- [ ] **V** Five enums: `Reason` with two spellings (`as_str` snake, `key`
+- [x] **V** Five enums: `Reason` with two spellings (`as_str` snake, `key`
   camel; `trunk/calls.rs:155-193`), `NotSaved` (`:198-231`), `CallEnd`
   (`:310-339`), `DropStage` + `why: &'static str`
   (`trunk-app/src/protocol.rs:40-118`), `Attempt` (6) collapsing to
@@ -174,17 +180,22 @@ its own. Seven themes, in order of what they cost today:
   spelling, re-exported by core; `DroppedCall`, `Body::Dropped`,
   `CallInfo.reason`, `end_reason` and the series keys derive from it.
   `Outcome` gains `Declined` and a reason code.
-- [ ] **V** **One exit**: `Session::lost(record, why, detail)` for the engine
+  **Done: SDK `fate.rs`: `NotRecorded` (was `Reason`), `NotSaved`, `CallEnd`, each with one camelCase serde name, key and label; `CallLoss` (`stage` + `why`, typed per stage) flattened into `DroppedCall`; `CallInfo.reason` and `CallRecord.end_reason` are typed; `Outcome::Declined` (no separate reason code: a plugin's reason stays its own words).**
+- [x] **V** **One exit**: `Session::lost(record, why, detail)` for the engine
   event and the host's `EngineCmd::NotSaved`; the "saved" side effects move
   after the write. Closes the two lost-call bugs and the M4A one.
-- [ ] **R** notSaved is counted twice (`stats/mod.rs:368-371`,
+  **Done: `Session::lost` (the engine's `Event::NotSaved`) and `Session::lost_by_platform` (`EngineCmd::Lost`, from `lose` in `finish_one`); `Session::saved` (heard codes, audio bytes), `call.end`, the concluded message and history wait for the audio on disk.**
+- [x] **R** notSaved is counted twice (`stats/mod.rs:368-371`,
   `trunk/tally.rs:80`), disagreeing by reason. Count once by (system, site,
   why); the system figure is the sum.
-- [ ] **R** `DroppedCall` and `CallFacts` each have two hand-built
+  **Done: the engine's `CopyTally` is the one count (the platform's lost calls too: `Engine::count_not_saved`); a system's `notSaved` series are `tally::report_not_saved` over its sites' and channels'; stats' own count is gone.**
+- [x] **R** `DroppedCall` and `CallFacts` each have two hand-built
   constructors (from `Call`, from `CallRecord`), plus `CALL_KEYS` in
   `iq_capture.rs:847`. One `From<&CallRecord>`.
-- [ ] One generated label table in the web for both stages (replaces
+  **Done: `DroppedCall::of(&CallRecord, CallLoss, detail)` and `From<&CallRecord> for CallFacts`; `Unsaved` carries its record; a never-recorded call gets a stub record; `CALL_KEYS` is `CallFacts::keys()`.**
+- [x] One generated label table in the web for both stages (replaces
   `REASONS` in `dash/Radio.tsx:29` and `reasonText` in `dash/Calls.tsx:78`).
+  **Done: `callFates()` / `fateLabel()` (rules.ts, from the SDK's `fates()` through wasm).**
 
 ### Identity
 
@@ -286,8 +297,9 @@ its own. Seven themes, in order of what they cost today:
 - [ ] **R** Topics: SDK consts, `PluginTopics` bools filled by hand, browser
   `Subs` strings; plugin `log` and browser `log` are different things with
   two `LogLine` types. One `Topic` enum (L).
-- [ ] **R** `Runtime.state` is a `&'static str` ranked by array position
+- [x] **R** `Runtime.state` is a `&'static str` ranked by array position
   though SDK `State` exists; the web matches the strings again.
+  **Done (2026-11-29): `Runtime.state`, its notices and `MonitorEvent::PluginHealth` are the SDK's `State`, which gains `Off` and `Starting` and is ordered worst last (the rank array is gone); the web's `PluginState` is one `PLUGIN_STATES` list, checked against `State::ALL` by a protocol test.**
 - [ ] **R** Start, `renew` and settle each redo part of setup; a renewed
   plugin keeps stale topic demand. One `Plan::of(cfg, manifest)`.
 - [ ] **R** "Needs setting up" answered by the host (`host.rs:801-820`) and
@@ -394,17 +406,17 @@ shims.
 5. **Problems list**: thresholds to Rust, store and encoder problems on it,
    the tuner's verdict, api_v1.
 6. **Plugins**: `SystemRef`/`SiteRef` on messages, `About::of`, `owed` set,
-   `Outcome::Declined`, `UnitWhat`. Then `Topic`.
+   `Outcome::Declined` (done in step 2), `UnitWhat`. Then `Topic`.
 7. **Engine and protocols**: `heard()`, `VoiceSpec::for_channel`,
    conventional through the multi-site save, the system-kind descriptor and
    `WatchedDetail`.
 
 ## Open questions
 
-- A failed config save: keep running the new config (SetConfig today) or
-  revert (`edit_config` today)?
-- Should `sitesOff` apply to calls and their audio? It does not today.
-- Is "lost calls say why" meant to show in the dashboard, or only in Trunk
-  Monitor?
-- Noise verdict on trunked analog: wanted, given no tuning data for it?
-- Site lock for DMR Tier III and LTR-Net: the engine can check it; offer it?
+All decided 2026-11-29:
+
+- A failed config save: **keep running the new config** (what `SetConfig` does today); `edit_config` follows in step 3.
+- Should `sitesOff` apply to calls and their audio? **No: plugin scope for calls stays per system.**
+- Is "lost calls say why" meant to show in the dashboard, or only in Trunk Monitor? **Lost calls show in the dashboard too.**
+- Noise verdict on trunked analog: **stays conventional-only** (squelch-started calls).
+- Site lock for DMR Tier III and LTR-Net: the engine can check it; **offer it** (step 7, with the system-kind descriptor).

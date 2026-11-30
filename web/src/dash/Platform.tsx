@@ -29,7 +29,7 @@ function FolderProblem({ f, label }: { f: FolderRow; label?: boolean }) {
       </p>
       <Figs
         items={[
-          label && { k: "Path", v: f.path },
+          label && !!f.path && { k: "Path", v: f.path },
           f.since != null && { k: "Since", v: ago(f.since) },
           { k: "Not saved", v: num(f.lost ?? 0, 0), u: f.lost === 1 ? "file" : "files", level: f.lost ? "bad" : undefined },
         ]}
@@ -192,7 +192,7 @@ export function PlatformPage() {
                   <div className="row">
                     <b>{spool ? "RAM spool" : d.name === "recordings" ? "Recordings" : "App data"}</b>
                     {spool && <Info>Calls waiting for plugins to upload, held in memory; overflows to disk.</Info>}
-                    <span className="muted small mono">{d.path}</span>
+                    {d.path && <span className="muted small mono">{d.path}</span>}
                   </div>
                   <Meter value={d.missing ? null : used} max={100} zones={spool ? [75, 90] : [90, 95]} label={`${d.name} disk used`} />
                   {p.folders?.filter((f) => f.name === d.name && f.ok === false).map((f) => <FolderProblem key={f.name} f={f} />)}
@@ -203,7 +203,7 @@ export function PlatformPage() {
                       items={[
                         { k: "Free", v: bytes(d.freeBytes), level: used >= (spool ? 90 : 95) ? "bad" : used >= (spool ? 75 : 90) ? "warn" : undefined },
                         { k: "Size", v: bytes(d.totalBytes) },
-                        !spool && { k: "Mount", v: d.mount },
+                        !spool && !!d.mount && { k: "Mount", v: d.mount },
                         spool && { k: "Kind", v: d.kind === "RAM disk" ? "RAM disk" : d.kind === "tmpfs" ? "/dev/shm" : d.kind === "service" ? "service folder" : "your folder" },
                         days !== null && { k: "Room for", v: days > 365 ? "1 y+" : dur(days * 86400), level: days < 7 ? "warn" : undefined, title: "At last week's average, before M4A or clean-up" },
                         days !== null && { k: "Per day", v: bytes(audioPerDay) },

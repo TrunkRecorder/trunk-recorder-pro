@@ -2116,7 +2116,8 @@ export interface MonitorEventBody {
 export interface FolderRow {
   /** "recordings", "spool" (while it's on). */
   name: string;
-  path: string;
+  /** Where: not sent to listen-only connections, nor `detail` and `fix`, which name it. */
+  path?: string;
   /** null: not checked yet. */
   ok: boolean | null;
   /** While it fails: why in a few words, what the system said, what to do, since (Unix s), and files not written since. */
@@ -2166,9 +2167,9 @@ export interface PlatformInfo {
   memTotal: number;
   uptimeS: number;
   /** "recordings", "data", and "spool" (the RAM spool, with its `kind`, calls `overflowed` to the disk, times it was `removed` while running, and `missing`: gone and not made again). */
-  disks: { name: string; path: string; mount: string; totalBytes: number; freeBytes: number; kind?: string; overflowed?: number; removed?: number; missing?: boolean }[];
+  disks: { name: string; /** (Not sent to listen-only connections: where on the computer.) */ path?: string; mount?: string; totalBytes: number; freeBytes: number; kind?: string; overflowed?: number; removed?: number; missing?: boolean }[];
   folders?: FolderRow[];
-  /** macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS). */
+  /** macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS; not sent to listen-only connections). */
   spotlight?: { path: string; state: "indexed" | "excluded" | "unknown"; why: string } | null;
   /** A newer release on GitHub than the one running (checked once a day); null when up to date, not checked yet, or `monitor.checkUpdates` is off. */
   update?: { version: string; url: string } | null;

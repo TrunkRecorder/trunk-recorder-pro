@@ -2493,7 +2493,8 @@
           "description": "\"recordings\", \"spool\" (while it's on)."
         },
         "path": {
-          "type": "string"
+          "type": "string",
+          "description": "Where: not sent to listen-only connections, nor `detail` and `fix`, which name it."
         },
         "ok": {
           "type": [
@@ -2524,7 +2525,6 @@
       },
       "required": [
         "name",
-        "path",
         "ok"
       ],
       "additionalProperties": false,
@@ -6769,8 +6769,6 @@
             },
             "required": [
               "name",
-              "path",
-              "mount",
               "totalBytes",
               "freeBytes"
             ],
@@ -6815,7 +6813,7 @@
               "type": "null"
             }
           ],
-          "description": "macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS)."
+          "description": "macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS; not sent to listen-only connections)."
         },
         "update": {
           "anyOf": [

@@ -16,6 +16,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   and names why a call on the air isn't recorded as the recorder does (**out of band**, **no recorder**). How a
   call ended is on its length in the Listen list and a talkgroup's calls. The names are the recorder's own, one
   table (`fates()` in the SDK).
+- **A listen-only connection is no longer told where on the computer things are kept.** The `host` message's
+  disks and folders carried their paths and mount points, what the system said of a folder (which names it) and
+  Spotlight's note on the recordings folder to every connection; a View connection now gets the figures without them.
 - **Every lost call is told the same way, and counted once.** A call whose files couldn't be written, or a
   data-only call nothing was decoded from, was half-reported: it reached the system's `notSaved` count and a
   `callDropped`, but a capture rule on `call.not_saved` never saw it, the log didn't say it, and its site's

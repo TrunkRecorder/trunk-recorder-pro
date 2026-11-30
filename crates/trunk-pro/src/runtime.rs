@@ -39,8 +39,9 @@ pub enum Out {
     Text(String),
     /// Only for connections with control access ([`Audience::Control`]).
     Control(String),
-    /// The config: as it is, and as a listen-only connection sees it.
-    Config { full: String, listen: String },
+    /// As it is, and as a listen-only connection sees it: the config, and the host's figures
+    /// without where on the computer things are kept ([`crate::access::view`]).
+    Split { full: String, listen: String },
     /// Only for browsers that subscribed to `topic` (see [`trunk_app::stats::Topics`]).
     Topic { topic: String, text: String },
     /// Live audio (binary frame) for talkgroup `tg` of the system with short
@@ -59,7 +60,11 @@ impl Out {
             ToClient::Quit => Out::Quit,
             ToClient::Config { config, version } => {
                 let listen = ToClient::Config { config: Box::new(crate::access::view::listen_config(config)), version: *version };
-                Out::Config { full: m.to_json(), listen: listen.to_json() }
+                Out::Split { full: m.to_json(), listen: listen.to_json() }
+            }
+            ToClient::Host(body) => {
+                let listen = ToClient::Host(crate::access::view::listen_host(body));
+                Out::Split { full: m.to_json(), listen: listen.to_json() }
             }
             _ if m.audience() == Audience::Control => Out::Control(m.to_json()),
             _ => Out::Text(m.to_json()),

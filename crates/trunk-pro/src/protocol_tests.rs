@@ -636,9 +636,11 @@ fn the_servers_messages() {
         assert!(!some.iter().any(|a| a == k), "a listen-only greeting has {k}");
     }
     // `host` is every connection's heartbeat (transport.ts's frozen and behind checks): it goes to
-    // all of them, listen-only and watching no topics, stamped with the server's clock.
+    // all of them, listen-only and watching no topics, stamped with the server's clock; a
+    // listen-only one gets its figures without where on the computer things are kept.
     let host = ctx.host_last.lock().unwrap().clone().unwrap();
-    assert!(matches!(crate::runtime::Out::of(&host), crate::runtime::Out::Text(_)), "host is sent to some connections only");
+    assert!(matches!(crate::runtime::Out::of(&host), crate::runtime::Out::Split { .. }), "host is sent to every connection, as each may have it");
+    assert!(!listening.iter().find(|m| m["type"] == "host").unwrap().to_string().contains(&dir.display().to_string()), "a listen-only connection is told no folder of the computer");
     assert!(listening.iter().find(|m| m["type"] == "host").unwrap()["t"].is_number());
     assert!(!listening.iter().any(|m| m.to_string().contains("192.168.1.5")) && !listening.iter().find(|m| m["type"] == "host").unwrap()["platform"].as_object().unwrap().contains_key("reach"), "a listen-only connection is told no address of the recorder");
     assert!(greeting.last().unwrap()["configPath"].is_string() && listening.last().unwrap().get("configPath").is_none());
@@ -743,12 +745,12 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     assert_eq!(keys("NotRecordedWhy"), NotRecorded::ALL.map(|f| f.key().to_string()));
     assert_eq!(keys("NotSavedWhy"), NotSaved::ALL.map(|f| f.key().to_string()));
     assert_eq!(keys("CallEndWhy"), CallEnd::ALL.map(|f| f.key().to_string()));
-}
-
     // (And a plugin's states, and what became of a call at one.)
     assert_eq!(keys("PluginState"), trunk_recorder_plugin::State::ALL.map(|s| s.key().to_string()));
     use trunk_recorder_plugin::Outcome;
     assert_eq!(keys("PluginOutcome"), [Outcome::Ok, Outcome::Skipped, Outcome::Declined, Outcome::Failed].map(|o| serde_json::to_value(o).unwrap().as_str().unwrap().to_string()), "the SDK's Outcome");
+}
+
 /// What the interface sends is what the server reads (the shapes, as the docs give them).
 #[test]
 fn messages_to_the_recorder() {

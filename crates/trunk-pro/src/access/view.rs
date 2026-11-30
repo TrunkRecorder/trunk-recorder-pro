@@ -46,6 +46,26 @@ pub fn listen_config(c: &Config) -> Config {
     c
 }
 
+/// The `host` message as a listen-only page is sent it: the computer's figures, without where on it
+/// things are kept (the disks' and folders' paths and mount points, what the system said of a
+/// folder, which names it, and Spotlight's note on the recordings folder).
+pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
+    use serde_json::Value;
+    fn without(v: &mut Value, keys: &[&str]) {
+        if let Some(o) = v.as_object_mut() {
+            keys.iter().for_each(|k| drop(o.remove(*k)));
+        }
+    }
+    let mut b = b.clone();
+    if let Some(p) = b.get_mut("platform") {
+        for (rows, keys) in [("disks", &["path", "mount"][..]), ("folders", &["path", "detail", "fix"][..])] {
+            p.get_mut(rows).and_then(Value::as_array_mut).into_iter().flatten().for_each(|r| without(r, keys));
+        }
+        without(p, &["spotlight"]);
+    }
+    b
+}
+
 /// A stream's address can hold its login: withheld (its label, which the pages show, has none).
 fn source(mut s: Source) -> Source {
     if let SourceKind::Stream { url } = &mut s.kind {
@@ -124,5 +144,21 @@ mod tests {
         assert_eq!((&sent["systems"][0]["shortName"], &sent["systems"][0]["sites"][0]["controlChannelsHz"][0]), (&json!("x"), &json!(855e6)));
         assert_eq!((&sent["conventional"][0]["channels"][0]["name"], &sent["sources"][0]["serial"]), (&json!("Fire"), &json!("201")));
         assert_eq!((&sent["recording"]["ramSpool"]["enabled"], &sent["monitor"]["checkHosts"][0]), (&json!(true), &json!("example.com")));
+    }
+
+    /// The host's figures go to a listen-only page without where on the computer things are kept,
+    /// and with the rest: how full a disk is, whether a folder works and why not.
+    #[test]
+    fn listen_is_sent_the_hosts_figures_and_no_places() {
+        let full = trunk_app::protocol::body(json!({ "t": 1.5, "values": { "plat/cpu": 3 }, "platform": {
+            "os": "macOS", "disks": [{ "name": "recordings", "path": "/Users/MARK-me/calls", "mount": "/Users/MARK-me", "totalBytes": 100, "freeBytes": 40 }],
+            "folders": [{ "name": "recordings", "path": "/Users/MARK-me/calls", "ok": false, "why": "Not a folder", "detail": "/Users/MARK-me/calls: not a directory", "fix": "Remove /Users/MARK-me/calls", "lost": 2 }],
+            "spotlight": { "path": "/Users/MARK-me/calls", "state": "indexed", "why": "10 files" } } }));
+        let sent = serde_json::Value::Object(listen_host(&full));
+        assert!(!sent.to_string().contains("MARK-"), "{sent}");
+        assert_eq!((&sent["t"], &sent["values"]["plat/cpu"], &sent["platform"]["os"]), (&json!(1.5), &json!(3), &json!("macOS")));
+        assert_eq!((&sent["platform"]["disks"][0]["freeBytes"], &sent["platform"]["disks"][0]["name"]), (&json!(40), &json!("recordings")));
+        assert_eq!((&sent["platform"]["folders"][0]["why"], &sent["platform"]["folders"][0]["lost"], &sent["platform"]["folders"][0]["ok"]), (&json!("Not a folder"), &json!(2), &json!(false)));
+        assert_eq!(listen_host(&trunk_app::protocol::body(json!({ "t": 1 }))), trunk_app::protocol::body(json!({ "t": 1 })), "a host with no platform is as it was");
     }
 }
