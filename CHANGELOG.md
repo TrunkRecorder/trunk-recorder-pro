@@ -5,6 +5,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.6.1] — 2026-12-01
+
+- **The macOS command-line build runs again.** In 0.6.0 the `trunk-pro` in `trunk-pro-0.6.0-macos-universal.tar.gz`
+  was killed the moment it started: it carried the app's signature, which doesn't hold outside the app. It's now
+  signed and notarized on its own. The app (DMG) wasn't affected. If you update with a script that runs the new
+  binary before swapping it in, it stayed on 0.5.3 and takes this one.
+- **LTR reads its idle bursts and stays locked between them** (#321). An LTR site with no traffic sends only a short
+  burst now and then; a lone word in one is believed when its carrier came up for it and went within half a second,
+  and a site stays locked for 30 s between them (2 s elsewhere). Checked on the reporter's captures: every channel
+  learned matches RadioReference.
+
 ## [0.6.0] — 2026-12-01
 
 **Upgrading: update your plugins too.** What goes between the recorder and its plugins changed (SDK 0.19.0, below),
