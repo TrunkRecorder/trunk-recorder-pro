@@ -4,7 +4,8 @@
 //! ```text
 //! each repeater: Receiver → words (each read by several slicers: once)
 //!   → a word heard again within REPEAT_S (status words repeat while a
-//!     repeater is up; a 7-bit checksum alone lets noise through)
+//!     repeater is up; a 7-bit checksum alone lets noise through), or once
+//!     in a burst (an idle burst is one word: Heard::burst)
 //!   → Call  { LCN, talkgroup }  → Grant / Update on that LCN's frequency
 //!     End / Idle                → the call there is over
 //!     Idle  { LCN }             → this repeater is that LCN (learned)
@@ -27,7 +28,7 @@ use crate::mhz;
 
 use num_complex::Complex32;
 
-use super::{ltr_label, Flavor, Receiver, Status, Word};
+use super::{ltr_label, Flavor, Heard, Receiver, Status, Word};
 use crate::trunk::engine::NoteLevel;
 use crate::trunk::identity::{IdField, Identity};
 use crate::trunk::message::{ChannelEntry, ChannelTable, LastCall, Message, MessageType, Votes};
@@ -41,12 +42,18 @@ const REPEAT_S: f64 = 1.0;
 const CALL_REFRESH_S: f64 = 1.0;
 /// A repeater counts as heard this long after its last word, s.
 const HEARD_HOLD_S: f64 = 2.0;
+/// A site is alive this long after any word, s: between calls a repeater is heard only in
+/// its idle bursts, every 10 s or so on some sites (#321); one that sends none is lost
+/// whenever it is this quiet.
+pub const QUIET_S: f64 = 30.0;
 /// Votes an LCN needs to be a repeater's, and how far ahead of any other.
 const LEARN_VOTES: f32 = 3.0;
-/// An idle word's vote (it names its own repeater), and a call's.
+/// An idle word's vote (it names its own repeater), and a call's (once a call: a home
+/// repeater says where its group went all through the call).
 const IDLE_VOTE: f32 = 3.0;
 const CALL_VOTE: f32 = 1.0;
-/// Words of one kind (LTR or Passport) that make it the site's, and how many times the other's.
+/// Words of one kind (LTR or Passport) that make it the site's, and how many times the other's;
+/// LTR-Net words that make an LTR site LTR-Net.
 const KIND_WORDS: u32 = 5;
 const KIND_LEAD: u32 = 4;
 
@@ -88,6 +95,8 @@ struct Carrier {
     recent: Vec<(Word, f64)>,
     /// Passport: the radio talking on it.
     talker: u32,
+    /// The call it last voted for: (LCN, talkgroup).
+    voted: Option<(u32, u32)>,
     heard_s: f64,
     /// Samples given it (at `rate`).
     samples: u64,
@@ -104,7 +113,8 @@ pub struct Site {
     unknown: BTreeSet<u32>,
     /// Words read (and acted on) of each kind: LTR, Passport.
     kinds: [u32; 2],
-    net: bool,
+    /// LTR-Net words read.
+    net: u32,
     flavor: Option<Flavor>,
     site: Option<u32>,
     good: u64,
@@ -122,7 +132,7 @@ impl Site {
             .chain(cfg.lcn_table.values().map(|&f| f as f64).collect::<Vec<_>>().iter())
             .map(|f| f.round() as u64)
             .filter(|&hz| hz > 0 && seen.insert(hz))
-            .map(|hz| Carrier { hz, rx: Receiver::new(rate), rate, recent: Vec::new(), talker: 0, heard_s: f64::NEG_INFINITY, samples: 0 })
+            .map(|hz| Carrier { hz, rx: Receiver::new(rate), rate, recent: Vec::new(), talker: 0, voted: None, heard_s: f64::NEG_INFINITY, samples: 0 })
             .collect();
         Site {
             carriers,
@@ -131,7 +141,7 @@ impl Site {
             calls: BTreeMap::new(),
             unknown: BTreeSet::new(),
             kinds: [0; 2],
-            net: false,
+            net: 0,
             flavor: None,
             site: None,
             good: 0,
@@ -212,7 +222,7 @@ impl Site {
         c.rx.push(iq, start, &mut read);
         c.samples += iq.len() as u64;
         self.now_s = self.now_s.max(t0 + c.samples as f64 / rate);
-        for (t, w) in read {
+        for Heard { at_s: t, word: w, burst } in read {
             let c = &mut self.carriers[i];
             c.recent.retain(|&(_, at)| t - at < REPEAT_S);
             match c.recent.iter_mut().find(|(r, _)| *r == w) {
@@ -224,7 +234,14 @@ impl Site {
                     c.heard_s = t;
                     self.word(i, w, t, out);
                 }
-                None => c.recent.push((w, t)),
+                None => {
+                    c.recent.push((w, t));
+                    // Alone, in a burst: an idle word.
+                    if burst {
+                        c.heard_s = t;
+                        self.word(i, w, t, out);
+                    }
+                }
             }
         }
     }
@@ -238,10 +255,10 @@ impl Site {
             return false;
         }
         self.kinds[k] += 1;
-        self.net |= w.flavor() == Flavor::Net;
+        self.net += (w.flavor() == Flavor::Net) as u32;
         let flavor = match self.kinds {
             [_, p] if plain(p, l) => Some(Flavor::Passport),
-            [l, _] if plain(l, p) => Some(if self.net { Flavor::Net } else { Flavor::Standard }),
+            [l, _] if plain(l, p) => Some(if self.net >= KIND_WORDS { Flavor::Net } else { Flavor::Standard }),
             _ => None,
         };
         if let Some(f) = flavor.filter(|_| flavor != self.flavor) {
@@ -264,7 +281,9 @@ impl Site {
         match w.status() {
             Status::Call { lcn, tg, data } => {
                 let lcn = lcn as u32;
-                self.vote(lcn, i, CALL_VOTE);
+                if self.carriers[i].voted.replace((lcn, tg)) != Some((lcn, tg)) {
+                    self.vote(lcn, i, CALL_VOTE);
+                }
                 let Some(hz) = self.table.resolve(lcn) else {
                     if self.unknown.insert(lcn) {
                         self.notes.push((NoteLevel::Warning, format!("Talkgroup {} is on LCN {lcn}, whose frequency isn't known yet: not followed until it is (learned from its repeater's words, or set in the site's LCN table)", label(tg))));
@@ -290,6 +309,7 @@ impl Site {
                     }
                 }
                 self.carriers[i].talker = 0;
+                self.carriers[i].voted = None;
             }
             Status::Idle { lcn, site } => {
                 if lcn != 0 {
@@ -299,6 +319,7 @@ impl Site {
                     self.calls.entry(l).or_default().clear();
                 }
                 self.carriers[i].talker = 0;
+                self.carriers[i].voted = None;
                 if let Some(s) = site {
                     self.set_site(s);
                 }
@@ -391,6 +412,51 @@ mod tests {
         assert_eq!(site.control_hz(), Some(851_512_500));
     }
 
+    /// One repeater's air, at RATE over noise: `bits` sent at 300 baud from `from` s, the carrier
+    /// up from `from` to `to`.
+    fn keyed(bits: &[bool], from: f64, to: f64, secs: f64) -> Vec<Complex32> {
+        let (mut ph, mut x) = (0.0f64, 3u32);
+        (0..(secs * RATE) as usize)
+            .map(|i| {
+                let t = i as f64 / RATE;
+                let mut u = || {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    x as f32 / u32::MAX as f32 - 0.5
+                };
+                let noise = Complex32::new(u(), u()) * 0.01;
+                if !(from..to).contains(&t) {
+                    return noise;
+                }
+                let b = bits.get(((t - from) * 300.0) as usize).copied().unwrap_or(false);
+                ph = (ph + 2.0 * std::f64::consts::PI * if b { 1000.0 } else { -1000.0 } / RATE) % (2.0 * std::f64::consts::PI);
+                Complex32::from_polar(0.3, ph as f32) + noise
+            })
+            .collect()
+    }
+
+    /// An idle burst (#321): the carrier up ~0.2 s for one word, never repeated, is believed:
+    /// the repeater is heard and its LCN learned. The same word alone under a carrier that
+    /// stays up (voice, a neighbour's call) isn't.
+    #[test]
+    fn a_lone_idle_word_in_a_burst_is_believed() {
+        // As on the air: a few bits of lead-in, then the word, and the carrier gone.
+        let word: Vec<bool> = (0..12).map(|k| k % 2 == 0).chain(bits(&[ltr(17, 17, 255, 17)])).collect();
+        let mut site = Site::new(&[424_587_500.0], RATE, LtrConfig::default());
+        let mut out = Vec::new();
+        for c in keyed(&word, 1.0, 1.22, 2.0).chunks(500) {
+            site.push(0, c, 0.0, RATE, &mut out);
+        }
+        assert_eq!(site.table.resolve(17), Some(424_587_500), "{:?}", site.take_notes());
+        assert_eq!(site.counts().0, 1);
+        let mut site = Site::new(&[424_587_500.0], RATE, LtrConfig::default());
+        for c in keyed(&word, 1.0, 4.0, 5.0).chunks(500) {
+            site.push(0, c, 0.0, RATE, &mut out);
+        }
+        assert_eq!((site.table.resolve(17), site.counts().0), (None, 0));
+    }
+
     /// A configured LCN table stands; a call named on another repeater (a home repeater
     /// sending its group elsewhere) is granted on the LCN it names, not where it was heard.
     #[test]
@@ -471,6 +537,60 @@ mod tests {
         assert_eq!((k.call.talkgroup, k.call.freq_hz, k.call.voice), (102_033, r2 as u64, Voice::Fm));
         let secs = k.audio.len() as f64 / 8000.0;
         assert!(secs > 1.2, "{secs:.2} s of audio");
+    }
+
+    /// A site heard only in its idle bursts stays locked between them (#321): one burst, then
+    /// 12 s of nothing on the air.
+    #[test]
+    fn a_quiet_site_between_idle_bursts_is_still_locked() {
+        use crate::metrics::Sink;
+        use crate::trunk::{Engine, EngineConfig, SiteConfig, SourceConfig, SystemConfig};
+        use std::f64::consts::PI;
+        let (fs, center, hz) = (480_000.0, 851_262_500.0, 851_362_500.0);
+        let idle = bits(&[ltr(2, 2, 255, 2)]);
+        let (mut ph, mut x) = (0.0f64, 9u32);
+        let iq: Vec<Complex32> = (0..(12.0 * fs) as usize)
+            .map(|i| {
+                let t = i as f64 / fs;
+                let mut u = || {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    x as f32 / u32::MAX as f32 - 0.5
+                };
+                let noise = Complex32::new(u(), u()) * 0.02;
+                if !(0.2..1.0).contains(&t) {
+                    return noise;
+                }
+                let d = if idle[(t * 300.0) as usize % idle.len()] { 1000.0 } else { -1000.0 };
+                ph = (ph + 2.0 * PI * (hz - center + d) / fs) % (2.0 * PI);
+                Complex32::from_polar(0.3, ph as f32) + noise
+            })
+            .collect();
+        let site = SiteConfig { control_channels: vec![hz], protocol: crate::trunk::Protocol::Ltr(LtrConfig::default()), ..Default::default() };
+        let ecfg = EngineConfig {
+            systems: vec![SystemConfig::trunked("ltr", vec![site])],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            ..Default::default()
+        };
+        let e = Engine::new(ecfg).unwrap();
+        #[derive(Default)]
+        struct Locked(Option<f64>);
+        impl Sink for Locked {
+            fn counter(&mut self, _: &str, _: u64) {}
+            fn gauge(&mut self, name: &str, value: f64) {
+                if name.ends_with("cc/locked") {
+                    self.0 = Some(value);
+                }
+            }
+        }
+        for chunk in iq.chunks(4096) {
+            e.push_iq(0, chunk);
+        }
+        e.finish();
+        let mut l = Locked::default();
+        e.report(&[None], &mut l);
+        assert_eq!(l.0, Some(1.0), "11 s after its idle burst");
     }
 
     /// Passport: calls by 16-bit group, the radio talking named.
