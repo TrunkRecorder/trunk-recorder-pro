@@ -5,6 +5,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.6.2] — 2026-12-01
+
 - **Decoding load holds steady again.** Since 0.6.0 it fell to 0 % every 5 s, and with several radios swung between
   them: each status took only the windows that had just closed, and natively one of those was the browser build's
   thread, which does nothing there. It's now the busiest thread's last window, every radio's, every time.
