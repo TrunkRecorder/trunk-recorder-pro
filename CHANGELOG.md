@@ -12,7 +12,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   plugins what it is. Nothing on the wire changes for what's there. A plugin on SDK 0.20 reads a TETRA system's kind
   as `Other`, its voice mode and a `noDecoder` reason as none, and passes over its `voice` messages (ACELP frames)
   with one warning. In a Rust plugin, a `match` with no wildcard on `SystemKind`, `VoiceMode`, `Codec` or
-  `NotRecorded` needs the new arm, hence the minor version. This recorder doesn't make TETRA systems yet.
+  `NotRecorded` needs the new arm, hence the minor version.
 - **Tone detection keeps a tone that fades, and its steadiness is a setting per system** (from aknitt-rsos's #322).
   Tone detection kept a tone only if its level stayed within 6 dB, so a tone that faded or dipped was missed whole:
   on patched analog talkgroups, a QC2 page's A and B tones were lost in some transmissions, and on DC Fire's P25
@@ -456,6 +456,21 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   on each alternative while the page is open (in the browser only), and picking one back restores it. An
   alternative it hasn't had starts as before. They are forgotten with the radio or channel, when the page is
   reloaded, and when the config changes elsewhere.
+- **TETRA decoding tools** (the first part of TETRA trunked mode). `trunk-pro tool tetrascan` lists the TETRA carriers in
+  a capture with their cells, `tool tetra` prints one carrier's cell, system information and calls, and `tool tetravoice`
+  plays a call's speech frames. The speech codec (ACELP, a port of mbelib-neo's decoder) needs two tables from ETSI's
+  EN 300 395-2 archive, which don't come with the app: `--tetra-codec` takes the archive. Recording TETRA systems comes
+  in a later change. See [Command line](docs/command-line.md#tool-tetrascan-tetra-and-tetravoice).
+- **TETRA trunked mode sites** (the second part of TETRA; the first is its decoding tools). A system `type` of its own
+  (`tetra`): the control channel, and voice on all four slots of a carrier, the control channel's own among them. A site
+  tuned to one of a cell's other carriers moves to its main carrier when a source covers it, and says so when none does.
+  A call that late entry names is recorded under its group, not the talker. Neighbouring cells show on the Decode page,
+  with **Add**. Find my system finds TETRA carriers and adds them. The speech codec needs ETSI's EN 300 395-2 archive
+  (V1.3.3, `en_30039502v010303p0.zip`), which doesn't come with the app: put it in a `tetra-codec` folder beside the
+  config; a TETRA system's card in Setup says whether it's found. Without it calls are followed, and not recorded for a
+  new reason, `noDecoder`. See [TETRA](docs/guides/tetra.md).
+  - Four slots a channel (`SLOTS`), and frames as long as the codec's (ACELP's are 30 ms).
+  - A channel may be wider than its source's others (`Channelizer::add_wide_head`): they stay as they were.
 
 ## [0.5.3] — 2026-11-28
 
@@ -513,11 +528,6 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   times a second, and no samples ever arrived. A read of 0 is now "nothing yet": the reads go on (the log says
   so once), samples arrive on the first open. A SoapySDR radio is given up on (and reopened after the usual
   back-off) after 10 s without a sample, whether its reads time out or come back empty; it was 3 s of timeouts.
-- **TETRA decoding tools** (the first part of TETRA trunked mode). `trunk-pro tool tetrascan` lists the TETRA carriers in
-  a capture with their cells, `tool tetra` prints one carrier's cell, system information and calls, and `tool tetravoice`
-  plays a call's speech frames. The speech codec (ACELP, a port of mbelib-neo's decoder) needs two tables from ETSI's
-  EN 300 395-2 archive, which don't come with the app: `--tetra-codec` takes the archive. Recording TETRA systems comes
-  in a later change. See [Command line](docs/command-line.md#tool-tetrascan-tetra-and-tetravoice).
 
 - **A P25 site set to `fsk4` reads "C4FM"** (#274, thanks @kevinb361). The modulation shown on the Overview and Decode
   pages counted frames by each receiver's place in the bank, the first two as CQPSK, so a `fsk4` site, whose only
@@ -593,17 +603,6 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   the new one's (#280, thanks @jlutz33). New systems are now numbered above every system the call store keeps data
   for, as the config becomes the one running: at the start (a system the file had no id for yet included; it says so
   in the log, and saves the config) and whenever the config is saved. The ids systems already had stay.
-- **TETRA trunked mode sites** (the second part of TETRA; the first is its decoding tools). A system `type` of its own
-  (`tetra`): the control channel, and voice on all four slots of a carrier, the control channel's own among them. A site
-  tuned to one of a cell's other carriers moves to its main carrier when a source covers it, and says so when none does.
-  A call that late entry names is recorded under its group, not the talker. Neighbouring cells show on the Decode page,
-  with **Add**. Find my system finds TETRA carriers and adds them. The speech codec needs ETSI's EN 300 395-2 archive
-  (V1.3.3, `en_30039502v010303p0.zip`), which doesn't come with the app: put it in a `tetra-codec` folder beside the
-  config; a TETRA system's card in Setup says whether it's found. Without it calls are followed, and not recorded for a
-  new reason, `no_decoder`. See [TETRA](docs/guides/tetra.md).
-  - Four slots a channel (`SLOTS`), and frames as long as the codec's (ACELP's are 30 ms).
-  - A channel may be wider than its source's others (`Channelizer::add_wide_head`): they stay as they were.
-  - Plugin SDK: a vocoder frame's `codec` may be `acelp` (137 bits, 30 ms); `system_type` may be `tetra`.
 
 - **Each system keeps its own control channel log** (#279, thanks @jlutz33). A system's log, open on its Radio
   system page, got every system's control messages and kept the newest 2,000 lines of them all, so a busy system's
