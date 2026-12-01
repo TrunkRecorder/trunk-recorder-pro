@@ -5,12 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- **Tone steadiness is a setting, per system (default 12 dB).** Tone detection kept a tone only if its level stayed
-  within 6 dB, so a tone that faded or dipped was missed whole: on patched analog talkgroups, a QC2 page's A and B
-  tones were lost in some transmissions. Setup → Recording now has **Tone steadiness, dB** (6–20; per system, like the
-  audio levels), and the default is 12. A tone already within the limit is detected the same as before; raising it only
-  adds tones that were missed.
-  It applies to trunked and conventional systems alike. See [Recording](docs/configuration/recording.md).
+- **Tone detection keeps a tone that fades, and its steadiness is a setting per system** (from aknitt-rsos's #322).
+  Tone detection kept a tone only if its level stayed within 6 dB, so a tone that faded or dipped was missed whole:
+  on patched analog talkgroups, a QC2 page's A and B tones were lost in some transmissions, and on DC Fire's P25
+  dispatch so was the long 1,010 Hz alert tone. The limit is now 12 dB by default, and Setup → Recording has **Tone
+  steadiness, dB** (6–20; per system, like the audio levels) for trunked and conventional systems alike. On 6,000
+  saved calls (P25 fire dispatch and AM airband), 12 dB found the alert tones 6 missed for one short false tone in
+  speech, and 20 found nothing more. A system whose speech reads as tones can set 6, the limit before. See
+  [Recording](docs/configuration/recording.md).
 - **A plugin keeps working when a newer recorder names something it doesn't know (SDK 0.20.0).** The named types
   of SDK 0.19.0 were closed: a recorder that later added a system kind, a frame kind or a page format would have
   sent an older plugin messages it could not read at all, a `hello` among them. Now a name this build doesn't have
