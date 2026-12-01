@@ -53,6 +53,8 @@ pub struct Channelizer {
     output_rate: f64,
     fwd: Arc<dyn Fft<f32>>,
     inv: Arc<dyn Fft<f32>>,
+    /// Wide heads' inverse FFTs, by size ([`Channelizer::add_wide_head`]): planned once each.
+    wide_inv: Vec<Arc<dyn Fft<f32>>>,
     scratch_fwd: Vec<Complex32>,
     scratch_inv: Vec<Complex32>,
     x: Vec<Complex32>,
@@ -72,6 +74,28 @@ pub struct Channelizer {
 /// Narrowest noise-floor slice ([`floor_slices`]), Hz: a 12.5 kHz channel
 /// fills under half of one, so a slice's median stays on the noise.
 const MIN_FLOOR_SLICE_HZ: f64 = 30_000.0;
+
+/// What a channel's head is made to: its filter's one-sided cutoff, Hz, and the lowest rate it
+/// may put out (0: the channelizer's own, which is enough for every 12.5 kHz channel's receiver).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChannelWidth {
+    pub cutoff_hz: f64,
+    pub min_rate: f64,
+}
+
+impl ChannelWidth {
+    /// A channel the channelizer's own rate carries.
+    pub const fn narrow(cutoff_hz: f64) -> Self {
+        ChannelWidth { cutoff_hz, min_rate: 0.0 }
+    }
+
+    /// Half its width, when that may fill a noise-floor slice: more than half the narrowest
+    /// ([`MIN_FLOOR_SLICE_HZ`]), so the slice would read it as the floor (a 25 kHz channel; no
+    /// 12.5 kHz one). None: the slice under it is its floor.
+    pub fn wide(self) -> Option<f64> {
+        (2.0 * self.cutoff_hz > MIN_FLOOR_SLICE_HZ / 2.0).then_some(self.cutoff_hz)
+    }
+}
 
 /// How many slices to measure the noise floor of a band `fs` wide in
 /// ([`Channelizer::noise_profile`]): 64, or fewer (a power of two) where 64
@@ -131,6 +155,7 @@ impl Channelizer {
             scratch_inv: vec![Complex32::default(); inv.get_inplace_scratch_len()],
             fwd,
             inv,
+            wide_inv: Vec::new(),
             x: vec![Complex32::default(); n],
             fft_out: vec![Complex32::default(); n],
             hist: vec![Complex32::default(); p - 1],
@@ -193,6 +218,16 @@ impl Channelizer {
         d
     }
 
+    /// An `m`-point inverse FFT for a wide head: the one planned before, or a new one, kept.
+    fn wide_inv(&mut self, m: usize) -> Arc<dyn Fft<f32>> {
+        if let Some(f) = self.wide_inv.iter().find(|f| f.len() == m) {
+            return f.clone();
+        }
+        let f = FftPlanner::<f32>::new().plan_fft_inverse(m);
+        self.wide_inv.push(f.clone());
+        f
+    }
+
     /// A head's sample rate.
     pub fn head_rate(&self, id: HeadId) -> Option<f64> {
         self.heads.get(&id).map(|h| self.fs / h.decim as f64)
@@ -203,7 +238,7 @@ impl Channelizer {
     pub fn add_wide_head(&mut self, offset_hz: f64, cutoff_hz: f64, preroll_s: f64, min_rate: f64) -> (HeadId, Vec<Complex32>, u64) {
         let decim = self.decim_for(min_rate);
         let m = self.n / decim;
-        let inv = if m == self.m { self.inv.clone() } else { FftPlanner::<f32>::new().plan_fft_inverse(m) };
+        let inv = if m == self.m { self.inv.clone() } else { self.wide_inv(m) };
         self.scratch_inv.resize(self.scratch_inv.len().max(inv.get_inplace_scratch_len()), Complex32::default());
         let rate = self.fs / decim as f64;
         let n = self.n as i64;

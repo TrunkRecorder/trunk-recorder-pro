@@ -25,18 +25,14 @@ pub struct ErrorInterval {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameErrors {
     pub intervals: Vec<ErrorInterval>,
-    /// Samples a frame, when not [`FRAME_SAMPLES`] ([`Codec::samples`]).
-    long: Option<usize>,
+    /// The codec its frames are in (none: no frames yet).
+    codec: Option<Codec>,
 }
 
 impl FrameErrors {
-    /// Samples of audio each of its frames is.
+    /// Samples of audio each of its frames is ([`Codec::samples`]; with none yet, [`FRAME_SAMPLES`]).
     pub fn frame_samples(&self) -> usize {
-        self.long.unwrap_or(FRAME_SAMPLES)
-    }
-
-    fn of(codec: Codec) -> Self {
-        FrameErrors { long: Some(codec.samples()).filter(|&n| n != FRAME_SAMPLES), ..Default::default() }
+        self.codec.map_or(FRAME_SAMPLES, Codec::samples)
     }
 
     fn interval_frames(&self) -> u32 {
@@ -44,6 +40,7 @@ impl FrameErrors {
     }
 
     pub fn add(&mut self, f: &VoiceFrame) {
+        self.codec.get_or_insert(f.codec);
         self.add_stat(FrameStat::of(f));
     }
 
@@ -116,12 +113,8 @@ impl FrameStat {
 
 impl CallFrames {
     pub fn push(&mut self, f: &VoiceFrame) {
-        let st = FrameStat::of(f);
-        if self.stats.is_empty() {
-            self.errors = FrameErrors::of(f.codec);
-        }
-        self.stats.push(st);
-        self.errors.add_stat(st);
+        self.stats.push(FrameStat::of(f));
+        self.errors.add(f);
     }
 
     /// Frames so far.
@@ -141,7 +134,7 @@ impl CallFrames {
         let kept = |k: usize| ranges.iter().any(|r| r.contains(&(k * frame)));
         let mut k = 0;
         self.stats.retain(|_| (kept(k), k += 1).0);
-        self.errors = FrameErrors { intervals: Vec::new(), long: self.errors.long };
+        self.errors = FrameErrors { intervals: Vec::new(), codec: self.errors.codec };
         for &st in &self.stats {
             self.errors.add_stat(st);
         }

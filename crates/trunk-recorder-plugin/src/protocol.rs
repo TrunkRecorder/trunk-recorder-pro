@@ -532,7 +532,8 @@ pub struct CallRecord {
     /// one's audio on its channel), `timeout` (nothing heard of it for the
     /// call timeout), `tooLong` (it carries on in the next call),
     /// `reassigned` (its channel given to another talkgroup, or a
-    /// conventional channel's to another row), `stopped`. None: not said.
+    /// conventional channel's to another row), `released` (the control
+    /// channel said it's over: TETRA), `stopped`. None: not said.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known")]
     pub end_reason: Option<crate::CallEnd>,
     /// Hz.

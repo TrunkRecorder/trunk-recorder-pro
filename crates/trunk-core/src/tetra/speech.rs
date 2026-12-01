@@ -96,7 +96,7 @@ impl Layout {
         for (k, &v) in self.sent().zip(&type3[n0..]) {
             mother[k] = v;
         }
-        let coded = fec::viterbi(&mother, code_bits);
+        let coded = crate::bits::viterbi(&mother, code_bits);
         let (class1, rest) = coded.split_at(n1);
         let (class2, check) = rest.split_at(n2);
         if !self.check_ok(class2, check) {

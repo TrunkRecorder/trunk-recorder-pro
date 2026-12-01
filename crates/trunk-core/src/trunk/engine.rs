@@ -49,14 +49,14 @@ use super::voice::TrackerOut;
 use super::units::{UnitAlias, UnitAliases, UnitNameRow, UnitTags};
 use super::identity::{IdField, Identity};
 use super::control::{self, CarrierPlan, ControlChannel, Protocol, ProtocolStatus, Step};
-use super::voice::{self, ChannelQuality, CipherId, Decoding, VoiceDecoder, VoiceKind, VoiceParams, VoiceSpec, SLOTS};
+use super::voice::{self, ChannelQuality, CipherId, CodecTables, Decoding, VoiceDecoder, VoiceKind, VoiceParams, VoiceSpec, SLOTS};
 use crate::alias::Alias;
 use trunk_recorder_plugin::SystemKind;
 use crate::dsp::inband::pattern::{Pattern, PatternKind};
 use crate::dsp::inband::signal::{matching, Signal};
 use crate::dsp::channelizer::{floor_slice, floor_slices};
 use crate::dsp::audio_in::{AudioIn, Stereo};
-use crate::dsp::{Channelizer, Front, HeadId};
+use crate::dsp::{ChannelWidth, Channelizer, Front, HeadId};
 use crate::mbe;
 use crate::metrics::{self, Scoped, Sink};
 use crate::p25::alias::AliasLc;
@@ -364,6 +364,9 @@ pub struct EngineConfig {
     pub drop_duplicates: bool,
     /// The IMBE vocoder for P25 Phase 1 voice, trunked and conventional.
     pub vocoder: mbe::Profile,
+    /// The codec tables that don't come with the app, shared with whoever looks for them: a voice
+    /// whose codec has none isn't recorded ([`NotRecorded::NoDecoder`]) until they're found.
+    pub codecs: CodecTables,
 }
 
 impl Default for EngineConfig {
@@ -380,6 +383,7 @@ impl Default for EngineConfig {
             tapes: false,
             drop_duplicates: true,
             vocoder: mbe::Profile::Enhanced,
+            codecs: CodecTables::default(),
         }
     }
 }
@@ -641,7 +645,7 @@ struct Want {
     pick: Option<Stereo>,
     src: usize,
     kind: ChannelKind,
-    /// Half its width, when that may fill a slice of the noise profile ([`floor_under`]).
+    /// Half its width, when that may fill a slice of the noise profile ([`ChannelWidth::wide`], [`floor_under`]).
     wide: Option<f64>,
     offset_hz: Option<f32>,
     quality: ChannelQuality,
@@ -674,8 +678,8 @@ fn slice_at(p: &[f64], s: &Source, hz: f64) -> f64 {
     p[floor_slice(p.len(), s.cfg().rate_hz, hz - s.cfg().center_hz)]
 }
 
-/// [`slice_at`], for a channel `half_hz` either side that may fill its slice (TETRA's 25 kHz does,
-/// and the slice then reads the signal as the floor): the lower of the nearest slices clear of it.
+/// [`slice_at`], for a channel `half_hz` either side that may fill its slice ([`ChannelWidth::wide`]:
+/// the slice then reads the signal as the floor): the lower of the nearest slices clear of it.
 fn floor_beside(p: &[f64], rate: f64, off_hz: f64, half_hz: f64) -> f64 {
     let (n, per) = (p.len(), rate / p.len() as f64);
     let (a, b) = (((off_hz - half_hz + rate / 2.0) / per).floor() as i64 - 1, ((off_hz + half_hz + rate / 2.0) / per).floor() as i64 + 1);
@@ -797,13 +801,12 @@ impl Source {
         let n = x.len();
         (n > 0).then(|| (x[(n - 1) / 2] + x[n / 2]) / 2.0)
     }
-    /// A channel `cutoff_hz` either side of `hz`, corrected; what [`Channelizer::add_head`] gives, and its rate.
-    fn add_head(&mut self, hz: f64, cutoff_hz: f64, preroll_s: f64) -> (HeadId, Vec<Complex32>, u64, f64) {
-        // TETRA's is too wide for the others' rate.
-        let min_rate = if cutoff_hz >= crate::tetra::CUTOFF_HZ { crate::tetra::MIN_RATE } else { 0.0 };
+    /// A channel `w` wide at `hz`, corrected; what [`Channelizer::add_wide_head`] gives, and its rate (a narrow
+    /// one's: the channelizer's own).
+    fn add_head(&mut self, hz: f64, w: ChannelWidth, preroll_s: f64) -> (HeadId, Vec<Complex32>, u64, f64) {
         let offset = self.offset(hz);
-        let (head, pre, start) = self.chz_mut().add_wide_head(offset, cutoff_hz, preroll_s, min_rate);
-        (head, pre, start, self.chz().rate_for(min_rate))
+        let (head, pre, start) = self.chz_mut().add_wide_head(offset, w.cutoff_hz, preroll_s, w.min_rate);
+        (head, pre, start, self.chz().rate_for(w.min_rate))
     }
     /// Its time on the engine's clock: its sample clock, plus its offset.
     fn time(&self) -> f64 {
@@ -1145,8 +1148,8 @@ struct Radio {
     max_recorders: usize,
     preroll_s: f64,
     vocoder: mbe::Profile,
-    /// The tables TETRA's speech codec needs (none: its calls are followed, not recorded).
-    acelp: Option<Arc<crate::tetra::acelp::Tables>>,
+    /// [`EngineConfig::codecs`].
+    codecs: CodecTables,
     /// Where closed channels' tapes go ([`EngineConfig::tapes`]).
     tape_sink: Tapes,
     /// Audio / info produced by the voice channels, as (site, call, output), applied after.
@@ -1279,21 +1282,18 @@ impl SysHost<'_> {
         }
         let s = &mut rx.src;
         s.voice_channels += 1;
-        let cutoff = kind.cutoff_hz();
+        let width = kind.width();
         let tuning = s.tuning();
-        let (head, pre, start_sample, rate) = s.add_head(call.freq_hz as f64, cutoff, r.preroll_s);
+        let (head, pre, start_sample, rate) = s.add_head(call.freq_hz as f64, width, r.preroll_s);
         // The noise floor under the channel, from the source's spectrum: analog squelch, and reception.
         let n = floor_slices(s.cfg().rate_hz);
         let mut prof = vec![0.0f64; n];
         s.chz().noise_profile(&mut prof);
         let slice = floor_slice(n, s.cfg().rate_hz, call.freq_hz as f64 - s.cfg().center_hz);
-        // (TETRA's fills a slice: the floor beside it.)
-        let floor = if kind == VoiceKind::Tetra { floor_beside(&prof, s.cfg().rate_hz, call.freq_hz as f64 - s.cfg().center_hz, cutoff) } else { prof[slice] };
-        let noise = s.chz().noise_in_band(floor.max(1e-30), ChannelFilter::noise_bandwidth());
+        let noise = s.chz().noise_in_band(floor_under(&prof, s, call.freq_hz as f64, width.wide()).max(1e-30), ChannelFilter::noise_bandwidth());
         // Analog squelch: this far above the noise under the channel.
         let squelch = s.chz().threshold(prof[slice].max(1e-30), ChannelFilter::noise_bandwidth(), ANALOG_SQUELCH_DB);
-        let mut spec = VoiceSpec::for_channel(kind, rate, start_sample as f64 / s.cfg().rate_hz + s.clock_offset_s, call.freq_hz as f64, squelch, &self.decoding);
-        spec.acelp = r.acelp.clone();
+        let spec = VoiceSpec::for_channel(kind, rate, start_sample as f64 / s.cfg().rate_hz + s.clock_offset_s, call.freq_hz as f64, squelch, &self.decoding);
         let voice = voice::build(&spec);
         let tape = r.tape_sink.on().then(|| VoiceTape::new(spec, call.freq_hz as f64));
         let mut calls = [None; SLOTS];
@@ -1312,10 +1312,10 @@ impl SysHost<'_> {
 
     /// Record `call`: a recorder of the pool, its voice channel opened.
     fn take_recorder(&mut self, call: &Call) -> Result<(), NotRecorded> {
-        let r = &mut *self.radio;
-        if call.voice.kind() == VoiceKind::Tetra && r.acelp.is_none() {
+        if !self.decoding.decodes(call.voice.codec()) {
             return Err(NotRecorded::NoDecoder);
         }
+        let r = &mut *self.radio;
         let Some(src) = r.source_for(call.system as usize, call.freq_hz as f64) else {
             return Err(NotRecorded::NoSource);
         };
@@ -1352,10 +1352,9 @@ impl RecorderHost for SysHost<'_> {
 
 
     fn follow(&mut self, call: &Call) -> bool {
-        // Only with a recorder's worth of room to spare, and never on analog.
+        // Only with a recorder's worth of room to spare, and only where its voice channel says who talks.
         let r = &*self.radio;
-        // (Nor TETRA: its voice channel says nothing of a call it can't play.)
-        if call.voice.analog() || call.voice.kind() == VoiceKind::Tetra || r.recordings.len() + r.followed >= r.max_recorders {
+        if !call.voice.kind().says_who_talks() || r.recordings.len() + r.followed >= r.max_recorders {
             return false;
         }
         let Some(src) = r.source_for(call.system as usize, call.freq_hz as f64) else {
@@ -1413,8 +1412,8 @@ enum Listening {
 
 /// The control channel a hunting site has open.
 struct Hunt {
-    /// The control channels' bandwidth ([`CarrierPlan::Hunt`]).
-    cutoff_hz: f64,
+    /// The control channels' width ([`CarrierPlan::Hunt`]).
+    width: ChannelWidth,
     /// Which of the control channels a source covers it is.
     index: usize,
     /// It is instead the carrier that one said control is on, opened then.
@@ -1436,6 +1435,7 @@ struct Hunt {
 /// A carrier a watching site listens to.
 struct Carrier {
     hz: f64,
+    width: ChannelWidth,
     source: usize,
     head: HeadId,
     /// The source sample its head began at.
@@ -1496,7 +1496,7 @@ struct Trunk {
 
 impl Trunk {
     fn host<'a>(&self, radio: &'a mut Radio, sys: &SystemConfig) -> SysHost<'a> {
-        let decoding = Decoding { vocoder: radio.vocoder, bank: self.cfg.bank, analog: self.cc().analog(), keys: sys.keys.clone(), taps: sys.taps, tone_steady_db: sys.tone_steady_db };
+        let decoding = Decoding { vocoder: radio.vocoder, bank: self.cfg.bank, analog: self.cc().analog(), keys: sys.keys.clone(), taps: sys.taps, tone_steady_db: sys.tone_steady_db, codecs: radio.codecs.clone() };
         SysHost { radio, site: self.site, decoding }
     }
 
@@ -1523,8 +1523,8 @@ impl Trunk {
     fn start(&mut self, radio: &mut Radio, sys: &SystemConfig, events: &mut Vec<Event>) -> Result<(), String> {
         let plan = self.cc().plan();
         match plan {
-            CarrierPlan::Hunt { cutoff_hz } if !self.cfg.control_channels.is_empty() => self.tune(radio, sys, cutoff_hz, 0, events),
-            CarrierPlan::Watch { carriers, cutoff_hz, note } if !carriers.is_empty() => self.watch(radio, sys, &carriers, cutoff_hz, note, events),
+            CarrierPlan::Hunt { width } if !self.cfg.control_channels.is_empty() => self.tune(radio, sys, width, 0, events),
+            CarrierPlan::Watch { carriers, width, note } if !carriers.is_empty() => self.watch(radio, sys, &carriers, width, note, events),
             _ => Ok(()),
         }
     }
@@ -1575,9 +1575,13 @@ impl Trunk {
         self.carrier().map(|(src, _)| src)
     }
 
-    /// Half its control channel's width, when that may fill a slice of the noise profile.
+    /// Half its control channel's width, when that may fill a slice of the noise profile ([`ChannelWidth::wide`]).
     fn wide(&self) -> Option<f64> {
-        matches!(self.cfg.protocol, control::Protocol::Tetra).then_some(crate::tetra::CUTOFF_HZ)
+        match &self.listening {
+            Listening::Hunting(h) => h.width.wide(),
+            Listening::Watching(carriers) => carriers.first()?.width.wide(),
+            Listening::Off => None,
+        }
     }
 
     /// Where its control channel is now, hunted or watched: its source and frequency (none: searching).
@@ -1598,20 +1602,20 @@ impl Trunk {
     }
 
     /// Hunting: open the control channel `index` (of those a source covers).
-    fn tune(&mut self, radio: &mut Radio, sys: &SystemConfig, cutoff_hz: f64, index: usize, events: &mut Vec<Event>) -> Result<(), String> {
+    fn tune(&mut self, radio: &mut Radio, sys: &SystemConfig, width: ChannelWidth, index: usize, events: &mut Vec<Event>) -> Result<(), String> {
         let list: Vec<(f64, usize)> = self.cfg.control_channels.iter().filter_map(|&f| radio.source_for(self.system as usize, f).map(|s| (f, s))).collect();
         if list.is_empty() {
             return Err(format!("{}: no control channel falls inside a source's bandwidth — move the center frequency.", sys.short_name));
         }
         let index = index % list.len();
         let (hz, src) = list[index];
-        self.open(radio, cutoff_hz, index, (hz, src), false, events);
+        self.open(radio, width, index, (hz, src), false, events);
         Ok(())
     }
 
     /// Hunting: open a control channel at `hz` on source `src`: the one `index` is, or (`main`) the
     /// carrier that one says control is on.
-    fn open(&mut self, radio: &mut Radio, cutoff_hz: f64, index: usize, (hz, src): (f64, usize), main: bool, events: &mut Vec<Event>) {
+    fn open(&mut self, radio: &mut Radio, width: ChannelWidth, index: usize, (hz, src): (f64, usize), main: bool, events: &mut Vec<Event>) {
         // (When it last reopened at a correction, from one control channel to the next.)
         let mut retuned_s = 0.0;
         if let Listening::Hunting(old) = self.unlisten(radio) {
@@ -1621,8 +1625,8 @@ impl Trunk {
         let (hunt, rate) = {
             let mut rx = radio.rx(src);
             let s = &mut rx.src;
-            let (head, _, _, rate) = s.add_head(hz, cutoff_hz, 0.0);
-            let hunt = Hunt { cutoff_hz, index, main_s: main.then_some(self.now_s), source: src, head, start_s: self.now_s, samples: 0, offset_s: s.clock_offset_s, tuning: s.tuning(), retuned_s };
+            let (head, _, _, rate) = s.add_head(hz, width, 0.0);
+            let hunt = Hunt { width, index, main_s: main.then_some(self.now_s), source: src, head, start_s: self.now_s, samples: 0, offset_s: s.clock_offset_s, tuning: s.tuning(), retuned_s };
             rx.set_tap(Self::hunt_tap(self.site, &self.cc, &hunt, hz));
             (hunt, rate)
         };
@@ -1657,11 +1661,11 @@ impl Trunk {
         let (at, to) = (hz as f64 / 1e6, main as f64 / 1e6);
         match radio.source_for(self.system as usize, main as f64) {
             Some(src) => {
-                let (cutoff_hz, index) = (h.cutoff_hz, h.index);
+                let (width, index) = (h.width, h.index);
                 if self.elsewhere != Some(main) {
                     events.push(self.note(NoteLevel::Info, format!("{at:.4} MHz is another carrier of the site: its control channel is on {to:.4} MHz, trying that")));
                 }
-                self.open(radio, cutoff_hz, index, (main as f64, src), true, events);
+                self.open(radio, width, index, (main as f64, src), true, events);
             }
             None => self.control_elsewhere(main, format!("{at:.4} MHz is another carrier of the site: its control channel is on {to:.4} MHz, which no source covers. No calls can be followed."), events),
         }
@@ -1680,7 +1684,7 @@ impl Trunk {
     }
 
     /// Watching: heads on the sources that cover each carrier.
-    fn watch(&mut self, radio: &mut Radio, sys: &SystemConfig, carriers: &[f64], cutoff_hz: f64, note: String, events: &mut Vec<Event>) -> Result<(), String> {
+    fn watch(&mut self, radio: &mut Radio, sys: &SystemConfig, carriers: &[f64], width: ChannelWidth, note: String, events: &mut Vec<Event>) -> Result<(), String> {
         let mut heads = Vec::new();
         let mut outside = Vec::new();
         for &hz in carriers {
@@ -1690,8 +1694,8 @@ impl Trunk {
             };
             let mut rx = radio.rx(src);
             let s = &mut rx.src;
-            let (head, _, start, _) = s.add_head(hz, cutoff_hz, 0.0);
-            heads.push(Carrier { hz, source: src, head, start, tuning: s.tuning() });
+            let (head, _, start, _) = s.add_head(hz, width, 0.0);
+            heads.push(Carrier { hz, width, source: src, head, start, tuning: s.tuning() });
         }
         if !outside.is_empty() {
             let name = self.cc().name();
@@ -1731,7 +1735,7 @@ impl Trunk {
         h.samples += cc.samples;
         let moved = offset - h.offset_s;
         self.now_s = h.start_s + h.samples as f64 / rate + moved;
-        let (index, cutoff_hz, main_s) = (h.index, h.cutoff_hz, h.main_s);
+        let (index, width, main_s) = (h.index, h.width, h.main_s);
         self.cc_offset_hz = cc.offset_hz;
         let main = cc.control_hz.filter(|&m| self.cc_hz.is_some_and(|hz| hz.abs_diff(m) >= MAIN_APART_HZ));
         let on_main = cc.control_hz.is_some() && main.is_none();
@@ -1747,7 +1751,7 @@ impl Trunk {
                 // (It did decode, and was lost: worth trying again at once.)
                 self.main_tried = None;
             }
-            let _ = self.tune(radio, sys, cutoff_hz, next, events);
+            let _ = self.tune(radio, sys, width, next, events);
             if !decoded {
                 let why = format!("The site's control channel, {:.4} MHz, doesn't decode. No calls can be followed on its other carriers.", main_hz as f64 / 1e6);
                 self.control_elsewhere(main_hz, why, events);
@@ -1880,7 +1884,7 @@ impl Trunk {
         let off_by = s.offset(hz) - h.tuning.offset(hz);
         if reopens && off_by.abs() > TUNE_RETUNE_HZ && now - h.retuned_s >= TUNE_RETUNE_S {
             s.chz_mut().remove_head(h.head);
-            let (head, _, _, rate) = s.add_head(hz, h.cutoff_hz, 0.0);
+            let (head, _, _, rate) = s.add_head(hz, h.width, 0.0);
             h.head = head;
             h.tuning = s.tuning();
             h.retuned_s = now;
@@ -2031,7 +2035,7 @@ impl Core {
             max_recorders: cfg.max_recorders,
             preroll_s: cfg.preroll_s,
             vocoder: cfg.vocoder,
-            acelp: None,
+            codecs: cfg.codecs.clone(),
             tape_sink,
             pending: Vec::new(),
             tapped: Vec::new(),
@@ -2239,7 +2243,7 @@ impl Core {
                     (c.offset_hz(), c.quality())
                 };
                 for c in carriers {
-                    let want = Want { system: t.system, site: Some(t.site), hz: c.hz, src: c.source, kind: ChannelKind::Carrier, ..Default::default() };
+                    let want = Want { system: t.system, site: Some(t.site), hz: c.hz, src: c.source, kind: ChannelKind::Carrier, wide: c.width.wide(), ..Default::default() };
                     // (The control carrier's receiver is the one measured.)
                     control.push(if Some(c.hz.round() as u64) == t.cc_hz { Want { kind: ChannelKind::Control, offset_hz, quality, ..want } } else { want });
                 }
@@ -3083,7 +3087,7 @@ impl Engine {
             }
             for ch in r.channels.values() {
                 let system = self.shared.site_systems[ch.site as usize];
-                let w = Want { system, site: Some(ch.site), hz: ch.freq_hz, src, kind: ChannelKind::Voice, wide: (ch.voice.kind() == VoiceKind::Tetra).then_some(crate::tetra::CUTOFF_HZ), offset_hz: ch.voice.offset_hz(), quality: ch.voice.quality(), calls: ch.calls.iter().flatten().count(), ..Default::default() };
+                let w = Want { system, site: Some(ch.site), hz: ch.freq_hz, src, kind: ChannelKind::Voice, wide: ch.voice.kind().width().wide(), offset_hz: ch.voice.offset_hz(), quality: ch.voice.quality(), calls: ch.calls.iter().flatten().count(), ..Default::default() };
                 voice.push(snap(&r.src, &profile, &w));
             }
         }
@@ -3184,9 +3188,10 @@ impl Engine {
         *self.shared.systems.lock().unwrap() = Arc::new(c.system_configs());
         ok
     }
-    /// The tables TETRA's speech codec needs: its calls from now on are recorded (none: followed only).
-    pub fn set_acelp(&self, tables: Option<Arc<crate::tetra::acelp::Tables>>) {
-        self.core().radio.acelp = tables;
+    /// [`EngineConfig::codecs`]: these, shared with whoever looks for them; channels opened from
+    /// now on decode with whatever they hold then.
+    pub fn share_codecs(&self, codecs: CodecTables) {
+        self.core().radio.codecs = codecs;
     }
     pub fn status(&self) -> Status {
         let mut st = self.core().status();

@@ -116,7 +116,7 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
   };
   const addTetra = (cand: SurveyCandidate) => {
     // Its cell's main carrier is where the control channel is.
-    const hz = cand.mainHz ?? Math.round((cand.correctedHz ?? cand.freqHz) / 6250) * 6250;
+    const hz = cand.tetra?.mainHz ?? Math.round((cand.correctedHz ?? cand.freqHz) / 6250) * 6250;
     const name = addTetraSite(hz, cand.identity.site ?? null);
     setNotice(`Added ${name}: TETRA on ${formatMhz(hz)} MHz. Its calls are recorded once the speech codec's tables are set up.`);
   };
@@ -209,7 +209,7 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
                       })()}
                     {c.kind === "tetra" &&
                       (() => {
-                        const have = systemWithChannel(props.c, c.mainHz ?? c.freqHz);
+                        const have = systemWithChannel(props.c, c.tetra?.mainHz ?? c.freqHz);
                         return have ? (
                           <span className="muted small">in {have.shortName}</span>
                         ) : (

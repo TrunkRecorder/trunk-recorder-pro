@@ -31,6 +31,8 @@ pub mod stats;
 pub mod survey;
 pub mod tags;
 pub mod taps;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tetra_codec;
 pub mod tune;
 
 pub use config::Config;

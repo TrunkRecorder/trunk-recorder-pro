@@ -278,7 +278,7 @@ mod tests {
             identity: Identity::default(),
             dmr: None,
             nxdn: None,
-            main_hz: None,
+            tetra: None,
             target: Some(target),
             up: Some(1.0),
         };

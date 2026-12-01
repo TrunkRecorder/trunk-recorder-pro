@@ -3635,6 +3635,7 @@ dependencies = [
  "trunk-core",
  "trunk-recorder-plugin",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

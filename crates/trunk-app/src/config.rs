@@ -4183,6 +4183,8 @@ impl Config {
             tapes: self.diagnostics.needs_tapes(),
             drop_duplicates: self.recording.drop_duplicate_calls,
             vocoder: self.recording.vocoder.engine(),
+            // (Found while it runs: [`crate::Session::share_codecs`].)
+            codecs: Default::default(),
         }
     }
 }

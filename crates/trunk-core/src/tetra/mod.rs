@@ -27,12 +27,15 @@ pub mod voice;
 pub use mac::CellTime;
 
 use crate::dsp::cqpsk::{Cqpsk, Options};
+use crate::dsp::ChannelWidth;
 
 pub const BAUD: f64 = 18_000.0;
 /// One-sided channel filter cutoff, Hz: 25 kHz channels, occupied to 18 000 × 1.35 / 2 = 12 150.
 pub const CUTOFF_HZ: f64 = 13_000.0;
 /// The lowest channel rate to receive at: three samples a symbol.
 pub const MIN_RATE: f64 = 54_000.0;
+/// A carrier's channel, control or voice.
+pub const WIDTH: ChannelWidth = ChannelWidth { cutoff_hz: CUTOFF_HZ, min_rate: MIN_RATE };
 
 /// The receiver for a channel sampled at `rate`. The framer finds the syncs, and tells it ([`Cqpsk::synced`]).
 pub fn receiver(rate: f64) -> Cqpsk {

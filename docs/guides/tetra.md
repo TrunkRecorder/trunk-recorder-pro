@@ -49,13 +49,13 @@ Recorder Pro: get the archive from [ETSI's page for EN 300 395-2](https://www.et
 yourself, under its terms. Take version **V1.3.3**, `en_30039502v010303p0.zip`: it's the one tested.
 
 Make a folder named `tetra-codec` beside the [config file](../command-line.md#running-the-app-serve),
-put the archive (`en_30039502v010303p0.zip`) in it as it is, and start recording again. The two files out of
+put the archive (`en_30039502v010303p0.zip`) in it as it is. The two files out of
 it (`CLSP_334.TAB` and `ENER_QUA.TAB`) do as well.
 
 Without them calls are followed and shown as **no decoder**, and the log says so when recording
 starts. A TETRA system's card in Setup says which: **Speech codec: Found**, or *Not set up*, with
 ETSI's download link and the folder to put the archive in (with a copy button). It looks again
-every 30 seconds, and the tables are used from the next Start.
+every 30 seconds, while recording too: calls are recorded from when they're found, without a restart.
 
 ## Slots
 
@@ -67,6 +67,6 @@ number in a recording's file name, count from 0, as they do for every system.
 ```bash
 trunk-pro tool tetrascan <capture.cu8> --center Hz [--fs Hz]      # the TETRA carriers in a capture
 trunk-pro tool tetra <capture.cu8> --center Hz --freq Hz [--messages] [--speech prefix]
-trunk-pro tool tetravoice <in.chd> <out.pcm> --tetra-codec <folder or .zip>
+trunk-pro tool revoice <speech.chd | frames.jsonl> <out.wav> [--tetra-codec <folder or .zip>]   # frames to audio
 trunk-pro replay <capture.cu8> --center Hz --rate Hz --cc Hz --tetra [--tetra-codec <folder or .zip>]
 ```

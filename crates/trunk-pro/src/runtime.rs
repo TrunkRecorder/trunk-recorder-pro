@@ -188,6 +188,8 @@ pub struct Ctx {
     pub tune: crate::tune::Slot,
     /// What plugins make of calls, on its way to the call each is of ([`crate::products`]).
     pub products: crate::products::Products,
+    /// TETRA's speech codec tables: where they're looked for, and what's found there (Setup's and the engine's alike).
+    pub tetra_codec: trunk_app::tetra_codec::TetraCodec,
 }
 
 /// Something for the running session to do: the one way into the engine
@@ -714,14 +716,14 @@ pub fn start(ctx: Arc<Ctx>, mut cfg: Config) -> Result<Runner, String> {
             session.set_keys(id, Some(ring.clone()));
         }
     }
-    // TETRA's speech codec: its tables, in a folder beside the config (its owner's copy: none come with the app).
+    // TETRA's speech codec: its tables (its owner's copy: none come with the app), as looked for
+    // now and again while it runs ([`crate::monitor`]): calls are recorded once they're found.
     if cfg.active_systems().any(|s| s.is_tetra()) {
-        let folder = ctx.config_path.with_file_name("tetra-codec");
-        match crate::tetratool::tables(&folder) {
-            Ok(t) => session.set_tetra_codec(Some(std::sync::Arc::new(t))),
-            Err(e) => log::warn!("TETRA calls won't be recorded, only followed: the speech codec's tables aren't set up ({e})"),
+        if let Some(e) = ctx.tetra_codec.look().problem {
+            log::warn!("TETRA calls are followed, not recorded, until the speech codec's tables are set up ({e})");
         }
     }
+    session.share_codecs(ctx.tetra_codec.tables());
     session.load_units(&|id| kept::read_units(&ctx.db, id));
     session.load_heard(&kept::read(&ctx.db, Kind::Heard, "").unwrap_or_default());
     session.load_sharing(&kept::read(&ctx.db, Kind::Sharing, "").unwrap_or_default());

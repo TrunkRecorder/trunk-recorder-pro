@@ -21,7 +21,7 @@ use std::sync::Arc;
 use num_complex::Complex32;
 
 use super::calls::Flags;
-use super::frames::VoiceFrame;
+use super::frames::{Codec, VoiceFrame};
 use super::taps::{Tap, TapData, TapPiece, TapSet, DISCRIMINATOR_RATE};
 use super::tdma::TdmaTracker;
 use super::tracker::VoiceTracker;
@@ -32,7 +32,7 @@ use crate::dsp::c4fm::C4fm;
 use crate::dsp::am::Am;
 use crate::dsp::audio_in::AudioGate;
 use crate::dsp::fm::Nbfm;
-use crate::dsp::{AnalogTuning, Receiver, Symbol};
+use crate::dsp::{AnalogTuning, ChannelWidth, Receiver, Symbol};
 use crate::mbe;
 use crate::nxdn::voice::{NxdnVoice, VCH_S};
 use crate::nxdn::Rate;
@@ -81,6 +81,13 @@ impl VoiceKind {
         matches!(self, VoiceKind::Analog | VoiceKind::Am)
     }
 
+    /// Whether its voice channel says who talks (link control, talker aliases), so that a call not
+    /// recorded is followed for it ([`super::calls::RecorderHost::follow`]): not analog's, nor
+    /// TETRA's (its traffic, as decoded, is speech only: who talks is the control channel's to say).
+    pub fn says_who_talks(self) -> bool {
+        !self.analog() && self != VoiceKind::Tetra
+    }
+
     /// The receivers a decoder of this kind runs: itself, or for [`VoiceKind::Auto`] analog FM and
     /// each conventional digital one (analog first: a channel with nothing digital on it settles on it).
     pub fn receivers(self) -> &'static [VoiceKind] {
@@ -99,16 +106,16 @@ impl VoiceKind {
         }
     }
 
-    /// The one-sided filter cutoff a trunked voice channel of this kind
-    /// opens with, Hz (conventional channels set their own).
-    pub fn cutoff_hz(self) -> f64 {
+    /// The channel a trunked voice channel of this kind opens with: its filter's one-sided
+    /// cutoff, and the rate its receiver needs (conventional channels set their own).
+    pub fn width(self) -> ChannelWidth {
         match self {
-            VoiceKind::Nxdn(r) => r.cutoff_hz(),
-            VoiceKind::Dmr => crate::dmr::CHANNEL_CUTOFF_HZ,
-            VoiceKind::ProVoice => crate::edacs::CHANNEL_CUTOFF_HZ,
-            VoiceKind::Tetra => crate::tetra::CUTOFF_HZ,
+            VoiceKind::Nxdn(r) => ChannelWidth::narrow(r.cutoff_hz()),
+            VoiceKind::Dmr => ChannelWidth::narrow(crate::dmr::CHANNEL_CUTOFF_HZ),
+            VoiceKind::ProVoice => ChannelWidth::narrow(crate::edacs::CHANNEL_CUTOFF_HZ),
+            VoiceKind::Tetra => crate::tetra::WIDTH,
             // (P25 Phase 1 and 2, and SmartNet's analog FM; AM and auto aren't trunked voice.)
-            VoiceKind::Fdma | VoiceKind::Tdma | VoiceKind::Analog | VoiceKind::Am | VoiceKind::Auto => 7000.0,
+            VoiceKind::Fdma | VoiceKind::Tdma | VoiceKind::Analog | VoiceKind::Am | VoiceKind::Auto => ChannelWidth::narrow(7000.0),
         }
     }
 
@@ -191,7 +198,8 @@ pub enum TrackerOut {
     /// The transmission's terminator, after its voice (P25 Phase 1 TDU /
     /// TDULC; Phase 2 MAC_END_PTT, or hangtime or idle in its place; DMR its
     /// terminator's link control; NXDN TX_REL, DISC or Type-D's "go to
-    /// repeater 31"; analog the squelch shut for the transmission gap): the
+    /// repeater 31"; TETRA its slot's AACH no longer carrying the usage marker
+    /// it talked under; analog the squelch shut for the transmission gap): the
     /// transmission is over. With conversation mode off that ends its call
     /// ([`super::calls::CallManager::terminated`]).
     Ended,
@@ -481,6 +489,35 @@ pub struct Decoding {
     /// How much its tones may vary, dB, and still be one, for the recorder's tone detector: its
     /// system's ([`super::engine::SystemConfig::tone_steady_db`]).
     pub tone_steady_db: f32,
+    /// The codec tables that don't come with the app, as found now ([`EngineConfig::codecs`](super::engine::EngineConfig::codecs)).
+    pub codecs: CodecTables,
+}
+
+impl Decoding {
+    /// Whether voice in `codec` (none: analog) can be made audio: ACELP (TETRA) only with its tables.
+    pub fn decodes(&self, codec: Option<Codec>) -> bool {
+        codec != Some(Codec::Acelp) || self.codecs.acelp().is_some()
+    }
+}
+
+/// The speech codecs' tables that don't come with the app (TETRA's ACELP: ETSI's), shared by whoever
+/// looks for them and the engine: set here, the channels opened from then on decode with them.
+#[derive(Clone, Default)]
+pub struct CodecTables(Arc<std::sync::RwLock<Option<Arc<crate::tetra::acelp::Tables>>>>);
+
+impl CodecTables {
+    pub fn acelp(&self) -> Option<Arc<crate::tetra::acelp::Tables>> {
+        self.0.read().unwrap().clone()
+    }
+    pub fn set_acelp(&self, tables: Option<Arc<crate::tetra::acelp::Tables>>) {
+        *self.0.write().unwrap() = tables;
+    }
+}
+
+impl std::fmt::Debug for CodecTables {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodecTables").field("acelp", &self.acelp().is_some()).finish()
+    }
 }
 
 impl VoiceSpec {
@@ -503,7 +540,7 @@ impl VoiceSpec {
             audio: false,
             ignore_hz: Vec::new(),
             keys: d.keys.clone(),
-            acelp: None,
+            acelp: d.codecs.acelp().filter(|_| kind == VoiceKind::Tetra),
             taps: d.taps,
         }
     }
@@ -1068,9 +1105,13 @@ impl VoiceDecoder for Tetra {
         }
     }
     fn push(&mut self, iq: &[Complex32], out: &mut Vec<VoiceOut>) {
+        use crate::tetra::voice::Heard;
         let mut heard = Vec::new();
         self.voice.push(iq, &mut heard);
-        out.extend(heard.into_iter().map(|(slot, audio, frame)| VoiceOut { slot, out: TrackerOut::Audio(audio, frame) }));
+        out.extend(heard.into_iter().map(|h| match h {
+            Heard::Audio(slot, audio, frame) => VoiceOut { slot, out: TrackerOut::Audio(audio, frame) },
+            Heard::Ended(slot) => VoiceOut { slot, out: TrackerOut::Ended },
+        }));
     }
     fn offset_hz(&self) -> Option<f32> {
         self.voice.downlink.offset_hz()

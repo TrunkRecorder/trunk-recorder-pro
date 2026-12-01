@@ -7,12 +7,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 - **The SDK names TETRA (SDK 0.21.0, for #265).** `SystemKind::Tetra` (`tetra`), `VoiceMode::Tetra` (`tetra`),
   `Codec::Acelp` (`acelp`: 137 bits a frame, and 30 ms of audio where IMBE's and AMBE's are 20; `Codec::samples()`
-  says how many at 8 kHz, 240 or 160) and `NotRecorded::NoDecoder` (`noDecoder`, "No decoder": the codec a call's
-  voice needs isn't set up, TETRA's without its tables), so the recorder's TETRA (#278 and its second part) can tell
+  says how many at 8 kHz, 240 or 160), `NotRecorded::NoDecoder` (`noDecoder`, "No decoder": the codec a call's
+  voice needs isn't set up, TETRA's without its tables) and `CallEnd::Released` (`released`: the control channel
+  said the call is over, as TETRA's release does), so the recorder's TETRA (#278 and its second part) can tell
   plugins what it is. Nothing on the wire changes for what's there. A plugin on SDK 0.20 reads a TETRA system's kind
-  as `Other`, its voice mode and a `noDecoder` reason as none, and passes over its `voice` messages (ACELP frames)
+  as `Other`, its voice mode, a `noDecoder` reason and a `released` end as none, and passes over its `voice` messages (ACELP frames)
   with one warning. In a Rust plugin, a `match` with no wildcard on `SystemKind`, `VoiceMode`, `Codec` or
-  `NotRecorded` needs the new arm, hence the minor version.
+  `NotRecorded` or `CallEnd` needs the new arm, hence the minor version.
 - **Tone detection keeps a tone that fades, and its steadiness is a setting per system** (from aknitt-rsos's #322).
   Tone detection kept a tone only if its level stayed within 6 dB, so a tone that faded or dipped was missed whole:
   on patched analog talkgroups, a QC2 page's A and B tones were lost in some transmissions, and on DC Fire's P25
@@ -457,20 +458,23 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   alternative it hasn't had starts as before. They are forgotten with the radio or channel, when the page is
   reloaded, and when the config changes elsewhere.
 - **TETRA decoding tools** (the first part of TETRA trunked mode). `trunk-pro tool tetrascan` lists the TETRA carriers in
-  a capture with their cells, `tool tetra` prints one carrier's cell, system information and calls, and `tool tetravoice`
-  plays a call's speech frames. The speech codec (ACELP, a port of mbelib-neo's decoder) needs two tables from ETSI's
+  a capture with their cells, `tool tetra` prints one carrier's cell, system information and calls (`--speech`: its
+  speech frames, which `tool revoice` plays). The speech codec (ACELP, a port of mbelib-neo's decoder) needs two tables from ETSI's
   EN 300 395-2 archive, which don't come with the app: `--tetra-codec` takes the archive. Recording TETRA systems comes
-  in a later change. See [Command line](docs/command-line.md#tool-tetrascan-tetra-and-tetravoice).
+  in a later change. See [Command line](docs/command-line.md#tool-tetrascan-and-tetra).
 - **TETRA trunked mode sites** (the second part of TETRA; the first is its decoding tools). A system `type` of its own
   (`tetra`): the control channel, and voice on all four slots of a carrier, the control channel's own among them. A site
   tuned to one of a cell's other carriers moves to its main carrier when a source covers it, and says so when none does.
   A call that late entry names is recorded under its group, not the talker. Neighbouring cells show on the Decode page,
   with **Add**. Find my system finds TETRA carriers and adds them. The speech codec needs ETSI's EN 300 395-2 archive
   (V1.3.3, `en_30039502v010303p0.zip`), which doesn't come with the app: put it in a `tetra-codec` folder beside the
-  config; a TETRA system's card in Setup says whether it's found. Without it calls are followed, and not recorded for a
-  new reason, `noDecoder`. See [TETRA](docs/guides/tetra.md).
+  config; a TETRA system's card in Setup says whether it's found, and calls are recorded from when it is, without a
+  restart. Without it calls are followed, and not recorded for a new reason, `noDecoder`. A call ends when the control
+  channel releases it (`end_reason` `released`), and, with conversations off, a transmission when its slot stops
+  carrying it (`terminator`). See [TETRA](docs/guides/tetra.md).
   - Four slots a channel (`SLOTS`), and frames as long as the codec's (ACELP's are 30 ms).
-  - A channel may be wider than its source's others (`Channelizer::add_wide_head`): they stay as they were.
+  - A channel may be wider than its source's others (`Channelizer::add_wide_head`, `ChannelWidth`): they stay as they were.
+  - Find my system's candidates carry `tetra: { mainHz }`; `tool revoice` plays TETRA's frames (`.jsonl`, or `.chd`).
 
 ## [0.5.3] — 2026-11-28
 

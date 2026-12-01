@@ -19,7 +19,7 @@ pub mod rolloff;
 pub mod simd;
 pub mod squelch;
 
-pub use channelizer::{Channelizer, HeadId};
+pub use channelizer::{ChannelWidth, Channelizer, HeadId};
 pub use front::{Front, Samples};
 pub use squelch::SquelchTiming;
 

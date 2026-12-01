@@ -133,12 +133,11 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         }
         p["update"] = update.lock().unwrap().clone().unwrap_or(Value::Null);
         // TETRA's speech codec: whether its tables are where the recorder looks (Setup says so on a TETRA system).
+        // (Looking again is what puts tables that appear in the recording's hands.)
         if !ctx.config.lock().unwrap().active_systems().any(|s| s.is_tetra()) {
             codec = (None, Value::Null);
         } else if codec.0.is_none_or(|at| at.elapsed() >= CODEC_EVERY) {
-            let folder = ctx.config_path.with_file_name("tetra-codec");
-            let found = crate::tetratool::tables(&folder);
-            codec = (Some(Instant::now()), json!({ "folder": folder.display().to_string(), "found": found.is_ok(), "problem": found.err() }));
+            codec = (Some(Instant::now()), json!(ctx.tetra_codec.look()));
         }
         p["tetraCodec"] = codec.1.clone();
         p["spotlight"] = spotlight.lock().unwrap().clone().unwrap_or(Value::Null);

@@ -72,41 +72,6 @@ fn code_bits(st: u8, b: u8) -> [u8; 4] {
 /// Puncturing to rate ⅔ (clause 8.2.3.1.3): of each two inputs' eight code bits, these are sent.
 const KEPT: [usize; 3] = [0, 1, 4];
 
-/// Viterbi over a 16-state mother code's soft bits (N a step), from state 0 to state 0: the input
-/// bits, tail included. `code`: its bits for an input from a state (bit k: the input k + 1 steps ago).
-pub(super) fn viterbi<const N: usize>(soft: &[f32], code: impl Fn(u8, u8) -> [u8; N]) -> Vec<u8> {
-    let n = soft.len() / N;
-    let mut metric = [f32::NEG_INFINITY; 16];
-    metric[0] = 0.0;
-    // The survivor's oldest input, which left the state.
-    let mut from = vec![[0u8; 16]; n];
-    for (t, s) in soft.as_chunks::<N>().0.iter().enumerate() {
-        let mut next = [f32::NEG_INFINITY; 16];
-        for st in 0..16u8 {
-            let m0 = metric[st as usize];
-            if m0 == f32::NEG_INFINITY {
-                continue;
-            }
-            for b in 0..2u8 {
-                let m = m0 + code(st, b).iter().zip(s).map(|(&c, &v)| if c != 0 { v } else { -v }).sum::<f32>();
-                let ns = ((st << 1 | b) & 15) as usize;
-                if m > next[ns] {
-                    next[ns] = m;
-                    from[t][ns] = st >> 3;
-                }
-            }
-        }
-        metric = next;
-    }
-    let mut st = 0u8;
-    let mut out = vec![0u8; n];
-    for t in (0..n).rev() {
-        out[t] = st & 1;
-        st = st >> 1 | from[t][st as usize] << 3;
-    }
-    out
-}
-
 /// The 16 check bits over `bits` (clause 8.2.3.3): CRC-CCITT preset to ones, inverted.
 fn crc16(bits: &[u8]) -> u32 {
     crate::bits::crc(bits, 16, 0x1021, u32::MAX) ^ 0xffff
@@ -122,7 +87,7 @@ pub fn decode(c: &Coding, air: &[f32], seed: u32) -> Option<Vec<u8>> {
         // Coded bit j (from 0) is bit j + 1 of the standard's, sent at a·(j + 1) mod K.
         mother[j / 3 * 8 + KEPT[j % 3]] = soft[c.a * (j + 1) % c.air];
     }
-    let mut all = viterbi(&mother, code_bits);
+    let mut all = crate::bits::viterbi(&mother, code_bits);
     let rx = all[c.info..c.info + 16].iter().fold(0u32, |w, &b| w << 1 | b as u32);
     if crc16(&all[..c.info]) != rx || all[c.info + 16..].iter().any(|&b| b != 0) {
         return None;

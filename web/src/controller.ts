@@ -70,6 +70,7 @@ import type {
 } from "./protocol.ts";
 import {
   type ImportTodo,
+  type SystemInput,
   activeSites,
   detectRadios,
   pickable,
@@ -2175,51 +2176,37 @@ export function addSite(controlChannels: number[], expect: SiteIdentity, from?: 
   return name;
 }
 
-/** A trunked DMR site the scan found: its control / rest channel and colour code. */
-export function addDmrSite(freqHz: number, colorCode: number | null): string {
+/** A site the scan found, as a new system of its kind: its name, control channel and what the scan read of it. The system's name. */
+function addFoundSite(fields: SystemInput): string {
   let name = "";
   updateConfig((c) => {
-    const sys = newSystem(c, {
-      shortName: colorCode === null ? "dmr" : `dmr-cc${colorCode}`,
-      type: "dmr",
-      controlChannelsHz: [freqHz],
-      ...(colorCode === null ? {} : { colorCode }),
-    });
+    const sys = newSystem(c, fields);
     withLicenses(sys, sys.sites[0], true);
     c.systems.push(sys);
     name = sys.shortName;
   });
   return name;
+}
+
+/** A trunked DMR site the scan found: its control / rest channel and colour code. */
+export function addDmrSite(freqHz: number, colorCode: number | null): string {
+  return addFoundSite({ shortName: colorCode === null ? "dmr" : `dmr-cc${colorCode}`, type: "dmr", controlChannelsHz: [freqHz], ...(colorCode === null ? {} : { colorCode }) });
 }
 
 /** A TETRA site the scan found: its main carrier, and location area. */
 export function addTetraSite(freqHz: number, area: number | null): string {
-  let name = "";
-  updateConfig((c) => {
-    const sys = newSystem(c, { shortName: area === null ? "tetra" : `tetra-${area}`, type: "tetra", controlChannelsHz: [freqHz] });
-    withLicenses(sys, sys.sites[0], true);
-    c.systems.push(sys);
-    name = sys.shortName;
-  });
-  return name;
+  return addFoundSite({ shortName: area === null ? "tetra" : `tetra-${area}`, type: "tetra", controlChannelsHz: [freqHz] });
 }
 
 /** An NXDN Type-C site the scan found: its control channel, rate and RAN. */
 export function addNxdnSite(freqHz: number, rate: "nxdn48" | "nxdn96", ran: number | null): string {
-  let name = "";
-  updateConfig((c) => {
-    const sys = newSystem(c, {
-      shortName: ran === null ? "nxdn" : `nxdn-ran${ran}`,
-      type: "nxdn",
-      controlChannelsHz: [freqHz],
-      ...(rate === "nxdn96" ? { nxdnRate: rate } : {}),
-      ...(ran === null ? {} : { ran }),
-    });
-    withLicenses(sys, sys.sites[0], true);
-    c.systems.push(sys);
-    name = sys.shortName;
+  return addFoundSite({
+    shortName: ran === null ? "nxdn" : `nxdn-ran${ran}`,
+    type: "nxdn",
+    controlChannelsHz: [freqHz],
+    ...(rate === "nxdn96" ? { nxdnRate: rate } : {}),
+    ...(ran === null ? {} : { ran }),
   });
-  return name;
 }
 
 /** A conventional NXDN channel the scan found, with its RAN: into the first conventional system (or a new one). Its name. */

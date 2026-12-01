@@ -22,6 +22,18 @@ struct Slot {
     /// From its first good frame.
     decoder: Option<Decoder>,
     lost: u32,
+    /// Talking, its AACH said once that the slot carries something else: what. Said again next time,
+    /// it's so (one misread isn't the end); else it was a misread.
+    doubt: Option<Usage>,
+}
+
+/// What a carrier's voice gives.
+#[derive(Debug, PartialEq)]
+pub enum Heard {
+    /// Slot `.0`'s (0–3) audio: a frame of it, and the vocoder frame it came from.
+    Audio(u8, Vec<f32>, VoiceFrame),
+    /// Slot `.0`'s talk, after its audio, is over: its AACH no longer carries its usage marker.
+    Ended(u8),
 }
 
 pub struct Voice {
@@ -42,8 +54,8 @@ impl Voice {
         Voice { downlink: Downlink::new(rate), cell: None, own: None, tables, slots: Default::default(), t0, rate }
     }
 
-    /// Audio out: the slot (0–3), a frame of it, and the frame it came from.
-    pub fn push(&mut self, iq: &[Complex32], out: &mut Vec<(u8, Vec<f32>, VoiceFrame)>) {
+    /// Each slot's audio, and the end of its talk.
+    pub fn push(&mut self, iq: &[Complex32], out: &mut Vec<Heard>) {
         let Voice { downlink, cell, own, tables, slots, t0, rate } = self;
         let (Some(tables), bursts) = (tables.as_ref(), downlink.push(iq)) else { return };
         for b in bursts {
@@ -61,12 +73,23 @@ impl Voice {
             }
             let k = time.slot - 1;
             let s = &mut slots[k as usize];
+            let traffic = |u: Usage| if let Usage::Traffic(m) = u { Some(m) } else { None };
             match fec::aach(&b.aach(), seed).map(Usage::of) {
-                Some(Usage::Traffic(m)) if s.marker == Some(m) => {}
-                Some(Usage::Traffic(m)) => *s = Slot { marker: Some(m), ..Default::default() },
-                Some(_) => *s = Slot::default(),
                 // Unread: as it was.
                 None => {}
+                Some(u) if s.marker.is_some() && traffic(u) == s.marker => s.doubt = None,
+                Some(u) if s.marker.is_none() => *s = Slot { marker: traffic(u), ..Default::default() },
+                // Once: as it was, its speech left out (it is likely the next talk's, or none).
+                Some(u) if s.doubt != Some(u) => {
+                    s.doubt = Some(u);
+                    continue;
+                }
+                Some(u) => {
+                    if s.decoder.is_some() {
+                        out.push(Heard::Ended(k));
+                    }
+                    *s = Slot { marker: traffic(u), ..Default::default() };
+                }
             }
             if s.marker.is_none() {
                 continue;
@@ -78,12 +101,12 @@ impl Voice {
                     (None, Some(d)) if s.lost <= MAX_LOST => d,
                     _ => continue,
                 };
-                let audio = d.frame(f.as_ref().map(|f| &f.0)).iter().map(|&v| v as f32 / 32768.0).collect();
                 let frame = match f {
                     Some((bits, errs)) => VoiceFrame { codec: Codec::Acelp, bits: bits.to_vec(), e0: 0, errs, erased: false, kind: FrameKind::Voice, tone: None },
                     None => VoiceFrame { codec: Codec::Acelp, bits: vec![0; FRAME_BITS], e0: 0, errs: 0, erased: true, kind: FrameKind::Repeat, tone: None },
                 };
-                out.push((k, audio, frame));
+                let audio = d.voice(&frame).iter().map(|&v| v as f32 / 32768.0).collect();
+                out.push(Heard::Audio(k, audio, frame));
             }
         }
     }

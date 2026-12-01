@@ -58,10 +58,17 @@ struct Active {
     told_s: f64,
 }
 
+/// The site's signalling, turned into [`Message`]s. TETRA names a call by its call identifier
+/// alone after its D-SETUP (who talks, its release), and doesn't repeat its channel as other
+/// systems' updates do: so the site keeps, by identifier, each call's talkgroup, channel and slot,
+/// to put them on every message of it, and tells of it while it's heard. What becomes of the call
+/// (recorded, ended, its timeout) is the engine's ([`crate::trunk::calls::CallManager`]); its
+/// release ends it there ([`MessageType::Release`]).
 #[derive(Default)]
 pub struct Site {
     /// Made on each (re)start, at its channel's rate.
     carrier: Option<Carrier>,
+    /// Calls set up, by call identifier: until released, or unheard for [`HOLD_S`].
     calls: BTreeMap<u16, Active>,
     /// Calls only a D-CONNECT has named, to the radio that asked: a group's, or between two radios.
     connecting: BTreeMap<u16, Active>,
@@ -570,6 +577,22 @@ mod tests {
         let times: Vec<f64> = out.iter().map(|m| m.time_s).collect();
         assert_eq!(times, (0..=18).map(f64::from).collect::<Vec<_>>());
         assert!(s.calls.is_empty());
+    }
+
+    /// End-to-end encryption, as its basic service information or a D-TX GRANTED says: the call's
+    /// messages say so, from then on (the engine's encryption rules take it from there).
+    #[test]
+    fn encrypted_calls_say_so() {
+        let (mut s, mut out) = (Site::default(), Vec::new());
+        let (sdu, pdu) = setup(301, 2001, 3, 1);
+        let Pdu::Call(c) = pdu else { unreachable!() };
+        s.signalling(&sdu, Some(&Pdu::Call(Call { service: Some(Service { circuit: 0, encrypted: true, communication: 1 }), ..c.clone() })), Some(&INFO), 0.0, &mut out);
+        let (sdu, pdu) = setup(302, 2002, 4, 1);
+        s.signalling(&sdu, Some(&pdu), Some(&INFO), 0.0, &mut out);
+        s.signalling(&sdu, Some(&Pdu::Call(Call { kind: CallKind::TxGranted, id: Some(302), encrypted: Some(true), service: None, ..c })), Some(&INFO), 1.0, &mut out);
+        let said: Vec<_> = out.iter().map(|m| (m.talkgroup, m.encrypted)).collect();
+        assert_eq!(said, [(2001, true), (2002, false), (2002, true)]);
+        assert!(out[0].meta.ends_with(" ENC"), "{}", out[0].meta);
     }
 
     #[test]

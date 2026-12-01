@@ -298,10 +298,10 @@ mod tests {
         let cfg = || EngineConfig {
             sources: vec![SourceConfig { center_hz: 858_562_500.0, rate_hz: rate, guard_hz: 10_000.0, ..Default::default() }],
             systems: vec![SystemConfig::trunked("metro", vec![SiteConfig { control_channels: vec![858_562_500.0], protocol: Protocol::Tetra, ..Default::default() }])],
+            codecs: made_up(),
             ..Default::default()
         };
         let e = Engine::new(cfg()).unwrap();
-        e.set_acelp(Some(super::super::acelp::tests::made_up()));
         // Each call's frames by the voice.frames tap.
         e.set_taps(0, TapSet::of([Tap::VoiceFrames]));
         for c in iq.chunks(4096) {
@@ -332,6 +332,59 @@ mod tests {
         }
     }
 
+    /// Made-up codec tables, as found.
+    fn made_up() -> crate::trunk::CodecTables {
+        let codecs = crate::trunk::CodecTables::default();
+        codecs.set_acelp(Some(super::super::acelp::tests::made_up()));
+        codecs
+    }
+
+    /// Conversation mode off: a slot's talk ends when its AACH stops carrying its usage marker (the
+    /// slot given back to signalling), as a terminator ends one; the other slots' talk goes on.
+    #[test]
+    fn a_slots_talk_ends_with_its_usage_marker() {
+        use crate::trunk::{CallEnd, Engine, EngineConfig, Event as Ev, Protocol, SiteConfig, SourceConfig, SystemConfig, Voice};
+        let seed = fec::seed(CELL.mcc, CELL.mnc, CELL.colour);
+        let info = sysinfo_bits(&INFO);
+        let mut x = 23u64;
+        let mut random = || -> Frame { std::array::from_fn(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 20 & 1) as u8 }) };
+        let talk: Vec<[Frame; 2]> = (0..2).map(|_| [random(), random()]).collect();
+        let setups: Vec<Vec<u8>> = (0..2).map(|k| setup_of(301 + k, 2001 + k, 2 + k)).collect();
+        // Slot 2 talks for the first half, slot 3 throughout.
+        let d: Vec<u8> = (0..560u64)
+            .flat_map(|k| {
+                let time = Time { slot: 1, frame: 18, multiframe: 60 }.after(k);
+                let control = 9u16 << 6 | 9;
+                match (time.slot, time.frame) {
+                    (1, 18) => burst(&Slot::Sync(Sync { time, ..CELL }, &info), control, seed),
+                    (2, f) if f != 18 && k < 280 => burst(&Slot::Speech(&talk[0]), 3 << 12 | 17 << 6 | 9, seed),
+                    (3, f) if f != 18 => burst(&Slot::Speech(&talk[1]), 3 << 12 | 18 << 6 | 9, seed),
+                    _ => burst(&Slot::Halves(&setups[0], &setups[1]), control, seed),
+                }
+            })
+            .collect();
+        let rate = 288_000.0;
+        let iq = modulate(&d, rate, 0.0, 0.1);
+        let mut sys = SystemConfig::trunked("metro", vec![SiteConfig { control_channels: vec![858_562_500.0], protocol: Protocol::Tetra, ..Default::default() }]);
+        sys.calls.conversation = false;
+        let e = Engine::new(EngineConfig {
+            sources: vec![SourceConfig { center_hz: 858_562_500.0, rate_hz: rate, guard_hz: 10_000.0, ..Default::default() }],
+            systems: vec![sys],
+            codecs: made_up(),
+            ..Default::default()
+        })
+        .unwrap();
+        for c in iq.chunks(4096) {
+            e.push_iq(0, c);
+        }
+        e.finish();
+        let done: Vec<_> = e.drain_events().into_iter().filter_map(|x| match x { Ev::Concluded(k) => Some((k.call.voice, k.record.end_reason, k.audio.len() as f64 / 8000.0)), _ => None }).collect();
+        let of = |slot| done.iter().filter(|d| d.0 == Voice::Tetra { slot }).map(|d| (d.1, d.2)).collect::<Vec<_>>();
+        let (first, second) = (of(1), of(2));
+        assert!(first.len() == 1 && first[0].0 == Some(CallEnd::Terminator) && first[0].1 < 4.5, "{done:?}");
+        assert!(second.len() == 1 && second[0].0 != Some(CallEnd::Terminator) && second[0].1 > 5.5, "{done:?}");
+    }
+
     /// A call on a carrier no source covers says so, as any system's does.
     #[test]
     fn a_call_out_of_reach_says_so() {
@@ -342,10 +395,10 @@ mod tests {
         let e = Engine::new(EngineConfig {
             sources: vec![SourceConfig { center_hz: 857_562_500.0, rate_hz: rate, guard_hz: 10_000.0, ..Default::default() }],
             systems: vec![SystemConfig::trunked("metro", vec![SiteConfig { control_channels: vec![857_562_500.0], protocol: Protocol::Tetra, ..Default::default() }])],
+            codecs: made_up(),
             ..Default::default()
         })
         .unwrap();
-        e.set_acelp(Some(super::super::acelp::tests::made_up()));
         for c in iq.chunks(4096) {
             e.push_iq(0, c);
         }

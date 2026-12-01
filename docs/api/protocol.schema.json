@@ -262,6 +262,7 @@
         "timeout",
         "tooLong",
         "reassigned",
+        "released",
         "stopped"
       ],
       "description": "How a call ended (`end_reason`): the recorder's `CallEnd`."
@@ -10744,12 +10745,28 @@
           ],
           "description": "NXDN: its rate and RAN, and (a control channel) its system and site codes."
         },
-        "mainHz": {
-          "type": [
-            "number",
-            "null"
+        "tetra": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "mainHz": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "mainHz"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
           ],
-          "description": "TETRA: its cell's main carrier, where the control channel is."
+          "description": "TETRA: what its cell says of itself: its main carrier, where the control channel is (null: not said yet)."
         },
         "targetHz": {
           "type": [

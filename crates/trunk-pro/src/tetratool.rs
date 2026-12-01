@@ -5,16 +5,18 @@
 //! `trunk-pro tool tetra <capture> --center Hz --freq Hz [--messages] [--speech prefix]` — one
 //! TETRA carrier: its cell, its calls (`--messages`: every MAC-RESOURCE), then counts.
 //! `--speech`: each call's speech frames to `<prefix>-<n>.chd`, the standard's layout (EN 300
-//! 395-2 clause 8: a word that is 1 for a bad frame, then 137 of one bit each, little-endian).
+//! 395-2 clause 8: a word that is 1 for a bad frame, then 137 of one bit each, little-endian),
+//! which `tool revoice` plays (and ETSI's reference decoder reads).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use trunk_core::dsp::{Channelizer, HeadId};
-use trunk_core::tetra::acelp::{Decoder, Tables};
+use trunk_core::mbe::Kind as FrameKind;
 use trunk_core::tetra::cell::{Carrier, Event};
 use trunk_core::tetra::cmce::Pdu;
 use trunk_core::tetra::speech::{Frame, FRAME_BITS};
 use trunk_core::tetra::{CUTOFF_HZ, MIN_RATE};
+use trunk_core::trunk::frames::{Codec, VoiceFrame};
 
 use crate::toolkit::Capture;
 use crate::{die, Args};
@@ -115,114 +117,41 @@ pub fn run(a: &Args) {
     println!("    {clear} clear, {encrypted} encrypted; {} addresses; {kinds:?}", to.len());
     for (n, ((slot, marker), frames)) in speech.iter().enumerate() {
         println!("    speech {n}: slot {slot} marker {marker}: {} of {} frames good, {:.1} s", frames.iter().flatten().count(), frames.len(), frames.len() as f64 * 0.03);
-        let words = frames.iter().flat_map(|f| std::iter::once(f.is_none() as u16).chain(f.unwrap_or([0; FRAME_BITS]).map(u16::from)));
-        let bytes: Vec<u8> = words.flat_map(u16::to_le_bytes).collect();
         let path = format!("{}-{n}.chd", a.get("speech").unwrap_or_default());
-        std::fs::write(&path, bytes).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+        std::fs::write(&path, chd(frames)).unwrap_or_else(|e| die(&format!("{path}: {e}")));
     }
 }
 
-/// The codec's tables, from ETSI's archive for EN 300 395-2 (a .zip), or a folder holding that, or
-/// the two files out of it ([`Tables::FILES`], either case). Nothing else in the archive is read.
-pub fn tables(path: &std::path::Path) -> Result<Tables, String> {
-    if path.is_file() {
-        return tables_zip(path);
-    }
-    let zip = std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip"))).min();
-    let files = tables_files(path);
-    match (files, zip) {
-        (Err(_), Some(z)) => tables_zip(&z),
-        (files, _) => files,
-    }
+/// The standard's layout of speech frames (EN 300 395-2 clause 8), as `--speech` writes them: a
+/// 16-bit word a frame that is 1 for a bad one, then its 137 bits a word each, little-endian.
+fn chd(frames: &[Option<Frame>]) -> Vec<u8> {
+    let words = frames.iter().flat_map(|f| std::iter::once(f.is_none() as u16).chain(f.unwrap_or([0; FRAME_BITS]).map(u16::from)));
+    words.flat_map(u16::to_le_bytes).collect()
 }
 
-/// The largest a table file in the archive may be, bytes (they are under 100 kB).
-const TABLE_MAX: u64 = 1 << 20;
-
-fn tables_zip(path: &std::path::Path) -> Result<Tables, String> {
-    use std::io::Read;
-    let bad = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    let file = std::fs::File::open(path).map_err(|e| bad(&e))?;
-    let mut z = zip::ZipArchive::new(file).map_err(|e| bad(&e))?;
-    let mut read = |name: &str| -> Result<String, String> {
-        let found = z.file_names().find(|n| n.rsplit(['/', '\\']).next().is_some_and(|f| f.eq_ignore_ascii_case(name))).map(str::to_string).ok_or_else(|| bad(&format!("no {name} in it")))?;
-        let f = z.by_name(&found).map_err(|e| bad(&e))?;
-        let mut data = Vec::new();
-        f.take(TABLE_MAX + 1).read_to_end(&mut data).map_err(|e| bad(&e))?;
-        if data.len() as u64 > TABLE_MAX {
-            return Err(bad(&format!("{name} in it is too large")));
-        }
-        Ok(String::from_utf8_lossy(&data).into_owned())
-    };
-    let [lsp, gain] = Tables::FILES;
-    Tables::parse(&read(lsp)?, &read(gain)?).map_err(|e| bad(&e))
-}
-
-fn tables_files(folder: &std::path::Path) -> Result<Tables, String> {
-    let read = |name: &str| {
-        let path = [name.to_string(), name.to_lowercase()].into_iter().map(|n| folder.join(n)).find(|p| p.exists()).ok_or(format!("{}: no {name}", folder.display()))?;
-        // (Its comments may not be UTF-8.)
-        std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| format!("{}: {e}", path.display()))
-    };
-    let [lsp, gain] = Tables::FILES;
-    Tables::parse(&read(lsp)?, &read(gain)?)
-}
-
-/// `trunk-pro tool tetravoice <in.chd> <out.pcm> --tetra-codec <folder or .zip>`: speech frames to 16-bit 8 kHz audio.
-pub fn run_voice(a: &Args) {
-    let [_, input, output] = &a.positional[..] else { die("tool tetravoice <in.chd> <out.pcm> --tetra-codec folder") };
-    let t = tables(std::path::Path::new(a.get("tetra-codec").unwrap_or_else(|| die("--tetra-codec <folder or .zip>")))).unwrap_or_else(|e| die(&e));
-    let mut d = Decoder::new(std::sync::Arc::new(t));
-    let data = std::fs::read(input).unwrap_or_else(|e| die(&format!("{input}: {e}")));
-    let pcm: Vec<u8> = data
-        .as_chunks::<{ 2 * (1 + FRAME_BITS) }>().0.iter()
-        .flat_map(|r| {
-            let f: Frame = std::array::from_fn(|i| r[2 + 2 * i]);
-            d.frame((r[0] == 0 && r[1] == 0).then_some(&f)).into_iter().flat_map(i16::to_le_bytes)
+/// Frames in that layout, as vocoder frames (a bad one erased): what `tool revoice` plays.
+pub fn chd_frames(data: &[u8]) -> Vec<VoiceFrame> {
+    data.as_chunks::<{ 2 * (1 + FRAME_BITS) }>()
+        .0
+        .iter()
+        .map(|r| {
+            let erased = r[0] != 0 || r[1] != 0;
+            let bits = (0..FRAME_BITS).map(|i| r[2 + 2 * i] & 1).collect();
+            VoiceFrame { codec: Codec::Acelp, bits, e0: 0, errs: 0, erased, kind: if erased { FrameKind::Repeat } else { FrameKind::Voice }, tone: None }
         })
-        .collect();
-    std::fs::write(output, pcm).unwrap_or_else(|e| die(&format!("{output}: {e}")));
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
-    /// The archive's shape, made-up numbers in it.
-    fn texts() -> [String; 2] {
-        let list = |n: usize| (0..n).map(|i| (i % 900).to_string()).collect::<Vec<_>>().join(",");
-        [
-            format!("/* x */ static Word16 dico1_clsp[768] = {{ {} }};\nstatic Word16 dico2_clsp[1536] = {{ {} }};\nstatic Word16 dico3_clsp[2048] = {{ {} }};\n", list(768), list(1536), list(2048)),
-            format!("static Word16 t_qua_ener[128] = {{ {} }};\n", list(128)),
-        ]
-    }
-
+    /// What `--speech` writes, `tool revoice` reads back: the same frames, a bad one erased.
     #[test]
-    fn tables_come_from_the_files_or_the_archive() {
-        let dir = std::env::temp_dir().join(format!("trp-tetra-tables-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("files")).unwrap();
-        std::fs::create_dir_all(dir.join("zip")).unwrap();
-        let [lsp, gain] = texts();
-        std::fs::write(dir.join("files/clsp_334.tab"), &lsp).unwrap();
-        assert!(tables(&dir.join("files")).unwrap_err().contains("ENER_QUA.TAB"));
-        std::fs::write(dir.join("files/ENER_QUA.TAB"), &gain).unwrap();
-        let want = tables(&dir.join("files")).unwrap();
-        let path = dir.join("zip/en_30039502v010303p0.zip");
-        let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
-        let o = zip::write::SimpleFileOptions::default();
-        for (name, text) in [("C-CODE/OTHER.C", "int x;"), ("C-CODE/CLSP_334.TAB", &lsp), ("C-CODE/ENER_QUA.TAB", &gain)] {
-            z.start_file(name, o).unwrap();
-            z.write_all(text.as_bytes()).unwrap();
-        }
-        z.finish().unwrap();
-        assert!(tables(&path).unwrap() == want && tables(&dir.join("zip")).unwrap() == want);
-        // Another archive, and none.
-        let other = dir.join("files/other.zip");
-        zip::ZipWriter::new(std::fs::File::create(&other).unwrap()).finish().unwrap();
-        assert!(tables(&other).unwrap_err().contains("no CLSP_334.TAB"));
-        assert!(tables(&dir.join("nowhere")).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn speech_files_read_back() {
+        let good: Frame = std::array::from_fn(|i| (i % 3 == 1) as u8);
+        let back = chd_frames(&chd(&[Some(good), None]));
+        assert_eq!(back.iter().map(|f| (f.erased, f.bits.len())).collect::<Vec<_>>(), [(false, FRAME_BITS), (true, FRAME_BITS)]);
+        assert_eq!(back[0].bits, good);
     }
 }

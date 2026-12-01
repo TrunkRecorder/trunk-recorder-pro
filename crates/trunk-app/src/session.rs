@@ -916,9 +916,10 @@ impl Session {
         set
     }
 
-    /// The tables TETRA's speech codec needs: its calls are recorded with them.
-    pub fn set_tetra_codec(&mut self, tables: Option<std::sync::Arc<trunk_core::tetra::acelp::Tables>>) {
-        self.engine.set_acelp(tables);
+    /// The codec tables that don't come with the app, as whoever looks for them finds them
+    /// (TETRA's: [`crate::tetra_codec`]): calls whose voice needs them are recorded once they're there.
+    pub fn share_codecs(&mut self, codecs: trunk_core::trunk::CodecTables) {
+        self.engine.share_codecs(codecs);
     }
 
     /// Each system's signal taps — those saved to files (the config's) and those plugins

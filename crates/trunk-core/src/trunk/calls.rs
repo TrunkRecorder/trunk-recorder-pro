@@ -742,6 +742,7 @@ impl CallManager {
                         self.patches.delete(&p);
                     }
                 }
+                MessageType::Release => self.released(m, host, ev),
                 _ => {}
             }
         }
@@ -960,6 +961,14 @@ impl CallManager {
         c.start_s = now_s;
         c.last_audio_s = now_s;
         Some(c.clone())
+    }
+
+    /// The control channel said the call `m` names (its talkgroup or radio, channel and slot) is
+    /// over: it ends now, not once the call timeout has passed unheard.
+    fn released(&mut self, m: &Message, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
+        while let Some(i) = self.calls.iter().position(|c| Self::matches(c, m)) {
+            Self::close(self.calls.remove(i), CallEnd::Released, host, ev);
+        }
     }
 
     /// End everything (source stopped).
@@ -1529,5 +1538,24 @@ mod tests {
         let mut m = Sys::new(CallConfig::default(), tgs("D"));
         m.handle(&[msg(MessageType::Grant, 0.0, 101)], &mut Host, &mut ev);
         assert_eq!(m.m.calls[0].voice, Voice::P25);
+    }
+
+    /// The control channel's release ends the call it names at once, conversation mode or not, and
+    /// no other: another slot's on the channel, another talkgroup's, or one released already.
+    #[test]
+    fn a_release_ends_its_call() {
+        let slot = |slot| Voice::Tetra { slot };
+        for conversation in [false, true] {
+            let mut m = Sys::new(CallConfig { conversation, ..Default::default() }, Talkgroups::default());
+            let mut ev = Vec::new();
+            m.handle(&[Message { voice: slot(1), ..msg(MessageType::Grant, 0.0, 2001) }, Message { voice: slot(2), ..msg(MessageType::Grant, 0.0, 2002) }], &mut Host, &mut ev);
+            ev.clear();
+            for (t, tg, s) in [(1.0, 2001, 2), (1.0, 2003, 1), (1.5, 2001, 1), (2.0, 2001, 1)] {
+                m.handle(&[Message { voice: slot(s), ..msg(MessageType::Release, t, tg) }], &mut Host, &mut ev);
+            }
+            let ended: Vec<_> = ev.iter().filter_map(|e| if let CallEvent::End(c) = e { Some((c.talkgroup, c.voice, c.end)) } else { None }).collect();
+            assert_eq!(ended, [(2001, slot(1), Some(CallEnd::Released))], "conversation {conversation}");
+            assert_eq!(m.m.calls.iter().map(|c| c.talkgroup).collect::<Vec<_>>(), [2002]);
+        }
     }
 }

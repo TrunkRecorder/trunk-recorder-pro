@@ -2871,7 +2871,7 @@ function TetraCodec() {
               ETSI's page for it
             </a>
             , open <b>V1.3.3</b> and download <code>en_30039502v010303p0.zip</code> (the version tested). Put the .zip, as it
-            is, in this folder; it's found within 30 seconds, and used from the next Start:
+            is, in this folder; it's found within 30 seconds, and calls are recorded from then on:
           </span>
           <span className="row">
             <code>{codec.folder}</code> <CopyButton text={codec.folder} />

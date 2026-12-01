@@ -27,7 +27,7 @@ use super::message::{Message, MessageType, P25Parser};
 use super::patches;
 use super::voice::VoiceParams;
 use crate::dmr;
-use crate::dsp::AnalogTuning;
+use crate::dsp::{AnalogTuning, ChannelWidth};
 use crate::edacs;
 use trunk_recorder_plugin::SystemKind;
 use crate::ltr;
@@ -104,10 +104,10 @@ pub enum ProtocolStatus {
 pub enum CarrierPlan {
     /// One control channel at a time, hunted through the system's list
     /// when it stops decoding (P25, SmartNet).
-    Hunt { cutoff_hz: f64 },
+    Hunt { width: ChannelWidth },
     /// Every one of these carriers at once (a DMR site: Capacity Plus's rest
     /// channel moves), and what to say when it starts.
-    Watch { carriers: Vec<f64>, cutoff_hz: f64, note: String },
+    Watch { carriers: Vec<f64>, width: ChannelWidth, note: String },
 }
 
 /// What a control channel decoded, in the order it decoded it: a step the
@@ -360,7 +360,7 @@ impl ControlChannel for P25 {
         sink.counter("syncLossSym", self.sync_loss_sym);
     }
     fn plan(&self) -> CarrierPlan {
-        CarrierPlan::Hunt { cutoff_hz: P25_CUTOFF_HZ }
+        CarrierPlan::Hunt { width: ChannelWidth::narrow(P25_CUTOFF_HZ) }
     }
     fn restart(&mut self, rate: f64) {
         self.bank = Bank::new(rate, self.bank_cfg);
@@ -457,7 +457,7 @@ impl ControlChannel for Smartnet {
         }
     }
     fn plan(&self) -> CarrierPlan {
-        CarrierPlan::Hunt { cutoff_hz: smartnet::CHANNEL_CUTOFF_HZ }
+        CarrierPlan::Hunt { width: ChannelWidth::narrow(smartnet::CHANNEL_CUTOFF_HZ) }
     }
     fn restart(&mut self, rate: f64) {
         let mut p = smartnet::Parser::new(self.cfg.bandplan.clone());
@@ -518,7 +518,7 @@ impl ControlChannel for Tetra {
         "TETRA"
     }
     fn plan(&self) -> CarrierPlan {
-        CarrierPlan::Hunt { cutoff_hz: tetra::CUTOFF_HZ }
+        CarrierPlan::Hunt { width: tetra::WIDTH }
     }
     fn restart(&mut self, rate: f64) {
         self.site.restart(rate);
@@ -527,12 +527,7 @@ impl ControlChannel for Tetra {
         let good0 = self.counts().0;
         let mut msgs = Vec::new();
         self.site.push(iq, t0, &mut msgs);
-        let mut id = Identity::default();
-        if let Some(cell) = self.site.carrier().map(|c| &c.cell) {
-            id.set_opt(IdField::Network, cell.identity().map(|s| s.mnc as u32));
-            id.set_opt(IdField::ColorCode, cell.identity().map(|s| s.colour as u32));
-            id.set_opt(IdField::Site, cell.sysinfo().map(|s| s.location_area as u32));
-        }
+        let id = self.site.carrier().map(|c| c.cell.site_identity()).unwrap_or_default();
         out.push(Step::new(msgs, id, self.counts().0 > good0));
     }
     fn counts(&self) -> (u64, u64) {
@@ -623,7 +618,7 @@ impl<S: WatchedSite> ControlChannel for Watched<S> {
         self.site.name()
     }
     fn plan(&self) -> CarrierPlan {
-        CarrierPlan::Watch { carriers: self.site.carriers_hz(), cutoff_hz: self.site.cutoff_hz(), note: self.note.clone() }
+        CarrierPlan::Watch { carriers: self.site.carriers_hz(), width: ChannelWidth::narrow(self.site.cutoff_hz()), note: self.note.clone() }
     }
     fn push(&mut self, carrier: usize, iq: &[Complex32], t0: f64, rate: f64, out: &mut Vec<Step>) {
         let good0 = self.site.counts().0;

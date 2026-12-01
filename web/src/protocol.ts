@@ -1358,7 +1358,7 @@ export type NotRecordedWhy = "ignored" | "unknownTg" | "encrypted" | "noSource" 
 export type NotSavedWhy = "silent" | "short" | "encrypted" | "writeFailed" | "noData" | "noise";
 
 /** How a call ended (`end_reason`): the recorder's `CallEnd`. */
-export type CallEndWhy = "terminator" | "squelch" | "nextTransmission" | "timeout" | "tooLong" | "reassigned" | "stopped";
+export type CallEndWhy = "terminator" | "squelch" | "nextTransmission" | "timeout" | "tooLong" | "reassigned" | "released" | "stopped";
 
 /**
  * A call lost (`callDropped`, `history.dropped`): recorded and then not kept
@@ -1557,8 +1557,8 @@ export interface SurveyCandidate {
   dmr?: { variant: string | null; colorCode: number | null } | null;
   /** NXDN: its rate and RAN, and (a control channel) its system and site codes. */
   nxdn?: { rate: "nxdn48" | "nxdn96"; ran: number | null; system: number | null; site: number | null } | null;
-  /** TETRA: its cell's main carrier, where the control channel is. */
-  mainHz?: number | null;
+  /** TETRA: what its cell says of itself: its main carrier, where the control channel is (null: not said yet). */
+  tetra?: { mainHz: number | null } | null;
   /** The frequency looked for it was probed for (surveyStart's lookFor), if one. */
   targetHz?: number | null;
   /** A frequency looked for: the share of the time its carrier was up. */

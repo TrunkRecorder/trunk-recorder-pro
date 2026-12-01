@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use super::speech::{Frame, FRAME_BITS};
+use crate::trunk::frames::VoiceFrame;
 
 /// Samples in a frame, at 8 kHz.
 pub const FRAME_SAMPLES: usize = 240;
@@ -334,6 +335,13 @@ pub struct Decoder {
 impl Decoder {
     pub fn new(tables: Arc<Tables>) -> Self {
         Decoder { tables, lsp: LSP_START, exc: [0; HIST + SUB], mem: [0; M], energy_p: 0, energy_c: 0, last_lag: PIT_MIN, good: false, last: Default::default() }
+    }
+
+    /// A vocoder frame's audio, as received or saved: its bits, or (erased, or not a frame's worth
+    /// of them) a lost frame's.
+    pub fn voice(&mut self, f: &VoiceFrame) -> [i16; FRAME_SAMPLES] {
+        let bits: Option<Frame> = if f.erased { None } else { f.bits.as_slice().try_into().ok() };
+        self.frame(bits.as_ref())
     }
 
     /// The next frame's audio; None: a lost frame, which the last good ones stand in for, fading.

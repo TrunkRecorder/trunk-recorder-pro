@@ -509,7 +509,11 @@ fn replay(a: &Args) {
         }
     }
     if let Some(p) = a.get("tetra-codec") {
-        session.set_tetra_codec(Some(std::sync::Arc::new(tetratool::tables(std::path::Path::new(p)).unwrap_or_else(|e| die(&e)))));
+        let codec = trunk_app::tetra_codec::TetraCodec::new(p.into());
+        if let Some(e) = codec.look().problem {
+            die(&e);
+        }
+        session.share_codecs(codec.tables());
     }
     if a.get("tapes").is_some() {
         session.keep_tapes(true);
@@ -1171,6 +1175,10 @@ fn serve(a: &Args) {
         passkeys: Default::default(),
         cloudflare: Default::default(),
         tls: tls.map(std::sync::OnceLock::from).unwrap_or_default(),
+        tetra_codec: match a.get("tetra-codec") {
+            Some(p) => trunk_app::tetra_codec::TetraCodec::new(p.into()),
+            None => trunk_app::tetra_codec::TetraCodec::beside(&config_path),
+        },
     });
     // A folder failing, and taking files again, is an event too ([`folder`]).
     let weak = Arc::downgrade(&ctx);

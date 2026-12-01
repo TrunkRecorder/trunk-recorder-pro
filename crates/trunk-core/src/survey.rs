@@ -260,8 +260,8 @@ pub struct Candidate {
     pub dmr: Option<DmrFound>,
     /// NXDN: its rate, RAN, and (a control channel) its system and site.
     pub nxdn: Option<NxdnFound>,
-    /// TETRA: its cell's main carrier, where the control channel is (a carrier may be another of the cell's).
-    pub main_hz: Option<f64>,
+    /// TETRA: what its cell says of itself.
+    pub tetra: Option<TetraFound>,
     /// The frequency looked for it was probed for ([`SurveyConfig::targets`]), if one.
     pub target: Option<f64>,
     /// A target's carrier: the share of the time it was up.
@@ -274,6 +274,12 @@ pub struct NxdnFound {
     pub ran: Option<u8>,
     /// SITE_INFO / SRV_INFO: (system code, site code).
     pub location: Option<(u32, u32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TetraFound {
+    /// The cell's main carrier, where its control channel is (the carrier found may be another of the cell's).
+    pub main_hz: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -731,7 +737,7 @@ impl Probe {
             identity: Identity::default(),
             dmr: None,
             nxdn: None,
-            main_hz: None,
+            tetra: None,
             target: p.target,
             up: (p.looks > 0).then(|| p.up as f64 / p.looks as f64),
         };
@@ -755,13 +761,10 @@ impl Probe {
             }
             Kind::Tetra => {
                 let t = tetra.unwrap();
-                let (n, id, info) = (t.cell.counts, t.cell.identity(), t.cell.sysinfo());
-                let mut identity = Identity::default();
-                identity.set_opt(IdField::Network, id.map(|s| s.mnc as u32));
-                identity.set_opt(IdField::ColorCode, id.map(|s| s.colour as u32));
-                identity.set_opt(IdField::Site, info.map(|s| s.location_area as u32));
+                let n = t.cell.counts;
                 let (good, bad) = (n.bsch + n.blocks, n.bsch_bad + n.blocks_bad);
-                Candidate { freq_hz: base.freq_hz + t.offset_hz().unwrap_or(0.0) as f64, frames: (good + bad) as u32, good: good as u32, bad: bad as u32, modulation: "π/4-DQPSK", identity, main_hz: info.and_then(|s| s.main_hz()), ..base }
+                let found = TetraFound { main_hz: t.cell.sysinfo().and_then(|s| s.main_hz()) };
+                Candidate { freq_hz: base.freq_hz + t.offset_hz().unwrap_or(0.0) as f64, frames: (good + bad) as u32, good: good as u32, bad: bad as u32, modulation: "π/4-DQPSK", identity: t.cell.site_identity(), tetra: Some(found), ..base }
             }
             // The midpoint of the two tones.
             Kind::SmartNet => Candidate {
@@ -992,9 +995,9 @@ impl ProbePart {
     fn add(&mut self, center: f64, peak: Peak, runs: Receivers, target: Option<f64>) {
         let mut probe = Probe::new(&mut self.chz, center, peak, runs, target);
         if runs.tetra && (peak.width_hz == 0.0 || peak.width_hz >= TETRA_MIN_WIDTH_HZ) {
-            let min_rate = crate::tetra::MIN_RATE;
-            let (head, _, _) = self.chz.add_wide_head(peak.offset_hz, crate::tetra::CUTOFF_HZ, 0.0, min_rate);
-            probe.tetra = Some((head, crate::tetra::cell::Carrier::new(self.chz.rate_for(min_rate))));
+            let w = crate::tetra::WIDTH;
+            let (head, _, _) = self.chz.add_wide_head(peak.offset_hz, w.cutoff_hz, 0.0, w.min_rate);
+            probe.tetra = Some((head, crate::tetra::cell::Carrier::new(self.chz.rate_for(w.min_rate))));
         }
         self.probes.push(probe);
     }
@@ -2172,7 +2175,7 @@ mod tests {
             s.push_iq(&iq);
             let c = s.candidates().iter().find(|c| c.kind == Kind::Tetra).unwrap_or_else(|| panic!("{:?}", s.candidates()));
             assert!((c.freq_hz - 851_100_000.0).abs() < 500.0, "{}", c.freq_hz);
-            assert_eq!((c.identity.site(), c.identity.get(IdField::ColorCode), c.main_hz), (Some(401), Some(17), Some(858_562_500.0)));
+            assert_eq!((c.identity.site(), c.identity.get(IdField::ColorCode), c.tetra), (Some(401), Some(17), Some(TetraFound { main_hz: Some(858_562_500.0) })));
         }
     }
 
