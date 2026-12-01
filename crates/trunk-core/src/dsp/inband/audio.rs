@@ -45,7 +45,11 @@ const MIN_TONE_BLOCKS: usize = 3;
 /// A tone's blocks within this of their median frequency, and this many dB
 /// apart at most (its first and last left out: the window half on it).
 const STEADY_HZ: f32 = 0.006;
-const STEADY_DB: f32 = 6.0;
+/// The most a tone's level may vary by default, dB (a system may set its own: its
+/// `toneSteadyDb`, 6–20). 12: a patched analog feed's tones fade and dip by more than 6, and so,
+/// on a recorder's saved calls, did DC Fire's alert tone; 12 found those for one short tone in
+/// 3,000 calls' speech, and 20 found nothing more.
+pub const TONE_STEADY_DB: f32 = 12.0;
 
 
 /// What one block heard.
@@ -76,21 +80,21 @@ pub struct AudioTones {
     at: usize,
     /// The run of alike blocks: its first block's sample, and each block's.
     run: Vec<(usize, Heard)>,
-    /// The most a tone's level may vary, dB, and still be one ([`STEADY_DB`] unless set).
+    /// The most a tone's level may vary, dB, and still be one ([`TONE_STEADY_DB`] unless set).
     steady_db: f32,
 }
 
 impl Default for AudioTones {
     fn default() -> Self {
-        AudioTones { buf: vec![Complex32::default(); N], hist: [0.0; WINDOW], head: 0, filled: 0, part: 0, at: 0, run: Vec::new(), steady_db: STEADY_DB }
+        AudioTones { buf: vec![Complex32::default(); N], hist: [0.0; WINDOW], head: 0, filled: 0, part: 0, at: 0, run: Vec::new(), steady_db: TONE_STEADY_DB }
     }
 }
 
 impl AudioTones {
     /// A detector whose tones may vary by `db` (a patched analog feed's fade and dip: see the
-    /// system's `toneSteadyDb`). Zero or less: the default.
+    /// system's `toneSteadyDb`).
     pub fn with_steady_db(db: f32) -> Self {
-        AudioTones { steady_db: if db > 0.0 { db } else { STEADY_DB }, ..Default::default() }
+        AudioTones { steady_db: db, ..Default::default() }
     }
 }
 
@@ -323,7 +327,7 @@ mod tests {
     }
 
     /// A page's A tone as a patched analog feed sent it: held, then faded 10 dB over 0.3 s. Its
-    /// level varies by 10 dB, so the default limit (6 dB) rejects it and a 12 dB limit keeps it.
+    /// level varies by 10 dB, so a 6 dB limit rejects it and the default (12 dB) keeps it.
     #[test]
     fn a_fading_tone_is_one_only_within_the_systems_steadiness() {
         let mut a = Vec::new();
@@ -344,10 +348,9 @@ mod tests {
             d.finish(&mut out);
             segs(out)
         };
-        assert!(heard(0.0).is_empty(), "zero means the default, 6 dB: it's rejected");
         assert!(heard(6.0).is_empty(), "6 dB: {:?}", heard(6.0));
-        let kept = heard(12.0);
-        assert_eq!(kept.len(), 1, "12 dB keeps it: {kept:?}");
+        let kept = heard(TONE_STEADY_DB);
+        assert_eq!(kept.len(), 1, "the default keeps it: {kept:?}");
         assert!(matches!(kept[0].kind, ToneKind::Single(f) if (f - 2375.0).abs() < 2.0), "{kept:?}");
     }
 }

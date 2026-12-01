@@ -24,15 +24,21 @@ const BRIDGE_CLEAN: u32 = 1;
 const SETTLE: usize = 8000;
 
 /// Which detectors a call has besides the tones every call is searched for.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InBandSpec {
     /// Analog FM: MDC1200 and FleetSync unit IDs, from audio de-emphasised
     /// with this time constant, s (0: none).
     pub units: Option<f64>,
     /// Analog FM: its CTCSS tone or DCS code ([`Tap::Subaudible`]).
     pub subaudible: bool,
-    /// The most a tone's level may vary, dB, and still be one (0: the detector's default).
+    /// The most a tone's level may vary, dB, and still be one (its system's `tone_steady_db`).
     pub steady_db: f32,
+}
+
+impl Default for InBandSpec {
+    fn default() -> Self {
+        InBandSpec { units: None, subaudible: false, steady_db: crate::dsp::inband::audio::TONE_STEADY_DB }
+    }
 }
 
 /// What a call's voice newly carried.

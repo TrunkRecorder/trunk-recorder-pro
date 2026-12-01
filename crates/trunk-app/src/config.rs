@@ -2089,8 +2089,6 @@ impl Channel {
             access: self.parsed_access().ok().flatten(),
             system: 0,
             analog: Demod::default().tuning(self),
-            // (Its system's: set by [`Config::engine_channels`].)
-            tone_steady_db: 0.0,
             pins: Default::default(),
             stereo: self.stereo,
         }
@@ -2205,9 +2203,9 @@ recording! {
             /// (Trunk Recorder's digitalLevels / analogLevels).
             pub digital_level_db: f64,
             pub analog_level_db: f64,
-            /// How much a tone's level may vary, dB, and still count as one (6–20). A tone
-            /// that fades or dips (a patched analog feed's) is missed at 6: raise it for
-            /// such a system.
+            /// How much a tone's level may vary, dB, and still count as one (6–20; the
+            /// detector's own, 12, by default). A tone that fades or dips (a patched analog
+            /// feed's) is missed at 6.
             pub tone_steady_db: f64,
             /// Keep each call's .wav once every upload plugin has handled
             /// it; off, it's deleted then (with `archive_m4a`, Trunk
@@ -2369,7 +2367,7 @@ impl Default for Recording {
             normalize_audio: true,
             digital_level_db: 0.0,
             analog_level_db: 0.0,
-            tone_steady_db: 12.0,
+            tone_steady_db: trunk_core::dsp::inband::audio::TONE_STEADY_DB as f64,
             archive_wav: true,
             archive_m4a: false,
             call_log: true,
@@ -3569,14 +3567,12 @@ impl Config {
         let first = self.active_systems().count();
         for (k, v) in self.active_conventional().enumerate() {
             let tgs = default_talkgroups(&v.channels);
-            let steady_db = self.recording.with(&v.recording).tone_steady_db();
             for (c, tg) in v.channels.iter().zip(tgs).filter(|(c, _)| c.enabled) {
                 let mut e = c.engine_channel(tg);
                 e.system = first + k;
                 e.squelch_db = Some(e.squelch_db.unwrap_or(v.squelch_db));
                 e.auto_squelch = v.auto_squelch;
                 e.analog = v.demod.tuning(c);
-                e.tone_steady_db = steady_db;
                 e.pins = self.pins(&c.receive_on);
                 out.push(e);
             }
@@ -4158,6 +4154,7 @@ impl Config {
                 id: v.id,
                 calls: r.call_config(),
                 save: r.save_rules(),
+                tone_steady_db: r.tone_steady_db(),
                 talkgroups: tg(v.id),
                 unit_tags: units(v.id, &v.unit_names),
                 signals: engine_signals(&v.signals),
@@ -5433,31 +5430,18 @@ mod tests {
         assert_eq!(c.problem().as_deref(), Some("Conventional channel 154.32500 MHz has two rows for NAC 293 TG 2."));
     }
 
-    /// A conventional system's tone steadiness (its own recording rules) is its channels': a
-    /// system without its own has the default.
+    /// Each system's tone steadiness is its recording rules', trunked and conventional alike (the
+    /// engine takes it from its system, as a conventional channel takes its keys): the default,
+    /// the detector's 12 dB, unless the system sets its own (kept within 6–20).
     #[test]
-    fn a_conventional_systems_tone_steadiness_is_its_channels() {
-        let row = |freq_hz: f64| Channel {
-            freq_hz,
-            mode: ConvMode::Fm,
-            name: String::new(),
-            talkgroup: None,
-            description: String::new(),
-            tag: String::new(),
-            group: String::new(),
-            squelch_db: None,
-            bandwidth_khz: None,
-            code: String::new(),
-            slot: None,
-            match_talkgroup: None,
-            enabled: true, auto_tune: false, receive_on: Vec::new(), stereo: Default::default(),
-        };
-        let mut c = Config { conventional: vec![Conventional::default(), Conventional::default()], ..Default::default() };
-        c.conventional[0].channels = vec![row(154_325_000.0), row(154_325_000.0)];
-        c.conventional[1].channels = vec![row(155_000_000.0)];
-        c.conventional[1].recording = RecordingOverride { tone_steady_db: Some(20.0), ..Default::default() };
-        let e = c.engine_channels();
-        assert_eq!(e.iter().map(|x| x.tone_steady_db).collect::<Vec<_>>(), [12.0, 12.0, 20.0]);
+    fn each_systems_tone_steadiness_is_its_recording_rules() {
+        let c: Config = serde_json::from_value(serde_json::json!({
+            "systems": [{ "shortName": "a", "sites": [{ "controlChannelsHz": [851012500] }] }, { "shortName": "b", "sites": [{ "controlChannelsHz": [851512500] }], "recording": { "toneSteadyDb": 6 } }],
+            "conventional": [{ "shortName": "c", "channels": [{ "freqHz": 155000000, "mode": "fm" }] }, { "shortName": "d", "channels": [{ "freqHz": 156000000, "mode": "fm" }], "recording": { "toneSteadyDb": 40 } }]
+        }))
+        .unwrap();
+        let e = c.engine_config(0.0, &Default::default());
+        assert_eq!(e.systems.iter().map(|s| (s.short_name.as_str(), s.tone_steady_db)).collect::<Vec<_>>(), [("a", 12.0), ("b", 6.0), ("c", 12.0), ("d", 20.0)]);
     }
 
     #[test]

@@ -328,13 +328,15 @@ fn run_tones(a: &Args) {
     use trunk_core::trunk::recorded::Recorded;
     let paths = &a.positional[1..];
     if paths.is_empty() {
-        die("tool tones <frames.sdr | frames.jsonl | call.wav>… [--patterns]");
+        die("tool tones <frames.sdr | frames.jsonl | call.wav>… [--patterns] [--steady-db N]");
     }
+    // How much a tone's level may vary, as a system's toneSteadyDb (default: the detector's).
+    let steady_db = a.get("steady-db").map_or(trunk_core::dsp::inband::audio::TONE_STEADY_DB, |v| v.parse().unwrap_or_else(|_| die("--steady-db: a number of dB")));
     let secs = |n: usize| n as f64 / mbe::SAMPLE_RATE as f64;
     let (mut frames, mut tone_frames, mut calls) = (0usize, 0usize, 0usize);
     let mut kinds = BTreeMap::<&str, u32>::new();
     for path in paths {
-        let mut rec = Recorded::new(InBandSpec::default());
+        let mut rec = Recorded::new(InBandSpec { steady_db, ..InBandSpec::default() });
         if path.ends_with(".wav") {
             let b = std::fs::read(path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
             let (rate, audio) = trunk_core::wav::decode(&b).unwrap_or_else(|e| die(&format!("{path}: {e}")));

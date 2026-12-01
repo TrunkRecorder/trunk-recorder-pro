@@ -86,7 +86,7 @@
 //!     Vocode saved frames (the voice.frames signal tap) again.
 //! trunk-pro tool sdr <frames.sdr> [--frames]
 //!     A saved .sdr file's metadata as MimoSDR reads it, or its frames as JSON lines.
-//! trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns]
+//! trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns] [--steady-db N]
 //!     The in-band tones (DTMF, KNOX, …) in saved calls, or (--patterns) the pages and alerts they make up.
 //!
 //! trunk-pro plugin search | install | update | uninstall | list | describe | run …
@@ -312,10 +312,10 @@ usage:
       Vocode a call's saved frames (recording setting \"Save vocoder frames\") again.
   trunk-pro tool sdr <frames.sdr> [--frames]
       A saved .sdr file's metadata as MimoSDR reads it, or (--frames) its frames as JSON lines.
-  trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns]
+  trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns] [--steady-db N]
       The in-band tones (DTMF, KNOX, call progress, single tones) in saved calls, found as a
       call's are, or (--patterns) the pages, alert tones and digit strings they make up, as the
-      call JSON's tone_patterns (JSON lines).
+      call JSON's tone_patterns (JSON lines). --steady-db: as a system's toneSteadyDb.
   trunk-pro plugin search | install | update | uninstall | list | describe | run …
       Plugins: find them in the registry, install, update and uninstall them,
       list them, show one's manifest, or run one against calls already on
