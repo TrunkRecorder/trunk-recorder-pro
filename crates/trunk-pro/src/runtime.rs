@@ -1627,8 +1627,12 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 let voice = voice.filter(|_| voice_listened).map(|chunk| ToClient::Voice { chunk }.to_json());
                 let _ = ctx.hub.send(Arc::new(Out::Audio { short_name, tg: audio.talkgroup, frame: trunk_app::session::audio_frame(&audio), voice }));
             }
-            Output::Plugin(m) => {
+            Output::Plugin(mut m) => {
                 if let Some(p) = plugins {
+                    // A plugin's `status` carries what's wrong now: the one list the dashboard and the API have.
+                    if let trunk_recorder_plugin::HostMessage::Status(st) = &mut m {
+                        st.problems = ctx.problems.lock().unwrap().all();
+                    }
                     p.event(&m);
                 }
             }

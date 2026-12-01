@@ -363,7 +363,7 @@ mod tests {
         assert_eq!((code, json_of(&body)), (200, json!({ "problems": [] })));
         let at = |about, level, what| Problem { about, level, what, since: 1.0 };
         *ctx.problems.lock().unwrap() = runtime::Judged {
-            session: vec![at(About::Source(crate::config::SourceId(1)), Level::Warning, What::Clipping { pct: 2.5 })],
+            session: vec![at(About::Source(1), Level::Warning, What::Clipping { pct: 2.5 })],
             host: vec![at(About::Plugin("openmhz".into()), Level::Error, What::ServiceDown { name: "OpenMHz".into(), error: String::new() }), at(About::Store, Level::Warning, What::BackupFailed { error: "no room".into() })],
         };
         let v = json_of(&get(&ctx, "/api/v1/problems").await.1);
