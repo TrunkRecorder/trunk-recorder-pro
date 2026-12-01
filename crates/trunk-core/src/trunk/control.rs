@@ -132,6 +132,9 @@ impl Step {
     }
 }
 
+/// A control channel is locked with something good from it this recently, s ([`ControlChannel::locked_s`]).
+pub const LOCKED_S: f64 = 2.0;
+
 /// One trunking protocol's control channel(s): IQ in, [`Step`]s out.
 pub trait ControlChannel: Send {
     /// "P25", "SmartNet", "DMR".
@@ -185,6 +188,12 @@ pub trait ControlChannel: Send {
     /// How long a patch stands without being heard again, s.
     fn patch_hold_s(&self) -> f64 {
         patches::P25_HOLD_S
+    }
+    /// It is locked (the dashboard's light, the lost and regained alerts, the gain tuner)
+    /// with something good from it this recently, s: a control channel that never stops
+    /// sending, 2 s; a site that sends only now and then, as long as it may go quiet.
+    fn locked_s(&self) -> f64 {
+        LOCKED_S
     }
     /// It sends a call's grant again every few seconds while the call goes on, its hang time
     /// too, maybe less often than the call timeout (DMR's Late Entry): calls are held as long as
@@ -598,6 +607,9 @@ trait WatchedSite: Send {
     fn patch_hold_s(&self) -> f64 {
         patches::P25_HOLD_S
     }
+    fn locked_s(&self) -> f64 {
+        LOCKED_S
+    }
     fn repeats_grants(&self) -> bool {
         false
     }
@@ -656,6 +668,9 @@ impl<S: WatchedSite> ControlChannel for Watched<S> {
     }
     fn patch_hold_s(&self) -> f64 {
         self.site.patch_hold_s()
+    }
+    fn locked_s(&self) -> f64 {
+        self.site.locked_s()
     }
     fn repeats_grants(&self) -> bool {
         self.site.repeats_grants()
@@ -935,6 +950,10 @@ impl WatchedSite for ltr::Site {
     }
     fn status(&self) -> ProtocolStatus {
         ProtocolStatus::Ltr(ltr::Site::status(self))
+    }
+    /// Between calls a site is heard only in its idle bursts.
+    fn locked_s(&self) -> f64 {
+        ltr::QUIET_S
     }
     /// A repeater sends its call's word all through the call, hang time too.
     fn repeats_grants(&self) -> bool {

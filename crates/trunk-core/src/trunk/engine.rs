@@ -88,8 +88,6 @@ const CC_HUNT_S: f64 = 5.0;
 const MAIN_RETRY_S: f64 = 300.0;
 /// ... which is another carrier's frequency, and not the same one's put a little off, this far away, Hz.
 const MAIN_APART_HZ: u64 = 10_000;
-/// A control channel is locked, on the dashboard, with something good from it this recently, s.
-const LOCKED_S: f64 = 2.0;
 /// AutoTune measures a control channel only with something good from it this recently, s.
 const MEASURE_GOOD_S: f64 = 1.0;
 
@@ -2312,7 +2310,7 @@ impl Core {
             let mut cc = Scoped::new(&mut k, "cc");
             cc.counter("good", t.good);
             cc.counter("bad", t.bad);
-            cc.gauge("locked", (t.now_s - t.last_good_s < LOCKED_S && t.mismatch.is_none()) as u8 as f64);
+            cc.gauge("locked", (t.now_s - t.last_good_s < t.cc().locked_s() && t.mismatch.is_none()) as u8 as f64);
             // What its protocol measures (framing, eye opening, deviation…).
             t.cc().report(&mut cc);
             // Its level, on the carrier it's on (hunted or watched).

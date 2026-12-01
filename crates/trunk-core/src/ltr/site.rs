@@ -41,6 +41,10 @@ const REPEAT_S: f64 = 1.0;
 const CALL_REFRESH_S: f64 = 1.0;
 /// A repeater counts as heard this long after its last word, s.
 const HEARD_HOLD_S: f64 = 2.0;
+/// A site is alive this long after any word, s: between calls a repeater is heard only in
+/// its idle bursts, every 10 s or so on some sites (#321); one that sends none is lost
+/// whenever it is this quiet.
+pub const QUIET_S: f64 = 30.0;
 /// Votes an LCN needs to be a repeater's, and how far ahead of any other.
 const LEARN_VOTES: f32 = 3.0;
 /// An idle word's vote (it names its own repeater), and a call's.
@@ -471,6 +475,60 @@ mod tests {
         assert_eq!((k.call.talkgroup, k.call.freq_hz, k.call.voice), (102_033, r2 as u64, Voice::Fm));
         let secs = k.audio.len() as f64 / 8000.0;
         assert!(secs > 1.2, "{secs:.2} s of audio");
+    }
+
+    /// A site heard only in its idle bursts stays locked between them (#321): one burst, then
+    /// 12 s of nothing on the air.
+    #[test]
+    fn a_quiet_site_between_idle_bursts_is_still_locked() {
+        use crate::metrics::Sink;
+        use crate::trunk::{Engine, EngineConfig, SiteConfig, SourceConfig, SystemConfig};
+        use std::f64::consts::PI;
+        let (fs, center, hz) = (480_000.0, 851_262_500.0, 851_362_500.0);
+        let idle = bits(&[ltr(2, 2, 255, 2)]);
+        let (mut ph, mut x) = (0.0f64, 9u32);
+        let iq: Vec<Complex32> = (0..(12.0 * fs) as usize)
+            .map(|i| {
+                let t = i as f64 / fs;
+                let mut u = || {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    x as f32 / u32::MAX as f32 - 0.5
+                };
+                let noise = Complex32::new(u(), u()) * 0.02;
+                if !(0.2..1.0).contains(&t) {
+                    return noise;
+                }
+                let d = if idle[(t * 300.0) as usize % idle.len()] { 1000.0 } else { -1000.0 };
+                ph = (ph + 2.0 * PI * (hz - center + d) / fs) % (2.0 * PI);
+                Complex32::from_polar(0.3, ph as f32) + noise
+            })
+            .collect();
+        let site = SiteConfig { control_channels: vec![hz], protocol: crate::trunk::Protocol::Ltr(LtrConfig::default()), ..Default::default() };
+        let ecfg = EngineConfig {
+            systems: vec![SystemConfig::trunked("ltr", vec![site])],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            ..Default::default()
+        };
+        let e = Engine::new(ecfg).unwrap();
+        #[derive(Default)]
+        struct Locked(Option<f64>);
+        impl Sink for Locked {
+            fn counter(&mut self, _: &str, _: u64) {}
+            fn gauge(&mut self, name: &str, value: f64) {
+                if name.ends_with("cc/locked") {
+                    self.0 = Some(value);
+                }
+            }
+        }
+        for chunk in iq.chunks(4096) {
+            e.push_iq(0, chunk);
+        }
+        e.finish();
+        let mut l = Locked::default();
+        e.report(&[None], &mut l);
+        assert_eq!(l.0, Some(1.0), "11 s after its idle burst");
     }
 
     /// Passport: calls by 16-bit group, the radio talking named.

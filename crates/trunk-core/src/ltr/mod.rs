@@ -37,7 +37,7 @@ use crate::dsp::fm::{Nbfm, AUDIO_RATE};
 use crate::dsp::nrz::{Decimator, Slicers, NPHASE};
 use crate::dsp::AnalogTuning;
 
-pub use site::{LtrConfig, Site, SiteStatus};
+pub use site::{LtrConfig, Site, SiteStatus, QUIET_S};
 
 /// Bits a second.
 pub const BAUD: f32 = 300.0;
