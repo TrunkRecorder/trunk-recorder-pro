@@ -580,7 +580,7 @@ pub struct Receivers {
 impl Receivers {
     pub const ALL: Receivers = Receivers { p25: true, smartnet: true, edacs: true, dmr: true, nxdn: true, tetra: true };
 
-    /// Just the receivers of a kind of system; every one for a kind with none of its own (LTR, conventional),
+    /// Just the receivers of a kind of system; every one for a kind with none of its own (LTR, TETRA, conventional),
     /// to show what else is there.
     pub fn of(kind: trunk_recorder_plugin::SystemKind) -> Receivers {
         use trunk_recorder_plugin::SystemKind as K;

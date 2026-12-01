@@ -2394,7 +2394,7 @@ impl WatchedDetail {
                 unknown: l.unknown.clone(),
                 sys_code: None,
             }),
-            ProtocolStatus::P25 | ProtocolStatus::SmartNet | ProtocolStatus::Edacs => None,
+            ProtocolStatus::P25 | ProtocolStatus::SmartNet | ProtocolStatus::Edacs | ProtocolStatus::Tetra => None,
         }
     }
 }

@@ -270,7 +270,7 @@ pub struct SystemInfo {
     /// folder, and what users know it by (it changes when it's renamed).
     /// Every event carries it.
     pub short_name: String,
-    /// Which kind of system it is (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr` or `conventional`).
+    /// Which kind of system it is (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `tetra` or `conventional`).
     pub kind: SystemKind,
     /// What people call it ("County Public Safety"); empty when the user gave no name.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -314,6 +314,7 @@ pub enum SystemKind {
     Nxdn,
     Edacs,
     Ltr,
+    Tetra,
     Conventional,
     /// A kind a newer recorder has.
     #[serde(other)]
@@ -322,9 +323,9 @@ pub enum SystemKind {
 
 impl SystemKind {
     /// Every kind this build knows.
-    pub const ALL: [SystemKind; 7] = [SystemKind::P25, SystemKind::Smartnet, SystemKind::Dmr, SystemKind::Nxdn, SystemKind::Edacs, SystemKind::Ltr, SystemKind::Conventional];
+    pub const ALL: [SystemKind; 8] = [SystemKind::P25, SystemKind::Smartnet, SystemKind::Dmr, SystemKind::Nxdn, SystemKind::Edacs, SystemKind::Ltr, SystemKind::Tetra, SystemKind::Conventional];
 
-    /// Its JSON spelling (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `conventional`; `other`).
+    /// Its JSON spelling (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `tetra`, `conventional`; `other`).
     pub fn name(self) -> &'static str {
         match self {
             SystemKind::P25 => "p25",
@@ -333,6 +334,7 @@ impl SystemKind {
             SystemKind::Nxdn => "nxdn",
             SystemKind::Edacs => "edacs",
             SystemKind::Ltr => "ltr",
+            SystemKind::Tetra => "tetra",
             SystemKind::Conventional => "conventional",
             SystemKind::Other => "other",
         }
@@ -616,7 +618,7 @@ pub struct CallRecord {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub system_type: String,
     /// What its voice was: "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96"
-    /// | "provoice" | "fm" | "am" — a conventional channel's `mode`, or a trunked grant's
+    /// | "provoice" | "tetra" | "fm" | "am" — a conventional channel's `mode`, or a trunked grant's
     /// (this recorder's addition).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub voice_mode: String,
@@ -1050,7 +1052,7 @@ pub enum Codec {
 impl Codec {
     pub const ALL: [Codec; 3] = [Codec::Imbe, Codec::Ambe, Codec::Acelp];
 
-    /// As its serde name, series keys and node health reports have it: `imbe`, `ambe`.
+    /// As its serde name, series keys and node health reports have it: `imbe`, `ambe`, `acelp`.
     pub fn key(self) -> &'static str {
         match self {
             Codec::Imbe => "imbe",
@@ -1125,7 +1127,7 @@ impl VoiceFrame {
     }
 
     /// Frames as JSON lines: one a line, in order (frame k
-    /// covers the call's audio from k × 20 ms).
+    /// covers the call's audio from k × 20 ms; ACELP k × 30 ms).
     pub fn to_jsonl(frames: &[VoiceFrame]) -> String {
         frames.iter().map(|f| serde_json::to_string(f).unwrap_or_default() + "\n").collect()
     }
@@ -1844,7 +1846,7 @@ mod tests {
         };
 
         let mut hello = to_value(HostMessage::Hello(Hello { systems: vec![SystemInfo { short_name: "sys1".into(), ..Default::default() }], ..Default::default() })).unwrap();
-        hello["systems"][0]["kind"] = "tetra".into();
+        hello["systems"][0]["kind"] = "fromTheFuture".into();
         let HostMessage::Hello(h) = read(hello) else { panic!("hello") };
         assert_eq!((h.systems[0].kind, h.systems[0].short_name.as_str()), (SystemKind::Other, "sys1"));
         assert_eq!(SystemKind::Other.name(), "other");
@@ -1866,7 +1868,7 @@ mod tests {
 
         let chunk = crate::TapChunk { tap: crate::Tap::VoiceAir, stream: 7, seq: 0, first: true, last: false, offset: 0, system: 0, system_id: 3, short_name: "sys1".into(), freq_hz: 851e6, slot: 0, call_id: None, talkgroup: Some(101), unit: None, voice_mode: None, decrypted: false, time: 1.0, data: crate::TapData::None, notes: Vec::new() };
         let mut tap = typed("tap", to_value(&chunk).unwrap());
-        tap["voice_mode"] = "tetra".into();
+        tap["voice_mode"] = "fromTheFuture".into();
         tap["data"] = json!({ "kind": "symbols", "levels": 4, "symbols": "0123" });
         let HostMessage::Tap(t) = read(tap) else { panic!("tap") };
         assert_eq!((t.voice_mode, &t.data, t.data.len(), t.talkgroup), (None, &crate::TapData::Other, 0, Some(101)));
@@ -1971,6 +1973,24 @@ mod tests {
         // A call's frame capture, a line each.
         assert_eq!(VoiceFrame::from_jsonl(&VoiceFrame::to_jsonl(&[ambe.clone(), imbe.clone()])), Ok(vec![ambe, imbe]));
         assert!(VoiceFrame::from_jsonl("{}\n").unwrap_err().starts_with("line 1"));
+    }
+
+    /// TETRA: its kind and its vocoder, spelled `tetra` and `acelp`; an ACELP frame is 137 bits and 30 ms.
+    #[test]
+    fn tetra_and_its_acelp_frames() {
+        assert_eq!(serde_json::from_value::<SystemKind>(serde_json::json!("tetra")).unwrap(), SystemKind::Tetra);
+        assert_eq!(serde_json::to_value(SystemKind::Tetra).unwrap(), "tetra");
+        for c in Codec::ALL {
+            assert_eq!((serde_json::to_value(c).unwrap(), serde_json::from_value::<Codec>(serde_json::json!(c.key())).unwrap()), (c.key().into(), c));
+        }
+        assert_eq!(Codec::ALL.map(|c| (c.bits(), c.samples())), [(88, 160), (49, 160), (137, 240)]);
+        let acelp = VoiceFrame { codec: Codec::Acelp, bits: (0..137).map(|i| (i % 7 == 2) as u8).collect(), e0: 0, errs: 4, erased: false, kind: FrameKind::Voice, tone: None };
+        let line = serde_json::to_string(&HostMessage::Voice(VoiceChunk { call_id: 9, frames: vec![acelp.clone()], ..Default::default() })).unwrap();
+        assert!(line.contains(r#""codec":"acelp","bits":"#), "{line}");
+        let HostMessage::Voice(back) = serde_json::from_str(&line).unwrap() else { panic!("{line}") };
+        assert_eq!(back.frames, [acelp]);
+        // A vocoder this build doesn't have is still not a frame (and its message is passed over, `crate::serve`).
+        assert!(serde_json::from_str::<VoiceFrame>(r#"{"codec":"codec3","bits":"00","kind":"voice"}"#).is_err());
     }
 
     #[test]

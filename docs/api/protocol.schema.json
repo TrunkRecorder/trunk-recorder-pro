@@ -476,6 +476,7 @@
             "nxdn48",
             "nxdn96",
             "provoice",
+            "tetra",
             "fm",
             "am"
           ],
@@ -6100,7 +6101,8 @@
         "encrypted",
         "noSource",
         "noRecorder",
-        "noFrequency"
+        "noFrequency",
+        "noDecoder"
       ],
       "description": "Why a call wasn't recorded (`calls/why/<key>`, a call's `reason`): the recorder's `NotRecorded`, labels from `callFates()`."
     },
@@ -7861,6 +7863,23 @@
           "required": [
             "kind",
             "why"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "controlElsewhere"
+            },
+            "hz": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "hz"
           ],
           "additionalProperties": false
         },
@@ -13605,7 +13624,7 @@
         "kind"
       ],
       "additionalProperties": false,
-      "description": "One vocoder frame (20 ms) as the recorder decoded it: the `voice` plugin topic's, and a line of the `voice.frames` signal tap's sidecar."
+      "description": "One vocoder frame (20 ms; ACELP 30 ms) as the recorder decoded it: the `voice` plugin topic's, and a line of the `voice.frames` signal tap's sidecar."
     },
     "WatchedDetail": {
       "type": "object",

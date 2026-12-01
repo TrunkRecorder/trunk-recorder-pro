@@ -86,7 +86,7 @@ impl CopyTally {
     }
 
     /// As series: `calls/{started,recorded,skipped}`, `calls/why/<reason>` ([`NotRecorded::key`]),
-    /// `notSaved/why/<why>` ([`NotSaved::key`]), `voice/<imbe|ambe>/{frames,bad,errors}`. A count is reported once it has counted
+    /// `notSaved/why/<why>` ([`NotSaved::key`]), `voice/<imbe|ambe|acelp>/{frames,bad,errors}`. A count is reported once it has counted
     /// something (a series that appears counts from 0).
     pub fn report(&self, sink: &mut dyn Sink) {
         let mut calls = Scoped::new(sink, "calls");

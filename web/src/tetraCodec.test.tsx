@@ -15,7 +15,7 @@ test("TETRA: Setup says the codec's tables are missing, with ETSI's link and the
   const c = defaultConfig();
   c.systems = [normalizeSystem({ shortName: "metro", type: "tetra", controlChannelsHz: [390_012_500] } as never)];
   transport.onMessage({ type: "config", config: c, version: 1 } as never);
-  const host = (tetraCodec: unknown) => transport.onMessage({ type: "host", t: 1, values: {}, platform: { tetraCodec } as unknown as PlatformInfo });
+  const host = (tetraCodec: unknown) => transport.onMessage({ type: "host", t: 1, values: {}, platform: { tetraCodec } as unknown as PlatformInfo, problems: [] });
   host(null);
   assert.doesNotMatch(text(renderToString(<SystemCard c={c} i={0} />)), /Speech codec/, "not looked for yet: nothing said");
   host({ folder: "/home/me/trunk-pro/tetra-codec", found: false, problem: "no such folder" });

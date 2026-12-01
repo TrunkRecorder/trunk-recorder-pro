@@ -1348,6 +1348,7 @@ impl From<SystemKind> for trunk_recorder_plugin::SystemKind {
             SystemKind::Nxdn => Self::Nxdn,
             SystemKind::Edacs => Self::Edacs,
             SystemKind::Ltr => Self::Ltr,
+            SystemKind::Tetra => Self::Tetra,
         }
     }
 }
