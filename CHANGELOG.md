@@ -5,6 +5,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-01
+
+**Upgrading: update your plugins too.** What goes between the recorder and its plugins changed (SDK 0.19.0, below),
+so a plugin built for 0.5.3 or earlier doesn't work with this version, and the plugins now listed don't work with
+0.5.3. Every official plugin has a release for this version: after updating, use **Update** on each plugin's card
+(Plugins page). From SDK 0.20.0 on, a plugin keeps working when a newer recorder adds names it doesn't know.
+
+New in this version: TETRA trunked mode (#265), stopping one system without the others, auto squelch, lost calls
+on the dashboard, one list of what's wrong (`GET /api/v1/problems`), and undo for changes that need a restart.
+
 - **The SDK names TETRA (SDK 0.21.0, for #265).** `SystemKind::Tetra` (`tetra`), `VoiceMode::Tetra` (`tetra`),
   `Codec::Acelp` (`acelp`: 137 bits a frame, and 30 ms of audio where IMBE's and AMBE's are 20; `Codec::samples()`
   says how many at 8 kHz, 240 or 160), `NotRecorded::NoDecoder` (`noDecoder`, "No decoder": the codec a call's
