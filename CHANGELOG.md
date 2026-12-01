@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **The SDK names TETRA (SDK 0.21.0, for #265).** `SystemKind::Tetra` (`tetra`), `VoiceMode::Tetra` (`tetra`),
+  `Codec::Acelp` (`acelp`: 137 bits a frame, and 30 ms of audio where IMBE's and AMBE's are 20; `Codec::samples()`
+  says how many at 8 kHz, 240 or 160) and `NotRecorded::NoDecoder` (`noDecoder`, "No decoder": the codec a call's
+  voice needs isn't set up, TETRA's without its tables), so the recorder's TETRA (#278 and its second part) can tell
+  plugins what it is. Nothing on the wire changes for what's there. A plugin on SDK 0.20 reads a TETRA system's kind
+  as `Other`, its voice mode and a `noDecoder` reason as none, and passes over its `voice` messages (ACELP frames)
+  with one warning. In a Rust plugin, a `match` with no wildcard on `SystemKind`, `VoiceMode`, `Codec` or
+  `NotRecorded` needs the new arm, hence the minor version. This recorder doesn't make TETRA systems yet.
 - **Tone detection keeps a tone that fades, and its steadiness is a setting per system** (from aknitt-rsos's #322).
   Tone detection kept a tone only if its level stayed within 6 dB, so a tone that faded or dipped was missed whole:
   on patched analog talkgroups, a QC2 page's A and B tones were lost in some transmissions, and on DC Fire's P25

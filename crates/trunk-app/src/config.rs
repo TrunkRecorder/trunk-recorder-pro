@@ -4414,12 +4414,13 @@ mod tests {
     }
 
     /// The interface's table of system kinds is this one's (`TRP_WRITE=1` writes it).
-    /// The config's trunked kinds are the SDK's, by name, and the SDK's one more: conventional.
+    /// The config's trunked kinds are the SDK's, by name, and the SDK's two more: conventional, and
+    /// TETRA (whose engine is still to come).
     #[test]
     fn the_config_kinds_are_the_sdks() {
         use trunk_recorder_plugin::SystemKind as Sdk;
         assert_eq!(SystemKind::ALL.iter().map(|k| Sdk::from(*k).name()).collect::<Vec<_>>(), SystemKind::ALL.iter().map(|k| k.name()).collect::<Vec<_>>());
-        assert_eq!(Sdk::ALL.len(), SystemKind::ALL.len() + 1);
+        assert_eq!(Sdk::ALL.len(), SystemKind::ALL.len() + 2);
     }
 
     #[test]

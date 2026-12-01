@@ -380,7 +380,7 @@ impl FrameErrors {
 }
 
 /// What a channel's voice is: a call's `voice_mode` in its JSON, a tap chunk's `voice_mode`. In
-/// JSON its name (`p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `fm`, `am`).
+/// JSON its name (`p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `tetra`, `fm`, `am`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VoiceMode {
     /// P25 Phase 1.
@@ -400,6 +400,9 @@ pub enum VoiceMode {
     /// EDACS ProVoice.
     #[serde(rename = "provoice")]
     Provoice,
+    /// TETRA (ACELP).
+    #[serde(rename = "tetra")]
+    Tetra,
     /// Analog FM.
     #[serde(rename = "fm")]
     Fm,
@@ -410,7 +413,7 @@ pub enum VoiceMode {
 
 impl VoiceMode {
     /// Every mode.
-    pub const ALL: [VoiceMode; 8] = [VoiceMode::P25, VoiceMode::P25Phase2, VoiceMode::Dmr, VoiceMode::Nxdn48, VoiceMode::Nxdn96, VoiceMode::Provoice, VoiceMode::Fm, VoiceMode::Am];
+    pub const ALL: [VoiceMode; 9] = [VoiceMode::P25, VoiceMode::P25Phase2, VoiceMode::Dmr, VoiceMode::Nxdn48, VoiceMode::Nxdn96, VoiceMode::Provoice, VoiceMode::Tetra, VoiceMode::Fm, VoiceMode::Am];
 
     /// Its JSON spelling.
     pub fn name(self) -> &'static str {
@@ -421,6 +424,7 @@ impl VoiceMode {
             VoiceMode::Nxdn48 => "nxdn48",
             VoiceMode::Nxdn96 => "nxdn96",
             VoiceMode::Provoice => "provoice",
+            VoiceMode::Tetra => "tetra",
             VoiceMode::Fm => "fm",
             VoiceMode::Am => "am",
         }
@@ -567,6 +571,7 @@ mod tests {
         for m in VoiceMode::ALL {
             assert_eq!((serde_json::to_value(m).unwrap(), VoiceMode::from_name(m.name())), (m.name().into(), Some(m)));
         }
+        assert_eq!(serde_json::from_value::<VoiceMode>(serde_json::json!("tetra")).unwrap(), VoiceMode::Tetra);
 
         // A vocoded frame: its bits and its note are the frame again, and a saved line of them reads as one.
         let vf = VoiceFrame { codec: Codec::Ambe, bits: (0..49).map(|i| (i % 2) as u8).collect(), e0: 0, errs: 3, erased: false, kind: FrameKind::Tone, tone: Some((5, 20)) };

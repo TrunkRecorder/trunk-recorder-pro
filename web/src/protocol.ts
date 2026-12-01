@@ -1165,10 +1165,10 @@ export interface LogLine {
   site?: string;
 }
 
-/** One vocoder frame (20 ms) as the recorder decoded it: the `voice` plugin topic's, and a line of the `voice.frames` signal tap's sidecar. */
+/** One vocoder frame (20 ms; ACELP 30 ms) as the recorder decoded it: the `voice` plugin topic's, and a line of the `voice.frames` signal tap's sidecar. */
 export interface VoiceFrame {
-  /** "imbe": P25 Phase 1, ProVoice (88 bits); "ambe": AMBE+2 half rate, P25 Phase 2, DMR, NXDN (49 bits). */
-  codec: "imbe" | "ambe";
+  /** "imbe": P25 Phase 1, ProVoice (88 bits); "ambe": AMBE+2 half rate, P25 Phase 2, DMR, NXDN (49 bits); "acelp": TETRA (137 bits). */
+  codec: "imbe" | "ambe" | "acelp";
   /** Information bits after FEC, as hex: MSB first, the last byte zero-padded. */
   bits: string;
   /** IMBE: bit errors corrected in u0. AMBE: 0. */
@@ -1307,9 +1307,9 @@ export interface CallRecord {
   ran?: number;
   audio_type: "analog" | "digital" | "digital tdma";
   /** The kind of system it came on (absent in calls saved before). */
-  system_type?: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional";
+  system_type?: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional";
   /** What its voice was: a conventional row's mode, or a trunked grant's (absent in calls saved before). */
-  voice_mode?: "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96" | "provoice" | "fm" | "am";
+  voice_mode?: "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96" | "provoice" | "tetra" | "fm" | "am";
   /** Conventional analog: the tone it was matched on ("ctcss" / "dcs"), "search" (identified, not required), else "off". */
   tone_mode: "ctcss" | "dcs" | "search" | "off";
   /** The tone heard ("151.4 Hz", "D023N"), or "". */
@@ -1347,7 +1347,7 @@ export interface CallRecord {
 }
 
 /** Why a call wasn't recorded (`calls/why/<key>`, a call's `reason`): the recorder's `NotRecorded`, labels from `callFates()`. */
-export type NotRecordedWhy = "ignored" | "unknownTg" | "encrypted" | "noSource" | "noRecorder" | "noFrequency";
+export type NotRecordedWhy = "ignored" | "unknownTg" | "encrypted" | "noSource" | "noRecorder" | "noFrequency" | "noDecoder";
 
 /** Why a recorded call wasn't kept (`notSaved/why/<key>`): the recorder's `NotSaved`. */
 export type NotSavedWhy = "silent" | "short" | "encrypted" | "writeFailed" | "noData" | "noise";
@@ -2005,8 +2005,8 @@ export interface DirListing {
 //   <source>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune}   (<source>: SourceStatus.key, src/<kind>-<serial or address> or src/<id>)
 //   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>
 //   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,coverage,syncLossSym,phaseErr}
-//   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency>
-//                      voice/<imbe|ambe>/{frames,bad,errors}   (each copy of a call, where it was heard)
+//   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency|noDecoder>
+//                      voice/<imbe|ambe|acelp>/{frames,bad,errors}   (each copy of a call, where it was heard)
 //                      notSaved, notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>  (a system's: the sum of its sites' and channels')
 //   <channel>/{open,signal,closed,noise,snr}
 //     <site> = sys/<shortName>, or sys/<shortName>/site/<site> (several sites); <channel> = sys/<shortName>/ch/<Hz>

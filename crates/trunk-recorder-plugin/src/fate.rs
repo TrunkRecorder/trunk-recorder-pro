@@ -71,6 +71,8 @@ fates! {
         /// Its grants named a channel never turned into a frequency (no channel table for its
         /// band): never a call, only counted.
         NoFrequency = ("noFrequency", "No channel table"),
+        /// The codec its voice needs isn't set up (TETRA's, without its tables).
+        NoDecoder = ("noDecoder", "No decoder"),
     }
 }
 
@@ -197,6 +199,7 @@ mod tests {
         assert_eq!(serde_json::to_value(CallLoss::NotSaved(NotSaved::WriteFailed)).unwrap(), serde_json::json!({ "stage": "notSaved", "why": "writeFailed" }));
         assert_eq!(serde_json::to_value(CallLoss::NotRecorded(NotRecorded::NoSource)).unwrap(), serde_json::json!({ "stage": "notRecorded", "why": "noSource" }));
         assert_eq!(CallLoss::NotRecorded(NotRecorded::NoRecorder).key(), "noRecorder");
+        assert_eq!((NotRecorded::from_key("noDecoder"), NotRecorded::NoDecoder.label()), (Some(NotRecorded::NoDecoder), "No decoder"));
     }
 
     /// A call written by an older recorder, or told by a newer one, is still read: a reason

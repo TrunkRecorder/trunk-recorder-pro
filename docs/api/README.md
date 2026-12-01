@@ -1038,9 +1038,9 @@ calls have none.
  "frames":[{"codec":"imbe","bits":"a1b2c3d4e5f60718293a4b","e0":0,"errs":2,"erased":false,"kind":"voice"}]}}
 ```
 
-Each frame (`VoiceFrame`, a line of the `voice.frames` signal tap's sidecar too) is 20 ms:
-`codec` (`imbe`: P25 Phase 1, ProVoice, 88 bits; `ambe`: AMBE+2 half rate,
-P25 Phase 2, DMR, NXDN, 49 bits), its information `bits` after FEC as hex
+Each frame (`VoiceFrame`, a line of the `voice.frames` signal tap's sidecar too) is 20 ms
+(ACELP 30 ms): `codec` (`imbe`: P25 Phase 1, ProVoice, 88 bits; `ambe`: AMBE+2 half rate,
+P25 Phase 2, DMR, NXDN, 49 bits; `acelp`: TETRA, 137 bits), its information `bits` after FEC as hex
 (MSB first, the last byte zero-padded), the bit errors corrected (`errs`,
 and IMBE's `e0`), `erased` when it was lost, what the vocoder made of it
 (`kind`: `voice`, `repeat`, `muted`, `erasure`, `tone`) and an AMBE+2 frame's
@@ -1216,9 +1216,9 @@ default). The live values come in `stats` (and `host`); the history answers
 | `sys/<short>/calls`, `airMs`, `audioBytes`, `active`, `recording`, `notSaved`, `dup` | Calls ending a second, airtime (ms a second, counted while the calls are on the air), audio written, calls on the air and being recorded now, calls not saved, duplicate copies dropped (a second) |
 | `sys/<short>/notSaved/why/<why>` | Calls not saved a second, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`; together, `notSaved` |
 | `<site>/calls/started`, `recorded`, `skipped` | Each copy of a call, where it was heard: started, recorded, skipped (a second) |
-| `<site>/calls/why/<reason>` | Calls not recorded a second, by why: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency` |
+| `<site>/calls/why/<reason>` | Calls not recorded a second, by why: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder` |
 | `<site>/notSaved`, `<site>/notSaved/why/<why>` | Calls recorded there and not saved a second, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`: counted once, where the call was heard, and a system's figure is their sum |
-| `<site>/voice/<imbe\|ambe>/frames`, `bad`, `errors` | Voice frames decoded, frames lost, bit errors corrected (a second) |
+| `<site>/voice/<imbe\|ambe\|acelp>/frames`, `bad`, `errors` | Voice frames decoded, frames lost, bit errors corrected (a second) |
 | `all/…`, `day/…`, `eng/…` | Every system together; this run's totals today; the decoder's load and recorders |
 | `plat/cpu`, `proCpu`, `mem`, `memAvail`, `swap`, `memPsi`, `memLevel`, `temp`, `disk/<name>/free`, `freePct` (the RAM spool's as `disk/spool/…`), … | The computer (desktop app) |
 | `net/up`, `rtt`, `dns`, `rx`, `tx`, `errors`, `probe/<target>` | Connectivity checks (share answering, connect time, each target's), name lookup time, traffic |

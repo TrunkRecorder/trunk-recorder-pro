@@ -36,7 +36,7 @@ Every event about a system names it by its id, `system_id`; most also by its nam
 | `short_name` | What users know it by. Unique among the recorder's systems, and it changes when the system is renamed |
 | `system` | Its number for this run only (`SystemInfo::index`). From 0: the trunked systems first, then the conventional ones. Adding, removing or turning off a system renumbers the rest |
 
-A system's `kind` in `hello` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional`) says
+A system's `kind` in `hello` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `tetra` or `conventional`) says
 which kind it is; tell a conventional system by it, not by its number.
 
 Calls, unit events, tone patterns and log lines also carry **`site`**, the name of the site they were
@@ -254,7 +254,7 @@ Each frame:
 
 | Field | |
 |---|---|
-| `codec` | `imbe` (P25 Phase 1, ProVoice: 88 bits) or `ambe` (AMBE+2 half rate: P25 Phase 2, DMR, NXDN: 49 bits) |
+| `codec` | `imbe` (P25 Phase 1, ProVoice: 88 bits), `ambe` (AMBE+2 half rate: P25 Phase 2, DMR, NXDN: 49 bits) or `acelp` (TETRA: 137 bits, 30 ms) |
 | `bits` | The frame's information bits as hex, first bit first, the last byte padded with zeros. `VoiceFrame` has them as a list of 0s and 1s |
 | `errs` | The bit errors FEC corrected in the frame |
 | `e0` | IMBE: those in u0, the word carrying pitch. AMBE: 0 |
@@ -312,7 +312,7 @@ closes; a carrier that never drops is cut every 10 minutes.
 | `freq_hz`, `slot` | The channel, and its TDMA slot (0 where there is one) |
 | `call_id`, `talkgroup` | The call on the channel as the chunk was made. Left out when there was none: a tap doesn't wait for a call |
 | `unit` | Who is talking, as the call's `sources` give it. Left out when it isn't known |
-| `voice_mode` | What the channel's voice is sent as, named as a call's `voice_mode`: `p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `fm`, `am`. Left out until the decoder knows |
+| `voice_mode` | What the channel's voice is sent as, named as a call's `voice_mode`: `p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `tetra`, `fm`, `am`. Left out until the decoder knows |
 | `decrypted` | The chunk holds voice the recorder decrypted with the system's keys (`voice.frames` only). Left out when false. Such chunks go only to a plugin the user allowed decrypted calls (`shareDecrypted`) |
 | `time` | Unix seconds when the recorder handed it out; its data is from just before |
 | `data` | `{"kind": "pcm", "rate": 22050, "pcm": "<base64>"}`: 16-bit mono PCM, little-endian, as `audio`'s. `{"kind": "frames", "codec": "imbe", "frames": ["<hex>", …]}`: vocoder frames, each its bits as `voice`'s. `{"kind": "none"}`: notes only |
@@ -421,7 +421,7 @@ several, with the same `index`, `system_id` and `short_name` and its own `site_n
 | `index`, `system_id`, `short_name` | [Its system](#systems-and-sites-in-events) |
 | `site_name`, `site_id` | This site's name (a system of one site: its short name) and id |
 | `key` | Where the site's series are in [`totals`](#series) |
-| `protocol` | Its system's `kind`: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `ltr` |
+| `protocol` | Its system's `kind`: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr` or `tetra` |
 | `control_channel_hz` | The control channel being decoded; `null` while it searches |
 | `source` | The radio it's heard on (`SourceScope::index`) |
 | `symbol_rate` | The control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`) |
@@ -476,9 +476,9 @@ its sites' and channels'.
 |---|---|
 | `<site>/cc/{good,bad,airSym,syncLossSym}` | Control channel blocks decoded and lost; the symbols of air the good ones account for, and of time without frame sync (P25; `SiteScope::symbol_rate`) |
 | `<site>/cc/{locked,snr,phaseErr,signal,noise}` | Gauges: decoding (1/0), its level over the floor beside it, its symbols' phase error |
-| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency` |
+| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder` |
 | `<site>/notSaved`, `<site>/notSaved/why/<why>` | Calls recorded there and not kept, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`. Counted once, where the call was heard: a system's is their sum |
-| `<site>/voice/<imbe\|ambe>/{frames,bad,errors}` | The vocoder frames of every copy recorded (saved or not), by codec |
+| `<site>/voice/<imbe\|ambe\|acelp>/{frames,bad,errors}` | The vocoder frames of every copy recorded (saved or not), by codec |
 | `<channel>/{calls,voice}/…` | As for a site, with `calls/skipped`: transmissions no row took |
 | `<channel>/{open,signal,closed,noise,snr}` | Gauges: open (1/0), its level while open and while closed, the floor beside it, open over the floor |
 | `<source>/{samples,dropped,clipPct,ppm,tune}` | Each radio: samples and samples lost (their `s`: seconds running, and seconds losing any), clipping, its frequency error and AutoTune's correction |

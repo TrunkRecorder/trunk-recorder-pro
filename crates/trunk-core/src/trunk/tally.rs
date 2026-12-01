@@ -39,7 +39,7 @@ pub struct CopyTally {
     /// Conventional: transmissions no row took (another code, or none where every row has one).
     pub skipped: u64,
     /// By codec ([`Codec::ALL`]'s order).
-    voice: [FrameCount; 2],
+    voice: [FrameCount; Codec::ALL.len()],
 }
 
 fn slot(r: NotRecorded) -> usize {
@@ -86,7 +86,7 @@ impl CopyTally {
     }
 
     /// As series: `calls/{started,recorded,skipped}`, `calls/why/<reason>` ([`NotRecorded::key`]),
-    /// `notSaved/why/<why>` ([`NotSaved::key`]), `voice/<imbe|ambe>/{frames,bad,errors}`. A count is reported once it has counted
+    /// `notSaved/why/<why>` ([`NotSaved::key`]), `voice/<imbe|ambe|acelp>/{frames,bad,errors}`. A count is reported once it has counted
     /// something (a series that appears counts from 0).
     pub fn report(&self, sink: &mut dyn Sink) {
         let mut calls = Scoped::new(sink, "calls");
