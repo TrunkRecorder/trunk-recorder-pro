@@ -693,11 +693,13 @@ pub struct Session {
     stats: Vec<Arc<Mutex<SourceStats>>>,
     /// Each source's decoding thread's time spent decoding ([`Feeder`]: a source fed from a thread of its own).
     busy: Vec<Arc<Busy>>,
-    /// The caller's: the browser build decodes every source on one thread, and times it ([`Session::add_busy_ms`]); and its window.
+    /// The caller's: the browser build decodes every source on one thread, and times it ([`Session::add_busy_ms`]); its
+    /// window, and its share of the last one (None: not timed, as natively, where nothing calls it).
     caller: Busy,
     caller_window: Window,
     caller_at_ms: f64,
-    /// The busiest thread's share of the last window it was measured in (the load: the status's, and `eng/load`).
+    caller_pct: Option<f64>,
+    /// The busiest thread's share of the last window each was measured in (the load: the status's, and `eng/load`).
     load: f64,
     /// The dashboard's measurements ([`crate::stats`]).
     meas: Stats,
@@ -805,6 +807,7 @@ impl Session {
             caller: Busy::default(),
             caller_window: Window::default(),
             caller_at_ms: 0.0,
+            caller_pct: None,
             load: 0.0,
             start_ms: None,
             last_status_ms: 0.0,
@@ -1162,7 +1165,6 @@ impl Session {
         if now_ms - self.last_status_ms >= 500.0 {
             self.last_status_ms = now_ms;
             let at = Instant::now();
-            let mut busiest: Option<f64> = None;
             for (i, s) in self.stats.iter().enumerate() {
                 let mut s = s.lock().unwrap();
                 let Some((arrived, n)) = s.arrived else { continue };
@@ -1181,17 +1183,19 @@ impl Session {
                     if let Some(m) = &mut s.minute {
                         m.reading.add(reading);
                     }
-                    busiest = most(busiest, reading.decoding_pct());
                 } else {
                     s.window.open(busy, at);
                 }
                 s.rate_mark = Some((t, n));
             }
-            // The caller's thread (the browser build's), over the same windows.
+            // The caller's thread (the browser build's), over the same windows, once it has timed any work.
             if now_ms - self.caller_at_ms >= RATE_WINDOW_MS {
                 self.caller_at_ms = now_ms;
-                busiest = most(busiest, self.caller_window.close(Some(&self.caller), at).decoding_pct());
+                let timed = (!self.caller.total_at(at).is_zero()).then_some(&self.caller);
+                self.caller_pct = self.caller_window.close(timed, at).decoding_pct();
             }
+            // Each thread's last window, whichever closed now (theirs close at times of their own).
+            let busiest = self.stats.iter().map(|s| s.lock().unwrap().reading.and_then(Reading::decoding_pct)).fold(self.caller_pct, most);
             if let Some(p) = busiest {
                 self.load = p / 100.0;
             }
@@ -2699,6 +2703,28 @@ mod loss_tests {
         s.poll(EPOCH + 13_500.0, &mut out);
         let load = stats_of(&out)["eng/load"].as_f64().expect("eng/load");
         assert!((load - s.load).abs() < 0.01, "eng/load {load} against {}", s.load);
+    }
+
+    /// A thread kept busy reads busy at every status, not only when its own window closes: the
+    /// caller's window (nothing times it natively) and windows closing at other times don't stand
+    /// in for it (0.6.0's Decoding load fell to 0 % every 5 s).
+    #[test]
+    fn the_load_holds_between_its_windows() {
+        let (mut s, f) = live_session();
+        s.poll(EPOCH, &mut Vec::new());
+        let block = vec![Complex32::new(0.0, 0.0); 12_000];
+        let mut least = f64::MAX;
+        for k in 1..=60u32 {
+            let t = EPOCH + f64::from(k) * 500.0;
+            f.push_iq(&block, 0, t);
+            // Busy for most of each half second.
+            f.busy().add(Duration::from_millis(400));
+            s.poll(t, &mut Vec::new());
+            if k > 20 {
+                least = least.min(s.load);
+            }
+        }
+        assert!(least > 0.5, "the load fell to {least}");
     }
 
     /// The queue's share is counted with the samples it belongs to, under one lock: a summary or
