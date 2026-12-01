@@ -4,7 +4,8 @@
 //! ```text
 //! each repeater: Receiver → words (each read by several slicers: once)
 //!   → a word heard again within REPEAT_S (status words repeat while a
-//!     repeater is up; a 7-bit checksum alone lets noise through)
+//!     repeater is up; a 7-bit checksum alone lets noise through), or once
+//!     in a burst (an idle burst is one word: Heard::burst)
 //!   → Call  { LCN, talkgroup }  → Grant / Update on that LCN's frequency
 //!     End / Idle                → the call there is over
 //!     Idle  { LCN }             → this repeater is that LCN (learned)
@@ -27,7 +28,7 @@ use crate::mhz;
 
 use num_complex::Complex32;
 
-use super::{ltr_label, Flavor, Receiver, Status, Word};
+use super::{ltr_label, Flavor, Heard, Receiver, Status, Word};
 use crate::trunk::engine::NoteLevel;
 use crate::trunk::identity::{IdField, Identity};
 use crate::trunk::message::{ChannelEntry, ChannelTable, LastCall, Message, MessageType, Votes};
@@ -47,10 +48,12 @@ const HEARD_HOLD_S: f64 = 2.0;
 pub const QUIET_S: f64 = 30.0;
 /// Votes an LCN needs to be a repeater's, and how far ahead of any other.
 const LEARN_VOTES: f32 = 3.0;
-/// An idle word's vote (it names its own repeater), and a call's.
+/// An idle word's vote (it names its own repeater), and a call's (once a call: a home
+/// repeater says where its group went all through the call).
 const IDLE_VOTE: f32 = 3.0;
 const CALL_VOTE: f32 = 1.0;
-/// Words of one kind (LTR or Passport) that make it the site's, and how many times the other's.
+/// Words of one kind (LTR or Passport) that make it the site's, and how many times the other's;
+/// LTR-Net words that make an LTR site LTR-Net.
 const KIND_WORDS: u32 = 5;
 const KIND_LEAD: u32 = 4;
 
@@ -92,6 +95,8 @@ struct Carrier {
     recent: Vec<(Word, f64)>,
     /// Passport: the radio talking on it.
     talker: u32,
+    /// The call it last voted for: (LCN, talkgroup).
+    voted: Option<(u32, u32)>,
     heard_s: f64,
     /// Samples given it (at `rate`).
     samples: u64,
@@ -108,7 +113,8 @@ pub struct Site {
     unknown: BTreeSet<u32>,
     /// Words read (and acted on) of each kind: LTR, Passport.
     kinds: [u32; 2],
-    net: bool,
+    /// LTR-Net words read.
+    net: u32,
     flavor: Option<Flavor>,
     site: Option<u32>,
     good: u64,
@@ -126,7 +132,7 @@ impl Site {
             .chain(cfg.lcn_table.values().map(|&f| f as f64).collect::<Vec<_>>().iter())
             .map(|f| f.round() as u64)
             .filter(|&hz| hz > 0 && seen.insert(hz))
-            .map(|hz| Carrier { hz, rx: Receiver::new(rate), rate, recent: Vec::new(), talker: 0, heard_s: f64::NEG_INFINITY, samples: 0 })
+            .map(|hz| Carrier { hz, rx: Receiver::new(rate), rate, recent: Vec::new(), talker: 0, voted: None, heard_s: f64::NEG_INFINITY, samples: 0 })
             .collect();
         Site {
             carriers,
@@ -135,7 +141,7 @@ impl Site {
             calls: BTreeMap::new(),
             unknown: BTreeSet::new(),
             kinds: [0; 2],
-            net: false,
+            net: 0,
             flavor: None,
             site: None,
             good: 0,
@@ -216,7 +222,7 @@ impl Site {
         c.rx.push(iq, start, &mut read);
         c.samples += iq.len() as u64;
         self.now_s = self.now_s.max(t0 + c.samples as f64 / rate);
-        for (t, w) in read {
+        for Heard { at_s: t, word: w, burst } in read {
             let c = &mut self.carriers[i];
             c.recent.retain(|&(_, at)| t - at < REPEAT_S);
             match c.recent.iter_mut().find(|(r, _)| *r == w) {
@@ -228,7 +234,14 @@ impl Site {
                     c.heard_s = t;
                     self.word(i, w, t, out);
                 }
-                None => c.recent.push((w, t)),
+                None => {
+                    c.recent.push((w, t));
+                    // Alone, in a burst: an idle word.
+                    if burst {
+                        c.heard_s = t;
+                        self.word(i, w, t, out);
+                    }
+                }
             }
         }
     }
@@ -242,10 +255,10 @@ impl Site {
             return false;
         }
         self.kinds[k] += 1;
-        self.net |= w.flavor() == Flavor::Net;
+        self.net += (w.flavor() == Flavor::Net) as u32;
         let flavor = match self.kinds {
             [_, p] if plain(p, l) => Some(Flavor::Passport),
-            [l, _] if plain(l, p) => Some(if self.net { Flavor::Net } else { Flavor::Standard }),
+            [l, _] if plain(l, p) => Some(if self.net >= KIND_WORDS { Flavor::Net } else { Flavor::Standard }),
             _ => None,
         };
         if let Some(f) = flavor.filter(|_| flavor != self.flavor) {
@@ -268,7 +281,9 @@ impl Site {
         match w.status() {
             Status::Call { lcn, tg, data } => {
                 let lcn = lcn as u32;
-                self.vote(lcn, i, CALL_VOTE);
+                if self.carriers[i].voted.replace((lcn, tg)) != Some((lcn, tg)) {
+                    self.vote(lcn, i, CALL_VOTE);
+                }
                 let Some(hz) = self.table.resolve(lcn) else {
                     if self.unknown.insert(lcn) {
                         self.notes.push((NoteLevel::Warning, format!("Talkgroup {} is on LCN {lcn}, whose frequency isn't known yet: not followed until it is (learned from its repeater's words, or set in the site's LCN table)", label(tg))));
@@ -294,6 +309,7 @@ impl Site {
                     }
                 }
                 self.carriers[i].talker = 0;
+                self.carriers[i].voted = None;
             }
             Status::Idle { lcn, site } => {
                 if lcn != 0 {
@@ -303,6 +319,7 @@ impl Site {
                     self.calls.entry(l).or_default().clear();
                 }
                 self.carriers[i].talker = 0;
+                self.carriers[i].voted = None;
                 if let Some(s) = site {
                     self.set_site(s);
                 }
@@ -393,6 +410,51 @@ mod tests {
         run(&mut site, &[None, Some(vec![ltr(31, 4, 12, 4)])], 0.6, &mut out);
         assert_eq!(site.status().carriers[1].call, None, "over");
         assert_eq!(site.control_hz(), Some(851_512_500));
+    }
+
+    /// One repeater's air, at RATE over noise: `bits` sent at 300 baud from `from` s, the carrier
+    /// up from `from` to `to`.
+    fn keyed(bits: &[bool], from: f64, to: f64, secs: f64) -> Vec<Complex32> {
+        let (mut ph, mut x) = (0.0f64, 3u32);
+        (0..(secs * RATE) as usize)
+            .map(|i| {
+                let t = i as f64 / RATE;
+                let mut u = || {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    x as f32 / u32::MAX as f32 - 0.5
+                };
+                let noise = Complex32::new(u(), u()) * 0.01;
+                if !(from..to).contains(&t) {
+                    return noise;
+                }
+                let b = bits.get(((t - from) * 300.0) as usize).copied().unwrap_or(false);
+                ph = (ph + 2.0 * std::f64::consts::PI * if b { 1000.0 } else { -1000.0 } / RATE) % (2.0 * std::f64::consts::PI);
+                Complex32::from_polar(0.3, ph as f32) + noise
+            })
+            .collect()
+    }
+
+    /// An idle burst (#321): the carrier up ~0.2 s for one word, never repeated, is believed:
+    /// the repeater is heard and its LCN learned. The same word alone under a carrier that
+    /// stays up (voice, a neighbour's call) isn't.
+    #[test]
+    fn a_lone_idle_word_in_a_burst_is_believed() {
+        // As on the air: a few bits of lead-in, then the word, and the carrier gone.
+        let word: Vec<bool> = (0..12).map(|k| k % 2 == 0).chain(bits(&[ltr(17, 17, 255, 17)])).collect();
+        let mut site = Site::new(&[424_587_500.0], RATE, LtrConfig::default());
+        let mut out = Vec::new();
+        for c in keyed(&word, 1.0, 1.22, 2.0).chunks(500) {
+            site.push(0, c, 0.0, RATE, &mut out);
+        }
+        assert_eq!(site.table.resolve(17), Some(424_587_500), "{:?}", site.take_notes());
+        assert_eq!(site.counts().0, 1);
+        let mut site = Site::new(&[424_587_500.0], RATE, LtrConfig::default());
+        for c in keyed(&word, 1.0, 4.0, 5.0).chunks(500) {
+            site.push(0, c, 0.0, RATE, &mut out);
+        }
+        assert_eq!((site.table.resolve(17), site.counts().0), (None, 0));
     }
 
     /// A configured LCN table stands; a call named on another repeater (a home repeater
