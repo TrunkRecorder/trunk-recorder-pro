@@ -448,6 +448,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   on each alternative while the page is open (in the browser only), and picking one back restores it. An
   alternative it hasn't had starts as before. They are forgotten with the radio or channel, when the page is
   reloaded, and when the config changes elsewhere.
+- **P25 voice: a little more link control and encryption sync from weak signals.** The soft Reed–Solomon decoder
+  now keeps two parity symbols spare on a try with erasures, not four (HDU stays at six): about 1.4 % more LCs and
+  ESs decoded from 3 to 10 dB, for about one more wrong one per 34 gained.
 
 ## [0.5.3] — 2026-11-28
 
