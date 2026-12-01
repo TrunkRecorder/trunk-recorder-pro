@@ -204,13 +204,16 @@ pub enum TapData {
         #[serde(with = "frames_hex")]
         frames: Vec<Vec<u8>>,
     },
+    /// Something a newer recorder's tap carries: the chunk's notes are still read.
+    #[serde(other)]
+    Other,
 }
 
 impl TapData {
     /// How many samples or frames it holds.
     pub fn len(&self) -> usize {
         match self {
-            TapData::None => 0,
+            TapData::None | TapData::Other => 0,
             TapData::Pcm { samples, .. } => samples.len(),
             TapData::Frames { frames, .. } => frames.len(),
         }
@@ -224,6 +227,7 @@ impl TapData {
     pub fn format(&self) -> TapData {
         match self {
             TapData::None => TapData::None,
+            TapData::Other => TapData::Other,
             TapData::Pcm { rate, .. } => TapData::Pcm { rate: *rate, samples: Vec::new() },
             TapData::Frames { codec, .. } => TapData::Frames { codec: *codec, frames: Vec::new() },
         }
@@ -469,7 +473,7 @@ pub struct TapChunk {
     pub unit: Option<u32>,
     /// What the channel's voice is, as a call's `voice_mode` names it. Left out while a channel
     /// that takes any (a conventional one on auto) hasn't heard which.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::known")]
     pub voice_mode: Option<VoiceMode>,
     /// [`Tap::VoiceFrames`]: its transmission is encrypted on the air, so what it holds was
     /// (or may have been) decrypted with the system's keys. Such a chunk goes only to plugins

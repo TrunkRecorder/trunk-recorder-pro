@@ -8,13 +8,14 @@
 
 import type { AppState } from "../controller.ts";
 import { clockAt } from "../fmt.ts";
-import type { PlatformInfo, PluginInfo, PluginRuntime, SourceStatus, SystemStatus } from "../protocol.ts";
+import type { LossKind, Lost, PlatformInfo, PluginInfo, PluginRuntime, SourceStatus, SystemStatus } from "../protocol.ts";
+import { lossKinds } from "../rules.ts";
 
 type Disk = PlatformInfo["disks"][number];
 
 const K = {
   // (A source's by its number, not its series' key: these are its row's counts this run, whichever radio it opened.)
-  src: (id: number, what: "dropped" | "droppedQueue" | "droppedUnreported" | "errors") => `src/${id}/${what}`,
+  src: (id: number, what: "dropped" | `lost/${LossKind}` | "errors") => `src/${id}/${what}`,
   calls: "calls",
   sys: (shortName: string) => `sys/${shortName}/calls`,
   plg: (id: string, what: string) => `plg/${id}/${what}`,
@@ -32,8 +33,7 @@ export function countTotals(s: AppState): Record<string, number> {
   const t: Record<string, number> = {};
   for (const src of s.sources) {
     t[K.src(src.id, "dropped")] = src.dropped;
-    t[K.src(src.id, "droppedQueue")] = src.droppedQueue ?? 0;
-    t[K.src(src.id, "droppedUnreported")] = src.droppedUnreported ?? 0;
+    for (const { kind } of lossKinds()) t[K.src(src.id, `lost/${kind}`)] = src.lost?.[kind] ?? 0;
     t[K.src(src.id, "errors")] = src.errors;
   }
   if (s.status) {
@@ -64,12 +64,10 @@ export function sinceLabel(s: AppState): string {
   return s.countsReset ? `Since ${clockAt(s.countsReset.at)}` : "Since start";
 }
 
-/** A radio's dropped samples and errors since the reset; of the dropped, where (`driver`: the rest of them). */
-export function sourceCounts(s: AppState, src: SourceStatus): { dropped: number; queue: number; unreported: number; driver: number; errors: number } {
-  const dropped = since(s, K.src(src.id, "dropped"), src.dropped);
-  const queue = since(s, K.src(src.id, "droppedQueue"), src.droppedQueue ?? 0);
-  const unreported = since(s, K.src(src.id, "droppedUnreported"), src.droppedUnreported ?? 0);
-  return { dropped, queue, unreported, driver: Math.max(0, dropped - queue - unreported), errors: since(s, K.src(src.id, "errors"), src.errors) };
+/** A radio's dropped samples and errors since the reset, and of the dropped, where. */
+export function sourceCounts(s: AppState, src: SourceStatus): { dropped: number; lost: Lost; errors: number } {
+  const lost = Object.fromEntries(lossKinds().map(({ kind }) => [kind, since(s, K.src(src.id, `lost/${kind}`), src.lost?.[kind] ?? 0)])) as Lost;
+  return { dropped: since(s, K.src(src.id, "dropped"), src.dropped), lost, errors: since(s, K.src(src.id, "errors"), src.errors) };
 }
 
 /** The calls concluded since the reset: every system's, or one's. */

@@ -585,7 +585,7 @@ impl Receivers {
             K::Edacs => Receivers { edacs: true, ..none },
             K::Dmr => Receivers { dmr: true, ..none },
             K::Nxdn => Receivers { nxdn: true, ..none },
-            K::Ltr | K::Conventional => Receivers::ALL,
+            K::Ltr | K::Conventional | K::Other => Receivers::ALL,
         }
     }
 }

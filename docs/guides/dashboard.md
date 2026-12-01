@@ -50,7 +50,7 @@ restarts):
 | **Audio today** | Size of today's audio, and how much an hour right now |
 | **Recorders** | Calls being recorded now, of **Recorders** in Setup, and how many channels are open. Amber when they're all busy. |
 | **Missed, 24 h** | Calls not recorded because no recorder was free or no source covered the frequency. Click to see the Radio system page. |
-| **Decoding load** | How much of one CPU core decoding takes. Over 100% means it's using more than one core, which is fine on a multi-core computer. |
+| **Decoding load** | The share of the last few seconds the busiest decoding thread was busy (each radio decodes on a thread of its own: the RF page's **Decoding** shows each). Near 100%, that radio's decoding can't keep up. |
 
 While stopped, the top row says **Not recording** (with **Start** and **Setup** buttons), and each
 system card shows **Last 24 h** instead of live numbers.
@@ -68,6 +68,26 @@ Below that is a card for each system. Click its name to go to its Decode page.
   channels and how many are **Open** (a signal on them now).
 - **Voice lost per frequency · 24 h**: one cell per voice channel, darker where more voice was
   lost. A dark cell or two at one end often means a source's band edge.
+- **Stop** on a card (while recording, on the desktop app) stops that system alone: see
+  [Stopping one system](#stopping-one-system).
+
+### Stopping one system
+
+While recording, **Stop** on a system's card (or its **Record** switch in Setup, which is the same
+thing) stops that system at once and leaves the others recording, with no restart:
+
+- Its calls in progress end and are saved, as at a Stop. Its control channels and conventional
+  channels close.
+- Its radios stay open, since other systems may use them. To free one (to swap it or use it for
+  something else), [release it](#releasing-a-radio) on the RF page.
+- The system's card stays, reading **Not recording**, with a **Start** button. **Start** has it hunt for
+  its control channel as it did at Start, and the other systems keep recording through that too.
+  Losing its control channel, and finding it again, raise no alerts.
+
+The switch is saved in the config (`enabled`), so a system switched off stays off at the next Start and
+after the app restarts. A system that was off when recording started isn't part of the recording:
+turning it on shows the restart banner, and the next Start records it. In the browser version, the
+switch takes effect at the next Start.
 
 On the right are the **Sources** (as on the RF page, smaller), then **Status**: a **Computer**
 line (CPU, memory, disk, RAM spool, internet), a **Plugins** line (sent, failed, queued for each

@@ -19,6 +19,12 @@ This is plugin API version **1** (`API_VERSION`).
   a protocol message.
 - **Both sides ignore** message types and fields they don't know. New fields and types can appear
   within an API version; removing or changing one needs a new version.
+- **A set of names can grow too.** A later recorder may name a system kind, a reason, a voice
+  mode, a frame kind, a tap's data or a page format that yours has no name for. Read the rest of
+  the message: treat the name as "other" (an optional one as absent, a log level as `info`). The
+  SDK does this: each such type has an `Other`, and an optional name it doesn't know is `None`.
+  A message it still can't read (a vocoder it doesn't have, say) it passes over, warning once
+  for that type of message, and carries on with the next.
 
 ## `--describe`
 

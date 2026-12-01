@@ -11,6 +11,37 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   audio levels), and the default is 12. A tone already within the limit is detected the same as before; raising it only
   adds tones that were missed.
   It applies to trunked and conventional systems alike. See [Recording](docs/configuration/recording.md).
+- **A plugin keeps working when a newer recorder names something it doesn't know (SDK 0.20.0).** The named types
+  of SDK 0.19.0 were closed: a recorder that later added a system kind, a frame kind or a page format would have
+  sent an older plugin messages it could not read at all, a `hello` among them. Now a name this build doesn't have
+  reads as its type's `Other` (`SystemKind`, `FrameKind`, `TapData`, `PageFormat`, as `UnitWhat`, `Topic` and
+  `ProductData` already did), an optional one (`reason`, `end_reason`, a tap chunk's `voice_mode`) as none, and a
+  log line's level as `info`; the rest of the message is delivered. A message that still can't be read (a vocoder
+  this build doesn't have) is passed over with one warning for its type of message, where every such line was
+  logged, and the plugin carries on. In a Rust plugin, a `match` on `SystemKind`, `FrameKind`, `TapData` or
+  `PageFormat` needs an `Other` arm, and 0.19.1's `CallEnd::known` / `NotRecorded::known` are the one `known`, for any such name. A plugin's
+  own settings are still checked strictly (a log level that isn't one is refused). What a plugin tells the
+  recorder (`Outcome`, `State`) is unchanged: a newer plugin's new answer still needs the recorder that knows it.
+- **SDK 0.19.0: what a plugin changes.** The entries below marked SDK 0.19.0 change what goes between the recorder
+  and a plugin, so a plugin built on 0.18 or older needs this recorder's SDK, and one built on 0.19 needs this
+  recorder. In a Rust plugin: `Manifest.subscribe` holds `Topic`s (`Topic::CallConcluded`, `Topic::Tap(tap)`,
+  `Topic::Product(kind)`) where it held the `topic::` string constants; a `unit` event is matched on `what:
+  UnitWhat`; `Level::Warn` is `Level::Warning`; `SystemInfo.kind` and a site's `protocol` are `SystemKind`, a tap
+  chunk's `voice_mode` is `Option<VoiceMode>`; `CallInfo.reason` is `NotRecorded` and `CallRecord.end_reason` is
+  `Option<CallEnd>`; a call a service turned away is answered `Outcome::Declined`; and a plugin that wants the WAV
+  lists `wav` in its manifest's `audio_formats`. A plugin in another language follows the same spellings in JSON.
+  SDK 0.19.1: a call's `end_reason` or `reason` with no name in this version (a record or a plugin's saved queue
+  written before these spellings, or a newer recorder's) is read as none rather than failing the whole call; the
+  recorder's store reads its rows by the same rule.
+- **Stop one system without stopping the others** (#268, from jschmall's #305). Before, a system's **Record** switch
+  turned off while recording only took effect after a Stop and Start, which stops every system. Now, while
+  recording, the switch (Setup's **Record**, or the new **Stop** / **Start** on its dashboard card) acts at once:
+  its calls in progress end and are saved and the other systems keep recording, with no restart. Its card stays,
+  reading **Not recording**, and raises no control-channel alerts or problems. **Start** has it hunt again. Its
+  radios stay open; to free one, release it (0.5.3). A system that was off at Start still waits for the next Start
+  (restart banner). See [Stopping one system](docs/guides/dashboard.md#stopping-one-system).
+  - **API:** `setSystemEnabled` (`system`: a short name, `enabled`) flips the same switch;
+    `status.systems[].enabled`.
 
 - **A source's statistics go by its radio.** Its series were kept by its row (`src/<id>/…`), so moving a radio to
   another row, or putting another radio in it, mixed two radios' history. They go by the radio now: its kind and the
@@ -168,7 +199,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   rules) and what applies while recording (plugins and their delays, sharing, call signs, a source's name); a change
   to one could leave the other behind. Both are now the same function: a config needs a restart when it isn't its own
   `live_parts` of the run, and Undo takes that. Nothing a user sees changes.
-- **A topic is one type, `Topic` (SDK, breaking for Rust plugins; the names on the wire don't change).** The topic
+- **A topic is one type, `Topic` (SDK 0.19.0, breaking for Rust plugins; the names on the wire don't change).** The topic
   names were string constants in the SDK, hand-matched into the recorder's own flags, and typed again as strings for
   the interface's subscriptions (`unit` was defined twice). `Topic` (`Topic::CallConcluded`, `Topic::Tap(tap)`,
   `Topic::Product(kind)`) is what a manifest's `subscribe` holds (still the names in JSON; one that isn't ours is kept
@@ -188,14 +219,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   `upload-script` by its name, because its manifest asked for M4A alone. It goes by the manifest now (`audio_formats`
   with `wav`, as for any plugin), so upload-script's own manifest has to say `["m4a", "wav"]` (its next release
   does); until then it gets the WAV only when the user keeps WAVs.
-- **A system's kind, a log level and a voice mode are one closed type each (SDK, breaking).** `SystemInfo.kind` and
+- **A system's kind, a log level and a voice mode are one closed type each (SDK 0.19.0, breaking).** `SystemInfo.kind` and
   `status`' `protocol` are the SDK's `SystemKind` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `conventional`),
   a `log` line's `level` and a plugin's `log` message's are one `Level` (`trace`, `debug`, `info`, `warning`, `error`,
   `fatal`; `warn` is still read, and a plugin's `warn` is now sent as `warning`), the recorder's own log levels are
   that type, and a tap chunk's `voice_mode` is `VoiceMode` (left out until known, as before). `status`' `protocol` is
   always present. In the recorder a system's licenses, kind and levels have one conversion each, and a call's
   `voice_mode` and a tap's come from the same names.
-- **What a radio does is one event, `UnitEvent` with `what: UnitWhat` (SDK, breaking).** The `unit` topic's event had
+- **What a radio does is one event, `UnitEvent` with `what: UnitWhat` (SDK 0.19.0, breaking).** The `unit` topic's event had
   a free-text `kind`, a position was only a log line, an alias reached the browser and not plugins, a SmartNet
   emergency reached plugins and not the radio registry, and three filters decided which control messages count. One
   rule (`Message::unit_what`) makes the event once, and the `unit` topic (plugins and interfaces), the registry and
@@ -215,13 +246,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   plugin off for every site that heard it; it follows its system like a call start, update and end, its audio,
   voice and taps, and `sitesOff` is for a site's unit events, status, totals and log lines. A message of a system
   the run doesn't have goes to no plugin.
-- **Every message to a plugin names its system and site by id (SDK, breaking).** The plugin host found a system by its
+- **Every message to a plugin names its system and site by id (SDK 0.19.0, breaking).** The plugin host found a system by its
   number or its name for some messages, and a log line named its system only in words. `log` lines now carry
   `system_id`, `site_id` and the call's `talkgroup` (`system` stays, to show), `tone_pattern` has `site_id`, a
   `totals` channel has `system_id`, and `audio` says `decrypted` as `voice` does. The host reads every scope off the
   ids; the `system` number is for display only, and a log line of a system the run doesn't have is still sent to no
   plugin.
-- **A plugin's card counts calls the service turned away apart from calls skipped (SDK, breaking).** A service that
+- **A plugin's card counts calls the service turned away apart from calls skipped (SDK 0.19.0, breaking).** A service that
   answered and declined a call as it means to (it has it already, from another recorder) was reported `skipped`,
   the same as a call not for the plugin. `call.result` now has an `outcome` of `declined` (`Attempt::Declined`),
   counted as **Declined** on the plugin's card, in `plg/<id>/declined`, in the minute bars and in **Why declined**;
@@ -246,7 +277,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   was listed, announced as concluded and sent to plugins as saved. It is now lost (`writeFailed`, its JSON
   removed), and the concluded message, the history entry, `call.end`, the audio count and the plugins' copy
   wait for the audio to be on disk (so they follow an .m4a's encoding, a moment later than before).
-- **Why a call wasn't recorded, wasn't kept, or ended is one spelling everywhere (SDK, breaking).** A call's
+- **Why a call wasn't recorded, wasn't kept, or ended is one spelling everywhere (SDK 0.19.0, breaking).** A call's
   `reason` (`CallInfo.reason`), its record's `end_reason`, a lost call's `why` and the series keys had two
   spellings (`unknown_tg` and `unknownTg`, `next_transmission` and `nextTransmission`). Each is now one typed
   enum in the SDK (`NotRecorded`, `NotSaved`, `CallEnd`, `CallLoss`) with one camelCase spelling: a call's
@@ -312,18 +343,20 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   - Each radio's drops are counted by kind: **Driver** (reported by its driver: its buffers
     overflowed or USB transfers failed), **Queue full** (the queue to its decoder had no room: decoding fell behind)
     and **Unreported** (reported by nobody, found as the radio's sample clock fell behind the computer's: often USB
-    or a busy computer). The RF page shows them under **Dropped**, and the status sends them as `droppedQueue` and
-    `droppedUnreported`.
+    or a busy computer). The RF page shows them under **Dropped**, the status sends them as `lost`
+    (`{ driver, queue, unreported }`, beside the total `dropped`), and the stats keep them by the minute
+    (`<source>/dropped/driver`, `…/queue`, `…/unreported`), so a past hour can be looked at.
   - Beside them, **Decoding** is the share of the time the radio's decoding thread was busy (near 100 % it can't
     keep up), **Queue** its queue to the decoder at its fullest (each block now says how many were queued as it went
     in), and **Waited** the longest a block took from the driver to the decoder (`decodingPct`, `queuePct`,
     `waitedMs`).
   - A minute that lost samples is summed up in the log once, by kind, with those figures and what the biggest share
     most likely points at; so is a minute that lost nothing but came close (decoding busy 80 % of the time or more, or
-    the queue half full or more). Shortfalls nobody reported are still logged as they're found, now worded as what
-    the clock shows, with its likely causes.
-  - The Airspy's real-to-IQ conversion, done on its decoding thread, now counts as decoding time, so **Decoding
-    load** takes it in too.
+    the queue half full or more). That summary is the one loss message: a shortfall nobody reported is no longer
+    logged as it's found (every few seconds, for the report this came from).
+  - **Decoding load** on the Overview (and the status's `load`) is now the busiest decoding thread's share of the
+    last few seconds, the same figure as that radio's **Decoding**; it was the busiest thread's average since Start.
+    The Airspy's real-to-IQ conversion, done on its decoding thread, counts in it.
   See [Dropped samples](docs/troubleshooting.md#dropped-samples).
 - **Undo a change that needs a restart.** While recording, the "Change requires restart" banner has **Undo
   changes** beside **Restart** (#300, from robertlynch3's #301). It puts back what a recording reads only at Start

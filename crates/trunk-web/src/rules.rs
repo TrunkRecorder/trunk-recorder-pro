@@ -353,6 +353,14 @@ pub fn channels_write(json: &str) -> String {
 /// Each conventional mode and what a row of it can say ([`ConvMode`]'s questions), in the order Setup
 /// lists them: JSON `[{ mode, name, codeName?, takesCode, matchesTalkgroup, airNamesTalkgroup, analog,
 /// analogReceiver, hasFm, slotted }]`.
+/// Where a source's samples can be lost (the status's `lost`, trunk-app's LossKind), for the
+/// dashboard to say as the log does: JSON `[{ kind, label, cause }]`.
+#[wasm_bindgen(js_name = lossKinds)]
+pub fn loss_kinds() -> String {
+    let kinds: Vec<_> = trunk_app::protocol::LossKind::ALL.iter().map(|&k| serde_json::json!({ "kind": k, "label": k.label(), "cause": k.cause() })).collect();
+    serde_json::to_string(&kinds).unwrap_or_default()
+}
+
 #[wasm_bindgen(js_name = convModes)]
 pub fn conv_modes() -> String {
     let modes: Vec<_> = ConvMode::ALL

@@ -3,7 +3,7 @@
 // plugins and the computer in a line each, and what happened lately.
 
 import { formatMhz } from "../config.ts";
-import { can, mayEdit, pluginOn, radioQuery, statsSince, setView, snapshot, start, usePolled, useApp, type AppState } from "../controller.ts";
+import { can, mayEdit, pluginOn, radioQuery, setSystemEnabled, statsSince, setView, snapshot, start, usePolled, useApp, web, type AppState } from "../controller.ts";
 import { Card, Fig, Figs, HeatStrip, LiveSpark, Light, Meter, Sparkline, Stat, SystemTag, Trend } from "../charts.tsx";
 import { ago, bytes, compact, hmm, ms, num, pct } from "../fmt.ts";
 import type { FreqRow, MonitorEvent, RadioSummary } from "../protocol.ts";
@@ -126,9 +126,27 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
       onWhy={goTo(h)}
       className="sys-card"
       onTitle={() => setView("decode", x.name)}
-      actions={<span className="badge-kind">{st?.modulation ? `${KIND_LABEL[x.kind]} · ${st.modulation}` : KIND_LABEL[x.kind]}</span>}
+      actions={
+        <>
+          <span className="badge-kind">{st?.modulation ? `${KIND_LABEL[x.kind]} · ${st.modulation}` : KIND_LABEL[x.kind]}</span>
+          {/* (The desktop recorder takes the switch at once; the browser build at the next Start.) */}
+          {live && mayEdit() && !web && (
+            <button
+              className="btn ghost small"
+              onClick={() => setSystemEnabled(x.name, !x.enabled)}
+              title={x.enabled ? "Stop recording this system alone: the others record on (its radios stay open; Release one on the RF page to free it)" : "Record this system again"}
+            >
+              {x.enabled ? "Stop" : "Start"}
+            </button>
+          )}
+        </>
+      }
     >
-      {!live ? (
+      {live && !x.enabled ? (
+        <div className="sys-main">
+          <Stat label="Not recording" value="—" sub="The other systems record on. Its radios stay open: to free one, Release it on the RF page." />
+        </div>
+      ) : !live ? (
         <Stat
           label="Last 24 h"
           value={dayCalls === null ? "—" : compact(dayCalls)}
