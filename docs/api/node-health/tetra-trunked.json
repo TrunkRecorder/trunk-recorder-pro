@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "node": { "systemId": 1234, "apiKey": "00000000-0000-0000-0000-000000000000" },
+  "recorder": { "name": "trunk-recorder-pro", "version": "0.6.2", "upS": 7200.0 },
+  "window": { "start": 1796140800.0, "end": 1796141100.0, "seq": 23 },
+  "sites": [
+    {
+      "name": "Central",
+      "protocol": "tetra",
+      "id": { "colorCode": 17, "network": 42, "site": 401 },
+      "cc": { "hz": 858562500, "lockedS": 300.0, "good": 19800, "bad": 320, "syncLossSym": 1020, "airSym": 5130000,
+              "symbolRate": 18000, "snrDb": 18.4, "phaseErrDeg": 6.1 },
+      "calls": { "started": 61, "recorded": 58, "notRecorded": { "noSource": 3 } },
+      "voice": { "acelp": { "frames": 19300, "bad": 410, "errors": 2900 } }
+    }
+  ],
+  "radios": [
+    { "name": "airspy", "kind": "airspy", "seconds": 300.0, "droppedS": 0.0, "clipPct": 0.0, "ppmError": 0.12 }
+  ],
+  "clock": { "sync": "ntp", "systemOffsetMs": -120.0 }
+}

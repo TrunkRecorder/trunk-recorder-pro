@@ -548,7 +548,8 @@ trunk-pro tool tetra <capture.cu8> --center Hz --freq Hz [--rate Hz] [--messages
 
 TETRA trunked mode, downlink (EN 300 392-2). `tetrascan` runs every channel through the π/4-DQPSK
 receiver and lists the carriers with a cell on them: its country and network codes, colour code,
-location area and main carrier, and what the carrier holds. `tetra` prints one carrier's cell,
+location area and main carrier, and what the carrier holds: with the seconds of its air decoded and
+without frame sync, what a node health report's `cc.airSym` and `cc.syncLossSym` count. `tetra` prints one carrier's cell,
 system information and calls (`--messages`: every MAC-RESOURCE); `--speech` writes each call's
 speech frames to `<prefix>-<n>.chd`, in the standard's layout (EN 300 395-2 clause 8), which
 [`tool revoice`](#tool-revoice) plays.
