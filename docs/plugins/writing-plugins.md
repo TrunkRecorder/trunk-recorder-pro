@@ -340,13 +340,13 @@ Add the crate, and `schemars` for the settings form:
 
 ```toml
 [dependencies]
-trunk-recorder-plugin = "0.20.0"
+trunk-recorder-plugin = "0.21.0"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
 
-Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.20.0 when
+Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.21.0 when
 this was written). The recorder's
 [CHANGELOG](https://github.com/TrunkRecorder/trunk-recorder-pro/blob/main/CHANGELOG.md) notes each SDK release beside
 the recorder's, and says what a plugin must change. Both sides ignore what they don't know, so a
@@ -517,7 +517,7 @@ user saving without it, so still check in `start`.
 ### Settings for each system
 
 In `start`, `setup.systems` lists every system your plugin is on for, each with its `id`, short
-name, `kind` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional`), its `sites`, and your
+name, `kind` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `tetra` or `conventional`), its `sites`, and your
 `SystemConfig` (`None` when the user left that system's settings empty). A system's `name` and FCC
 licenses are there when known, which often they aren't.
 

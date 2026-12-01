@@ -271,8 +271,8 @@ CallEntry: a recorded call (rec.history, the "concluded" message)
     start_time_ms, call_length (seconds of audio), freq (Hz),
     emergency (1/0), encrypted (1/0), audio_type ("analog" | "digital" |
     "digital tdma"), system_type? ("p25" | "smartnet" | "dmr" | "nxdn" | "edacs" |
-    "conventional"), voice_mode? ("p25" | "p25_phase2" | "dmr" | "nxdn48" |
-    "nxdn96" | "provoice" | "fm" | "am"), nac? (P25's NAC in hex, "293"; "" none), srcList [{ src (unit), tag (its name or ""), tag_ota,
+    "ltr" | "tetra" | "conventional"), voice_mode? ("p25" | "p25_phase2" | "dmr" | "nxdn48" |
+    "nxdn96" | "provoice" | "tetra" | "fm" | "am"), nac? (P25's NAC in hex, "293"; "" none), srcList [{ src (unit), tag (its name or ""), tag_ota,
     time (Unix s), pos (s into the audio), emergency, lat? lon? (GPS) }], signal / noise
     (dBFS) / snr (dB) (or null), clean_voice_pct (null for analog), tone_detected, patched_talkgroups?,
     transmission_id (the same on every copy of one transmission saved from a system's sites),
@@ -364,7 +364,7 @@ From the recorder:
   voice        { chunk }: while listening with voice (rec.listen({ voice: true, audio: false })), a
                digital call's vocoder frames just before each audio chunk: the voice plugin topic's
                chunk { call_id, system, system_id, short_name, talkgroup, unit, unit_name?, decrypted,
-               frames: [{ codec "imbe"|"ambe", bits (hex), e0, errs, erased, kind, tone? }] }
+               frames: [{ codec "imbe"|"ambe"|"acelp", bits (hex), e0, errs, erased, kind, tone? }] }
   log          { lines }: topic log (warnings and errors always); { timeS, kind, text, time?, level?, system?, site? }
   callsResult  { id, entries, next?, error? }: answers callsQuery; next is there only when more remain: send it back as cursor
   monitorEvent { t, level ("info" | "ok" | "warn" | "bad"), kind, … }: something notable (a control

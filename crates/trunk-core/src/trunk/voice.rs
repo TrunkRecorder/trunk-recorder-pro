@@ -1170,7 +1170,8 @@ mod mode_tests {
             assert_eq!(k.mode().map_or("auto", VoiceMode::name), k.name());
             assert_eq!(VoiceKind::from_name(k.name()), Some(k));
         }
-        assert_eq!(VoiceKind::ALL.iter().filter_map(|k| k.mode()).count(), VoiceMode::ALL.len(), "every mode is some kind's");
+        // (TETRA's comes with its engine.)
+        assert_eq!(VoiceKind::ALL.iter().filter_map(|k| k.mode()).count() + 1, VoiceMode::ALL.len(), "every mode is some kind's, but TETRA");
         let call_voices = [super::super::calls::Voice::P25, super::super::calls::Voice::Fm, super::super::calls::Voice::Am, super::super::calls::Voice::ProVoice, super::super::calls::Voice::Nxdn(Rate::N96)];
         assert_eq!(call_voices.map(|v| v.mode().name()), ["p25", "fm", "am", "provoice", "nxdn96"]);
     }
