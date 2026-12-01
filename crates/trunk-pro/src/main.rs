@@ -43,6 +43,7 @@
 //!     DMR: --dmr-trunk (the --cc frequencies are a Capacity Plus / Capacity
 //!     Max / Tier III site's) [--dmr-channels Hz,…] (more voice frequencies to
 //!     watch) [--lcn n=Hz,…] (its channel table) [--color-code N]
+//!     TETRA: --tetra [--tetra-codec folder] (without the codec's tables, calls are followed, not recorded)
 //!     NXDN: --nxdn-trunk typeC|typeD [--nxdn-rate 48|96] [--nxdn-channels Hz,…]
 //!     [--lcn n=Hz,…] [--ran N]
 //!     Conventional channels (with or without --cc): --fm Hz[,Hz…]  --am Hz[,Hz…]  --p25 Hz[,Hz…]
@@ -174,7 +175,7 @@ pub struct Args {
 /// any option, these included (`--start=0`).
 const FLAGS: &[&str] = &[
     "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
-    "no-unknown", "osw", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "threads", "transmissions",
+    "no-unknown", "osw", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions",
 ];
 
 impl Args {
@@ -256,6 +257,7 @@ usage:
   trunk-pro replay <capture> --center Hz --rate Hz --dmr Hz,… --nxdn48 Hz,… --nxdn96 Hz,…
   trunk-pro replay <capture> --center Hz --rate Hz --cc Hz,… --dmr-trunk [--dmr-channels Hz,…] [--lcn n=Hz,…] [--color-code N]
   trunk-pro replay <capture> --center Hz --rate Hz --cc Hz,… --nxdn-trunk typeC|typeD [--nxdn-rate 48|96] [--nxdn-channels Hz,…] [--lcn n=Hz,…] [--ran N]
+  trunk-pro replay <capture> --center Hz --rate Hz --cc Hz,… --tetra [--tetra-codec folder]
   trunk-pro replay <capture> --center Hz --rate Hz --cc Hz --smartnet 800_standard|800_reband|800_splinter|900|400_custom
   trunk-pro replay <capture> --center Hz --rate Hz --channels channels.csv
   trunk-pro replay <capture folder> --tapes dir
@@ -506,6 +508,13 @@ fn replay(a: &Args) {
             session.set_keys(id, Some(ring.clone()));
         }
     }
+    if let Some(p) = a.get("tetra-codec") {
+        let codec = trunk_app::tetra_codec::TetraCodec::new(p.into());
+        if let Some(e) = codec.look().problem {
+            die(&e);
+        }
+        session.share_codecs(codec.tables());
+    }
     if a.get("tapes").is_some() {
         session.keep_tapes(true);
     }
@@ -741,6 +750,7 @@ fn replay_config(a: &Args, sources: Vec<config::Source>) -> (config::Config, tru
         // more voice frequencies to watch; --lcn 101=452275000,… its channel table.
         // --nxdn-trunk [typeC|typeD]: an NXDN site's (--nxdn-rate 48|96,
         // --nxdn-channels, --lcn for its channel numbers, --ran).
+        // --tetra: a TETRA site's.
         // --smartnet <band plan>: a SmartNet site's (--bp-base, --bp-spacing, --bp-offset, --bp-high).
         if a.flag("dmr-trunk") {
             sys.kind = SystemKind::Dmr;
@@ -754,6 +764,8 @@ fn replay_config(a: &Args, sources: Vec<config::Source>) -> (config::Config, tru
             site.lcn_table_hz = lcns();
             site.nxdn_channels_hz = hz_list("nxdn-channels");
             site.ran = a.get("ran").and_then(|v| v.parse().ok());
+        } else if a.flag("tetra") {
+            sys.kind = SystemKind::Tetra;
         } else if let Some(plan) = a.get("smartnet") {
             sys.kind = SystemKind::Smartnet;
             sys.default_mode = if a.flag("analog-default") { SmartnetMode::Analog } else { Default::default() };
@@ -1163,6 +1175,10 @@ fn serve(a: &Args) {
         passkeys: Default::default(),
         cloudflare: Default::default(),
         tls: tls.map(std::sync::OnceLock::from).unwrap_or_default(),
+        tetra_codec: match a.get("tetra-codec") {
+            Some(p) => trunk_app::tetra_codec::TetraCodec::new(p.into()),
+            None => trunk_app::tetra_codec::TetraCodec::beside(&config_path),
+        },
     });
     // A folder failing, and taking files again, is an event too ([`folder`]).
     let weak = Arc::downgrade(&ctx);

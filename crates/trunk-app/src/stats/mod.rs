@@ -657,6 +657,7 @@ impl Stats {
                 running: y.is_some(),
                 off: off.contains(&cfg.id),
                 mismatch: y.and_then(|y| y.mismatch.clone()),
+                control_elsewhere_hz: y.and_then(|y| y.control_elsewhere_hz),
                 locked: get("locked").map(|l| l > 0.5),
                 rate: avg(&w.rate),
                 good: avg(&w.good).unwrap_or(0.0),

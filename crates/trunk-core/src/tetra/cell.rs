@@ -7,6 +7,7 @@ use super::speech;
 use super::mac::{Assembler, Sdu, Sync, Sysinfo, Time, Usage};
 use crate::dsp::cqpsk::Cqpsk;
 use crate::dsp::{Receiver, Symbol};
+use crate::trunk::identity::{IdField, Identity};
 use crate::Complex32;
 
 /// What a carrier told.
@@ -64,6 +65,16 @@ impl Cell {
     }
     pub fn sysinfo(&self) -> Option<Sysinfo> {
         self.sysinfo
+    }
+
+    /// The site as a trunked system names it, as far as heard: the cell's network (its MNC), colour
+    /// code, and location area as its site.
+    pub fn site_identity(&self) -> Identity {
+        let mut id = Identity::default();
+        id.set_opt(IdField::Network, self.sync.map(|s| s.mnc as u32));
+        id.set_opt(IdField::ColorCode, self.sync.map(|s| s.colour as u32));
+        id.set_opt(IdField::Site, self.sysinfo.map(|s| s.location_area as u32));
+        id
     }
 
     /// The time last told, and the channel sample its slot began at.

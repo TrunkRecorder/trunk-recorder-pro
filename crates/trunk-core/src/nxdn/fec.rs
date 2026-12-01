@@ -67,9 +67,9 @@ pub fn crc(bits: &[u8], width: u32, poly: u32) -> u32 {
 
 /// The two code bits for input `b` from encoder state `st` (bit k: the input k+1 steps ago).
 #[inline]
-fn code_bits(st: u8, b: u8) -> (u8, u8) {
+fn code_bits(st: u8, b: u8) -> [u8; 2] {
     let d = |k: u32| st >> (k - 1) & 1;
-    (b ^ d(3) ^ d(4), b ^ d(1) ^ d(2) ^ d(4))
+    [b ^ d(3) ^ d(4), b ^ d(1) ^ d(2) ^ d(4)]
 }
 
 /// Convolutional encoder (from state 0): two code bits per input bit, G1 first.
@@ -77,47 +77,8 @@ pub fn conv_encode(bits: &[u8]) -> Vec<u8> {
     let mut st = 0u8;
     let mut out = Vec::with_capacity(bits.len() * 2);
     for &b in bits {
-        let (g1, g2) = code_bits(st, b & 1);
-        out.push(g1);
-        out.push(g2);
+        out.extend(code_bits(st, b & 1));
         st = (st << 1 | (b & 1)) & 15;
-    }
-    out
-}
-
-/// Soft Viterbi decoder over `soft` (pairs G1, G2; + a 1, − a 0, 0 unknown),
-/// from state 0 to state 0 (the zero tail): the input bits, tail included.
-pub fn viterbi(soft: &[f32]) -> Vec<u8> {
-    let n = soft.len() / 2;
-    let mut metric = [f32::NEG_INFINITY; 16];
-    metric[0] = 0.0;
-    // Survivor: for each step and state, the predecessor's high bit (the
-    // state is the last 4 inputs; the input itself is its low bit).
-    let mut from = vec![[0u8; 16]; n];
-    for t in 0..n {
-        let (s1, s2) = (soft[2 * t], soft[2 * t + 1]);
-        let mut next = [f32::NEG_INFINITY; 16];
-        for st in 0..16u8 {
-            if metric[st as usize] == f32::NEG_INFINITY {
-                continue;
-            }
-            for b in 0..2u8 {
-                let (g1, g2) = code_bits(st, b);
-                let m = metric[st as usize] + if g1 != 0 { s1 } else { -s1 } + if g2 != 0 { s2 } else { -s2 };
-                let ns = ((st << 1 | b) & 15) as usize;
-                if m > next[ns] {
-                    next[ns] = m;
-                    from[t][ns] = st >> 3;
-                }
-            }
-        }
-        metric = next;
-    }
-    let mut st = 0u8;
-    let mut out = vec![0u8; n];
-    for t in (0..n).rev() {
-        out[t] = st & 1;
-        st = st >> 1 | from[t][st as usize] << 3;
     }
     out
 }
@@ -145,7 +106,7 @@ pub fn decode(c: &Coding, air: &[f32]) -> Decoded {
             k += 1;
         }
     }
-    let all = viterbi(&coded);
+    let all = crate::bits::viterbi(&coded, code_bits);
     let n = c.info + c.crc_bits as usize;
     let crc_rx = all[c.info..n].iter().fold(0u32, |w, &b| w << 1 | b as u32);
     let crc_ok = crc(&all[..c.info], c.crc_bits, c.crc_poly) == crc_rx && all[n..].iter().all(|&b| b == 0);

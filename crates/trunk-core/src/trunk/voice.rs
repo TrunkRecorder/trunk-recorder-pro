@@ -21,7 +21,7 @@ use std::sync::Arc;
 use num_complex::Complex32;
 
 use super::calls::Flags;
-use super::frames::VoiceFrame;
+use super::frames::{Codec, VoiceFrame};
 use super::taps::{Tap, TapData, TapPiece, TapSet, DISCRIMINATOR_RATE};
 use super::tdma::TdmaTracker;
 use super::tracker::VoiceTracker;
@@ -32,7 +32,7 @@ use crate::dsp::c4fm::C4fm;
 use crate::dsp::am::Am;
 use crate::dsp::audio_in::AudioGate;
 use crate::dsp::fm::Nbfm;
-use crate::dsp::{AnalogTuning, Receiver, Symbol};
+use crate::dsp::{AnalogTuning, ChannelWidth, Receiver, Symbol};
 use crate::mbe;
 use crate::nxdn::voice::{NxdnVoice, VCH_S};
 use crate::nxdn::Rate;
@@ -60,6 +60,8 @@ pub enum VoiceKind {
     Nxdn(Rate),
     /// EDACS ProVoice (9600 baud 2FSK, IMBE 7100).
     ProVoice,
+    /// TETRA (π/4-DQPSK, ACELP, four slots).
+    Tetra,
     /// Any of the conventional ones but AM: analog FM and each digital receiver listen together
     /// until one hears its protocol ([`Auto`]).
     Auto,
@@ -67,16 +69,23 @@ pub enum VoiceKind {
 
 impl VoiceKind {
     /// Every kind.
-    pub const ALL: [VoiceKind; 9] = [VoiceKind::Fdma, VoiceKind::Tdma, VoiceKind::Analog, VoiceKind::Am, VoiceKind::Dmr, VoiceKind::Nxdn(Rate::N48), VoiceKind::Nxdn(Rate::N96), VoiceKind::ProVoice, VoiceKind::Auto];
+    pub const ALL: [VoiceKind; 10] = [VoiceKind::Fdma, VoiceKind::Tdma, VoiceKind::Analog, VoiceKind::Am, VoiceKind::Dmr, VoiceKind::Nxdn(Rate::N48), VoiceKind::Nxdn(Rate::N96), VoiceKind::ProVoice, VoiceKind::Tetra, VoiceKind::Auto];
 
-    /// Whether its calls are on one of two slots.
+    /// Whether its calls are on slots of one channel.
     pub fn slotted(self) -> bool {
-        matches!(self, VoiceKind::Tdma | VoiceKind::Dmr)
+        matches!(self, VoiceKind::Tdma | VoiceKind::Dmr | VoiceKind::Tetra)
     }
 
     /// Analog (FM or AM): no protocol on the air to name a talkgroup or a talker.
     pub fn analog(self) -> bool {
         matches!(self, VoiceKind::Analog | VoiceKind::Am)
+    }
+
+    /// Whether its voice channel says who talks (link control, talker aliases), so that a call not
+    /// recorded is followed for it ([`super::calls::RecorderHost::follow`]): not analog's, nor
+    /// TETRA's (its traffic, as decoded, is speech only: who talks is the control channel's to say).
+    pub fn says_who_talks(self) -> bool {
+        !self.analog() && self != VoiceKind::Tetra
     }
 
     /// The receivers a decoder of this kind runs: itself, or for [`VoiceKind::Auto`] analog FM and
@@ -93,18 +102,20 @@ impl VoiceKind {
             Nxdn(Rate::N48) => &[Nxdn(Rate::N48)],
             Nxdn(Rate::N96) => &[Nxdn(Rate::N96)],
             ProVoice => &[ProVoice],
+            Tetra => &[Tetra],
         }
     }
 
-    /// The one-sided filter cutoff a trunked voice channel of this kind
-    /// opens with, Hz (conventional channels set their own).
-    pub fn cutoff_hz(self) -> f64 {
+    /// The channel a trunked voice channel of this kind opens with: its filter's one-sided
+    /// cutoff, and the rate its receiver needs (conventional channels set their own).
+    pub fn width(self) -> ChannelWidth {
         match self {
-            VoiceKind::Nxdn(r) => r.cutoff_hz(),
-            VoiceKind::Dmr => crate::dmr::CHANNEL_CUTOFF_HZ,
-            VoiceKind::ProVoice => crate::edacs::CHANNEL_CUTOFF_HZ,
+            VoiceKind::Nxdn(r) => ChannelWidth::narrow(r.cutoff_hz()),
+            VoiceKind::Dmr => ChannelWidth::narrow(crate::dmr::CHANNEL_CUTOFF_HZ),
+            VoiceKind::ProVoice => ChannelWidth::narrow(crate::edacs::CHANNEL_CUTOFF_HZ),
+            VoiceKind::Tetra => crate::tetra::WIDTH,
             // (P25 Phase 1 and 2, and SmartNet's analog FM; AM and auto aren't trunked voice.)
-            VoiceKind::Fdma | VoiceKind::Tdma | VoiceKind::Analog | VoiceKind::Am | VoiceKind::Auto => 7000.0,
+            VoiceKind::Fdma | VoiceKind::Tdma | VoiceKind::Analog | VoiceKind::Am | VoiceKind::Auto => ChannelWidth::narrow(7000.0),
         }
     }
 
@@ -120,6 +131,7 @@ impl VoiceKind {
             VoiceKind::Nxdn(Rate::N48) => VoiceMode::Nxdn48,
             VoiceKind::Nxdn(Rate::N96) => VoiceMode::Nxdn96,
             VoiceKind::ProVoice => VoiceMode::Provoice,
+            VoiceKind::Tetra => VoiceMode::Tetra,
             VoiceKind::Auto => return None,
         })
     }
@@ -148,7 +160,7 @@ pub struct CipherId {
 /// What a voice tracker heard, for the call on its slot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrackerOut {
-    /// 20 ms of 8 kHz audio in [−1, 1], and the vocoder frame it came from.
+    /// A frame of 8 kHz audio in [−1, 1] ([`Codec::samples`](super::frames::Codec::samples)), and the vocoder frame it came from.
     Audio(Vec<f32>, VoiceFrame),
     /// Who is talking (none: whoever was), and what the voice channel says
     /// of the transmission: an emergency, encrypted, …
@@ -186,7 +198,8 @@ pub enum TrackerOut {
     /// The transmission's terminator, after its voice (P25 Phase 1 TDU /
     /// TDULC; Phase 2 MAC_END_PTT, or hangtime or idle in its place; DMR its
     /// terminator's link control; NXDN TX_REL, DISC or Type-D's "go to
-    /// repeater 31"; analog the squelch shut for the transmission gap): the
+    /// repeater 31"; TETRA its slot's AACH no longer carrying the usage marker
+    /// it talked under; analog the squelch shut for the transmission gap): the
     /// transmission is over. With conversation mode off that ends its call
     /// ([`super::calls::CallManager::terminated`]).
     Ended,
@@ -411,7 +424,13 @@ pub struct VoiceParams {
     pub nac: Option<u16>,
     /// DMR: the kind of system the site is (Hytera XPT's link control has 16-bit IDs).
     pub dmr: Option<crate::dmr::Variant>,
+    /// TETRA: the cell, and its slots' time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tetra: Option<crate::tetra::CellTime>,
 }
+
+/// The most slots a voice channel has (TETRA's; P25 Phase 2 and DMR have two, the rest one).
+pub const SLOTS: usize = 4;
 
 /// How to make a decoder.
 /// (As a voice tape keeps it, without the keys: [`crate::trunk::tape::VoiceTape`].)
@@ -446,6 +465,9 @@ pub struct VoiceSpec {
     /// The system's keys: P25 voice it has the key for is decrypted.
     #[serde(skip)]
     pub keys: Option<Arc<Keyring>>,
+    /// TETRA: the codec's tables (none: its voice gives nothing).
+    #[serde(skip)]
+    pub acelp: Option<Arc<crate::tetra::acelp::Tables>>,
     /// The signal taps turned on for the channel ([`super::taps`]): its decoder puts their
     /// pieces among its outputs ([`TrackerOut::Tap`]). (Not kept with a tape: a replay taps nothing.)
     #[serde(skip)]
@@ -467,6 +489,35 @@ pub struct Decoding {
     /// How much its tones may vary, dB, and still be one, for the recorder's tone detector: its
     /// system's ([`super::engine::SystemConfig::tone_steady_db`]).
     pub tone_steady_db: f32,
+    /// The codec tables that don't come with the app, as found now ([`EngineConfig::codecs`](super::engine::EngineConfig::codecs)).
+    pub codecs: CodecTables,
+}
+
+impl Decoding {
+    /// Whether voice in `codec` (none: analog) can be made audio: ACELP (TETRA) only with its tables.
+    pub fn decodes(&self, codec: Option<Codec>) -> bool {
+        codec != Some(Codec::Acelp) || self.codecs.acelp().is_some()
+    }
+}
+
+/// The speech codecs' tables that don't come with the app (TETRA's ACELP: ETSI's), shared by whoever
+/// looks for them and the engine: set here, the channels opened from then on decode with them.
+#[derive(Clone, Default)]
+pub struct CodecTables(Arc<std::sync::RwLock<Option<Arc<crate::tetra::acelp::Tables>>>>);
+
+impl CodecTables {
+    pub fn acelp(&self) -> Option<Arc<crate::tetra::acelp::Tables>> {
+        self.0.read().unwrap().clone()
+    }
+    pub fn set_acelp(&self, tables: Option<Arc<crate::tetra::acelp::Tables>>) {
+        *self.0.write().unwrap() = tables;
+    }
+}
+
+impl std::fmt::Debug for CodecTables {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodecTables").field("acelp", &self.acelp().is_some()).finish()
+    }
 }
 
 impl VoiceSpec {
@@ -489,6 +540,7 @@ impl VoiceSpec {
             audio: false,
             ignore_hz: Vec::new(),
             keys: d.keys.clone(),
+            acelp: d.codecs.acelp().filter(|_| kind == VoiceKind::Tetra),
             taps: d.taps,
         }
     }
@@ -508,7 +560,7 @@ pub trait VoiceDecoder: Send {
     /// The talkgroup (or radio) each slot's call was granted for; None: no
     /// call there. (Every slot is vocoded all the same: the engine keeps a
     /// slot's voice for a call put on it later.)
-    fn listen(&mut self, _slots: [Option<u32>; 2]) {}
+    fn listen(&mut self, _slots: [Option<u32>; SLOTS]) {}
     /// The system's keys changed: P25 voice is decrypted with these from now on, calls in progress
     /// too (a call is decrypted from its next encryption sync; with none, it stops at once).
     fn set_keys(&mut self, _keys: Option<Arc<Keyring>>) {}
@@ -593,6 +645,7 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
         }),
         VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.vocoder).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate) }),
         VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz).tapped(spec.taps.has(Tap::AmEnvelope).then_some(DISCRIMINATOR_RATE))), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate) }),
+        VoiceKind::Tetra => Box::new(Tetra { voice: crate::tetra::voice::Voice::new(spec.rate, spec.t0, spec.acelp.clone()) }),
         VoiceKind::Auto => Auto::new(spec),
     }
 }
@@ -731,7 +784,7 @@ impl VoiceDecoder for Auto {
         }
         self.settle(true, out);
     }
-    fn listen(&mut self, slots: [Option<u32>; 2]) {
+    fn listen(&mut self, slots: [Option<u32>; SLOTS]) {
         self.each(|c| c.listen(slots));
     }
     fn set_keys(&mut self, keys: Option<Arc<Keyring>>) {
@@ -810,7 +863,7 @@ impl VoiceDecoder for P25Fdma {
     fn kind(&self) -> VoiceKind {
         VoiceKind::Fdma
     }
-    fn listen(&mut self, slots: [Option<u32>; 2]) {
+    fn listen(&mut self, slots: [Option<u32>; SLOTS]) {
         self.tracker.set_granted(slots[0]);
     }
     fn set_params(&mut self, p: &VoiceParams) {
@@ -873,8 +926,8 @@ impl VoiceDecoder for P25Tdma {
     fn kind(&self) -> VoiceKind {
         VoiceKind::Tdma
     }
-    fn listen(&mut self, slots: [Option<u32>; 2]) {
-        self.tracker.listen(slots);
+    fn listen(&mut self, slots: [Option<u32>; SLOTS]) {
+        self.tracker.listen([slots[0], slots[1]]);
     }
     fn set_keys(&mut self, keys: Option<Arc<Keyring>>) {
         self.tracker.set_keys(keys);
@@ -1037,6 +1090,37 @@ impl VoiceDecoder for ProVoice {
     }
 }
 
+/// TETRA: one carrier, its four slots ([`crate::tetra::voice`]).
+struct Tetra {
+    voice: crate::tetra::voice::Voice,
+}
+
+impl VoiceDecoder for Tetra {
+    fn kind(&self) -> VoiceKind {
+        VoiceKind::Tetra
+    }
+    fn set_params(&mut self, p: &VoiceParams) {
+        if p.tetra.is_some() {
+            self.voice.cell = p.tetra;
+        }
+    }
+    fn push(&mut self, iq: &[Complex32], out: &mut Vec<VoiceOut>) {
+        use crate::tetra::voice::Heard;
+        let mut heard = Vec::new();
+        self.voice.push(iq, &mut heard);
+        out.extend(heard.into_iter().map(|h| match h {
+            Heard::Audio(slot, audio, frame) => VoiceOut { slot, out: TrackerOut::Audio(audio, frame) },
+            Heard::Ended(slot) => VoiceOut { slot, out: TrackerOut::Ended },
+        }));
+    }
+    fn offset_hz(&self) -> Option<f32> {
+        self.voice.downlink.offset_hz()
+    }
+    fn quality(&self) -> ChannelQuality {
+        ChannelQuality { sep: None, phase_err_deg: self.voice.downlink.phase_error_deg() }
+    }
+}
+
 enum Demod {
     Fm(Nbfm),
     Am(Am),
@@ -1170,8 +1254,7 @@ mod mode_tests {
             assert_eq!(k.mode().map_or("auto", VoiceMode::name), k.name());
             assert_eq!(VoiceKind::from_name(k.name()), Some(k));
         }
-        // (TETRA's comes with its engine.)
-        assert_eq!(VoiceKind::ALL.iter().filter_map(|k| k.mode()).count() + 1, VoiceMode::ALL.len(), "every mode is some kind's, but TETRA");
+        assert_eq!(VoiceKind::ALL.iter().filter_map(|k| k.mode()).count(), VoiceMode::ALL.len(), "every mode is some kind's");
         let call_voices = [super::super::calls::Voice::P25, super::super::calls::Voice::Fm, super::super::calls::Voice::Am, super::super::calls::Voice::ProVoice, super::super::calls::Voice::Nxdn(Rate::N96)];
         assert_eq!(call_voices.map(|v| v.mode().name()), ["p25", "fm", "am", "provoice", "nxdn96"]);
     }

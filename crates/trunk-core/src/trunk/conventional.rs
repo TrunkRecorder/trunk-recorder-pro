@@ -922,7 +922,7 @@ impl ChannelShape {
     fn of(mode: ConvMode, analog: &AnalogTuning) -> Self {
         // An analog receiver's widths follow its bandwidth, from the 12.5 kHz FM channel's.
         let wider = |base: f64| analog.half_bw_hz + (base - fm::CHANNEL_HALF_BW);
-        let digital = |k: VoiceKind| ChannelShape { detect_half_bw: if k == VoiceKind::Nxdn(Rate::N48) { 3125.0 } else { DETECT_HALF_BW }, head_cutoff_hz: k.cutoff_hz(), meter_bw: ChannelFilter::noise_bandwidth() };
+        let digital = |k: VoiceKind| ChannelShape { detect_half_bw: if k == VoiceKind::Nxdn(Rate::N48) { 3125.0 } else { DETECT_HALF_BW }, head_cutoff_hz: k.width().cutoff_hz, meter_bw: ChannelFilter::noise_bandwidth() };
         match mode.kind() {
             _ if mode.analog() => ChannelShape { detect_half_bw: wider(DETECT_HALF_BW), head_cutoff_hz: analog.head_cutoff_hz(), meter_bw: 2.0 * analog.half_bw_hz },
             // Digital: the head as a trunked channel of its kind opens.
@@ -1304,7 +1304,8 @@ impl Conventional {
         let kind = ch.mode().kind();
         // (On the engine's clock: `now_s` is this source's, offset included.)
         let t0 = start_sample as f64 / fs + (now_s - front.sample_position() as f64 / fs);
-        let decoding = Decoding { vocoder, bank: bank_cfg, analog: ch.analog, keys: rules.keys.cloned(), taps: rules.taps, tone_steady_db: rules.tone_steady_db };
+        // (No conventional mode's codec needs tables of its own.)
+        let decoding = Decoding { vocoder, bank: bank_cfg, analog: ch.analog, keys: rules.keys.cloned(), taps: rules.taps, tone_steady_db: rules.tone_steady_db, codecs: Default::default() };
         // (FM: its squelch set on every run, from the noise floor.)
         let spec = VoiceSpec {
             // For the tone detector.
@@ -1333,7 +1334,7 @@ impl Conventional {
                 let metered = o.meter.as_mut().map(|m| m.meter(iq) > meter_thr);
                 let slots = o.live.each_ref().map(|l| l.is_some());
                 if let Some(t) = &mut o.tape {
-                    t.run(iq, VoiceParams::default(), slots, meter_thr);
+                    t.run(iq, VoiceParams::default(), [slots[0], slots[1], false, false], meter_thr);
                 }
                 o.voice.push(iq, &mut vout);
                 metered

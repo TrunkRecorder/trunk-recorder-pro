@@ -220,6 +220,8 @@ trunk-pro replay p25.cu8 --center 858500000 --rate 2400000 \
 | `--dmr-trunk` | The `--cc` frequencies are a trunked DMR site's |
 | `--dmr-channels Hz,…` | More DMR voice frequencies to watch |
 | `--color-code n` | The site's colour code |
+| `--tetra` | The `--cc` frequencies are a TETRA site's |
+| `--tetra-codec path` | TETRA: where the speech codec's tables are (a folder, or ETSI's archive); see [TETRA](guides/tetra.md) |
 | `--nxdn-trunk typeC\|typeD` | The `--cc` frequencies are an NXDN site's (Type-C unless `typeD` or `d`) |
 | `--nxdn-rate 48\|96` | NXDN48 or NXDN96 (default 48) |
 | `--nxdn-channels Hz,…` | More NXDN frequencies to watch |
@@ -476,7 +478,6 @@ stdout with a summary on stderr. Where a tool takes `--rate`, `--fs` is accepted
 | `tool dmr` | One DMR channel's link control, CSBKs and calls |
 | `tool tetrascan` | Every TETRA carrier in a capture, with its cell |
 | `tool tetra` | One TETRA carrier's cell, calls and MAC messages |
-| `tool tetravoice` | TETRA speech frames to audio, with ETSI's codec tables |
 | `tool nxdnscan` | Every NXDN carrier in a capture |
 | `tool nxdn` | One NXDN channel's messages |
 | `tool revoice` | Run a call's saved vocoder frames through the vocoder again |
@@ -538,25 +539,19 @@ trunk-pro tool dmr <capture.cu8> --center Hz --rate Hz --freq Hz [--bursts] [--a
 codes and what they carry. `dmr` prints one channel's messages; `--bursts` prints every burst, and
 `--audio` writes a slot's voice (8 kHz, 32-bit float).
 
-### tool tetrascan, tetra and tetravoice
+### tool tetrascan and tetra
 
 ```bash
 trunk-pro tool tetrascan <capture.cu8> --center Hz [--rate Hz] [--seconds N] [--step 12500]
 trunk-pro tool tetra <capture.cu8> --center Hz --freq Hz [--rate Hz] [--messages] [--speech prefix]
-trunk-pro tool tetravoice <in.chd> <out.pcm> --tetra-codec <folder or .zip>
 ```
 
 TETRA trunked mode, downlink (EN 300 392-2). `tetrascan` runs every channel through the π/4-DQPSK
 receiver and lists the carriers with a cell on them: its country and network codes, colour code,
 location area and main carrier, and what the carrier holds. `tetra` prints one carrier's cell,
 system information and calls (`--messages`: every MAC-RESOURCE); `--speech` writes each call's
-speech frames to `<prefix>-<n>.chd`, in the standard's layout (EN 300 395-2 clause 8).
-
-`tetravoice` turns those frames into audio (8 kHz, 16-bit). The speech codec needs two tables that
-aren't in this repository: ETSI publishes them in the archive for
-[EN 300 395-2](https://www.etsi.org/deliver/etsi_en/300300_300399/30039502/), and `--tetra-codec`
-takes that archive as it is (`en_30039502v….zip`), a folder holding it, or the two files from it
-(`CLSP_334.TAB`, `ENER_QUA.TAB`).
+speech frames to `<prefix>-<n>.chd`, in the standard's layout (EN 300 395-2 clause 8), which
+[`tool revoice`](#tool-revoice) plays.
 
 ### tool nxdnscan and nxdn
 
@@ -573,15 +568,20 @@ NXDN capture, see [`tool nxdnsynth`](developer/tools.md#tool-nxdnsynth).
 ### tool revoice
 
 ```bash
-trunk-pro tool revoice <frames.sdr | frames.jsonl> <out.wav> [--profile enhanced|fixed|mbelib]
-                       [--seed 1] [--hard-fec] [--s16]
+trunk-pro tool revoice <frames.sdr | frames.jsonl | speech.chd> <out.wav> [--profile enhanced|fixed|mbelib]
+                       [--seed 1] [--hard-fec] [--s16] [--tetra-codec <folder or .zip>]
 ```
 
 Runs a transmission's saved vocoder frames through the vocoder again, for example to hear it with another
 vocoder (`enhanced` unless `--profile` says otherwise; recording's own default is `fixed`). The frames are those the
 [`voice.frames` signal tap](configuration/recording.md#taps) saves (Setup → Recording → Advanced → Signal taps, or
-`replay --taps voice.frames`): its `.sdr` or its `.jsonl`. `--hard-fec` uses the standard's repeat rule; `--s16` writes raw
-16-bit samples instead of a WAV.
+`replay --taps voice.frames`): its `.sdr` or its `.jsonl`; or TETRA speech `tool tetra --speech` wrote (`.chd`). `--hard-fec`
+uses the standard's repeat rule; `--s16` writes raw 16-bit samples instead of a WAV.
+
+TETRA's frames (ACELP) need its speech codec's two tables, which aren't in this repository: ETSI publishes them in
+the archive for [EN 300 395-2](https://www.etsi.org/deliver/etsi_en/300300_300399/30039502/). `--tetra-codec` takes that
+archive as it is (`en_30039502v….zip`), a folder holding it, or the two files from it (`CLSP_334.TAB`,
+`ENER_QUA.TAB`); without it, the `tetra-codec` folder beside the config, where the recorder looks ([TETRA](guides/tetra.md)).
 
 ### tool sdr
 

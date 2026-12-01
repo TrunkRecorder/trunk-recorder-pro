@@ -70,6 +70,7 @@ import type {
 } from "./protocol.ts";
 import {
   type ImportTodo,
+  type SystemInput,
   activeSites,
   detectRadios,
   pickable,
@@ -2151,12 +2152,14 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
 /**
  * Add a site (a neighbour the control channel announced, or a scanned
  * control channel): to the system it is of, if that is set up, else as a new
- * system. What it went into ("dcfd-1-3, a site of dcfd").
+ * system. What it went into ("dcfd-1-3, a site of dcfd"). TETRA's address
+ * doesn't say whose it is: `from`, the system announcing it, and whether it's of that system.
  */
-export function addSite(controlChannels: number[], expect: SiteIdentity): string {
+export function addSite(controlChannels: number[], expect: SiteIdentity, from?: { shortName: string; same: boolean }): string {
   let name = "";
   updateConfig((c) => {
-    const k = systemOfSite(c, expect);
+    const by = c.systems.findIndex((x) => x.shortName === from?.shortName);
+    const k = from?.same ? by : systemOfSite(c, expect);
     if (k >= 0) {
       const sys = c.systems[k];
       const site = newSiteOf(sys, { name: newSiteName(sys, expect), controlChannelsHz: controlChannels, expect });
@@ -2165,7 +2168,19 @@ export function addSite(controlChannels: number[], expect: SiteIdentity): string
       name = siteLabel(sys, site);
       return;
     }
-    const sys = newSystem(c, { shortName: shortNameFor(c, expect), controlChannelsHz: controlChannels, expect });
+    const sys = newSystem(c, { shortName: shortNameFor(c, expect), ...(by >= 0 ? { type: c.systems[by].type } : {}), controlChannelsHz: controlChannels, expect });
+    withLicenses(sys, sys.sites[0], true);
+    c.systems.push(sys);
+    name = sys.shortName;
+  });
+  return name;
+}
+
+/** A site the scan found, as a new system of its kind: its name, control channel and what the scan read of it. The system's name. */
+function addFoundSite(fields: SystemInput): string {
+  let name = "";
+  updateConfig((c) => {
+    const sys = newSystem(c, fields);
     withLicenses(sys, sys.sites[0], true);
     c.systems.push(sys);
     name = sys.shortName;
@@ -2175,37 +2190,23 @@ export function addSite(controlChannels: number[], expect: SiteIdentity): string
 
 /** A trunked DMR site the scan found: its control / rest channel and colour code. */
 export function addDmrSite(freqHz: number, colorCode: number | null): string {
-  let name = "";
-  updateConfig((c) => {
-    const sys = newSystem(c, {
-      shortName: colorCode === null ? "dmr" : `dmr-cc${colorCode}`,
-      type: "dmr",
-      controlChannelsHz: [freqHz],
-      ...(colorCode === null ? {} : { colorCode }),
-    });
-    withLicenses(sys, sys.sites[0], true);
-    c.systems.push(sys);
-    name = sys.shortName;
-  });
-  return name;
+  return addFoundSite({ shortName: colorCode === null ? "dmr" : `dmr-cc${colorCode}`, type: "dmr", controlChannelsHz: [freqHz], ...(colorCode === null ? {} : { colorCode }) });
+}
+
+/** A TETRA site the scan found: its main carrier, and location area. */
+export function addTetraSite(freqHz: number, area: number | null): string {
+  return addFoundSite({ shortName: area === null ? "tetra" : `tetra-${area}`, type: "tetra", controlChannelsHz: [freqHz] });
 }
 
 /** An NXDN Type-C site the scan found: its control channel, rate and RAN. */
 export function addNxdnSite(freqHz: number, rate: "nxdn48" | "nxdn96", ran: number | null): string {
-  let name = "";
-  updateConfig((c) => {
-    const sys = newSystem(c, {
-      shortName: ran === null ? "nxdn" : `nxdn-ran${ran}`,
-      type: "nxdn",
-      controlChannelsHz: [freqHz],
-      ...(rate === "nxdn96" ? { nxdnRate: rate } : {}),
-      ...(ran === null ? {} : { ran }),
-    });
-    withLicenses(sys, sys.sites[0], true);
-    c.systems.push(sys);
-    name = sys.shortName;
+  return addFoundSite({
+    shortName: ran === null ? "nxdn" : `nxdn-ran${ran}`,
+    type: "nxdn",
+    controlChannelsHz: [freqHz],
+    ...(rate === "nxdn96" ? { nxdnRate: rate } : {}),
+    ...(ran === null ? {} : { ran }),
   });
-  return name;
 }
 
 /** A conventional NXDN channel the scan found, with its RAN: into the first conventional system (or a new one). Its name. */

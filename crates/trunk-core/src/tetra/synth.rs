@@ -241,6 +241,248 @@ mod tests {
         assert_eq!(ev.iter().filter(|e| matches!(e, Event::Sysinfo(_))).count(), 2);
     }
 
+    /// The same through the engine: one call, followed, not recorded for want of a decoder; the site named.
+    #[test]
+    fn the_engine_follows_its_calls() {
+        use crate::trunk::{calls::NotRecorded, Engine, EngineConfig, Event as Ev, Protocol, SiteConfig, SourceConfig, SystemConfig, Voice};
+        let rate = 288_000.0;
+        let iq = modulate(&downlink(420), rate, 0.0, 0.1);
+        let cfg = EngineConfig {
+            sources: vec![SourceConfig { center_hz: 858_562_500.0, rate_hz: rate, guard_hz: 10_000.0, ..Default::default() }],
+            systems: vec![SystemConfig::trunked("metro", vec![SiteConfig { control_channels: vec![858_562_500.0], protocol: Protocol::Tetra, ..Default::default() }])],
+            ..Default::default()
+        };
+        let e = Engine::new(cfg).unwrap();
+        for c in iq.chunks(4096) {
+            e.push_iq(0, c);
+        }
+        e.finish();
+        let ev = e.drain_events();
+        let starts: Vec<_> = ev.iter().filter_map(|x| match x { Ev::CallStart(c) => Some(c.clone()), _ => None }).collect();
+        assert_eq!(starts.len(), 1, "{starts:?}");
+        let c = &starts[0];
+        assert_eq!((c.talkgroup, c.freq_hz, c.voice, c.recording, c.reason), (10_091, 858_562_500, Voice::Tetra { slot: 1 }, false, Some(NotRecorded::NoDecoder)));
+        // By the air's clock: told of from its start to the end of the signal (5.95 s).
+        let last = ev.iter().filter_map(|x| match x { Ev::CallUpdate(c) | Ev::CallEnd(c) => Some(c.last_update_s), _ => None }).fold(0.0, f64::max);
+        assert!(c.start_s < 1.5 && last > 4.5 && last < 6.0, "{} {last}", c.start_s);
+    }
+
+    /// Three calls at once, on slots 2, 3 and 4 of the carrier the control channel is on: each
+    /// recorded, its own frames in its own recording, whatever slot it's on.
+    #[test]
+    fn the_engine_records_calls_on_every_slot() {
+        use crate::trunk::taps::{Tap, TapData, TapSet};
+        use crate::trunk::{Engine, EngineConfig, Event as Ev, Protocol, SiteConfig, SourceConfig, SystemConfig, Voice};
+        let seed = fec::seed(CELL.mcc, CELL.mnc, CELL.colour);
+        let info = sysinfo_bits(&INFO);
+        let mut x = 17u64;
+        let mut random = || -> Frame { std::array::from_fn(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 20 & 1) as u8 }) };
+        let talk: Vec<[Frame; 2]> = (0..3).map(|_| [random(), random()]).collect();
+        let setups: Vec<Vec<u8>> = (0..3).map(|k| setup_of(301 + k, 2001 + k, 2 + k)).collect();
+        // (From frame 18 of a multiframe.) Control on slot 1, setting the calls up over and over;
+        // frame 18 signalling on every slot.
+        let d: Vec<u8> = (0..560u64)
+            .flat_map(|k| {
+                let time = Time { slot: 1, frame: 18, multiframe: 60 }.after(k);
+                let n = (time.frame as usize) % 3;
+                let control = 9u16 << 6 | 9;
+                match (time.slot, time.frame) {
+                    (1, 18) => burst(&Slot::Sync(Sync { time, ..CELL }, &info), control, seed),
+                    (1, _) | (_, 18) => burst(&Slot::Halves(&setups[n], &setups[(n + 1) % 3]), control, seed),
+                    (s, _) => burst(&Slot::Speech(&talk[s as usize - 2]), 3 << 12 | (15 + s as u16) << 6 | 9, seed),
+                }
+            })
+            .collect();
+        let rate = 288_000.0;
+        let iq = modulate(&d, rate, 300.0, 0.1);
+        let cfg = || EngineConfig {
+            sources: vec![SourceConfig { center_hz: 858_562_500.0, rate_hz: rate, guard_hz: 10_000.0, ..Default::default() }],
+            systems: vec![SystemConfig::trunked("metro", vec![SiteConfig { control_channels: vec![858_562_500.0], protocol: Protocol::Tetra, ..Default::default() }])],
+            codecs: made_up(),
+            ..Default::default()
+        };
+        let e = Engine::new(cfg()).unwrap();
+        // Each call's frames by the voice.frames tap.
+        e.set_taps(0, TapSet::of([Tap::VoiceFrames]));
+        for c in iq.chunks(4096) {
+            e.push_iq(0, c);
+        }
+        e.finish();
+        let ev = e.drain_events();
+        let done: Vec<_> = ev.iter().filter_map(|x| match x { Ev::Concluded(k) => Some(k), _ => None }).collect();
+        let frames_of = |id: u32, slot: u8| -> Vec<Vec<u8>> {
+            ev.iter()
+                .filter_map(|x| match x { Ev::Tap { chunk, .. } if chunk.tap == Tap::VoiceFrames && chunk.call_id == Some(id) => Some(chunk), _ => None })
+                .inspect(|c| assert_eq!((c.slot, c.voice_mode.map(|m| m.name())), (slot, Some("tetra"))))
+                .flat_map(|c| match &c.data { TapData::Frames { codec: crate::trunk::frames::Codec::Acelp, frames } => frames.clone(), d => panic!("{d:?}") })
+                .collect()
+        };
+        assert_eq!(done.len(), 3, "{:?}", done.iter().map(|k| (k.call.talkgroup, k.audio.len())).collect::<Vec<_>>());
+        for k in &done {
+            let slot = match k.call.voice { Voice::Tetra { slot } => slot, v => panic!("{v:?}") };
+            assert_eq!(k.call.talkgroup, 2000 + slot as u32);
+            assert_eq!(k.call.freq_hz, 858_562_500);
+            // 560 slots are 7.9 s; less the start, and each frame 18.
+            let secs = k.audio.len() as f64 / 8000.0;
+            assert!(secs > 5.5 && secs < 8.0, "{secs}");
+            let frames = frames_of(k.call.id, slot);
+            assert_eq!(frames.len() * 240, k.audio.len());
+            let want = &talk[slot as usize - 1];
+            assert!(frames.iter().all(|f| want.iter().any(|w| w[..] == f[..w.len()])), "slot {slot}: another's frames");
+        }
+    }
+
+    /// Made-up codec tables, as found.
+    fn made_up() -> crate::trunk::CodecTables {
+        let codecs = crate::trunk::CodecTables::default();
+        codecs.set_acelp(Some(super::super::acelp::tests::made_up()));
+        codecs
+    }
+
+    /// Conversation mode off: a slot's talk ends when its AACH stops carrying its usage marker (the
+    /// slot given back to signalling), as a terminator ends one; the other slots' talk goes on.
+    #[test]
+    fn a_slots_talk_ends_with_its_usage_marker() {
+        use crate::trunk::{CallEnd, Engine, EngineConfig, Event as Ev, Protocol, SiteConfig, SourceConfig, SystemConfig, Voice};
+        let seed = fec::seed(CELL.mcc, CELL.mnc, CELL.colour);
+        let info = sysinfo_bits(&INFO);
+        let mut x = 23u64;
+        let mut random = || -> Frame { std::array::from_fn(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 20 & 1) as u8 }) };
+        let talk: Vec<[Frame; 2]> = (0..2).map(|_| [random(), random()]).collect();
+        let setups: Vec<Vec<u8>> = (0..2).map(|k| setup_of(301 + k, 2001 + k, 2 + k)).collect();
+        // Slot 2 talks for the first half, slot 3 throughout.
+        let d: Vec<u8> = (0..560u64)
+            .flat_map(|k| {
+                let time = Time { slot: 1, frame: 18, multiframe: 60 }.after(k);
+                let control = 9u16 << 6 | 9;
+                match (time.slot, time.frame) {
+                    (1, 18) => burst(&Slot::Sync(Sync { time, ..CELL }, &info), control, seed),
+                    (2, f) if f != 18 && k < 280 => burst(&Slot::Speech(&talk[0]), 3 << 12 | 17 << 6 | 9, seed),
+                    (3, f) if f != 18 => burst(&Slot::Speech(&talk[1]), 3 << 12 | 18 << 6 | 9, seed),
+                    _ => burst(&Slot::Halves(&setups[0], &setups[1]), control, seed),
+                }
+            })
+            .collect();
+        let rate = 288_000.0;
+        let iq = modulate(&d, rate, 0.0, 0.1);
+        let mut sys = SystemConfig::trunked("metro", vec![SiteConfig { control_channels: vec![858_562_500.0], protocol: Protocol::Tetra, ..Default::default() }]);
+        sys.calls.conversation = false;
+        let e = Engine::new(EngineConfig {
+            sources: vec![SourceConfig { center_hz: 858_562_500.0, rate_hz: rate, guard_hz: 10_000.0, ..Default::default() }],
+            systems: vec![sys],
+            codecs: made_up(),
+            ..Default::default()
+        })
+        .unwrap();
+        for c in iq.chunks(4096) {
+            e.push_iq(0, c);
+        }
+        e.finish();
+        let done: Vec<_> = e.drain_events().into_iter().filter_map(|x| match x { Ev::Concluded(k) => Some((k.call.voice, k.record.end_reason, k.audio.len() as f64 / 8000.0)), _ => None }).collect();
+        let of = |slot| done.iter().filter(|d| d.0 == Voice::Tetra { slot }).map(|d| (d.1, d.2)).collect::<Vec<_>>();
+        let (first, second) = (of(1), of(2));
+        assert!(first.len() == 1 && first[0].0 == Some(CallEnd::Terminator) && first[0].1 < 4.5, "{done:?}");
+        assert!(second.len() == 1 && second[0].0 != Some(CallEnd::Terminator) && second[0].1 > 5.5, "{done:?}");
+    }
+
+    /// A call on a carrier no source covers says so, as any system's does.
+    #[test]
+    fn a_call_out_of_reach_says_so() {
+        use crate::trunk::{calls::NotRecorded, Engine, EngineConfig, Event as Ev, Protocol, SiteConfig, SourceConfig, SystemConfig};
+        // The source is 1 MHz below the channel the cell says the call is on (858.5625 MHz).
+        let rate = 288_000.0;
+        let iq = modulate(&downlink(300), rate, 0.0, 0.1);
+        let e = Engine::new(EngineConfig {
+            sources: vec![SourceConfig { center_hz: 857_562_500.0, rate_hz: rate, guard_hz: 10_000.0, ..Default::default() }],
+            systems: vec![SystemConfig::trunked("metro", vec![SiteConfig { control_channels: vec![857_562_500.0], protocol: Protocol::Tetra, ..Default::default() }])],
+            codecs: made_up(),
+            ..Default::default()
+        })
+        .unwrap();
+        for c in iq.chunks(4096) {
+            e.push_iq(0, c);
+        }
+        e.finish();
+        let why: Vec<_> = e.drain_events().into_iter().filter_map(|x| match x { Ev::CallStart(c) => Some((c.freq_hz, c.reason)), _ => None }).collect();
+        assert_eq!(why, [(858_562_500, Some(NotRecorded::NoSource))]);
+    }
+
+    /// What [`on_another_carrier`] saw: the carriers tuned, the warnings, where it ended up,
+    /// where control was said to be unreceived, and the calls' groups.
+    type Followed = (Vec<u64>, Vec<String>, Option<u64>, Option<u64>, Vec<u32>);
+
+    /// A cell's other carrier, tuned as its control channel ([`INFO`]: that's on 858.5625 MHz): what
+    /// the site tunes, the warnings, where it ends up, and where control is said to be unreceived.
+    fn on_another_carrier(main_on_air: bool, center_hz: f64, seconds: f64) -> Followed {
+        use crate::trunk::{Engine, EngineConfig, Event as Ev, NoteLevel, Protocol, SiteConfig, SourceConfig, SystemConfig};
+        let (rate, other) = (1_152_000.0, 858_062_500.0);
+        let n = (seconds / (0.085 / 6.0)) as u64;
+        let seed = fec::seed(CELL.mcc, CELL.mnc, CELL.colour);
+        let info = sysinfo_bits(&INFO);
+        // Its broadcasts and no calls.
+        let idle: Vec<u8> = {
+            let mut null = vec![];
+            for (x, n) in [(0, 2), (1, 1), (0, 4), (2, 6), (0, 3)] { push(&mut null, x, n); }
+            null.push(1);
+            null.resize(124, 0);
+            (0..n)
+                .flat_map(|k| {
+                    let time = Time { slot: 1, frame: 18, multiframe: 60 }.after(k);
+                    burst(&if time.frame == 18 && time.slot == 1 { Slot::Sync(Sync { time, ..CELL }, &info) } else { Slot::Halves(&null, &null) }, 9 << 6 | 9, seed)
+                })
+                .collect()
+        };
+        let mut iq = modulate(&idle, rate, other - center_hz, 0.05);
+        if main_on_air {
+            for (a, b) in iq.iter_mut().zip(modulate(&downlink(n), rate, 858_562_500.0 - center_hz, 0.05)) {
+                *a = (*a + b) * 0.5;
+            }
+        }
+        let e = Engine::new(EngineConfig {
+            sources: vec![SourceConfig { center_hz, rate_hz: rate, guard_hz: 10_000.0, ..Default::default() }],
+            systems: vec![SystemConfig::trunked("metro", vec![SiteConfig { control_channels: vec![other], protocol: Protocol::Tetra, ..Default::default() }])],
+            ..Default::default()
+        })
+        .unwrap();
+        for c in iq.chunks(4096) {
+            e.push_iq(0, c);
+        }
+        e.finish();
+        let st = e.status().sites.remove(0);
+        let ev = e.drain_events();
+        (
+            ev.iter().filter_map(|x| match x { Ev::ControlChannel { freq_hz, .. } => Some(*freq_hz), _ => None }).collect(),
+            ev.iter().filter_map(|x| match x { Ev::Note { level: NoteLevel::Warning, text, .. } => Some(text.clone()), _ => None }).collect(),
+            st.control_channel_hz,
+            st.control_elsewhere_hz,
+            ev.iter().filter_map(|x| match x { Ev::CallStart(c) => Some(c.talkgroup), _ => None }).collect(),
+        )
+    }
+
+    /// Its control channel is in reach: the site goes there, and nothing is wrong.
+    #[test]
+    fn another_carrier_leads_to_the_control_channel() {
+        let (tuned, warned, at, elsewhere, calls) = on_another_carrier(true, 858_312_500.0, 8.0);
+        assert_eq!((tuned, warned, at, elsewhere), (vec![858_062_500, 858_562_500], vec![], Some(858_562_500), None));
+        assert_eq!(calls, [10_091], "and its calls are followed");
+    }
+
+    /// It's in reach and silent: tried, back to the carrier that decodes, and told of once.
+    #[test]
+    fn a_control_channel_that_doesnt_decode_is_told_of() {
+        let (tuned, warned, at, elsewhere, _) = on_another_carrier(false, 858_312_500.0, 14.0);
+        assert_eq!((tuned, at, elsewhere), (vec![858_062_500, 858_562_500, 858_062_500], Some(858_062_500), Some(858_562_500)));
+        assert!(warned.len() == 1 && warned[0].contains("858.5625 MHz, doesn't decode"), "{warned:?}");
+    }
+
+    /// No source covers it: told of once, and what decodes is kept.
+    #[test]
+    fn a_control_channel_out_of_reach_is_told_of() {
+        let (tuned, warned, at, elsewhere, _) = on_another_carrier(false, 857_825_000.0, 5.0);
+        assert_eq!((tuned, at, elsewhere), (vec![858_062_500], Some(858_062_500), Some(858_562_500)));
+        assert!(warned.len() == 1 && warned[0].contains("which no source covers"), "{warned:?}");
+    }
+
     #[test]
     fn noise_is_no_cell() {
         let iq = modulate(&[0; 1], 72_000.0, 0.0, 1.0).into_iter().cycle().take(72_000).collect::<Vec<_>>();

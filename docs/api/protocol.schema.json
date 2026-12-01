@@ -76,7 +76,7 @@
         "freqHz"
       ],
       "additionalProperties": false,
-      "description": "A neighbouring site a control channel announces, by its address: P25's WACN, System ID, RFSS and site (another system's, for a neighbouring system: another System ID or WACN); NXDN's System ID and site (WACN and RFSS 0). See `adjacentIdentity`."
+      "description": "A neighbouring site a control channel announces, by its address: P25's WACN, System ID, RFSS and site (another system's, for a neighbouring system: another System ID or WACN); NXDN's System ID and site (WACN and RFSS 0); TETRA's network (as its System ID) and location area, alike. See `adjacentIdentity`."
     },
     "AirspyGainMode": {
       "type": "string",
@@ -262,6 +262,7 @@
         "timeout",
         "tooLong",
         "reassigned",
+        "released",
         "stopped"
       ],
       "description": "How a call ended (`end_reason`): the recorder's `CallEnd`."
@@ -925,7 +926,8 @@
           "type": [
             "number",
             "null"
-          ]
+          ],
+          "description": "Its TDMA slot, as its system numbers them: P25 Phase 2 and DMR 0–1, TETRA 1–4."
         },
         "analog": {
           "type": "boolean"
@@ -3438,9 +3440,10 @@
                             "dmr",
                             "nxdn",
                             "edacs",
-                            "ltr"
+                            "ltr",
+                            "tetra"
                           ],
-                          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air)."
+                          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air). \"tetra\": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed."
                         },
                         {
                           "type": "null"
@@ -6442,6 +6445,37 @@
           ],
           "description": "A newer release on GitHub than the one running (checked once a day); null when up to date, not checked yet, or `monitor.checkUpdates` is off."
         },
+        "tetraCodec": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "folder": {
+                  "type": "string"
+                },
+                "found": {
+                  "type": "boolean"
+                },
+                "problem": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "folder",
+                "found",
+                "problem"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With a TETRA system set up: where the recorder looks for its speech codec's tables (ETSI's EN 300 395-2 archive) and whether they're there (looked for every 30 s); null without one."
+        },
         "probes": {
           "type": "array",
           "items": {
@@ -7830,6 +7864,23 @@
           "required": [
             "kind",
             "why"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "controlElsewhere"
+            },
+            "hz": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "hz"
           ],
           "additionalProperties": false
         },
@@ -9319,6 +9370,13 @@
           ],
           "description": "The control channel is another system's / site's: why (its grants are not followed)."
         },
+        "controlElsewhereHz": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "What's received is another carrier of the site (TETRA), and the one it says its control channel is on, Hz, can't be: no source covers it, or it doesn't decode. Null otherwise."
+        },
         "adjacent": {
           "type": "array",
           "items": {
@@ -10588,6 +10646,7 @@
             "control",
             "smartnet",
             "edacs",
+            "tetra",
             "p25",
             "dmrControl",
             "dmr",
@@ -10685,6 +10744,29 @@
             }
           ],
           "description": "NXDN: its rate and RAN, and (a control channel) its system and site codes."
+        },
+        "tetra": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "mainHz": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "mainHz"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "TETRA: what its cell says of itself: its main carrier, where the control channel is (null: not said yet)."
         },
         "targetHz": {
           "type": [
@@ -10864,9 +10946,10 @@
             "dmr",
             "nxdn",
             "edacs",
-            "ltr"
+            "ltr",
+            "tetra"
           ],
-          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air)."
+          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air). \"tetra\": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed."
         },
         "listenS": {
           "type": "number"
@@ -11316,9 +11399,10 @@
             "dmr",
             "nxdn",
             "edacs",
-            "ltr"
+            "ltr",
+            "tetra"
           ],
-          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air)."
+          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air). \"tetra\": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed."
         },
         "nxdnType": {
           "type": "string",
@@ -13509,7 +13593,7 @@
             "ambe",
             "acelp"
           ],
-          "description": "\"imbe\": P25 Phase 1, ProVoice (88 bits); \"ambe\": AMBE+2 half rate, P25 Phase 2, DMR, NXDN (49 bits); \"acelp\": TETRA (137 bits)."
+          "description": "\"imbe\": P25 Phase 1, ProVoice (88 bits); \"ambe\": AMBE+2 half rate, P25 Phase 2, DMR, NXDN (49 bits); \"acelp\": TETRA (137 bits, 30 ms; the others 20 ms)."
         },
         "bits": {
           "type": "string",

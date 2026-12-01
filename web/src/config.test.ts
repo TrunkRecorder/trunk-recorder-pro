@@ -43,6 +43,13 @@ test("a neighbouring site: by the fields its protocol states, and how a radio ro
   assert.deepEqual(nxdn, { sysId: 0x1a, site: 5 }, "no WACN or RFSS to lock on");
   assert.equal(siteAddress(nxdn), "SysID 1A · site 5");
   assert.equal(roaming({ sysId: 0x1a, site: 4 }, nxdn), "intra-system");
+  const tetra = adjacentIdentity({ wacn: 0, sysId: 42, rfss: 0, site: 402, freqHz: 0 }, "tetra");
+  assert.deepEqual(tetra, { network: 42, site: 402 }, "its colour code isn't announced");
+  assert.equal(siteAddress(tetra), "net 42 · site 402");
+  const cell = { network: 42, colorCode: 17, site: 401 };
+  assert.equal(roaming(cell, tetra), "intra-system");
+  assert.equal(roaming(cell, { ...tetra, network: 7 }), "inter-system");
+  assert.ok(sameSite({ ...cell, site: 402 }, tetra) && !sameSite(cell, tetra) && !sameSite({ ...cell, network: 7, site: 402 }, tetra));
 });
 
 test("sameOnTheAir: systems set up apart whose sites announce one system", () => {

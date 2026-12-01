@@ -121,6 +121,9 @@ pub enum What {
     NoControlChannel,
     /// The control channel heard is another system's or site's: why.
     OtherSystem { why: String },
+    /// A TETRA carrier of a site whose control channel, on this frequency (Hz), no source receives:
+    /// no calls on it can be followed.
+    ControlElsewhere { hz: f64 },
     /// Its control channel stopped decoding: hunting.
     ControlLost,
     /// Control messages lost, %.
@@ -329,6 +332,8 @@ pub struct SiteFacts {
     /// released, or its system switched off. Losing its control channel then is no problem.
     pub off: bool,
     pub mismatch: Option<String>,
+    /// A TETRA carrier: its site's control channel is on this frequency, Hz, which no source receives.
+    pub control_elsewhere_hz: Option<u64>,
     /// Decoding this second (none: not said yet).
     pub locked: Option<bool>,
     /// Messages a second: decoded, averaged over [`RATE_S`]; decoded and lost, over [`CONTROL_S`].
@@ -348,6 +353,8 @@ pub fn site(f: &SiteFacts) -> Option<Problem> {
         (Level::Error, What::NoControlChannel)
     } else if let Some(why) = &f.mismatch {
         (Level::Error, What::OtherSystem { why: why.clone() })
+    } else if let Some(hz) = f.control_elsewhere_hz {
+        (Level::Warning, What::ControlElsewhere { hz: hz as f64 })
     } else if f.locked == Some(false) {
         (Level::Error, What::ControlLost)
     } else {
@@ -641,6 +648,7 @@ mod tests {
         assert_eq!(k(SiteFacts { off: true, locked: Some(false), ..f.clone() }), None, "its radio released: not a red light");
         assert_eq!(k(SiteFacts { off: true, running: false, ..f.clone() }), None, "its system switched off: its control channel closed, as asked");
         assert_eq!(k(SiteFacts { mismatch: Some("NAC 293".into()), ..f.clone() }).as_deref(), Some("otherSystem:error"));
+        assert_eq!(k(SiteFacts { control_elsewhere_hz: Some(400_012_500), ..f.clone() }).as_deref(), Some("controlElsewhere:warning"));
         assert_eq!(k(SiteFacts { locked: Some(false), bad: 95.0, ..f.clone() }).as_deref(), Some("controlLost:error"), "lost, not also poor");
         assert_eq!(k(SiteFacts { rate: None, ..f.clone() }), None, "starting");
         assert_eq!(k(SiteFacts { good: 85.0, bad: 15.0, ..f.clone() }).as_deref(), Some("controlPoor:warning"));

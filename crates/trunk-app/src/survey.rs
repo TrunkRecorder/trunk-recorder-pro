@@ -321,6 +321,7 @@ impl SurveySession {
                     "modulation": c.modulation, "identity": id(&c.identity),
                     "dmr": c.dmr.map(|d| json!({ "variant": d.variant.map(|v| v.name()), "colorCode": d.color_code })),
                     "nxdn": c.nxdn.map(|n| json!({ "rate": n.rate.name(), "ran": n.ran, "system": n.location.map(|l| l.0), "site": n.location.map(|l| l.1) })),
+                    "tetra": c.tetra.map(|t| json!({ "mainHz": t.main_hz.map(f64::round) })),
                     "targetHz": c.target, "up": c.up.map(|u| (u * 100.0).round() / 100.0),
                 })
             })

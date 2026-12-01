@@ -490,6 +490,7 @@ mod tests {
             audio: false,
             ignore_hz: Vec::new(),
             keys: keys.map(Arc::new),
+            acelp: None,
             taps,
         });
         let mut out = Vec::new();

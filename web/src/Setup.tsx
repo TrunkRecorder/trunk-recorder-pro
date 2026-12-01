@@ -109,7 +109,7 @@ import { ManageData, RemoveSystem } from "./DataTools.tsx";
 import { confirmed } from "./asking.ts";
 import { FolderCheck } from "./FolderCheck.tsx";
 import { AccessSection } from "./Access.tsx";
-import { BiasT, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
+import { BiasT, CopyButton, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
 import { asTyped, cleanShortName, lcnTable, mhz, mhzList, msps } from "./fieldText.ts";
 import { SourceSuggestion, SourcesAdvice, useSourceAdvice } from "./sourceAdvice.tsx";
 import { openTodos, waiting, type Waiting } from "./todo.ts";
@@ -2849,6 +2849,40 @@ function checkSites(sys: System): void {
   if (why) setNotice(`${why} Find my system, below, is looking for ${sys.shortName}'s sites when you scan.`);
 }
 
+/** Where ETSI's EN 300 395-2 archive is published. */
+const ETSI_CODEC_URL = "https://www.etsi.org/deliver/etsi_en/300300_300399/30039502/";
+
+/** A TETRA system's speech codec: found, or what to do (calls are followed either way). */
+function TetraCodec() {
+  const codec = useSelect((x) => x.host?.platform.tetraCodec ?? null, (a, b) => a?.found === b?.found && a?.folder === b?.folder && a?.problem === b?.problem);
+  if (!codec) return null;
+  return (
+    <div className="field wide" id="need-tetra-codec">
+      <span className="field-label">Speech codec</span>
+      {codec.found ? (
+        <span className="tone-ok small">Found: ETSI's tables, in {codec.folder}</span>
+      ) : (
+        <>
+          <span className="warn-text small">Not set up: TETRA calls are followed, but not recorded.</span>
+          <span className="field-hint">
+            The codec needs two tables from ETSI's EN 300 395-2 archive, which don't come with the app.{" "}
+            On{" "}
+            <a href={ETSI_CODEC_URL} target="_blank" rel="noreferrer">
+              ETSI's page for it
+            </a>
+            , open <b>V1.3.3</b> and download <code>en_30039502v010303p0.zip</code> (the version tested). Put the .zip, as it
+            is, in this folder; it's found within 30 seconds, and calls are recorded from then on:
+          </span>
+          <span className="row">
+            <code>{codec.folder}</code> <CopyButton text={codec.folder} />
+          </span>
+          {codec.problem && <span className="field-hint muted">{codec.problem}</span>}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function SystemCard(props: { c: Config; i: number }) {
   const { c, i } = props;
   const sys = c.systems[i];
@@ -3001,6 +3035,7 @@ export function SystemCard(props: { c: Config; i: number }) {
             ))}
           </select>
         </Field>
+        {sys.type === "tetra" && <TetraCodec />}
         {sys.type === "smartnet" && (
           <Field label="Default voice" hint="Unknown talkgroups, until granted">
             <select value={sys.defaultMode ?? "digital"} onChange={(e) => edit((x) => void (e.target.value === "analog" ? (x.defaultMode = "analog") : delete x.defaultMode))}>

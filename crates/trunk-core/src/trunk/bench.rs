@@ -169,7 +169,7 @@ fn inputs(clean: Vec<Complex32>, cutoff: f64, weak_db: f64) -> [(&'static str, V
 
 fn voice_cost(kind: VoiceKind, bank: BankConfig, iq: &[Complex32]) -> (f64, usize) {
     let mut v = voice::build(&VoiceSpec::for_channel(kind, RATE, 0.0, 1.0, 1e-4, &Decoding { bank, ..Default::default() }));
-    v.listen([Some(1201), Some(1201)]);
+    v.listen([Some(1201), Some(1201), None, None]);
     let mut out = Vec::new();
     let mut audio = 0;
     let t = Instant::now();

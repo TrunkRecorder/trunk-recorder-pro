@@ -29,7 +29,7 @@ export const K = {
 export const scoped = (scopes: string[], name: string) => scopes.map((k) => `${k}/${name}`);
 
 /** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`). */
-export const CODECS = ["imbe", "ambe"];
+export const CODECS = ["imbe", "ambe", "acelp"];
 
 /** Voice series `name` (`frames`, `bad`, `errors`) of every codec under `scopes`. */
 export const voiceKeys = (scopes: string[], name: string) => CODECS.flatMap((c) => scoped(scopes, `voice/${c}/${name}`));
@@ -83,7 +83,7 @@ export interface DashSystem {
   /** Its id (the config's): what the recorder's problems name it by. */
   id?: number;
   name: string;
-  kind: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional";
+  kind: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional";
   /** The running system's status (trunked, once a control channel is open). */
   status: SystemStatus | null;
   /** Its sites being recorded (a conventional system: none). */
@@ -305,6 +305,8 @@ export function problemText(s: AppState, p: Problem): string {
       return "No control channel — is one in a source's band?";
     case "otherSystem":
       return `Another system's control channel: ${w.why}`;
+    case "controlElsewhere":
+      return `Its control channel, ${(w.hz / 1e6).toFixed(4)} MHz, isn't received: no calls on this carrier — is it in a source's band?`;
     case "controlLost":
       return "Control channel lost, hunting — check antenna, gain, frequency";
     case "controlPoor":

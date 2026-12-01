@@ -326,9 +326,9 @@ heading shows what's playing (`▶ TG 3747 · <radio>`).
 
 At the bottom of a system's page, collapsed. Click **Control channel log** to open it. It shows that
 system's last 150 control channel messages as they arrive, newest first (a site's name in brackets
-for a system with several sites): grants, updates, patches, the system's identity, neighbouring
-sites, talker aliases, protocol notes (such as a DMR site's colour code and kind), plugin notes and
-errors. Tick **Unit activity** to also see affiliations, registrations and the like.
+for a system with several sites): grants, updates, calls ending and why (TETRA), patches,
+the system's identity, neighbouring sites, talker aliases, protocol notes (such as a DMR site's
+colour code and kind), plugin notes and errors. Tick **Unit activity** to also see affiliations, registrations and the like.
 
 The log is only made while it's open, because turning every control message into a line costs
 the recorder some work. This is not the same as the app's log file: see

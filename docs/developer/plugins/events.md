@@ -107,7 +107,8 @@ Fields worth knowing:
   own.
 - **`end_reason`** says why it ended: `terminator` (its voice channel's, with conversations off),
   `squelch` (analog, with conversations off), `nextTransmission`, `timeout`, `tooLong`,
-  `reassigned` or `stopped`; absent when not said (a recorder before it). (Since SDK 0.16.1.)
+  `reassigned`, `released` (the control channel said it's over: TETRA; since SDK 0.21.0) or `stopped`; absent when
+  not said (a recorder before it, or a name newer than the plugin's SDK). (Since SDK 0.16.1.)
 
 Only recorded calls conclude. Calls the recorder didn't record (encrypted, no free recorder, an
 unknown talkgroup when those aren't recorded) have no files.

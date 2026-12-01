@@ -204,7 +204,7 @@ export function Log({ s, system }: { s: AppState; system: string }) {
   const [open, setOpen] = useState(false);
   useTopic(open ? `log:${system}` : null);
   const mine = s.log[system] ?? [];
-  const lines = show === "all" ? mine : mine.filter((l) => /grant|update|control|patch|status|sysid|adjacent|error|note|alias|plugin|duplicate/.test(l.kind));
+  const lines = show === "all" ? mine : mine.filter((l) => /grant|update|release|control|patch|status|sysid|adjacent|error|note|alias|plugin|duplicate/.test(l.kind));
   return (
     <details className="panel log" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className="panel-head">

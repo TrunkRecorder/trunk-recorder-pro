@@ -129,6 +129,8 @@ fates! {
         TooLong = ("tooLong", "Too long"),
         /// Its channel was given to another talkgroup.
         Reassigned = ("reassigned", "Reassigned"),
+        /// The control channel said it's over (TETRA's D-RELEASE): the whole call, conversation mode or not.
+        Released = ("released", "Released"),
         /// The recording stopped.
         Stopped = ("stopped", "Stopped"),
     }

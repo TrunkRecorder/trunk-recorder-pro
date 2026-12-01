@@ -9,6 +9,7 @@ export const SYSTEM_KINDS = {
   nxdn: { label: "NXDN", choice: "NXDN (trunked)", watched: true, shareable: true, listenS: 5, siteFields: [{ key: "sysId", label: "SysID", hex: true }, { key: "site", label: "Site", hex: false }, { key: "ran", label: "RAN", hex: false }], siteLock: [{ key: "sysId", label: "SysID", hex: true }, { key: "site", label: "Site", hex: false }] },
   edacs: { label: "EDACS", choice: "EDACS (analog / ProVoice)", watched: true, shareable: false, listenS: 5, siteFields: [{ key: "site", label: "Site", hex: false }], siteLock: [{ key: "site", label: "Site", hex: false }] },
   ltr: { label: "LTR", choice: "LTR / LTR-Net / Passport", watched: true, shareable: false, listenS: 5, siteFields: [{ key: "site", label: "Site", hex: false }], siteLock: [{ key: "site", label: "Site", hex: false }] },
+  tetra: { label: "TETRA", choice: "TETRA", watched: false, shareable: false, listenS: 5, siteFields: [{ key: "site", label: "Site", hex: false }], siteLock: [{ key: "site", label: "Site", hex: false }] },
 } as const;
 
 export type SystemKind = keyof typeof SYSTEM_KINDS;

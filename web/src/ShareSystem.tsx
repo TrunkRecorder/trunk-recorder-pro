@@ -6,7 +6,7 @@
 
 import { useState } from "react";
 import type { Config, System } from "./protocol.ts";
-import { hasCallSign, trpBase } from "./config.ts";
+import { hasCallSign, trpBase, kindLabel } from "./config.ts";
 import { siteFrequencies, snapshot, updateConfig, useApp } from "./controller.ts";
 import { Fig, Info } from "./charts.tsx";
 import { ago } from "./fmt.ts";

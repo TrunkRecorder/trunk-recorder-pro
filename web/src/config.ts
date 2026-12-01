@@ -603,19 +603,22 @@ export function sameSystem(a: SiteIdentity, b: SiteIdentity): boolean {
   return a.wacn != null && a.sysId != null && a.wacn === b.wacn && a.sysId === b.sysId;
 }
 
-/** One site: the same System ID and site, and no WACN or RFSS that both state and disagree on. */
+/** One site: the same System ID (TETRA: network) and site, and no WACN or RFSS that both state and disagree on. */
 export function sameSite(a: SiteIdentity, b: SiteIdentity): boolean {
   const agree = (x: number | null | undefined, y: number | null | undefined) => x == null || y == null || x === y;
-  return a.sysId != null && a.site != null && a.sysId === b.sysId && a.site === b.site && agree(a.wacn, b.wacn) && agree(a.rfss, b.rfss);
+  const of = (x: SiteIdentity) => (x.sysId != null ? `system ${x.sysId}` : x.network != null ? `network ${x.network}` : null);
+  return of(a) !== null && a.site != null && of(a) === of(b) && a.site === b.site && agree(a.wacn, b.wacn) && agree(a.rfss, b.rfss);
 }
 
-/** A neighbouring site's identity, in the fields a site of `type` states: P25 all four, NXDN its System ID and site. */
+/** A neighbouring site's identity, in the fields a site of `type` states: P25 all four, NXDN its System ID and site, TETRA its network and location area. */
 export function adjacentIdentity(a: AdjacentSite, type: System["type"] = "p25"): SiteIdentity {
+  if (type === "tetra") return { network: a.sysId, site: a.site };
   return type === "p25" ? { wacn: a.wacn, sysId: a.sysId, rfss: a.rfss, site: a.site } : { sysId: a.sysId, site: a.site };
 }
 
-/** A site by its address: P25's WACN:System:RFSS-site (WACN and System ID in hex, as on the air); else its System ID and site. */
+/** A site by its address: P25's WACN:System:RFSS-site (WACN and System ID in hex, as on the air); TETRA's network and location area; else its System ID and site. */
 export function siteAddress(id: SiteIdentity): string {
+  if (id.sysId == null && id.network != null) return `net ${id.network} · site ${id.site ?? "?"}`;
   const h = (v: number | null | undefined, n: number) => (v ?? 0).toString(16).toUpperCase().padStart(n, "0");
   return id.wacn != null ? `${h(id.wacn, 5)}:${h(id.sysId, 3)}:${id.rfss ?? 0}-${id.site ?? "?"}` : `SysID ${h(id.sysId, 1)} · site ${id.site ?? "?"}`;
 }
@@ -627,7 +630,7 @@ export function siteAddress(id: SiteIdentity): string {
  */
 export function roaming(from: SiteIdentity, to: SiteIdentity): "intra-system" | "inter-system" | "inter-WACN" {
   if (from.wacn != null && to.wacn != null && from.wacn !== to.wacn) return "inter-WACN";
-  return from.sysId !== to.sysId ? "inter-system" : "intra-system";
+  return from.sysId !== to.sysId || (to.network != null && from.network !== to.network) ? "inter-system" : "intra-system";
 }
 
 /**

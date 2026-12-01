@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use trunk_recorder_plugin::{AirFrame, FrameErrors, Tap, TapChunk, TapData, TapInfo, TapNote, TapSet, VoiceMode, TAPS};
 
 use super::record::TRANSMISSION_GAP_S;
-use super::voice::TrackerOut;
+use super::voice::{TrackerOut, SLOTS};
 
 /// A stream goes on this long at most, s: a carrier that never drops (a paging transmitter, a
 /// stuck microphone) is cut into streams of this, so none is held or saved without end.
@@ -89,7 +89,7 @@ pub struct Streams {
     open: Vec<Stream>,
     /// Each slot's transmission is encrypted on the air, as far as the decoder has said: what
     /// is vocoded of it was decrypted ([`TapChunk::decrypted`]).
-    secret: [bool; 2],
+    secret: [bool; SLOTS],
     /// Chunks cut and not yet handed out.
     ready: Vec<TapChunk>,
 }
@@ -98,7 +98,7 @@ impl Streams {
     /// For a channel of system `system` (its number in the run) at `freq_hz`, decoded at `rate`
     /// samples a second, with `set` turned on.
     pub fn new(set: TapSet, system: u16, freq_hz: f64, rate: f64) -> Streams {
-        Streams { set, system, freq_hz, gap: (TRANSMISSION_GAP_S * rate) as u64, max: (MAX_STREAM_S * rate) as u64, open: Vec::new(), secret: [false; 2], ready: Vec::new() }
+        Streams { set, system, freq_hz, gap: (TRANSMISSION_GAP_S * rate) as u64, max: (MAX_STREAM_S * rate) as u64, open: Vec::new(), secret: [false; SLOTS], ready: Vec::new() }
     }
 
     /// The taps its decoder is asked for.
@@ -113,7 +113,8 @@ impl Streams {
         if self.set.is_empty() {
             return Some(o);
         }
-        let slot = slot as u8 & 1;
+        // (A TDMA channel's two slots, TETRA's four.)
+        let slot = (slot % SLOTS) as u8;
         match o {
             TrackerOut::Tap(p) => {
                 self.piece(slot, p);
@@ -197,7 +198,7 @@ impl Streams {
             talkgroup: None,
             unit: None,
             voice_mode: None,
-            decrypted: s.tap == Tap::VoiceFrames && self.secret[s.slot as usize & 1],
+            decrypted: s.tap == Tap::VoiceFrames && self.secret[s.slot as usize % SLOTS],
             time: 0.0,
             data,
             notes: std::mem::take(&mut s.notes),
@@ -216,7 +217,7 @@ impl Streams {
                 self.cut(i, true);
                 let s = self.open.remove(i);
                 if s.tap == Tap::VoiceFrames {
-                    self.secret[s.slot as usize & 1] = false;
+                    self.secret[s.slot as usize % SLOTS] = false;
                 }
             } else {
                 i += 1;

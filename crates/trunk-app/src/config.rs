@@ -1333,6 +1333,8 @@ choice! {
         Edacs = "edacs",
         /// LTR Standard, LTR-Net or Passport (analog voice; every repeater listed).
         Ltr = "ltr",
+        /// TETRA trunked mode (recorded with its speech codec's tables set up, else followed).
+        Tetra = "tetra",
     }
 }
 
@@ -1346,6 +1348,7 @@ impl From<SystemKind> for trunk_recorder_plugin::SystemKind {
             SystemKind::Nxdn => Self::Nxdn,
             SystemKind::Edacs => Self::Edacs,
             SystemKind::Ltr => Self::Ltr,
+            SystemKind::Tetra => Self::Tetra,
         }
     }
 }
@@ -1383,6 +1386,8 @@ impl SystemKind {
             SystemKind::Nxdn => KindInfo { label: "NXDN", choice: "NXDN (trunked)", watched: true, site_fields: fields, shareable: true, listen_s: 5.0 },
             SystemKind::Edacs => KindInfo { label: "EDACS", choice: "EDACS (analog / ProVoice)", watched: true, site_fields: fields, shareable: false, listen_s: 5.0 },
             SystemKind::Ltr => KindInfo { label: "LTR", choice: "LTR / LTR-Net / Passport", watched: true, site_fields: fields, shareable: false, listen_s: 5.0 },
+            // (Its site is the cell's location area. Not shared with the directory yet.)
+            SystemKind::Tetra => KindInfo { label: "TETRA", choice: "TETRA", watched: false, site_fields: fields, shareable: false, listen_s: 5.0 },
         }
     }
 }
@@ -1533,6 +1538,10 @@ impl System {
         self.kind == SystemKind::Ltr
     }
 
+    pub fn is_tetra(&self) -> bool {
+        self.kind == SystemKind::Tetra
+    }
+
     /// Recording it: enabled, with a site that is.
     pub fn active(&self) -> bool {
         self.enabled && self.sites.iter().any(Site::active)
@@ -1648,6 +1657,7 @@ impl Site {
             SystemKind::Nxdn => Protocol::Nxdn(self.nxdn(sys)),
             SystemKind::Edacs => Protocol::Edacs(self.edacs()),
             SystemKind::Ltr => Protocol::Ltr(self.ltr()),
+            SystemKind::Tetra => Protocol::Tetra,
             // (A band plan that doesn't work is [`Config::problem`]'s to say; the engine still gets a SmartNet site, on the standard 800 plan.)
             SystemKind::Smartnet => Protocol::SmartNet(self.smartnet(sys).unwrap_or_else(|_| trunk_core::trunk::SmartnetConfig {
                 bandplan: trunk_core::smartnet::Bandplan::B800 { rebanded: false, splinter: false },
@@ -4173,6 +4183,8 @@ impl Config {
             tapes: self.diagnostics.needs_tapes(),
             drop_duplicates: self.recording.drop_duplicate_calls,
             vocoder: self.recording.vocoder.engine(),
+            // (Found while it runs: [`crate::Session::share_codecs`].)
+            codecs: Default::default(),
         }
     }
 }
@@ -4414,13 +4426,12 @@ mod tests {
     }
 
     /// The interface's table of system kinds is this one's (`TRP_WRITE=1` writes it).
-    /// The config's trunked kinds are the SDK's, by name, and the SDK's two more: conventional, and
-    /// TETRA (whose engine is still to come).
+    /// The config's trunked kinds are the SDK's, by name, and the SDK's one more: conventional.
     #[test]
     fn the_config_kinds_are_the_sdks() {
         use trunk_recorder_plugin::SystemKind as Sdk;
         assert_eq!(SystemKind::ALL.iter().map(|k| Sdk::from(*k).name()).collect::<Vec<_>>(), SystemKind::ALL.iter().map(|k| k.name()).collect::<Vec<_>>());
-        assert_eq!(Sdk::ALL.len(), SystemKind::ALL.len() + 2);
+        assert_eq!(Sdk::ALL.len(), SystemKind::ALL.len() + 1);
     }
 
     #[test]

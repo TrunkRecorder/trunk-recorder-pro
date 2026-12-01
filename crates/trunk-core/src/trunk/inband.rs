@@ -12,7 +12,7 @@ use crate::dsp::inband::pattern::{patterns, Pattern};
 use crate::dsp::inband::subaudible::{ToneDetector, ToneHeard};
 use crate::dsp::inband::units::{Signalling, UnitId};
 use crate::dsp::inband::{audio::AudioTones, Chunk, Detector, Found, Origin, Tap, ToneKind, ToneSeg};
-use crate::mbe::{Kind, FRAME_SAMPLES};
+use crate::mbe::Kind;
 
 /// Clean frames that aren't the tone it carries on through: a vocoder's tone
 /// detector misses a frame of a long tone now and then (seen on paging), and
@@ -112,21 +112,22 @@ impl InBand {
         self.code
     }
 
-    /// The call's `k`th frame (its audio starts at sample `k`·160).
+    /// The call's `k`th frame (its audio starts at sample `k`·its codec's samples a frame).
     pub fn frame(&mut self, f: &VoiceFrame, k: usize) {
-        let start = k * FRAME_SAMPLES;
+        let n = f.codec.samples();
+        let start = k * n;
         match (f.tone, self.open) {
             // The tone goes on (a damaged frame the vocoder repeated it through too).
             (Some((id, level)), Some((open, _))) if id == open => {
                 let s = self.segs.last_mut().unwrap();
-                s.len = start + FRAME_SAMPLES - s.start;
+                s.len = start + n - s.start;
                 s.level = s.level.max(Some(level));
                 self.open = Some((id, 0));
             }
             // Another tone, played from its own frame (ID 255, silence: none).
             (Some((id, level)), _) if f.kind == Kind::Tone => {
                 self.open = ToneKind::from_tone_id(id).map(|kind| {
-                    self.segs.push(ToneSeg { kind, start, len: FRAME_SAMPLES, level: Some(level), origin: Origin::Frame });
+                    self.segs.push(ToneSeg { kind, start, len: n, level: Some(level), origin: Origin::Frame });
                     (id, 0)
                 });
             }
@@ -233,6 +234,7 @@ impl InBand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mbe::FRAME_SAMPLES;
     use crate::dsp::inband::pattern::PatternKind;
     use crate::mbe::{lcg, Decoder, Profile};
     use crate::trunk::frames::Codec;
@@ -374,6 +376,7 @@ mod tests {
 #[cfg(test)]
 mod cost {
     use super::*;
+    use crate::mbe::FRAME_SAMPLES;
     use std::time::Instant;
 
     fn audio(secs: usize) -> Vec<f32> {
