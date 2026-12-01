@@ -464,6 +464,9 @@ pub struct Decoding {
     pub keys: Option<Arc<Keyring>>,
     /// Its signal taps.
     pub taps: TapSet,
+    /// How much its tones may vary, dB, and still be one, for the recorder's tone detector (0: the detector's
+    /// default, [`crate::dsp::inband`]); [`super::engine::SystemConfig::tone_steady_db`].
+    pub tone_steady_db: f32,
 }
 
 impl VoiceSpec {
