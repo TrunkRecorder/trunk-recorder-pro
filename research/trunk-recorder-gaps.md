@@ -362,7 +362,7 @@ detector, so the evidence resets with the call.
   snapped to the nearest standard tone within 1 Hz. That separates 150.0
   from 151.4 Hz and rejects DCS's 134.4 Hz turn-off tone.
 - **DCS:** 134.4 baud, 8 staggered bit clocks. A code counts when a clock's
-  last 23 bits are within one bit of its Golay word (generator 0xC75) and it
+  last 23 bits are within two bits of its Golay word (generator 0xC75) and it
   is read again 23 bits later in the same position. Codes that are rotations
   of each other (D023N = D047I) are one signal; a class is named by its
   first normal-polarity member. All 112 code words match the PR's encoder

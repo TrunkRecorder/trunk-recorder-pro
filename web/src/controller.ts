@@ -16,12 +16,15 @@ import type {
   Session,
   MonitorEvent,
   PlatformInfo,
+  Problem,
+  Reach,
   RadioResult,
   ToRecorder,
   HeardCode,
   AudioChunk,
   CallEntry,
   CallView,
+  DroppedCall,
   CaptureRule,
   CaptureWhat,
   Config,
@@ -85,6 +88,8 @@ import {
   receiverOf,
   trpBase,
 } from "./config.ts";
+import { bare, keepCards } from "./cards.ts";
+import { forgetAll, forgetGone } from "./setAside.ts";
 import { WsTransport, type CallExt, type Transport } from "./transport.ts";
 import { mdcHeard, parseUnitsCsv, withUnitName, type MdcUnits, type UnitAliases } from "./units.ts";
 import { ignoreEdit, sameEdit, withEdit } from "./talkgroups.ts";
@@ -93,6 +98,7 @@ import { talkgroupsReplace, unitNamesReplace } from "./rules.ts";
 import type { WorkerTransport } from "./web/workerTransport.ts";
 import { lookedFreqs, lookForMessage, type LookingFor } from "./lookFor.ts";
 import { confirmed } from "./asking.ts";
+import { withProduct } from "./products.ts";
 
 export interface AppState {
   connected: boolean;
@@ -124,8 +130,11 @@ export interface AppState {
   load: number;
   calls: CallView[];
   spectra: Spectrum[];
-  log: LogLine[];
+  /** Each system's control channel log, by short name: the lines that came while its page showed it. */
+  log: Record<string, LogLine[]>;
   history: CallEntry[];
+  /** Calls lost lately, newest first (`history.dropped`, then each `callDropped`): recorded and not kept, or never recorded for want of a radio. */
+  dropped: DroppedCall[];
   /** Each system's radios' talker aliases, by short name. */
   units: Record<string, UnitAliases>;
   /** Each system's radios whose IDs came in MDC1200, by short name: shown in hex (unitIdOf). */
@@ -188,10 +197,12 @@ export interface AppState {
   /** Which page is showing, and what in it (`#/rf/0` → page "rf", path ["0"]). */
   view: View;
   path: string[];
-  /** The dashboard: each series' value now (the recorder's `stats`, every second while recording). */
-  stats: { t: number; values: Record<string, number> } | null;
-  /** The computer's and the plugins' series, and the computer's own figures (desktop app, every 2 s). */
-  host: { t: number; values: Record<string, number>; platform: PlatformInfo } | null;
+  /** The dashboard: each series' value now (the recorder's `stats`, every second while recording), and the problems the recorder judges its sources, sites and systems to have. */
+  stats: { t: number; values: Record<string, number>; problems: Problem[] } | null;
+  /** The computer's and the plugins' series, the computer's own figures, and the problems the recorder judges the computer and the plugins to have (desktop app, every 2 s). */
+  host: { t: number; values: Record<string, number>; platform: PlatformInfo; problems: Problem[] } | null;
+  /** Where the built-in interface can be reached (desktop app; control access only, every 2 s). */
+  reach: Reach | null;
   /** Notable events, oldest first (the last 200). */
   events: MonitorEvent[];
   /** The latest `rfDetail` per source and `decodeDetail` per system (only while watched). */
@@ -258,8 +269,9 @@ let state: AppState = {
   load: 0,
   calls: [],
   spectra: [],
-  log: [],
+  log: {},
   history: [],
+  dropped: [],
   units: {},
   mdcUnits: {},
   heard: {},
@@ -295,6 +307,7 @@ let state: AppState = {
   ...routeFromHash(),
   stats: null,
   host: null,
+  reach: null,
   events: [],
   rfDetail: {},
   decodeDetail: {},
@@ -422,6 +435,19 @@ transport.onMessage = (m: FromRecorder) => {
   for (const f of messageHooks) f(m);
 };
 
+/** Lines kept of each system's control channel log. */
+export const LOG_KEPT = 2000;
+
+/** `log` with `lines` added: each system's own, the newest LOG_KEPT, so one system's never push out another's.
+ *  (The recorder's own lines, no system's, aren't shown on any page.) */
+export function withLog(log: Record<string, LogLine[]>, lines: LogLine[], kept = LOG_KEPT): Record<string, LogLine[]> {
+  const add: Record<string, LogLine[]> = {};
+  for (const l of lines) if (l.system) (add[l.system] ??= []).push(l);
+  const out = { ...log };
+  for (const [sys, more] of Object.entries(add)) out[sys] = [...(log[sys] ?? []), ...more].slice(-kept);
+  return out;
+}
+
 function take(m: FromRecorder): void {
   switch (m.type) {
     // The greeting's end: everything before it said how things are now.
@@ -435,7 +461,7 @@ function take(m: FromRecorder): void {
       for (const u of unanswered) sendNameEdit(u);
       break;
     case "state":
-      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], log: [], status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
+      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], dropped: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
       // A new run counts from nothing: what it counts is all since the reset.
       if (m.phase === "starting") keepCountsReset((k) => !runCounted(k));
       if (m.phase === "idle") set({ nowPlaying: null, stats: null });
@@ -444,6 +470,8 @@ function take(m: FromRecorder): void {
       server = { config: m.config, version: m.version };
       // (Not over an edit of this browser's not saved yet: its answer says.)
       if (!pendingConfig && !saving) {
+        // Not this browser's edit coming back: its entries may not be the ones they were.
+        if (m.version !== basedOn) forgetAll();
         set({ config: keepCards(m.config, state.config) });
         basedOn = m.version;
       }
@@ -470,7 +498,10 @@ function take(m: FromRecorder): void {
       set({ mdcUnits: { ...state.mdcUnits, [m.system]: { ...state.mdcUnits[m.system], ...Object.fromEntries(m.units.map((u) => [u, true])) } } });
       break;
     case "history":
-      set({ history: m.entries, mdcUnits: mdcHeard(state.mdcUnits, m.entries) });
+      set({ history: m.entries, dropped: m.dropped, mdcUnits: mdcHeard(state.mdcUnits, m.entries) });
+      break;
+    case "callDropped":
+      set({ dropped: [m, ...state.dropped].slice(0, DROPPED_KEPT) });
       break;
     case "status":
       set({ status: m.status, sources: m.sources, load: m.load, calls: m.calls });
@@ -482,14 +513,17 @@ function take(m: FromRecorder): void {
       break;
     }
     case "log":
-      // (Each system's page shows its own: enough that a quiet one's aren't pushed out by a busy one.)
-      set({ log: [...state.log, ...m.lines].slice(-2000) });
+      // (Each system's page shows its own, from its own topic: log:<shortName>.)
+      set({ log: withLog(state.log, m.lines) });
       break;
     case "concluded":
       set({ history: [m.entry, ...state.history].slice(0, 500), mdcUnits: mdcHeard(state.mdcUnits, [m.entry]) });
       break;
     case "callFiles":
       set({ history: state.history.map((e) => (e.path === m.path ? { ...e, audio: m.audio, json: m.json } : e)) });
+      break;
+    case "product":
+      set({ history: withProduct(state.history, m) });
       break;
     case "heard":
       set({ heard: m.heard });
@@ -534,7 +568,7 @@ function take(m: FromRecorder): void {
       break;
     }
     case "error":
-      set({ error: m.message, ...(/^Couldn't (save|delete) /.test(m.message) ? { saveStatus: "failed" as const, saveError: m.message } : {}) });
+      set({ error: m.message, ...(m.save ? { saveStatus: "failed" as const, saveError: m.message } : {}) });
       break;
     case "notice":
       set({ notice: m.message });
@@ -545,13 +579,18 @@ function take(m: FromRecorder): void {
       break;
     }
     case "stats":
-      set({ stats: { t: m.t, values: m.values } });
+      set({ stats: { t: m.t, values: m.values, problems: m.problems } });
       feedSeries(m.t, m.values);
       break;
     case "host":
-      set({ host: { t: m.t, values: m.values, platform: m.platform } });
+      set({ host: { t: m.t, values: m.values, platform: m.platform, problems: m.problems } });
       feedSeries(m.t, m.values);
       break;
+    case "reach": {
+      const { type: _, ...reach } = m;
+      set({ reach });
+      break;
+    }
     case "rfDetail":
       set({ rfDetail: { ...state.rfDetail, [m.source]: m } });
       break;
@@ -1229,7 +1268,7 @@ function sendConfig(): void {
     return;
   }
   saving = true;
-  transport.send({ type: "setConfig", config: sendable(state.config), version: basedOn });
+  transport.send({ type: "setConfig", config: bare(state.config), version: basedOn });
 }
 
 /** The answer to an edit: saved (its version now), or not (the config is the recorder's again, and why). */
@@ -1242,6 +1281,7 @@ function configSaved(version: number, error: string | undefined): void {
     if (pendingConfig) clearTimeout(pendingConfig);
     pendingConfig = null;
     undoNameMoves();
+    forgetAll();
     if (server.config) set({ config: keepCards(server.config, state.config) });
     basedOn = server.version;
     set({ error });
@@ -1261,12 +1301,20 @@ export function updateConfig(fn: (c: Config) => void): void {
   if (!state.config) return;
   const c = structuredClone(state.config);
   fn(c);
+  forgetGone(c);
   set({ config: c, saveStatus: "saving", saveError: null });
   if (pendingConfig) clearTimeout(pendingConfig);
   pendingConfig = setTimeout(() => {
     pendingConfig = null;
     sendConfig();
   }, 300);
+}
+
+/** Put back what waits for the next Start as the recording started with it (so no restart is needed), keeping every other edit: the recorder does it (Config::undo_restart), after this browser's edit not sent yet. */
+export function undoRestartChanges(): void {
+  if (!state.restartNeeded) return;
+  flushConfig();
+  transport.send({ type: "undoRestart" });
 }
 
 function flushConfig(): void {
@@ -1318,64 +1366,6 @@ export function downloadText(name: string, text: string, type = "text/csv"): voi
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
-// ── card keys ────────────────────────────────────────────────────────────────
-
-/** Where a config entry keeps its card key: on it, in this browser only (never sent). */
-const CARD = "_card";
-
-/**
- * A config entry's card key (a source, system, site or conventional system,
- * one of `among`): Setup's card for it, open or not, stays its own as other
- * entries come and go and as it is renamed. Taken from `seed` (what it is
- * now: a system's short name, a source's position) the first time it's
- * asked for, so a reload finds the same cards open; kept on the entry,
- * which edits copy.
- */
-export function cardKey(x: object, seed: string, among: readonly object[]): string {
-  const o = x as Record<string, unknown>;
-  if (typeof o[CARD] !== "string") {
-    const taken = (k: string) => among.some((y) => y !== x && (y as Record<string, unknown>)[CARD] === k);
-    let key = seed;
-    for (let n = 2; taken(key); n++) key = `${seed}#${n}`;
-    o[CARD] = key;
-  }
-  return o[CARD] as string;
-}
-
-/**
- * `next` (the recorder's copy of the config, which has no card keys) with
- * the card keys of the entries it replaces in `prev`: a card stays open,
- * or closed, when an edit comes back from the recorder — a system renamed
- * as its short name is typed keeps its card. Entries are matched by short
- * name (sites by name), else by place.
- */
-export function keepCards(next: Config, prev: Config | null): Config {
-  if (!prev) return next;
-  const carry = <T extends object>(to: T[], from: T[], id?: (x: T) => string) => {
-    const used = new Set<string>();
-    const keyOf = (y: T | undefined) => (y as Record<string, unknown> | undefined)?.[CARD];
-    to.forEach((x, i) => {
-      const was = [id && from.find((y) => id(y) === id(x)), from[i]].map((y) => keyOf(y || undefined)).find((k): k is string => typeof k === "string" && !used.has(k));
-      if (was === undefined) return;
-      used.add(was);
-      (x as Record<string, unknown>)[CARD] = was;
-    });
-  };
-  carry(next.sources, prev.sources);
-  carry(next.systems, prev.systems, (s) => s.shortName);
-  next.systems.forEach((s, i) => {
-    const was = prev.systems.find((p) => p.shortName === s.shortName) ?? prev.systems[i];
-    if (was) carry(s.sites, was.sites, (x) => x.name ?? "");
-  });
-  carry(next.conventional, prev.conventional, (v) => v.shortName);
-  return next;
-}
-
-/** `c` as the recorder takes it: without card keys. */
-function sendable(c: Config): Config {
-  return JSON.parse(JSON.stringify(c, (k, v) => (k === CARD ? undefined : v)));
 }
 
 // ── pages ────────────────────────────────────────────────────────────────────
@@ -1637,6 +1627,9 @@ export function settingsOpened(): void {
   set({ pluginJustInstalled: null });
 }
 
+/** How many lost calls the page keeps (the recorder's greeting gives its last 200). */
+const DROPPED_KEPT = 200;
+
 export function dismissError(): void {
   set({ error: null, runError: null });
 }
@@ -1818,7 +1811,7 @@ export function profileSource(source: number, centerHz: number): void {
   transport.send({ type: "profileSource", source, centerHz });
 }
 
-/** Tune Setup's source `source` (configIndex) by what its systems decode, while recording, and keep the best (saved); progress in `tune`. */
+/** Tune the source numbered `source` (its id) by what its systems decode, while recording, and keep the best (saved); progress in `tune`. */
 export function tuneGain(source: number): void {
   flushConfig();
   transport.send({ type: "tuneGain", source, apply: true });
@@ -1850,6 +1843,15 @@ export interface LicenseLookup {
 /** A frequency to look up, and how wide its signal is. */
 export type LicenseSignal = { freqHz: number; widthHz?: number };
 
+/** Answer asker `id` with `none` when nothing came in 30 s (the recorder went away), and forget it. */
+function giveUpOn<T>(waiting: Map<number, (r: T) => void>, id: number, none: T): void {
+  setTimeout(() => {
+    const answer = waiting.get(id);
+    waiting.delete(id);
+    answer?.(none);
+  }, 30_000);
+}
+
 let licenseIds = 0;
 const licenseWaiting = new Map<number, (r: { results: LicenseResultRow[]; error: string | null }) => void>();
 
@@ -1859,7 +1861,7 @@ export function lookupLicenses(lat: number, lon: number, radiusM: number, signal
   return new Promise((resolve) => {
     licenseWaiting.set(id, resolve);
     // No answer (the recorder went away): say so rather than wait for ever.
-    setTimeout(() => licenseWaiting.get(id)?.({ results: [], error: "No answer from the license lookup." }), 30_000);
+    giveUpOn(licenseWaiting, id, { results: [], error: "No answer from the license lookup." });
     transport.send({ type: "licenseQuery", id, lat, lon, radiusM, signals });
   });
 }
@@ -1884,7 +1886,7 @@ export function lookupCallSigns(callSigns: string[]): Promise<{ results: CallSig
   const id = ++licenseIds;
   return new Promise((resolve) => {
     callSignWaiting.set(id, resolve);
-    setTimeout(() => callSignWaiting.get(id)?.({ results: [], error: "No answer from the license lookup." }), 30_000);
+    giveUpOn(callSignWaiting, id, { results: [], error: "No answer from the license lookup." });
     transport.send({ type: "callSignQuery", id, callSigns });
   });
 }
@@ -2244,6 +2246,17 @@ export async function quitApp(): Promise<void> {
 
 export function stop(): void {
   transport.send({ type: "stop" });
+}
+
+/** System `shortName` (trunked or conventional) switched on or off, as Setup's Record switch (the recorder saves it): while recording, it stops or starts at once and the others record on (a system off at Start waits for the next one). Its radios stay open. After this browser's edit not sent yet. */
+export function setSystemEnabled(shortName: string, enabled: boolean): void {
+  flushConfig();
+  transport.send({ type: "setSystemEnabled", system: shortName, enabled });
+}
+
+/** Release the run's radio `source` (its id) while recording (closed, to swap or look at it; the others record on), or resume it. Not saved. */
+export function releaseRadio(source: number, release: boolean): void {
+  transport.send({ type: release ? "releaseRadio" : "resumeRadio", source });
 }
 
 // ── live audio ───────────────────────────────────────────────────────────────

@@ -5,7 +5,7 @@ import { adjacentIdentity, formatMhz, reaches, roaming, sameSite, siteAddress, s
 import { Fig, Figs, Info, Light } from "../charts.tsx";
 import { addSite, mayEdit, setNotice, type AppState } from "../controller.ts";
 import { num } from "../fmt.ts";
-import type { AdjacentSite, Config, DmrSiteStatus, NxdnSiteStatus, Patch, SiteIdentity, TalkgroupName } from "../protocol.ts";
+import type { AdjacentSite, Config, CarrierCall, Patch, SiteIdentity, TalkgroupName, WatchedDetail } from "../protocol.ts";
 import type { CcMark } from "../Waterfall.tsx";
 import { K, recentAvg, runningSites, siteHealth, val, type DashSystem, type DetailedSite, type RunningSite } from "./data.ts";
 
@@ -157,174 +157,87 @@ export function Patches(props: { patches: Patch[] }) {
   );
 }
 
-/** "CC 14 · rest LSN 2 (463.3750) · keyed". */
-export function dmrText(d: DmrSiteStatus): string {
-  const parts = [d.colorCode != null ? `CC ${d.colorCode}` : "CC ?"];
-  if (d.rest) parts.push(`rest LSN ${d.rest.lsn}${d.rest.freqHz ? ` (${formatMhz(d.rest.freqHz)})` : ""}`);
-  if (d.keyed) parts.push("keyed");
-  return parts.join(" · ");
+/** "CC 14 · Rest LSN 2 (463.3750) · Keyed": what a watched site says of itself. */
+export function factsText(w: WatchedDetail): string {
+  return w.facts.map((f) => [f.label, f.value, f.freqHz ? `(${formatMhz(f.freqHz)})` : undefined].filter((x) => x !== undefined).join(" ")).join(" · ");
 }
 
-/** Each DMR site: its frequencies (which carries control, each slot's call now) and its channel table. */
-export function DmrSites(props: { sites: DetailedSite[] }) {
-  const sites = props.sites.filter((x) => x.dmr);
+/** Each watched site of a system (DMR, NXDN, LTR): its frequencies (what each is now, its number, each slot's
+ *  call), the rest of its channel table, and numbers named whose frequency isn't known. */
+export function WatchedSites(props: { title: string; sites: DetailedSite[] }) {
+  const sites = props.sites.filter((x) => x.watched);
+  const call = (c: CarrierCall | null | undefined) =>
+    c ? (
+      <span>
+        {tgText(c)}
+        {c.source ? <span className="muted"> · {c.source}</span> : null}
+      </span>
+    ) : (
+      <span className="muted">—</span>
+    );
   return (
     <section className="panel">
       <header className="panel-head">
-        <h2>DMR</h2>
+        <h2>{props.title}</h2>
       </header>
       {sites.map((x) => {
-        const d = x.dmr!;
-        const slot = (s: { talkgroup: TalkgroupName; source: number } | null | undefined) =>
-          s ? (
-            <span>
-              {tgText(s.talkgroup)}
-              {s.source ? <span className="muted"> · {s.source}</span> : null}
-            </span>
-          ) : (
-            <span className="muted">—</span>
-          );
+        const w = x.watched!;
+        const offTable = w.channels.filter((e) => !w.carriers.some((c) => c.freqHz === e.freqHz));
         return (
           <div key={x.label} className="stack">
             <div className="row small">
               {props.sites.length > 1 && <b>{x.label}</b>}
-              <span>{d.variant ?? "type unknown"}</span>
-              <span className="mono">{dmrText(d)}</span>
+              <span>{w.kind ?? "Not heard yet"}</span>
+              <span className="mono">{factsText(w)}</span>
             </div>
             <div className="table-wrap">
               <table className="calls">
                 <thead>
                   <tr>
                     <th>MHz</th>
-                    <th>Channel</th>
-                    <th>Slot 1</th>
-                    <th>Slot 2</th>
+                    <th>{w.number}</th>
+                    {w.slots > 1 ? Array.from({ length: w.slots }, (_, i) => <th key={i}>Slot {i + 1}</th>) : <th>Call</th>}
                   </tr>
                 </thead>
                 <tbody>
-                  {d.carriers.map((c) => {
-                    const lcn = d.channels.find((e) => e.freqHz === c.freqHz);
-                    return (
-                      <tr key={c.freqHz}>
-                        <td className="mono">
-                          {formatMhz(c.freqHz)}
-                          {c.control && <span className="chip ok small">{d.rest ? "rest" : "control"}</span>}
-                          {c.colorCode != null && d.colorCode != null && c.colorCode !== d.colorCode && <span className="chip warn small">CC {c.colorCode}</span>}
+                  {w.carriers.map((c) => (
+                    <tr key={c.freqHz}>
+                      <td className="mono">
+                        {formatMhz(c.freqHz)}
+                        {c.role && <span className="chip ok small">{c.role}</span>}
+                        {c.other && <span className="chip warn small">{c.other}</span>}
+                      </td>
+                      <td className="mono small">{c.number === null ? "—" : `${c.number}${c.learned ? " (learned)" : ""}`}</td>
+                      {Array.from({ length: w.slots }, (_, i) => (
+                        <td key={i} className="small">
+                          {call(c.calls[i])}
                         </td>
-                        <td className="mono small">{lcn ? `${lcn.lcn}${lcn.configured ? "" : " (learned)"}` : "—"}</td>
-                        <td className="small">{slot(c.slots[0])}</td>
-                        <td className="small">{slot(c.slots[1])}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            {d.channels.some((e) => !d.carriers.some((c) => c.freqHz === e.freqHz)) && (
-              <div className="row small">
-                <span className="muted">Also in the channel table:</span>
-                {d.channels
-                  .filter((e) => !d.carriers.some((c) => c.freqHz === e.freqHz))
-                  .map((e) => (
-                    <span key={e.lcn} className="chip mono">
-                      {e.lcn} → {formatMhz(e.freqHz)}
-                      {e.configured ? "" : " (learned)"}
-                    </span>
+                      ))}
+                    </tr>
                   ))}
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </section>
-  );
-}
-
-/** "NXDN48 · SysID 123 · site 1 · RAN 5 · DFA 451.0000 + n × 6.25 kHz". */
-export function nxdnText(d: NxdnSiteStatus): string {
-  const parts = [d.rate ? d.rate.toUpperCase() : "rate ?"];
-  if (d.location) parts.push(`SysID ${hex(d.location.system)} · site ${d.location.site}`);
-  parts.push(d.ran != null ? `RAN ${d.ran}` : "RAN ?");
-  if (d.dfa) parts.push(`DFA ${formatMhz(d.dfa.baseHz)} + n × ${d.dfa.stepHz / 1000} kHz`);
-  return parts.join(" · ");
-}
-
-/** Each NXDN site: its watched frequencies (control, repeater number, the call now), its channel table and the channels granted but not placed. */
-export function NxdnSites(props: { sites: DetailedSite[] }) {
-  const sites = props.sites.filter((x) => x.nxdn);
-  return (
-    <section className="panel">
-      <header className="panel-head">
-        <h2>NXDN</h2>
-      </header>
-      {sites.map((x) => {
-        const d = x.nxdn!;
-        const typeD = d.kind === "NXDN Type-D";
-        const offTable = d.channels.filter((e) => !d.carriers.some((c) => c.freqHz === e.freqHz));
-        return (
-          <div key={x.label} className="stack">
-            <div className="row small">
-              {props.sites.length > 1 && <b>{x.label}</b>}
-              <span>{d.kind}</span>
-              <span className="mono">{nxdnText(d)}</span>
-            </div>
-            <div className="table-wrap">
-              <table className="calls">
-                <thead>
-                  <tr>
-                    <th>MHz</th>
-                    <th>{typeD ? "Repeater" : "Channel"}</th>
-                    <th>Call</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {d.carriers.map((c) => {
-                    const ch = d.channels.find((e) => e.freqHz === c.freqHz);
-                    const num = typeD && c.repeater != null ? String(c.repeater) : ch ? `${ch.channel}${ch.configured ? "" : " (learned)"}` : "—";
-                    return (
-                      <tr key={c.freqHz}>
-                        <td className="mono">
-                          {formatMhz(c.freqHz)}
-                          {c.control && <span className="chip ok small">control</span>}
-                          {c.ran != null && d.ran != null && c.ran !== d.ran && <span className="chip warn small">RAN {c.ran}</span>}
-                        </td>
-                        <td className="mono small">{num}</td>
-                        <td className="small">
-                          {c.call ? (
-                            <span>
-                              {tgText(c.call.talkgroup)}
-                              {c.call.source ? <span className="muted"> · {c.call.source}</span> : null}
-                            </span>
-                          ) : (
-                            <span className="muted">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
                 </tbody>
               </table>
             </div>
             {offTable.length > 0 && (
               <div className="row small">
-                <span className="muted">Also in the channel table:</span>
+                <span className="muted">Also in the table:</span>
                 {offTable.map((e) => (
-                  <span key={e.channel} className="chip mono">
-                    {e.channel} → {formatMhz(e.freqHz)}
+                  <span key={e.number} className="chip mono">
+                    {e.number} → {formatMhz(e.freqHz)}
                     {e.configured ? "" : " (learned)"}
                   </span>
                 ))}
               </div>
             )}
-            {d.unknownChannels.length > 0 && (
+            {w.unknown.length > 0 && (
               <p className="why why-warn small">
-                Not in the channel table:{" "}
-                {d.unknownChannels.map((c) => (
+                Not known:{" "}
+                {w.unknown.map((c) => (
                   <b key={c} className="mono">
                     {c}{" "}
                   </b>
                 ))}
-                <Info label="Unknown channels">Granted, but not in the channel table. Each is learned when its call shows up on a listed voice frequency; or add it to the channel table in Setup.</Info>
+                <Info label="Unknown numbers">A call was named on these, and no frequency is known to be them yet. Each is learned from the air; or add it to the site's table in Setup.</Info>
               </p>
             )}
           </div>

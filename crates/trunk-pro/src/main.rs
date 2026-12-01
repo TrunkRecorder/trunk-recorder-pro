@@ -51,8 +51,8 @@
 //!     --squelch dB (open threshold above the noise floor, default 8)
 //!
 //! trunk-pro devices [--usrp [args]]
-//!     List RTL-SDRs, Airspys and SoapySDR devices, whether the USRP (UHD),
-//!     Airspy and SoapySDR drivers are installed, and SoapySDR's modules;
+//!     List RTL-SDRs, Airspys and SoapySDR devices, whether the USRP (UHD)
+//!     and SoapySDR drivers are installed, and SoapySDR's modules;
 //!     --usrp also searches for USRPs.
 //! trunk-pro capture <out.cu8> --freq Hz --rate Hz [--gain dB] [--ppm 0] [--serial S] [--seconds 10]
 //!     Record raw u8 IQ, like rtl_sdr.
@@ -86,7 +86,7 @@
 //!     Vocode saved frames (the voice.frames signal tap) again.
 //! trunk-pro tool sdr <frames.sdr> [--frames]
 //!     A saved .sdr file's metadata as MimoSDR reads it, or its frames as JSON lines.
-//! trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns]
+//! trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns] [--steady-db N]
 //!     The in-band tones (DTMF, KNOX, …) in saved calls, or (--patterns) the pages and alerts they make up.
 //!
 //! trunk-pro plugin search | install | update | uninstall | list | describe | run …
@@ -126,6 +126,7 @@ mod perftool;
 mod platform;
 mod snrtool;
 mod plugins;
+mod products;
 mod profile;
 mod radio;
 mod reach;
@@ -312,10 +313,10 @@ usage:
       Vocode a call's saved frames (recording setting \"Save vocoder frames\") again.
   trunk-pro tool sdr <frames.sdr> [--frames]
       A saved .sdr file's metadata as MimoSDR reads it, or (--frames) its frames as JSON lines.
-  trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns]
+  trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns] [--steady-db N]
       The in-band tones (DTMF, KNOX, call progress, single tones) in saved calls, found as a
       call's are, or (--patterns) the pages, alert tones and digit strings they make up, as the
-      call JSON's tone_patterns (JSON lines).
+      call JSON's tone_patterns (JSON lines). --steady-db: as a system's toneSteadyDb.
   trunk-pro plugin search | install | update | uninstall | list | describe | run …
       Plugins: find them in the registry, install, update and uninstall them,
       list them, show one's manifest, or run one against calls already on
@@ -415,11 +416,13 @@ fn devices(a: &Args) {
 /// [`Session`] over file sources, with the config one of our captures was
 /// made with, or one made from the flags — the calls written to `--out`.
 fn replay(a: &Args) {
+    eprintln!("DSP code: {}", trunk_core::dsp::simd::describe());
     // Sources: --source file,center,rate (repeatable) or one positional capture.
     let mut files = Vec::new();
     let mut sources = Vec::new();
     let format_of = |path: &str, given: Option<&str>| sample_format(path, given.or(a.get("format")));
     let file_source = |path: &str, format, center_hz, rate_hz, auto_tune, guard_hz| config::Source {
+        id: Default::default(),
         kind: config::SourceKind::File { path: path.into(), realtime: false, format: Some(format) },
         center_hz,
         rate_hz,
@@ -462,17 +465,9 @@ fn replay(a: &Args) {
             if c.sources.len() != sources.len() {
                 die(&format!("the capture was made with {} radios, and {} are given", c.sources.len(), sources.len()));
             }
-            // (Received on its radios, by label: the files' now.)
-            let relabel: Vec<(String, String)> = c.sources.iter().zip(&sources).map(|(old, new)| (old.label(), new.label())).collect();
-            for r in c.systems.iter_mut().map(|s| &mut s.receive_on).chain(c.conventional.iter_mut().flat_map(|v| v.channels.iter_mut().map(|ch| &mut ch.receive_on))) {
-                for l in r.iter_mut() {
-                    if let Some((_, new)) = relabel.iter().find(|(old, _)| old == l) {
-                        *l = new.clone();
-                    }
-                }
-            }
+            // (Received on its radios, by id: the files' now.)
             for (s, f) in c.sources.iter_mut().zip(&sources) {
-                *s = config::Source { name: s.name.clone(), ..f.clone() };
+                *s = config::Source { id: s.id, name: s.name.clone(), ..f.clone() };
             }
             (c, capture.as_ref().map(|c| c.names.clone()).unwrap_or_default())
         }
@@ -672,7 +667,7 @@ fn replay(a: &Args) {
         }
     }
     session.finish(&mut out);
-    written += write_calls(&mut out, &session, &out_dir, multi, quiet, &tap_files);
+    written += write_calls(&mut out, &mut session, &out_dir, multi, quiet, &tap_files);
     let (st, plans) = session.status_and_bandplans();
     if let Some(dir) = a.get("tapes") {
         write_tapes(&session, &st, &plans, std::path::Path::new(dir), capture.as_ref()).unwrap_or_else(|e| die(&e));
@@ -902,7 +897,7 @@ fn print_event(ev: &Event, engine: &Engine, quiet: bool, messages: bool) {
             },
             if let Voice::P25Tdma { slot } = c.voice { format!(" slot {slot}") } else { String::new() },
             if c.patched_talkgroups.is_empty() { String::new() } else { format!(" patched {:?}", c.patched_talkgroups) },
-            if c.recording { "recording".into() } else { format!("monitoring ({})", c.reason.map_or("", |r| r.as_str())) }
+            if c.recording { "recording".into() } else { format!("monitoring ({})", c.reason.map_or("", |r| r.key())) }
         ),
         Event::UnitAlias { system, unit, alias, talkgroup } if !quiet => println!("{}ALIAS unit {unit} = \"{alias}\" (TG {talkgroup})", system_tag(engine, *system)),
         Event::CopyEnd(c) if !quiet => {
@@ -918,7 +913,7 @@ fn print_event(ev: &Event, engine: &Engine, quiet: bool, messages: bool) {
 
 /// The calls among `out` (the rest let go), written to `out_dir` as the
 /// recorder names them (several systems: each in `<out>/<shortName>/`). How many.
-fn write_calls(out: &mut Vec<Output>, session: &Session, out_dir: &str, multi: bool, quiet: bool, taps: &taps::TapFiles) -> usize {
+fn write_calls(out: &mut Vec<Output>, session: &mut Session, out_dir: &str, multi: bool, quiet: bool, taps: &taps::TapFiles) -> usize {
     let mut written = 0;
     let dir_of = |short_name: &str| {
         let dir = if multi { Path::new(out_dir).join(short_name) } else { Path::new(out_dir).to_path_buf() };
@@ -940,8 +935,10 @@ fn write_calls(out: &mut Vec<Output>, session: &Session, out_dir: &str, multi: b
             }
             continue;
         }
-        let Output::File { rel, system, wav, record, .. } = o else { continue };
-        let dir = dir_of(session.config().short_name_of(system).unwrap_or("conv"));
+        let Output::File { rel, call, wav, record } = o else { continue };
+        let dir = dir_of(session.config().short_name_of(call.system).unwrap_or("conv"));
+        // (Written: saved, as the recorder counts it.)
+        session.saved(&call, wav.len() as u64);
         // (Its name as the recorder gives it, without the date folders. Appended, not
         // with_extension: a TDMA base name ends in ".<slot>".)
         let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
@@ -976,7 +973,7 @@ fn capture(a: &Args) {
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
     let c2 = cfg.clone();
-    let th = std::thread::spawn(move || sdr::run_with(0, c2, tx, s2, None));
+    let th = std::thread::spawn(move || sdr::run_with(0, c2, None, tx, s2, None));
     let mut f = std::io::BufWriter::new(fs::File::create(out).unwrap_or_else(|e| die(&format!("{out}: {e}"))));
     let (mut got, mut dropped) = (0u64, 0u64);
     let t0 = Instant::now();
@@ -989,7 +986,7 @@ fn capture(a: &Args) {
                 dropped += d;
             }
             Ok(sdr::SourceMsg::Error { error, .. }) => eprintln!("{error}"),
-            Ok(sdr::SourceMsg::Samples { .. } | sdr::SourceMsg::Tuned { .. } | sdr::SourceMsg::Gain { .. }) => {}
+            Ok(sdr::SourceMsg::Samples { .. } | sdr::SourceMsg::Tuned { .. } | sdr::SourceMsg::Gain { .. } | sdr::SourceMsg::Opened { .. } | sdr::SourceMsg::Released { .. }) => {}
             Ok(sdr::SourceMsg::End { .. }) | Err(_) => break,
         }
     }
@@ -1020,15 +1017,18 @@ fn serve(a: &Args) {
     use std::sync::{Arc, Mutex};
     let config_path = paths::config_path(a.get("config"));
     paths::init(&config_path);
-    let cfg = config::Config::load(&config_path).unwrap_or_else(|e| fatal(&e));
+    let mut cfg = config::Config::load(&config_path).unwrap_or_else(|e| fatal(&e));
     let level = a.get("log-level").map(|l| trunk_app::log::Level::parse(l).unwrap_or_else(|| fatal(&format!("--log-level {l}: trace, debug, info, warning, error or fatal"))));
     let (hub, _) = tokio::sync::broadcast::channel(4096);
     logging::init(&cfg.log, config_path.parent().unwrap_or(Path::new(".")), level, hub.clone());
-    if let Some(why) = cfg.server.auth.problem() {
-        log::warn!("{}: signing in: {why} (trunk-pro access)", config_path.display());
-    }
     // (Asked for and not possible: not served over plain HTTP instead.)
     let tls = cfg.server.tls.as_ref().map(|t| tls::Tls::new(t, &config_path).unwrap_or_else(|e| fatal(&format!("{}: HTTPS (server.tls): {e}", config_path.display()))));
+    // The call store, and the config as it comes in like any other ([`server::accept`]: new systems
+    // numbered above every one the store keeps anything for, and what's wrong with it said).
+    let db = db::Db::from_settings(&cfg.storage, &paths::data_dir());
+    for why in server::accept(&mut cfg, None, &config_path, db.first_free_system_id()) {
+        log::warn!("{}: {why}", config_path.display());
+    }
     // An older config, upgraded: saved so (the old one kept beside it), and told.
     if !cfg.notes.is_empty() {
         match trunk_app::migrate::save(&cfg, &config_path) {
@@ -1051,7 +1051,7 @@ fn serve(a: &Args) {
         None => cfg.server.port,
     };
     let bind = a.get("bind").unwrap_or(&cfg.server.bind);
-    let addr: std::net::SocketAddr = format!("{bind}:{port}").parse().unwrap_or_else(|e| fatal(&format!("bind address: {e}")));
+    let addr = bind_addr(bind, port).unwrap_or_else(|e| fatal(&format!("bind address: {e}")));
     // (localhost for the loopback address too: browsers allow passkeys there, on no IP address.)
     let host = cfg.server.url_host(&addr.ip().to_string());
     let url = format!("{}://{host}:{}", cfg.server.scheme(), addr.port());
@@ -1090,7 +1090,6 @@ fn serve(a: &Args) {
     let ui_url = dev.as_ref().map(|d| format!("{}://{host}:{}/", cfg.server.scheme(), d.port));
     // The dashboard's measurements: the radio registry (from earlier runs) and a week of history.
     let shared = trunk_app::stats::Shared::new();
-    let db = db::Db::from_settings(&cfg.storage, &paths::data_dir());
     // (The systems first: everything kept is kept by their ids.)
     db.set_systems(&cfg);
     kept::load_registry(&db, &shared);
@@ -1099,7 +1098,7 @@ fn serve(a: &Args) {
     {
         // (A change people made that couldn't be saved is told to them.)
         let hub = hub.clone();
-        db.on_failure(move |why| runtime::publish(&hub, trunk_app::protocol::ToClient::error(why)));
+        db.on_failure(move |why| runtime::publish(&hub, trunk_app::protocol::ToClient::save_error(why)));
     }
     // TEMPORARY (trunk_app::migrate::files_into_store): talkgroup files and
     // unit names an older version kept beside or in the config, into the
@@ -1133,14 +1132,17 @@ fn serve(a: &Args) {
         phase: Mutex::new(runtime::PhaseInfo::default()),
         run: Mutex::new(None),
         recent: Mutex::new(std::collections::VecDeque::new()),
+        dropped: Mutex::new(std::collections::VecDeque::new()),
         db,
         quit: tokio::sync::Notify::new(),
         interfaces_due: tokio::sync::Notify::new(),
         survey_last: Mutex::new(None),
         tune: Default::default(),
+        products: Default::default(),
         plugins: plugins::manage::Plugins::new(hub.clone(), shared.clone()),
         bind: addr.ip(),
         bind_flag: a.get("bind").is_some(),
+        reach_names: Default::default(),
         interfaces: interfaces::Interfaces::new(dev, addr.port()),
         shared,
         series,
@@ -1149,6 +1151,8 @@ fn serve(a: &Args) {
         topics: Mutex::new(Default::default()),
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
+        problems: Default::default(),
+        reach_last: Mutex::new(None),
         spool: Mutex::new(None),
         folders: Default::default(),
         taps: Default::default(),
@@ -1189,13 +1193,14 @@ fn serve(a: &Args) {
         let l = &c.log;
         log::info!("Trunk Recorder Pro {} — open {url}", env!("CARGO_PKG_VERSION"));
         log::info!("Using Config file: {}", config_path.display());
+        log::info!("DSP code: {}", trunk_core::dsp::simd::describe());
         log::info!("Capture Directory: {}", c.recording.capture_dir);
         // (Checked here, so why it can't take calls is said next to where it is; the monitor checks it again as it runs.)
         ctx.folders.recordings.set_path(Path::new(&c.recording.capture_dir));
         let _ = ctx.folders.recordings.check();
         log::info!("Call store: {}", ctx.db.describe().unwrap_or_else(|| "off (the call files and recent calls only)".into()));
         let dir = if l.dir.is_empty() { config_path.parent().unwrap_or(Path::new(".")).join("logs") } else { config_path.parent().unwrap_or(Path::new(".")).join(&l.dir) };
-        log::info!("Log Level: {} · Log to File: {}{} · System log: {}", level.unwrap_or(l.level).as_str(), l.file, if l.file { format!(" ({})", dir.display()) } else { String::new() }, l.syslog);
+        log::info!("Log Level: {} · Log to File: {}{} · System log: {}", level.unwrap_or(l.level).name(), l.file, if l.file { format!(" ({})", dir.display()) } else { String::new() }, l.syslog);
     }
     monitor::start(ctx.clone());
     let auto = a.flag("start") || ctx.config.lock().unwrap().server.auto_start;
@@ -1219,6 +1224,11 @@ fn serve(a: &Args) {
         log::warn!("Call store: {e}");
     }
     log::info!("Cleaning up & Exiting...");
+}
+
+/// The address to listen on: `bind` (`--bind`, else `server.bind`; [`Server::bind_ip`]) at `port`.
+fn bind_addr(bind: &str, port: u16) -> Result<std::net::SocketAddr, String> {
+    trunk_app::config::Server::bind_ip(bind).map(|ip| std::net::SocketAddr::new(ip, port)).ok_or_else(|| format!("{bind:?} isn't an IP address (127.0.0.1, 0.0.0.0, ::)"))
 }
 
 /// Is trunk-pro what answers on this port?
@@ -1252,4 +1262,21 @@ fn lcn_table(a: &Args) -> std::collections::BTreeMap<u32, u64> {
         .split(',')
         .filter_map(|e| e.split_once('=').and_then(|(l, h)| Some((l.trim().parse().ok()?, h.trim().parse::<f64>().ok()? as u64))))
         .collect()
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::bind_addr;
+
+    /// An IPv6 address with or without its brackets; IPv4 as before. Nothing else (a host name, a
+    /// port written in, a link-local zone the interfaces' ports couldn't keep).
+    #[test]
+    fn an_ipv6_address_with_or_without_brackets() {
+        for (bind, want) in [("127.0.0.1", "127.0.0.1:8080"), ("0.0.0.0", "0.0.0.0:8080"), ("::", "[::]:8080"), ("[::]", "[::]:8080"), (" :: ", "[::]:8080"), ("::1", "[::1]:8080"), ("[::1]", "[::1]:8080"), ("fd00::5", "[fd00::5]:8080")] {
+            assert_eq!(bind_addr(bind, 8080).map(|a| a.to_string()), Ok(want.to_string()), "{bind}");
+        }
+        for bind in ["", "localhost", "0.0.0.0:80", "[127.0.0.1]", "[::1", "::1]", "[::]:80", "fe80::1%2", "[fe80::1%2]"] {
+            assert!(bind_addr(bind, 8080).is_err(), "{bind}");
+        }
+    }
 }

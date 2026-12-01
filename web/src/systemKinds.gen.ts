@@ -3,11 +3,12 @@
 
 /** What each kind of system is, beside its name. */
 export const SYSTEM_KINDS = {
-  p25: { label: "P25", watched: false, siteLock: ["nac", "wacn", "sysId", "rfss", "site"] },
-  smartnet: { label: "SmartNet", watched: false, siteLock: ["sysId", "site"] },
-  dmr: { label: "DMR", watched: true, siteLock: [] },
-  nxdn: { label: "NXDN", watched: true, siteLock: ["sysId", "site"] },
-  edacs: { label: "EDACS", watched: true, siteLock: ["site"] },
+  p25: { label: "P25", choice: "P25", watched: false, shareable: true, listenS: 5, siteFields: [{ key: "nac", label: "NAC", hex: true }, { key: "wacn", label: "WACN", hex: true }, { key: "sysId", label: "SysID", hex: true }, { key: "rfss", label: "RFSS", hex: false }, { key: "site", label: "Site", hex: false }], siteLock: [{ key: "nac", label: "NAC", hex: true }, { key: "wacn", label: "WACN", hex: true }, { key: "sysId", label: "SysID", hex: true }, { key: "rfss", label: "RFSS", hex: false }, { key: "site", label: "Site", hex: false }] },
+  smartnet: { label: "SmartNet", choice: "SmartNet / SmartZone", watched: false, shareable: true, listenS: 5, siteFields: [{ key: "sysId", label: "SysID", hex: true }, { key: "site", label: "Site", hex: false }], siteLock: [{ key: "sysId", label: "SysID", hex: true }, { key: "site", label: "Site", hex: false }] },
+  dmr: { label: "DMR", choice: "DMR (trunked)", watched: true, shareable: true, listenS: 60, siteFields: [{ key: "colorCode", label: "CC", hex: false }, { key: "network", label: "Network", hex: false }, { key: "site", label: "Site", hex: false }], siteLock: [{ key: "network", label: "Network", hex: false }, { key: "site", label: "Site", hex: false }] },
+  nxdn: { label: "NXDN", choice: "NXDN (trunked)", watched: true, shareable: true, listenS: 5, siteFields: [{ key: "sysId", label: "SysID", hex: true }, { key: "site", label: "Site", hex: false }, { key: "ran", label: "RAN", hex: false }], siteLock: [{ key: "sysId", label: "SysID", hex: true }, { key: "site", label: "Site", hex: false }] },
+  edacs: { label: "EDACS", choice: "EDACS (analog / ProVoice)", watched: true, shareable: false, listenS: 5, siteFields: [{ key: "site", label: "Site", hex: false }], siteLock: [{ key: "site", label: "Site", hex: false }] },
+  ltr: { label: "LTR", choice: "LTR / LTR-Net / Passport", watched: true, shareable: false, listenS: 5, siteFields: [{ key: "site", label: "Site", hex: false }], siteLock: [{ key: "site", label: "Site", hex: false }] },
 } as const;
 
 export type SystemKind = keyof typeof SYSTEM_KINDS;

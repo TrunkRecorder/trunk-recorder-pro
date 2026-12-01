@@ -185,7 +185,7 @@ what's yours:
 fn manifest() -> Manifest {
     Manifest {
         name: "Pager".into(),
-        subscribe: vec![topic::CALL_START.into()],
+        subscribe: vec![Topic::CallStart],
         ..trunk_recorder_plugin::manifest!()
     }
 }
@@ -205,7 +205,10 @@ field is in [Plugin protocol](../developer/plugins/protocol.md#--describe).
 ### Topics
 
 A plugin subscribes to the topics it uses, and is sent nothing else. The recorder doesn't even
-build events nobody subscribed to, so subscribe only to what you use.
+build events nobody subscribed to, so subscribe only to what you use. In the SDK a topic is a
+`Topic` (`Topic::CallConcluded`, `Topic::Tap(Tap::VoiceAir)`, `Topic::Product(Some("page".into()))`), and
+in the manifest's JSON its name (`call.concluded`, `tap.voice.air`, `product.page`); a topic the
+recorder doesn't have is ignored.
 
 | To | Subscribe to |
 |---|---|
@@ -265,7 +268,7 @@ recorder something that isn't a message (it logs such a line rather than choke o
 
 **If you subscribe to `call.concluded`, send a `call.result` for every call.** The recorder keeps
 each call's files until every plugin taking recorded calls has reported on it, then deletes what
-the user's **Archive** settings don't keep. `ok` and `skipped` count the same there: the plugin is
+the user's **Archive** settings don't keep. `ok`, `skipped` and `declined` count the same there: the plugin is
 finished with the call. Only `failed` matters, and keeps the files when the user has **Keep when a
 plugin fails** on. A call your plugin never reports on counts as failed after an hour.
 
@@ -337,18 +340,19 @@ Add the crate, and `schemars` for the settings form:
 
 ```toml
 [dependencies]
-trunk-recorder-plugin = "0.17.0"
+trunk-recorder-plugin = "0.20.0"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
 
-Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.17.0 when
+Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.20.0 when
 this was written). The recorder's
 [CHANGELOG](https://github.com/TrunkRecorder/trunk-recorder-pro/blob/main/CHANGELOG.md) notes each SDK release beside
 the recorder's, and says what a plugin must change. Both sides ignore what they don't know, so a
 plugin built on an older SDK keeps running on a newer recorder while `API_VERSION` stays 1; rebuild
-for the newer topics and fields. A plugin built on an SDK older than 0.5.0 must be rebuilt (systems
+for the newer topics and fields. From 0.20.0 that holds for names as well: a kind, reason or mode a
+newer recorder adds reads as `Other` (or none), and the message it came in is still delivered. A plugin built on an SDK older than 0.5.0 must be rebuilt (systems
 are numbered from 0, conventional ones too, and the call record names every field instead of
 keeping some in `extra`), and so must one older than 0.7.0 that takes tone patterns (the topic is
 `tone_pattern` now, with `text`, and KNOX digits are `knox: true`).
@@ -356,7 +360,7 @@ keeping some in `extra`), and so must one older than 0.7.0 that takes tone patte
 A plugin implements the `Plugin` trait and calls `run` from `main`:
 
 ```rust
-use trunk_recorder_plugin::{topic, ConcludedCall, Host, Manifest, NoConfig, Outcome, Plugin, Setup};
+use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Outcome, Plugin, Setup, Topic};
 
 struct Hello { host: Host }
 
@@ -364,7 +368,7 @@ impl Plugin for Hello {
     type Config = NoConfig;
     type SystemConfig = NoConfig;
     fn manifest() -> Manifest {
-        Manifest { name: "Hello".into(), subscribe: vec![topic::CALL_CONCLUDED.into()], ..trunk_recorder_plugin::manifest!() }
+        Manifest { name: "Hello".into(), subscribe: vec![Topic::CallConcluded], ..trunk_recorder_plugin::manifest!() }
     }
     fn start(host: Host, _: Setup<NoConfig, NoConfig>) -> Result<Self, String> {
         Ok(Hello { host })
@@ -674,7 +678,7 @@ both do. List it in the manifest:
 
 ```rust
 Manifest {
-    subscribe: vec![topic::CALL_CONCLUDED.into()],
+    subscribe: vec![Topic::CallConcluded],
     audio_formats: vec![format::M4A.into()],
     ..trunk_recorder_plugin::manifest!()
 }

@@ -31,15 +31,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use num_complex::Complex32;
 
-use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, Policy, Reason, RecorderHost};
+use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost};
 use super::conventional::{ConvChannel, ConvConfig, ConvMode, ConvOut, Conventional};
 use super::message::{AdjacentSite, Message, MessageType, Neighbours};
-use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent};
+use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
 use super::record::{save_call, RecordedOn, SaveContext};
 use super::recorded::Recorded;
 use super::inband::InBandSpec;
 use super::record::{Concluded, SaveRules};
-use super::tally::FrameCount;
+use super::tally::{self, FrameCount};
 use super::talkgroups::Talkgroups;
 
 use super::wall::WallEpoch;
@@ -49,13 +49,14 @@ use super::voice::TrackerOut;
 use super::units::{UnitAlias, UnitAliases, UnitNameRow, UnitTags};
 use super::identity::{IdField, Identity};
 use super::control::{self, CarrierPlan, ControlChannel, Protocol, ProtocolStatus, Step};
-use super::voice::{self, ChannelQuality, CipherId, VoiceDecoder, VoiceKind, VoiceParams, VoiceSpec};
+use super::voice::{self, ChannelQuality, CipherId, Decoding, VoiceDecoder, VoiceKind, VoiceParams, VoiceSpec};
 use crate::alias::Alias;
+use trunk_recorder_plugin::SystemKind;
 use crate::dsp::inband::pattern::{Pattern, PatternKind};
 use crate::dsp::inband::signal::{matching, Signal};
 use crate::dsp::channelizer::{floor_slice, floor_slices};
 use crate::dsp::audio_in::{AudioIn, Stereo};
-use crate::dsp::{AnalogTuning, Channelizer, Front, HeadId};
+use crate::dsp::{Channelizer, Front, HeadId};
 use crate::mbe;
 use crate::metrics::{self, Scoped, Sink};
 use crate::p25::alias::AliasLc;
@@ -175,6 +176,22 @@ impl std::fmt::Display for SiteId {
     }
 }
 
+/// A source's number in the config, as [`SiteId`] is a site's: the same
+/// across edits (a serial, an address, a move in the list) and runs, never
+/// given twice, so it alone says which source. What a source's series,
+/// events, saved tune and `receiveOn` are kept by; its label and title are
+/// only what it is called. 0: none given. Within a run the engine knows
+/// sources by their place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct SourceId(pub u32);
+
+impl std::fmt::Display for SourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// A system: what it decides about its calls, once for all of it, and where
 /// they come from — its sites, each a control channel to follow, or (none)
 /// the conventional channels that name it ([`ConvChannel::system`]). A call
@@ -187,6 +204,10 @@ pub struct SystemConfig {
     pub short_name: String,
     pub calls: CallConfig,
     pub save: SaveRules,
+    /// The most a tone's level may vary, dB, and still be one: a patched analog feed's tones fade
+    /// and dip more than a native P25 channel's (the detector's default:
+    /// [`crate::dsp::inband::audio::TONE_STEADY_DB`]). Its trunked and conventional calls alike.
+    pub tone_steady_db: f32,
     pub talkgroups: Talkgroups,
     /// Its own names for its radios (the unit names file).
     pub unit_tags: UnitTags,
@@ -218,6 +239,7 @@ impl SystemConfig {
             short_name: short_name.into(),
             calls: CallConfig::default(),
             save: SaveRules::default(),
+            tone_steady_db: crate::dsp::inband::audio::TONE_STEADY_DB,
             talkgroups: Talkgroups::default(),
             unit_tags: UnitTags::default(),
             keys: None,
@@ -383,6 +405,17 @@ pub struct LiveAudio {
     pub decrypted: bool,
 }
 
+impl LiveAudio {
+    /// Voice of call `call_id` of `system` (`call`: its copy, None when it's gone already), trunked or conventional;
+    /// `recorded_decrypted`: its recording found it decrypted ([`Call::decrypted_voice`]). Fail closed: digital voice
+    /// of a call that's gone is not known to be clear, and isn't given to a plugin as if it were.
+    pub fn of(call_id: CallId, system: u16, call: Option<&Call>, samples: Vec<f32>, frames: Vec<super::frames::VoiceFrame>, recorded_decrypted: bool) -> LiveAudio {
+        let decrypted = call.map_or(!frames.is_empty(), |c| c.decrypted_voice(recorded_decrypted));
+        let (talkgroup, unit) = call.map_or((0, 0), |c| (c.talkgroup, c.talker().map_or(0, |s| s.src)));
+        LiveAudio { call_id, system, talkgroup, unit, samples, frames, decrypted }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Event {
     /// Site `site` tuned a control channel.
@@ -465,8 +498,8 @@ pub struct SiteStatus {
     pub site_id: SiteId,
     /// Its series' key ([`SiteKey::stats_key`]).
     pub key: String,
-    /// Its protocol, as calls name it (`p25`, `smartnet`…: [`Protocol::kind`]).
-    pub kind: &'static str,
+    /// Its protocol, as calls name it ([`Protocol::kind`]).
+    pub kind: SystemKind,
     /// Its control channel's clock.
     pub now_s: f64,
     pub control_channel_hz: Option<u64>,
@@ -557,6 +590,9 @@ pub struct ChannelSnapshot {
     pub calls: usize,
     /// A conventional channel: its rows' names, each once.
     pub names: Vec<String>,
+    /// A conventional channel: its open threshold, dB over the noise floor, and whether it's learned
+    /// ([`super::auto_squelch`]).
+    pub squelch: Option<(f64, bool)>,
     /// A conventional channel: the code its rows record by, when they share one.
     pub access: Option<String>,
 }
@@ -602,6 +638,8 @@ struct Want {
     calls: usize,
     names: Vec<String>,
     access: Option<String>,
+    /// Conventional: its open threshold, dB, and whether it's learned.
+    squelch: Option<(f64, bool)>,
 }
 
 /// A channel whose level [`Engine::report`] measures: its series' key (a control channel's
@@ -747,13 +785,10 @@ impl Source {
     /// (dBFS per FFT bin, `profile` its noise profile), a stream's audio `pick` (dBFS).
     fn level(&self, hz: f64, pick: Option<Stereo>, profile: &[f64]) -> (f64, f64) {
         let db = |p: f64| 10.0 * (p + 1e-14).log10();
-        match (&self.front, pick) {
-            (Front::Audio(a), Some(pick)) => (db(a.power(pick)), db(profile[pick as usize])),
-            (Front::Air(c), _) => {
-                let n = c.fft_size();
-                (metrics::bin_dbfs(c.band_power(self.offset(hz), CC_HALF_HZ), n), metrics::bin_dbfs(slice_at(profile, self, hz), n))
-            }
-            (Front::Audio(_), None) => (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        let Some(p) = self.front.power(self.offset(hz), CC_HALF_HZ, pick) else { return (f64::NEG_INFINITY, f64::NEG_INFINITY) };
+        match (self.front.air(), pick) {
+            (Some(c), _) => (metrics::bin_dbfs(p, c.fft_size()), metrics::bin_dbfs(slice_at(profile, self, hz), c.fft_size())),
+            (None, pick) => (db(p), pick.map_or(f64::NEG_INFINITY, |pick| db(profile[pick as usize]))),
         }
     }
     /// Where it puts channels now.
@@ -799,7 +834,7 @@ impl Channel {
 /// (Its talker is the call's to say: [`Core::emit_taps`].)
 fn on_slot(calls: &[Option<OnSlot>; 2], voice: &dyn VoiceDecoder, slot: u8) -> OnAir {
     let c = calls[slot as usize & 1];
-    OnAir { call_id: c.map(|c| c.id), talkgroup: c.map(|c| c.talkgroup).or_else(|| voice.air(slot & 1).talkgroup), unit: None, voice_mode: voice.resolved().map_or("", VoiceKind::name) }
+    OnAir { call_id: c.map(|c| c.id), talkgroup: c.map(|c| c.talkgroup).or_else(|| voice.air(slot & 1).talkgroup), unit: None, voice_mode: voice.resolved().and_then(VoiceKind::mode) }
 }
 
 /// A voice channel's outputs for a slot no call is on, a pre-roll's worth,
@@ -1168,12 +1203,9 @@ impl Radio {
 struct SysHost<'a> {
     radio: &'a mut Radio,
     site: u16,
-    bank: BankConfig,
-    keys: Option<Arc<Keyring>>,
-    /// Its system's signal taps.
-    taps: TapSet,
-    /// How its analog calls are demodulated ([`ControlChannel::analog`]).
-    analog: AnalogTuning,
+    /// What its voice channels are decoded with: its analog calls demodulated as its control channel says
+    /// ([`ControlChannel::analog`]), its system's keys and signal taps.
+    decoding: Decoding,
 }
 
 impl SysHost<'_> {
@@ -1215,29 +1247,16 @@ impl SysHost<'_> {
         s.chz().noise_profile(&mut prof);
         let slice = floor_slice(n, s.cfg().rate_hz, call.freq_hz as f64 - s.cfg().center_hz);
         let noise = s.chz().noise_in_band(prof[slice].max(1e-30), ChannelFilter::noise_bandwidth());
-        let spec = VoiceSpec {
-            kind,
-            rate,
-            t0: start_sample as f64 / s.cfg().rate_hz + s.clock_offset_s,
-            seed: call.freq_hz as u32,
-            vocoder: r.vocoder,
-            bank: self.bank,
-            // Analog squelch: this far above the noise under the channel.
-            squelch: s.chz().threshold(prof[slice].max(1e-30), ChannelFilter::noise_bandwidth(), ANALOG_SQUELCH_DB),
-            subaudible: false,
-            analog: self.analog,
-            audio: false,
-            ignore_hz: Vec::new(),
-            keys: self.keys.clone(),
-            taps: self.taps,
-        };
+        // Analog squelch: this far above the noise under the channel.
+        let squelch = s.chz().threshold(prof[slice].max(1e-30), ChannelFilter::noise_bandwidth(), ANALOG_SQUELCH_DB);
+        let spec = VoiceSpec::for_channel(kind, rate, start_sample as f64 / s.cfg().rate_hz + s.clock_offset_s, call.freq_hz as f64, squelch, &self.decoding);
         let voice = voice::build(&spec);
         let tape = r.tape_sink.on().then(|| VoiceTape::new(spec, call.freq_hz as f64));
         let mut calls = [None, None];
         calls[slot] = Some(OnSlot::of(call));
         let keep = (r.preroll_s * rate) as u64;
         let unclaimed = [Unclaimed::new(keep), Unclaimed::new(keep)];
-        let streams = Streams::new(self.taps, call.system, call.freq_hz as f64, rate);
+        let streams = Streams::new(self.decoding.taps, call.system, call.freq_hz as f64, rate);
         let mut ch = Channel { site: self.site, head, calls, voice, freq_hz: call.freq_hz as f64, tuning, meter: ChannelFilter::new(rate), noise, tape, unclaimed, streams };
         // Pre-roll: decode the replayed air now.
         let params = rx.voice_params.get(self.site as usize).copied().unwrap_or_default();
@@ -1248,10 +1267,10 @@ impl SysHost<'_> {
     }
 
     /// Record `call`: a recorder of the pool, its voice channel opened.
-    fn take_recorder(&mut self, call: &Call) -> Result<(), Reason> {
+    fn take_recorder(&mut self, call: &Call) -> Result<(), NotRecorded> {
         let r = &mut *self.radio;
         let Some(src) = r.source_for(call.system as usize, call.freq_hz as f64) else {
-            return Err(Reason::NoSource);
+            return Err(NotRecorded::NoSource);
         };
         let recorder_num = r.free_nums.pop().unwrap_or_else(|| {
             r.next_num += 1;
@@ -1262,7 +1281,7 @@ impl SysHost<'_> {
             Recording {
                 // Analog: who is talking, by the unit IDs it sends (no sub-audible tone: a SmartNet
                 // channel's connect tone would read as one).
-                rec: Recorded::new(InBandSpec { units: call.voice.analog().then_some(self.analog.deemph_tau_s), subaudible: false }),
+                rec: Recorded::new(InBandSpec { units: call.voice.analog().then_some(self.decoding.analog.deemph_tau_s), subaudible: false, steady_db: self.decoding.tone_steady_db }),
                 on: RecordedOn { recorder: recorder_num, source: src },
                 decrypted: false,
             },
@@ -1273,14 +1292,14 @@ impl SysHost<'_> {
 }
 
 impl RecorderHost for SysHost<'_> {
-    fn record(&mut self, call: &Call) -> Result<(), Reason> {
+    fn record(&mut self, call: &Call) -> Result<(), NotRecorded> {
         if self.radio.recordings.len() >= self.radio.max_recorders {
-            return Err(Reason::NoRecorder);
+            return Err(NotRecorded::NoRecorder);
         }
         self.take_recorder(call)
     }
 
-    fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), Reason> {
+    fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), NotRecorded> {
         self.take_recorder(new)
     }
 
@@ -1423,7 +1442,8 @@ struct Trunk {
 
 impl Trunk {
     fn host<'a>(&self, radio: &'a mut Radio, sys: &SystemConfig) -> SysHost<'a> {
-        SysHost { radio, site: self.site, bank: self.cfg.bank, keys: sys.keys.clone(), taps: sys.taps, analog: self.cc().analog() }
+        let decoding = Decoding { vocoder: radio.vocoder, bank: self.cfg.bank, analog: self.cc().analog(), keys: sys.keys.clone(), taps: sys.taps, tone_steady_db: sys.tone_steady_db };
+        SysHost { radio, site: self.site, decoding }
     }
 
     /// A note about this site.
@@ -1453,6 +1473,33 @@ impl Trunk {
             CarrierPlan::Watch { carriers, cutoff_hz, note } if !carriers.is_empty() => self.watch(radio, sys, &carriers, cutoff_hz, note, events),
             _ => Ok(()),
         }
+    }
+
+    /// Stop (its system switched off while the run goes on): its calls end, and it listens to
+    /// nothing ([`Trunk::unlisten`]). [`Trunk::start`] opens it again.
+    fn stop(&mut self, radio: &mut Radio, sys: &SystemConfig, call_events: &mut Vec<CallEvent>) {
+        let mut host = self.host(radio, sys);
+        self.calls.end_all(&mut host, call_events);
+        self.unlisten(radio);
+        self.cc_hz = None;
+        self.cc_offset_hz = None;
+    }
+
+    /// What it listens to now (a hunt, or the carriers it watches) taken off their sources, heads
+    /// and taps: it listens to nothing. What it was listening to, as it was.
+    fn unlisten(&mut self, radio: &mut Radio) -> Listening {
+        let was = std::mem::replace(&mut self.listening, Listening::Off);
+        let heads: Vec<(usize, HeadId)> = match &was {
+            Listening::Hunting(h) => vec![(h.source, h.head)],
+            Listening::Watching(carriers) => carriers.iter().map(|c| (c.source, c.head)).collect(),
+            Listening::Off => vec![],
+        };
+        for (src, head) in heads {
+            let mut rx = radio.rx(src);
+            rx.src.chz_mut().remove_head(head);
+            rx.remove_taps(self.site);
+        }
+        was
     }
 
     /// Its control channel decoding, for what isn't asked every block
@@ -1501,11 +1548,8 @@ impl Trunk {
         let (hz, src) = list[index];
         // (When it last reopened at a correction, from one control channel to the next.)
         let mut retuned_s = 0.0;
-        if let Listening::Hunting(old) = &self.listening {
+        if let Listening::Hunting(old) = self.unlisten(radio) {
             retuned_s = old.retuned_s;
-            let mut rx = radio.rx(old.source);
-            rx.src.chz_mut().remove_head(old.head);
-            rx.remove_taps(self.site);
         }
         let retune = self.cc_hz.is_some();
         let (hunt, rate) = {
@@ -1785,6 +1829,9 @@ struct System {
     cfg: SystemConfig,
     aliases: UnitAliases,
     concluded: u64,
+    /// Its switch (`enabled`, [`Engine::set_system_enabled`]): off while the run goes on, its sites
+    /// listen to nothing and its calls have ended.
+    enabled: bool,
 }
 
 /// Everything the engine follows calls with (behind [`Engine`]'s lock).
@@ -1824,7 +1871,7 @@ impl Core {
             cfg.systems.push(SystemConfig::conventional("conv"));
         }
         if let Some(c) = cfg.conventional.iter().find(|c| !cfg.systems[c.system].is_conventional()) {
-            return Err(format!("Conventional channel {:.5} MHz is in {}, a trunked system.", c.freq_hz / 1e6, cfg.systems[c.system].short_name));
+            return Err(format!("Conventional channel {} is in {}, a trunked system.", crate::mhz(c.freq_hz), cfg.systems[c.system].short_name));
         }
         if cfg.sources.is_empty() {
             return Err("no sources configured".into());
@@ -1917,7 +1964,7 @@ impl Core {
             t.start(&mut radio, sys, &mut events)?;
             trunks.push(t);
         }
-        let systems = std::mem::take(&mut cfg.systems).into_iter().map(|cfg| System { cfg, aliases: UnitAliases::default(), concluded: 0 }).collect();
+        let systems = std::mem::take(&mut cfg.systems).into_iter().map(|cfg| System { cfg, aliases: UnitAliases::default(), concluded: 0, enabled: true }).collect();
         Ok(Core {
             systems,
             radio,
@@ -1934,6 +1981,49 @@ impl Core {
             wall: WallEpoch::new(cfg.epoch_ms_at_zero),
             drop_duplicates: cfg.drop_duplicates,
         })
+    }
+
+    /// System `system` switched off or on (`on`) while the others go on. Off: its calls end (and
+    /// are saved as at a Stop), its sites and conventional channels close, and nothing of it opens
+    /// until it's on again. On: its sites hunt (or watch) as at the start; Err (it stays off): a
+    /// site couldn't start. Its radios stay open either way: the other systems may use them, and a
+    /// radio is let go of by releasing it.
+    fn set_system_enabled(&mut self, system: u16, on: bool) -> Result<(), String> {
+        let s = self.systems.get_mut(system as usize).ok_or_else(|| format!("no system {system} in this run"))?;
+        if s.enabled == on {
+            return Ok(());
+        }
+        s.enabled = on;
+        let mut out = std::mem::take(&mut self.conv_out);
+        let heads = self.conv.set_enabled(system as usize, on, self.now_s, &self.call_ids, &|i| &self.systems[i].cfg, &mut out);
+        if on {
+            self.conv_out = out;
+            let mut result = Ok(());
+            for t in self.trunks.iter_mut().filter(|t| t.system == system) {
+                t.now_s = t.now_s.max(self.now_s);
+                t.last_good_s = t.now_s;
+                if let Err(e) = t.start(&mut self.radio, &self.systems[system as usize].cfg, &mut self.events) {
+                    result = Err(e);
+                }
+            }
+            if result.is_err() {
+                let _ = self.set_system_enabled(system, false);
+            }
+            return result;
+        }
+        for (src, head) in heads {
+            if let Some(chz) = self.radio.rx(src).src.front.air_mut() {
+                chz.remove_head(head);
+            }
+        }
+        for t in self.trunks.iter_mut().filter(|t| t.system == system) {
+            t.stop(&mut self.radio, &self.systems[system as usize].cfg, &mut self.call_events);
+        }
+        self.apply_pending();
+        self.emit_call_events();
+        self.emit_taps();
+        self.emit_conv(out);
+        Ok(())
     }
 
     /// The systems' configs, as they are now.
@@ -2064,6 +2154,7 @@ impl Core {
                 calls: c.calls,
                 names: c.names.iter().map(|n| n.to_string()).collect(),
                 access: c.access,
+                squelch: Some((c.squelch_db, c.squelch_auto)),
             })
             .collect();
         (control, conv)
@@ -2082,6 +2173,12 @@ impl Core {
             let mut k = Scoped::new(sink, metrics::system_key(&s.cfg.short_name));
             k.gauge("active", active as f64);
             k.gauge("recording", recording as f64);
+        }
+        // A system's calls not kept: its sites' and channels' together.
+        for (i, s) in self.systems.iter().enumerate() {
+            let sites = self.trunks.iter().filter(|t| t.system as usize == i).map(|t| &t.calls.tally);
+            let channels = self.conv.channels().filter(|c| c.system == i).map(|c| c.tally);
+            tally::report_not_saved(sites.chain(channels), &mut Scoped::new(sink, metrics::system_key(&s.cfg.short_name)));
         }
         for t in self.trunks.iter() {
             let key = self.systems[t.system as usize].cfg.site_key(&t.cfg).stats_key();
@@ -2205,6 +2302,10 @@ impl Core {
         for c in self.conv.channels() {
             add(c.system as u16, c.calls, 0, c.open);
         }
+        // A system stopped while the run goes on is still the run's (its card says so).
+        for (i, _) in self.systems.iter().enumerate().filter(|(_, s)| !s.enabled) {
+            add(i as u16, 0, 0, false);
+        }
         out.sort_by_key(|v| v.system);
         out
     }
@@ -2263,13 +2364,13 @@ impl Core {
                 ConvOut::End { call, rec, on, tune_ref } => {
                     self.conv.copy_end(&call, FrameCount::of(&rec.frames.errors));
                     // (A call not recorded — an ignored talkgroup, say — took in no audio: nothing to save, nothing to score.)
-                    if call.recording {
+                    let held = call.recording.then(|| {
                         if tune_ref {
                             self.radio.score_call(on.source, &call, rec.freq_error_hz());
                         }
-                        self.write_call(Held::new(call.clone(), rec, on), None, None, None, &[]);
-                    }
-                    let (_, told) = self.multisite.conclude(&call, None, |_| false);
+                        Held::ended(call.clone(), rec, on, self.min_transmission_s(call.system))
+                    });
+                    let told = self.save(&call, held);
                     self.events.push(Event::CopyEnd(call));
                     self.events.extend(told);
                 }
@@ -2374,7 +2475,7 @@ impl Core {
                 continue;
             }
             // The call it's for, found once (gone already: it expired in this same block).
-            let call = t.calls.calls.iter_mut().find(|c| c.id == id);
+            let mut call = t.calls.calls.iter_mut().find(|c| c.id == id);
             let live = call.as_deref().map(LiveKey::of).filter(|_| self.drop_duplicates);
             let rec = self.radio.recordings.get_mut(&id);
             match o {
@@ -2386,27 +2487,26 @@ impl Core {
                         _ => unreachable!(),
                     };
                     let frames: Vec<_> = frame.into_iter().collect();
-                    let news = rec.rec.push(&samples, &frames, now);
-                    let unit = call.as_ref().and_then(|c| c.talker()).map_or(0, |s| s.src);
-                    // Fail closed: a digital call that is gone already is not known to be clear, and
-                    // its voice is not given to a plugin as if it were.
-                    let (tg, decrypted) = match call {
+                    let played = match call.as_deref_mut() {
                         Some(c) => {
                             c.note_audio(now);
-                            if CallManager::note_units(c, &mut rec.rec.tx, &news.units, now) {
+                            let v = CallManager::heard(c, &mut rec.rec, &samples, &frames, now);
+                            if v.changed {
                                 self.call_events.push(CallEvent::Update(c.clone()));
                             }
-                            let decrypted = c.decrypted_voice(rec.decrypted);
-                            if !news.patterns.is_empty() {
-                                heard.push((c.clone(), rec.rec.talkers(&c.sources, news.patterns), decrypted, now));
+                            if !v.patterns.is_empty() {
+                                heard.push((c.clone(), v.patterns, c.decrypted_voice(rec.decrypted), now));
                             }
-                            (c.talkgroup, decrypted)
+                            v.live
                         }
-                        None => (0, !frames.is_empty()),
+                        None => {
+                            rec.rec.push(&samples, &frames, now);
+                            !rec.rec.tx.current_dropped()
+                        }
                     };
-                    if live.is_none_or(|key| self.multisite.audio_lead(key, site, now)) {
+                    if played && live.is_none_or(|key| self.multisite.audio_lead(key, site, now)) {
                         // (By its call's id, as the calls in progress are: not this copy's.)
-                        self.events.push(Event::Audio(LiveAudio { call_id: self.multisite.call_of(id), system, talkgroup: tg, unit, samples, frames, decrypted }));
+                        self.events.push(Event::Audio(LiveAudio::of(self.multisite.call_of(id), system, call.as_deref(), samples, frames, rec.decrypted)));
                     }
                 }
                 TrackerOut::Info { source, flags } => match call {
@@ -2424,9 +2524,10 @@ impl Core {
                     None => {}
                 },
                 TrackerOut::Cipher(cipher) => {
-                    if let Some(c) = call.filter(|c| c.cipher != Some(cipher)) {
-                        c.cipher = Some(cipher);
-                        self.call_events.push(CallEvent::Update(c.clone()));
+                    if let Some(c) = call {
+                        if c.note_cipher(cipher) {
+                            self.call_events.push(CallEvent::Update(c.clone()));
+                        }
                     }
                 }
                 TrackerOut::WrongKey(c) => {
@@ -2577,10 +2678,9 @@ impl Core {
                 call.encrypted = true;
                 call.decrypted = true;
             }
-            let mut h = Held::new(call, r.rec, r.on);
-            // Now, so copies of a multi-site call are ranked by the audio they'd be saved with.
-            h.trim(self.systems.get(h.call.system as usize).map_or(0.0, |s| s.cfg.save.min_transmission_s));
-            h
+            // (Trimmed now, so copies of a multi-site call are ranked by the audio they'd be saved with.)
+            let min_tx_s = self.min_transmission_s(call.system);
+            Held::ended(call, r.rec, r.on, min_tx_s)
         });
         // Its site's copies: every one, saved or not, with all it decoded.
         if let Some(t) = call.site.and_then(|s| self.trunks.get_mut(s as usize)) {
@@ -2589,49 +2689,78 @@ impl Core {
         // (As it is saved: decrypted, though its record learned so only after it had gone.)
         let decrypted = held.as_ref().map_or(call, |h| &h.call).decrypted_voice(false);
         self.tone_patterns(call, rest, decrypted, call.last_audio_s);
+        self.save(call, held)
+    }
+
+    /// Copy `call` ended, trunked or conventional (`held`: its recording, None when it wasn't recorded): saved
+    /// with its call's other copies once the last has ended ([`MultiSite::conclude`]), and any other call's that
+    /// may be saved now. What that tells.
+    fn save(&mut self, call: &Call, held: Option<Held>) -> Option<Event> {
         let (trunks, systems) = (&self.trunks, &self.systems);
         let prefers = |c: &Call| {
             let system_site = systems.get(c.system as usize).map_or("", |s| s.cfg.preferred_site.as_str());
             c.site.and_then(|s| trunks.get(s as usize)).is_some_and(|t| t.preferred_for(c.talkgroup_info.as_ref(), system_site))
         };
-        // (Asked before its last copy ends, which forgets the conversation.)
-        let call_num = self.multisite.call_of(call.id);
-        let (copies, told) = self.multisite.conclude(call, held, prefers);
-        // Best first, each saved unless one saved holds it (Kept::holds), of this call or another lately
-        // (Recent: sites whose calls begin out of step group a copy with the wrong one); those are duplicates.
-        // (None kept: each was reported not saved.) The copies share the first's start and the best's first
-        // talker, in their transmission_id.
+        let (ready, told) = self.multisite.conclude(call, held, prefers);
+        for saving in ready {
+            self.save_copies(saving);
+        }
+        told
+    }
+
+    /// System `system`'s shortest transmission kept, s (its save rules').
+    fn min_transmission_s(&self, system: u16) -> f64 {
+        self.systems.get(system as usize).map_or(0.0, |s| s.cfg.save.min_transmission_s)
+    }
+
+    /// A call's copies: best first, each saved unless one saved holds it (Kept::holds), of this call or another
+    /// lately (Recent: sites whose calls begin out of step group a copy with the wrong one); those are duplicates.
+    /// (None kept: each was reported not saved.) The copies share the first's start and the best's first
+    /// talker, in their transmission_id.
+    fn save_copies(&mut self, Saving { call: call_num, copies }: Saving) {
         let first_s = copies.iter().map(|h| h.call.start_s).fold(f64::INFINITY, f64::min);
         let first_talker = copies.first().and_then(|h| h.talkers().first().copied());
         // The sites it was recorded on: each saved call of it says them all.
         let sites: Vec<u16> = copies.iter().filter_map(|h| h.call.site).collect();
         let mut kept: Vec<Kept> = Vec::new();
+        // Lost only when no copy was kept or held by another call: then once, as its best copy was.
+        let (mut unsaved, mut held_elsewhere) = (None, false);
         for h in copies {
             let dup = kept.iter().find(|k| k.holds(&h)).or_else(|| self.recent.holding(&h)).map(|k| k.call.clone());
             match dup {
-                Some(kept) => self.events.push(Event::Duplicate { call: h.call, kept }),
+                Some(kept) => {
+                    held_elsewhere = true;
+                    self.events.push(Event::Duplicate { call: h.call, kept })
+                }
                 None => {
                     let k = Kept::of(&h);
-                    if self.write_call(h, Some(first_s), Some(call_num), first_talker, &sites) {
-                        kept.push(k);
+                    match self.write_call(h, Some(first_s), Some(call_num), first_talker, &sites) {
+                        Ok(()) => kept.push(k),
+                        Err(u) => {
+                            unsaved.get_or_insert(u);
+                        }
                     }
                 }
             }
         }
+        if let Some(u) = unsaved.filter(|_| kept.is_empty() && !held_elsewhere) {
+            self.not_saved(*u);
+        }
         for k in kept {
             self.recent.push(k);
         }
-        told
     }
 
-    /// A finished call's record and audio, as [`Event::Concluded`]; false
-    /// when not kept (silent, or shorter than its system's minimum).
+    /// A finished call's record and audio, as [`Event::Concluded`]; `Err`
+    /// when not kept (silent, encrypted, or shorter than its system's minimum),
+    /// for the caller to report ([`Core::not_saved`]) if the call is lost.
     /// `first_s`: when the first of its copies began, `call_num`: its call's id, `first_talker`: the one its
     /// transmission_id names (multi-site);
     /// `sites`: the sites its copies were recorded on (its own among them).
-    fn write_call(&mut self, h: Held, first_s: Option<f64>, call_num: Option<CallId>, first_talker: Option<u32>, sites: &[u16]) -> bool {
+    fn write_call(&mut self, h: Held, first_s: Option<f64>, call_num: Option<CallId>, first_talker: Option<u32>, sites: &[u16]) -> Result<(), Box<super::record::Unsaved>> {
         let (site, system) = (h.call.site, h.call.system);
-        let Some(sys) = self.systems.get(system as usize) else { return false };
+        // (No such system: nothing to say of it.)
+        let Some(sys) = self.systems.get(system as usize) else { return Ok(()) };
         let trunk = site.and_then(|s| self.trunks.get(s as usize));
         // Its own first, then the others, each once.
         let mut order: Vec<u16> = site.into_iter().collect();
@@ -2650,7 +2779,7 @@ impl Core {
                 rules: sys.cfg.save,
                 keep_encrypted: sys.cfg.calls.record_encrypted,
                 short_name: &sys.cfg.short_name,
-                system_type: trunk.map_or("conventional", |t| t.cfg.protocol.kind()),
+                system_type: trunk.map_or(SystemKind::Conventional, |t| t.cfg.protocol.kind()),
                 system_id: sys.cfg.id,
                 site: trunk.map_or("", |t| &t.cfg.name),
                 site_id: trunk.map_or_else(SiteId::default, |t| t.cfg.id),
@@ -2671,12 +2800,24 @@ impl Core {
                     t.concluded += 1;
                 }
                 self.events.push(Event::Concluded(k));
-                true
+                Ok(())
             }
-            Err(u) => {
-                self.events.push(Event::NotSaved(u));
-                false
-            }
+            Err(u) => Err(Box::new(u)),
+        }
+    }
+
+    /// Call `u` was lost: recorded and not kept. Counted, and told ([`Event::NotSaved`]).
+    fn not_saved(&mut self, u: super::record::Unsaved) {
+        self.count_not_saved(&u.call, u.why);
+        self.events.push(Event::NotSaved(u));
+    }
+
+    /// Count call `c`, recorded where it was heard (its site, or its conventional channel), as
+    /// not kept for `why`: the one count, by site or channel and why, that a system's is the sum of.
+    fn count_not_saved(&mut self, c: &Call, why: NotSaved) {
+        match c.site.and_then(|s| self.trunks.get_mut(s as usize)) {
+            Some(t) => t.calls.tally.not_saved(why),
+            None => self.conv.not_saved(c, why),
         }
     }
 }
@@ -2771,6 +2912,11 @@ impl Engine {
     pub fn drain_events(&self) -> Vec<Event> {
         self.core().drain_events()
     }
+    /// A call the engine saved was lost after all (its files couldn't be written; nothing was
+    /// decoded from a data-only one): counted with the ones the engine lost itself.
+    pub fn count_not_saved(&self, c: &Call, why: NotSaved) {
+        self.core().count_not_saved(c, why)
+    }
     /// Power spectrum (dBFS, fft-shifted) of a source's latest block — for the waterfall.
     pub fn spectrum(&self, source: usize, bins: usize) -> Vec<f32> {
         self.shared.rx.get(source).and_then(|r| r.lock().unwrap().src.front.air().map(|c| c.power_spectrum(bins))).unwrap_or_default()
@@ -2809,6 +2955,7 @@ impl Engine {
                 calls: w.calls,
                 names: w.names.clone(),
                 access: w.access.clone(),
+                squelch: w.squelch,
             }
         };
         let (mut control_out, mut conv_out): (Vec<Option<ChannelSnapshot>>, Vec<Option<ChannelSnapshot>>) = (control.iter().map(|_| None).collect(), conv.iter().map(|_| None).collect());
@@ -2833,16 +2980,17 @@ impl Engine {
     }
 
     /// What the engine has measured, for the dashboard's history: per source
-    /// (named by `source_names`) its noise floor and frequency error; per
+    /// (its series key in `source_keys`: [`metrics::source_keys`]; none known yet, none reported) its
+    /// noise floor and frequency error; per
     /// trunked system its control channel's decoding and demodulation, and
     /// its calls now. See [`crate::metrics`]. (The engine's lock and each
     /// source's are taken one at a time.)
-    pub fn report(&self, source_names: &[String], sink: &mut dyn Sink) {
+    pub fn report(&self, source_keys: &[Option<String>], sink: &mut dyn Sink) {
         for (i, r) in self.shared.rx.iter().enumerate() {
+            let Some(key) = source_keys.get(i).cloned().flatten() else { continue };
             let r = r.lock().unwrap();
             let s = &r.src;
-            let name = source_names.get(i).cloned().unwrap_or_else(|| i.to_string());
-            let mut k = Scoped::new(sink, format!("src/{}", metrics::key_part(&name)));
+            let mut k = Scoped::new(sink, key);
             let mut p = vec![0.0f64; PROFILE_SLICES];
             s.front.noise_profile(&mut p);
             if s.front.sample_position() > 0 {
@@ -2943,6 +3091,17 @@ impl Engine {
     pub fn seed_tune(&self, source: usize, ppm: f64) {
         self.core().seed_tune(source, ppm)
     }
+    /// System `system` (a call's number) switched off or on (`on`, its `enabled`) while the
+    /// others go on. Off: its calls end as at the end of input, and its control and conventional
+    /// channels close. On: it starts as it did. Its radios stay open. Err: no such system, or (it
+    /// stays off) it couldn't start: no control channel inside any source.
+    pub fn set_system_enabled(&self, system: u16, on: bool) -> Result<(), String> {
+        self.core().set_system_enabled(system, on)
+    }
+    /// Whether system `system` is on ([`Engine::set_system_enabled`]); one not in the run isn't.
+    pub fn system_enabled(&self, system: u16) -> bool {
+        self.core().systems.get(system as usize).is_some_and(|s| s.enabled)
+    }
     /// End of input: release what the receivers still hold and end every call.
     pub fn finish(&self) {
         self.core().finish()
@@ -3017,6 +3176,27 @@ impl Engine {
         self.core().after_block(source, dsp, cc);
     }
 
+    /// Feed source `source` `len` samples: `step` takes those from `off` on, under its lock (how many it
+    /// took, and whether a block ran; None: it can't take them), and each block is followed as it runs.
+    fn feed(&self, source: usize, len: usize, mut step: impl FnMut(&mut SourceRx, usize) -> Option<(usize, bool)>) {
+        let rx = &self.shared.rx[source];
+        let mut off = 0;
+        while off < len {
+            let (used, block) = {
+                let mut r = rx.lock().unwrap();
+                let Some((used, ran)) = step(&mut r, off) else { return };
+                (used, ran.then(|| r.decode_block()))
+            };
+            off += used;
+            if let Some(b) = block {
+                self.follow_block(source, b);
+            }
+            if used == 0 {
+                break;
+            }
+        }
+    }
+
     /// Feed a source's RTL-SDR native u8 IQ (any length).
     pub fn push_u8(&self, source: usize, data: &[u8]) {
         let rx = &self.shared.rx[source];
@@ -3042,64 +3222,22 @@ impl Engine {
         if let Some(b) = first {
             self.follow_block(source, b);
         }
-        let mut off = 0;
-        while off < data.len() {
-            let (used, block) = {
-                let mut r = rx.lock().unwrap();
-                let (used, ran) = r.src.chz_mut().feed_u8(&data[off..]);
-                (used, ran.then(|| r.decode_block()))
-            };
-            off += used;
-            if let Some(b) = block {
-                self.follow_block(source, b);
-            }
-            if used == 0 {
-                break;
-            }
-        }
+        self.feed(source, data.len(), |r, off| Some(r.src.chz_mut().feed_u8(&data[off..])));
     }
 
     /// Feed a source's float IQ.
     pub fn push_iq(&self, source: usize, iq: &[Complex32]) {
-        let rx = &self.shared.rx[source];
-        let mut off = 0;
-        while off < iq.len() {
-            let (used, block) = {
-                let mut r = rx.lock().unwrap();
-                let (used, ran) = r.src.chz_mut().feed(&iq[off..]);
-                (used, ran.then(|| r.decode_block()))
-            };
-            off += used;
-            if let Some(b) = block {
-                self.follow_block(source, b);
-            }
-            if used == 0 {
-                break;
-            }
-        }
+        self.feed(source, iq.len(), |r, off| Some(r.src.chz_mut().feed(&iq[off..])));
     }
 
     /// Feed a stream's audio ([`SourceConfig::audio`]): at [`crate::dsp::fm::AUDIO_RATE`], `channels`
     /// interleaved (1: mono, 2: left and right). Its blocks run as a radio's do.
     pub fn push_audio(&self, source: usize, audio: &[f32], channels: usize) {
-        let rx = &self.shared.rx[source];
-        let mut off = 0;
-        while off < audio.len() {
-            let (used, block) = {
-                let mut r = rx.lock().unwrap();
-                let gap = r.src.in_gap;
-                let Front::Audio(a) = &mut r.src.front else { return };
-                let (used, ran) = a.feed(&audio[off..], channels, gap);
-                (used, ran.then(|| r.decode_block()))
-            };
-            off += used;
-            if let Some(b) = block {
-                self.follow_block(source, b);
-            }
-            if used == 0 {
-                break;
-            }
-        }
+        self.feed(source, audio.len(), |r, off| {
+            let gap = r.src.in_gap;
+            let Front::Audio(a) = &mut r.src.front else { return None };
+            Some(a.feed(&audio[off..], channels, gap))
+        });
     }
 
     /// `n` samples of `source` that never arrived — the driver dropped them,
@@ -3146,7 +3284,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::calls::Voice;
+    use super::super::calls::{CallEnd, Voice};
 
     /// An engine with one stream (a source of audio) and conventional `rows` on it, of system `sys`.
     fn on_a_stream(sys: SystemConfig, rows: Vec<ConvChannel>) -> Engine {
@@ -3162,6 +3300,29 @@ mod tests {
 
     fn stream_row(tg: u32) -> ConvChannel {
         ConvChannel { talkgroup: Some(tg), ..ConvChannel::new(0.0, ConvMode::Fm) }
+    }
+
+    /// A conventional system's tone steadiness reaches its calls' tone detector (by its system's
+    /// rules, as its keys do): a page tone that fades 10 dB is kept at the default (12 dB) and
+    /// missed where its system allows only 6.
+    #[test]
+    fn a_conventional_systems_tone_steadiness_reaches_its_calls() {
+        let tones = |db: f32| {
+            let e = on_a_stream(SystemConfig { tone_steady_db: db, ..SystemConfig::conventional("feed") }, vec![stream_row(7)]);
+            let mut audio = tone(1000.0, -80.0, 3.0);
+            // The page's tone: held 0.8 s, then faded 10 dB over 0.3 s.
+            audio.extend((0..8800).map(|i| {
+                let s = i as f32 / 8000.0;
+                let fade = if s < 0.8 { 1.0 } else { 10f32.powf(-10.0 * (s - 0.8) / 0.3 / 20.0) };
+                0.4 * fade * (std::f32::consts::TAU * 2375.0 * i as f32 / 8000.0).sin()
+            }));
+            audio.extend(tone(1000.0, -80.0, 6.0));
+            e.push_audio(0, &audio, 1);
+            let calls = concluded(&e.drain_events()).into_iter().map(|c| c.record.tones.len()).collect::<Vec<_>>();
+            calls
+        };
+        assert_eq!(tones(crate::dsp::inband::audio::TONE_STEADY_DB), [1], "the default: the fading tone is kept");
+        assert_eq!(tones(6.0), [0], "its system allows only 6 dB: it's missed");
     }
 
     /// A stream's row makes calls as a frequency's: voice over its quiet opens one, filed under
@@ -3182,6 +3343,29 @@ mod tests {
         let secs = c.audio.len() as f64 / 8000.0;
         assert!((2.0..2.7).contains(&secs), "its voice, and little of the quiet: {secs} s");
         assert!((c.call.start_s - 3.0).abs() < 0.4, "it began when the voice did: {}", c.call.start_s);
+    }
+
+    /// A conventional system switched off mid-call: the call ends then, saved, and its channel
+    /// opens on nothing more until it's switched on again.
+    #[test]
+    fn a_conventional_system_switched_off_ends_its_call_and_opens_on_nothing() {
+        let e = on_a_stream(SystemConfig::conventional("feed"), vec![stream_row(7)]);
+        let mut audio = tone(1000.0, -80.0, 3.0);
+        audio.extend(tone(1000.0, -20.0, 2.0));
+        e.push_audio(0, &audio, 1);
+        assert!(concluded(&e.drain_events()).is_empty(), "still up");
+        e.set_system_enabled(0, false).unwrap();
+        assert!(!e.system_enabled(0));
+        assert_eq!(concluded(&e.drain_events()).len(), 1, "the call ended with it");
+        e.push_audio(0, &tone(1000.0, -20.0, 2.0), 1);
+        e.push_audio(0, &tone(1000.0, -80.0, 6.0), 1);
+        assert!(concluded(&e.drain_events()).is_empty(), "nothing opens while it's off");
+        e.set_system_enabled(0, true).unwrap();
+        assert!(e.system_enabled(0));
+        let mut audio = tone(1000.0, -20.0, 2.0);
+        audio.extend(tone(1000.0, -80.0, 6.0));
+        e.push_audio(0, &audio, 1);
+        assert_eq!(concluded(&e.drain_events()).len(), 1, "on again, it records");
     }
 
     /// The quiet floor is the feed's own: a feed quiet at −100 dBFS opens on voice at −88; one
@@ -3512,6 +3696,53 @@ mod tests {
         assert_eq!([x.next(), y.next(), x.next()], [1, 2, 3]);
     }
 
+    /// Two systems, each on a source of its own: "a" on 851 MHz (source 0), "b" on 770 MHz (source 1).
+    fn two_systems() -> Core {
+        let src = |hz: f64| SourceConfig { center_hz: hz, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false };
+        let site = |cc: f64| SiteConfig { control_channels: vec![cc], ..Default::default() };
+        let cfg = EngineConfig {
+            systems: vec![SystemConfig::trunked("a", vec![site(851.0125e6)]), SystemConfig::trunked("b", vec![site(770.0125e6)])],
+            sources: vec![src(851e6), src(770e6)],
+            ..Default::default()
+        };
+        Core::new(cfg).unwrap()
+    }
+
+    fn grant(e: &mut Core, site: usize, t: f64, tg: u32, f: u64) {
+        handle(e, site, &[Message { kind: MessageType::Grant, time_s: t, talkgroup: tg, freq_hz: f, ..Default::default() }]);
+    }
+
+    /// Switching a system off ends its calls and closes its control channel; the other system
+    /// goes on, and the radios stay open (another system's call on the off one's radio included).
+    /// Switched on again, it hunts as at the start.
+    #[test]
+    fn a_system_switched_off_and_on_while_the_other_goes_on() {
+        let mut e = two_systems();
+        grant(&mut e, 0, 0.0, 101, 851_500_000);
+        grant(&mut e, 1, 0.0, 201, 770_500_000);
+        e.emit_call_events();
+        e.drain_events();
+        assert_eq!(e.radio.rx(0).channels.len(), 1);
+        e.set_system_enabled(0, false).unwrap();
+        let ended: Vec<u32> = e.drain_events().into_iter().filter_map(|x| if let Event::CopyEnd(c) = x { Some(c.talkgroup) } else { None }).collect();
+        assert_eq!(ended, [101], "a's call ended, b's goes on");
+        assert!(!e.trunks[0].running() && e.trunks[1].running());
+        {
+            let rx = e.radio.rx(0);
+            assert!(rx.channels.is_empty() && rx.taps.is_empty(), "nothing of a's left on its source");
+        }
+        assert_eq!(e.trunks[1].calls.calls.len(), 1);
+        // The radio stays open: b's call on a's source (pins: any) opens there.
+        assert_eq!(e.radio.source_for(1, 851.5e6), Some(0));
+        grant(&mut e, 1, 1.0, 202, 851_600_000);
+        assert_eq!(e.radio.rx(0).channels.len(), 1, "b records on a's radio");
+        // (Switching it off twice is switching it off once.)
+        e.set_system_enabled(0, false).unwrap();
+        e.set_system_enabled(0, true).unwrap();
+        assert!(e.trunks[0].running() && e.trunks[0].control_source() == Some(0));
+        assert!(e.set_system_enabled(7, false).is_err() && e.set_system_enabled(7, true).is_err(), "no such system");
+    }
+
     /// Three sites grant TG 101: east and west of one system, far of another.
     /// East decodes `east_good` clean frames, west 100. What gets saved?
     fn two_sites(east_good: usize, prefer: &str, dedupe: bool) -> (Vec<Event>, [CallId; 3]) {
@@ -3638,6 +3869,28 @@ mod tests {
         let ev = e.drain_events();
         let k = ev.iter().find_map(|x| if let Event::Concluded(k) = x { Some(k) } else { None }).expect("the call is saved");
         assert!(k.record.to_json().contains("\"decrypted\":1"), "{}", k.record.to_json());
+    }
+
+    /// An encrypted transmission not decrypted isn't played live, trunked as conventional: it isn't saved either.
+    #[test]
+    fn encrypted_voice_not_decrypted_is_not_played_live() {
+        use crate::trunk::frames::{Codec, VoiceFrame};
+        let mut e = Core::new(one_site("d", |_| ())).unwrap();
+        handle(&mut e, 0, &[Message { kind: MessageType::Grant, time_s: 0.0, talkgroup: 101, freq_hz: 851_500_000, ..Default::default() }]);
+        let id = e.trunks[0].calls.calls[0].id;
+        let frame = || VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: crate::mbe::Kind::Voice, tone: None };
+        let played = |e: &mut Core| e.drain_events().iter().filter(|x| matches!(x, Event::Audio(_))).count();
+        e.radio.pending.push((0, id, TrackerOut::Audio(vec![0.0; 160], frame())));
+        e.apply_pending();
+        assert_eq!(played(&mut e), 1, "clear voice is played");
+        e.radio.pending.push((0, id, TrackerOut::Info { source: Some(7), flags: super::super::calls::Flags { encrypted: true, ..Default::default() } }));
+        e.radio.pending.push((0, id, TrackerOut::Audio(vec![0.0; 160], frame())));
+        e.apply_pending();
+        assert_eq!(played(&mut e), 0, "encrypted, not decrypted");
+        e.radio.pending.push((0, id, TrackerOut::Decrypted));
+        e.radio.pending.push((0, id, TrackerOut::Audio(vec![0.0; 160], frame())));
+        e.apply_pending();
+        assert_eq!(played(&mut e), 1, "decrypted");
     }
 
     fn saved(ev: &[Event]) -> Vec<CallId> {
@@ -3862,7 +4115,7 @@ mod tests {
         let ev = e.drain_events();
         let saved = concluded(&ev);
         assert_eq!(saved.len(), 1, "saved at its terminator, the control channel still mentioning it");
-        assert_eq!((saved[0].record.end_reason.as_str(), saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>()), ("terminator", vec![7]));
+        assert_eq!((saved[0].record.end_reason, saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>()), (Some(CallEnd::Terminator), vec![7]));
         assert!(ev.iter().any(|x| matches!(x, Event::CallEnd(c) if c.talkgroup == 101)), "the call is over");
         assert!(!ev.iter().any(|x| matches!(x, Event::CallStart(_) | Event::CopyStart(_))), "the channel kept is no call yet");
         assert_eq!(e.trunks[0].calls.calls.len(), 1, "its channel kept");
@@ -3880,7 +4133,7 @@ mod tests {
         let ev = e.drain_events();
         let saved = concluded(&ev);
         assert_eq!(saved.len(), 1);
-        assert_eq!((saved[0].record.end_reason.as_str(), saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>(), saved[0].audio.len()), ("timeout", vec![9], mbe::FRAME_SAMPLES * 15), "all its audio");
+        assert_eq!((saved[0].record.end_reason, saved[0].call.sources.iter().map(|s| s.src).collect::<Vec<_>>(), saved[0].audio.len()), (Some(CallEnd::Timeout), vec![9], mbe::FRAME_SAMPLES * 15), "all its audio");
 
         // A terminator, then nothing: the channel kept goes without a word.
         say(&mut e, 0, MessageType::Grant, 20.0, ch, 11);
@@ -3907,7 +4160,7 @@ mod tests {
         assert!(concluded(&e.drain_events()).is_empty());
         tick(&mut e, 0, 10.0);
         e.emit_call_events();
-        assert_eq!(concluded(&e.drain_events()).iter().map(|k| k.record.end_reason.as_str()).collect::<Vec<_>>(), ["timeout"]);
+        assert_eq!(concluded(&e.drain_events()).iter().map(|k| k.record.end_reason).collect::<Vec<_>>(), [Some(CallEnd::Timeout)]);
     }
 
     fn three_sites(conversation: bool) -> Core {
@@ -4207,8 +4460,35 @@ mod tests {
         // East decodes best, but kept too little audio to be saved: west's copy is.
         let (ev, [east, west, far]) = two_sites_with(100, "", true, 10, 1.0, "");
         assert_eq!(saved(&ev), [far, west]);
-        assert!(ev.iter().any(|x| matches!(x, Event::NotSaved(u) if u.call.id == east && u.why == "short" && u.audio_s > 0.0 && u.audio_s < 1.0)));
+        assert!(!ev.iter().any(|x| matches!(x, Event::NotSaved(_))), "east's copy wasn't kept, but the call was: not lost");
         assert!(!ev.iter().any(|x| matches!(x, Event::Duplicate { .. })));
+        let _ = east;
+    }
+
+    /// A call heard on two sites, every copy too short to keep: lost once, as its best copy was, and
+    /// counted at that site (with duplicates kept, each copy is a call of its own: each is lost).
+    #[test]
+    fn a_call_lost_on_two_sites_is_lost_once() {
+        for dedupe in [true, false] {
+            let (mut e, [east, west, far]) = two_sites_core(80, "", dedupe, 100, 100.0, "");
+            let ev = e.drain_events();
+            let lost: Vec<CallId> = ev.iter().filter_map(|x| if let Event::NotSaved(u) = x { Some(u.call.id) } else { None }).collect();
+            let (want, at_east) = if dedupe { (vec![far, west], None) } else { (vec![east, far, west], Some(1)) };
+            assert_eq!(lost, want, "dedupe {dedupe}: west decoded more; far is another system's call");
+            let unsaved = |site: usize| {
+                let mut c = std::collections::BTreeMap::new();
+                struct Counters<'a>(&'a mut std::collections::BTreeMap<String, u64>);
+                impl Sink for Counters<'_> {
+                    fn counter(&mut self, name: &str, total: u64) {
+                        self.0.insert(name.to_string(), total);
+                    }
+                    fn gauge(&mut self, _: &str, _: f64) {}
+                }
+                e.trunks[site].calls.tally.report(&mut Counters(&mut c));
+                c.get("notSaved/why/short").copied()
+            };
+            assert_eq!((unsaved(0), unsaved(1), unsaved(2)), (at_east, Some(1), Some(1)), "dedupe {dedupe}");
+        }
     }
 
 }

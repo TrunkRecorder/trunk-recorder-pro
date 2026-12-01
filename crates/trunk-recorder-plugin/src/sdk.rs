@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::protocol::*;
 use crate::schema;
+use crate::unit::UnitEvent;
 
 /// A plugin. Every method runs on the one thread that reads the recorder's
 /// messages, one message at a time: return quickly, and hand slow work
@@ -35,7 +36,7 @@ pub trait Plugin: Sized {
 
     fn call_start(&mut self, _call: CallInfo) {}
     /// A call changed while it runs (another radio talking, an emergency, a patch, …: see
-    /// [`topic::CALL_UPDATE`](crate::protocol::topic::CALL_UPDATE)): the call as it is now.
+    /// [`Topic::CallUpdate`](crate::Topic::CallUpdate)): the call as it is now.
     fn call_update(&mut self, _call: CallInfo) {}
     fn call_end(&mut self, _call: CallInfo) {}
     fn call_concluded(&mut self, _call: ConcludedCall) {}
@@ -46,9 +47,12 @@ pub trait Plugin: Sized {
     /// A piece of a signal tap's stream (subscribe to the tap's topic, `tap.<id>`:
     /// [`Tap::topic`](crate::Tap::topic)); `chunk.tap` says which tap's.
     fn tap(&mut self, _chunk: crate::TapChunk) {}
+    /// What another plugin made of a call (subscribe to `product.<kind>`, or `product` for
+    /// every kind): a transcript, a decoded page.
+    fn product(&mut self, _product: crate::Product) {}
     fn status(&mut self, _status: Status) {}
     /// Every series the recorder measures, as running totals since recording started, every
-    /// 10 s ([`topic::TOTALS`]). [`crate::health`] makes node health reports of them.
+    /// 10 s ([`Topic::Totals`](crate::Topic::Totals)). [`crate::health`] makes node health reports of them.
     fn totals(&mut self, _totals: Totals) {}
     /// A call's tones made a pattern: every one heard (subscribe to `tone_pattern`).
     fn tone_pattern(&mut self, _t: TonePatternEvent) {}
@@ -124,8 +128,8 @@ pub struct System<C, S> {
     pub id: u32,
     /// Unique among the recorder's systems, and what users know it by (it changes when it's renamed).
     pub short_name: String,
-    /// "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "conventional"
-    pub kind: String,
+    /// Which kind of system it is ([`SystemInfo::kind`]).
+    pub kind: SystemKind,
     /// What people call it; empty when the user gave no name.
     pub name: String,
     /// Its FCC licenses by frequency (Hz, as a string), and the call sign
@@ -251,7 +255,7 @@ impl Host {
         self.log(Level::Error, message)
     }
     pub fn warn(&self, message: impl Into<String>) {
-        self.log(Level::Warn, message)
+        self.log(Level::Warning, message)
     }
     pub fn info(&self, message: impl Into<String>) {
         self.log(Level::Info, message)
@@ -281,6 +285,12 @@ impl Host {
     /// the services it talks to. At most every few seconds.
     pub fn metrics(&self, m: &Metrics) {
         self.send(&PluginMessage::Metrics(m.clone()));
+    }
+
+    /// Something made of a call, for the recorder to keep with it ([`crate::Product::of`] a
+    /// concluded call, [`crate::Product::live`] one still running).
+    pub fn product(&self, product: crate::Product) {
+        self.send(&PluginMessage::CallProduct(product));
     }
 
     /// What became of a concluded call.
@@ -370,10 +380,19 @@ pub fn run<P: Plugin>() {
     std::process::exit(code);
 }
 
+/// A message's `type`, of one the rest of which can't be read.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct MessageType {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
 /// The message loop over `input`; the process's exit status.
 pub fn serve<P: Plugin>(input: impl BufRead, host: Host) -> i32 {
     let mut plugin: Option<P> = None;
     let mut grace = std::time::Duration::from_secs(10);
+    let mut unreadable = std::collections::BTreeSet::new();
     for line in input.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -381,8 +400,13 @@ pub fn serve<P: Plugin>(input: impl BufRead, host: Host) -> i32 {
         }
         let msg: HostMessage = match serde_json::from_str(&line) {
             Ok(m) => m,
+            // Passed over, and said once for each type of message: a newer recorder that tells
+            // one in a way this build can't read tells many.
             Err(e) => {
-                host.warn(format!("unreadable message from the recorder ({e}): {line}"));
+                let kind = serde_json::from_str::<MessageType>(&line).map(|m| m.kind).unwrap_or_default();
+                if unreadable.insert(kind.clone()) {
+                    host.warn(format!("a {kind:?} message from the recorder can't be read, and those are passed over ({e}): {line}"));
+                }
                 continue;
             }
         };
@@ -414,6 +438,7 @@ pub fn serve<P: Plugin>(input: impl BufRead, host: Host) -> i32 {
             HostMessage::Audio(a) => p.audio(a),
             HostMessage::Voice(v) => p.voice(v),
             HostMessage::Tap(t) => p.tap(t),
+            HostMessage::Product(pr) => p.product(pr),
             HostMessage::Status(s) => p.status(s),
             HostMessage::Totals(t) => p.totals(t),
             HostMessage::TonePattern(t) => p.tone_pattern(t),
@@ -485,7 +510,7 @@ fn parse<T: DeserializeOwned>(v: Value, what: &str) -> Result<T, String> {
 ///
 /// ```ignore
 /// fn manifest() -> Manifest {
-///     Manifest { name: "OpenMHz".into(), subscribe: vec![topic::CALL_CONCLUDED.into()], ..trunk_recorder_plugin::manifest!() }
+///     Manifest { name: "OpenMHz".into(), subscribe: vec![Topic::CallConcluded], ..trunk_recorder_plugin::manifest!() }
 /// }
 /// ```
 #[macro_export]
@@ -546,7 +571,7 @@ mod tests {
             index: 0,
             id: 1,
             short_name: "s".into(),
-            kind: "p25".into(),
+            kind: SystemKind::P25,
             name: String::new(),
             fcc: Default::default(),
             fcc_call_sign: String::new(),
@@ -570,7 +595,7 @@ mod tests {
     fn a_system_can_override_the_plugins_settings() {
         let dir = testing::temp_dir("sdk");
         let mut h = testing::hello(&dir, json!({ "server": "https://a", "retries": 3 }));
-        h.systems.push(SystemInfo { index: 1, short_name: "sys2".into(), kind: "p25".into(), settings: json!({ "server": "https://b", "retries": 3 }), ..Default::default() });
+        h.systems.push(SystemInfo { index: 1, short_name: "sys2".into(), kind: SystemKind::P25, settings: json!({ "server": "https://b", "retries": 3 }), ..Default::default() });
         let out = testing::run::<Servers>([HostMessage::Hello(h)]);
         assert!(out.ready());
         let said: Vec<String> = out.logs().into_iter().map(|(_, t)| t).collect();
@@ -600,7 +625,7 @@ mod tests {
     #[test]
     fn a_plugin_asks_for_calls_and_gets_the_page() {
         let dir = testing::temp_dir("sdk-calls");
-        let call = StoredCall { path: "sys1/2026/10/27/101-1".into(), record: CallRecord { talkgroup: 101, ..Default::default() }, audio: true, json: true };
+        let call = StoredCall { path: "sys1/2026/10/27/101-1".into(), record: CallRecord { talkgroup: 101, ..Default::default() }, audio: true, json: true, products: Vec::new() };
         let page = CallsPage { entries: vec![call], next: Some("1000:sys1/x".into()), error: None };
         let out = testing::run::<Asker>([HostMessage::Hello(testing::hello(&dir, json!({}))), HostMessage::Calls { request: 1, page }]);
         let asked = out.messages.iter().find(|m| matches!(m, PluginMessage::CallsQuery { .. })).cloned().expect("calls.query sent");
@@ -610,6 +635,24 @@ mod tests {
         assert_eq!(line, r#"{"type":"calls.query","request":1,"talkgroup":101,"limit":10}"#, "only what was asked goes on the wire");
         let said: Vec<String> = out.logs().into_iter().map(|(_, t)| t).collect();
         assert_eq!(said, ["request 1: 1 calls, next Some(\"1000:sys1/x\")"]);
+    }
+
+    /// A message this build can't read (a vocoder it has no name for) is passed over and said
+    /// once for its type; what comes after is still handled.
+    #[test]
+    fn a_message_that_cant_be_read_is_passed_over_and_said_once() {
+        let dir = testing::temp_dir("sdk-unreadable");
+        let line = |m: &HostMessage| serde_json::to_string(m).unwrap();
+        let unreadable = r#"{"type":"voice","call_id":4,"frames":[{"codec":"codec3","bits":"00"}]}"#;
+        let answer = HostMessage::SettingsSaved { request: 1, ok: true, message: String::new() };
+        let input = [line(&HostMessage::Hello(testing::hello(&dir, json!({})))), unreadable.into(), unreadable.into(), "not json".into(), line(&answer)].join("\n");
+        let (host, said) = testing::capture();
+        assert_eq!(serve::<Namer>(std::io::Cursor::new(input), host), 0);
+        let logs = said.output().logs();
+        let warned: Vec<&str> = logs.iter().filter(|(l, _)| *l == Level::Warning).map(|(_, t)| t.as_str()).collect();
+        assert_eq!(warned.len(), 2, "{warned:?}");
+        assert!(warned[0].starts_with("a \"voice\" message from the recorder can't be read") && warned[1].starts_with("a \"\" message"), "{warned:?}");
+        assert!(logs.iter().any(|(_, t)| t == "request 1: true "), "the next message is handled: {logs:?}");
     }
 
     /// Fills in a name it looked up, as it starts.

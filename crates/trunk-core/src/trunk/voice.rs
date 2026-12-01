@@ -36,6 +36,7 @@ use crate::dsp::{AnalogTuning, Receiver, Symbol};
 use crate::mbe;
 use crate::nxdn::voice::{NxdnVoice, VCH_S};
 use crate::nxdn::Rate;
+use trunk_recorder_plugin::VoiceMode;
 use crate::p25::alias::AliasLc;
 use crate::p25::crypt::{KeyCheck, Keyring, Keystream, Phase, SyncCheck, Verdict};
 use crate::p25::voice::EncryptionSync;
@@ -107,18 +108,25 @@ impl VoiceKind {
         }
     }
 
+    /// What its voice is, as a call's JSON and a tap's chunks name it (none: [`VoiceKind::Auto`],
+    /// which is any of them until one is heard).
+    pub fn mode(self) -> Option<VoiceMode> {
+        Some(match self {
+            VoiceKind::Fdma => VoiceMode::P25,
+            VoiceKind::Tdma => VoiceMode::P25Phase2,
+            VoiceKind::Analog => VoiceMode::Fm,
+            VoiceKind::Am => VoiceMode::Am,
+            VoiceKind::Dmr => VoiceMode::Dmr,
+            VoiceKind::Nxdn(Rate::N48) => VoiceMode::Nxdn48,
+            VoiceKind::Nxdn(Rate::N96) => VoiceMode::Nxdn96,
+            VoiceKind::ProVoice => VoiceMode::Provoice,
+            VoiceKind::Auto => return None,
+        })
+    }
+
     /// As a voice tape names it.
     pub fn name(self) -> &'static str {
-        match self {
-            VoiceKind::Fdma => "p25",
-            VoiceKind::Tdma => "p25_phase2",
-            VoiceKind::Analog => "fm",
-            VoiceKind::Am => "am",
-            VoiceKind::Dmr => "dmr",
-            VoiceKind::Nxdn(r) => r.name(),
-            VoiceKind::ProVoice => "provoice",
-            VoiceKind::Auto => "auto",
-        }
+        self.mode().map_or("auto", VoiceMode::name)
     }
 
     /// The kind [`VoiceKind::name`] names.
@@ -444,6 +452,48 @@ pub struct VoiceSpec {
     pub taps: TapSet,
 }
 
+/// What a system's voice channels are decoded with, whichever channel it is: trunked or conventional.
+#[derive(Clone, Debug, Default)]
+pub struct Decoding {
+    pub vocoder: mbe::Profile,
+    /// The P25 receivers to run.
+    pub bank: BankConfig,
+    /// Analog: bandwidth, de-emphasis, AM level, squelch timing.
+    pub analog: AnalogTuning,
+    /// The system's keys.
+    pub keys: Option<Arc<Keyring>>,
+    /// Its signal taps.
+    pub taps: TapSet,
+    /// How much its tones may vary, dB, and still be one, for the recorder's tone detector: its
+    /// system's ([`super::engine::SystemConfig::tone_steady_db`]).
+    pub tone_steady_db: f32,
+}
+
+impl VoiceSpec {
+    /// A channel of `kind` on `freq_hz` at `rate`, its first sample at air time `t0`, decoded with `d`; analog, its
+    /// squelch opening at `squelch`. Nothing more of the air than its voice: a conventional channel asks for its
+    /// sub-audible tones too (a trunked FM channel's connect tone would read as one), the audio of a stream, the
+    /// bands its squelch doesn't listen to.
+    pub fn for_channel(kind: VoiceKind, rate: f64, t0: f64, freq_hz: f64, squelch: f32, d: &Decoding) -> VoiceSpec {
+        VoiceSpec {
+            kind,
+            rate,
+            t0,
+            // (As Trunk Recorder does.)
+            seed: freq_hz as u32,
+            vocoder: d.vocoder,
+            bank: d.bank,
+            squelch,
+            subaudible: false,
+            analog: d.analog,
+            audio: false,
+            ignore_hz: Vec::new(),
+            keys: d.keys.clone(),
+            taps: d.taps,
+        }
+    }
+}
+
 /// One voice channel's decoding: channel IQ in, outputs for the calls on
 /// its slots out.
 pub trait VoiceDecoder: Send {
@@ -541,8 +591,8 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             carrier: false,
             ending: Ending::new(spec.rate),
         }),
-        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.vocoder).tapped(spec.taps), t0: spec.t0, air: None }),
-        VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz)), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate) }),
+        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.vocoder).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate) }),
+        VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz).tapped(spec.taps.has(Tap::AmEnvelope).then_some(DISCRIMINATOR_RATE))), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate) }),
         VoiceKind::Auto => Auto::new(spec),
     }
 }
@@ -950,6 +1000,8 @@ struct ProVoice {
     t0: f64,
     /// The air with voice in the last push.
     air: Option<(f64, f64)>,
+    /// It sends no terminator: a transmission is over when its frames stop, as analog voice's is.
+    ending: Ending,
 }
 
 impl VoiceDecoder for ProVoice {
@@ -965,6 +1017,9 @@ impl VoiceDecoder for ProVoice {
                 self.air = Some((self.air.map_or(o.t, |a| a.0), o.t + 0.02));
             }
             out.push(VoiceOut { slot: 0, out: o.out });
+        }
+        if self.ending.after(iq.len(), self.air.is_some()) {
+            out.push(VoiceOut { slot: 0, out: TrackerOut::Ended });
         }
     }
     fn air(&self, slot: u8) -> AirInfo {
@@ -1000,9 +1055,10 @@ struct Analog {
     ending: Ending,
 }
 
-/// Analog voice has no terminator: a transmission is over once the squelch
-/// has been shut for [`super::record::TRANSMISSION_GAP_S`] after its audio,
-/// the gap that tells one transmission from the next ([`TrackerOut::Ended`]).
+/// Analog voice and ProVoice have no terminator: a transmission is over once
+/// no audio has come for [`super::record::TRANSMISSION_GAP_S`] after its audio
+/// (the squelch shut, the frames stopped), the gap that tells one transmission
+/// from the next ([`TrackerOut::Ended`]).
 struct Ending {
     /// Samples at the channel's rate since the squelch shut, and the gap's.
     shut: usize,
@@ -1033,11 +1089,13 @@ impl Analog {
     /// What a push came to: `n` samples in, `audio` (and `low`) out of them.
     fn heard(&mut self, n: usize, audio: Vec<f32>, low: Vec<f32>, out: &mut Vec<VoiceOut>) {
         let ended = self.ending.after(n, !audio.is_empty());
-        if let Demod::Fm(fm) = &mut self.demod {
-            let samples = fm.take_tapped();
-            if !samples.is_empty() {
-                out.push(VoiceOut { slot: 0, out: TrackerOut::Tap(TapPiece { tap: Tap::FmDiscriminator, data: TapData::Pcm { rate: DISCRIMINATOR_RATE, samples }, notes: Vec::new() }) });
-            }
+        let (tap, samples) = match &mut self.demod {
+            Demod::Fm(fm) => (Tap::FmDiscriminator, fm.take_tapped()),
+            Demod::Am(am) => (Tap::AmEnvelope, am.take_tapped()),
+            Demod::Audio(_) => (Tap::FmDiscriminator, Vec::new()),
+        };
+        if !samples.is_empty() {
+            out.push(VoiceOut { slot: 0, out: TrackerOut::Tap(TapPiece { tap, data: TapData::Pcm { rate: DISCRIMINATOR_RATE, samples }, notes: Vec::new() }) });
         }
         if !audio.is_empty() {
             out.push(VoiceOut { slot: 0, out: TrackerOut::AnalogAudio(audio) });
@@ -1097,6 +1155,24 @@ impl VoiceDecoder for Analog {
     }
     fn quality(&self) -> ChannelQuality {
         ChannelQuality::default()
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    /// Each kind of voice has one name, the SDK's `VoiceMode`'s (what a call's JSON and a tap's chunks say), but `auto`, which is
+    /// none until one is heard; a call's voice says the same.
+    #[test]
+    fn a_voice_is_named_by_its_mode() {
+        for k in VoiceKind::ALL {
+            assert_eq!(k.mode().map_or("auto", VoiceMode::name), k.name());
+            assert_eq!(VoiceKind::from_name(k.name()), Some(k));
+        }
+        assert_eq!(VoiceKind::ALL.iter().filter_map(|k| k.mode()).count(), VoiceMode::ALL.len(), "every mode is some kind's");
+        let call_voices = [super::super::calls::Voice::P25, super::super::calls::Voice::Fm, super::super::calls::Voice::Am, super::super::calls::Voice::ProVoice, super::super::calls::Voice::Nxdn(Rate::N96)];
+        assert_eq!(call_voices.map(|v| v.mode().name()), ["p25", "fm", "am", "provoice", "nxdn96"]);
     }
 }
 

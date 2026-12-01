@@ -2,7 +2,7 @@
 
 This page explains how Trunk Recorder Pro uses your radios (it calls them *sources*): how much
 spectrum each covers, where it is tuned, gain, frequency correction, and running several at once.
-Installing drivers for USRP, Airspy, HydraSDR, bladeRF and SoapySDR radios is covered in
+Installing drivers for USRP, bladeRF and SoapySDR radios is covered in
 [Other radios](../install/other-radios.md); every source key is listed in the
 [configuration reference](../configuration/sources.md).
 
@@ -160,7 +160,9 @@ On an Airspy, **Linearity** is best near transmitters and **Sensitivity** for we
 A gain changed in Setup while recording applies at once on an RTL-SDR, an Airspy or a HydraSDR
 (AGC on or off too, and an Airspy's preset or stages), on a HackRF (its LNA, VGA and amp), and on
 a USRP, bladeRF or SoapySDR device for the gain in dB with AGC off (AGC on or off there applies at
-the next start); the log says the gain each took.
+the next start), and on a SoapySDR device for its gain stages too, by name, with AGC off (without an
+overall gain, removing a stage or the overall gain applies at the next start); the log says the
+gain each took.
 Anything else about a radio applies when recording starts next: Stop, then Start.
 
 How to set it:
@@ -169,8 +171,9 @@ How to set it:
   listening to the control channel and keeps the lowest one within 1 dB of the best signal that
   doesn't clip. See [Find my system](find-my-system.md#gain).
 - **Let `trunk-pro tune` do it.** While recording, `trunk-pro tune` tries gains on the radio,
-  following a plan for its kind (an Airspy along its linearity table, an RTL-SDR along its tuner's
-  gains, a HackRF's LNA before its VGA and its amp last), and scores each by what that radio's
+  following a plan for its kind (an Airspy along its linearity table, here or through SoapySDR,
+  an RTL-SDR along its tuner's gains, a HackRF's LNA before its VGA and its amp last, another
+  SoapySDR radio by its gain elements), and scores each by what that radio's
   systems decode: control channel first, then voice. Nothing is saved while it tries; the radio
   goes back unless you pass `--apply`. See the [command line](../command-line.md#tune).
 - **Watch the dashboard.** While recording, a source's line warns *Gain too high · 2.1% clipping*
@@ -258,8 +261,8 @@ the first source that covers it. Where two radios overlap, the one higher in the
 channels in the overlap.
 
 To keep a trunked system on particular radios (a band on one antenna, say), tick them under **Receive on** in
-its Setup page, or list their labels in its `receiveOn` (`["RTL-SDR SN 200"]`, as the dashboard names
-them). A pin names the radio, so moving it in the list keeps it; taking it out stops Start until the
+its Setup page, or list their ids in its `receiveOn` (`[1, 3]`, see [Id](../configuration/sources.md#id)).
+A pin names the source, so moving it in the list, or changing its serial, keeps it; taking it out stops Start until the
 system's sources are chosen again, rather than letting another radio stand in. Its control and voice
 channels are then taken only from those radios, still the first that reaches each, and a channel none of
 them reaches isn't recorded. A conventional system is kept to radios channel by channel instead: each

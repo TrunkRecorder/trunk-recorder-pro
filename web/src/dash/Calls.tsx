@@ -6,7 +6,7 @@ import { useState } from "react";
 import { formatMhz, placeText, systemColor } from "../config.ts";
 import { setListen, setView, useTopic, type AppState } from "../controller.ts";
 import type { CallView, TalkgroupName, UnitName } from "../protocol.ts";
-import { unitNameOf } from "../rules.ts";
+import { fateLabel, unitNameOf } from "../rules.ts";
 import { ToneName } from "../ToneName.tsx";
 import { unitIdText } from "../units.ts";
 import { tgText } from "./Systems.tsx";
@@ -76,21 +76,8 @@ export function PatchedWith({ tgs }: { tgs: TalkgroupName[] }) {
 
 export function reasonText(c: CallView): string {
   if (c.state === "recording") return c.decrypted ? "recording · decrypted" : c.encrypted ? "recording · encrypted" : "recording";
-  // (Not recorded: the dot's colour says so; the words say why.)
-  switch (c.reason) {
-    case "encrypted":
-      return "encrypted";
-    case "no_source":
-      return "out of range";
-    case "no_recorder":
-      return "no free recorder";
-    case "unknown_tg":
-      return "not in file";
-    case "ignored":
-      return "ignored";
-    default:
-      return "monitoring";
-  }
+  // (Not recorded: the dot's colour says so; the words say why, as the recorder names it.)
+  return c.reason ? fateLabel("notRecorded", c.reason).toLowerCase() : "monitoring";
 }
 
 /** The systems calls can come from, by short name: each running system, then the conventional ones set up. */
@@ -215,8 +202,8 @@ export function Log({ s, system }: { s: AppState; system: string }) {
   const [show, setShow] = useState<"calls" | "all">("calls");
   // Every control message as a line costs the recorder: only while it's open.
   const [open, setOpen] = useState(false);
-  useTopic(open ? "log" : null);
-  const mine = s.log.filter((l) => l.system === system);
+  useTopic(open ? `log:${system}` : null);
+  const mine = s.log[system] ?? [];
   const lines = show === "all" ? mine : mine.filter((l) => /grant|update|control|patch|status|sysid|adjacent|error|note|alias|plugin|duplicate/.test(l.kind));
   return (
     <details className="panel log" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>

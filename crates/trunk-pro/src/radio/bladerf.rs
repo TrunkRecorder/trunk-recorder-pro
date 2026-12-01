@@ -7,15 +7,15 @@
 //! show as gaps in the sample timestamps and are reported as dropped.
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libloading::Library;
 use num_complex::Complex32;
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
-use crate::sdr::{Applied, Control, Gain, Radio, Regained, Retuned, Sink, Tunable};
+use crate::sdr::{pump, Applied, Control, Gain, Regained, Retuned, Silence, Sink, Tunable};
 
 type Dev = *mut c_void;
 
@@ -265,9 +265,6 @@ impl crate::sdr::Radio for BladerfConfig {
             self.gain_db = db as f64;
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(if self.agc { Gain::Agc } else { Gain::Db(self.gain_db as f32) })
-    }
     fn rate_hz(&self) -> f64 {
         self.rate_hz
     }
@@ -353,13 +350,15 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
         // What it is and the rates it runs at, for the list of radios and the refusal.
         let mut info: DevInfo = std::mem::zeroed();
         let mut range: *const Range = std::ptr::null();
-        if (a.get_devinfo)(d.dev, &mut info) == 0 && (a.get_sample_rate_range)(d.dev, RX0, &mut range) == 0 && !range.is_null() {
+        let known = (a.get_devinfo)(d.dev, &mut info) == 0;
+        sink.opened(if known { carr(&info.serial) } else { String::new() }, if known && !carr(&info.product).is_empty() { carr(&info.product) } else { board.clone() });
+        if known && (a.get_sample_rate_range)(d.dev, RX0, &mut range) == 0 && !range.is_null() {
             let r = &*range;
-            let caps = Caps { model: carr(&info.product), rates: Rates::Range { min: r.min as f64 * r.scale as f64, max: r.max as f64 * r.scale as f64 }, gains: Vec::new() };
+            let caps = Caps { model: carr(&info.product), rates: Some(Rates::Range { min: r.min as f64 * r.scale as f64, max: r.max as f64 * r.scale as f64 }), gains: Default::default() };
             super::remember(&key(&carr(&info.serial)), caps.clone());
-            if !caps.rates.allows(cfg.rate_hz) {
+            if let Some(rates) = caps.rates.as_ref().filter(|r| !r.allows(cfg.rate_hz)) {
                 let what = if caps.model.is_empty() { "bladeRF".to_string() } else { caps.model.clone() };
-                return Err(super::rate_refusal(&what, &caps.rates, cfg.rate_hz));
+                return Err(super::rate_refusal(&what, rates, cfg.rate_hz));
             }
         }
 
@@ -398,7 +397,7 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
         // its own (its gain table is reloaded for the band), and then neither the
         // gain nor AGC set beforehand would hold. Then say what the board reports.
         set_gain(a, d.dev, cfg)?;
-        sink.gained(cfg.gain(), gain_set(a, d.dev));
+        sink.gained(gain_set(a, d.dev));
         log::info!(
             "bladeRF {} ({board}): {:.4} MHz, {:.3} MSPS, bandwidth {:.3} MHz, {}",
             if cfg.serial.is_empty() { "(first)" } else { &cfg.serial },
@@ -410,48 +409,46 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
 
         let mut raw = vec![0i16; per * 2];
         let mut next_t: Option<u64> = None;
-        let mut timeouts = 0;
-        while !stop.load(Ordering::Relaxed) {
-            if let Some(c) = ctl {
-                match c.apply(&mut d, cfg.center_hz, sink)? {
-                    // Samples already queued are from before the change: start over.
-                    Applied::Tuned => next_t = None,
-                    Applied::Closed => return Ok(()),
-                    Applied::Nothing => {}
+        // (A bladeRF that has sent no samples for this long has stopped: about three 3.5 s reads.)
+        pump(
+            sink,
+            stop,
+            ctl,
+            Silence::new(Silence::SLOW),
+            &mut d,
+            |d, c, sink| c.apply(d, cfg.center_hz, sink),
+            |d, sink, silence, applied| {
+                // Samples already queued are from before the change: start over.
+                if applied == Applied::Tuned {
+                    next_t = None;
                 }
-            }
-            let mut md = Metadata { timestamp: 0, flags: META_FLAG_RX_NOW, status: 0, actual_count: 0, reserved: [0; 32] };
-            let r = (a.sync_rx)(d.dev, raw.as_mut_ptr() as *mut c_void, per as c_uint, &mut md, 3500);
-            if r == ERR_TIMEOUT {
-                timeouts += 1;
-                if timeouts >= 3 {
-                    return Err("bladeRF: no samples for 10 s (unplugged?)".into());
+                let mut md = Metadata { timestamp: 0, flags: META_FLAG_RX_NOW, status: 0, actual_count: 0, reserved: [0; 32] };
+                let r = (a.sync_rx)(d.dev, raw.as_mut_ptr() as *mut c_void, per as c_uint, &mut md, 3500);
+                if r == ERR_TIMEOUT {
+                    return silence.check("bladeRF", Instant::now()).map_err(|e| format!("{e} (unplugged?)")).map(|()| true);
                 }
-                continue;
-            }
-            check(a, "receive", r)?;
-            let at = std::time::Instant::now();
-            timeouts = 0;
-            let n = if md.status & META_STATUS_OVERRUN != 0 { (md.actual_count as usize).min(per) } else { per };
-            // Samples lost (an overrun) show as a jump in the sample counter.
-            let mut dropped = 0u64;
-            if let Some(want) = next_t {
-                dropped = md.timestamp.saturating_sub(want);
-            }
-            next_t = Some(md.timestamp + per as u64);
-            if md.status & META_STATUS_OVERRUN != 0 {
-                // The rest of this block is missing: counted with the next one.
-                next_t = Some(md.timestamp + n as u64);
-            }
-            if n == 0 {
-                continue;
-            }
-            let mut samples = sink.iq_buffer(n);
-            samples.vec().extend(raw[..n * 2].as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i as f32 / 2048.0, q as f32 / 2048.0)));
-            if !sink.send(crate::sdr::Block::Iq(samples), dropped, at) {
-                return Ok(());
-            }
-        }
+                check(a, "receive", r)?;
+                let at = Instant::now();
+                silence.heard(at);
+                let n = if md.status & META_STATUS_OVERRUN != 0 { (md.actual_count as usize).min(per) } else { per };
+                // Samples lost (an overrun) show as a jump in the sample counter.
+                let mut dropped = 0u64;
+                if let Some(want) = next_t {
+                    dropped = md.timestamp.saturating_sub(want);
+                }
+                next_t = Some(md.timestamp + per as u64);
+                if md.status & META_STATUS_OVERRUN != 0 {
+                    // The rest of this block is missing: counted with the next one.
+                    next_t = Some(md.timestamp + n as u64);
+                }
+                if n == 0 {
+                    return Ok(true);
+                }
+                let mut samples = sink.iq_buffer(n);
+                samples.vec().extend(raw[..n * 2].as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i as f32 / 2048.0, q as f32 / 2048.0)));
+                Ok(sink.send(crate::sdr::Block::Iq(samples), dropped, at))
+            },
+        )?;
         drop(d);
     }
     Ok(())

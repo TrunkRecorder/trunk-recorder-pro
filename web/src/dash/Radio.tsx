@@ -9,13 +9,15 @@ import { callsQuery, editTalkgroup, mayEdit, nameUnit, radioQuery, setTalkgroupI
 import { NameFields, ranked, Suggestions, TALKGROUP_NAME_FIELDS, type NameFieldDef } from "../NameFields.tsx";
 import { originText } from "../origins.ts";
 import { isPattern, ownUnitName, unitIdMatches } from "../units.ts";
-import { BackBar, Bipartite, Card, Choice, Fig, Figs, Heatmap, HeatStrip, Histogram, Info, Light, RadialEgo, Stat, SystemTag, type Node } from "../charts.tsx";
+import { BackBar, Bipartite, Card, Choice, Clip, Fig, Figs, Heatmap, HeatStrip, Histogram, Info, Light, RadialEgo, Stat, SystemTag, type Node } from "../charts.tsx";
 import { ago, clockAt, compact, dur, hmm, num } from "../fmt.ts";
+import { callFates, fateLabel } from "../rules.ts";
 import type { CallEntry, CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
 import { ActiveCalls, aliasOf, Log, unitIdOf } from "./Calls.tsx";
 import { Tones } from "./Tones.tsx";
-import { coverage, dashSystems, goTo, K, KIND_LABEL, OUT_OF_BAND, running, scoped, systemRadioHealth, total, useHistory, type DashSystem, type Health } from "./data.ts";
+import { Products } from "./Products.tsx";
+import { coverage, dashSystems, goTo, K, KIND_LABEL, OUT_OF_BAND, running, scoped, sourceHover, sourceName, systemRadioHealth, total, useHistory, type DashSystem, type Health } from "./data.ts";
 
 type Hours = "24" | "168";
 const HOURS: { v: Hours; label: string }[] = [
@@ -23,18 +25,21 @@ const HOURS: { v: Hours; label: string }[] = [
   { v: "168", label: "7 days" },
 ];
 
-/** Why calls weren't recorded (and were), in the order shown; `at`: the part of the system's page listing them. */
-/** What became of a site's or channel's copies of calls: recorded, or why not (`calls/why/<k>`); "monitored" is what's left of `calls/started`. */
-const REASONS: { k: string; label: string; color: string; hint: string; at?: string }[] = [
-  { k: "recorded", label: "Recorded", color: "var(--series-1)", hint: "" },
-  { k: "monitored", label: "Followed only", color: "var(--series-3)", hint: "Followed, not recorded" },
-  { k: "ignored", label: "Ignored", color: "var(--muted-mark)", hint: "Set to Ignore in the talkgroup file" },
-  { k: "encrypted", label: "Encrypted", color: "var(--series-6)", hint: "Encrypted calls are off" },
-  { k: "unknownTg", label: "Not in file", color: "var(--series-4)", hint: "Unknown talkgroups are off" },
-  { k: "noRecorder", label: "No recorder", color: "var(--critical)", hint: "All recorders busy" },
-  { k: "noSource", label: "Out of band", color: "var(--serious)", hint: "No source covers the frequency: which ones", at: OUT_OF_BAND },
-  { k: "noFrequency", label: "No channel table", color: "var(--series-5)", hint: "Granted on a channel never turned into a frequency" },
+/** What became of a site's or channel's copies of calls: recorded, or why not (`calls/why/<k>`); "monitored" is what's left of `calls/started`.
+ * The reasons' names are the recorder's own ([`fateLabel`]); here only how each is drawn, in the order shown. `at`: the part of the system's page listing them. */
+const REASONS: { k: string; color: string; hint: string; at?: string }[] = [
+  { k: "recorded", color: "var(--series-1)", hint: "" },
+  { k: "monitored", color: "var(--series-3)", hint: "Followed, not recorded" },
+  { k: "ignored", color: "var(--muted-mark)", hint: "Set to Ignore in the talkgroup file" },
+  { k: "encrypted", color: "var(--series-6)", hint: "Encrypted calls are off" },
+  { k: "unknownTg", color: "var(--series-4)", hint: "Unknown talkgroups are off" },
+  { k: "noRecorder", color: "var(--critical)", hint: "All recorders busy" },
+  { k: "noSource", color: "var(--serious)", hint: "No source covers the frequency: which ones", at: OUT_OF_BAND },
+  { k: "noFrequency", color: "var(--series-5)", hint: "Granted on a channel never turned into a frequency" },
 ];
+
+/** A reason's name: the recorder's, but for the two that aren't a call's fate. */
+const reasonLabel = (k: string) => (k === "recorded" ? "Recorded" : k === "monitored" ? "Followed only" : fateLabel("notRecorded", k));
 
 /** A reason's series under one scope. */
 const reasonKey = (k: string) => (k === "recorded" ? "calls/recorded" : `calls/why/${k}`);
@@ -126,11 +131,13 @@ function Reasons({ x, range, health }: { x: DashSystem; range: "24h" | "7d"; hea
   const name = x.name;
   // Every site's and channel's copies, added up.
   const counted = REASONS.filter((r) => r.k !== "monitored");
-  const hist = useHistory([...scoped(x.scopes, "calls/started"), ...counted.flatMap((r) => scoped(x.scopes, reasonKey(r.k)))], range, 48);
+  const hist = useHistory([...scoped(x.scopes, "calls/started"), ...counted.flatMap((r) => scoped(x.scopes, reasonKey(r.k))), ...callFates().notSaved.flatMap((f) => scoped(x.scopes, `notSaved/why/${f.key}`))], range, 48);
   const of = (key: string) => scoped(x.scopes, key).reduce((a, k) => a + (total(hist?.[k]) ?? 0), 0);
   const told = counted.reduce((a, r) => a + of(reasonKey(r.k)), 0);
   const counts = REASONS.map((r) => Math.round(r.k === "monitored" ? Math.max(0, of("calls/started") - told) : of(reasonKey(r.k))));
   const sum = counts.reduce((a, b) => a + b, 0);
+  // Of those recorded, the ones not kept, by why.
+  const unsaved = callFates().notSaved.map((f) => ({ ...f, n: Math.round(of(`notSaved/why/${f.key}`)) })).filter((f) => f.n > 0);
   return (
     <Card title="Call outcomes" level={health.level} why={health.why} onWhy={goTo(health)}>
       {sum === 0 ? (
@@ -139,7 +146,7 @@ function Reasons({ x, range, health }: { x: DashSystem; range: "24h" | "7d"; hea
         <>
           <div className="stackbar" role="img" aria-label="calls by what happened">
             {REASONS.map((r, i) =>
-              counts[i] > 0 ? <span key={r.k} style={{ flexGrow: counts[i], background: r.color }} title={`${r.label}: ${Math.round(counts[i])} (${Math.round((100 * counts[i]) / sum)}%)`} /> : null,
+              counts[i] > 0 ? <span key={r.k} style={{ flexGrow: counts[i], background: r.color }} title={`${reasonLabel(r.k)}: ${Math.round(counts[i])} (${Math.round((100 * counts[i]) / sum)}%)`} /> : null,
             )}
           </div>
           <ul className="legend-list">
@@ -147,15 +154,62 @@ function Reasons({ x, range, health }: { x: DashSystem; range: "24h" | "7d"; hea
               counts[i] > 0 ? (
                 <li key={r.k} title={r.hint} className={r.at ? "opens" : undefined} onClick={r.at ? () => setView("radio", name, r.at!) : undefined}>
                   <i style={{ background: r.color }} />
-                  {r.at ? <button className="linkish">{r.label} →</button> : r.label}
+                  {r.at ? <button className="linkish">{reasonLabel(r.k)} →</button> : reasonLabel(r.k)}
                   <b>{compact(counts[i])}</b>
                   <span className="muted">{Math.round((100 * counts[i]) / sum)}%</span>
                 </li>
               ) : null,
             )}
           </ul>
+          {unsaved.length > 0 && (
+            <ul className="legend-list" aria-label="recorded, not kept">
+              {unsaved.map((f) => (
+                <li key={f.key} title="Recorded, not kept">
+                  <i style={{ background: "var(--muted-mark)" }} />
+                  Not kept · {f.label}
+                  <b>{compact(f.n)}</b>
+                </li>
+              ))}
+            </ul>
+          )}
         </>
       )}
+    </Card>
+  );
+}
+
+/** A system's calls lost lately (`callDropped`): recorded and not kept, or never recorded for want of a radio. */
+function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
+  const rows = s.dropped.filter((d) => d.system === sys.name);
+  if (rows.length === 0) return null;
+  return (
+    <Card title={`Lost calls ${rows.length}`}>
+      <div className="table-wrap">
+        <table className="calls">
+          <thead>
+            <tr>
+              <th>Talkgroup</th>
+              <th>Why</th>
+              <th>Length</th>
+              <th>Lost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.slice(0, 20).map((d) => (
+              <tr key={`${d.stage}-${d.callNum}`} title={d.detail}>
+                <td>
+                  <TgName r={{ tg: d.talkgroup, alphaTag: d.alphaTag }} />
+                  {d.site && d.site !== sys.name && <span className="muted small"> · {d.site}</span>}
+                </td>
+                <td title={d.stage === "notSaved" ? "Recorded, not kept" : "Never recorded"}>{fateLabel(d.stage, d.why)}</td>
+                <td className="mono">{dur(d.lengthS)}</td>
+                <td className="small">{ago(d.startTime + d.lengthS)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}
     </Card>
   );
 }
@@ -382,7 +436,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
                           <HeatStrip v={r.hourly} titles={r.hourly.map((v, i) => `${hourLabel(hours)(i)}: ${v} calls`)} />
                         </td>
                         <td className="small">{ago(r.last)}</td>
-                        <td>{c ? c.src.label : "—"}</td>
+                        <td>{c ? <Clip text={sourceName(s, c.src)} title={sourceHover(c.src)} /> : "—"}</td>
                         <td title="Past the source's usable edge">{!c ? "—" : c.beyondHz > 0 ? <Fig v={c.beyondHz >= 1e6 ? num(c.beyondHz / 1e6, 2) : num(c.beyondHz / 1000, 1)} u={c.beyondHz >= 1e6 ? "MHz" : "kHz"} level="warn" /> : <span className="muted">covers it now</span>}</td>
                       </tr>
                     );
@@ -436,6 +490,7 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
         <Stat label="Not in file" value={summary ? summary.unknownTgs24h : "—"} sub="talkgroups, 24 h" hint="Heard in the last 24 hours, not in the talkgroup file" />
       </div>
       <ActiveCalls s={s} system={sys.name} />
+      <LostCalls s={s} sys={sys} />
       <div className="columns">
         <Reasons x={sys} range={hours === "24" ? "24h" : "7d"} health={systemRadioHealth(s, sys)} />
         <Lengths h={lenR?.histogram} />
@@ -594,12 +649,15 @@ function CallsCard({ sys, talkgroup, unit }: { sys: DashSystem; talkgroup?: numb
               ) : (
                 <span className="small">{(c.record.srcList ?? []).length} talking</span>
               )}
-              <span className="mono small">{num(c.record.call_length, 0)} s</span>
+              <span className="mono small" title={c.record.end_reason ? `Ended: ${fateLabel("callEnd", c.record.end_reason)}` : undefined}>
+                {num(c.record.call_length, 0)} s
+              </span>
               {playable(c) && (
                 <button className="btn ghost small" onClick={() => playNow(c)}>
                   Play
                 </button>
               )}
+              <Products call={c} />
             </li>
           ))}
         </ul>

@@ -33,7 +33,7 @@ pub struct CallFacts {
     /// How many radios talked on it, and which.
     pub units: usize,
     pub unit_ids: Vec<u32>,
-    /// Why it wasn't saved: "silent" (no audio kept) or "short" (under its system's minimum); "" when it was.
+    /// Why it wasn't saved ([`trunk_core::trunk::NotSaved::key`]: "silent", "short", "encrypted"); "" when it was.
     pub not_saved: String,
     /// Seconds of audio it had, and its voice frames and how many were bad (`call.not_saved`; a saved call's are in its file).
     pub audio_s: f64,
@@ -44,9 +44,9 @@ pub struct CallFacts {
     pub source: i64,
 }
 
-impl CallFacts {
-    /// A saved call's, from its record.
-    pub fn of_record(r: &CallRecord) -> CallFacts {
+/// What a call's record says of it (a call that wasn't kept says the rest: [`CallFacts::not_saved`]).
+impl From<&CallRecord> for CallFacts {
+    fn from(r: &CallRecord) -> CallFacts {
         CallFacts {
             system: r.short_name.clone(),
             site: r.site.clone(),
@@ -73,6 +73,13 @@ impl CallFacts {
             source: r.source_num,
             ..Default::default()
         }
+    }
+}
+
+impl CallFacts {
+    /// The names of its fields, as a condition names them (and a capture keeps them).
+    pub fn keys() -> Vec<String> {
+        serde_json::to_value(CallFacts::default()).ok().and_then(|v| v.as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default()
     }
 
     /// As a condition sees it: `call`.

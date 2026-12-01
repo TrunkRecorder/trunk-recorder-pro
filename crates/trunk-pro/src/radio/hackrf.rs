@@ -46,6 +46,16 @@ fn release(version: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()?))
 }
 
+/// An open HackRF's product and serial, from its label ("HackRF One (serial 0000…)": sdr-hackrf
+/// says them no other way); the serial "" when it reports none.
+#[cfg_attr(windows, allow(dead_code))]
+fn product_serial(label: &str) -> (&str, &str) {
+    match label.strip_suffix(')').and_then(|l| l.rsplit_once(" (serial ")) {
+        Some((product, serial)) => (product, if serial == "?" { "" } else { serial }),
+        None => (label, ""),
+    }
+}
+
 /// Attached HackRFs, for the browser: [{serial, label}].
 #[cfg(windows)]
 pub fn devices() -> Vec<serde_json::Value> {
@@ -87,9 +97,6 @@ impl Radio for HackrfConfig {
             self.gain = s;
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(Gain::Stages(self.gain))
-    }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
         stream_once(self, sink, stop, ctl)
     }
@@ -108,23 +115,46 @@ use native::stream_once;
 /// ([`StreamCheck`]), sent on. Err once the stream is stuck; false once
 /// nobody takes them. (`tool perf hackrf` runs this on a capture.)
 pub(crate) fn take(check: &mut StreamCheck, sink: &mut Sink, bytes: &mut Vec<u8>, iq: &[sdr_core::Iq], dropped: u64, at: Instant) -> Result<bool, String> {
+    #[cfg(target_arch = "x86_64")]
+    if trunk_core::dsp::simd::avx2() {
+        // SAFETY: the CPU has AVX2 and FMA.
+        return unsafe { take_avx2(check, sink, bytes, iq, dropped, at) };
+    }
+    take_portable(check, sink, bytes, iq, dropped, at)
+}
+
+/// [`take`] compiled for AVX2 and FMA (`trunk_core::dsp::simd`).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn take_avx2(check: &mut StreamCheck, sink: &mut Sink, bytes: &mut Vec<u8>, iq: &[sdr_core::Iq], dropped: u64, at: Instant) -> Result<bool, String> {
+    take_portable(check, sink, bytes, iq, dropped, at)
+}
+
+#[inline(always)]
+fn take_portable(check: &mut StreamCheck, sink: &mut Sink, bytes: &mut Vec<u8>, iq: &[sdr_core::Iq], dropped: u64, at: Instant) -> Result<bool, String> {
+    // A plain loop over slices (rather than extend from flat_map), so it stays
+    // inline in both copies and vectorises.
     bytes.clear();
-    bytes.extend(iq.iter().flat_map(|s| [(s.i >> 8) as u8, (s.q >> 8) as u8]));
+    bytes.resize(2 * iq.len(), 0);
+    for (b, s) in bytes.chunks_exact_mut(2).zip(iq) {
+        b[0] = (s.i >> 8) as u8;
+        b[1] = (s.q >> 8) as u8;
+    }
     check.block(bytes, at)?;
     Ok(sink.bytes(Wire::Signed, bytes, dropped, at))
 }
 
 #[cfg(not(windows))]
 mod native {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     use std::time::Instant;
 
     use sdr_core::Iq;
     use sdr_hackrf::blocking::{HackRf, Stream};
 
-    use super::{release, HackrfConfig, FIRMWARE_MIN};
+    use super::{product_serial, release, HackrfConfig, FIRMWARE_MIN};
     use crate::radio::Deadline;
-    use crate::sdr::{Applied, Control, Gain, Radio, Regained, Retuned, Sink, Stages, StreamCheck, Tunable};
+    use crate::sdr::{pump, Control, Gain, Regained, Retuned, Silence, Sink, Stages, StreamCheck, Tunable};
 
     /// What a HackRF is set to, each stage's dB on its steps, by its driver's account
     /// (the radio can't be asked).
@@ -135,7 +165,7 @@ mod native {
     /// A HackRF streaming, as [`Control`]'s requests change it. It keeps
     /// sampling through a change (placed by the firmware's own byte count): no gap.
     struct Live<'a> {
-        stream: &'a Stream,
+        stream: &'a mut Stream,
         cfg: &'a HackrfConfig,
     }
 
@@ -156,7 +186,7 @@ mod native {
                 }
                 // (The survey's one number, split across the stages by the driver.)
                 Gain::Db(db) => self.stream.set_gain(db as f64).map(|b| ((), b)),
-                Gain::Agc | Gain::Preset(..) | Gain::Step(_) => return Ok(Regained::LEFT_ALONE),
+                Gain::Agc | Gain::Preset(..) | Gain::Step(_) | Gain::Soapy(_) => return Ok(Regained::LEFT_ALONE),
             };
             r.map_err(|e| format!("gain {g}: {e}"))?;
             Ok(Regained { gap: 0, gain: Some(gain_set(self.stream.stage_readings())) })
@@ -169,6 +199,8 @@ mod native {
         let what = name.clone();
         let mut h = crate::radio::open(&name, Deadline::Quick, true, move || HackRf::open(&spec).map_err(|e| format!("open {what}: {e}")))?;
         let version = h.version_string().unwrap_or_default();
+        let (product, serial) = product_serial(h.label());
+        sink.opened(serial, product);
         if release(&version).is_some_and(|r| r < FIRMWARE_MIN) {
             return Err(format!(
                 "{name}'s firmware ({version}) is older than {}.{:02}, which streaming needs: update it (hackrf_spiflash; see the HackRF documentation's \"Updating Firmware\")",
@@ -184,44 +216,32 @@ mod native {
         };
         h.set_rate(cfg.rate_hz).and_then(|()| h.set_freq(&cfg.tune_request(cfg.center_hz)).map(drop)).and_then(|()| gain(&mut h)).map_err(|e| format!("{name}: {e}"))?;
         log::info!("{name} ({}, firmware {version}): {:.4} MHz, {:.3} MSPS, {}", h.label(), cfg.center_hz / 1e6, cfg.rate_hz / 1e6, cfg.gain);
-        sink.gained(cfg.gain(), Some(gain_set(h.stage_readings())));
+        sink.gained(Some(gain_set(h.stage_readings())));
         // (The driver's default transfers: 32 × 64 KiB in flight.)
         let mut stream = h.into_stream(0, 0).map_err(|e| format!("{name}: {}", e.error))?;
         stream.start().map_err(|e| format!("{name}: {e}"))?;
         let mut check = StreamCheck::new(cfg.rate_hz);
         let mut iq = vec![Iq::default(); stream.max_num_samps().max(16_384)];
         let mut bytes = Vec::with_capacity(iq.len() * 2);
-        let mut timeouts = 0;
-        let result = loop {
-            if stop.load(Ordering::Relaxed) {
-                break Ok(());
-            }
-            if let Some(c) = ctl {
-                match c.apply(&mut Live { stream: &stream, cfg }, cfg.center_hz, sink) {
-                    Err(e) => break Err(e),
-                    Ok(Applied::Closed) => break Ok(()),
-                    Ok(_) => {}
+        // (A HackRF that has sent no samples for this long has stopped.)
+        let result = pump(
+            sink,
+            stop,
+            ctl,
+            Silence::new(Silence::BLOCKS),
+            &mut Live { stream: &mut stream, cfg },
+            |live, c, sink| c.apply(live, cfg.center_hz, sink),
+            |live, sink, silence, _| {
+                let info = live.stream.recv_into(&mut iq, 1.0).map_err(|e| format!("{name} USB: {e}"))?;
+                if info.n_samples == 0 {
+                    return silence.check(&name, Instant::now()).map(|()| true);
                 }
-            }
-            let info = match stream.recv_into(&mut iq, 1.0) {
-                Ok(i) => i,
-                Err(e) => break Err(format!("{name} USB: {e}")),
-            };
-            if info.timed_out && info.n_samples == 0 {
-                timeouts += 1;
-                if timeouts >= 2 {
-                    break Err(format!("{name}: no samples for 2 s"));
-                }
-                continue;
-            }
-            timeouts = 0;
-            let dropped = info.link.map_or(0, |l| l.inferred_lost_samples);
-            match super::take(&mut check, sink, &mut bytes, &iq[..info.n_samples], dropped, Instant::now()) {
-                Err(e) => break Err(format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in")),
-                Ok(false) => break Ok(()),
-                Ok(true) => {}
-            }
-        };
+                silence.heard(Instant::now());
+                let dropped = info.link.map_or(0, |l| l.inferred_lost_samples);
+                super::take(&mut check, sink, &mut bytes, &iq[..info.n_samples], dropped, Instant::now())
+                    .map_err(|e| format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in"))
+            },
+        );
         if let Ok(f) = stream.finish() {
             log::debug!("{name}: stream finished: {:?}", f.report);
         }
@@ -241,5 +261,12 @@ mod tests {
         assert_eq!(release("git-5b8ad4c"), None);
         assert!(release("2018.01.1").is_some_and(|r| r < FIRMWARE_MIN));
         assert!(!release("2021.03.1").is_some_and(|r| r < FIRMWARE_MIN));
+    }
+
+    #[test]
+    fn product_and_serial_from_label() {
+        assert_eq!(product_serial("HackRF One (serial 0000000000000000a06063c8234e925f)"), ("HackRF One", "0000000000000000a06063c8234e925f"));
+        assert_eq!(product_serial("HackRF (serial ?)"), ("HackRF", ""));
+        assert_eq!(product_serial("HackRF One"), ("HackRF One", ""));
     }
 }

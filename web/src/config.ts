@@ -1,8 +1,10 @@
 // Config helpers for the setup form (the recorder validates again).
 
+import { formatMhz } from "./fmt.ts";
 import type { AdjacentSite, Channel, Config, Conventional, Device, DirectoryLink, FccLicense, FccLicenses, FoundRadio, LogSettings, NetworkRadio, Radios, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
 import { readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
 import { SYSTEM_KINDS, type SystemKind } from "./systemKinds.gen.ts";
+import { SOURCE_INFO, type SourceType } from "./sourceKinds.gen.ts";
 
 export { SYSTEM_KINDS };
 
@@ -11,15 +13,18 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 /** The config's kinds of system are the recorder's table's (systemKinds.gen.ts). */
 const sameKinds: Same<System["type"], SystemKind> = true;
 void sameKinds;
+/** The config's kinds of source are the recorder's table's (sourceKinds.gen.ts). */
+const sameSourceKinds: Same<Source["type"], SourceType> = true;
+void sameSourceKinds;
 
 /** What a kind of system is called ("SmartNet"; P25 when none is said). */
 export const kindLabel = (type: System["type"] | undefined) => SYSTEM_KINDS[type ?? "p25"].label;
 import { readUnitNamesFile } from "./units.ts";
 import { fromNow } from "./origins.ts";
-import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, sourceLabels, sourceNames, sourceRates, usableHalfWidth, hzOf, type RadioPick } from "./rules.ts";
+import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSourceId, sourceNames, usableHalfWidth, hzOf, type RadioPick } from "./rules.ts";
 
 // The recorder's rules, as it applies them (rules.ts):
-export { receivers, sourceInputs, sourceLabels, sourceNames, bandplanProblem, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
+export { receivers, sourceInputs, sourceNames, bandplanProblem, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
 export type { Advice, AdviceScore, Heard, RadioPick, Unpickable } from "./rules.ts";
 
 /** A new RTL-SDR's gain, dB (higher overloads its front end near strong transmitters). */
@@ -94,129 +99,94 @@ export interface Driver {
 }
 
 /**
- * What the interface knows of each kind of source — Setup's card, the setup
- * guide, the survey, the import. Adding a radio starts here (and in protocol.ts).
+ * What a kind of source is, as the recorder's table says it (SourceInfo, sourceKinds.gen.ts), in the
+ * interface's terms.
  */
-export interface SourceKind {
+export interface SourceInfo {
   label: string;
-  /** A new source of this kind. */
-  fresh: () => Source;
-  /** Sample rates offered; `freeRate`: any other can be typed too. */
-  rates: number[];
-  freeRate?: boolean;
-  rateHint?: string;
-  /** The field that names its device ("" = the first found). */
-  device?: "serial" | "args" | "address";
-  /** It's a radio on the network (`radios.network`), reached by TCP from the desktop app: nothing to install, and not in the browser. */
-  network?: boolean;
-  /** The library it needs, loaded at run time (desktop app only). */
-  driver?: Driver;
+  /** The field that names its device ("" = the first found); none: a capture file, a stream. */
+  device: "serial" | "args" | "address" | undefined;
+  /** Its radios' ids are hex, in any case. */
+  hexId: boolean;
+  /** Sample rates offered, the usual first; `freeRate`: any other can be typed too. */
+  rates: readonly number[];
+  freeRate: boolean;
+  /** The highest rate it runs at dependably (an RTL-SDR's 2.4 MSPS). */
+  steadyMax: number | undefined;
+  /** A radio (a driver's, or a server's), not a capture file or a stream: it has a gain, a crystal error and a radio to release. */
+  radio: boolean;
+  /** The port its server listens on unless given one (`rtl_tcp`'s for an RTL-SDR, a SpyServer's). */
+  port: number | undefined;
+  /** It's a radio on the network, reached by TCP from the desktop app: nothing to install, and not in the browser. */
+  network: boolean;
   /** A driver of its own, built in: nothing to install (desktop app only). */
-  native?: boolean;
+  native: boolean;
+  /** The library it needs, loaded at run time (desktop app only): see `driver`. */
+  library: boolean;
   /** The name SoapySDR lists it under, when this source drives it natively. */
-  soapyDriver?: string;
+  soapyDriver: string | undefined;
   /** Its AGC switches on or off while recording too (else only with AGC off is the gain live). */
-  liveAgc?: boolean;
-  /** The radios it covers, when its name doesn't say ("HackRF, SDRplay…"). */
-  covers?: string;
-  /** It powers an LNA through the antenna cable when `biasTee` is on (switched as the radio opens): the switch's hint. */
-  biasT?: string;
+  liveAgc: boolean;
+  /** It powers an LNA through the antenna cable when `biasTee` is on (switched as the radio opens). */
+  biasT: boolean;
+  /** Its ppm is set in whole numbers. */
+  wholePpm: boolean;
   /** It gives audio, demodulated already (a stream, fetched by the desktop app): no band, gain or crystal; its rows have no frequency. */
-  audio?: boolean;
+  audio: boolean;
 }
 
-export const SOURCE_KINDS: Record<Source["type"], SourceKind> = {
-  rtlsdr: {
-    label: "RTL-SDR",
-    fresh: newDongle,
-    get rates() { return sourceRates("rtlsdr"); },
-    rateHint: "2.4 or less is dependable",
-    device: "serial",
-    soapyDriver: "rtlsdr",
-    liveAgc: true,
-    biasT: "Powers an LNA on the antenna cable (an RTL-SDR Blog V3 or V4)",
-  },
-  usrp: {
-    label: "USRP",
-    fresh: newUsrp,
-    get rates() { return sourceRates("usrp"); },
-    freeRate: true,
-    rateHint: "Wider costs more CPU",
-    device: "args",
-    driver: { name: "UHD", macos: "brew install uhd", linux: "sudo apt install libuhd-dev uhd-host", windows: "Ettus's UHD installer", then: "run uhd_images_downloader" },
-    soapyDriver: "uhd",
-  },
-  airspy: {
-    label: "Airspy",
-    fresh: newAirspy,
-    get rates() { return sourceRates("airspy"); },
-    rateHint: "R2: 10 or 2.5; Mini: 6 or 3",
-    device: "serial",
-    native: true,
-    soapyDriver: "airspy",
-    biasT: "Powers an LNA on the antenna cable",
-    liveAgc: true,
-  },
-  hydrasdr: {
-    label: "HydraSDR",
-    fresh: newHydrasdr,
-    get rates() { return sourceRates("hydrasdr"); },
-    rateHint: "RFOne: 10, 5 or 2.5",
-    device: "serial",
-    native: true,
-    soapyDriver: "hydrasdr",
-    biasT: "Powers an LNA via the ANT port (4.5 V, up to 300 mA)",
-    liveAgc: true,
-  },
+/** What the page says of a kind beyond the recorder's table: a new source of it, its hints, and where to get its driver. */
+interface SourceCopy {
+  /** A new source of this kind. */
+  fresh: () => Source;
+  rateHint?: string;
+  /** The bias-T switch's hint. */
+  biasTHint?: string;
+  /** The radios it covers, when its name doesn't say ("HackRF, SDRplay…"). */
+  covers?: string;
+  /** The library it needs and how to install it (its kind is `library`). */
+  driver?: Driver;
+}
+
+/**
+ * What the interface knows of each kind of source — Setup's card, the setup
+ * guide, the survey, the import. Adding a radio starts in the recorder's table
+ * (SourceKind::info), then here (its copy) and in protocol.ts.
+ */
+export interface SourceKind extends SourceInfo, SourceCopy {}
+
+/** The recorder's table of source kinds, as the interface types it (the config's kinds are its). */
+const SOURCE_INFO_BY_TYPE: Record<Source["type"], SourceInfo> = SOURCE_INFO;
+
+const SOURCE_COPY: Record<Source["type"], SourceCopy> = {
+  rtlsdr: { fresh: newDongle, rateHint: "2.4 or less is dependable", biasTHint: "Powers an LNA on the antenna cable (an RTL-SDR Blog V3 or V4)" },
+  usrp: { fresh: newUsrp, rateHint: "Wider costs more CPU", driver: { name: "UHD", macos: "brew install uhd", linux: "sudo apt install libuhd-dev uhd-host", windows: "Ettus's UHD installer", then: "run uhd_images_downloader" } },
+  airspy: { fresh: newAirspy, rateHint: "R2: 10 or 2.5; Mini: 6 or 3", biasTHint: "Powers an LNA on the antenna cable" },
+  hydrasdr: { fresh: newHydrasdr, rateHint: "RFOne: 10, 5 or 2.5", biasTHint: "Powers an LNA via the ANT port (4.5 V, up to 300 mA)" },
   bladerf: {
-    label: "bladeRF",
     fresh: newBladerf,
-    get rates() { return sourceRates("bladerf"); },
-    freeRate: true,
     rateHint: "0.52–61.44 MSPS (original bladeRF: to 40)",
-    device: "serial",
     driver: { name: "libbladeRF 2.x", macos: "brew install libbladerf", linux: "sudo apt install libbladerf2 bladerf-fpga-hostedxa4", windows: "Nuand's bladeRF installer" },
-    soapyDriver: "bladerf",
-    biasT: "Powers an LNA via the antenna cable (bladeRF 2.0)",
+    biasTHint: "Powers an LNA via the antenna cable (bladeRF 2.0)",
   },
-  hackrf: {
-    label: "HackRF",
-    fresh: newHackrf,
-    get rates() { return sourceRates("hackrf"); },
-    freeRate: true,
-    rateHint: "1–20 MSPS",
-    device: "serial",
-    native: true,
-    soapyDriver: "hackrf",
-    biasT: "Powers an LNA via the antenna port (up to 50 mA)",
-  },
-  spyserver: {
-    label: "SpyServer",
-    fresh: newSpyserver,
-    get rates() { return sourceRates("spyserver"); },
-    freeRate: true,
-    rateHint: "One the server offers: its top rate halved (R2: 2.5, 1.25…)",
-    device: "address",
-    network: true,
-  },
+  hackrf: { fresh: newHackrf, rateHint: "1–20 MSPS", biasTHint: "Powers an LNA via the antenna port (up to 50 mA)" },
+  spyserver: { fresh: newSpyserver, rateHint: "One the server offers: its top rate halved (R2: 2.5, 1.25…)" },
   soapy: {
-    label: "SoapySDR",
     fresh: newSoapy,
-    get rates() { return sourceRates("soapy"); },
-    freeRate: true,
     rateHint: "One the device supports",
-    device: "args",
     driver: { name: "SoapySDR and your radio's module", macos: "brew install soapysdr soapyhackrf", linux: "sudo apt install soapysdr0.8-module-all", windows: "PothosSDR or radioconda" },
     covers: "SDRplay, LimeSDR, PlutoSDR…",
   },
-  file: { label: "Capture file", fresh: newFile, get rates() { return sourceRates("file"); } },
-  stream: { label: "Internet stream", fresh: newStream, rates: [8000], audio: true },
+  file: { fresh: newFile },
+  stream: { fresh: newStream },
 };
+
+export const SOURCE_KINDS = Object.fromEntries((Object.keys(SOURCE_INFO_BY_TYPE) as Source["type"][]).map((k) => [k, { ...SOURCE_INFO_BY_TYPE[k], ...SOURCE_COPY[k] }])) as Record<Source["type"], SourceKind>;
 
 /** The kinds of source with a driver (installed, or built in) and so the desktop app: the recorder reports each in `radios`. */
 export type DriverKind = Exclude<keyof Radios, "network">;
 /** A kind of source whose radios a driver of the desktop app opens: a library loaded at run time, or one of its own. */
-export const kindNeedsDriver = (k: Source["type"]): k is DriverKind => !SOURCE_KINDS[k].network && !!(SOURCE_KINDS[k].driver || SOURCE_KINDS[k].native);
+export const kindNeedsDriver = (k: Source["type"]): k is DriverKind => !SOURCE_KINDS[k].network && (SOURCE_KINDS[k].library || SOURCE_KINDS[k].native);
 export const DRIVER_KINDS = (Object.keys(SOURCE_KINDS) as Source["type"][]).filter(kindNeedsDriver);
 /** A source that needs a driver, and so the desktop app. */
 export const needsDriver = (x: Source): x is Extract<Source, { type: DriverKind }> => kindNeedsDriver(x.type);
@@ -227,7 +197,7 @@ export const desktopOnly = (x: Source): boolean => needsDriver(x) || onNetwork(x
 /** Why the browser can't open source `x` ("SpyServer needs the desktop app."), or null when it can. */
 export const desktopOnlyWhy = (x: Source): string | null => (!desktopOnly(x) ? null : `${onNetwork(x) && x.type === "rtlsdr" ? "An RTL-SDR on the network" : SOURCE_KINDS[x.type].label} needs the desktop app.`);
 /** A source with a bias-T the recorder switches. */
-export const hasBiasT = (x: Source): x is Extract<Source, { biasTee: boolean }> => !!SOURCE_KINDS[x.type].biasT;
+export const hasBiasT = (x: Source): x is Extract<Source, { biasTee: boolean }> => SOURCE_KINDS[x.type].biasT;
 
 /** The device a source names ("" = the first found, or a file). */
 export function deviceId(x: Source): string {
@@ -362,7 +332,7 @@ export function enabledChannels(c: Config): Channel[] {
 /** A conventional system with its defaults filled in. */
 export function normalizeConventional(x: Partial<Conventional>): Conventional {
   const { fcc: _, ...rest } = x;
-  return { shortName: "conv", enabled: true, squelchDb: 8, ...rest, ...fccMap(x.fcc), channels: Array.isArray(x.channels) ? x.channels : [] };
+  return { shortName: "conv", enabled: true, squelchDb: 8, autoSquelch: true, ...rest, ...fccMap(x.fcc), channels: Array.isArray(x.channels) ? x.channels : [] };
 }
 
 /** A new conventional system (not yet in the config), named uniquely: conv, conv2… */
@@ -385,12 +355,13 @@ function dmrImport(sys: Record<string, unknown>): SystemInput {
 
 /**
  * The site-lock fields a system's protocol states (the recorder's
- * System::site_lock_fields): the lock compares only these. DMR and NXDN
- * Type-D state none (their sites are told apart by colour code / RAN).
+ * KindInfo::site_lock): the lock compares only these. NXDN Type-D states
+ * none (its repeaters are told apart by RAN); a DMR or LTR site that never
+ * states its network or site (Capacity Plus, LTR Standard) ignores them.
  */
 export function siteLockFields(sys: Pick<System, "type" | "nxdnType">): (keyof SiteIdentity)[] {
   if (sys.type === "nxdn" && sys.nxdnType === "typeD") return [];
-  return [...SYSTEM_KINDS[sys.type].siteLock];
+  return SYSTEM_KINDS[sys.type].siteLock.map((f) => f.key);
 }
 
 /** A system's type as written: "p25" for one this version doesn't know. */
@@ -398,9 +369,10 @@ export function systemType(t: unknown): System["type"] {
   return typeof t === "string" && Object.hasOwn(SYSTEM_KINDS, t) ? (t as System["type"]) : "p25";
 }
 
-/** Frequencies a watching protocol (DMR, NXDN, EDACS) needs besides the control channels (the recorder's Site::watched_channels). */
+/** Frequencies a watching protocol (DMR, NXDN, EDACS, LTR) needs besides the control channels (the recorder's Site::watched_channels). */
 export function watchedChannels(sys: Pick<System, "type">, x: Site): number[] {
   if (sys.type === "edacs") return Object.entries(x.lcnTableHz ?? {}).filter(([k, f]) => +k >= 1 && +k <= 25 && f > 0).map(([, f]) => f);
+  if (sys.type === "ltr") return Object.entries(x.lcnTableHz ?? {}).filter(([k, f]) => +k >= 1 && +k < 2048 && f > 0).map(([, f]) => f);
   return sys.type === "dmr" ? (x.dmrChannelsHz ?? []) : sys.type === "nxdn" ? (x.nxdnChannelsHz ?? []) : [];
 }
 
@@ -416,7 +388,7 @@ const SYSTEM_KEYS: (keyof System)[] = [
 ];
 
 /** Every key of Site this version knows. */
-const SITE_FIELDS: readonly string[] = ["name", "directoryId", "enabled", ...SITE_KEYS];
+export const SITE_FIELDS: readonly string[] = ["name", "directoryId", "enabled", ...SITE_KEYS];
 
 /** A frequency's key in FccLicenses: Hz on the 6.25 kHz raster. */
 export const fccKey = (hz: number) => String(Math.round(hz / 6250) * 6250);
@@ -498,6 +470,7 @@ export function normalizeSite(x: Partial<Site>, sys: Pick<System, "type">): Site
           ...(x.esk ? { esk: true } : {}),
         }
       : {}),
+    ...(type === "ltr" && x.lcnTableHz && Object.keys(x.lcnTableHz).length ? { lcnTableHz: x.lcnTableHz } : {}),
     ...(type === "smartnet"
       ? {
           bandplan: x.bandplan ?? "800_standard",
@@ -547,7 +520,7 @@ export function storedConfig(raw: unknown): Config {
 }
 
 /** Why a filename format can't be used, or null: filenameFormat.ts. */
-export { FILENAME_TOKENS, filenameProblem } from "./filenameFormat.ts";
+export { filenameProblem } from "./filenameFormat.ts";
 
 /** A site being recorded: enabled, with a control channel. */
 export const siteActive = (x: Site) => x.enabled && x.controlChannelsHz.length > 0;
@@ -712,20 +685,13 @@ export function systemWithChannel(c: Config, hz: number): System | undefined {
 /** Whether its calls and control channels correct its frequency error (Trunk Recorder's autoTune). */
 export const autoTuneOn = (x: Source | undefined): boolean => !!x && "autoTune" in x && !!x.autoTune;
 
-/**
- * Config source `i` as it's running: the running source on the same radio,
- * by its label (the nth of that label, for two "first found"), not the one at
- * its place, since Setup may have added, removed or moved sources since Start.
- */
-export function runningSource(running: SourceStatus[], c: Config, i: number): SourceStatus | undefined {
-  const labels = sourceLabels(c);
-  const nth = labels.slice(0, i).filter((x) => x === labels[i]).length;
-  return running.filter((x) => x.label === labels[i])[nth];
-}
+/** Where in the config the source numbered `id` is (Config::source_at), or -1: Setup may have added, removed or moved sources since Start, so a running source is found by its id, not its place. */
+export const sourceIndex = (c: Config, id: number): number => c.sources.findIndex((x) => x.id === id);
 
-/** Where in the config running source `st`'s radio is ([`runningSource`]'s other way), or -1 when it's gone. */
-export function configIndex(running: SourceStatus[], c: Config, st: SourceStatus): number {
-  return c.sources.findIndex((_, k) => runningSource(running, c, k) === st);
+/** Number source `s`, just added to `c.sources`, as the recorder numbers one (Config::free_source_id): its id is what a system's receiveOn names it by, and its status and series. */
+export function numberSource(c: Config, s: Source): void {
+  s.id = freeSourceId(c);
+  c.nextSourceId = s.id + 1;
 }
 
 /** Whether a source of `s`'s rate and guard tuned to `center` reaches `hz` (Source::reaches). */
@@ -791,9 +757,7 @@ export function parseFreqList(text: string): number[] {
     .filter((v): v is number => v !== undefined);
 }
 
-export function formatMhz(hz: number, digits = 5): string {
-  return (hz / 1e6).toFixed(digits);
-}
+export { formatMhz };
 
 /** Where a call or a conventional channel is, as a list shows it: its frequency in MHz, or "stream" (a stream's has none). */
 export function placeText(hz: number, digits = 5): string {
@@ -1139,7 +1103,7 @@ export function importTrunkRecorderConfig(
     const hydra = /hydrasdr/i.test(dev);
     if (hydra || /airspy/.test(dev)) {
       const sn = /(?:airspy|hydrasdr)=(0x)?([0-9a-fA-F]{8,16})/i.exec(dev)?.[2] ?? "";
-            const rate = typeof s.rate === "number" && sourceRates(hydra ? "hydrasdr" : "airspy").includes(s.rate) ? s.rate : hydra ? 5_000_000 : 6_000_000;
+            const rate = typeof s.rate === "number" && SOURCE_KINDS[hydra ? "hydrasdr" : "airspy"].rates.includes(s.rate) ? s.rate : hydra ? 5_000_000 : 6_000_000;
       // Trunk Recorder sets the Airspy's stages by name (LNA, MIX, IF = VGA); else one overall gain, read here as the linearity step.
       const lna = stage(s.lnaGain) ?? stage((s.gainSettings as Record<string, unknown> | undefined)?.LNA);
       const mix = stage(s.mixGain) ?? stage((s.gainSettings as Record<string, unknown> | undefined)?.MIX);
@@ -1197,7 +1161,10 @@ export function importTrunkRecorderConfig(
   }
   const addedSources: number[] = [];
   if (!merge) {
-    if (imported.length) cfg.sources = imported;
+    if (imported.length) {
+      cfg.sources = imported;
+      imported.forEach((src) => numberSource(cfg, src));
+    }
     addedSources.push(...cfg.sources.keys());
   } else {
     for (const src of imported) {
@@ -1206,6 +1173,7 @@ export function importTrunkRecorderConfig(
       if (same && same.centerHz === src.centerHz && same.rateHz === src.rateHz) continue;
       if (same) notes.push(`${dev!.replace(":", " ")} is already one of your radios, centred elsewhere: one device can't be both — change or remove one.`);
       addedSources.push(cfg.sources.push(src) - 1);
+      numberSource(cfg, src);
     }
     if (imported.length > addedSources.length) notes.push(`${imported.length - addedSources.length} of its radios ${imported.length - addedSources.length === 1 ? "is" : "are"} already here.`);
   }

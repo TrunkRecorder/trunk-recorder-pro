@@ -331,13 +331,15 @@ fn run_tones(a: &Args) {
     use trunk_core::trunk::recorded::Recorded;
     let paths = &a.positional[1..];
     if paths.is_empty() {
-        die("tool tones <frames.sdr | frames.jsonl | call.wav>… [--patterns]");
+        die("tool tones <frames.sdr | frames.jsonl | call.wav>… [--patterns] [--steady-db N]");
     }
+    // How much a tone's level may vary, as a system's toneSteadyDb (default: the detector's).
+    let steady_db = a.get("steady-db").map_or(trunk_core::dsp::inband::audio::TONE_STEADY_DB, |v| v.parse().unwrap_or_else(|_| die("--steady-db: a number of dB")));
     let secs = |n: usize| n as f64 / mbe::SAMPLE_RATE as f64;
     let (mut frames, mut tone_frames, mut calls) = (0usize, 0usize, 0usize);
     let mut kinds = BTreeMap::<&str, u32>::new();
     for path in paths {
-        let mut rec = Recorded::new(InBandSpec::default());
+        let mut rec = Recorded::new(InBandSpec { steady_db, ..InBandSpec::default() });
         if path.ends_with(".wav") {
             let b = std::fs::read(path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
             let (rate, audio) = trunk_core::wav::decode(&b).unwrap_or_else(|e| die(&format!("{path}: {e}")));
@@ -492,8 +494,8 @@ fn run_p2(a: &Args) {
                 match decode_acch(&x, None, kind == BURST_FACCH_S || kind == BURST_FACCH_U) {
                     Some(pdu) => {
                         macs += 1;
-                        let _ = write!(line, ",\"mac\":{{\"op\":{},\"offset\":{},\"hex\":\"{}\"}}", pdu.opcode, pdu.offset, hex(&pdu.bytes));
-                        if pdu.opcode == MAC_PTT {
+                        let _ = write!(line, ",\"mac\":{{\"op\":{},\"offset\":{},\"protected\":{},\"hex\":\"{}\"}}", pdu.opcode, pdu.offset, pdu.protected, hex(&pdu.bytes));
+                        if pdu.opcode == MAC_PTT && !pdu.protected {
                             let m = parse_mac_ptt(&pdu.bytes);
                             let _ = write!(line, ",\"ptt\":{{\"algid\":{},\"keyid\":{},\"mi\":\"{}\",\"src\":{},\"tg\":{}}}", m.algid, m.keyid, hex(&m.mi), m.source, m.group);
                         }

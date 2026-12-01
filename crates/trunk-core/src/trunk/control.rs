@@ -13,6 +13,7 @@
 //! DMR:      every carrier of the site: 4FSK → bursts → CSBK / link control → Message
 //! NXDN:     every carrier of the site: 4FSK → frames → CAC / VCALL / SCCH → Message
 //! EDACS:    9600 baud 2FSK → framer (3× vote, BCH) → Parser → Message
+//! LTR:      every repeater of the site: FM → 300 baud status words → Message
 //! ```
 
 use std::collections::BTreeMap;
@@ -20,13 +21,15 @@ use std::collections::BTreeMap;
 use num_complex::Complex32;
 
 use super::engine::{NoteLevel, SmartnetConfig, SiteConfig};
-use super::identity::{IdField, Identity};
+use super::identity::{site_fields, IdField, Identity};
 use super::message::{Message, MessageType, P25Parser};
 use super::patches;
 use super::voice::VoiceParams;
 use crate::dmr;
 use crate::dsp::AnalogTuning;
 use crate::edacs;
+use trunk_recorder_plugin::SystemKind;
+use crate::ltr;
 use crate::metrics::{Instrumented, Sink};
 use crate::nxdn;
 use crate::p25::diversity::{best_frame, control_frame, Bank, BankConfig, Group};
@@ -48,18 +51,21 @@ pub enum Protocol {
     Nxdn(nxdn::trunking::NxdnConfig),
     /// EDACS Standard / Networked: the site's channel list.
     Edacs(edacs::EdacsConfig),
+    /// LTR Standard, LTR-Net or Passport: every repeater (and [`ltr::LtrConfig::lcn_table`]'s) is watched.
+    Ltr(ltr::LtrConfig),
 }
 
 impl Protocol {
-    /// Its name as the config's `type` gives it, and as plugins and the call
-    /// JSON's `system_type` have it (a conventional system's is "conventional").
-    pub fn kind(&self) -> &'static str {
+    /// Its kind, as plugins and the call JSON's `system_type` (its name) have it (a conventional
+    /// system's is [`SystemKind::Conventional`]).
+    pub fn kind(&self) -> SystemKind {
         match self {
-            Protocol::P25 => "p25",
-            Protocol::SmartNet(_) => "smartnet",
-            Protocol::Dmr(_) => "dmr",
-            Protocol::Nxdn(_) => "nxdn",
-            Protocol::Edacs(_) => "edacs",
+            Protocol::P25 => SystemKind::P25,
+            Protocol::SmartNet(_) => SystemKind::Smartnet,
+            Protocol::Dmr(_) => SystemKind::Dmr,
+            Protocol::Nxdn(_) => SystemKind::Nxdn,
+            Protocol::Edacs(_) => SystemKind::Edacs,
+            Protocol::Ltr(_) => SystemKind::Ltr,
         }
     }
 
@@ -83,6 +89,8 @@ pub enum ProtocolStatus {
     /// Type-C / Type-D, the site's location and RAN, channel table and carriers.
     Nxdn(nxdn::trunking::SiteStatus),
     Edacs,
+    /// Which LTR it is, its site, LCN table and repeaters.
+    Ltr(ltr::SiteStatus),
 }
 
 /// Which carriers a system listens to.
@@ -243,6 +251,11 @@ pub fn build(cfg: &SiteConfig, rate: f64) -> Box<dyn ControlChannel> {
             let note = format!("Watching {} NXDN {what} ({})", site.carriers.len(), nc.kind.name());
             Box::new(Watched { site, note })
         }
+        Protocol::Ltr(lc) => {
+            let site = ltr::Site::new(&cfg.control_channels, rate, lc.clone());
+            let note = format!("Watching {} LTR repeaters", site.carriers_hz().len());
+            Box::new(Watched { site, note })
+        }
     }
 }
 
@@ -392,7 +405,7 @@ impl ControlChannel for P25 {
         true
     }
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::Nac, IdField::Wacn, IdField::SysId, IdField::Rfss, IdField::Site]
+        site_fields(SystemKind::P25)
     }
     fn voice_params(&self, id: &Identity) -> VoiceParams {
         let tdma_key = match (id.nac(), id.sys_id(), id.wacn()) {
@@ -402,18 +415,7 @@ impl ControlChannel for P25 {
         VoiceParams { tdma_key, nac: id.nac().map(|n| n as u16), ..Default::default() }
     }
     fn modulation(&self) -> &'static str {
-        if let Some(m) = self.bank.detected() {
-            return m;
-        }
-        // Frames per receiver: the two CQPSK ones, then C4FM.
-        let (q, c) = self.bank.frames_per_rx().iter().enumerate().fold((0, 0), |(q, c), (i, &n)| if i < 2 { (q + n, c) } else { (q, c + n) });
-        if q + c < 8 {
-            ""
-        } else if q >= c {
-            "CQPSK"
-        } else {
-            "C4FM"
-        }
+        self.bank.modulation()
     }
     fn bandplan(&self) -> String {
         self.parser.bandplan_to_string()
@@ -483,7 +485,7 @@ impl ControlChannel for Smartnet {
         Default::default()
     }
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::SysId, IdField::Site]
+        site_fields(SystemKind::Smartnet)
     }
     fn modulation(&self) -> &'static str {
         "2FSK"
@@ -662,7 +664,7 @@ impl WatchedSite for edacs::site::Site {
         "messages"
     }
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::Site]
+        site_fields(SystemKind::Edacs)
     }
     fn modulation(&self) -> &'static str {
         "2FSK 9600"
@@ -733,7 +735,7 @@ impl WatchedSite for dmr::Site {
     fn identity_fields(&self) -> &'static [IdField] {
         match self.variant {
             Some(dmr::Variant::CapacityPlus | dmr::Variant::ConnectPlus | dmr::Variant::Xpt) => &[IdField::ColorCode],
-            _ => &[IdField::ColorCode, IdField::Network, IdField::Site],
+            _ => site_fields(SystemKind::Dmr),
         }
     }
     fn modulation(&self) -> &'static str {
@@ -798,7 +800,7 @@ impl WatchedSite for nxdn::trunking::Site {
     }
     fn identity_fields(&self) -> &'static [IdField] {
         match self.kind() {
-            nxdn::trunking::Kind::TypeC => &[IdField::SysId, IdField::Site, IdField::Ran],
+            nxdn::trunking::Kind::TypeC => site_fields(SystemKind::Nxdn),
             nxdn::trunking::Kind::TypeD => &[IdField::Ran],
         }
     }
@@ -810,6 +812,69 @@ impl WatchedSite for nxdn::trunking::Site {
     }
     fn status(&self) -> ProtocolStatus {
         ProtocolStatus::Nxdn(nxdn::trunking::Site::status(self))
+    }
+}
+
+/// LTR: every repeater at once (no control channel: each one's status
+/// words name the calls). LTR-Net and Passport state their site.
+impl WatchedSite for ltr::Site {
+    fn carriers_hz(&self) -> Vec<f64> {
+        ltr::Site::carriers_hz(self)
+    }
+    fn cutoff_hz(&self) -> f64 {
+        ltr::CHANNEL_CUTOFF_HZ
+    }
+    fn push(&mut self, carrier: usize, iq: &[Complex32], t0: f64, rate: f64, out: &mut Vec<Message>) {
+        ltr::Site::push(self, carrier, iq, t0, rate, out);
+    }
+    fn counts(&self) -> (u64, u64) {
+        ltr::Site::counts(self)
+    }
+    fn identity(&self) -> Identity {
+        ltr::Site::identity(self).clone()
+    }
+    fn control_hz(&self) -> Option<u64> {
+        ltr::Site::control_hz(self)
+    }
+    /// (Its FM receivers don't measure the carrier's offset.)
+    fn offset_hz(&self) -> Option<f32> {
+        None
+    }
+    fn quality(&self) -> super::voice::ChannelQuality {
+        Default::default()
+    }
+    fn take_notes(&mut self) -> Vec<(NoteLevel, String)> {
+        ltr::Site::take_notes(self)
+    }
+    fn map_to_string(&self) -> String {
+        ltr::Site::map_to_string(self)
+    }
+    fn map_from_str(&mut self, s: &str) {
+        ltr::Site::map_from_str(self, s);
+    }
+    fn name(&self) -> &'static str {
+        "LTR"
+    }
+    fn blocks(&self) -> &'static str {
+        "words"
+    }
+    /// LTR-Net's and Passport's site (and a site's not known yet); LTR Standard names none, so a site lock
+    /// can't hold one off for ever.
+    fn identity_fields(&self) -> &'static [IdField] {
+        match self.flavor() {
+            Some(ltr::Flavor::Standard) => &[],
+            _ => site_fields(SystemKind::Ltr),
+        }
+    }
+    fn modulation(&self) -> &'static str {
+        self.flavor().map_or("LTR", ltr::Flavor::name)
+    }
+    fn status(&self) -> ProtocolStatus {
+        ProtocolStatus::Ltr(ltr::Site::status(self))
+    }
+    /// A repeater sends its call's word all through the call, hang time too.
+    fn repeats_grants(&self) -> bool {
+        true
     }
 }
 
@@ -871,6 +936,31 @@ mod tests {
         let total = reported.last().unwrap().1;
         assert!((4300..=5600).contains(&total), "a second of nothing is about 4800 symbols: {total}");
         assert!(reported.windows(2).all(|w| w[1].1 >= w[0].1), "only grows");
+    }
+
+    /// The modulation shown goes by the kind of receiver that found the frames, not by its
+    /// place in the bank: a `fsk4` site's one receiver is C4FM (it read "CQPSK", being first),
+    /// a `qpsk` site's are CQPSK, and an `auto` site's is what decodes it, here C4FM, as the
+    /// survey's probe says too (one rule, [`Bank::modulation`]).
+    #[test]
+    fn modulation_goes_by_the_kind_of_receiver() {
+        let rate = 37_500.0;
+        let frames: Vec<u8> = (0..40).flat_map(|_| tsdu(0x293)).collect(); // 3 s of C4FM
+        let mut iq = crate::p25::synth::modulate(&frames, rate, 0.0, 0.3, &mut 0.0);
+        crate::nxdn::synth::add_noise(&mut iq, 0.01, &mut 1);
+        let fsk4 = BankConfig { cqpsk: false, cqpsk_eq: false, ..Default::default() };
+        let qpsk = BankConfig { c4fm: false, ..Default::default() };
+        let shown = |bank: BankConfig| {
+            let mut cc = build(&SiteConfig { protocol: Protocol::P25, bank, ..Default::default() }, rate);
+            for c in iq.chunks(1875) {
+                cc.push(0, c, 0.0, rate, &mut Vec::new());
+            }
+            cc.modulation()
+        };
+        assert_eq!(shown(fsk4), "C4FM", "fixed fsk4: its only receiver is C4FM");
+        assert_eq!(shown(qpsk), "CQPSK", "fixed qpsk: its receivers are CQPSK");
+        assert_eq!(shown(BankConfig::default()), "C4FM", "auto: what decodes it");
+        assert_eq!(shown(BankConfig { detect: false, ..Default::default() }), "C4FM", "auto, not detecting: each kind's best receiver, not two CQPSK to one");
     }
 
     /// A voice channel naming another talkgroup ends a call only where grants

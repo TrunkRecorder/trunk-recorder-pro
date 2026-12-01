@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use trunk_recorder_plugin::{Level, Outcome, State, SystemInfo};
+use trunk_recorder_plugin::{Outcome, State, SystemInfo, Topic};
 
 use super::store::{self, Listing};
 use super::{describe, executable, plugins_dir, AudioSettings, Note, PluginHost, Spec};
@@ -99,7 +99,7 @@ fn list(a: &Args) {
     for (id, e) in &all {
         let exe = executable(id, e);
         let what = match describe(&exe) {
-            Ok(m) => format!("{} {} — subscribes to {}", m.name, m.version, m.subscribe.join(", ")),
+            Ok(m) => format!("{} {} — subscribes to {}", m.name, m.version, m.subscribe.iter().map(Topic::name).collect::<Vec<_>>().join(", ")),
             Err(e) => format!("can't run: {e}"),
         };
         println!("  {id} [{}] {}\n    {what}", if e.enabled { "on" } else { "off" }, exe.display());
@@ -270,7 +270,7 @@ fn run_calls(a: &Args) {
         if !systems.iter().any(|s| s.info.short_name == name) {
             // (An id no system of the config has.)
             let id = trunk_core::trunk::SystemId(cfg.next_system_id.max(1) + systems.len() as u32);
-            systems.push(super::RunSystem { id, info: SystemInfo { index: systems.len() as u16, short_name: name, kind: "p25".into(), ..Default::default() } });
+            systems.push(super::RunSystem { id, info: SystemInfo { index: systems.len() as u16, short_name: name, kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } });
         }
     }
     let notes: super::host::Notes = Arc::new(print_note);
@@ -283,22 +283,24 @@ fn run_calls(a: &Args) {
     eprintln!("M4A: {}", host.encoder().unwrap_or("none"));
     for (p, json) in &loaded {
         let record = serde_json::from_str::<trunk_recorder_plugin::CallRecord>(json);
-        let system = record.as_ref().ok().and_then(|r| systems.iter().find(|s| s.info.short_name == r.short_name)).map_or(0, |s| s.info.index);
+        // (A file names its system as the run it came from did: the one here of that name stands for it.)
+        let found = record.as_ref().ok().and_then(|r| systems.iter().find(|s| s.info.short_name == r.short_name));
+        let (system, id) = found.map_or((0, 0), |s| (s.info.index, s.id.0));
         // Its key: relative to the capture folder (absolute when it isn't in there).
         let base = p.with_extension("");
         let rel = base.strip_prefix(&capture_dir).map(Path::to_path_buf).unwrap_or(base.clone());
         // (A call JSON that can't be read is taken for a decrypted one.)
-        let decrypted = record.as_ref().map_or(true, |r| r.decrypted);
-        let record = record.unwrap_or_default();
+        let record = trunk_recorder_plugin::CallRecord { system_id: id, ..record.unwrap_or(trunk_recorder_plugin::CallRecord { decrypted: true, ..Default::default() }) };
+        let taking = host.plugin_audio(&record);
         // (An .m4a made here for a plugin that wants one, as the recorder's finish thread would.)
         let mut files = super::host::files_on_disk(&base);
-        if let Some((e, kbps)) = host.encoder_settings().filter(|_| files.m4a.is_none() && host.plugin_audio(system, &record, decrypted).m4a) {
+        if let Some((e, kbps)) = host.encoder_settings().filter(|_| files.m4a.is_none() && taking.m4a) {
             let to = PathBuf::from(format!("{}.m4a", base.display()));
             if e.m4a(&std::fs::read(&files.wav).unwrap_or_default(), &to, *kbps, &trunk_app::tags::Tags::of(&record, crate::runtime::local_offset(record.start_time))).is_ok() {
                 files.m4a = Some(to);
             }
         }
-        host.concluded(system, &rel.to_string_lossy().replace('\\', "/"), record, files, decrypted);
+        host.concluded(system, &rel.to_string_lossy().replace('\\', "/"), record, files, &taking.takers);
     }
     let grace: f64 = a.get("grace").and_then(|s| s.parse().ok()).unwrap_or(30.0);
     host.shutdown(Duration::from_secs_f64(grace));
@@ -308,36 +310,20 @@ fn print_note(n: Note) {
     match n {
         Note::Log { plugin, level, text } => {
             let who = if plugin.is_empty() { "host".to_string() } else { plugin };
-            let lv = match level {
-                Level::Error => "error",
-                Level::Warn => "warn",
-                Level::Info => "info",
-                Level::Debug => "debug",
-            };
-            eprintln!("[{who}] {lv}: {text}");
+            eprintln!("[{who}] {}: {text}", level.name());
         }
         Note::State { plugin, state, message } => {
-            let s = match state {
-                State::Ok => "ok",
-                State::Warning => "warning",
-                State::Error => "error",
-            };
-            eprintln!("[{plugin}] status {s}: {message}");
+            eprintln!("[{plugin}] status {}: {message}", state.key());
         }
         Note::Notice { plugin, key: Some(key), state, message } => {
-            let s = match state {
-                Some(State::Ok) => "ok",
-                Some(State::Warning) => "warning",
-                Some(State::Error) => "error",
-                None => "cleared",
-            };
+            let s = state.map_or("cleared", State::key);
             eprintln!("[{plugin}] notice {key} {s}: {message}");
         }
         Note::Notice { .. } => {}
         Note::Result { plugin, path, outcome, message, url, .. } => {
             let mark = match outcome {
                 Outcome::Ok => "✓",
-                Outcome::Skipped => "–",
+                Outcome::Skipped | Outcome::Declined => "–",
                 Outcome::Failed => "✗",
             };
             let extra = [message, url].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");

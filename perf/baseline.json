@@ -2,27 +2,27 @@
   "counter": "cachegrind-x86_64",
   "stages": {
     "radio-rtl": {
-      "instructions": 45548238,
+      "instructions": 45720470,
       "air_s": 8.797
     },
     "radio-hackrf": {
-      "instructions": 88242012,
+      "instructions": 88412073,
       "air_s": 8.797
     },
     "radio-airspy": {
-      "instructions": 1995375914,
+      "instructions": 1780191387,
       "air_s": 8.797
     },
     "p25-conventional": {
-      "instructions": 3736585915,
+      "instructions": 3716646576,
       "air_s": 8.797
     },
     "dmr-conventional": {
-      "instructions": 2349441048,
+      "instructions": 2355156794,
       "air_s": 9.36
     },
     "nxdn-trunked": {
-      "instructions": 2054290797,
+      "instructions": 2061626397,
       "air_s": 7.1
     }
   }

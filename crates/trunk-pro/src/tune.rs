@@ -25,20 +25,20 @@ use trunk_app::tune::{self as tn, Cmp, Found, Step, Stop, TunePhase, TuneReport,
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
-use crate::config::Source;
-use crate::runtime::{publish, Ctx, EngineCmd, Hub};
+use crate::config::{source_at, Source, SourceId};
+use crate::runtime::{publish, Ctx, EngineCmd};
 use crate::{die, Args};
 
-/// The tuning going on, if one is, and its last report (with its radio's label).
+/// The tuning going on, if one is, and its last report (with its radio's id).
 #[derive(Default)]
 pub struct Slot {
     active: Mutex<Option<Active>>,
-    last: Mutex<Option<(String, TuneReport)>>,
+    last: Mutex<Option<(SourceId, TuneReport)>>,
 }
 
 struct Active {
-    /// The radio, by its label ([`Source::label`]).
-    label: String,
+    /// The radio, by its id ([`Source::id`]).
+    id: SourceId,
     ticks: mpsc::Sender<(f64, Values)>,
     /// Why it's to stop, once it is.
     stop: Arc<Mutex<Option<String>>>,
@@ -67,17 +67,32 @@ impl Slot {
     }
 
     /// Setup changed source `src`: a tuning of it stops (the edit wins); one
-    /// done is outdated (what it found was about the gain it had), and the browsers are told.
-    pub fn edited(&self, hub: &Hub, src: &Source) {
-        let tuned = self.active.lock().unwrap().as_ref().is_some_and(|a| a.label == src.label());
+    /// done is outdated (what it found was about the gain it had), and the browsers
+    /// and the session (which no longer takes its word for the gain) are told.
+    pub fn edited(&self, ctx: &Ctx, src: &Source) {
+        let tuned = self.active.lock().unwrap().as_ref().is_some_and(|a| a.id == src.id);
         if tuned {
             self.stop("its settings were changed in Setup");
             return;
         }
         let mut last = self.last.lock().unwrap();
-        if let Some((_, r)) = last.as_mut().filter(|(l, r)| *l == src.label() && !r.outdated) {
+        if let Some((_, r)) = last.as_mut().filter(|(id, r)| *id == src.id && !r.outdated) {
             r.outdated = true;
-            publish(hub, ToClient::Tune(r.clone()));
+            publish(&ctx.hub, ToClient::Tune(r.clone()));
+            ctx.tell_engine(EngineCmd::GainTuned(r.vouches()));
+        }
+    }
+
+    /// The radio the last tuning found no better gain for ([`TuneReport::vouches`]).
+    pub fn vouched(&self) -> Option<SourceId> {
+        self.last.lock().unwrap().as_ref().and_then(|(_, r)| r.vouches())
+    }
+
+    /// Radio `id` was released while recording ([`Ctx::release_radio`]): a tuning of it stops, as
+    /// it would score its trials on a radio that hears nothing.
+    pub fn released(&self, id: SourceId) {
+        if self.active.lock().unwrap().as_ref().is_some_and(|a| a.id == id) {
+            self.stop("its radio was released");
         }
     }
 
@@ -91,6 +106,10 @@ impl Slot {
 struct Plan {
     /// The radio's place in the run.
     k: usize,
+    /// Its id, which finds it in the config (Setup's), where the gain is saved.
+    id: SourceId,
+    /// Its series' key: its clipping and drops are read by it.
+    key: String,
     plan: GainPlan,
     /// The radio as the run has it (what each candidate changes the gain of).
     base: Source,
@@ -99,7 +118,6 @@ struct Plan {
     /// Airspy mode, AGC on, a gain off its table): the start's slices are
     /// the radio as it is, so the first comparisons are against what it had.
     as_it_is: bool,
-    label: String,
     watches: Vec<Watch>,
     names: Vec<String>,
     scored: Option<Vec<String>>,
@@ -114,16 +132,20 @@ pub fn start(ctx: &Arc<Ctx>, req: TuneRequest) -> Result<Option<ToClient>, Strin
         return Err("Tuning a gain needs the recorder recording: it scores what the radio's systems decode. Start first.".into());
     }
     let cfg = ctx.config.lock().unwrap().clone();
-    let i = req.source;
-    let title = cfg.sources.get(i).map(|s| s.title(i)).ok_or_else(|| format!("There's no source {}.", i + 1))?;
+    let id = req.source;
+    let i = cfg.source_at(id).ok_or_else(|| format!("There's no source {id}."))?;
+    let title = cfg.sources[i].title(i);
     let (k, base) = {
         let run = ctx.run.lock().unwrap();
         let run = run.as_ref().ok_or("The recorder isn't recording.")?;
-        let k = cfg.same_radio(i, &run.sources).ok_or_else(|| format!("{title} isn't recording (it was added since Start)."))?;
+        let k = source_at(&run.sources, id).ok_or_else(|| format!("{title} isn't recording (it was added since Start)."))?;
         (k, run.sources[k].clone())
     };
-    // (The gains its radio said it has, where they aren't its kind's own.)
-    let plan = GainPlan::of_with(&base, req.mode, crate::radio::reported_gains(&base).as_deref()).map_err(|e| format!("{title}: {e}"))?;
+    if ctx.radio_released(k) {
+        return Err(format!("{title} is released: Resume it first."));
+    }
+    // (The gains its radio said it has, where they aren't its kind's own: a SoapySDR radio's gain elements too.)
+    let plan = GainPlan::of_with(&base, req.mode, &crate::radio::reported_gains(&base)).map_err(|e| format!("{title}: {e}"))?;
     let start = plan.point(&base);
     let as_it_is = plan.apply(&base, &start) != base;
     if crate::runtime::live_gain(&base, &plan.apply(&base, &start)).is_none() {
@@ -131,8 +153,9 @@ pub fn start(ctx: &Arc<Ctx>, req: TuneRequest) -> Result<Option<ToClient>, Strin
     }
     // The systems: those whose control channels the engine runs on this radio.
     let (tx, rx) = mpsc::channel();
-    ctx.tell_engine(EngineCmd::Sites { done: tx });
-    let sites = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "The recording didn't answer.".to_string())?;
+    ctx.tell_engine(EngineCmd::Sites { source: k, done: tx });
+    let (sites, key) = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "The recording didn't answer.".to_string())?;
+    let key = key.ok_or_else(|| format!("{title} hasn't opened its radio yet."))?;
     let watches = tn::watches(&sites, k);
     if watches.is_empty() {
         return Err(format!("{title} receives no system's control channel now: there's nothing to score it by."));
@@ -155,7 +178,7 @@ pub fn start(ctx: &Arc<Ctx>, req: TuneRequest) -> Result<Option<ToClient>, Strin
     let estimate_s = req.per_candidate_s() * if tried.is_some() { 1.0 } else { req.max_steps as f64 + 1.0 };
     let report = TuneReport {
         phase: if req.check { TunePhase::Planned } else { TunePhase::Running },
-        source: i,
+        source: id,
         radio: title,
         plan: plan.about.clone(),
         scored: scored.clone().unwrap_or_else(|| names.clone()),
@@ -174,28 +197,29 @@ pub fn start(ctx: &Arc<Ctx>, req: TuneRequest) -> Result<Option<ToClient>, Strin
         if active.is_some() {
             return Err("A gain is already being tuned: stop it first.".into());
         }
-        *active = Some(Active { label: base.label(), ticks, stop: stop.clone() });
+        *active = Some(Active { id, ticks, stop: stop.clone() });
     }
-    let p = Plan { k, plan, label: base.label(), base, start, as_it_is, watches, names, scored, protected, req };
+    let p = Plan { k, id, key, plan, base, start, as_it_is, watches, names, scored, protected, req };
     let ctx2 = ctx.clone();
     std::thread::Builder::new().name("tune".into()).spawn(move || run(&ctx2, p, tried, report, &rx, &stop)).map_err(|e| e.to_string())?;
     Ok(None)
 }
 
-/// Tell the browsers how it's going.
-fn tell(ctx: &Ctx, label: &str, r: &TuneReport) {
-    *ctx.tune.last.lock().unwrap() = Some((label.to_string(), r.clone()));
+/// Tell the browsers how it's going, and the session what it vouches for.
+fn tell(ctx: &Ctx, id: SourceId, r: &TuneReport) {
+    *ctx.tune.last.lock().unwrap() = Some((id, r.clone()));
     publish(&ctx.hub, ToClient::Tune(r.clone()));
+    ctx.tell_engine(EngineCmd::GainTuned(r.vouches()));
 }
 
 fn run(ctx: &Ctx, p: Plan, tried: Option<Point>, mut report: TuneReport, rx: &mpsc::Receiver<(f64, Values)>, stop: &Mutex<Option<String>>) {
     log::info!("{}: tuning the gain from {} ({})", report.radio, report.start, p.plan.about.join("; "));
     let began = Instant::now();
-    tell(ctx, &p.label, &report);
+    tell(ctx, p.id, &report);
     let mut feed = Feed { ctx, p: &p, rx, stop, last: None };
     let mut compare = |inc: &Point, cand: &Point, final_check: bool, report: &mut TuneReport| -> Result<Option<Cmp>, Stop> {
         report.now = Some(p.plan.setting(cand));
-        tell(ctx, &p.label, report);
+        tell(ctx, p.id, report);
         let (cmp, inc_step, cand_step) = feed.compare(inc, cand).map_err(Stop::Interrupted)?;
         report.tried.push(TuneTry {
             candidate: p.plan.setting(cand),
@@ -208,7 +232,7 @@ fn run(ctx: &Ctx, p: Plan, tried: Option<Point>, mut report: TuneReport, rx: &mp
             final_check,
         });
         (report.now, report.elapsed_s) = (None, began.elapsed().as_secs_f64());
-        tell(ctx, &p.label, report);
+        tell(ctx, p.id, report);
         Ok(cmp)
     };
     let result = match &tried {
@@ -232,7 +256,7 @@ fn run(ctx: &Ctx, p: Plan, tried: Option<Point>, mut report: TuneReport, rx: &mp
             report.best = better.then(|| p.plan.setting(&found.best));
             report.phase = TunePhase::Done;
             if better && p.req.apply {
-                match keep(ctx, p.k, &p.label, &p.plan, &found.best) {
+                match keep(ctx, p.k, p.id, &p.plan, &found.best) {
                     Ok(()) => report.applied = true,
                     Err(e) => report.error = Some(e),
                 }
@@ -255,8 +279,8 @@ fn run(ctx: &Ctx, p: Plan, tried: Option<Point>, mut report: TuneReport, rx: &mp
         }
     }
     // (Unless the recording ending took it already.)
-    ctx.tune.active.lock().unwrap().take_if(|a| a.label == p.label);
-    tell(ctx, &p.label, &report);
+    ctx.tune.active.lock().unwrap().take_if(|a| a.id == p.id);
+    tell(ctx, p.id, &report);
 }
 
 /// Back to what the run has (which a Setup edit meanwhile has changed, if so).
@@ -269,14 +293,15 @@ fn put_back(ctx: &Ctx, p: &Plan, report: &mut TuneReport) {
     }
 }
 
-/// Keep `best` on run source `k` (labelled `label`): the run has it, and the config is saved with it.
-fn keep(ctx: &Ctx, k: usize, label: &str, plan: &GainPlan, best: &Point) -> Result<(), String> {
+/// Keep `best` on run source `k` (numbered `id`): the run has it, and the config is saved with
+/// it, on the source with that id there (none if it was removed since).
+fn keep(ctx: &Ctx, k: usize, id: SourceId, plan: &GainPlan, best: &Point) -> Result<(), String> {
     if let Some(r) = ctx.run.lock().unwrap().as_mut().and_then(|r| r.sources.get_mut(k)) {
         *r = plan.apply(r, best);
     }
     let mut found = false;
     crate::server::edit_config(ctx, |c| {
-        if let Some(s) = c.sources.iter_mut().find(|s| s.label() == label) {
+        if let Some(s) = source_at(&c.sources, id).and_then(|at| c.sources.get_mut(at)) {
             *s = plan.apply(s, best);
             found = true;
         }
@@ -387,7 +412,7 @@ impl Feed<'_> {
                 settled += dt;
                 continue;
             }
-            tn::tally(&mut step, &p.watches, &p.label, &values, dt);
+            tn::tally(&mut step, &p.watches, &p.key, &values, dt);
             if step.src.clip.get().is_some_and(|c| c > 4.0 * tn::CLIP_PCT) && step.src.seconds >= 5.0 {
                 step.abandoned = Some(format!("clipping ({:.1}% of samples at full scale)", step.src.clip.get().unwrap_or(0.0)));
                 return Ok(step);
@@ -409,7 +434,9 @@ trunk-pro tune [--url http://127.0.0.1:8080] [--source N] [--systems a,b] [--sli
 Asks a recorder that is recording to find the gain at which a radio decodes its
 systems best. The recorder follows a plan for the radio's kind (which stage moves
 first, which way, in what steps: an Airspy along its linearity table, an RTL-SDR
-along its tuner's gains, a HackRF's LNA, then VGA, then amp…). Each candidate is
+along its tuner's gains, a HackRF's LNA, then VGA, then amp; an Airspy through
+SoapySDR along the same table, set as its LNA, MIX and VGA elements; another
+SoapySDR radio by the gain elements it reported…). Each candidate is
 compared with the best so far by turns, a --slice of seconds each (after --settle),
 for --rounds rounds, and kept only if it scores better by more than --margin and by
 more than twice the rounds' spread. Systems are scored on control channel decoding
@@ -425,8 +452,10 @@ Ctrl-C) unless --apply keeps the best.
                than this many points (0–100 scale; default 5, `off` to allow it)
   --try        compare one setting with the one it has, no search: lna=11,mixer=10,vga=9
                (Airspy manual), step=16 (Airspy linearity/sensitivity), lna=32,vga=24,amp=on
-               (HackRF), gain=33.8 (RTL-SDR, USRP, bladeRF, SoapySDR)
-  --mode       Airspy, HydraSDR: search this gain mode instead of the one it is in
+               (HackRF), gain=33.8 (RTL-SDR, USRP, bladeRF, SoapySDR by its overall gain),
+               step=14 (an Airspy through SoapySDR), lna=20,tia=9 (SoapySDR by its elements' names)
+  --mode       Airspy, HydraSDR, an Airspy through SoapySDR: search this gain mode instead of
+               the one it is in (through SoapySDR: linearity unless asked)
   --max-steps  at most this many candidates compared
   --margin     a move is kept only when it scores this much better (0–100 scale)
   --yes        don't ask before starting
@@ -443,14 +472,15 @@ pub fn cli(a: &Args) {
     }
 }
 
-fn request(a: &Args) -> Result<TuneRequest, String> {
+/// The request the command line makes (its `source` still to be found), and the place in Setup's list
+/// `--source` names, from 0 (none: it names none).
+fn request(a: &Args) -> Result<(TuneRequest, Option<usize>), String> {
     let d = TuneRequest::default();
-    let source = match a.get("source") {
-        Some(s) => s.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).ok_or_else(|| format!("--source {s}: its number in Setup, from 1"))?,
-        None => usize::MAX,
+    let place = match a.get("source") {
+        Some(s) => Some(s.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).ok_or_else(|| format!("--source {s}: its number in Setup, from 1"))?),
+        None => None,
     };
-    Ok(TuneRequest {
-        source,
+    let req = TuneRequest {
         systems: a.get("systems").map_or_else(Vec::new, |s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()),
         protect: match a.get("protect") {
             Some("off" | "0") => None,
@@ -466,7 +496,9 @@ fn request(a: &Args) -> Result<TuneRequest, String> {
         try_setting: a.get("try").map(trunk_app::gain::Setting::parse).transpose().map_err(|e| format!("--try {e}"))?,
         apply: a.flag("apply"),
         check: false,
-    })
+        ..d
+    };
+    Ok((req, place))
 }
 
 /// A connection to a recorder's `/api/ws`.
@@ -528,7 +560,7 @@ fn tune_cmd(r: &TuneRequest) -> serde_json::Value {
 
 fn client(a: &Args) -> Result<(), String> {
     let url = a.get("url").unwrap_or("http://127.0.0.1:8080");
-    let mut req = request(a)?;
+    let (mut req, place) = request(a)?;
     // Ctrl-C: the recorder is asked to stop (it puts the radio back). A second one leaves at once.
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -545,14 +577,16 @@ fn client(a: &Args) -> Result<(), String> {
         });
     }
     let (mut c, greeting) = Conn::open(url)?;
-    if req.source == usize::MAX {
-        let sources = greeting.iter().find(|m| m["type"] == "config").and_then(|m| m["config"]["sources"].as_array().cloned()).unwrap_or_default();
-        match sources.len() {
-            1 => req.source = 0,
-            0 => return Err("the recorder's config has no sources".into()),
-            n => return Err(format!("this recorder has {n} radios: say which with --source (1 to {n}, as in Setup)")),
-        }
-    }
+    // (Its number in Setup's list, from the recorder's config: the request names it by its id.)
+    let sources = greeting.iter().find(|m| m["type"] == "config").and_then(|m| m["config"]["sources"].as_array().cloned()).unwrap_or_default();
+    let place = match (place, sources.len()) {
+        (Some(n), len) if n < len => n,
+        (Some(n), len) => return Err(format!("--source {}: this recorder has {len} radios", n + 1)),
+        (None, 1) => 0,
+        (None, 0) => return Err("the recorder's config has no sources".into()),
+        (None, n) => return Err(format!("this recorder has {n} radios: say which with --source (1 to {n}, as in Setup)")),
+    };
+    req.source = serde_json::from_value(sources[place]["id"].clone()).map_err(|_| "the recorder's config doesn't number its sources".to_string())?;
     // What it would do, before anything changes.
     c.send(tune_cmd(&TuneRequest { check: true, ..req.clone() }))?;
     let plan = loop {
@@ -718,13 +752,13 @@ mod tests {
         let dir = crate::db::TestDir::new("tune-keep");
         let ctx = crate::runtime::test_ctx(&dir);
         let rtl: Source = serde_json::from_value(serde_json::json!({ "type": "rtlsdr", "serial": "200", "gainDb": 28, "agc": true, "centerHz": 858.3e6, "rateHz": 2.4e6, "name": "Roof" })).unwrap();
-        ctx.config.lock().unwrap().sources = vec![rtl.clone()];
+        ctx.config.lock().unwrap().sources = vec![Source { id: SourceId(1), ..rtl.clone() }];
         let mut run = ctx.config.lock().unwrap().clone();
         run.sources[0].name.clear();
         *ctx.run.lock().unwrap() = Some(run);
         let plan = GainPlan::of(&rtl, None).unwrap();
         let best = plan.point_of(&plan.point(&rtl), &trunk_app::gain::Setting::parse("gain=33.8").unwrap()).unwrap();
-        keep(&ctx, 0, &rtl.label(), &plan, &best).unwrap();
+        keep(&ctx, 0, SourceId(1), &plan, &best).unwrap();
         let gain = |s: &Source| match s.kind {
             crate::config::SourceKind::Rtlsdr { gain_db, agc, .. } => (gain_db, agc),
             _ => panic!(),
@@ -734,6 +768,27 @@ mod tests {
         assert_eq!((gain(&saved), saved.name.as_str()), ((33.8, false), "Roof"), "the gain changed, nothing else");
         let file = std::fs::read_to_string(dir.join("config.json")).unwrap();
         assert!(file.contains("33.8"), "{file}");
+    }
+
+    /// Two sources with one label: the gain is saved to the one that was tuned (by its id), not the first.
+    #[test]
+    fn the_gain_is_saved_to_the_source_tuned() {
+        let dir = crate::db::TestDir::new("tune-keep-twin");
+        let ctx = crate::runtime::test_ctx(&dir);
+        let rtl: Source = serde_json::from_value(serde_json::json!({ "type": "rtlsdr", "serial": "200", "gainDb": 28, "agc": false, "centerHz": 858.3e6, "rateHz": 2.4e6 })).unwrap();
+        let sources = vec![Source { id: SourceId(1), ..rtl.clone() }, Source { id: SourceId(2), name: "Other".into(), ..rtl.clone() }];
+        ctx.config.lock().unwrap().sources = sources.clone();
+        *ctx.run.lock().unwrap() = Some(ctx.config.lock().unwrap().clone());
+        let plan = GainPlan::of(&rtl, None).unwrap();
+        let best = plan.point_of(&plan.point(&rtl), &trunk_app::gain::Setting::parse("gain=33.8").unwrap()).unwrap();
+        keep(&ctx, 1, SourceId(2), &plan, &best).unwrap();
+        let gain = |s: &Source| match s.kind {
+            crate::config::SourceKind::Rtlsdr { gain_db, .. } => gain_db,
+            _ => panic!(),
+        };
+        let saved = ctx.config.lock().unwrap().sources.clone();
+        assert_eq!((gain(&saved[0]), gain(&saved[1])), (28.0, 33.8), "the second, not the first of its label");
+        assert!(keep(&ctx, 1, SourceId(5), &plan, &best).is_err(), "no such source in the config");
     }
 
     #[test]
@@ -746,8 +801,8 @@ mod tests {
     #[test]
     fn the_command_line_is_a_tune_request() {
         let argv: Vec<String> = ["--source", "2", "--try", "lna=11,vga=9", "--protect", "off", "--mode", "Manual"].map(String::from).to_vec();
-        let r = request(&Args::parse(&argv)).unwrap();
-        assert_eq!((r.source, r.protect, r.mode), (1, None, Some(trunk_app::config::AirspyGain::Manual)));
+        let (r, place) = request(&Args::parse(&argv)).unwrap();
+        assert_eq!((place, r.protect, r.mode), (Some(1), None, Some(trunk_app::config::AirspyGain::Manual)));
         assert_eq!(r.try_setting.unwrap().to_string(), "LNA 11 · VGA 9");
         let cmd = tune_cmd(&TuneRequest::default());
         assert_eq!(cmd["type"], "tuneGain");

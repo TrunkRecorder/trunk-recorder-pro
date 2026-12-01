@@ -161,8 +161,13 @@ test("Setup's save status: saving until the recorder answers, then saved, or why
   // A file the recorder couldn't write in the background says so too.
   await sent(() => updateConfig((x) => void (x.systems[0].name = "Alpha 2")));
   transport.onMessage({ type: "configSaved", version: 3 });
-  transport.onMessage({ type: "error", message: "Couldn't save /data/alpha.talkgroups.csv: disk full" });
+  transport.onMessage({ type: "error", message: "Couldn't save the talkgroup: disk full", save: true });
   assert.equal(snapshot().saveStatus, "failed");
+  // (An error that isn't of a save, whatever it says, isn't one.)
+  await sent(() => updateConfig((x) => void (x.systems[0].name = "Alpha 3")));
+  transport.onMessage({ type: "configSaved", version: 4 });
+  transport.onMessage({ type: "error", message: "Couldn't save the plugin's folder" });
+  assert.equal(snapshot().saveStatus, "saved");
 });
 
 test("A radio named on its page: shown at once, sent as its name alone, and another browser's made here too", async () => {

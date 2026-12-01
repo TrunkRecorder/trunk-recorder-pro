@@ -2,14 +2,14 @@
 //! `rtl_tcp` server ([`super::rtltcp`]): one radio, set up the same either way.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use rtlsdr_nusb::{Device, GainConfig, MaybeFuture, RawIq, RxBuffers, RxStream};
 
 use super::Deadline;
-use crate::sdr::{Applied, Control, Gain, Radio, Regained, Retuned, Sink, StreamCheck, Tunable, Wire};
+use crate::sdr::{pump, Control, Gain, Radio, Regained, Retuned, Silence, Sink, StreamCheck, Tunable, Wire};
 
 #[derive(Clone, Debug)]
 pub struct RtlConfig {
@@ -124,11 +124,8 @@ impl Radio for RtlConfig {
         match g {
             Gain::Agc => self.gain_db = None,
             Gain::Db(db) => self.gain_db = Some(db),
-            Gain::Stages(_) | Gain::Preset(..) | Gain::Step(_) => {}
+            Gain::Stages(_) | Gain::Preset(..) | Gain::Step(_) | Gain::Soapy(_) => {}
         }
-    }
-    fn gain(&self) -> Option<Gain> {
-        Some(self.gain_db.map_or(Gain::Agc, Gain::Db))
     }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
         if let Some(server) = &self.server {
@@ -172,7 +169,7 @@ impl Tunable for Rtl<'_> {
         let gain = match g {
             Gain::Agc => GainConfig::Auto,
             Gain::Db(db) => GainConfig::Manual(db),
-            Gain::Stages(_) | Gain::Preset(..) | Gain::Step(_) => return Ok(Regained::LEFT_ALONE),
+            Gain::Stages(_) | Gain::Preset(..) | Gain::Step(_) | Gain::Soapy(_) => return Ok(Regained::LEFT_ALONE),
         };
         let gap = self.halted(|dev| dev.set_gain(gain).wait().map_err(|e| format!("gain {g}: {e}")))?;
         Ok(Regained { gap, gain: Some(gain_set(self.dev)) })
@@ -224,34 +221,36 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
         })?
     };
     let serial = dev.info().descriptor.serial.clone();
+    sink.opened(serial.clone().unwrap_or_default(), dev.info().descriptor.product.clone().unwrap_or_default());
     if let Some(s) = &serial {
         OPEN.lock().unwrap().insert(s.clone());
     }
     let _using = Using(serial);
-    sink.gained(cfg.gain(), Some(gain_set(&dev)));
+    sink.gained(Some(gain_set(&dev)));
     let mut rx = dev.rx_stream_with(cfg.rx_buffers()).map_err(|e| format!("{name} USB transfers: {e}"))?;
     rx.start().wait().map_err(|e| format!("{name}: {e}"))?;
     let mut check = StreamCheck::new(cfg.rate_hz as f64);
-    let result = loop {
-        if stop.load(Ordering::Relaxed) {
-            break Ok(());
-        }
-        if let Some(c) = ctl {
-            match c.apply(&mut Rtl { dev: &mut dev, rx: &mut rx, rate: cfg.rate_hz as f64 }, cfg.center_hz as f64, sink) {
-                Err(e) => break Err(e),
-                Ok(Applied::Closed) => break Ok(()),
-                Ok(_) => {}
-            }
-        }
-        match rx.next_block(Some(Duration::from_secs(2))).wait() {
-            Ok(Some(block)) => match take(&mut check, sink, block.raw_bytes(), block.dropped_samples(), Instant::now()) {
-                Err(e) => break Err(format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in")),
-                Ok(false) => break Ok(()),
-                Ok(true) => {}
+    // (A dongle that has sent no samples for this long has stopped.)
+    let silent = Silence::BLOCKS;
+    let result = {
+        let mut radio = Rtl { dev: &mut dev, rx: &mut rx, rate: cfg.rate_hz as f64 };
+        pump(
+            sink,
+            stop,
+            ctl,
+            Silence::new(silent),
+            &mut radio,
+            |radio, c, sink| c.apply(radio, cfg.center_hz as f64, sink),
+            |radio, sink, silence, _| match radio.rx.next_block(Some(silent)).wait() {
+                Ok(Some(block)) => {
+                    silence.heard(Instant::now());
+                    take(&mut check, sink, block.raw_bytes(), block.dropped_samples(), Instant::now())
+                        .map_err(|e| format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in"))
+                }
+                Ok(None) => silence.check(&name, Instant::now()).map(|()| true),
+                Err(e) => Err(format!("{name} USB: {e}")),
             },
-            Ok(None) => break Err(format!("{name}: no samples for 2 s")),
-            Err(e) => break Err(format!("{name} USB: {e}")),
-        }
+        )
     };
     let stats = rx.close().wait().unwrap_or_else(|_| rx_stats_unknown());
     let link = dev.link_stats();

@@ -38,7 +38,7 @@ Other things that stop it at start, each with its message:
 |---|---|
 | `--log-level x: trace, debug, info, warning, error or fatal` | Use one of those |
 | `--port x: a port number, 1–65535` | A number in that range |
-| `bind address: …` | `--bind` or `server.bind` must be an IP address (`127.0.0.1`, `0.0.0.0`), not a host name |
+| `bind address: …` | `--bind` or `server.bind` must be an IP address (`127.0.0.1`, `0.0.0.0`, `::`), not a host name |
 | `--ui <folder>: no index.html there` | Point `--ui` at a folder with an `index.html` |
 | `Interface <id>: can't serve it on port <n>: …` | Another program has the port (or it's below 1024): pick another on the Interfaces page |
 
@@ -91,7 +91,7 @@ the log says `Not started: <why>`, the first problem found. The reasons:
 | `x: …` (a signal problem, such as `x: two signals are called y …`) | A system's [signals](guides/signals.md) can't be used: no id, an id used twice, a pattern it doesn't know, a page without its two tones |
 | `Set a center frequency for source N — it couldn't be placed automatically …` | Automatic centring couldn't fit the channels. Set the centre yourself, or add a source. See [Radios](guides/radios.md). |
 | `x: …` (a band plan problem) | A SmartNet system's band plan isn't one it knows, or `400_custom` lacks a number; see [SmartNet](guides/smartnet.md) |
-| `x: DMR frequencies outside every source's bandwidth: … MHz — move a center frequency or add a source.` (or NXDN, EDACS) | Every control and voice frequency of a DMR, NXDN or EDACS site has to be covered |
+| `x: DMR frequencies outside every source's bandwidth: … MHz — move a center frequency or add a source.` (or NXDN, EDACS, LTR) | Every control and voice frequency of a DMR, NXDN, EDACS or LTR site has to be covered |
 | `No control channel of x falls inside any source's bandwidth — move a center frequency or add a source.` | At least one control channel must be inside a source's usable band (its band minus the guard band at each edge: see [Guard band](configuration/sources.md#guard-band-and-usable-bandwidth)) |
 | `x: an EDACS site needs its channel list — each LCN (1–25) and its frequency.` | Fill in the site's `lcnTableHz`; see [EDACS](configuration/systems.md#edacs) |
 | `Conventional channel … MHz is in both a and b — a frequency belongs to one conventional system.` | As it says |
@@ -100,7 +100,7 @@ the log says `Not started: <why>`, the first problem found. The reasons:
 | `Conventional channel … MHz: …` | Its tone, NAC, colour code or RAN can't be read (`151.5 Hz isn't a standard CTCSS tone — 151.4?`); see [Typing a code](guides/tones.md#typing-a-code) |
 | `Conventional channel … MHz: a bandwidth is 4–20 kHz.` | A channel's **Bandwidth kHz** is outside that range |
 | `<system>: AM low cut is 0–600 Hz.` (also `Squelch open delay is 0–500 ms.`, `Squelch hang is 0–1000 ms.`) | A conventional system's demodulation setting is out of range |
-| `File name format: Unknown token: {x}.` (or `<system>'s file name format: …`, or `A { has no closing }.`) | A file name format has a token that isn't one of [the listed ones](configuration/recording.md#file-names), or a `{` with no `}` |
+| `File name format: Unknown token {x}.` (or `<system>'s file name format: …`, `A { has no closing }.`, `"con" is a name Windows reserves.`, `Starts with /…`) | A file name format has a token that isn't one of [the listed ones](configuration/recording.md#file-names), a `{` with no `}`, or a name Windows can't keep or a folder that goes nowhere: the recorder checks what Setup's editor does |
 | `Conventional channel … MHz is listed with different modes …` (or sources, or bandwidths) | Rows sharing a frequency need the same mode, sources and bandwidth |
 | `Conventional channel … MHz is listed twice without a tone …` (or NAC, or code) | Give each row its own code; one may have none |
 | `Conventional channel … MHz is auto — it has no tone or code to split a frequency by, so it is one row without one.` (or AM) | Remove the other rows or the code, or give the channel a mode |
@@ -269,16 +269,56 @@ the RF page shows **Dropped** above zero, and the event feed says
 `<source>: dropping samples`. `trunk-pro capture` prints how many it dropped too.
 
 The radio delivers samples at a fixed rate and the driver has only a small buffer: if the app
-doesn't collect them in time, they're lost. Causes, most likely first:
+doesn't collect them in time, they're lost.
 
-- **CPU.** Check the Platform page and **Decoding load** on the Overview. A lower sample rate,
-  fewer sources, or a faster computer helps.
-- **USB.** Several dongles on one hub or one bus, a long or poor cable, or a Raspberry Pi with a weak
-  power supply. Spread dongles across ports. An RTL-SDR reports the samples its chip dropped at each
-  retune or gain change; losses the driver doesn't report show up as samples falling behind the
-  clock and are logged as "lost without its driver saying so".
-- **A busy computer.** If the queue to the decoder is full, the block is dropped there and counted
-  (the gap is filled), rather than letting the radio's own buffer overflow unseen. Receive threads run
+**Where they were counted** points at which cause to look at first. The recorder counts each kind
+apart:
+
+| Kind | What it means | Look at first |
+|---|---|---|
+| **Queue full** | The source's decoder fell behind, its queue (256 blocks, a few seconds of samples) filled, and blocks were dropped there. | CPU: decoding for this radio |
+| **Driver** | The radio's driver reported them lost: its buffers overflowed because the thread reading the radio ran late, or USB transfers failed. | A busy computer, then USB |
+| **Unreported** | Nobody reported them: they show up as the radio's sample clock falling behind the computer's. | USB, then a busy computer |
+
+**Unreported** is only what the clock shows, not where the samples went. It most often means the
+USB bus, or the computer too busy to collect them in time, but a driver that undercounts its own
+losses looks the same, and kinds can come together. So read it beside the other kinds and the
+figures below.
+
+The RF page shows the kinds under **Dropped** for each radio. Beside them are three figures for how
+its decoding keeps up:
+
+- **Decoding**: the share of the time its decoding thread was busy (in decoding work, including any wait for
+  a CPU, so not the same as CPU use). Near 100 %, it can't keep up.
+- **Queue**: its queue to the decoder at its fullest. Full, and blocks are dropped.
+- **Waited**: the longest a block took from the driver to the decoder.
+
+A minute that lost samples is summed up in the log, by kind, with the same figures and what the
+biggest share most likely points at:
+
+```text
+Source 1: 3000 ms of samples lost in the last minute (3000 ms not reported, found against the clock); decoding kept its thread busy 41 % of the time, its queue was up to 1 % full, blocks waited up to 9 ms — nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; a driver that undercounts its losses looks the same
+```
+
+Here decoding had plenty of time and its queue stayed nearly empty, so decoding is an unlikely cause.
+A minute with decoding busy 80 % of the time or more, or its queue half full or more, is logged too,
+as nothing lost but close to it. That summary is the only loss message: a shortfall nobody
+reported is counted as **Unreported** when it's found and told in the minute's summary. The stats
+keep each kind by the minute (`<source>/dropped/driver`, `…/queue`, `…/unreported`), so an
+hour can be looked at afterwards.
+
+Causes, most likely first:
+
+- **CPU.** **Queue full**, with **Decoding** near 100 % or **Queue** near full. Check the
+  Platform page and **Decoding load** on the Overview too. A lower sample rate, fewer channels on
+  that radio, fewer sources, or a faster computer helps.
+- **USB.** **Unreported** (or **Driver**) while decoding keeps up. Several dongles on one hub or one
+  bus, a long or poor cable, or a Raspberry Pi with a weak power supply. Spread dongles across
+  ports. An RTL-SDR reports the samples its chip dropped at each retune or gain change.
+- **A busy computer.** **Driver** or **Unreported** while this radio's decoding keeps up: something
+  kept the thread reading the radio from running in time (other sources' decoding, other programs,
+  power saving). If the queue to the decoder is full, the block is dropped there and counted as
+  **Queue full** (the gap is filled), rather than letting the radio's own buffer overflow unseen. Receive threads run
   at real-time priority on macOS and Linux. On Linux that needs `CAP_SYS_NICE`; if it is refused, the log
   says once "can't run at real-time priority". Allow it with
   `sudo setcap cap_sys_nice+ep $(which trunk-pro)` (again after each update). A user systemd unit
@@ -288,6 +328,8 @@ doesn't collect them in time, they're lost. Causes, most likely first:
 - **Linux: "usbfs_memory_mb".** A USB transfer refused for lack of memory means the radios' transfers
   have used up Linux's USB memory (16 MB by default). The message gives the command to raise it.
 - **Something else on the computer** hogging it for a moment (a backup, a screen-sharing session).
+- **A radio on another machine** (SoapyRemote) can also lose samples on that machine, before they
+  reach this one: look at both. See [A radio on another machine](guides/soapyremote.md#dropped-samples).
 
 **Airspys** drop a buffer (6.5 ms at 10 MS/s) when the thread taking them runs more than ~50 ms
 late. The recorder takes the Airspy's raw samples and turns them into IQ on its own decoding
@@ -358,6 +400,73 @@ logout deletes it again. Run it as the [user service](install/linux.md#running-i
 `RuntimeDirectory=trunk-pro`, which keeps the spool in the service's own folder; or set
 `RemoveIPC=no` in /etc/systemd/logind.conf and restart (or `sudo systemctl restart
 systemd-logind`).
+
+## The clock is off
+
+The Platform light is amber or red with `The clock is … behind/ahead of <server>`, `The operating
+system says its clock isn't synchronized` or `Calls are being stamped … <site>'s radio system clock`.
+Calls processed while the latest clock check reports a problem say `"clock_off": true` in their
+JSON. A call being recorded keeps the time it began with, so one that began before the clock was set
+right can be off without the flag. The recorder hands calls to the plugins with the times they were stamped with: it
+doesn't hold them while the clock is off. It only watches the clock
+([Clock](guides/dashboard.md#clock)): the operating system keeps it, so that's where to fix it.
+
+**Windows**, on a computer that isn't in a domain, sets its clock from `time.windows.com`, by
+default about every 9 hours (since Windows 10 version 1703, the weekly interval in its settings is
+held to its longest polling interval), so it can wander in between. In a terminal run as
+administrator (if the Windows Time service is stopped, start it first with `net start w32time`):
+
+```bat
+w32tm /query /status
+w32tm /config /manualpeerlist:"pool.ntp.org,0x8" /syncfromflags:manual /update
+w32tm /resync
+```
+
+The first says which server it follows and when it last synchronized. The second replaces the
+configured manual peer list so it follows `pool.ntp.org` (or a time server on your network, often your
+router) at intervals Windows chooses itself, between about 17 minutes and 9 hours, without the
+fixed-interval flag; Microsoft documents this form as a workaround for a specific Windows Time
+SPIKE-state problem. The third synchronizes now. A computer in a domain follows its domain's time:
+leave it to whoever runs the domain.
+
+**Linux and Raspberry Pi:** `timedatectl` says `System clock synchronized: yes` and
+`NTP service: active` when a time service keeps the clock. On a system using systemd's time-service
+integration, `sudo timedatectl set-ntp true` enables and starts the first available network time
+synchronization service; that doesn't by itself guarantee a reachable or accurate source. With chrony, `chronyc tracking` says what it follows
+and how far off it is. A clock that stays unsynchronized usually can't reach its time servers
+(UDP port 123): point the time service at one on your network. In Docker the container has the
+host's clock, so fix the host's.
+
+**A Raspberry Pi just after power-up.** Without a battery-backed real-time clock, a Pi may start
+with an old time and remain wrong until its time service reaches a server. Calls recorded in the
+meantime may have wrong timestamps. The dashboard may report that the operating system isn't
+synchronized or show an offset from the time server. When the clock is corrected, a jump of at least
+half a second can produce a `Clock jumped` event; calls already in progress keep the time correction
+they began with. Check the clock again after synchronization. A Pi 5's real-time clock also works
+while main power is connected; its battery preserves the time when power is removed. To avoid it:
+
+- give a Pi 5 a battery for its clock (see Real Time Clock in the
+  [Raspberry Pi documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#real-time-clock-rtc)),
+  or add a clock board to an older Pi;
+- or, if you run the recorder as a
+  [system service](install/linux.md#as-a-system-service-under-an-account-of-its-own) and use
+  systemd-timesyncd, enabling
+  [`systemd-time-wait-sync.service`](https://www.freedesktop.org/software/systemd/man/260/systemd-time-wait-sync.html)
+  and ordering the recorder after
+  [`time-sync.target`](https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html)
+  can delay startup until synchronization. Test this on your system before relying on it: startup can
+  be delayed when the time server is unreachable, and ordering alone is not a guarantee that
+  synchronization succeeded. The packaged user service cannot order itself after the system
+  manager's target.
+
+**An offline site.** Without a reachable configured time server, the Clock card shows the query
+error; a previous measurement stops counting after an hour. On Linux, if the operating system reports
+that its clock isn't synchronized, the Platform light is at least amber and calls processed during
+that warning get `clock_off`, even if the clock happens to be right. A usable P25 Phase 2 radio
+reference may instead report a larger offset. A radio reference that is invalid, old, or ten minutes
+or more away is not used for the verdict. A local GPS-backed time service or a LAN time server can
+give the operating system a reference; configure `monitor.timeServer` separately if the recorder
+should measure against the LAN server. See [Clock](guides/dashboard.md#clock).
 
 ## Spotlight
 

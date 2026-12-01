@@ -6,7 +6,7 @@ import { withEdit } from "../talkgroups.ts";
 import { withUnitName } from "../units.ts";
 import { editedNow, fromNow } from "../origins.ts";
 import { talkgroupsReplace, unitNamesReplace } from "../rules.ts";
-import init, { calls_page, configNeedsRestart, directory_recorder_id, learn_call_sign, link_shared, survey_bands, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
+import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, learn_call_sign, link_shared, survey_bands, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
 import type { CallEntry, Config, FromRecorder, HeardCode, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
 import { activeSystems, desktopOnlyWhy, resolvedCenters, sourceTitle, trpBase } from "../config.ts";
 import { listCalls, readText, saveCall, writeText } from "./opfs.ts";
@@ -513,7 +513,7 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
       for (const [system, rows] of Object.entries(m.names.unitNames)) post({ type: "unitNames", system, unitNames: rows });
       for (const [system, csv] of Object.entries(await savedUnits(m.config))) post({ type: "units", system, csv });
       post({ type: "heard", heard: await savedHeard(m.config) });
-      post({ type: "history", ...callsPage(await listCalls(Number.MAX_SAFE_INTEGER), { limit: 300 }) });
+      post({ type: "history", ...callsPage(await listCalls(Number.MAX_SAFE_INTEGER), { limit: 300 }), dropped: [] });
       post({ type: "survey", stage: "idle" });
       post({ type: "devices", devices: await devices() });
       post({
@@ -528,6 +528,16 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
         access: "control",
       });
       break;
+    case "undoRestart": {
+      // What waits for the next Start, as the run started with it (the desktop recorder's rule, Config::undo_restart).
+      const undone = config && runConfig && configUndoRestart(JSON.stringify(config), JSON.stringify(runConfig));
+      if (undone) {
+        config = JSON.parse(undone) as Config;
+        post({ type: "config", config, version: ++configVersion });
+        restartCheck();
+      }
+      break;
+    }
     case "setConfig": {
       const before = config;
       config = m.config;

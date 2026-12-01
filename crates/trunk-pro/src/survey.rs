@@ -73,7 +73,7 @@ fn feed(session: &mut SurveySession, msg: SourceMsg) -> bool {
         // (The callers' inbox makes these I/Q.)
         SourceMsg::Samples { block: Block::Real16(_) | Block::Audio { .. }, .. } => {}
         SourceMsg::Tuned { center_hz, .. } => session.survey().tuned(center_hz),
-        SourceMsg::Gain { .. } => {}
+        SourceMsg::Gain { .. } | SourceMsg::Opened { .. } | SourceMsg::Released { .. } => {}
         SourceMsg::Error { error, .. } => session.source_error(&error),
         SourceMsg::End { .. } => {
             session.survey().finish();
@@ -176,9 +176,9 @@ pub fn cli(a: &crate::Args) {
         cfg.sources = vec![serde_json::from_str(r).unwrap_or_else(|e| crate::die(&format!("--radio: {e}")))];
     } else if let Some(path) = a.positional.first() {
         let format = crate::sample_format(path, a.get("format"));
-        cfg.sources = vec![Source { kind: crate::config::SourceKind::File { path: path.clone(), realtime: false, format: Some(format) }, center_hz: a.num("center", 0.0), rate_hz: rate, ppm: 0.0, auto_tune: false, guard_hz: crate::config::DEFAULT_GUARD_HZ, name: String::new() }];
+        cfg.sources = vec![Source { id: Default::default(), kind: crate::config::SourceKind::File { path: path.clone(), realtime: false, format: Some(format) }, center_hz: a.num("center", 0.0), rate_hz: rate, ppm: 0.0, auto_tune: false, guard_hz: crate::config::DEFAULT_GUARD_HZ, name: String::new() }];
     } else {
-        cfg.sources = vec![Source { kind: crate::config::SourceKind::Rtlsdr { address: String::new(), bias_tee: false, serial: a.get("serial").unwrap_or("").into(), gain_db: a.get("gain").and_then(|g| g.parse().ok()).unwrap_or(crate::config::RTL_DEFAULT_GAIN_DB), agc: a.get("gain").is_none(), buf_len: a.num("buflen", 0.0) as u32, buffers: a.num("buffers", 0.0) as u32 }, center_hz: 0.0, rate_hz: rate, ppm: a.num("ppm", 0.0), auto_tune: false, guard_hz: crate::config::DEFAULT_GUARD_HZ, name: String::new() }];
+        cfg.sources = vec![Source { id: Default::default(), kind: crate::config::SourceKind::Rtlsdr { address: String::new(), bias_tee: false, serial: a.get("serial").unwrap_or("").into(), gain_db: a.get("gain").and_then(|g| g.parse().ok()).unwrap_or(crate::config::RTL_DEFAULT_GAIN_DB), agc: a.get("gain").is_none(), buf_len: a.num("buflen", 0.0) as u32, buffers: a.num("buffers", 0.0) as u32 }, center_hz: 0.0, rate_hz: rate, ppm: a.num("ppm", 0.0), auto_tune: false, guard_hz: crate::config::DEFAULT_GUARD_HZ, name: String::new() }];
     }
     let bands = a.get("bands").map(|b| json!(b.split(',').map(str::trim).collect::<Vec<_>>())).unwrap_or(Value::Null);
     // Ranges of one's own (`--ranges 420-450,433.05-434.79`), read as the app reads them.

@@ -3,8 +3,8 @@
 //! Cloudflare Tunnel, or `server.hostname`. A direct way (an address of this
 //! computer's) depends on the address the recorder listens on (`--bind`,
 //! else `server.bind`); a tunnel or proxy running here reaches it on
-//! localhost whatever that is. Sent with the platform figures
-//! (`platform.reach`): Setup → Access and the Interfaces page show it.
+//! localhost whatever that is. Sent as the `reach` message, to control
+//! access alone: Setup → Access and the Interfaces page show it.
 //!
 //! What's found, not what's configured: the computer's addresses (as the
 //! platform sampler reads them), `tailscale status` and `tailscale serve
@@ -46,9 +46,9 @@ pub struct Bind {
 
 impl Bind {
     pub fn of(address: &str) -> Bind {
-        let listen = match address.trim().parse::<IpAddr>() {
-            Ok(ip) if ip.is_loopback() => Listen::ThisComputer,
-            Ok(ip) if ip.is_unspecified() => Listen::Every,
+        let listen = match Server::bind_ip(address) {
+            Some(ip) if ip.is_loopback() => Listen::ThisComputer,
+            Some(ip) if ip.is_unspecified() => Listen::Every,
             // ("localhost", as a name.)
             _ if address.trim().eq_ignore_ascii_case("localhost") => Listen::ThisComputer,
             _ => Listen::One,
@@ -111,6 +111,16 @@ pub struct Found {
     pub served: Vec<(String, bool)>,
     /// Cloudflare Tunnel URLs that lead here.
     pub tunnels: Vec<String>,
+}
+
+impl Found {
+    /// The host names its routes reach this computer by (the tailnet's, Serve's, a tunnel's):
+    /// the server answers to them ([`crate::server`]'s Host check), so a route it shows is answered.
+    pub fn names(&self) -> Vec<String> {
+        let host = |url: &str| url.split_once("://").map(|(_, a)| crate::server::host_name(a.split('/').next().unwrap_or("")));
+        let urls = self.served.iter().map(|(u, _)| u).chain(&self.tunnels);
+        self.tailnet_name.iter().cloned().chain(urls.filter_map(|u| host(u))).filter(|n| !n.is_empty()).collect()
+    }
 }
 
 /// Tailscale's addresses: 100.64.0.0/10 and fd7a:115c:a1e0::/48.
@@ -330,7 +340,7 @@ mod tests {
 
     #[test]
     fn binds_say_who_connects() {
-        assert_eq!(["127.0.0.1", "::1", "localhost", "0.0.0.0", "::", "192.168.1.100"].map(|a| Bind::of(a).listen), [Listen::ThisComputer, Listen::ThisComputer, Listen::ThisComputer, Listen::Every, Listen::Every, Listen::One]);
+        assert_eq!(["127.0.0.1", "::1", "[::1]", "localhost", "0.0.0.0", "::", "[::]", "192.168.1.100"].map(|a| Bind::of(a).listen), [Listen::ThisComputer, Listen::ThisComputer, Listen::ThisComputer, Listen::ThisComputer, Listen::Every, Listen::Every, Listen::Every, Listen::One]);
         assert!(tailnet(ip("100.64.0.1")) && tailnet(ip("100.127.255.255")) && !tailnet(ip("100.128.0.1")) && !tailnet(ip("100.63.0.1")));
         assert!(tailnet(ip("fd7a:115c:a1e0::1")) && !tailnet(ip("fd7a:115c:a1e1::1")));
     }

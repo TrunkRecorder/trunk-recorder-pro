@@ -235,7 +235,7 @@ whenever `change` fires.
 |---|---|
 | `connected` | `true` while connected (from `hello` on) |
 | `version` | the recorder's version |
-| `capabilities` | what the recorder can do beyond recording (`hello.capabilities`): `service`, `drivers`, `plugins`, `interfaces`, `host`, `keys`, `calls`, `history`, `tuneGain` |
+| `capabilities` | what the recorder can do beyond recording (`hello.capabilities`): `service`, `drivers`, `plugins`, `interfaces`, `host`, `keys`, `calls`, `history`, `tuneGain`, `releaseRadio` |
 | `access` | what this connection may do (`hello.access`): `"listen"` or `"control"`; `null` before `hello` |
 | `user` | the user it signed in as, by name (`hello.user`), or `null` |
 | `config` | the config (`Config`) |
@@ -269,7 +269,7 @@ whenever `change` fires.
 | `start()`, `stop()` | start / stop recording |
 | `listen()`, `listen({ talkgroup })`, `listen({ system, talkgroup })`, `listen(false)` | live audio: every call, one talkgroup's, one system's (by short name) talkgroup's, none. Kept across reconnects. |
 | `listen({ voice: true, audio: false })` | digital calls' [vocoder frames](#vocoder-frames) as `voice` messages, with or without the PCM; mixes with the filters above |
-| `subscribe(topics)` | the costly messages to receive: `["log"]` fills `log`; `"spectrum:0"` a waterfall's `spectrum`. Kept across reconnects. |
+| `subscribe(topics)` | the costly messages to receive: `["log"]` fills `log` (`"log:<shortName>"`: one system's lines); `"spectrum:0"` a waterfall's `spectrum`. Kept across reconnects. |
 | `setConfig(edit)` | `edit(copy)` changes a copy of the latest config, and the whole config is sent with `configVersion`. If the config changed elsewhere meanwhile it's refused, and `error` says so |
 | `setTalkgroups(shortName, rows)` | replace a system's talkgroups (`Talkgroup` rows; `[]` for none) |
 | `setTalkgroup(shortName, talkgroup, edit)` | change one talkgroup's cells (`{ alphaTag, description, tag, category, ignore }`, any of them) |
@@ -392,7 +392,14 @@ because the browser's sign-in cookie doesn't count for another site's page.
 On a recorder bound to localhost, the `Host` header must also be a localhost
 name. This blocks DNS rebinding, where another site points its name at
 127.0.0.1. A reverse proxy that passes its own `Host` therefore needs its
-origin listed (e.g. `"https://radio.example.com"`).
+origin listed (e.g. `"https://radio.example.com"`), or its name in
+`server.hostname`. Bound to every address (`server.bind` `"0.0.0.0"`, the
+Docker image), the `Host` must be an address, a name with no dot, or a name in
+a local network's domain (`.local`, `.home.arpa`, `.internal`, `.lan`,
+`.localdomain`) or a tailnet's (`.ts.net`); any other name, such as one in a
+public domain, the same way. Either way, the names Setup → Access lists under
+**Reachable at** (the tailnet's, Tailscale Serve's, a Cloudflare Tunnel's) are
+answered too.
 
 ## Signing in
 
@@ -771,11 +778,12 @@ with signing in off too. Removing a user is a `setConfig` without them in
    show it: `{"type": "subscribe", "topics": ["spectrum:0", "log"]}`. A
    connection gets none of these until it asks; each `subscribe` replaces the
    last. Topics: `spectrum:<source>` (the waterfall, ~7/s), `log` (every
-   control channel message as a line), `rf:<source>` (`rfDetail`, 1/s),
+   control channel message as a line; `log:<shortName>` one system's), `rf:<source>` (`rfDetail`, 1/s),
    `decode:<shortName>` (`decodeDetail`, 1/s), `platform` (per-core and
    per-interface figures in `host`), `unit` (`unitEvent`: what each radio
-   does on the control channel, as it happens). With nobody subscribed the
-   recorder doesn't compute them.
+   does, as it happens), `voice` (a call's vocoder frames) and `product` (what plugins make of calls: the
+   `product` message). With nobody subscribed the recorder doesn't compute
+   them.
 5. **Send commands** as JSON text whenever you like. Answers to your own
    commands (`error`, `notice`, `dir`, `trConfig`, `devices`, `radios`,
    `store`, `configSaved`, `subscribed`, `statsResult`, `radioResult`, `callsResult`,
@@ -834,7 +842,7 @@ their `CallRecord.transmission_id`.
 **Calls on the air vs. recorded calls.**
 - `status.calls` (`CallView[]`) are the calls happening right now. That
   includes ones being followed but not recorded: `state: "monitoring"` with a
-  `reason` such as `"encrypted"` or `"unknown_tg"`.
+  `reason` such as `"encrypted"` or `"unknownTg"`.
 - A recorded call arrives once, finished, as `concluded`. Its `entry` is a
   `CallEntry`: `path` (where its files are) and `record`, Trunk Recorder's
   call JSON (`CallRecord`). The same entries make up the `history` message, newest
@@ -859,8 +867,8 @@ Every message is a JSON object with a `type`. Exact fields are in
 
 | `type` | When | What's in it |
 |---|---|---|
-| `hello` | Last of a connection's greeting: you're caught up | `version`, `platform`, `api`, `configPath` (control access only), `surveyBands`, `access` (`"listen"` or `"control"`: what this connection may do), `user` (the user it [signed in](#signing-in) as, by name; absent without one), `capabilities`: what it can do beyond recording, of `service` (a program of its own: quit, files by path, the log, M4A encoding), `drivers` (USRP, Airspy, SoapySDR, finding radios), `plugins`, `interfaces`, `host`, `keys`, `tuneGain` (tuning a radio's gain), `calls` (the call store, for `callsQuery`) and `history` (the dashboard's history further back than a week, for `statsQuery`'s `30d`, `90d` and `1y`; the desktop app has all of them, `calls` and `history` while its call store is open, and the browser build none: show only what works, and a command for one it lacks gets an `error`). The rest of the greeting is the messages below, sent first |
-| `history` | On connecting | `entries`: the latest calls (≤ 300 `CallEntry`), newest first; `next?`: where older calls go on from (a `callsQuery` `cursor`), present when there are more. Then `concluded` for each new one |
+| `hello` | Last of a connection's greeting: you're caught up | `version`, `platform`, `api`, `configPath` (control access only), `surveyBands`, `access` (`"listen"` or `"control"`: what this connection may do), `user` (the user it [signed in](#signing-in) as, by name; absent without one), `capabilities`: what it can do beyond recording, of `service` (a program of its own: quit, files by path, the log, M4A encoding), `drivers` (USRP, Airspy, SoapySDR, finding radios), `plugins`, `interfaces`, `host`, `keys`, `tuneGain` (tuning a radio's gain), `releaseRadio` (releasing a radio while recording, and resuming it), `calls` (the call store, for `callsQuery`) and `history` (the dashboard's history further back than a week, for `statsQuery`'s `30d`, `90d` and `1y`; the desktop app has all of them, `calls` and `history` while its call store is open, and the browser build none: show only what works, and a command for one it lacks gets an `error`). The rest of the greeting is the messages below, sent first |
+| `history` | On connecting | `entries`: the latest calls (≤ 300 `CallEntry`), newest first; `next?`: where older calls go on from (a `callsQuery` `cursor`), present when there are more; `dropped`: this run's calls lost in the last 30 minutes (≤ 200 `DroppedCall`, newest first, each as a `callDropped` without its `type`). Then `concluded` and `callDropped` for each new one |
 | `units` | On connecting, for each system with some | `system` (short name), `csv`: the talker aliases saved, as CSV: `unit,alias,source,time,wacn,sys,tg`, the newest line per unit wins. Then `unitAlias` for each new one |
 | `talkgroups` | On connecting, for each system with some; whenever they're replaced | `system` (short name), `talkgroups`: its talkgroups, a row each in Trunk Recorder's columns: `number`, `mode`, `alphaTag`, `description`, `tag`, `category`, `priority` (1 unless set; −1 means ignore), `preferredNac` (0: none), `preferredSite`, `ignore`, and `comment` (the `#` lines above its row in the file it came from), `extra` (`[column, value]` pairs of columns Trunk Recorder doesn't know) and `origin` when it has them. `[]`: none now. A row's `origin` is where its names came from — its last change, not its history: `kind` (`"file"`, `"radioReference"`, `"directory"`, `"trunkRecorder"`, `"edited"`), `name` (the file's or directory's), `at` (Unix s) |
 | `talkgroupEdited` | One talkgroup of a system's was edited (`setTalkgroup`) | `system`, `talkgroup`, `edit`: the cells it set; `origin`: its origin when the edit changed its names (not for Ignore alone). Make the same edit to the rows you keep: only that row changes, and a row is added when missing and something is set (`client.js` does this) |
@@ -869,21 +877,24 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `mdcUnits` | On connecting, for each system with some | `system` (short name), `units`: the radios whose IDs came in MDC1200 (the radio registry's; show them in hex). Each call's `srcList` says it after |
 | `plugins` | On connecting (control access); after plugin changes; answers `plugins` | `plugins` (`PluginInfo[]`), `encoderFound` |
 | `state` | Recording starts / stops | `phase`, `error`, `ended`, `restartNeeded` |
-| `status` | ~2/s while running | `status` (`EngineStatus`: totals, `systemNames`: every system's short name by its number, `systems[]` (trunked, then conventional) with `share` (a system shared with the directory: `{ state: "needsCallSign" | "waiting" | "shared" | "error", lastShared, error }`, else null), and each site's control channel, decode counts `good`/`bad`, site identity, `callsigns` (the FCC call signs a Motorola control channel sends, each with its `freqHz`), `adjacent` (the neighbouring sites it announces, each `wacn`, `sysId`, `rfss`, `site`, `freqHz`: other systems' too); patches and the like are in `decodeDetail`), `sources[]` (each radio: its rate as set and `rateMeasured`, drops, errors and the last (`lastError`, `lastErrorS`), frequency error measured `errorPpm` and the correction `tunePpm`), `load` (share of real time the decoder is busy), `calls` (`CallView[]`, on the air now) |
+| `status` | ~2/s while running | `status` (`EngineStatus`: totals, `systemNames`: every system's short name by its number, `systems[]` (trunked, then conventional; `enabled: false` for one switched off while recording goes on) with `share` (a system shared with the directory: `{ state: "needsCallSign" | "waiting" | "shared" | "error", lastShared, error }`, else null), and each site's control channel, decode counts `good`/`bad`, site identity, `callsigns` (the FCC call signs a Motorola control channel sends, each with its `freqHz`), `adjacent` (the neighbouring sites it announces, each `wacn`, `sysId`, `rfss`, `site`, `freqHz`: other systems' too); patches and the like are in `decodeDetail`), `sources[]` (each radio: its `id`, its `label` (what it opens), its rate as set and `rateMeasured`, drops (`dropped`; of them `droppedQueue`, for want of room in the queue to its decoder, and `droppedUnreported`, found against the clock), how its decoding keeps up over the last few seconds (`decodingPct`, the share of the time its decoding thread was busy; `queuePct`, its queue at its fullest; `waitedMs`, the longest a block took from its driver to its decoder), errors and the last (`lastError`, `lastErrorS`), frequency error measured `errorPpm` and the correction `tunePpm`, `released` while released with `releaseRadio`), `load` (share of real time the decoder is busy), `calls` (`CallView[]`, on the air now) |
 | `spectrum` | Topic `spectrum:<source>`: ~7/s while running | `source`, `centerHz`, `rateHz`, `bins`: 512 levels in dBFS, lowest frequency first, spanning `centerHz ± rateHz/2` |
-| `stats` | 1/s while running | `t` (Unix s), `values`: series name → value now ([Statistics and history](#statistics-and-history)) |
-| `host` | Every 2 s (desktop app) | `t`, `values` (the computer's and plugins' series), `platform` (OS, cores, container and its limits, `disks[]` (`{ name, path, mount, totalBytes, freeBytes }`; the RAM spool's as `spool`, with `kind` (`"RAM disk"`, `"tmpfs"` (/dev/shm), `"service"` (systemd's runtime folder) or `"folder"`), calls `overflowed` to disk, times it was `removed` while running, and `missing`: gone and not made again), `folders[]` (the folders calls are written to, `recordings` and, while it's on, `spool`: `{ name, path, ok }`, `ok` null until checked; while one can't be written to, `why` in a few words, `detail` (what was being done and what the system said), `fix`, `since` and `lost`: files not written since), `probes[]` (connectivity checks), `clock` (the clock's health: the operating system's sync and time service, a measured offset from `server`, `driftMs` (the recording's own clock against the wall clock: shown, not judged, since call times are corrected for it), the radio systems' clocks, and `problem`: the recorder's verdict), `spotlight` (macOS: whether Spotlight indexes the recordings folder), `reach` (where the built-in interface can be reached this run: `now`, the address listened on, and `saved`, `server.bind` as saved, each `{ address, listen }` with `listen` `"thisComputer"`, `"every"` or `"one"`; `flag`: `now` is `--bind`'s; `routes[]`, `{ via, url, iface?, public, direct }`, `via` `"local"`, `"network"`, `"tailnet"`, `"tailscaleServe"`, `"funnel"`, `"cloudflare"` or `"hostname"`, `public` from anywhere on the internet, `direct` gone when it listens on this computer only), `unavailable`: what this platform can't tell and why) |
+| `stats` | 1/s while running | `t` (Unix s), `values`: series name → value now ([Statistics and history](#statistics-and-history)), `problems`: what the recorder judges wrong with its sources, sites and systems now ([Problems](#problems)) |
+| `host` | Every 2 s (desktop app) | `t`, `values` (the computer's and plugins' series), `platform` (OS, cores, container and its limits, `disks[]` (`{ name, path, mount, totalBytes, freeBytes }`; the RAM spool's as `spool`, with `kind` (`"RAM disk"`, `"tmpfs"` (/dev/shm), `"service"` (systemd's runtime folder) or `"folder"`), calls `overflowed` to disk, times it was `removed` while running, and `missing`: gone and not made again), `folders[]` (the folders calls are written to, `recordings` and, while it's on, `spool`: `{ name, path, ok }`, `ok` null until checked; while one can't be written to, `why` in a few words, `detail` (what was being done and what the system said), `fix`, `since` and `lost`: files not written since), `probes[]` (connectivity checks), `clock` (the clock's health: the operating system's sync and time service, a measured offset from `server`, `driftMs` (the recording's own clock against the wall clock: shown, not judged, since call times are corrected for it), the radio systems' clocks, and `problem`: the recorder's verdict), `spotlight` (macOS: whether Spotlight indexes the recordings folder), `unavailable`: what this platform can't tell and why), `problems`: what the recorder judges wrong with the computer, its disks, folders and clock, and the plugins ([Problems](#problems)). A listen-only connection's `platform` leaves out where on the computer things are kept: the disks' `path` and `mount`, the folders' `path`, `detail` and `fix`, and `spotlight`; and its `problems` the plugins'. |
+| `reach` | Every 2 s (desktop app); control access only | where the built-in interface can be reached this run: `now`, the address listened on, and `saved`, `server.bind` as saved, each `{ address, listen }` with `listen` `"thisComputer"`, `"every"` or `"one"`; `flag`: `now` is `--bind`'s; `routes[]`, `{ via, url, iface?, public, direct }`, `via` `"local"`, `"network"`, `"tailnet"`, `"tailscaleServe"`, `"funnel"`, `"cloudflare"` or `"hostname"`, `public` from anywhere on the internet, `direct` gone when it listens on this computer only |
 | `rfDetail` | Topic `rf:<source>`: 1/s | `source`, `profile` (the noise floor in 64 slices across the band, dBFS per FFT bin), `channels` (each channel on it: power, floor, SNR, carrier offset, the receiver's eye opening or CQPSK phase error) |
-| `decodeDetail` | Topic `decode:<shortName>`: 1/s | `system`, `channels` (the system's channels as received now, each with its `site`), `sites` (each running site's `index`, `name`, and what its control channel announces: `dmr`, `nxdn`), `patches` (the patches standing now, each once: `supergroup` and `members`) |
-| `monitorEvent` | Something notable happened | `t`, `level` (`info`, `ok`, `warn`, `bad`), `kind` and its fields: control channels (`controlLost`, `controlRegained`; `system`, `site`), talkgroups and radios (`tgFirstSeen`, `tgActive`, `unitFirstSeen`, `unitActive`, `unitAffiliated`, `callVolume`), tones (`tonePattern`: `talkgroup`, `alphaTag` (its name, as its call has it), `text`, `signals`), radios (`sourceDrops`, `sourceClipping`, `sourceQuiet` with `peakDb` (gain may be low; `info`), `sourceRecovered`), plugins (`pluginHealth`), the computer (`linkDown`, `linkUp`, `diskLow`), the folders calls are written to (`folderUnwritable` with `folder`, `path`, `why`, `detail` and `fix`; `folderWritable` with `lost`), the RAM spool (`spoolLow` with `critical`, `spoolFull` with `calls`, `spoolRecovered`, `spoolRemoved` with `spool` (its kind) and `remade`), the clock (`clockOff` with `why` and `bad`, `clockOk`, `clockStep` with `byMs`). The event feed's kinds are listed in protocol.ts (`MonitorEvent`) |
-| `unitEvent` | Topic `unit`: as it happens | `event`: what a radio did on the control channel, as the `unit` plugin topic has it ([`UnitEvent`](../developer/plugins/events.md#unit)): `system`, `system_id`, `short_name`, `site`, `site_id`, `kind` (`registration`, `deregistration`, `affiliation`, `acknowledge`, `location`, `data_grant`, `answer_request`, `call_alert`, `emergency_alarm`), `unit` and its `tag`, `talkgroup` and its `alpha_tag`, `emergency`, `time` (Unix s). Calls (grants) come as `status` and `concluded` |
+| `decodeDetail` | Topic `decode:<shortName>`: 1/s | `system`, `channels` (the system's channels as received now, each with its `site`), `sites` (each running site's `index`, `name`, and a watched site's (DMR, NXDN, LTR) `watched`: its `kind`, `facts`, `carriers` (each's `role`, `number`, `other` code and `calls`), `channels` and `unknown` numbers, one shape for every protocol), `patches` (the patches standing now, each once: `supergroup` and `members`) |
+| `monitorEvent` | Something notable happened | `t`, `level` (`info`, `ok`, `warn`, `bad`), `kind` and its fields: control channels (`controlLost`, `controlRegained`; `system`, `site`), talkgroups and radios (`tgFirstSeen`, `tgActive`, `unitFirstSeen`, `unitActive`, `unitAffiliated`, `callVolume`), tones (`tonePattern`: `talkgroup`, `alphaTag` (its name, as its call has it), `text`, `signals`), radios (`sourceDrops`, `sourceClipping`, `sourceQuiet` with `peakDb` (gain may be low; `info`), `sourceRecovered`; each names its source by `source`, its `id`, by `title`, what it was called then, and by `device`, its radio once known: `kind` (its `type`) and `serial`, or `address` for a radio on the network), plugins (`pluginHealth`), the computer (`linkDown`, `linkUp`, `diskLow` with `path` (the disk's name) and `freePct`: `warn` under 10% free, `bad` under 5%; `problem` and `problemGone` with `problem`, one of the [problems](#problems) with no event of its own: memory, CPU, heat, a Pi throttled, M4A that can't be made, the call store), the folders calls are written to (`folderUnwritable` with `folder`, `path`, `why`, `detail` and `fix`; `folderWritable` with `lost`), the RAM spool (`spoolLow` with `critical`, `spoolFull` with `calls`, `spoolRecovered`, `spoolRemoved` with `spool` (its kind) and `remade`), the clock (`clockOff` with `why` and `bad`, `clockOk`, `clockStep` with `byMs`). The event feed's kinds are listed in protocol.ts (`MonitorEvent`) |
+| `unitEvent` | Topic `unit`: as it happens | `event`: what a radio did, on the control channel or a call, as the `unit` plugin topic has it ([`UnitEvent`](../developer/plugins/events.md#unit)): `system`, `system_id`, `short_name`, `site`, `site_id`, `kind` (`registration`, `deregistration`, `affiliation`, `acknowledge`, `location`, `data_grant`, `answer_request`, `private_call`, `call_alert`, `emergency_alarm`, `position` with `lat` and `lon`, `alias` with `text`), `unit` and its `tag`, `talkgroup` and its `alpha_tag`, `emergency`, `time` (Unix s). Calls (grants) come as `status` and `concluded` |
 | `subscribed` | Answers `subscribe` | `topics` |
 | `callsResult` | Answers `callsQuery` | `id` (as asked), `entries` (`CallEntry[]`, newest first, ordered by start time then path), `next?` (present only when more calls remain: send it back as `cursor` for the next page), `error?` (the call store is off or failed: the page is the recent calls alone) |
 | `keys` | On connecting, and after an unlock, a lock or a config change (control access) | `sources[]`: `{ name, systems, unlocked }`, each key container that waits for a password |
 | `statsResult` | Answers `statsQuery` | `id`, `from`, `to`, `loading` (the history files are still being read), `series`: name → `{ t0, stepS, v, lo, hi, n }` |
 | `radioResult` | Answers `radioQuery` | `id`, `what`, and by `what`: `rows` (talkgroups / radios / frequencies / tone patterns heard), `outOfBand` (freqs), `row` and its detail, `systems` (summary), `histogram` |
 | `pluginActionResult` | Answers `pluginAction`, to its sender | `id`, `ok`, `message`: what the plugin said of it (or why there's no answer: it isn't running, or didn't answer within 15 s) |
-| `concluded` | A call was recorded | `entry`: `{ path, record, audio, json }`; `audio` / `json`: whether they stay in the recordings folder once the plugins are done (`audio`: some audio, .wav or .m4a, stays: **Keep .wav** / **Keep .m4a**; `json`: **Keep call JSON**; false: deleted then) |
+| `concluded` | A call was recorded | `entry`: `{ path, record, audio, json, products? }`; `audio` / `json`: whether they stay in the recordings folder once the plugins are done (`audio`: some audio, .wav or .m4a, stays: **Keep .wav** / **Keep .m4a**; `json`: **Keep call JSON**; false: deleted then); `products`: what plugins made of it so far (a `product` each, without its `call`) |
+| `product` | A plugin made something of a call (topic `product`) | A [product](../developer/plugins/events.md#products): `transmission_id`, `by`, `time`, `call` (`system_id`, `short_name`, `talkgroup`, `talkgroup_tag`, `freq_hz`, `path`), `kind` and `data` (`transcript`, `page`, `acars`, or a plugin's own; each has a `text`). It belongs to every `CallEntry` whose `record.transmission_id` is its: add it to their `products` |
+| `callDropped` | A call was lost, as the recorder decides | A `DroppedCall`: `callNum` (as a saved call's `call_num` and `status.calls[].id`), `system`, `site?`, `talkgroup`, `alphaTag`, `freqHz`, `source?` (the `id` of the source it was recorded on), `startTime` (Unix s), `lengthS` (grant to loss), `stage` and `why`: `notSaved` (recorded, not kept) for `silent` (no voice, **Keep silent calls** off), `short` (under `minCallS`), `encrypted` (the voice turned out encrypted, **Record encrypted** off) or `writeFailed` (its files couldn't be written; `detail` says why) or `noData` (a **Data only** system's call nothing was decoded from) or `noise` (an analog conventional call that held one steady sound, hiss or a whistle, **Hiss and whistles** off); `notRecorded` (never recorded) for `noSource` (no radio's band takes in its frequency) or `noRecorder` (every recorder busy). A recorded one has `signal`, `noise` (dBFS) and, unless its write failed, `voiceFrames`, `badFrames`: strong signal and no frames is a radio keyed without talking, weak or many bad frames a reception problem. Calls passed over on purpose (an encrypted grant, a talkgroup not on the list) aren't lost. Each `notSaved` one is one of `notSaved` |
 | `callFiles` | A call's upload plugins are done, and it kept other than its entry said (an upload failed and its files stay) | `path`, `audio`, `json` |
 | `log` | Topic `log` (warnings and errors always) | `lines[]`: `{ timeS, kind, text, system?, site?, time?, level? }` — `kind` e.g. `"error"`, `"control"`, `"alias"`, `"plugin"`, `"info"`, or a control-message kind; the decoder's lines have `timeS` (seconds into the recording), the recorder's own `time` (Unix seconds) and `level` |
 | `voice` | Live voice, while listening with `voice` | `chunk`: the `voice` plugin topic's chunk ([Vocoder frames](#vocoder-frames)) |
@@ -893,13 +904,13 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `configSaved` | Answers `setConfig`, to its sender | `version` (the config's now), `error` when the edit wasn't taken (the config changed elsewhere meanwhile, or it's bad) or couldn't be saved |
 | `tokenCreated` | Answers `createToken`, to its sender | `id`, `name`, `secret` (the new user's access token's, shown this once: the config keeps its hash) or `error` (a bad or taken name) |
 | `devices` | On connecting (control access); answers `devices` | `devices`: RTL-SDR dongles plugged in (`busy` when another program has one) |
-| `radios` | On connecting; answers `findRadios`; again when a saved config names a radio on the network anew | `radios`: the optional USRP / Airspy / SoapySDR drivers and their devices, and `network`: the radios on the network the sources name (an RTL-SDR's `rtl_tcp` server, a SpyServer), each `kind`, `address`, and what it said (`model`, `rates`, `gains`) or `error` |
+| `radios` | On connecting; answers `findRadios`; again when a saved config names a radio on the network anew | `radios`: the drivers beyond RTL-SDR (USRP, Airspy, bladeRF, SoapySDR…; the Airspy and HydraSDR ones are built in, the rest optional) and their devices, and `network`: the radios on the network the sources name (an RTL-SDR's `rtl_tcp` server, a SpyServer), each `kind`, `address`, and what it said (`model`, `rates`, `gains`) or `error` |
 | `dir` | Answers `listDir` | a folder: `path`, `parent`, `dirs`, `files` (.json), `home`, `sep`, `error` |
 | `trConfig` | Answers `readTrConfig` | a Trunk Recorder config.json's `text`, the `files` it names, or `error` |
 | `survey` | The survey's progress | `stage` (`idle` / `scanning` / `monitoring` / `done`), candidates, the channel monitored, the suggested system |
 | `licenseResult` | Answers `licenseQuery`, to its sender | `id`, `results[]` of `{ freqHz, historical, licenses[] }` (each license: `callSign`, `licensee`, `serviceCode`, `serviceDesc`, `freqHz`, `emission`, `distanceM`, `bearingDeg`, `bearingCardinal`, `city`, `state`, `status`, `locationKind`; `historical`: none active, so lapsed ones), or `error` |
 | `surveySpectrum` | While surveying | like `spectrum` |
-| `tune` | A radio's gain being tuned, each time it moves; on connecting, the last (control access); answers `tuneGain` with `check` | `phase` (`planned` / `running` / `done` / `stopped` / `failed`), `source`, `radio`, `plan` (its steps, in words), `scored`, `watched`, `start`, `tried[]` (each `candidate`, `against`, `cmp` `{ diff, se, snr? { diff, se } }` (`snr`: the control channel SNR's, dB, the tie-break where decoding is already full) or `why` it was refused, `kept`, `systems[]` figures, `clipPct`), `now`, `estimateS`, `elapsedS`, `best`, `applied`, `outdated` (the radio was changed in Setup since it was done), `error`. A gain setting is `[knob, value][]`: `lna`, `mixer`, `vga`, `amp`, `step` (an Airspy table's), `gain` (dB) |
+| `tune` | A radio's gain being tuned, each time it moves; on connecting, the last (control access); answers `tuneGain` with `check` | `phase` (`planned` / `running` / `done` / `stopped` / `failed`), `source` (its `id`), `radio`, `plan` (its steps, in words), `scored`, `watched`, `start`, `tried[]` (each `candidate`, `against`, `cmp` `{ diff, se, snr? { diff, se } }` (`snr`: the control channel SNR's, dB, the tie-break where decoding is already full) or `why` it was refused, `kept`, `systems[]` figures, `clipPct`), `now`, `estimateS`, `elapsedS`, `best`, `applied`, `outdated` (the radio was changed in Setup since it was done), `error`. A gain setting is `[knob, value][]`: `lna`, `mixer`, `vga`, `amp`, `step` (an Airspy table's), `gain` (dB) |
 | `sourceProfile` | Answers `profileSource` | `source`, then `error`, or `centerHz`, `rateHz`, `spectrum` / `floor` (1024 points, dB, −rate/2 … +rate/2), `rows` (a waterfall), `referenceDb`, `lowHz` / `highHz` (how far in the floor is 3 dB down), `lowDropDb` / `highDropDb`, `suggestedGuardHz` |
 | `pluginRuntime` | A plugin's totals changed (control access) | `id`, `runtime` (state, counts, recent log; `metrics` — queue, upload time, endpoints — when the plugin reports them; restarts, events dropped, uptime; results per minute for the last hour) |
 | `interfaces` | On connecting (control access);  after interface changes; answers `interfaces` | `interfaces` (`InterfaceInfo[]`: each one's port, access, whether it's served and why not), `api` |
@@ -911,7 +922,7 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `dataSummary` | Answers `dataSummary` | `id`, `systems[]`: what the store keeps of each system it has (the config's, and those removed from it whose data stayed): `id`, `shortName`, `inConfig`, and counts of `calls`, `talkgroups`, `unitNames`, `talkerAliases`, `radios`, `heardTalkgroups`, `historySeries`; `error` when it couldn't say |
 | `dataDeleted` | Answers `deleteData` | `id`, `deleted`: how much went (the same counts); `error`: not all of it did |
 | `dataCompacted` | Answers `compactData` | `id`, `beforeBytes`, `afterBytes`: the store's size (SQLite: its files; PostgreSQL: its tables and indexes); `error`: it couldn't |
-| `error` | A command failed | `message`, for the user |
+| `error` | A command failed | `message`, for the user; `save: true` when it is of a change that couldn't be saved (the config, a talkgroup edit) |
 | `notice` | A command worked and has something to say | `message` |
 | `quit` | The recorder is exiting (it may be restarted) | — |
 
@@ -940,8 +951,10 @@ too.
 | `surveyStart` | `source`, `radio` (optional: a spare radio no source uses, to survey beside the recording), `bands` (ids from `hello.surveyBands`), `ranges` (optional: ranges of one's own, `[{ loHz, hiHz }]`, Hz; neither: the bands on by default), `findGain`, `lookFor` (optional: just its sites' frequencies, `freqsHz`, `sites[]`, `type?`, `listenS?`, the sites judged) | Scan for systems with radio `source` (or `radio`), or look for one (not while recording, unless on a spare `radio`). |
 | `surveyListen` | `freqHz` | Monitor this signal. |
 | `surveyRescan` / `surveyStop` | — | Scan again / end the survey. |
-| `tuneGain` | `source`, and optionally `systems[]`, `protect`, `sliceS`, `settleS`, `rounds`, `maxSteps`, `margin`, `mode`, `try` (a gain setting), `apply`, `check` | While recording: tune radio `source`'s gain by what its systems decode, following the plan for its kind (→ `tune` as it goes). Each candidate goes on the radio as a trial, never saved; at the end it goes back, or `apply` saves the best. `check`: only the plan (→ `tune`, phase `planned`), nothing changed. One at a time; stopping recording, or editing that radio, stops it. See [`trunk-pro tune`](../command-line.md#tune). |
+| `tuneGain` | `source`, and optionally `systems[]`, `protect`, `sliceS`, `settleS`, `rounds`, `maxSteps`, `margin`, `mode`, `try` (a gain setting), `apply`, `check` | While recording: tune the gain of the source numbered `source` (its `id`) by what its systems decode, following the plan for its kind (→ `tune` as it goes). Each candidate goes on the radio as a trial, never saved; at the end it goes back, or `apply` saves the best. `check`: only the plan (→ `tune`, phase `planned`), nothing changed. One at a time; stopping recording, or editing that radio, stops it. See [`trunk-pro tune`](../command-line.md#tune). |
 | `tuneStop` | — | Stop tuning: the radio goes back as it was. |
+| `setSystemEnabled` | `system` (a short name, trunked or conventional), `enabled` | Turn a system's switch (`enabled`) on or off, as Setup's **Record** does: saved. While recording it acts at once: off, its calls end and are saved and its channels close while the other systems record on (its radios stay open: `releaseRadio` lets one go); on, its sites hunt as at Start. A system that was off at Start waits for the next one (the restart banner says so). |
+| `releaseRadio` / `resumeRadio` | `source` | While recording: close the radio of the source numbered `source` (its `id`, as `status.sources[].id`) so it can be swapped or looked at, the other sources recording on, or open it again at the centre and gain it had. To the engine a released radio is one gone quiet, as an unplugged one is. Not saved: Stop or the next Start takes it back. Radios only, not capture files or streams. `status.sources[].released` says which are. |
 | `licenseQuery` | `id`, `lat`, `lon`, `radiusM`, `signals[]` of `{ freqHz, widthHz? }` | Who is licensed on these frequencies within `radiusM` (at most 150 km) of the location (→ `licenseResult`). The recorder sends the frequencies and the location to trunkrecorder.pro (`server.trpApi`); only when the user asks. |
 | `callSignQuery` | `id`, `callSigns[]` | Who holds these call signs (heard on the air), from trunkrecorder.pro, no location (→ `callSignResult`: `id`, `results[]` of `{ callSign, licensee, serviceCode, serviceDesc, status, city, state }` for each active one, or `error`). |
 | `profileSource` | `source`, `centerHz` | Look at radio `source`'s band for a couple of seconds, tuned to `centerHz` (a capture keeps its own), and measure how it rolls off at the edges (→ `sourceProfile`; not while recording). |
@@ -953,7 +966,7 @@ too.
 | `install` | `kind`, then `id`, or `repository` and `tag?` | Install or update a plugin or an interface from its store or a GitHub release (→ `installProgress` as it goes). A new interface is served at once on the next free port. |
 | `addInterface` | `path` | Serve a folder on the recorder's computer as an interface. |
 | `removeInterface` | `id` | Stop serving it and forget it; an installed copy is deleted. |
-| `subscribe` | `topics` | What this connection watches (replaces the last): `spectrum:<source>`, `log`, `rf:<source>`, `decode:<shortName>`, `platform`, `unit` (→ `subscribed`). |
+| `subscribe` | `topics` | What this connection watches (replaces the last): `spectrum:<source>`, `log`, `log:<shortName>`, `rf:<source>`, `decode:<shortName>`, `platform`, `unit` (→ `subscribed`). |
 | `statsQuery` | `id`, `series` (names, or prefixes ending in `*`), `range` (`10m` / `1h` / `6h` / `24h` / `7d` / `30d` / `90d` / `1y`) or `from` / `to` (Unix s), `points?` | The history of series, averaged down to about `points` steps (→ `statsResult`). Up to a day (a week without a store) is answered from memory by the minute; further back (`7d` with a store, `30d`, `90d`, `1y`, or an older `from`) is the store's hours, needs `history` in `hello.capabilities`, and its steps are whole hours or days, as far back as `storage.statsDays` keeps. |
 | `radioQuery` | `id`, `what`, `system?`, `key?`, `hours?`, `limit?` | The radio registry: `summary`, `talkgroups`, `units`, `tg` (`key`: the talkgroup), `unit` (`key`: the radio), `freqs`, `lengths`, `tones` (→ `radioResult`). `hours` (default 24) is how far back a row must have been heard; `limit` (default 500) is the most rows returned, up to the registry's cap (`summary` answers it as `caps`: `storage.registryRadios`, 20,000 by default; null for none, with `days`, `storage.registryDays`), so a `limit` of `caps.radios` is every radio heard. |
 | `pluginAction` | `id`, `plugin`, `action`, `value` | Press one of a plugin's buttons (its settings schema's `x-actions`) on `value`, the settings object it's on as edited (→ `pluginActionResult`, once the plugin answers). Control access; plugins run only while recording. |
@@ -1059,7 +1072,7 @@ Recorder's files read it too. The fields you'll want most: `talkgroup`,
 names in `tag`), and the reception fields `signal` / `noise` / `snr` (dB).
 Beyond Trunk Recorder's: `transmission_id` (the same on every copy of one
 transmission saved, [above](#concepts)), `end_reason` (why it ended: `terminator`, `squelch`,
-`next_transmission`, `timeout`, `too_long`, `reassigned` or `stopped`), `site`, `system_id` and `site_id`
+`nextTransmission`, `timeout`, `tooLong`, `reassigned` or `stopped`), `site`, `system_id` and `site_id`
 (its system's and site's ids, the same across renames and runs), `sites` (every
 site it was recorded on, `{ id, name }` each, `site` first), `system_type` and
 `voice_mode`, `clean_voice_pct`, `nac` (hex), `color_code` / `ran`,
@@ -1081,8 +1094,9 @@ over their own channel instead: `calls.query`, in the plugin SDK.)
 | Route | Answers |
 |---|---|
 | `GET /api/v1/calls` | `{ entries, next?, error? }`, the page `callsResult` has: `CallEntry`s, newest first. With the call store off it answers 200 with the recent calls and an `error`, "the call store is off: only the recent calls". Parameters, all optional: `system` (short name; its sites' old names too), `talkgroup`, `unit` (a radio), `from` (start time, Unix ms, inclusive), `to` (exclusive), `cursor` (pass the last answer's `next` for the next page), `limit` (1 to 500, default 100). A parameter given empty counts as not given; a bad number answers 400 `{"error": "<name> must be a number"}`. |
-| `GET /api/v1/calls/<path>` | One `CallEntry`: `{ path, record, audio, json }`, for the `path` its entry has (slashes stay slashes); 404 `{"error": "no such call"}` when there is none. With the call store off it answers a recent call if it has it, else 404. |
-| `GET /api/v1/storage` | `{ backend, path, schemaVersion, calls, oldestMs, newestMs, retentionDays, commitSeconds }`: which backend (`sqlite`, `postgres`) and where the store is (a PostgreSQL database without its password), how many calls it holds and the start times of the oldest and newest committed (`null` when empty), and the settings `storage.retentionDays` and `storage.commitSeconds`. |
+| `GET /api/v1/calls/<path>` | One `CallEntry`: `{ path, record, audio, json, products? }`, for the `path` its entry has (slashes stay slashes); 404 `{"error": "no such call"}` when there is none. With the call store off it answers a recent call if it has it, else 404. |
+| `GET /api/v1/storage` | `{ backend, path, schemaVersion, calls, oldestMs, newestMs, retentionDays, commitSeconds }`: which backend (`sqlite`, `postgres`) and, to a caller with control access (`path` is left out for the rest), where the store is (a PostgreSQL database without its password), how many calls it holds and the start times of the oldest and newest committed (`null` when empty), and the settings `storage.retentionDays` and `storage.commitSeconds`. |
+| `GET /api/v1/problems` | `{ problems }`: what's wrong now, the list the dashboard shows ([Problems](#problems)): the recording's sources, sites and systems (none while it isn't recording), then the computer's, the call store's and the plugins'. A caller with listen access isn't told the plugins'. For a status board or an alert that goes by the recorder's judgement, not lines of its own. |
 | `GET /api/v1/export/{table}` | A table as a CSV file (Setup → Data's Export), control access only: `calls`, `transmissions`, `talkgroups`, `unit-names`, `talker-aliases`, `radios`, `heard-talkgroups` or `dashboard-history`; `?system=<id>` (the config's system `id`) for one system's. Times are local; it's named `<system or all>-<table>-<date>-<time>.csv`. `dataSummary` says what each system has, `deleteData` deletes it. |
 
 The routes are described in
@@ -1192,16 +1206,18 @@ default). The live values come in `stats` (and `host`); the history answers
 
 | Series | What |
 |---|---|
-| `src/<label>/noise`, `peak`, `clipPct`, `quiet` | A radio's noise floor (dBFS per FFT bin), its peaks (dBFS), the share of samples at full scale, and 1 while its samples are too small (gain may be low: the last minute's peaks under −30 dBFS on an 8-bit radio, −50 dBFS on others, and no call on it in the last day; absent otherwise) |
-| `src/<label>/samples`, `dropped`, `errors` | Samples a second, samples lost a second, driver errors |
-| `src/<label>/ppm`, `tune` | Its frequency error as measured on the control channels, and the correction applied (ppm) |
+| `<source>/noise`, `peak`, `clipPct`, `quiet` | A radio's noise floor (dBFS per FFT bin), its peaks (dBFS), the share of samples at full scale, and 1 while its samples are too small (gain may be low: the last minute's peaks under −30 dBFS on an 8-bit radio, −50 dBFS on others, and no call on it in the last day; absent otherwise) |
+| `<source>/samples`, `dropped`, `errors` | Samples a second, samples lost a second, driver errors |
+| `<source>/ppm`, `tune` | Its frequency error as measured on the control channels, and the correction applied (ppm) |
 | `sys/<short>/cc/good`, `bad` | Control messages decoded / lost a second |
 | `sys/<short>/cc/locked`, `snr`, `signal`, `noise`, `offset`, `sep`, `phaseErr` | Decoding (1/0), the channel's SNR and levels, its carrier offset (Hz), the C4FM receiver's eye opening, the CQPSK receiver's phase error (RMS degrees: under 10 clean, ~25 noise) |
 | `sys/<short>/cc/syncs`, `nidFails`, `flywheels`, `eqResets` | P25 framing: syncs found, headers failed, frames carried over a missed sync, equaliser resets (a second) |
-| `sys/<short>/cc/airSym` | P25: symbols of control channel air decoded a second; over 4800, the coverage |
+| `sys/<short>/cc/airSym`, `coverage` | P25: symbols of control channel air decoded a second, and over its symbol rate, the share of its air decoded (%, the Decode page's figure and the gain tuner's score) |
 | `sys/<short>/calls`, `airMs`, `audioBytes`, `active`, `recording`, `notSaved`, `dup` | Calls ending a second, airtime (ms a second, counted while the calls are on the air), audio written, calls on the air and being recorded now, calls not saved, duplicate copies dropped (a second) |
+| `sys/<short>/notSaved/why/<why>` | Calls not saved a second, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`; together, `notSaved` |
 | `<site>/calls/started`, `recorded`, `skipped` | Each copy of a call, where it was heard: started, recorded, skipped (a second) |
 | `<site>/calls/why/<reason>` | Calls not recorded a second, by why: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency` |
+| `<site>/notSaved`, `<site>/notSaved/why/<why>` | Calls recorded there and not saved a second, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`: counted once, where the call was heard, and a system's figure is their sum |
 | `<site>/voice/<imbe\|ambe>/frames`, `bad`, `errors` | Voice frames decoded, frames lost, bit errors corrected (a second) |
 | `all/…`, `day/…`, `eng/…` | Every system together; this run's totals today; the decoder's load and recorders |
 | `plat/cpu`, `proCpu`, `mem`, `memAvail`, `swap`, `memPsi`, `memLevel`, `temp`, `disk/<name>/free`, `freePct` (the RAM spool's as `disk/spool/…`), … | The computer (desktop app) |
@@ -1209,13 +1225,63 @@ default). The live values come in `stats` (and `host`); the history answers
 | `clock/synced`, `maxErrMs`, `offsetMs`, `delayMs`, `driftMs`, `radioMs` | The clock: synchronized (1/0) and the OS's error bound, the offset measured from the time server and its round trip, the recording's own clock's drift (call times are corrected for it), the radio systems' clocks against the calls' times |
 | `plg/<id>/ok`, `failed`, `queued`, `latency`, `state` | Each plugin |
 
+`<source>` is a source's `key` in `status` (`SourceStatus.key`): its radio's, `src/<kind>-<serial>` (`src/rtlsdr-00000200`), or for a radio on the network `src/<kind>-<address>` (`src/spyserver-pi.local:5555`, a stream's host and path, never a login), so a radio's history follows it to another row or order, and another radio put in the row starts its own. It is `src/<id>` (the source's `id`) for a capture file, a radio that gives no serial, and every source whose radio says the same serial as another's (two dongles left at `00000001`). A radio on USB has its key once it opens (none before: it has nothing to measure yet); one resumed onto another radio has that radio's from then on.
+
 Running totals arrive as rates (per second); everything else as it is.
-`<label>` is the source's label with `/` made `_`. `<site>` is `sys/<short>` for a
+`<site>` is `sys/<short>` for a
 site named as its system (a system of one site), `sys/<short>/site/<site>` for the
 others, and `sys/<short>/ch/<Hz>` for a conventional channel; the
 `sys/<short>/cc/…` series are a site's too (`<site>/cc/…`). In a `statsResult`, `v`
 is each step's average, `lo` / `hi` its lowest and highest minute, and `n`
 the minutes measured in it — so a rate's amount over a step is `v × n × 60`.
+
+### Problems
+
+The recorder judges what's wrong, and the dashboard only shows it: an interface
+or app reads the same list rather than drawing its own lines through the
+series. Each problem is `{ about, level, what, since }`: `about` names what it
+is about by id (`{ "of": "source", "id": 1 }`, a source's `id`; `{ "of": "site", "id": 2 }`
+and `{ "of": "system", "id": 3 }`, the config's ids), `level` is `info` (a
+suggestion), `warning` or `error`, `what` is its `kind` with its figures, and
+`since` when it began (Unix s). `GET /api/v1/problems` answers the whole list
+([The call store over HTTP](#the-call-store-over-http)). While recording, each
+`stats` carries the session's:
+
+| `about` | `kind` and figures | When |
+|---|---|---|
+| source | `dropping` `perS` (error) | Samples lost, over the last 10 s |
+| source | `radioError` `error` (error) | Its radio's error, for a minute after it |
+| source | `clipping` `pct`; else `fullScale` `peakDb` (warning) | Over 0.5% of samples at full scale over the last 10 s; else peaks over −1 dBFS |
+| source | `gainLow` `peakDb` (info) | `<source>/quiet` (below), unless **Tune gain** found no better gain for it and it wasn't changed since |
+| source | `ppmOff` `ppm`, `apply` (warning) | AutoTune off and its error over 2 ppm from what's applied; `apply`: the ppm that removes it |
+| source | `rateOff` `measuredHz`, `rateHz` (warning) | Delivering its samples over 5% off its rate |
+| site | `noControlChannel` (error) | No control channel in any source's band |
+| site | `otherSystem` `why`, `controlLost` (error) | The control channel heard is another's; or it stopped decoding (hunting) |
+| site | `underUsual` `rate`, `usual` (warning) | Decoding under 60% of its usual (this run's last day, once it has 90 minutes, over 5 msg/s), over the last 30 s |
+| site | `controlPoor` `lostPct` (warning over 10%, error over 30%) | Control messages lost over the last minute |
+| system | `noRecorder`, `outOfBand` (warning) | A call lost in the last 5 minutes for want of a free recorder, or outside every source's band |
+
+A site has its worst problem only; a source or a system can have several. A
+released radio and its sites have none.
+
+The desktop app judges the computer and the plugins, recording or not, into
+each `host` (a plugin has its worst only):
+
+| `about` | `kind` and figures | When |
+|---|---|---|
+| folder (`recordings`, `spool`) | `unwritable` `why`, `lost` (error) | It takes no files (`host.platform.folders` has the detail and the fix) |
+| disk (`recordings`, `data`) | `diskFull` `usedPct` | Under 10% free (warning), under 5% (error) |
+| disk `spool` | `spoolGone` (error); `spoolRemoved` `times` (warning); `spoolFilling` `usedPct` | Gone and not made again; deleted while running, the last time within a day; under 25% free (warning: uploads aren't keeping up), under 10% (error) |
+| computer | `memoryShort` `usedPct` | Over 90% used, the OS's pressure stall over 10% or its word low (warning); over 97% or its word critical (error) |
+| computer | `cpuBusy` `pct`, `throttled`, `hot` `celsius` (warning) | CPU over 90%, averaged over a minute; a Raspberry Pi throttled; over 80 °C, averaged over a minute |
+| computer | `hostsDown` `upPct` | Some of the hosts checked (`monitor.checkHosts`) don't answer (warning), none do (error) |
+| clock | `clockOff` `why` | The clock's verdict (`host.platform.clock.problem`): warning, or error when badly off |
+| computer | `noEncoder` `off` (warning) | Calls are to be kept as M4A (`archiveM4a`, or a plugin that's on takes it) and can't be: encoding off (`m4a.encoder` `none`), or no encoder found; they're kept as WAV |
+| store | `storeOff` `error`; `writerStopped` (error) | The call store couldn't be opened (nothing is kept until it opens); its writer stopped |
+| store | `writeFailed` `error` (error); `backupFailed` `error`, `retentionFailed` `error` (warning) | Its last batch of writes, its daily backup, or cutting calls past `retentionDays` failed, until the next succeeds |
+| plugin | `pluginProblem` `why` (error) | One that's on can't be run |
+| plugin | `serviceDown` `name`, `error` (error); `pluginState` `message` | A service it talks to isn't answering; it says it isn't well (its warning or error) |
+| plugin | `callsFailing` `failed`, `tries` (warning) | Over 5% of its last hour's calls failed (10 or more tried) |
 
 The **radio registry** (`radioQuery`) is what the recorder has heard of each
 system: talkgroups (first and last heard, calls and airtime by hour, whether

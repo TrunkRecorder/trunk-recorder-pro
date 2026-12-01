@@ -24,13 +24,21 @@ const BRIDGE_CLEAN: u32 = 1;
 const SETTLE: usize = 8000;
 
 /// Which detectors a call has besides the tones every call is searched for.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InBandSpec {
     /// Analog FM: MDC1200 and FleetSync unit IDs, from audio de-emphasised
     /// with this time constant, s (0: none).
     pub units: Option<f64>,
     /// Analog FM: its CTCSS tone or DCS code ([`Tap::Subaudible`]).
     pub subaudible: bool,
+    /// The most a tone's level may vary, dB, and still be one (its system's `tone_steady_db`).
+    pub steady_db: f32,
+}
+
+impl Default for InBandSpec {
+    fn default() -> Self {
+        InBandSpec { units: None, subaudible: false, steady_db: crate::dsp::inband::audio::TONE_STEADY_DB }
+    }
 }
 
 /// What a call's voice newly carried.
@@ -79,7 +87,7 @@ impl std::fmt::Debug for InBand {
 
 impl InBand {
     pub fn new(spec: InBandSpec) -> Self {
-        let mut detectors: Vec<Box<dyn Detector>> = vec![Box::<AudioTones>::default()];
+        let mut detectors: Vec<Box<dyn Detector>> = vec![Box::new(AudioTones::with_steady_db(spec.steady_db))];
         if let Some(tau) = spec.units {
             detectors.push(Box::new(Signalling::with_deemphasis(tau)));
         }
@@ -350,7 +358,7 @@ mod tests {
     #[test]
     fn codes_are_found_with_the_tones() {
         use crate::dsp::inband::subaudible::Tone;
-        let mut t = InBand::new(InBandSpec { units: None, subaudible: true });
+        let mut t = InBand::new(InBandSpec { units: None, subaudible: true, ..Default::default() });
         let tone: Vec<f32> = (0..16000).map(|n| 0.1 * (2.0 * std::f32::consts::PI * 151.4 * n as f32 / 8000.0).sin()).collect();
         let mut code = None;
         for (k, c) in tone.chunks(FRAME_SAMPLES).enumerate() {

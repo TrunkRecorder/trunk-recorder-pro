@@ -319,7 +319,8 @@ hang keeps playing (as the noise it is), and live audio runs the hang later than
 
 ## Tuning the squelch
 
-The squelch is how far above the noise floor, in dB, a signal must be to open a channel.
+The squelch is how far above the noise floor, in dB, a signal must be to open a channel. Each
+channel learns its own ([Auto squelch](#auto-squelch)); what you set is the lowest it goes.
 
 - **Too low**, and noise, interference, or splatter from busy neighbouring channels opens the
   channel. You get short calls with hiss or nothing in them.
@@ -358,12 +359,42 @@ Each saved call also records how strong it was: `signal`, `noise` and `snr` in i
 
 | What you see | Try |
 |---|---|
-| Lots of very short calls with only noise | Raise the channel's squelch a few dB. Set **Shortest call, s** under the system's **Recording** override to drop what's left. |
+| Lots of very short calls with only noise | Leave **Auto squelch** on: hiss isn't saved, and the squelch rises over it once the channel has heard real traffic. Without it, raise the channel's squelch a few dB. |
 | Calls appear whenever a strong neighbouring channel is busy | Raise that channel's squelch. Check that your gain isn't so high the dongle is overloading. |
 | Weak units are missing, or calls start mid-word | Lower the squelch, a few dB at a time. Improve the antenna or gain; see [Radios](radios.md). |
 | One conversation is split into many calls | Raise **Call timeout, s** under the system's **Recording** override. |
 | Separate conversations are merged into one call | Lower **Call timeout, s**. |
 | Calls are cut into 10-minute pieces | A carrier is stuck on. Raise the squelch, or set **Longest call, s** if the channel really is that busy. |
+
+## Auto squelch
+
+A channel opened on noise records hiss: a squelch opened by a rise of the band, or by a carrier too
+far away to hear. Two transmitters on one frequency (common on airband) record a whistle, their
+difference. And a digital channel opened by a carrier with nothing to decode records nothing. So
+each conventional channel learns its squelch from what its openings carried:
+
+- **Analog (FM, AM):** at the end of each call, how its level moved. Speech comes and goes, 10 dB
+  and more over a call, 5 dB and more even weak under hiss; hiss and a whistle hold one level.
+  Tones the recorder names (a two-tone page, MDC, DTMF) count as content; so does one long tone on
+  FM (an alert), while on AM it's a whistle.
+- **Digital (P25, DMR, NXDN):** whether anything was decoded.
+
+It notes how strong each opening came in, and sets the squelch where it would have let in the
+fewest empty openings for the fewest real ones lost, losing a real one counting five times an empty
+one let in. A channel whose traffic varies (aircraft near and far) stays low enough for its weak
+traffic; one with a steady repeater and a lot of junk below it goes up. It waits for 3 real
+openings before moving, weighs the last hour (the last half hour most), and never goes under the
+system's **Squelch, dB**, nor more than 30 dB over it. Now and then (at most every 30 s) it lets an
+opening under it in anyway, to see whether it still holds: weak traffic it finds there brings it
+down.
+
+The **Decode** page's **Channels now** table shows each channel's squelch now, marked **auto**
+when learned. Turn it off for a system with **Auto squelch** in its panel (`autoSquelch: false`);
+then **Squelch, dB** is what it opens at.
+
+What still opens on hiss or a whistle isn't saved (`noise` among the calls not saved). Keep those
+calls with **Hiss and whistles** in the system's **Recording** override (`keepNoiseCalls`). A
+**Data only** system keeps judging its calls by what's decoded from them instead.
 
 ## Debugging a channel
 

@@ -4,7 +4,7 @@
 //! (every copy's, saved or not). They go out as series under the site's or channel's key
 //! ([`CopyTally::report`]): a system's figures are the sum of its sites' and channels'.
 
-use super::calls::{Call, Reason};
+use super::calls::{Call, NotSaved, NotRecorded};
 use super::frames::{Codec, FrameErrors};
 use crate::metrics::{Scoped, Sink};
 
@@ -31,16 +31,19 @@ pub struct CopyTally {
     pub started: u64,
     /// Of those, recorded.
     pub recorded: u64,
-    /// Of those, not recorded, by why ([`Reason::ALL`]'s order).
-    not_recorded: [u64; Reason::ALL.len()],
+    /// Of those, not recorded, by why ([`NotRecorded::ALL`]'s order).
+    not_recorded: [u64; NotRecorded::ALL.len()],
+    /// Recorded copies not kept, by why ([`NotSaved::ALL`]'s order; a call not kept for
+    /// its files is counted by its system alone, which writes them).
+    not_saved: [u64; NotSaved::ALL.len()],
     /// Conventional: transmissions no row took (another code, or none where every row has one).
     pub skipped: u64,
     /// By codec ([`Codec::ALL`]'s order).
     voice: [FrameCount; 2],
 }
 
-fn slot(r: Reason) -> usize {
-    Reason::ALL.iter().position(|&x| x == r).unwrap_or(0)
+fn slot(r: NotRecorded) -> usize {
+    NotRecorded::ALL.iter().position(|&x| x == r).unwrap_or(0)
 }
 
 fn codec_slot(c: Codec) -> usize {
@@ -64,21 +67,26 @@ impl CopyTally {
     }
 
     /// A call that never became one, for reason `r` (a grant on a channel never resolved).
-    pub fn missed(&mut self, r: Reason) {
+    pub fn missed(&mut self, r: NotRecorded) {
         self.started += 1;
         self.not_recorded[slot(r)] += 1;
     }
 
-    pub fn not_recorded(&self, r: Reason) -> u64 {
+    pub fn not_recorded(&self, r: NotRecorded) -> u64 {
         self.not_recorded[slot(r)]
+    }
+
+    /// A recorded copy of a call wasn't kept, for `why`.
+    pub fn not_saved(&mut self, why: NotSaved) {
+        self.not_saved[NotSaved::ALL.iter().position(|&x| x == why).unwrap_or(0)] += 1;
     }
 
     pub fn voice(&self, c: Codec) -> FrameCount {
         self.voice[codec_slot(c)]
     }
 
-    /// As series: `calls/{started,recorded,skipped}`, `calls/why/<reason>` ([`Reason::key`]),
-    /// `voice/<imbe|ambe>/{frames,bad,errors}`. A count is reported once it has counted
+    /// As series: `calls/{started,recorded,skipped}`, `calls/why/<reason>` ([`NotRecorded::key`]),
+    /// `notSaved/why/<why>` ([`NotSaved::key`]), `voice/<imbe|ambe>/{frames,bad,errors}`. A count is reported once it has counted
     /// something (a series that appears counts from 0).
     pub fn report(&self, sink: &mut dyn Sink) {
         let mut calls = Scoped::new(sink, "calls");
@@ -88,11 +96,12 @@ impl CopyTally {
             calls.counter("skipped", self.skipped);
         }
         let mut why = Scoped::new(&mut calls, "why");
-        for r in Reason::ALL {
+        for r in NotRecorded::ALL {
             if self.not_recorded(r) > 0 {
                 why.counter(r.key(), self.not_recorded(r));
             }
         }
+        report_not_saved(std::iter::once(self), sink);
         for codec in Codec::ALL {
             let n = self.voice(codec);
             if n.frames > 0 {
@@ -101,6 +110,29 @@ impl CopyTally {
                 v.counter("bad", n.bad);
                 v.counter("errors", n.errors);
             }
+        }
+    }
+}
+
+/// What `tallies` didn't keep, together, as series: `notSaved` and `notSaved/why/<why>`
+/// ([`NotSaved::key`]), each once it has counted something. A site's or channel's own, or (all
+/// of a system's) the system's, which is their sum.
+pub fn report_not_saved<'a>(tallies: impl Iterator<Item = &'a CopyTally>, sink: &mut dyn Sink) {
+    let mut by_why = [0u64; NotSaved::ALL.len()];
+    for t in tallies {
+        for (n, m) in by_why.iter_mut().zip(&t.not_saved) {
+            *n += m;
+        }
+    }
+    let total: u64 = by_why.iter().sum();
+    if total == 0 {
+        return;
+    }
+    sink.counter("notSaved", total);
+    let mut why = Scoped::new(sink, "notSaved/why");
+    for (w, &n) in NotSaved::ALL.iter().zip(&by_why) {
+        if n > 0 {
+            why.counter(w.key(), n);
         }
     }
 }
@@ -126,9 +158,12 @@ mod tests {
         let frames = FrameCount { frames: 50, bad: 2, errors: 30 };
         // Refused as unknown, then patched to a known talkgroup and recorded.
         t.copy_end(&Call { recording: true, reason: None, voice: Voice::P25, ..Default::default() }, frames);
-        t.copy_end(&Call { reason: Some(Reason::NoRecorder), voice: Voice::P25Tdma { slot: 0 }, ..Default::default() }, FrameCount::default());
+        t.copy_end(&Call { reason: Some(NotRecorded::NoRecorder), voice: Voice::P25Tdma { slot: 0 }, ..Default::default() }, FrameCount::default());
         t.copy_end(&Call { recording: true, voice: Voice::P25Tdma { slot: 1 }, ..Default::default() }, frames);
-        t.missed(Reason::NoFrequency);
+        t.missed(NotRecorded::NoFrequency);
+        t.not_saved(NotSaved::Silent);
+        t.not_saved(NotSaved::Silent);
+        t.not_saved(NotSaved::Short);
         let mut c = Counters::default();
         t.report(&mut c);
         let get = |k: &str| c.0.get(k).copied();
@@ -136,5 +171,23 @@ mod tests {
         assert_eq!((get("calls/why/noRecorder"), get("calls/why/noFrequency"), get("calls/why/unknownTg")), (Some(1), Some(1), None));
         assert_eq!((get("voice/imbe/frames"), get("voice/ambe/frames"), get("voice/ambe/errors")), (Some(50), Some(50), Some(30)));
         assert_eq!(get("calls/skipped"), None, "trunked: none");
+        assert_eq!((get("notSaved/why/silent"), get("notSaved/why/short"), get("notSaved/why/encrypted")), (Some(2), Some(1), None), "a reason once it counts");
+        assert_eq!(get("notSaved"), Some(3), "and the total");
+    }
+
+    /// A system's calls not kept are its sites' and channels' together, once each.
+    #[test]
+    fn a_systems_not_saved_is_the_sum_of_its_sites() {
+        let (mut north, mut south) = (CopyTally::default(), CopyTally::default());
+        north.not_saved(NotSaved::Silent);
+        north.not_saved(NotSaved::WriteFailed);
+        south.not_saved(NotSaved::Silent);
+        let mut c = Counters::default();
+        report_not_saved([&north, &south].into_iter(), &mut c);
+        let get = |k: &str| c.0.get(k).copied();
+        assert_eq!((get("notSaved"), get("notSaved/why/silent"), get("notSaved/why/writeFailed"), get("notSaved/why/short")), (Some(3), Some(2), Some(1), None));
+        let mut none = Counters::default();
+        report_not_saved([&CopyTally::default()].into_iter(), &mut none);
+        assert!(none.0.is_empty(), "nothing until something is not saved");
     }
 }

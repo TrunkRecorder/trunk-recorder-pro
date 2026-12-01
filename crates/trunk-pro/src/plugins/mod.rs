@@ -38,13 +38,14 @@ pub mod delay;
 mod encode;
 pub mod hold;
 mod host;
+mod launch;
 pub mod manage;
 pub mod store;
 mod timing;
 
 pub use archive::{plan, Archive, FileRules};
 pub use encode::Encoder;
-pub use host::{Calls, Note, PluginHost, Saves, Spec};
+pub use host::{Calls, Note, PluginHost, Products, Saves, Spec};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -57,6 +58,11 @@ use trunk_core::trunk::SystemId;
 use trunk_recorder_plugin::{Manifest, API_VERSION};
 
 use crate::config::{Config, PluginSetup};
+
+/// Whether a plugin with manifest `m` takes an .m4a of each call (made for it whether or not it's kept).
+pub fn takes_m4a(m: &Manifest) -> bool {
+    m.subscribes(&trunk_recorder_plugin::Topic::CallConcluded) && m.wants_format(trunk_recorder_plugin::format::M4A)
+}
 
 /// The M4A settings (the config's `recording.m4a`).
 pub type AudioSettings = crate::config::M4a;
@@ -378,8 +384,8 @@ pub fn systems_of(cfg: &crate::config::Config) -> Vec<RunSystem> {
         .into_iter()
         .map(|s| {
             // Name, FCC licenses and sites: a trunked system's or a conventional one's.
-            let sys = cfg.systems.iter().find(|y| y.short_name == s.short_name && s.kind != "conventional");
-            let conv = cfg.conventional.iter().find(|y| y.short_name == s.short_name && s.kind == "conventional");
+            let sys = cfg.systems.iter().find(|y| y.id == s.id && s.kind != trunk_recorder_plugin::SystemKind::Conventional);
+            let conv = cfg.conventional.iter().find(|y| y.id == s.id && s.kind == trunk_recorder_plugin::SystemKind::Conventional);
             let (name, fcc, ccs): (String, FccLicenses, Vec<f64>) = match (sys, conv) {
                 (Some(y), _) => (y.name.clone(), y.fcc.clone(), y.active_sites().flat_map(|t| t.control_channels_hz.iter().copied()).collect()),
                 (None, Some(c)) => (c.name.clone(), c.fcc.clone(), vec![]),
@@ -390,9 +396,9 @@ pub fn systems_of(cfg: &crate::config::Config) -> Vec<RunSystem> {
                 index: s.index,
                 id: s.id.0,
                 short_name: s.short_name.to_string(),
-                kind: s.kind.into(),
+                kind: s.kind,
                 name,
-                fcc: fcc.into_iter().map(|(k, l)| (k, trunk_recorder_plugin::FccLicense { call_sign: l.call_sign, name: l.name })).collect(),
+                fcc: fcc.into_iter().map(|(k, l)| (k, l.into())).collect(),
                 fcc_call_sign: primary.call_sign,
                 fcc_name: primary.name,
                 sites: sys.map_or_else(Vec::new, |y| y.active_sites().map(|t| trunk_recorder_plugin::SiteInfo { id: t.id.0, name: y.site_name(t).to_string(), config: Value::Null }).collect()),
@@ -434,7 +440,7 @@ pub fn notes_to_log() -> host::Notes {
     std::sync::Arc::new(move |n: Note| match n {
         Note::Log { plugin, level, text } => {
             if level != Level::Debug {
-                log(&plugin, level <= Level::Warn, &text);
+                log(&plugin, level >= Level::Warning, &text);
             }
         }
         Note::State { plugin, state, message } | Note::Notice { plugin, state: Some(state), message, .. } => {
@@ -595,7 +601,7 @@ mod tests {
         .unwrap();
         c.assign_system_ids();
         let systems = systems_of(&c);
-        assert_eq!(systems.iter().map(|s| (s.info.index, s.info.short_name.as_str(), s.info.kind.as_str())).collect::<Vec<_>>(), [(0, "dcfd", "p25"), (1, "county", "conventional")]);
+        assert_eq!(systems.iter().map(|s| (s.info.index, s.info.short_name.as_str(), s.info.kind.name())).collect::<Vec<_>>(), [(0, "dcfd", "p25"), (1, "county", "conventional")]);
         let e = c.engine_config(0.0, &Default::default());
         assert_eq!(e.systems.iter().map(|s| s.short_name.as_str()).collect::<Vec<_>>(), ["dcfd", "county"], "the engine numbers them so too");
         let specs = Spec::enabled(&c);

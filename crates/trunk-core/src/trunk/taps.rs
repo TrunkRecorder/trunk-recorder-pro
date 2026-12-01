@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use trunk_recorder_plugin::{AirFrame, FrameErrors, Tap, TapChunk, TapData, TapInfo, TapNote, TapSet, TAPS};
+pub use trunk_recorder_plugin::{AirFrame, FrameErrors, Tap, TapChunk, TapData, TapInfo, TapNote, TapSet, VoiceMode, TAPS};
 
 use super::record::TRANSMISSION_GAP_S;
 use super::voice::TrackerOut;
@@ -18,7 +18,7 @@ use super::voice::TrackerOut;
 /// stuck microphone) is cut into streams of this, so none is held or saved without end.
 pub const MAX_STREAM_S: f64 = 600.0;
 
-/// The FM discriminator tap's sample rate, Hz: what multimon-ng and its kind take.
+/// The FM discriminator and AM envelope taps' sample rate, Hz: what multimon-ng and its kind take.
 pub const DISCRIMINATOR_RATE: u32 = 22_050;
 
 /// What a decoder made for a tap: some data and the notes about it (`at` counted in this piece).
@@ -49,7 +49,7 @@ pub struct OnAir {
     pub talkgroup: Option<u32>,
     pub unit: Option<u32>,
     /// [`TapChunk::voice_mode`].
-    pub voice_mode: &'static str,
+    pub voice_mode: Option<VoiceMode>,
 }
 
 /// Each stream of a run has a number of its own.
@@ -196,7 +196,7 @@ impl Streams {
             call_id: None,
             talkgroup: None,
             unit: None,
-            voice_mode: String::new(),
+            voice_mode: None,
             decrypted: s.tap == Tap::VoiceFrames && self.secret[s.slot as usize & 1],
             time: 0.0,
             data,
@@ -255,7 +255,7 @@ impl Streams {
     fn hand(&mut self, who: impl Fn(u8) -> OnAir, out: &mut Vec<TapChunk>) {
         out.extend(self.ready.drain(..).map(|mut c| {
             let on = who(c.slot);
-            (c.call_id, c.talkgroup, c.unit, c.voice_mode) = (on.call_id, on.talkgroup, on.unit, on.voice_mode.to_string());
+            (c.call_id, c.talkgroup, c.unit, c.voice_mode) = (on.call_id, on.talkgroup, on.unit, on.voice_mode);
             c
         }));
     }
@@ -302,13 +302,13 @@ mod tests {
         let mut out = Vec::new();
         assert!(s.sift(0, pcm(100)).is_none());
         assert!(s.sift(0, pcm(50)).is_none());
-        s.flush(2400, |_| OnAir { call_id: Some(7), talkgroup: Some(101), unit: Some(9), voice_mode: "fm" }, &mut out);
+        s.flush(2400, |_| OnAir { call_id: Some(7), talkgroup: Some(101), unit: Some(9), voice_mode: Some(VoiceMode::Fm) }, &mut out);
         s.sift(0, pcm(10));
         s.flush(2400, nobody, &mut out);
         assert_eq!(out.len(), 2);
         assert_eq!((out[0].seq, out[0].first, out[0].last, out[0].offset, out[0].data.len()), (0, true, false, 0, 150));
         assert_eq!((out[1].seq, out[1].first, out[1].last, out[1].offset, out[1].data.len()), (1, false, false, 150, 10));
-        assert_eq!((out[0].system, out[0].freq_hz, out[0].call_id, out[0].talkgroup, out[0].unit, out[0].voice_mode.as_str()), (2, 152.0e6, Some(7), Some(101), Some(9), "fm"));
+        assert_eq!((out[0].system, out[0].freq_hz, out[0].call_id, out[0].talkgroup, out[0].unit, out[0].voice_mode), (2, 152.0e6, Some(7), Some(101), Some(9), Some(VoiceMode::Fm)));
         assert_eq!(out[0].stream, out[1].stream);
         // Quiet for the gap: over, with a last chunk that carries nothing.
         out.clear();

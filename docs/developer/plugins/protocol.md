@@ -19,6 +19,12 @@ This is plugin API version **1** (`API_VERSION`).
   a protocol message.
 - **Both sides ignore** message types and fields they don't know. New fields and types can appear
   within an API version; removing or changing one needs a new version.
+- **A set of names can grow too.** A later recorder may name a system kind, a reason, a voice
+  mode, a frame kind, a tap's data or a page format that yours has no name for. Read the rest of
+  the message: treat the name as "other" (an optional one as absent, a log level as `info`). The
+  SDK does this: each such type has an `Other`, and an optional name it doesn't know is `None`.
+  A message it still can't read (a vocoder it doesn't have, say) it passes over, warning once
+  for that type of message, and carries on with the next.
 
 ## `--describe`
 
@@ -106,7 +112,7 @@ Each system:
 | `index` | The `system` events carry for it, for this run only: from 0, the trunked systems then the conventional ones |
 | `id` | Its identity, the same across runs and renames; events carry it as `system_id` |
 | `short_name` | Unique among the recorder's systems, and what users know it by; it changes when the system is renamed |
-| `kind` | `p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional` |
+| `kind` | `p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr` or `conventional` (the SDK's `SystemKind`) |
 | `name` | What people call it. Optional, and often missing |
 | `fcc`, `fcc_call_sign`, `fcc_name` | Its FCC licenses by frequency (Hz, as a string: `call_sign`, `name`), and the call sign and licensee that name it. Optional, and often missing |
 | `sites` | Trunked systems only, not those the plugin is off for: each site's `id` (permanent, as a system's; events carry it as `site_id`), its `name` (events carry it as `site`), and, when the site sets some of the keys `site_overrides` names, `config`: the system's `config` with those changes |
@@ -190,7 +196,7 @@ It read `hello` and is running.
 { "type": "log", "level": "info", "message": "Uploading calls for county" }
 ```
 
-`level` is `error`, `warn`, `info` or `debug`. All but `debug` go to the plugin's log in the
+`level` is `error`, `warning` (`warn` is read too), `info` or `debug` (the SDK's `Level`, which also has `trace` and `fatal`: the log's own). All but `debug` go to the plugin's log in the
 interface and to the recorder's log; `debug` is dropped.
 
 ### `status`
@@ -199,7 +205,7 @@ interface and to the recorder's log; `debug` is dropped.
 { "type": "status", "state": "warning", "message": "OpenMHz isn't answering; 12 calls waiting" }
 ```
 
-`state` is `ok`, `warning` or `error`. It's shown on the plugin's card until the next status.
+`state` is `ok`, `warning` or `error` (the recorder itself says `off` and `starting` of a plugin that isn't up). It's shown on the plugin's card until the next status.
 
 ### `notice`
 
@@ -221,12 +227,35 @@ away; all go when the plugin stops or restarts. (Since SDK 0.16.0.)
 | Field | |
 |---|---|
 | `path` | The `path` of the `call.concluded` |
-| `outcome` | `ok`, `skipped` (not handled, on purpose) or `failed` (given up on) |
-| `message` | Optional: why it was skipped or failed, in a few words, the same each time (`talkgroup filter`, not `talkgroup 101 filtered out`). The card counts calls by it, so the call's own details (its talkgroup, a file, a server's error text) go in a [`log`](#log) line |
+| `outcome` | `ok`, `skipped` (not handled, on purpose: not for this plugin), `declined` (the service answered and turned it away, as it means to: it has the call already, or doesn't take that kind) or `failed` (given up on). Skipped and declined are counted apart on the plugin's card, and both count as done |
+| `message` | Optional: why it was skipped, declined or failed, in a few words, the same each time (`talkgroup filter`, not `talkgroup 101 filtered out`). The card counts calls by it, so the call's own details (its talkgroup, a file, a server's error text) go in a [`log`](#log) line |
 | `url` | Optional: where the call can be found now |
 | `took_ms` | Optional: how long the work on the call took (an upload's last try), so the dashboard tells uploading from waiting |
 
 Send one for every call: see [What becomes of a call](../../plugins/writing-plugins.md#what-becomes-of-a-call).
+
+### `call.product`
+
+Something the plugin made of a call, for the recorder to keep with it and pass on: see
+[Products](events.md#products).
+
+```json
+{ "type": "call.product", "transmission_id": "county-101-9001644-1790771550123", "time": 1790771560.0,
+  "kind": "transcript", "data": { "text": "Engine four responding", "language": "en" } }
+{ "type": "call.product", "call_id": 4182, "time": 1790771552.4,
+  "kind": "page", "data": { "protocol": "pocsag", "baud": 1200, "address": 1234560, "format": "alpha", "text": "ENGINE 4 RESPOND" } }
+```
+
+| Field | |
+|---|---|
+| `transmission_id` | The call, from the `call.concluded` it came in (`call.transmission_id`). For a call concluded before this run, or more than a couple of thousand calls ago, say where it is filed too: `"call": { "path": … }`, the path its `call.concluded` had (`Product::of_call`) |
+| `call_id` | Instead, for a call still running: the `call_id` of the [tap](events.md#tapid) chunk it was decoded from (or a `call.start`'s `id`). The recorder holds the product until the call concludes; if the call isn't saved, its products go with it |
+| `time` | Unix seconds; left out, now |
+| `kind`, `data` | What it is. One of the kinds in [Products](events.md#products), or one of your own: give its `data` a `text` |
+
+A product that names no call, or a call the recorder doesn't have, is left out (a debug log line
+says so). On a system marked [**Data only**](../../configuration/recording.md) a call is kept
+only if a product comes for it by 2 s after it ends, so a decoder sends each as it decodes it.
 
 ### `metrics`
 

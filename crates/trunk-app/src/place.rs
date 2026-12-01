@@ -76,7 +76,7 @@ pub struct Group {
     pub channels: Vec<Weighted>,
     /// What it needs reached before any other channel counts: one of these
     /// (a P25 or SmartNet site's control channels), or with `all` every one
-    /// (a DMR, NXDN or EDACS site's control and watched frequencies, a
+    /// (a DMR, NXDN, EDACS or LTR site's control and watched frequencies, a
     /// conventional system's channels). While it isn't, each outweighs every
     /// channel. Empty: nothing.
     #[serde(default)]
@@ -598,7 +598,7 @@ mod tests {
 
     /// An RTL-SDR's choices: a typed-in centre may move, and its kind's rates.
     fn rtl_choices() -> Choices {
-        Choices { movable: true, rates: crate::rates::of_kind("rtlsdr").to_vec(), steady_max: crate::rates::steady_max("rtlsdr") }
+        Choices { movable: true, rates: crate::config::SourceInfo::RTLSDR.rates.to_vec(), steady_max: crate::config::SourceInfo::RTLSDR.steady_max }
     }
     fn at(rate_hz: f64, center: Option<f64>) -> Placing {
         Placing { rate_hz, fixed_hz: center, ..RTL }

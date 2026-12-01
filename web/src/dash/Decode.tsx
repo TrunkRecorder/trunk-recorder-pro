@@ -4,14 +4,14 @@
 // so a bad channel, a band edge or a source's ppm shows up as a pattern.
 
 import { Fragment, useState, type ReactNode } from "react";
-import { formatMhz, placeText, siteNumber } from "../config.ts";
+import { formatMhz, placeText, siteNumber, SYSTEM_KINDS } from "../config.ts";
 import { radioQuery, setView, usePolled, useApp, useTopic, type AppState, type StatsRange } from "../controller.ts";
-import { BackBar, Card, Choice, Fig, Figs, HeatStrip, LiveSpark, Stat, SystemTag, TimeSeries, Trend, type Line } from "../charts.tsx";
-import { compact, mhz, num, signed } from "../fmt.ts";
-import type { ChannelSnapshot, DmrSiteStatus, FreqRow, SeriesData, SiteStatus } from "../protocol.ts";
+import { BackBar, Card, Choice, Clip, Fig, Figs, HeatStrip, LiveSpark, Stat, SystemTag, TimeSeries, Trend, type Line } from "../charts.tsx";
+import { compact, num, signed } from "../fmt.ts";
+import type { ChannelSnapshot, FreqRow, SeriesData, SiteStatus, WatchedDetail } from "../protocol.ts";
 import { modeInfo } from "../modes.ts";
-import { change, coverage, dashSystems, K, KIND_LABEL, recentAvg, recentSum, running, runningSites, siteHealth, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, type DashSite, type DashSystem, type Usual } from "./data.ts";
-import { DmrSites, hex, Neighbours, NxdnSites, Patches } from "./Systems.tsx";
+import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, type DashSite, type DashSystem, type Usual } from "./data.ts";
+import { hex, Neighbours, Patches, WatchedSites } from "./Systems.tsx";
 import { callsCounted, sinceLabel } from "./counts.ts";
 
 /** `a / b` step by step (errors per frame from the two rates). */
@@ -21,10 +21,10 @@ function ratio(a: SeriesData | undefined, b: SeriesData | undefined, mul = 1): S
   return { t0: a.t0, stepS: a.stepS, v: a.v.map((x, i) => f(x, b.v[i])), lo: a.v.map(() => null), hi: a.v.map(() => null), n: a.n };
 }
 
-/** `a` times `mul` (its averages and each step's lowest and highest), capped at `cap`. */
-function scaled(a: SeriesData | undefined, mul: number, cap = Infinity): SeriesData | null {
+/** `a` times `mul` (its averages and each step's lowest and highest). */
+function scaled(a: SeriesData | undefined, mul: number): SeriesData | null {
   if (!a) return null;
-  const f = (x: number | null) => (x === null ? null : Math.min(cap, x * mul));
+  const f = (x: number | null) => (x === null ? null : x * mul);
   return { ...a, v: a.v.map(f), lo: a.lo.map(f), hi: a.hi.map(f) };
 }
 
@@ -79,13 +79,13 @@ function freqHints(rows: FreqRow[], s: AppState): ReactNode[] {
       if (p && p.depth < 0.15)
         out.push(
           <>
-            <Fig v={mhz(r.freqHz)} u="MHz" /> loses <Fig v={num(r.badPct, 1)} u="%" level="warn" /> at {p.src.label}'s band edge — move its centre toward it
+            <Fig v={formatMhz(r.freqHz)} u="MHz" /> loses <Fig v={num(r.badPct, 1)} u="%" level="warn" /> at <span title={sourceHover(p.src)}>{sourceName(s, p.src)}</span>'s band edge — move its centre toward it
           </>,
         );
       else
         out.push(
           <>
-            <Fig v={mhz(r.freqHz)} u="MHz" /> loses <Fig v={num(r.badPct, 1)} u="%" level="warn" /> (usual <Fig v={num(median, 1)} u="%" />) — interference or a weak path
+            <Fig v={formatMhz(r.freqHz)} u="MHz" /> loses <Fig v={num(r.badPct, 1)} u="%" level="warn" /> (usual <Fig v={num(median, 1)} u="%" />) — interference or a weak path
           </>,
         );
     }
@@ -95,17 +95,17 @@ function freqHints(rows: FreqRow[], s: AppState): ReactNode[] {
 
 /** A site's control channel and its copies' voice (a conventional system: its voice), with `freqs` when given. */
 function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; site?: DashSite; usual: Usual | null; freqs?: FreqRow[] }) {
-  const h = site ? siteHealth(s, site, usual) : systemHealth(s, x);
+  const h = site ? siteHealth(s, site) : systemHealth(s, x);
+  // (How much control is lost, coloured as the recorder judges it.)
+  const poor = site ? problemsOf(s, "site", site.id).find((p) => p.what.kind === "controlPoor") : undefined;
   const k = (n: string) => K.sys(x.name, n);
   const cc = (n: string) => (site ? K.cc(site, n) : K.sys(x.name, `cc/${n}`));
   const good = recentAvg(cc("good"), 60) ?? 0;
   const bad = recentAvg(cc("bad"), 60) ?? 0;
   const lost = good + bad > 0 ? (100 * bad) / (good + bad) : null;
-  // P25: symbols of air decoded a second, over 4800: the share of the
-  // channel accounted for, which messages a second can't show where an MBT
-  // takes several TSBKs' air.
-  const airSym = recentAvg(cc("airSym"), 60);
-  const air = airSym === null ? null : Math.min(100, airSym / 48);
+  // P25: the share of the channel's air decoded (the recorder's `coverage`), which messages a
+  // second can't show where an MBT takes several TSBKs' air.
+  const air = recentAvg(cc("coverage"), 60);
   const scopes = site ? [site.key] : x.scopes;
   const vbad = voiceBadPct(scopes);
   const vf = recentSum(voiceKeys(scopes, "frames"), 600) ?? 0;
@@ -146,7 +146,7 @@ function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; 
               label="Control lost"
               value={lost === null ? "—" : num(lost, 1)}
               unit="%"
-              level={lost !== null && lost > 10 ? (lost > 30 ? "bad" : "warn") : undefined}
+              level={poor && PROBLEM_LIGHT[poor.level]}
               spark={<LiveSpark k={cc("bad")} color="var(--serious)" lo={0} />}
               hint="Control messages not decoded; a few % is normal"
             />
@@ -155,7 +155,7 @@ function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; 
                 label="Coverage"
                 value={air === null ? "—" : num(air, 1)}
                 unit="%"
-                spark={<LiveSpark k={cc("airSym")} mul={1 / 48} lo={0} hi={100} title="Coverage, last 10 min (0–100 %)" />}
+                spark={<LiveSpark k={cc("coverage")} lo={0} hi={100} title="Coverage, last 10 min (0–100 %)" />}
                 hint="Share of the control channel's air decoded, estimated from timing; frames never caught count against it. Reads alike on every system, unlike msg/s. 96–98% is healthy."
               />
             )}
@@ -216,7 +216,7 @@ function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; 
             ramp="hot"
             max={BAD_MAX}
             h={18}
-            titles={freqs.map((f) => `${mhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost · SNR ${num(f.snr)} dB · ${signed(f.freqError, 0)} Hz`)}
+            titles={freqs.map((f) => `${formatMhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost · SNR ${num(f.snr)} dB · ${signed(f.freqError, 0)} Hz`)}
             label="voice lost per frequency"
           />
           <span className="muted small">Voice lost per frequency · 24 h</span>
@@ -238,7 +238,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
   // Voice: the site's own copies (a conventional system: all its channels').
   const scopes = site ? [site.key] : x?.scopes ?? [];
   const [vFrames, vBad] = [voiceKeys(scopes, "frames"), voiceKeys(scopes, "bad")];
-  const hist = useHistory([cc("good"), cc("bad"), cc("airSym"), cc("sep"), cc("phaseErr"), cc("snr"), cc("offset"), ...vFrames, ...vBad, k("calls"), k("airMs")], range, 360);
+  const hist = useHistory([cc("good"), cc("bad"), cc("coverage"), cc("sep"), cc("phaseErr"), cc("snr"), cc("offset"), ...vFrames, ...vBad, k("calls"), k("airMs")], range, 360);
   const usual = useUsual([cc("good")]);
   // (The registry keeps a week of each frequency's hours: a longer span shows that week.)
   const freqHours = range === "1h" || range === "24h" ? 24 : 168;
@@ -263,9 +263,12 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
       </BackBar>
       <DecodeCard s={s} x={x} site={site} usual={usual[cc("good")]} freqs={rows} />
       {(st || (x.kind === "conventional" && x.status)) && (
-        <SiteIdentityLine kind={x.kind} st={st ?? null} dmr={here.find((y) => y.dmr)?.dmr ?? null} calls={x.status ? callsCounted(s, x.status) : 0} since={sinceLabel(s).toLowerCase()} active={x.status?.activeCalls ?? 0} />
+        <SiteIdentityLine kind={x.kind} st={st ?? null} sysCode={here.find((y) => y.watched?.sysCode)?.watched?.sysCode ?? null} calls={x.status ? callsCounted(s, x.status) : 0} since={sinceLabel(s).toLowerCase()} active={x.status?.activeCalls ?? 0} />
       )}
-      {live && live.channels.length > 0 && (
+      {live && live.channels.length > 0 && (() => {
+        // (Conventional channels: the open threshold each uses now, learned or set.)
+        const squelch = live.channels.some((c) => c.squelchDb !== undefined);
+        return (
         <Card title="Channels now">
           <div className="table-wrap">
             <table className="calls">
@@ -274,6 +277,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
                   <th>MHz</th>
                   <th>What</th>
                   <th>SNR</th>
+                  {squelch && <th title="Opens at this many dB over the noise floor; auto: learned from what opened it">Squelch</th>}
                   <th>Offset</th>
                   <th title="Eye opening (10+ clean) or phase error (under 10° clean)">Quality</th>
                   <th>Calls</th>
@@ -287,6 +291,12 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
                     <td className="mono">
                       <span className={`snr ${c.snrDb >= 15 ? "ok" : c.snrDb >= 8 ? "warn" : "bad"}`}>{num(c.snrDb, 0)} dB</span>
                     </td>
+                    {squelch && (
+                      <td className="mono">
+                        {c.squelchDb !== undefined ? `${num(c.squelchDb, 0)} dB` : "—"}
+                        {c.squelchAuto && <span className="muted small"> auto</span>}
+                      </td>
+                    )}
                     <td className="mono">{c.offsetHz !== null ? `${signed(c.offsetHz, 0)} Hz` : "—"}</td>
                     <td className="mono">{quality(c)}</td>
                     <td className="mono">{c.calls || ""}</td>
@@ -296,7 +306,8 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
             </table>
           </div>
         </Card>
-      )}
+        );
+      })()}
       <div className="row">
         <h2 className="section-title">Over time</h2>
         <span className="spacer" />
@@ -314,11 +325,11 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
         )}
         {x.kind === "p25" && (
           <Card title="Control channel coverage">
-            {/* Symbols of air decoded a second, over 4800: the share of the
-                channel accounted for. Unlike "Lost /s" it counts frames never
-                synced on, and weighs a message by its air. */}
+            {/* The share of the channel's air decoded (the recorder's `coverage`).
+                Unlike "Lost /s" it counts frames never synced on, and weighs a
+                message by its air. */}
             <TimeSeries
-              lines={[{ label: "Coverage, %", color: "var(--series-1)", data: scaled(hist?.[cc("airSym")], 1 / 48, 100), band: true }]}
+              lines={[{ label: "Coverage, %", color: "var(--series-1)", data: hist?.[cc("coverage")] ?? null, band: true }]}
               hi={100}
               fmt={(v) => v.toFixed(1)}
               empty="No coverage measured yet."
@@ -385,7 +396,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
                   return (
                     <tr key={r.freqHz}>
                       <td className="mono">{placeText(r.freqHz)}</td>
-                      <td className="small">{p?.src.label ?? "—"}</td>
+                      <td className="small">{p ? <Clip text={sourceName(s, p.src)} title={sourceHover(p.src)} /> : "—"}</td>
                       <td className="mono">{p ? `${Math.round(p.depth * 100)}%` : "—"}</td>
                       <td className="mono">{r.calls}</td>
                       <td className="mono">{r.snr !== null ? `${num(r.snr, 0)} dB` : "—"}</td>
@@ -407,8 +418,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
       </Card>
       {st && <Neighbours s={s} sites={shown} />}
       {live && <Patches patches={live.patches} />}
-      {here.some((y) => y.dmr) && <DmrSites sites={here} />}
-      {here.some((y) => y.nxdn) && <NxdnSites sites={here} />}
+      {here.some((y) => y.watched) && <WatchedSites title={KIND_LABEL[x.kind]} sites={here} />}
     </div>
   );
 }
@@ -438,20 +448,21 @@ export function DecodePage() {
   );
 }
 
-/** Under the graphs: what the site says it is (its identity, as each protocol states it; a DMR
- *  Tier III / Capacity Max site also its System Identity Code's model and category), its calls. */
-export function SiteIdentityLine(props: { kind: DashSystem["kind"]; st: SiteStatus | null; dmr: DmrSiteStatus | null; calls: number; since?: string; active: number }) {
-  const { kind, st, dmr } = props;
+/** Under the graphs: what the site says it is (its identity, the fields its kind states: the recorder's
+ *  table; a DMR Tier III / Capacity Max site also its System Identity Code's model and category), its calls. */
+export function SiteIdentityLine(props: { kind: DashSystem["kind"]; st: SiteStatus | null; sysCode: WatchedDetail["sysCode"]; calls: number; since?: string; active: number }) {
+  const { kind, st } = props;
   const id = st?.identity;
-  const code = dmr?.sysCode;
+  const code = props.sysCode;
   // [label, value, title]
-  const fields: [string, ReactNode, string?][] = !id
-    ? []
-    : kind === "dmr"
-      ? [
-          ["CC", id.colorCode],
-          ["Network", id.network],
-          ["Site", id.site],
+  const fields: [string, ReactNode, string?][] =
+    !id || kind === "conventional"
+      ? []
+      : [
+          // (P25's RFSS with its site, "1-2".)
+          ...SYSTEM_KINDS[kind].siteFields
+            .filter((f) => f.key !== "rfss")
+            .map((f): [string, ReactNode] => [f.label, f.key === "site" && kind === "p25" ? siteNumber(id) : f.hex ? (id[f.key] == null ? null : hex(id[f.key])) : id[f.key]]),
           ...(code
             ? ([
                 ["Sys code", code.code.toString(16).toUpperCase().padStart(4, "0"), "System Identity Code, from the control channel"],
@@ -459,19 +470,7 @@ export function SiteIdentityLine(props: { kind: DashSystem["kind"]; st: SiteStat
                 ["Category", code.category, "Which category of radio may use the site"],
               ] as [string, ReactNode, string][])
             : []),
-        ]
-      : kind === "nxdn"
-        ? [
-            ["RAN", id.ran],
-            ["System", id.sysId != null ? hex(id.sysId) : null],
-            ["Site", id.site],
-          ]
-        : [
-            ["NAC", hex(id.nac)],
-            ["WACN", hex(id.wacn)],
-            ["SysID", hex(id.sysId)],
-            ["Site", siteNumber(id)],
-          ];
+        ];
   return (
     <div className="kv small">
       {fields.map(([k, v, title]) => (

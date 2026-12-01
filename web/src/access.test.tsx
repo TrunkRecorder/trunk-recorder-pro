@@ -47,7 +47,7 @@ function hello(c: Config, access: ApiAccess, user?: string, phase: Phase = "idle
   const greeting: FromRecorder[] = [
     { type: "state", phase, error: null, ended: false, restartNeeded: false },
     { type: "config", config: c, version: 1 },
-    { type: "history", entries: [] },
+    { type: "history", entries: [], dropped: [] },
     { type: "hello", version: "test", platform: "test", api: 1, access, ...(user ? { user } : {}), surveyBands: [], capabilities: ["service", "drivers", "plugins", "interfaces", "host", "keys", "history"] },
   ];
   transport.onConnection(true);
@@ -57,7 +57,7 @@ function hello(c: Config, access: ApiAccess, user?: string, phase: Phase = "idle
 
 const ROUTES: [View, ...string[]][] = [["overview"], ["listen"], ["rf"], ["decode"], ["decode", "dcfd"], ["radio"], ["radio", "dcfd"], ["radio", "dcfd", "tg", "101"], ["radio", "dcfd", "unit", "5"], ["plugin", "openmhz"], ["plugins"], ["interfaces"], ["platform"], ["platform", "storage"], ["setup"]];
 const row = { tg: 101, alphaTag: "Fire Dispatch", ignore: false } as TgRow;
-const sys = { name: "dcfd", kind: "p25" as const, status: null, sites: [], scopes: [] };
+const sys = { name: "dcfd", kind: "p25" as const, status: null, sites: [], scopes: [], enabled: true };
 
 test("View: every page renders on the config it's given, without setup, plugins, interfaces, Start or editors", () => {
   hello(redacted(), "listen", "kiosk");
@@ -417,9 +417,10 @@ test("Interfaces: HTTPS's certificate and key, and the host name, beside the por
   assert.match(renderToString(<InterfacesPage />), /aria-label="Host name" [^>]*value="radiobox.tail1234.ts.net"/);
 });
 
-/** The recorder's `host` message, with where it can be reached (and, `container`, inside one). */
+/** The recorder's `host` message (`container`: inside one), and its `reach` message, where it can be reached (to control access alone). */
 function hosted(reach: Reach, container: string | null = null): void {
-  transport.onMessage({ type: "host", t: 1, values: {}, platform: { container, reach } as unknown as PlatformInfo });
+  transport.onMessage({ type: "host", t: 1, values: {}, platform: { container } as unknown as PlatformInfo, problems: [] });
+  transport.onMessage({ type: "reach", ...reach });
 }
 
 test("Access: Direct connections, this computer only or other devices too (server.bind), and every way it can be reached (forum: can you access from other devices?)", () => {

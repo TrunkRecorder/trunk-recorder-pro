@@ -195,6 +195,8 @@ new TrunkClient({ server?, secure?, historyLimit?, token? })
   "connection"  fn(true | false)
  Methods:
   rec.start() / rec.stop()           start / stop recording
+  rec.releaseRadio(i) / rec.resumeRadio(i)  close radio i while recording (swap it), open it again
+  rec.setSystemEnabled(name, enabled)  a system's switch (enabled): acts at once while recording
   rec.listen()                       live audio of every call
   rec.listen({ talkgroup })          one talkgroup's
   rec.listen({ system, talkgroup })  one system's (its short name) talkgroup's
@@ -299,7 +301,7 @@ SiteStatus: one of its sites, each following its own control channel
   callsConcluded, mismatch, radioClock? (the system's clock against ours), callsigns (FCC call signs
   a Motorola control channel sends), adjacent ([{ wacn, sysId, rfss, site, freqHz }]: the
   neighbouring sites its control channel announces)
-  (dmr and nxdn detail, and patches, are in decodeDetail)
+  (a watched site's detail, and patches, are in decodeDetail)
 
 Systems and numbering
   config.systems[]: trunked systems ({ shortName, name?, type: "p25" |
@@ -337,7 +339,7 @@ From the recorder:
                access: "listen" | "control", what this connection may do; user: who signed in
                capabilities: what it can do beyond recording, of "service" (quit, files by path, log,
                M4A), "drivers" (USRP/Airspy/SoapySDR), "plugins", "interfaces", "host", "keys",
-               "tuneGain", "calls" (the call store: callsQuery), "history" (statsQuery further back than a
+               "tuneGain", "releaseRadio", "calls" (the call store: callsQuery), "history" (statsQuery further back than a
                week: 30d, 90d, 1y). The desktop app has all ("calls" and "history" while its
                call store is open); the browser build none. Show only what works.
   config       { config, version }: on connecting, and when someone changes it
@@ -352,7 +354,8 @@ From the recorder:
                newest line wins)
   unitEvent    topic unit:  { event: { system, system_id, short_name, site?, site_id?, kind, unit, tag?,
                talkgroup, alpha_tag?, emergency, time } }: a radio's registration, affiliation, location, …
-  decodeDetail topic decode:<shortName>: { system, channels, sites: [{ index, name, dmr, nxdn }],
+  decodeDetail topic decode:<shortName>: { system, channels, sites: [{ index, name, watched: { kind, facts, number, slots,
+               carriers, channels, unknown, sysCode } | null }],
                patches: [{ supergroup, members }] }
   state        { phase, error, ended, restartNeeded }: recording started / stopped
   status       ~2/s while running: { status, sources, load, calls }

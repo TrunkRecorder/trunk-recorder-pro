@@ -5,6 +5,7 @@ pub mod am;
 pub mod audio_in;
 pub mod c4fm;
 pub mod channelizer;
+pub mod content;
 pub mod cqpsk;
 pub mod filters;
 pub mod front;
@@ -12,12 +13,14 @@ pub mod fm;
 pub mod inband;
 pub mod levels;
 pub mod msd;
+pub mod nrz;
 pub mod real_iq;
 pub mod rolloff;
+pub mod simd;
 pub mod squelch;
 
 pub use channelizer::{Channelizer, HeadId};
-pub use front::Front;
+pub use front::{Front, Samples};
 pub use squelch::SquelchTiming;
 
 /// How an analog channel is demodulated (a conventional system and its

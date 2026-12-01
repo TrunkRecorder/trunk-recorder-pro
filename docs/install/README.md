@@ -9,6 +9,12 @@ Trunk Recorder Pro is one program, `trunk-pro`, with its web interface built in.
 else to install for RTL-SDR dongles: no GNU Radio, no OP25, no driver libraries. You start it, it
 opens `http://localhost:8080` in your browser, and you set everything up from there.
 
+> **Don't make the web interface reachable from the internet.** The app listens only on this
+> computer unless you ask it to. The supplied Docker Compose file publishes port 8080 on every host
+> address ([Docker](docker.md#security)). Signing in is off until you
+> turn it on. Keep it on your own network; for remote use, a VPN or a reverse proxy with
+> authentication and HTTPS. See [Keeping the recorder safe](../guides/security.md).
+
 | You have | Use | Page |
 |---|---|---|
 | A Mac (macOS 11 or newer, Apple silicon or Intel) | The app in a DMG | [macOS](macos.md) |
@@ -55,7 +61,8 @@ lists the differences.
   itself (no `librtlsdr`), which works for dongles with an **R820T, R828D or E4000** tuner. That is
   nearly every dongle sold today, including the RTL-SDR Blog V3, V4 and V4L, and older E4000 ones.
 - **HackRF One** works out of the box too (firmware 2021.03 or newer), also in Docker.
-- **Older RTL-SDRs** with an FC0012, FC0013 or FC2580 tuner, **USRPs**, **Airspy R2 / Mini**
+- **Airspy R2 / Mini** and **HydraSDR RFOne** work out of the box as well, also in Docker.
+- **Older RTL-SDRs** with an FC0012, FC0013 or FC2580 tuner, **USRPs**, **bladeRFs**
   and anything with a **SoapySDR** module (SDRplay, LimeSDR, ...) work too, once you have
   installed their makers' drivers. See [Other radios](other-radios.md). These are desktop-only.
 

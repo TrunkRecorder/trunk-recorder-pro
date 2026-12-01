@@ -11,7 +11,7 @@
 //! What a connection may hear and send by its access (listen or control) is
 //! decided here too: [`ToClient::audience`], [`Command::needs`].
 
-use trunk_core::trunk::Origin;
+use trunk_core::trunk::{CallLoss, Origin};
 use serde::{Deserialize, Serialize};
 pub use crate::calls::{CallsPage, CallsQuery, StoredCall};
 use serde_json::{Map, Value};
@@ -34,6 +34,186 @@ pub fn body(v: Value) -> Body {
     }
 }
 
+/// A call lost: recorded and then not kept, or followed and never recorded
+/// for want of a radio (`callDropped`, and the greeting's `history.dropped`).
+/// Calls passed over on purpose (an encrypted grant, a talkgroup not on the
+/// list) aren't lost.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DroppedCall {
+    /// Its call's number: a saved call's `call_num`, `status.calls[].id`.
+    pub call_num: u64,
+    /// Its system's short name.
+    pub system: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    pub talkgroup: u32,
+    /// Its talkgroup's name ("": none).
+    pub alpha_tag: String,
+    pub freq_hz: u64,
+    /// The source it was recorded on (its id); none when it wasn't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<trunk_core::trunk::SourceId>,
+    /// Unix seconds.
+    pub start_time: f64,
+    /// Seconds from its grant until it was lost.
+    pub length_s: f64,
+    /// Where it was lost and why: `stage` `notSaved` with a [`trunk_core::trunk::NotSaved`] key as `why`,
+    /// or `notRecorded` with a [`trunk_core::trunk::NotRecorded`] one (`noSource`, `noRecorder`).
+    #[serde(flatten)]
+    pub lost: CallLoss,
+    /// The recorder's own words (a write's error).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// dBFS while recorded, and its voice frames and how many were bad
+    /// (`notSaved` only; a call whose files failed has no frame counts).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub noise: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_frames: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bad_frames: Option<u64>,
+}
+
+/// A source's samples lost, by where ([`LossKind`]): the status's `lost` (its `dropped` is the
+/// total), and its counters in the stats (`<source>/dropped/<kind>`, by the source's series key).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Lost {
+    pub driver: u64,
+    pub queue: u64,
+    pub unreported: u64,
+}
+
+impl Lost {
+    pub fn total(self) -> u64 {
+        self.driver + self.queue + self.unreported
+    }
+
+    pub fn get(self, k: LossKind) -> u64 {
+        match k {
+            LossKind::Driver => self.driver,
+            LossKind::Queue => self.queue,
+            LossKind::Unreported => self.unreported,
+        }
+    }
+
+    pub fn add(&mut self, k: LossKind, n: u64) {
+        *match k {
+            LossKind::Driver => &mut self.driver,
+            LossKind::Queue => &mut self.queue,
+            LossKind::Unreported => &mut self.unreported,
+        } += n;
+    }
+
+    /// What `o` counts, counted too.
+    pub fn count(&mut self, o: Lost) {
+        for k in LossKind::ALL {
+            self.add(k, o.get(k));
+        }
+    }
+
+    /// What was lost since `then` (a count taken earlier).
+    pub fn since(self, then: Lost) -> Lost {
+        Lost { driver: self.driver.saturating_sub(then.driver), queue: self.queue.saturating_sub(then.queue), unreported: self.unreported.saturating_sub(then.unreported) }
+    }
+}
+
+/// Where a source's samples were lost ([`Lost`]): what each is called, and what it most likely
+/// points at. The one wording, for the log's summary and the dashboard (`lossKinds`, through the
+/// page's rules).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LossKind {
+    /// Reported by the radio's driver.
+    Driver,
+    /// The queue to its decoder had no room for them.
+    Queue,
+    /// Nobody reported them: found as its sample clock fell behind the computer's.
+    Unreported,
+}
+
+impl LossKind {
+    pub const ALL: [LossKind; 3] = [LossKind::Driver, LossKind::Queue, LossKind::Unreported];
+
+    /// Its key: in the status's `lost`, and its stats counter's name (`dropped/<key>`).
+    pub fn key(self) -> &'static str {
+        match self {
+            LossKind::Driver => "driver",
+            LossKind::Queue => "queue",
+            LossKind::Unreported => "unreported",
+        }
+    }
+
+    /// Its name on the dashboard.
+    pub fn label(self) -> &'static str {
+        match self {
+            LossKind::Driver => "Driver",
+            LossKind::Queue => "Queue full",
+            LossKind::Unreported => "Unreported",
+        }
+    }
+
+    /// How the log says them ("15 ms …").
+    pub fn counted(self) -> &'static str {
+        match self {
+            LossKind::Driver => "reported by its driver",
+            LossKind::Queue => "for want of room in the queue to its decoder",
+            LossKind::Unreported => "not reported, found against the clock",
+        }
+    }
+
+    /// What it most likely points at: a likely cause, not a finding.
+    pub fn cause(self) -> &'static str {
+        match self {
+            LossKind::Driver => "its driver reported them: its buffers overflowed (the thread reading the radio ran late) or USB transfers failed",
+            LossKind::Queue => "decoding fell behind: a lower sample rate, fewer channels on this radio or a faster computer",
+            LossKind::Unreported => "nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; a driver that undercounts its losses looks the same",
+        }
+    }
+}
+
+/// Where a [`DroppedCall`] was lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DropStage {
+    /// Recorded, then not kept.
+    NotSaved,
+    /// Never recorded.
+    NotRecorded,
+}
+
+impl DroppedCall {
+    /// A call lost (`lost`), from its record: what it was when it was recorded, or (never
+    /// recorded) the stub the session makes of it. `source`: the source it was recorded on (the session
+    /// says: the record has only its place in the run). `detail`: the recorder's own words.
+    pub fn of(r: &trunk_recorder_plugin::CallRecord, source: Option<trunk_core::trunk::SourceId>, lost: CallLoss, detail: Option<String>) -> DroppedCall {
+        DroppedCall {
+            call_num: r.call_num,
+            system: r.short_name.clone(),
+            site: Some(r.site.clone()).filter(|s| !s.is_empty()),
+            talkgroup: r.talkgroup,
+            alpha_tag: r.talkgroup_tag.clone(),
+            freq_hz: r.freq,
+            source,
+            start_time: r.start_time_ms as f64 / 1000.0,
+            length_s: (r.stop_time_ms - r.start_time_ms).max(0) as f64 / 1000.0,
+            lost,
+            detail,
+            signal: r.signal,
+            noise: r.noise,
+            voice_frames: None,
+            bad_frames: None,
+        }
+    }
+
+    /// When it was lost (Unix s).
+    pub fn lost_at(&self) -> f64 {
+        self.start_time + self.length_s
+    }
+}
+
 /// Where a recording run is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +224,31 @@ pub enum Phase {
     Running,
     /// Its sources are closed; the calls in flight are being saved.
     Stopping,
+}
+
+/// A line of the log ([`ToClient::Log`], protocol.ts's `LogLine`): a system's
+/// control channel log, or the recorder's own (`time`, `level`, no `system`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLine {
+    /// Seconds into the recording (the decoder's lines; 0 for the recorder's own).
+    pub time_s: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<trunk_recorder_plugin::Level>,
+    pub kind: String,
+    pub text: String,
+    /// The system's short name, and the site's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub site: String,
+}
+
+/// The topic of system `short_name`'s log lines alone ([`ToClient::Log`]); `log` has every system's.
+pub fn log_topic(short_name: &str) -> String {
+    format!("log:{short_name}")
 }
 
 /// A message to an interface (protocol.ts's `FromRecorder`).
@@ -78,6 +283,8 @@ pub enum ToClient {
         /// Where older calls go on from (a `callsQuery` `cursor`), if there are any.
         #[serde(skip_serializing_if = "Option::is_none")]
         next: Option<String>,
+        /// This run's calls lost lately, newest first (then `callDropped` for each new one).
+        dropped: Vec<DroppedCall>,
     },
     /// A system's talker aliases as saved (Trunk Recorder's unitTagsOTA CSV):
     /// one for each system with some, on connecting (then `unitAlias` for each new one).
@@ -121,9 +328,15 @@ pub enum ToClient {
     /// `event` is the `unit` plugin topic's, as it is.
     UnitEvent { event: trunk_recorder_plugin::UnitEvent },
     Spectrum { source: usize, center_hz: f64, rate_hz: f64, bins: Vec<f32> },
-    Log { lines: Vec<Value> },
+    /// Topic `log` (every line) or `log:<shortName>` (that system's).
+    Log { lines: Vec<LogLine> },
     /// A call stored: its history entry.
     Concluded { entry: Value },
+    /// A call lost, as it was ([`DroppedCall`]).
+    CallDropped(DroppedCall),
+    /// What a plugin made of a stored call (a transcript, a decoded page), as it's filed: its
+    /// `transmission_id` is the entry's, its `call` says which in brief.
+    Product(trunk_recorder_plugin::Product),
     /// A call's upload plugins are done and it kept other files than its entry said.
     CallFiles { path: String, audio: bool, json: bool },
     UnitAlias { system: String, unit: u32, alias: String },
@@ -140,7 +353,8 @@ pub enum ToClient {
     Devices { devices: Value },
     Dir(Body),
     TrConfig(Body),
-    Error { message: String },
+    /// `save`: something the browser changed couldn't be saved (the config, a talkgroup edit): its save failed.
+    Error { message: String, #[serde(default, skip_serializing_if = "std::ops::Not::not")] save: bool },
     Notice { message: String },
     Plugins(Body),
     PluginRuntime { id: String, runtime: Value },
@@ -151,10 +365,13 @@ pub enum ToClient {
     Store { kind: StoreKind, #[serde(flatten)] list: Body },
     /// An install from a store (or a GitHub release) as it goes, to everyone.
     InstallProgress { kind: StoreKind, key: String, id: String, stage: &'static str, message: Option<String> },
-    /// Every second while recording: each series' value now.
-    Stats { t: f64, values: Body },
+    /// Every second while recording: each series' value now, and the session's problems ([`crate::problems`]).
+    Stats { t: f64, values: Body, problems: Vec<crate::problems::Problem> },
     /// The computer's and the plugins' series, and the computer's own figures (desktop app).
     Host(Body),
+    /// Where the built-in interface can be reached (desktop app; every 2 s, as `host`): addresses
+    /// of the computer and its tunnels, so to control access only.
+    Reach(Body),
     RfDetail { source: usize, profile: Vec<f64>, channels: Vec<Value> },
     /// A system's decoding (the `decode:<short name>` topic): its channels,
     /// each running site's neighbours and DMR / NXDN detail, its patches.
@@ -443,6 +660,8 @@ pub enum Capability {
     History,
     /// Tuning a radio's gain while recording: `tuneGain`.
     TuneGain,
+    /// Releasing a radio while recording, and resuming it: `releaseRadio`, `resumeRadio`.
+    ReleaseRadio,
 }
 
 impl Capability {
@@ -470,13 +689,18 @@ impl ToClient {
     pub fn audience(&self) -> Audience {
         use ToClient::*;
         match self {
-            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | Tune(_) => Audience::Control,
+            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | Tune(_) | Reach(_) => Audience::Control,
             _ => Audience::Everyone,
         }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
-        ToClient::Error { message: message.into() }
+        ToClient::Error { message: message.into(), save: false }
+    }
+
+    /// [`Self::error`] of a save that failed.
+    pub fn save_error(message: impl Into<String>) -> Self {
+        ToClient::Error { message: message.into(), save: true }
     }
 
     pub fn notice(message: impl Into<String>) -> Self {
@@ -572,6 +796,10 @@ pub enum Command {
     /// (a row added when there's none). Answered to every interface with
     /// `talkgroupEdited`.
     SetTalkgroup { system: String, talkgroup: u32, edit: TalkgroupEdit },
+    /// While recording: put back what waits for the next Start as the recording
+    /// started with it, keeping the rest ([`crate::config::Config::live_parts`]).
+    /// Answered with the config, as any edit's.
+    UndoRestart,
     Start,
     Stop,
     Devices,
@@ -605,6 +833,17 @@ pub enum Command {
     TuneGain(crate::tune::TuneRequest),
     /// Stop tuning: the radio goes back as it was.
     TuneStop,
+    /// System `system` (a trunked or conventional system's short name) switched on or off
+    /// (`enabled`), as Setup's **Record** switch: saved, and while recording it acts at once, the
+    /// others recording on. Off: its calls end and are saved and its channels close; its radios
+    /// stay open. On: it starts again when it's part of this recording (else at the next Start:
+    /// the restart banner says so).
+    SetSystemEnabled { system: String, enabled: bool },
+    /// Release the run's source numbered `source` while recording: its radio is closed (to swap or look at
+    /// it) and the other sources record on. Not saved: Stop or the next Start takes it back.
+    ReleaseRadio { source: trunk_core::trunk::SourceId },
+    /// Open a released radio again, at the centre and gain it had.
+    ResumeRadio { source: trunk_core::trunk::SourceId },
     /// Who is licensed on `signals` within `radius_m` of the location the
     /// user gave (sent to trunkrecorder.pro): answered with `licenseResult`.
     LicenseQuery { id: u64, lat: f64, lon: f64, radius_m: f64, signals: Vec<crate::licenses::Signal> },
@@ -807,6 +1046,13 @@ mod tests {
         assert_eq!(Command::parse(r#"{"type":"iqCaptureCancel","id":1,"key":3}"#).unwrap().needs(), ApiAccess::Control);
     }
 
+    /// An error says whether it's of a save that failed (and says nothing when it isn't).
+    #[test]
+    fn an_error_says_whether_a_save_failed() {
+        assert_eq!(ToClient::error("x").to_value(), serde_json::json!({ "type": "error", "message": "x" }));
+        assert_eq!(ToClient::save_error("x").to_value(), serde_json::json!({ "type": "error", "message": "x", "save": true }));
+    }
+
     /// Who hears each message, decided for every one: control access alone
     /// for plugin and interface management and key containers; everyone else
     /// (a View user too) the rest, each reviewed for what it carries (the
@@ -825,12 +1071,13 @@ mod tests {
             ToClient::InstallProgress { kind: StoreKind::Plugin, key: "x".into(), id: "x".into(), stage: "done", message: None },
             ToClient::Keys { sources: Value::Null },
             ToClient::Tune(Default::default()),
+            ToClient::Reach(Body::new()),
         ];
         for m in &control {
             assert_eq!(m.audience(), Audience::Control, "{}", m.kind());
         }
         let everyone = [
-            "hello", "history", "units", "radios", "state", "config", "configSaved", "talkgroups", "talkgroupEdited", "unitNames", "unitNameEdited", "status", "voice", "unitEvent", "spectrum", "log", "concluded", "callFiles",
+            "hello", "history", "units", "radios", "state", "config", "configSaved", "talkgroups", "talkgroupEdited", "unitNames", "unitNameEdited", "status", "voice", "unitEvent", "spectrum", "log", "concluded", "callDropped", "callFiles", "product",
             "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "sourceProfile", "devices", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
             "decodeDetail", "monitorEvent", "subscribed", "statsResult", "radioResult", "callsResult", "dataSummary", "iqCaptures", "iqCaptureReview", "iqRuleChecked", "dataDeleted", "dataCompacted", "tokenCreated", "quit",
         ];

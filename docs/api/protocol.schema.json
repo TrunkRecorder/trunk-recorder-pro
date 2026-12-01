@@ -3,6 +3,52 @@
   "title": "Trunk Recorder Pro interface protocol",
   "description": "The JSON messages on the WebSocket /api/ws. FromRecorder: server → client; ToRecorder: client → server. Generated from web/src/protocol.ts — see docs/api/README.md.",
   "definitions": {
+    "AcarsMessage": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string"
+        },
+        "registration": {
+          "type": "string",
+          "description": "The aircraft's registration (\"N12345\")."
+        },
+        "flight": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string",
+          "description": "What kind of message: two characters (\"H1\", \"Q0\")."
+        },
+        "block_id": {
+          "type": "string"
+        },
+        "ack": {
+          "type": "string"
+        },
+        "message_no": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "more": {
+          "type": "boolean",
+          "description": "More blocks of the message follow."
+        },
+        "errors": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "mode",
+        "registration",
+        "label",
+        "text"
+      ],
+      "additionalProperties": false,
+      "description": "An ACARS block (a  {@link  Product }  of kind `acars`)."
+    },
     "AdjacentSite": {
       "type": "object",
       "properties": {
@@ -207,6 +253,19 @@
       ],
       "additionalProperties": false
     },
+    "CallEndWhy": {
+      "type": "string",
+      "enum": [
+        "terminator",
+        "squelch",
+        "nextTransmission",
+        "timeout",
+        "tooLong",
+        "reassigned",
+        "stopped"
+      ],
+      "description": "How a call ended (`end_reason`): the recorder's `CallEnd`."
+    },
     "CallEntry": {
       "type": "object",
       "properties": {
@@ -222,6 +281,13 @@
         },
         "json": {
           "type": "boolean"
+        },
+        "products": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Product"
+          },
+          "description": "What plugins made of it (a transcript, decoded pages), as they came; absent: nothing."
         }
       },
       "required": [
@@ -243,16 +309,7 @@
           "description": "The same on every copy of one transmission saved from a system's sites: `<shortName>-<talkgroup>-<radio>-<start ms>`."
         },
         "end_reason": {
-          "type": "string",
-          "enum": [
-            "terminator",
-            "squelch",
-            "next_transmission",
-            "timeout",
-            "too_long",
-            "reassigned",
-            "stopped"
-          ],
+          "$ref": "#/definitions/CallEndWhy",
           "description": "Why it ended (absent: not said)."
         },
         "short_name": {
@@ -404,6 +461,7 @@
             "dmr",
             "nxdn",
             "edacs",
+            "ltr",
             "conventional"
           ],
           "description": "The kind of system it came on (absent in calls saved before)."
@@ -904,17 +962,13 @@
           ]
         },
         "reason": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "ignored",
-            "unknown_tg",
-            "encrypted",
-            "no_source",
-            "no_recorder",
-            null
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NotRecordedWhy"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "encrypted": {
@@ -983,9 +1037,10 @@
         "keys",
         "calls",
         "history",
-        "tuneGain"
+        "tuneGain",
+        "releaseRadio"
       ],
-      "description": "Something a recorder can do beyond recording (`hello.capabilities`).\n- `service`: a program of its own on a computer: quit, start recording when it starts, log files, M4A encoding, files by path (capture files, channel files, browsing folders, a Trunk Recorder config, the recordings folder, the RAM spool, keeping audio and JSON once plugins are done)\n- `drivers`: radio drivers beyond RTL-SDR (USRP, Airspy, SoapySDR), finding radios, an RTL-SDR's USB transfer sizes\n- `plugins`: plugins (listing, adding, the store, their settings)\n- `interfaces`: other interfaces, served on ports of their own\n- `host`: the computer's and plugins' figures (`host`)\n- `keys`: key containers opened with a password\n- `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open\n- `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)"
+      "description": "Something a recorder can do beyond recording (`hello.capabilities`).\n- `service`: a program of its own on a computer: quit, start recording when it starts, log files, M4A encoding, files by path (capture files, channel files, browsing folders, a Trunk Recorder config, the recordings folder, the RAM spool, keeping audio and JSON once plugins are done)\n- `drivers`: radio drivers beyond RTL-SDR (USRP, Airspy, SoapySDR), finding radios, an RTL-SDR's USB transfer sizes\n- `plugins`: plugins (listing, adding, the store, their settings)\n- `interfaces`: other interfaces, served on ports of their own\n- `host`: the computer's and plugins' figures (`host`)\n- `keys`: key containers opened with a password\n- `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open\n- `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)\n- `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)"
     },
     "CaptureRule": {
       "type": "object",
@@ -1142,6 +1197,27 @@
       ],
       "description": "What a capture asked for by hand records: every radio, one site's control channel (its `index`), or the next call on a system (on one of its talkgroups)."
     },
+    "CarrierCall": {
+      "type": "object",
+      "properties": {
+        "talkgroup": {
+          "type": "number"
+        },
+        "alphaTag": {
+          "type": "string"
+        },
+        "source": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "alphaTag",
+        "source",
+        "talkgroup"
+      ],
+      "additionalProperties": false,
+      "description": "A call on a frequency now: its talkgroup and who is talking (0: not named yet)."
+    },
     "Channel": {
       "type": "object",
       "properties": {
@@ -1201,9 +1277,9 @@
         "receiveOn": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "number"
           },
-          "description": "The sources it may be received on, by label (\"RTL-SDR SN 200\", as a source's status names it: the radio, wherever it is in `sources`); absent: any that reaches it. Rows sharing a frequency share them."
+          "description": "The sources it may be received on, by their `id` (wherever they are in `sources`, whatever they are set to); absent: any that reaches it. Rows sharing a frequency share them."
         },
         "autoTune": {
           "type": "boolean",
@@ -1302,6 +1378,13 @@
             "type": "string"
           },
           "description": "A conventional channel: its rows' names, each once."
+        },
+        "squelchDb": {
+          "type": "number",
+          "description": "A conventional channel: its open threshold now, dB over the noise floor, and whether it's learned (`autoSquelch`)."
+        },
+        "squelchAuto": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1605,6 +1688,10 @@
           "type": "number",
           "description": "The next site id the recorder gives, as `nextSystemId`."
         },
+        "nextSourceId": {
+          "type": "number",
+          "description": "The next source id, as `nextSystemId`."
+        },
         "recording": {
           "$ref": "#/definitions/Recording"
         },
@@ -1733,6 +1820,10 @@
           "type": "number",
           "description": "Open threshold above the noise floor, dB (each channel may have its own)."
         },
+        "autoSquelch": {
+          "type": "boolean",
+          "description": "Each channel learns its open threshold from what its openings carry (hiss and whistles, undecodable carriers, or traffic), `squelchDb` the lowest it goes."
+        },
         "demod": {
           "$ref": "#/definitions/Demod"
         },
@@ -1787,6 +1878,7 @@
         "shortName",
         "enabled",
         "squelchDb",
+        "autoSquelch",
         "channels"
       ],
       "additionalProperties": false,
@@ -2044,183 +2136,6 @@
       "additionalProperties": false,
       "description": "A system's record in the community directory: its ID. (Its version and when it was last shared are kept beside the config, not in it.)"
     },
-    "DmrSiteStatus": {
-      "type": "object",
-      "properties": {
-        "variant": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "\"DMR Capacity Plus\" | \"DMR Capacity Max\" | \"DMR Connect Plus\" | \"DMR Tier III\" | \"Hytera XPT\" | null (not known yet)."
-        },
-        "colorCode": {
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "sysCode": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "number"
-                },
-                "model": {
-                  "type": "string",
-                  "enum": [
-                    "Tiny",
-                    "Small",
-                    "Large",
-                    "Huge"
-                  ]
-                },
-                "category": {
-                  "type": "string",
-                  "enum": [
-                    "reserved",
-                    "A",
-                    "B",
-                    "A+B"
-                  ]
-                }
-              },
-              "required": [
-                "code",
-                "model",
-                "category"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Tier III / Capacity Max: the System Identity Code its control channel sends, its model (how it splits into the network and site the site's `identity` carries) and which category of radio may use the site."
-        },
-        "rest": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "lsn": {
-                  "type": "number"
-                },
-                "freqHz": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
-                "lsn",
-                "freqHz"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Capacity Plus and XPT: the rest channel's logical slot number, and its frequency once known."
-        },
-        "keyed": {
-          "type": "boolean",
-          "description": "Keyed CRCs (restricted access)."
-        },
-        "channels": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "lcn": {
-                "type": "number"
-              },
-              "freqHz": {
-                "type": "number"
-              },
-              "configured": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "lcn",
-              "freqHz",
-              "configured"
-            ],
-            "additionalProperties": false
-          },
-          "description": "Logical channel → frequency: from the config, or learned from the air."
-        },
-        "carriers": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "freqHz": {
-                "type": "number"
-              },
-              "control": {
-                "type": "boolean"
-              },
-              "colorCode": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "slots": {
-                "type": "array",
-                "items": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "talkgroup": {
-                          "$ref": "#/definitions/TalkgroupName"
-                        },
-                        "source": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "talkgroup",
-                        "source"
-                      ],
-                      "additionalProperties": false
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              }
-            },
-            "required": [
-              "freqHz",
-              "control",
-              "colorCode",
-              "slots"
-            ],
-            "additionalProperties": false
-          },
-          "description": "Every watched frequency: sending control blocks, and each slot's call now."
-        }
-      },
-      "required": [
-        "variant",
-        "colorCode",
-        "sysCode",
-        "rest",
-        "keyed",
-        "channels",
-        "carriers"
-      ],
-      "additionalProperties": false
-    },
     "DriverState": {
       "type": "object",
       "properties": {
@@ -2251,6 +2166,93 @@
       ],
       "additionalProperties": false,
       "description": "An optional driver (desktop app) and what it found; `devices` null = not searched."
+    },
+    "DroppedCall": {
+      "type": "object",
+      "properties": {
+        "callNum": {
+          "type": "number",
+          "description": "Its call's number: a saved call's `call_num`, `status.calls[].id`."
+        },
+        "system": {
+          "type": "string",
+          "description": "Its system's short name."
+        },
+        "site": {
+          "type": "string"
+        },
+        "talkgroup": {
+          "type": "number"
+        },
+        "alphaTag": {
+          "type": "string",
+          "description": "Its talkgroup's name (\"\": none)."
+        },
+        "freqHz": {
+          "type": "number"
+        },
+        "source": {
+          "type": "number",
+          "description": "The source it was recorded on (its `id`); absent when none was."
+        },
+        "startTime": {
+          "type": "number",
+          "description": "Unix seconds."
+        },
+        "lengthS": {
+          "type": "number",
+          "description": "Seconds from its grant until it was lost."
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "notSaved",
+            "notRecorded"
+          ],
+          "description": "Where it was lost: the recorder's `CallLoss`, a `notSaved` call with a  {@link  NotSavedWhy } , a `notRecorded` one with a  {@link  NotRecordedWhy } ."
+        },
+        "why": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NotSavedWhy"
+            },
+            {
+              "$ref": "#/definitions/NotRecordedWhy"
+            }
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "description": "The recorder's own words (a write's error)."
+        },
+        "signal": {
+          "type": "number",
+          "description": "dBFS while recorded (`notSaved`)."
+        },
+        "noise": {
+          "type": "number"
+        },
+        "voiceFrames": {
+          "type": "number",
+          "description": "Voice frames decoded, and how many were bad (`notSaved`, but not `writeFailed` or `noData`)."
+        },
+        "badFrames": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "callNum",
+        "system",
+        "talkgroup",
+        "alphaTag",
+        "freqHz",
+        "startTime",
+        "lengthS",
+        "stage",
+        "why"
+      ],
+      "additionalProperties": false,
+      "description": "A call lost (`callDropped`, `history.dropped`): recorded and then not kept (`stage` `notSaved`, `why` a  {@link  NotSavedWhy } ), or followed and never recorded for want of a radio (`notRecorded`: `noSource`, no radio's band takes it in; `noRecorder`, every recorder was busy). Calls passed over on purpose (an encrypted grant, a talkgroup not on the list) aren't lost."
     },
     "EngineStatus": {
       "type": "object",
@@ -2339,7 +2341,8 @@
           "description": "\"recordings\", \"spool\" (while it's on)."
         },
         "path": {
-          "type": "string"
+          "type": "string",
+          "description": "Where: not sent to listen-only connections, nor `detail` and `fix`, which name it."
         },
         "ok": {
           "type": [
@@ -2370,7 +2373,6 @@
       },
       "required": [
         "name",
-        "path",
         "ok"
       ],
       "additionalProperties": false,
@@ -2584,11 +2586,18 @@
             },
             "next": {
               "type": "string"
+            },
+            "dropped": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/DroppedCall"
+              }
             }
           },
           "required": [
             "type",
-            "entries"
+            "entries",
+            "dropped"
           ],
           "additionalProperties": false
         },
@@ -2994,6 +3003,97 @@
         },
         {
           "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "callNum": {
+              "type": "number",
+              "description": "Its call's number: a saved call's `call_num`, `status.calls[].id`."
+            },
+            "system": {
+              "type": "string",
+              "description": "Its system's short name."
+            },
+            "site": {
+              "type": "string"
+            },
+            "talkgroup": {
+              "type": "number"
+            },
+            "alphaTag": {
+              "type": "string",
+              "description": "Its talkgroup's name (\"\": none)."
+            },
+            "freqHz": {
+              "type": "number"
+            },
+            "source": {
+              "type": "number",
+              "description": "The source it was recorded on (its `id`); absent when none was."
+            },
+            "startTime": {
+              "type": "number",
+              "description": "Unix seconds."
+            },
+            "lengthS": {
+              "type": "number",
+              "description": "Seconds from its grant until it was lost."
+            },
+            "stage": {
+              "type": "string",
+              "enum": [
+                "notSaved",
+                "notRecorded"
+              ],
+              "description": "Where it was lost: the recorder's `CallLoss`, a `notSaved` call with a  {@link  NotSavedWhy } , a `notRecorded` one with a  {@link  NotRecordedWhy } ."
+            },
+            "why": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/NotSavedWhy"
+                },
+                {
+                  "$ref": "#/definitions/NotRecordedWhy"
+                }
+              ]
+            },
+            "detail": {
+              "type": "string",
+              "description": "The recorder's own words (a write's error)."
+            },
+            "signal": {
+              "type": "number",
+              "description": "dBFS while recorded (`notSaved`)."
+            },
+            "noise": {
+              "type": "number"
+            },
+            "voiceFrames": {
+              "type": "number",
+              "description": "Voice frames decoded, and how many were bad (`notSaved`, but not `writeFailed` or `noData`)."
+            },
+            "badFrames": {
+              "type": "number"
+            },
+            "type": {
+              "type": "string",
+              "const": "callDropped"
+            }
+          },
+          "required": [
+            "alphaTag",
+            "callNum",
+            "freqHz",
+            "lengthS",
+            "stage",
+            "startTime",
+            "system",
+            "talkgroup",
+            "type",
+            "why"
+          ]
+        },
+        {
+          "type": "object",
           "properties": {
             "type": {
               "type": "string",
@@ -3016,6 +3116,210 @@
             "json"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "transcript"
+            },
+            "data": {
+              "$ref": "#/definitions/Transcript"
+            },
+            "transmission_id": {
+              "type": "string",
+              "description": "The call it's of: its record's `transmission_id`."
+            },
+            "by": {
+              "type": "string",
+              "description": "The plugin that made it (its id)."
+            },
+            "time": {
+              "type": "number",
+              "description": "Unix seconds: when it was heard (a page) or made (a transcript)."
+            },
+            "call": {
+              "type": "object",
+              "properties": {
+                "system_id": {
+                  "type": "number"
+                },
+                "short_name": {
+                  "type": "string"
+                },
+                "talkgroup": {
+                  "type": "number"
+                },
+                "talkgroup_tag": {
+                  "type": "string"
+                },
+                "freq_hz": {
+                  "type": "number"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "system_id",
+                "short_name",
+                "talkgroup",
+                "freq_hz"
+              ],
+              "additionalProperties": false,
+              "description": "The call in brief, on a `product` message (an entry's own products leave it out)."
+            },
+            "type": {
+              "type": "string",
+              "const": "product"
+            }
+          },
+          "required": [
+            "by",
+            "data",
+            "kind",
+            "time",
+            "transmission_id",
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "page"
+            },
+            "data": {
+              "$ref": "#/definitions/Page"
+            },
+            "transmission_id": {
+              "type": "string",
+              "description": "The call it's of: its record's `transmission_id`."
+            },
+            "by": {
+              "type": "string",
+              "description": "The plugin that made it (its id)."
+            },
+            "time": {
+              "type": "number",
+              "description": "Unix seconds: when it was heard (a page) or made (a transcript)."
+            },
+            "call": {
+              "type": "object",
+              "properties": {
+                "system_id": {
+                  "type": "number"
+                },
+                "short_name": {
+                  "type": "string"
+                },
+                "talkgroup": {
+                  "type": "number"
+                },
+                "talkgroup_tag": {
+                  "type": "string"
+                },
+                "freq_hz": {
+                  "type": "number"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "system_id",
+                "short_name",
+                "talkgroup",
+                "freq_hz"
+              ],
+              "additionalProperties": false,
+              "description": "The call in brief, on a `product` message (an entry's own products leave it out)."
+            },
+            "type": {
+              "type": "string",
+              "const": "product"
+            }
+          },
+          "required": [
+            "by",
+            "data",
+            "kind",
+            "time",
+            "transmission_id",
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "acars"
+            },
+            "data": {
+              "$ref": "#/definitions/AcarsMessage"
+            },
+            "transmission_id": {
+              "type": "string",
+              "description": "The call it's of: its record's `transmission_id`."
+            },
+            "by": {
+              "type": "string",
+              "description": "The plugin that made it (its id)."
+            },
+            "time": {
+              "type": "number",
+              "description": "Unix seconds: when it was heard (a page) or made (a transcript)."
+            },
+            "call": {
+              "type": "object",
+              "properties": {
+                "system_id": {
+                  "type": "number"
+                },
+                "short_name": {
+                  "type": "string"
+                },
+                "talkgroup": {
+                  "type": "number"
+                },
+                "talkgroup_tag": {
+                  "type": "string"
+                },
+                "freq_hz": {
+                  "type": "number"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "system_id",
+                "short_name",
+                "talkgroup",
+                "freq_hz"
+              ],
+              "additionalProperties": false,
+              "description": "The call in brief, on a `product` message (an entry's own products leave it out)."
+            },
+            "type": {
+              "type": "string",
+              "const": "product"
+            }
+          },
+          "required": [
+            "by",
+            "data",
+            "kind",
+            "time",
+            "transmission_id",
+            "type"
+          ]
         },
         {
           "type": "object",
@@ -3131,9 +3435,10 @@
                             "smartnet",
                             "dmr",
                             "nxdn",
-                            "edacs"
+                            "edacs",
+                            "ltr"
                           ],
-                          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list."
+                          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air)."
                         },
                         {
                           "type": "null"
@@ -3299,7 +3604,8 @@
               ]
             },
             "source": {
-              "type": "number"
+              "type": "number",
+              "description": "The radio's `id`."
             },
             "radio": {
               "type": "string"
@@ -3646,6 +3952,9 @@
             },
             "message": {
               "type": "string"
+            },
+            "save": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -3939,12 +4248,19 @@
               "additionalProperties": {
                 "type": "number"
               }
+            },
+            "problems": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/Problem"
+              }
             }
           },
           "required": [
             "type",
             "t",
-            "values"
+            "values",
+            "problems"
           ],
           "additionalProperties": false
         },
@@ -3966,15 +4282,57 @@
             },
             "platform": {
               "$ref": "#/definitions/PlatformInfo"
+            },
+            "problems": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/Problem"
+              }
             }
           },
           "required": [
             "type",
             "t",
             "values",
-            "platform"
+            "platform",
+            "problems"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "now": {
+              "$ref": "#/definitions/Bind",
+              "description": "Listened on this run."
+            },
+            "saved": {
+              "$ref": "#/definitions/Bind",
+              "description": "`server.bind` as saved: the next start's, unless `--bind` is given then."
+            },
+            "flag": {
+              "type": "boolean",
+              "description": "This run's address is `--bind`'s, on the command line."
+            },
+            "routes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/Route"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "reach"
+            }
+          },
+          "required": [
+            "flag",
+            "now",
+            "routes",
+            "saved",
+            "type"
+          ]
         },
         {
           "type": "object",
@@ -4090,7 +4448,9 @@
                 "spoolRemoved",
                 "clockOff",
                 "clockOk",
-                "clockStep"
+                "clockStep",
+                "problem",
+                "problemGone"
               ]
             },
             "system": {
@@ -4140,8 +4500,16 @@
               ]
             },
             "source": {
+              "type": "number",
+              "description": "A source's number (its `id`)."
+            },
+            "device": {
+              "$ref": "#/definitions/SourceDevice",
+              "description": "Source events: its radio, when known (what its series go by: SourceStatus.key)."
+            },
+            "title": {
               "type": "string",
-              "description": "A source's series name (its label)."
+              "description": "Source events: what the source was called then (\"Source 2 (roof)\", Source::title)."
             },
             "perS": {
               "type": "number"
@@ -4157,7 +4525,7 @@
               "type": "string"
             },
             "state": {
-              "type": "string"
+              "$ref": "#/definitions/PluginState"
             },
             "message": {
               "type": "string"
@@ -4199,6 +4567,10 @@
             "byMs": {
               "type": "number",
               "description": "clockStep: how far the wall clock jumped, ms (positive: forward)."
+            },
+            "problem": {
+              "$ref": "#/definitions/Problem",
+              "description": "problem, problemGone: one of the computer's problems with no event of its own (memory, CPU, heat, a Pi throttled, the call store), appeared or worse, and gone."
             },
             "folder": {
               "type": "string",
@@ -5485,6 +5857,17 @@
       "additionalProperties": false,
       "description": "A key source that is a key container with no password file: unlocked with a password typed in (desktop)."
     },
+    "LogLevel": {
+      "type": "string",
+      "enum": [
+        "trace",
+        "debug",
+        "info",
+        "warning",
+        "error",
+        "fatal"
+      ]
+    },
     "LogLine": {
       "type": "object",
       "properties": {
@@ -5497,7 +5880,7 @@
           "description": "The recorder's own lines (not the decoder's): when, Unix seconds, and how serious (\"info\", \"warning\", \"error\"…). Warnings and errors go to every connection, the rest to those watching `log`."
         },
         "level": {
-          "type": "string"
+          "$ref": "#/definitions/LogLevel"
         },
         "kind": {
           "type": "string"
@@ -5524,15 +5907,7 @@
       "type": "object",
       "properties": {
         "level": {
-          "type": "string",
-          "enum": [
-            "trace",
-            "debug",
-            "info",
-            "warning",
-            "error",
-            "fatal"
-          ]
+          "$ref": "#/definitions/LogLevel"
         },
         "console": {
           "type": "boolean"
@@ -5592,6 +5967,27 @@
       ],
       "additionalProperties": false,
       "description": "The log (desktop app), with Trunk Recorder's options (crates/trunk-app/src/config.rs LogSettings)."
+    },
+    "Lost": {
+      "type": "object",
+      "properties": {
+        "driver": {
+          "type": "number"
+        },
+        "queue": {
+          "type": "number"
+        },
+        "unreported": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "driver",
+        "queue",
+        "unreported"
+      ],
+      "additionalProperties": false,
+      "description": "A source's samples lost, by where: reported by its driver, dropped for want of room in the queue to its decoder, and reported by nobody (found as its sample clock fell behind the computer's)."
     },
     "MonitorSettings": {
       "type": "object",
@@ -5693,187 +6089,46 @@
       "additionalProperties": false,
       "description": "A radio on the network a source names (an RTL-SDR's `rtl_tcp` server, a SpyServer): what it said when it was last opened, or when asked (a search, or its address entered); `error` when it couldn't be; neither: not asked yet."
     },
-    "NxdnSiteStatus": {
+    "NotRecordedWhy": {
+      "type": "string",
+      "enum": [
+        "ignored",
+        "unknownTg",
+        "encrypted",
+        "noSource",
+        "noRecorder",
+        "noFrequency"
+      ],
+      "description": "Why a call wasn't recorded (`calls/why/<key>`, a call's `reason`): the recorder's `NotRecorded`, labels from `callFates()`."
+    },
+    "NotSavedWhy": {
+      "type": "string",
+      "enum": [
+        "silent",
+        "short",
+        "encrypted",
+        "writeFailed",
+        "noData",
+        "noise"
+      ],
+      "description": "Why a recorded call wasn't kept (`notSaved/why/<key>`): the recorder's `NotSaved`."
+    },
+    "OpenedRadio": {
       "type": "object",
       "properties": {
-        "kind": {
-          "type": "string",
-          "enum": [
-            "NXDN Type-C",
-            "NXDN Type-D"
-          ]
+        "serial": {
+          "type": "string"
         },
-        "rate": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "nxdn48",
-            "nxdn96",
-            null
-          ],
-          "description": "The control channel's (Type-D: the repeaters') rate, once heard."
-        },
-        "location": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "category": {
-                  "type": "number"
-                },
-                "system": {
-                  "type": "number"
-                },
-                "site": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "category",
-                "system",
-                "site"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "SITE_INFO: the site's location ID."
-        },
-        "ran": {
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "dfa": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "baseHz": {
-                  "type": "number"
-                },
-                "stepHz": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "baseHz",
-                "stepHz"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Direct Frequency Assignment, when the site uses it: grants carry frequencies from this base and step."
-        },
-        "channels": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "channel": {
-                "type": "number"
-              },
-              "freqHz": {
-                "type": "number"
-              },
-              "configured": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "channel",
-              "freqHz",
-              "configured"
-            ],
-            "additionalProperties": false
-          },
-          "description": "Channel number → frequency: from the config, or learned from the air."
-        },
-        "unknownChannels": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "description": "Channel numbers granted whose frequency isn't known yet."
-        },
-        "carriers": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "freqHz": {
-                "type": "number"
-              },
-              "control": {
-                "type": "boolean"
-              },
-              "ran": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "repeater": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "call": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "talkgroup": {
-                        "$ref": "#/definitions/TalkgroupName"
-                      },
-                      "source": {
-                        "type": "number"
-                      }
-                    },
-                    "required": [
-                      "talkgroup",
-                      "source"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "freqHz",
-              "control",
-              "ran",
-              "repeater",
-              "call"
-            ],
-            "additionalProperties": false
-          },
-          "description": "Every watched frequency: control (Type-C), its RAN, repeater number (Type-D), and the call on it now."
+        "model": {
+          "type": "string"
         }
       },
       "required": [
-        "kind",
-        "rate",
-        "location",
-        "ran",
-        "dfa",
-        "channels",
-        "unknownChannels",
-        "carriers"
+        "serial",
+        "model"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "The radio a running source opened: its serial and model, each \"\" when it doesn't say."
     },
     "Origin": {
       "type": "object",
@@ -5956,6 +6211,62 @@
       ],
       "additionalProperties": false,
       "description": "A frequency granted that no source covered (radioQuery freqs: out of band in the query's hours)."
+    },
+    "Page": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "pocsag",
+                "flex"
+              ]
+            }
+          ]
+        },
+        "baud": {
+          "type": "number",
+          "description": "Symbols a second."
+        },
+        "address": {
+          "type": "number",
+          "description": "The pager it's for: POCSAG's RIC, FLEX's capcode."
+        },
+        "function": {
+          "type": "number",
+          "description": "POCSAG's function bits, 0–3."
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "alpha",
+            "numeric",
+            "tone",
+            "binary"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "errors": {
+          "type": "number",
+          "description": "Bit errors corrected."
+        }
+      },
+      "required": [
+        "protocol",
+        "baud",
+        "address",
+        "format",
+        "text"
+      ],
+      "additionalProperties": false,
+      "description": "A pager message (a  {@link  Product }  of kind `page`)."
     },
     "Patch": {
       "type": "object",
@@ -6058,8 +6369,6 @@
             },
             "required": [
               "name",
-              "path",
-              "mount",
               "totalBytes",
               "freeBytes"
             ],
@@ -6104,7 +6413,7 @@
               "type": "null"
             }
           ],
-          "description": "macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS)."
+          "description": "macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS; not sent to listen-only connections)."
         },
         "update": {
           "anyOf": [
@@ -6205,10 +6514,6 @@
             ],
             "additionalProperties": false
           }
-        },
-        "reach": {
-          "$ref": "#/definitions/Reach",
-          "description": "Where the built-in interface can be reached (desktop app)."
         },
         "store": {
           "type": "object",
@@ -6734,18 +7039,21 @@
       "additionalProperties": false,
       "description": "What a plugin says of its work (its `metrics` message; every field optional)."
     },
+    "PluginOutcome": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "skipped",
+        "declined",
+        "failed"
+      ],
+      "description": "What became of a call at a plugin: the SDK's `Outcome`."
+    },
     "PluginRuntime": {
       "type": "object",
       "properties": {
         "state": {
-          "type": "string",
-          "enum": [
-            "off",
-            "starting",
-            "ok",
-            "warning",
-            "error"
-          ]
+          "$ref": "#/definitions/PluginState"
         },
         "message": {
           "type": "string"
@@ -6754,7 +7062,12 @@
           "type": "number"
         },
         "skipped": {
-          "type": "number"
+          "type": "number",
+          "description": "Not for it (a system it isn't set up for, a filtered talkgroup)."
+        },
+        "declined": {
+          "type": "number",
+          "description": "The service answered and turned it away, as it means to (it has the call already)."
         },
         "failed": {
           "type": "number"
@@ -6768,14 +7081,16 @@
             "type": "object",
             "properties": {
               "outcome": {
-                "type": "string",
-                "enum": [
-                  "skipped",
-                  "failed"
-                ]
+                "$ref": "#/definitions/PluginOutcome"
               },
               "reason": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rest": {
+                "type": "boolean"
               },
               "calls": {
                 "type": "number"
@@ -6788,7 +7103,14 @@
             ],
             "additionalProperties": false
           },
-          "description": "Why calls were skipped or failed (what the plugin said of each), most first."
+          "description": "Why calls were skipped, declined or failed (what the plugin said of each; never \"ok\"), most first."
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The keys of its required settings left empty, for the recorder or some system it's on for: the recorder judges it, recording or not. It isn't started until they're filled in."
         },
         "log": {
           "type": "array",
@@ -6799,12 +7121,7 @@
                 "type": "number"
               },
               "level": {
-                "type": "string",
-                "enum": [
-                  "error",
-                  "warn",
-                  "info"
-                ]
+                "$ref": "#/definitions/LogLevel"
               },
               "text": {
                 "type": "string"
@@ -6878,13 +7195,13 @@
                 "items": {
                   "type": "number"
                 },
-                "minItems": 3,
-                "maxItems": 3
+                "minItems": 4,
+                "maxItems": 4
               }
             ],
             "maxItems": 2
           },
-          "description": "Results per minute, the last hour: [minute start (Unix s), [ok, skipped, failed]]."
+          "description": "Results per minute, the last hour: [minute start (Unix s), [ok, skipped, declined, failed]]."
         },
         "notices": {
           "type": "array",
@@ -6892,12 +7209,7 @@
             "type": "object",
             "properties": {
               "state": {
-                "type": "string",
-                "enum": [
-                  "ok",
-                  "warning",
-                  "error"
-                ]
+                "$ref": "#/definitions/PluginState"
               },
               "message": {
                 "type": "string"
@@ -6917,8 +7229,10 @@
         "message",
         "ok",
         "skipped",
+        "declined",
         "failed",
         "lastFailure",
+        "needs",
         "log"
       ],
       "additionalProperties": false,
@@ -7098,7 +7412,7 @@
           "items": {
             "type": "number"
           },
-          "description": "The sites (by `id`) it's turned off for: their unit events and status aren't sent, nor a recorded call only they heard."
+          "description": "The sites (by `id`) it's turned off for: their unit events, status and log lines aren't sent (calls are their system's)."
         }
       },
       "required": [
@@ -7106,6 +7420,16 @@
       ],
       "additionalProperties": false,
       "description": "A plugin, as the config has it: on or off, and its settings for the whole recorder."
+    },
+    "PluginState": {
+      "type": "string",
+      "enum": [
+        "off",
+        "starting",
+        "ok",
+        "warning",
+        "error"
+      ]
     },
     "PluginValues": {
       "type": "object",
@@ -7166,6 +7490,979 @@
       ],
       "additionalProperties": false,
       "description": "Something checked again and again and how it's been answering: an internet target, or the time server."
+    },
+    "Problem": {
+      "type": "object",
+      "properties": {
+        "about": {
+          "$ref": "#/definitions/ProblemAbout"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "what": {
+          "$ref": "#/definitions/ProblemWhat"
+        },
+        "since": {
+          "type": "number",
+          "description": "Since when, Unix s."
+        }
+      },
+      "required": [
+        "about",
+        "level",
+        "what",
+        "since"
+      ],
+      "additionalProperties": false,
+      "description": "Something wrong now, as the recorder judges it (crates/trunk-app/src/problems.rs): the page shows these and judges nothing. `level` `info` is a suggestion."
+    },
+    "ProblemAbout": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "source"
+            },
+            "id": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "site"
+            },
+            "id": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "system"
+            },
+            "id": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "plugin"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "folder"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "disk"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "of",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "computer"
+            }
+          },
+          "required": [
+            "of"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "clock"
+            }
+          },
+          "required": [
+            "of"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "string",
+              "const": "store"
+            }
+          },
+          "required": [
+            "of"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "What a problem is about, by id (crates/trunk-app/src/problems.rs `About`): a source (`settings.id`), a site or a system (the config's `id`); a plugin (its id), a folder calls are written to or a disk watched (as `host.platform` names them: `recordings`, `spool`, `data`); the computer; the clock; the call store. Its name is the page's to show."
+    },
+    "ProblemWhat": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "dropping"
+            },
+            "perS": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "perS"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "radioError"
+            },
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "clipping"
+            },
+            "pct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "pct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fullScale"
+            },
+            "peakDb": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "peakDb"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "gainLow"
+            },
+            "peakDb": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "peakDb"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ppmOff"
+            },
+            "ppm": {
+              "type": "number"
+            },
+            "apply": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "ppm",
+            "apply"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rateOff"
+            },
+            "measuredHz": {
+              "type": "number"
+            },
+            "rateHz": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "measuredHz",
+            "rateHz"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "noControlChannel"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "otherSystem"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "why"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "controlLost"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "controlPoor"
+            },
+            "lostPct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "lostPct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "underUsual"
+            },
+            "rate": {
+              "type": "number"
+            },
+            "usual": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "rate",
+            "usual"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "noRecorder"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "outOfBand"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unwritable"
+            },
+            "why": {
+              "type": "string"
+            },
+            "lost": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "why",
+            "lost"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "diskFull"
+            },
+            "usedPct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "usedPct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "spoolGone"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "spoolRemoved"
+            },
+            "times": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "times"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "spoolFilling"
+            },
+            "usedPct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "usedPct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "memoryShort"
+            },
+            "usedPct": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "usedPct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cpuBusy"
+            },
+            "pct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "pct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "throttled"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hot"
+            },
+            "celsius": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "celsius"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hostsDown"
+            },
+            "upPct": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "upPct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "clockOff"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "why"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "noEncoder"
+            },
+            "off": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "off"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "storeOff"
+            },
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "writerStopped"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "writeFailed"
+            },
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "backupFailed"
+            },
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "retentionFailed"
+            },
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pluginProblem"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "why"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "serviceDown"
+            },
+            "name": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pluginState"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "callsFailing"
+            },
+            "failed": {
+              "type": "number"
+            },
+            "tries": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "failed",
+            "tries"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "A problem's kind and its figures (crates/trunk-app/src/problems.rs `What`)."
+    },
+    "Product": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "transcript"
+            },
+            "data": {
+              "$ref": "#/definitions/Transcript"
+            },
+            "transmission_id": {
+              "type": "string",
+              "description": "The call it's of: its record's `transmission_id`."
+            },
+            "by": {
+              "type": "string",
+              "description": "The plugin that made it (its id)."
+            },
+            "time": {
+              "type": "number",
+              "description": "Unix seconds: when it was heard (a page) or made (a transcript)."
+            },
+            "call": {
+              "type": "object",
+              "properties": {
+                "system_id": {
+                  "type": "number"
+                },
+                "short_name": {
+                  "type": "string"
+                },
+                "talkgroup": {
+                  "type": "number"
+                },
+                "talkgroup_tag": {
+                  "type": "string"
+                },
+                "freq_hz": {
+                  "type": "number"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "system_id",
+                "short_name",
+                "talkgroup",
+                "freq_hz"
+              ],
+              "additionalProperties": false,
+              "description": "The call in brief, on a `product` message (an entry's own products leave it out)."
+            }
+          },
+          "required": [
+            "by",
+            "data",
+            "kind",
+            "time",
+            "transmission_id"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "page"
+            },
+            "data": {
+              "$ref": "#/definitions/Page"
+            },
+            "transmission_id": {
+              "type": "string",
+              "description": "The call it's of: its record's `transmission_id`."
+            },
+            "by": {
+              "type": "string",
+              "description": "The plugin that made it (its id)."
+            },
+            "time": {
+              "type": "number",
+              "description": "Unix seconds: when it was heard (a page) or made (a transcript)."
+            },
+            "call": {
+              "type": "object",
+              "properties": {
+                "system_id": {
+                  "type": "number"
+                },
+                "short_name": {
+                  "type": "string"
+                },
+                "talkgroup": {
+                  "type": "number"
+                },
+                "talkgroup_tag": {
+                  "type": "string"
+                },
+                "freq_hz": {
+                  "type": "number"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "system_id",
+                "short_name",
+                "talkgroup",
+                "freq_hz"
+              ],
+              "additionalProperties": false,
+              "description": "The call in brief, on a `product` message (an entry's own products leave it out)."
+            }
+          },
+          "required": [
+            "by",
+            "data",
+            "kind",
+            "time",
+            "transmission_id"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "acars"
+            },
+            "data": {
+              "$ref": "#/definitions/AcarsMessage"
+            },
+            "transmission_id": {
+              "type": "string",
+              "description": "The call it's of: its record's `transmission_id`."
+            },
+            "by": {
+              "type": "string",
+              "description": "The plugin that made it (its id)."
+            },
+            "time": {
+              "type": "number",
+              "description": "Unix seconds: when it was heard (a page) or made (a transcript)."
+            },
+            "call": {
+              "type": "object",
+              "properties": {
+                "system_id": {
+                  "type": "number"
+                },
+                "short_name": {
+                  "type": "string"
+                },
+                "talkgroup": {
+                  "type": "number"
+                },
+                "talkgroup_tag": {
+                  "type": "string"
+                },
+                "freq_hz": {
+                  "type": "number"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "system_id",
+                "short_name",
+                "talkgroup",
+                "freq_hz"
+              ],
+              "additionalProperties": false,
+              "description": "The call in brief, on a `product` message (an entry's own products leave it out)."
+            }
+          },
+          "required": [
+            "by",
+            "data",
+            "kind",
+            "time",
+            "transmission_id"
+          ]
+        }
+      ],
+      "description": "Something a plugin made of a call (the plugin protocol's `call.product`, as trunk-recorder-plugin's `Product`): its `kind` says what `data` is. A kind without a type here is shown by its `data.text`."
     },
     "Radios": {
       "type": "object",
@@ -7292,37 +8589,6 @@
       ],
       "additionalProperties": false
     },
-    "Reach": {
-      "type": "object",
-      "properties": {
-        "now": {
-          "$ref": "#/definitions/Bind",
-          "description": "Listened on this run."
-        },
-        "saved": {
-          "$ref": "#/definitions/Bind",
-          "description": "`server.bind` as saved: the next start's, unless `--bind` is given then."
-        },
-        "flag": {
-          "type": "boolean",
-          "description": "This run's address is `--bind`'s, on the command line."
-        },
-        "routes": {
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/Route"
-          }
-        }
-      },
-      "required": [
-        "now",
-        "saved",
-        "flag",
-        "routes"
-      ],
-      "additionalProperties": false,
-      "description": "Where the built-in interface can be reached this run."
-    },
     "Recording": {
       "type": "object",
       "properties": {
@@ -7348,6 +8614,10 @@
           "type": "boolean",
           "description": "Keep calls with no audio (encrypted, nothing decoded)."
         },
+        "keepNoiseCalls": {
+          "type": "boolean",
+          "description": "Keep an analog conventional call that held one steady sound throughout (hiss, a whistle), not speech; off, it isn't saved (`noise`)."
+        },
         "minCallS": {
           "type": "number",
           "description": "Drop calls with less audio than this, s; 0 = keep all (Trunk Recorder's minDuration)."
@@ -7371,6 +8641,10 @@
         "analogLevelDb": {
           "type": "number"
         },
+        "toneSteadyDb": {
+          "type": "number",
+          "description": "How much a tone's level may vary, dB, and still count as one (6–20). Raise it for a patched analog feed's fading tones."
+        },
         "archiveWav": {
           "type": "boolean",
           "description": "Desktop: keep each call's .wav once every upload plugin has handled it (with archiveM4a, Trunk Recorder's audioArchive)."
@@ -7386,6 +8660,10 @@
         "archiveFilesOnFailure": {
           "type": "boolean",
           "description": "Desktop: when an upload failed, keep the files anyway (archiveFilesOnFailure)."
+        },
+        "dataOnly": {
+          "type": "boolean",
+          "description": "Its calls are data (pagers, ACARS): what a plugin decodes from each is kept with the call (its `products`), the audio isn't, and a call nothing was decoded from isn't kept (`noData`)."
         },
         "filenameFormat": {
           "type": "string",
@@ -7467,9 +8745,11 @@
         "callTimeoutS",
         "captureDir",
         "conversationMode",
+        "dataOnly",
         "digitalLevelDb",
         "dropDuplicateCalls",
         "filenameFormat",
+        "keepNoiseCalls",
         "keepSilentCalls",
         "maxCallS",
         "maxRecorders",
@@ -7480,6 +8760,7 @@
         "recordEncrypted",
         "recordUnitToUnit",
         "recordUnknown",
+        "toneSteadyDb",
         "vocoder"
       ],
       "additionalProperties": false
@@ -7509,6 +8790,10 @@
           "type": "boolean",
           "description": "Keep calls with no audio (encrypted, nothing decoded)."
         },
+        "keepNoiseCalls": {
+          "type": "boolean",
+          "description": "Keep an analog conventional call that held one steady sound throughout (hiss, a whistle), not speech; off, it isn't saved (`noise`)."
+        },
         "minCallS": {
           "type": "number",
           "description": "Drop calls with less audio than this, s; 0 = keep all (Trunk Recorder's minDuration)."
@@ -7532,6 +8817,10 @@
         "analogLevelDb": {
           "type": "number"
         },
+        "toneSteadyDb": {
+          "type": "number",
+          "description": "How much a tone's level may vary, dB, and still count as one (6–20). Raise it for a patched analog feed's fading tones."
+        },
         "archiveWav": {
           "type": "boolean",
           "description": "Desktop: keep each call's .wav once every upload plugin has handled it (with archiveM4a, Trunk Recorder's audioArchive)."
@@ -7547,6 +8836,10 @@
         "archiveFilesOnFailure": {
           "type": "boolean",
           "description": "Desktop: when an upload failed, keep the files anyway (archiveFilesOnFailure)."
+        },
+        "dataOnly": {
+          "type": "boolean",
+          "description": "Its calls are data (pagers, ACARS): what a plugin decodes from each is kept with the call (its `products`), the audio isn't, and a call nothing was decoded from isn't kept (`noData`)."
         },
         "filenameFormat": {
           "type": "string",
@@ -7835,7 +9128,7 @@
           "additionalProperties": {
             "type": "number"
           },
-          "description": "DMR: logical channel number → frequency, Hz (Trunk Recorder's lcnTable); the rest is learned. NXDN: the channel table, channel number → frequency (Type-D: repeater number → frequency). EDACS: the site's channel list, LCN (1–25) → frequency; checked against the air."
+          "description": "DMR: logical channel number → frequency, Hz (Trunk Recorder's lcnTable); the rest is learned. NXDN: the channel table, channel number → frequency (Type-D: repeater number → frequency). EDACS: the site's channel list, LCN (1–25) → frequency; checked against the air. LTR: each repeater's LCN (1–20; Passport's up to 2047) → frequency; the rest is learned."
         },
         "dmrChannelsHz": {
           "type": "array",
@@ -7891,34 +9184,22 @@
         "name": {
           "type": "string"
         },
-        "dmr": {
+        "watched": {
           "anyOf": [
             {
-              "$ref": "#/definitions/DmrSiteStatus"
+              "$ref": "#/definitions/WatchedDetail"
             },
             {
               "type": "null"
             }
           ],
-          "description": "A trunked DMR site."
-        },
-        "nxdn": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/NxdnSiteStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "An NXDN site."
+          "description": "A watched site's (DMR, NXDN, LTR); null for the others."
         }
       },
       "required": [
         "index",
         "name",
-        "dmr",
-        "nxdn"
+        "watched"
       ],
       "additionalProperties": false,
       "description": "One running site's detail (decodeDetail): what its control channel announces."
@@ -8282,6 +9563,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -8301,7 +9586,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -8344,6 +9629,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -8363,7 +9652,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -8400,6 +9689,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -8419,7 +9712,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "gainMode": {
               "$ref": "#/definitions/AirspyGainMode"
@@ -8474,6 +9767,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -8493,7 +9790,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "gainMode": {
               "$ref": "#/definitions/AirspyGainMode"
@@ -8553,6 +9850,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -8572,7 +9873,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -8610,6 +9911,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -8629,7 +9934,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -8667,6 +9972,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -8686,7 +9995,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -8719,6 +10028,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -8738,7 +10051,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -8786,6 +10099,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -8805,7 +10122,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -8834,6 +10151,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "number",
+              "description": "Its number, the same across edits (a serial, an address, a move in the list) and runs: what its series and events, its kept AutoTune score and a system's `receiveOn` name it by. Given by the recorder when it's saved (a browser that adds one takes the next, `nextSourceId`); never reused."
+            },
             "centerHz": {
               "type": "number",
               "description": "Its centre, Hz; 0 = placed over the channels it's for."
@@ -8853,7 +10174,7 @@
             },
             "name": {
               "type": "string",
-              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording, and a system's `receiveOn` keeps naming the radio by its label."
+              "description": "A name for it, shown beside its number (\"Source 2 (Whip)\"; \"Whip\", \"Multicoupler\"); absent: none. It only names it: changing it takes effect while recording."
             },
             "type": {
               "type": "string",
@@ -8874,14 +10195,68 @@
       ],
       "description": "A radio, or a capture to replay (`type`), its own keys beside the ones every source has: `centerHz`, `rateHz`, `ppm`, and `autoTune`: correct its channels for the frequency error measured on the control channels (Trunk Recorder's autoTune); the error is measured and shown either way. And `guardHz`: left unused at each edge of its band, where the anti-alias filter rolls off (default 75 000; Setup can measure it — `profileSource`). And `name`: what to call it beside its number."
     },
+    "SourceDevice": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "rtlsdr",
+            "usrp",
+            "airspy",
+            "hydrasdr",
+            "bladerf",
+            "hackrf",
+            "spyserver",
+            "soapy",
+            "file",
+            "stream"
+          ]
+        },
+        "serial": {
+          "type": "string"
+        },
+        "address": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "description": "A radio as its series and a source's events go by it: its kind (a source's `type`) and the serial it opened, or a radio on the network's address (`host:port`, a stream's host and path; no login)."
+    },
     "SourceStatus": {
       "type": "object",
       "properties": {
         "index": {
           "type": "number"
         },
+        "id": {
+          "type": "number",
+          "description": "Its number (`settings.id`): what its events, problems and commands name it by, and how Setup's source is matched to it."
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its series' key (`key/noise`…): its radio's (`src/rtlsdr-200`, so its history follows the radio), or `src/<id>` when its radio gives no serial or another source's says the same one. Null until its radio opens (a radio on the network, a stream and a capture file have one from the start)."
+        },
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SourceDevice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The radio it goes by, once known (absent: none, or not opened yet)."
+        },
         "label": {
-          "type": "string"
+          "type": "string",
+          "description": "What it opens (\"RTL-SDR SN 200\"), for showing: it changes with its serial, address or arguments."
         },
         "centerHz": {
           "type": "number"
@@ -8900,7 +10275,33 @@
           "description": "The gain its radio is set to, when that isn't the gain asked for (the radio's nearest step, or within its range here)."
         },
         "dropped": {
-          "type": "number"
+          "type": "number",
+          "description": "Samples lost this run, in all (`lost`: by where)."
+        },
+        "lost": {
+          "$ref": "#/definitions/Lost",
+          "description": "Its samples lost this run, by where (`lossKinds`, in rules.ts, says what each is and most likely points at)."
+        },
+        "decodingPct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "The share of the time its decoding thread was busy over the last few seconds, % (time in decoding work, waits for a CPU included: not CPU use): near 100, decoding can't keep up. Null until measured, and for a source not fed from a thread of its own."
+        },
+        "queuePct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Its queue to the decoder at its fullest over the last few seconds, % of the blocks it holds: at 100, blocks are dropped (`lost.queue`). Null until measured."
+        },
+        "waitedMs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "The longest a block took from its driver to its decoder over the last few seconds, ms: its time in the queue, and any time spent making it ready. Null until measured."
         },
         "errors": {
           "type": "number"
@@ -8922,9 +10323,24 @@
         "ended": {
           "type": "boolean"
         },
+        "released": {
+          "type": "boolean",
+          "description": "Its radio released while recording (`releaseRadio`): closed, so it can be swapped or looked at, until `resumeRadio`. The engine treats it as a radio gone quiet."
+        },
         "settings": {
           "$ref": "#/definitions/Source",
           "description": "The settings it runs with (Setup's may have changed since Start: they apply at the next)."
+        },
+        "opened": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OpenedRadio"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The radio it opened last, as the radio says (\"\" where it doesn't): which one, when `settings` names none (the first found). Absent until it opens."
         },
         "errorPpm": {
           "type": [
@@ -8966,6 +10382,7 @@
       },
       "required": [
         "index",
+        "id",
         "label",
         "centerHz",
         "rateHz",
@@ -9443,9 +10860,10 @@
             "smartnet",
             "dmr",
             "nxdn",
-            "edacs"
+            "edacs",
+            "ltr"
           ],
-          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list."
+          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air)."
         },
         "listenS": {
           "type": "number"
@@ -9871,9 +11289,9 @@
         "receiveOn": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "number"
           },
-          "description": "The sources its channels may be received on, by label (\"RTL-SDR SN 200\", as a source's status names it: the radio, wherever it is in `sources`); absent: any that reaches them."
+          "description": "The sources its channels may be received on, by their `id` (wherever they are in `sources`, whatever they are set to); absent: any that reaches them."
         },
         "fcc": {
           "$ref": "#/definitions/FccLicenses",
@@ -9894,9 +11312,10 @@
             "smartnet",
             "dmr",
             "nxdn",
-            "edacs"
+            "edacs",
+            "ltr"
           ],
-          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list."
+          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air)."
         },
         "nxdnType": {
           "type": "string",
@@ -10017,6 +11436,10 @@
             }
           ],
           "description": "Its sharing with the community directory; null when it isn't shared."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Its switch (`enabled`): false while recording goes on without it (switched off since Start): its calls ended and its channels closed; its radios stay open."
         },
         "sites": {
           "type": "array",
@@ -10406,7 +11829,7 @@
     },
     "Topic": {
       "type": "string",
-      "description": "What a dashboard watches: `spectrum:<source>`, `log`, `rf:<source>`, `decode:<shortName>`, `platform`, `unit`."
+      "description": "What a dashboard watches: `spectrum:<source>`, `log` (every system's log lines) or `log:<shortName>` (one system's), `rf:<source>`, `decode:<shortName>`, `platform`, `unit`."
     },
     "ToRecorder": {
       "anyOf": [
@@ -10532,6 +11955,19 @@
             "system",
             "talkgroup",
             "edit"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "undoRestart"
+            }
+          },
+          "required": [
+            "type"
           ],
           "additionalProperties": false
         },
@@ -10886,6 +12322,61 @@
           },
           "required": [
             "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "releaseRadio"
+            },
+            "source": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "source"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "setSystemEnabled"
+            },
+            "system": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "system",
+            "enabled"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "resumeRadio"
+            },
+            "source": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "source"
           ],
           "additionalProperties": false
         },
@@ -11589,6 +13080,57 @@
         }
       ]
     },
+    "Transcript": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string",
+          "description": "BCP 47 (\"en\", \"es-MX\")."
+        },
+        "model": {
+          "type": "string",
+          "description": "What made it (\"whisper-large-v3\")."
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "start_ms": {
+                "type": "number"
+              },
+              "end_ms": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "number"
+              },
+              "confidence": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_ms",
+              "end_ms",
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "description": "The text in pieces: ms from the start of the call's audio, the radio talking where known, how sure (0–1)."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "description": "What was said in a call's audio (a  {@link  Product }  of kind `transcript`)."
+    },
     "TuneSystemFigures": {
       "type": "object",
       "properties": {
@@ -11698,24 +13240,24 @@
         },
         "site": {
           "type": "string",
-          "description": "The site whose control channel told it (its name), and its id."
+          "description": "The site whose control channel told it (its name), and its id. None of a position or an alias."
         },
         "site_id": {
           "type": "number"
         },
         "kind": {
+          "$ref": "#/definitions/UnitKind"
+        },
+        "lat": {
+          "type": "number",
+          "description": "A position's coordinates (`kind: \"position\"`), decimal degrees."
+        },
+        "lon": {
+          "type": "number"
+        },
+        "text": {
           "type": "string",
-          "enum": [
-            "registration",
-            "deregistration",
-            "affiliation",
-            "acknowledge",
-            "location",
-            "data_grant",
-            "answer_request",
-            "call_alert",
-            "emergency_alarm"
-          ]
+          "description": "An alias (`kind: \"alias\"`): what the radio is called."
         },
         "unit": {
           "type": "number",
@@ -11729,7 +13271,7 @@
             "number",
             "null"
           ],
-          "description": "The talkgroup involved (affiliation, location, answer request, call alert, emergency alarm), and its name."
+          "description": "The talkgroup involved (affiliation, location, call alert, emergency alarm, a position or alias heard on a call), or the radio called (an answer request, a private call), and the talkgroup's name."
         },
         "alpha_tag": {
           "type": "string"
@@ -11754,7 +13296,25 @@
         "time"
       ],
       "additionalProperties": false,
-      "description": "Something a radio did on the control channel: the `unit` plugin topic's event, as it is (topic `unit`)."
+      "description": "Something a radio did, on the control channel or a call: the `unit` plugin topic's event, as it is (topic `unit`)."
+    },
+    "UnitKind": {
+      "type": "string",
+      "enum": [
+        "registration",
+        "deregistration",
+        "affiliation",
+        "acknowledge",
+        "location",
+        "data_grant",
+        "answer_request",
+        "private_call",
+        "call_alert",
+        "emergency_alarm",
+        "position",
+        "alias",
+        "other"
+      ]
     },
     "UnitName": {
       "type": "object",
@@ -11994,6 +13554,192 @@
       ],
       "additionalProperties": false,
       "description": "One vocoder frame (20 ms) as the recorder decoded it: the `voice` plugin topic's, and a line of the `voice.frames` signal tap's sidecar."
+    },
+    "WatchedDetail": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "\"DMR Tier III\", \"NXDN Type-C\", \"LTR-Net\"…; null: not known yet."
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              },
+              "freqHz": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "additionalProperties": false
+          },
+          "description": "What it says of itself, in order: \"CC 14\", \"Rest LSN 2 (463.3750)\", \"Keyed\" (no value: a flag)."
+        },
+        "number": {
+          "type": "string",
+          "description": "What its frequencies are numbered by: \"Channel\", \"Repeater\", \"LCN\"."
+        },
+        "slots": {
+          "type": "number",
+          "description": "Calls a frequency carries at once: DMR's two slots, else one."
+        },
+        "carriers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "freqHz": {
+                "type": "number"
+              },
+              "role": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "control",
+                  "rest",
+                  "heard",
+                  null
+                ]
+              },
+              "number": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "learned": {
+                "type": "boolean"
+              },
+              "other": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "calls": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/CarrierCall"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "freqHz",
+              "role",
+              "number",
+              "learned",
+              "other",
+              "calls"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Every watched frequency: what it is now (\"control\", \"rest\", \"heard\"), its number (learned from the air or configured), its own code where it isn't the site's (\"CC 3\"), and each slot's call now."
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "number"
+              },
+              "freqHz": {
+                "type": "number"
+              },
+              "configured": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "number",
+              "freqHz",
+              "configured"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Number → frequency: from the config, or learned from the air."
+        },
+        "unknown": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "Numbers a call was named on whose frequency isn't known yet."
+        },
+        "sysCode": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "number"
+                },
+                "model": {
+                  "type": "string",
+                  "enum": [
+                    "Tiny",
+                    "Small",
+                    "Large",
+                    "Huge"
+                  ]
+                },
+                "category": {
+                  "type": "string",
+                  "enum": [
+                    "reserved",
+                    "A",
+                    "B",
+                    "A+B"
+                  ]
+                }
+              },
+              "required": [
+                "code",
+                "model",
+                "category"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "DMR Tier III / Capacity Max: the System Identity Code its control channel sends, its model (how it splits into the network and site the site's `identity` carries) and which category of radio may use the site."
+        }
+      },
+      "required": [
+        "kind",
+        "facts",
+        "number",
+        "slots",
+        "carriers",
+        "channels",
+        "unknown",
+        "sysCode"
+      ],
+      "additionalProperties": false,
+      "description": "A watched site's detail, one shape whatever its protocol (the recorder's WatchedDetail)."
     }
   }
 }

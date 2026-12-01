@@ -27,24 +27,24 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use trunk_core::metrics::{key_part, system_key, Scoped, Sink};
+use trunk_core::metrics::{system_key, Device, Scoped, Sink};
 use trunk_core::dsp::inband::signal::{Heard, Signal};
-use trunk_core::trunk::{CallId, Engine, Event, MessageType, SystemId};
+use trunk_core::trunk::{CallId, Engine, Event, NotRecorded, SiteId, SourceId, SystemId};
+use trunk_recorder_plugin::{Topic, UnitEvent};
 
 use crate::config::Config;
+use crate::problems::{self, About, List, SiteFacts, SourceFacts, What};
 use crate::protocol::ToClient;
 use crate::session::Output;
 pub use aggregate::{Aggregator, Rollup};
-pub use events::{Monitor, MonitorEvent, Watcher};
+pub use events::{source_place, Monitor, MonitorEvent, Watcher};
 pub use history::{Bucket, Buckets, History, HourRow, Span};
 pub use meter::SampleMeter;
 pub use radio::{Names, Registry, TgInfo};
+use ring::Ring;
 
 /// The `stats` message and the rollups come this often, ms of wall clock.
 const TICK_MS: f64 = 1000.0;
-/// A source clipping more than this share of samples, %, is an event (and a
-/// gain the tuner tries that clips so is refused, [`crate::tune`]).
-pub const CLIP_PCT: f64 = 0.5;
 
 /// What outlives a session: the radio registry, the names it answers with,
 /// and the event monitor (shared with the platform, which answers queries
@@ -200,7 +200,7 @@ impl NameBook {
 /// `subscribe`). Costly outputs are only made for these:
 /// `spectrum:<source>` (the waterfall), `log` (every control message as a
 /// line), `rf:<source>` (`rfDetail`), `decode:<shortName>` (`decodeDetail`),
-/// `unit` (`unitEvent`).
+/// `unit` (`unitEvent`: [`Topic::Unit`]), `voice` ([`Topic::Voice`]), `product`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Topics(BTreeSet<String>);
 
@@ -210,6 +210,10 @@ impl Topics {
     }
     pub fn has(&self, t: &str) -> bool {
         self.0.contains(t)
+    }
+    /// Whether `t`, a topic plugins have too, is watched.
+    pub fn wants(&self, t: &Topic) -> bool {
+        self.has(&t.name())
     }
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(String::as_str)
@@ -252,6 +256,28 @@ fn air_since(air: &mut HashMap<CallId, (u64, u8)>, on: impl Iterator<Item = (Cal
     out
 }
 
+/// A site's control channel's last seconds: messages decoded a second over [`problems::RATE_S`],
+/// decoded and lost over [`problems::CONTROL_S`]; and its usual rate.
+struct SiteWatch {
+    /// Its series' key ([`trunk_core::trunk::SiteKey::stats_key`]).
+    key: String,
+    rate: Ring<f64>,
+    good: Ring<f64>,
+    bad: Ring<f64>,
+    usual: problems::Usual,
+}
+
+impl SiteWatch {
+    fn new() -> SiteWatch {
+        SiteWatch { key: String::new(), rate: Ring::new(problems::RATE_S), good: Ring::new(problems::CONTROL_S), bad: Ring::new(problems::CONTROL_S), usual: Default::default() }
+    }
+}
+
+/// A ring's average (none: empty).
+fn avg(r: &Ring<f64>) -> Option<f64> {
+    (!r.is_empty()).then(|| r.iter().sum::<f64>() / r.len() as f64)
+}
+
 /// Today's totals (local day), for the big numbers.
 #[derive(Default, Clone, Copy)]
 struct Day {
@@ -265,8 +291,12 @@ pub struct Stats {
     agg: Aggregator,
     /// (Each behind a lock: a source's feeder thread meters it.)
     meters: Vec<Arc<Mutex<SampleMeter>>>,
-    /// Each source's series name (its label).
-    names: Vec<String>,
+    /// Each source's number, and its series' key and its radio once known ([`Stats::key_sources`]).
+    ids: Vec<SourceId>,
+    keys: Vec<Option<String>>,
+    devices: Vec<Option<Device>>,
+    /// What each source is called (Source::title), for its events.
+    titles: Vec<String>,
     tally: Tally,
     day: Day,
     shared: Arc<Shared>,
@@ -274,11 +304,22 @@ pub struct Stats {
     /// Unix seconds now (set each poll).
     now: f64,
     last_tick_ms: Option<f64>,
-    busy_mark: f64,
-    /// Control channels decoding at the last tick, by system.
-    locked: HashMap<String, bool>,
-    /// Per source: dropping, clipping, quiet at the last tick.
+    /// Control channels decoding at the last tick, by site.
+    locked: HashMap<SiteId, bool>,
+    /// Per source: dropping, clipping, quiet at the last tick (its events' edges).
     trouble: Vec<[bool; 3]>,
+    /// Per source: its last seconds' drops and clipping ([`problems::RECENT_S`]).
+    recent: Vec<[Ring<f64>; 2]>,
+    /// Per site: its control channel's last seconds, and its usual rate.
+    sites: HashMap<SiteId, SiteWatch>,
+    /// Per system: when it last lost a call for want of a recorder, and outside every band (Unix s).
+    missed: HashMap<SystemId, [Option<f64>; 2]>,
+    /// The radio the gain tuner found no better gain for ([`crate::tune::TuneReport::vouches`]).
+    tuned: Option<SourceId>,
+    /// Its sources', sites' and systems' problems, as last judged.
+    problems: List,
+    /// Per source: released while recording ([`Stats::released`]).
+    released: Vec<bool>,
     /// Per source: voice channels opened on it so far, and when the count last rose (unix s).
     voice: Vec<(u64, Option<f64>)>,
     /// Calls this minute, per system (CallVolume for watchers).
@@ -293,20 +334,30 @@ pub struct Stats {
 
 impl Stats {
     pub fn new(cfg: &Config, shared: Arc<Shared>, local_offset: crate::session::LocalOffset) -> Stats {
-        let names: Vec<String> = cfg.sources.iter().map(|s| key_part(&s.label())).collect();
+        let ids: Vec<SourceId> = cfg.sources.iter().map(|s| s.id).collect();
+        let keys: Vec<Option<String>> = vec![None; ids.len()];
+        let titles = cfg.sources.iter().enumerate().map(|(i, s)| s.title(i)).collect();
         Stats {
             agg: Aggregator::default(),
-            meters: names.iter().map(|_| Default::default()).collect(),
-            trouble: vec![[false; 3]; names.len()],
-            voice: vec![(0, None); names.len()],
-            names,
+            meters: keys.iter().map(|_| Default::default()).collect(),
+            trouble: vec![[false; 3]; keys.len()],
+            recent: keys.iter().map(|_| [Ring::new(problems::RECENT_S), Ring::new(problems::RECENT_S)]).collect(),
+            sites: HashMap::new(),
+            missed: HashMap::new(),
+            tuned: None,
+            problems: List::default(),
+            released: vec![false; keys.len()],
+            voice: vec![(0, None); keys.len()],
+            devices: vec![None; ids.len()],
+            ids,
+            keys,
+            titles,
             tally: Tally::default(),
             day: Day::default(),
             shared,
             topics: Topics::default(),
             now: 0.0,
             last_tick_ms: None,
-            busy_mark: 0.0,
             locked: HashMap::new(),
             minute_calls: BTreeMap::new(),
             air: HashMap::new(),
@@ -316,6 +367,24 @@ impl Stats {
 
     pub fn shared(&self) -> &Arc<Shared> {
         &self.shared
+    }
+
+    /// Each source's series key and radio, as now known ([`crate::config::Source::device`],
+    /// [`trunk_core::metrics::source_keys`]): a source whose key isn't known yet reports none. A source
+    /// whose key changes (resumed onto another radio, or another opened with the same serial) starts
+    /// its new key's series afresh: its meter's totals from 0, so the new key isn't given the old one's.
+    pub fn key_sources(&mut self, keys: Vec<Option<String>>, devices: Vec<Option<Device>>) {
+        for (i, k) in keys.iter().enumerate() {
+            if self.keys.get(i).is_some_and(|old| old.is_some() && old != k) {
+                *self.meters[i].lock().unwrap() = SampleMeter::default();
+            }
+        }
+        (self.keys, self.devices) = (keys, devices);
+    }
+
+    /// Source `i`'s series key (none: its radio isn't known yet) and its radio, as [`Stats::key_sources`] has them.
+    pub fn source_key(&self, i: usize) -> (Option<&str>, Option<&Device>) {
+        (self.keys.get(i).and_then(|k| k.as_deref()), self.devices.get(i).and_then(Option::as_ref))
     }
 
     /// Source `i`'s sample meter (the session feeds it).
@@ -352,6 +421,27 @@ impl Stats {
         }
     }
 
+    /// A call of system `name` (its short name) is saved: its audio (`bytes`, as a WAV) is on disk.
+    /// (Calls not kept are counted by the engine, by site and why: [`trunk_core::trunk::tally`].)
+    pub fn call_saved(&mut self, name: &str, bytes: u64) {
+        self.tally.add(format!("{}/audioBytes", system_key(name)), bytes);
+        self.tally.add("all/audioBytes".into(), bytes);
+        self.roll_day();
+        self.day.audio_bytes += bytes;
+    }
+
+    /// What a radio did ([`UnitEvent`]: the one event the `unit` topic, the radio registry and
+    /// the monitor's feed all have): the registry learns of it, and an affiliation it hadn't is a
+    /// [`MonitorEvent::UnitAffiliated`] for watchers.
+    pub fn unit(&mut self, e: &UnitEvent, out: &mut Vec<Output>) {
+        let aff = self.shared.radio.lock().unwrap().unit(SystemId(e.system_id), e, self.now as i64);
+        if let Some((unit, talkgroup)) = aff {
+            if self.shared.monitor.lock().unwrap().wants_frequent() {
+                self.emit(MonitorEvent::UnitAffiliated { system: e.short_name.clone(), unit, talkgroup }, out);
+            }
+        }
+    }
+
     /// One of the session's events. `id`, `name`: its system's id and short name.
     pub fn observe(&mut self, ev: &Event, id: SystemId, name: &str, engine: &Engine, out: &mut Vec<Output>) {
         let t = self.now as i64;
@@ -373,6 +463,15 @@ impl Stats {
                 }
             }
             Event::CallEnd(c) => {
+                // Not recorded for want of a recorder or a source: the system is missing calls ([`problems::system`]).
+                let missed = c.reason.filter(|_| !c.recording).and_then(|r| match r {
+                    NotRecorded::NoRecorder => Some(0),
+                    NotRecorded::NoSource => Some(1),
+                    _ => None,
+                });
+                if let Some(k) = missed {
+                    self.missed.entry(id).or_default()[k] = Some(self.now);
+                }
                 let secs = (c.last_update_s - c.start_s).max(0.0);
                 self.tally.add(format!("{sys}/calls"), 1);
                 self.tally.add("all/calls".into(), 1);
@@ -393,20 +492,6 @@ impl Stats {
                     }
                 }
             }
-            Event::Message { msg, .. } => {
-                if !matches!(
-                    msg.kind,
-                    MessageType::Affiliation | MessageType::Location | MessageType::Registration | MessageType::Deregistration | MessageType::UuVGrant | MessageType::UuAnsReq | MessageType::PhoneGrant | MessageType::Grant | MessageType::Update
-                ) {
-                    return;
-                }
-                let aff = self.shared.radio.lock().unwrap().message(id, msg, t);
-                if let Some((unit, talkgroup)) = aff {
-                    if self.shared.monitor.lock().unwrap().wants_frequent() {
-                        self.emit(MonitorEvent::UnitAffiliated { system: name.to_string(), unit, talkgroup }, out);
-                    }
-                }
-            }
             Event::TonePattern(h) => {
                 let p = trunk_core::trunk::record::tone_pattern(&h.pattern, h.src, h.signals.clone());
                 self.shared.radio.lock().unwrap().tone_pattern(id, h.talkgroup, &p, t);
@@ -416,31 +501,27 @@ impl Stats {
                 }
             }
             Event::Concluded(k) => {
-                let record = &k.record;
-                let bytes = 44 + k.audio.len() as u64 * 2;
-                self.tally.add(format!("{sys}/audioBytes"), bytes);
-                self.tally.add("all/audioBytes".into(), bytes);
-                self.roll_day();
-                self.day.audio_bytes += bytes;
-                self.shared.radio.lock().unwrap().concluded(id, record, t);
+                self.shared.radio.lock().unwrap().concluded(id, &k.record, t);
             }
-            Event::NotSaved(_) => self.tally.add(format!("{sys}/notSaved"), 1),
             Event::Duplicate { .. } => self.tally.add(format!("{sys}/dup"), 1),
             _ => {}
         }
     }
 
     /// Once a second of wall clock (`now_ms`, the session's clock): the
-    /// `stats` message, a [`Rollup`] each new minute, the detail messages
-    /// someone is watching, and the edge-triggered events. `busy_ms`: the
-    /// session's decoding time so far (the load). `site_names`: a call's
-    /// system's short name and (by its site's number) site name.
+    /// `stats` message with the problems, a [`Rollup`] each new minute, the
+    /// detail messages someone is watching, and the edge-triggered events.
+    /// `load`: the busiest decoding thread's share of the time, 0–1 (the
+    /// session's, as its status says it). `site_names`:
+    /// a call's system's short name and (by its site's number) site name.
     /// `decode_sites`: a system's sites' and patches' detail (by short name).
-    pub fn tick(&mut self, now_ms: f64, busy_ms: f64, engine: &Engine, site_names: &dyn Fn(u16, Option<u16>) -> (String, String), decode_sites: DecodeSites, out: &mut Vec<Output>) {
+    /// `sources`: what the session knows of each source ([`SourceFacts`], the
+    /// meters' figures filled in here), asked only when it ticks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(&mut self, now_ms: f64, load: f64, engine: &Engine, site_names: &dyn Fn(u16, Option<u16>) -> (String, String), decode_sites: DecodeSites, sources: &dyn Fn() -> Vec<SourceFacts>, out: &mut Vec<Output>) {
         if self.last_tick_ms.is_some_and(|t| now_ms - t < TICK_MS) {
             return;
         }
-        let dt = self.last_tick_ms.map_or(0.0, |t| now_ms - t);
         self.last_tick_ms = Some(now_ms);
         if let Some(r) = self.agg.begin(self.now) {
             if self.shared.monitor.lock().unwrap().wants_frequent() {
@@ -449,9 +530,15 @@ impl Stats {
                 }
             }
             self.minute_calls.clear();
+            // Each control channel's minute, toward its usual rate.
+            for w in self.sites.values_mut() {
+                if let Some(v) = r.values.get(&format!("{}/cc/good", w.key)) {
+                    w.usual.minute(v[0] as f64);
+                }
+            }
             out.push(Output::Rollup(r));
         }
-        engine.report(&self.names, &mut self.agg);
+        engine.report(&self.keys, &mut self.agg);
         let status = engine.status();
         for (i, m) in self.meters.iter().enumerate() {
             // A source that carried a call lately has gain enough for its calls, however small its samples (meter::VOICE_VOUCHES_S).
@@ -461,20 +548,20 @@ impl Stats {
                 (*n, *at) = (opened, Some(self.now));
             }
             let voiced = at.is_some_and(|t| self.now - t < meter::VOICE_VOUCHES_S);
-            m.lock().unwrap().report(&mut Scoped::new(&mut self.agg, format!("src/{}", self.names[i])), voiced);
+            if let Some(k) = &self.keys[i] {
+                m.lock().unwrap().report(&mut Scoped::new(&mut self.agg, k.clone()), voiced);
+            }
         }
         self.count_air(engine, site_names);
         self.tally.report(&mut self.agg);
-        if dt > 0.0 {
-            self.agg.gauge("eng/load", ((busy_ms - self.busy_mark) / dt).clamp(0.0, 64.0));
-        }
-        self.busy_mark = busy_ms;
+        self.agg.gauge("eng/load", load);
         self.roll_day();
         self.agg.gauge("day/calls", self.day.calls as f64);
         self.agg.gauge("day/airS", self.day.air_s);
         self.agg.gauge("day/audioBytes", self.day.audio_bytes as f64);
-        self.edges(engine, out);
-        out.push(Output::Message(ToClient::Stats { t: (self.now * 10.0).round() / 10.0, values: self.agg.values_json() }));
+        self.coverage(&status);
+        self.judge(engine, &status, sources(), out);
+        out.push(Output::Message(ToClient::Stats { t: (self.now * 10.0).round() / 10.0, values: self.agg.values_json(), problems: self.problems.problems().to_vec() }));
         self.details(engine, site_names, decode_sites, out);
     }
 
@@ -497,47 +584,140 @@ impl Stats {
         }
     }
 
-    /// Events on a change of state: a control channel lost or regained, a
-    /// source starting to drop samples, clip or go quiet (gain too low).
-    fn edges(&mut self, engine: &Engine, out: &mut Vec<Output>) {
+    /// Source `source`'s radio released while recording (or, `on` false, resumed): a site whose
+    /// control channel is on it raises no controlLost while it is, and starts afresh after, as at
+    /// Start (regained once it locks).
+    pub fn released(&mut self, source: usize, on: bool) {
+        if let Some(r) = self.released.get_mut(source) {
+            *r = on;
+        }
+    }
+
+    /// Each control channel that counts the air its blocks account for (P25): the share of it
+    /// decoded this second, % (`cc/coverage`: the dashboard's figure and the gain tuner's score).
+    fn coverage(&mut self, status: &trunk_core::trunk::Status) {
+        for y in &status.sites {
+            if let (Some(rate), Some(air)) = (y.symbol_rate, self.agg.get(&format!("{}/cc/airSym", y.key))) {
+                self.agg.gauge(&format!("{}/cc/coverage", y.key), (f64::from(air) / f64::from(rate) * 100.0).min(100.0));
+            }
+        }
+    }
+
+    /// Its sources', sites' and systems' problems, as last judged.
+    pub fn problems(&self) -> &[problems::Problem] {
+        self.problems.problems()
+    }
+
+    /// The radio the gain tuner found no better gain for (none: no tuning vouches for one): its
+    /// samples being small isn't its gain being low.
+    pub fn set_tuned(&mut self, source: Option<SourceId>) {
+        self.tuned = source;
+    }
+
+    /// This second's problems ([`crate::problems`]): each source's (`sources`, the meters'
+    /// figures filled in), each site's and each system's; and the events on a change of state: a
+    /// control channel lost or regained, a source starting to drop samples, clip or go quiet.
+    fn judge(&mut self, engine: &Engine, status: &trunk_core::trunk::Status, mut sources: Vec<SourceFacts>, out: &mut Vec<Output>) {
+        let mut list = Vec::new();
+        for (i, f) in sources.iter_mut().enumerate().take(self.keys.len()) {
+            let get = |n: &str| self.keys[i].as_ref().and_then(|k| self.agg.get(&format!("{k}/{n}")));
+            let (dropped, clip_pct, peak) = (get("dropped"), get("clipPct"), get("peak"));
+            let [drops, clips] = &mut self.recent[i];
+            drops.push(dropped.unwrap_or(0.0) as f64);
+            clips.push(clip_pct.unwrap_or(0.0) as f64);
+            (f.drops, f.clip_pct) = (avg(drops).unwrap_or(0.0), avg(clips).unwrap_or(0.0));
+            f.peak_db = peak.map(f64::from);
+            f.quiet_db = self.meters[i].lock().unwrap().quiet();
+            f.tuned = self.tuned == Some(self.ids[i]);
+            list.extend(problems::source(f));
+        }
         let systems = engine.systems();
-        let sites: Vec<_> = trunk_core::trunk::sites(&systems).collect();
-        for y in engine.status().sites {
-            let Some(&(system, cfg)) = sites.get(y.site as usize) else { continue };
-            let key = systems[system as usize].site_key(cfg);
-            let Some(l) = self.agg.get(&format!("{}/cc/locked", key.stats_key())) else { continue };
-            let now = l > 0.5;
-            let (system, site, freq_hz) = (key.system.to_string(), key.own_name().map(str::to_string), y.control_channel_hz);
-            match (self.locked.insert(key.to_string(), now), now) {
-                (Some(true), false) => self.emit(MonitorEvent::ControlLost { system, site, freq_hz }, out),
-                (Some(false), true) => self.emit(MonitorEvent::ControlRegained { system, site, freq_hz }, out),
+        // The sites with nothing they should be doing, as asked while recording: their radio
+        // released, or their system switched off. Their state is forgotten, so locking again
+        // after Resume, or once the system is on again, isn't news either.
+        let mut off = std::collections::HashSet::new();
+        for (system, cfg) in trunk_core::trunk::sites(&systems) {
+            let key = systems[system as usize].site_key(cfg).stats_key();
+            let y = status.sites.iter().find(|y| y.site_id == cfg.id);
+            if !engine.system_enabled(system as u16) || y.and_then(|y| y.source).is_some_and(|i| self.released.get(i) == Some(&true)) {
+                off.insert(cfg.id);
+                self.locked.remove(&cfg.id);
+            }
+            let w = self.sites.entry(cfg.id).or_insert_with(SiteWatch::new);
+            w.key = key.clone();
+            let get = |n: &str| self.agg.get(&format!("{key}/cc/{n}")).map(f64::from);
+            let (good, bad) = (get("good"), get("bad"));
+            if let (Some(_), Some(v)) = (y, good) {
+                w.rate.push(v);
+                w.good.push(v);
+                w.bad.push(bad.unwrap_or(0.0));
+            }
+            let f = SiteFacts {
+                id: cfg.id,
+                running: y.is_some(),
+                off: off.contains(&cfg.id),
+                mismatch: y.and_then(|y| y.mismatch.clone()),
+                locked: get("locked").map(|l| l > 0.5),
+                rate: avg(&w.rate),
+                good: avg(&w.good).unwrap_or(0.0),
+                bad: avg(&w.bad).unwrap_or(0.0),
+                usual: w.usual.rate(),
+            };
+            list.extend(problems::site(&f));
+        }
+        for s in systems.iter() {
+            let [no_recorder, no_source] = self.missed.get(&s.id).copied().unwrap_or_default();
+            list.extend(problems::system(s.id, no_recorder, no_source, self.now));
+        }
+        self.problems.set(list, self.now);
+        let ps = self.problems.problems();
+        let on = |about: &About, what: fn(&What) -> Option<f64>| ps.iter().filter(|p| p.about == *about).find_map(|p| what(&p.what));
+        // A control channel lost or regained: one that said whether it's decoding.
+        let mut events = Vec::new();
+        for y in &status.sites {
+            // (Off as asked: losing it is no news, and its state was forgotten above.)
+            if off.contains(&y.site_id) {
+                continue;
+            }
+            if self.agg.get(&format!("{}/cc/locked", y.key)).is_none() {
+                continue;
+            }
+            let now = on(&About::Site(y.site_id), |w| matches!(w, What::ControlLost).then_some(0.0)).is_none();
+            let (system, site, freq_hz) = (y.short_name.clone(), Some(y.site_name.clone()).filter(|n| !n.is_empty() && *n != y.short_name), y.control_channel_hz);
+            match (self.locked.insert(y.site_id, now), now) {
+                (Some(true), false) => events.push(MonitorEvent::ControlLost { system, site, freq_hz }),
+                (Some(false), true) => events.push(MonitorEvent::ControlRegained { system, site, freq_hz }),
                 _ => {}
             }
         }
-        for i in 0..self.names.len() {
-            let n = &self.names[i];
-            let drops = self.agg.get(&format!("src/{n}/dropped")).unwrap_or(0.0) as f64;
-            let clip = self.agg.get(&format!("src/{n}/clipPct")).unwrap_or(0.0) as f64;
-            let quiet = self.meters[i].lock().unwrap().quiet();
+        // A source starting to drop samples, clip or go quiet (its gain maybe low), and clean again.
+        for i in 0..self.keys.len() {
+            let src = About::Source(self.ids[i]);
+            let drops = on(&src, |w| if let What::Dropping { per_s } = w { Some(*per_s) } else { None });
+            let clip = on(&src, |w| if let What::Clipping { pct } = w { Some(*pct) } else { None });
+            let quiet = on(&src, |w| if let What::GainLow { peak_db } = w { Some(*peak_db) } else { None });
             let [was_d, was_c, was_q] = self.trouble[i];
-            let (d, c, q) = (drops > 0.0, clip > CLIP_PCT, quiet.is_some());
+            let (d, c, q) = (drops.is_some(), clip.is_some(), quiet.is_some());
             self.trouble[i] = [d, c, q];
-            let source = n.clone();
-            if d && !was_d {
-                self.emit(MonitorEvent::SourceDrops { source, per_s: drops }, out);
-            } else if c && !was_c {
-                self.emit(MonitorEvent::SourceClipping { source, pct: (clip * 10.0).round() / 10.0 }, out);
-            } else if let Some(db) = quiet.filter(|_| !was_q) {
-                self.emit(MonitorEvent::SourceQuiet { source, peak_db: db.round() }, out);
+            let (source, title, device) = (self.ids[i], self.titles[i].clone(), self.devices[i].clone());
+            if let Some(per_s) = drops.filter(|_| !was_d) {
+                events.push(MonitorEvent::SourceDrops { source, title, device, per_s });
+            } else if let Some(pct) = clip.filter(|_| !was_c) {
+                events.push(MonitorEvent::SourceClipping { source, title, device, pct });
+            } else if let Some(peak_db) = quiet.filter(|_| !was_q) {
+                events.push(MonitorEvent::SourceQuiet { source, title, device, peak_db });
             } else if (was_d || was_c || was_q) && !d && !c && !q {
-                self.emit(MonitorEvent::SourceRecovered { source }, out);
+                events.push(MonitorEvent::SourceRecovered { source, title, device });
             }
+        }
+        for e in events {
+            self.emit(e, out);
         }
     }
 
     /// `rfDetail` / `decodeDetail` for the topics someone watches.
     fn details(&self, engine: &Engine, site_names: &dyn Fn(u16, Option<u16>) -> (String, String), decode_sites: DecodeSites, out: &mut Vec<Output>) {
-        let rf: Vec<usize> = (0..self.names.len()).filter(|i| self.topics.has(&format!("rf:{i}"))).collect();
+        let rf: Vec<usize> = (0..self.keys.len()).filter(|i| self.topics.has(&format!("rf:{i}"))).collect();
         let decode: Vec<&str> = self.topics.iter().filter_map(|t| t.strip_prefix("decode:")).collect();
         if rf.is_empty() && decode.is_empty() {
             return;
@@ -556,6 +736,9 @@ impl Stats {
             if let trunk_core::trunk::ChannelKind::Conventional(m) = c.kind {
                 v["mode"] = json!(m.as_str());
                 v["names"] = json!(c.names);
+                if let Some((db, auto)) = c.squelch {
+                    (v["squelchDb"], v["squelchAuto"]) = (json!(r1(db)), json!(auto));
+                }
             }
             v
         };
@@ -599,6 +782,98 @@ mod tests {
         assert_eq!((book.unit(x, 1234), book.unit(x, 5678)), (Some("Engine 12".into()), Some("Heard 5678".into())), "the user's first");
         book.set_systems(&[SystemConfig { unit_tags: tags(UnitTagsMode::UserOnly), id: x, ..SystemConfig::conventional("x") }]);
         assert_eq!((book.unit(x, 1234), book.unit(x, 5678)), (Some("Engine 12".into()), None), "the user's only");
+    }
+
+    /// A site on a released radio raises no controlLost, nor while it waits to lock again after
+    /// Resume; it's regained as at Start, and a lock lost after that is news again.
+    #[test]
+    fn a_released_radios_site_raises_no_control_events() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 851000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [{ "shortName": "a", "sites": [{ "controlChannelsHz": [851012500] }] }]
+        }))
+        .unwrap();
+        let engine = Engine::new(cfg.engine_config(0.0, &Default::default())).unwrap();
+        assert_eq!(engine.status().sites[0].source, Some(0));
+        let key = {
+            let systems = engine.systems();
+            let (system, site) = trunk_core::trunk::sites(&systems).next().unwrap();
+            format!("{}/cc/locked", systems[system as usize].site_key(site).stats_key())
+        };
+        let mut st = Stats::new(&cfg, Shared::new(), |_| 0);
+        let mut t = 0.0;
+        let mut tick = |st: &mut Stats, locked: bool| {
+            t += 1.0;
+            st.agg.begin(t);
+            st.agg.gauge(&key, if locked { 1.0 } else { 0.0 });
+            let mut out = Vec::new();
+            st.judge(&engine, &engine.status(), Vec::new(), &mut out);
+            st.shared.recent_events().iter().map(|e| e["kind"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>()
+        };
+        assert!(tick(&mut st, true).is_empty());
+        st.released(0, true);
+        assert!(tick(&mut st, false).is_empty(), "released: losing it is no news");
+        st.released(0, false);
+        assert!(tick(&mut st, false).is_empty(), "resumed, still locking");
+        assert_eq!(tick(&mut st, true), ["controlRegained"], "locked again, as at Start");
+        assert_eq!(tick(&mut st, false), ["controlRegained", "controlLost"], "lost after that: news");
+    }
+
+    /// A system switched off while recording: its sites raise no controlLost and are no problem
+    /// (their control channels closed, as asked), nor while they lock again once it's on; a lock
+    /// lost after that is news again.
+    #[test]
+    fn a_switched_off_systems_sites_raise_no_control_events_or_problems() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 851000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [{ "shortName": "a", "sites": [{ "controlChannelsHz": [851012500] }] }]
+        }))
+        .unwrap();
+        let engine = Engine::new(cfg.engine_config(0.0, &Default::default())).unwrap();
+        let key = {
+            let systems = engine.systems();
+            let (system, site) = trunk_core::trunk::sites(&systems).next().unwrap();
+            format!("{}/cc/locked", systems[system as usize].site_key(site).stats_key())
+        };
+        let mut st = Stats::new(&cfg, Shared::new(), |_| 0);
+        let mut t = 0.0;
+        let mut tick = |st: &mut Stats, locked: bool| {
+            t += 1.0;
+            st.agg.begin(t);
+            st.agg.gauge(&key, if locked { 1.0 } else { 0.0 });
+            let mut out = Vec::new();
+            st.judge(&engine, &engine.status(), Vec::new(), &mut out);
+            st.shared.recent_events().iter().map(|e| e["kind"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>()
+        };
+        assert!(tick(&mut st, true).is_empty());
+        engine.set_system_enabled(0, false).unwrap();
+        assert!(tick(&mut st, false).is_empty(), "off: losing it is no news");
+        assert!(st.problems().is_empty(), "off: no red light either: {:?}", st.problems());
+        engine.set_system_enabled(0, true).unwrap();
+        assert!(tick(&mut st, false).is_empty(), "on again, still locking");
+        assert_eq!(tick(&mut st, true), ["controlRegained"], "locked again, as at Start");
+        assert_eq!(tick(&mut st, false), ["controlRegained", "controlLost"], "lost after that: news");
+    }
+
+    /// A P25 control channel's coverage is the air it decoded over its symbol rate, as the engine says it.
+    #[test]
+    fn coverage_is_the_air_decoded_over_the_symbol_rate() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 851000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [{ "shortName": "a", "sites": [{ "controlChannelsHz": [851012500] }] }]
+        }))
+        .unwrap();
+        let engine = Engine::new(cfg.engine_config(0.0, &Default::default())).unwrap();
+        let status = engine.status();
+        assert_eq!(status.sites[0].symbol_rate, Some(4800));
+        let key = format!("{}/cc/airSym", status.sites[0].key);
+        let mut st = Stats::new(&cfg, Shared::new(), |_| 0);
+        for (t, total) in [(1.0, 0), (2.0, 3600)] {
+            st.agg.begin(t);
+            st.agg.counter(&key, total);
+        }
+        st.coverage(&status);
+        assert_eq!(st.agg.get(&format!("{}/cc/coverage", status.sites[0].key)), Some(75.0));
     }
 
     #[test]

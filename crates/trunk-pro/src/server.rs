@@ -128,7 +128,7 @@ fn builtin_app(ctx: Arc<Ctx>, loopback: bool) -> Router {
     api(Router::new())
         .route("/store/screenshots/{sha256}", get(store_screenshot))
         .route("/interfaces/{id}/screenshots/{n}", get(interface_screenshot))
-        .fallback(|uri: Uri| async move { builtin(uri.path().trim_start_matches('/')) })
+        .fallback(|uri: Uri, asked: HeaderMap| async move { builtin::<Ui>(uri.path().trim_start_matches('/'), &asked).await })
         .layer(middleware::from_fn_with_state((ctx.clone(), loopback, Door::Builtin), guard))
         .with_state(ctx)
 }
@@ -279,13 +279,14 @@ async fn admitted(ctx: &Arc<Ctx>, loopback: bool, door: Door, mut req: Request, 
         let header = |name| req.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         (header(header::HOST), header(header::ORIGIN))
     };
-    let (allowed, auth, hostname) = {
+    let (allowed, auth, mut names) = {
         let cfg = ctx.config.lock().unwrap();
-        (cfg.server.allowed_origins.clone(), cfg.server.auth.clone(), cfg.server.host())
+        (cfg.server.allowed_origins.clone(), cfg.server.auth.clone(), cfg.server.host().into_iter().collect::<Vec<_>>())
     };
-    // (Bound to localhost, `server.hostname` is a name it answers to as well: a proxy in front, `tailscale serve`.)
-    let named = hostname.is_some_and(|n| host.as_deref().is_some_and(|h| host_name(h) == n));
-    match admit(loopback && !named, host.as_deref(), origin.as_deref(), &allowed) {
+    // Names it answers to as well: `server.hostname` (a proxy in front), and the ones its routes
+    // were found to reach it by (the tailnet's, `tailscale serve`'s, a tunnel's).
+    names.extend(ctx.reach_names.lock().unwrap().iter().cloned());
+    match admit_as(loopback, &names, host.as_deref(), origin.as_deref(), &allowed) {
         Ok(cors) => {
             // Cookies don't keep to a port: without this, a listen interface's page on :8081 (or
             // any page `allowedOrigins: "*"` lets in) could use a signed-in browser's cookie on
@@ -419,7 +420,7 @@ fn passkey_request(ctx: &Ctx, caller: &Caller, headers: &HeaderMap) -> Result<pa
         return Err((StatusCode::FORBIDDEN, format!("Passkeys are on the recorder's own page{at}\n")).into_response());
     }
     let h = |n| headers.get(n).and_then(|v| v.to_str().ok());
-    if admit(false, h(header::HOST), h(header::ORIGIN), &[]).is_err() {
+    if !own_page(h(header::HOST), h(header::ORIGIN)) {
         return Err((StatusCode::FORBIDDEN, "Passkeys: from this recorder's own pages only.\n").into_response());
     }
     passkey_rp(ctx, headers).ok_or_else(|| (StatusCode::BAD_REQUEST, "Passkeys work on localhost, or on the host name in server.hostname over HTTPS.\n").into_response())
@@ -605,7 +606,7 @@ async fn app_ask(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Calle
 /// passkeys are).
 async fn app_approve(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, headers: HeaderMap, body: String) -> Response {
     let h = |n| headers.get(n).and_then(|v| v.to_str().ok());
-    if admit(false, h(header::HOST), h(header::ORIGIN), &[]).is_err() {
+    if !own_page(h(header::HOST), h(header::ORIGIN)) {
         return (StatusCode::FORBIDDEN, "Apps are signed in on the recorder's own page.\n").into_response();
     }
     let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
@@ -873,15 +874,30 @@ async fn signed_in(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     axum::Json(answer).into_response()
 }
 
-/// [`guard`]'s verdict: Ok(whether the answer needs CORS headers) or Err(why not).
+/// [`admit_as`], answering to no names of its own.
+#[cfg(test)]
 fn admit(loopback: bool, host: Option<&str>, origin: Option<&str>, allowed: &[String]) -> Result<bool, String> {
+    admit_as(loopback, &[], host, origin, allowed)
+}
+
+/// [`guard`]'s verdict: Ok(whether the answer needs CORS headers) or Err(why not).
+///
+/// The `Host` a request names is checked as DNS rebinding needs: another site points its own name
+/// at this machine, its page then "same origin". Bound to localhost, only localhost names are
+/// answered; bound to every address, this machine's addresses and names no other site can have
+/// ([`is_local_name`]). Either way, `names` (`server.hostname`, the names its routes were found
+/// to reach it by) and the host of an `allowedOrigins` entry too.
+fn admit_as(loopback: bool, names: &[String], host: Option<&str>, origin: Option<&str>, allowed: &[String]) -> Result<bool, String> {
     let norm = |o: &str| o.trim().trim_end_matches('/').to_ascii_lowercase();
     let allowed: Vec<String> = allowed.iter().map(|o| norm(o)).collect();
     if let Some(host) = host {
         let name = host_name(host);
-        let named = allowed.iter().any(|o| o.split_once("://").is_some_and(|(_, a)| host_name(a) == name));
+        let named = names.iter().any(|n| n.eq_ignore_ascii_case(&name)) || allowed.iter().any(|o| o.split_once("://").is_some_and(|(_, a)| host_name(a) == name));
         if loopback && !is_loopback_name(&name) && !named {
             return Err(format!("a request for {host}: this server only answers to localhost (add the page's origin to server.allowedOrigins in the config to allow it)."));
+        }
+        if !loopback && !is_local_name(&name) && !named {
+            return Err(format!("a request for {host}: not a name of this machine's network (set server.hostname to it, or add the page's origin to server.allowedOrigins, to answer to it)."));
         }
     }
     let Some(origin) = origin else { return Ok(false) };
@@ -910,26 +926,129 @@ pub(crate) fn is_loopback_name(name: &str) -> bool {
     name == "localhost" || name.ends_with(".localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+/// A name no other site can point at this machine: an address, a localhost name, a name with no
+/// dot (the local network's), one in a domain kept for local networks (.local: mDNS; .home.arpa;
+/// .internal; and the common .lan and .localdomain, never delegated), or a tailnet's (.ts.net:
+/// Tailscale answers for it, with its own addresses only).
+pub(crate) fn is_local_name(name: &str) -> bool {
+    const LOCAL: &[&str] = &[".local", ".home.arpa", ".internal", ".lan", ".localdomain", ".ts.net"];
+    name.parse::<std::net::IpAddr>().is_ok() || is_loopback_name(name) || !name.contains('.') || LOCAL.iter().any(|d| name.ends_with(d))
+}
+
+/// A request from a page of this origin, or from no page (a program): [`admit`]'s origin check
+/// alone, with nothing allowed. The request has been admitted (its `Host` checked) by the guard.
+fn own_page(host: Option<&str>, origin: Option<&str>) -> bool {
+    let Some(origin) = origin else { return true };
+    let o = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    host.is_some_and(|h| o.split_once("://").is_some_and(|(_, a)| a.eq_ignore_ascii_case(h)))
+}
+
 /// The built-in interface's file `path` (its index.html for anything else:
-/// it routes with the URL's #). Only on its own port. Its page is never in
-/// another page's frame, as the sign-in page isn't ([`sign_in_page`]).
-fn builtin(path: &str) -> Response {
+/// it routes with the URL's #), sent as [`embedded`] sends it. Only on its
+/// own port. Its page is never in another page's frame, as the sign-in page
+/// isn't ([`sign_in_page`]).
+async fn builtin<E: RustEmbed>(path: &str, asked: &HeaderMap) -> Response {
     let path = if path.is_empty() { "index.html" } else { path };
-    match Ui::get(path).or_else(|| Ui::get("index.html")) {
-        Some(f) => {
-            let mime = mime_guess::from_path(if Ui::get(path).is_some() { path } else { "index.html" }).first_or_octet_stream();
-            let mut res = ([(header::CONTENT_TYPE, mime.as_ref().to_string())], f.data).into_response();
-            if mime.essence_str() == "text/html" {
-                res.headers_mut().insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-            }
-            res
-        }
-        None => (
+    let Some((name, f)) = E::get(path).map(|f| (path, f)).or_else(|| E::get("index.html").map(|f| ("index.html", f))) else {
+        return (
             [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::X_FRAME_OPTIONS, "DENY".to_string())],
             "<h1>Trunk Recorder Pro</h1><p>The web interface wasn't built into this binary. Run <code>npm run build</code> in <code>web/</code>, then rebuild.</p>",
         )
-            .into_response(),
+            .into_response();
+    };
+    let mime = mime_guess::from_path(name).first_or_octet_stream();
+    let mut res = embedded(name, &mime, f.data, f.metadata.sha256_hash(), asked).await;
+    if mime.essence_str() == "text/html" {
+        res.headers_mut().insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     }
+    res
+}
+
+/// A file built into the binary, `name` with contents `data` (`sha256` theirs), as a browser
+/// can keep it and as small as it takes it:
+/// - Kept: a file under `assets/` for a year, never asked for again (`immutable`): vite names
+///   them by their contents, so a new build's are new names. Anything else (index.html, which
+///   names them) is asked for again each time (`no-cache`), and answered 304 Not Modified while
+///   the browser's copy's ETag still matches.
+/// - Gzipped, when the request's `Accept-Encoding` takes gzip and the file is text, a script or
+///   WebAssembly of 1 KiB or more ([`compressible`]): compressed once, when first asked for, and
+///   kept for later requests. The wasm the interface runs shrinks to about a third.
+async fn embedded(name: &str, mime: &mime_guess::Mime, data: std::borrow::Cow<'static, [u8]>, sha256: [u8; 32], asked: &HeaderMap) -> Response {
+    let negotiable = compressible(mime, data.len());
+    let gzip = negotiable && takes_gzip(asked);
+    let etag = format!("\"{}{}\"", crate::toolkit::hex(&sha256[..16]), if gzip { "-gzip" } else { "" });
+    let cache = if name.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    headers.insert(header::ETAG, HeaderValue::from_str(&etag).expect("hex"));
+    if negotiable {
+        headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    if none_match(asked, &etag) {
+        return (StatusCode::NOT_MODIFIED, headers).into_response();
+    }
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).expect("a MIME type"));
+    if !gzip {
+        return (headers, data).into_response();
+    }
+    match gzipped(sha256, data).await {
+        Some(body) => {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            (headers, body).into_response()
+        }
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Worth gzipping ([`embedded`]): text, JavaScript, JSON, SVG and WebAssembly, of 1 KiB or more.
+fn compressible(mime: &mime_guess::Mime, len: usize) -> bool {
+    len >= 1024 && (mime.type_() == mime_guess::mime::TEXT || matches!(mime.essence_str(), "application/javascript" | "application/json" | "application/wasm" | "image/svg+xml"))
+}
+
+/// Whether a request's `Accept-Encoding` takes gzip: named (or as x-gzip) with a q above 0, or
+/// not named and `*` is, with a q above 0. No header: no.
+fn takes_gzip(asked: &HeaderMap) -> bool {
+    let (mut named, mut any) = (None, None);
+    for coding in asked.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')) {
+        let mut parts = coding.split(';').map(str::trim);
+        let name = parts.next().unwrap_or("").to_ascii_lowercase();
+        let q = parts.find_map(|p| p.strip_prefix("q=").or_else(|| p.strip_prefix("Q="))).map_or(1.0, |q| q.parse::<f32>().unwrap_or(0.0));
+        match name.as_str() {
+            "gzip" | "x-gzip" => named = Some(named.map_or(q, |n: f32| n.max(q))),
+            "*" => any = Some(q),
+            _ => {}
+        }
+    }
+    named.or(any).is_some_and(|q| q > 0.0)
+}
+
+/// Whether a request's `If-None-Match` matches `etag` (or is `*`), as weakly as RFC 9110 has it.
+fn none_match(asked: &HeaderMap, etag: &str) -> bool {
+    asked.get_all(header::IF_NONE_MATCH).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(|t| t.trim()).any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == etag)
+}
+
+/// `data` gzipped, made once for its `sha256` (on a blocking thread: the wasm takes a moment)
+/// and kept, so the files a browser fetches are compressed once each.
+async fn gzipped(sha256: [u8; 32], data: std::borrow::Cow<'static, [u8]>) -> Option<axum::body::Bytes> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Kept = Mutex<HashMap<[u8; 32], Arc<OnceLock<axum::body::Bytes>>>>;
+    static KEPT: OnceLock<Kept> = OnceLock::new();
+    let one = KEPT.get_or_init(Default::default).lock().unwrap().entry(sha256).or_default().clone();
+    if let Some(body) = one.get() {
+        return Some(body.clone());
+    }
+    tokio::task::spawn_blocking(move || {
+        one.get_or_init(|| {
+            use std::io::Write;
+            let mut gz = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 2), flate2::Compression::default());
+            gz.write_all(&data).expect("writing to memory");
+            gz.finish().expect("writing to memory").into()
+        })
+        .clone()
+    })
+    .await
+    .ok()
 }
 
 /// A screenshot of an interface in the store (the Interfaces page shows
@@ -991,19 +1110,23 @@ async fn folder_file(root: &Path, rel: &str, uri: &Uri) -> Response {
     let Ok(root) = tokio::fs::canonicalize(root).await else {
         return not_found(&format!("The interface's folder {} isn't there.", root.display()));
     };
-    let mut path = root.join(rel);
-    if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) {
+    let found = |p: PathBuf| {
+        let root = root.clone();
+        async move { tokio::task::spawn_blocking(move || crate::paths::confined(&root, &p)).await.ok().flatten() }
+    };
+    let mut want = rel.to_path_buf();
+    let there = found(want.clone()).await;
+    if there.as_ref().is_some_and(|r| r.is_dir()) {
         // Its pages' relative links need the slash.
         if !uri.path().ends_with('/') {
             return Redirect::permanent(&format!("{}/", uri.path())).into_response();
         }
-        path = path.join("index.html");
-    } else if rel.extension().is_none() && tokio::fs::metadata(&path).await.is_err() {
-        path = root.join("index.html");
+        want = want.join("index.html");
+    } else if rel.extension().is_none() && there.is_none() {
+        want = PathBuf::from("index.html");
     }
-    let real = match tokio::fs::canonicalize(&path).await {
-        Ok(r) if r.starts_with(&root) => r,
-        _ => return not_found(&format!("{} isn't in the interface's folder {}.", uri.path(), root.display())),
+    let Some(real) = found(want).await else {
+        return not_found(&format!("{} isn't in the interface's folder {}.", uri.path(), root.display()));
     };
     match tokio::fs::read(&real).await {
         Ok(bytes) => {
@@ -1071,7 +1194,9 @@ async fn call_file(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes=")).map(String::from);
     for r in &tries {
         for d in &dirs {
-            if let Ok(bytes) = tokio::fs::read(d.join(r)).await {
+            let (root, rel) = (d.clone(), r.clone());
+            let Some(real) = tokio::task::spawn_blocking(move || crate::paths::confined(&root, &rel)).await.ok().flatten() else { continue };
+            if let Ok(bytes) = tokio::fs::read(real).await {
                 let mime = mime_guess::from_path(r).first_or_octet_stream().as_ref().to_string();
                 let len = bytes.len();
                 let Some(spec) = range.as_deref() else {
@@ -1202,16 +1327,12 @@ pub(crate) async fn greeting(ctx: &Arc<Ctx>, access: ApiAccess, user: Option<Str
         (control.then(|| json!(crate::radio::rtl::devices())), crate::radio::radios_json(false, &sources, false), runtime::history(&ctx2), kept_now(&ctx2))
     })
     .await;
-    let (devices, radios, history, kept) = found.unwrap_or((None, Value::Null, ToClient::History { entries: Vec::new(), next: None }, Vec::new()));
+    let (devices, radios, history, kept) = found.unwrap_or((None, Value::Null, ToClient::History { entries: Vec::new(), next: None, dropped: Vec::new() }, Vec::new()));
     let mut m = greeting_now(ctx, devices, radios, history, kept);
     if control {
         m.push(plugins_list(ctx).await);
         let cfg = ctx.config.lock().unwrap().clone();
         m.push(ctx.interfaces.list(&cfg, &ctx.config_path));
-    }
-    // (A store that couldn't open: said to everyone who connects, until it's fixed.)
-    if let Some(why) = ctx.db.failure() {
-        m.push(ToClient::error(format!("The store couldn't be opened ({why}). Nothing is kept until it opens: talkgroups, aliases, the radio registry, the call index and the dashboard's history. Recording goes on.")));
     }
     m.push(ToClient::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -1294,6 +1415,7 @@ pub(crate) fn greeting_now(ctx: &Ctx, devices: Option<Value>, radios: Value, his
     // The dashboard: recent notable events (oldest first), the computer as last sampled.
     m.extend(ctx.shared.recent_events().into_iter().map(|e| ToClient::MonitorEvent(body(e))));
     m.extend(ctx.host_last.lock().unwrap().clone());
+    m.extend(ctx.reach_last.lock().unwrap().clone());
     if let Some(devices) = devices {
         m.push(ToClient::Devices { devices });
         // Key containers waiting for a password, and which are unlocked.
@@ -1307,7 +1429,7 @@ pub(crate) fn text_for(out: &Out, control: bool) -> Option<String> {
     match out {
         Out::Text(s) => Some(s.clone()),
         Out::Control(s) => control.then(|| s.clone()),
-        Out::Config { full, listen } => Some(if control { full } else { listen }.clone()),
+        Out::Split { full, listen } => Some(if control { full } else { listen }.clone()),
         Out::Topic { .. } | Out::Audio { .. } | Out::Quit => None,
     }
 }
@@ -1432,7 +1554,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                         Out::Control(s) if control => Message::Text(s.clone().into()),
                         Out::Control(_) => continue,
                         // The config changed: so may this connection's access.
-                        Out::Config { full, listen } => {
+                        Out::Split { full, listen } => {
                             if caller.access(&ctx) != Some(access) {
                                 send(&mut socket, Message::Close(None)).await;
                                 return;
@@ -1548,29 +1670,82 @@ async fn expiry(until: Option<u64>) {
 }
 
 /// Change the config on the recorder's side (a plugin added or removed, a
-/// call sign heard, a gain tuned): saved, sent to every browser, and applied
-/// as a browser's edit is ([`apply_config`]).
-pub(crate) fn edit_config(ctx: &Ctx, f: impl FnOnce(&mut crate::config::Config)) -> Result<(), String> {
-    let mut cfg = ctx.config.lock().unwrap();
-    let old = cfg.clone();
-    f(&mut cfg);
-    if *cfg == old {
-        return Ok(());
+/// call sign heard, a gain tuned): committed as a browser's edit is
+/// ([`commit_config`]); one that can't be saved is told to every browser.
+/// Err: the change isn't accepted (nothing changed).
+pub(crate) fn edit_config(ctx: &Ctx, f: impl FnOnce(&mut Config)) -> Result<(), String> {
+    if let Some(why) = commit_config(ctx, None, f)?.unsaved {
+        publish(&ctx.hub, ToClient::save_error(why));
     }
-    if let Err(e) = cfg.save(&ctx.config_path) {
-        *cfg = old;
-        return Err(format!("Couldn't save the config: {e}"));
-    }
-    ctx.config_changed(&cfg);
-    let c = cfg.clone();
-    drop(cfg);
-    apply_config(ctx, &old, &c);
     Ok(())
+}
+
+/// What [`commit_config`] did: the config's version now, and why it isn't saved if it isn't
+/// (it is the one running all the same).
+pub(crate) struct Committed {
+    pub version: u64,
+    pub unsaved: Option<String>,
+}
+
+/// The one way a config changes while running, whoever changes it (a browser's `setConfig`, the
+/// recorder's own [`edit_config`]): `edit` made of the config as it is (a change of version
+/// `expect`, when said: another's since isn't lost), [`accept`]ed, saved, told to every browser
+/// ([`Ctx::config_changed`]) and applied ([`apply_config`]). A save that fails doesn't stop it: the new config is
+/// the one that runs, and `unsaved` says why it isn't kept. Err: the change isn't accepted.
+/// Blocks (plugins may restart, files are read and written): not from async code.
+pub(crate) fn commit_config(ctx: &Ctx, expect: Option<u64>, edit: impl FnOnce(&mut Config)) -> Result<Committed, String> {
+    let mut cur = ctx.config.lock().unwrap();
+    let at = ctx.config_version.load(Ordering::SeqCst);
+    if expect.is_some_and(|v| v != at) {
+        return Err("The config was changed elsewhere meanwhile, so this edit wasn't saved: here it is as it is now.".into());
+    }
+    let mut new = cur.clone();
+    edit(&mut new);
+    if new == *cur {
+        return Ok(Committed { version: at, unsaved: None });
+    }
+    if let Some(why) = accept(&mut new, Some(&cur), &ctx.config_path, ctx.db.first_free_system_id()).into_iter().next() {
+        return Err(why);
+    }
+    let unsaved = new.save(&ctx.config_path).err().map(|e| format!("Couldn't save the config: {e}. It runs as edited, but is as it was when Trunk Recorder Pro next starts."));
+    let old = std::mem::replace(&mut *cur, new.clone());
+    let version = ctx.config_changed(&cur);
+    drop(cur);
+    apply_config(ctx, &old, &new);
+    Ok(Committed { version, unsaved })
+}
+
+/// The one way a config comes in, whichever way (read at startup, a browser's edit, the
+/// recorder's own): made right, then judged. It is made right for what it runs in: new
+/// systems numbered above every one the call store keeps anything for (one restored from before
+/// a system was removed would give that system's id, and its calls, again; `floor`), a conventional
+/// system's linked channel file read again (a spreadsheet may have changed it), interfaces without
+/// a port given one. What's wrong with it then, that
+/// `cur` (the config it changes) hadn't (all of it: None, at startup, where it can only be said): its recording rules,
+/// how people sign in, its HTTPS files, its systems' names. Whoever changes it refuses what this says.
+pub(crate) fn accept(new: &mut Config, cur: Option<&Config>, config_path: &Path, floor: u32) -> Vec<String> {
+    if new.keep_ids_from(floor) {
+        log::info!("{}: new systems are numbered from {floor}, above those the call store keeps", config_path.display());
+        new.numbered = true;
+    }
+    new.load_channel_files(config_path);
+    new.server.assign_ports();
+    let had = cur.map(|c| problems(c, config_path)).unwrap_or_default();
+    let mut found = problems(new, config_path);
+    found.retain(|p| !had.contains(p));
+    found
+}
+
+/// What's wrong with `cfg` that a recording can't make up for ([`accept`]), in the order it's said.
+fn problems(cfg: &Config, config_path: &Path) -> Vec<String> {
+    let rules = crate::iq_rules::check_all(&cfg.diagnostics).err();
+    let signing_in = cfg.server.auth.problem().map(|why| format!("Signing in: {why}"));
+    rules.into_iter().chain(signing_in).chain(crate::tls::problem(cfg, config_path)).chain(cfg.name_problem()).collect()
 }
 
 /// The config, saved and told ([`Ctx::config_changed`]), went from `old` to
 /// `new`: what takes it at once does. The one way a change is applied,
-/// whoever made it (a browser's `setConfig`, the recorder's own [`edit_config`]).
+/// whoever made it ([`commit_config`]).
 /// Blocks (plugins may restart): not from async code.
 pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::config::Config) {
     if old.log != new.log {
@@ -1602,13 +1777,15 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     // rest at the next start, which the log says; the banner says whether a restart waits.
     for (i, g) in ctx.live_sources(old, new) {
         // A radio whose gain is being tuned: the edit wins.
-        ctx.tune.edited(&ctx.hub, &new.sources[i]);
+        ctx.tune.edited(ctx, &new.sources[i]);
         if let Some(g) = g {
             log::info!("{}: gain changed while recording, applied now: {g}", new.sources[i].title(i));
         } else {
             log::info!("{}: changed while recording; the change applies when recording starts next (Stop, then Start)", new.sources[i].title(i));
         }
     }
+    // A system switched on or off while recording: it stops or starts now, the others recording on.
+    ctx.live_systems(old, new);
     ctx.restart_check(new);
     // Interfaces turned on or off, moved, added: served so at once.
     if old.server.interfaces != new.server.interfaces {
@@ -1620,6 +1797,26 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
 }
 
 fn void<T>(_: T) {}
+
+/// System `system` (by short name, trunked or conventional) switched on or off, as Setup's switch
+/// does: saved, and while recording, stopped or started at once ([`apply_config`]).
+async fn set_system_enabled(ctx: &Arc<Ctx>, system: String, on: bool) -> Result<(), String> {
+    let ctx2 = ctx.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut found = false;
+        edit_config(&ctx2, |c| {
+            for s in c.systems.iter_mut().filter(|s| s.short_name == system) {
+                (s.enabled, found) = (on, true);
+            }
+            for v in c.conventional.iter_mut().filter(|v| v.short_name == system) {
+                (v.enabled, found) = (on, true);
+            }
+        })?;
+        if found { Ok(()) } else { Err(format!("no system is named {system:?}")) }
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
+}
 
 /// The `plugins` message (asking plugins who they are can take a moment).
 async fn plugins_list(ctx: &Arc<Ctx>) -> ToClient {
@@ -1686,38 +1883,19 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let ctx2 = ctx.clone();
             tokio::task::spawn_blocking(move || runtime::calls_query(&ctx2, id, &query)).await.ok()
         }
-        Command::SetConfig { config, version } => match Config::from_value(config) {
-            Ok(c) if crate::iq_rules::check_all(&c.diagnostics).is_err() => {
-                let error = crate::iq_rules::check_all(&c.diagnostics).err();
-                Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error })
-            }
-            Ok(c) if c.server.auth.problem().is_some() => Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: c.server.auth.problem() }),
-            Ok(c) if crate::tls::problem(&c, &ctx.config_path).is_some() => Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: crate::tls::problem(&c, &ctx.config_path) }),
-            Ok(mut c) => {
-                // While linked, a conventional system's channels are its file's
-                // (re-read: a spreadsheet may have changed it). Files are linked
-                // with "channelFile".
-                c.load_channel_files(&ctx.config_path);
-                // Only an edit of the config as it is now: another browser's change since isn't lost.
-                let (old, saved, now) = {
-                    let mut cur = ctx.config.lock().unwrap();
-                    let at = ctx.config_version.load(Ordering::SeqCst);
-                    if version != at {
-                        let error = "The config was changed elsewhere meanwhile, so this edit wasn't saved: here it is as it is now.".to_string();
-                        return Some(ToClient::ConfigSaved { version: at, error: Some(error) });
-                    }
-                    // A source relabelled (its serial, address or args edited): what received on it still does.
-                    c.follow_source_labels(&cur);
-                    let saved = c.save(&ctx.config_path);
-                    let old = std::mem::replace(&mut *cur, c.clone());
-                    (old, saved, ctx.config_changed(&cur))
-                };
-                let ctx2 = ctx.clone();
-                let _ = tokio::task::spawn_blocking(move || apply_config(&ctx2, &old, &c)).await;
-                Some(ToClient::ConfigSaved { version: now, error: saved.err().map(|e| format!("Couldn't save the config: {e}")) })
-            }
-            Err(e) => Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: Some(format!("Bad config: {e}")) }),
-        },
+        Command::SetConfig { config, version } => {
+            let ctx2 = ctx.clone();
+            let done = tokio::task::spawn_blocking(move || match Config::from_value(config) {
+                Ok(c) => commit_config(&ctx2, Some(version), |cur| *cur = c),
+                Err(e) => Err(format!("Bad config: {e}")),
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            Some(match done {
+                Ok(c) => ToClient::ConfigSaved { version: c.version, error: c.unsaved },
+                Err(error) => ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: Some(error) },
+            })
+        }
         // (Written beside the config; a recording takes it at once.)
         // (Off the async workers: the store's queue can be full, and the edit holds the talkgroups' lock while it hands over.)
         Command::SetTalkgroups { system, talkgroups, from } => {
@@ -1826,9 +2004,16 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 }
             });
             if let Err(e) = saved {
-                return Some(ToClient::error(e));
+                return Some(ToClient::save_error(e));
             }
             failed(r)
+        }
+        Command::UndoRestart => {
+            // (The run's config taken first: `run` is never held while another lock is.)
+            let Some(run) = ctx.run.lock().unwrap().clone() else { return Some(ToClient::error("Not recording: nothing waits for a restart.")) };
+            let ctx2 = ctx.clone();
+            let saved = tokio::task::spawn_blocking(move || edit_config(&ctx2, |c| *c = c.live_parts(&run))).await.unwrap_or_else(|e| Err(e.to_string()));
+            saved.err().map(ToClient::save_error)
         }
         Command::Start => {
             let ctx2 = ctx.clone();
@@ -1907,6 +2092,11 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             ctx.tune.stop("asked to stop");
             None
         }
+        // A system's switch, from the dashboard or another interface: while recording it stops or
+        // starts at once, the others recording on ([`Ctx::live_systems`], by way of the config edit).
+        Command::SetSystemEnabled { system, enabled } => failed(set_system_enabled(ctx, system, enabled).await),
+        Command::ReleaseRadio { source } => failed(ctx.release_radio(source, true)),
+        Command::ResumeRadio { source } => failed(ctx.release_radio(source, false)),
         Command::SurveyStop => {
             let ctx2 = ctx.clone();
             let _ = tokio::task::spawn_blocking(move || ctx2.stop_survey()).await;
@@ -1970,7 +2160,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 })
                 .await;
                 if let Ok(Some(e)) = r {
-                    publish(&ctx2.hub, ToClient::error(e));
+                    publish(&ctx2.hub, ToClient::save_error(e));
                 }
                 crate::interfaces::serve::reconcile(ctx2).await;
             });
@@ -2060,7 +2250,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
 
 #[cfg(test)]
 mod tests {
-    use super::{admit, folder_file, Listen};
+    use super::{admit, admit_as, folder_file, own_page, Listen};
     use crate::toolkit::percent_decode;
     use axum::http::{header, StatusCode, Uri};
     use std::path::Path;
@@ -2072,6 +2262,104 @@ mod tests {
         let (mime, location) = (h(header::CONTENT_TYPE), h(header::LOCATION));
         let body = String::from_utf8_lossy(&axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap()).to_string();
         (status, if location.is_empty() { mime } else { location }, body)
+    }
+
+    /// A built interface for the tests (fixtures/ui): an index.html, and a script named by its
+    /// contents as vite names them.
+    #[derive(rust_embed::RustEmbed)]
+    #[folder = "fixtures/ui/"]
+    struct TestUi;
+
+    const SCRIPT: &str = "assets/app-T3stHash.js";
+
+    fn asking(asked: &[(&str, &str)]) -> axum::http::HeaderMap {
+        asked.iter().map(|(k, v)| (axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(), v.parse().unwrap())).collect()
+    }
+
+    /// The built-in interface's `path`, asked for with headers `asked`: its status, headers and body.
+    async fn fetch(path: &str, asked: &[(&str, &str)]) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let r = super::builtin::<TestUi>(path, &asking(asked)).await;
+        let (status, headers) = (r.status(), r.headers().clone());
+        (status, headers, axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap().to_vec())
+    }
+
+    /// The interface's scripts are sent gzipped to a browser that takes gzip, and a file under
+    /// assets/ (named by its contents) is kept for a year without asking again.
+    #[tokio::test]
+    async fn the_interface_is_gzipped_for_a_browser_that_takes_it() {
+        use std::io::Read;
+        let script = <TestUi as rust_embed::RustEmbed>::get(SCRIPT).unwrap().data;
+        let (status, h, body) = fetch(SCRIPT, &[("accept-encoding", "gzip, deflate, br, zstd")]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(h[header::VARY], "accept-encoding");
+        assert_eq!(h[header::CONTENT_TYPE], "text/javascript");
+        assert_eq!(h[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+        let mut plain = Vec::new();
+        flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut plain).unwrap();
+        assert_eq!(plain, &script[..], "the same script, gunzipped");
+        assert!(body.len() < script.len() / 2, "{} B gzipped, from {} B", body.len(), script.len());
+        assert_eq!(fetch(SCRIPT, &[("accept-encoding", "gzip")]).await.2, body, "asked again: the same");
+        for asked in ["*", "x-gzip", "GZIP;Q=0.5", "br;q=1, gzip;q=0.1"] {
+            assert!(super::takes_gzip(&asking(&[("accept-encoding", asked)])), "{asked}");
+        }
+        assert!(super::compressible(&"application/wasm".parse().unwrap(), 4_759_592), "the interface's wasm");
+    }
+
+    /// A browser that doesn't take gzip gets the file as it is: one that sends no
+    /// Accept-Encoding, names only others, or refuses gzip (q=0, also with `*` taken). So does a
+    /// file that gzip wouldn't help: under 1 KiB, or an image.
+    #[tokio::test]
+    async fn the_interface_isnt_gzipped_for_a_browser_that_doesnt_take_it() {
+        let script = <TestUi as rust_embed::RustEmbed>::get(SCRIPT).unwrap().data;
+        let refusals: [&[(&str, &str)]; 6] = [
+            &[],
+            &[("accept-encoding", "identity")],
+            &[("accept-encoding", "br, zstd")],
+            &[("accept-encoding", "gzip;q=0")],
+            &[("accept-encoding", "gzip; q=0, *")],
+            &[("accept-encoding", "*;q=0")],
+        ];
+        for asked in refusals {
+            let (status, h, body) = fetch(SCRIPT, asked).await;
+            assert_eq!(status, StatusCode::OK, "{asked:?}");
+            assert!(h.get(header::CONTENT_ENCODING).is_none(), "{asked:?}");
+            assert_eq!(h[header::VARY], "accept-encoding", "{asked:?}: a cache keeps the two apart");
+            assert_eq!(body, &script[..], "{asked:?}");
+        }
+        let (_, h, _) = fetch("index.html", &[("accept-encoding", "gzip")]).await;
+        assert!(h.get(header::CONTENT_ENCODING).is_none() && h.get(header::VARY).is_none(), "index.html, under 1 KiB");
+        assert!(!super::compressible(&"image/png".parse().unwrap(), 1 << 20), "an image");
+    }
+
+    /// index.html, which is also what any other path gets (the interface routes with the URL's
+    /// #), is asked for again each time and confirmed with 304 Not Modified while the browser's
+    /// copy's ETag matches. Each encoding has its own ETag, so a gzipped copy is never
+    /// confirmed to a browser that doesn't take gzip.
+    #[tokio::test]
+    async fn the_interface_s_index_is_confirmed_by_its_etag() {
+        let index = <TestUi as rust_embed::RustEmbed>::get("index.html").unwrap().data;
+        for path in ["", "index.html", "settings/radios"] {
+            let (status, h, body) = fetch(path, &[]).await;
+            assert_eq!((status, &body[..]), (StatusCode::OK, &index[..]), "{path:?}");
+            assert_eq!(h[header::CACHE_CONTROL], "no-cache", "{path:?}");
+            assert_eq!(h[header::CONTENT_TYPE], "text/html", "{path:?}");
+            assert_eq!(h[header::X_FRAME_OPTIONS], "DENY", "{path:?}");
+            let etag = h[header::ETAG].to_str().unwrap().to_string();
+            let (status, h, body) = fetch(path, &[("if-none-match", &etag)]).await;
+            assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0), "{path:?}");
+            assert_eq!(h[header::ETAG], etag.as_str(), "{path:?}");
+            assert_eq!(h[header::CACHE_CONTROL], "no-cache", "{path:?}");
+            assert_eq!(fetch(path, &[("if-none-match", &format!("\"other\", W/{etag}"))]).await.0, StatusCode::NOT_MODIFIED, "weakly, in a list");
+            assert_eq!(fetch(path, &[("if-none-match", "\"other\"")]).await.0, StatusCode::OK, "{path:?}");
+        }
+        let gzip_tag = fetch(SCRIPT, &[("accept-encoding", "gzip")]).await.1[header::ETAG].to_str().unwrap().to_string();
+        let plain_tag = fetch(SCRIPT, &[]).await.1[header::ETAG].to_str().unwrap().to_string();
+        assert_ne!(gzip_tag, plain_tag);
+        let (status, h, body) = fetch(SCRIPT, &[("accept-encoding", "gzip"), ("if-none-match", &gzip_tag)]).await;
+        assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0));
+        assert_eq!(h[header::VARY], "accept-encoding");
+        assert_eq!(fetch(SCRIPT, &[("if-none-match", &gzip_tag)]).await.0, StatusCode::OK, "the gzipped copy's tag, from a browser that doesn't take gzip");
     }
 
     /// A chart further back than memory keeps (a day and a bit, with the
@@ -2170,6 +2458,137 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Undo, while recording: what waits for the next Start goes back as the run started with
+    /// it, saved and told like any edit, and no restart is needed; a live edit stays. Not
+    /// recording: nothing to undo.
+    #[tokio::test]
+    async fn undo_restart_puts_back_what_waits_for_the_next_start() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        assert!(matches!(command(&ctx, Command::UndoRestart, &mut listen, &mut subs).await, Some(ToClient::Error { .. })), "not recording");
+        *ctx.run.lock().unwrap() = Some(ctx.config.lock().unwrap().clone());
+        let was = ctx.config.lock().unwrap().recording.min_call_s;
+        super::edit_config(&ctx, |c| {
+            c.recording.min_call_s = was + 3.0;
+            c.conventional[0].plugins.insert("rdio".into(), serde_json::json!({ "key": "k" }));
+        })
+        .unwrap();
+        assert!(ctx.phase.lock().unwrap().restart_needed);
+        let version = ctx.config_version.load(Ordering::SeqCst);
+        assert!(command(&ctx, Command::UndoRestart, &mut listen, &mut subs).await.is_none());
+        let c = ctx.config.lock().unwrap().clone();
+        assert_eq!(c.recording.min_call_s, was, "put back");
+        assert!(c.conventional[0].plugins.contains_key("rdio"), "the plugin's settings stay");
+        assert!(!ctx.phase.lock().unwrap().restart_needed, "no restart needed");
+        assert_eq!(ctx.config_version.load(Ordering::SeqCst), version + 1, "told as an edit");
+        assert_eq!(trunk_app::Config::from_json(&std::fs::read_to_string(&ctx.config_path).unwrap()).unwrap().recording.min_call_s, was, "saved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A system added to a config restored from before another was removed
+    /// isn't given the removed one's id, which the call store still keeps its
+    /// calls, names and history under: it's numbered above every stored one.
+    #[tokio::test]
+    async fn a_new_system_isnt_given_a_removed_ones_id() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        let dir = std::env::temp_dir().join(format!("trunk-pro-freeid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = crate::protocol_tests::conventional_config();
+        let ctx = crate::protocol_tests::ctx(cfg, &dir);
+        // The store keeps system 2, gone from the config, whose next id is still 2.
+        let before = trunk_app::Config::from_json(r#"{"conventional":[{"shortName":"conv","id":1,"channels":[]},{"shortName":"gone","id":2,"channels":[]}]}"#).unwrap();
+        ctx.db.set_systems(&before);
+        ctx.db.set_systems(&ctx.config.lock().unwrap());
+        ctx.db.flush().unwrap();
+        assert_eq!(ctx.config.lock().unwrap().next_system_id, 2);
+        assert_eq!(ctx.db.first_free_system_id(), 3);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        let mut edited = serde_json::to_value(&*ctx.config.lock().unwrap()).unwrap();
+        edited["conventional"].as_array_mut().unwrap().push(serde_json::json!({ "shortName": "new", "channels": [{ "freqHz": 155300000 }] }));
+        match command(&ctx, Command::SetConfig { config: edited, version: 1 }, &mut listen, &mut subs).await {
+            Some(ToClient::ConfigSaved { error: None, .. }) => {}
+            r => panic!("not saved: {:?}", r.map(|m| m.to_value())),
+        }
+        let c = ctx.config.lock().unwrap();
+        let id = |name: &str| c.conventional.iter().find(|s| s.short_name == name).map(|s| s.id.0);
+        assert_eq!((id("conv"), id("new"), c.next_system_id), (Some(1), Some(3), 4));
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A config that can't be saved is the one that runs all the same, by either way it changes: the
+    /// failure is told to the one who set it (`configSaved`), or, of the recorder's own edit, to every browser.
+    #[tokio::test]
+    async fn a_config_that_cant_be_saved_runs_all_the_same() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        let dir = std::env::temp_dir().join(format!("trunk-pro-unsaved-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("config.json")).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        let mut edited = serde_json::to_value(crate::protocol_tests::conventional_config()).unwrap();
+        edited["recording"]["minCallS"] = 3.into();
+        match command(&ctx, Command::SetConfig { config: edited, version: 1 }, &mut listen, &mut subs).await {
+            Some(ToClient::ConfigSaved { version: 2, error: Some(e) }) => assert!(e.contains("Couldn't save the config"), "{e}"),
+            r => panic!("not told: {:?}", r.map(|m| m.to_value())),
+        }
+        assert_eq!(ctx.config.lock().unwrap().recording.min_call_s, 3.0, "the new config runs");
+        let mut rx = ctx.hub.subscribe();
+        super::edit_config(&ctx, |c| c.recording.min_call_s = 4.0).unwrap();
+        assert_eq!(ctx.config.lock().unwrap().recording.min_call_s, 4.0, "so does the recorder's own edit");
+        let mut told = false;
+        while let Ok(m) = rx.try_recv() {
+            told |= matches!(&*m, crate::runtime::Out::Text(t) if t.contains(r#""type":"error""#) && t.contains(r#""save":true"#));
+        }
+        assert!(told, "told to every browser");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A config comes in one way: a change that brings a problem (two systems with a name) is refused
+    /// whoever makes it, one the config had already isn't a reason to refuse an edit that leaves it alone, and
+    /// the recorder's own edit numbers new systems above those the call store keeps, as a browser's does.
+    #[tokio::test]
+    async fn a_config_is_accepted_one_way() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        let dir = std::env::temp_dir().join(format!("trunk-pro-accept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        let system = |name: &str| trunk_app::Config::from_json(&format!(r#"{{"conventional":[{{"shortName":"{name}","channels":[]}}]}}"#)).unwrap().conventional.remove(0);
+        let e = super::edit_config(&ctx, |c| c.conventional.push(system("conv"))).unwrap_err();
+        assert!(e.contains("Two systems are named \"conv\""), "{e}");
+        assert_eq!(ctx.config.lock().unwrap().conventional.len(), 1, "nothing changed");
+        let mut edited = ctx.config.lock().unwrap().clone();
+        edited.conventional.push(system("conv"));
+        match command(&ctx, Command::SetConfig { config: serde_json::to_value(&edited).unwrap(), version: 1 }, &mut listen, &mut subs).await {
+            Some(ToClient::ConfigSaved { version: 1, error: Some(e) }) => assert!(e.contains("Two systems are named"), "{e}"),
+            r => panic!("not refused: {:?}", r.map(|m| m.to_value())),
+        }
+        // Already so (a hand-edited file, read at startup): an edit that doesn't touch it goes through.
+        *ctx.config.lock().unwrap() = edited;
+        super::edit_config(&ctx, |c| c.recording.min_call_s = 5.0).unwrap();
+        assert_eq!(ctx.config.lock().unwrap().recording.min_call_s, 5.0);
+        super::edit_config(&ctx, |c| c.conventional[1].short_name = "other".into()).unwrap();
+        // A system new in the recorder's own edit, with the store keeping system 9 for one gone from the config.
+        let before = trunk_app::Config::from_json(r#"{"conventional":[{"shortName":"gone","id":9,"channels":[]}]}"#).unwrap();
+        ctx.db.set_systems(&before);
+        ctx.db.flush().unwrap();
+        let mut json = serde_json::to_value(&*ctx.config.lock().unwrap()).unwrap();
+        json["conventional"].as_array_mut().unwrap().push(serde_json::json!({ "shortName": "new", "channels": [] }));
+        let grown = trunk_app::Config::from_value(json).unwrap();
+        super::edit_config(&ctx, |c| *c = grown).unwrap();
+        let ids: Vec<(String, u32)> = ctx.config.lock().unwrap().conventional.iter().map(|v| (v.short_name.clone(), v.id.0)).collect();
+        assert!(ids[2].0 == "new" && ids[2].1 >= 10, "{ids:?}: above every one the store keeps");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A connection that falls behind (a tab frozen in the background) is
     /// closed, not carried on with gaps as if what it shows were live: it
     /// reconnects and is greeted afresh (#54).
@@ -2261,10 +2680,10 @@ mod tests {
                 break;
             }
         }
-        assert!(ctx.topics().has(trunk_app::session::UNIT), "the engine is told");
-        let e = trunk_recorder_plugin::UnitEvent { short_name: "dcfd".into(), kind: "registration".into(), unit: 7, ..Default::default() };
+        assert!(ctx.topics().wants(&trunk_recorder_plugin::Topic::Unit), "the engine is told");
+        let e = trunk_recorder_plugin::UnitEvent { short_name: "dcfd".into(), unit: 7, ..Default::default() };
         let msg = trunk_app::protocol::ToClient::UnitEvent { event: e };
-        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_app::session::UNIT.into(), text: msg.to_json() }));
+        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_recorder_plugin::Topic::Unit.name(), text: msg.to_json() }));
         crate::runtime::publish(&ctx.hub, trunk_app::protocol::ToClient::notice("after".to_string()));
         assert_eq!(units_until(subscriber, "after").await, [7]);
         assert!(units_until(plain, "after").await.is_empty(), "not for a connection that didn't ask");
@@ -2889,7 +3308,14 @@ mod tests {
         };
         assert_eq!((&hello["access"], &hello["user"]), (&"control".into(), &"luke".into()));
         let ctx2 = ctx.clone();
-        tokio::task::spawn_blocking(move || super::edit_config(&ctx2, |c| drop(c.server.auth.users.remove("luke")))).await.unwrap().unwrap();
+        tokio::task::spawn_blocking(move || super::edit_config(&ctx2, |c| {
+            // (Another who can sign in stays: a config nobody could turn signing in off again isn't accepted.)
+            c.server.auth.users.remove("luke");
+            drop(crate::access::add_user(&mut c.server.auth, "admin", crate::config::ApiAccess::Control));
+        }))
+        .await
+        .unwrap()
+        .unwrap();
         let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 match ws.next().await {
@@ -3246,6 +3672,7 @@ mod tests {
             (r#"{"type":"setUnitNames","system":"x","unitNames":[]}"#, C),
             (r#"{"type":"setUnitName","system":"x","unit":1,"name":"a"}"#, C),
             (r#"{"type":"setTalkgroup","system":"x","talkgroup":1,"edit":{}}"#, C),
+            (r#"{"type":"undoRestart"}"#, C),
             (r#"{"type":"start"}"#, C),
             (r#"{"type":"stop"}"#, C),
             (r#"{"type":"devices"}"#, C),
@@ -3262,6 +3689,9 @@ mod tests {
             (r#"{"type":"surveyStop"}"#, C),
             (r#"{"type":"tuneGain","source":0}"#, C),
             (r#"{"type":"tuneStop"}"#, C),
+            (r#"{"type":"releaseRadio","source":1}"#, C),
+            (r#"{"type":"resumeRadio","source":1}"#, C),
+            (r#"{"type":"setSystemEnabled","system":"x","enabled":false}"#, C),
             (r#"{"type":"licenseQuery","id":1,"lat":0,"lon":0,"radiusM":1,"signals":[]}"#, C),
             (r#"{"type":"callSignQuery","id":1,"callSigns":[]}"#, C),
             (r#"{"type":"profileSource"}"#, C),
@@ -3423,6 +3853,7 @@ mod tests {
             ("/api/v1/calls", "GET", "/api/v1/calls", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
             ("/api/v1/calls/{*path}", "GET", "/api/v1/calls/nope.json", None, None, ["404", "g", "404", "404", "404"], Some(["404", "g", "404", "404", "404"])),
             ("/api/v1/storage", "GET", "/api/v1/storage", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
+            ("/api/v1/problems", "GET", "/api/v1/problems", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
             ("/api/v1/export/{table}", "GET", "/api/v1/export/calls", None, None, ["200", "g", "403", "403", "200"], Some(["403", "g", "403", "403", "403"])),
             ("/calls/{*path}", "GET", "/calls/x.wav", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
             ("/store/screenshots/{sha256}", "GET", "/store/screenshots/00", None, None, ["404", "g", "403", "403", "404"], None),
@@ -3652,6 +4083,68 @@ mod tests {
         // DNS rebinding: evil.example resolved to 127.0.0.1, so the page is "same origin".
         assert!(admit(true, Some("evil.example:8080"), Some("http://evil.example:8080"), &[]).is_err());
         assert!(admit(true, Some("evil.example:8080"), None, &[]).is_err());
+    }
+
+    /// Bound to every address (the Docker image binds 0.0.0.0): DNS rebinding points another site's
+    /// name at this machine's address, the page then "same origin". The machine's own names and
+    /// addresses are still answered: an address, a name of the local network's, one listed.
+    #[test]
+    fn off_loopback_another_sites_name_is_refused() {
+        assert!(admit(false, Some("evil.test:8080"), Some("http://evil.test:8080"), &[]).is_err());
+        assert!(admit(false, Some("evil.test:8080"), None, &[]).is_err());
+        assert!(admit(false, Some("rebind.example.com"), Some("http://rebind.example.com"), &[]).is_err());
+        assert_eq!(admit(false, Some("192.168.1.20:8080"), Some("http://192.168.1.20:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("[fd00::20]:8080"), Some("http://[fd00::20]:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("localhost:8080"), Some("http://localhost:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radiobox.local:8080"), Some("http://radiobox.local:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radiobox:8080"), Some("http://radiobox:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radio.home.arpa:8080"), Some("http://radio.home.arpa:8080"), &[]), Ok(false));
+        assert_eq!(admit(false, Some("radiobox.tail1234.ts.net:8080"), Some("http://radiobox.tail1234.ts.net:8080"), &[]), Ok(false));
+        let listed = vec!["https://radio.example.com".to_string()];
+        assert_eq!(admit(false, Some("radio.example.com"), Some("https://radio.example.com"), &listed), Ok(false));
+    }
+
+    /// `server.hostname` is answered bound either way (a proxy in front, `tailscale serve`); passkeys
+    /// and app sign-in still ask only that the page be this origin's, as before.
+    #[test]
+    fn its_hostname_is_answered_and_its_own_pages_are_its_own() {
+        let named = &["radio.example.com".to_string()];
+        assert_eq!(admit_as(false, named, Some("radio.example.com"), Some("https://radio.example.com"), &[]), Ok(false));
+        assert_eq!(admit_as(true, named, Some("radio.example.com:443"), Some("https://radio.example.com:443"), &[]), Ok(false));
+        assert!(admit_as(false, named, Some("evil.test"), None, &[]).is_err());
+        assert!(own_page(Some("radio.example.com"), Some("https://radio.example.com/")));
+        assert!(own_page(Some("192.168.1.20:8080"), None));
+        assert!(!own_page(Some("localhost:8080"), Some("https://evil.example")));
+        assert!(!own_page(None, Some("http://localhost:8080")));
+    }
+
+    /// Every route Setup → Access shows is answered: the Host check takes the names `reach` found
+    /// (the tailnet's, Tailscale Serve's, a tunnel's) and `server.hostname`, bound either way.
+    #[test]
+    fn every_route_shown_is_answered() {
+        use crate::reach::{reach, Found};
+        let found = Found {
+            tailnet_name: Some("radiobox.tail1234.ts.net".into()),
+            served: vec![("https://radiobox.tail1234.ts.net".into(), false)],
+            tunnels: vec!["https://radio.example.com".into()],
+        };
+        let addrs: Vec<(String, std::net::IpAddr)> = [("en0", "192.168.1.100"), ("en1", "fd00::7"), ("utun4", "100.103.2.79")].iter().map(|(i, a)| (i.to_string(), a.parse().unwrap())).collect();
+        for hostname in ["", "radio.myhouse.net:9443"] {
+            let server = trunk_app::config::Server { port: 8080, hostname: hostname.into(), ..Default::default() };
+            let names: Vec<String> = server.host().into_iter().chain(found.names()).collect();
+            for bind in ["0.0.0.0", "::", "127.0.0.1"] {
+                let bind: std::net::IpAddr = bind.parse().unwrap();
+                let r = reach(&server, bind, 8080, false, &addrs, &found, false);
+                assert!(r.routes.len() >= 3, "{bind}: {:?}", r.routes);
+                for route in &r.routes {
+                    let origin = route.url.trim_end_matches('/');
+                    let host = origin.split_once("://").unwrap().1;
+                    assert_eq!(admit_as(bind.is_loopback(), &names, Some(host), Some(origin), &[]), Ok(false), "{bind}, {:?} {}", route.via, route.url);
+                }
+            }
+        }
+        // (The names found are this computer's: not just any.)
+        assert!(admit_as(true, &found.names(), Some("evil.test"), None, &[]).is_err());
     }
 
     #[test]
