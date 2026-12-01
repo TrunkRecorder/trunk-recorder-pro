@@ -1108,7 +1108,7 @@ then, across restarts).
 ### 8.3 Conversation
 
 1. Host → `hello` { api, host, config, systems [ {index, short_name, kind, name?, fcc? { "<Hz>": {call_sign, name?} }, fcc_call_sign?, fcc_name?, sites? [ {name} ], config, settings} ],
-   capture_dir, data_dir, audio_formats }. `index` is the system's number this run (from 0,
+   capture_dir, data_dir, audio_formats, sources [ {id, index, title, label, driver} ] }. `index` is the system's number this run (from 0,
    trunked then conventional); `kind` says which, `conventional` included; `settings` are the
    plugin's own settings as a system's `override` changes them. A plugin asks for recorded
    calls with `calls.query` (answered `calls`, by request number), not by opening the store.

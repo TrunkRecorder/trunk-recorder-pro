@@ -91,7 +91,11 @@ The first message is always `hello`, once.
   ],
   "capture_dir": "/home/me/TrunkRecorderPro",
   "data_dir": "/home/me/.config/trunk-pro/plugin-data/openmhz",
-  "audio_formats": ["wav", "m4a"]
+  "audio_formats": ["wav", "m4a"],
+  "sources": [
+    { "id": 1, "index": 0, "title": "Source 1 (roof)", "label": "RTL-SDR SN 00000001", "driver": "rtlsdr" },
+    { "id": 3, "index": 1, "title": "Source 2", "label": "Airspy SN 26a8", "driver": "airspy" }
+  ]
 }
 ```
 
@@ -104,6 +108,7 @@ The first message is always `hello`, once.
 | `capture_dir` | Where calls are stored. Always a full path, as are the paths of each call's files |
 | `data_dir` | The plugin's own folder, kept across restarts and upgrades (queues, state) |
 | `audio_formats` | What `call.concluded` will carry this run: always `wav`, plus the formats the plugin asked for that the recorder can make |
+| `sources` | The radios it receives with (Setup's Sources), in Setup's order. Missing from a recorder before it: none |
 
 Each system:
 
@@ -118,6 +123,16 @@ Each system:
 | `sites` | Trunked systems only, not those the plugin is off for: each site's `id` (permanent, as a system's; events carry it as `site_id`), its `name` (events carry it as `site`), and, when the site sets some of the keys `site_overrides` names, `config`: the system's `config` with those changes |
 | `config` | The plugin's settings for this system, or `null` |
 | `settings` | When it's there: the plugin's `config` with the changes this system makes to the keys `system_overrides` names. Without it, `config` applies to the system as it is |
+
+Each source:
+
+| Field | |
+|---|---|
+| `id` | Its identity, the same across edits (a serial, an address, a move in the list) and runs: what names a source by id (a problem about it, `{"of": "source", "id": 3}`) goes by it. The SDK's `Setup::source(id)` finds it |
+| `index` | Its place in Setup's list this run, from 0: what `status`'s `source` and `totals`' `sources[].index` go by |
+| `title` | As Setup and the recorder's messages name it: `Source 2`, or `Source 2 (roof)` with a name |
+| `label` | Which radio it is: `RTL-SDR SN 00000001`, `file x.cu8` (`totals`' `sources[].name`) |
+| `driver` | `airspy`, `hackrf`, `rtlsdr`, … |
 
 The plugin answers [`ready`](#ready) when it's running. If it can't run with these settings, it
 sends a `status` of `error` saying why, and exits with status **78**.

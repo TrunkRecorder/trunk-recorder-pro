@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Plugins know the radios by name.** `hello` (the SDK's `Setup`) carries `sources`: each of Setup's Sources with
+  its `id` (what a problem about it and `GET /api/v1/problems` name it by), its `index` this run (what `status` and
+  `totals` go by), its `title` as Setup shows it ("Source 2 (roof)"), its `label` ("RTL-SDR SN 00000001") and
+  `driver`. `Setup::source(id)` finds one. A plugin telling of a radio's trouble names it as the user knows it.
+
 ## [0.6.1] — 2026-12-01
 
 - **The macOS command-line build runs again.** In 0.6.0 the `trunk-pro` in `trunk-pro-0.6.0-macos-universal.tar.gz`

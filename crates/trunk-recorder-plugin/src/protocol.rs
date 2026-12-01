@@ -246,6 +246,9 @@ pub struct Hello {
     /// The audio formats `call.concluded` will carry this run: always "wav",
     /// plus those the plugin asked for that the recorder can encode.
     pub audio_formats: Vec<String>,
+    /// The radios it receives with (Setup's Sources), in Setup's order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceInfo>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -351,6 +354,25 @@ pub struct SiteRef {
 
 pub(crate) fn is_zero_u32(v: &u32) -> bool {
     *v == 0
+}
+
+/// A radio the recorder receives with: one of Setup's Sources. What names one by its id (a
+/// problem about it, `{"of": "source", "id": 3}`) or by its place this run ([`SiteScope::source`],
+/// [`SourceScope::index`]) finds it here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceInfo {
+    /// Its id: the same across edits (a serial, an address, a move in the list) and runs, never
+    /// another source's.
+    pub id: u32,
+    /// Its place in Setup's list, from 0, this run.
+    pub index: usize,
+    /// As Setup and the recorder's messages name it: "Source 2 (roof)".
+    pub title: String,
+    /// Which radio it is: "RTL-SDR SN 00000001", "file x.cu8" ([`SourceScope::name`]).
+    pub label: String,
+    /// `airspy`, `hackrf`, `rtlsdr`, … ([`SourceScope::driver`]).
+    pub driver: String,
 }
 
 /// One site of a [`SystemInfo`].

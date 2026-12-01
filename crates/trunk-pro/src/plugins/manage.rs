@@ -577,7 +577,7 @@ impl Plugins {
         if specs.is_empty() {
             return None;
         }
-        let host = PluginHost::start_when(specs, &cfg.recording.m4a, &systems, &capture_dir, notes, go, Some(self.hold.clone()), Some(calls), Some(saves), Some(products));
+        let host = PluginHost::start_when(specs, &cfg.recording.m4a, &systems, &super::sources_of(cfg), &capture_dir, notes, go, Some(self.hold.clone()), Some(calls), Some(saves), Some(products));
         (!host.is_empty()).then_some(host)
     }
 
