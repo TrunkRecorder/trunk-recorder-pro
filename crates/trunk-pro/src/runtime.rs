@@ -248,6 +248,8 @@ pub enum EngineCmd {
     Sites { source: usize, done: mpsc::Sender<(Vec<trunk_core::trunk::SiteStatus>, Option<String>)> },
     /// The radio the gain tuner found no better gain for ([`trunk_app::tune::TuneReport::vouches`]).
     GainTuned(Option<SourceId>),
+    /// A system switched off (`on` false) or on again while the rest goes on ([`Session::set_system_enabled`]).
+    SystemEnabled { system: SystemId, on: bool, done: mpsc::Sender<Result<(), String>> },
 }
 
 impl Ctx {
@@ -423,6 +425,54 @@ impl Ctx {
     pub fn stop_recording(&self) {
         if let Some(r) = self.lifecycle.lock().unwrap().recording.take() {
             r.stop();
+        }
+    }
+
+    /// Stop (`on` false) or start again system `id` while recording goes on, the other systems
+    /// recording on: its calls end and are saved and its channels close; started, its sites hunt
+    /// as at Start. Its radios stay open. Ok(false): not recording, so nothing to do now (Start
+    /// takes the config). Err: it isn't part of this recording (off at Start, or new: the next
+    /// Start has it), or it couldn't start.
+    pub fn set_system_enabled(&self, id: SystemId, on: bool) -> Result<bool, String> {
+        if !self.lifecycle.lock().unwrap().recording.as_ref().is_some_and(|r| !r.finished()) {
+            return Ok(false);
+        }
+        let (done, answer) = mpsc::channel();
+        let told = self.engine.lock().unwrap().as_ref().is_some_and(|tx| tx.send(EngineCmd::SystemEnabled { system: id, on, done }).is_ok());
+        if !told {
+            return Ok(false);
+        }
+        answer.recv_timeout(Duration::from_secs(10)).map_err(|_| "the recording didn't answer".to_string())??;
+        Ok(true)
+    }
+
+    /// Systems switched on or off (`enabled`) from `old` to `now` while recording: each that's
+    /// part of the recording stops or starts at once ([`Ctx::set_system_enabled`]), and the run
+    /// then has it so (no restart waits for it). One turned on that isn't part of it (off at
+    /// Start) waits for the next Start, and the restart banner says so.
+    pub fn live_systems(&self, old: &Config, now: &Config) {
+        let was = |id: SystemId| old.systems.iter().find(|s| s.id == id).map(|s| s.enabled).or_else(|| old.conventional.iter().find(|c| c.id == id).map(|c| c.enabled));
+        let flips: Vec<(SystemId, String, bool)> = now
+            .systems
+            .iter()
+            .map(|s| (s.id, &s.short_name, s.enabled))
+            .chain(now.conventional.iter().map(|c| (c.id, &c.short_name, c.enabled)))
+            .filter(|&(id, _, on)| was(id) == Some(!on))
+            .map(|(id, name, on)| (id, name.clone(), on))
+            .collect();
+        // (Nothing switched: no lock taken. The engine thread edits the config too, a call sign heard.)
+        for (id, name, on) in flips {
+            match self.set_system_enabled(id, on) {
+                Ok(true) => {
+                    log::info!("{name}: {} while recording goes on", if on { "recording again" } else { "not recording" });
+                    if let Some(run) = self.run.lock().unwrap().as_mut() {
+                        run.systems.iter_mut().filter(|s| s.id == id).for_each(|s| s.enabled = on);
+                        run.conventional.iter_mut().filter(|c| c.id == id).for_each(|c| c.enabled = on);
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => log::info!("{name}: {e}"),
+            }
         }
     }
 
@@ -1048,12 +1098,12 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
     let mut rx = Inbox::new(rx);
     rx.timed(feeder.busy());
     let take = |m: SourceMsg| match m {
-        SourceMsg::Samples { source, block, dropped, shed, queued, mut slot, at } => {
+        SourceMsg::Samples { source, block, dropped, queue_lost, queued, mut slot, at } => {
             debug_assert_eq!(source, feeder.source());
             slot.taken();
             // How full its queue was as it went in, and how long since its driver handed it over.
             feeder.took(queued, QUEUE_BLOCKS, at.elapsed());
-            feeder.shed(shed);
+            feeder.queue_lost(queue_lost);
             air.keep_up(&stop);
             tap.samples(&block, dropped, at);
             match &block {
@@ -1337,6 +1387,9 @@ fn command(ctx: &Ctx, session: &mut Session, c: EngineCmd, now_ms: f64, out: &mu
         EngineCmd::IqKeepTapes { on } => session.keep_tapes(on),
         EngineCmd::Sites { source, done } => {
             let _ = done.send((session.sites(), session.source_key(source)));
+        }
+        EngineCmd::SystemEnabled { system, on, done } => {
+            let _ = done.send(session.set_system_enabled(system, on));
         }
     }
     false
@@ -1867,6 +1920,51 @@ mod live_tests {
 
     /// Release / Resume reach the radio's controls while recording; a capture file or a stream
     /// can't be released, and nothing can be when not recording.
+    /// A system switched while recording that's part of the run: told to the engine, and the run
+    /// takes the switch, so nothing waits for a restart. One off at Start, turned on: the engine
+    /// can't, so the run keeps it off and the restart banner says so.
+    #[test]
+    fn a_systems_switch_acts_live_while_recording() {
+        let rtl = src("rtlsdr", json!({ "serial": "1", "centerHz": 851000000, "rateHz": 2400000 }));
+        // (Ids as assign_system_ids gives them: what a switch finds its system by.)
+        let system = |id: u32, name: &str, on: bool| -> trunk_app::config::System {
+            serde_json::from_value(json!({ "id": id, "shortName": name, "enabled": on, "sites": [{ "controlChannelsHz": [851012500] }] })).unwrap()
+        };
+        let run = Config { sources: vec![rtl.clone()], systems: vec![system(1, "a", true), system(2, "b", false)], ..Default::default() };
+        let (ctx, _, dir) = recording(&run, "switch");
+        let (a, b) = (run.systems[0].id, run.systems[1].id);
+        // The engine thread, as the session answers: "a" is the run's, "b" isn't.
+        let (tx, rx) = mpsc::channel::<EngineCmd>();
+        *ctx.engine.lock().unwrap() = Some(tx);
+        let told = std::thread::spawn(move || {
+            let mut told = Vec::new();
+            while let Ok(EngineCmd::SystemEnabled { system, on, done }) = rx.recv() {
+                told.push((system, on));
+                let _ = done.send(if system == a { Ok(()) } else { Err("it isn't part of this recording".into()) });
+            }
+            told
+        });
+        let needs = |c: &Config| {
+            ctx.restart_check(c);
+            ctx.phase.lock().unwrap().restart_needed
+        };
+        let off = Config { systems: vec![system(1, "a", false), system(2, "b", false)], ..run.clone() };
+        ctx.live_systems(&run, &off);
+        assert!(!ctx.run.lock().unwrap().as_ref().unwrap().systems[0].enabled, "the run has it off");
+        assert!(!needs(&off), "taken live: nothing waits");
+        let both = Config { systems: off.systems.iter().map(|s| trunk_app::config::System { enabled: true, ..s.clone() }).collect(), ..off.clone() };
+        ctx.live_systems(&off, &both);
+        let now = ctx.run.lock().unwrap().clone().unwrap();
+        assert!(now.systems[0].enabled && !now.systems[1].enabled, "a started; b, off at Start, waits");
+        assert!(needs(&both), "b: the restart banner");
+        *ctx.engine.lock().unwrap() = None;
+        assert_eq!(told.join().unwrap(), [(a, false), (a, true), (b, true)]);
+        // Not recording: nothing is told.
+        ctx.lifecycle.lock().unwrap().recording = None;
+        assert_eq!(ctx.set_system_enabled(a, false), Ok(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_radio_is_released_and_resumed_while_recording() {
         let run = Config {

@@ -10,6 +10,7 @@ import { can, mayEdit, releaseRadio, setView, tuneGain, tuneStop, useApp, useTop
 import { BackBar, Card, Choice, Fig, Figs, Hint, Info, LiveSpark, Meter, Stat, TimeSeries, useWidth, type Line } from "../charts.tsx";
 import { compact, dur, num, signed } from "../fmt.ts";
 import type { ChannelSnapshot, GainSetting, Source, SourceStatus } from "../protocol.ts";
+import { lossKinds } from "../rules.ts";
 import { Waterfall, type CcMark } from "../Waterfall.tsx";
 import { AdviceNote, useSourceAdvice } from "../sourceAdvice.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
@@ -122,10 +123,8 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
               inline
               items={[
                 { k: sinceLabel(s), v: compact(n.dropped), level: n.dropped > 0 ? "warn" : undefined },
-                // Where they went, once any did.
-                n.driver > 0 && { k: "Driver", v: compact(n.driver), title: "Reported by its driver: its buffers overflowed (the thread reading the radio ran late) or USB transfers failed" },
-                n.queue > 0 && { k: "Queue full", v: compact(n.queue), title: "Dropped for want of room in the queue to its decoder: decoding fell behind" },
-                n.unreported > 0 && { k: "Unreported", v: compact(n.unreported), title: "Nobody reported them; found as its sample clock fell behind the computer's. Often the USB bus or the computer too busy to collect them; a driver that undercounts its losses looks the same" },
+                // Where they went, once any did: each kind as the log says it (the recorder's LossKind).
+                ...lossKinds().map(({ kind, label, cause }) => n.lost[kind] > 0 && { k: label, v: compact(n.lost[kind]), title: cause[0].toUpperCase() + cause.slice(1) }),
               ]}
             />
           }

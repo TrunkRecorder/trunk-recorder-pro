@@ -340,18 +340,19 @@ Add the crate, and `schemars` for the settings form:
 
 ```toml
 [dependencies]
-trunk-recorder-plugin = "0.18.0"
+trunk-recorder-plugin = "0.20.0"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
 
-Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.18.0 when
+Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.20.0 when
 this was written). The recorder's
 [CHANGELOG](https://github.com/TrunkRecorder/trunk-recorder-pro/blob/main/CHANGELOG.md) notes each SDK release beside
 the recorder's, and says what a plugin must change. Both sides ignore what they don't know, so a
 plugin built on an older SDK keeps running on a newer recorder while `API_VERSION` stays 1; rebuild
-for the newer topics and fields. A plugin built on an SDK older than 0.5.0 must be rebuilt (systems
+for the newer topics and fields. From 0.20.0 that holds for names as well: a kind, reason or mode a
+newer recorder adds reads as `Other` (or none), and the message it came in is still delivered. A plugin built on an SDK older than 0.5.0 must be rebuilt (systems
 are numbered from 0, conventional ones too, and the call record names every field instead of
 keeping some in `extra`), and so must one older than 0.7.0 that takes tone patterns (the topic is
 `tone_pattern` now, with `text`, and KNOX digits are `knox: true`).

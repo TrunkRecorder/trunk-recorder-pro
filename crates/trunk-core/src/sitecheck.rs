@@ -152,7 +152,7 @@ fn decodes_as(ty: Option<SystemKind>, c: &Candidate) -> bool {
         Some(SystemKind::Dmr) => matches!(c.kind, Kind::Dmr | Kind::DmrControl),
         Some(SystemKind::Nxdn) => c.kind == Kind::NxdnControl,
         // (The survey has no LTR receiver.)
-        Some(SystemKind::Ltr | SystemKind::Conventional) => false,
+        Some(SystemKind::Ltr | SystemKind::Conventional | SystemKind::Other) => false,
         None => matches!(c.kind, Kind::Control | Kind::SmartNet | Kind::Edacs | Kind::DmrControl | Kind::NxdnControl),
     }
 }

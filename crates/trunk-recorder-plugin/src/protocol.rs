@@ -141,6 +141,22 @@ impl Manifest {
 
 // ─── Recorder → plugin ────────────────────────────────────────────────────
 
+// What is told can grow: a newer recorder may name a kind, a reason or a mode this build has no
+// name for, and a plugin built before it must still be told the rest. So a name not known here
+// reads as its type's `Other` (`#[serde(other)]`: `SystemKind`, `UnitWhat`, `FrameKind`,
+// `TapData`, `PageFormat`; `Topic::Other`, `ProductData::Other` and `HostMessage::Unknown` are
+// the same rule), an optional one as none ([`known`]), a level as `info` ([`Level::told`]); and a
+// message that still can't be read is passed over ([`crate::serve`]).
+
+/// Reads an optional name, one this build doesn't know (a newer recorder's, or an older
+/// spelling in a stored record) as none, so the rest of what carries it is still read. For
+/// `#[serde(deserialize_with)]`, with `default`.
+pub fn known<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    use serde::de::IntoDeserializer;
+    let name = Option::<String>::deserialize(d)?;
+    Ok(name.and_then(|n| T::deserialize(IntoDeserializer::<serde::de::value::Error>::into_deserializer(n)).ok()))
+}
+
 // (Messages are read, handled and dropped one at a time: their size doesn't matter.)
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -287,7 +303,7 @@ pub struct SystemInfo {
 }
 
 /// A kind of system: its protocol, or `conventional` (channels with no control channel). In JSON
-/// its lowercase name.
+/// its lowercase name; one a newer recorder has and this build doesn't is `Other`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SystemKind {
@@ -299,13 +315,16 @@ pub enum SystemKind {
     Edacs,
     Ltr,
     Conventional,
+    /// A kind a newer recorder has.
+    #[serde(other)]
+    Other,
 }
 
 impl SystemKind {
-    /// Every kind.
+    /// Every kind this build knows.
     pub const ALL: [SystemKind; 7] = [SystemKind::P25, SystemKind::Smartnet, SystemKind::Dmr, SystemKind::Nxdn, SystemKind::Edacs, SystemKind::Ltr, SystemKind::Conventional];
 
-    /// Its JSON spelling (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `conventional`).
+    /// Its JSON spelling (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `conventional`; `other`).
     pub fn name(self) -> &'static str {
         match self {
             SystemKind::P25 => "p25",
@@ -315,6 +334,7 @@ impl SystemKind {
             SystemKind::Edacs => "edacs",
             SystemKind::Ltr => "ltr",
             SystemKind::Conventional => "conventional",
+            SystemKind::Other => "other",
         }
     }
 }
@@ -405,6 +425,7 @@ pub struct CallInfo {
     /// Recorded (false: only followed, or not recorded — see `reason`).
     pub recording: bool,
     /// Why it isn't recorded.
+    #[serde(deserialize_with = "known")]
     pub reason: Option<crate::NotRecorded>,
     /// Unix seconds.
     pub start_time: f64,
@@ -510,7 +531,7 @@ pub struct CallRecord {
     /// call timeout), `tooLong` (it carries on in the next call),
     /// `reassigned` (its channel given to another talkgroup, or a
     /// conventional channel's to another row), `stopped`. None: not said.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known")]
     pub end_reason: Option<crate::CallEnd>,
     /// Hz.
     pub freq: u64,
@@ -1056,6 +1077,9 @@ pub enum FrameKind {
     Erasure,
     /// An AMBE+2 tone frame, played as its tone (ID 255: silence).
     Tone,
+    /// Something a newer recorder's vocoder makes of one: not voice.
+    #[serde(other)]
+    Other,
 }
 
 /// One vocoder frame (20 ms) as the recorder decoded it: the `voice` topic's,
@@ -1158,6 +1182,7 @@ pub struct LogLine {
     /// Unix seconds.
     pub time: f64,
     /// `trace`, `debug`, `info`, `warning`, `error` or `fatal`.
+    #[serde(deserialize_with = "Level::told")]
     pub level: Level,
     /// The system it's about, as the log names it (its short name, "dcfd", or with a site of its
     /// own, "dcfd/south"), when it's one's: to show. Know it by `system_id` and `site_id`.
@@ -1353,7 +1378,7 @@ pub struct ChannelScope {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SourceScope {
-    /// Its series' key (`src/<label>`): `<key>/{samples,dropped,clipPct,ppm,tune}`.
+    /// Its series' key (`src/…`, as `status.sources[].key`): `<key>/{samples,dropped,clipPct,ppm,tune}`.
     pub key: String,
     pub index: usize,
     /// Its label, as Setup shows it.
@@ -1471,7 +1496,11 @@ pub enum PluginMessage {
     #[serde(rename = "ready")]
     Ready,
     #[serde(rename = "log")]
-    Log { level: Level, message: String },
+    Log {
+        #[serde(deserialize_with = "Level::told")]
+        level: Level,
+        message: String,
+    },
     /// The plugin's health, shown next to it in the interface.
     #[serde(rename = "status")]
     Status {
@@ -1655,6 +1684,14 @@ impl Level {
     }
 }
 
+impl Level {
+    /// Reads a level told in a message: one this build has no name for is `info`, so the line
+    /// is still read. (A setting is read strictly, by [`Level`]'s own `Deserialize`.)
+    pub fn told<'de, D: Deserializer<'de>>(d: D) -> Result<Level, D::Error> {
+        Ok(Level::parse(&String::deserialize(d)?).unwrap_or_default())
+    }
+}
+
 /// (Read as a person writes it: any case, `warn`, and nothing is the default, as the config's
 /// log level has always been.)
 impl<'de> Deserialize<'de> for Level {
@@ -1763,14 +1800,14 @@ pub mod base64 {
 mod tests {
     use super::*;
 
-    /// A system's kind and a log line's level are closed sets, spelled as they always were; a
-    /// level is read as a person writes it.
+    /// A system's kind and a log line's level are one type each, spelled as they always were; a
+    /// level is read as a person writes it, and a settings file's must be one there is.
     #[test]
-    fn kinds_and_levels_are_closed_sets() {
+    fn kinds_and_levels_are_named_sets() {
         for k in SystemKind::ALL {
             assert_eq!((serde_json::to_value(k).unwrap(), serde_json::from_value::<SystemKind>(serde_json::json!(k.name())).unwrap()), (k.name().into(), k));
         }
-        assert!(serde_json::from_str::<SystemKind>("\"nxdn96\"").is_err());
+        assert!(!SystemKind::ALL.contains(&SystemKind::Other), "the ones there are");
         let line: LogLine = serde_json::from_value(serde_json::json!({ "level": "warning", "text": "x" })).unwrap();
         assert_eq!(line.level, Level::Warning);
         assert_eq!(serde_json::to_value(&line).unwrap()["level"], "warning");
@@ -1781,6 +1818,53 @@ mod tests {
         assert!(Level::Trace < Level::Info && Level::Warning < Level::Error && Level::Error < Level::Fatal, "least serious first");
         // A plugin's old spelling is still read.
         assert!(matches!(serde_json::from_str::<PluginMessage>(r#"{"type":"log","level":"warn","message":"m"}"#), Ok(PluginMessage::Log { level: Level::Warning, .. })));
+    }
+
+    /// A newer recorder names a kind, a reason, a mode or a level this build has no name for:
+    /// each message is still read, the name as `Other`, none, or `info`.
+    #[test]
+    fn a_name_from_a_newer_recorder_doesnt_lose_the_message() {
+        use serde_json::{json, to_value};
+        let read = |v: serde_json::Value| serde_json::from_value::<HostMessage>(v).unwrap_or_else(|e| panic!("{e}"));
+        let typed = |kind: &str, mut v: serde_json::Value| {
+            v["type"] = kind.into();
+            v
+        };
+
+        let mut hello = to_value(HostMessage::Hello(Hello { systems: vec![SystemInfo { short_name: "sys1".into(), ..Default::default() }], ..Default::default() })).unwrap();
+        hello["systems"][0]["kind"] = "tetra".into();
+        let HostMessage::Hello(h) = read(hello) else { panic!("hello") };
+        assert_eq!((h.systems[0].kind, h.systems[0].short_name.as_str()), (SystemKind::Other, "sys1"));
+        assert_eq!(SystemKind::Other.name(), "other");
+
+        let HostMessage::Log(line) = read(json!({ "type": "log", "level": "loud", "text": "x" })) else { panic!("log") };
+        assert_eq!((line.level, line.text.as_str()), (Level::Info, "x"));
+
+        let mut end = to_value(HostMessage::CallEnd(CallInfo { talkgroup: 101, ..Default::default() })).unwrap();
+        end["reason"] = "fromTheFuture".into();
+        let HostMessage::CallEnd(c) = read(end) else { panic!("call.end") };
+        assert_eq!((c.reason, c.talkgroup), (None, 101));
+
+        let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None };
+        let mut voice = to_value(HostMessage::Voice(VoiceChunk { call_id: 4, system: 0, system_id: 3, short_name: "sys1".into(), talkgroup: 101, unit: 7, unit_name: String::new(), decrypted: false, frames: vec![frame] })).unwrap();
+        voice["frames"][0]["kind"] = "comfort".into();
+        let HostMessage::Voice(v) = read(voice) else { panic!("voice") };
+        assert_eq!(v.frames[0].kind, FrameKind::Other);
+        assert!(v.frames[0].bad(), "not voice");
+
+        let chunk = crate::TapChunk { tap: crate::Tap::VoiceAir, stream: 7, seq: 0, first: true, last: false, offset: 0, system: 0, system_id: 3, short_name: "sys1".into(), freq_hz: 851e6, slot: 0, call_id: None, talkgroup: Some(101), unit: None, voice_mode: None, decrypted: false, time: 1.0, data: crate::TapData::None, notes: Vec::new() };
+        let mut tap = typed("tap", to_value(&chunk).unwrap());
+        tap["voice_mode"] = "tetra".into();
+        tap["data"] = json!({ "kind": "symbols", "levels": 4, "symbols": "0123" });
+        let HostMessage::Tap(t) = read(tap) else { panic!("tap") };
+        assert_eq!((t.voice_mode, &t.data, t.data.len(), t.talkgroup), (None, &crate::TapData::Other, 0, Some(101)));
+
+        let mut page = to_value(crate::Page { protocol: "pocsag".into(), text: "x".into(), ..Default::default() }).unwrap();
+        page["format"] = "emoji".into();
+        let page: crate::Page = serde_json::from_value(page).unwrap();
+        assert_eq!((page.format, page.text.as_str()), (crate::PageFormat::Other, "x"));
+
+        assert_eq!(serde_json::from_value::<crate::UnitEvent>(json!({ "kind": "from_the_future", "unit": 7 })).unwrap().unit, 7);
     }
 
     /// A plugin can be off for a system unless it takes every system's

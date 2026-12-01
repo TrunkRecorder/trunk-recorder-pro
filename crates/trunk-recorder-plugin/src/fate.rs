@@ -198,4 +198,21 @@ mod tests {
         assert_eq!(serde_json::to_value(CallLoss::NotRecorded(NotRecorded::NoSource)).unwrap(), serde_json::json!({ "stage": "notRecorded", "why": "noSource" }));
         assert_eq!(CallLoss::NotRecorded(NotRecorded::NoRecorder).key(), "noRecorder");
     }
+
+    /// A call written by an older recorder, or told by a newer one, is still read: a reason
+    /// with no name here is none.
+    #[test]
+    fn a_reason_with_no_name_is_none() {
+        let r: crate::CallRecord = serde_json::from_value(serde_json::json!({ "talkgroup": 7, "end_reason": "next_transmission" })).unwrap();
+        assert_eq!((r.talkgroup, r.end_reason), (7, None));
+        let r: crate::CallRecord = serde_json::from_value(serde_json::json!({ "end_reason": "nextTransmission" })).unwrap();
+        assert_eq!(r.end_reason, Some(CallEnd::NextTransmission));
+        assert_eq!(serde_json::from_value::<crate::CallRecord>(serde_json::json!({})).unwrap().end_reason, None);
+        let c: crate::CallInfo = serde_json::from_value(serde_json::json!({ "talkgroup": 7, "reason": "unknown_tg" })).unwrap();
+        assert_eq!((c.talkgroup, c.reason), (7, None));
+        let c: crate::CallInfo = serde_json::from_value(serde_json::json!({ "reason": "unknownTg" })).unwrap();
+        assert_eq!(c.reason, Some(NotRecorded::UnknownTg));
+        assert_eq!(serde_json::from_value::<crate::CallInfo>(serde_json::json!({ "reason": null })).unwrap().reason, None);
+    }
+
 }

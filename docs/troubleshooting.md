@@ -302,8 +302,10 @@ Source 1: 3000 ms of samples lost in the last minute (3000 ms not reported, foun
 
 Here decoding had plenty of time and its queue stayed nearly empty, so decoding is an unlikely cause.
 A minute with decoding busy 80 % of the time or more, or its queue half full or more, is logged too,
-as nothing lost but close to it. Each shortfall nobody reported is also logged as it's found, as
-`… samples (… ms) missing that nobody reported as lost (its sample clock fell behind the computer's)`.
+as nothing lost but close to it. That summary is the only loss message: a shortfall nobody
+reported is counted as **Unreported** when it's found and told in the minute's summary. The stats
+keep each kind by the minute (`<source>/dropped/driver`, `…/queue`, `…/unreported`), so an
+hour can be looked at afterwards.
 
 Causes, most likely first:
 
