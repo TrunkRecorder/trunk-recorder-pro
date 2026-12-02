@@ -1298,6 +1298,11 @@ pub struct SiteScope {
     /// The radio it's heard on ([`SourceScope::index`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<usize>,
+    /// The radios its calls' voice has been heard on since recording started ([`SourceScope::index`],
+    /// in order): a site whose voice channels are beyond its control channel's radio is heard on
+    /// these too. Empty from a recorder older than SDK 0.21.2, or before its first call.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub voice_sources: Vec<usize>,
     /// Its control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symbol_rate: Option<u32>,

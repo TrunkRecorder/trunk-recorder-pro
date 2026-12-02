@@ -512,6 +512,9 @@ pub struct SiteStatus {
     pub control_channel_hz: Option<u64>,
     /// The source its control channel is received on (none: hunting with none open).
     pub source: Option<usize>,
+    /// The sources its calls' voice channels have opened on this run, in order: with `source`,
+    /// the radios the site is heard on.
+    pub voice_sources: Vec<usize>,
     pub identity: Identity,
     pub good: u64,
     pub bad: u64,
@@ -1157,6 +1160,9 @@ struct Radio {
     /// Calls followed without a recorder now ([`Call::followed`]): a
     /// recorder's worth of room is kept for recordings.
     followed: usize,
+    /// The sources each site's voice channels have opened on this run, by site
+    /// ([`SiteStatus::voice_sources`]).
+    voice_on: BTreeMap<u16, BTreeSet<usize>>,
 }
 
 impl Radio {
@@ -1257,6 +1263,7 @@ impl SysHost<'_> {
     /// already open takes its slot over, as in Trunk Recorder).
     fn open_channel(&mut self, call: &Call, src: usize) {
         let r = &mut *self.radio;
+        r.voice_on.entry(self.site).or_default().insert(src);
         let kind = call.voice.kind();
         let slot = call.voice.slot().map_or(0, |s| s as usize % SLOTS);
         let key = (self.site, call.freq_hz);
@@ -1914,6 +1921,7 @@ impl Trunk {
             now_s: self.now_s,
             control_channel_hz: self.cc_hz,
             source: self.control_source(),
+            voice_sources: radio.voice_on.get(&self.site).map_or_else(Vec::new, |s| s.iter().copied().collect()),
             identity: self.identity.clone(),
             good: self.good,
             bad: self.bad,
@@ -2038,6 +2046,7 @@ impl Core {
             pending: Vec::new(),
             tapped: Vec::new(),
             followed: 0,
+            voice_on: BTreeMap::new(),
         };
         let mut events = Vec::new();
         let mut trunks = Vec::new();
@@ -3753,6 +3762,24 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert!(calls[0].recording && calls[0].start_s > 2.0, "{:?}", calls[0]);
         assert_eq!(e.radio.rx(0).channels[&(0, f)].calls[0].map(|c| c.id), Some(calls[0].id), "the channel is still open, for the new part");
+    }
+
+    /// A site's voice channels beyond its control channel's source open on another: the site says
+    /// it's heard on both, each once, in order (a node health report's radios).
+    #[test]
+    fn a_site_says_the_sources_its_voice_is_heard_on() {
+        let mut cfg = one_site("s", |_| ());
+        cfg.sources.push(SourceConfig { center_hz: 854e6, ..cfg.sources[0] });
+        let mut e = Core::new(cfg).unwrap();
+        let voice = |e: &Core| e.trunks[0].status(&e.radio, &e.systems[0].cfg).voice_sources;
+        assert!(voice(&e).is_empty(), "no call yet");
+        let grant = |tg: u32, f: u64, t: f64| Message { kind: MessageType::Grant, time_s: t, talkgroup: tg, freq_hz: f, ..Default::default() };
+        handle(&mut e, 0, &[grant(101, 853_500_000, 0.0)]);
+        assert_eq!(voice(&e), [1], "beyond source 0: on source 1");
+        handle(&mut e, 0, &[grant(102, 851_500_000, 0.1), grant(103, 853_600_000, 0.1)]);
+        assert_eq!(voice(&e), [0, 1]);
+        tick(&mut e, 0, 10.0);
+        assert_eq!(voice(&e), [0, 1], "since recording started, not only now");
     }
 
     /// An encrypted call that isn't recorded is followed (its link control:

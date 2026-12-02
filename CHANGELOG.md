@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Node health reports list every radio a site is heard on.** A site's `radios` had only its control channel's
+  radio, so one whose voice channels reach beyond that radio, on a second SDR, left the second out (Broadcastify's
+  Node Health page showed one of two). A site now says the radios its calls' voice has been heard on since
+  recording started (`SiteScope::voice_sources`, SDK 0.21.2, in `status` and `totals`), and its report lists them
+  too. Empty from an older recorder, which reports as before.
 - **SDK 0.21.1** (`trunk-recorder-plugin` on crates.io): `Status::problems` with the SDK's `Problem`, `About` and
   `What`; `Hello::sources` / `Setup::sources` and `Setup::source(id)`; `SourceScope::id` and `title`;
   `VoiceReport::acelp`. Each is new on the wire and read as empty from an older recorder. Rust code that builds these
