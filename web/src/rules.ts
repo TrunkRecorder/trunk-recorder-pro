@@ -211,10 +211,15 @@ export type Unpickable =
   /** `twin`: the first found before it that it can't be told from (none: it is the first). */
   | { why: "noSerial" | "sameSerial"; twin?: number | null }
   | ({ why: "source" } & SourceRef);
-/** A found radio, to one source: why it can't be its own, and another source on "the first found" that may take it. */
+/**
+ * A found radio, to one source: why it can't be its own, another source on "the first found" that may take it,
+ * and `at`: it can't be told apart by its serial, but its kind may be named by place (an RTL-SDR's `deviceIndex`),
+ * so a source names it by this place among its kind's found.
+ */
 export interface RadioPick {
   unpickable?: Unpickable;
   first?: SourceRef;
+  at?: number;
 }
 
 /**

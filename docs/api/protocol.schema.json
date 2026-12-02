@@ -9656,6 +9656,9 @@
             "serial": {
               "type": "string"
             },
+            "deviceIndex": {
+              "type": "number"
+            },
             "address": {
               "type": "string"
             },

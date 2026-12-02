@@ -131,6 +131,8 @@ export interface SourceInfo {
   biasT: boolean;
   /** Its ppm is set in whole numbers. */
   wholePpm: boolean;
+  /** A radio may be named by its place among those of its kind plugged in (an RTL-SDR's `deviceIndex`). */
+  byPlace: boolean;
   /** It gives audio, demodulated already (a stream, fetched by the desktop app): no band, gain or crystal; its rows have no frequency. */
   audio: boolean;
 }
@@ -199,12 +201,38 @@ export const desktopOnlyWhy = (x: Source): string | null => (!desktopOnly(x) ? n
 /** A source with a bias-T the recorder switches. */
 export const hasBiasT = (x: Source): x is Extract<Source, { biasTee: boolean }> => SOURCE_KINDS[x.type].biasT;
 
-/** The device a source names ("" = the first found, or a file). */
+/** The device a source names ("" = the first found, or a file; "#2": an RTL-SDR by its index). */
 export function deviceId(x: Source): string {
   const net = networkAddress(x);
   if (net !== undefined) return net;
+  if (x.type === "rtlsdr" && x.deviceIndex != null) return `#${x.deviceIndex}`;
   const f = SOURCE_KINDS[x.type].device;
   return f ? ((x as Record<string, unknown>)[f] as string) : "";
+}
+
+/** How a source names found RTL-SDR `d` (deviceId's way; `pick`: its Config::radio_picks): by its index when its serial can't tell it apart. */
+export const dongleId = (d: Device, pick?: RadioPick): string => (pick?.at != null ? `#${pick.at}` : d.serial);
+
+/** Found RTL-SDR `d`'s pick (Config::radio_picks) as source `x` sees it: by its index also when `x` already names it so, whatever its serial. */
+export const donglePick = (x: Source, d: Device, pick: RadioPick | undefined): RadioPick | undefined => (x.type === "rtlsdr" && x.deviceIndex === d.index ? { ...pick, at: d.index } : pick);
+
+/** Set a USB RTL-SDR source to the dongle `id` names (deviceId's way: "" the first free, "#2" by index, else a serial). */
+export function setDongle(x: Source, id: string): void {
+  if (x.type !== "rtlsdr") return;
+  if (id.startsWith("#")) {
+    x.serial = "";
+    x.deviceIndex = Number(id.slice(1));
+  } else {
+    x.serial = id;
+    delete x.deviceIndex;
+  }
+}
+
+/** The plugged-in dongle a USB RTL-SDR source names, if it's there (none for "the first free"). */
+export function sourceDongle(devices: Device[], x: Source): Device | undefined {
+  if (x.type !== "rtlsdr") return undefined;
+  if (x.deviceIndex != null) return devices.find((d) => d.index === x.deviceIndex);
+  return x.serial ? devices.find((d) => d.serial === x.serial) : undefined;
 }
 
 /** A device's key ("airspy:…"): two sources with one aren't both used. */
@@ -298,15 +326,22 @@ export function pickable(c: Config, i: number | null, devices: Device[], r: Radi
   return { of: (kind) => picks.radios.filter((_, n) => found[n].kind === kind), at: (n) => picks.radios[n] ?? {}, freeSerial: picks.freeSerial };
 }
 
-/** Every radio the recorder can see (its RTL-SDRs, what the drivers found), as a source each. */
-export function detectRadios(devices: Device[], r: Radios | null): Detected[] {
+/**
+ * Every radio the recorder can see (its RTL-SDRs, what the drivers found), as a source each; `picks` (pickable's):
+ * a dongle that can't be told apart by its serial is named by its index.
+ */
+export function detectRadios(devices: Device[], r: Radios | null, picks?: ReturnType<typeof pickable>): Detected[] {
   const found = foundRadios(devices, r);
   // SoapySDR also lists radios with a driver of their own here; those are shown once, natively.
   const native = new Set(found.map((f) => (f.kind === "rtlsdr" ? "rtlsdr" : f.kind === "soapy" ? undefined : SOURCE_KINDS[f.kind].soapyDriver)));
   return found.flatMap((f, at): Detected[] => {
     if (f.kind === "rtlsdr") {
       const d = f.device;
-      return [{ key: deviceKey("rtlsdr", d.serial), kind: "rtlsdr", name: d.product || "RTL-SDR", detail: d.serial ? `Serial ${d.serial}` : "RTL-SDR", source: { ...newDongle(), serial: d.serial } as Source, busy: d.busy ?? null, at }];
+      const id = dongleId(d, picks?.at(at));
+      const source = newDongle();
+      setDongle(source, id);
+      const detail = id.startsWith("#") ? `Index ${id.slice(1)}${d.serial ? ` · serial ${d.serial}, as another's` : " · no serial"}` : d.serial ? `Serial ${d.serial}` : "RTL-SDR";
+      return [{ key: deviceKey("rtlsdr", id), kind: "rtlsdr", name: d.product || "RTL-SDR", detail, source, busy: d.busy ?? null, at }];
     }
     const d = f.device;
     if (f.kind === "soapy") return native.has(d.driver) ? [] : [{ key: deviceKey("soapy", f.id), kind: "soapy", name: d.label || d.driver || "SoapySDR", detail: `SoapySDR · ${d.driver}`, source: sourceFor("soapy", f.id), busy: null, at }];
@@ -1147,9 +1182,12 @@ export function importTrunkRecorderConfig(
       notes.push(`Rate ${rate} is more than an RTL-SDR can do; using 2.4 MSPS.`);
       rate = 2_400_000;
     }
+    // (osmosdr's rtl=0: a dongle's index, counted from 0; a serial is longer, as 00000001.)
+    const index = /^\d{1,2}$/.test(serial) ? Number(serial) : undefined;
     imported.push({
       type: "rtlsdr",
-      serial: /^\d$/.test(serial) ? "" : serial,
+      serial: index === undefined ? serial : "",
+      ...(index !== undefined && !address ? { deviceIndex: index } : {}),
       ...(address ? { address } : {}),
       centerHz: center,
       rateHz: rate,

@@ -58,6 +58,10 @@ import {
   SOURCE_KINDS,
   sourceTitle,
   type Advice,
+  deviceId,
+  dongleId,
+  donglePick,
+  setDongle,
 } from "./config.ts";
 import {
   can,
@@ -676,21 +680,23 @@ function DriverMissing(props: { kind: Source["type"]; detail: string; platform: 
 }
 const OS_LABEL: Record<string, string> = { macos: "macOS", linux: "Debian / Ubuntu", windows: "Windows" };
 
-/** A found radio's note in a picker's list: why it can't be picked ("", it can). */
+/** A found radio's note in a picker's list: why it can't be picked, or that it's picked by its index, shown before it ("", neither). */
 const pickNote = (p: RadioPick | undefined) => {
   const u = p?.unpickable;
-  return !u ? "" : u.why === "source" ? ` (${u.title}'s)` : u.why === "noSerial" ? " (no serial)" : " (same serial as another)";
+  if (u) return u.why === "source" ? ` (${u.title}'s)` : u.why === "noSerial" ? " (no serial)" : " (same serial as another)";
+  return p?.at != null ? " (by index)" : "";
 };
 
-/** A found radio that can't be told apart from another of its family. */
-const twin = (p: RadioPick) => p.unpickable?.why === "noSerial" || p.unpickable?.why === "sameSerial";
+/** A found radio that can't be told apart from another of its family by its serial (an RTL-SDR's is picked by its index instead). */
+const twin = (p: RadioPick) => p.at != null || p.unpickable?.why === "noSerial" || p.unpickable?.why === "sameSerial";
 /** Whether a kind's found radios have anything to say about picking one (PickHint). */
 const pickSays = (picks: RadioPick[]) => picks.some((p) => twin(p) || p.first);
 
 /**
  * What a kind's found radios say about picking one (Config::radio_picks): those that can't be
- * told apart, and how to fix it (an RTL-SDR's serial is set with rtl_eeprom; another kind's is
- * its maker's, the same on clones); another source on "the first found", which may take any.
+ * told apart, and how to fix it (an RTL-SDR's is picked by its index meanwhile, and its serial
+ * is set with rtl_eeprom; another kind's is its maker's, the same on clones); another source on
+ * "the first found", which may take any.
  */
 function PickHint(props: { kind: Source["type"]; picks: RadioPick[]; freeSerial?: string }) {
   const web = !can("drivers");
@@ -704,7 +710,7 @@ function PickHint(props: { kind: Source["type"]; picks: RadioPick[]; freeSerial?
       {twins > 0 &&
         (props.kind === "rtlsdr" ? (
           <>
-            {them} can&apos;t be picked: a dongle with no serial, or the same serial as another, can&apos;t be told apart. Give each its own: with only that dongle plugged in, run{" "}
+            {them} can only be picked by index: a dongle with no serial, or the same serial as another, can&apos;t be told apart by it, and its index (its place in USB&apos;s order) can change when a dongle is unplugged, the computer restarts or a hub changes. Give each its own serial: with only that dongle plugged in, run{" "}
             <code>rtl_eeprom -d 0 -s {props.freeSerial}</code> on this computer, unplug it and plug it back in, then {web ? "Connect… it again" : "Refresh"}.
           </>
         ) : (
@@ -717,6 +723,40 @@ function PickHint(props: { kind: Source["type"]; picks: RadioPick[]; freeSerial?
         </>
       )}
     </span>
+  );
+}
+
+/**
+ * A USB RTL-SDR source's dongle, from those found (`picks`: Config::radio_picks, in their order): each by its index
+ * and serial. What the source names stays listed when no found dongle is offered so: one not plugged in, or a serial
+ * several share (each of those is offered by its index), so the list never shows another pick than what's saved.
+ */
+function DongleSelect(props: { src: Source; devices: Device[]; picks: RadioPick[]; onPick: (id: string) => void }) {
+  const { src, devices } = props;
+  const found = devices.map((d, n) => {
+    const p = donglePick(src, d, props.picks[n]);
+    return { d, p, id: dongleId(d, p) };
+  });
+  const mine = deviceId(src);
+  const sharing = src.type === "rtlsdr" && src.deviceIndex == null && src.serial ? devices.filter((d) => d.serial === src.serial).length : 0;
+  const kept = !!mine && !found.some((f) => f.id === mine);
+  return (
+    <select value={mine} onChange={(e) => props.onPick(e.target.value)}>
+      <option value="">First available</option>
+      {kept && src.type === "rtlsdr" && (
+        <option value={mine}>
+          {src.deviceIndex != null ? `Index ${src.deviceIndex}` : `SN ${src.serial}`}
+          {sharing > 1 ? ` (${sharing} dongles have it)` : " (not connected)"}
+        </option>
+      )}
+      {found.map(({ d, p, id }) => (
+        <option key={d.index} value={id} disabled={!!p?.unpickable}>
+          Index {d.index} · {d.product}
+          {d.serial ? ` · SN ${d.serial}` : ""}
+          {pickNote(p)}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -1186,19 +1226,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
             }
           >
             <div className="row">
-              <select value={src.serial} onChange={(e) => edit((x) => x.type === "rtlsdr" && void (x.serial = e.target.value))}>
-                <option value="">First available</option>
-                {s.devices.map((d, n) => {
-                  const p = picks.of("rtlsdr")[n];
-                  return (
-                    <option key={d.index} value={d.serial} disabled={!!p?.unpickable}>
-                      {d.product}
-                      {d.serial ? ` · SN ${d.serial}` : ""}
-                      {pickNote(p)}
-                    </option>
-                  );
-                })}
-              </select>
+              <DongleSelect src={src} devices={s.devices} picks={picks.of("rtlsdr")} onPick={(id) => edit((x) => setDongle(x, id))} />
               {web ? (
                 <button className="btn ghost small" onClick={() => void connectDongle()}>
                   Connect…

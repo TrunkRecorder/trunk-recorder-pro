@@ -5,7 +5,7 @@
 // leaving part way keeps what was done. Experienced users skip it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, networkRadio, onNetwork, desktopOnly } from "./config.ts";
+import { detectRadios, pickable, siteNumber, deviceId, sourceDongle, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, networkRadio, onNetwork, desktopOnly } from "./config.ts";
 import {
   can,
   applySurvey,
@@ -290,7 +290,7 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
   // Each radio found, a source each; one that can't be told apart from one before it isn't (Config::radio_picks).
   const detected = useMemo(() => {
     const picks = pickable({ ...props.c, sources: [] }, null, s.devices, s.radios);
-    return detectRadios(s.devices, s.radios).map((d) => {
+    return detectRadios(s.devices, s.radios, picks).map((d) => {
       const u = picks.at(d.at).unpickable;
       return u && u.why !== "source" && u.twin != null ? { ...d, busy: `can't be told apart from another: ${u.why === "noSerial" ? "no serial" : "the same serial"}` } : d;
     });
@@ -1800,8 +1800,8 @@ function sourceState(src: Source, s: AppState): { tone: "ok" | "warn" | "bad"; t
     return n?.error ? { tone: "warn", text: "Not answering" } : n?.model ? { tone: "ok", text: `${n.model}, answering` } : { tone: "ok", text: "On the network" };
   }
   if (src.type === "rtlsdr") {
-    if (!src.serial) return s.devices.some((d) => !d.busy) ? { tone: "ok", text: "The first free dongle" } : { tone: "warn", text: "No free dongle plugged in" };
-    const d = s.devices.find((x) => x.serial === src.serial);
+    if (!deviceId(src)) return s.devices.some((d) => !d.busy) ? { tone: "ok", text: "The first free dongle" } : { tone: "warn", text: "No free dongle plugged in" };
+    const d = sourceDongle(s.devices, src);
     return !d ? { tone: "warn", text: "Not plugged in" } : d.busy ? { tone: "warn", text: d.busy.replace(/^./, (ch) => ch.toUpperCase()) } : { tone: "ok", text: "Plugged in and free" };
   }
   if (src.type === "file") return { tone: "ok", text: "Capture file" };
@@ -1910,7 +1910,8 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
             if (!bringsSource(i)) return null;
             const st = sourceState(src, s);
             const picks = pickable(cfg, i, s.devices, s.radios).of("rtlsdr");
-            const free = s.devices.filter((d, n) => !d.busy && !picks[n]?.unpickable);
+            // (By serial: one that can only be told apart by its index is set in Setup.)
+            const free = s.devices.filter((d, n) => !d.busy && !picks[n]?.unpickable && picks[n]?.at == null);
             const orig = result.config.sources[i];
             return (
               <li key={i} className={st.tone}>
