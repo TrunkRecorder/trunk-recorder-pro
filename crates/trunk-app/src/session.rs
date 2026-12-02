@@ -1685,7 +1685,7 @@ impl Session {
     /// Every series' running totals for plugins, and which sites, channels and radios they're
     /// of (`since`: when recording started, Unix s).
     fn plugin_totals(&self, since: f64) -> trunk_recorder_plugin::Totals {
-        use trunk_recorder_plugin::{ChannelScope, ClockState, SourceScope};
+        use trunk_recorder_plugin::{ChannelScope, ClockState};
         let sites = self.engine.status().sites.iter().map(Self::site_scope).collect();
         let channels = self
             .engine
@@ -1703,7 +1703,7 @@ impl Session {
             .sources
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| Some(SourceScope { key: self.source_key(i)?, index: i, name: s.label(), driver: s.kind.info().key.to_string(), auto_tune: s.auto_tune }))
+            .filter_map(|(i, s)| Some(s.scope(i, self.source_key(i)?)))
             .collect();
         // The recorder's clock less the systems': the latest any site said.
         let system_offset_ms = self.radio_clocks().into_iter().filter(|c| c.valid).max_by(|a, b| a.at_s.total_cmp(&b.at_s)).map(|c| -c.offset_ms);

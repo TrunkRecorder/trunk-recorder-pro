@@ -160,7 +160,8 @@ pub fn temp_dir(name: &str) -> PathBuf {
 }
 
 /// A hello with `config` and one P25 system, "sys1" (index 0), with no
-/// settings of its own — set `systems[0].config` for those. Calls are under
+/// settings of its own — set `systems[0].config` for those — and one radio, "Source 1" (id 1, an
+/// RTL-SDR). Calls are under
 /// `dir`, and the plugin's data folder is `dir/data`. Calls come as WAV and
 /// M4A; for a recorder without an M4A encoder, set `audio_formats` to `["wav"]`.
 pub fn hello(dir: &Path, config: Value) -> Hello {
@@ -174,6 +175,7 @@ pub fn hello(dir: &Path, config: Value) -> Hello {
         capture_dir: dir.to_path_buf(),
         data_dir,
         audio_formats: vec!["wav".into(), format::M4A.into()],
+        sources: vec![SourceScope { id: 1, index: 0, title: "Source 1".into(), name: "RTL-SDR SN 00000001".into(), driver: "rtlsdr".into(), ..Default::default() }],
     }
 }
 

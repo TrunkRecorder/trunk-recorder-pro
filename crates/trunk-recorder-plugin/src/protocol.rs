@@ -246,6 +246,10 @@ pub struct Hello {
     /// The audio formats `call.concluded` will carry this run: always "wav",
     /// plus those the plugin asked for that the recorder can encode.
     pub audio_formats: Vec<String>,
+    /// The radios it receives with (Setup's Sources), in Setup's order, as recording started
+    /// (no `key` yet: a radio's is known once it opens).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceScope>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1395,14 +1399,23 @@ pub struct ChannelScope {
     pub source: usize,
 }
 
-/// One radio ([`Totals::sources`]).
+/// One radio: one of Setup's Sources ([`Hello::sources`], [`Totals::sources`]).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SourceScope {
     /// Its series' key (`src/…`, as `status.sources[].key`): `<key>/{samples,dropped,clipPct,ppm,tune}`.
+    /// Empty in `hello`: a radio's key is known once it opens.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
+    /// Its id: the same across edits (a serial, an address, a move in the list) and runs, never
+    /// another source's. What names a source by id (a problem about it, `{"of": "source", "id": 3}`)
+    /// goes by it.
+    pub id: u32,
+    /// Its place in Setup's list, from 0, this run: what `status`'s and `totals`' `source` go by.
     pub index: usize,
-    /// Its label, as Setup shows it.
+    /// As Setup and the recorder's messages name it: "Source 2", or "Source 2 (roof)" with a name.
+    pub title: String,
+    /// Which radio it is, as Setup shows it: "RTL-SDR SN 00000001", "file x.cu8".
     pub name: String,
     /// `airspy`, `hackrf`, `rtlsdr`, …
     pub driver: String,

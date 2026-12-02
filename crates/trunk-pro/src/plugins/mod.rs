@@ -377,6 +377,12 @@ pub struct RunSystem {
     pub info: trunk_recorder_plugin::SystemInfo,
 }
 
+/// The radios the recorder receives with, as plugins' `hello` tells them ([`crate::config::Source::scope`]):
+/// every one of Setup's, in its order.
+pub fn sources_of(cfg: &crate::config::Config) -> Vec<trunk_recorder_plugin::SourceScope> {
+    cfg.sources.iter().enumerate().map(|(i, s)| s.scope(i, String::new())).collect()
+}
+
 /// Every system calls can come from, as plugins know them (settings not filled in).
 pub fn systems_of(cfg: &crate::config::Config) -> Vec<RunSystem> {
     use crate::config::{fcc_primary, FccLicenses};

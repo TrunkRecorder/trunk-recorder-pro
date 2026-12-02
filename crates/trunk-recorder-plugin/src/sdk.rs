@@ -100,9 +100,15 @@ pub struct Setup<C, S> {
     pub data_dir: PathBuf,
     /// Audio formats `call.concluded` will carry (always "wav").
     pub audio_formats: Vec<String>,
+    /// The radios the recorder receives with, in Setup's order ([`Setup::source`]).
+    pub sources: Vec<SourceScope>,
 }
 
 impl<C, S> Setup<C, S> {
+    /// The source with this id (as a problem about it names it).
+    pub fn source(&self, id: u32) -> Option<&SourceScope> {
+        self.sources.iter().find(|s| s.id == id)
+    }
     /// The system an event's `system` names. (Its number is for this run
     /// only; keep anything you store by [`System::id`].)
     pub fn system(&self, index: u16) -> Option<&System<C, S>> {
@@ -496,7 +502,7 @@ fn setup<P: Plugin>(hello: Hello) -> Result<Setup<P::Config, P::SystemConfig>, S
         }
         systems.push(System { index: s.index, id: s.id, short_name: s.short_name, kind: s.kind, name: s.name, fcc: s.fcc, fcc_call_sign: s.fcc_call_sign, fcc_name: s.fcc_name, sites, config, settings });
     }
-    Ok(Setup { config, systems, host: hello.host, capture_dir: hello.capture_dir, data_dir: hello.data_dir, audio_formats: hello.audio_formats })
+    Ok(Setup { config, systems, host: hello.host, capture_dir: hello.capture_dir, data_dir: hello.data_dir, audio_formats: hello.audio_formats, sources: hello.sources })
 }
 
 /// Settings left out entirely count as `{}`, so `#[serde(default)]` applies.
@@ -684,5 +690,19 @@ mod tests {
         assert_eq!(serde_json::to_string(&sent).unwrap(), r#"{"type":"settings.save","request":1,"settings":{"serverName":"LolWut"}}"#);
         let said: Vec<String> = out.logs().into_iter().map(|(_, t)| t).collect();
         assert_eq!(said, ["request 1: false no"]);
+    }
+
+    /// A plugin finds a radio a problem names by its id; an older recorder's hello, which has none,
+    /// still reads (no radios).
+    #[test]
+    fn sources_by_id() {
+        let dir = testing::temp_dir("sources");
+        let now = setup::<Servers>(testing::hello(&dir, json!({}))).unwrap();
+        assert_eq!(now.source(1).map(|s| (s.index, s.title.as_str())), Some((0, "Source 1")));
+        assert!(now.source(2).is_none());
+        let mut old = serde_json::to_value(testing::hello(&dir, json!({}))).unwrap();
+        old.as_object_mut().unwrap().remove("sources");
+        let old: Hello = serde_json::from_value(old).unwrap();
+        assert!(setup::<Servers>(old).unwrap().sources.is_empty());
     }
 }

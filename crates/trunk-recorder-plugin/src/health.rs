@@ -720,8 +720,8 @@ mod tests {
             ],
             channels: vec![ChannelScope { key: "sys/fire/ch/154430000".into(), short_name: "fire".into(), freq_hz: 154_430_000, mode: "fm".into(), source: 1, ..Default::default() }],
             sources: vec![
-                SourceScope { key: "src/800".into(), index: 0, name: "800".into(), driver: "airspy".into(), auto_tune: true },
-                SourceScope { key: "src/vhf".into(), index: 1, name: "vhf".into(), driver: "rtlsdr".into(), auto_tune: false },
+                SourceScope { key: "src/800".into(), index: 0, name: "800".into(), driver: "airspy".into(), auto_tune: true, ..Default::default() },
+                SourceScope { key: "src/vhf".into(), index: 1, name: "vhf".into(), driver: "rtlsdr".into(), auto_tune: false, ..Default::default() },
             ],
             clock: Some(crate::protocol::ClockState { sync: Some("ntp".into()), system_offset_ms: Some(12.4) }),
         }

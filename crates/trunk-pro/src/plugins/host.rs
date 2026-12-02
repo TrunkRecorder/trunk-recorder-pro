@@ -23,7 +23,7 @@ use serde_json::Value;
 use trunk_app::PluginTopics;
 use trunk_recorder_plugin::{
     format, Action, AudioChunk, CallFiles, CallRecord, CallsPage, CallsQuery, ConcludedCall, Hello, HostInfo, HostMessage, Level, LogLine, Manifest, Metrics, Outcome, PluginMessage, Product, Shutdown, State,
-    Status, TapChunk, Topic, Totals, VoiceChunk, API_VERSION, EXIT_CONFIG,
+    SourceScope, Status, TapChunk, Topic, Totals, VoiceChunk, API_VERSION, EXIT_CONFIG,
 };
 use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
 
@@ -262,10 +262,10 @@ impl Spec {
 }
 
 impl PluginHost {
-    /// Start `specs`. `systems`: every system calls come from (their `config` is filled in here).
-    /// A plugin that can't start is reported and left out.
-    pub fn start(specs: Vec<Spec>, audio: &super::AudioSettings, systems: &[RunSystem], capture_dir: &Path, notes: Notes) -> PluginHost {
-        Self::start_when(specs, audio, systems, capture_dir, notes, Arc::new(AtomicBool::new(true)), None, None, None, None)
+    /// Start `specs`. `systems`: every system calls come from (their `config` is filled in here);
+    /// `sources`: the radios ([`super::sources_of`]). A plugin that can't start is reported and left out.
+    pub fn start(specs: Vec<Spec>, audio: &super::AudioSettings, systems: &[RunSystem], sources: &[SourceScope], capture_dir: &Path, notes: Notes) -> PluginHost {
+        Self::start_when(specs, audio, systems, sources, capture_dir, notes, Arc::new(AtomicBool::new(true)), None, None, None, None)
     }
 
     /// `start`, with the processes held back until `go` is set (events queue
@@ -278,6 +278,7 @@ impl PluginHost {
         specs: Vec<Spec>,
         audio: &super::AudioSettings,
         systems: &[RunSystem],
+        sources: &[SourceScope],
         capture_dir: &Path,
         notes: Notes,
         go: Arc<AtomicBool>,
@@ -356,6 +357,7 @@ impl PluginHost {
                 capture_dir: capture_dir.to_path_buf(),
                 data_dir: data_dir.clone(),
                 audio_formats: formats,
+                sources: sources.to_vec(),
                 ..Default::default()
             };
             // The queue outlives the process: events wait through a (re)start.
@@ -1479,7 +1481,7 @@ mod tests {
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let spec = Spec { id: "asker".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let calls: Calls = Arc::new(|q| CallsPage { next: (q.talkgroup == Some(101)).then(|| "42:x".into()), ..Default::default() });
-        let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &[], &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, Some(calls), None, None);
+        let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &[], &[], &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, Some(calls), None, None);
         let answer = dir.join("data/answer.json");
         let t0 = Instant::now();
         while !answer.exists() && t0.elapsed() < Duration::from_secs(5) {
@@ -1512,7 +1514,7 @@ mod tests {
         };
         let spec = |id: &str, server: &str| Spec { id: id.into(), copy: 0, exe: exe(id), config: json!({ "server": server }), systems: BTreeMap::new(), data_dir: Some(dir.join(format!("{id}-data"))), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } }];
-        let mut host = PluginHost::start_when(vec![spec("a", "1"), spec("b", "1")], &super::super::AudioSettings::default(), &systems, &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, None, None, None);
+        let mut host = PluginHost::start_when(vec![spec("a", "1"), spec("b", "1")], &super::super::AudioSettings::default(), &systems, &[], &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, None, None, None);
         let read = |id: &str, f: &str| std::fs::read_to_string(dir.join(format!("{id}-data/{f}"))).unwrap_or_default();
         let until = |what: &dyn Fn() -> bool| {
             let t0 = Instant::now();
@@ -1556,7 +1558,7 @@ mod tests {
         let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } }];
         let spec = Spec { id: "taker".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let notes: Notes = Arc::new(|_| {});
-        let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &systems, &dir, notes, Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
+        let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &systems, &[], &dir, notes, Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
         hold.attach(Some(host.outlet()));
         let call = |rel: &str, tg: u32| {
             conclude(&host, rel, CallRecord { talkgroup: tg, short_name: "dcfd".into(), system_id: 1, ..Default::default() });
@@ -1618,7 +1620,7 @@ mod tests {
 
         // No server for the recorder, but each system names one.
         let s = spec(Value::Null, json!({ "k": 1, "name": "A", "override": { "server": "https://a" }, "perSite": { "8": { "k": 5, "name": "not offered" } } }), json!({ "override": { "server": "https://b" } }), "both");
-        let mut host = PluginHost::start(vec![s], &audio, &systems, &dir, notes.clone());
+        let mut host = PluginHost::start(vec![s], &audio, &systems, &[], &dir, notes.clone());
         assert!(!host.is_empty(), "{:?}", notes_seen.lock().unwrap());
         let hello = dir.join("both/hello.json");
         let t0 = Instant::now();
@@ -1637,7 +1639,7 @@ mod tests {
         // Off for b: it isn't told of it, nor asked to be set up for it.
         let mut s = spec(Value::Null, json!({ "override": { "server": "https://a" } }), json!({ "k": 2 }), "off");
         s.off.insert(SystemId(2));
-        let mut host = PluginHost::start(vec![s], &audio, &systems, &dir, notes.clone());
+        let mut host = PluginHost::start(vec![s], &audio, &systems, &[], &dir, notes.clone());
         assert!(!host.is_empty(), "{:?}", notes_seen.lock().unwrap());
         let hello = dir.join("off/hello.json");
         let t0 = Instant::now();
@@ -1650,7 +1652,7 @@ mod tests {
 
         // One system without: not started, and it's named.
         let s = spec(Value::Null, json!({ "override": { "server": "https://a" } }), json!({ "k": 2 }), "one");
-        let host = PluginHost::start(vec![s], &audio, &systems, &dir, notes.clone());
+        let host = PluginHost::start(vec![s], &audio, &systems, &[], &dir, notes.clone());
         assert!(host.is_empty());
         let said = notes_seen.lock().unwrap().iter().rev().find_map(|n| if let Note::State { message, .. } = n { Some(message.clone()) } else { None });
         assert_eq!(said.as_deref(), Some("not started: Server (for b) isn't set"));
@@ -1698,7 +1700,7 @@ mod tests {
             }
         };
 
-        let mut host = PluginHost::start(vec![spec("https://a", "on")], &audio, &[], &dir, notes.clone());
+        let mut host = PluginHost::start(vec![spec("https://a", "on")], &audio, &[], &[], &dir, notes.clone());
         let lines = dir.join("on/lines.jsonl");
         assert!(host.settle("live", &json!({ "server": "https://b" })));
         wait(&|| std::fs::read_to_string(&lines).is_ok_and(|t| t.contains("https://b")));
@@ -1708,7 +1710,7 @@ mod tests {
         host.shutdown(Duration::from_secs(1));
 
         // Stopped over its settings: only a restart starts it again.
-        let host = PluginHost::start(vec![spec("stop", "stopped")], &audio, &[], &dir, notes);
+        let host = PluginHost::start(vec![spec("stop", "stopped")], &audio, &[], &[], &dir, notes);
         wait(&|| host.shared.plugins[0].tx.lock().unwrap().is_none());
         assert!(!host.settle("live", &json!({ "server": "https://c" })));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1733,7 +1735,7 @@ mod tests {
         hold.set_delays(super::super::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
         let system = |id, index, name: &str| RunSystem { id: SystemId(id), info: SystemInfo { index, short_name: name.into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } };
         let held = [system(1, 0, "held"), system(2, 1, "gone"), system(3, 2, "open")];
-        let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &held, &dir, super::super::notes_to_log(), Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
+        let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &held, &[], &dir, super::super::notes_to_log(), Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
         hold.attach(Some(host.outlet()));
         crate::logging::text(trunk_app::log::Level::Warning, "info", "log-topic-test: TRP said");
         // One about a system the plugin is delayed for waits as its calls do.
@@ -1792,7 +1794,7 @@ mod tests {
         let audio = super::super::AudioSettings::default();
         let named = r#"{"serverName":"LolWut","old":null}"#;
         let specs = vec![script("namer", true, named), script("fixed", false, named), script("needy", true, r#"{"token":null}"#)];
-        let mut host = PluginHost::start_when(specs, &audio, &[], &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, None, Some(saves), None);
+        let mut host = PluginHost::start_when(specs, &audio, &[], &[], &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, None, Some(saves), None);
         let answer = |name: &str| -> Option<Value> {
             let t0 = Instant::now();
             while t0.elapsed() < Duration::from_secs(5) {
@@ -1833,7 +1835,7 @@ mod tests {
         std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\nread line\necho '{{\"type\":\"ready\"}}'\nwhile read l; do case \"$l\" in *'\"action\":\"test\"'*) {answer};; esac; done\n")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let spec = Spec { id: "act".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
-        let mut host = PluginHost::start(vec![spec], &super::super::AudioSettings::default(), &[], &dir, Arc::new(|_| {}));
+        let mut host = PluginHost::start(vec![spec], &super::super::AudioSettings::default(), &[], &[], &dir, Arc::new(|_| {}));
         let wait = Duration::from_secs(5);
         assert_eq!(host.action("act", "test".into(), json!({ "to": "discord" }), wait), Ok((true, "sent to discord".into())));
         assert_eq!(host.action("act", "other".into(), json!({}), Duration::from_millis(200)), Err("No answer from the plugin".into()));

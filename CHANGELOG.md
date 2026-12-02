@@ -19,6 +19,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **The recorder's clock is checked against a TETRA cell's.** A cell that sends its network time
   (D-NWRK-BROADCAST) is now heard: the recorder's clock less it is `clock.systemOffsetMs` in node health reports, as
   a P25 system's SYNC_BCST time is. It counts in 2 s steps, so it is timed by when it steps: to about a quarter second.
+- **Plugins know the radios by name.** `hello` (the SDK's `Setup`) carries `sources`, each radio as `totals` tells it
+  (`SourceScope`), which now also has its `id` (what a problem about it and `GET /api/v1/problems` name it by) and its
+  `title` as Setup shows it ("Source 2 (roof)"). `Setup::source(id)` finds one. A plugin telling of a radio's trouble
+  names it as the user knows it.
 
 ## [0.6.2] — 2026-12-01
 
