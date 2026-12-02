@@ -40,8 +40,10 @@ const ALL: u32 = 0xff_ffff;
 const DRIFT_S: f64 = 0.002;
 /// The network's time is told this often, s (a cell sends it with its neighbours, twice a second).
 const NETWORK_TIME_S: f64 = 30.0;
-/// Two network times a step apart (2 s) mark when the step came if heard this close, s.
-const NETWORK_STEP_S: f64 = 1.5;
+/// Two network times a step apart (2 s) mark when the step came if heard this close, s. The step
+/// is put halfway between them, so it is off by half this at most: kept under the clock check's
+/// warning (250 ms), as a cell sending it twice a second is.
+const NETWORK_STEP_S: f64 = 0.6;
 /// The call priority that is an emergency (pre-emptive priority 4, clause 14.8.27).
 const EMERGENCY: u8 = 15;
 
@@ -505,6 +507,8 @@ mod tests {
         s2.restart(rate);
         s2.push(&modulate(&site_downlink(150), rate, 0.0, 0.1), t0, &mut Vec::new());
         assert!(told(&mut s2, &[(100, 10), (101, 200), (103, 230)]).is_empty());
+        // A second apart (once a second): the step is no better than half a second, not told.
+        assert!(told(&mut s2, &[(104, 300), (105, 371)]).is_empty());
     }
 
     /// As a live site sent one: four D-SETUPs, then nothing of it but who talks, until its release.
