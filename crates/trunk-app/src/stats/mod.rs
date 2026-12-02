@@ -683,7 +683,7 @@ impl Stats {
             if self.agg.get(&format!("{}/cc/locked", y.key)).is_none() {
                 continue;
             }
-            let now = on(&About::Site(y.site_id), |w| matches!(w, What::ControlLost).then_some(0.0)).is_none();
+            let now = on(&About::Site(y.site_id.0), |w| matches!(w, What::ControlLost).then_some(0.0)).is_none();
             let (system, site, freq_hz) = (y.short_name.clone(), Some(y.site_name.clone()).filter(|n| !n.is_empty() && *n != y.short_name), y.control_channel_hz);
             match (self.locked.insert(y.site_id, now), now) {
                 (Some(true), false) => events.push(MonitorEvent::ControlLost { system, site, freq_hz }),
@@ -693,7 +693,7 @@ impl Stats {
         }
         // A source starting to drop samples, clip or go quiet (its gain maybe low), and clean again.
         for i in 0..self.keys.len() {
-            let src = About::Source(self.ids[i]);
+            let src = About::Source(self.ids[i].0);
             let drops = on(&src, |w| if let What::Dropping { per_s } = w { Some(*per_s) } else { None });
             let clip = on(&src, |w| if let What::Clipping { pct } = w { Some(*pct) } else { None });
             let quiet = on(&src, |w| if let What::GainLow { peak_db } = w { Some(*peak_db) } else { None });

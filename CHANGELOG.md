@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Plugins are told what's wrong.** The `status` topic (every 5 s) carries `problems`: the list the dashboard
+  shows and `GET /api/v1/problems` answers (sources, sites and systems while recording; the computer, its disks,
+  folders and clock; the call store; the plugins), less those of systems and sites the plugin is off for. A plugin
+  that alerts on the recorder's health (a control channel lost, a radio dropping samples, a disk filling) reads it
+  from there, with no access token and no polling. The SDK has the types (`Problem`, `About`, `What`), now the
+  recorder's own: `trunk_app::problems` judges into them. A kind a newer recorder adds reads as `Other`.
 - **TETRA sites' node health reports are whole.** A TETRA site's report (Broadcastify's node health, and the
   dashboard) now has how much of its main carrier was decoded (`cc.airSym`, `cc.symbolRate` 18000: the control
   channel's "on air" share), the time without frame sync (`cc.syncLossSym`), the receiver's phase error
