@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **The Radio system page holds still on a busy system.** **Active calls** scrolls in a box of its own height
+  (drag its corner for a taller one), as **Talkgroups** and **Radios** do, instead of growing and shrinking the page
+  with every call; its empty state sits in the same box. While listening live, the now-playing line stays between
+  calls (`Waiting for a call…`) instead of appearing and disappearing with each.
 - **SDK 0.21.1** (`trunk-recorder-plugin` on crates.io): `Status::problems` with the SDK's `Problem`, `About` and
   `What`; `Hello::sources` / `Setup::sources` and `Setup::source(id)`; `SourceScope::id` and `title`;
   `VoiceReport::acelp`. Each is new on the wire and read as empty from an older recorder. Rust code that builds these

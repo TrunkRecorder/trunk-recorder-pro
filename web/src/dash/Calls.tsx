@@ -113,34 +113,44 @@ export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
           )}
         </div>
       </header>
-      {s.nowPlaying && mine && (
-        <div className="now-playing">
-          ▶ TG {s.nowPlaying.talkgroup}
-          {talker && (
+      {/* (Its line stays while listening, between calls too: the page doesn't jump with each one.) */}
+      {mine && (
+        <div className={`now-playing${s.nowPlaying ? "" : " idle"}`}>
+          {s.nowPlaying ? (
             <>
-              {" · "}
-              <Unit id={talker.id} alias={talker.alias} />
+              ▶ TG {s.nowPlaying.talkgroup}
+              {talker && (
+                <>
+                  {" · "}
+                  <Unit id={talker.id} alias={talker.alias} />
+                </>
+              )}
             </>
+          ) : (
+            "▷ Waiting for a call…"
           )}
         </div>
       )}
-      {calls.length === 0 ? (
-        <p className="empty">No calls right now.</p>
-      ) : (
-        <div className="table-wrap">
-          <table className="calls">
-            <thead>
-              <tr>
-                <th>Talkgroup</th>
-                <th>Freq, MHz</th>
-                <th>Source</th>
-                <th>Time</th>
-                <th>State</th>
-                <th />
+      {/* (A box of its own height, scrolled: calls coming and going don't move the page.) */}
+      <div className="table-wrap steady">
+        <table className="calls">
+          <thead>
+            <tr>
+              <th>Talkgroup</th>
+              <th>Freq, MHz</th>
+              <th>Source</th>
+              <th>Time</th>
+              <th>State</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {calls.length === 0 ? (
+              <tr className="empty-row">
+                <td colSpan={6} className="empty">No calls right now.</td>
               </tr>
-            </thead>
-            <tbody>
-              {calls.map((c) => {
+            ) : (
+              calls.map((c) => {
                 const unit = c.sources.at(-1);
                 return (
                   <tr key={c.id} className={`st-${c.state}${c.emergency ? " emergency" : ""}`}>
@@ -188,11 +198,11 @@ export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
                     </td>
                   </tr>
                 );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

@@ -284,10 +284,20 @@ test("Radio: a system's page has its calls on the air now, saying the site and t
     { id: 8, system: 1, systemName: "other", site: "other", talkgroup: 555, alphaTag: "Elsewhere", freqHz: 852_600_000, slot: null, state: "recording", reason: null, sources: [], startS: 1 },
   ]);
   setView("radio", "dcfd");
-  const page = text(renderToString(<RadioPage />));
+  const html = renderToString(<RadioPage />);
+  const page = text(html);
   assert.match(page, /Active calls Listen live .*100 Fire · south also on dcfd/);
   assert.doesNotMatch(page, /Elsewhere/, "another system's call isn't here");
   assert.match(page, /Control channel log/);
+  // Its calls scroll in a box of its own height: calls coming and going don't move the page.
+  assert.match(html, /class="table-wrap steady"><table class="calls"><thead><tr><th>Talkgroup/);
+});
+
+test("Radio: with no calls on the air, the active calls box keeps its place and says so", () => {
+  twoSites([]);
+  setView("radio", "dcfd");
+  const html = renderToString(<RadioPage />);
+  assert.match(html, /class="table-wrap steady">.*No calls right now\./s);
 });
 
 test("Radio: a system's page names why a call on the air isn't recorded, and lists its lost calls, by the recorder's own words", () => {

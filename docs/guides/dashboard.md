@@ -273,7 +273,10 @@ with, its latest transmissions, calls and affiliations. Names are edited there; 
 
 Near the top of a system's page: every call of that system on the air now, recording ones first. It
 replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
-the Radio system page).
+the Radio system page). The list keeps a steady height and scrolls on its own, as **Talkgroups** and
+**Radios** do, so calls starting and ending don't move the rest of the page; drag its bottom corner
+to make it taller. While **Listen live** is on, the line above it shows the call playing, or
+`Waiting for a call…` between calls.
 
 | Column | What it shows |
 |---|---|
