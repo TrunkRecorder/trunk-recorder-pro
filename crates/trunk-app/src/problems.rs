@@ -12,7 +12,6 @@
 //! ([`plugin`]) into each `host` message. Events are the list's edges ([`List::set`]): what
 //! appeared or got worse, and what went.
 
-use serde::Serialize;
 use trunk_core::trunk::{SiteId, SourceId, SystemId};
 pub use trunk_recorder_plugin::Level;
 
@@ -76,140 +75,12 @@ pub const THRESHOLDS: &[(&str, f64)] = &[
     ("cpuPct", CPU_PCT),
 ];
 
-/// What a problem is about, by id: `{"of": "source", "id": 3}`. Its name is the page's to show.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
-#[serde(tag = "of", content = "id", rename_all = "camelCase")]
-pub enum About {
-    Source(SourceId),
-    Site(SiteId),
-    System(SystemId),
-    /// A plugin, by its id.
-    Plugin(String),
-    /// A folder calls are written to (`recordings`, `spool`), as the `host` message's `folders` name it.
-    Folder(String),
-    /// A disk watched (`recordings`, `data`, `spool`), as its `disks` name it.
-    Disk(String),
-    /// The computer: its memory, CPU, heat, the hosts it checks, its M4A encoder.
-    Computer,
-    Clock,
-    /// The call store.
-    Store,
-}
+/// What a problem is about, its kind and the problem: the SDK's, as plugins are told them.
+pub use trunk_recorder_plugin::{About, Problem, What};
 
-/// A problem's kind and its figures: `{"kind": "clipping", "pct": 2.5}`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum What {
-    // ── a source ──
-    /// Samples lost, a second: calls lose audio.
-    Dropping { per_s: f64 },
-    /// What its radio said went wrong.
-    RadioError { error: String },
-    /// Samples at full scale, %.
-    Clipping { pct: f64 },
-    /// Its peaks, dBFS, at full scale.
-    FullScale { peak_db: f64 },
-    /// Its samples a few ADC steps tall for a minute, and no call on it for a day: its gain may be low
-    /// (a suggestion: a band can be that quiet at a working gain). `peak_db`: that minute's average.
-    GainLow { peak_db: f64 },
-    /// Its frequency error, ppm, and the ppm that removes it.
-    PpmOff { ppm: f64, apply: Option<f64> },
-    /// The rate it delivers samples at, and its own, Hz.
-    RateOff { measured_hz: f64, rate_hz: f64 },
-    // ── a site ──
-    /// Its control channel isn't in any source's band.
-    NoControlChannel,
-    /// The control channel heard is another system's or site's: why.
-    OtherSystem { why: String },
-    /// A TETRA carrier of a site whose control channel, on this frequency (Hz), no source receives:
-    /// no calls on it can be followed.
-    ControlElsewhere { hz: f64 },
-    /// Its control channel stopped decoding: hunting.
-    ControlLost,
-    /// Control messages lost, %.
-    ControlPoor { lost_pct: f64 },
-    /// Messages a second, against its usual.
-    UnderUsual { rate: f64, usual: f64 },
-    // ── a system ──
-    /// Calls lost lately for want of a free recorder.
-    NoRecorder,
-    /// Calls lost lately outside every source's band.
-    OutOfBand,
-    // ── the computer ──
-    /// A folder calls are written to takes no files: why, in a few words, and the files not written since.
-    Unwritable { why: String, lost: u64 },
-    /// A disk's used share, %.
-    DiskFull { used_pct: f64 },
-    /// The RAM spool went and wasn't made again: calls go to the recordings folder.
-    SpoolGone,
-    /// The RAM spool was deleted while running (made again), this many times, the last within a day.
-    SpoolRemoved { times: u64 },
-    /// The RAM spool's used share, %: uploads aren't keeping up.
-    SpoolFilling { used_pct: f64 },
-    /// Memory used, %, when known.
-    MemoryShort { used_pct: Option<f64> },
-    CpuBusy { pct: f64 },
-    /// A Raspberry Pi throttled (under-voltage or heat).
-    Throttled,
-    Hot { celsius: f64 },
-    /// Of the hosts checked (`monitor.checkHosts`), the share answering, %.
-    HostsDown { up_pct: f64 },
-    /// The clock is off or not synchronized: the clock's verdict, in its words.
-    ClockOff { why: String },
-    /// Calls are to be kept as M4A (`archiveM4a`, or a plugin that's on takes it) and can't be:
-    /// encoding is off (`m4a.encoder` none), or no encoder was found. They're kept as WAV.
-    NoEncoder { off: bool },
-    // ── the call store ──
-    /// It couldn't be opened: nothing is kept until it opens (the calls' index, talkgroups,
-    /// aliases, the radio registry, the dashboard's history). What it said.
-    StoreOff { error: String },
-    /// Its writer stopped: nothing more is written to it.
-    WriterStopped,
-    /// Its last batch of writes failed, what it said (they're lost to it until the next start
-    /// indexes the calls from their files).
-    WriteFailed { error: String },
-    /// Its daily backup of what can't be rebuilt failed.
-    BackupFailed { error: String },
-    /// Cutting calls past `retentionDays` failed.
-    RetentionFailed { error: String },
-    // ── a plugin ──
-    /// It can't be run (its description couldn't be read).
-    PluginProblem { why: String },
-    /// A service it talks to isn't answering.
-    ServiceDown { name: String, error: String },
-    /// It says it isn't well (a warning or an error), in its words.
-    PluginState { message: String },
-    /// Calls it failed of those it tried, its last hour.
-    CallsFailing { failed: u64, tries: u64 },
-}
-
-impl What {
-    /// Its name, as `kind` spells it.
-    pub fn kind(&self) -> String {
-        serde_json::to_value(self).ok().and_then(|v| v["kind"].as_str().map(str::to_string)).unwrap_or_default()
-    }
-}
-
-/// Something wrong now.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Problem {
-    pub about: About,
-    pub level: Level,
-    pub what: What,
-    /// Since when, Unix s ([`List::set`]: when it was first judged so).
-    pub since: f64,
-}
-
-impl Problem {
-    fn new(about: &About, (level, what): (Level, What)) -> Problem {
-        Problem { about: about.clone(), level, what, since: 0.0 }
-    }
-
-    /// The same problem (its kind, about the same thing), however its figures or level changed.
-    pub fn same(&self, o: &Problem) -> bool {
-        self.about == o.about && std::mem::discriminant(&self.what) == std::mem::discriminant(&o.what)
-    }
+/// A problem about `about`, as a judge has it (`since` is [`List::set`]'s to set).
+fn problem(about: &About, (level, what): (Level, What)) -> Problem {
+    Problem { about: about.clone(), level, what, since: 0.0 }
 }
 
 /// One decimal: figures change less often, and read as the page shows them.
@@ -318,8 +189,8 @@ pub fn source(f: &SourceFacts) -> Vec<Problem> {
     if f.rate_measured > 0.0 && f.rate_hz > 0.0 && (f.rate_measured / f.rate_hz - 1.0).abs() > RATE_OFF {
         out.push((Level::Warning, What::RateOff { measured_hz: f.rate_measured.round(), rate_hz: f.rate_hz }));
     }
-    let about = About::Source(f.id);
-    out.into_iter().map(|w| Problem::new(&about, w)).collect()
+    let about = About::Source(f.id.0);
+    out.into_iter().map(|w| problem(&about, w)).collect()
 }
 
 /// What's known of a trunked site this second.
@@ -367,20 +238,20 @@ pub fn site(f: &SiteFacts) -> Option<Problem> {
             _ => return None,
         }
     };
-    Some(Problem::new(&About::Site(f.id), w))
+    Some(problem(&About::Site(f.id.0), w))
 }
 
 /// A system's problems: calls lost for want of a recorder, or outside every band, within [`MISSED_S`]
 /// (`no_recorder`, `no_source`: when the last was, Unix s) of `now`.
 pub fn system(id: SystemId, no_recorder: Option<f64>, no_source: Option<f64>, now: f64) -> Vec<Problem> {
     let lately = |at: Option<f64>| at.is_some_and(|t| now - t < MISSED_S);
-    let about = About::System(id);
+    let about = About::System(id.0);
     let mut out = Vec::new();
     if lately(no_recorder) {
-        out.push(Problem::new(&about, (Level::Warning, What::NoRecorder)));
+        out.push(problem(&about, (Level::Warning, What::NoRecorder)));
     }
     if lately(no_source) {
-        out.push(Problem::new(&about, (Level::Warning, What::OutOfBand)));
+        out.push(problem(&about, (Level::Warning, What::OutOfBand)));
     }
     out
 }
@@ -441,7 +312,7 @@ pub struct StoreFacts {
 /// The computer's problems.
 pub fn host(f: &HostFacts) -> Vec<Problem> {
     let mut out = Vec::new();
-    let mut add = |about: About, level, what| out.push(Problem::new(&about, (level, what)));
+    let mut add = |about: About, level, what| out.push(problem(&about, (level, what)));
     for (name, why, lost) in &f.unwritable {
         add(About::Folder(name.clone()), Level::Error, What::Unwritable { why: why.clone(), lost: *lost });
     }
@@ -543,7 +414,7 @@ pub fn plugin(f: &PluginFacts) -> Option<Problem> {
     } else {
         return None;
     };
-    Some(Problem::new(&About::Plugin(f.id.clone()), w))
+    Some(problem(&About::Plugin(f.id.clone()), w))
 }
 
 /// A control channel's usual rate: the average of its last day's quarter hours, once there are
@@ -610,9 +481,9 @@ mod tests {
     /// A problem names what it's about by id, its kind and figures apart.
     #[test]
     fn a_problem_in_json() {
-        let p = Problem { about: About::Source(SourceId(3)), level: Level::Warning, what: What::Clipping { pct: 2.5 }, since: 100.0 };
+        let p = Problem { about: About::Source(3), level: Level::Warning, what: What::Clipping { pct: 2.5 }, since: 100.0 };
         assert_eq!(serde_json::to_value(&p).unwrap(), serde_json::json!({ "about": { "of": "source", "id": 3 }, "level": "warning", "what": { "kind": "clipping", "pct": 2.5 }, "since": 100.0 }));
-        let p = Problem { about: About::Site(SiteId(2)), level: Level::Error, what: What::NoControlChannel, since: 1.0 };
+        let p = Problem { about: About::Site(2), level: Level::Error, what: What::NoControlChannel, since: 1.0 };
         assert_eq!(serde_json::to_value(&p).unwrap()["what"], serde_json::json!({ "kind": "noControlChannel" }));
         assert_eq!(What::PpmOff { ppm: 1.0, apply: None }.kind(), "ppmOff");
     }
@@ -728,7 +599,7 @@ mod tests {
     /// The list keeps each problem's since; its edges are what appeared or got worse, and what went.
     #[test]
     fn the_lists_edges() {
-        let p = |what: What, level| Problem { about: About::Source(SourceId(1)), level, what, since: 0.0 };
+        let p = |what: What, level| Problem { about: About::Source(1), level, what, since: 0.0 };
         let mut l = List::default();
         let e = l.set(vec![p(What::Clipping { pct: 1.0 }, Level::Warning)], 10.0);
         assert!(matches!(&e[..], [Edge::Raised(x)] if x.since == 10.0));
@@ -738,6 +609,6 @@ mod tests {
         assert_eq!(e.len(), 2, "worse, and new");
         let e = l.set(vec![p(What::Dropping { per_s: 5.0 }, Level::Error)], 13.0);
         assert!(matches!(&e[..], [Edge::Gone(x)] if x.what.kind() == "clipping"));
-        assert!(l.has(&About::Source(SourceId(1)), |w| matches!(w, What::Dropping { .. })));
+        assert!(l.has(&About::Source(1), |w| matches!(w, What::Dropping { .. })));
     }
 }

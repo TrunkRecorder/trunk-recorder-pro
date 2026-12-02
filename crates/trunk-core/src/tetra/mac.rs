@@ -51,10 +51,21 @@ pub struct Time {
 impl Time {
     const SLOTS: u64 = 4 * 18 * 60;
 
+    /// Slots since the hyperframe began.
+    pub fn index(self) -> u64 {
+        ((self.multiframe as u64 - 1) * 18 + self.frame as u64 - 1) * 4 + self.slot as u64 - 1
+    }
+
+    /// Slots from `earlier` to this, the nearer way round the hyperframe (negative: it was before).
+    pub fn since(self, earlier: Time) -> i64 {
+        let n = Self::SLOTS as i64;
+        let d = (self.index() as i64 - earlier.index() as i64).rem_euclid(n);
+        if d > n / 2 { d - n } else { d }
+    }
+
     /// `n` slots on.
     pub fn after(self, n: u64) -> Time {
-        let at = ((self.multiframe as u64 - 1) * 18 + self.frame as u64 - 1) * 4 + self.slot as u64 - 1;
-        let k = (at + n) % Self::SLOTS;
+        let k = (self.index() + n) % Self::SLOTS;
         Time { slot: (k % 4) as u8 + 1, frame: (k / 4 % 18) as u8 + 1, multiframe: (k / 72) as u8 + 1 }
     }
 }

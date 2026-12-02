@@ -1661,7 +1661,8 @@ impl Session {
                 PluginSystemStatus { scope: Self::site_scope(y), decode_rate: (rate * 10.0).round() / 10.0, active_calls: y.active_calls as u32, recording: y.recording as u32 }
             })
             .collect();
-        trunk_recorder_plugin::Status { time: self.wall(st.now_s), systems }
+        // (Its problems are the app's to add: it has the computer's beside the recording's.)
+        trunk_recorder_plugin::Status { time: self.wall(st.now_s), systems, problems: Vec::new() }
     }
 
     /// Which site `y` is, as plugins are told ([`trunk_recorder_plugin::SiteScope`]).

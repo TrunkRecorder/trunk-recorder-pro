@@ -1114,7 +1114,7 @@ then, across restarts).
    calls with `calls.query` (answered `calls`, by request number), not by opening the store.
 2. Plugin → `ready` (or `status: error` and exit 78 for a config error).
 3. Host → events for subscribed topics: `call.start`, `call.update`, `call.end`, `call.concluded`
-   (with json / wav / m4a paths), `unit`, `audio`, `voice`, `status` (every 5 s), `totals` (every
+   (with json / wav / m4a paths), `unit`, `audio`, `voice`, `status` (every 5 s, with the problems list), `totals` (every
    10 s), `tone_pattern` and `log`.
 4. Plugin → `log`, `status` { ok | warning | error }, `metrics`, and `call.result` { path,
    ok | skipped | declined | failed, message, url } for each `call.concluded`.

@@ -40,6 +40,17 @@ pub struct Counts {
     pub aach_bad: u64,
     /// Slots whose AACH said traffic.
     pub traffic: u64,
+    /// Symbols of air the decoded parts account for (`cc/airSym`): each burst's 255 shared among
+    /// what it carries to be read (its BSCH, signalling blocks, a traffic slot's AACH), those read.
+    pub air_sym: u64,
+}
+
+/// A burst's share of the air decoded ([`Counts::air_sym`]): of `parts` read, `ok`.
+fn air(ok: u32, parts: u32) -> u64 {
+    if parts == 0 {
+        return 0;
+    }
+    SLOT_SYMBOLS as u64 * ok as u64 / parts as u64
 }
 
 /// The decoder. Nothing but the BSCH can be read until one names the cell (its scrambling).
@@ -89,10 +100,19 @@ impl Cell {
     }
 
     pub fn push(&mut self, b: &Burst, out: &mut Vec<Event>) {
+        // What the burst carries to be read, and what of it was: its share of the air decoded.
+        let (mut ok, mut parts) = (0u32, 0u32);
+        self.burst(b, &mut ok, &mut parts, out);
+        self.counts.air_sym += air(ok, parts);
+    }
+
+    fn burst(&mut self, b: &Burst, ok: &mut u32, parts: &mut u32, out: &mut Vec<Event>) {
         if b.kind == Kind::Sync {
+            *parts += 1;
             match fec::decode(&BSCH, b.bsch(), fec::BSCH_SEED).as_deref().and_then(Sync::parse) {
                 Some(s) => {
                     self.counts.bsch += 1;
+                    *ok += 1;
                     let id = |x: &Sync| (x.mcc, x.mnc, x.colour);
                     let changed = self.sync.is_some_and(|o| id(&o) != id(&s));
                     if changed && self.other.map(|o| id(&o)) != Some(id(&s)) {
@@ -127,6 +147,10 @@ impl Cell {
         };
         let traffic = marker.is_some();
         self.counts.traffic += traffic as u64;
+        // A traffic slot's own reading is its AACH (its speech is the call's, counted there).
+        if traffic {
+            (*ok, *parts) = (*ok + 1, *parts + 1);
+        }
         if let Some(marker) = marker {
             out.push(Event::Traffic { time, marker });
             if self.speech {
@@ -149,11 +173,13 @@ impl Cell {
                 // (A stolen half's other half may be speech.)
                 if !traffic {
                     self.counts.blocks_bad += 1;
+                    *parts += 1;
                     self.slots[time.slot as usize - 1].miss();
                 }
                 continue;
             };
             self.counts.blocks += 1;
+            (*ok, *parts) = (*ok + 1, *parts + 1);
             if bits[..2] == [1, 0] {
                 if let Some(s) = Sysinfo::parse(&bits) {
                     if self.sysinfo == Some(s) {
@@ -240,5 +266,9 @@ impl Carrier {
     }
     pub fn phase_error_deg(&self) -> Option<f32> {
         self.downlink.phase_error_deg()
+    }
+    /// [`Framer::sync_loss_symbols`](super::burst::Framer::sync_loss_symbols).
+    pub fn sync_loss_symbols(&self) -> u64 {
+        self.downlink.framer.sync_loss_symbols()
     }
 }

@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 
 use super::cell::{Carrier, Event};
 use super::cmce::{cause, Call, CallKind, Pdu};
-use super::mac::{CellTime, Sdu, Sync, Sysinfo, SLOT_S};
-use super::mle::Broadcast;
+use super::mac::{CellTime, Sdu, Sync, Sysinfo, Time, SLOT_S};
+use super::mle::{Broadcast, NetworkTime};
 use crate::trunk::calls::Voice;
 use crate::trunk::message::{freq, Message, MessageType};
 use crate::Complex32;
@@ -38,6 +38,12 @@ const SAID_MAX: usize = 2000;
 const ALL: u32 = 0xff_ffff;
 /// The cell's time is told again when it's this far off what was told, s.
 const DRIFT_S: f64 = 0.002;
+/// The network's time is told this often, s (a cell sends it with its neighbours, twice a second).
+const NETWORK_TIME_S: f64 = 30.0;
+/// Two network times a step apart (2 s) mark when the step came if heard this close, s. The step
+/// is put halfway between them, so it is off by half this at most: kept under the clock check's
+/// warning (250 ms), as a cell sending it twice a second is.
+const NETWORK_STEP_S: f64 = 0.6;
 /// The call priority that is an emergency (pre-emptive priority 4, clause 14.8.27).
 const EMERGENCY: u8 = 15;
 
@@ -75,9 +81,11 @@ pub struct Site {
     /// Channel samples pushed since the last restart, and their rate.
     pushed: u64,
     rate: f64,
-    /// Counted before the last restart.
+    /// Counted before the last restart: blocks decoded and lost, air decoded, symbols without sync.
     good: u64,
     bad: u64,
+    air_sym: u64,
+    sync_loss_sym: u64,
     notes: Vec<String>,
     /// What was told last ([`Site::tell`]), by kind, source and what it's of, and when.
     said: BTreeMap<(&'static str, i64, u32), (String, f64)>,
@@ -85,11 +93,15 @@ pub struct Site {
     announced_s: Option<f64>,
     /// The cell's time, as its voice channels are told it: told again when it has drifted.
     time: Option<CellTime>,
+    /// The network's time last heard, and when (air s); and when it was last told.
+    network_time: Option<(NetworkTime, f64)>,
+    network_told_s: Option<f64>,
 }
 
 impl Site {
     pub fn restart(&mut self, rate: f64) {
         (self.good, self.bad) = self.counts();
+        (self.air_sym, self.sync_loss_sym) = (self.air_symbols(), self.sync_loss_symbols());
         self.carrier = Some(Carrier::new(rate));
         (self.pushed, self.rate) = (0, rate);
         self.calls.clear();
@@ -97,6 +109,8 @@ impl Site {
         self.said.clear();
         self.announced_s = None;
         self.time = None;
+        self.network_time = None;
+        self.network_told_s = None;
     }
 
     pub fn cell_time(&self) -> Option<CellTime> {
@@ -111,6 +125,16 @@ impl Site {
     pub fn counts(&self) -> (u64, u64) {
         let n = self.carrier.as_ref().map(|c| c.cell.counts).unwrap_or_default();
         (self.good + n.bsch + n.blocks, self.bad + n.bsch_bad + n.blocks_bad)
+    }
+
+    /// Symbols of the main carrier's air its decoded parts account for ([`super::cell::Counts::air_sym`]).
+    pub fn air_symbols(&self) -> u64 {
+        self.air_sym + self.carrier.as_ref().map_or(0, |c| c.cell.counts.air_sym)
+    }
+
+    /// Symbols of the main carrier received without frame sync ([`super::burst::Framer::sync_loss_symbols`]).
+    pub fn sync_loss_symbols(&self) -> u64 {
+        self.sync_loss_sym + self.carrier.as_ref().map_or(0, |c| c.sync_loss_symbols())
     }
 
     pub fn take_notes(&mut self) -> Vec<String> {
@@ -147,7 +171,12 @@ impl Site {
                     }
                 }
                 Event::Speech { .. } => {}
-                Event::Signalling { sdu, pdu, .. } => self.signalling(&sdu, pdu.as_ref(), info.as_ref(), t, out),
+                Event::Signalling { sdu, pdu, time } => {
+                    if let Some(Pdu::Broadcast(Broadcast { time: Some(nt), .. })) = &pdu {
+                        self.network_time(*nt, time, t0, out);
+                    }
+                    self.signalling(&sdu, pdu.as_ref(), info.as_ref(), t, out)
+                }
             }
         }
         self.follow(t, out);
@@ -201,6 +230,38 @@ impl Site {
         if !holds {
             self.time = Some(now);
         }
+    }
+
+    /// When the slot `time` began, air s: from the last SYNC's slot and channel sample.
+    fn air_s(&self, time: Time, t0: f64) -> Option<f64> {
+        let (at, sample) = self.carrier.as_ref()?.cell.clock()?;
+        Some(t0 + sample / self.rate + time.since(at) as f64 * SLOT_S)
+    }
+
+    /// The network's time, sent in the slot `time`. It counts in 2 s steps, so it's told only
+    /// where a step was heard: between two sends of it a step apart, heard close together, which
+    /// puts the step to a quarter of a second at a cell sending it twice a second. Told as a
+    /// system's time ([`Message::system_time_ms`]): the recorder's clock is judged by it.
+    fn network_time(&mut self, nt: NetworkTime, time: Time, t0: f64, out: &mut Vec<Message>) {
+        let Some(at) = self.air_s(time, t0) else { return };
+        let last = self.network_time.replace((nt, at));
+        let Some((before, before_s)) = last else { return };
+        let stepped = nt.year == before.year && nt.steps == before.steps + 1 && at > before_s && at - before_s <= NETWORK_STEP_S;
+        if !stepped || self.network_told_s.is_some_and(|told| at - told < NETWORK_TIME_S) {
+            return;
+        }
+        let Some(ms) = nt.unix_ms() else { return };
+        self.network_told_s = Some(at);
+        let o = nt.local_offset_min.unsigned_abs();
+        let local = format!("{}{:02}:{:02}", if nt.local_offset_min < 0 { '-' } else { '+' }, o / 60, o % 60);
+        let secs = ms.rem_euclid(86_400_000) / 1000;
+        out.push(Message {
+            time_s: (before_s + at) / 2.0,
+            source: -1,
+            system_time_ms: Some((ms, true)),
+            meta: format!("TETRA network time: {} day {} {:02}:{:02}:{:02} UTC, local {local}", nt.year, nt.steps / 43_200 + 1, secs / 3600, secs / 60 % 60, secs % 60),
+            ..Default::default()
+        });
     }
 
     /// Calls going on at `t` are told of; those unheard too long are over.
@@ -409,6 +470,45 @@ mod tests {
     }
     fn other(kind: CallKind, id: u16, radio: Option<u32>) -> Pdu {
         Pdu::Call(Call { kind, id: Some(id), radio, service: None, priority: None, encrypted: None, cause: None, one_to_one: false })
+    }
+
+    /// The network's time is told where it's heard stepping: as a system's time, at the step,
+    /// once in [`NETWORK_TIME_S`]; not from sends far apart, or not a step apart.
+    #[test]
+    fn network_time_is_told_where_it_steps() {
+        use super::super::synth::{modulate, site_downlink};
+        let rate = 75_000.0;
+        let mut s = Site::default();
+        s.restart(rate);
+        let mut out = Vec::new();
+        let t0 = 1000.0;
+        s.push(&modulate(&site_downlink(150), rate, 0.0, 0.1), t0, &mut out);
+        let (at, sample) = s.carrier().unwrap().cell.clock().unwrap();
+        let sync_s = t0 + sample / rate;
+        let nt = |steps| NetworkTime { steps, local_offset_min: -300, year: 2026 };
+        let told = |s: &mut Site, sends: &[(u32, u64)]| {
+            let mut out = Vec::new();
+            for &(steps, slot) in sends {
+                s.network_time(nt(steps), at.after(slot), t0, &mut out);
+            }
+            out
+        };
+        // Twice a second (34 slots of 14.2 ms), a step between the 2nd and 3rd.
+        let out = told(&mut s, &[(100, 10), (100, 44), (101, 78), (101, 112)]);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let m = &out[0];
+        let step_s = sync_s + 61.0 * SLOT_S;
+        assert!((m.time_s - step_s).abs() < 1e-9, "{} {step_s}", m.time_s);
+        assert_eq!(m.system_time_ms, Some((nt(101).unix_ms().unwrap(), true)));
+        // Another step within 30 s: not told again.
+        assert!(told(&mut s, &[(102, 180), (103, 320), (104, 460)]).is_empty());
+        // Sends too far apart, or more than a step apart: no step to time.
+        let mut s2 = Site::default();
+        s2.restart(rate);
+        s2.push(&modulate(&site_downlink(150), rate, 0.0, 0.1), t0, &mut Vec::new());
+        assert!(told(&mut s2, &[(100, 10), (101, 200), (103, 230)]).is_empty());
+        // A second apart (once a second): the step is no better than half a second, not told.
+        assert!(told(&mut s2, &[(104, 300), (105, 371)]).is_empty());
     }
 
     /// As a live site sent one: four D-SETUPs, then nothing of it but who talks, until its release.

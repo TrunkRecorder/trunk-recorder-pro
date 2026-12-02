@@ -36,6 +36,7 @@ pub mod filter;
 pub mod health;
 pub mod http;
 mod multipart;
+pub mod problem;
 pub mod product;
 pub mod protocol;
 pub mod tap;
@@ -55,6 +56,7 @@ pub use filter::{TalkgroupFilter, Talkgroups};
 pub use queue::{Attempt, CallQueue, QueueOptions};
 
 pub use multipart::Multipart;
+pub use problem::{About, Problem, What};
 pub use product::{AcarsMessage, Page, PageFormat, Product, ProductCall, ProductData, Segment, Transcript, PRODUCT_KINDS, PRODUCT_TOPIC};
 pub use protocol::*;
 pub use topic::Topic;

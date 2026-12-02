@@ -404,6 +404,7 @@ JSON is kept. They go when the call does.
 
 Every site's state, every 5 seconds: an entry for each site, so a system of several sites has
 several, with the same `index`, `system_id` and `short_name` and its own `site_name` and `site_id`.
+And what's wrong now (`problems`), as the recorder judges it.
 
 ```json
 {
@@ -413,6 +414,10 @@ several, with the same `index`, `system_id` and `short_name` and its own `site_n
       "key": "sys/county", "protocol": "p25", "control_channel_hz": 851012500, "source": 0,
       "identity": { "nac": 928, "wacn": 781824, "sysId": 939, "rfss": 1, "site": 5 },
       "decode_rate": 38.5, "active_calls": 3, "recording": 2 }
+  ],
+  "problems": [
+    { "about": { "of": "site", "id": 1 }, "level": "warning", "what": { "kind": "controlPoor", "lostPct": 14.2 }, "since": 1790771431.0 },
+    { "about": { "of": "disk", "id": "recordings" }, "level": "warning", "what": { "kind": "diskFull", "usedPct": 91.0 }, "since": 1790768000.0 }
   ]
 }
 ```
@@ -429,6 +434,17 @@ several, with the same `index`, `system_id` and `short_name` and its own `site_n
 | `identity` | What the site's control channel says it is, each field once it has: P25 `nac`, `wacn`, `sysId`, `rfss`, `site`; SmartNet `sysId` and `site` (when OBT sends it); DMR `colorCode`, Tier III also `network` and `site`; NXDN `ran`, Type-C also `sysId` and `site` |
 | `decode_rate` | Control channel messages decoded per second. A healthy P25 control channel gives about 40 |
 | `active_calls`, `recording` | Calls going on, and those being recorded |
+
+`problems` is the list the dashboard shows and `GET /api/v1/problems` answers
+([Problems](../../api/README.md#problems) has every kind, its figures and when it's raised): the
+recording's sources, sites and systems while it records, then the computer's, its disks', folders'
+and clock's, the call store's and the plugins'. Each is `about` something by its id (a source's,
+site's or system's config `id`, as `hello` and `systems[]` have them), at a `level` (`info`, a
+suggestion; `warning`; `error`), with its `what` (`kind` and figures) and `since` (Unix s). Those of
+a system or a site the plugin is off for are left out; empty or missing, nothing is wrong. A plugin
+that tells of the recorder's health keeps the last list and compares: a problem is the same one
+while its `about` and `kind` are (`Problem::same`). A kind or a thing a newer recorder adds reads as
+`What::Other` or `About::Other`.
 
 ## `totals`
 

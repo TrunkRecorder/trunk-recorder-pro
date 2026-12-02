@@ -451,11 +451,13 @@ impl PluginHost {
                 for p in sh.plugins.iter().filter(|p| p.manifest.subscribes(&Topic::Status)) {
                     let sc = p.scope();
                     let on = |x: &&trunk_recorder_plugin::SystemStatus| !sc.off(SystemId(x.scope.system_id), SiteId(x.scope.site_id));
-                    let l = if st.systems.iter().all(|x| on(&x)) {
+                    let told = |q: &&trunk_recorder_plugin::Problem| sh.may_know(&sc, &q.about);
+                    let l = if st.systems.iter().all(|x| on(&x)) && st.problems.iter().all(|q| told(&q)) {
                         all.clone()
                     } else {
                         let systems = st.systems.iter().filter(on).cloned().collect();
-                        line(&HostMessage::Status(Status { systems, ..st.clone() }))
+                        let problems = st.problems.iter().filter(told).cloned().collect();
+                        line(&HostMessage::Status(Status { systems, problems, ..st.clone() }))
                     };
                     sh.offer(p, &Topic::Status, &l, &About::default(), None, None);
                 }
@@ -751,6 +753,24 @@ fn line(m: &HostMessage) -> Arc<str> {
 }
 
 impl Shared {
+    /// Whether a plugin of scope `sc` is told a problem about `about`: not one of a system or a
+    /// site it's off for ([`Scope::off`]; a site's system is the run's that has it). The rest
+    /// (radios, the computer, the store, the plugins) are every plugin's.
+    fn may_know(&self, sc: &Scope, about: &trunk_recorder_plugin::About) -> bool {
+        use trunk_recorder_plugin::About;
+        match *about {
+            About::System(id) => !sc.off(SystemId(id), SiteId(0)),
+            About::Site(id) => {
+                let system = self.systems.iter().find(|s| s.info.sites.iter().any(|y| y.id == id)).map(|s| s.id);
+                match system {
+                    Some(sys) => !sc.off(sys, SiteId(id)),
+                    None => !sc.sites_off.contains(&SiteId(id)),
+                }
+            }
+            _ => true,
+        }
+    }
+
     /// Plugin `i` was renewed ([`PluginHost::renew`]): once it's told to stop, it has
     /// [`RENEW_GRACE`] to exit, or is stopped.
     fn renew_watch(&self, i: usize) {
@@ -1358,13 +1378,19 @@ mod tests {
         // (Of a system the run doesn't have, to no one.)
         host.event(&HostMessage::CallStart(trunk_recorder_plugin::CallInfo { system: 0, system_id: 9, talkgroup: 5, ..Default::default() }));
         let scope = |index: u16| trunk_recorder_plugin::SiteScope { index, system_id: index as u32 + 1, ..Default::default() };
-        host.event(&HostMessage::Status(Status { time: 1.0, systems: vec![trunk_recorder_plugin::SystemStatus { scope: scope(0), ..Default::default() }, trunk_recorder_plugin::SystemStatus { scope: scope(1), ..Default::default() }] }));
+        let problem = |about| trunk_recorder_plugin::Problem { about, level: trunk_recorder_plugin::Level::Error, what: trunk_recorder_plugin::What::ControlLost, since: 0.0 };
+        let problems = [trunk_recorder_plugin::About::System(1), trunk_recorder_plugin::About::System(2), trunk_recorder_plugin::About::Site(5), trunk_recorder_plugin::About::Site(6), trunk_recorder_plugin::About::Computer].map(problem).to_vec();
+        host.event(&HostMessage::Status(Status { time: 1.0, systems: vec![trunk_recorder_plugin::SystemStatus { scope: scope(0), ..Default::default() }, trunk_recorder_plugin::SystemStatus { scope: scope(1), ..Default::default() }], problems }));
         let (to_all, to_some) = (got(&all_rx), got(&some_rx));
         assert_eq!(to_all.iter().map(|m| m["type"].as_str().unwrap()).collect::<Vec<_>>(), ["call.start", "call.start", "status"]);
         assert_eq!(to_all[2]["systems"].as_array().unwrap().len(), 2);
         assert_eq!(to_some.len(), 2, "{to_some:?}");
         assert_eq!((&to_some[0]["system"], &to_some[1]["type"]), (&serde_json::json!(0), &serde_json::json!("status")));
         assert_eq!(to_some[1]["systems"].as_array().unwrap().iter().map(|x| x["index"].as_u64().unwrap()).collect::<Vec<_>>(), [0], "only the systems it's on for");
+        // Its problems: all of them to one on for everything; not the system's or the site's it's off for.
+        let about = |m: &serde_json::Value| m["problems"].as_array().unwrap().iter().map(|q| q["about"].clone()).collect::<Vec<_>>();
+        assert_eq!(about(&to_all[2]).len(), 5);
+        assert_eq!(about(&to_some[1]), [serde_json::json!({ "of": "system", "id": 1 }), serde_json::json!({ "of": "site", "id": 6 }), serde_json::json!({ "of": "computer" })]);
         // Its calls aren't waited on, or encoded, for it.
         let rec = |system_id| CallRecord { system_id, ..Default::default() };
         let takers = |system_id| host.plugin_audio(&rec(system_id)).takers.into_iter().collect::<Vec<_>>();

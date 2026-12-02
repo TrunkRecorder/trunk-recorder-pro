@@ -1,11 +1,43 @@
-//! The MLE's network broadcast (EN 300 392-2 clause 18.4.1.4.1): the neighbouring cells.
+//! The MLE's network broadcast (EN 300 392-2 clause 18.4.1.4.1): the network's time and the
+//! neighbouring cells.
 
 use super::mac::{carrier_hz, Reader, Sync, Sysinfo};
 
 /// D-NWRK-BROADCAST.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Broadcast {
+    /// When the cell sends it.
+    pub time: Option<NetworkTime>,
     pub neighbours: Vec<Neighbour>,
+}
+
+/// TETRA network time (clause 18.5.24): UTC to the 2 s, and the local offset beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetworkTime {
+    /// 2 s steps since 00:00 UTC on 1 January.
+    pub steps: u32,
+    /// The local time's offset from UTC, minutes (sent in 15 minute steps).
+    pub local_offset_min: i32,
+    /// 2000 on.
+    pub year: u16,
+}
+
+/// The 2 s steps in a leap year: more is no time.
+const YEAR_STEPS: u32 = 366 * 43_200;
+
+impl NetworkTime {
+    /// From the element's 48 bits: UTC time 24, offset sign 1 and offset 6, year 6, reserved 11.
+    fn parse(hi: u32, lo: u32) -> Option<NetworkTime> {
+        let steps = hi;
+        let offset = (lo >> 17 & 0x3f) as i32 * 15;
+        let t = NetworkTime { steps, local_offset_min: if lo >> 23 & 1 == 1 { -offset } else { offset }, year: 2000 + (lo >> 11 & 0x3f) as u16 };
+        (steps < YEAR_STEPS).then_some(t)
+    }
+
+    /// As Unix ms.
+    pub fn unix_ms(&self) -> Option<i64> {
+        Some(crate::trunk::message::unix_ms(self.year, 1, 1, 0, 0, 0)? + self.steps as i64 * 2000)
+    }
 }
 
 /// A neighbouring cell (table 18.64). What it doesn't say is the serving cell's.
@@ -23,15 +55,18 @@ impl Broadcast {
     /// From after its PDU type.
     pub fn parse(mut r: Reader) -> Option<Broadcast> {
         r.skip(16 + 2)?; // reselection parameters, cell load
-        let mut neighbours = Vec::new();
+        let (mut time, mut neighbours) = (None, Vec::new());
         if r.flag()? {
-            optional(&mut r, 48)?; // network time
+            if r.flag()? {
+                let hi = r.read(24)?;
+                time = NetworkTime::parse(hi, r.read(24)?);
+            }
             let n = if r.flag()? { r.read(3)? } else { 0 };
             for _ in 0..n {
                 neighbours.push(neighbour(&mut r)?);
             }
         }
-        Some(Broadcast { neighbours })
+        Some(Broadcast { time, neighbours })
     }
 }
 
@@ -106,6 +141,19 @@ pub(super) mod tests {
         assert_eq!(got, [(857_762_500.0, (310, 42, 402)), (855_137_500.0, (310, 42, 403)), (410_006_250.0, (310, 7, INFO.location_area))]);
         // None announced.
         assert!(Broadcast::parse(Reader::new(&pack(&[(0, 18), (0, 1)]))).unwrap().neighbours.is_empty());
+    }
+
+    /// TETRA network time, as an open-source base station packs it: 2026-02-15 12:00 UTC, New York.
+    #[test]
+    fn network_time_is_read() {
+        let steps = (1_771_156_800 - 1_767_225_600) / 2;
+        let lo = 1 << 23 | 20 << 17 | 26 << 11 | 0x7ff;
+        let p = pack(&[(0, 18), (1, 1), (1, 1), (steps, 24), (lo, 24), (0, 1)]);
+        let t = Broadcast::parse(Reader::new(&p)).unwrap().time.unwrap();
+        assert_eq!((t.year, t.local_offset_min, t.unix_ms()), (2026, -300, Some(1_771_156_800_000)));
+        // Past a year's steps: no time.
+        let p = pack(&[(0, 18), (1, 1), (1, 1), (0xff_ffff, 24), (lo, 24), (0, 1)]);
+        assert_eq!(Broadcast::parse(Reader::new(&p)).unwrap().time, None);
     }
 
     /// Cut short anywhere, nothing; any bits at all, no panic.

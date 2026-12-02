@@ -220,6 +220,7 @@ recorder doesn't have is ignored.
 | Watch radios register, affiliate, call for help | [`unit`](../developer/plugins/events.md#unit) |
 | Act on pages, alert tones, DTMF and Morse IDs | [`tone_pattern`](../developer/plugins/events.md#tone_pattern) |
 | Show how each site is doing | [`status`](../developer/plugins/events.md#status), every 5 s |
+| Tell of what's wrong with the recorder (a control channel lost, a radio dropping samples, a disk filling) | [`status`](../developer/plugins/events.md#status)'s `problems`, the dashboard's list |
 | Measure, or send node health reports | [`totals`](../developer/plugins/events.md#totals), every 10 s |
 | Pass the recorder's log on | [`log`](../developer/plugins/events.md#log) |
 

@@ -371,7 +371,7 @@ impl Neighbours {
 /// A date and time to the micro-slot (7.5 ms; 8000 a minute) as Unix ms,
 /// None when a field is out of range. P25's system time is UTC (its local
 /// offset is sent apart).
-fn unix_ms(y: u16, mo: u8, d: u8, h: u8, mi: u8, us: u16) -> Option<i64> {
+pub(crate) fn unix_ms(y: u16, mo: u8, d: u8, h: u8, mi: u8, us: u16) -> Option<i64> {
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || us >= 8000 {
         return None;
     }

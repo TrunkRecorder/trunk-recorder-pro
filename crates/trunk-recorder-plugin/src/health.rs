@@ -175,11 +175,14 @@ pub struct VoiceReport {
     pub imbe: Option<FrameTotals>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ambe: Option<FrameTotals>,
+    /// TETRA's ACELP, 30 ms frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acelp: Option<FrameTotals>,
 }
 
 impl VoiceReport {
     pub fn is_empty(&self) -> bool {
-        self.imbe.is_none() && self.ambe.is_none()
+        self.imbe.is_none() && self.ambe.is_none() && self.acelp.is_none()
     }
 }
 
@@ -232,8 +235,8 @@ pub struct RadioReport {
 pub struct Clock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<String>,
-    /// The recorder's clock less a P25 system's SYNC_BCST time, ms: only a
-    /// time the system marks valid (IST clear) counts.
+    /// The recorder's clock less a system's broadcast time, ms: a P25 system's SYNC_BCST (only a
+    /// time it marks valid, IST clear, counts), or a TETRA cell's network time, timed by its 2 s step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_offset_ms: Option<f64>,
 }
@@ -320,7 +323,7 @@ impl Scope<'_> {
             let n = |k: &str| self.count(&format!("voice/{}/{k}", c.key())).unwrap_or(0);
             Some(FrameTotals { frames: n("frames"), bad: n("bad"), errors: n("errors"), missing: None }).filter(|f| f.frames > 0)
         };
-        VoiceReport { imbe: codec(Codec::Imbe), ambe: codec(Codec::Ambe) }
+        VoiceReport { imbe: codec(Codec::Imbe), ambe: codec(Codec::Ambe), acelp: codec(Codec::Acelp) }
     }
 }
 
@@ -646,6 +649,36 @@ mod tests {
     /// A gauge held at `v` for `s` seconds.
     fn g(v: f64, s: f64) -> Total {
         Total { sum: v * s, s, now: Some(v) }
+    }
+
+    /// A TETRA site: its main carrier's air, sync loss and phase error, and its calls' ACELP frames.
+    #[test]
+    fn a_tetra_site_is_reported_whole() {
+        let k = "sys/njt/site/camden";
+        let series = [
+            (format!("{k}/cc/good"), n(5000)),
+            (format!("{k}/cc/airSym"), n(5_300_000)),
+            (format!("{k}/cc/syncLossSym"), n(2550)),
+            (format!("{k}/cc/locked"), g(1.0, 300.0)),
+            (format!("{k}/cc/phaseErr"), g(6.25, 300.0)),
+            (format!("{k}/voice/acelp/frames"), n(4000)),
+            (format!("{k}/voice/acelp/bad"), n(12)),
+            (format!("{k}/voice/acelp/errors"), n(300)),
+        ];
+        let now = Totals {
+            time: 1300.0,
+            since: 1000.0,
+            series: series.into_iter().collect(),
+            sites: vec![SiteScope { short_name: "njt".into(), site_name: "camden".into(), key: k.into(), protocol: SystemKind::Tetra, symbol_rate: Some(18_000), ..Default::default() }],
+            ..Default::default()
+        };
+        let r = report(None, &now, &Select::system("njt"), Value::Null, Recorder::new("trunk-recorder-pro", "0.6.2"), 0).unwrap();
+        let s = &r.sites[0];
+        assert_eq!((s.cc.air_sym, s.cc.symbol_rate, s.cc.sync_loss_sym, s.cc.phase_err_deg), (Some(5_300_000), Some(18_000), Some(2550), Some(6.3)));
+        assert_eq!(s.voice.acelp, Some(FrameTotals { frames: 4000, bad: 12, errors: 300, missing: None }));
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["sites"][0]["voice"]["acelp"]["frames"], 4000);
+        assert_eq!(v["sites"][0]["protocol"], "tetra");
     }
 
     #[test]

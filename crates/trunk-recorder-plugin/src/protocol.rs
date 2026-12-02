@@ -1228,6 +1228,12 @@ pub struct Status {
     /// Unix seconds.
     pub time: f64,
     pub systems: Vec<SystemStatus>,
+    /// What's wrong now, as the recorder judges it: the list its dashboard shows and `GET
+    /// /api/v1/problems` answers (its sources', sites' and systems' while it records, the
+    /// computer's, the call store's and the plugins'), less those of systems and sites the plugin
+    /// is off for. Empty: nothing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<crate::Problem>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

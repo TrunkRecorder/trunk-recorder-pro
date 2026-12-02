@@ -114,6 +114,10 @@ pub struct Framer {
     pub good: u64,
     pub bad: u64,
     pub locks: u64,
+    /// Symbols without frame sync between locks: the gaps closed, and where the open one began
+    /// (None before the first lock: a receiver starting isn't one losing sync).
+    unsynced: u64,
+    lost_at: Option<u64>,
 }
 
 impl Framer {
@@ -123,6 +127,18 @@ impl Framer {
 
     pub fn locked(&self) -> bool {
         self.next.is_some()
+    }
+
+    /// Symbols received without frame sync since the first lock: each slot of the grid without a
+    /// training sequence, and the time unlocked (`cc/syncLossSym`). It only grows: an open gap is
+    /// counted less the two slots a lock may yet reach back into.
+    pub fn sync_loss_symbols(&self) -> u64 {
+        let end = self.base + self.buf.len() as u64;
+        let open = match (self.next, self.lost_at) {
+            (None, Some(at)) => end.saturating_sub(2 * SLOT_SYMBOLS as u64).saturating_sub(at),
+            _ => 0,
+        };
+        self.unsynced + self.bad * SLOT_SYMBOLS as u64 + open
     }
 
     /// Bits `word` differs by from the symbols at `at`, taken `turn` quarters back.
@@ -191,9 +207,12 @@ impl Framer {
         if self.next.is_none() {
             self.next = self.acquire();
             match self.next {
-                Some(_) => {
+                Some(start) => {
                     self.locks += 1;
                     self.missed = 0;
+                    if let Some(at) = self.lost_at.take() {
+                        self.unsynced += start.saturating_sub(at);
+                    }
                 }
                 None => self.trim(end.saturating_sub(2 * SLOT_SYMBOLS as u64)),
             }
@@ -219,6 +238,9 @@ impl Framer {
                 }
             }
             self.next = (self.missed < UNLOCK_SLOTS).then_some(at + SLOT_SYMBOLS as u64);
+            if self.next.is_none() {
+                self.lost_at = Some(at + SLOT_SYMBOLS as u64);
+            }
             self.trim((at + SLOT_SYMBOLS as u64).saturating_sub(1));
         }
     }
