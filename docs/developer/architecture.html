@@ -1592,7 +1592,7 @@ const SEQ = [
   ["p", "log", "Any time.", `{"type":"log","level":"info","message":"uploaded in 412 ms"}`],
   ["p", "metrics", "Queue depth, retries, latency, endpoint health, for the Plugins page.", `{"type":"metrics","queued":0,"retrying":0,"latencyMs":412,"endpoints":[{"name":"openmhz","state":"up"}]}`],
   ["p", "call.result", "ok, skipped or failed. The Archive counts these to decide when files can go.", `{"type":"call.result","path":"county-p25/…","outcome":"ok","url":"https://…"}`],
-  ["h", "status", "Every 5 s: control channel, decode rate, active and recording calls per site (with its <code>site_name</code>), and its identity (NAC, WACN, system ID, RFSS, site) once stated.", `{"type":"status","time":1791500005,"systems":[{"index":0,"short_name":"county-p25","site_name":"site3","decode_rate":39.8,…}]}`],
+  ["h", "status", "Every 5 s: control channel, decode rate, active and recording calls per site (with its <code>site_name</code>), and its identity (NAC, WACN, system ID, RFSS, site) once stated; and what's wrong now, the dashboard's problems list.", `{"type":"status","time":1791500005,"systems":[{"index":0,"short_name":"county-p25","site_name":"site3","decode_rate":39.8,…}]}`],
   ["p", "status", "The plugin's own state for the interface.", `{"type":"status","state":"warning","message":"3 calls waiting to retry"}`],
   ["h", "shutdown", "Queued behind any pending events; stdin closes after it. The grace starts when the plugin reads it.", `{"type":"shutdown","grace_s":10}`]
 ];
