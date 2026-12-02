@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use rtlsdr_nusb::{Device, GainConfig, MaybeFuture, RawIq, RxBuffers, RxStream};
 
+use trunk_app::config::{FirstFree, FoundRadio};
+
 use super::Deadline;
 use crate::sdr::{pump, Control, Gain, Radio, Regained, Retuned, Silence, Sink, StreamCheck, Tunable, Wire};
 
@@ -17,6 +19,9 @@ pub struct RtlConfig {
     pub serial: String,
     /// Its place among the dongles plugged in, instead of a serial (none: by `serial`).
     pub index: Option<usize>,
+    /// On First available (no serial, no index) in a config: which dongle it takes, each time it
+    /// opens, among those plugged in then ([`FirstFree`]); none: the first found (a command's).
+    pub first: Option<FirstFree>,
     /// Its `rtl_tcp` server, `host:port` ([`trunk_app::config::Source::server`]); none: on USB.
     pub server: Option<String>,
     pub center_hz: u64,
@@ -197,6 +202,15 @@ impl Drop for Using {
     }
 }
 
+/// The dongle a source on First available takes among those plugged in now ([`FirstFree`]).
+fn first_free(first: &FirstFree) -> Result<usize, String> {
+    let found: Vec<FoundRadio> = Device::list().wait().map_err(|e| format!("USB: {e}"))?.into_iter().map(|d| FoundRadio { kind: "rtlsdr".into(), id: d.serial.unwrap_or_default() }).collect();
+    first.pick(&found).ok_or_else(|| match found.len() {
+        0 => "no RTL-SDR found".to_string(),
+        n => format!("no RTL-SDR left for First available: the {n} plugged in are other sources'"),
+    })
+}
+
 /// A block from the dongle as it arrives: checked ([`StreamCheck`]), then
 /// sent on. Err once the stream is stuck; false once nobody takes them.
 /// (`tool perf rtl` runs this on a capture.)
@@ -212,6 +226,8 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
         b = b.index(n);
     } else if !cfg.serial.is_empty() {
         b = b.serial(cfg.serial.clone());
+    } else if let Some(first) = &cfg.first {
+        b = b.index(first_free(first)?);
     }
     let name = cfg.name();
     let mut dev = {

@@ -108,7 +108,7 @@ pub fn start(ctx: Arc<Ctx>, cfg: Config, req: Request) -> Result<SurveyRunner, S
     }
     let (tx, rx) = mpsc::sync_channel::<SourceMsg>(256);
     let mut rx = Inbox::new(rx);
-    let mut threads = vec![runtime::spawn_source(&radio, req.source, first, tx, stop.clone(), Some(ctl.clone()), &format!("survey-source-{}", req.source)).map_err(|e| e.to_string())?];
+    let mut threads = vec![runtime::spawn_source(&radio, req.source, req.radio.is_none().then(|| cfg.first_free(req.source)).flatten(), first, tx, stop.clone(), Some(ctl.clone()), &format!("survey-source-{}", req.source)).map_err(|e| e.to_string())?];
     // The opening tune is confirmed by the first samples.
     let mut opened = fixed.is_some();
     let (cmd_tx, cmd_rx) = mpsc::channel::<UserCmd>();
@@ -203,7 +203,7 @@ pub fn cli(a: &crate::Args) {
     }
     let (tx, rx) = mpsc::sync_channel::<SourceMsg>(256);
     let mut rx = Inbox::new(rx);
-    let th = runtime::spawn_source(&cfg.sources[0], 0, first, tx, stop.clone(), Some(ctl.clone()), "survey-source-0").unwrap_or_else(|e| crate::die(&e.to_string()));
+    let th = runtime::spawn_source(&cfg.sources[0], 0, cfg.first_free(0), first, tx, stop.clone(), Some(ctl.clone()), "survey-source-0").unwrap_or_else(|e| crate::die(&e.to_string()));
     let listen_s = a.num("seconds", 30.0);
     let t0 = Instant::now();
     let mut opened = fixed.is_some();

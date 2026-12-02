@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, adjacentIdentity, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, numberSource, onNetwork, detectRadios, pickable, foundRadio, deviceId, setDongle, sourceDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
 import type { Config, FoundRadio, Radios, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
 import { parseFormat, pieceProblem } from "./filenameFormat.ts";
-import { filenameTokens } from "./rules.ts";
+import { filenameTokens, firstFree } from "./rules.ts";
 
 test("normalizeSystem: an older config's system gets its site; a system with sites keeps them", () => {
   const old = normalizeSystem({ shortName: "a", type: "dmr", controlChannelsHz: [452175000], colorCode: 3, modulation: "qpsk", enabled: false, future: 1 } as never);
@@ -303,8 +303,8 @@ test("found radios as a source picks them, every kind alike (Config::radio_picks
   assert.ok(found[1].source.type === "rtlsdr" && found[1].source.deviceIndex === 1 && found[1].source.serial === "");
   assert.deepEqual(p.of("hackrf").map((x) => x.unpickable?.why), ["sameSerial", "sameSerial"], "a hex serial in any case is one serial");
   assert.equal(p.freeSerial, "00000002");
-  // Source 1's picks: Source 2 opens the first RTL-SDR found, so it may take any.
-  assert.equal(pickable(c, 0, devices, radios).of("rtlsdr")[0].first?.title, "Source 2");
+  // Source 1's picks: Source 2, on First available, takes the first dongle Source 1 doesn't name (Config::first_free).
+  assert.deepEqual(pickable(c, 0, devices, radios).of("rtlsdr").map((x) => x.first?.title), [undefined, "Source 2", undefined]);
   assert.deepEqual(pickable(c, 0, [d(0, "")], null).of("rtlsdr"), [{ at: 0, first: { index: 1, title: "Source 2" } }], "a lone dongle with no serial: by its index, as \"\" would be the first found");
 });
 
@@ -342,4 +342,11 @@ test("a filename format is judged by the recorder's rules, as strict in Setup as
   assert.match(pieceProblem(pieces[0]) ?? "", /isn't allowed/);
   assert.match(pieceProblem(pieces[2]) ?? "", /Unknown time code %Q/);
   assert.ok(filenameTokens().includes("talkgroup_alpha_tag") && filenameTokens().includes("voice_mode"));
+});
+
+test("the browser opens a source on First available at the dongle Config::first_free gives it (firstFree), as the desktop app does", () => {
+  const c = defaultConfig();
+  c.sources = [SOURCE_KINDS.rtlsdr.fresh(), { ...SOURCE_KINDS.rtlsdr.fresh(), serial: "00000001" } as Config["sources"][number], SOURCE_KINDS.rtlsdr.fresh()];
+  const found = [{ kind: "rtlsdr", id: "00000001" }, { kind: "rtlsdr", id: "" }];
+  assert.deepEqual([0, 1, 2].map((i) => firstFree(c, i, found)), [1, undefined, null], "dongle 0 is Source 2's: Source 1 takes 1, none is left for Source 3; Source 2 opens its serial");
 });

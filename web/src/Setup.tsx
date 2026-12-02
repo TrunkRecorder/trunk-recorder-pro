@@ -696,7 +696,8 @@ const pickSays = (picks: RadioPick[]) => picks.some((p) => twin(p) || p.first);
  * What a kind's found radios say about picking one (Config::radio_picks): those that can't be
  * told apart, and how to fix it (an RTL-SDR's is picked by its index meanwhile, and its serial
  * is set with rtl_eeprom; another kind's is its maker's, the same on clones); another source on
- * "the first found", which may take any.
+ * "the first found": which one it takes (an RTL-SDR's, the first no other source names), or that
+ * it may take any.
  */
 function PickHint(props: { kind: Source["type"]; picks: RadioPick[]; freeSerial?: string }) {
   const web = !can("drivers");
@@ -717,11 +718,14 @@ function PickHint(props: { kind: Source["type"]; picks: RadioPick[]; freeSerial?
           <>{them} can&apos;t be picked: they report the same serial (clones can), so a source naming it opens whichever is found first. First available uses one of them.</>
         ))}
       {twins > 0 && first && " "}
-      {first && (
-        <>
-          {first.title} opens the first {label} found, which may be any of these: give it its own too.
-        </>
-      )}
+      {first &&
+        (SOURCE_KINDS[props.kind].byPlace ? (
+          <>{props.picks.flatMap((p, n) => (p.first ? [`${p.first.title} on First available takes Index ${n}`] : [])).join("; ")}: the first no other source names.</>
+        ) : (
+          <>
+            {first.title} opens the first {label} found, which may be any of these: give it its own too.
+          </>
+        ))}
     </span>
   );
 }

@@ -170,6 +170,18 @@ test("Setup: an RTL-SDR on USB or through rtl_tcp: the dongle list for one, the 
   assert.match(text(net), /Bias-T/, "its bias-T, as on USB");
 });
 
+test("Setup: sources on First available each take a dongle of their own, and the hint says which (Config::first_free: two don't both open the first)", () => {
+  const c = defaultConfig();
+  c.sources = [SOURCE_KINDS.rtlsdr.fresh(), SOURCE_KINDS.rtlsdr.fresh(), { ...SOURCE_KINDS.rtlsdr.fresh(), serial: "00000001" } as Config["sources"][number]];
+  setup(c);
+  const dongle = (index: number, serial: string) => ({ index, serial, product: "RTL2838UHIDIR" });
+  transport.onMessage({ type: "devices", devices: [dongle(0, "00000001"), dongle(1, "00000002"), dongle(2, "00000003")] });
+  // Dongle 0 is Source 3's: Source 1 takes the next, 1, and Source 2 the one after, 2.
+  assert.match(text(renderToString(<SourceCard c={c} i={0} />)), /Source 2 on First available takes Index 2: the first no other source names\./);
+  assert.match(text(renderToString(<SourceCard c={c} i={2} />)), /Source 1 on First available takes Index 1; Source 2 on First available takes Index 2/);
+  assert.doesNotMatch(text(renderToString(<SourceCard c={c} i={2} />)), /may be any of these/);
+});
+
 test("Setup: a dongle with no serial, or another's serial, is picked by its index; the list says why and what to run (forum: second dongle snaps back to First available)", () => {
   const c = defaultConfig();
   c.sources = [{ ...SOURCE_KINDS.rtlsdr.fresh(), serial: "00000001" } as Config["sources"][number], SOURCE_KINDS.rtlsdr.fresh()];

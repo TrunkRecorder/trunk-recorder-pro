@@ -972,6 +972,7 @@ fn capture(a: &Args) {
     let cfg = radio::rtl::RtlConfig {
         serial: a.get("serial").unwrap_or("").into(),
         index: a.get("index").and_then(|n| n.parse().ok()),
+        first: None,
         server: a.get("address").map(|a| trunk_app::config::endpoint(a, trunk_app::config::RTL_TCP_PORT)),
         bias_tee: a.flag("bias-tee"),
         center_hz: a.num("freq", 0.0) as u64,

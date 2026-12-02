@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Several RTL-SDR sources on First available.** Each opened the first dongle in USB order, so the second failed to
+  start ("RTL-SDR device or USB resource is busy"), and one could take a dongle another source names. First
+  available now takes the first dongle no other source names by serial or index, and each source on it the next, in
+  the order of the sources, among the dongles plugged in each time it opens; with none left it says so. Setup's hint
+  says which each takes (*Source 2 on First available takes Index 1*) instead of "may be any of these". The desktop
+  app and the browser version alike.
 - **An RTL-SDR by its device index.** A source can name its dongle by its place among those plugged in
   (`deviceIndex`, counted from 0, as Trunk Recorder's `rtl=0`) instead of its serial. Setup's **Dongle** list now
   shows each dongle's index (*Index 1 ·*) and offers dongles with no serial (even a lone one, which picked that way

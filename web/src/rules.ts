@@ -231,6 +231,16 @@ export function radioPicks(c: Config, i: number | null, found: { kind: string; i
   return JSON.parse(rules().configRadioPicks(JSON.stringify(c), i ?? -1, JSON.stringify(found)));
 }
 
+/**
+ * The dongle source `i` takes among those plugged in (`found`, `{ kind, id }` as radioPicks') when it's on
+ * First available (Config::first_free): its index; null: none is left, each is another source's;
+ * undefined: it isn't on First available, and opens what it names.
+ */
+export function firstFree(c: Config, i: number, found: { kind: string; id: string }[]): number | null | undefined {
+  const n = rules().configFirstFree(JSON.stringify(c), i, JSON.stringify(found));
+  return n === -1 ? undefined : n === -2 ? null : n;
+}
+
 /** The source each frequency the config lists is received on, as Start will choose it, pins and all (Config::receivers); source null: none it may be received on reaches it. */
 export const receivers = perConfig((j) => JSON.parse(rules().configReceivers(j)) as { system: string; hz: number; source: number | null }[]);
 
