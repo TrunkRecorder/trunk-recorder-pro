@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Pages with close tones, and long tones that waver, are found.** A Quick Call II page whose A and B are
+  neighbours (140/141: 321.7 → 339.6 Hz, 18 Hz apart) was never a two-tone page: tones heard in the audio had to be
+  25 Hz apart, a Phase 2 tone frame's step. From the audio they now need 2 % (Quick Call II's closest are 2.7 %).
+  And a long tone was dropped when one of its 20 ms readings strayed past 0.6 % of its frequency, as a real
+  encoder's tone now and then does: the longer the tone, the likelier (a page's 3 s B tone, DC Fire's 1010 Hz
+  alerts). A tenth of them may now stray. `toneSteadyDb` is about the level only, and didn't help either.
 - **SDK 0.21.1** (`trunk-recorder-plugin` on crates.io): `Status::problems` with the SDK's `Problem`, `About` and
   `What`; `Hello::sources` / `Setup::sources` and `Setup::source(id)`; `SourceScope::id` and `title`;
   `VoiceReport::acelp`. Each is new on the wire and read as empty from an older recorder. Rust code that builds these
