@@ -127,6 +127,7 @@ server ([below](#an-rtl-sdr-on-the-network-rtl_tcp)).
 |---|:---:|---|---|---|
 | `type` | ✓ | | string | `"rtlsdr"` |
 | `serial` | | `""` | string | The dongle's serial number. `""` = the first free dongle |
+| `deviceIndex` | | | integer | The dongle's place among the RTL-SDRs plugged in, counted from 0 (Trunk Recorder's `rtl=0`), instead of `serial`. For dongles that can't be told apart by serial; unplugging one, a restart or another hub can move it. Not with `serial` too |
 | `address` | | | string | Its `rtl_tcp` server, `host` or `host:port`, when it's on another machine. Left out: on USB |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |
 | `rateHz` | ✓ | | number | Sample rate. 2 400 000 is typical; the interface offers 2 048 000, 2 560 000, 3 200 000, 1 920 000 and 1 024 000 too |
@@ -153,7 +154,7 @@ from -1 to 42 dB, and manual gain is better than AGC, which sits low. It can't t
 1090–1230 MHz. For a dongle with an FC0012, FC0013 or FC2580 tuner, use a `soapy` source with
 `"args": "driver=rtlsdr"`; see [other radios](../install/other-radios.md).
 
-Two dongles with the same serial, or with none, can't be told apart: Setup greys them out and says the `rtl_eeprom -s` to run to give each its own.
+Two dongles with the same serial, or with none, can't be told apart by it: Setup picks them by `deviceIndex` instead, and says the `rtl_eeprom -s` to run to give each its own serial, which stays put.
 
 ## `"type": "usrp"`
 

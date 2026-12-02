@@ -455,11 +455,14 @@ impl WebRtl {
         Ok(a)
     }
 
-    /// Open (serial "" = first granted dongle), tune and start streaming.
-    pub async fn open(serial: String, center_hz: f64, rate_hz: u32, gain_db: Option<f32>, ppm: i32) -> Result<WebRtl, JsValue> {
+    /// Open (serial "" = first granted dongle; `index`: by its place among those granted instead),
+    /// tune and start streaming.
+    pub async fn open(serial: String, index: Option<u32>, center_hz: f64, rate_hz: u32, gain_db: Option<f32>, ppm: i32) -> Result<WebRtl, JsValue> {
         let mut b = Device::builder().raw_iq().frequency_hz(center_hz as u64).sample_rate_hz(rate_hz).correction_ppm(ppm);
         b = b.gain(gain_db.map_or(GainConfig::Auto, GainConfig::Manual));
-        if !serial.is_empty() {
+        if let Some(n) = index {
+            b = b.index(n as usize);
+        } else if !serial.is_empty() {
             b = b.serial(serial);
         }
         let dev = b.open().await.map_err(|e| match e {

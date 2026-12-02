@@ -15,6 +15,8 @@ use crate::sdr::{pump, Control, Gain, Radio, Regained, Retuned, Silence, Sink, S
 pub struct RtlConfig {
     /// Serial number ("" = first dongle).
     pub serial: String,
+    /// Its place among the dongles plugged in, instead of a serial (none: by `serial`).
+    pub index: Option<usize>,
     /// Its `rtl_tcp` server, `host:port` ([`trunk_app::config::Source::server`]); none: on USB.
     pub server: Option<String>,
     pub center_hz: u64,
@@ -48,10 +50,12 @@ impl RtlConfig {
         if let Some(server) = &self.server {
             format!("rtl_tcp {server}")
         } else {
-            format!("RTL-SDR {}", if self.serial.is_empty() { "(first)" } else { &self.serial })
+            match self.index {
+                Some(n) => format!("RTL-SDR index {n}"),
+                None => format!("RTL-SDR {}", if self.serial.is_empty() { "(first)" } else { &self.serial }),
+            }
         }
     }
-
 }
 
 /// Opening a dongle whose tuner rtlsdr-nusb doesn't drive (only R820T / R828D / E4000).
@@ -204,7 +208,9 @@ pub(crate) fn take(check: &mut StreamCheck, sink: &mut Sink, raw: &[u8], dropped
 fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<&Control>) -> Result<(), String> {
     let mut b = Device::builder().raw_iq().frequency_hz(cfg.center_hz).sample_rate_hz(cfg.rate_hz).correction_ppm(cfg.ppm.round() as i32);
     b = b.gain(cfg.gain_db.map_or(GainConfig::Auto, GainConfig::Manual)).bias_tee(cfg.bias_tee);
-    if !cfg.serial.is_empty() {
+    if let Some(n) = cfg.index {
+        b = b.index(n);
+    } else if !cfg.serial.is_empty() {
         b = b.serial(cfg.serial.clone());
     }
     let name = cfg.name();

@@ -2,7 +2,7 @@
 // systems set up apart that are one on the air. `npm test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, adjacentIdentity, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, numberSource, onNetwork, detectRadios, pickable, foundRadio, deviceId, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
+import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, adjacentIdentity, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, numberSource, onNetwork, detectRadios, pickable, foundRadio, deviceId, setDongle, sourceDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
 import type { Config, FoundRadio, Radios, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
 import { parseFormat, pieceProblem } from "./filenameFormat.ts";
 import { filenameTokens } from "./rules.ts";
@@ -273,6 +273,20 @@ test("importing a Trunk Recorder source on rtl_tcp: an RTL-SDR with its server's
   assert.deepEqual([usb.address, usb.serial, usb.biasTee, onNetwork(usb)], [undefined, "00000002", false, false]);
 });
 
+test("an RTL-SDR by its index: Setup's pick writes it, the dongle is found by it, and Trunk Recorder's rtl=N comes over as it", () => {
+  const x = SOURCE_KINDS.rtlsdr.fresh();
+  setDongle(x, "#2");
+  assert.ok(x.type === "rtlsdr" && x.deviceIndex === 2 && x.serial === "" && deviceId(x) === "#2");
+  const devices = [{ index: 0, serial: "", product: "a" }, { index: 2, serial: "", product: "b" }];
+  assert.equal(sourceDongle(devices, x)?.product, "b");
+  setDongle(x, "00000007");
+  assert.ok(x.type === "rtlsdr" && !("deviceIndex" in x) && deviceId(x) === "00000007");
+  assert.equal(sourceDongle(devices, x), undefined, "not plugged in");
+  const tr = JSON.stringify({ sources: [{ center: 851e6, rate: 2.4e6, device: "rtl=1" }, { center: 853e6, rate: 2.4e6, device: "rtl=00000002" }, { center: 855e6, rate: 2.4e6, device: "rtl=0" }], systems: [] });
+  const [one, sn, zero] = importTrunkRecorderConfig(tr, defaultConfig()).config.sources;
+  assert.deepEqual([one, sn, zero].map((s) => s.type === "rtlsdr" && [s.serial, s.deviceIndex]), [["", 1], ["00000002", undefined], ["", 0]]);
+});
+
 test("found radios as a source picks them, every kind alike (Config::radio_picks): by its driver's list, twins kept and marked, not dropped", () => {
   const d = (index: number, serial: string) => ({ index, serial, product: "RTL2838UHIDIR" });
   const radios = { usrp: { available: false, detail: "" }, hackrf: { available: true, detail: "built in", devices: [{ serial: "0000a1", label: "HackRF One" }, { serial: "0000A1", label: "HackRF One" }] }, airspy: { available: false, detail: "" }, hydrasdr: { available: false, detail: "" }, bladerf: { available: false, detail: "" } } as unknown as Radios;
@@ -281,12 +295,17 @@ test("found radios as a source picks them, every kind alike (Config::radio_picks
   const devices = [d(0, "00000001"), d(1, ""), d(2, "")];
   assert.equal(detectRadios(devices, radios).length, 5, "two dongles with no serial: both listed");
   const p = pickable(c, 1, devices, radios);
-  assert.deepEqual(p.of("rtlsdr").map((x) => x.unpickable), [{ why: "source", index: 0, title: "Source 1" }, { why: "noSerial", twin: null }, { why: "noSerial", twin: 1 }]);
+  assert.deepEqual(p.of("rtlsdr").map((x) => x.unpickable), [{ why: "source", index: 0, title: "Source 1" }, undefined, undefined]);
+  assert.deepEqual(p.of("rtlsdr").map((x) => x.at), [undefined, 1, 2], "dongles with no serial: picked by their index");
+  // Found, as a source each: those by their index.
+  const found = detectRadios(devices, radios, p).filter((x) => x.kind === "rtlsdr");
+  assert.deepEqual(found.map((x) => [x.key, deviceId(x.source)]), [["rtlsdr:00000001", "00000001"], ["rtlsdr:#1", "#1"], ["rtlsdr:#2", "#2"]]);
+  assert.ok(found[1].source.type === "rtlsdr" && found[1].source.deviceIndex === 1 && found[1].source.serial === "");
   assert.deepEqual(p.of("hackrf").map((x) => x.unpickable?.why), ["sameSerial", "sameSerial"], "a hex serial in any case is one serial");
   assert.equal(p.freeSerial, "00000002");
   // Source 1's picks: Source 2 opens the first RTL-SDR found, so it may take any.
   assert.equal(pickable(c, 0, devices, radios).of("rtlsdr")[0].first?.title, "Source 2");
-  assert.deepEqual(pickable(c, 0, [d(0, "")], null).of("rtlsdr"), [{ first: { index: 1, title: "Source 2" } }], "a lone dongle with no serial is the first found, and fine");
+  assert.deepEqual(pickable(c, 0, [d(0, "")], null).of("rtlsdr"), [{ at: 0, first: { index: 1, title: "Source 2" } }], "a lone dongle with no serial: by its index, as \"\" would be the first found");
 });
 
 test("a source added in Setup is numbered as the recorder numbers one; a removed one's number isn't given again; a running source is found by its id", () => {

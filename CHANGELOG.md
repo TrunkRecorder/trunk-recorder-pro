@@ -5,6 +5,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **An RTL-SDR by its device index.** A source can name its dongle by its place among those plugged in
+  (`deviceIndex`, counted from 0, as Trunk Recorder's `rtl=0`) instead of its serial. Setup's **Dongle** list now
+  shows each dongle's index (*Index 1 ·*) and offers dongles with no serial (even a lone one, which picked that way
+  stays picked instead of snapping back to **First available**), or the same serial as another, by their index, *(by
+  index)*, instead of greying them out, and shows a source set by index on its dongle even when that dongle has a
+  serial of its own; a source by a serial several dongles share keeps it in the list, *(2 dongles have it)*, instead
+  of looking like **First available**; it still says the `rtl_eeprom` to run for a serial that stays put. Importing
+  a Trunk Recorder config brings `rtl=0` over as index 0 (it was the first free dongle). The browser version and
+  `trunk-pro capture`, `survey` and `rolloff` (`--index N`) take it too; `trunk-pro devices` shows each index.
 - **SDK 0.21.1** (`trunk-recorder-plugin` on crates.io): `Status::problems` with the SDK's `Problem`, `About` and
   `What`; `Hello::sources` / `Setup::sources` and `Setup::source(id)`; `SourceScope::id` and `title`;
   `VoiceReport::acelp`. Each is new on the wire and read as empty from an older recorder. Rust code that builds these
