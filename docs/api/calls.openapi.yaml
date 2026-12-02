@@ -93,6 +93,23 @@ paths:
         "404": { description: The door is off. }
         "500": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /api/v1/problems:
+    get:
+      summary: What's wrong now
+      description: "The list the dashboard shows: the recording's sources, sites and systems (none while it isn't recording), then the computer's, the call store's and the plugins'. Listen access isn't told the plugins'."
+      responses:
+        "200":
+          description: The problems, as the recorder judges them.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [problems]
+                properties:
+                  problems:
+                    type: array
+                    items: { $ref: "protocol.schema.json#/definitions/Problem" }
+        "404": { description: The door is off. }
   /api/v1/export/{table}:
     get:
       summary: A table of the store as a CSV file

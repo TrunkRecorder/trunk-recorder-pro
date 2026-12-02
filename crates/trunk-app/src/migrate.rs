@@ -7,7 +7,8 @@
 //! research/multi-site-systems.md), talkgroups kept as files beside
 //! the config and the `files` store (before the store, v0.2.12:
 //! [`files_into_store`], [`storage`]), and unit names kept in the config
-//! (`unitNames.csv`, before v0.3.1: [`unit_names`]). Everything that reads an older config,
+//! (`unitNames.csv`, before v0.3.1: [`unit_names`]), and `receiveOn` naming
+//! sources by label (before they had ids: [`source_ids`]). Everything that reads an older config,
 //! or the files kept under a former system's name, goes through here; the
 //! web's side is web/src/migrate.ts. To drop the upgrade, delete both (and
 //! their tests) and the few lines the compiler then points at.
@@ -40,7 +41,50 @@ pub fn config(v: &mut serde_json::Value) -> Vec<String> {
     notes.extend(sites(v));
     notes.extend(talkgroups(v));
     notes.extend(unit_names(v));
+    notes.extend(source_ids(v));
     notes
+}
+
+/// `receiveOn` named sources by label ("RTL-SDR SN 200"); a source has an id now, and it names those
+/// (see [`crate::config::Source::id`]). The sources are numbered here, as reading the config would,
+/// and each label becomes the id of the first source it labels (0, no source, when none: such a
+/// system or row isn't received on anything, as before). Returns what changed, to tell.
+fn source_ids(v: &mut serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    /// Each `receiveOn` there is, of a system and of a conventional system's channels.
+    fn each(v: &mut Value, f: &mut dyn FnMut(&mut Vec<Value>)) {
+        for list in ["systems", "conventional"] {
+            for sys in v.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+                let channels = sys.get_mut("channels").and_then(Value::as_array_mut).into_iter().flatten();
+                for row in channels {
+                    row.get_mut("receiveOn").and_then(Value::as_array_mut).into_iter().for_each(&mut *f);
+                }
+                sys.get_mut("receiveOn").and_then(Value::as_array_mut).into_iter().for_each(&mut *f);
+            }
+        }
+    }
+    let mut labelled = false;
+    each(v, &mut |on| labelled |= on.iter().any(Value::is_string));
+    if !labelled {
+        return vec![];
+    }
+    let mut sources: Vec<crate::config::Source> = v.get("sources").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(|s| serde_json::from_value(s.clone()).ok()).collect());
+    let mut next = v.get("nextSourceId").and_then(Value::as_u64).unwrap_or(0) as u32;
+    crate::config::assign_source_ids(&mut sources, &mut next);
+    if let Some(a) = v.get_mut("sources").and_then(Value::as_array_mut).filter(|a| a.len() == sources.len()) {
+        for (s, n) in a.iter_mut().zip(&sources) {
+            s["id"] = n.id.0.into();
+        }
+        v["nextSourceId"] = next.into();
+    }
+    each(v, &mut |on| {
+        for l in on.iter_mut() {
+            if let Value::String(label) = l {
+                *l = sources.iter().find(|s| s.label() == *label).map_or(0, |s| s.id.0).into();
+            }
+        }
+    });
+    vec!["A system's or channel's `receiveOn` names its sources by their ids now (it named them by label).".into()]
 }
 
 /// The systems (trunked, upgraded as [`sites`] says, and conventional) of an

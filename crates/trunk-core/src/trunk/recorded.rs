@@ -114,6 +114,6 @@ impl Recorded {
             return self.audio.len() as f64 / SAMPLE_RATE as f64;
         }
         let good: u32 = iv.iter().map(|i| i.frames - i.bad_frames).sum();
-        good as f64 * crate::mbe::FRAME_SAMPLES as f64 / SAMPLE_RATE as f64
+        good as f64 * self.frames.errors.frame_samples() as f64 / SAMPLE_RATE as f64
     }
 }

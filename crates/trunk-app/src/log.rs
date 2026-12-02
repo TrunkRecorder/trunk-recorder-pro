@@ -9,45 +9,21 @@
 //! `talkgroupDisplayFormat` (id / id_tag / tag_id), `statusAsString` and
 //! colour (ANSI, as Trunk Recorder's console has it).
 
+use trunk_core::trunk::{CallEnd, NotRecorded, NotSaved};
 
-choice! {
-    /// Trunk Recorder's (boost's) levels.
-    #[derive(PartialOrd, Ord, Hash)]
-    pub enum Level {
-        Trace = "trace",
-        Debug = "debug",
-        #[default]
-        Info = "info",
-        Warning = "warning" | "warn",
-        Error = "error",
-        Fatal = "fatal",
-    }
-}
 
-impl Level {
-    pub fn as_str(self) -> &'static str {
-        self.name()
-    }
-    pub fn parse(s: &str) -> Option<Level> {
-        Some(match s.trim().to_ascii_lowercase().as_str() {
-            "trace" => Level::Trace,
-            "debug" => Level::Debug,
-            "info" => Level::Info,
-            "warning" | "warn" => Level::Warning,
-            "error" => Level::Error,
-            "fatal" => Level::Fatal,
-            _ => return None,
-        })
-    }
-    /// The syslog severity (RFC 5424).
-    pub fn syslog_severity(self) -> u8 {
-        match self {
-            Level::Trace | Level::Debug => 7,
-            Level::Info => 6,
-            Level::Warning => 4,
-            Level::Error => 3,
-            Level::Fatal => 2,
-        }
+/// Trunk Recorder's (boost's) levels: the SDK's, which plugins' log messages and the `log` topic's lines
+/// have too.
+pub use trunk_recorder_plugin::Level;
+
+/// The syslog severity of `level` (RFC 5424).
+pub fn syslog_severity(level: Level) -> u8 {
+    match level {
+        Level::Trace | Level::Debug => 7,
+        Level::Info => 6,
+        Level::Warning => 4,
+        Level::Error => 3,
+        Level::Fatal => 2,
     }
 }
 
@@ -69,8 +45,8 @@ pub struct CallTag {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallState {
     Recording,
-    /// Not recorded, and why (the call view's reason: "unknown_tg", …).
-    Monitoring(&'static str),
+    /// Not recorded, and why (none: followed, no reason given).
+    Monitoring(Option<NotRecorded>),
 }
 
 /// What happened.
@@ -82,8 +58,8 @@ pub enum Body {
         kind: &'static str,
         slot: Option<u8>,
     },
-    /// A call is not recorded, and why (the call view's reason).
-    NotRecording(&'static str),
+    /// A call is not recorded, and why.
+    NotRecording(NotRecorded),
     /// A call was saved.
     Concluded {
         length_s: f64,
@@ -91,11 +67,11 @@ pub enum Body {
         noise_db: Option<f64>,
         snr_db: Option<f64>,
         clean_pct: Option<f64>,
-        /// Why it ended (the record's `end_reason`; empty: not said).
-        ended: String,
+        /// Why it ended (the record's `end_reason`).
+        ended: Option<CallEnd>,
     },
-    /// A call ended without being saved (no audio, or shorter than the minimum).
-    Dropped,
+    /// A call ended without being saved, and why.
+    Dropped(NotSaved),
     /// Tuned a control channel.
     ControlChannel {
         freq_hz: f64,
@@ -113,18 +89,29 @@ pub enum Body {
     },
 }
 
+/// The system (and site) a record is about: by id, which is what plugins' scope and delays go by,
+/// and as the line names it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogSystem {
+    pub id: trunk_core::trunk::SystemId,
+    /// 0: not of one site, or of one that has no name of its own.
+    pub site: trunk_core::trunk::SiteId,
+    /// "dcfd", or "dcfd/south".
+    pub label: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record {
     pub level: Level,
-    /// The system's short name.
-    pub system: Option<String>,
+    /// None: about no one system (the recorder's own).
+    pub system: Option<LogSystem>,
     pub call: Option<CallTag>,
     pub body: Body,
 }
 
 impl Record {
-    pub fn text(level: Level, system: Option<&str>, text: impl Into<String>) -> Record {
-        Record { level, system: system.map(str::to_string), call: None, body: Body::Text(text.into()) }
+    pub fn text(level: Level, system: Option<LogSystem>, text: impl Into<String>) -> Record {
+        Record { level, system, call: None, body: Body::Text(text.into()) }
     }
 }
 
@@ -219,11 +206,11 @@ impl Format {
             CallState::Recording => format!("{}Recording{rst}", c(RED)),
             CallState::Monitoring(why) => {
                 let (tone, what) = match why {
-                    "unknown_tg" => ("", "UNKNOWN TG"),
-                    "ignored" => ("", "IGNORED TG"),
-                    "no_source" => (YEL, "NO SOURCE COVERING FREQ"),
-                    "no_recorder" => (YEL, "NO RECORDER AVAILABLE"),
-                    "encrypted" => (RED, "ENCRYPTED"),
+                    Some(NotRecorded::UnknownTg) => ("", "UNKNOWN TG"),
+                    Some(NotRecorded::Ignored) => ("", "IGNORED TG"),
+                    Some(NotRecorded::NoSource) => (YEL, "NO SOURCE COVERING FREQ"),
+                    Some(NotRecorded::NoRecorder) => (YEL, "NO RECORDER AVAILABLE"),
+                    Some(NotRecorded::Encrypted) => (RED, "ENCRYPTED"),
                     _ => ("", ""),
                 };
                 if what.is_empty() {
@@ -246,7 +233,7 @@ pub fn line(r: &Record, f: &Format, color: bool) -> String {
     let rst = c(RST);
     let mut s = String::new();
     if let Some(sys) = &r.system {
-        s.push_str(&format!("[{sys}]\t"));
+        s.push_str(&format!("[{}]\t", sys.label));
     }
     if let Some(call) = &r.call {
         s.push_str(&format!("{}{}C{rst}\tTG: {}\tFreq: {}\t", c(BLU), call.num, f.talkgroup(call, color), f.freq(call.freq_hz)));
@@ -260,13 +247,14 @@ pub fn line(r: &Record, f: &Format, color: bool) -> String {
             }
         }
         Body::NotRecording(why) => {
-            let (tone, what) = match *why {
-                "unknown_tg" => (YEL, "TG not in Talkgroup File"),
-                "ignored" => (YEL, "TG marked Ignore"),
-                "encrypted" => (RED, "ENCRYPTED"),
-                "no_source" => (CYN, "no source covering Freq"),
-                "no_recorder" => (YEL, "no recorder available"),
-                other => (YEL, other),
+            let (tone, what) = match why {
+                NotRecorded::UnknownTg => (YEL, "TG not in Talkgroup File"),
+                NotRecorded::Ignored => (YEL, "TG marked Ignore"),
+                NotRecorded::Encrypted => (RED, "ENCRYPTED"),
+                NotRecorded::NoSource => (CYN, "no source covering Freq"),
+                NotRecorded::NoRecorder => (YEL, "no recorder available"),
+                NotRecorded::NoFrequency => (YEL, "no channel table for its band"),
+                NotRecorded::NoDecoder => (YEL, "no decoder for its voice"),
             };
             s.push_str(&format!("{}Not Recording: {what}{rst}", c(tone)));
         }
@@ -278,11 +266,11 @@ pub fn line(r: &Record, f: &Format, color: bool) -> String {
             if let Some(p) = clean_pct {
                 s.push_str(&format!("\t Clean voice: {p:.0}%"));
             }
-            if !ended.is_empty() {
-                s.push_str(&format!("\t Ended: {ended}"));
+            if let Some(e) = ended {
+                s.push_str(&format!("\t Ended: {}", e.key()));
             }
         }
-        Body::Dropped => s.push_str(&format!("{}Call not saved{rst} - no audio, or shorter than the minimum", c(CYN))),
+        Body::Dropped(why) => s.push_str(&format!("{}Call not saved{rst} - {}", c(CYN), why.says())),
         Body::ControlChannel { freq_hz } => s.push_str(&format!("Tuned control channel: {}", f.freq(*freq_hz))),
         Body::DecodeRate { freq_hz, per_s, count } => {
             if let Some(hz) = freq_hz {
@@ -297,7 +285,7 @@ pub fn line(r: &Record, f: &Format, color: bool) -> String {
 
 /// The whole line, given the time as the logger writes it.
 pub fn full_line(time: &str, r: &Record, f: &Format, color: bool) -> String {
-    format!("[{time}] ({})   {}", r.level.as_str(), line(r, f, color))
+    format!("[{time}] ({})   {}", r.level.name(), line(r, f, color))
 }
 
 #[cfg(test)]
@@ -308,10 +296,26 @@ mod tests {
         CallTag { num: 12, talkgroup: 3747, tag: "DCFD Disp".into(), encrypted: false, freq_hz: 857_987_500.0, ota: None }
     }
 
+    /// A call not saved says why, each reason in its own words.
+    #[test]
+    fn a_call_not_saved_says_why() {
+        let f = Format::default();
+        let says: Vec<String> = trunk_core::trunk::NotSaved::ALL
+            .iter()
+            .map(|&why| line(&Record { level: Level::Info, system: None, call: None, body: Body::Dropped(why) }, &f, false))
+            .collect();
+        assert_eq!(says[1], "Call not saved - shorter than the minimum");
+        assert!(says[2].ends_with("encrypted") && says[5].contains("hiss"), "{says:?}");
+        let mut distinct = says.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), says.len(), "{says:?}");
+    }
+
     #[test]
     fn trunk_recorders_lines() {
         let f = Format::default();
-        let r = Record { level: Level::Info, system: Some("dcfd".into()), call: Some(call()), body: Body::Recording { kind: "P25", slot: None } };
+        let r = Record { level: Level::Info, system: Some(LogSystem { label: "dcfd".into(), ..Default::default() }), call: Some(call()), body: Body::Recording { kind: "P25", slot: None } };
         assert_eq!(
             full_line("2026-10-02 14:03:07.123456", &r, &f, false),
             "[2026-10-02 14:03:07.123456] (info)   [dcfd]\t12C\tTG:       3747\tFreq: 857.987500 MHz\tStarting P25 Recorder"
@@ -320,12 +324,12 @@ mod tests {
         let f = Format { frequency: FrequencyFormat::Exp, talkgroup: TalkgroupFormat::IdTag, status_as_string: true };
         assert_eq!(line(&r, &f, false), "[dcfd]\t12C\tTG:       3747 (              DCFD Disp)\tFreq: 8.579875e+08\tStarting P25 Recorder");
         let f = Format { frequency: FrequencyFormat::Hz, talkgroup: TalkgroupFormat::TagId, status_as_string: false };
-        let st = Record { body: Body::State { elapsed_s: 4.0, state: CallState::Monitoring("unknown_tg") }, ..r.clone() };
+        let st = Record { body: Body::State { elapsed_s: 4.0, state: CallState::Monitoring(Some(NotRecorded::UnknownTg)) }, ..r.clone() };
         assert_eq!(line(&st, &f, false), "[dcfd]\t12C\tTG:               DCFD Disp (      3747)\tFreq: 857987500 Hz\tElapsed:    4 State: 0");
         let f = Format::default();
         assert_eq!(line(&st, &f, false).rsplit('\t').next(), Some("Elapsed:    4 State: Monitoring: UNKNOWN TG"));
         let done =
-            Record { body: Body::Concluded { length_s: 8.46, signal_db: Some(-22.4), noise_db: Some(-51.9), snr_db: Some(29.5), clean_pct: Some(100.0), ended: "terminator".into() }, ..r.clone() };
+            Record { body: Body::Concluded { length_s: 8.46, signal_db: Some(-22.4), noise_db: Some(-51.9), snr_db: Some(29.5), clean_pct: Some(100.0), ended: Some(CallEnd::Terminator) }, ..r.clone() };
         assert!(
             line(&done, &f, false).ends_with("Concluding Recorded Call - Call Length: 8.5s\t Signal: -22dBFS\t Noise: -52dBFS\t SNR: 30dB\t Clean voice: 100%\t Ended: terminator")
         );

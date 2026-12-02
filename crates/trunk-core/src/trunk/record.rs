@@ -2,7 +2,7 @@
 //! create_call_json) so existing tooling reads it, and TR's file base name.
 
 
-pub use trunk_recorder_plugin::{CallRecord, ErrorInterval, FreqEntry, SiteRef, SrcEntry, ToneEntry, TonePattern};
+pub use trunk_recorder_plugin::{CallRecord, ErrorInterval, FreqEntry, SiteRef, SrcEntry, SystemKind, ToneEntry, TonePattern};
 
 use super::calls::{Call, NotSaved};
 use crate::dsp::inband::signal::{matching, Signal};
@@ -17,7 +17,7 @@ use crate::{loudness, mbe};
 pub struct ConcludeInfo<'a> {
     pub short_name: &'a str,
     /// Its system's kind ([`super::Protocol::kind`], or "conventional").
-    pub system_type: &'a str,
+    pub system_type: SystemKind,
     /// Its system's id ([`CallRecord::system_id`]).
     pub system_id: super::SystemId,
     /// Its site's name and id (empty, 0: a conventional system's call, which has none).
@@ -231,7 +231,7 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
     let record = CallRecord {
         call_num: info.call_num.unwrap_or(call.id) as u64,
         transmission_id: format!("{}-{}-{talker}-{}", info.short_name, call.talkgroup, ms(info.first_s.unwrap_or(call.start_s))),
-        end_reason: call.end.map_or_else(String::new, |e| e.as_str().into()),
+        end_reason: call.end,
         freq: call.freq_hz,
         freq_error: info.freq_error_hz as i64,
         signal: info.reception.signal_db(),
@@ -278,8 +278,8 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
         tone_detected: call.tone.map_or(String::new(), |t| t.tone.to_string()),
         tone_confidence: call.tone.map_or(0.0, |t| t.confidence as f64),
         audio_type: if call.voice.analog() { "analog" } else if call.voice.tdma() { "digital tdma" } else { "digital" }.into(),
-        system_type: info.system_type.to_string(),
-        voice_mode: call.voice.mode_name().to_string(),
+        system_type: info.system_type.name().to_string(),
+        voice_mode: call.voice.mode().name().to_string(),
         short_name: info.short_name.to_string(),
         system_id: info.system_id.0,
         site: info.site.to_string(),
@@ -467,7 +467,7 @@ mod tests {
         let errors = FrameErrors::default();
         let info = ConcludeInfo {
             short_name: "s",
-            system_type: "p25",
+            system_type: SystemKind::P25,
             system_id: Default::default(),
             site: "",
             site_id: Default::default(),
@@ -572,7 +572,7 @@ pub struct SaveContext<'a> {
     pub keep_encrypted: bool,
     pub short_name: &'a str,
     /// Its system's kind ([`super::Protocol::kind`], or "conventional").
-    pub system_type: &'a str,
+    pub system_type: SystemKind,
     /// Its system's id.
     pub system_id: super::SystemId,
     /// The site's name and id (empty, 0: conventional).
@@ -612,26 +612,50 @@ pub struct Unsaved {
     pub call_num: super::CallId,
     /// Silent, short, encrypted or noise (never [`NotSaved::WriteFailed`] or [`NotSaved::NoData`]: the platform's).
     pub why: NotSaved,
-    /// Seconds of audio, its voice frames and how many were bad: what was left once short and encrypted transmissions were.
-    pub audio_s: f64,
+    /// What it had: its record as a saved call's is (its length is the audio left once short and encrypted
+    /// transmissions were), and its voice frames and how many were bad.
+    pub record: CallRecord,
     pub frames: u64,
     pub bad_frames: u64,
-    pub on: RecordedOn,
-    pub reception: Reception,
 }
 
 /// A finished call made ready to save: transmissions shorter than its
 /// rules allow left out, its loudness and level set, Trunk Recorder's call
 /// JSON written. `Err` when it isn't kept (silent, encrypted, or shorter
 /// than its system's minimum).
-pub fn save_call(mut h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
+pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let rules = &cx.rules;
-    // Short transmissions and encrypted ones left out (an encrypted one's
-    // "audio" is a few frames vocoded before the cipher was known: noise).
-    h.trim(rules.min_transmission_s);
     let freq_error_hz = h.rec.freq_error_hz();
     let Held { call, rec, on, .. } = h;
     let Recorded { mut audio, frames, inband, reception, steady, .. } = rec;
+    let record_of = |call: &Call, audio_seconds: f64| {
+        call_record(
+            call,
+            &ConcludeInfo {
+                short_name: cx.short_name,
+                system_type: cx.system_type,
+                system_id: cx.system_id,
+                site: cx.site,
+                site_id: cx.site_id,
+                sites: cx.sites,
+                epoch_ms_at_zero: cx.epoch_ms_at_zero,
+                audio_seconds,
+                errors: &frames.errors,
+                tones: inband.segs(),
+                patterns: inband.patterns(),
+                signals: cx.signals,
+                on,
+                end_s: call.last_audio_s,
+                units: cx.units,
+                unit_tags: cx.unit_tags,
+                reception,
+                freq_error_hz: freq_error_hz.map_or(0, |e| e.round() as i32),
+                first_s: cx.first_s,
+                call_num: cx.call_num,
+                first_talker: cx.first_talker,
+            },
+        )
+    };
     let short = (audio.len() as f64) < rules.min_call_s * mbe::SAMPLE_RATE as f64 && !audio.is_empty();
     let noise = rules.drop_noise && steady == Some(true);
     if (audio.is_empty() && !(rules.keep_silent || call.encrypted && cx.keep_encrypted)) || short || noise {
@@ -645,7 +669,8 @@ pub fn save_call(mut h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
         } else {
             NotSaved::Silent
         };
-        return Err(Unsaved { call_num: cx.call_num.unwrap_or(call.id), why, audio_s: audio.len() as f64 / mbe::SAMPLE_RATE as f64, frames: frames.count() as u64, bad_frames, on, reception, call });
+        let record = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64).0;
+        return Err(Unsaved { call_num: cx.call_num.unwrap_or(call.id), why, record, frames: frames.count() as u64, bad_frames, call });
     }
     let gain_db = if call.voice.analog() { rules.analog_gain_db } else { rules.digital_gain_db } as f64;
     if rules.normalize {
@@ -653,31 +678,6 @@ pub fn save_call(mut h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     } else {
         loudness::gain(&mut audio, mbe::SAMPLE_RATE, gain_db);
     }
-    let (record, base_name) = call_record(
-        &call,
-        &ConcludeInfo {
-            short_name: cx.short_name,
-            system_type: cx.system_type,
-            system_id: cx.system_id,
-            site: cx.site,
-            site_id: cx.site_id,
-            sites: cx.sites,
-            epoch_ms_at_zero: cx.epoch_ms_at_zero,
-            audio_seconds: audio.len() as f64 / mbe::SAMPLE_RATE as f64,
-            errors: &frames.errors,
-            tones: inband.segs(),
-            patterns: inband.patterns(),
-            signals: cx.signals,
-            on,
-            end_s: call.last_audio_s,
-            units: cx.units,
-            unit_tags: cx.unit_tags,
-            reception,
-            freq_error_hz: freq_error_hz.map_or(0, |e| e.round() as i32),
-            first_s: cx.first_s,
-            call_num: cx.call_num,
-            first_talker: cx.first_talker,
-        },
-    );
+    let (record, base_name) = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64);
     Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio })
 }

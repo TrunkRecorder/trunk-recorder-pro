@@ -745,7 +745,7 @@ fn decode_ambe2450_parms(d: &[u8; 49], cur: &mut Parms, prev: &mut Parms) -> Amb
 /// What the vocoder made of a frame (the plugin SDK's: a frame carries it).
 pub use trunk_recorder_plugin::FrameKind as Kind;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Profile {
     /// mbelib's behaviour exactly.
     Mbelib,
@@ -756,6 +756,7 @@ pub enum Profile {
     /// Recorder's `softVocoder: false`), with the same concealment rules and
     /// thresholds as `Enhanced`; AMBE as `Enhanced`. Listeners on WMATA found
     /// it the most natural-sounding (tools/vocoder-shootout).
+    #[default]
     Fixed,
 }
 

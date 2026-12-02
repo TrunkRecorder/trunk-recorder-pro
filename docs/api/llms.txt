@@ -196,6 +196,7 @@ new TrunkClient({ server?, secure?, historyLimit?, token? })
  Methods:
   rec.start() / rec.stop()           start / stop recording
   rec.releaseRadio(i) / rec.resumeRadio(i)  close radio i while recording (swap it), open it again
+  rec.setSystemEnabled(name, enabled)  a system's switch (enabled): acts at once while recording
   rec.listen()                       live audio of every call
   rec.listen({ talkgroup })          one talkgroup's
   rec.listen({ system, talkgroup })  one system's (its short name) talkgroup's
@@ -270,12 +271,12 @@ CallEntry: a recorded call (rec.history, the "concluded" message)
     start_time_ms, call_length (seconds of audio), freq (Hz),
     emergency (1/0), encrypted (1/0), audio_type ("analog" | "digital" |
     "digital tdma"), system_type? ("p25" | "smartnet" | "dmr" | "nxdn" | "edacs" |
-    "conventional"), voice_mode? ("p25" | "p25_phase2" | "dmr" | "nxdn48" |
-    "nxdn96" | "provoice" | "fm" | "am"), nac? (P25's NAC in hex, "293"; "" none), srcList [{ src (unit), tag (its name or ""), tag_ota,
+    "ltr" | "tetra" | "conventional"), voice_mode? ("p25" | "p25_phase2" | "dmr" | "nxdn48" |
+    "nxdn96" | "provoice" | "tetra" | "fm" | "am"), nac? (P25's NAC in hex, "293"; "" none), srcList [{ src (unit), tag (its name or ""), tag_ota,
     time (Unix s), pos (s into the audio), emergency, lat? lon? (GPS) }], signal / noise
     (dBFS) / snr (dB) (or null), clean_voice_pct (null for analog), tone_detected, patched_talkgroups?,
     transmission_id (the same on every copy of one transmission saved from a system's sites),
-    end_reason? (terminator | squelch | next_transmission | timeout | too_long | reassigned | stopped),
+    end_reason? (terminator | squelch | next_transmission | timeout | too_long | reassigned | released | stopped),
     decrypted / algid / key_id, color_code / ran (-1 none), clock_off,
     tones [the in-band tones heard], tone_patterns [{ pattern, text (in words), signals, … }],
     signals [ids of the system's named signals it carried]
@@ -300,7 +301,7 @@ SiteStatus: one of its sites, each following its own control channel
   callsConcluded, mismatch, radioClock? (the system's clock against ours), callsigns (FCC call signs
   a Motorola control channel sends), adjacent ([{ wacn, sysId, rfss, site, freqHz }]: the
   neighbouring sites its control channel announces)
-  (dmr and nxdn detail, and patches, are in decodeDetail)
+  (a watched site's detail, and patches, are in decodeDetail)
 
 Systems and numbering
   config.systems[]: trunked systems ({ shortName, name?, type: "p25" |
@@ -353,7 +354,8 @@ From the recorder:
                newest line wins)
   unitEvent    topic unit:  { event: { system, system_id, short_name, site?, site_id?, kind, unit, tag?,
                talkgroup, alpha_tag?, emergency, time } }: a radio's registration, affiliation, location, …
-  decodeDetail topic decode:<shortName>: { system, channels, sites: [{ index, name, dmr, nxdn }],
+  decodeDetail topic decode:<shortName>: { system, channels, sites: [{ index, name, watched: { kind, facts, number, slots,
+               carriers, channels, unknown, sysCode } | null }],
                patches: [{ supergroup, members }] }
   state        { phase, error, ended, restartNeeded }: recording started / stopped
   status       ~2/s while running: { status, sources, load, calls }
@@ -362,7 +364,7 @@ From the recorder:
   voice        { chunk }: while listening with voice (rec.listen({ voice: true, audio: false })), a
                digital call's vocoder frames just before each audio chunk: the voice plugin topic's
                chunk { call_id, system, system_id, short_name, talkgroup, unit, unit_name?, decrypted,
-               frames: [{ codec "imbe"|"ambe", bits (hex), e0, errs, erased, kind, tone? }] }
+               frames: [{ codec "imbe"|"ambe"|"acelp", bits (hex), e0, errs, erased, kind, tone? }] }
   log          { lines }: topic log (warnings and errors always); { timeS, kind, text, time?, level?, system?, site? }
   callsResult  { id, entries, next?, error? }: answers callsQuery; next is there only when more remain: send it back as cursor
   monitorEvent { t, level ("info" | "ok" | "warn" | "bad"), kind, … }: something notable (a control

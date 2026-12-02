@@ -155,7 +155,7 @@ If you know the control channels, press **Add a system** on the **Systems** tab 
 
 - **Short name**: the folder its calls go in (letters, digits, `.`, `_` and `-`).
 - **Name**: optional, for display.
-- **Type**: **P25**, **SmartNet / SmartZone**, **EDACS (analog / ProVoice)**, **DMR (trunked)**,
+- **Type**: **P25**, **SmartNet / SmartZone**, **EDACS (analog / ProVoice)**, **TETRA**, **DMR (trunked)**,
   **NXDN (trunked)** or **LTR / LTR-Net / Passport**.
 
 Then, on its site under **Sites** (open it):

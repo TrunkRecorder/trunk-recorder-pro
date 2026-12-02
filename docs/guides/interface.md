@@ -171,12 +171,13 @@ coloured light. Click one to go to the page about it. These are the events you c
 | `<system>: control channel back` | green | Back to normal. |
 | `<source>: dropping samples` | amber | The computer or USB bus isn't keeping up; calls on that source lose audio. See [Troubleshooting](../troubleshooting.md#dropped-samples). |
 | `<source>: gain too high · …% clipping` | amber | More than 0.5% of samples are at full scale: the gain is too high, or a strong signal is nearby. Lower the gain a few dB. |
-| `<source>: gain may be low · peaks … dBFS` | info | The source's samples stayed tiny for a minute (their peaks average the dBFS shown) and it carried no call in the last day: the gain may be too low. A suggestion, not a warning: a source on a few quiet voice channels can look like this at a working gain. Try a few dB more, or **Tune gain**. |
+| `<source>: gain may be low · peaks … dBFS` | info | The source's samples stayed tiny for a minute (their peaks average the dBFS shown) and it carried no call in the last day: the gain may be too low. A suggestion, not a warning: a source on a few quiet voice channels can look like this at a working gain. Try a few dB more, or **Tune gain**: once it finds no better gain (and the radio isn't changed since), this isn't said. |
 | `<source>: clean again` | green | No more drops, clipping or low-gain suggestion. |
 | `<plugin>: error — …` / `warning — …` / `ok — …` | red / amber / green | A plugin's own status changed. See the Plugins page. |
 | `<target>: not answering` | red | One of the hosts checked (`monitor.checkHosts`) stopped answering. |
 | `<target>: back · down … s` | green | It's back. |
-| `Disk <name>: …% free` | red | The recordings or app data disk is under 5% free. Free some space, or turn on M4A and the clean-up options in [Recordings](recordings.md). |
+| `Disk <name>: …% free` | amber / red | The recordings or app data disk is under 10% free (amber), under 5% (red). Free some space, or turn on M4A and the clean-up options in [Recordings](recordings.md). |
+| `Memory is under pressure`, `CPU at …%`, `Running hot: … °C`, `The Pi is throttled …` | amber / red | The computer is short of memory, busy, hot or throttled: decoding may fall behind. `Cleared · …` when it's over. |
 | `RAM spool …% free — uploads behind` | amber | The RAM spool is under 25% free. Check the plugins. |
 | `RAM spool …% free — calls soon go to disk` | red | Under 10% free. |
 | `RAM spool full: … calls to the recordings folder` | red | Nothing was lost; those calls went to disk. Make the spool bigger, or find out why uploads are slow. |

@@ -38,12 +38,14 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::filter::{talkgroup_list, talkgroup_matches};
+use trunk_recorder_plugin::{CallRecord, HostMessage};
 
 use trunk_core::trunk::{SiteId, SystemId};
 
 use crate::config::{Config, DelayRule};
 
-/// What something sent to the plugins is about: what the rules pick by.
+/// What something sent to the plugins is about: what the rules pick by, and what decides whether
+/// a plugin may have it at all ([`About::of`] makes it, for every message).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct About {
@@ -54,10 +56,43 @@ pub struct About {
     /// Some of it was decrypted with our keys (only plugins with
     /// `shareDecrypted` may have it, then or later).
     pub decrypted: bool,
-    /// The sites it's of, by id: a unit event's, those a recorded call was
-    /// heard on (none: no one site's, as a call as it goes).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sites: Vec<SiteId>,
+    /// The site it's of, by id (none: no one site's: a call, or the system's own).
+    #[serde(skip_serializing_if = "is_no_site")]
+    pub site: SiteId,
+}
+
+fn is_no_site(s: &SiteId) -> bool {
+    s.0 == 0
+}
+
+impl About {
+    /// What message `m` to a plugin is about: the one place the plugin gate's input is read off
+    /// a message, by the ids it carries, never a name. (Status and totals are of every system:
+    /// each plugin is sent the part it's on for.)
+    pub fn of(m: &HostMessage) -> About {
+        let on = |system: u32, talkgroup: Option<u32>| About { system: SystemId(system), talkgroup, ..Default::default() };
+        match m {
+            // (Decided 2026-11-29: a plugin is on or off for calls by their system alone, and for
+            // what they send, their audio, voice and taps too: `sitesOff` is for what is of one
+            // site, a unit's event or a line of the log. So no call is of a site here.)
+            HostMessage::CallStart(c) | HostMessage::CallUpdate(c) | HostMessage::CallEnd(c) => on(c.system_id, Some(c.talkgroup)),
+            HostMessage::CallConcluded(c) => About::record(&c.call),
+            HostMessage::Audio(a) => About { decrypted: a.decrypted, ..on(a.system_id, Some(a.talkgroup)) },
+            HostMessage::Voice(v) => About { decrypted: v.decrypted, ..on(v.system_id, Some(v.talkgroup)) },
+            HostMessage::Tap(t) => About { decrypted: t.decrypted, ..on(t.system_id, t.talkgroup) },
+            // (Its tones may have been heard in decrypted voice.)
+            HostMessage::TonePattern(t) => About { decrypted: t.decrypted, ..on(t.system_id, Some(t.talkgroup)) },
+            HostMessage::Unit(u) => About { site: SiteId(u.site_id), ..on(u.system_id, u.talkgroup) },
+            HostMessage::Log(l) => About { site: SiteId(l.site_id), ..on(l.system_id, l.talkgroup) },
+            // (A product is of its call, as `record` has it.)
+            _ => About::default(),
+        }
+    }
+
+    /// What finished call `r` (a concluded one, or one in the store) is about.
+    pub fn record(r: &CallRecord) -> About {
+        About { system: SystemId(r.system_id), talkgroup: Some(r.talkgroup), decrypted: r.decrypted, site: SiteId(0) }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +210,36 @@ mod tests {
     }
     fn mins(d: &Delays, plugin: &str, about: &About) -> u64 {
         d.delay(plugin, about).as_secs() / MIN
+    }
+
+    /// What a message is about is read off it by its ids, the same way for every kind: a call is
+    /// of its system alone (never a site: decided 2026-11-29), what a site said is of that site,
+    /// and what decrypted voice made says so.
+    #[test]
+    fn a_message_is_about_what_its_ids_say() {
+        use trunk_recorder_plugin::{AudioChunk, CallInfo, CallRecord, ConcludedCall, LogLine, TonePatternEvent, UnitEvent, VoiceChunk};
+        let system = SystemId(7);
+        let site = SiteId(9);
+        let call = About { system, talkgroup: Some(5), ..Default::default() };
+        let c = CallInfo { system: 3, system_id: 7, site_id: 9, talkgroup: 5, ..Default::default() };
+        for m in [HostMessage::CallStart(c.clone()), HostMessage::CallUpdate(c.clone()), HostMessage::CallEnd(c)] {
+            assert_eq!(About::of(&m), call, "a call is of its system alone");
+        }
+        let record = CallRecord { system_id: 7, site_id: 9, talkgroup: 5, decrypted: true, ..Default::default() };
+        assert_eq!(About::of(&HostMessage::CallConcluded(ConcludedCall { call: record.clone(), ..Default::default() })), About { decrypted: true, ..call.clone() });
+        assert_eq!(About::record(&record), About { decrypted: true, ..call.clone() }, "a call in the store, as one concluded");
+        let a = AudioChunk { system_id: 7, talkgroup: 5, decrypted: true, ..Default::default() };
+        assert_eq!(About::of(&HostMessage::Audio(a)), About { decrypted: true, ..call.clone() });
+        let v = VoiceChunk { system_id: 7, talkgroup: 5, ..Default::default() };
+        assert_eq!(About::of(&HostMessage::Voice(v)), call);
+        let t = TonePatternEvent { system_id: 7, site_id: 9, talkgroup: 5, decrypted: true, ..Default::default() };
+        assert_eq!(About::of(&HostMessage::TonePattern(t)), About { decrypted: true, ..call.clone() });
+        let u = UnitEvent { system_id: 7, site_id: 9, talkgroup: Some(5), ..Default::default() };
+        assert_eq!(About::of(&HostMessage::Unit(u)), About { site, ..call.clone() }, "a unit's event is of the site that heard it");
+        let l = LogLine { system_id: 7, site_id: 9, talkgroup: Some(5), ..Default::default() };
+        assert_eq!(About::of(&HostMessage::Log(l)), About { site, ..call.clone() });
+        assert_eq!(About::of(&HostMessage::Log(LogLine::default())), About::default(), "a line about no system");
+        assert_eq!(About::of(&HostMessage::Status(Default::default())), About::default(), "status and totals are of every system");
     }
 
     /// The examples in the module's documentation.

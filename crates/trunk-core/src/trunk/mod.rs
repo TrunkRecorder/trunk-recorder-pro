@@ -28,8 +28,8 @@ pub mod units;
 pub mod voice;
 pub mod wall;
 
-pub use calls::{Call, CallConfig, CallId, CallSource, Flags, NotSaved, Policy, Voice};
-pub use engine::{SiteId, SystemId};
+pub use calls::{Call, CallConfig, CallEnd, CallId, CallLoss, CallSource, Flags, NotRecorded, NotSaved, Policy, Voice};
+pub use engine::{SiteId, SourceId, SystemId};
 pub use control::{Protocol, ProtocolStatus};
 pub use conventional::{check_channels, heard_code, Access, ConvChannel, ConvConfig, ConvMode};
 pub use identity::{IdField, Identity};
@@ -41,4 +41,4 @@ pub use patches::Patches;
 pub use talkgroups::{edit_rows, parse_csv, parse_rows, read_rows, rows_csv, TalkgroupFile, Talkgroup, TalkgroupRow, Talkgroups};
 pub use taps::{Tap, TapChunk, TapSet};
 pub use units::{edit_unit_names, read_unit_names, unit_names_csv, UnitAlias, UnitAliases, UnitNameRow, UnitNamesFile, UnitTags, UnitTagsMode};
-pub use voice::{ChannelQuality, CipherId};
+pub use voice::{ChannelQuality, CipherId, CodecTables};

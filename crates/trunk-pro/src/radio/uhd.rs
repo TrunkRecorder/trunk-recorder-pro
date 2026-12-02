@@ -4,7 +4,7 @@
 //! images (`uhd_images_downloader`) that UHD needs to open a device.
 
 use std::ffi::{c_char, c_int, c_void, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use libloading::Library;
 use num_complex::Complex32;
 
 use super::{cstr, ppm_corrected, Deadline, DriverInfo, Handed};
-use crate::sdr::{Applied, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
+use crate::sdr::{pump, Block, Control, Gain, Regained, Retuned, Silence, Sink, Tunable};
 
 type Handle = *mut c_void;
 type Err = c_int;
@@ -249,9 +249,6 @@ impl crate::sdr::Radio for UsrpConfig {
             self.gain_db = db as f64;
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(if self.agc { Gain::Agc } else { Gain::Db(self.gain_db as f32) })
-    }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
         stream_once(self, sink, stop, ctl)
     }
@@ -261,9 +258,6 @@ impl crate::sdr::Radio for UsrpConfig {
 /// whenever the receive thread waits a few ms for the CPU; 1024 frames hold
 /// ~260 ms (256 still lost ~100 ms an hour on a Mac). Kept when `args` sets its own.
 const RECV_FRAMES: usize = 1024;
-
-/// A USRP that has sent no samples for this long has stopped ([`Silence`]).
-const SILENT: Duration = Duration::from_secs(3);
 
 pub(crate) fn device_args(args: &str) -> String {
     if args.split(',').any(|kv| kv.trim().starts_with("num_recv_frames=")) {
@@ -429,7 +423,7 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
         }
         s.tune(cfg.center_hz)?;
         if !cfg.agc {
-            sink.gained(cfg.gain(), s.gain_set());
+            sink.gained(s.gain_set());
         }
 
         // A B2xx on USB 2.0 (a port, a hub, a cable) is the usual cause of overflows at high rates.
@@ -464,13 +458,8 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
         s.streaming = true;
 
         let mut next_t: Option<f64> = None;
-        let mut silence = Silence::new(SILENT);
-        while !stop.load(Ordering::Relaxed) {
-            if let Some(c) = ctl
-                && c.apply(&mut s, cfg.center_hz, sink)? == Applied::Closed
-            {
-                return Ok(());
-            }
+        // (A USRP that has sent no samples for this long has stopped.)
+        pump(sink, stop, ctl, Silence::new(Silence::LINK), &mut s, |s, c, sink| c.apply(s, cfg.center_hz, sink), |s, sink, silence, _| {
             let mut buf = sink.iq_buffer(per);
             buf.vec().resize(per, Complex32::default());
             let mut ptr = buf.vec().as_mut_ptr() as *mut c_void;
@@ -478,13 +467,10 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
             check(a, "receive", (a.rx_streamer_recv)(s.rx, &mut ptr, per, &mut s.md, 1.0, false, &mut n))?;
             let mut code = 0;
             (a.rx_metadata_error_code)(s.md, &mut code);
-            // A read without samples, timed out or not, is nothing yet: only SILENT of them is an error.
+            // A read without samples, timed out or not, is nothing yet: only a quiet spell of them is an error.
             // (One that came back at once with none, MD_NONE, used to count as samples.)
             match code {
-                MD_NONE | MD_OVERFLOW | MD_TIMEOUT if n == 0 => {
-                    silence.check("USRP", Instant::now())?;
-                    continue;
-                }
+                MD_NONE | MD_OVERFLOW | MD_TIMEOUT if n == 0 => return silence.check("USRP", Instant::now()).map(|()| true),
                 MD_NONE | MD_OVERFLOW => silence.heard(Instant::now()),
                 c => return Err(format!("USRP: receive error 0x{c:x}")),
             }
@@ -505,12 +491,9 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
                 next_t = Some(t + n as f64 / cfg.rate_hz);
             }
             buf.vec().truncate(n);
-            if !sink.send(Block::Iq(buf), dropped, Instant::now()) {
-                return Ok(());
-            }
-        }
+            Ok(sink.send(Block::Iq(buf), dropped, Instant::now()))
+        })
     }
-    Ok(())
 }
 
 #[cfg(test)]

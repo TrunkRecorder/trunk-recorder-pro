@@ -191,6 +191,7 @@ threads and how the pieces connect.
 | `…/p25/diversity.rs` | Receiver diversity: per-frame best of several receivers |
 | `…/p25/phase2.rs` | Phase 2 TDMA: slot framer, scrambler, ISCH / DUID, AMBE codeword FEC, ESS, MAC PDUs |
 | `…/smartnet/` | SmartNet: 3600 baud receiver, OSW framing and decoding, band plans |
+| `…/tetra/` | TETRA: bursts, channel coding, MAC and call control, speech (ACELP; its tables aren't included) |
 | `…/edacs/` | EDACS: control channel framing (BCH), messages, sites, ProVoice |
 | `…/dmr/` | DMR: burst framing, slots, FEC, link control, CSBKs, trunking (Capacity Plus / Max, Connect Plus, Tier III) |
 | `…/nxdn/` | NXDN: frame sync and scrambler, LICH, the convolutional / CRC channel coding (SACCH, FACCH1, UDCH, CAC, SCCH), layer 3 messages, voice, Type-C and Type-D trunking, a synthesizer for tests |
