@@ -46,8 +46,10 @@ fn decode(cap: &Capture, freqs: impl Iterator<Item = f64>, speech: bool) -> Vec<
 fn summary(c: &Ch) -> String {
     let n = c.rx.cell.counts;
     format!(
-        "slots {}/{} locks {} bsch {}/{} blocks {}/{} aach {}/{} traffic {} offset {} Hz phase error {}°",
+        "slots {}/{} locks {} bsch {}/{} blocks {}/{} aach {}/{} traffic {} air {:.1} s sync lost {:.1} s offset {} Hz phase error {}°",
         c.rx.downlink.framer.good, c.rx.downlink.framer.good + c.rx.downlink.framer.bad, c.rx.downlink.framer.locks, n.bsch, n.bsch + n.bsch_bad, n.blocks, n.blocks + n.blocks_bad, n.aach, n.aach + n.aach_bad, n.traffic,
+        // (What a node health report's cc.airSym and cc.syncLossSym count.)
+        n.air_sym as f64 / trunk_core::tetra::BAUD, c.rx.sync_loss_symbols() as f64 / trunk_core::tetra::BAUD,
         c.rx.offset_hz().map_or("?".into(), |v| format!("{v:.0}")), c.rx.phase_error_deg().map_or("?".into(), |v| format!("{v:.1}")),
     )
 }

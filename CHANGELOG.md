@@ -11,6 +11,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   that alerts on the recorder's health (a control channel lost, a radio dropping samples, a disk filling) reads it
   from there, with no access token and no polling. The SDK has the types (`Problem`, `About`, `What`), now the
   recorder's own: `trunk_app::problems` judges into them. A kind a newer recorder adds reads as `Other`.
+- **TETRA sites' node health reports are whole.** A TETRA site's report (Broadcastify's node health, and the
+  dashboard) now has how much of its main carrier was decoded (`cc.airSym`, `cc.symbolRate` 18000: the control
+  channel's "on air" share), the time without frame sync (`cc.syncLossSym`), the receiver's phase error
+  (`cc.phaseErrDeg`), and its calls' voice frames (`voice.acelp`, SDK 0.21.1). The dashboard's coverage and the gain
+  tuner's score now work for TETRA too.
+- **The recorder's clock is checked against a TETRA cell's.** A cell that sends its network time
+  (D-NWRK-BROADCAST) is now heard: the recorder's clock less it is `clock.systemOffsetMs` in node health reports, as
+  a P25 system's SYNC_BCST time is. It counts in 2 s steps, so it is timed by when it steps: to about a quarter second.
 
 ## [0.6.2] — 2026-12-01
 

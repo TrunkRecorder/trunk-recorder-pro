@@ -946,6 +946,7 @@ fn totals_make_a_node_health_report() {
 fn node_health_examples_read_and_write_back_unchanged() {
     let examples = [
         ("p25-trunked.json", include_str!("../../../docs/api/node-health/p25-trunked.json")),
+        ("tetra-trunked.json", include_str!("../../../docs/api/node-health/tetra-trunked.json")),
         ("dmr-capacity-plus-two-receivers.json", include_str!("../../../docs/api/node-health/dmr-capacity-plus-two-receivers.json")),
         ("conventional-relative-levels.json", include_str!("../../../docs/api/node-health/conventional-relative-levels.json")),
     ];

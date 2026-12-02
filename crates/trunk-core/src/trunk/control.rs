@@ -551,6 +551,21 @@ impl ControlChannel for Tetra {
     fn quality(&self) -> super::voice::ChannelQuality {
         super::voice::ChannelQuality { sep: None, phase_err_deg: self.site.carrier().and_then(|c| c.phase_error_deg()) }
     }
+    fn report(&self, sink: &mut dyn Sink) {
+        if let Some(off) = self.offset_hz() {
+            sink.gauge("offset", off as f64);
+        }
+        if let Some(e) = self.quality().phase_err_deg {
+            sink.gauge("phaseErr", e as f64);
+        }
+        // Rates: over the symbol rate, the share of the main carrier's air decoded, and of the
+        // time running without frame sync.
+        sink.counter("airSym", self.site.air_symbols());
+        sink.counter("syncLossSym", self.site.sync_loss_symbols());
+    }
+    fn symbol_rate(&self) -> Option<u32> {
+        Some(tetra::BAUD as u32)
+    }
     fn identity_fields(&self) -> &'static [IdField] {
         &[IdField::Network, IdField::ColorCode, IdField::Site]
     }

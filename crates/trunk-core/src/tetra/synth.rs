@@ -188,6 +188,36 @@ mod tests {
         }
     }
 
+    /// A clean downlink is all decoded air and no time without sync; a stretch of noise in it is
+    /// air not decoded and, past the slots the framer holds the grid through, time without sync.
+    #[test]
+    fn air_and_sync_loss_are_counted() {
+        let rate = 75_000.0;
+        let slots = 420u64;
+        let (c, _) = receive(&modulate(&downlink(slots), rate, 0.0, 0.1), rate);
+        let air = c.cell.counts.air_sym;
+        // (Acquisition takes the first SYNC's multiframe.)
+        assert!(air >= (slots - 80) * 255 && air <= slots * 255, "{air} of {}", slots * 255);
+        assert_eq!(c.sync_loss_symbols(), 0);
+
+        // 100 slots of noise in the middle.
+        let mut iq = modulate(&downlink(slots), rate, 0.0, 0.1);
+        let per_slot = rate * 255.0 / super::super::BAUD;
+        let (from, to) = ((200.0 * per_slot) as usize, (300.0 * per_slot) as usize);
+        let mut x = 7u32;
+        for v in &mut iq[from..to] {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let a = (x >> 8) as f32 / (1u32 << 24) as f32 * std::f32::consts::TAU;
+            *v = Complex32::from_polar(0.3, a);
+        }
+        let (c, _) = receive(&iq, rate);
+        let lost = c.sync_loss_symbols();
+        // About the 100 slots, less what the framer took back on relocking.
+        assert!(lost >= 80 * 255 && lost <= 110 * 255, "{lost} symbols ({} slots)", lost / 255);
+        let gone = air - c.cell.counts.air_sym;
+        assert!(gone >= 90 * 255, "{gone}");
+    }
+
     /// A SYSINFO read once that isn't the cell's (a block garbled past its CRC, as on a weak site:
     /// "main carrier 143.3938 MHz") changes nothing; one read twice running is the cell's new one.
     #[test]
@@ -330,6 +360,28 @@ mod tests {
             let want = &talk[slot as usize - 1];
             assert!(frames.iter().all(|f| want.iter().any(|w| w[..] == f[..w.len()])), "slot {slot}: another's frames");
         }
+        // What the node health report is made of: the carrier's air, traffic slots too, all
+        // decoded; no time without sync; its phase error; the calls' ACELP frames.
+        #[derive(Default)]
+        struct Collect(Vec<(String, f64)>);
+        impl crate::metrics::Sink for Collect {
+            fn counter(&mut self, name: &str, total: u64) {
+                self.0.push((name.to_string(), total as f64));
+            }
+            fn gauge(&mut self, name: &str, value: f64) {
+                self.0.push((name.to_string(), value));
+            }
+        }
+        let mut c = Collect::default();
+        e.report(&[Some("src".to_string())], &mut c);
+        let get = |n: &str| c.0.iter().find(|(k, _)| k.ends_with(n)).map(|(_, v)| *v);
+        let air = get("/cc/airSym").expect("airSym");
+        assert!(air >= 480.0 * 255.0 && air <= 560.0 * 255.0, "{air} of {}", 560 * 255);
+        assert_eq!(get("/cc/syncLossSym"), Some(0.0));
+        let phase = get("/cc/phaseErr").expect("phaseErr");
+        assert!(phase < 10.0, "{phase}°");
+        assert!(get("/voice/acelp/frames").is_some_and(|n| n > 500.0), "{:?}", c.0);
+        assert_eq!(e.status().sites[0].symbol_rate, Some(18_000));
     }
 
     /// Made-up codec tables, as found.

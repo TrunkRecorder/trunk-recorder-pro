@@ -122,22 +122,22 @@ fed by both has both. [Examples](#examples) shows reports as different recorders
 | Field | Core | Type | Meaning |
 |---|:-:|---|---|
 | `name` | ✓ | string | The recorder's name for the site |
-| `protocol` | ✓ | string | `p25`, `smartnet`, `edacs`, `dmr`, `nxdn`, `mpt1327`, `ltr`, `ltrnet`, `passport` |
+| `protocol` | ✓ | string | `p25`, `smartnet`, `edacs`, `dmr`, `nxdn`, `tetra`, `mpt1327`, `ltr`, `ltrnet`, `passport` |
 | `receiver` | | string | Which of the recorder's receivers this entry is, when it decodes the site with more than one ([above](#what-a-nodes-report-covers)) |
-| `id` | | object | What its control channel says it is, as numbers: P25 `wacn`, `sysId`, `rfss`, `site`, `nac`; DMR `network`, `site`, `colorCode`; NXDN `system`, `site`, `ran`; SmartNet `sysId`, `site`; MPT1327 `sysId`. Only what has been heard |
+| `id` | | object | What its control channel says it is, as numbers: P25 `wacn`, `sysId`, `rfss`, `site`, `nac`; DMR `network`, `site`, `colorCode`; NXDN `system`, `site`, `ran`; TETRA `network` (MNC), `colorCode`, `site` (location area); SmartNet `sysId`, `site`; MPT1327 `sysId`. Only what has been heard |
 | `cc.hz` | ✓ | int | The control channel it is on at `end` (absent: hunting). On a system with no fixed control channel (DMR Capacity Plus, Hytera XPT), the rest channel it is following; `cc` then counts the rest channel's signalling |
 | `cc.lockedS` | ✓ | number | Seconds of the window it was decoding its control channel: a good block within the last 2 s |
-| `cc.good` | ✓ | int | Control channel blocks decoded, in the protocol's unit of control message: P25 Phase 1 TSBKs, P25 Phase 2 MAC messages, SmartNet and EDACS OSWs, DMR CSBKs, NXDN CAC frames, MPT1327 codewords, LTR and Passport data words |
+| `cc.good` | ✓ | int | Control channel blocks decoded, in the protocol's unit of control message: P25 Phase 1 TSBKs, P25 Phase 2 MAC messages, SmartNet and EDACS OSWs, DMR CSBKs, NXDN CAC frames, TETRA signalling blocks and BSCHs, MPT1327 codewords, LTR and Passport data words |
 | `cc.bad` | | int | Blocks it framed but couldn't decode (failed CRC or FEC). Not time without sync: that's `syncLossSym` |
-| `cc.syncLossSym` | | int | Symbols of the window, while running, the decoder had no frame sync on |
-| `cc.airSym`, `cc.symbolRate` | | int | Symbols of air the good blocks account for, and the channel's symbol rate in baud (4800 for P25 Phase 1 and DMR, 6000 for a P25 Phase 2 TDMA control channel, 3600 for SmartNet, 1200 for MPT1327). `airSym / (symbolRate × window)` is the share of the control channel decoded, comparable across sites and protocols |
+| `cc.syncLossSym` | | int | Symbols of the window, while running, the decoder had no frame sync on. TETRA: slots of the main carrier's grid with no training sequence found, and the time unlocked |
+| `cc.airSym`, `cc.symbolRate` | | int | Symbols of air the good blocks account for, and the channel's symbol rate in baud (4800 for P25 Phase 1 and DMR, 6000 for a P25 Phase 2 TDMA control channel, 3600 for SmartNet, 1200 for MPT1327, 18000 for TETRA). `airSym / (symbolRate × window)` is the share of the control channel decoded, comparable across sites and protocols. TETRA counts its whole main carrier, which never stops sending: each 255-symbol slot shared among what it carries to be read (BSCH, signalling blocks, a traffic slot's AACH), those decoded |
 | `cc.snrDb` | | number | Mean level of the control channel over the noise floor beside it, dB, over the seconds locked |
 | `cc.merDb` | | number | Modulation error ratio of its symbols, dB, over the seconds locked: the power of the ideal symbol points over that of the symbols' distance from them. A recorder that can't measure `snrDb` can send this; both may be sent |
-| `cc.phaseErrDeg` | | number | Mean RMS phase error of its symbols, degrees, over the seconds locked (PSK/C4FM) |
+| `cc.phaseErrDeg` | | number | Mean RMS phase error of its symbols, degrees, over the seconds locked (PSK/C4FM; TETRA's π/4-DQPSK too) |
 | `calls.started` | ✓ | int | Calls the control channel announced: voice grants, and data grants for a recorder that counts them as calls (then `data` says how many it didn't follow) |
 | `calls.recorded` | ✓ | int | Of those, calls a recorder was assigned to and followed, whether or not they then went to any service |
 | `calls.notRecorded` | | object | Of those, calls not recorded, by why: `ignored` (the user chose not to), `unknownTg` (not in the talkgroup file, and only those are recorded), `encrypted`, `data` (data calls, not followed), `noFrequency` (the grant's channel number couldn't be turned into a frequency: a channel map missing from the recorder's settings), `noDecoder` (the codec its voice needs isn't set up), `noSource` (no receiver covers the frequency), `noRecorder` (every recorder busy). The last three are calls the node missed |
-| `voice.imbe`, `voice.ambe` | | object | Vocoder frames of recorded calls, by codec: IMBE (P25 Phase 1, 20 ms) and AMBE+2 half rate (P25 Phase 2, DMR, NXDN, 20 ms) |
+| `voice.imbe`, `voice.ambe`, `voice.acelp` | | object | Vocoder frames of recorded calls, by codec: IMBE (P25 Phase 1, 20 ms), AMBE+2 half rate (P25 Phase 2, DMR, NXDN, 20 ms) and ACELP (TETRA, 30 ms) |
 | `voice.*.frames` | | int | Frames received |
 | `voice.*.bad` | | int | Frames too damaged to play: those FEC couldn't correct and the vocoder repeated or muted |
 | `voice.*.errors` | | int | Bit errors FEC corrected |
@@ -197,7 +197,7 @@ lean on what it sees itself as well: which node delivers transmissions the other
 | Field | Type | Meaning |
 |---|---|---|
 | `sync` | string | `ntp`, `ptp`, `gps`, `none`, `unknown` (the recorder can't tell; or leave it out) |
-| `systemOffsetMs` | number | The recorder's clock less the time a P25 system broadcasts (SYNC_BCST), ms, when heard with its time marked valid (IST clear). A system that sets IST gives none. Services judge late calls by the recorder's clock, so a wrong clock looks like a slow recorder |
+| `systemOffsetMs` | number | The recorder's clock less the time a system broadcasts, ms: a P25 system's SYNC_BCST when heard with its time marked valid (IST clear; a system that sets IST gives none), or a TETRA cell's network time (D-NWRK-BROADCAST, EN 300 392-2 clause 18.5.24; a cell that doesn't send it gives none). TETRA's counts in 2 s steps, so it is timed where it is heard to step: to about a quarter of a second at a cell sending it twice a second. Services judge late calls by the recorder's clock, so a wrong clock looks like a slow recorder |
 
 ## The answer
 
@@ -279,6 +279,7 @@ unchanged.
 | File | What it shows |
 |---|---|
 | [`p25-trunked.json`](node-health/p25-trunked.json) | Trunk Recorder Pro: a P25 site with SNR and phase error, a conventional FM channel, radios and clock |
+| [`tetra-trunked.json`](node-health/tetra-trunked.json) | Trunk Recorder Pro: a TETRA site, its main carrier's air and sync loss, ACELP voice frames, and the clock against the cell's network time |
 | [`dmr-capacity-plus-two-receivers.json`](node-health/dmr-capacity-plus-two-receivers.json) | An SDRTrunk VCE kind: one DMR Capacity Plus site on two receivers, MER instead of SNR, sync loss, missing voice frames |
 | [`conventional-relative-levels.json`](node-health/conventional-relative-levels.json) | An SDRTrunk kind: an MPT1327 site, and conventional channels with levels not referenced to full scale (SNR only) |
 
@@ -294,3 +295,4 @@ don't change `v`; a change in a field's meaning does.
 | 2026-11-22 | Still `1`, clarifying: `systemOffsetMs` comes only from a SYNC_BCST whose time is marked valid (IST clear), as Trunk Recorder Pro already measured it |
 | 2026-11-24 | Still `1`, clarifying: sites uploaded as one Broadcastify system ID are one report, never one per site, and one system ID per site (a recorder warns otherwise); `window.end` after `start`, and `seq` and `gap` when reporting restarts while recording goes on |
 | 2026-11-30 | Still `1`, additive: reason `noDecoder` |
+| 2026-12-01 | Still `1`, additive: protocol `tetra` and its `id` fields; `voice.acelp`; TETRA's `symbolRate`, what its `airSym` and `syncLossSym` count; `systemOffsetMs` from a TETRA cell's network time |
