@@ -15,12 +15,13 @@
 //! SmartNet control channel: its messages (and with `--osw` every OSW) as
 //! JSON lines, then OSW counts and the measured carrier offset.
 //!
-//! `tool revoice <frames.sdr | frames.jsonl> <out.wav> [--profile
-//! enhanced|fixed|mbelib] [--seed 1] [--hard-fec] [--s16]` — vocode a
-//! transmission's saved frames (the `voice.frames` signal tap) again, e.g.
-//! with another vocoder profile; `--hard-fec` uses TIA's repeat rule,
-//! `--s16` writes raw 16-bit samples at the vocoder's own scale instead of a
-//! WAV.
+//! `tool revoice <frames.sdr | frames.jsonl | speech.chd> <out.wav> [--profile
+//! enhanced|fixed|mbelib] [--seed 1] [--hard-fec] [--s16] [--tetra-codec path]` —
+//! vocode a transmission's saved frames (the `voice.frames` signal tap, or
+//! `tool tetra --speech`'s) again, e.g. with another vocoder profile;
+//! `--hard-fec` uses TIA's repeat rule, `--s16` writes raw 16-bit samples at
+//! the vocoder's own scale instead of a WAV. TETRA's frames need its codec's
+//! tables (`--tetra-codec`, else the recorder's `tetra-codec` folder).
 //!
 //! `tool sdr <frames.sdr> [--frames]` — an `.sdr` file's call as MimoSDR
 //! projects it (its sidecar JSON), or its frames as JSON lines (what the
@@ -37,7 +38,7 @@ use trunk_core::p25::diversity::{best_es, best_frame, best_imbe, best_lc, best_p
 use trunk_core::p25::frame::{duid_name, FramerOptions, HDU, LDU1, LDU2, PDU, TDULC, TSDU};
 use trunk_core::p25::mbt::Pdu;
 use trunk_core::p25::tsbk::{decode_tsdu, tsbk_opcode, Trellis};
-use trunk_core::trunk::frames::VoiceFrame;
+use trunk_core::trunk::frames::{Codec, VoiceFrame};
 use trunk_core::p25::voice::{decode_hdu, decode_ldu1_lc, decode_ldu2_es, decode_tdulc, imbe_params_to_bits, ldu_imbe, EncryptionSync, ImbeParams};
 use trunk_core::p25::lc::LinkControl;
 
@@ -45,7 +46,7 @@ use crate::toolkit::{hex, AudioOut, Capture};
 use crate::{die, Args};
 
 pub fn run(a: &Args) {
-    let mode = a.positional.first().map(String::as_str).unwrap_or_else(|| die("tool cc|corpus|voice|frames|p2|smartnet|dmr|dmrscan|dmrsynth|nxdn|nxdnscan|nxdnsynth|p25synth|perf|snr|revoice|sdr|tones … (trunk-pro --help)"));
+    let mode = a.positional.first().map(String::as_str).unwrap_or_else(|| die("tool cc|corpus|voice|frames|p2|smartnet|dmr|dmrscan|dmrsynth|nxdn|nxdnscan|nxdnsynth|tetra|tetrascan|p25synth|perf|snr|revoice|sdr|tones … (trunk-pro --help)"));
     match mode {
         "cc" | "voice" | "frames" => run_p25(a, mode),
         "corpus" => crate::corpus::run(a),
@@ -59,13 +60,15 @@ pub fn run(a: &Args) {
         "nxdn" => crate::nxdntool::run(a),
         "nxdnscan" => crate::nxdntool::run_scan(a),
         "nxdnsynth" => crate::nxdntool::run_synth(a),
+        "tetra" => crate::tetratool::run(a),
+        "tetrascan" => crate::tetratool::run_scan(a),
         "p25synth" => crate::p25synth::run(a),
         "perf" => crate::perftool::run(a),
         "snr" => crate::snrtool::run(a),
         "revoice" => run_revoice(a),
         "sdr" => run_sdr(a),
         "tones" => run_tones(a),
-        _ => die(&format!("tool {mode}: no such tool (cc|voice|frames|p2|smartnet|dmr|dmrscan|dmrsynth|nxdn|nxdnscan|nxdnsynth|p25synth|perf|snr|revoice|sdr|tones)")),
+        _ => die(&format!("tool {mode}: no such tool (cc|voice|frames|p2|smartnet|dmr|dmrscan|dmrsynth|nxdn|nxdnscan|nxdnsynth|tetra|tetrascan|p25synth|perf|snr|revoice|sdr|tones)")),
     }
 }
 
@@ -281,10 +284,13 @@ fn num_any(a: &Args, key: &str) -> u32 {
     })
 }
 
-/// Saved vocoder frames: an `.sdr` file, the `voice.frames` tap's sidecar (`.jsonl`), or
-/// bare frame lines.
+/// Saved vocoder frames: an `.sdr` file, the `voice.frames` tap's sidecar (`.jsonl`), bare frame
+/// lines, or TETRA speech in its standard's layout (`.chd`: [`crate::tetratool::chd_frames`]).
 pub(crate) fn load_frames(path: &str) -> Vec<VoiceFrame> {
     let bytes = std::fs::read(path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+    if path.to_lowercase().ends_with(".chd") {
+        return crate::tetratool::chd_frames(&bytes);
+    }
     if trunk_core::trunk::sdr::is_sdr(&bytes) {
         return trunk_core::trunk::sdr::sdr_frames(&bytes);
     }
@@ -307,16 +313,64 @@ fn run_sdr(a: &Args) {
     println!("{}", trunk_core::trunk::sdr::sdr_sidecar_json(&bytes).unwrap_or_else(|| die(&format!("{path}: no call header"))));
 }
 
-/// A saved frame back through the vocoder, as a tracker vocodes it: its
-/// samples in `buf` (at the vocoder's own scale), and the frame with what
-/// the vocoder made of it (its kind, and the tone it played).
-fn vocode(dec: &mut mbe::Decoder, f: &VoiceFrame, buf: &mut [f32; FRAME_SAMPLES]) -> VoiceFrame {
-    use trunk_core::trunk::frames::Codec;
-    let kind = match f.codec {
-        Codec::Imbe => dec.imbe(&f.bits[..].try_into().unwrap(), f.e0, if f.erased { 0 } else { f.errs }, f.erased, buf),
-        Codec::Ambe => dec.ambe(&f.bits[..].try_into().unwrap(), f.errs, buf),
+/// Saved frames back through the vocoders, as a call's are: MBE's (IMBE, AMBE), and TETRA's ACELP,
+/// whose tables are read when its first frame comes (`--tetra-codec`, else where the recorder looks
+/// for them: [`trunk_app::tetra_codec`]).
+struct Vocoders<'a> {
+    a: &'a Args,
+    mbe: mbe::Decoder,
+    acelp: Option<trunk_core::tetra::acelp::Decoder>,
+}
+
+impl<'a> Vocoders<'a> {
+    fn new(a: &'a Args, mbe: mbe::Decoder) -> Self {
+        Vocoders { a, mbe, acelp: None }
+    }
+
+    /// `f`'s samples at its vocoder's own scale ([`to_audio`]), and the frame with what the vocoder
+    /// made of it (its kind, and the tone it played).
+    fn vocode(&mut self, f: &VoiceFrame) -> (Vec<f32>, VoiceFrame) {
+        let mut buf = [0f32; FRAME_SAMPLES];
+        let kind = match f.codec {
+            Codec::Imbe => self.mbe.imbe(&f.bits[..].try_into().unwrap(), f.e0, if f.erased { 0 } else { f.errs }, f.erased, &mut buf),
+            Codec::Ambe => self.mbe.ambe(&f.bits[..].try_into().unwrap(), f.errs, &mut buf),
+            Codec::Acelp => {
+                let a = self.a;
+                let d = self.acelp.get_or_insert_with(|| trunk_core::tetra::acelp::Decoder::new(acelp_tables(a)));
+                return (d.voice(f).map(f32::from).to_vec(), f.clone());
+            }
+        };
+        (buf.to_vec(), VoiceFrame { kind, tone: self.mbe.tone_played(kind), ..f.clone() })
+    }
+}
+
+/// TETRA's codec tables, for its frames: `--tetra-codec`'s, else the recorder's ([`trunk_app::tetra_codec`]).
+fn acelp_tables(a: &Args) -> std::sync::Arc<trunk_core::tetra::acelp::Tables> {
+    use trunk_app::tetra_codec::TetraCodec;
+    let codec = match a.get("tetra-codec") {
+        Some(p) => TetraCodec::new(p.into()),
+        None => TetraCodec::beside(&crate::paths::config_path(a.get("config"))),
     };
-    VoiceFrame { kind, tone: dec.tone_played(kind), ..f.clone() }
+    if let Some(e) = codec.look().problem {
+        die(&format!("TETRA's frames need its speech codec's tables (--tetra-codec <folder or .zip>; see docs/guides/tetra.md): {e}"));
+    }
+    codec.tables().acelp().unwrap()
+}
+
+/// A vocoded frame's samples ([`Vocoders::vocode`]) as audio in [−1, 1], as a recording has it:
+/// ACELP's 16-bit samples scaled; MBE's mbelib's way (`mbelib`, a hard clip) or through the limiter.
+fn to_audio(codec: Codec, buf: &mut [f32], mbelib: bool) {
+    match codec {
+        Codec::Acelp => buf.iter_mut().for_each(|v| *v /= 32768.0),
+        _ if mbelib => mbe::to_unit(buf),
+        _ => mbe::to_limited(buf),
+    }
+}
+
+/// A vocoded frame's samples as raw 16-bit ones: MBE's at mbelib's ×7, ACELP's as they are.
+fn to_s16(codec: Codec, buf: &[f32]) -> impl Iterator<Item = i16> + '_ {
+    let gain = if codec == Codec::Acelp { 1.0 } else { 7.0 };
+    buf.iter().map(move |&v| (gain * v as f64).round().clamp(-32768.0, 32767.0) as i16)
 }
 
 /// `tool tones`: the in-band tones in saved calls, found as a call's are
@@ -328,13 +382,15 @@ fn run_tones(a: &Args) {
     use trunk_core::trunk::recorded::Recorded;
     let paths = &a.positional[1..];
     if paths.is_empty() {
-        die("tool tones <frames.sdr | frames.jsonl | call.wav>… [--patterns]");
+        die("tool tones <frames.sdr | frames.jsonl | call.wav>… [--patterns] [--steady-db N]");
     }
+    // How much a tone's level may vary, as a system's toneSteadyDb (default: the detector's).
+    let steady_db = a.get("steady-db").map_or(trunk_core::dsp::inband::audio::TONE_STEADY_DB, |v| v.parse().unwrap_or_else(|_| die("--steady-db: a number of dB")));
     let secs = |n: usize| n as f64 / mbe::SAMPLE_RATE as f64;
     let (mut frames, mut tone_frames, mut calls) = (0usize, 0usize, 0usize);
     let mut kinds = BTreeMap::<&str, u32>::new();
     for path in paths {
-        let mut rec = Recorded::new(InBandSpec::default());
+        let mut rec = Recorded::new(InBandSpec { steady_db, ..InBandSpec::default() });
         if path.ends_with(".wav") {
             let b = std::fs::read(path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
             let (rate, audio) = trunk_core::wav::decode(&b).unwrap_or_else(|e| die(&format!("{path}: {e}")));
@@ -343,14 +399,16 @@ fn run_tones(a: &Args) {
             }
             rec.push(&audio, &[], 0.0);
         } else {
-            let mut dec = mbe::Decoder::new(mbe::lcg(1), mbe::Profile::Enhanced);
-            for (k, f) in load_frames(path).iter().enumerate() {
-                let mut buf = [0f32; FRAME_SAMPLES];
-                let f = vocode(&mut dec, f, &mut buf);
+            let mut v = Vocoders::new(a, mbe::Decoder::new(mbe::lcg(1), mbe::Profile::Enhanced));
+            let mut at = 0;
+            for f in load_frames(path) {
+                let (mut buf, f) = v.vocode(&f);
                 frames += 1;
                 tone_frames += (f.kind == mbe::Kind::Tone) as usize;
-                mbe::to_limited(&mut buf);
-                rec.push(&buf, std::slice::from_ref(&f), k as f64 * 0.02);
+                to_audio(f.codec, &mut buf, false);
+                // (k × 20 ms for 20 ms frames.)
+                rec.push(&buf, std::slice::from_ref(&f), (at / FRAME_SAMPLES) as f64 * 0.02 + (at % FRAME_SAMPLES) as f64 / mbe::SAMPLE_RATE as f64);
+                at += buf.len();
             }
         }
         rec.finish();
@@ -381,7 +439,7 @@ fn run_tones(a: &Args) {
 
 /// `tool revoice`: a frame capture back through the vocoder.
 fn run_revoice(a: &Args) {
-    let path = a.positional.get(1).unwrap_or_else(|| die("tool revoice <frames.sdr | frames.jsonl> <out.wav>"));
+    let path = a.positional.get(1).unwrap_or_else(|| die("tool revoice <frames.sdr | frames.jsonl | speech.chd> <out.wav>"));
     let out = a.positional.get(2).unwrap_or_else(|| die("tool revoice: no output .wav"));
     let profile = a.get("profile").map_or(mbe::Profile::Enhanced, |p| mbe::Profile::from_name(p).unwrap_or_else(|| die("tool revoice: --profile enhanced|fixed|mbelib")));
     let mbelib = profile == mbe::Profile::Mbelib;
@@ -389,28 +447,25 @@ fn run_revoice(a: &Args) {
     if a.flag("hard-fec") {
         dec.hard_fec();
     }
+    let mut v = Vocoders::new(a, dec);
     // --s16: raw 16-bit samples at the vocoder's own scale (mbelib's ×7), no limiter.
     let s16 = a.flag("s16");
     let mut pcm: Vec<i16> = Vec::new();
-    let (mut audio, mut kinds, mut differ) = (Vec::new(), BTreeMap::<String, u32>::new(), 0u32);
+    let (mut audio, mut kinds, mut differ, mut frames) = (Vec::new(), BTreeMap::<String, u32>::new(), 0u32, 0usize);
     for f in load_frames(path) {
-        let mut buf = [0f32; FRAME_SAMPLES];
-        let kind = vocode(&mut dec, &f, &mut buf).kind;
-        differ += (kind != f.kind) as u32;
-        *kinds.entry(format!("{kind:?}").to_lowercase()).or_default() += 1;
+        let (mut buf, made) = v.vocode(&f);
+        differ += (made.kind != f.kind) as u32;
+        *kinds.entry(format!("{:?}", made.kind).to_lowercase()).or_default() += 1;
         if s16 {
-            pcm.extend(buf.iter().map(|&v| (7.0 * v as f64).round().clamp(-32768.0, 32767.0) as i16));
+            pcm.extend(to_s16(f.codec, &buf));
         }
-        if mbelib {
-            mbe::to_unit(&mut buf);
-        } else {
-            mbe::to_limited(&mut buf);
-        }
+        to_audio(f.codec, &mut buf, mbelib);
         audio.extend_from_slice(&buf);
+        frames += 1;
     }
     let bytes = if s16 { pcm.iter().flat_map(|v| v.to_le_bytes()).collect() } else { trunk_core::wav::encode(&audio, mbe::SAMPLE_RATE) };
     std::fs::write(out, bytes).unwrap_or_else(|e| die(&format!("{out}: {e}")));
-    eprintln!("{} frames ({:.2} s) → {out}: {kinds:?}; {differ} decoded differently from the recording", audio.len() / FRAME_SAMPLES, audio.len() as f64 / mbe::SAMPLE_RATE as f64);
+    eprintln!("{frames} frames ({:.2} s) → {out}: {kinds:?}; {differ} decoded differently from the recording", audio.len() as f64 / mbe::SAMPLE_RATE as f64);
 }
 
 fn run_p2(a: &Args) {

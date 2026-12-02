@@ -8,7 +8,7 @@ import { pluginOn, setView, useApp, type AppState } from "../controller.ts";
 import { Card, Choice, Fig, Figs, LiveSpark, Light, Stat, StackedBars, TimeSeries } from "../charts.tsx";
 import { ago, bytes, compact, dur, ms, num, pct } from "../fmt.ts";
 import type { PluginInfo, SeriesData } from "../protocol.ts";
-import { pluginCounted, sinceLabel } from "./counts.ts";
+import { pluginCounted, reasonText, sinceLabel } from "./counts.ts";
 import { ENDPOINT_LEVEL, K, perIn, perLive, pluginHealth, recentAvg, total, useHistory } from "./data.ts";
 
 /** "packetsSent" → "Packets sent", "bytes_out" → "Bytes out". */
@@ -67,17 +67,17 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
   const p = pluginCounted(s, plugin);
   const counted = s.countsReset ? sinceLabel(s) : "This run";
   const on = pluginOn(s.config, p.id);
-  const h = pluginHealth(p, on);
+  const h = pluginHealth(s, p, on);
   const r = p.runtime;
   const m = r.metrics;
   const [open, setOpen] = useState(false);
   const hist = useHistory([K.plg(p.id, "ok"), K.plg(p.id, "failed"), K.plg(p.id, "queued"), K.plg(p.id, "age")], "24h", 96);
   const d = useDelivery(p.id);
-  // The last hour, a column a minute: [ok, skipped, failed].
+  // The last hour, a column a minute: [ok, skipped, declined, failed].
   const nowM = Math.floor(Date.now() / 60_000) * 60;
   const minutes = Array.from({ length: 60 }, (_, i) => {
     const t = nowM - (59 - i) * 60;
-    return r.minutes?.find((x) => x[0] === t)?.[1] ?? [0, 0, 0];
+    return r.minutes?.find((x) => x[0] === t)?.[1] ?? [0, 0, 0, 0];
   });
   const tries = r.ok + r.failed;
   // Its own figures (simplestream's packetsSent, packetsDropped…), as they come.
@@ -100,12 +100,12 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
       ) : (
         <>
           <div className="src-grid">
-            <Stat label="Sent" value={compact(r.ok)} sub={<Figs inline items={[{ k: "Skipped", v: compact(r.skipped) }, !!m?.bytesSent && { k: "Data", v: bytes(m.bytesSent) }]} />} hint={counted} />
+            <Stat label="Sent" value={compact(r.ok)} sub={<Figs inline items={[{ k: "Skipped", v: compact(r.skipped) }, r.declined > 0 && { k: "Declined", v: compact(r.declined), title: "Turned away by the service, as it means to" }, !!m?.bytesSent && { k: "Data", v: bytes(m.bytesSent) }]} />} hint={counted} />
             <Stat
               label="Failed"
               value={compact(r.failed)}
               level={r.failed > 0 ? "warn" : undefined}
-              sub={tries ? <Figs inline items={[{ k: "Of tries", v: pct((100 * r.failed) / tries, 1), level: r.failed > 0 ? "warn" : undefined }]} /> : r.skipped ? "none failed" : "none tried yet"}
+              sub={tries ? <Figs inline items={[{ k: "Of tries", v: pct((100 * r.failed) / tries, 1), level: r.failed > 0 ? "warn" : undefined }]} /> : r.skipped + r.declined ? "none failed" : "none tried yet"}
               hint={r.lastFailure || undefined}
             />
             <Stat
@@ -140,20 +140,20 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
             />
           </div>
           <div className="minutes">
-            <StackedBars parts={minutes} colors={["var(--good)", "var(--muted-mark)", "var(--critical)"]} labels={["sent", "skipped", "failed"]} h={44} titles={minutes.map((c, i) => `${60 - i} min ago: ${c[0]} sent, ${c[1]} skipped, ${c[2]} failed`)} />
+            <StackedBars parts={minutes} colors={["var(--good)", "var(--muted-mark)", "var(--series-3)", "var(--critical)"]} labels={["sent", "skipped", "declined", "failed"]} h={44} titles={minutes.map((c, i) => `${60 - i} min ago: ${c[0]} sent, ${c[1]} skipped, ${c[2]} declined, ${c[3]} failed`)} />
             <span className="muted small">last hour, per minute</span>
           </div>
-          {(["failed", "skipped"] as const).map((o) => {
+          {(["failed", "declined", "skipped"] as const).map((o) => {
             const rows = (r.reasons ?? []).filter((x) => x.outcome === o);
-            const of = o === "failed" ? r.failed : r.skipped;
+            const of = r[o];
             return rows.length > 0 && (
               <div key={o} className="reasons">
-                <span className="muted small">{o === "failed" ? "Why failed" : "Why skipped"}, {counted.toLowerCase()}</span>
+                <span className="muted small">Why {o}, {counted.toLowerCase()}</span>
                 <ul className="line-list">
                   {rows.map((x) => (
-                    <li key={x.reason}>
+                    <li key={reasonText(x)}>
                       <Fig v={compact(x.calls)} level={o === "failed" ? "warn" : undefined} />
-                      <span>{x.reason}</span>
+                      <span>{reasonText(x)}</span>
                       {of > 0 && <span className="muted small">{pct((100 * x.calls) / of, 0)}</span>}
                     </li>
                   ))}

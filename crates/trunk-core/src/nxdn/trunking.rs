@@ -25,6 +25,7 @@
 //! The learned table is kept like a band plan ([`Site::map_to_string`]).
 
 use std::collections::BTreeMap;
+use crate::mhz;
 
 use num_complex::Complex32;
 
@@ -179,10 +180,6 @@ pub struct Site {
 /// A refused answer's cause, for a message's text ("" when it was accepted).
 fn refused(ok: bool, cause: Cause) -> String {
     if ok { String::new() } else { format!(" (refused: cause 0x{:02x})", cause.0) }
-}
-
-fn mhz(hz: u64) -> String {
-    format!("{:.5} MHz", hz as f64 / 1e6)
 }
 
 impl Site {
@@ -418,7 +415,7 @@ impl Site {
                 if self.location != Some(location) {
                     self.notes.push((NoteLevel::Info, format!("Site: system {:X} site {} (category {})", location.system(), location.site(), location.category())));
                     for (i, &cc) in control.iter().enumerate().filter(|(_, c)| **c != 0) {
-                        let hz = self.resolve(cc as u32).map_or_else(|| "frequency not known".into(), mhz);
+                        let hz = self.resolve(cc as u32).map_or_else(|| "frequency not known".into(), |hz| mhz(hz as f64));
                         self.notes.push((NoteLevel::Info, format!("Control channel {}: channel {cc} ({hz})", i + 1)));
                     }
                 }
@@ -426,7 +423,7 @@ impl Site {
                 if self.access != Some(access) {
                     self.access = Some(access);
                     if access.dfa {
-                        self.notes.push((NoteLevel::Info, format!("Direct frequency assignment: base {} step {} Hz", mhz(access.base_hz), access.step_hz)));
+                        self.notes.push((NoteLevel::Info, format!("Direct frequency assignment: base {} step {} Hz", mhz(access.base_hz as f64), access.step_hz)));
                     }
                 }
                 // The channel the site's first control channel number names is this carrier, when it is the only one heard sending CAC.
@@ -499,7 +496,7 @@ impl Site {
 
     fn set_learned(&mut self, n: u32, hz: u64, why: &str) {
         if self.table.learn(n, hz) {
-            self.notes.push((NoteLevel::Info, format!("Channel {n} is {} ({why})", mhz(hz))));
+            self.notes.push((NoteLevel::Info, format!("Channel {n} is {} ({why})", mhz(hz as f64))));
         }
     }
 
@@ -547,7 +544,7 @@ impl Site {
             if dup { "VCALL_ASSGN_DUP" } else { "VCALL_ASSGN" },
             if head.group() { "group" } else { "unit" },
             head.source,
-            hz.map_or("frequency not known yet".into(), mhz)
+            hz.map_or("frequency not known yet".into(), |hz| mhz(hz as f64))
         );
         out.push(m);
     }
@@ -670,7 +667,7 @@ impl Site {
         m.encrypted = st.encrypted;
         m.emergency = st.emergency;
         m.voice = Voice::Nxdn(rate);
-        m.meta = format!("Voice: {} {tg} from {src} on {}{}", if st.group { "group" } else { "unit" }, mhz(hz), if st.encrypted { " (encrypted)" } else { "" });
+        m.meta = format!("Voice: {} {tg} from {src} on {}{}", if st.group { "group" } else { "unit" }, mhz(hz as f64), if st.encrypted { " (encrypted)" } else { "" });
         out.push(m);
     }
 }

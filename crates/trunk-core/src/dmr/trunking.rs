@@ -22,6 +22,7 @@
 //! The learned table is kept like a band plan ([`Site::map_to_string`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use crate::mhz;
 
 use num_complex::Complex32;
 
@@ -219,10 +220,6 @@ pub struct Site {
     /// The carrier taken as the control channel: kept while it sends control
     /// blocks, though others do too (Capacity Plus, XPT repeaters with a free slot).
     control: Option<usize>,
-}
-
-fn mhz(hz: u64) -> String {
-    format!("{:.5} MHz", hz as f64 / 1e6)
 }
 
 impl Site {
@@ -449,7 +446,7 @@ impl Site {
                 m.encrypted = lc.encrypted();
                 m.emergency = lc.emergency();
                 m.opcode = lc.flco();
-                m.meta = format!("{} TG {tg} from {src} on {} slot {}{}", if group { "Voice" } else { "Private voice" }, mhz(hz), slot + 1, if m.encrypted { " (encrypted)" } else { "" });
+                m.meta = format!("{} TG {tg} from {src} on {} slot {}{}", if group { "Voice" } else { "Private voice" }, mhz(hz as f64), slot + 1, if m.encrypted { " (encrypted)" } else { "" });
                 out.push(m);
             }
             SlotEvent::Csbk { csbk, mbc } => {
@@ -545,7 +542,7 @@ impl Site {
     /// A site status (Capacity Plus, XPT): the rest channel and the busy
     /// logical slots, with their talkgroups' low bytes where known.
     fn report_site(&mut self, what: &str, busy: &[(u32, Option<u32>)], idx: usize, slot: u8, t: f64, out: &mut Vec<Message>) {
-        let rest_s = self.rest.map_or(String::new(), |(n, hz)| if hz > 0 { format!("rest channel LSN {n} ({})", mhz(hz)) } else { format!("rest channel LSN {n}") });
+        let rest_s = self.rest.map_or(String::new(), |(n, hz)| if hz > 0 { format!("rest channel LSN {n} ({})", mhz(hz as f64)) } else { format!("rest channel LSN {n}") });
         let busy_s: Vec<String> = busy.iter().map(|(n, tg)| format!("LSN {n}{}", tg.map_or(String::new(), |g| format!(" TG …{g}")))).collect();
         let meta = format!("{what} site status: {rest_s}{}{}", if busy.is_empty() { "" } else { "; busy: " }, busy_s.join(", "));
         self.status_once(idx, slot, meta, t, out);
@@ -613,7 +610,7 @@ impl Site {
 
     fn set_learned(&mut self, lcn: u32, hz: u64, why: &str) {
         if self.table.learn(lcn, hz) {
-            self.notes.push(format!("Channel {lcn} is {} ({why})", mhz(hz)));
+            self.notes.push(format!("Channel {lcn} is {} ({why})", mhz(hz as f64)));
         }
     }
 
@@ -653,7 +650,7 @@ impl Site {
             "{what}: TG {tg}{} on channel {lcn} slot {} ({})",
             src.map_or(String::new(), |s| format!(" from {s}")),
             slot + 1,
-            hz.map_or("frequency not known yet".into(), mhz)
+            hz.map_or("frequency not known yet".into(), |hz| mhz(hz as f64))
         );
         out.push(m);
     }

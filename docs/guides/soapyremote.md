@@ -100,11 +100,11 @@ That's one machine, not a rule. SoapyAirspy holds eight of the Airspy's transfer
 **The count is an estimate.** An Airspy's samples carry no timestamps, so the recorder counts each
 overflow as one network buffer, about 1,000 samples over TCP, while the server may have lost one or
 more of the Airspy's 65,536-sample transfers (6.5 ms each at 10 MSPS). A bigger shortfall is also caught
-against the wall clock and logged as `… samples (… ms) missing that nobody reported as lost` (counted
-as **Unreported**). Judge
+against the wall clock, counted as **Unreported** and told in the log's summary of the minute
+(`<source>/dropped/unreported` in the stats). Judge
 drops by **how often** rather than how many samples: count the minutes with any, in windows of the
 same length (an hour, say), before and after a change. The RF page's **Over time** chart shows them,
-and `statsQuery` gives the per-minute `src/<label>/dropped` series
+and `statsQuery` gives the per-minute `<source>/dropped` series (`src/soapy-<host>:<port>`, by the server's address)
 ([Statistics and history](../api/README.md#statistics-and-history)). Leave out the minutes around a
 deliberate restart, and press [Reset counts](dashboard.md#reset-counts) after a fix so a new drop
 stands out.
@@ -133,5 +133,5 @@ stands out.
   started again.
 
 To notice a remote radio that has stopped, watch its light on the RF page, or its
-`src/<label>/samples` series ([Statistics and history](../api/README.md#statistics-and-history))
+`<source>/samples` series ([Statistics and history](../api/README.md#statistics-and-history))
 falling to zero.

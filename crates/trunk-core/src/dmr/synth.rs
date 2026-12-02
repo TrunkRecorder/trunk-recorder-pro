@@ -614,7 +614,7 @@ mod tests {
             }
         }
         let mut c = Collect::default();
-        e.report(&["src".to_string()], &mut c);
+        e.report(&[Some("src".to_string())], &mut c);
         let cc = |n: &str| c.0.iter().find(|(k, _)| k.ends_with(&format!("/cc/{n}"))).map(|(_, v)| *v);
         let off = cc("offset").expect("the offset reported");
         assert!((off - 600.0).abs() < 100.0, "{off:.0} Hz");

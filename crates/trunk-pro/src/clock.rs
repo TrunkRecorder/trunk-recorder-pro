@@ -330,6 +330,11 @@ impl Clock {
         self.inner.lock().unwrap().problem.is_some()
     }
 
+    /// What's wrong with it as of the last look, if anything ([`Health::problem`]).
+    pub fn verdict(&self) -> Option<Problem> {
+        self.inner.lock().unwrap().problem.clone()
+    }
+
     /// The clock into `sink` (`clock/…`) and the `platform` message's `clock`
     /// (what the OS can't say, into `missing`).
     pub fn report(&self, sink: &mut dyn trunk_core::metrics::Sink, missing: &mut impl FnMut(&str, &str)) -> serde_json::Value {

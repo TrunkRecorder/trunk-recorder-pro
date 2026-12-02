@@ -143,12 +143,12 @@ test("a system with several sites: Conversations suggested off, in its own Recor
 
 test("a system kept on a source: Setup offers the radios by name, and says the one it's received on — the recorder's choice, pins and all", () => {
   const c = defaultConfig();
-  const rtl = (serial: string) => ({ type: "rtlsdr", serial, gainDb: 25, agc: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }) as Config["sources"][number];
+  const rtl = (serial: string) => ({ id: Number(serial), type: "rtlsdr", serial, gainDb: 25, agc: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }) as Config["sources"][number];
   c.sources = [rtl("1"), { ...rtl("2"), name: "Whip" }];
-  c.systems = [{ ...normalizeSystem({ shortName: "dc", type: "p25", controlChannelsHz: [851_012_500] } as never), receiveOn: ["RTL-SDR SN 2"] }];
+  c.systems = [{ ...normalizeSystem({ shortName: "dc", type: "p25", controlChannelsHz: [851_012_500] } as never), receiveOn: [2] }];
   transport.onMessage({ type: "config", config: c, version: 1 } as never);
   const card = renderToString(<SystemCard c={c} i={0} />);
-  // Both radios reach it; it's kept on SN 2 (named Whip: still pinned by its label), so that's the one.
+  // Both radios reach it; it's kept on SN 2 (named Whip: still pinned by its id), so that's the one.
   assert.match(text(card), /CC → 2/);
   assert.match(text(card), /Receive on Source 1 · RTL-SDR SN 1 Source 2 \(Whip\) · RTL-SDR SN 2 Only those ticked/);
   assert.match(card, /<input type="checkbox" checked=""\/><span class="clip small" title="Source 2 \(Whip\) · RTL-SDR SN 2">Source 2 \(Whip\) · RTL-SDR SN 2/);
@@ -156,17 +156,17 @@ test("a system kept on a source: Setup offers the radios by name, and says the o
   const gone = { ...c, sources: [rtl("1")] };
   transport.onMessage({ type: "config", config: gone, version: 2 } as never);
   const page = text(renderToString(<SystemCard c={gone} i={0} />));
-  assert.match(page, /RTL-SDR SN 2 \(not a source now\)/);
+  assert.match(page, /Source 2 \(not a source now\)/);
   assert.doesNotMatch(page, /CC → \d/);
 });
 
 test("#210: a SoapyRemote source's long label is cut off where it doesn't fit, the whole of it on hover; a channel's list shortens it in the middle", () => {
   const c = defaultConfig();
   const args = "driver=remote,remote=tcp://10.0.0.5:55132,remote:driver=rtlsdr,serial=00000102,remote:prot=tcp";
-  const soapy = (serial: string) => ({ ...newSoapy(), args: args.replace("00000102", serial), centerHz: 851_000_000, rateHz: 2_400_000 }) as Config["sources"][number];
+  const soapy = (serial: string) => ({ ...newSoapy(), id: Number(serial) - 100, args: args.replace("00000102", serial), centerHz: 851_000_000, rateHz: 2_400_000 }) as Config["sources"][number];
   c.sources = [soapy("00000101"), soapy("00000102")];
   c.systems = [normalizeSystem({ shortName: "dmr", type: "dmr", controlChannelsHz: [851_012_500] } as never)];
-  c.conventional.push(newConventional(c, { shortName: "town", channels: [row(851_325_000, "fm", { name: "Town", receiveOn: [`SoapySDR ${args}`] })] }));
+  c.conventional.push(newConventional(c, { shortName: "town", channels: [row(851_325_000, "fm", { name: "Town", receiveOn: [2] })] }));
   transport.onMessage({ type: "config", config: c, version: 1 } as never);
   const label = `Source 2 · SoapySDR ${args}`;
   assert.ok(renderToString(<SystemCard c={c} i={0} />).includes(`<span class="clip small" title="${label}">${label}</span>`));
@@ -179,11 +179,11 @@ test("#210: a SoapyRemote source's long label is cut off where it doesn't fit, t
 
 test("Setup's channels: a stream's row shows its stream, a stereo choice and only analog modes; Add a stream on the desktop", () => {
   const c = defaultConfig();
-  c.sources.push(newStream("https://user:pw@feeds.example.com/live/123?key=x"));
+  c.sources.push({ ...newStream("https://user:pw@feeds.example.com/live/123?key=x"), id: 2 });
   c.conventional.push(
     newConventional(c, {
       shortName: "feed",
-      channels: [row(0, "fm", { talkgroup: 7, name: "Fire", stereo: "left", receiveOn: ["stream feeds.example.com/live/123"] }), row(154_430_000, "fm", { name: "Dispatch" })],
+      channels: [row(0, "fm", { talkgroup: 7, name: "Fire", stereo: "left", receiveOn: [2] }), row(154_430_000, "fm", { name: "Dispatch" })],
     }),
   );
   for (const m of [{ type: "config", config: c, version: 1 }, { type: "hello", version: "test", platform: "test", api: 1, access: "control", surveyBands: [], capabilities: ["service", "drivers"] }] as const) {

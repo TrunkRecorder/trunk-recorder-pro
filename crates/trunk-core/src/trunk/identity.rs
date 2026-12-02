@@ -5,7 +5,8 @@
 //! which it states ([`super::control::ControlChannel::identity_fields`]):
 //! P25 its NAC, WACN, System ID, RFSS and site; SmartNet its System ID and
 //! site; DMR its colour code (Tier III also its network and site); NXDN its
-//! RAN (Type-C also its system and site). The lock compares only the fields the
+//! RAN (Type-C also its system and site); EDACS its site; LTR-Net and Passport
+//! their site ([`site_fields`], by kind). The lock compares only the fields the
 //! protocol states, so a lock field it never sends can't hold a system off
 //! for ever, and a new protocol adds the fields it has instead of more
 //! optional ones.
@@ -14,6 +15,7 @@ use std::collections::BTreeMap;
 
 // (The plugin SDK's: the shape the config, status and plugins share.)
 pub use trunk_recorder_plugin::SiteIdentity;
+use trunk_recorder_plugin::SystemKind;
 
 /// One fact a control channel can state about its site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -67,10 +69,42 @@ impl IdField {
         }
     }
 
-    /// A value of it as written: NAC, WACN and System ID in hex (as the air
-    /// and RadioReference show them), the others in decimal.
+    /// Written in hex: NAC, WACN and System ID (as the air and RadioReference show them); the others in decimal.
+    pub fn hex(self) -> bool {
+        matches!(self, IdField::Nac | IdField::Wacn | IdField::SysId)
+    }
+
+    /// A value of it as written ([`IdField::hex`]).
     fn show(self, v: u32) -> String {
-        if matches!(self, IdField::Nac | IdField::Wacn | IdField::SysId) { format!("{v:X}") } else { v.to_string() }
+        if self.hex() { format!("{v:X}") } else { v.to_string() }
+    }
+
+    /// A site has a field of its own for it, which holds its voice to its own (DMR's colour code, NXDN's
+    /// RAN): not part of its site lock.
+    pub fn own_field(self) -> bool {
+        matches!(self, IdField::ColorCode | IdField::Ran)
+    }
+}
+
+/// The fields a kind of system's sites state about themselves: what the site check compares, a site lock may
+/// name and the dashboard shows. A control channel states those its site does
+/// ([`super::control::ControlChannel::identity_fields`]): a DMR Capacity Plus site its colour code alone, an LTR
+/// Standard one none, an NXDN Type-D one its RAN.
+pub fn site_fields(kind: SystemKind) -> &'static [IdField] {
+    match kind {
+        SystemKind::P25 => &[IdField::Nac, IdField::Wacn, IdField::SysId, IdField::Rfss, IdField::Site],
+        // (The site when OBT sends it.)
+        SystemKind::Smartnet => &[IdField::SysId, IdField::Site],
+        // (Network and site: Tier III and Capacity Max.)
+        SystemKind::Dmr => &[IdField::ColorCode, IdField::Network, IdField::Site],
+        SystemKind::Nxdn => &[IdField::SysId, IdField::Site, IdField::Ran],
+        SystemKind::Edacs => &[IdField::Site],
+        // (LTR-Net's site ID, Passport's site number.)
+        SystemKind::Ltr => &[IdField::Site],
+        // (The cell's location area.)
+        SystemKind::Tetra => &[IdField::Site],
+        // (`Other` is a plugin's reading of a newer recorder's kind: this one never makes it.)
+        SystemKind::Conventional | SystemKind::Other => &[],
     }
 }
 

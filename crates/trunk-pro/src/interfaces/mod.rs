@@ -143,9 +143,8 @@ impl Manifest {
     /// Screenshot `n`'s file in `dir`, when it's there and small enough.
     pub fn screenshot(&self, dir: &Path, n: usize) -> Option<(PathBuf, &'static str)> {
         let shot = self.screenshots.get(n)?;
-        let file = dir.join(&shot.path);
-        let real = file.canonicalize().ok()?;
-        let ok = real.starts_with(dir.canonicalize().ok()?) && std::fs::metadata(&real).is_ok_and(|m| m.is_file() && m.len() <= MAX_SCREENSHOT);
+        let real = crate::paths::confined(dir, Path::new(&shot.path))?;
+        let ok = std::fs::metadata(&real).is_ok_and(|m| m.is_file() && m.len() <= MAX_SCREENSHOT);
         ok.then(|| (real, image_type(&shot.path).unwrap()))
     }
 }

@@ -19,6 +19,7 @@ pub mod licenses;
 pub mod log;
 pub mod migrate;
 pub mod place;
+pub mod problems;
 pub mod profile;
 pub mod protocol;
 pub mod rates;
@@ -30,6 +31,8 @@ pub mod stats;
 pub mod survey;
 pub mod tags;
 pub mod taps;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tetra_codec;
 pub mod tune;
 
 pub use config::Config;

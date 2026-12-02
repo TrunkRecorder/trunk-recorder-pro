@@ -43,7 +43,13 @@ pub mod smartnet;
 pub mod sitecheck;
 pub mod survey;
 pub mod tables;
+pub mod tetra;
 pub mod trunk;
 pub mod wav;
 
 pub use num_complex::Complex32;
+
+/// A frequency as the log and the control channel's messages write it: "851.01250 MHz".
+pub fn mhz(hz: f64) -> String {
+    format!("{:.5} MHz", hz / 1e6)
+}

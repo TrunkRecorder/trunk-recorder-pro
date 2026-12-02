@@ -1,7 +1,7 @@
 //! Node health reports: telling a call-collecting service how well this recorder hears what it
 //! uploads (`docs/api/node-health.md`, version 1).
 //!
-//! The recorder sends the [`totals`](crate::topic::TOTALS) topic every 10 s: every series it
+//! The recorder sends the [`totals`](crate::Topic::Totals) topic every 10 s: every series it
 //! measures as a running total, and which sites, conventional channels and radios they're of
 //! ([`Totals`]). A plugin keeps them in a [`History`]
 //! and a [`Reporter`] for each node it reports on, which says when that node's next report is
@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::protocol::{ChannelScope, Codec, SiteScope, SourceScope, Total, Totals};
+use crate::protocol::{ChannelScope, Codec, SiteScope, SourceScope, SystemKind, Total, Totals};
 
 /// This format's version.
 pub const VERSION: u32 = 1;
@@ -175,11 +175,14 @@ pub struct VoiceReport {
     pub imbe: Option<FrameTotals>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ambe: Option<FrameTotals>,
+    /// TETRA's ACELP, 30 ms frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acelp: Option<FrameTotals>,
 }
 
 impl VoiceReport {
     pub fn is_empty(&self) -> bool {
-        self.imbe.is_none() && self.ambe.is_none()
+        self.imbe.is_none() && self.ambe.is_none() && self.acelp.is_none()
     }
 }
 
@@ -232,8 +235,8 @@ pub struct RadioReport {
 pub struct Clock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<String>,
-    /// The recorder's clock less a P25 system's SYNC_BCST time, ms: only a
-    /// time the system marks valid (IST clear) counts.
+    /// The recorder's clock less a system's broadcast time, ms: a P25 system's SYNC_BCST (only a
+    /// time it marks valid, IST clear, counts), or a TETRA cell's network time, timed by its 2 s step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_offset_ms: Option<f64>,
 }
@@ -320,7 +323,7 @@ impl Scope<'_> {
             let n = |k: &str| self.count(&format!("voice/{}/{k}", c.key())).unwrap_or(0);
             Some(FrameTotals { frames: n("frames"), bad: n("bad"), errors: n("errors"), missing: None }).filter(|f| f.frames > 0)
         };
-        VoiceReport { imbe: codec(Codec::Imbe), ambe: codec(Codec::Ambe) }
+        VoiceReport { imbe: codec(Codec::Imbe), ambe: codec(Codec::Ambe), acelp: codec(Codec::Acelp) }
     }
 }
 
@@ -329,7 +332,7 @@ impl Scope<'_> {
 fn site_id(s: &SiteScope) -> BTreeMap<String, u32> {
     let Ok(Value::Object(m)) = serde_json::to_value(s.identity) else { return BTreeMap::new() };
     m.into_iter()
-        .filter_map(|(k, v)| Some((if k == "sysId" && s.protocol == "nxdn" { "system".to_string() } else { k }, v.as_u64()? as u32)))
+        .filter_map(|(k, v)| Some((if k == "sysId" && s.protocol == SystemKind::Nxdn { "system".to_string() } else { k }, v.as_u64()? as u32)))
         .collect()
 }
 
@@ -339,7 +342,7 @@ fn site(w: &Totals, s: &SiteScope) -> SiteReport {
     let air_sym = k.count("cc/airSym");
     SiteReport {
         name: s.site_name.clone(),
-        protocol: s.protocol.clone(),
+        protocol: s.protocol.name().to_string(),
         receiver: None,
         id,
         cc: CcReport {
@@ -648,6 +651,36 @@ mod tests {
         Total { sum: v * s, s, now: Some(v) }
     }
 
+    /// A TETRA site: its main carrier's air, sync loss and phase error, and its calls' ACELP frames.
+    #[test]
+    fn a_tetra_site_is_reported_whole() {
+        let k = "sys/njt/site/camden";
+        let series = [
+            (format!("{k}/cc/good"), n(5000)),
+            (format!("{k}/cc/airSym"), n(5_300_000)),
+            (format!("{k}/cc/syncLossSym"), n(2550)),
+            (format!("{k}/cc/locked"), g(1.0, 300.0)),
+            (format!("{k}/cc/phaseErr"), g(6.25, 300.0)),
+            (format!("{k}/voice/acelp/frames"), n(4000)),
+            (format!("{k}/voice/acelp/bad"), n(12)),
+            (format!("{k}/voice/acelp/errors"), n(300)),
+        ];
+        let now = Totals {
+            time: 1300.0,
+            since: 1000.0,
+            series: series.into_iter().collect(),
+            sites: vec![SiteScope { short_name: "njt".into(), site_name: "camden".into(), key: k.into(), protocol: SystemKind::Tetra, symbol_rate: Some(18_000), ..Default::default() }],
+            ..Default::default()
+        };
+        let r = report(None, &now, &Select::system("njt"), Value::Null, Recorder::new("trunk-recorder-pro", "0.6.2"), 0).unwrap();
+        let s = &r.sites[0];
+        assert_eq!((s.cc.air_sym, s.cc.symbol_rate, s.cc.sync_loss_sym, s.cc.phase_err_deg), (Some(5_300_000), Some(18_000), Some(2550), Some(6.3)));
+        assert_eq!(s.voice.acelp, Some(FrameTotals { frames: 4000, bad: 12, errors: 300, missing: None }));
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["sites"][0]["voice"]["acelp"]["frames"], 4000);
+        assert_eq!(v["sites"][0]["protocol"], "tetra");
+    }
+
     #[test]
     fn the_recorder_goes_by_the_specs_name() {
         let host = |name: &str| crate::HostInfo { name: name.into(), version: "0.4.1".into() };
@@ -676,7 +709,7 @@ mod tests {
             ("src/800/tune".to_string(), g(1.1, up)),
             ("src/vhf/samples".to_string(), Total { sum: 1e9, s: up, now: None }),
         ];
-        let site = |name: &str, key: &str| SiteScope { short_name: "dcfd".into(), site_name: name.into(), key: key.into(), protocol: "p25".into(), ..Default::default() };
+        let site = |name: &str, key: &str| SiteScope { short_name: "dcfd".into(), site_name: name.into(), key: key.into(), protocol: SystemKind::P25, ..Default::default() };
         Totals {
             time,
             since: 1000.0,
@@ -687,8 +720,8 @@ mod tests {
             ],
             channels: vec![ChannelScope { key: "sys/fire/ch/154430000".into(), short_name: "fire".into(), freq_hz: 154_430_000, mode: "fm".into(), source: 1, ..Default::default() }],
             sources: vec![
-                SourceScope { key: "src/800".into(), index: 0, name: "800".into(), driver: "airspy".into(), auto_tune: true },
-                SourceScope { key: "src/vhf".into(), index: 1, name: "vhf".into(), driver: "rtlsdr".into(), auto_tune: false },
+                SourceScope { key: "src/800".into(), index: 0, name: "800".into(), driver: "airspy".into(), auto_tune: true, ..Default::default() },
+                SourceScope { key: "src/vhf".into(), index: 1, name: "vhf".into(), driver: "rtlsdr".into(), auto_tune: false, ..Default::default() },
             ],
             clock: Some(crate::protocol::ClockState { sync: Some("ntp".into()), system_offset_ms: Some(12.4) }),
         }
@@ -740,9 +773,9 @@ mod tests {
         t.sites[1].identity.site = Some(9);
         let r = report(None, &t, &Select::system("dcfd"), Value::Null, Recorder::default(), 0).unwrap();
         assert!(r.sites.iter().all(|s| s.receiver.is_none()));
-        let nxdn = SiteScope { protocol: "nxdn".into(), identity: SiteIdentity { sys_id: Some(123), site: Some(2), ran: Some(5), ..Default::default() }, ..Default::default() };
+        let nxdn = SiteScope { protocol: SystemKind::Nxdn, identity: SiteIdentity { sys_id: Some(123), site: Some(2), ran: Some(5), ..Default::default() }, ..Default::default() };
         assert_eq!(site_id(&nxdn), [("ran".to_string(), 5), ("site".into(), 2), ("system".into(), 123)].into());
-        let dmr = SiteScope { protocol: "dmr".into(), identity: SiteIdentity { color_code: Some(1), ..Default::default() }, ..Default::default() };
+        let dmr = SiteScope { protocol: SystemKind::Dmr, identity: SiteIdentity { color_code: Some(1), ..Default::default() }, ..Default::default() };
         assert_eq!(site_id(&dmr), [("colorCode".to_string(), 1)].into());
     }
 

@@ -45,7 +45,11 @@ const MIN_TONE_BLOCKS: usize = 3;
 /// A tone's blocks within this of their median frequency, and this many dB
 /// apart at most (its first and last left out: the window half on it).
 const STEADY_HZ: f32 = 0.006;
-const STEADY_DB: f32 = 6.0;
+/// The most a tone's level may vary by default, dB (a system may set its own: its
+/// `toneSteadyDb`, 6–20). 12: a patched analog feed's tones fade and dip by more than 6, and so,
+/// on a recorder's saved calls, did DC Fire's alert tone; 12 found those for one short tone in
+/// 3,000 calls' speech, and 20 found nothing more.
+pub const TONE_STEADY_DB: f32 = 12.0;
 
 
 /// What one block heard.
@@ -76,11 +80,21 @@ pub struct AudioTones {
     at: usize,
     /// The run of alike blocks: its first block's sample, and each block's.
     run: Vec<(usize, Heard)>,
+    /// The most a tone's level may vary, dB, and still be one ([`TONE_STEADY_DB`] unless set).
+    steady_db: f32,
 }
 
 impl Default for AudioTones {
     fn default() -> Self {
-        AudioTones { buf: vec![Complex32::default(); N], hist: [0.0; WINDOW], head: 0, filled: 0, part: 0, at: 0, run: Vec::new() }
+        AudioTones { buf: vec![Complex32::default(); N], hist: [0.0; WINDOW], head: 0, filled: 0, part: 0, at: 0, run: Vec::new(), steady_db: TONE_STEADY_DB }
+    }
+}
+
+impl AudioTones {
+    /// A detector whose tones may vary by `db` (a patched analog feed's fade and dip: see the
+    /// system's `toneSteadyDb`).
+    pub fn with_steady_db(db: f32) -> Self {
+        AudioTones { steady_db: db, ..Default::default() }
     }
 }
 
@@ -160,7 +174,7 @@ impl AudioTones {
                 let f = hz[hz.len() / 2];
                 let inner = if db.len() > 2 { &mut db[1..run.len() - 1] } else { &mut db[..] };
                 let (lo, hi) = inner.iter().fold((f32::MAX, f32::MIN), |(l, h), &d| (l.min(d), h.max(d)));
-                let steady = hz.iter().all(|&x| (x - f).abs() <= STEADY_HZ * f) && hi - lo <= STEADY_DB;
+                let steady = hz.iter().all(|&x| (x - f).abs() <= STEADY_HZ * f) && hi - lo <= self.steady_db;
                 if steady {
                     out.push(ToneSeg { kind: ToneKind::Single(f), start, len, level: None, origin: Origin::Audio });
                 }
@@ -310,5 +324,33 @@ mod tests {
         let out = segs(out);
         assert_eq!(out.len(), 1);
         assert!(out[0].len <= 4000);
+    }
+
+    /// A page's A tone as a patched analog feed sent it: held, then faded 10 dB over 0.3 s. Its
+    /// level varies by 10 dB, so a 6 dB limit rejects it and the default (12 dB) keeps it.
+    #[test]
+    fn a_fading_tone_is_one_only_within_the_systems_steadiness() {
+        let mut a = Vec::new();
+        quiet(&mut a, 0.2);
+        let n0 = a.len();
+        for n in 0..(1.1 * SR) as usize {
+            let s = n as f32 / SR;
+            let fade = if s < 0.8 { 1.0 } else { 10f32.powf(-10.0 * (s - 0.8) / 0.3 / 20.0) };
+            a.push(0.4 * fade * (2.0 * std::f32::consts::PI * 2375.0 * (n0 + n) as f32 / SR).sin());
+        }
+        quiet(&mut a, 0.3);
+        let heard = |db: f32| {
+            let mut d = AudioTones::with_steady_db(db);
+            let mut out = Vec::new();
+            for (i, c) in a.chunks(160).enumerate() {
+                d.push(&Chunk { audio: c, at: i * 160, named: &[] }, &mut out);
+            }
+            d.finish(&mut out);
+            segs(out)
+        };
+        assert!(heard(6.0).is_empty(), "6 dB: {:?}", heard(6.0));
+        let kept = heard(TONE_STEADY_DB);
+        assert_eq!(kept.len(), 1, "the default keeps it: {kept:?}");
+        assert!(matches!(kept[0].kind, ToneKind::Single(f) if (f - 2375.0).abs() < 2.0), "{kept:?}");
     }
 }
