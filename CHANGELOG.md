@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **SDK 0.21.1** (`trunk-recorder-plugin` on crates.io): `Status::problems` with the SDK's `Problem`, `About` and
+  `What`; `Hello::sources` / `Setup::sources` and `Setup::source(id)`; `SourceScope::id` and `title`;
+  `VoiceReport::acelp`. Each is new on the wire and read as empty from an older recorder. Rust code that builds these
+  structs field by field, without `..Default::default()`, needs the new fields.
 - **Plugins are told what's wrong.** The `status` topic (every 5 s) carries `problems`: the list the dashboard
   shows and `GET /api/v1/problems` answers (sources, sites and systems while recording; the computer, its disks,
   folders and clock; the call store; the plugins), less those of systems and sites the plugin is off for. A plugin
