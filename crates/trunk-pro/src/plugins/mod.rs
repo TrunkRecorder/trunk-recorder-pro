@@ -377,14 +377,10 @@ pub struct RunSystem {
     pub info: trunk_recorder_plugin::SystemInfo,
 }
 
-/// The radios the recorder receives with, as plugins know them ([`trunk_recorder_plugin::SourceInfo`]):
-/// every one of Setup's, in its order, by the names Setup and the radio give it.
-pub fn sources_of(cfg: &crate::config::Config) -> Vec<trunk_recorder_plugin::SourceInfo> {
-    cfg.sources
-        .iter()
-        .enumerate()
-        .map(|(index, s)| trunk_recorder_plugin::SourceInfo { id: s.id.0, index, title: s.title(index), label: s.label(), driver: s.kind.info().key.to_string() })
-        .collect()
+/// The radios the recorder receives with, as plugins' `hello` tells them ([`crate::config::Source::scope`]):
+/// every one of Setup's, in its order.
+pub fn sources_of(cfg: &crate::config::Config) -> Vec<trunk_recorder_plugin::SourceScope> {
+    cfg.sources.iter().enumerate().map(|(i, s)| s.scope(i, String::new())).collect()
 }
 
 /// Every system calls can come from, as plugins know them (settings not filled in).

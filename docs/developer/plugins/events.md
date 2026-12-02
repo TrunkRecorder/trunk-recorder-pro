@@ -456,7 +456,7 @@ Since SDK 0.12.0.
 | `series` | Each series by [key](#series), a `Total` |
 | `sites` | Each trunked site, as `status` has it |
 | `channels` | Each conventional frequency: its `key`, `index`, `system_id` and `short_name` (its system's), `freq_hz`, `mode` (`fm`, `am`, `p25`, `dmr`, `nxdn48`, `nxdn96`), its rows' `names`, the code its rows record by when they share one (`access`: `CTCSS 151.4`, `DCS 023N`, `NAC 293`, `CC 1`), and its `source` |
-| `sources` | Each radio: its `key`, `index`, `name` (its label: what it opens, "RTL-SDR SN 200"), `driver` (`airspy`, `hackrf`, `rtlsdr`, …) and whether AutoTune corrects it (`auto_tune`) |
+| `sources` | Each radio: its `key`, `id`, `index`, `title` ("Source 2 (roof)"), `name` (its label: what it opens, "RTL-SDR SN 200"), `driver` (`airspy`, `hackrf`, `rtlsdr`, …) and whether AutoTune corrects it (`auto_tune`); the same as `hello`'s [sources](protocol.md#hello), with the `key` |
 | `clock` | When it's there: how the recorder's clock is kept (`sync`: `ntp`, `gps`, `ptp`, `none`, `unknown`) and how far it is from a P25 system's broadcast time (`system_offset_ms`) |
 
 A `Total` is a counter's count (`sum`) and the seconds in which it counted any (`s`), or a gauge's

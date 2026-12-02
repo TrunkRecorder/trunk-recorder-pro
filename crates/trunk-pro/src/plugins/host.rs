@@ -22,9 +22,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use trunk_app::PluginTopics;
 use trunk_recorder_plugin::{
-    SourceInfo,
     format, Action, AudioChunk, CallFiles, CallRecord, CallsPage, CallsQuery, ConcludedCall, Hello, HostInfo, HostMessage, Level, LogLine, Manifest, Metrics, Outcome, PluginMessage, Product, Shutdown, State,
-    Status, TapChunk, Topic, Totals, VoiceChunk, API_VERSION, EXIT_CONFIG,
+    SourceScope, Status, TapChunk, Topic, Totals, VoiceChunk, API_VERSION, EXIT_CONFIG,
 };
 use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
 
@@ -265,7 +264,7 @@ impl Spec {
 impl PluginHost {
     /// Start `specs`. `systems`: every system calls come from (their `config` is filled in here);
     /// `sources`: the radios ([`super::sources_of`]). A plugin that can't start is reported and left out.
-    pub fn start(specs: Vec<Spec>, audio: &super::AudioSettings, systems: &[RunSystem], sources: &[SourceInfo], capture_dir: &Path, notes: Notes) -> PluginHost {
+    pub fn start(specs: Vec<Spec>, audio: &super::AudioSettings, systems: &[RunSystem], sources: &[SourceScope], capture_dir: &Path, notes: Notes) -> PluginHost {
         Self::start_when(specs, audio, systems, sources, capture_dir, notes, Arc::new(AtomicBool::new(true)), None, None, None, None)
     }
 
@@ -279,7 +278,7 @@ impl PluginHost {
         specs: Vec<Spec>,
         audio: &super::AudioSettings,
         systems: &[RunSystem],
-        sources: &[SourceInfo],
+        sources: &[SourceScope],
         capture_dir: &Path,
         notes: Notes,
         go: Arc<AtomicBool>,

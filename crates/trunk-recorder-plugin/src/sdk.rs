@@ -101,12 +101,12 @@ pub struct Setup<C, S> {
     /// Audio formats `call.concluded` will carry (always "wav").
     pub audio_formats: Vec<String>,
     /// The radios the recorder receives with, in Setup's order ([`Setup::source`]).
-    pub sources: Vec<SourceInfo>,
+    pub sources: Vec<SourceScope>,
 }
 
 impl<C, S> Setup<C, S> {
     /// The source with this id (as a problem about it names it).
-    pub fn source(&self, id: u32) -> Option<&SourceInfo> {
+    pub fn source(&self, id: u32) -> Option<&SourceScope> {
         self.sources.iter().find(|s| s.id == id)
     }
     /// The system an event's `system` names. (Its number is for this run

@@ -758,6 +758,11 @@ impl Source {
         }
     }
 
+    /// It as plugins are told it, at `index` in `sources`, with its series' `key` (none until its
+    /// radio opens): `hello`'s and `totals`' sources.
+    pub fn scope(&self, index: usize, key: String) -> trunk_recorder_plugin::SourceScope {
+        trunk_recorder_plugin::SourceScope { key, id: self.id.0, index, title: self.title(index), name: self.label(), driver: self.kind.info().key.to_string(), auto_tune: self.auto_tune }
+    }
     /// For the interface: "RTL-SDR SN 200", "USRP serial=…", "file x.cu8".
     pub fn label(&self) -> String {
         let info = self.kind.info();

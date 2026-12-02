@@ -5,10 +5,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- **Plugins know the radios by name.** `hello` (the SDK's `Setup`) carries `sources`: each of Setup's Sources with
-  its `id` (what a problem about it and `GET /api/v1/problems` name it by), its `index` this run (what `status` and
-  `totals` go by), its `title` as Setup shows it ("Source 2 (roof)"), its `label` ("RTL-SDR SN 00000001") and
-  `driver`. `Setup::source(id)` finds one. A plugin telling of a radio's trouble names it as the user knows it.
+- **Plugins know the radios by name.** `hello` (the SDK's `Setup`) carries `sources`, each radio as `totals` tells it
+  (`SourceScope`), which now also has its `id` (what a problem about it and `GET /api/v1/problems` name it by) and its
+  `title` as Setup shows it ("Source 2 (roof)"). `Setup::source(id)` finds one. A plugin telling of a radio's trouble
+  names it as the user knows it.
+
+## [0.6.2] — 2026-12-01
+
+- **Decoding load holds steady again.** Since 0.6.0 it fell to 0 % every 5 s, and with several radios swung between
+  them: each status took only the windows that had just closed, and natively one of those was the browser build's
+  thread, which does nothing there. It's now the busiest thread's last window, every radio's, every time.
 
 ## [0.6.1] — 2026-12-01
 

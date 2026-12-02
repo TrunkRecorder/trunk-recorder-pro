@@ -175,7 +175,7 @@ pub fn hello(dir: &Path, config: Value) -> Hello {
         capture_dir: dir.to_path_buf(),
         data_dir,
         audio_formats: vec!["wav".into(), format::M4A.into()],
-        sources: vec![SourceInfo { id: 1, index: 0, title: "Source 1".into(), label: "RTL-SDR SN 00000001".into(), driver: "rtlsdr".into() }],
+        sources: vec![SourceScope { id: 1, index: 0, title: "Source 1".into(), name: "RTL-SDR SN 00000001".into(), driver: "rtlsdr".into(), ..Default::default() }],
     }
 }
 
