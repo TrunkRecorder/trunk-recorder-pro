@@ -167,7 +167,17 @@ computer) has its own.
 ## Events
 
 The **Lately** card on the Overview lists notable things as they happen, newest first, with a
-coloured light. Click one to go to the page about it. These are the events you can see:
+coloured light. Click one to go to the page about it; click the card's title for the **Events**
+page, which lists every event kept. There, **Problems** shows only the amber and red ones, the
+page buttons (**Radio system**, **Decode**, **RF**, **Plugins**, **Platform**) narrow them to what
+each page is about, the system list to one system, and **Find…** to words in them; **Download CSV**
+saves what's shown (start, end, level, page, system, the event, seconds it lasted, times it came).
+Each Radio system page lists its own system's latest events too.
+
+A trouble and its end (a control channel lost and back, a plugin's warning and its ok, `Running
+hot` and `Cleared`) are one row, with how long it lasted. One that comes back within 15 minutes the
+same way is the same trouble going on: the row counts it (`×12 over 4 h`) instead of adding two
+rows each time. `going on` means it hasn't ended. These are the events you can see:
 
 | Event | Colour | What it means, and what to do |
 |---|---|---|
@@ -198,8 +208,9 @@ coloured light. Click one to go to the page about it. These are the events you c
 
 On a system with more than one site, the control channel events say which: `<system> site <n>: …`.
 
-The app keeps the last 200 events in memory, so a browser that opens later still sees them; they
-are not kept when the app quits. There are no alerts (email, push) yet: events only show in the
+The app keeps the last 1000 events in memory (and 500 new talkgroups, radios and signals apart, so a
+new system's thousands of radios don't push the rest out), so a browser that opens later still sees
+them; they are not kept when the app quits. There are no alerts (email, push) yet: events only show in the
 interface.
 
 ## Quitting

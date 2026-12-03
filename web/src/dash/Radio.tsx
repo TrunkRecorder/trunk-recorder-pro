@@ -16,6 +16,7 @@ import type { CallEntry, CipherSeen, LengthHistogram, Origin, OutOfBandRow, Radi
 import { playable, playNow } from "../listen.ts";
 import { ActiveCalls, aliasOf, Log, unitIdOf } from "./Calls.tsx";
 import { Tones } from "./Tones.tsx";
+import { SystemEvents } from "./Events.tsx";
 import { Products } from "./Products.tsx";
 import { coverage, dashSystems, goTo, K, KIND_LABEL, OUT_OF_BAND, running, scoped, sourceHover, sourceName, systemRadioHealth, total, useHistory, type DashSystem, type Health } from "./data.ts";
 
@@ -185,7 +186,7 @@ function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
   if (rows.length === 0) return null;
   return (
     <Card title={`Lost calls ${rows.length}`}>
-      <div className="table-wrap">
+      <div className="table-wrap tall">
         <table className="calls">
           <thead>
             <tr>
@@ -414,7 +415,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
           <p className="empty">None in the last {hours === 24 ? "24 h" : "7 days"}: every grant was in band</p>
         ) : (
           <>
-            <div className="table-wrap">
+            <div className="table-wrap tall">
               <table className="calls">
                 <thead>
                   <tr>
@@ -510,6 +511,7 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
       <Network s={s} sys={sys} tgs={tgs} units={units} />
       <Talkgroups sys={sys} rows={tgs} hours={h} />
       <Units s={s} sys={sys} rows={units} total={unitsR?.total ?? units.length} />
+      <SystemEvents events={s.events} system={sys.name} />
       <Log s={s} system={sys.name} />
       <Tones s={s} sys={sys} hours={h} />
     </div>
@@ -680,7 +682,7 @@ const cipherText = (c: CipherSeen) => `${c.name} key ${hex(c.keyId, 4)}`;
 function Ciphers({ ciphers }: { ciphers: CipherSeen[] }) {
   return (
     <Card title="Encryption heard">
-      <div className="table-wrap">
+      <div className="table-wrap tall">
         <table className="calls">
           <thead>
             <tr>
