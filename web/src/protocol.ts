@@ -2168,6 +2168,11 @@ export interface MonitorEventBody {
   /** Unix seconds. */
   t: number;
   level: "info" | "ok" | "warn" | "bad";
+  /** A trouble's start or end (control lost and regained, a plugin's warning and ok…): its episode's id, when it first started, Unix s, and how many times it started (more than once). A start replaces its episode's events; an end (`ends`), its end. */
+  episode?: number;
+  sinceS?: number;
+  times?: number;
+  ends?: boolean;
   kind:
     | "tgFirstSeen"
     | "unitFirstSeen"

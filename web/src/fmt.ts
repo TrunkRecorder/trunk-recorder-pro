@@ -117,3 +117,8 @@ export function ticks(lo: number, hi: number, n = 4): number[] {
 export function keyPart(s: string): string {
   return s.trim().replaceAll("/", "_");
 }
+
+/** One CSV line: each cell quoted when it holds a comma, a quote or a line break (RFC 4180). */
+export function csvLine(cells: (string | number)[]): string {
+  return cells.map((c) => (/[",\r\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : String(c))).join(",");
+}

@@ -5,6 +5,20 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **An Events page.** Every event the recorder keeps, newest first, filtered by Problems, by the page it's
+  about (Radio system, Decode, RF, Plugins, Platform), by system and by words, and saved as CSV. Lately on the
+  Overview opens it, and each Radio system page lists its own system's events. Events are still kept in memory
+  (a restart starts over), but more of them: 1000, and 500 new talkgroups and radios apart, so a new system's
+  thousands of radios can't push out its troubles.
+- **A trouble that comes and goes is one row.** A start and its end (a control channel lost and back, a plugin's
+  warning and ok, a problem and gone…) are one episode on the wire (`episode`, `sinceS`, `ends`, `times`), shown as
+  one row with how long it lasted. One back within 15 minutes the same way goes on, counted: memory pressure or
+  heat at its line all day is one row, ×40, not eighty. An interface keeps one start and one end per episode
+  (docs/api).
+- **Active calls stay put.** On a busy system the Radio system page's Active calls no longer shove the page around:
+  newest first, each call keeping its place while it's on the air (recording ones are no longer sorted first), in
+  a box that grows but doesn't shrink while shown, and scrolls past its cap. Its title counts them; **Recording
+  only** leaves out those not recorded. Lost calls, Out of band and Encryption heard scroll the same way.
 - **SDK 0.21.1** (`trunk-recorder-plugin` on crates.io): `Status::problems` with the SDK's `Problem`, `About` and
   `What`; `Hello::sources` / `Setup::sources` and `Setup::source(id)`; `SourceScope::id` and `title`;
   `VoiceReport::acelp`. Each is new on the wire and read as empty from an older recorder. Rust code that builds these

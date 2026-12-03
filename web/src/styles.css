@@ -1100,10 +1100,11 @@ select.clip-options { max-width: 100%; }
 .meters .meter { margin: 0; }
 .line-list, .feed, .air, .barlist, .timeline, .legend-list, .unavailable { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .line-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.feed-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; padding: 6px 4px; border-radius: 6px; }
+.feed-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 10px; width: 100%; padding: 6px 4px; border-radius: 6px; }
 .feed-item:hover { background: var(--panel-2); color: var(--text); }
 .feed-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .events { align-self: stretch; }
+.events-table td.nowrap, .events-table td.mono { white-space: nowrap; }
 .air li { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .air .chip { cursor: pointer; background: transparent; font: inherit; font-size: 12px; }
 .barlist li { display: grid; grid-template-columns: minmax(90px, 160px) minmax(0, 1fr) 40px; gap: 10px; align-items: center; font-size: 13px; }
