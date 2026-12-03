@@ -306,8 +306,24 @@ run, newest first, each with its talkgroup, **Why** (a call that was never recor
 recorder** or **Out of band**; one recorded and not kept: **Silent**, **Short**, **Encrypted**,
 **Write failed**, **No data** or **Noise**), its length and when it was lost. Hover a row for what
 the recorder said (a write's error). Calls passed over on purpose (an encrypted grant, a
-talkgroup not on the list) aren't lost. Hover a call's length in the Listen list or a talkgroup's
-**Calls** for how it ended.
+talkgroup not on the list) aren't lost.
+
+### A saved call's reception
+
+Under each call in the Listen list and a talkgroup's **Calls**: how much of its voice decoded
+cleanly (**% clean**; analog calls say **Analog**) and, for a call heard on several sites, how many
+and why the kept copy was kept. Click it for the call's **Signal**, **SNR**, how it **Ended** and the
+**Radio** it came in on, and, from several sites, a row for each site's copy:
+
+| Column | |
+|---|---|
+| **Site** | The site, **Preferred** when it's the one preferred for the talkgroup, and the radio it was recorded on |
+| **Clean audio** | Seconds decoded cleanly, the bar against the longest copy: what copies are ranked by (yellow under 90%, red under 70%) |
+| **Errors** | Bit errors corrected (hover: frames too damaged to play) |
+| **Signal**, **SNR** | dB while it was heard |
+| (fate) | **Kept** and why: **Most clean audio**, **Preferred site** (nearly as good as the best), **Fewest errors**, **Heard first** (a tie), or **Audio of its own** (another transmission no kept copy had); **Duplicate** (a kept copy had all of it); or why it wasn't kept (**Short**) |
+
+See [Multi-site](multi-site.md#calls-heard-on-several-sites) for how copies are judged.
 
 ### Listening live
 

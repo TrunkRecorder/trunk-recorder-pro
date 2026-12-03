@@ -16,6 +16,7 @@ import type { CallEntry, CipherSeen, LengthHistogram, Origin, OutOfBandRow, Radi
 import { playable, playNow } from "../listen.ts";
 import { ActiveCalls, aliasOf, Log, unitIdOf } from "./Calls.tsx";
 import { Tones } from "./Tones.tsx";
+import { CallQuality } from "./CallQuality.tsx";
 import { SystemEvents } from "./Events.tsx";
 import { Products } from "./Products.tsx";
 import { coverage, dashSystems, goTo, K, KIND_LABEL, OUT_OF_BAND, running, scoped, sourceHover, sourceName, systemRadioHealth, total, useHistory, type DashSystem, type Health } from "./data.ts";
@@ -652,15 +653,14 @@ function CallsCard({ sys, talkgroup, unit }: { sys: DashSystem; talkgroup?: numb
               ) : (
                 <span className="small">{(c.record.srcList ?? []).length} talking</span>
               )}
-              <span className="mono small" title={c.record.end_reason ? `Ended: ${fateLabel("callEnd", c.record.end_reason)}` : undefined}>
-                {num(c.record.call_length, 0)} s
-              </span>
+              <span className="mono small">{num(c.record.call_length, 0)} s</span>
               {playable(c) && (
                 <button className="btn ghost small" onClick={() => playNow(c)}>
                   Play
                 </button>
               )}
               <Products call={c} />
+              <CallQuality call={c} />
             </li>
           ))}
         </ul>

@@ -253,6 +253,75 @@
       ],
       "additionalProperties": false
     },
+    "CallCopy": {
+      "type": "object",
+      "properties": {
+        "site_id": {
+          "type": "number",
+          "description": "Its site (absent: a conventional channel's)."
+        },
+        "site": {
+          "type": "string"
+        },
+        "source": {
+          "type": "number",
+          "description": "The radio it was recorded on (`status.sources[].index`)."
+        },
+        "fate": {
+          "$ref": "#/definitions/CopyFateKey"
+        },
+        "not_saved": {
+          "$ref": "#/definitions/NotSavedWhy",
+          "description": "Kept, then not saved (too short, say): its call is told by another copy."
+        },
+        "preferred": {
+          "type": "boolean",
+          "description": "Its site is the one preferred for the call."
+        },
+        "audio_ms": {
+          "type": "number",
+          "description": "Ms of audio, and of it decoded cleanly (copies are ranked by this)."
+        },
+        "clean_ms": {
+          "type": "number"
+        },
+        "frames": {
+          "type": "number",
+          "description": "Voice frames, those too damaged to play, and bit errors corrected (0: analog)."
+        },
+        "bad_frames": {
+          "type": "number"
+        },
+        "error_count": {
+          "type": "number"
+        },
+        "signal": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "dB while heard (null: not measured)."
+        },
+        "snr": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "audio_ms",
+        "clean_ms",
+        "frames",
+        "bad_frames",
+        "error_count",
+        "signal",
+        "snr"
+      ],
+      "additionalProperties": false,
+      "description": "One copy of a call (`copies[]`): a site's recording of it, how well it came in, and what became of it (the SDK's `CallCopy`)."
+    },
     "CallEndWhy": {
       "type": "string",
       "enum": [
@@ -327,25 +396,12 @@
         "site_id": {
           "type": "number"
         },
-        "sites": {
+        "copies": {
           "type": "array",
           "items": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "number"
-              },
-              "name": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "name"
-            ],
-            "additionalProperties": false
+            "$ref": "#/definitions/CallCopy"
           },
-          "description": "Every site it was recorded on, `site` first."
+          "description": "Every copy of it, the best first: each site that recorded it (a conventional call: its one), how well, and what became of it."
         },
         "talkgroup": {
           "type": "number"
@@ -1887,6 +1943,19 @@
       ],
       "additionalProperties": false,
       "description": "A conventional system (Trunk Recorder's conventional / conventionalP25 / conventionalDMR): energy-detected channels with their own short name, squelch, channel file, recording rules, unit names and upload settings. A frequency belongs to one system."
+    },
+    "CopyFateKey": {
+      "type": "string",
+      "enum": [
+        "only",
+        "preferred",
+        "mostAudio",
+        "fewestErrors",
+        "earliest",
+        "ownAudio",
+        "duplicate"
+      ],
+      "description": "What became of a copy of a call (`copies[].fate`): the recorder's `CopyFate`. The best copy's says why it was the best."
     },
     "DataCounts": {
       "type": "object",

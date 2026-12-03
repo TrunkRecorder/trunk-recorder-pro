@@ -429,7 +429,8 @@ pub fn report(base: Option<&Totals>, now: &Totals, sel: &Select, node: Value, re
     if sites.is_empty() && channels.is_empty() {
         return None;
     }
-    let used: BTreeSet<usize> = now.sites.iter().filter(|s| sel.site_in(s)).filter_map(|s| s.source).chain(now.channels.iter().filter(|c| sel.channel_in(c)).map(|c| c.source)).collect();
+    // The radios its sites' control channels and voice are heard on, and its channels'.
+    let used: BTreeSet<usize> = now.sites.iter().filter(|s| sel.site_in(s)).flat_map(|s| s.source.into_iter().chain(s.voice_sources.iter().copied())).chain(now.channels.iter().filter(|c| sel.channel_in(c)).map(|c| c.source)).collect();
     let radios = now.sources.iter().filter(|s| used.contains(&s.index)).map(|s| radio(&w, s)).collect();
     let start = base.map_or(now.since, |b| b.time);
     Some(Report {
@@ -755,6 +756,31 @@ mod tests {
         assert_eq!(v["clock"]["sync"], "ntp");
         assert!(v["window"].get("gap").is_none());
         assert!(report(None, &b, &Select::system("nope"), Value::Null, Recorder::default(), 0).is_none());
+    }
+
+    /// A site's voice heard on a radio its control channel isn't on (an RSP1A on the control channel,
+    /// an RTL-SDR taking the voice channels beyond it): both are its node's radios.
+    #[test]
+    fn the_radios_its_voice_is_heard_on_are_its_nodes_too() {
+        let mut t = totals(1300.0, 1000, 500, 50);
+        let only = Select::system("dcfd").except("south");
+        let r = report(None, &t, &only, Value::Null, Recorder::default(), 0).unwrap();
+        assert_eq!(r.radios.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["800"]);
+        t.sites[0].voice_sources = vec![0, 1];
+        let r = report(None, &t, &only, Value::Null, Recorder::default(), 0).unwrap();
+        assert_eq!(r.radios.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["800", "vhf"]);
+        assert_eq!(r.radios[1].seconds, 300.0);
+        // Another site's voice radio isn't this node's.
+        t.sites[0].voice_sources.clear();
+        t.sites[1].voice_sources = vec![1];
+        let r = report(None, &t, &only, Value::Null, Recorder::default(), 0).unwrap();
+        assert_eq!(r.radios.len(), 1);
+        // On the wire: left out when empty, as an older recorder sends it.
+        let v = serde_json::to_value(&t.sites[1]).unwrap();
+        assert_eq!(v["voice_sources"], serde_json::json!([1]));
+        assert!(serde_json::to_value(&t.sites[0]).unwrap().get("voice_sources").is_none());
+        let old: SiteScope = serde_json::from_value(serde_json::json!({ "short_name": "dcfd", "source": 0 })).unwrap();
+        assert!(old.voice_sources.is_empty());
     }
 
     /// Two of the recorder's sites saying they're one (the same identity, each on its own radio)

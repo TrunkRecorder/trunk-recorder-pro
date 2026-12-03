@@ -136,6 +136,29 @@ fates! {
     }
 }
 
+fates! {
+    /// What became of one copy of a call (a site's recording of it; a call heard on one site or a
+    /// conventional channel has one): kept, and why, or left out for another's
+    /// ([`CallCopy::fate`](crate::CallCopy::fate)). The best copy's says what made it the best.
+    CopyFate {
+        /// The only copy.
+        Only = ("only", "Only copy"),
+        /// Its site is preferred (the talkgroup's Preferred Site, else the system's), and it had
+        /// nearly as much clean audio as the best (90%).
+        Preferred = ("preferred", "Preferred site"),
+        /// The most audio decoded cleanly.
+        MostAudio = ("mostAudio", "Most clean audio"),
+        /// As much clean audio as another, with fewer bit errors corrected.
+        FewestErrors = ("fewestErrors", "Fewest errors"),
+        /// As good as another, and heard first.
+        Earliest = ("earliest", "Heard first"),
+        /// Not the best, and kept too: it heard audio no copy kept had (another transmission, say).
+        OwnAudio = ("ownAudio", "Audio of its own"),
+        /// Left out: a copy kept had all its audio.
+        Duplicate = ("duplicate", "Duplicate"),
+    }
+}
+
 /// A call lost, and where: recorded and then not kept, or followed and never recorded for want
 /// of a radio. As JSON, `{ "stage": "notSaved", "why": "silent" }`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,17 +184,23 @@ impl CallLoss {
 }
 
 /// Every fate, as the interfaces list them (`NotSaved`'s and `NotRecorded`'s in the order they
-/// are shown, then the ways a call ends).
+/// are shown, then the ways a call ends, then what becomes of a copy).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fates {
     pub not_recorded: Vec<FateInfo>,
     pub not_saved: Vec<FateInfo>,
     pub call_end: Vec<FateInfo>,
+    pub copy: Vec<FateInfo>,
 }
 
 pub fn fates() -> Fates {
-    Fates { not_recorded: NotRecorded::ALL.iter().map(|f| f.info()).collect(), not_saved: NotSaved::ALL.iter().map(|f| f.info()).collect(), call_end: CallEnd::ALL.iter().map(|f| f.info()).collect() }
+    Fates {
+        not_recorded: NotRecorded::ALL.iter().map(|f| f.info()).collect(),
+        not_saved: NotSaved::ALL.iter().map(|f| f.info()).collect(),
+        call_end: CallEnd::ALL.iter().map(|f| f.info()).collect(),
+        copy: CopyFate::ALL.iter().map(|f| f.info()).collect(),
+    }
 }
 
 #[cfg(test)]
@@ -193,6 +222,7 @@ mod tests {
         spelled(&NotRecorded::ALL, NotRecorded::info, NotRecorded::from_key);
         spelled(&NotSaved::ALL, NotSaved::info, NotSaved::from_key);
         spelled(&CallEnd::ALL, CallEnd::info, CallEnd::from_key);
+        spelled(&CopyFate::ALL, CopyFate::info, CopyFate::from_key);
         assert_eq!(NotSaved::from_key("short_"), None);
     }
 

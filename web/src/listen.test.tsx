@@ -113,6 +113,31 @@ test("Listen: a data call is listed for what was decoded from it, as it comes", 
   assert.match(showing(), /Fire Dispatch .*Text Engine 4 on scene/);
 });
 
+test("Listen: a call heard on two sites shows each site's copy, and why the one kept was kept", () => {
+  twoSites();
+  setAll(true, ["dcfd"], ["dcfd:100", "dcfd:200", "dcfd:300"]);
+  const c = call("dcfd", 300, "Fire Ops", 11);
+  c.record = {
+    ...c.record,
+    clean_voice_pct: 95.3,
+    signal: -62.4,
+    snr: 21,
+    end_reason: "terminator",
+    copies: [
+      { site_id: 1, site: "dcfd", source: 0, fate: "mostAudio", audio_ms: 4300, clean_ms: 4100, frames: 215, bad_frames: 10, error_count: 12, signal: -62.4, snr: 21 },
+      { site_id: 2, site: "south", source: 1, fate: "duplicate", preferred: true, audio_ms: 4300, clean_ms: 2700, frames: 215, bad_frames: 80, error_count: 300, signal: -79, snr: 6 },
+    ],
+  };
+  concluded(c);
+  const page = showing();
+  assert.match(page, /Fire Ops .*95 % clean 2 sites Kept · Most clean audio/);
+  assert.match(page, /Signal -62 dB SNR 21 dB Ended Terminator/);
+  assert.match(page, /dcfd .*4\.1 s 12 -62 21 Kept · Most clean audio south Preferred .*2\.7 s 300 -79 6 Duplicate/);
+  // One site: how clean, and no table of sites.
+  concluded({ ...call("dcfd", 300, "Fire Ops 2", 12), record: { ...call("dcfd", 300, "Fire Ops 2", 12).record, clean_voice_pct: 60, copies: [{ site: "dcfd", source: 0, fate: "only", audio_ms: 1000, clean_ms: 600, frames: 50, bad_frames: 20, error_count: 9, signal: null, snr: null }] } });
+  assert.match(showing(), /Fire Ops 2 .*60 % clean Signal/);
+});
+
 test("Listen: the calls filter finds a call by a radio that talked on it, its ID as shown or its name (#180)", () => {
   const s = { config: null, units: {}, mdcUnits: { dcfd: { 7187: true as const } }, unitNames: { dcfd: [{ unit: "4242", name: "Engine 5" }] } };
   const c = call("dcfd", 100, "Fire Dispatch");

@@ -1677,6 +1677,7 @@ impl Session {
             protocol: y.kind,
             control_channel_hz: y.control_channel_hz,
             source: y.source,
+            voice_sources: y.voice_sources.clone(),
             symbol_rate: y.symbol_rate,
             identity: y.identity.to_site(),
         }
@@ -2019,7 +2020,6 @@ impl Session {
             system_id: self.system_id(c.system),
             site: &site,
             site_id: trunk_core::trunk::SiteId(self.site_id(c.site)),
-            sites: &[],
             epoch_ms_at_zero: self.engine.wall_epoch_at(c.start_s),
             audio_seconds: 0.0,
             errors: &errors,
