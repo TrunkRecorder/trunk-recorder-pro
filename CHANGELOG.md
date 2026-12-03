@@ -5,21 +5,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- **Several RTL-SDR sources on First available.** Each opened the first dongle in USB order, so the second failed to
-  start ("RTL-SDR device or USB resource is busy"), and one could take a dongle another source names. First
-  available now takes the first dongle no other source names by serial or index, and each source on it the next, in
-  the order of the sources, among the dongles plugged in each time it opens; with none left it says so. Setup's hint
-  says which each takes (*Source 2 on First available takes Index 1*) instead of "may be any of these". The desktop
-  app and the browser version alike.
-- **An RTL-SDR by its device index.** A source can name its dongle by its place among those plugged in
-  (`deviceIndex`, counted from 0, as Trunk Recorder's `rtl=0`) instead of its serial. Setup's **Dongle** list now
-  shows each dongle's index (*Index 1 ·*) and offers dongles with no serial (even a lone one, which picked that way
-  stays picked instead of snapping back to **First available**), or the same serial as another, by their index, *(by
-  index)*, instead of greying them out, and shows a source set by index on its dongle even when that dongle has a
-  serial of its own; a source by a serial several dongles share keeps it in the list, *(2 dongles have it)*, instead
-  of looking like **First available**; it still says the `rtl_eeprom` to run for a serial that stays put. Importing
-  a Trunk Recorder config brings `rtl=0` over as index 0 (it was the first free dongle). The browser version and
-  `trunk-pro capture`, `survey` and `rolloff` (`--index N`) take it too; `trunk-pro devices` shows each index.
+- **An RTL-SDR by its device index** (gofaster, #336/#337). A source can name its dongle by its place among those
+  plugged in (`deviceIndex`, counted from 0, as Trunk Recorder's `rtl=0`, which an import now brings over) instead of
+  its serial. Setup's **Dongle** list shows each dongle's index (*Index 1 ·*) and offers dongles with no serial, or
+  another's, *(by index)* instead of greying them out, still saying the `rtl_eeprom` to run for a serial that stays
+  put. `trunk-pro capture`, `survey` and `rolloff` take `--index N`; `trunk-pro devices` shows each index. A dongle
+  with no serial that the app is recording from is shown as recording, not "in use by another program".
+- **Several RTL-SDR sources on First available.** Each opened the first dongle in USB order, so the second failed
+  ("RTL-SDR device or USB resource is busy"), and one could take a dongle another source names. Now each takes the
+  first dongle no other source names, past those the sources on First available before it take, among those plugged
+  in each time it opens, and one another program has open is passed over for the next. Setup's hint says which each
+  takes (*Source 2 on First available takes Index 1*). The desktop app and the browser version alike.
 - **Listen: signals on calls.** A call that carried one of its system's signals (a page, an alert tone) shows each
   by name on its row in Listen's calls and on the display. The filter box finds calls by a signal's name or ID, and
   **Signals only** (there once a system has signals) lists just the calls that carried one (#289).

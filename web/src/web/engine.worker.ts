@@ -5,7 +5,7 @@
 import { withEdit } from "../talkgroups.ts";
 import { withUnitName } from "../units.ts";
 import { editedNow, fromNow } from "../origins.ts";
-import { firstFree, talkgroupsReplace, unitNamesReplace } from "../rules.ts";
+import { talkgroupsReplace, unitNamesReplace } from "../rules.ts";
 import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, learn_call_sign, link_shared, survey_bands, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
 import type { CallEntry, Config, FromRecorder, HeardCode, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
 import { activeSystems, desktopOnlyWhy, resolvedCenters, sourceTitle, trpBase } from "../config.ts";
@@ -89,19 +89,6 @@ function restartCheck(): void {
   }
 }
 
-/**
- * The index source `i` opens its dongle at: as it's set, or on First available the one it takes among those
- * the page may use now (firstFree, as the desktop app does); undefined: by its serial, or none found.
- */
-async function dongleIndex(cfg: Config, i: number): Promise<number | undefined> {
-  const s = cfg.sources[i];
-  if (s?.type !== "rtlsdr" || s.deviceIndex != null || s.serial) return s?.type === "rtlsdr" ? s.deviceIndex : undefined;
-  const found = (await devices()).map((d) => ({ kind: "rtlsdr", id: d.serial }));
-  const n = firstFree(cfg, i, found);
-  if (n === null && found.length) throw new Error(`${sourceTitle(cfg, i)}: no RTL-SDR left for First available: the ${found.length} connected are other sources'.`);
-  return n ?? undefined;
-}
-
 async function devices() {
   try {
     await ready;
@@ -157,7 +144,7 @@ async function profileSource(req: { source: number; centerHz: number }): Promise
     if (src.type === "rtlsdr") {
       if (!(req.centerHz > 0)) throw new Error("Choose a frequency to look at.");
       const p = new WebProfiler(req.source, req.centerHz, src.rateHz);
-      rtl = await WebRtl.open(src.serial, await dongleIndex(config!, req.source), req.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
+      rtl = await WebRtl.open(JSON.stringify(config), req.source, req.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
       while (!p.done()) {
         const b = (await rtl.next()) as { bytes: Uint8Array } | undefined;
         if (!b) break;
@@ -209,7 +196,7 @@ async function surveyStart(req: { source: number; bands: string[]; findGain: boo
     surveyTimer = setInterval(surveyPoll, 100);
     if (src.type === "rtlsdr") {
       const first = s.command() as { tune?: number } | undefined;
-      const rtl = await WebRtl.open(src.serial, await dongleIndex(config, req.source), first?.tune ?? src.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
+      const rtl = await WebRtl.open(JSON.stringify(config), req.source, first?.tune ?? src.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
       surveyRtl = rtl;
       s.tuned(first?.tune ?? src.centerHz);
       void pumpSurveyRtl(s, rtl);
@@ -434,7 +421,7 @@ async function start(): Promise<void> {
       if (why) {
         throw new Error(`${sourceTitle(cfg, i)}: ${why}`);
       } else if (s.type === "rtlsdr") {
-        const rtl = await WebRtl.open(s.serial, await dongleIndex(cfg, i), centers[i] ?? s.centerHz, s.rateHz, s.agc ? undefined : s.gainDb, s.ppm);
+        const rtl = await WebRtl.open(JSON.stringify(cfg), i, centers[i] ?? s.centerHz, s.rateHz, s.agc ? undefined : s.gainDb, s.ppm);
         rtls.push(rtl);
         void pumpRtl(i, rtl);
       } else if (s.type === "file") {

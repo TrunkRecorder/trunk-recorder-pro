@@ -295,7 +295,8 @@ RTL-SDR dongles are told apart by their USB serial number. The **Dongle** list o
 shows each connected dongle as its product name and serial (`· SN 200`); one another source
 names is greyed out, marked with that source (*(Source 1's)*). **First available** (no serial, no index) opens the
 first dongle no other source names; with several sources on it, each takes the next one, in the order of the
-sources, so two never try to open the same dongle. The hint under the list says which one each takes
+sources, so two never try to open the same dongle; one another program has open is passed over for the
+next. The hint under the list says which one each takes
 (*Source 2 on First available takes Index 1*). **Refresh** looks again after you plug one in.
 
 With more than one dongle, give each source a specific dongle, not **First available**: which
@@ -313,7 +314,7 @@ Recorder Pro can't change a serial itself), unplug and replug it, then pick it i
 says what to run, with a serial none of them has. While another source names the serial they
 share, the list says it may take any of them: give it its own too.
 A source that already names a serial several dongles share keeps it, listed as *SN 00000001 (2 dongles
-have it)*: it opens whichever of them is found first, until you pick one.
+have it)*: it opens the first of them that's free, until you pick one.
 
 Every kind is checked the same way: an Airspy, HydraSDR, HackRF or bladeRF reporting the serial
 of another (clones can) is greyed out as *(same serial as another)*. Their serials are set by

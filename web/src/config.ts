@@ -201,7 +201,7 @@ export const desktopOnlyWhy = (x: Source): string | null => (!desktopOnly(x) ? n
 /** A source with a bias-T the recorder switches. */
 export const hasBiasT = (x: Source): x is Extract<Source, { biasTee: boolean }> => SOURCE_KINDS[x.type].biasT;
 
-/** The device a source names ("" = the first found, or a file; "#2": an RTL-SDR by its index). */
+/** The device a source names, as a key to compare and show, never read back ("" = the first found, or a file; "#2": an RTL-SDR by its index). */
 export function deviceId(x: Source): string {
   const net = networkAddress(x);
   if (net !== undefined) return net;
@@ -210,29 +210,15 @@ export function deviceId(x: Source): string {
   return f ? ((x as Record<string, unknown>)[f] as string) : "";
 }
 
-/** How a source names found RTL-SDR `d` (deviceId's way; `pick`: its Config::radio_picks): by its index when its serial can't tell it apart. */
-export const dongleId = (d: Device, pick?: RadioPick): string => (pick?.at != null ? `#${pick.at}` : d.serial);
-
-/** Found RTL-SDR `d`'s pick (Config::radio_picks) as source `x` sees it: by its index also when `x` already names it so, whatever its serial. */
-export const donglePick = (x: Source, d: Device, pick: RadioPick | undefined): RadioPick | undefined => (x.type === "rtlsdr" && x.deviceIndex === d.index ? { ...pick, at: d.index } : pick);
-
-/** Set a USB RTL-SDR source to the dongle `id` names (deviceId's way: "" the first free, "#2" by index, else a serial). */
-export function setDongle(x: Source, id: string): void {
+/**
+ * Set a USB RTL-SDR source to found dongle `d` as its pick says to name it (Config::radio_picks: by its index, `at`,
+ * else by its serial), or with none to First available.
+ */
+export function nameDongle(x: Source, d?: Device, pick?: RadioPick): void {
   if (x.type !== "rtlsdr") return;
-  if (id.startsWith("#")) {
-    x.serial = "";
-    x.deviceIndex = Number(id.slice(1));
-  } else {
-    x.serial = id;
-    delete x.deviceIndex;
-  }
-}
-
-/** The plugged-in dongle a USB RTL-SDR source names, if it's there (none for "the first free"). */
-export function sourceDongle(devices: Device[], x: Source): Device | undefined {
-  if (x.type !== "rtlsdr") return undefined;
-  if (x.deviceIndex != null) return devices.find((d) => d.index === x.deviceIndex);
-  return x.serial ? devices.find((d) => d.serial === x.serial) : undefined;
+  x.serial = d && pick?.at == null ? d.serial : "";
+  if (d && pick?.at != null) x.deviceIndex = pick.at;
+  else delete x.deviceIndex;
 }
 
 /** A device's key ("airspy:…"): two sources with one aren't both used. */
@@ -318,12 +304,12 @@ export function foundRadios(devices: Device[], r: Radios | null): Found[] {
 /**
  * The radios found, as source `i` (null: a new one, or one to scan with) may be set to them
  * (Config::radio_picks, through radioPicks): `of(kind)` a kind's, in its driver's order; `at(n)`
- * foundRadios' `n`th.
+ * foundRadios' `n`th; `own`: the one source `i` opens (none plugged in, or its driver picks).
  */
-export function pickable(c: Config, i: number | null, devices: Device[], r: Radios | null): { of: (kind: Source["type"]) => RadioPick[]; at: (n: number) => RadioPick; freeSerial?: string } {
+export function pickable(c: Config, i: number | null, devices: Device[], r: Radios | null): { of: (kind: Source["type"]) => RadioPick[]; at: (n: number) => RadioPick; freeSerial?: string; own?: Found } {
   const found = foundRadios(devices, r);
   const picks = radioPicks(c, i, found.map((f) => ({ kind: f.kind, id: f.id })));
-  return { of: (kind) => picks.radios.filter((_, n) => found[n].kind === kind), at: (n) => picks.radios[n] ?? {}, freeSerial: picks.freeSerial };
+  return { of: (kind) => picks.radios.filter((_, n) => found[n].kind === kind), at: (n) => picks.radios[n] ?? {}, freeSerial: picks.freeSerial, own: picks.own == null ? undefined : found[picks.own] };
 }
 
 /**
@@ -337,11 +323,11 @@ export function detectRadios(devices: Device[], r: Radios | null, picks?: Return
   return found.flatMap((f, at): Detected[] => {
     if (f.kind === "rtlsdr") {
       const d = f.device;
-      const id = dongleId(d, picks?.at(at));
+      const pick = picks?.at(at);
       const source = newDongle();
-      setDongle(source, id);
-      const detail = id.startsWith("#") ? `Index ${id.slice(1)}${d.serial ? ` · serial ${d.serial}, as another's` : " · no serial"}` : d.serial ? `Serial ${d.serial}` : "RTL-SDR";
-      return [{ key: deviceKey("rtlsdr", id), kind: "rtlsdr", name: d.product || "RTL-SDR", detail, source, busy: d.busy ?? null, at }];
+      nameDongle(source, d, pick);
+      const detail = pick?.at != null ? `Index ${pick.at}${d.serial ? ` · serial ${d.serial}, as another's` : " · no serial"}` : d.serial ? `Serial ${d.serial}` : "RTL-SDR";
+      return [{ key: sourceKey(source), kind: "rtlsdr", name: d.product || "RTL-SDR", detail, source, busy: d.busy ?? null, at }];
     }
     const d = f.device;
     if (f.kind === "soapy") return native.has(d.driver) ? [] : [{ key: deviceKey("soapy", f.id), kind: "soapy", name: d.label || d.driver || "SoapySDR", detail: `SoapySDR · ${d.driver}`, source: sourceFor("soapy", f.id), busy: null, at }];

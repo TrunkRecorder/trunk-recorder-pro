@@ -170,7 +170,7 @@ test("Setup: an RTL-SDR on USB or through rtl_tcp: the dongle list for one, the 
   assert.match(text(net), /Bias-T/, "its bias-T, as on USB");
 });
 
-test("Setup: sources on First available each take a dongle of their own, and the hint says which (Config::first_free: two don't both open the first)", () => {
+test("Setup: sources on First available each take a dongle of their own, and the hint says which (Config::takes: two don't both open the first)", () => {
   const c = defaultConfig();
   c.sources = [SOURCE_KINDS.rtlsdr.fresh(), SOURCE_KINDS.rtlsdr.fresh(), { ...SOURCE_KINDS.rtlsdr.fresh(), serial: "00000001" } as Config["sources"][number]];
   setup(c);
@@ -189,18 +189,18 @@ test("Setup: a dongle with no serial, or another's serial, is picked by its inde
   const dongle = (index: number, serial: string) => ({ index, serial, product: "RTL2838UHIDIR" });
   transport.onMessage({ type: "devices", devices: [dongle(0, "00000001"), dongle(1, "")] });
   const html = renderToString(<SourceCard c={c} i={1} />).replace(/<!-- -->/g, "");
-  assert.match(html, /<option value="#1">Index 1 · RTL2838UHIDIR \(by index\)<\/option>/);
+  assert.match(html, /<option value="1">Index 1 · RTL2838UHIDIR \(by index\)<\/option>/);
   assert.match(text(html), /A dongle can only be picked by index: .* rtl_eeprom -d 0 -s 00000002 /);
   // Picked so, it stays picked (the forum's snap back).
   const byIndex = defaultConfig();
   byIndex.sources = [c.sources[0], { ...SOURCE_KINDS.rtlsdr.fresh(), deviceIndex: 1 } as Config["sources"][number]];
-  assert.match(renderToString(<SourceCard c={byIndex} i={1} />).replace(/<!-- -->/g, ""), /<option value="#1" selected="">Index 1 · RTL2838UHIDIR \(by index\)<\/option>/);
+  assert.match(renderToString(<SourceCard c={byIndex} i={1} />).replace(/<!-- -->/g, ""), /<option value="1" selected="">Index 1 · RTL2838UHIDIR \(by index\)<\/option>/);
   transport.onMessage({ type: "devices", devices: [dongle(0, "00000001"), dongle(1, "00000001")] });
   const same = renderToString(<SourceCard c={c} i={1} />).replace(/<!-- -->/g, "");
   assert.equal(text(same).match(/SN 00000001 \(Source 1's\)/g)?.length, 2, "both, each its own option: Source 1, by that serial, may open either");
   // Source 1 itself, by the serial both share: kept, selected, as saved; not shown as First available.
   const shared = renderToString(<SourceCard c={c} i={0} />).replace(/<!-- -->/g, "");
-  assert.match(shared, /<option value="00000001" selected="">SN 00000001 \(2 dongles have it\)<\/option>/);
+  assert.match(shared, /<option value="kept" selected="">SN 00000001 \(2 dongles have it\)<\/option>/);
   assert.doesNotMatch(shared, /<option value="" selected="">/);
   assert.match(text(same), /2 dongles can only be picked by index/);
   transport.onMessage({ type: "devices", devices: [dongle(0, "00000001"), dongle(1, "00000002")] });
@@ -210,13 +210,13 @@ test("Setup: a dongle with no serial, or another's serial, is picked by its inde
   assert.match(fine, /Index 0 · RTL2838UHIDIR · SN 00000001 .*Index 1 · RTL2838UHIDIR · SN 00000002/, "each found dongle says its index, picked by serial or not");
   // A source by index (rtl=1 imported) whose dongle has a serial of its own: shown picked by its index, not blank.
   const fineByIndex = renderToString(<SourceCard c={byIndex} i={1} />).replace(/<!-- -->/g, "");
-  assert.match(fineByIndex, /<option value="#1" selected="">Index 1 · RTL2838UHIDIR · SN 00000002 \(by index\)<\/option>/);
+  assert.match(fineByIndex, /<option value="1" selected="">Index 1 · RTL2838UHIDIR · SN 00000002 \(by index\)<\/option>/);
   assert.doesNotMatch(fineByIndex, /not connected/);
   // A lone dongle with no serial: picked by its index, not "" (First available's value), so picking it stays picked.
   transport.onMessage({ type: "devices", devices: [dongle(0, "")] });
   const lone = defaultConfig();
   lone.sources = [SOURCE_KINDS.rtlsdr.fresh()];
-  assert.match(renderToString(<SourceCard c={lone} i={0} />).replace(/<!-- -->/g, ""), /<option value="#0">Index 0 · RTL2838UHIDIR \(by index\)<\/option>/);
+  assert.match(renderToString(<SourceCard c={lone} i={0} />).replace(/<!-- -->/g, ""), /<option value="0">Index 0 · RTL2838UHIDIR \(by index\)<\/option>/);
 
   // Every kind alike: two Airspys with one serial (clones), and Source 1 on the first found.
   const a = defaultConfig();

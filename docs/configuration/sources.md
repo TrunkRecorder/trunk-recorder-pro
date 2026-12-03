@@ -126,7 +126,7 @@ server ([below](#an-rtl-sdr-on-the-network-rtl_tcp)).
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `type` | ✓ | | string | `"rtlsdr"` |
-| `serial` | | `""` | string | The dongle's serial number. `""` (with no `deviceIndex`) = the first free dongle: the first no other source names; each source on it takes the next one, in the order of the sources |
+| `serial` | | `""` | string | The dongle's serial number. `""` (with no `deviceIndex`) = the first free dongle: the first no other source names; each source on it takes the next one, in the order of the sources, and one another program has open is passed over for the next |
 | `deviceIndex` | | | integer | The dongle's place among the RTL-SDRs plugged in, counted from 0 (Trunk Recorder's `rtl=0`), instead of `serial`. For dongles that can't be told apart by serial; unplugging one, a restart or another hub can move it. Not with `serial` too |
 | `address` | | | string | Its `rtl_tcp` server, `host` or `host:port`, when it's on another machine. Left out: on USB |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |

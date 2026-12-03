@@ -212,9 +212,9 @@ export type Unpickable =
   | { why: "noSerial" | "sameSerial"; twin?: number | null }
   | ({ why: "source" } & SourceRef);
 /**
- * A found radio, to one source: why it can't be its own, another source on "the first found" that may take it,
- * and `at`: it can't be told apart by its serial, but its kind may be named by place (an RTL-SDR's `deviceIndex`),
- * so a source names it by this place among its kind's found.
+ * A found radio, to one source: why it can't be its own, another source on "the first found" that takes it (a kind
+ * its driver picks: may take it), and `at`: its kind may be named by place (an RTL-SDR's `deviceIndex`) and it
+ * can't be told apart by its serial, or this source names it so: a source names it by this place among its kind's.
  */
 export interface RadioPick {
   unpickable?: Unpickable;
@@ -225,20 +225,11 @@ export interface RadioPick {
 /**
  * The radios found (`{ kind, id }`, `id` the serial or device arguments a source names it by), as
  * source `i` (null: a new one, or one to scan with) may be set to them (Config::radio_picks); with,
- * when an RTL-SDR can't be told apart, a serial none has (`freeSerial`), for rtl_eeprom.
+ * when an RTL-SDR can't be told apart, a serial none has (`freeSerial`), for rtl_eeprom; and `own`, the place
+ * in `found` of the one source `i` opens (Config::takes).
  */
-export function radioPicks(c: Config, i: number | null, found: { kind: string; id: string }[]): { radios: RadioPick[]; freeSerial?: string } {
+export function radioPicks(c: Config, i: number | null, found: { kind: string; id: string }[]): { radios: RadioPick[]; freeSerial?: string; own?: number } {
   return JSON.parse(rules().configRadioPicks(JSON.stringify(c), i ?? -1, JSON.stringify(found)));
-}
-
-/**
- * The dongle source `i` takes among those plugged in (`found`, `{ kind, id }` as radioPicks') when it's on
- * First available (Config::first_free): its index; null: none is left, each is another source's;
- * undefined: it isn't on First available, and opens what it names.
- */
-export function firstFree(c: Config, i: number, found: { kind: string; id: string }[]): number | null | undefined {
-  const n = rules().configFirstFree(JSON.stringify(c), i, JSON.stringify(found));
-  return n === -1 ? undefined : n === -2 ? null : n;
 }
 
 /** The source each frequency the config lists is received on, as Start will choose it, pins and all (Config::receivers); source null: none it may be received on reaches it. */

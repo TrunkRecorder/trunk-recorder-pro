@@ -43,7 +43,7 @@ pub fn filename_tokens() -> String {
     serde_json::json!(trunk_app::filename::TOKENS).to_string()
 }
 
-fn read(json: &str) -> Result<Config, String> {
+pub(crate) fn read(json: &str) -> Result<Config, String> {
     Config::from_json(json).map_err(|e| format!("Bad config: {e}"))
 }
 
@@ -263,18 +263,6 @@ pub fn config_radio_picks(json: &str, i: i32, found: &str) -> String {
     let found: Vec<trunk_app::config::FoundRadio> = serde_json::from_str(found).unwrap_or_default();
     let c = read(json).unwrap_or_default();
     serde_json::json!(c.radio_picks(usize::try_from(i).ok(), &found)).to_string()
-}
-
-/// The dongle source `i` of config `json` takes on First available ([`Config::first_free`]): its
-/// place in `found` (JSON `[{ kind, id }]`, the dongles plugged in now); -1: it isn't on First
-/// available (it opens what it names); -2: none is left, each is another source's.
-#[wasm_bindgen(js_name = configFirstFree)]
-pub fn config_first_free(json: &str, i: u32, found: &str) -> i32 {
-    let found: Vec<trunk_app::config::FoundRadio> = serde_json::from_str(found).unwrap_or_default();
-    match read(json).unwrap_or_default().first_free(i as usize) {
-        None => -1,
-        Some(w) => w.pick(&found).map_or(-2, |n| n as i32),
-    }
 }
 
 /// The source each frequency the config lists is received on, as the engine

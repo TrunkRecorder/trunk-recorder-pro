@@ -2,10 +2,10 @@
 // systems set up apart that are one on the air. `npm test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, adjacentIdentity, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, numberSource, onNetwork, detectRadios, pickable, foundRadio, deviceId, setDongle, sourceDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
+import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, adjacentIdentity, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, numberSource, onNetwork, detectRadios, pickable, foundRadio, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
 import type { Config, FoundRadio, Radios, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
 import { parseFormat, pieceProblem } from "./filenameFormat.ts";
-import { filenameTokens, firstFree } from "./rules.ts";
+import { filenameTokens } from "./rules.ts";
 
 test("normalizeSystem: an older config's system gets its site; a system with sites keeps them", () => {
   const old = normalizeSystem({ shortName: "a", type: "dmr", controlChannelsHz: [452175000], colorCode: 3, modulation: "qpsk", enabled: false, future: 1 } as never);
@@ -273,15 +273,22 @@ test("importing a Trunk Recorder source on rtl_tcp: an RTL-SDR with its server's
   assert.deepEqual([usb.address, usb.serial, usb.biasTee, onNetwork(usb)], [undefined, "00000002", false, false]);
 });
 
-test("an RTL-SDR by its index: Setup's pick writes it, the dongle is found by it, and Trunk Recorder's rtl=N comes over as it", () => {
-  const x = SOURCE_KINDS.rtlsdr.fresh();
-  setDongle(x, "#2");
-  assert.ok(x.type === "rtlsdr" && x.deviceIndex === 2 && x.serial === "" && deviceId(x) === "#2");
-  const devices = [{ index: 0, serial: "", product: "a" }, { index: 2, serial: "", product: "b" }];
-  assert.equal(sourceDongle(devices, x)?.product, "b");
-  setDongle(x, "00000007");
+test("an RTL-SDR by its index: Setup's pick writes it, the dongle it opens is found by it, and Trunk Recorder's rtl=N comes over as it", () => {
+  const c = defaultConfig();
+  const x = c.sources[0];
+  const devices = [{ index: 0, serial: "", product: "a" }, { index: 1, serial: "", product: "b" }];
+  const opens = (c: Config, i: number) => {
+    const own = pickable(c, i, devices, null).own;
+    return own?.kind === "rtlsdr" ? own.device.index : undefined;
+  };
+  nameDongle(x, devices[1], { at: 1 });
+  assert.ok(x.type === "rtlsdr" && x.deviceIndex === 1 && x.serial === "" && deviceId(x) === "#1");
+  assert.equal(opens(c, 0), 1);
+  nameDongle(x, { index: 0, serial: "00000007", product: "c" });
   assert.ok(x.type === "rtlsdr" && !("deviceIndex" in x) && deviceId(x) === "00000007");
-  assert.equal(sourceDongle(devices, x), undefined, "not plugged in");
+  assert.equal(pickable(c, 0, devices, null).own, undefined, "not plugged in");
+  nameDongle(x);
+  assert.equal(opens(c, 0), 0, "First available: the first no other source names");
   const tr = JSON.stringify({ sources: [{ center: 851e6, rate: 2.4e6, device: "rtl=1" }, { center: 853e6, rate: 2.4e6, device: "rtl=00000002" }, { center: 855e6, rate: 2.4e6, device: "rtl=0" }], systems: [] });
   const [one, sn, zero] = importTrunkRecorderConfig(tr, defaultConfig()).config.sources;
   assert.deepEqual([one, sn, zero].map((s) => s.type === "rtlsdr" && [s.serial, s.deviceIndex]), [["", 1], ["00000002", undefined], ["", 0]]);
@@ -303,7 +310,7 @@ test("found radios as a source picks them, every kind alike (Config::radio_picks
   assert.ok(found[1].source.type === "rtlsdr" && found[1].source.deviceIndex === 1 && found[1].source.serial === "");
   assert.deepEqual(p.of("hackrf").map((x) => x.unpickable?.why), ["sameSerial", "sameSerial"], "a hex serial in any case is one serial");
   assert.equal(p.freeSerial, "00000002");
-  // Source 1's picks: Source 2, on First available, takes the first dongle Source 1 doesn't name (Config::first_free).
+  // Source 1's picks: Source 2, on First available, takes the first dongle Source 1 doesn't name (Config::takes).
   assert.deepEqual(pickable(c, 0, devices, radios).of("rtlsdr").map((x) => x.first?.title), [undefined, "Source 2", undefined]);
   assert.deepEqual(pickable(c, 0, [d(0, "")], null).of("rtlsdr"), [{ at: 0, first: { index: 1, title: "Source 2" } }], "a lone dongle with no serial: by its index, as \"\" would be the first found");
 });
@@ -344,9 +351,13 @@ test("a filename format is judged by the recorder's rules, as strict in Setup as
   assert.ok(filenameTokens().includes("talkgroup_alpha_tag") && filenameTokens().includes("voice_mode"));
 });
 
-test("the browser opens a source on First available at the dongle Config::first_free gives it (firstFree), as the desktop app does", () => {
+test("each source opens a dongle of its own (Config::takes): on First available, the first no other source names", () => {
   const c = defaultConfig();
   c.sources = [SOURCE_KINDS.rtlsdr.fresh(), { ...SOURCE_KINDS.rtlsdr.fresh(), serial: "00000001" } as Config["sources"][number], SOURCE_KINDS.rtlsdr.fresh()];
-  const found = [{ kind: "rtlsdr", id: "00000001" }, { kind: "rtlsdr", id: "" }];
-  assert.deepEqual([0, 1, 2].map((i) => firstFree(c, i, found)), [1, undefined, null], "dongle 0 is Source 2's: Source 1 takes 1, none is left for Source 3; Source 2 opens its serial");
+  const devices = [{ index: 0, serial: "00000001", product: "a" }, { index: 1, serial: "", product: "b" }];
+  const opens = (i: number) => {
+    const own = pickable(c, i, devices, null).own;
+    return own?.kind === "rtlsdr" ? own.device.index : undefined;
+  };
+  assert.deepEqual([0, 1, 2].map(opens), [1, 0, undefined], "dongle 0 is Source 2's: Source 1 takes 1, none is left for Source 3");
 });

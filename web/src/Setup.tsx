@@ -59,9 +59,7 @@ import {
   sourceTitle,
   type Advice,
   deviceId,
-  dongleId,
-  donglePick,
-  setDongle,
+  nameDongle,
 } from "./config.ts";
 import {
   can,
@@ -732,32 +730,35 @@ function PickHint(props: { kind: Source["type"]; picks: RadioPick[]; freeSerial?
 
 /**
  * A USB RTL-SDR source's dongle, from those found (`picks`: Config::radio_picks, in their order): each by its index
- * and serial. What the source names stays listed when no found dongle is offered so: one not plugged in, or a serial
- * several share (each of those is offered by its index), so the list never shows another pick than what's saved.
+ * and serial, named as its pick says (nameDongle). What the source names stays listed when no found dongle is offered
+ * so: one not plugged in, or a serial several share (each of those is offered by its index), so the list never shows
+ * another pick than what's saved.
  */
-function DongleSelect(props: { src: Source; devices: Device[]; picks: RadioPick[]; onPick: (id: string) => void }) {
-  const { src, devices } = props;
-  const found = devices.map((d, n) => {
-    const p = donglePick(src, d, props.picks[n]);
-    return { d, p, id: dongleId(d, p) };
-  });
+function DongleSelect(props: { src: Source; devices: Device[]; picks: RadioPick[]; onPick: (d?: Device, pick?: RadioPick) => void }) {
+  const { src, devices, picks } = props;
   const mine = deviceId(src);
+  // The one an option would name it, as the source is saved.
+  const as = devices.findIndex((d, n) => {
+    const x = { ...src };
+    nameDongle(x, d, picks[n]);
+    return deviceId(x) === mine;
+  });
   const sharing = src.type === "rtlsdr" && src.deviceIndex == null && src.serial ? devices.filter((d) => d.serial === src.serial).length : 0;
-  const kept = !!mine && !found.some((f) => f.id === mine);
+  const kept = !!mine && as < 0;
   return (
-    <select value={mine} onChange={(e) => props.onPick(e.target.value)}>
+    <select value={!mine ? "" : kept ? "kept" : String(as)} onChange={(e) => e.target.value !== "kept" && props.onPick(devices[Number(e.target.value)], picks[Number(e.target.value)])}>
       <option value="">First available</option>
       {kept && src.type === "rtlsdr" && (
-        <option value={mine}>
+        <option value="kept">
           {src.deviceIndex != null ? `Index ${src.deviceIndex}` : `SN ${src.serial}`}
           {sharing > 1 ? ` (${sharing} dongles have it)` : " (not connected)"}
         </option>
       )}
-      {found.map(({ d, p, id }) => (
-        <option key={d.index} value={id} disabled={!!p?.unpickable}>
+      {devices.map((d, n) => (
+        <option key={d.index} value={String(n)} disabled={!!picks[n]?.unpickable}>
           Index {d.index} · {d.product}
           {d.serial ? ` · SN ${d.serial}` : ""}
-          {pickNote(p)}
+          {pickNote(picks[n])}
         </option>
       ))}
     </select>
@@ -1230,7 +1231,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
             }
           >
             <div className="row">
-              <DongleSelect src={src} devices={s.devices} picks={picks.of("rtlsdr")} onPick={(id) => edit((x) => setDongle(x, id))} />
+              <DongleSelect src={src} devices={s.devices} picks={picks.of("rtlsdr")} onPick={(d, pick) => edit((x) => nameDongle(x, d, pick))} />
               {web ? (
                 <button className="btn ghost small" onClick={() => void connectDongle()}>
                   Connect…
