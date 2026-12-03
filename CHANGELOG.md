@@ -11,6 +11,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   And a long tone was dropped when one of its 20 ms readings strayed past 0.6 % of its frequency, as a real
   encoder's tone now and then does: the longer the tone, the likelier (a page's 3 s B tone, DC Fire's 1010 Hz
   alerts). A tenth of them may now stray. `toneSteadyDb` is about the level only, and didn't help either.
+- **Node health reports list every radio a site is heard on.** A site's `radios` had only its control channel's
+  radio, so one whose voice channels reach beyond that radio, on a second SDR, left the second out (Broadcastify's
+  Node Health page showed one of two). A site now says the radios its calls' voice has been heard on since
+  recording started (`SiteScope::voice_sources`, SDK 0.21.2, in `status` and `totals`), and its report lists them
+  too. Empty from an older recorder, which reports as before.
 - **SDK 0.21.1** (`trunk-recorder-plugin` on crates.io): `Status::problems` with the SDK's `Problem`, `About` and
   `What`; `Hello::sources` / `Setup::sources` and `Setup::source(id)`; `SourceScope::id` and `title`;
   `VoiceReport::acelp`. Each is new on the wire and read as empty from an older recorder. Rust code that builds these

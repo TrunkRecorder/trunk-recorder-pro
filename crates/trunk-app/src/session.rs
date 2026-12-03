@@ -1677,6 +1677,7 @@ impl Session {
             protocol: y.kind,
             control_channel_hz: y.control_channel_hz,
             source: y.source,
+            voice_sources: y.voice_sources.clone(),
             symbol_rate: y.symbol_rate,
             identity: y.identity.to_site(),
         }

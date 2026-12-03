@@ -430,6 +430,7 @@ And what's wrong now (`problems`), as the recorder judges it.
 | `protocol` | Its system's `kind`: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr` or `tetra` |
 | `control_channel_hz` | The control channel being decoded; `null` while it searches |
 | `source` | The radio it's heard on (`SourceScope::index`) |
+| `voice_sources` | The radios its calls' voice has been heard on since recording started (`SourceScope::index`): a site whose voice channels are beyond its control channel's radio is heard on these too. Left out before its first call |
 | `symbol_rate` | The control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`) |
 | `identity` | What the site's control channel says it is, each field once it has: P25 `nac`, `wacn`, `sysId`, `rfss`, `site`; SmartNet `sysId` and `site` (when OBT sends it); DMR `colorCode`, Tier III also `network` and `site`; NXDN `ran`, Type-C also `sysId` and `site` |
 | `decode_rate` | Control channel messages decoded per second. A healthy P25 control channel gives about 40 |
