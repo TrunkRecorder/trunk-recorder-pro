@@ -1265,8 +1265,8 @@ export interface CallRecord {
   /** Its system's and its site's ids (the same across renames and runs). */
   system_id?: number;
   site_id?: number;
-  /** Every site it was recorded on, `site` first. */
-  sites?: { id: number; name: string }[];
+  /** Every copy of it, the best first: each site that recorded it (a conventional call: its one), how well, and what became of it. */
+  copies?: CallCopy[];
   talkgroup: number;
   /** Conventional P25 / DMR / NXDN: the talkgroup the air named (`talkgroup` is what the call is filed under, which a channel row may set to another number). */
   talkgroup_ota?: number;
@@ -1360,6 +1360,33 @@ export type NotSavedWhy = "silent" | "short" | "encrypted" | "writeFailed" | "no
 /** How a call ended (`end_reason`): the recorder's `CallEnd`. */
 export type CallEndWhy = "terminator" | "squelch" | "nextTransmission" | "timeout" | "tooLong" | "reassigned" | "released" | "stopped";
 
+/** What became of a copy of a call (`copies[].fate`): the recorder's `CopyFate`. The best copy's says why it was the best. */
+export type CopyFateKey = "only" | "preferred" | "mostAudio" | "fewestErrors" | "earliest" | "ownAudio" | "duplicate";
+
+/** One copy of a call (`copies[]`): a site's recording of it, how well it came in, and what became of it (the SDK's `CallCopy`). */
+export interface CallCopy {
+  /** Its site (absent: a conventional channel's). */
+  site_id?: number;
+  site?: string;
+  /** The radio it was recorded on (`status.sources[].index`). */
+  source: number;
+  fate?: CopyFateKey;
+  /** Kept, then not saved (too short, say): its call is told by another copy. */
+  not_saved?: NotSavedWhy;
+  /** Its site is the one preferred for the call. */
+  preferred?: boolean;
+  /** Ms of audio, and of it decoded cleanly (copies are ranked by this). */
+  audio_ms: number;
+  clean_ms: number;
+  /** Voice frames, those too damaged to play, and bit errors corrected (0: analog). */
+  frames: number;
+  bad_frames: number;
+  error_count: number;
+  /** dB while heard (null: not measured). */
+  signal: number | null;
+  snr: number | null;
+}
+
 /**
  * A call lost (`callDropped`, `history.dropped`): recorded and then not kept
  * (`stage` `notSaved`, `why` a {@link NotSavedWhy}), or followed and never
@@ -1401,6 +1428,7 @@ export interface CallFates {
   notRecorded: { key: NotRecordedWhy; label: string }[];
   notSaved: { key: NotSavedWhy; label: string }[];
   callEnd: { key: CallEndWhy; label: string }[];
+  copy: { key: CopyFateKey; label: string }[];
 }
 
 /** A recorded call: `path` (no extension) under the capture folder. */
@@ -2168,6 +2196,11 @@ export interface MonitorEventBody {
   /** Unix seconds. */
   t: number;
   level: "info" | "ok" | "warn" | "bad";
+  /** A trouble's start or end (control lost and regained, a plugin's warning and ok…): its episode's id, when it first started, Unix s, and how many times it started (more than once). A start replaces its episode's events; an end (`ends`), its end. */
+  episode?: number;
+  sinceS?: number;
+  times?: number;
+  ends?: boolean;
   kind:
     | "tgFirstSeen"
     | "unitFirstSeen"

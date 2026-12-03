@@ -45,6 +45,10 @@ const MIN_TONE_BLOCKS: usize = 3;
 /// A tone's blocks within this of their median frequency, and this many dB
 /// apart at most (its first and last left out: the window half on it).
 const STEADY_HZ: f32 = 0.006;
+/// Of a tone's blocks, this share may stray further: a block's frequency
+/// moves ±0.3 % with the noise, and one in 150 past 0.6 % lost a page's 3 s
+/// B tone (so did DC Fire's long 1010 Hz alerts). Under ten blocks, none.
+const STRAY: f32 = 0.1;
 /// The most a tone's level may vary by default, dB (a system may set its own: its
 /// `toneSteadyDb`, 6–20). 12: a patched analog feed's tones fade and dip by more than 6, and so,
 /// on a recorder's saved calls, did DC Fire's alert tone; 12 found those for one short tone in
@@ -174,7 +178,8 @@ impl AudioTones {
                 let f = hz[hz.len() / 2];
                 let inner = if db.len() > 2 { &mut db[1..run.len() - 1] } else { &mut db[..] };
                 let (lo, hi) = inner.iter().fold((f32::MAX, f32::MIN), |(l, h), &d| (l.min(d), h.max(d)));
-                let steady = hz.iter().all(|&x| (x - f).abs() <= STEADY_HZ * f) && hi - lo <= self.steady_db;
+                let strays = hz.iter().filter(|&&x| (x - f).abs() > STEADY_HZ * f).count();
+                let steady = strays <= (STRAY * hz.len() as f32) as usize && hi - lo <= self.steady_db;
                 if steady {
                     out.push(ToneSeg { kind: ToneKind::Single(f), start, len, level: None, origin: Origin::Audio });
                 }
@@ -237,6 +242,7 @@ mod tests {
     use super::*;
 
     const SR: f32 = 8000.0;
+    const WAVER: f32 = 0.009;
 
     fn tone(out: &mut Vec<f32>, hz: &[f32], amp: &[f32], secs: f32) {
         let n0 = out.len();
@@ -277,6 +283,31 @@ mod tests {
         let f = |s: &ToneSeg| if let ToneKind::Single(f) = s.kind { f } else { 0.0 };
         assert!((f(&segs[0]) - 467.2).abs() < 1.0 && (f(&segs[1]) - 1032.3).abs() < 1.0, "{segs:?}");
         assert!((segs[0].len as f32 / SR - 1.0).abs() < 0.06 && (segs[1].len as f32 / SR - 3.0).abs() < 0.06, "{segs:?}");
+    }
+
+    /// A Quick Call II page 140/141 (321.7 Hz 1 s, 339.6 Hz 3 s, 18 Hz apart) as a conventional
+    /// channel heard it: the encoder's tones waver, a block's frequency ±0.3 % and now and then a
+    /// long tone's past 0.6 %. The two tones are a page.
+    #[test]
+    fn a_wavering_page_of_close_tones() {
+        let mut a = Vec::new();
+        quiet(&mut a, 0.3);
+        let (mut seed, mut drift, mut phase) = (1u32, 0.0f32, 0.0f32);
+        for n in 0..(4.0 * SR) as usize {
+            if n % 40 == 0 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                drift = 0.7 * drift + 0.3 * WAVER * ((seed >> 8) as f32 / (1 << 23) as f32 - 1.0);
+            }
+            let f = if n < SR as usize { 321.7 } else { 339.6 };
+            phase += 2.0 * std::f32::consts::PI * f * (1.0 + drift) / SR;
+            a.push(0.5 * phase.sin());
+        }
+        quiet(&mut a, 0.3);
+        let segs = run(&a, 160);
+        assert_eq!(segs.len(), 2, "{segs:?}");
+        let p = super::super::pattern::patterns(&segs);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert_eq!((p[0].kind.name(), p[0].format), ("two_tone", Some("Quick Call II")), "{p:?}");
     }
 
     #[test]

@@ -5,10 +5,53 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- **The Radio system page holds still on a busy system.** **Active calls** scrolls in a box of its own height
-  (drag its corner for a taller one), as **Talkgroups** and **Radios** do, instead of growing and shrinking the page
-  with every call; its empty state sits in the same box. While listening live, the now-playing line stays between
-  calls (`Waiting for a call…`) instead of appearing and disappearing with each.
+- **Listen: signals on calls.** A call that carried one of its system's signals (a page, an alert tone) shows each
+  by name on its row in Listen's calls and on the display. The filter box finds calls by a signal's name or ID, and
+  **Signals only** (there once a system has signals) lists just the calls that carried one (#289).
+- **Listen: find calls by radio.** The filter box over the Listen page's calls finds a call by a radio that talked
+  on it too, by its ID as shown (an MDC1200 radio's in hex) or by its name or talker alias, as well as by talkgroup
+  or what was decoded from it (#180). A radio typed whole (its ID) or by 3 or more letters of its name is looked up
+  in the call store too, as its page on the dashboard asks: its stored calls are listed, and **Load older** goes on
+  through them. A store without the **Radio call history** index says so, and the box finds the listed calls alone.
+- **An Events page.** Every event the recorder keeps, newest first, filtered by Problems, by the page it's
+  about (Radio system, Decode, RF, Plugins, Platform), by system and by words, and saved as CSV. Lately on the
+  Overview opens it, and each Radio system page lists its own system's events. Events are still kept in memory
+  (a restart starts over), but more of them: 1000, and 500 new talkgroups and radios apart, so a new system's
+  thousands of radios can't push out its troubles.
+- **A trouble that comes and goes is one row.** A start and its end (a control channel lost and back, a plugin's
+  warning and ok, a problem and gone…) are one episode on the wire (`episode`, `sinceS`, `ends`, `times`), shown as
+  one row with how long it lasted. One back within 15 minutes the same way goes on, counted: memory pressure or
+  heat at its line all day is one row, ×40, not eighty. An interface keeps one start and one end per episode
+  (docs/api).
+- **Listen live's line stays between calls** (tadscottsmith, #339). On a system's page, the line above Active calls
+  says `▷ Waiting for a call…` between calls instead of disappearing, so the list under it no longer jumps a line
+  with each transmission.
+- **Active calls stay put.** On a busy system the Radio system page's Active calls no longer shove the page around:
+  newest first, each call keeping its place while it's on the air (recording ones are no longer sorted first), in
+  a box that grows but doesn't shrink while shown, and scrolls past its cap. Its title counts them; **Recording
+  only** leaves out those not recorded. Lost calls, Out of band and Encryption heard scroll the same way.
+- **Pages with close tones, and long tones that waver, are found.** A Quick Call II page whose A and B are
+  neighbours (140/141: 321.7 → 339.6 Hz, 18 Hz apart) was never a two-tone page: tones heard in the audio had to be
+  25 Hz apart, a Phase 2 tone frame's step. From the audio they now need 2 % (Quick Call II's closest are 2.7 %).
+  And a long tone was dropped when one of its 20 ms readings strayed past 0.6 % of its frequency, as a real
+  encoder's tone now and then does: the longer the tone, the likelier (a page's 3 s B tone, DC Fire's 1010 Hz
+  alerts). A tenth of them may now stray. `toneSteadyDb` is about the level only, and didn't help either.
+- **Why a call's copy was kept, on the dashboard and in the call JSON.** Each call in the Listen list and on a
+  talkgroup's page folds out its reception: % clean, signal, SNR, how it ended, the radio it came in on, and, for a
+  call heard on several sites, a row per site's copy with its clean audio (what copies are ranked by), errors,
+  levels, whether its site is preferred, and what became of it: kept because of **Most clean audio**, **Preferred
+  site**, **Fewest errors** or **Heard first**, kept too for **Audio of its own**, or **Duplicate**. The call JSON's
+  `sites` (ids and names) is replaced by `copies` with the same, per copy (SDK `CallCopy`, `CopyFate` among the
+  fates). The engine judges every copy before any is told, so each saved copy lists them all.
+- **Node health reports list every radio a site is heard on** (blantonl, #335). A site's `radios` had only its
+  control channel's radio, so one whose voice channels reach beyond that radio, on a second SDR, left the second out
+  (Broadcastify's Node Health page showed one of two). A site now says the radios its calls' copies were recorded
+  on since recording started (`SiteScope::voice_sources`, in `status` and `totals`; counted with its other copy
+  figures, the same radio each call's `copies[].source` names), and its report lists them too.
+- **SDK 0.22.0** (`trunk-recorder-plugin`): `CallRecord::copies` (`CallCopy`) replaces `sites` (`SiteRef` is gone):
+  a plugin that read `sites` reads each copy's `site_id` and `site`. `System::targets` already does, so uploaders
+  sending a site's calls to an account of its own need only the bump. `CopyFate` and `Fates::copy`;
+  `SiteScope::voice_sources`. A call from an older recorder reads with no copies.
 - **SDK 0.21.1** (`trunk-recorder-plugin` on crates.io): `Status::problems` with the SDK's `Problem`, `About` and
   `What`; `Hello::sources` / `Setup::sources` and `Setup::source(id)`; `SourceScope::id` and `title`;
   `VoiceReport::acelp`. Each is new on the wire and read as empty from an older recorder. Rust code that builds these

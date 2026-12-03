@@ -2,7 +2,7 @@
 //! create_call_json) so existing tooling reads it, and TR's file base name.
 
 
-pub use trunk_recorder_plugin::{CallRecord, ErrorInterval, FreqEntry, SiteRef, SrcEntry, SystemKind, ToneEntry, TonePattern};
+pub use trunk_recorder_plugin::{CallCopy, CallRecord, ErrorInterval, FreqEntry, SrcEntry, SystemKind, ToneEntry, TonePattern};
 
 use super::calls::{Call, NotSaved};
 use crate::dsp::inband::signal::{matching, Signal};
@@ -23,8 +23,6 @@ pub struct ConcludeInfo<'a> {
     /// Its site's name and id (empty, 0: a conventional system's call, which has none).
     pub site: &'a str,
     pub site_id: super::SiteId,
-    /// Every site it was recorded on, `site` first ([`CallRecord::sites`]).
-    pub sites: &'a [(super::SiteId, String)],
     /// Wall-clock epoch ms at sample-clock time 0.
     pub epoch_ms_at_zero: f64,
     pub audio_seconds: f64,
@@ -284,7 +282,8 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
         system_id: info.system_id.0,
         site: info.site.to_string(),
         site_id: info.site_id.0,
-        sites: info.sites.iter().map(|(id, name)| SiteRef { id: id.0, name: name.clone() }).collect(),
+        // (Told once each copy is judged: the engine's save_copies.)
+        copies: Vec::new(),
         // Only when patched with another, as Trunk Recorder writes it.
         patched_talkgroups: if super::patches::patched(call.patched_talkgroups.len()) { call.patched_talkgroups.clone() } else { Vec::new() },
         freq_list: vec![FreqEntry {
@@ -471,7 +470,6 @@ mod tests {
             system_id: Default::default(),
             site: "",
             site_id: Default::default(),
-            sites: &[],
             epoch_ms_at_zero: 0.0,
             audio_seconds: 1.0,
             errors: &errors,
@@ -578,8 +576,6 @@ pub struct SaveContext<'a> {
     /// The site's name and id (empty, 0: conventional).
     pub site: &'a str,
     pub site_id: super::SiteId,
-    /// Every site it was recorded on, `site` first ([`ConcludeInfo::sites`]).
-    pub sites: &'a [(super::SiteId, String)],
     /// Wall clock (Unix ms) at the engine's time 0.
     pub epoch_ms_at_zero: f64,
     /// Its radios' talker aliases, and its unit names file.
@@ -637,7 +633,6 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
                 system_id: cx.system_id,
                 site: cx.site,
                 site_id: cx.site_id,
-                sites: cx.sites,
                 epoch_ms_at_zero: cx.epoch_ms_at_zero,
                 audio_seconds,
                 errors: &frames.errors,

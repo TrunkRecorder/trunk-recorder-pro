@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use trunk_recorder_plugin::{CallRecord, ErrorInterval, FreqEntry, SiteRef, SrcEntry, StoredCall, ToneEntry, TonePattern};
+use trunk_recorder_plugin::{CallCopy, CallRecord, ErrorInterval, FreqEntry, SrcEntry, StoredCall, ToneEntry, TonePattern};
 
 use super::sql::{Row, V};
 
@@ -67,7 +67,7 @@ struct Detail {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     patched_talkgroups: Vec<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    sites: Vec<SiteRef>,
+    copies: Vec<CallCopy>,
     #[serde(skip_serializing_if = "is_zero")]
     site_id: u32,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "trunk_recorder_plugin::known")]
@@ -95,7 +95,7 @@ pub fn call_values(row: &CallRow) -> Vec<V> {
         tone_patterns: r.tone_patterns.clone(),
         signals: r.signals.clone(),
         patched_talkgroups: r.patched_talkgroups.clone(),
-        sites: r.sites.clone(),
+        copies: r.copies.clone(),
         site_id: r.site_id,
         end_reason: r.end_reason,
         extra: r.extra.clone(),
@@ -259,7 +259,7 @@ pub fn stored_call(r: &Row, at: usize, short_name: String, src_list: Vec<SrcEntr
         system_id: r.int(i(1)) as u32,
         site: r.text(i(2)),
         site_id: detail.site_id,
-        sites: detail.sites,
+        copies: detail.copies,
         patched_talkgroups: detail.patched_talkgroups,
         freq_list: detail.freq_list,
         error_list: detail.error_list,

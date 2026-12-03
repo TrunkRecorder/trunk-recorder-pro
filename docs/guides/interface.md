@@ -135,7 +135,23 @@ The calls recorded, newest first: the 300 newest in the call store when the app 
 each new one. Click a call to play it now; the feed goes on after it. **Selected talkgroups only**
 hides the calls you wouldn't hear. **Load older** reads further back, 200 calls at a time, as far
 as the store keeps calls (`storage.retentionDays`, 120 days by default). In **Low-write** mode, or
-with the store off, only the recent calls are listed.
+with the store off, only the recent calls are listed. The filter box finds the listed calls by
+talkgroup (number or name), by a radio that talked on them (its ID, as shown, or its name or
+talker alias) or by what was decoded from them; **Load older** to look further back.
+
+A radio is looked up in the call store too, not only among the calls listed: type its ID whole
+(an MDC1200 radio's hex, with or without `0x`), or three or more letters of its name or talker
+alias, and its stored calls are listed, newest first, with **Load older** going further back
+through that radio's calls. A name that fits more than 8 radios looks nothing up until you type
+more; names given by a pattern in the unit names file aren't looked up (type the ID). This needs
+the store's **Radio call history** index (Setup → Data); without it the line under the filter
+box says so, and the box finds the listed calls alone. A radio's own page on the dashboard (click
+it in a system's **Radios** table) lists its calls the same way.
+
+A call that carried one of its system's [signals](signals.md) (a page, an alert tone) shows each by
+name, on its row and on the display (hover one for its ID). The filter box also finds a call by a
+signal's name or ID, and **Signals only**, there once a system has signals, lists only the calls
+that carried one.
 
 ### Talkgroups
 
@@ -151,7 +167,17 @@ computer) has its own.
 ## Events
 
 The **Lately** card on the Overview lists notable things as they happen, newest first, with a
-coloured light. Click one to go to the page about it. These are the events you can see:
+coloured light. Click one to go to the page about it; click the card's title for the **Events**
+page, which lists every event kept. There, **Problems** shows only the amber and red ones, the
+page buttons (**Radio system**, **Decode**, **RF**, **Plugins**, **Platform**) narrow them to what
+each page is about, the system list to one system, and **Find…** to words in them; **Download CSV**
+saves what's shown (start, end, level, page, system, the event, seconds it lasted, times it came).
+Each Radio system page lists its own system's latest events too.
+
+A trouble and its end (a control channel lost and back, a plugin's warning and its ok, `Running
+hot` and `Cleared`) are one row, with how long it lasted. One that comes back within 15 minutes the
+same way is the same trouble going on: the row counts it (`×12 over 4 h`) instead of adding two
+rows each time. `going on` means it hasn't ended. These are the events you can see:
 
 | Event | Colour | What it means, and what to do |
 |---|---|---|
@@ -182,8 +208,9 @@ coloured light. Click one to go to the page about it. These are the events you c
 
 On a system with more than one site, the control channel events say which: `<system> site <n>: …`.
 
-The app keeps the last 200 events in memory, so a browser that opens later still sees them; they
-are not kept when the app quits. There are no alerts (email, push) yet: events only show in the
+The app keeps the last 1000 events in memory (and 500 new talkgroups, radios and signals apart, so a
+new system's thousands of radios don't push the rest out), so a browser that opens later still sees
+them; they are not kept when the app quits. There are no alerts (email, push) yet: events only show in the
 interface.
 
 ## Quitting

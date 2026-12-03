@@ -204,7 +204,7 @@ export interface AppState {
   host: { t: number; values: Record<string, number>; platform: PlatformInfo; problems: Problem[] } | null;
   /** Where the built-in interface can be reached (desktop app; control access only, every 2 s). */
   reach: Reach | null;
-  /** Notable events, oldest first (the last 200). */
+  /** Notable events, oldest first (as many as the recorder keeps: withEvent). */
   events: MonitorEvent[];
   /** The latest `rfDetail` per source and `decodeDetail` per system (only while watched). */
   rfDetail: Record<number, Extract<FromRecorder, { type: "rfDetail" }>>;
@@ -231,8 +231,23 @@ export interface CountsReset {
 
 export type SetupTab = "systems" | "conventional" | "radios" | "recording" | "access" | "data" | "plugins";
 
-export type View = "overview" | "listen" | "rf" | "decode" | "radio" | "plugin" | "plugins" | "interfaces" | "platform" | "setup";
-const VIEWS: View[] = ["overview", "listen", "rf", "decode", "radio", "plugin", "plugins", "interfaces", "platform", "setup"];
+export type View = "overview" | "listen" | "rf" | "decode" | "radio" | "events" | "plugin" | "plugins" | "interfaces" | "platform" | "setup";
+const VIEWS: View[] = ["overview", "listen", "rf", "decode", "radio", "events", "plugin", "plugins", "interfaces", "platform", "setup"];
+
+/** Each page's name, as the navigation has it. */
+export const VIEW_LABEL: Record<View, string> = {
+  overview: "Overview",
+  rf: "RF",
+  decode: "Decode",
+  radio: "Radio system",
+  events: "Events",
+  listen: "Listen",
+  plugin: "Plugin",
+  plugins: "Plugins",
+  interfaces: "Interfaces",
+  platform: "Platform",
+  setup: "Setup",
+};
 
 /** `#/radio/dcfd/tg/101` → ["radio", ["dcfd", "tg", "101"]]; the old `#plugins` too. */
 function routeFromHash(): { view: View; path: string[] } {
@@ -439,6 +454,16 @@ transport.onMessage = (m: FromRecorder) => {
 /** Lines kept of each system's control channel log. */
 export const LOG_KEPT = 2000;
 
+/** Events kept: as many as the recorder keeps (stats/events.rs RECENT + RECENT_AIR). */
+export const EVENTS_KEPT = 1500;
+
+/** `events` with `e` added: a start of an episode replaces its events, an end its end (stats/events.rs Monitor::emit). */
+export function withEvent(events: MonitorEvent[], e: MonitorEvent, kept = EVENTS_KEPT): MonitorEvent[] {
+  const ep = e.episode;
+  const rest = ep === undefined ? events : events.filter((x) => x.episode !== ep || (e.ends ? !x.ends : false));
+  return [...rest, e].slice(-kept);
+}
+
 /** `log` with `lines` added: each system's own, the newest LOG_KEPT, so one system's never push out another's.
  *  (The recorder's own lines, no system's, aren't shown on any page.) */
 export function withLog(log: Record<string, LogLine[]>, lines: LogLine[], kept = LOG_KEPT): Record<string, LogLine[]> {
@@ -599,7 +624,7 @@ function take(m: FromRecorder): void {
       set({ decodeDetail: { ...state.decodeDetail, [m.system]: m } });
       break;
     case "monitorEvent":
-      set({ events: [...state.events, m].slice(-200) });
+      set({ events: withEvent(state.events, m) });
       break;
     case "tune": {
       const { type: _, ...tune } = m;
@@ -1338,6 +1363,15 @@ export type SystemRef = number | { conv: number };
 /** The system a ref names. */
 export function systemAt(c: Config, at: SystemRef): System | Conventional | undefined {
   return typeof at === "number" ? c.systems[at] : c.conventional[at.conv];
+}
+
+/** The configured system with short name `name` (trunked or conventional), and where it is: the one lookup by name. */
+export function systemNamed(c: Config | null | undefined, name: string): { sys: System | Conventional; at: SystemRef } | null {
+  if (!c) return null;
+  const t = c.systems.findIndex((x) => x.shortName === name);
+  if (t >= 0) return { sys: c.systems[t], at: t };
+  const v = c.conventional.findIndex((x) => x.shortName === name);
+  return v >= 0 ? { sys: c.conventional[v], at: { conv: v } } : null;
 }
 
 /** The lists a system keeps in the config, each edited as a whole (editList). */
