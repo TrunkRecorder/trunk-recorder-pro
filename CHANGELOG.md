@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Short tones from the audio: low ones kept, speech left out; tones under 2 % apart are one.** A tone's first and
+  last 20 ms readings, their window half on it, are left out of its frequency's steadiness as they were of its
+  level's: on a tone near 340 Hz they are off by up to 1 %, and a 643 Hz page's A tone, steady to 0.1 %, was lost
+  to its first. A tone under 0.3 s with a voice's pitch at ½, ⅓ or ¼ its frequency (within 30 dB of it, and a
+  peak over the hiss) is a held harmonic of speech, not a tone: on saved P25 and DMR calls, nearly all of the short
+  tones heard in the audio were. And tones from the audio less than 2 % apart are now one tone (an alert whose
+  reading moved 1.8 % at 1 kHz was two); from tone frames, their 31.25 Hz step still decides.
 - **Listen: signals on calls.** A call that carried one of its system's signals (a page, an alert tone) shows each
   by name on its row in Listen's calls and on the display. The filter box finds calls by a signal's name or ID, and
   **Signals only** (there once a system has signals) lists just the calls that carried one (#289).

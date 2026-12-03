@@ -43,7 +43,8 @@ const MAX_TWIST_DB: f32 = 6.0;
 const MIN_KEY_BLOCKS: usize = 2;
 const MIN_TONE_BLOCKS: usize = 3;
 /// A tone's blocks within this of their median frequency, and this many dB
-/// apart at most (its first and last left out: the window half on it).
+/// apart at most (its first and last left out: the window half on it, a
+/// frequency off by up to 1 % on a tone near 340 Hz, under 7 cycles of it).
 const STEADY_HZ: f32 = 0.006;
 /// Of a tone's blocks, this share may stray further: a block's frequency
 /// moves ±0.3 % with the noise, and one in 150 past 0.6 % lost a page's 3 s
@@ -54,12 +55,24 @@ const STRAY: f32 = 0.1;
 /// on a recorder's saved calls, did DC Fire's alert tone; 12 found those for one short tone in
 /// 3,000 calls' speech, and 20 found nothing more.
 pub const TONE_STEADY_DB: f32 = 12.0;
+/// A short tone (under [`SHORT_BLOCKS`]) with this much or more at ½, ⅓ or ¼ its frequency
+/// (its blocks' median), dB from it, is a voice's harmonic, its pitch below it: on saved P25
+/// and DMR calls speech's held harmonics had −7 to −27 dB there, and real tones (pages, a hi-low's
+/// 0.1 s steps) −44 to −60.
+const SPEECH_UNDER_DB: f32 = -30.0;
+/// A voice's pitch stands this far over the window's median bin at least, dB: in hiss alone, the
+/// strongest of a few bins rarely reaches 8 over it (a tone in hiss 13 dB down had its ½–¼ within
+/// 30 dB of it).
+const PITCH_OVER_FLOOR_DB: f32 = 10.0;
+/// Under this many blocks (0.3 s), a tone may be speech ([`SPEECH_UNDER_DB`]).
+const SHORT_BLOCKS: usize = 15;
 
 
 /// What one block heard.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Heard {
-    Tone { hz: f32, db: f32 },
+    /// `under`: the strongest of ½, ⅓ and ¼ its frequency, dB from it ([`SPEECH_UNDER_DB`]).
+    Tone { hz: f32, db: f32, under: f32 },
     Key(ToneKind),
 }
 
@@ -173,13 +186,24 @@ impl AudioTones {
         match first {
             Heard::Key(kind) if run.len() >= MIN_KEY_BLOCKS => out.push(ToneSeg { kind, start, len, level: None, origin: Origin::Audio }),
             Heard::Tone { .. } if run.len() >= MIN_TONE_BLOCKS => {
-                let (mut hz, mut db): (Vec<f32>, Vec<f32>) = run.iter().filter_map(|r| if let Heard::Tone { hz, db } = r.1 { Some((hz, db)) } else { None }).unzip();
+                let (mut hz, mut db, mut under) = (Vec::new(), Vec::new(), Vec::new());
+                for r in &run {
+                    if let Heard::Tone { hz: h, db: d, under: u } = r.1 {
+                        hz.push(h);
+                        db.push(d);
+                        under.push(u);
+                    }
+                }
+                let inner = |v: &[f32]| if v.len() > 2 { v[1..v.len() - 1].to_vec() } else { v.to_vec() };
+                let (mut hz, db, mut under) = (inner(&hz), inner(&db), inner(&under));
+                under.sort_by(f32::total_cmp);
+                let speech = run.len() < SHORT_BLOCKS && under[under.len() / 2] > SPEECH_UNDER_DB;
                 hz.sort_by(f32::total_cmp);
                 let f = hz[hz.len() / 2];
-                let inner = if db.len() > 2 { &mut db[1..run.len() - 1] } else { &mut db[..] };
-                let (lo, hi) = inner.iter().fold((f32::MAX, f32::MIN), |(l, h), &d| (l.min(d), h.max(d)));
+                let (lo, hi) = db.iter().fold((f32::MAX, f32::MIN), |(l, h), &d| (l.min(d), h.max(d)));
                 let strays = hz.iter().filter(|&&x| (x - f).abs() > STEADY_HZ * f).count();
-                let steady = strays <= (STRAY * hz.len() as f32) as usize && hi - lo <= self.steady_db;
+                // (The allowance from the whole run: leaving the edges out takes none of it.)
+                let steady = strays <= (STRAY * run.len() as f32) as usize && hi - lo <= self.steady_db && !speech;
                 if steady {
                     out.push(ToneSeg { kind: ToneKind::Single(f), start, len, level: None, origin: Origin::Audio });
                 }
@@ -233,7 +257,22 @@ impl AudioTones {
                 }
             }
         }
-        (s1 >= PURE).then(|| Heard::Tone { hz: hz(k), db })
+        (s1 >= PURE).then(|| {
+            let f = hz(k);
+            // The voice's pitch, if it is a harmonic: ½, ⅓ or ¼ its frequency (±4 %, a bin at
+            // least), a peak over the hiss ([`PITCH_OVER_FLOOR_DB`]), else none.
+            let under = [2.0, 3.0, 4.0]
+                .iter()
+                .map(|m| f / m)
+                .filter(|&g| g >= 70.0)
+                .flat_map(|g| ((g * 0.96 / HZ_PER_BIN) as usize..=((g * 1.04 / HZ_PER_BIN).ceil() as usize)).map(|b| p[b]))
+                .fold(0.0f32, f32::max);
+            let mut rest: Vec<f32> = (k0..=k1).filter(|&b| b.abs_diff(k) > 6).map(|b| p[b]).collect();
+            rest.sort_by(f32::total_cmp);
+            let floor = rest.get(rest.len() / 2).copied().unwrap_or(0.0);
+            let under = if under > floor * 10f32.powf(PITCH_OVER_FLOOR_DB / 10.0) { 10.0 * (under / p[k].max(1e-30)).log10() } else { f32::NEG_INFINITY };
+            Heard::Tone { hz: f, db, under }
+        })
     }
 }
 
@@ -308,6 +347,73 @@ mod tests {
         let p = super::super::pattern::patterns(&segs);
         assert_eq!(p.len(), 1, "{p:?}");
         assert_eq!((p[0].kind.name(), p[0].format), ("two_tone", Some("Quick Call II")), "{p:?}");
+    }
+
+    /// A tone's first and last readings, their window half on it, are off by more than a steady
+    /// tone's may be (up to 1 % on a 340 Hz tone in hiss): a short tone, where no reading may
+    /// stray, is still a tone.
+    #[test]
+    fn a_short_tone_whose_edges_are_off() {
+        let mut seed = 7u32;
+        let (mut lost, mut n) = (Vec::new(), 0);
+        for f in [321.7f32, 339.6, 368.5, 643.0, 900.0] {
+            for lead in (0..160).step_by(10) {
+                for ph in [0.0f32, 1.0, 2.0] {
+                    // 0.18 s of the tone over hiss (about 14 dB down), which is on it too.
+                    let on = 2400 + lead..2400 + lead + (0.18 * SR) as usize;
+                    let mut a = Vec::new();
+                    for k in 0..on.end + 2400 {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let hiss = 0.1 * ((seed >> 8) as f32 / (1 << 23) as f32 - 1.0);
+                        a.push(hiss + if on.contains(&k) { 0.5 * (2.0 * std::f32::consts::PI * f * k as f32 / SR + ph).sin() } else { 0.0 });
+                    }
+                    n += 1;
+                    if run(&a, 160).len() != 1 {
+                        lost.push((f, lead, ph));
+                    }
+                }
+            }
+        }
+        assert!(lost.is_empty(), "lost {} of {n}: {lost:?}", lost.len());
+    }
+
+    /// A voice holding a note for 0.18 s, its second or third harmonic standing alone in the band
+    /// (as on saved calls: 186 Hz → 372, 114 → 346): the pitch below it marks it as speech. The
+    /// same harmonic alone is a tone.
+    #[test]
+    fn a_held_harmonic_of_speech_is_no_tone() {
+        for (f0, k) in [(186.0f32, 2.0f32), (250.0, 2.0), (115.0, 3.0), (190.0, 4.0)] {
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            quiet(&mut a, 0.3);
+            tone(&mut a, &[f0, k * f0, (k + 1.0) * f0], &[0.12, 0.5, 0.08], 0.18);
+            quiet(&mut a, 0.3);
+            assert!(run(&a, 160).is_empty(), "{f0} Hz × {k}");
+            quiet(&mut b, 0.3);
+            tone(&mut b, &[k * f0], &[0.5], 0.18);
+            quiet(&mut b, 0.3);
+            assert_eq!(run(&b, 160).len(), 1, "{} Hz alone", k * f0);
+        }
+    }
+
+    /// Short tones in hiss about 9 dB down: what of the hiss lies at ½–¼ a tone's frequency is
+    /// within 30 dB of it, but no pitch stands over the rest, so they are tones, not speech.
+    #[test]
+    fn short_tones_in_heavy_hiss() {
+        let mut seed = 11u32;
+        let mut lost = Vec::new();
+        for f in [321.7f32, 349.0, 488.0, 643.0, 900.0, 1500.0, 2400.0] {
+            let on = 2400..2400 + (0.18 * SR) as usize;
+            let mut a = Vec::new();
+            for k in 0..on.end + 2400 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let hiss = 0.22 * ((seed >> 8) as f32 / (1 << 23) as f32 - 1.0);
+                a.push(hiss + if on.contains(&k) { 0.5 * (2.0 * std::f32::consts::PI * f * k as f32 / SR).sin() } else { 0.0 });
+            }
+            if run(&a, 160).len() != 1 {
+                lost.push(f);
+            }
+        }
+        assert!(lost.is_empty(), "lost: {lost:?}");
     }
 
     #[test]
