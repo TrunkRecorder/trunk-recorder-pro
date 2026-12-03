@@ -182,7 +182,7 @@ pub struct SlotDecoder {
     data_acc: Option<(u8, Vec<f32>, u32)>,
     /// Colour code of the last good slot type / EMB.
     pub color_code: Option<u8>,
-    /// Voice codewords / BPTC blocks decoded / with a bad CRC, over the slot's life.
+    /// Voice codewords, and blocks (BPTC and embedded link control) decoded / failing their check, over the slot's life.
     pub voice_frames: u64,
     pub good_blocks: u64,
     pub bad_blocks: u64,
@@ -291,9 +291,11 @@ impl SlotDecoder {
                     self.emb_acc = Some((acc, n));
                     lc
                 });
+                // A block either way, as a BPTC block is: good when its checksum passes.
                 match lc {
                     Some(lc) => {
                         self.emb_acc = None;
+                        self.good_blocks += 1;
                         out.push(SlotEvent::Lc { lc, from: LcFrom::Embedded });
                     }
                     None => self.bad_blocks += 1,

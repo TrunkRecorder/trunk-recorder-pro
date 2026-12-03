@@ -2133,7 +2133,7 @@ export type ProblemWhat =
   | { kind: "controlLost" }
   /** Control messages lost, %. */
   | { kind: "controlPoor"; lostPct: number }
-  /** Messages a second decoded, against its usual (this run's last day). */
+  /** Messages a second decoded, against its usual (the same quarter hour on earlier days, from the dashboard's history). */
   | { kind: "underUsual"; rate: number; usual: number }
   /** A system that lost calls in the last 5 minutes for want of a free recorder. */
   | { kind: "noRecorder" }
