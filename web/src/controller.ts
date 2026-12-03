@@ -1365,6 +1365,15 @@ export function systemAt(c: Config, at: SystemRef): System | Conventional | unde
   return typeof at === "number" ? c.systems[at] : c.conventional[at.conv];
 }
 
+/** The configured system with short name `name` (trunked or conventional), and where it is: the one lookup by name. */
+export function systemNamed(c: Config | null | undefined, name: string): { sys: System | Conventional; at: SystemRef } | null {
+  if (!c) return null;
+  const t = c.systems.findIndex((x) => x.shortName === name);
+  if (t >= 0) return { sys: c.systems[t], at: t };
+  const v = c.conventional.findIndex((x) => x.shortName === name);
+  return v >= 0 ? { sys: c.conventional[v], at: { conv: v } } : null;
+}
+
 /** The lists a system keeps in the config, each edited as a whole (editList). */
 type SystemList = "pluginDelays" | "signals";
 type ListOf<K extends SystemList> = NonNullable<System[K]>;

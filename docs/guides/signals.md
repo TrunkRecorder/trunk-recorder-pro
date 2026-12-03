@@ -49,8 +49,8 @@ the browser. The columns are **Talkgroup**, **Heard**, **Likely**, **Times**, **
 by**. **Add** (for people who may edit) makes the pattern a signal of this system straight away: its
 id comes from the talkgroup's alpha tag (or the pattern's name), with `_2`, `_3` added if that id
 is taken, and it counts only on that talkgroup. There is no prompt; to change the id, name or
-anything else, use **Signals in Setup** on the card. Once a pattern is a signal, its id shows as a
-chip in place of **Add**.
+anything else, use **Signals in Setup** on the card. Once a pattern is a signal, its name (or its id,
+when it has none) shows as a chip in place of **Add**, as on the Listen page; hover it for the id.
 
 Above the table, the system's signals are listed as chips (or "No signals yet"). **Show** chooses
 what is listed: **Heard** (without beeps), **With beeps**, or only **Signals of <system>**, each
@@ -83,6 +83,8 @@ Digits and Morse text match exactly.
   lists the call's signals. See [Recordings](recordings.md#the-call-json).
 - **The log**: each pattern heard, and the signals it is, as an info line.
 - **The event feed** on the dashboard: each signal heard.
+- **Listen**: each call's signals by name, on its row and on the display; the calls' filter box
+  finds them, and **Signals only** lists just those calls. See [Listen](interface.md#calls).
 - **Plugins** subscribed to `tone_pattern` hear every pattern as soon as it's over, with the
   signals it is (if any). A plugin's [delays](../configuration/plugins.md#delays) hold it, as they
   do its calls; one heard in voice decrypted with your keys goes only to plugins allowed decrypted

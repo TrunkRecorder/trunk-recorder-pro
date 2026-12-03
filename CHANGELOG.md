@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Listen: signals on calls.** A call that carried one of its system's signals (a page, an alert tone) shows each
+  by name on its row in Listen's calls and on the display. The filter box finds calls by a signal's name or ID, and
+  **Signals only** (there once a system has signals) lists just the calls that carried one (#289).
+- **Listen: find calls by radio.** The filter box over the Listen page's calls finds a call by a radio that talked
+  on it too, by its ID as shown (an MDC1200 radio's in hex) or by its name or talker alias, as well as by talkgroup
+  or what was decoded from it (#180). A radio typed whole (its ID) or by 3 or more letters of its name is looked up
+  in the call store too, as its page on the dashboard asks: its stored calls are listed, and **Load older** goes on
+  through them. A store without the **Radio call history** index says so, and the box finds the listed calls alone.
 - **An Events page.** Every event the recorder keeps, newest first, filtered by Problems, by the page it's
   about (Radio system, Decode, RF, Plugins, Platform), by system and by words, and saved as CSV. Lately on the
   Overview opens it, and each Radio system page lists its own system's events. Events are still kept in memory

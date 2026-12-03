@@ -38,6 +38,35 @@ export function unitIdMatches(mdc: Record<number, true> | undefined, id: number,
   return String(id).includes(filter) || (!!mdc?.[id] && unitIdText(mdc, id).toLowerCase().includes(filter.replace(/^0x/, "")));
 }
 
+/** A radio: its ID on system `system` (none: on any system). */
+export interface RadioRef {
+  system?: string;
+  unit: number;
+}
+
+/** Radios a name may stand for that are looked up at once at most (more: type more of it). */
+export const RADIOS_NAMED_MAX = 8;
+
+/**
+ * The radios text `f` (trimmed, lower case) names, to look their calls up in the call store: an ID typed whole (its
+ * decimal on any system, or the hex an MDC1200 radio is shown in, with or without 0x), or, from 3 letters, each radio
+ * whose own name (`names`, not a pattern's: those name too many to list) or talker alias heard (`aliases`) holds it.
+ * More than `max`: none, and how many (`over`).
+ */
+export function radiosNamed(f: string, names: Record<string, UnitName[]>, aliases: Record<string, UnitAliases>, mdc: MdcUnits, max = RADIOS_NAMED_MAX): { radios: RadioRef[]; over: number } {
+  const out = new Map<string, RadioRef>();
+  const add = (r: RadioRef) => out.set(`${r.system ?? ""}:${r.unit}`, r);
+  if (/^\d+$/.test(f)) add({ unit: Number(f) });
+  const hex = /^(0x)?([0-9a-f]+)$/.exec(f);
+  if (hex) for (const [system, heard] of Object.entries(mdc)) if (heard[parseInt(hex[2], 16)]) add({ system, unit: parseInt(hex[2], 16) });
+  if (f.length >= 3) {
+    for (const [system, rows] of Object.entries(names)) for (const r of rows) if (!isPattern(r) && r.name.toLowerCase().includes(f)) add({ system, unit: Number(r.unit) });
+    for (const [system, heard] of Object.entries(aliases)) for (const [unit, alias] of Object.entries(heard)) if (alias.toLowerCase().includes(f)) add({ system, unit: Number(unit) });
+  }
+  const radios = [...out.values()].filter((r) => Number.isSafeInteger(r.unit) && r.unit > 0);
+  return radios.length > max ? { radios: [], over: radios.length } : { radios, over: 0 };
+}
+
 /** A unit names file (Trunk Recorder's unitTagsFile) read as the recorder reads one. */
 export function readUnitNamesFile(text: string): UnitNamesFileReport {
   return unitNamesFromCsv(text);
