@@ -1,4 +1,4 @@
-{"capture":"s-4aa34b203c13d715","commit":"80a7589","date":"2026-11-24","trp":"next"}
+{"capture":"s-4aa34b203c13d715","commit":"67ba2dd6","date":"2026-12-03","trp":"next"}
 {"k":"City","m":"00217769","n":2}
 {"k":"unknown","m":"010e399c","n":1}
 {"k":"unknown","m":"01167d60","n":1}
@@ -21,7 +21,7 @@
 {"k":"County","m":"04a99684","n":2}
 {"k":"unknown","m":"04c66efc","n":1}
 {"k":"unknown","m":"0530e2fb","n":1}
-{"k":"City","m":"054cead9","n":74}
+{"k":"City","m":"054cead9","n":75}
 {"k":"City","m":"05cf2b3b","n":1}
 {"k":"unknown","m":"05e11c46","n":1}
 {"k":"Franklin","m":"0603e9db","n":1}
@@ -357,7 +357,7 @@
 {"k":"City","m":"4ee22b34","n":2}
 {"k":"unknown","m":"4f551892","n":1}
 {"k":"unknown","m":"4f6ea56b","n":50}
-{"k":"City","m":"4fa70f69","n":1}
+{"k":"City","m":"4fa70f69","n":2}
 {"k":"unknown","m":"4febefb5","n":1}
 {"k":"Co","m":"4feffe09","n":112}
 {"k":"unknown","m":"50854019","n":1}
@@ -522,7 +522,7 @@
 {"k":"MARCS","m":"72e770d5","n":32}
 {"k":"unknown","m":"72ead5f2","n":1}
 {"k":"grant","m":"730b72a4","n":3}
-{"k":"City","m":"732a40fb","n":73}
+{"k":"City","m":"732a40fb","n":74}
 {"k":"unknown","m":"741cc4e5","n":1}
 {"k":"Franklin","m":"747fecef","n":111}
 {"k":"Franklin","m":"74a3a9cb","n":1}
@@ -1246,5 +1246,4 @@
 {"c":"6b527985","f":772606250,"t":24423,"l":5040,"frames":252,"bad":0,"errs":0,"h":"260eca10e3d7b3af3b9c156d6782bc8079f2ef46194d22adb489"}
 {"c":"7bb314a3","f":853112500,"t":26373,"l":3060,"frames":153,"bad":0,"errs":0,"h":"3fa53fa53fa53fa53fa53fa53fa5d8e6"}
 {"c":"f7357b5a","f":856737500,"t":26783,"l":2160,"frames":108,"bad":0,"errs":0,"h":"f1c269ef01273f95cabac8b9"}
-{"c":"a2772d11","f":856262500,"t":27458,"l":900,"frames":45,"bad":0,"errs":3,"h":"8efc65c81e8b"}
 {"c":"02095866","f":857937500,"t":28973,"l":540,"frames":27,"bad":0,"errs":0,"h":"73412691"}
