@@ -110,6 +110,11 @@ const SAME_HZ: f32 = 16.0;
 /// asks 40 Hz, but Quick Call II's low tones are 20–35 Hz apart, a step
 /// of a Phase 2 tone frame's grid (593.75 → 562.5 Hz is a page on the air).
 const MIN_SEP_HZ: f32 = 25.0;
+/// Both from the audio, measured to a few tenths of a percent (a short
+/// tone's less closely): two at least 2 % apart, one tone if nearer. Quick
+/// Call II's neighbours are 2.7 % apart, 321.7 → 339.6 Hz only 18 Hz
+/// (140/141, a page on the air).
+const MIN_SEP_PCT: f32 = 0.02;
 const MAX_AB_GAP_S: f32 = 0.35;
 const TWO_TONE_A_S: f32 = 0.3;
 const TWO_TONE_B_S: f32 = 0.2;
@@ -158,8 +163,19 @@ fn hz(s: &ToneSeg) -> f32 {
     }
 }
 
-fn same(a: f32, b: f32) -> bool {
-    (a - b).abs() <= SAME_HZ
+fn audio(a: &ToneSeg, b: &ToneSeg) -> bool {
+    a.origin == Origin::Audio && b.origin == Origin::Audio
+}
+
+/// One tone: within a tone frame's step, and from the audio, not two.
+fn same(a: &ToneSeg, b: &ToneSeg) -> bool {
+    (hz(a) - hz(b)).abs() <= SAME_HZ && !(audio(a, b) && apart(a, b))
+}
+
+/// Two tones of a pattern.
+fn apart(a: &ToneSeg, b: &ToneSeg) -> bool {
+    let d = (hz(a) - hz(b)).abs();
+    if audio(a, b) { d >= MIN_SEP_PCT * hz(a).max(hz(b)) } else { d >= MIN_SEP_HZ }
 }
 
 fn median(mut v: Vec<f32>) -> f32 {
@@ -260,7 +276,7 @@ fn singles(segs: &[ToneSeg]) -> Vec<ToneSeg> {
             continue;
         }
         match out.last_mut() {
-            Some(p) if same(hz(p), hz(s)) && (gap(p, s) <= 0.021 || (gap(p, s) <= 0.1 && secs(p.len) >= 0.5)) => p.len = end(s) - p.start,
+            Some(p) if same(p, s) && (gap(p, s) <= 0.021 || (gap(p, s) <= 0.1 && secs(p.len) >= 0.5)) => p.len = end(s) - p.start,
             _ => out.push(*s),
         }
     }
@@ -296,14 +312,14 @@ fn digits(segs: &[ToneSeg]) -> Vec<Pattern> {
 }
 
 fn hi_low(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
-    let (a, b) = (hz(run.first()?), hz(run.get(1)?));
-    if (a - b).abs() < MIN_SEP_HZ {
+    let (a, b) = (run.first()?, run.get(1)?);
+    if !apart(a, b) {
         return None;
     }
     let mut n = 0;
     while let Some(s) = run.get(n) {
         let want = if n % 2 == 0 { a } else { b };
-        if !same(hz(s), want) || secs(s.len) > HI_LOW_STEP_S || (n > 0 && gap(&run[n - 1], s) > HI_LOW_GAP_S) {
+        if !same(s, want) || secs(s.len) > HI_LOW_STEP_S || (n > 0 && gap(&run[n - 1], s) > HI_LOW_GAP_S) {
             break;
         }
         n += 1;
@@ -312,6 +328,7 @@ fn hi_low(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
         return None;
     }
     let typical = |k: usize| median(run[..n].iter().skip(k).step_by(2).map(|s| secs(s.len)).collect());
+    let (a, b) = (hz(a), hz(b));
     let (lo, hi) = if a < b { ((a, typical(0)), (b, typical(1))) } else { ((b, typical(1)), (a, typical(0))) };
     let mut p = pattern(PatternKind::HiLow, vec![lo.0, hi.0], vec![lo.1, hi.1], &run[..n]);
     p.cycles = n as u32;
@@ -319,8 +336,9 @@ fn hi_low(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
 }
 
 fn pulsed(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
-    let f = hz(run.first()?);
-    let on = |s: &ToneSeg| same(hz(s), f) && (PULSE_ON_S.0..=PULSE_ON_S.1).contains(&secs(s.len));
+    let first = run.first()?;
+    let f = hz(first);
+    let on = |s: &ToneSeg| same(s, first) && (PULSE_ON_S.0..=PULSE_ON_S.1).contains(&secs(s.len));
     let mut n = 0;
     while run.get(n).is_some_and(on) && (n == 0 || (PULSE_OFF_S.0..=PULSE_OFF_S.1).contains(&gap(&run[n - 1], &run[n]))) {
         n += 1;
@@ -338,7 +356,7 @@ fn pulsed(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
 fn two_tone(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
     let (a, b) = (run.first()?, run.get(1)?);
     let (la, lb) = (secs(a.len), secs(b.len));
-    if la < TWO_TONE_A_S || lb < TWO_TONE_B_S || la + lb < TWO_TONE_S || gap(a, b) > MAX_AB_GAP_S || (hz(a) - hz(b)).abs() < MIN_SEP_HZ {
+    if la < TWO_TONE_A_S || lb < TWO_TONE_B_S || la + lb < TWO_TONE_S || gap(a, b) > MAX_AB_GAP_S || !apart(a, b) {
         return None;
     }
     let mut p = pattern(PatternKind::TwoTone, vec![hz(a), hz(b)], vec![la, lb], &run[..2]);
@@ -352,7 +370,7 @@ fn sequence(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
         n += 1;
     }
     // (One tone over and over is pulsed, or Morse: not a sequence.)
-    if n < 3 || run[..n].iter().all(|s| same(hz(s), hz(&run[0]))) {
+    if n < 3 || run[..n].iter().all(|s| same(s, &run[0])) {
         return None;
     }
     let p = pattern(PatternKind::Sequence, run[..n].iter().map(hz).collect(), run[..n].iter().map(|s| secs(s.len)).collect(), &run[..n]);
@@ -430,10 +448,11 @@ const MORSE: &[(&str, char)] = &[
 /// lengths among them, and text that reads (two letters or more, a fifth
 /// at most not Morse).
 fn morse(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
-    let f = hz(run.first()?);
+    let first = run.first()?;
+    let f = hz(first);
     let short = |s: &ToneSeg| secs(s.len) <= 0.6;
     let mut n = 0;
-    while run.get(n).is_some_and(|s| same(hz(s), f) && short(s) && (n == 0 || gap(&run[n - 1], s) <= 0.8)) {
+    while run.get(n).is_some_and(|s| same(s, first) && short(s) && (n == 0 || gap(&run[n - 1], s) <= 0.8)) {
         n += 1;
     }
     if n < 4 {
