@@ -4,7 +4,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { startProblem } from "./config.ts";
 import { ARRIVED_TO_IMPORT, DirectoryImport } from "./directoryImport.tsx";
-import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, useTopic, web, type View } from "./controller.ts";
+import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, useTopic, VIEW_LABEL, web, type View } from "./controller.ts";
 import { clockAt } from "./fmt.ts";
 import { guideWanted, SetupGuide } from "./Onboarding.tsx";
 import { InterfacesPage } from "./Interfaces.tsx";
@@ -18,6 +18,7 @@ import { Overview } from "./dash/Overview.tsx";
 import { RfPage } from "./dash/Rf.tsx";
 import { DecodePage } from "./dash/Decode.tsx";
 import { RadioPage } from "./dash/Radio.tsx";
+import { EventsPage } from "./dash/Events.tsx";
 import { PluginHealthPage } from "./dash/PluginHealth.tsx";
 import { PlatformPage } from "./dash/Platform.tsx";
 import { useWakeLock } from "./web/wakeLock.ts";
@@ -31,29 +32,18 @@ const ICON: Record<View, ReactNode> = {
   plugin: <path d="M4 4h5v3a1.5 1.5 0 0 0 3 0V4h4v5h-3a1.5 1.5 0 0 0 0 3h3v4H4z" fill="none" strokeWidth="1.6" />,
   plugins: <path d="M7 2v4M13 2v4M5 6h10v4a5 5 0 0 1-10 0zM10 15v3" fill="none" strokeWidth="1.6" />,
   interfaces: <path d="M4 3.5h12a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 15V5A1.5 1.5 0 0 1 4 3.5zM2.5 7.5h15" fill="none" strokeWidth="1.6" />,
+  events: <path d="M4 4h12M4 8h12M4 12h8M4 16h6M15 12v5M15 12l2.5 2.5" fill="none" strokeWidth="1.6" />,
   platform: <path d="M3 4h14v9H3zM7 17h6M10 13v4" fill="none" strokeWidth="1.6" />,
   setup: <path d="M10 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM10 1.5v3M10 15.5v3M1.5 10h3M15.5 10h3M4 4l2 2M14 14l2 2M4 16l2-2M14 6l2-2" fill="none" strokeWidth="1.6" />,
 };
 
-const LABEL: Record<View, string> = {
-  overview: "Overview",
-  rf: "RF",
-  decode: "Decode",
-  radio: "Radio system",
-  listen: "Listen",
-  plugin: "Plugin",
-  plugins: "Plugins",
-  interfaces: "Interfaces",
-  platform: "Platform",
-  setup: "Setup",
-};
 
 /** The pages that change the recorder: not shown to a connection that may only look (one asked for shows the Overview). */
 const EDITING: View[] = ["plugin", "plugins", "interfaces", "setup"];
 const shownView = (v: View): View => (EDITING.includes(v) && !mayEdit() ? "overview" : v);
 
 function Nav({ view, health }: { view: View; health: Record<string, Health> }) {
-  const pages: View[] = (["overview", "listen", "rf", "decode", "radio", ...((["platform", "plugins", "interfaces"] as const).filter((v) => can(v === "platform" ? "host" : v)) as View[]), "setup"] as View[]).filter((v) => shownView(v) === v);
+  const pages: View[] = (["overview", "listen", "rf", "decode", "radio", "events", ...((["platform", "plugins", "interfaces"] as const).filter((v) => can(v === "platform" ? "host" : v)) as View[]), "setup"] as View[]).filter((v) => shownView(v) === v);
   // Plugins with a page of their own go under Plugins (in a row: between two thin rules).
   const plugins = usePluginPages();
   const own = can("plugins") && mayEdit() ? plugins : [];
@@ -70,7 +60,7 @@ function Nav({ view, health }: { view: View; health: Record<string, Health> }) {
   return (
     <nav className="rail-nav" aria-label="Sections">
       {pages.flatMap((p) => [
-        item(p, view === p, ICON[p], LABEL[p], () => setView(p), health[p], p === "listen" ? " nav-listen" : ""),
+        item(p, view === p, ICON[p], VIEW_LABEL[p], () => setView(p), health[p], p === "listen" ? " nav-listen" : ""),
         ...(p === "plugins" && own.length
           ? [
               <span key="plugins-from" className="nav-rule" aria-hidden="true" />,
@@ -94,6 +84,8 @@ function Page({ view }: { view: View }) {
       return <DecodePage />;
     case "radio":
       return <RadioPage />;
+    case "events":
+      return <EventsPage />;
     case "listen":
       return <ListenPage />;
     case "plugin":
@@ -188,7 +180,7 @@ export function App() {
       <div className="main">
         <header className="topbar">
           <div>
-            <h1>{s.view === "plugin" ? (own.find((o) => o.id === s.path[0])?.title ?? LABEL.plugin) : LABEL[s.view]}</h1>
+            <h1>{s.view === "plugin" ? (own.find((o) => o.id === s.path[0])?.title ?? VIEW_LABEL.plugin) : VIEW_LABEL[s.view]}</h1>
           </div>
           <div className="row">
             {s.user ? (

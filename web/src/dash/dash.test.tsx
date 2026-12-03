@@ -5,13 +5,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, newConventional, newSoapy, newSystem } from "../config.ts";
-import { setSystemEnabled, setView, snapshot, transport } from "../controller.ts";
+import { setSystemEnabled, setView, snapshot, transport, withEvent } from "../controller.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
 import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
-import { EventFeed, eventText, Overview } from "./Overview.tsx";
+import { Overview } from "./Overview.tsx";
+import { EventFeed, EventsPage, eventRows, eventsCsv, eventText, lasted } from "./Events.tsx";
 import { OriginNote, RadioPage, TalkgroupNamesEditor } from "./Radio.tsx";
 import { ToneTable } from "./Tones.tsx";
 import { RfPage } from "./Rf.tsx";
@@ -285,9 +286,19 @@ test("Radio: a system's page has its calls on the air now, saying the site and t
   ]);
   setView("radio", "dcfd");
   const page = text(renderToString(<RadioPage />));
-  assert.match(page, /Active calls Listen live .*100 Fire · south also on dcfd/);
+  assert.match(page, /Active calls 1 Recording only Listen live .*100 Fire · south also on dcfd/);
   assert.doesNotMatch(page, /Elsewhere/, "another system's call isn't here");
   assert.match(page, /Control channel log/);
+});
+
+test("Radio: active calls keep their places, newest first, whether recording or not; the count says how many", () => {
+  const call = (id: number, startS: number, state: "recording" | "monitoring"): Partial<CallView> => ({ id, system: 0, systemName: "dcfd", site: "dcfd", alsoOn: [], talkgroup: 100 + id, alphaTag: `TG${id}`, freqHz: 851_600_000, slot: null, state, reason: state === "recording" ? null : "encrypted", sources: [], startS });
+  twoSites([call(1, 10, "recording"), call(2, 30, "monitoring"), call(3, 20, "recording")]);
+  setView("radio", "dcfd");
+  const html = renderToString(<RadioPage />);
+  assert.match(text(html), /Active calls 3 Recording only/);
+  assert.match(text(html), /TG2 .* TG3 .* TG1/, "by start, not by state: a call changing state doesn't jump");
+  assert.match(html, /class="table-wrap tall"><table class="calls"><thead><tr><th>Talkgroup/, "a box that scrolls past its cap");
 });
 
 test("Radio: a system's page names why a call on the air isn't recorded, and lists its lost calls, by the recorder's own words", () => {
@@ -984,6 +995,52 @@ test("A running source is called by its title and kind, not its label; one the c
   // Removed from the config since Start (or no config yet): what the recorder calls its radio.
   assert.equal(sourceName({ sources, config: { ...c, sources: [soapy, rtl("1")] } }, sources[2]), "RTL-SDR SN 2");
   assert.equal(sourceName({ sources, config: null }, sources[0]), `SoapySDR ${args}`);
+});
+
+test("Events: a trouble coming and going is one row, counted; its start replaces the episode's, its end its end", () => {
+  const ev = (t: number, kind: MonitorEvent["kind"], more: Partial<MonitorEvent> = {}): MonitorEvent => ({ type: "monitorEvent", t, level: "warn", kind, ...more });
+  const mem = problem("computer", undefined, "warning", { kind: "memoryShort", usedPct: 58 });
+  let events: MonitorEvent[] = [];
+  for (const e of [
+    ev(100, "problem", { problem: mem, episode: 1, sinceS: 100 }),
+    ev(300, "problemGone", { level: "ok", problem: mem, episode: 1, sinceS: 100, ends: true }),
+    ev(900, "problem", { problem: mem, episode: 1, sinceS: 100, times: 2 }),
+    ev(1000, "tgFirstSeen", { level: "info", system: "dcfd", talkgroup: 5 }),
+    ev(1100, "problemGone", { level: "ok", problem: mem, episode: 1, sinceS: 100, times: 2, ends: true }),
+  ])
+    events = withEvent(events, e);
+  assert.deepEqual(events.map((e) => e.t), [900, 1000, 1100], "the episode's start and end, once each");
+  const rows = eventRows(events);
+  assert.deepEqual(rows.map((r) => [r.e.kind, r.end?.kind, r.at]), [["problem", "problemGone", 1100], ["tgFirstSeen", undefined, 1000]], "latest first");
+  assert.equal(lasted(rows[0]), "×2 over 17 m");
+  assert.equal(lasted(eventRows([ev(1, "controlLost", { system: "dcfd", episode: 4, sinceS: 1 })])[0]), "going on");
+  assert.equal(lasted(rows[1]), null, "a one-off");
+  const csv = eventsCsv(eventRows([ev(1_800_000_000, "pluginHealth", { plugin: "openmhz", state: "warning", message: 'retrying, "reset"', episode: 9, sinceS: 1_800_000_000 }), ev(1_800_000_010, "pluginHealth", { level: "ok", plugin: "openmhz", state: "ok", message: "", episode: 9, sinceS: 1_800_000_000, ends: true })]));
+  assert.equal(csv, `start,end,level,page,system,event,lasted_s,times\n2027-01-15T08:00:00.000Z,2027-01-15T08:00:10.000Z,warn,Plugins,,"openmhz: warning — retrying, ""reset""",10,1\n`);
+});
+
+test("Events: the page lists every event kept, by system and kind, and Lately and a system's page show the latest", () => {
+  const now = Date.now() / 1000;
+  twoSites();
+  for (const e of [
+    { t: now - 50, level: "bad", kind: "controlLost", system: "dcfd", episode: 70, sinceS: now - 50 },
+    { t: now - 40, level: "info", kind: "tgFirstSeen", system: "other", talkgroup: 77, alphaTag: "Elsewhere" },
+    { t: now - 30, level: "warn", kind: "linkDown", target: "openmhz.com", episode: 71, sinceS: now - 30 },
+  ] as MonitorEvent[])
+    transport.onMessage({ ...e, type: "monitorEvent" });
+  setView("events");
+  const all = text(renderToString(<EventsPage />));
+  assert.match(all, /openmhz\.com: not answering going on .* other: new talkgroup Elsewhere .* dcfd: control channel lost going on/, "the latest first");
+  assert.match(all, /Every system/);
+  setView("events", "dcfd");
+  const one = text(renderToString(<EventsPage />));
+  assert.match(one, /dcfd: control channel lost/);
+  assert.doesNotMatch(one, /Elsewhere|openmhz/, "another system's, and the computer's, aren't");
+  assert.match(text(renderToString(<EventFeed events={snapshot().events} />)), /Lately Going on 2 Kept/);
+  setView("radio", "dcfd");
+  const page = text(renderToString(<RadioPage />));
+  assert.match(page, /Events \(1\) .*dcfd: control channel lost/);
+  assert.doesNotMatch(page, /Elsewhere/);
 });
 
 test("Lately: a source event says what the source was called then, its radio only on hover", () => {
