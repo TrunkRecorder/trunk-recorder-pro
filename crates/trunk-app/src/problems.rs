@@ -30,6 +30,10 @@ pub const RADIO_ERROR_S: f64 = 60.0;
 pub const RECENT_S: usize = 10;
 /// Seconds of a control channel's rate averaged, and of its messages that its share lost is judged over.
 pub const RATE_S: usize = 30;
+/// A control channel's rate is messages a second it was on the air
+/// ([`trunk_core::trunk::SiteStatus::air_s`]), judged only once it was on the air this long, s: a
+/// quiet Capacity Plus site isn't decoding nothing.
+pub const RATE_AIR_MIN_S: f64 = 5.0;
 pub const CONTROL_S: usize = 60;
 /// A control channel losing more than this share of its messages, %: a warning, then an error.
 pub const CONTROL_POOR_PCT: f64 = 10.0;
@@ -207,11 +211,12 @@ pub struct SiteFacts {
     pub control_elsewhere_hz: Option<u64>,
     /// Decoding this second (none: not said yet).
     pub locked: Option<bool>,
-    /// Messages a second: decoded, averaged over [`RATE_S`]; decoded and lost, over [`CONTROL_S`].
+    /// Messages a second: decoded, a second on the air over [`RATE_S`] (none: on the air under
+    /// [`RATE_AIR_MIN_S`] of them); decoded and lost, over [`CONTROL_S`].
     pub rate: Option<f64>,
     pub good: f64,
     pub bad: f64,
-    /// Its usual rate decoded (none: not known yet).
+    /// Its usual rate decoded, a second on the air (none: not known yet).
     pub usual: Option<f64>,
 }
 
@@ -431,7 +436,7 @@ impl Usual {
     const KEPT: usize = 96;
     const NEEDED: usize = 6;
 
-    /// One minute's average rate.
+    /// One minute's rate, a second on the air (a minute it was hardly on the air isn't one).
     pub fn minute(&mut self, rate: f64) {
         self.filling.0 += rate;
         self.filling.1 += 1;

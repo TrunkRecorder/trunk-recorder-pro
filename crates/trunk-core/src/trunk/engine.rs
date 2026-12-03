@@ -91,6 +91,10 @@ const MAIN_RETRY_S: f64 = 300.0;
 const MAIN_APART_HZ: u64 = 10_000;
 /// AutoTune measures a control channel only with something good from it this recently, s.
 const MEASURE_GOOD_S: f64 = 1.0;
+/// A control channel that falls silent between calls is on the air this long after a block
+/// heard, good or lost, s ([`SiteStatus::air_s`]): a DMR call's embedded link control comes
+/// every 360 ms.
+const AIR_HOLD_S: f64 = 1.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct SourceConfig {
@@ -519,6 +523,11 @@ pub struct SiteStatus {
     pub identity: Identity,
     pub good: u64,
     pub bad: u64,
+    /// Seconds its control channel was on the air, so far: the decode rate is `good` over it.
+    /// All of them for one that sends all the time; for one that falls silent between calls
+    /// ([`super::control::ControlChannel::quiet_s`]: Capacity Plus, XPT, LTR), those within
+    /// a second (`AIR_HOLD_S`) of a block heard, good or lost, so a quiet site isn't decoding badly.
+    pub air_s: f64,
     /// What `good` and `bad` count ([`super::control::ControlChannel::blocks`]).
     pub blocks: &'static str,
     /// Its control channel's symbol rate, when it counts the air its blocks account for.
@@ -1034,6 +1043,8 @@ struct CcResult {
     control_hz: Option<u64>,
     /// Messages decoded and failed, so far.
     counts: (u64, u64),
+    /// How long it may be off the air ([`ControlChannel::quiet_s`]; 0: it sends all the time).
+    quiet_s: f64,
     /// How far off the control channel comes in, Hz (AutoTune).
     offset_hz: Option<f32>,
     /// The identity fields it states now ([`ControlChannel::identity_fields`]: DMR's
@@ -1115,10 +1126,10 @@ impl BlockDsp {
         let mut out: Vec<CcResult> = Vec::new();
         for (site, carrier, head, cc, iq, t0, rate) in self.taps.drain(..) {
             let mut steps = Vec::new();
-            let (params, notes, control_hz, counts, offset_hz, id_fields) = {
+            let (params, notes, control_hz, counts, quiet_s, offset_hz, id_fields) = {
                 let mut cc = cc.lock().unwrap();
                 cc.push(carrier, &iq, t0, rate, &mut steps);
-                (steps.iter().map(|st| cc.voice_params(&st.identity)).collect::<Vec<_>>(), cc.take_notes(), cc.control_hz(), cc.counts(), cc.offset_hz(), cc.identity_fields())
+                (steps.iter().map(|st| cc.voice_params(&st.identity)).collect::<Vec<_>>(), cc.take_notes(), cc.control_hz(), cc.counts(), cc.quiet_s(), cc.offset_hz(), cc.identity_fields())
             };
             match out.last_mut().filter(|r| r.site == site) {
                 Some(r) => {
@@ -1126,9 +1137,9 @@ impl BlockDsp {
                     r.params.extend(params);
                     r.notes.extend(notes);
                     r.samples += iq.len() as u64;
-                    (r.control_hz, r.counts, r.offset_hz, r.id_fields) = (control_hz, counts, offset_hz, id_fields);
+                    (r.control_hz, r.counts, r.quiet_s, r.offset_hz, r.id_fields) = (control_hz, counts, quiet_s, offset_hz, id_fields);
                 }
-                None => out.push(CcResult { site, head: Some(head), steps, params, samples: iq.len() as u64, notes, control_hz, counts, offset_hz, id_fields }),
+                None => out.push(CcResult { site, head: Some(head), steps, params, samples: iq.len() as u64, notes, control_hz, counts, quiet_s, offset_hz, id_fields }),
             }
         }
         out
@@ -1465,6 +1476,11 @@ struct Trunk {
     now_s: f64,
     good: u64,
     bad: u64,
+    /// Its control channel's air time so far ([`SiteStatus::air_s`]); counted to `air_at_s`
+    /// (NaN: not yet); when a block, good or lost, was last heard.
+    air_s: f64,
+    air_at_s: f64,
+    heard_s: f64,
     concluded: u64,
     identity: Identity,
     /// Why this control channel is not ours, while it isn't.
@@ -1854,7 +1870,40 @@ impl Trunk {
             let mut host = self.host(radio, sys);
             self.calls.handle(&st.msgs, self.now_s, sys.policy(), &mut host, call_events);
         }
+        self.count_air(cc.quiet_s == 0.0, cc.counts != (self.good, self.bad));
         (self.good, self.bad) = cc.counts;
+    }
+
+    /// It is locked ([`ControlChannel::locked_s`]: the dashboard's light, the lost and regained
+    /// problems, the gain tuner): never on another system's control channel; with something good
+    /// from it within `locked_s`; or, one that falls silent between calls, off the air (no block,
+    /// good or lost, for [`AIR_HOLD_S`]) under its `quiet_s` once it has decoded. A quiet
+    /// Capacity Plus site isn't lost; one that never decoded, or keys up and doesn't decode, is.
+    fn locked(&self) -> bool {
+        let (locked_s, quiet_s) = {
+            let c = self.cc();
+            (c.locked_s(), c.quiet_s())
+        };
+        self.locked_by(locked_s, quiet_s)
+    }
+    fn locked_by(&self, locked_s: f64, quiet_s: f64) -> bool {
+        let off_air_s = self.now_s - self.heard_s;
+        let quiet = quiet_s > 0.0 && self.good > 0 && off_air_s >= AIR_HOLD_S && off_air_s < quiet_s + AIR_HOLD_S;
+        self.mismatch.is_none() && (self.now_s - self.last_good_s < locked_s || quiet)
+    }
+
+    /// Its control channel's air time ([`SiteStatus::air_s`]), on to now: all of it for one
+    /// that sends all the time; else up to [`AIR_HOLD_S`] past the last block heard
+    /// (`heard`: one was, since the last count).
+    fn count_air(&mut self, continuous: bool, heard: bool) {
+        if !self.air_at_s.is_nan() {
+            let end = if continuous { self.now_s } else { self.now_s.min(self.heard_s + AIR_HOLD_S) };
+            self.air_s += (end - self.air_at_s).max(0.0);
+        }
+        if heard {
+            self.heard_s = self.now_s;
+        }
+        self.air_at_s = self.now_s;
     }
 
     /// AutoTune: how far off the control channel comes in (while it decodes),
@@ -1922,6 +1971,7 @@ impl Trunk {
             identity: self.identity.clone(),
             good: self.good,
             bad: self.bad,
+            air_s: self.air_s,
             blocks,
             symbol_rate,
             id_fields: self.id_fields,
@@ -2059,6 +2109,9 @@ impl Core {
                 now_s: 0.0,
                 good: 0,
                 bad: 0,
+                air_s: 0.0,
+                air_at_s: f64::NAN,
+                heard_s: f64::NEG_INFINITY,
                 concluded: 0,
                 identity: Identity::default(),
                 mismatch: None,
@@ -2315,7 +2368,8 @@ impl Core {
             let mut cc = Scoped::new(&mut k, "cc");
             cc.counter("good", t.good);
             cc.counter("bad", t.bad);
-            cc.gauge("locked", (t.now_s - t.last_good_s < t.cc().locked_s() && t.mismatch.is_none()) as u8 as f64);
+            cc.counter("onAirMs", (t.air_s * 1000.0) as u64);
+            cc.gauge("locked", t.locked() as u8 as f64);
             // What its protocol measures (framing, eye opening, deviation…).
             t.cc().report(&mut cc);
             // Its level, on the carrier it's on (hunted or watched).
@@ -2439,7 +2493,7 @@ impl Core {
                 let mut steps = Vec::new();
                 c.flush(&mut steps);
                 let params = steps.iter().map(|st| c.voice_params(&st.identity)).collect();
-                CcResult { site: t.site, head: None, steps, params, samples: 0, notes: c.take_notes(), control_hz: c.control_hz(), counts: c.counts(), offset_hz: c.offset_hz(), id_fields: c.identity_fields() }
+                CcResult { site: t.site, head: None, steps, params, samples: 0, notes: c.take_notes(), control_hz: c.control_hz(), counts: c.counts(), quiet_s: c.quiet_s(), offset_hz: c.offset_hz(), id_fields: c.identity_fields() }
             };
             t.follow(&mut self.radio, &self.systems[t.system as usize].cfg, cc, &mut self.events, &mut self.call_events);
         }
@@ -3706,7 +3760,7 @@ mod tests {
         let t = &mut trunks[i];
         t.now_s = now_s;
         let step = Step { good: true, msgs: msgs.to_vec(), identity: t.identity.clone() };
-        let cc = CcResult { site: t.site, head: None, steps: vec![step], params: vec![VoiceParams::default()], samples: 0, notes: Vec::new(), control_hz: None, counts: (t.good, t.bad), offset_hz: None, id_fields: t.id_fields };
+        let cc = CcResult { site: t.site, head: None, steps: vec![step], params: vec![VoiceParams::default()], samples: 0, notes: Vec::new(), control_hz: None, counts: (t.good, t.bad), quiet_s: 0.0, offset_hz: None, id_fields: t.id_fields };
         t.follow(radio, &systems[t.system as usize].cfg, cc, events, call_events);
     }
 
@@ -3728,6 +3782,50 @@ mod tests {
         let mut sys = SystemConfig::trunked(short_name, vec![SiteConfig { control_channels: vec![851.0125e6], ..Default::default() }]);
         f(&mut sys);
         EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }], ..Default::default() }
+    }
+
+    /// A quiet Capacity Plus site is locked once it has decoded, for as long as it's quiet; not
+    /// before, nor while it keys up and nothing good comes; and not an LTR site quiet past its
+    /// idle bursts' spacing.
+    #[test]
+    fn a_quiet_site_is_locked_once_it_has_decoded() {
+        let mut e = Core::new(one_site("s", |_| {})).unwrap();
+        let t = &mut e.trunks[0];
+        // Its clock at 100 s; when it last heard a block, last decoded one, and its good count.
+        let mut at = |heard_s: f64, last_good_s: f64, good: u64, quiet_s: f64| {
+            (t.now_s, t.heard_s, t.last_good_s, t.good) = (100.0, heard_s, last_good_s, good);
+            t.locked_by(control::LOCKED_S, quiet_s)
+        };
+        assert!(at(99.5, 99.5, 50, 0.0), "decoding");
+        assert!(!at(90.0, 90.0, 50, 0.0), "always sending, nothing for 10 s: lost");
+        assert!(at(-5000.0, -5000.0, 50, f64::INFINITY), "Capacity Plus, quiet for hours: locked");
+        assert!(!at(f64::NEG_INFINITY, 0.0, 0, f64::INFINITY), "never decoded: lost");
+        assert!(!at(99.9, 90.0, 50, f64::INFINITY), "keyed up, nothing good for 10 s: lost");
+        assert!(at(80.0, 80.0, 50, 30.0), "LTR, quiet 20 s: locked");
+        assert!(!at(60.0, 60.0, 50, 30.0), "LTR, quiet 40 s: lost");
+        e.trunks[0].mismatch = Some("another".into());
+        assert!(!e.trunks[0].locked_by(control::LOCKED_S, f64::INFINITY), "another system's: never");
+    }
+
+    /// A control channel's air time (the decode rate's): every second of one that sends all the
+    /// time; of one that falls silent between calls (Capacity Plus), the seconds it sent blocks
+    /// in and `AIR_HOLD_S` after the last, not those it was quiet.
+    #[test]
+    fn a_quiet_control_channel_isnt_on_the_air() {
+        let mut e = Core::new(one_site("s", |_| {})).unwrap();
+        let mut at = |now_s, continuous, heard| {
+            let t = &mut e.trunks[0];
+            t.now_s = now_s;
+            t.count_air(continuous, heard);
+            t.air_s
+        };
+        assert_eq!(at(10.0, false, false), 0.0, "the first: counting starts");
+        assert_eq!(at(10.5, false, true), 0.0, "quiet until the block heard");
+        assert_eq!(at(11.0, false, true), 0.5, "blocks coming");
+        assert_eq!(at(30.0, false, false), 1.5, "quiet: only the hold after the last block");
+        assert_eq!(at(31.0, false, true), 1.5, "keyed again");
+        assert_eq!(at(31.25, false, false), 1.75);
+        assert_eq!(at(41.25, true, false), 11.75, "sending all the time: every second");
     }
 
     /// A control channel's messages come out after they were on the air (P25's diversity

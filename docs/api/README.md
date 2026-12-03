@@ -1256,8 +1256,8 @@ suggestion), `warning` or `error`, `what` is its `kind` with its figures, and
 | source | `ppmOff` `ppm`, `apply` (warning) | AutoTune off and its error over 2 ppm from what's applied; `apply`: the ppm that removes it |
 | source | `rateOff` `measuredHz`, `rateHz` (warning) | Delivering its samples over 5% off its rate |
 | site | `noControlChannel` (error) | No control channel in any source's band |
-| site | `otherSystem` `why`, `controlLost` (error) | The control channel heard is another's; or it stopped decoding (hunting) |
-| site | `underUsual` `rate`, `usual` (warning) | Decoding under 60% of its usual (this run's last day, once it has 90 minutes, over 5 msg/s), over the last 30 s |
+| site | `otherSystem` `why`, `controlLost` (error) | The control channel heard is another's; or it stopped decoding (hunting). A Capacity Plus or XPT site that has decoded isn't lost while it's quiet (an LTR site, for 30 s), only when it keys up and nothing decodes |
+| site | `underUsual` `rate`, `usual` (warning) | Decoding under 60% of its usual (this run's last day, once it has 90 minutes, over 5 msg/s), over the last 30 s; both a second on the air (`cc/onAirMs`), so a quiet Capacity Plus, XPT or LTR site isn't under it, and one on the air under 5 s of them isn't judged |
 | site | `controlPoor` `lostPct` (warning over 10%, error over 30%) | Control messages lost over the last minute |
 | system | `noRecorder`, `outOfBand` (warning) | A call lost in the last 5 minutes for want of a free recorder, or outside every source's band |
 

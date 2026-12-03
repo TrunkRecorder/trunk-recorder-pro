@@ -256,12 +256,13 @@ fn air_since(air: &mut HashMap<CallId, (u64, u8)>, on: impl Iterator<Item = (Cal
     out
 }
 
-/// A site's control channel's last seconds: messages decoded a second over [`problems::RATE_S`],
-/// decoded and lost over [`problems::CONTROL_S`]; and its usual rate.
+/// A site's control channel's last seconds: messages decoded, and its share of each on the air,
+/// over [`problems::RATE_S`]; decoded and lost over [`problems::CONTROL_S`]; and its usual rate.
 struct SiteWatch {
     /// Its series' key ([`trunk_core::trunk::SiteKey::stats_key`]).
     key: String,
     rate: Ring<f64>,
+    air: Ring<f64>,
     good: Ring<f64>,
     bad: Ring<f64>,
     usual: problems::Usual,
@@ -269,13 +270,25 @@ struct SiteWatch {
 
 impl SiteWatch {
     fn new() -> SiteWatch {
-        SiteWatch { key: String::new(), rate: Ring::new(problems::RATE_S), good: Ring::new(problems::CONTROL_S), bad: Ring::new(problems::CONTROL_S), usual: Default::default() }
+        SiteWatch { key: String::new(), rate: Ring::new(problems::RATE_S), air: Ring::new(problems::RATE_S), good: Ring::new(problems::CONTROL_S), bad: Ring::new(problems::CONTROL_S), usual: Default::default() }
     }
 }
 
 /// A ring's average (none: empty).
 fn avg(r: &Ring<f64>) -> Option<f64> {
     (!r.is_empty()).then(|| r.iter().sum::<f64>() / r.len() as f64)
+}
+
+/// Messages decoded a second on the air: `good`, so many (a second's average), over `air_s`
+/// seconds on the air (none: under [`problems::RATE_AIR_MIN_S`]).
+fn on_air_rate(good: f64, air_s: f64) -> Option<f64> {
+    (air_s >= problems::RATE_AIR_MIN_S).then(|| good / air_s)
+}
+
+/// A control channel's share of a second (or a minute's average second) on the air, from
+/// `cc/onAirMs`'s rate (none: it isn't counted, so all of it).
+fn air_share(on_air_ms: Option<f64>) -> f64 {
+    on_air_ms.map_or(1.0, |ms| (ms / 1000.0).clamp(0.0, 1.0))
 }
 
 /// Today's totals (local day), for the big numbers.
@@ -533,7 +546,10 @@ impl Stats {
             // Each control channel's minute, toward its usual rate.
             for w in self.sites.values_mut() {
                 if let Some(v) = r.values.get(&format!("{}/cc/good", w.key)) {
-                    w.usual.minute(v[0] as f64);
+                    let air = air_share(r.values.get(&format!("{}/cc/onAirMs", w.key)).map(|a| f64::from(a[0])));
+                    if let Some(rate) = on_air_rate(f64::from(v[0]) * 60.0, air * 60.0) {
+                        w.usual.minute(rate);
+                    }
                 }
             }
             out.push(Output::Rollup(r));
@@ -649,6 +665,7 @@ impl Stats {
             let (good, bad) = (get("good"), get("bad"));
             if let (Some(_), Some(v)) = (y, good) {
                 w.rate.push(v);
+                w.air.push(air_share(get("onAirMs")));
                 w.good.push(v);
                 w.bad.push(bad.unwrap_or(0.0));
             }
@@ -659,7 +676,7 @@ impl Stats {
                 mismatch: y.and_then(|y| y.mismatch.clone()),
                 control_elsewhere_hz: y.and_then(|y| y.control_elsewhere_hz),
                 locked: get("locked").map(|l| l > 0.5),
-                rate: avg(&w.rate),
+                rate: on_air_rate(w.rate.iter().sum(), w.air.iter().sum()),
                 good: avg(&w.good).unwrap_or(0.0),
                 bad: avg(&w.bad).unwrap_or(0.0),
                 usual: w.usual.rate(),
@@ -854,6 +871,19 @@ mod tests {
         assert!(tick(&mut st, false).is_empty(), "on again, still locking");
         assert_eq!(tick(&mut st, true), ["controlRegained"], "locked again, as at Start");
         assert_eq!(tick(&mut st, false), ["controlRegained", "controlLost"], "lost after that: news");
+    }
+
+    /// A control channel's rate is per second on the air: a Capacity Plus site that keyed 10 s of
+    /// the last 30 at 20 a second decodes 20 a second, not 6.7 (under its usual: a false alarm);
+    /// one hardly on the air isn't judged; one that sends all the time, as ever.
+    #[test]
+    fn the_rate_is_a_second_on_the_air() {
+        let rate = |secs: &[(f64, Option<f64>)]| on_air_rate(secs.iter().map(|s| s.0).sum(), secs.iter().map(|s| air_share(s.1)).sum());
+        let keyed: Vec<_> = (0..30).map(|i| if i < 10 { (20.0, Some(1000.0)) } else { (0.0, Some(0.0)) }).collect();
+        assert_eq!(rate(&keyed), Some(20.0));
+        assert_eq!(rate(&[(20.0, Some(1000.0)), (0.0, Some(0.0))]), None, "1 s on the air: not judged");
+        assert_eq!(rate(&vec![(30.0, Some(1003.0)); 30]), Some(30.0), "always on (the count's timing a little over a second)");
+        assert_eq!(rate(&vec![(30.0, None); 30]), Some(30.0), "not counted: all of it");
     }
 
     /// A P25 control channel's coverage is the air it decoded over its symbol rate, as the engine says it.

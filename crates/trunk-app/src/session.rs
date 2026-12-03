@@ -81,9 +81,28 @@ pub struct LostCall {
     pub frames: Option<(u64, u64)>,
 }
 
+/// A site's control channel decode rate, messages a second on the air, and the messages counted,
+/// once [`RATE_EVERY_S`] have gone since `at` (its time, air time and count when last judged)
+/// and its control channel was on the air [`crate::problems::RATE_AIR_MIN_S`] of them; `at` moves on then (and
+/// starts afresh when its clock or counts go back).
+fn decode_rate(at: &mut (f64, f64, u64), y: &trunk_core::trunk::SiteStatus) -> Option<(f64, u64)> {
+    let (t0, a0, n0) = *at;
+    if t0.is_nan() || y.now_s < t0 || y.air_s < a0 || y.good < n0 {
+        *at = (y.now_s, y.air_s, y.good);
+        return None;
+    }
+    if y.now_s - t0 < RATE_EVERY_S || y.air_s - a0 < crate::problems::RATE_AIR_MIN_S {
+        return None;
+    }
+    *at = (y.now_s, y.air_s, y.good);
+    Some(((y.good - n0) as f64 / (y.air_s - a0), y.good - n0))
+}
+
 /// Trunk Recorder's status summary comes this often (engine time), s.
 const STATUS_EVERY_S: f64 = 200.0;
-/// The control channel decode rate is checked over this long, s.
+/// The control channel decode rate is checked over this long, s, once its control channel was on
+/// the air at least [`crate::problems::RATE_AIR_MIN_S`] of it ([`trunk_core::trunk::SiteStatus::air_s`]:
+/// a quiet Capacity Plus site is judged when it next keys up, not as decoding nothing).
 const RATE_EVERY_S: f64 = 10.0;
 /// Every series' running totals go to plugins this often, ms.
 const TOTALS_EVERY_MS: f64 = 10_000.0;
@@ -744,8 +763,8 @@ pub struct Session {
     tune_saved: String,
     /// When what's kept between runs is next due ([`Session::due`]).
     saving: crate::saving::Clock,
-    /// Each system's control messages counted at (its time, the count), for the decode rate.
-    rate_at: Vec<(f64, u64)>,
+    /// Each system's control messages counted at (its time, its air time, the count), for the decode rate.
+    rate_at: Vec<(f64, f64, u64)>,
     next_status_s: f64,
     /// The call sign each frequency of each system (by number) was last heard to say.
     call_signs: std::collections::BTreeMap<(u16, u64), String>,
@@ -1571,21 +1590,11 @@ impl Session {
     fn log_rates_and_status(&mut self, _out: &mut [Output]) {
         let st = self.engine.status();
         let warn = self.cfg.log.control_warn_rate_per_s;
-        self.rate_at.resize(self.sites.len(), (f64::NAN, 0));
+        self.rate_at.resize(self.sites.len(), (f64::NAN, 0.0, 0));
         for y in &st.sites {
-            let i = y.site as usize;
-            let (t0, n0) = self.rate_at[i];
-            if t0.is_nan() || y.now_s < t0 {
-                self.rate_at[i] = (y.now_s, y.good);
-                continue;
-            }
-            if y.now_s - t0 < RATE_EVERY_S {
-                continue;
-            }
-            let per_s = y.good.saturating_sub(n0) as f64 / (y.now_s - t0);
-            self.rate_at[i] = (y.now_s, y.good);
+            let Some((per_s, count)) = decode_rate(&mut self.rate_at[y.site as usize], y) else { continue };
             let level = if per_s < warn { Level::Error } else if warn == -1.0 { Level::Info } else { continue };
-            let body = Body::DecodeRate { freq_hz: y.control_channel_hz.map(|f| f as f64), per_s, count: y.good - n0 };
+            let body = Body::DecodeRate { freq_hz: y.control_channel_hz.map(|f| f as f64), per_s, count };
             self.records.push(Record { level, system: Some(self.log_system(y.system, Some(y.site))), call: None, body });
         }
         if st.now_s < self.next_status_s {
@@ -1603,7 +1612,7 @@ impl Session {
         self.records.push(Record::text(Level::Info, None, "Control Channel Decode Rates:"));
         for y in &st.sites {
             let freq = y.control_channel_hz.map_or("-".to_string(), |f| self.cfg.log.format().freq(f as f64));
-            let rate = if y.now_s > 0.0 { y.good as f64 / y.now_s } else { 0.0 };
+            let rate = if y.air_s > 0.0 { y.good as f64 / y.air_s } else { 0.0 };
             self.records.push(Record::text(Level::Info, Some(self.log_system(y.system, Some(y.site))), format!("{freq}\t{rate:.1} msg/sec")));
         }
     }
@@ -2563,6 +2572,26 @@ mod loss_tests {
         // Not measured (a source the session feeds itself): said so, no queue figures.
         let (_, text) = minute_summary("S", RATE, lost(0, 0, 10_000), None, None, 0.0).unwrap();
         assert!(text.contains("; decoding time not measured — nobody reported them;"), "{text}");
+    }
+
+    /// The decode rate is the messages over the air time: a Capacity Plus site that goes quiet
+    /// isn't judged as decoding nothing, but when it's next on the air long enough; one that
+    /// always sends, over every second as before.
+    #[test]
+    fn the_decode_rate_is_judged_over_the_air() {
+        let y = |now_s, air_s, good| trunk_core::trunk::SiteStatus { now_s, air_s, good, ..Default::default() };
+        let mut at = (f64::NAN, 0.0, 0);
+        assert_eq!(decode_rate(&mut at, &y(100.0, 0.0, 0)), None, "the first: counting starts");
+        // Always sending: 10 s of clock is 10 s of air.
+        assert_eq!(decode_rate(&mut at, &y(105.0, 5.0, 150)), None, "not 10 s yet");
+        assert_eq!(decode_rate(&mut at, &y(110.0, 10.0, 300)), Some((30.0, 300)));
+        // Quiet for 60 s, 1 s of air in it: nothing to judge (it was 0.2 a second of the clock).
+        assert_eq!(decode_rate(&mut at, &y(170.0, 11.0, 312)), None);
+        // On the air again: judged over its air alone.
+        assert_eq!(decode_rate(&mut at, &y(180.0, 18.0, 480)), Some((22.5, 180)), "180 over its 8 s of air");
+        // Its counts start again (another control channel): afresh.
+        assert_eq!(decode_rate(&mut at, &y(190.0, 28.0, 10)), None);
+        assert_eq!(at, (190.0, 28.0, 10));
     }
 
     fn records(out: &[Output], level: Level) -> Vec<String> {
