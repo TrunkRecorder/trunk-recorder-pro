@@ -971,7 +971,7 @@ h2.big { font-size: 26px; text-transform: none; letter-spacing: -0.01em; color: 
 .badge.unknown { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
 .badge.enc { background: color-mix(in srgb, var(--series-6) 25%, transparent); color: var(--text); }
 .badge.ign { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
-.badge.signal { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
+.chip.signal { margin-left: 4px; }
 .btn.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 
 /* ── figures ── */

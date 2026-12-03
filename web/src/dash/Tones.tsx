@@ -6,14 +6,14 @@
 // card in Setup), by an id the call JSON and plugins use.
 
 import { useState } from "react";
-import { mayEdit, radioQuery, usePolled, useSelect, type AppState, type SystemRef } from "../controller.ts";
+import { mayEdit, radioQuery, systemNamed, usePolled, useSelect, type AppState, type SystemRef } from "../controller.ts";
 import { Card, Choice, Info } from "../charts.tsx";
 import { ago } from "../fmt.ts";
 import type { Conventional, SignalDef, System, ToneRow } from "../protocol.ts";
 import { PlayButton } from "../PlayButton.tsx";
 import { signalId } from "../rules.ts";
 import { showTodo } from "../Setup.tsx";
-import { addSignal } from "../Signals.tsx";
+import { addSignal, SignalChips } from "../Signals.tsx";
 import { unitIdText } from "../units.ts";
 import { running, type DashSystem } from "./data.ts";
 
@@ -31,16 +31,6 @@ export const rowSignal = (r: ToneRow): SignalDef => ({
 });
 
 type Show = "heard" | "all" | "named";
-
-/** The configured system `name` is (trunked or conventional), and where it is. */
-function systemOf(s: AppState, name: string): { sys: System | Conventional; at: SystemRef } | null {
-  const c = s.config;
-  if (!c) return null;
-  const t = c.systems.findIndex((x) => x.shortName === name);
-  if (t >= 0) return { sys: c.systems[t], at: t };
-  const v = c.conventional.findIndex((x) => x.shortName === name);
-  return v >= 0 ? { sys: c.conventional[v], at: { conv: v } } : null;
-}
 
 /** The tones log's table (rows as the recorder sent them). */
 export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: string; at: SystemRef | null }) {
@@ -89,11 +79,7 @@ export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: strin
               <td className="nowrap">
                 <PlayButton spec={x} />
                 {x.signals.length ? (
-                  x.signals.map((id) => (
-                    <span key={id} className="chip ok mono" title={`${system}:${id}`}>
-                      {id}
-                    </span>
-                  ))
+                  <SignalChips system={system} ids={x.signals} />
                 ) : at !== null ? (
                   <button className="btn ghost small" title="Make it a signal of this system, on this talkgroup (edit it on the system's card in Setup)" onClick={() => addSignal(at, rowSignal(x))}>
                     Add
@@ -110,7 +96,7 @@ export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: strin
 
 export function Tones({ s, sys, hours }: { s: AppState; sys: DashSystem; hours: number }) {
   const [show, setShow] = useState<Show>("heard");
-  const own = systemOf(s, sys.name);
+  const own = systemNamed(s.config, sys.name);
   const defs = own?.sys.signals ?? [];
   // Asked again when a pattern is heard, and when the signals change (the recorder names rows by them).
   const heard = s.events.findLast((e) => e.kind === "tonePattern" && e.system === sys.name)?.t ?? 0;

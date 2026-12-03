@@ -7,8 +7,9 @@ import { renderToString } from "react-dom/server";
 import { defaultConfig, newSystem } from "./config.ts";
 import { snapshot, transport } from "./controller.ts";
 import { callMatches, ListenPage, Talkgroups } from "./dash/Listen.tsx";
-import { avoid, playNow, readSelection, setAll, setFeed, setTalkgroupsOn, wanted } from "./listen.ts";
-import type { CallEntry, EngineStatus, FromRecorder, SiteIdentity, SiteStatus } from "./protocol.ts";
+import { avoid, clearFound, loadRadios, playNow, readSelection, setAll, setFeed, setTalkgroupsOn, useListen, wanted } from "./listen.ts";
+import type { CallEntry, EngineStatus, FromRecorder, SiteIdentity, SiteStatus, ToRecorder } from "./protocol.ts";
+import { radiosNamed } from "./units.ts";
 import { readTalkgroupFile } from "./talkgroups.ts";
 
 const CSV = (rows: string) => readTalkgroupFile(`Decimal,Hex,Alpha Tag,Mode,Description,Tag,Category\n${rows}`).talkgroups;
@@ -136,6 +137,65 @@ test("Listen: the calls filter finds a call by a radio that talked on it, its ID
   assert.match(renderToString(<ListenPage />), /placeholder="Filter talkgroup, radio or text…"/);
 });
 
+test("Listen: the radios a filter names, to look up in the stored calls: an ID typed whole, or their names (#180)", () => {
+  const names = { dcfd: [{ unit: "4242", name: "Engine 5" }, { unit: "/^1(\\d{3})$/", name: "Engine $1" }], wmata: [{ unit: "40745", name: "Rail Super 5" }] };
+  const aliases = { dcfd: { 55: "MEDIC 9", 66: "RESCUE 5" } };
+  const mdc = { dcfd: { 7187: true as const } };
+  const named = (f: string, max?: number) => radiosNamed(f, names, aliases, mdc, max);
+  assert.deepEqual(named("4242").radios, [{ unit: 4242 }], "an ID typed whole: on any system");
+  assert.deepEqual(named("1c13").radios, [{ system: "dcfd", unit: 7187 }], "an MDC1200 radio by the hex it's shown in");
+  assert.deepEqual(named("0x1c13").radios, [{ system: "dcfd", unit: 7187 }]);
+  assert.deepEqual(named("engine").radios, [{ system: "dcfd", unit: 4242 }], "its own name; a pattern names too many to list");
+  assert.deepEqual(named("super 5").radios, [{ system: "wmata", unit: 40745 }], "on its own system");
+  assert.deepEqual(named("medic").radios, [{ system: "dcfd", unit: 55 }], "a talker alias heard");
+  assert.deepEqual(named("me").radios, [], "names from 3 letters");
+  assert.deepEqual(named("fire").radios, [], "no radio");
+  assert.deepEqual(named("e 5", 1), { radios: [], over: 2 }, "too many: none, and how many");
+});
+
+test("Listen: a radio's stored calls are asked for a page at a time, apart from the calls loaded, and go when it's no longer named (#180)", async () => {
+  const sent: ToRecorder[] = [];
+  const send = transport.send;
+  transport.send = (m) => void sent.push(m);
+  const Found = () => <i>{useListen((x) => x.found.map((c) => c.path).join(" "))}</i>;
+  const found = () => text(renderToString(<Found />)).trim();
+  const answer = async (entries: CallEntry[], next?: string) => {
+    const q = sent.at(-1) as Extract<ToRecorder, { type: "callsQuery" }>;
+    transport.onMessage({ type: "callsResult", id: q.id, entries, ...(next ? { next } : {}) });
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  try {
+    const radio = { system: "dcfd", unit: 4242 };
+    loadRadios([radio]);
+    assert.deepEqual(sent.map((m) => m.type === "callsQuery" && [m.system, m.unit, m.cursor, m.limit]), [["dcfd", 4242, undefined, 200]], "as a radio's page asks: by unit");
+    await answer([call("dcfd", 7, "", 2000), call("dcfd", 8, "", 1000)], "c1");
+    assert.equal(found(), "dcfd/7-2000 dcfd/8-1000");
+    loadRadios([radio]);
+    assert.equal(sent.length, 1, "asked once, however often the filter changes");
+    loadRadios([radio], true);
+    assert.deepEqual(sent.map((m) => m.type === "callsQuery" && m.cursor), [undefined, "c1"], "Load older: on from where it left off");
+    await answer([call("dcfd", 9, "", 500)]);
+    assert.equal(found(), "dcfd/7-2000 dcfd/8-1000 dcfd/9-500");
+    loadRadios([radio], true);
+    assert.equal(sent.length, 2, "no more of it");
+    clearFound();
+    assert.equal(found(), "");
+    // A store that doesn't index calls by radio says so; its answer, the recent calls, isn't taken as the radio's.
+    const Error = () => <i>{useListen((x) => x.radioError ?? "")}</i>;
+    loadRadios([{ unit: 77 }]);
+    const q = sent.at(-1) as Extract<ToRecorder, { type: "callsQuery" }>;
+    transport.onMessage({ type: "callsResult", id: q.id, entries: [call("dcfd", 1)], error: "the store doesn't index calls by radio (Setup → Data): only the recent calls" });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(found(), "");
+    assert.match(text(renderToString(<Error />)), /index calls by radio/);
+    loadRadios([{ unit: 77 }], true);
+    assert.equal(sent.length, 3, "nothing more to ask");
+    clearFound();
+  } finally {
+    transport.send = send;
+  }
+});
+
 test("Listen: a call that carried a system's signals shows them by name, on its row and on the display, and is found by them (#289)", () => {
   twoSites();
   setAll(true, [], []);
@@ -154,7 +214,7 @@ test("Listen: a call that carried a system's signals shows them by name, on its 
   concluded(plain);
   playNow(paged);
   const html = renderToString(<ListenPage />);
-  const badges = (h: string) => [...h.matchAll(/class="badge signal" title="([^"]*)">([^<]*)</g)].map((m) => `${m[2]} (${m[1]})`);
+  const badges = (h: string) => [...h.matchAll(/class="chip ok signal" title="([^"]*)">([^<]*)</g)].map((m) => `${m[2]} (${m[1]})`);
   const display = html.slice(html.indexOf('class="scan-display"'), html.indexOf('class="scan-controls"'));
   const rows = html.slice(html.indexOf('class="listen-calls"'));
   const all = ["Station 4 (dcfd:STA_4)", "ALERT (dcfd:ALERT)", "OLD_PAGE (dcfd:OLD_PAGE)"];

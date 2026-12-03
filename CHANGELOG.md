@@ -10,8 +10,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   **Signals only** (there once a system has signals) lists just the calls that carried one (#289).
 - **Listen: find calls by radio.** The filter box over the Listen page's calls finds a call by a radio that talked
   on it too, by its ID as shown (an MDC1200 radio's in hex) or by its name or talker alias, as well as by talkgroup
-  or what was decoded from it (#180). It looks through the calls listed; a radio's page on the dashboard has all of
-  its calls.
+  or what was decoded from it (#180). A radio typed whole (its ID) or by 3 or more letters of its name is looked up
+  in the call store too, as its page on the dashboard asks: its stored calls are listed, and **Load older** goes on
+  through them. A store without the **Radio call history** index says so, and the box finds the listed calls alone.
 - **Pages with close tones, and long tones that waver, are found.** A Quick Call II page whose A and B are
   neighbours (140/141: 321.7 → 339.6 Hz, 18 Hz apart) was never a two-tone page: tones heard in the audio had to be
   25 Hz apart, a Phase 2 tone frame's step. From the audio they now need 2 % (Quick Call II's closest are 2.7 %).

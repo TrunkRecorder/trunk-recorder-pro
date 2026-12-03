@@ -137,9 +137,16 @@ hides the calls you wouldn't hear. **Load older** reads further back, 200 calls 
 as the store keeps calls (`storage.retentionDays`, 120 days by default). In **Low-write** mode, or
 with the store off, only the recent calls are listed. The filter box finds the listed calls by
 talkgroup (number or name), by a radio that talked on them (its ID, as shown, or its name or
-talker alias) or by what was decoded from them; **Load older** to look further back. A radio's
-own page on the dashboard (click it in a system's **Radios** table) lists every call it talked
-on, with **Play** and **Load older**.
+talker alias) or by what was decoded from them; **Load older** to look further back.
+
+A radio is looked up in the call store too, not only among the calls listed: type its ID whole
+(an MDC1200 radio's hex, with or without `0x`), or three or more letters of its name or talker
+alias, and its stored calls are listed, newest first, with **Load older** going further back
+through that radio's calls. A name that fits more than 8 radios looks nothing up until you type
+more; names given by a pattern in the unit names file aren't looked up (type the ID). This needs
+the store's **Radio call history** index (Setup → Data); without it the line under the filter
+box says so, and the box finds the listed calls alone. A radio's own page on the dashboard (click
+it in a system's **Radios** table) lists its calls the same way.
 
 A call that carried one of its system's [signals](signals.md) (a page, an alert tone) shows each by
 name, on its row and on the display (hover one for its ID). The filter box also finds a call by a
