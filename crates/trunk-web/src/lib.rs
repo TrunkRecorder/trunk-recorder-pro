@@ -455,17 +455,29 @@ impl WebRtl {
         Ok(a)
     }
 
-    /// Open (serial "" = first granted dongle), tune and start streaming.
-    pub async fn open(serial: String, center_hz: f64, rate_hz: u32, gain_db: Option<f32>, ppm: i32) -> Result<WebRtl, JsValue> {
-        let mut b = Device::builder().raw_iq().frequency_hz(center_hz as u64).sample_rate_hz(rate_hz).correction_ppm(ppm);
-        b = b.gain(gain_db.map_or(GainConfig::Auto, GainConfig::Manual));
-        if !serial.is_empty() {
-            b = b.serial(serial);
+    /// Open the dongle source `source` of `config` takes among those granted
+    /// ([`trunk_app::config::Takes`]: the first of them that opens), tune and start streaming.
+    pub async fn open(config: String, source: u32, center_hz: f64, rate_hz: u32, gain_db: Option<f32>, ppm: i32) -> Result<WebRtl, JsValue> {
+        let cfg = rules::read(&config).map_err(err)?;
+        let src = cfg.sources.get(source as usize).ok_or_else(|| err("No such source."))?;
+        let takes = cfg.takes(Some(source as usize), src);
+        let found = Device::list().await.map_err(err)?;
+        let ids: Vec<&str> = found.iter().map(|d| d.serial.as_deref().unwrap_or("")).collect();
+        let mut last = err(format!("{}: {}", src.title(source as usize), takes.none_left(found.len())));
+        let mut opened = None;
+        for place in takes.order(&ids) {
+            let b = Device::builder().raw_iq().index(place).frequency_hz(center_hz as u64).sample_rate_hz(rate_hz).correction_ppm(ppm);
+            match b.gain(gain_db.map_or(GainConfig::Auto, GainConfig::Manual)).open().await {
+                Ok(dev) => {
+                    opened = Some(dev);
+                    break;
+                }
+                Err(e) if e.kind() == rtlsdr_nusb::ErrorKind::Busy => last = err(e),
+                Err(rtlsdr_nusb::Error::UnsupportedTuner) => return Err(err("this dongle's tuner isn't supported in the browser (only R820T / R828D / E4000; not FC0012, FC0013 or FC2580) — the desktop app can use it as a SoapySDR source with driver=rtlsdr")),
+                Err(e) => return Err(err(e)),
+            }
         }
-        let dev = b.open().await.map_err(|e| match e {
-            rtlsdr_nusb::Error::UnsupportedTuner => err("this dongle's tuner isn't supported in the browser (only R820T / R828D / E4000; not FC0012, FC0013 or FC2580) — the desktop app can use it as a SoapySDR source with driver=rtlsdr"),
-            e => err(e),
-        })?;
+        let dev = opened.ok_or(last)?;
         let mut rx = dev.rx_stream().map_err(err)?;
         rx.start().await.map_err(err)?;
         Ok(WebRtl { inner: Rc::new(RefCell::new(Some(Rtl { dev, rx, stale: 0 }))), closing: Rc::new(Cell::new(false)) })

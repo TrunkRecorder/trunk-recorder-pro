@@ -290,7 +290,7 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
   // Each radio found, a source each; one that can't be told apart from one before it isn't (Config::radio_picks).
   const detected = useMemo(() => {
     const picks = pickable({ ...props.c, sources: [] }, null, s.devices, s.radios);
-    return detectRadios(s.devices, s.radios).map((d) => {
+    return detectRadios(s.devices, s.radios, picks).map((d) => {
       const u = picks.at(d.at).unpickable;
       return u && u.why !== "source" && u.twin != null ? { ...d, busy: `can't be told apart from another: ${u.why === "noSerial" ? "no serial" : "the same serial"}` } : d;
     });
@@ -1792,7 +1792,8 @@ function ConfigPicker() {
 }
 
 /** How an imported source will fare here. */
-function sourceState(src: Source, s: AppState): { tone: "ok" | "warn" | "bad"; text: string } {
+function sourceState(c: Config, i: number, s: AppState): { tone: "ok" | "warn" | "bad"; text: string } {
+  const src = c.sources[i];
   // A radio on the network: as it last answered (asked when its address was entered, or a search).
   if (onNetwork(src)) {
     if (!s.radios) return { tone: "bad", text: "Needs the desktop app" };
@@ -1800,8 +1801,10 @@ function sourceState(src: Source, s: AppState): { tone: "ok" | "warn" | "bad"; t
     return n?.error ? { tone: "warn", text: "Not answering" } : n?.model ? { tone: "ok", text: `${n.model}, answering` } : { tone: "ok", text: "On the network" };
   }
   if (src.type === "rtlsdr") {
-    if (!src.serial) return s.devices.some((d) => !d.busy) ? { tone: "ok", text: "The first free dongle" } : { tone: "warn", text: "No free dongle plugged in" };
-    const d = s.devices.find((x) => x.serial === src.serial);
+    // The dongle it opens (Config::takes): on First available, the first no other source names.
+    const own = pickable(c, i, s.devices, s.radios).own;
+    const d = own?.kind === "rtlsdr" ? own.device : undefined;
+    if (!deviceId(src)) return d ? { tone: "ok", text: "The first free dongle" } : { tone: "warn", text: "No free dongle plugged in" };
     return !d ? { tone: "warn", text: "Not plugged in" } : d.busy ? { tone: "warn", text: d.busy.replace(/^./, (ch) => ch.toUpperCase()) } : { tone: "ok", text: "Plugged in and free" };
   }
   if (src.type === "file") return { tone: "ok", text: "Capture file" };
@@ -1887,8 +1890,8 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
     // Radios that aren't ready yet join what's left to do.
     const radios: ImportTodo[] = cfg.sources.flatMap((src, index): ImportTodo[] => {
       if (!bringsSource(index)) return [];
-      if (src.type === "rtlsdr" && src.serial && sourceState(src, s).tone !== "ok") return [{ kind: "source", index, serial: src.serial }];
-      if (needsDriver(src) && sourceState(src, s).tone === "bad") return [{ kind: "driver", index, driver: src.type }];
+      if (src.type === "rtlsdr" && src.serial && sourceState(cfg, index, s).tone !== "ok") return [{ kind: "source", index, serial: src.serial }];
+      if (needsDriver(src) && sourceState(cfg, index, s).tone === "bad") return [{ kind: "driver", index, driver: src.type }];
       return [];
     });
     const plugins: ImportTodo[] = !can("plugins") ? [] : result.plugins.map((p) => ({ kind: "plugin", id: p.id, name: s.plugins?.plugins.find((x) => x.id === p.id)?.manifest?.name ?? p.name }));
@@ -1908,9 +1911,10 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
         <ul className="ob-rows">
           {cfg.sources.map((src, i) => {
             if (!bringsSource(i)) return null;
-            const st = sourceState(src, s);
+            const st = sourceState(cfg, i, s);
             const picks = pickable(cfg, i, s.devices, s.radios).of("rtlsdr");
-            const free = s.devices.filter((d, n) => !d.busy && !picks[n]?.unpickable);
+            // (By serial: one that can only be told apart by its index is set in Setup.)
+            const free = s.devices.filter((d, n) => !d.busy && !picks[n]?.unpickable && picks[n]?.at == null);
             const orig = result.config.sources[i];
             return (
               <li key={i} className={st.tone}>

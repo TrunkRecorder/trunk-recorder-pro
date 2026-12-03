@@ -124,6 +124,11 @@ impl Request {
             None => cfg.sources.get(self.source).ok_or_else(|| "No such source.".into()),
         }
     }
+
+    /// How it takes that radio among those found ([`Config::takes`]): a spare, none a source names.
+    pub fn takes(&self, cfg: &Config) -> Result<crate::config::Takes, String> {
+        Ok(cfg.takes(self.radio.is_none().then_some(self.source), self.radio(cfg)?))
+    }
 }
 
 /// What a scan covers: the bands asked for, in [`BANDS`]' order, then the
