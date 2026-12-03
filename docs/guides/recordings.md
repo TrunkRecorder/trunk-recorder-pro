@@ -128,7 +128,7 @@ It is written on a single line.
 | `short_name` | The system's short name |
 | `site` | The site the kept copy was heard on (a system of one site: its short name). Not on conventional calls. A call heard on several sites is saved once |
 | `site_id` | The `id` of that site in the config: the same across renames. Not on conventional calls |
-| `sites` | Every site the call was recorded on (`id` and `name`), `site` first. Not on conventional calls |
+| `copies` | Every copy of the call, the best first: one per site that recorded it (a conventional call: its one). Each has `site_id` and `site` (absent on conventional calls), `source` (the radio, its place in `sources`), `fate` (`only`; the kept copy's why: `preferred`, `mostAudio`, `fewestErrors`, `earliest`; `ownAudio`, kept too for audio no kept copy had; or `duplicate`), `not_saved` (kept but too short, say: `short`), `preferred` (`true` when its site is the one preferred), `audio_ms` and `clean_ms` (audio, and of it decoded cleanly: copies are ranked by it), `frames`, `bad_frames`, `error_count`, and `signal` and `snr` (dB). Every saved copy of a call has the same list |
 | `system_id` | The system's `id` in the config: the same across renames |
 | `patched_talkgroups` | Only when the talkgroup was patched with others: all of them |
 | `freqList` | One entry for the call: `freq`, `time`, `pos` (0), `len` (seconds of audio), `error_count` (FEC errors), `spike_count` (0) |

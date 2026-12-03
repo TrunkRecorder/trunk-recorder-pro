@@ -2,7 +2,7 @@
 // (live feed, hold, avoid, pause, replay, skip), the recent calls to pick
 // from, and which systems and talkgroups to hear. See listen.ts.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { formatMhz, systemColor } from "../config.ts";
 import { Info } from "../charts.tsx";
 import { downloadCall, useSelect, web, type AppState } from "../controller.ts";
@@ -11,10 +11,14 @@ import {
   avoided,
   holdSystem,
   holdTalkgroup,
+  clearFound,
   letGo,
   loadOlder,
+  loadRadios,
+  merge,
   playable,
   playNow,
+  radioKey,
   replay,
   seek,
   setAll,
@@ -31,11 +35,13 @@ import {
   type Selection,
 } from "../listen.ts";
 import type { CallEntry, Config, RecordingOverride } from "../protocol.ts";
+import { radiosNamed, unitIdMatches, type RadioRef } from "../units.ts";
 import { BrowserStorage } from "../web/BrowserStorage.tsx";
+import { signalNames, SignalChips } from "../Signals.tsx";
 import { aliasOf, AirTg, unitIdOf } from "./Calls.tsx";
+import { CallQuality } from "./CallQuality.tsx";
 import { Products } from "./Products.tsx";
 import { productsText } from "../products.ts";
-import { fateLabel } from "../rules.ts";
 
 /** What the Listen page reads of the store (the page selects only this). */
 type ListenState = Pick<AppState, "connected" | "config" | "units" | "mdcUnits" | "unitNames" | "talkgroups">;
@@ -111,6 +117,26 @@ function unitOf(s: ListenState, c: CallEntry): string {
   return aliasOf(s, systemOf(c), u.src, u.tag || u.tag_ota) ?? unitIdOf(s, systemOf(c), u.src);
 }
 
+/**
+ * Whether the calls list's filter `f` (trimmed, lower case) finds call `c`: by its talkgroup (number or name),
+ * what was decoded from it, a radio that talked on it, by ID as shown (units.ts unitIdMatches) or by name
+ * (the name shown, or the talker alias heard), or a signal it carried (by name or id).
+ */
+export function callMatches(s: Pick<AppState, "config" | "units" | "mdcUnits" | "unitNames">, c: CallEntry, f: string): boolean {
+  const r = c.record;
+  const system = systemOf(c);
+  const radio = (u: NonNullable<typeof r.srcList>[number]) =>
+    unitIdMatches(s.mdcUnits[system], u.src, f) || [aliasOf(s, system, u.src, u.tag || u.tag_ota), u.tag, u.tag_ota].some((x) => !!x && x.toLowerCase().includes(f));
+  return (
+    String(r.talkgroup).includes(f) ||
+    labelOf(c).toLowerCase().includes(f) ||
+    (r.talkgroup_description ?? "").toLowerCase().includes(f) ||
+    productsText(c).toLowerCase().includes(f) ||
+    (r.srcList ?? []).some((u) => u.src > 0 && radio(u)) ||
+    signalNames(s.config, system, r.signals ?? []).some((x) => x.name.toLowerCase().includes(f) || x.id.toLowerCase().includes(f))
+  );
+}
+
 function Led({ color, blink }: { color: string; blink?: boolean }) {
   return <span className={`led${blink ? " blink" : ""}`} style={{ background: color, color }} aria-hidden="true" />;
 }
@@ -138,6 +164,7 @@ function Display({ s }: { s: ListenState }) {
         <Led color={systemColor(s.config, system)} blink={l.paused} />
         <span className="scan-sys">{system}</span>
         {r.emergency ? <span className="badge bad">EMERG</span> : null}
+        <SignalChips system={system} ids={r.signals ?? []} />
         <span className="spacer" />
         <span className="mono muted">{timeOf(r.start_time_ms)}</span>
         <button className="btn ghost small" onClick={() => void downloadCall(c.path, "wav")} title="Save this call's audio">
@@ -291,31 +318,61 @@ function NoAudio({ config }: { config: Config | null }) {
 }
 
 function CallList({ s }: { s: ListenState }) {
-  const l = useListen((x) => ({ calls: x.calls, sel: x.sel, queue: x.queue, playing: x.playing, loadingOlder: x.loadingOlder, moreOlder: x.moreOlder }));
+  const l = useListen((x) => ({ calls: x.calls, found: x.found, radioCursors: x.radioCursors, loadingRadios: x.loadingRadios, radioError: x.radioError, sel: x.sel, queue: x.queue, playing: x.playing, loadingOlder: x.loadingOlder, moreOlder: x.moreOlder }));
   const [onlySelected, setOnlySelected] = useState(true);
+  const [onlySignals, setOnlySignals] = useState(false);
   const [filter, setFilter] = useState("");
-  const multi = new Set(l.calls.map(systemOf)).size > 1;
+  const f = filter.trim().toLowerCase();
+  // The radios the filter names: their calls are looked up in the call store too, not only among those loaded.
+  const named = useMemo(() => radiosNamed(f, s.unitNames, s.units, s.mdcUnits), [f, s.unitNames, s.units, s.mdcUnits]);
+  const searching = named.radios.length > 0;
+  useEffect(() => {
+    if (!searching) return void clearFound();
+    const t = setTimeout(() => loadRadios(named.radios), 400);
+    return () => clearTimeout(t);
+  }, [named, searching, l.loadingRadios]);
+  const all = useMemo(() => (l.found.length ? merge(l.calls, l.found, Infinity) : l.calls), [l.calls, l.found]);
+  const multi = new Set(all.map(systemOf)).size > 1;
   const queued = useMemo(() => new Set(l.queue.map((c) => c.path)), [l.queue]);
+  // (Signals only is there once a system has signals, and counts only then.)
+  const signals = [...(s.config?.systems ?? []), ...(s.config?.conventional ?? [])].some((x) => !!x.signals?.length);
   const rows = useMemo(() => {
-    const f = filter.trim().toLowerCase();
-    return l.calls.filter(
+    return all.filter(
       (c) =>
         // (A data call has no audio: listed for what was decoded from it.)
         (playable(c) || !!c.products?.length) &&
         (!onlySelected || selected(l.sel, c)) &&
-        (!f || String(c.record.talkgroup).includes(f) || labelOf(c).toLowerCase().includes(f) || (c.record.talkgroup_description ?? "").toLowerCase().includes(f) || productsText(c).toLowerCase().includes(f)),
+        (!onlySignals || !signals || !!c.record.signals?.length) &&
+        (!f || callMatches(s, c, f)),
     );
-  }, [l.calls, l.sel, onlySelected, filter]);
-  const oldest = l.calls.at(-1)?.record.start_time_ms;
+  }, [all, l.sel, onlySelected, onlySignals, signals, f, s.config, s.units, s.mdcUnits, s.unitNames]);
+  const oldest = (searching ? rows : l.calls).at(-1)?.record.start_time_ms;
+  const moreFound = named.radios.some((r) => l.radioCursors[radioKey(r)] !== null);
+  const radioLabel = (r: RadioRef) => (r.system ? `${aliasOf(s, r.system, r.unit) ?? unitIdOf(s, r.system, r.unit)} (${r.system})` : `radio ${r.unit}`);
   return (
     <>
       <div className="row listen-tools">
-        <input className="search" placeholder="Filter talkgroup or text…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input className="search" placeholder="Filter talkgroup, radio or text…" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <label className="toggle">
           <input type="checkbox" checked={onlySelected} onChange={(e) => setOnlySelected(e.target.checked)} />
           <span>Selected talkgroups only</span>
         </label>
+        {signals && (
+          <label className="toggle" title="Only the calls that carried one of a system's signals (a page, an alert tone)">
+            <input type="checkbox" checked={onlySignals} onChange={(e) => setOnlySignals(e.target.checked)} />
+            <span>Signals only</span>
+          </label>
+        )}
       </div>
+      {(searching || named.over > 0) && (
+        <p className="muted small listen-found">
+          {!searching
+            ? `${named.over} radios match: type more of a name to look in the stored calls`
+            : l.radioError
+              ? `${named.radios.map(radioLabel).join(", ")}: ${l.radioError}`
+              : `Stored calls of ${named.radios.map(radioLabel).join(", ")}${l.loadingRadios ? " · looking…" : ""}`}
+        </p>
+      )}
       {rows.length === 0 ? (
         <p className="empty">{l.calls.length ? "No calls match." : "No recorded calls yet."}</p>
       ) : (
@@ -330,17 +387,17 @@ function CallList({ s }: { s: ListenState }) {
                   <span className="lc-tg">
                     <span className="lc-name">{labelOf(c)}</span>
                     {c.record.emergency ? <span className="badge bad">EMERG</span> : null}
+                    <SignalChips system={systemOf(c)} ids={c.record.signals ?? []} />
                     <span className="muted small lc-sub">
                       {multi ? `${systemOf(c)} · ` : ""}
                       {unitOf(s, c) || `TG ${c.record.talkgroup}`}
                     </span>
                   </span>
-                  <span className="mono small muted" title={c.record.end_reason ? `Ended: ${fateLabel("callEnd", c.record.end_reason)}` : undefined}>
-                    {(c.record.call_length_ms / 1000).toFixed(0)} s
-                  </span>
+                  <span className="mono small muted">{(c.record.call_length_ms / 1000).toFixed(0)} s</span>
                   <span className="lc-state small">{playing ? "▶ playing" : queued.has(c.path) ? "queued" : ""}</span>
                 </button>
                 <Products call={c} />
+                <CallQuality call={c} />
               </li>
             );
           })}
@@ -348,7 +405,15 @@ function CallList({ s }: { s: ListenState }) {
       )}
       <footer className="listen-more">
         {rows.length > 500 && <span className="muted small">Newest 500 </span>}
-        {l.moreOlder === false ? (
+        {searching ? (
+          moreFound ? (
+            <button className="btn ghost" onClick={() => loadRadios(named.radios, true)} disabled={l.loadingRadios || !s.connected}>
+              {l.loadingRadios ? "Loading…" : "Load older"}
+            </button>
+          ) : (
+            <span className="muted small">No older calls</span>
+          )
+        ) : l.moreOlder === false ? (
           <span className="muted small">No older calls</span>
         ) : (
           <button className="btn ghost" onClick={loadOlder} disabled={l.loadingOlder || !s.connected}>

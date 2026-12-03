@@ -6,9 +6,10 @@ import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, newSystem } from "./config.ts";
 import { snapshot, transport } from "./controller.ts";
-import { ListenPage, Talkgroups } from "./dash/Listen.tsx";
-import { avoid, readSelection, setAll, setFeed, setTalkgroupsOn, wanted } from "./listen.ts";
-import type { CallEntry, EngineStatus, FromRecorder, SiteIdentity, SiteStatus } from "./protocol.ts";
+import { callMatches, ListenPage, Talkgroups } from "./dash/Listen.tsx";
+import { avoid, clearFound, loadRadios, playNow, readSelection, setAll, setFeed, setTalkgroupsOn, useListen, wanted } from "./listen.ts";
+import type { CallEntry, EngineStatus, FromRecorder, SiteIdentity, SiteStatus, ToRecorder } from "./protocol.ts";
+import { radiosNamed } from "./units.ts";
 import { readTalkgroupFile } from "./talkgroups.ts";
 
 const CSV = (rows: string) => readTalkgroupFile(`Decimal,Hex,Alpha Tag,Mode,Description,Tag,Category\n${rows}`).talkgroups;
@@ -110,4 +111,149 @@ test("Listen: a data call is listed for what was decoded from it, as it comes", 
   const fire = { ...call("dcfd", 100, "Fire Dispatch", 10), products: [{ transmission_id: "t", by: "whisper", time: 1, kind: "transcript", data: { text: "Engine 4 on scene" } }] } as CallEntry;
   concluded(fire);
   assert.match(showing(), /Fire Dispatch .*Text Engine 4 on scene/);
+});
+
+test("Listen: a call heard on two sites shows each site's copy, and why the one kept was kept", () => {
+  twoSites();
+  setAll(true, ["dcfd"], ["dcfd:100", "dcfd:200", "dcfd:300"]);
+  const c = call("dcfd", 300, "Fire Ops", 11);
+  c.record = {
+    ...c.record,
+    clean_voice_pct: 95.3,
+    signal: -62.4,
+    snr: 21,
+    end_reason: "terminator",
+    copies: [
+      { site_id: 1, site: "dcfd", source: 0, fate: "mostAudio", audio_ms: 4300, clean_ms: 4100, frames: 215, bad_frames: 10, error_count: 12, signal: -62.4, snr: 21 },
+      { site_id: 2, site: "south", source: 1, fate: "duplicate", preferred: true, audio_ms: 4300, clean_ms: 2700, frames: 215, bad_frames: 80, error_count: 300, signal: -79, snr: 6 },
+    ],
+  };
+  concluded(c);
+  const page = showing();
+  assert.match(page, /Fire Ops .*95 % clean 2 sites Kept · Most clean audio/);
+  assert.match(page, /Signal -62 dB SNR 21 dB Ended Terminator/);
+  assert.match(page, /dcfd .*4\.1 s 12 -62 21 Kept · Most clean audio south Preferred .*2\.7 s 300 -79 6 Duplicate/);
+  // One site: how clean, and no table of sites.
+  concluded({ ...call("dcfd", 300, "Fire Ops 2", 12), record: { ...call("dcfd", 300, "Fire Ops 2", 12).record, clean_voice_pct: 60, copies: [{ site: "dcfd", source: 0, fate: "only", audio_ms: 1000, clean_ms: 600, frames: 50, bad_frames: 20, error_count: 9, signal: null, snr: null }] } });
+  assert.match(showing(), /Fire Ops 2 .*60 % clean Signal/);
+});
+
+test("Listen: the calls filter finds a call by a radio that talked on it, its ID as shown or its name (#180)", () => {
+  const s = { config: null, units: {}, mdcUnits: { dcfd: { 7187: true as const } }, unitNames: { dcfd: [{ unit: "4242", name: "Engine 5" }] } };
+  const c = call("dcfd", 100, "Fire Dispatch");
+  const src = (id: number, tag = "", ota = "") => ({ src: id, time: 0, pos: 0, emergency: 0, signal_system: "", tag, tag_ota: ota });
+  c.record = { ...c.record, srcList: [src(0), src(1013), src(4242), src(7187), src(55, "MEDIC 9"), src(66, "", "LADDER 2")] };
+  const finds = (f: string) => callMatches(s, c, f);
+  assert.ok(finds("1013"), "a radio's decimal ID, any radio on the call, not only the first");
+  assert.ok(finds("engine 5"), "a radio named in the system's unit names");
+  assert.ok(finds("1c13") && finds("0x1c13"), "an MDC1200 radio by the hex it's shown in");
+  assert.ok(finds("medic"), "a talker alias heard on the call");
+  assert.ok(finds("ladder"), "a talker alias heard over the air only (tag_ota)");
+  assert.ok(finds("fire") && finds("100"), "the talkgroup, as before");
+  assert.ok(!finds("9999") && !finds("truck"), "nothing else");
+  // The same radio numbers on another system: that system's names and ID format, not dcfd's.
+  const other = { ...c, path: "other/100-1", record: { ...c.record, short_name: "other" } };
+  assert.ok(callMatches(s, other, "4242") && !callMatches(s, other, "engine 5"), "dcfd's name for 4242 isn't another system's");
+  assert.ok(callMatches(s, other, "7187") && !callMatches(s, other, "1c13"), "an MDC1200 radio of dcfd's is in decimal elsewhere");
+  const tac = call("dcfd", 3, "Tac");
+  tac.record = { ...tac.record, srcList: [src(0)] };
+  assert.ok(!callMatches(s, tac, "0"), "a talker not known (0) isn't a radio");
+  // The box says so.
+  assert.match(renderToString(<ListenPage />), /placeholder="Filter talkgroup, radio or text…"/);
+});
+
+test("Listen: the radios a filter names, to look up in the stored calls: an ID typed whole, or their names (#180)", () => {
+  const names = { dcfd: [{ unit: "4242", name: "Engine 5" }, { unit: "/^1(\\d{3})$/", name: "Engine $1" }], wmata: [{ unit: "40745", name: "Rail Super 5" }] };
+  const aliases = { dcfd: { 55: "MEDIC 9", 66: "RESCUE 5" } };
+  const mdc = { dcfd: { 7187: true as const } };
+  const named = (f: string, max?: number) => radiosNamed(f, names, aliases, mdc, max);
+  assert.deepEqual(named("4242").radios, [{ unit: 4242 }], "an ID typed whole: on any system");
+  assert.deepEqual(named("1c13").radios, [{ system: "dcfd", unit: 7187 }], "an MDC1200 radio by the hex it's shown in");
+  assert.deepEqual(named("0x1c13").radios, [{ system: "dcfd", unit: 7187 }]);
+  assert.deepEqual(named("engine").radios, [{ system: "dcfd", unit: 4242 }], "its own name; a pattern names too many to list");
+  assert.deepEqual(named("super 5").radios, [{ system: "wmata", unit: 40745 }], "on its own system");
+  assert.deepEqual(named("medic").radios, [{ system: "dcfd", unit: 55 }], "a talker alias heard");
+  assert.deepEqual(named("me").radios, [], "names from 3 letters");
+  assert.deepEqual(named("fire").radios, [], "no radio");
+  assert.deepEqual(named("e 5", 1), { radios: [], over: 2 }, "too many: none, and how many");
+});
+
+test("Listen: a radio's stored calls are asked for a page at a time, apart from the calls loaded, and go when it's no longer named (#180)", async () => {
+  const sent: ToRecorder[] = [];
+  const send = transport.send;
+  transport.send = (m) => void sent.push(m);
+  const Found = () => <i>{useListen((x) => x.found.map((c) => c.path).join(" "))}</i>;
+  const found = () => text(renderToString(<Found />)).trim();
+  const answer = async (entries: CallEntry[], next?: string) => {
+    const q = sent.at(-1) as Extract<ToRecorder, { type: "callsQuery" }>;
+    transport.onMessage({ type: "callsResult", id: q.id, entries, ...(next ? { next } : {}) });
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  try {
+    const radio = { system: "dcfd", unit: 4242 };
+    loadRadios([radio]);
+    assert.deepEqual(sent.map((m) => m.type === "callsQuery" && [m.system, m.unit, m.cursor, m.limit]), [["dcfd", 4242, undefined, 200]], "as a radio's page asks: by unit");
+    await answer([call("dcfd", 7, "", 2000), call("dcfd", 8, "", 1000)], "c1");
+    assert.equal(found(), "dcfd/7-2000 dcfd/8-1000");
+    loadRadios([radio]);
+    assert.equal(sent.length, 1, "asked once, however often the filter changes");
+    loadRadios([radio], true);
+    assert.deepEqual(sent.map((m) => m.type === "callsQuery" && m.cursor), [undefined, "c1"], "Load older: on from where it left off");
+    await answer([call("dcfd", 9, "", 500)]);
+    assert.equal(found(), "dcfd/7-2000 dcfd/8-1000 dcfd/9-500");
+    loadRadios([radio], true);
+    assert.equal(sent.length, 2, "no more of it");
+    clearFound();
+    assert.equal(found(), "");
+    // A store that doesn't index calls by radio says so; its answer, the recent calls, isn't taken as the radio's.
+    const Error = () => <i>{useListen((x) => x.radioError ?? "")}</i>;
+    loadRadios([{ unit: 77 }]);
+    const q = sent.at(-1) as Extract<ToRecorder, { type: "callsQuery" }>;
+    transport.onMessage({ type: "callsResult", id: q.id, entries: [call("dcfd", 1)], error: "the store doesn't index calls by radio (Setup → Data): only the recent calls" });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(found(), "");
+    assert.match(text(renderToString(<Error />)), /index calls by radio/);
+    loadRadios([{ unit: 77 }], true);
+    assert.equal(sent.length, 3, "nothing more to ask");
+    clearFound();
+  } finally {
+    transport.send = send;
+  }
+});
+
+test("Listen: a call that carried a system's signals shows them by name, on its row and on the display, and is found by them (#289)", () => {
+  twoSites();
+  setAll(true, [], []);
+  assert.doesNotMatch(showing(), /Signals only/, "no system has signals: no toggle");
+  const c = structuredClone(snapshot().config!);
+  c.systems[0].signals = [
+    { id: "STA_4", name: "Station 4", pattern: "two_tone", tonesHz: [788.5, 879] },
+    { id: "ALERT", pattern: "long", tonesHz: [1000] },
+  ];
+  transport.onMessage({ type: "config", config: c, version: 2 });
+  // Heard in this order; OLD_PAGE is a signal dcfd had when the call was recorded, and has no longer.
+  const paged = call("dcfd", 300, "Tac 3", 30);
+  paged.record = { ...paged.record, signals: ["STA_4", "ALERT", "OLD_PAGE"] };
+  const plain = call("dcfd", 300, "Tac 3", 31);
+  concluded(paged);
+  concluded(plain);
+  playNow(paged);
+  const html = renderToString(<ListenPage />);
+  const badges = (h: string) => [...h.matchAll(/class="chip ok signal" title="([^"]*)">([^<]*)</g)].map((m) => `${m[2]} (${m[1]})`);
+  const display = html.slice(html.indexOf('class="scan-display"'), html.indexOf('class="scan-controls"'));
+  const rows = html.slice(html.indexOf('class="listen-calls"'));
+  const all = ["Station 4 (dcfd:STA_4)", "ALERT (dcfd:ALERT)", "OLD_PAGE (dcfd:OLD_PAGE)"];
+  assert.deepEqual(badges(display), all, "the display: each signal by its name, else its id, as heard");
+  assert.deepEqual(badges(rows), all, "its row too, and no other call's");
+  assert.match(text(html), /Signals only/, "a system has signals: the toggle");
+
+  // The filter box finds it by a signal's name or id; not the call without.
+  const s = { config: snapshot().config, units: {}, mdcUnits: {}, unitNames: {} };
+  assert.ok(callMatches(s, paged, "station 4") && callMatches(s, paged, "sta_4"), "by a signal's name, or its id");
+  assert.ok(callMatches(s, paged, "alert") && callMatches(s, paged, "old_page"), "an unnamed one, or one no longer the system's, by its id");
+  assert.ok(!callMatches(s, plain, "station") && !callMatches(s, paged, "4 sta"), "nothing else");
+  assert.ok(callMatches(s, plain, "tac 3"), "the talkgroup, as before");
+  // Another system's STA_4 is its own: dcfd's name isn't it.
+  const other = { ...paged, path: "other/300-30", record: { ...paged.record, short_name: "other" } };
+  assert.ok(callMatches(s, other, "sta_4") && !callMatches(s, other, "station 4"), "dcfd's name for STA_4 isn't another system's");
 });

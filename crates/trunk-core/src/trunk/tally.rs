@@ -4,6 +4,8 @@
 //! (every copy's, saved or not). They go out as series under the site's or channel's key
 //! ([`CopyTally::report`]): a system's figures are the sum of its sites' and channels'.
 
+use std::collections::BTreeSet;
+
 use super::calls::{Call, NotSaved, NotRecorded};
 use super::frames::{Codec, FrameErrors};
 use crate::metrics::{Scoped, Sink};
@@ -40,6 +42,8 @@ pub struct CopyTally {
     pub skipped: u64,
     /// By codec ([`Codec::ALL`]'s order).
     voice: [FrameCount; Codec::ALL.len()],
+    /// The radios its recorded copies were heard on ([`super::record::RecordedOn::source`]).
+    radios: BTreeSet<usize>,
 }
 
 fn slot(r: NotRecorded) -> usize {
@@ -52,9 +56,11 @@ fn codec_slot(c: Codec) -> usize {
 
 impl CopyTally {
     /// Copy `c` ended, as it finally was (a call refused as an unknown talkgroup and taken when
-    /// patched to a known one counts as recorded), having decoded `frames`.
-    pub fn copy_end(&mut self, c: &Call, frames: FrameCount) {
+    /// patched to a known one counts as recorded), having decoded `frames`, recorded on radio
+    /// `radio` (none: not recorded).
+    pub fn copy_end(&mut self, c: &Call, frames: FrameCount, radio: Option<usize>) {
         self.started += 1;
+        self.radios.extend(radio);
         if c.recording {
             self.recorded += 1;
         } else if let Some(r) = c.reason {
@@ -83,6 +89,12 @@ impl CopyTally {
 
     pub fn voice(&self, c: Codec) -> FrameCount {
         self.voice[codec_slot(c)]
+    }
+
+    /// The radios its copies were recorded on since recording started, in order: a site's voice
+    /// channels may be on others than its control channel's.
+    pub fn radios(&self) -> Vec<usize> {
+        self.radios.iter().copied().collect()
     }
 
     /// As series: `calls/{started,recorded,skipped}`, `calls/why/<reason>` ([`NotRecorded::key`]),
@@ -157,9 +169,10 @@ mod tests {
         let mut t = CopyTally::default();
         let frames = FrameCount { frames: 50, bad: 2, errors: 30 };
         // Refused as unknown, then patched to a known talkgroup and recorded.
-        t.copy_end(&Call { recording: true, reason: None, voice: Voice::P25, ..Default::default() }, frames);
-        t.copy_end(&Call { reason: Some(NotRecorded::NoRecorder), voice: Voice::P25Tdma { slot: 0 }, ..Default::default() }, FrameCount::default());
-        t.copy_end(&Call { recording: true, voice: Voice::P25Tdma { slot: 1 }, ..Default::default() }, frames);
+        t.copy_end(&Call { recording: true, reason: None, voice: Voice::P25, ..Default::default() }, frames, Some(1));
+        t.copy_end(&Call { reason: Some(NotRecorded::NoRecorder), voice: Voice::P25Tdma { slot: 0 }, ..Default::default() }, FrameCount::default(), None);
+        t.copy_end(&Call { recording: true, voice: Voice::P25Tdma { slot: 1 }, ..Default::default() }, frames, Some(0));
+        assert_eq!(t.radios(), [0, 1], "the radios its copies were recorded on, in order");
         t.missed(NotRecorded::NoFrequency);
         t.not_saved(NotSaved::Silent);
         t.not_saved(NotSaved::Silent);

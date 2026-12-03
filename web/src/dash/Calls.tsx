@@ -2,9 +2,9 @@
 // channel's log (made only while it's open), on its Radio system page; and
 // what other pages show of calls. Recorded calls are on Listen.
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { formatMhz, placeText, systemColor } from "../config.ts";
-import { setListen, setView, useTopic, type AppState } from "../controller.ts";
+import { setListen, setView, systemNamed, useTopic, type AppState } from "../controller.ts";
 import type { CallView, TalkgroupName, UnitName } from "../protocol.ts";
 import { fateLabel, unitNameOf } from "../rules.ts";
 import { ToneName } from "../ToneName.tsx";
@@ -42,7 +42,7 @@ export function Unit({ id, alias }: { id: string; alias: string | undefined }) {
  */
 export const aliasOf = (s: Pick<AppState, "config" | "units" | "unitNames">, system: string, id: number, saved?: string) => {
   const c = s.config;
-  const mode = (c?.systems.find((x) => x.shortName === system)?.unitNames ?? c?.conventional.find((x) => x.shortName === system)?.unitNames)?.mode || "user";
+  const mode = systemNamed(c, system)?.sys.unitNames?.mode || "user";
   return unitNameOf(s.unitNames[system] ?? NONE, mode, id, s.units[system]?.[id] || saved || undefined);
 };
 
@@ -87,10 +87,27 @@ export function systemChoices(s: AppState): string[] {
   return out;
 }
 
-/** A system's calls on the air now (with live audio): on its Radio system page. */
+/**
+ * A box that grows with what's in it and doesn't shrink while it's shown: calls coming and going
+ * don't move the page under it. (Past its cap, `table-wrap tall`, it scrolls.)
+ */
+function useNoShrink() {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && el.offsetHeight > (parseFloat(el.style.minHeight) || 0)) el.style.minHeight = `${el.offsetHeight}px`;
+  });
+  return ref;
+}
+
+/** A system's calls on the air now (with live audio): on its Radio system page. Newest first, each
+ *  keeping its place while it's on the air; `Recording only` leaves out those not recorded. */
 export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
   const now = s.status?.nowS ?? 0;
-  const calls = s.calls.filter((c) => c.systemName === system).sort((a, b) => Number(b.state === "recording") - Number(a.state === "recording") || b.startS - a.startS);
+  const [recordingOnly, setRecordingOnly] = useState(false);
+  const body = useNoShrink();
+  const all = s.calls.filter((c) => c.systemName === system);
+  const calls = all.filter((c) => !recordingOnly || c.state === "recording").sort((a, b) => b.startS - a.startS || a.id - b.id);
   // (Live audio is one system's at a time: this one's, or another's.)
   const mine = s.listen && s.listenSystem === system;
   const playingCall = mine && s.nowPlaying ? s.calls.find((c) => c.id === s.nowPlaying?.callId) : undefined;
@@ -99,8 +116,15 @@ export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
   return (
     <section className="panel">
       <header className="panel-head">
-        <h2>Active calls</h2>
+        <h2>
+          Active calls
+          {all.length > 0 && <span className="muted small"> {calls.length === all.length ? all.length : `${calls.length} of ${all.length}`}</span>}
+        </h2>
         <div className="row">
+          <label className="toggle" title="Leave out calls not recorded (encrypted, not in the talkgroup file, ignored…)">
+            <input type="checkbox" checked={recordingOnly} onChange={(e) => setRecordingOnly(e.target.checked)} />
+            <span>Recording only</span>
+          </label>
           {s.listen && !mine && <span className="muted small">Listening: <b>{s.listenSystem ?? "all systems"}</b></span>}
           <label className="toggle">
             <input type="checkbox" checked={mine} onChange={(e) => setListen(e.target.checked, e.target.checked ? system : null, null)} />
@@ -124,75 +148,77 @@ export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
           )}
         </div>
       )}
-      {calls.length === 0 ? (
-        <p className="empty">No calls right now.</p>
-      ) : (
-        <div className="table-wrap">
-          <table className="calls">
-            <thead>
-              <tr>
-                <th>Talkgroup</th>
-                <th>Freq, MHz</th>
-                <th>Source</th>
-                <th>Time</th>
-                <th>State</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {calls.map((c) => {
-                const unit = c.sources.at(-1);
-                return (
-                  <tr key={c.id} className={`st-${c.state}${c.emergency ? " emergency" : ""}`}>
-                    <td>
-                      <button className="linkish" onClick={() => setView("radio", system, "tg", c.talkgroup)} title="This talkgroup's page">
-                        <span className="tg">{c.talkgroup}</span>
-                        {c.alphaTag && <span className="tag">{c.alphaTag}</span>}
-                      </button>
-                      <AirTg tg={c.talkgroup} ota={c.talkgroupOta} />
-                      {c.emergency && <span className="badge bad">EMERG</span>}
-                      {c.site && c.site !== system && <span className="muted small"> · {c.site}</span>}
-                      <PatchedWith tgs={c.patched ?? []} />
-                      {c.alsoOn?.length ? (
-                        <div className="patched small" title="The same call on other sites of its system; the best copy is saved">
-                          also on {c.alsoOn.join(", ")}
-                        </div>
-                      ) : null}
-                    </td>
-                    <td className="mono">
-                      {placeText(c.freqHz, 4)}
-                      {c.slot !== null && <span className="muted"> · s{c.slot}</span>}
-                      {c.analog && <span className="muted"> · {isAm(s, c) ? "AM" : "FM"}{c.tone ? <> <ToneName code={c.tone} freqHz={c.freqHz} /></> : ""}</span>}
-                      {c.nxdn && <span className="muted"> · {c.nxdn.toUpperCase()}{c.ran != null ? ` RAN ${c.ran}` : ""}</span>}
-                    </td>
-                    <td className="unit-cell">
-                      {unit !== undefined ? (
-                        <button className="linkish" onClick={() => setView("radio", system, "unit", unit)} title="This radio's page">
-                          <Unit id={unitIdOf(s, system, unit)} alias={aliasOf(s, system, unit)} />
+      <div ref={body}>
+        {calls.length === 0 ? (
+          <p className="empty">{all.length ? "None recording right now." : "No calls right now."}</p>
+        ) : (
+          <div className="table-wrap tall">
+            <table className="calls">
+              <thead>
+                <tr>
+                  <th>Talkgroup</th>
+                  <th>Freq, MHz</th>
+                  <th>Source</th>
+                  <th>Time</th>
+                  <th>State</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {calls.map((c) => {
+                  const unit = c.sources.at(-1);
+                  return (
+                    <tr key={c.id} className={`st-${c.state}${c.emergency ? " emergency" : ""}`}>
+                      <td>
+                        <button className="linkish" onClick={() => setView("radio", system, "tg", c.talkgroup)} title="This talkgroup's page">
+                          <span className="tg">{c.talkgroup}</span>
+                          {c.alphaTag && <span className="tag">{c.alphaTag}</span>}
                         </button>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td className="mono">{clock(Math.max(0, now - c.startS))}</td>
-                    <td>
-                      <span className={`dot dot-${c.state}${c.encrypted ? " dot-enc" : ""}`} title={c.state === "recording" ? undefined : "Not recorded"} /> <span className={c.state === "recording" ? "" : "muted"} title={c.state === "recording" ? undefined : "Not recorded"}>{reasonText(c)}</span>
-                    </td>
-                    <td>
-                      {c.state === "recording" && (
-                        // (Heard on several sites: one copy plays, from whichever site has it.)
-                        <button className="btn ghost small" onClick={() => setListen(true, system, c.talkgroup)} title="This talkgroup only">
-                          Listen
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+                        <AirTg tg={c.talkgroup} ota={c.talkgroupOta} />
+                        {c.emergency && <span className="badge bad">EMERG</span>}
+                        {c.site && c.site !== system && <span className="muted small"> · {c.site}</span>}
+                        <PatchedWith tgs={c.patched ?? []} />
+                        {c.alsoOn?.length ? (
+                          <div className="patched small" title="The same call on other sites of its system; the best copy is saved">
+                            also on {c.alsoOn.join(", ")}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="mono">
+                        {placeText(c.freqHz, 4)}
+                        {c.slot !== null && <span className="muted"> · s{c.slot}</span>}
+                        {c.analog && <span className="muted"> · {isAm(s, c) ? "AM" : "FM"}{c.tone ? <> <ToneName code={c.tone} freqHz={c.freqHz} /></> : ""}</span>}
+                        {c.nxdn && <span className="muted"> · {c.nxdn.toUpperCase()}{c.ran != null ? ` RAN ${c.ran}` : ""}</span>}
+                      </td>
+                      <td className="unit-cell">
+                        {unit !== undefined ? (
+                          <button className="linkish" onClick={() => setView("radio", system, "unit", unit)} title="This radio's page">
+                            <Unit id={unitIdOf(s, system, unit)} alias={aliasOf(s, system, unit)} />
+                          </button>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="mono">{clock(Math.max(0, now - c.startS))}</td>
+                      <td>
+                        <span className={`dot dot-${c.state}${c.encrypted ? " dot-enc" : ""}`} title={c.state === "recording" ? undefined : "Not recorded"} /> <span className={c.state === "recording" ? "" : "muted"} title={c.state === "recording" ? undefined : "Not recorded"}>{reasonText(c)}</span>
+                      </td>
+                      <td>
+                        {c.state === "recording" && (
+                          // (Heard on several sites: one copy plays, from whichever site has it.)
+                          <button className="btn ghost small" onClick={() => setListen(true, system, c.talkgroup)} title="This talkgroup only">
+                            Listen
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

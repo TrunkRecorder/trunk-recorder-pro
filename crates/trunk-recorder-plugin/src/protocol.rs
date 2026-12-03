@@ -345,12 +345,44 @@ impl SystemKind {
     }
 }
 
-/// A site, by its id and its name ([`CallRecord::sites`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// One copy of a call ([`CallRecord::copies`]): a site's recording of it (a conventional
+/// channel's, its only one), how well it came in, and what became of it. A call heard on several
+/// sites of a system has a copy from each; the best is kept, and any other with audio none kept
+/// had.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SiteRef {
-    pub id: u32,
-    pub name: String,
+pub struct CallCopy {
+    /// Its site's id ([`SiteInfo::id`]); 0: a conventional channel's.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub site_id: u32,
+    /// Its site's name; empty: a conventional channel's.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub site: String,
+    /// The radio it was recorded on ([`SourceScope::index`]; a saved copy's `source_num`).
+    pub source: usize,
+    /// What became of it, and for the best copy why it was the best (none: a fate this version
+    /// doesn't name).
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
+    pub fate: Option<crate::CopyFate>,
+    /// Kept, then not saved, and why (shorter than the minimum, say): its call is told by another copy.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
+    pub not_saved: Option<crate::NotSaved>,
+    /// Its site is the one preferred for the call (the talkgroup's Preferred Site, else the system's).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preferred: bool,
+    /// Milliseconds of audio, as saved (transmissions too short left out).
+    pub audio_ms: i64,
+    /// Of those, decoded cleanly: copies are ranked by it.
+    pub clean_ms: i64,
+    /// Voice frames, those too damaged to play, and bit errors corrected (0: analog).
+    pub frames: u64,
+    pub bad_frames: u64,
+    pub error_count: u64,
+    /// Levels while it was heard, dB (null: not measured).
+    #[serde(serialize_with = "tenth_or_null")]
+    pub signal: Option<f64>,
+    #[serde(serialize_with = "tenth_or_null")]
+    pub snr: Option<f64>,
 }
 
 pub(crate) fn is_zero_u32(v: &u32) -> bool {
@@ -639,11 +671,11 @@ pub struct CallRecord {
     /// That site's id ([`SiteInfo::id`]; this recorder's addition). 0: none.
     #[serde(skip_serializing_if = "is_zero_u32")]
     pub site_id: u32,
-    /// Every site of its system it was recorded on (this recorder's addition):
-    /// the one its copy was kept from first, then those whose copies were
-    /// the same call. None for a conventional system's.
+    /// Every copy of it, the best first (this recorder's addition): each site of its system
+    /// that recorded it (a conventional channel's call: its one), how well each came in, and what
+    /// became of it. Each copy kept says them all.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sites: Vec<SiteRef>,
+    pub copies: Vec<CallCopy>,
     /// Every talkgroup patched with this one during the call, its own
     /// included; absent (empty) when it wasn't patched with another.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -719,7 +751,7 @@ impl Default for CallRecord {
             site: String::new(),
             system_id: 0,
             site_id: 0,
-            sites: Vec::new(),
+            copies: Vec::new(),
             patched_talkgroups: Vec::new(),
             freq_list: Vec::new(),
             error_list: Vec::new(),
@@ -1298,6 +1330,11 @@ pub struct SiteScope {
     /// The radio it's heard on ([`SourceScope::index`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<usize>,
+    /// The radios its calls' voice has been heard on since recording started ([`SourceScope::index`],
+    /// in order): a site whose voice channels are beyond its control channel's radio is heard on
+    /// these too. Empty from a recorder older than SDK 0.21.2, or before its first call.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub voice_sources: Vec<usize>,
     /// Its control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symbol_rate: Option<u32>,

@@ -252,7 +252,8 @@ rate, or add a source. It shows when there are some; **Out of band** in **Call o
 
 Below the numbers: **Active calls** (see below), **Call outcomes** and **Call lengths**,
 **Busiest … by hour**, **Who talks on what** (talkgroups and the busiest radios, linked by how
-often each radio talks on each), the **Talkgroups** table, the **Radios** table, the
+often each radio talks on each), the **Talkgroups** table, the **Radios** table, the system's
+latest **Events** (its title opens the [Events](interface.md#events) page for this system), the
 **Control channel log**, and last the **Tones** card (see [Signals](signals.md#the-tones-card)).
 
 The **Talkgroups** table can show **All**, **New**, **Unknown**, **Ignored** or **Encrypted** (more
@@ -271,8 +272,11 @@ with, its latest transmissions, calls and affiliations. Names are edited there; 
 
 ### Active calls
 
-Near the top of a system's page: every call of that system on the air now, recording ones first. It
-replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
+Near the top of a system's page: every call of that system on the air now, newest first. Each call
+keeps its place while it's on the air, and the box grows with the calls but doesn't shrink while you
+look, so a busy system doesn't move the page under it; past its height it scrolls. The title counts
+the calls; **Recording only** leaves out those not being recorded (encrypted, not in the file,
+ignored…). It replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
 the Radio system page).
 
 | Column | What it shows |
@@ -302,8 +306,24 @@ run, newest first, each with its talkgroup, **Why** (a call that was never recor
 recorder** or **Out of band**; one recorded and not kept: **Silent**, **Short**, **Encrypted**,
 **Write failed**, **No data** or **Noise**), its length and when it was lost. Hover a row for what
 the recorder said (a write's error). Calls passed over on purpose (an encrypted grant, a
-talkgroup not on the list) aren't lost. Hover a call's length in the Listen list or a talkgroup's
-**Calls** for how it ended.
+talkgroup not on the list) aren't lost.
+
+### A saved call's reception
+
+Under each call in the Listen list and a talkgroup's **Calls**: how much of its voice decoded
+cleanly (**% clean**; analog calls say **Analog**) and, for a call heard on several sites, how many
+and why the kept copy was kept. Click it for the call's **Signal**, **SNR**, how it **Ended** and the
+**Radio** it came in on, and, from several sites, a row for each site's copy:
+
+| Column | |
+|---|---|
+| **Site** | The site, **Preferred** when it's the one preferred for the talkgroup, and the radio it was recorded on |
+| **Clean audio** | Seconds decoded cleanly, the bar against the longest copy: what copies are ranked by (yellow under 90%, red under 70%) |
+| **Errors** | Bit errors corrected (hover: frames too damaged to play) |
+| **Signal**, **SNR** | dB while it was heard |
+| (fate) | **Kept** and why: **Most clean audio**, **Preferred site** (nearly as good as the best), **Fewest errors**, **Heard first** (a tie), or **Audio of its own** (another transmission no kept copy had); **Duplicate** (a kept copy had all of it); or why it wasn't kept (**Short**) |
+
+See [Multi-site](multi-site.md#calls-heard-on-several-sites) for how copies are judged.
 
 ### Listening live
 

@@ -4,6 +4,14 @@
 //! event feed. Edge-triggered events (a control channel lost, a talkgroup
 //! never heard before) are always made; per-call ones (a talkgroup active, a
 //! radio keying up) only when a watcher wants them, as they are frequent.
+//!
+//! The feed keeps a trouble's start and its end as one episode
+//! ([`MonitorEvent::episode`]): its start, then its end, at most one of each.
+//! One that comes back within [`REOPEN_S`] of ending, the same way, is the
+//! same episode going on, counted (memory pressure coming and going all day
+//! is one row, not a hundred). Watchers still see every edge.
+
+use std::collections::HashMap;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -181,6 +189,37 @@ impl MonitorEvent {
         }
     }
 
+    /// What's heard (a talkgroup or radio new, a signal): kept apart in the feed ([`RECENT_AIR`]).
+    fn heard(&self) -> bool {
+        use MonitorEvent::*;
+        matches!(self, TgFirstSeen { .. } | UnitFirstSeen { .. } | TonePattern { .. })
+    }
+
+    /// The trouble it starts or ends, `(what it's about, whether it ends it)`; none: a one-off.
+    pub fn episode(&self) -> Option<(String, bool)> {
+        use MonitorEvent::*;
+        let control = |system: &str, site: &Option<String>| format!("control/{system}/{}", site.as_deref().unwrap_or(""));
+        let problem = |p: &crate::problems::Problem| format!("problem/{}/{}", serde_json::to_string(&p.about).unwrap_or_default(), p.what.kind());
+        Some(match self {
+            ControlLost { system, site, .. } => (control(system, site), false),
+            ControlRegained { system, site, .. } => (control(system, site), true),
+            SourceDrops { source, .. } | SourceClipping { source, .. } | SourceQuiet { source, .. } => (format!("source/{}", source.0), false),
+            SourceRecovered { source, .. } => (format!("source/{}", source.0), true),
+            PluginHealth { plugin, state, .. } => (format!("plugin/{plugin}"), !matches!(state, trunk_recorder_plugin::State::Warning | trunk_recorder_plugin::State::Error)),
+            LinkDown { target } => (format!("link/{target}"), false),
+            LinkUp { target, .. } => (format!("link/{target}"), true),
+            FolderUnwritable { folder, .. } => (format!("folder/{folder}"), false),
+            FolderWritable { folder, .. } => (format!("folder/{folder}"), true),
+            SpoolLow { .. } => ("spool".into(), false),
+            SpoolRecovered { .. } => ("spool".into(), true),
+            ClockOff { .. } => ("clock".into(), false),
+            ClockOk {} => ("clock".into(), true),
+            Problem { problem: p } => (problem(p), false),
+            ProblemGone { problem: p } => (problem(p), true),
+            _ => return None,
+        })
+    }
+
     /// The `monitorEvent` message: `{type, t, level, kind, …}`.
     pub fn to_json(&self, t: f64) -> Value {
         let mut v = serde_json::to_value(self).unwrap_or(json!({}));
@@ -197,17 +236,37 @@ pub trait Watcher: Send {
     fn event(&mut self, t: f64, e: &MonitorEvent);
 }
 
-/// Recent events kept for a dashboard that connects later.
-pub const RECENT: usize = 200;
+/// Recent events kept for a dashboard that connects later: what's heard (a
+/// new system's radios come by the thousand) apart from the rest, so it
+/// can't push the troubles out.
+pub const RECENT_AIR: usize = 500;
+pub const RECENT: usize = 1000;
+/// A trouble that starts again this soon after it ended, s, the same way (its
+/// kind and level), is the same episode going on.
+pub const REOPEN_S: f64 = 900.0;
+
+/// A trouble's episode, by what it's about ([`MonitorEvent::episode`]).
+struct Episode {
+    id: u64,
+    /// How it started: its start's kind and level.
+    how: String,
+    /// When it first started, the times it has, and when it ended (none: going on).
+    since: f64,
+    times: u32,
+    ended: Option<f64>,
+}
 
 pub struct Monitor {
     watchers: Vec<Box<dyn Watcher>>,
-    recent: Ring<Value>,
+    air: Ring<Value>,
+    rest: Ring<Value>,
+    episodes: HashMap<String, Episode>,
+    next: u64,
 }
 
 impl Default for Monitor {
     fn default() -> Self {
-        Monitor { watchers: Vec::new(), recent: Ring::new(RECENT) }
+        Monitor { watchers: Vec::new(), air: Ring::new(RECENT_AIR), rest: Ring::new(RECENT), episodes: HashMap::new(), next: 1 }
     }
 }
 
@@ -222,7 +281,13 @@ impl Monitor {
     }
 
     /// Hand `e` to the watchers; returns its message when it is one for
-    /// the feed (frequent ones aren't).
+    /// the feed (frequent ones aren't, nor a trouble coming back that's
+    /// counted on its episode's start, which is sent again).
+    ///
+    /// An episode's events carry `episode` (its id), `sinceS` (when it first
+    /// started) and `times` (how many times it started, when more than once);
+    /// its end `ends`. The feed has at most one start and one end of each: a
+    /// start replaces the episode's rows, an end its end.
     pub fn emit(&mut self, t: f64, e: MonitorEvent) -> Option<Value> {
         for w in self.watchers.iter_mut() {
             w.event(t, &e);
@@ -230,14 +295,56 @@ impl Monitor {
         if e.frequent() {
             return None;
         }
-        let v = e.to_json(t);
-        self.recent.push(v.clone());
+        let mut v = e.to_json(t);
+        let ring = if e.heard() { &mut self.air } else { &mut self.rest };
+        if let Some((key, ends)) = e.episode() {
+            self.episodes.retain(|_, ep| ep.ended.is_none_or(|end| t - end < REOPEN_S));
+            let how = format!("{}:{}", v["kind"].as_str().unwrap_or_default(), v["level"].as_str().unwrap_or_default());
+            let ep = match self.episodes.get_mut(&key) {
+                // Its end: the one it had (lately ended, it came back) goes.
+                Some(ep) if ends && ep.ended.is_none() => {
+                    ep.ended = Some(t);
+                    let id = ep.id;
+                    ring.retain(|x| !(x["episode"] == id && x["ends"] == true));
+                    v["ends"] = json!(true);
+                    Some(ep)
+                }
+                // Going on, or back the way it went: the same episode, its start this one.
+                Some(ep) if !ends && (ep.ended.is_none() || ep.how == how) => {
+                    if ep.ended.take().is_some() {
+                        ep.times += 1;
+                    }
+                    ep.how = how;
+                    let id = ep.id;
+                    ring.retain(|x| x["episode"] != id);
+                    Some(ep)
+                }
+                _ if !ends => {
+                    let ep = Episode { id: self.next, how, since: t, times: 1, ended: None };
+                    self.next += 1;
+                    self.episodes.insert(key.clone(), ep);
+                    self.episodes.get_mut(&key)
+                }
+                // An end of nothing the feed has (it started before this run): as it is.
+                _ => None,
+            };
+            if let Some(ep) = ep {
+                v["episode"] = json!(ep.id);
+                v["sinceS"] = json!((ep.since * 10.0).round() / 10.0);
+                if ep.times > 1 {
+                    v["times"] = json!(ep.times);
+                }
+            }
+        }
+        ring.push(v.clone());
         Some(v)
     }
 
-    /// Newest last.
+    /// Oldest first.
     pub fn recent(&self) -> Vec<Value> {
-        self.recent.iter().cloned().collect()
+        let mut all: Vec<Value> = self.air.iter().chain(self.rest.iter()).cloned().collect();
+        all.sort_by(|a, b| a["t"].as_f64().unwrap_or(0.0).total_cmp(&b["t"].as_f64().unwrap_or(0.0)));
+        all
     }
 }
 
@@ -267,5 +374,71 @@ mod tests {
         assert!(m.emit(101.0, MonitorEvent::TgActive { system: "dcfd".into(), talkgroup: 1, units: vec![] }).is_none());
         assert_eq!(seen.lock().unwrap().len(), 2);
         assert_eq!(m.recent().len(), 1);
+    }
+
+    fn mem(level: crate::problems::Level) -> crate::problems::Problem {
+        crate::problems::Problem { about: crate::problems::About::Computer, level, what: crate::problems::What::MemoryShort { used_pct: Some(58.0) }, since: 0.0 }
+    }
+
+    /// A trouble's start and end are one episode; coming back soon after the same way, it goes on
+    /// (counted), one start and one end in the feed however often it comes and goes.
+    #[test]
+    fn a_trouble_coming_and_going_is_one_episode() {
+        use crate::problems::Level::*;
+        let mut m = Monitor::default();
+        let a = m.emit(100.0, MonitorEvent::Problem { problem: mem(Warning) }).unwrap();
+        assert_eq!((a["episode"].as_u64(), a["sinceS"].as_f64(), &a["ends"]), (Some(1), Some(100.0), &Value::Null));
+        let b = m.emit(300.0, MonitorEvent::ProblemGone { problem: mem(Warning) }).unwrap();
+        assert_eq!((b["episode"].as_u64(), &b["ends"]), (Some(1), &json!(true)));
+        for i in 0..10 {
+            let t = 900.0 + i as f64 * 800.0;
+            let s = m.emit(t, MonitorEvent::Problem { problem: mem(Warning) }).unwrap();
+            assert_eq!((s["episode"].as_u64(), s["times"].as_u64(), s["sinceS"].as_f64()), (Some(1), Some(i + 2), Some(100.0)), "back within {REOPEN_S} s: the same");
+            m.emit(t + 200.0, MonitorEvent::ProblemGone { problem: mem(Warning) });
+        }
+        let kinds: Vec<_> = m.recent().iter().map(|v| (v["kind"].as_str().unwrap().to_string(), v["times"].as_u64())).collect();
+        assert_eq!(kinds, [("problem".into(), Some(11)), ("problemGone".into(), Some(11))], "a start and an end");
+        // Worse while going on: the same episode, its start the worse one.
+        m.emit(8400.0, MonitorEvent::Problem { problem: mem(Warning) });
+        let w = m.emit(8500.0, MonitorEvent::Problem { problem: mem(Error) }).unwrap();
+        assert_eq!((w["episode"].as_u64(), w["level"].as_str()), (Some(1), Some("bad")));
+        assert_eq!(m.recent().len(), 1, "going on: its start only");
+        m.emit(8600.0, MonitorEvent::ProblemGone { problem: mem(Error) });
+        // Back soon but only a warning now: another way, a new episode; and long after, another.
+        assert_eq!(m.emit(8700.0, MonitorEvent::Problem { problem: mem(Warning) }).unwrap()["episode"], 2);
+        m.emit(8800.0, MonitorEvent::ProblemGone { problem: mem(Warning) });
+        let n = m.emit(8800.0 + REOPEN_S + 1.0, MonitorEvent::Problem { problem: mem(Warning) }).unwrap();
+        assert_eq!((n["episode"].as_u64(), n["times"].as_u64()), (Some(3), None));
+        assert_eq!(m.recent().len(), 5);
+    }
+
+    /// Back soon but another way (clipping after drops ended) is news; troubles of different
+    /// things are apart; an end of nothing begun (before this run) is kept as it is.
+    #[test]
+    fn episodes_are_by_what_and_how() {
+        let src = |n| SourceId(n);
+        let mut m = Monitor::default();
+        let d = m.emit(10.0, MonitorEvent::SourceDrops { source: src(1), title: "Source 1".into(), device: None, per_s: 5.0 }).unwrap();
+        m.emit(20.0, MonitorEvent::SourceRecovered { source: src(1), title: "Source 1".into(), device: None });
+        let c = m.emit(30.0, MonitorEvent::SourceClipping { source: src(1), title: "Source 1".into(), device: None, pct: 2.0 }).unwrap();
+        assert_ne!(d["episode"], c["episode"]);
+        let other = m.emit(31.0, MonitorEvent::SourceClipping { source: src(2), title: "Source 2".into(), device: None, pct: 2.0 }).unwrap();
+        assert_ne!(other["episode"], c["episode"]);
+        let up = m.emit(40.0, MonitorEvent::LinkUp { target: "openmhz.com".into(), down_s: 3.0 }).unwrap();
+        assert_eq!((&up["episode"], &up["ends"]), (&Value::Null, &Value::Null));
+        assert_eq!(m.recent().len(), 5);
+    }
+
+    /// What's heard is kept apart: a new system's thousands of radios don't push out its troubles.
+    #[test]
+    fn new_radios_dont_push_out_troubles() {
+        let mut m = Monitor::default();
+        m.emit(1.0, MonitorEvent::ControlLost { system: "dcfd".into(), site: None, freq_hz: None });
+        for i in 0..(RECENT_AIR as u32 * 3) {
+            m.emit(2.0 + i as f64, MonitorEvent::UnitFirstSeen { system: "dcfd".into(), unit: i, alias: String::new() });
+        }
+        let r = m.recent();
+        assert_eq!(r.len(), RECENT_AIR + 1);
+        assert_eq!(r[0]["kind"], "controlLost", "oldest first");
     }
 }

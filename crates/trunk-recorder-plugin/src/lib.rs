@@ -50,7 +50,7 @@ pub mod schema;
 mod sdk;
 #[cfg(feature = "sdk")]
 pub mod testing;
-pub use fate::{fates, CallEnd, CallLoss, FateInfo, Fates, NotRecorded, NotSaved};
+pub use fate::{fates, CallEnd, CallLoss, CopyFate, FateInfo, Fates, NotRecorded, NotSaved};
 pub use filter::{TalkgroupFilter, Talkgroups};
 #[cfg(feature = "sdk")]
 pub use queue::{Attempt, CallQueue, QueueOptions};

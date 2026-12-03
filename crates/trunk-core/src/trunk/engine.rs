@@ -35,6 +35,7 @@ use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, No
 use super::conventional::{ConvChannel, ConvConfig, ConvMode, ConvOut, Conventional};
 use super::message::{AdjacentSite, Message, MessageType, Neighbours};
 use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
+use trunk_recorder_plugin::CopyFate;
 use super::record::{save_call, RecordedOn, SaveContext};
 use super::recorded::Recorded;
 use super::inband::InBandSpec;
@@ -512,6 +513,9 @@ pub struct SiteStatus {
     pub control_channel_hz: Option<u64>,
     /// The source its control channel is received on (none: hunting with none open).
     pub source: Option<usize>,
+    /// The sources its calls' copies have been recorded on this run, in order ([`tally::CopyTally::radios`]):
+    /// with `source`, the radios the site is heard on.
+    pub voice_sources: Vec<usize>,
     pub identity: Identity,
     pub good: u64,
     pub bad: u64,
@@ -1914,6 +1918,7 @@ impl Trunk {
             now_s: self.now_s,
             control_channel_hz: self.cc_hz,
             source: self.control_source(),
+            voice_sources: self.calls.tally.radios(),
             identity: self.identity.clone(),
             good: self.good,
             bad: self.bad,
@@ -2478,7 +2483,7 @@ impl Core {
                 ConvOut::Call(e) => self.call_event(e),
                 ConvOut::Event(e) => self.events.push(e),
                 ConvOut::End { call, rec, on, tune_ref } => {
-                    self.conv.copy_end(&call, FrameCount::of(&rec.frames.errors));
+                    self.conv.copy_end(&call, FrameCount::of(&rec.frames.errors), call.recording.then_some(on.source));
                     // (A call not recorded — an ignored talkgroup, say — took in no audio: nothing to save, nothing to score.)
                     let held = call.recording.then(|| {
                         if tune_ref {
@@ -2778,7 +2783,7 @@ impl Core {
 
     /// A call ended: save it, or (multi-site) the best of its copies once the last one ends. What that tells.
     fn conclude(&mut self, call: &Call) -> Option<Event> {
-        let (mut rest, mut decoded) = (Vec::new(), FrameCount::default());
+        let (mut rest, mut decoded, mut radio) = (Vec::new(), FrameCount::default(), None);
         let held = self.radio.recordings.remove(&call.id).map(|mut r| {
             // What it ended on: news now, before the call is trimmed.
             let news = r.rec.finish();
@@ -2787,6 +2792,7 @@ impl Core {
             // AutoTune: every call (each site's copy, encrypted ones too).
             self.radio.score_call(r.on.source, call, r.rec.freq_error_hz());
             decoded = FrameCount::of(&r.rec.frames.errors);
+            radio = Some(r.on.source);
             // (A call whose record never learned it was decrypted, because it was already gone when the news came, is saved
             // as the decrypted call it is.)
             let mut call = call.clone();
@@ -2800,7 +2806,7 @@ impl Core {
         });
         // Its site's copies: every one, saved or not, with all it decoded.
         if let Some(t) = call.site.and_then(|s| self.trunks.get_mut(s as usize)) {
-            t.calls.tally.copy_end(call, decoded);
+            t.calls.tally.copy_end(call, decoded, radio);
         }
         // (As it is saved: decrypted, though its record learned so only after it had gone.)
         let decrypted = held.as_ref().map_or(call, |h| &h.call).decrypted_voice(false);
@@ -2833,31 +2839,43 @@ impl Core {
     /// lately (Recent: sites whose calls begin out of step group a copy with the wrong one); those are duplicates.
     /// (None kept: each was reported not saved.) The copies share the first's start and the best's first
     /// talker, in their transmission_id.
-    fn save_copies(&mut self, Saving { call: call_num, copies }: Saving) {
+    fn save_copies(&mut self, Saving { call: call_num, copies, why }: Saving) {
         let first_s = copies.iter().map(|h| h.call.start_s).fold(f64::INFINITY, f64::min);
         let first_talker = copies.first().and_then(|h| h.talkers().first().copied());
-        // The sites it was recorded on: each saved call of it says them all.
-        let sites: Vec<u16> = copies.iter().filter_map(|h| h.call.site).collect();
         let mut kept: Vec<Kept> = Vec::new();
         // Lost only when no copy was kept or held by another call: then once, as its best copy was.
         let (mut unsaved, mut held_elsewhere) = (None, false);
-        for h in copies {
+        // Every copy, as each saved one's record tells them (once all are judged), and those saved.
+        let (mut told, mut saved) = (Vec::new(), Vec::new());
+        for (i, h) in copies.into_iter().enumerate() {
+            let site = h.call.site.and_then(|s| self.trunks.get(s as usize)).map_or((SiteId::default(), ""), |t| (t.cfg.id, t.cfg.name.as_str()));
             let dup = kept.iter().find(|k| k.holds(&h)).or_else(|| self.recent.holding(&h)).map(|k| k.call.clone());
             match dup {
                 Some(kept) => {
                     held_elsewhere = true;
+                    told.push(h.copy(site.0, site.1, CopyFate::Duplicate, None));
                     self.events.push(Event::Duplicate { call: h.call, kept })
                 }
                 None => {
                     let k = Kept::of(&h);
-                    match self.write_call(h, Some(first_s), Some(call_num), first_talker, &sites) {
-                        Ok(()) => kept.push(k),
+                    let mut copy = h.copy(site.0, site.1, if i == 0 { why } else { CopyFate::OwnAudio }, None);
+                    match self.write_call(h, Some(first_s), Some(call_num), first_talker) {
+                        Ok(c) => {
+                            kept.push(k);
+                            saved.extend(c);
+                        }
                         Err(u) => {
+                            copy.not_saved = Some(u.why);
                             unsaved.get_or_insert(u);
                         }
                     }
+                    told.push(copy);
                 }
             }
+        }
+        for mut c in saved {
+            c.record.copies = told.clone();
+            self.concluded(c);
         }
         if let Some(u) = unsaved.filter(|_| kept.is_empty() && !held_elsewhere) {
             self.not_saved(*u);
@@ -2867,26 +2885,15 @@ impl Core {
         }
     }
 
-    /// A finished call's record and audio, as [`Event::Concluded`]; `Err`
-    /// when not kept (silent, encrypted, or shorter than its system's minimum),
-    /// for the caller to report ([`Core::not_saved`]) if the call is lost.
-    /// `first_s`: when the first of its copies began, `call_num`: its call's id, `first_talker`: the one its
-    /// transmission_id names (multi-site);
-    /// `sites`: the sites its copies were recorded on (its own among them).
-    fn write_call(&mut self, h: Held, first_s: Option<f64>, call_num: Option<CallId>, first_talker: Option<u32>, sites: &[u16]) -> Result<(), Box<super::record::Unsaved>> {
+    /// A finished call's record and audio, to be told ([`Core::concluded`]) once its copies are
+    /// judged (none: no such system, nothing to say of it); `Err` when not kept (silent, encrypted,
+    /// or shorter than its system's minimum), for the caller to report ([`Core::not_saved`]) if the
+    /// call is lost. `first_s`: when the first of its copies began, `call_num`: its call's id,
+    /// `first_talker`: the one its transmission_id names (multi-site).
+    fn write_call(&mut self, h: Held, first_s: Option<f64>, call_num: Option<CallId>, first_talker: Option<u32>) -> Result<Option<Concluded>, Box<super::record::Unsaved>> {
         let (site, system) = (h.call.site, h.call.system);
-        // (No such system: nothing to say of it.)
-        let Some(sys) = self.systems.get(system as usize) else { return Ok(()) };
+        let Some(sys) = self.systems.get(system as usize) else { return Ok(None) };
         let trunk = site.and_then(|s| self.trunks.get(s as usize));
-        // Its own first, then the others, each once.
-        let mut order: Vec<u16> = site.into_iter().collect();
-        order.extend(sites.iter().copied().filter(|s| Some(*s) != site));
-        let mut names: Vec<(SiteId, String)> = Vec::new();
-        for n in order.iter().filter_map(|&s| self.trunks.get(s as usize)).map(|t| (t.cfg.id, t.cfg.name.clone())) {
-            if !names.contains(&n) {
-                names.push(n);
-            }
-        }
         // One epoch for all of a call's times (and its copies'): the one it began under.
         let epoch_ms = self.wall.at(first_s.unwrap_or(h.call.start_s));
         let saved = save_call(
@@ -2899,7 +2906,6 @@ impl Core {
                 system_id: sys.cfg.id,
                 site: trunk.map_or("", |t| &t.cfg.name),
                 site_id: trunk.map_or_else(SiteId::default, |t| t.cfg.id),
-                sites: &names,
                 epoch_ms_at_zero: epoch_ms,
                 units: Some(&sys.aliases),
                 unit_tags: Some(&sys.cfg.unit_tags).filter(|t| !t.is_empty() || t.mode != Default::default()),
@@ -2909,17 +2915,18 @@ impl Core {
                 first_talker,
             },
         );
-        match saved {
-            Ok(k) => {
-                self.systems[system as usize].concluded += 1;
-                if let Some(t) = site.and_then(|s| self.trunks.get_mut(s as usize)) {
-                    t.concluded += 1;
-                }
-                self.events.push(Event::Concluded(k));
-                Ok(())
-            }
-            Err(u) => Err(Box::new(u)),
+        saved.map(Some).map_err(Box::new)
+    }
+
+    /// Call `k` saved: counted where it was heard, and told ([`Event::Concluded`]).
+    fn concluded(&mut self, k: Concluded) {
+        if let Some(sys) = self.systems.get_mut(k.call.system as usize) {
+            sys.concluded += 1;
         }
+        if let Some(t) = k.call.site.and_then(|s| self.trunks.get_mut(s as usize)) {
+            t.concluded += 1;
+        }
+        self.events.push(Event::Concluded(k));
     }
 
     /// Call `u` was lost: recorded and not kept. Counted, and told ([`Event::NotSaved`]).
@@ -3755,6 +3762,32 @@ mod tests {
         assert_eq!(e.radio.rx(0).channels[&(0, f)].calls[0].map(|c| c.id), Some(calls[0].id), "the channel is still open, for the new part");
     }
 
+    /// A site's voice channels beyond its control channel's source open on another: once its
+    /// copies there end, the site says it's heard on both, each once, in order (a node health
+    /// report's radios).
+    #[test]
+    fn a_site_says_the_sources_its_copies_were_recorded_on() {
+        let mut cfg = one_site("s", |_| ());
+        cfg.sources.push(SourceConfig { center_hz: 854e6, ..cfg.sources[0] });
+        let mut e = Core::new(cfg).unwrap();
+        let voice = |e: &Core| e.trunks[0].status(&e.radio, &e.systems[0].cfg).voice_sources;
+        assert!(voice(&e).is_empty(), "no call yet");
+        let grant = |tg: u32, f: u64, t: f64| Message { kind: MessageType::Grant, time_s: t, talkgroup: tg, freq_hz: f, ..Default::default() };
+        handle(&mut e, 0, &[grant(101, 853_500_000, 0.0)]);
+        assert!(voice(&e).is_empty(), "a copy counts when it ends");
+        let end = |e: &mut Core, t: f64| {
+            tick(e, 0, t);
+            e.emit_call_events();
+        };
+        end(&mut e, 10.0);
+        assert_eq!(voice(&e), [1], "beyond source 0: on source 1");
+        handle(&mut e, 0, &[grant(102, 851_500_000, 10.1), grant(103, 853_600_000, 10.1)]);
+        end(&mut e, 20.0);
+        assert_eq!(voice(&e), [0, 1]);
+        end(&mut e, 30.0);
+        assert_eq!(voice(&e), [0, 1], "since recording started, not only now");
+    }
+
     /// An encrypted call that isn't recorded is followed (its link control:
     /// who talks) while a recorder's worth of room is left; when it ends its
     /// channel closes and the room comes back.
@@ -4557,14 +4590,20 @@ mod tests {
         let (ev, [east, west, far]) = two_sites(80, "", true);
         assert_eq!(saved(&ev), [far, west], "west decoded more; far is another system");
         assert!(ev.iter().any(|x| matches!(x, Event::Duplicate { call, kept } if call.id == east && kept.id == west)));
-        // It says every site it was recorded on, the kept one first; far's, its own.
-        let sites = |id: CallId| ev.iter().find_map(|x| match x { Event::Concluded(k) if k.call.id == id => Some((k.record.site.clone(), k.record.sites.clone())), _ => None }).unwrap();
-        let (site, all) = sites(west);
-        assert_eq!((all.len(), &all[0].name), (2, &site), "{all:?}");
-        assert_eq!(sites(far).1.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), [sites(far).0]);
+        // It says every copy, the kept one first, and what became of each; far's, its own.
+        let copies = |ev: &[Event], id: CallId| ev.iter().find_map(|x| match x { Event::Concluded(k) if k.call.id == id => Some((k.record.site.clone(), k.record.copies.clone())), _ => None }).unwrap();
+        let fates = |c: &[trunk_recorder_plugin::CallCopy]| c.iter().map(|c| (c.site.clone(), c.fate.unwrap())).collect::<Vec<_>>();
+        let (site, all) = copies(&ev, west);
+        assert_eq!(fates(&all), [(site, CopyFate::MostAudio), ("east".into(), CopyFate::Duplicate)], "{all:?}");
+        assert!(all[0].clean_ms > all[1].clean_ms && all[0].audio_ms > 0 && all[0].frames > 0, "{all:?}");
+        let (site, all) = copies(&ev, far);
+        assert_eq!(fates(&all), [(site, CopyFate::Only)]);
         // The talkgroup prefers east, and east has 90 % of west's clean audio.
         let (ev, [east, _, far]) = two_sites(95, "EAST", true);
         assert_eq!(saved(&ev), [far, east]);
+        let all = copies(&ev, east).1;
+        assert_eq!(fates(&all), [("east".into(), CopyFate::Preferred), ("west".into(), CopyFate::Duplicate)]);
+        assert_eq!(all.iter().map(|c| c.preferred).collect::<Vec<_>>(), [true, false]);
         // The system prefers east, and the talkgroup names no site: the same.
         let (ev, [east, _, far]) = two_sites_with(95, "", true, 100, 0.0, "east");
         assert_eq!(saved(&ev), [far, east]);
@@ -4583,6 +4622,9 @@ mod tests {
         assert_eq!(saved(&ev), [far, west]);
         assert!(!ev.iter().any(|x| matches!(x, Event::NotSaved(_))), "east's copy wasn't kept, but the call was: not lost");
         assert!(!ev.iter().any(|x| matches!(x, Event::Duplicate { .. })));
+        let all = copies(&ev, west).1;
+        assert_eq!(fates(&all), [("east".into(), CopyFate::Earliest), ("west".into(), CopyFate::OwnAudio)]);
+        assert_eq!((all[0].not_saved, all[1].not_saved), (Some(NotSaved::Short), None), "the best, too short to keep");
         let _ = east;
     }
 

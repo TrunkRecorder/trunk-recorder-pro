@@ -7,7 +7,7 @@
 
 import { useState } from "react";
 import { Fig, Info } from "./charts.tsx";
-import { editList, systemAt, useApp, type SystemRef } from "./controller.ts";
+import { editList, systemAt, systemNamed, useApp, useSelect, type SystemRef } from "./controller.ts";
 import { numberList, talkgroupList, type TextCodec } from "./fieldText.ts";
 import { DraftInput, Field, NumberInput, TalkgroupHint, TextInput } from "./inputs.tsx";
 import { PlayButton } from "./PlayButton.tsx";
@@ -319,4 +319,25 @@ export function addSignal(at: SystemRef, d: SignalDef): void {
     for (let n = 2; all.some((x) => x.id === id); n++) id = `${d.id}_${n}`;
     return [...all, { ...d, id }];
   });
+}
+
+/** System `system`'s signals `ids` (as the recorder named them on a call, or a tones row): each by its name, else its ID (and by its ID once the system no longer has it). */
+export function signalNames(config: Config | null | undefined, system: string, ids: string[]): { id: string; name: string }[] {
+  const defs = systemNamed(config, system)?.sys.signals ?? [];
+  return ids.map((id) => ({ id, name: defs.find((d) => d.id === id)?.name || id }));
+}
+
+/** Those signals as chips, in the order heard: `system:ID` on hover. */
+export function SignalChips({ system, ids }: { system: string; ids: string[] }) {
+  const config = useSelect((x) => x.config);
+  if (!ids.length) return null;
+  return (
+    <>
+      {signalNames(config, system, ids).map((x) => (
+        <span key={x.id} className="chip ok signal" title={`${system}:${x.id}`}>
+          {x.name}
+        </span>
+      ))}
+    </>
+  );
 }
