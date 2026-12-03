@@ -1107,6 +1107,8 @@ fn serve(a: &Args) {
     kept::load_registry(&db, &shared);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(statstore::memory_minutes(&db))));
     let store = statstore::Store::start(series.clone(), db.clone(), cfg.storage.stats_days, cfg.storage.low_write);
+    // (Each control channel's usual rate starts from it.)
+    let _ = shared.history.set(series.clone());
     {
         // (A change people made that couldn't be saved is told to them.)
         let hub = hub.clone();

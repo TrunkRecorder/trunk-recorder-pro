@@ -470,6 +470,7 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
     cfg.keep_ids_from(0);
     db.set_systems(&cfg);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(crate::statstore::memory_minutes(&db))));
+    let _ = shared.history.set(series.clone());
     let ctx = Arc::new(crate::runtime::Ctx {
         config_path: dir.join("config.json"),
         config: Mutex::new(cfg),

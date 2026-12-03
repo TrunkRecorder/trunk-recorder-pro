@@ -682,7 +682,9 @@ channel, its source, head, clock and AutoTune state) or `Watching(Vec<Carrier>)`
    Capacity Plus or XPT rest channel and a DMR site not known yet, for ever; LTR, 30 s), only up
    to `AIR_HOLD_S` (1 s) past the last block heard, good or lost. Every decode rate is `good`
    over it: the log's check (`log.controlWarnRatePerS`) and status summary, and the `underUsual`
-   problem and the usual it compares with (judged once on the air `problems::RATE_AIR_MIN_S`,
+   problem and the usual it compares with (`problems::Usual`: the same local quarter hour on
+   earlier days, up to a week, started from the dashboard's `History` once it's read, via
+   `stats::Shared::history`; none in the browser build; judged once on the air `problems::RATE_AIR_MIN_S`,
    5 s), so a quiet site isn't decoding badly. `Trunk::locked` (the `cc/locked` gauge,
    `controlLost`) also holds such a site locked while it's quiet, under its `quiet_s`, once it has
    decoded. DMR's `good` and `bad` are every slot's blocks on every carrier, an embedded link

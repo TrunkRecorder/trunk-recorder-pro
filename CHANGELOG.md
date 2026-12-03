@@ -73,6 +73,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   calls a DMR site's share of blocks lost (the dashboard's, and its "poor control channel" problem) read worse than
   it was. The messages and calls decoded don't change; a site's lock light now also stays on through a call's
   link control.
+- **A control channel's usual rate is its usual at this time of day.** The `underUsual` warning compared the last
+  30 s with the average of the last day's quarter hours, busy and quiet alike, so a site that sends more while busy
+  (a Capacity Plus rest channel carrying grants) could read "under its usual" in a quiet spell after activity. It now
+  compares with the same quarter hour on earlier days (up to a week), starting from the dashboard's history: with the call
+  store its last day, earlier runs' included, so a restart keeps it. Without the store (and in the browser build),
+  a quarter hour has no usual until this run has measured it on an earlier day.
 
 - **SDK 0.21.1** (`trunk-recorder-plugin` on crates.io): `Status::problems` with the SDK's `Problem`, `About` and
   `What`; `Hello::sources` / `Setup::sources` and `Setup::source(id)`; `SourceScope::id` and `title`;
