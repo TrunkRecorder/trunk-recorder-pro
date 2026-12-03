@@ -108,7 +108,7 @@ pub fn start(ctx: Arc<Ctx>, cfg: Config, req: Request) -> Result<SurveyRunner, S
     }
     let (tx, rx) = mpsc::sync_channel::<SourceMsg>(256);
     let mut rx = Inbox::new(rx);
-    let mut threads = vec![runtime::spawn_source(&radio, req.source, first, tx, stop.clone(), Some(ctl.clone()), &format!("survey-source-{}", req.source)).map_err(|e| e.to_string())?];
+    let mut threads = vec![runtime::spawn_source(&radio, req.takes(&cfg)?, req.source, first, tx, stop.clone(), Some(ctl.clone()), &format!("survey-source-{}", req.source)).map_err(|e| e.to_string())?];
     // The opening tune is confirmed by the first samples.
     let mut opened = fixed.is_some();
     let (cmd_tx, cmd_rx) = mpsc::channel::<UserCmd>();
@@ -178,7 +178,7 @@ pub fn cli(a: &crate::Args) {
         let format = crate::sample_format(path, a.get("format"));
         cfg.sources = vec![Source { id: Default::default(), kind: crate::config::SourceKind::File { path: path.clone(), realtime: false, format: Some(format) }, center_hz: a.num("center", 0.0), rate_hz: rate, ppm: 0.0, auto_tune: false, guard_hz: crate::config::DEFAULT_GUARD_HZ, name: String::new() }];
     } else {
-        cfg.sources = vec![Source { id: Default::default(), kind: crate::config::SourceKind::Rtlsdr { address: String::new(), bias_tee: false, serial: a.get("serial").unwrap_or("").into(), gain_db: a.get("gain").and_then(|g| g.parse().ok()).unwrap_or(crate::config::RTL_DEFAULT_GAIN_DB), agc: a.get("gain").is_none(), buf_len: a.num("buflen", 0.0) as u32, buffers: a.num("buffers", 0.0) as u32 }, center_hz: 0.0, rate_hz: rate, ppm: a.num("ppm", 0.0), auto_tune: false, guard_hz: crate::config::DEFAULT_GUARD_HZ, name: String::new() }];
+        cfg.sources = vec![Source { id: Default::default(), kind: crate::config::SourceKind::Rtlsdr { address: String::new(), bias_tee: false, serial: a.get("serial").unwrap_or("").into(), device_index: a.get("index").and_then(|n| n.parse().ok()), gain_db: a.get("gain").and_then(|g| g.parse().ok()).unwrap_or(crate::config::RTL_DEFAULT_GAIN_DB), agc: a.get("gain").is_none(), buf_len: a.num("buflen", 0.0) as u32, buffers: a.num("buffers", 0.0) as u32 }, center_hz: 0.0, rate_hz: rate, ppm: a.num("ppm", 0.0), auto_tune: false, guard_hz: crate::config::DEFAULT_GUARD_HZ, name: String::new() }];
     }
     let bands = a.get("bands").map(|b| json!(b.split(',').map(str::trim).collect::<Vec<_>>())).unwrap_or(Value::Null);
     // Ranges of one's own (`--ranges 420-450,433.05-434.79`), read as the app reads them.
@@ -203,7 +203,7 @@ pub fn cli(a: &crate::Args) {
     }
     let (tx, rx) = mpsc::sync_channel::<SourceMsg>(256);
     let mut rx = Inbox::new(rx);
-    let th = runtime::spawn_source(&cfg.sources[0], 0, first, tx, stop.clone(), Some(ctl.clone()), "survey-source-0").unwrap_or_else(|e| crate::die(&e.to_string()));
+    let th = runtime::spawn_source(&cfg.sources[0], cfg.takes(Some(0), &cfg.sources[0]), 0, first, tx, stop.clone(), Some(ctl.clone()), "survey-source-0").unwrap_or_else(|e| crate::die(&e.to_string()));
     let listen_s = a.num("seconds", 30.0);
     let t0 = Instant::now();
     let mut opened = fixed.is_some();

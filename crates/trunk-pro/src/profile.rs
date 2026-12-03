@@ -33,7 +33,7 @@ fn measure(cfg: &Config, req: &Request) -> Result<Value, String> {
     };
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::sync_channel::<SourceMsg>(256);
-    let th = crate::runtime::spawn_source(src, req.source, center, tx, stop.clone(), Some(Arc::new(Control::default())), &format!("profile-source-{}", req.source)).map_err(|e| e.to_string())?;
+    let th = crate::runtime::spawn_source(src, cfg.takes(Some(req.source), src), req.source, center, tx, stop.clone(), Some(Arc::new(Control::default())), &format!("profile-source-{}", req.source)).map_err(|e| e.to_string())?;
     let mut p = Profiler::new(src.rate_hz, profile::SECONDS);
     let mut last = Instant::now();
     let mut err = None;
@@ -79,7 +79,7 @@ pub fn cli(a: &crate::Args) {
     let guard_hz = crate::config::DEFAULT_GUARD_HZ;
     let src = match a.positional.first() {
         Some(path) => Source { id: Default::default(), kind: crate::config::SourceKind::File { path: path.clone(), realtime: false, format: Some(crate::sample_format(path, a.get("format"))) }, center_hz: center, rate_hz: rate, ppm: 0.0, auto_tune: false, guard_hz, name: String::new() },
-        None => Source { id: Default::default(), kind: crate::config::SourceKind::Rtlsdr { address: String::new(), bias_tee: false, serial: a.get("serial").unwrap_or("").into(), gain_db: a.get("gain").and_then(|g| g.parse().ok()).unwrap_or(crate::config::RTL_DEFAULT_GAIN_DB), agc: false, buf_len: a.num("buflen", 0.0) as u32, buffers: a.num("buffers", 0.0) as u32 }, center_hz: center, rate_hz: rate, ppm: 0.0, auto_tune: false, guard_hz, name: String::new() },
+        None => Source { id: Default::default(), kind: crate::config::SourceKind::Rtlsdr { address: String::new(), bias_tee: false, serial: a.get("serial").unwrap_or("").into(), device_index: a.get("index").and_then(|n| n.parse().ok()), gain_db: a.get("gain").and_then(|g| g.parse().ok()).unwrap_or(crate::config::RTL_DEFAULT_GAIN_DB), agc: false, buf_len: a.num("buflen", 0.0) as u32, buffers: a.num("buffers", 0.0) as u32 }, center_hz: center, rate_hz: rate, ppm: 0.0, auto_tune: false, guard_hz, name: String::new() },
     };
     let cfg = Config { sources: vec![src], ..Default::default() };
     let mut v = run(&cfg, &Request { source: 0, center_hz: center });

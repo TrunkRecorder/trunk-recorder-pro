@@ -211,18 +211,24 @@ export type Unpickable =
   /** `twin`: the first found before it that it can't be told from (none: it is the first). */
   | { why: "noSerial" | "sameSerial"; twin?: number | null }
   | ({ why: "source" } & SourceRef);
-/** A found radio, to one source: why it can't be its own, and another source on "the first found" that may take it. */
+/**
+ * A found radio, to one source: why it can't be its own, another source on "the first found" that takes it (a kind
+ * its driver picks: may take it), and `at`: its kind may be named by place (an RTL-SDR's `deviceIndex`) and it
+ * can't be told apart by its serial, or this source names it so: a source names it by this place among its kind's.
+ */
 export interface RadioPick {
   unpickable?: Unpickable;
   first?: SourceRef;
+  at?: number;
 }
 
 /**
  * The radios found (`{ kind, id }`, `id` the serial or device arguments a source names it by), as
  * source `i` (null: a new one, or one to scan with) may be set to them (Config::radio_picks); with,
- * when an RTL-SDR can't be told apart, a serial none has (`freeSerial`), for rtl_eeprom.
+ * when an RTL-SDR can't be told apart, a serial none has (`freeSerial`), for rtl_eeprom; and `own`, the place
+ * in `found` of the one source `i` opens (Config::takes).
  */
-export function radioPicks(c: Config, i: number | null, found: { kind: string; id: string }[]): { radios: RadioPick[]; freeSerial?: string } {
+export function radioPicks(c: Config, i: number | null, found: { kind: string; id: string }[]): { radios: RadioPick[]; freeSerial?: string; own?: number } {
   return JSON.parse(rules().configRadioPicks(JSON.stringify(c), i ?? -1, JSON.stringify(found)));
 }
 

@@ -6,15 +6,17 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use rtlsdr_nusb::{Device, GainConfig, MaybeFuture, RawIq, RxBuffers, RxStream};
+use rtlsdr_nusb::{Device, DeviceDescriptor, GainConfig, MaybeFuture, RawIq, RxBuffers, RxStream};
+
+use trunk_app::config::Takes;
 
 use super::Deadline;
 use crate::sdr::{pump, Control, Gain, Radio, Regained, Retuned, Silence, Sink, StreamCheck, Tunable, Wire};
 
 #[derive(Clone, Debug)]
 pub struct RtlConfig {
-    /// Serial number ("" = first dongle).
-    pub serial: String,
+    /// Which dongle on USB it opens, among those plugged in each time it opens.
+    pub takes: Takes,
     /// Its `rtl_tcp` server, `host:port` ([`trunk_app::config::Source::server`]); none: on USB.
     pub server: Option<String>,
     pub center_hz: u64,
@@ -48,48 +50,64 @@ impl RtlConfig {
         if let Some(server) = &self.server {
             format!("rtl_tcp {server}")
         } else {
-            format!("RTL-SDR {}", if self.serial.is_empty() { "(first)" } else { &self.serial })
+            format!("RTL-SDR {}", self.takes.said())
         }
     }
-
 }
 
 /// Opening a dongle whose tuner rtlsdr-nusb doesn't drive (only R820T / R828D / E4000).
 pub const UNSUPPORTED_TUNER: &str = "its tuner isn't supported natively (only R820T / R828D / E4000; not FC0012, FC0013 or FC2580) — add it as a SoapySDR source with device arguments driver=rtlsdr instead (needs SoapySDR's RTL-SDR module)";
 
-/// Serials of the dongles this program has open: a search for dongles
-/// reports them as recording rather than open them to ask.
-static OPEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+/// Where a dongle is plugged in (its bus and address): one this program has open is known by it
+/// while it stays plugged in, serial or none.
+type Plugged = (String, u8);
+
+/// The dongles this program has open: a search for dongles reports them as recording rather
+/// than open them to ask, and First available passes them over.
+static OPEN: LazyLock<Mutex<HashSet<Plugged>>> = LazyLock::new(Default::default);
+
+/// A dongle plugged in: as the driver lists it (its `index` is its place), and its USB device.
+struct Listed {
+    d: DeviceDescriptor,
+    usb: Option<nusb::DeviceInfo>,
+}
+
+impl Listed {
+    fn plugged(&self) -> Option<Plugged> {
+        self.usb.as_ref().map(|u| (u.bus_id().to_string(), u.device_address()))
+    }
+    fn ours(&self) -> bool {
+        self.plugged().is_some_and(|p| OPEN.lock().unwrap().contains(&p))
+    }
+}
+
+/// The dongles plugged in, in the driver's order. (Its USB device is the one at its place among
+/// the USB devices of the dongles' makes, as the driver counts them.)
+fn listed() -> Result<Vec<Listed>, String> {
+    let list = Device::list().wait().map_err(|e| format!("USB: {e}"))?;
+    let ids: HashSet<(u16, u16)> = list.iter().map(|d| (d.vid, d.pid)).collect();
+    let usb: Vec<nusb::DeviceInfo> = nusb::list_devices().wait().map(|v| v.filter(|u| ids.contains(&(u.vendor_id(), u.product_id()))).collect()).unwrap_or_default();
+    Ok(list.into_iter().map(|d| Listed { usb: usb.get(d.index).cloned(), d }).collect())
+}
 
 /// Attached dongles, for the browser: [{serial, product, index, busy, bus}].
 /// `busy`: why it can't be opened now (another program has it, this one is
 /// recording from it), or null.
 pub fn devices() -> Vec<serde_json::Value> {
-    let usb: Vec<nusb::DeviceInfo> = nusb::list_devices().wait().map(|v| v.collect()).unwrap_or_default();
-    Device::list()
-        .wait()
-        .map(|v| {
-            v.iter()
-                .map(|d| {
-                    // The same USB device: by serial, else by place among its model's.
-                    let same: Vec<&nusb::DeviceInfo> = usb.iter().filter(|u| u.vendor_id() == d.vid && u.product_id() == d.pid).collect();
-                    let nth = v.iter().filter(|o| o.vid == d.vid && o.pid == d.pid).position(|o| o.index == d.index).unwrap_or(0);
-                    let info = match &d.serial {
-                        Some(sn) => same.iter().find(|u| u.serial_number() == Some(sn.as_str())).copied(),
-                        None => same.get(nth).copied(),
-                    };
-                    let ours = d.serial.as_ref().is_some_and(|sn| OPEN.lock().unwrap().contains(sn));
-                    serde_json::json!({
-                        "index": d.index,
-                        "serial": d.serial.clone().unwrap_or_default(),
-                        "product": d.product.clone().unwrap_or_else(|| "RTL-SDR".into()),
-                        "busy": if ours { Some("recording".to_string()) } else { info.and_then(busy) },
-                        "bus": info.map(|u| u.bus_id().to_string()),
-                    })
-                })
-                .collect()
-        })
+    listed()
         .unwrap_or_default()
+        .iter()
+        .map(|l| {
+            let d = &l.d;
+            serde_json::json!({
+                "index": d.index,
+                "serial": d.serial.clone().unwrap_or_default(),
+                "product": d.product.clone().unwrap_or_else(|| "RTL-SDR".into()),
+                "busy": if l.ours() { Some("recording".to_string()) } else { l.usb.as_ref().and_then(busy) },
+                "bus": l.usb.as_ref().map(|u| u.bus_id().to_string()),
+            })
+        })
+        .collect()
 }
 
 /// Why a dongle can't be opened now, or None: claim its interface and let it
@@ -183,7 +201,7 @@ fn gain_set(dev: &Device<RawIq>) -> Gain {
 }
 
 /// Keeps a dongle in [`OPEN`] while it streams.
-struct Using(Option<String>);
+struct Using(Option<Plugged>);
 
 impl Drop for Using {
     fn drop(&mut self) {
@@ -191,6 +209,30 @@ impl Drop for Using {
             OPEN.lock().unwrap().remove(s);
         }
     }
+}
+
+/// Open the dongle `cfg` takes among those plugged in now ([`Takes::order`]): the first that
+/// opens, passing over one this program or another has open, and its place in USB.
+fn open_dongle(cfg: &RtlConfig, name: &str) -> Result<(Device<RawIq>, Option<Plugged>), String> {
+    let found = listed()?;
+    let ids: Vec<&str> = found.iter().map(|l| l.d.serial.as_deref().unwrap_or("")).collect();
+    let mut last = format!("open {name}: {}", cfg.takes.none_left(found.len()));
+    for place in cfg.takes.order(&ids) {
+        let l = &found[place];
+        if l.ours() {
+            last = format!("open {name}: index {place} is recording already");
+            continue;
+        }
+        let b = Device::builder().raw_iq().index(place).frequency_hz(cfg.center_hz).sample_rate_hz(cfg.rate_hz).correction_ppm(cfg.ppm.round() as i32);
+        let b = b.gain(cfg.gain_db.map_or(GainConfig::Auto, GainConfig::Manual)).bias_tee(cfg.bias_tee);
+        match super::open(name, Deadline::Quick, true, move || Ok(b.open().wait()))? {
+            Ok(dev) => return Ok((dev, l.plugged())),
+            Err(e) if e.kind() == rtlsdr_nusb::ErrorKind::Busy => last = format!("open {name}: index {place}: {e}"),
+            Err(rtlsdr_nusb::Error::UnsupportedTuner) => return Err(format!("open {name}: {UNSUPPORTED_TUNER}")),
+            Err(e) => return Err(format!("open {name}: {e}")),
+        }
+    }
+    Err(last)
 }
 
 /// A block from the dongle as it arrives: checked ([`StreamCheck`]), then
@@ -202,30 +244,13 @@ pub(crate) fn take(check: &mut StreamCheck, sink: &mut Sink, raw: &[u8], dropped
 }
 
 fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<&Control>) -> Result<(), String> {
-    let mut b = Device::builder().raw_iq().frequency_hz(cfg.center_hz).sample_rate_hz(cfg.rate_hz).correction_ppm(cfg.ppm.round() as i32);
-    b = b.gain(cfg.gain_db.map_or(GainConfig::Auto, GainConfig::Manual)).bias_tee(cfg.bias_tee);
-    if !cfg.serial.is_empty() {
-        b = b.serial(cfg.serial.clone());
-    }
     let name = cfg.name();
-    let mut dev = {
-        let name = name.clone();
-        super::open(&name.clone(), Deadline::Quick, true, move || {
-            b.open().wait().map_err(|e| {
-                if matches!(e, rtlsdr_nusb::Error::UnsupportedTuner) {
-                    format!("open {name}: {UNSUPPORTED_TUNER}")
-                } else {
-                    format!("open {name}: {e}")
-                }
-            })
-        })?
-    };
-    let serial = dev.info().descriptor.serial.clone();
-    sink.opened(serial.clone().unwrap_or_default(), dev.info().descriptor.product.clone().unwrap_or_default());
-    if let Some(s) = &serial {
-        OPEN.lock().unwrap().insert(s.clone());
+    let (mut dev, plugged) = open_dongle(cfg, &name)?;
+    sink.opened(dev.info().descriptor.serial.clone().unwrap_or_default(), dev.info().descriptor.product.clone().unwrap_or_default());
+    if let Some(p) = &plugged {
+        OPEN.lock().unwrap().insert(p.clone());
     }
-    let _using = Using(serial);
+    let _using = Using(plugged);
     sink.gained(Some(gain_set(&dev)));
     let mut rx = dev.rx_stream_with(cfg.rx_buffers()).map_err(|e| format!("{name} USB transfers: {e}"))?;
     rx.start().wait().map_err(|e| format!("{name}: {e}"))?;

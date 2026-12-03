@@ -120,7 +120,7 @@ trunk-pro --log-level debug
 trunk-pro devices [--usrp [args]]
 ```
 
-Lists the RTL-SDRs it can see (model and serial number; one the app is recording from is shown as `recording`, not opened), the HackRFs, the Airspys and the HydraSDRs (the Airspy and HydraSDR drivers are built in: `Airspy: built in`, `HydraSDR: built in`), then whether the optional bladeRF (libbladeRF), USRP (UHD) and SoapySDR drivers are installed. For Airspy,
+Lists the RTL-SDRs it can see (index, model and serial number; one the app is recording from is shown as `recording`, not opened), the HackRFs, the Airspys and the HydraSDRs (the Airspy and HydraSDR drivers are built in: `Airspy: built in`, `HydraSDR: built in`), then whether the optional bladeRF (libbladeRF), USRP (UHD) and SoapySDR drivers are installed. For Airspy,
 HydraSDR and bladeRF it lists the devices: Airspys with their model (R2 or Mini) and the sample rates they run
 at, HydraSDRs with theirs, bladeRFs with their full serials; for
 SoapySDR it lists the installed modules (and any that failed to load, with why) and the devices
@@ -135,7 +135,7 @@ trunk-pro devices --usrp
 ## capture
 
 ```bash
-trunk-pro capture <out.cu8> --freq Hz [--rate 2400000] [--gain dB] [--ppm 0] [--serial S]
+trunk-pro capture <out.cu8> --freq Hz [--rate 2400000] [--gain dB] [--ppm 0] [--serial S | --index N]
                   [--seconds 10] [--buflen n] [--buffers n]
 ```
 
@@ -150,6 +150,7 @@ to a bug report.
 | `--gain dB` | tuner AGC | Fixed gain |
 | `--ppm n` | 0 | Frequency correction |
 | `--serial S` | first dongle | Which dongle |
+| `--index N` | | Which dongle, by its place among those plugged in (from 0), instead of `--serial` |
 | `--seconds n` | 10 | How long |
 | `--buflen n` `--buffers n` | 0 (the driver's) | USB transfer size in bytes and transfers in flight, as a source's [`bufLen` and `buffers`](configuration/sources.md#type-rtlsdr). `survey` and `rolloff` take them too |
 
@@ -285,7 +286,7 @@ trunk-pro replay vhf.cu8 --center 154500000 --rate 2400000 --fm 154130000,154415
 ## survey
 
 ```bash
-trunk-pro survey [--serial S] [--bands 800,700,…] [--gain dB | --no-gain] [--ppm 0] [--seconds 30]
+trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--gain dB | --no-gain] [--ppm 0] [--seconds 30]
                  [--rate 2400000] [--buflen n] [--buffers n]
 trunk-pro survey <capture> --center Hz [--rate Hz] [--format cu8|cs16|cf32]
 trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5
@@ -304,6 +305,7 @@ settings (`suggest`) and how long it took.
 | Option | Default | What it does |
 |---|---|---|
 | `--serial S` | first dongle | Which RTL-SDR |
+| `--index N` | | Which RTL-SDR, by its place among those plugged in (from 0), instead of `--serial` |
 | `--bands list` | `800,700,900,uhf,vhf` | Any of `800`, `700`, `900`, `uhf`, `vhf`, and also `uhf-fed` (380–420 MHz), `uhf-420` (420–450 MHz), `biz-uhf`, `biz-vhf` (business bands, where most DMR is) and `t-band` (470–512 MHz), which are only scanned when you name them. An id it doesn't know stops the scan with *Not a band*. |
 | `--ranges list` | | Ranges of your own, `lo-hi`, commas between, each end in MHz (under 10 000) or Hz: `--ranges 420-450,433.05-434.79`. Scanned after the bands; given alone, just them. |
 | `--gain dB` | AGC, then a gain search | A fixed gain; turns off the gain search |
@@ -327,7 +329,7 @@ trunk-pro survey --bands 800,700
 ## rolloff
 
 ```bash
-trunk-pro rolloff [--serial S] --center Hz [--rate 2400000] [--gain dB] [--full]
+trunk-pro rolloff [--serial S | --index N] --center Hz [--rate 2400000] [--gain dB] [--full]
 trunk-pro rolloff <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
 ```
 
