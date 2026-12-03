@@ -1853,8 +1853,11 @@ asks.
   frequencies and affiliations, with a week of hourly activity.
 - **`Monitor`**: notable events (talkgroup or unit first seen, talkgroup active, call volume,
   control channel lost / regained (`MonitorEvent::ControlLost { system, site, … }`: the system's
-  short name and the site's own name), source drops, clipping, disk and spool space). The last 200
-  are sent when a connection is greeted (`monitorEvent` for each).
+  short name and the site's own name), source drops, clipping, disk and spool space). A
+  trouble's start and end are one episode (`MonitorEvent::episode`): back within `REOPEN_S` the same
+  way, it goes on, counted, so one coming and going all day is one start and one end in the feed.
+  The last 1000 (and 500 of what's heard — new talkgroups and radios, signals — kept apart) are sent when a connection is
+  greeted (`monitorEvent` for each).
 - **`NameBook`**: each system's talkgroups (as `engine_config` makes them) and talker aliases,
   by short name; the session keeps it current, the desktop app fills it at start, on config
   changes and talkgroup edits. Both builds answer `radioQuery` through it.
