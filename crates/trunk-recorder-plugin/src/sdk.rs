@@ -174,16 +174,16 @@ pub struct Target<'a, S> {
 
 impl<C, S> System<C, S> {
     /// What recorded call `call` goes with, one for each place it's to go:
-    /// the settings of each site that heard it ([`CallRecord::sites`], else
-    /// its kept copy's) that has its own, and the system's once when one
+    /// the settings of each site that heard it (its [`CallRecord::copies`],
+    /// else its kept copy's site) that has its own, and the system's once when one
     /// that heard it has none of its own (or it names no site). A site the
     /// plugin is off for counts for nothing; empty: it goes nowhere (no
     /// settings for it). Uploaders sending a site's calls to an account of
     /// its own, say, send it once for each.
     pub fn targets(&self, call: &CallRecord) -> Vec<Target<'_, S>> {
-        let heard: Vec<(u32, &str)> = match call.sites.is_empty() {
+        let heard: Vec<(u32, &str)> = match call.copies.is_empty() {
             true => vec![(call.site_id, call.site.as_str())],
-            false => call.sites.iter().map(|s| (s.id, s.name.as_str())).collect(),
+            false => call.copies.iter().map(|c| (c.site_id, c.site.as_str())).collect(),
         };
         // (By id; a call from before ids, by name.)
         let site_of = |(id, name): (u32, &str)| self.sites.iter().find(|s| if id != 0 { s.id == id } else { !name.is_empty() && s.name == name });
@@ -586,7 +586,7 @@ mod tests {
             config: Some(42),
             settings: (),
         };
-        let heard = |ids: &[u32]| CallRecord { sites: ids.iter().map(|&id| SiteRef { id, name: String::new() }).collect(), ..Default::default() };
+        let heard = |ids: &[u32]| CallRecord { copies: ids.iter().map(|&site_id| CallCopy { site_id, ..Default::default() }).collect(), ..Default::default() };
         let to = |c: &CallRecord| sys.targets(c).iter().map(|t| (t.site.map(|s| s.id), *t.config)).collect::<Vec<_>>();
         assert_eq!(to(&heard(&[7, 8])), [(Some(8), 77), (None, 42)], "south's own, and the system's for north");
         assert_eq!(to(&heard(&[8, 9, 8])), [(Some(8), 77), (Some(9), 88)], "each once; none heard it without its own");

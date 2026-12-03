@@ -11,11 +11,22 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   And a long tone was dropped when one of its 20 ms readings strayed past 0.6 % of its frequency, as a real
   encoder's tone now and then does: the longer the tone, the likelier (a page's 3 s B tone, DC Fire's 1010 Hz
   alerts). A tenth of them may now stray. `toneSteadyDb` is about the level only, and didn't help either.
-- **Node health reports list every radio a site is heard on.** A site's `radios` had only its control channel's
-  radio, so one whose voice channels reach beyond that radio, on a second SDR, left the second out (Broadcastify's
-  Node Health page showed one of two). A site now says the radios its calls' voice has been heard on since
-  recording started (`SiteScope::voice_sources`, SDK 0.21.2, in `status` and `totals`), and its report lists them
-  too. Empty from an older recorder, which reports as before.
+- **Why a call's copy was kept, on the dashboard and in the call JSON.** Each call in the Listen list and on a
+  talkgroup's page folds out its reception: % clean, signal, SNR, how it ended, the radio it came in on, and, for a
+  call heard on several sites, a row per site's copy with its clean audio (what copies are ranked by), errors,
+  levels, whether its site is preferred, and what became of it: kept because of **Most clean audio**, **Preferred
+  site**, **Fewest errors** or **Heard first**, kept too for **Audio of its own**, or **Duplicate**. The call JSON's
+  `sites` (ids and names) is replaced by `copies` with the same, per copy (SDK `CallCopy`, `CopyFate` among the
+  fates). The engine judges every copy before any is told, so each saved copy lists them all.
+- **Node health reports list every radio a site is heard on** (blantonl, #335). A site's `radios` had only its
+  control channel's radio, so one whose voice channels reach beyond that radio, on a second SDR, left the second out
+  (Broadcastify's Node Health page showed one of two). A site now says the radios its calls' copies were recorded
+  on since recording started (`SiteScope::voice_sources`, in `status` and `totals`; counted with its other copy
+  figures, the same radio each call's `copies[].source` names), and its report lists them too.
+- **SDK 0.22.0** (`trunk-recorder-plugin`): `CallRecord::copies` (`CallCopy`) replaces `sites` (`SiteRef` is gone):
+  a plugin that read `sites` reads each copy's `site_id` and `site`. `System::targets` already does, so uploaders
+  sending a site's calls to an account of its own need only the bump. `CopyFate` and `Fates::copy`;
+  `SiteScope::voice_sources`. A call from an older recorder reads with no copies.
 - **SDK 0.21.1** (`trunk-recorder-plugin` on crates.io): `Status::problems` with the SDK's `Problem`, `About` and
   `What`; `Hello::sources` / `Setup::sources` and `Setup::source(id)`; `SourceScope::id` and `title`;
   `VoiceReport::acelp`. Each is new on the wire and read as empty from an older recorder. Rust code that builds these

@@ -1119,10 +1119,10 @@ impl Conventional {
         })
     }
 
-    /// Copy `c` of a call on one of its channels ended, having decoded `frames` ([`CopyTally::copy_end`]).
-    pub fn copy_end(&mut self, c: &Call, frames: FrameCount) {
+    /// Copy `c` of a call on one of its channels ended, having decoded `frames`, recorded on `radio` ([`CopyTally::copy_end`]).
+    pub fn copy_end(&mut self, c: &Call, frames: FrameCount, radio: Option<usize>) {
         if let Some(ch) = self.chan_of(c) {
-            ch.tally.copy_end(c, frames);
+            ch.tally.copy_end(c, frames, radio);
         }
     }
 

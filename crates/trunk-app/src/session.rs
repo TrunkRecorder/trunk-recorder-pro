@@ -2020,7 +2020,6 @@ impl Session {
             system_id: self.system_id(c.system),
             site: &site,
             site_id: trunk_core::trunk::SiteId(self.site_id(c.site)),
-            sites: &[],
             epoch_ms_at_zero: self.engine.wall_epoch_at(c.start_s),
             audio_seconds: 0.0,
             errors: &errors,

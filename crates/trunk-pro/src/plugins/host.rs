@@ -1396,7 +1396,7 @@ mod tests {
         let takers = |system_id| host.plugin_audio(&rec(system_id)).takers.into_iter().collect::<Vec<_>>();
         assert_eq!((takers(1), takers(2)), (["mqtt", "notify"].map(String::from).to_vec(), vec!["mqtt".to_string()]));
         // Off for a site: its calls are still the system's (decided 2026-11-29), whichever sites heard them.
-        let heard = |ids: &[u32]| CallRecord { system_id: 1, site_id: ids[0], sites: ids.iter().map(|&id| trunk_recorder_plugin::SiteRef { id, name: String::new() }).collect(), ..Default::default() };
+        let heard = |ids: &[u32]| CallRecord { system_id: 1, site_id: ids[0], copies: ids.iter().map(|&site_id| trunk_recorder_plugin::CallCopy { site_id, ..Default::default() }).collect(), ..Default::default() };
         assert_eq!((host.plugin_audio(&heard(&[5])).takers.len(), host.plugin_audio(&heard(&[5, 6])).takers.len()), (2, 2));
         // A system the run doesn't have has no takers.
         assert!(takers(9).is_empty());
