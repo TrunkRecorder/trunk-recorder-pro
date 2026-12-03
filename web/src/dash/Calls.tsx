@@ -4,7 +4,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { formatMhz, placeText, systemColor } from "../config.ts";
-import { setListen, setView, useTopic, type AppState } from "../controller.ts";
+import { setListen, setView, systemNamed, useTopic, type AppState } from "../controller.ts";
 import type { CallView, TalkgroupName, UnitName } from "../protocol.ts";
 import { fateLabel, unitNameOf } from "../rules.ts";
 import { ToneName } from "../ToneName.tsx";
@@ -42,7 +42,7 @@ export function Unit({ id, alias }: { id: string; alias: string | undefined }) {
  */
 export const aliasOf = (s: Pick<AppState, "config" | "units" | "unitNames">, system: string, id: number, saved?: string) => {
   const c = s.config;
-  const mode = (c?.systems.find((x) => x.shortName === system)?.unitNames ?? c?.conventional.find((x) => x.shortName === system)?.unitNames)?.mode || "user";
+  const mode = systemNamed(c, system)?.sys.unitNames?.mode || "user";
   return unitNameOf(s.unitNames[system] ?? NONE, mode, id, s.units[system]?.[id] || saved || undefined);
 };
 
