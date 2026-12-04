@@ -77,7 +77,7 @@ test("Overview: a card per system; one of several sites has a row per site", () 
   assert.match(page, /other P25 Stop Control channel — msg\/s Decoded … CC 852\.0+ MHz/, "a system of one site, as before, with its Stop");
 });
 
-test("Overview: Recorders says the most recording at once since the recorder started, under Channels open", () => {
+test("Overview: Recorders says the most recording at once since this instance started, under Channels open", () => {
   twoSites();
   setView("overview");
   transport.onMessage({ type: "stats", t: Date.now() / 1000, values: { "eng/recording": 2, "eng/recorders": 8, "eng/channels": 3, "eng/recordingPeak": 6 }, problems: [] });

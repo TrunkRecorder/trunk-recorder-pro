@@ -50,7 +50,7 @@ restarts):
 | **Calls today** | Calls saved today, with how many an hour right now and the last hour against the usual |
 | **Airtime today** | Total length of today's calls, and how many are on the air at once on average |
 | **Audio today** | Size of today's audio, and how much an hour right now |
-| **Recorders** | Calls being recorded now, of **Recorders** in Setup, how many channels are open, and the **Peak**: the most calls recorded at once since the recorder started. Amber when they're all busy. |
+| **Recorders** | Calls being recorded now, of **Recorders** in Setup, how many channels are open, and the **Peak**: the most calls recorded at once since this instance started. Amber when they're all busy. |
 | **Missed, 24 h** | Calls not recorded because no recorder was free or no source covered the frequency. Click to see the Radio system page. |
 | **Decoding load** | The share of the last few seconds the busiest decoding thread was busy (each radio decodes on a thread of its own: the RF page's **Decoding** shows each). Near 100%, that radio's decoding can't keep up. |
 

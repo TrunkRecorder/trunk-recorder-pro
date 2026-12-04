@@ -74,7 +74,7 @@ function Today({ s }: { s: AppState }) {
         sub={
           <>
             <Figs inline items={[{ k: "Channels open", v: val(s, "eng/channels") ?? 0 }]} />
-            <Figs inline items={[{ k: "Peak", v: val(s, "eng/recordingPeak") ?? rec, title: "Most calls recorded at once since the recorder started" }]} />
+            <Figs inline items={[{ k: "Peak", v: val(s, "eng/recordingPeak") ?? rec, title: "Most calls recorded at once since this instance started" }]} />
           </>
         }
       />

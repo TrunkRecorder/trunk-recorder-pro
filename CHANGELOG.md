@@ -33,7 +33,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   still detect for themselves.
 
 - **Overview: the peak of recorders in use.** The **Recorders** tile says, under **Channels open**, the most calls
-  recorded at once since the recorder started (**Peak**), counted as each call takes a recorder, so a burst between
+  recorded at once since this instance started (**Peak**), counted as each call takes a recorder, so a burst between
   two updates counts too. It is a new series, `eng/recordingPeak`.
 - **Short tones from the audio: low ones kept, speech left out; tones under 2 % apart are one.** A tone's first and
   last 20 ms readings, their window half on it, are left out of its frequency's steadiness as they were of its
