@@ -499,7 +499,7 @@ trunk-pro tool voice|frames <capture.cu8> --center Hz --rate Hz --freq Hz [optio
 | Option | Default | What it does |
 |---|---|---|
 | `--demod cqpsk\|c4fm\|auto` | `auto` | Which receivers run (`auto`: both) |
-| `--diversity` | off | Also run an equalised CQPSK receiver and pick the best frame |
+| `--diversity` | off | Also run an equalised CQPSK receiver and one following only a steady carrier angle, and pick the best frame |
 | `--eq n` `--mu x` | 9, 0.02 | The equaliser's taps and step size |
 | `--trellis greedy` | Viterbi | `cc`: the trellis decoder |
 | `--soft none` | soft | Hard decisions only |

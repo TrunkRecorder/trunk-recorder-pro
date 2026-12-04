@@ -16,6 +16,22 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   recorders on one computer with one name as *name (2)*. Its TXT record says its install id, version, API
   version, whether it's HTTPS and the `server.hostname` a certificate is for. Setup → Access → Direct
   connections turns it off and names it. Not in a container.
+- **P25 simulcast control channels and calls no longer lose frames to a weak carrier angle** (#342). Since 0.5.2
+  (#251) the CQPSK receiver follows its carrier estimate across the quarter-turn edge whenever frames sync, which
+  weak simulcast like #228's needs; but where the estimate only flickers across that edge from noise, it could end a
+  quarter turn out until the transmission was over (a simulcast control channel in the regression corpus lost 45
+  messages in 1.4 s, and calls lost frames). Phase 1 now runs a third CQPSK receiver, beside the plain and equalised
+  ones, that follows only a steady angle, and keeps whichever decodes. While the modulation is being detected it
+  starts only once CQPSK leads, and it shares the others' matched filter: nothing on a C4FM channel, about 7 % more
+  CPU on a CQPSK one.
+
+- **P25 voice channels take their control channel's modulation.** With `modulation: auto`, each voice channel
+  detected for itself, running both kinds of receiver for its first ~7 s, longer than most calls. Now it runs only
+  the kind its site's control channel was found to be, from the start of the call (a site's control and voice
+  channels are modulated alike): on a C4FM site, the two CQPSK receivers no longer run on every call. Replaying
+  the regression corpus took 38 % less CPU on a busy P25 site and 12 % on a multi-site one. Conventional channels
+  still detect for themselves.
+
 - **Short tones from the audio: low ones kept, speech left out; tones under 2 % apart are one.** A tone's first and
   last 20 ms readings, their window half on it, are left out of its frequency's steadiness as they were of its
   level's: on a tone near 340 Hz they are off by up to 1 %, and a 643 Hz page's A tone, steady to 0.1 %, was lost
