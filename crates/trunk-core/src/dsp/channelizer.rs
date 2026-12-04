@@ -117,6 +117,22 @@ pub fn floor_slice(n: usize, fs: f64, off_hz: f64) -> usize {
     ((off_hz + fs / 2.0) / fs * n as f64).floor().clamp(0.0, n as f64 - 1.0) as usize
 }
 
+/// The most wideband rate per tap of the channel filter, Hz ([`filter_taps`]).
+const MAX_HZ_PER_TAP: f64 = 625.0;
+
+/// The channel filter's length for a band `fs` wide: 4097 taps up to 2.56 MS/s, and twice as many for
+/// each doubling above, so its transition band (a Blackman window's, about 5.5 fs / taps) stays under
+/// 3.5 kHz at any rate. At 4097 taps it was 13 kHz wide at 10 MS/s, and a carrier 22–28 dB stronger on
+/// the next 12.5 kHz channel came through only 17 dB down, stronger than the channel itself (#355). The
+/// FFT is four times the filter, as at 4097: its bins are 90–160 Hz wide at any rate above 2.56 MS/s.
+pub fn filter_taps(fs: f64) -> usize {
+    let mut p = 4096usize;
+    while fs / p as f64 > MAX_HZ_PER_TAP {
+        p *= 2;
+    }
+    p + 1
+}
+
 /// The largest power-of-two decimation of `fs` that still delivers at least
 /// `min_output_rate`, capped at N/64 (M ≥ 64 bins per head).
 pub fn output_rate(fs: f64, min_output_rate: f64, fft_size: usize) -> f64 {
@@ -130,8 +146,10 @@ pub fn output_rate(fs: f64, min_output_rate: f64, fft_size: usize) -> f64 {
 impl Channelizer {
     /// `fs`: wideband rate. `min_output_rate`: the lowest per-channel rate any
     /// decoder needs. `history_s`: seconds of spectra kept for pre-roll.
+    /// The filter and FFT are [`filter_taps`]' for `fs`.
     pub fn new(fs: f64, min_output_rate: f64, history_s: f64) -> Self {
-        Self::with_size(fs, min_output_rate, history_s, 16384, 4097)
+        let p = filter_taps(fs);
+        Self::with_size(fs, min_output_rate, history_s, 4 * (p - 1), p)
     }
 
     pub fn with_size(fs: f64, min_output_rate: f64, history_s: f64, n: usize, p: usize) -> Self {
@@ -551,6 +569,18 @@ mod tests {
     fn floor_slices_stay_wide_enough() {
         for (fs, n) in [(3_200_000.0, 64), (2_400_000.0, 64), (2_048_000.0, 64), (1_024_000.0, 32), (960_000.0, 32), (480_000.0, 16), (240_000.0, 8), (20_000.0, 1)] {
             assert_eq!(floor_slices(fs), n, "{fs}");
+        }
+    }
+
+    /// The filter is as sharp at any rate as at 2.4 MS/s: its taps double with the rate above 2.56 MS/s
+    /// (RTL-SDR rates keep 4,097), and each rate keeps the head rate it had.
+    #[test]
+    fn the_filter_keeps_its_sharpness_at_any_rate() {
+        for (fs, taps, head) in [(1_024_000.0, 4097, 32_000.0), (2_400_000.0, 4097, 37_500.0), (2_560_000.0, 4097, 40_000.0), (3_000_000.0, 8193, 46_875.0), (6_000_000.0, 16385, 46_875.0), (10_000_000.0, 16385, 39_062.5)] {
+            let p = filter_taps(fs);
+            assert_eq!(p, taps, "{fs}");
+            assert!(5.5 * fs / p as f64 <= 3500.0, "{fs}: transition {} Hz", 5.5 * fs / p as f64);
+            assert_eq!(Channelizer::new(fs, 24_000.0, 0.0).output_rate(), head, "{fs}");
         }
     }
 
