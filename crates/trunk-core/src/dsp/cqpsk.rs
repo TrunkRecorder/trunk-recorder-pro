@@ -43,11 +43,14 @@ pub struct Options {
     /// Don't look for P25's sync words: whoever frames the symbols says when they sync
     /// ([`Cqpsk::synced`]), and undoes the carrier estimate's quarter turns.
     pub external_sync: bool,
+    /// Follow the 4th-power angle across the quarter's edge only while it is
+    /// steady ([`Cqpsk::residual_turn`]).
+    pub steady_only: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { eq_taps: 0, eq_mu: 0.02, soft_amplitude: true, coherent: false, pll_kp: 0.04, baud: c4fm::SYMBOL_RATE, df_beta: 0.0, external_sync: false }
+        Options { eq_taps: 0, eq_mu: 0.02, soft_amplitude: true, coherent: false, pll_kp: 0.04, baud: c4fm::SYMBOL_RATE, df_beta: 0.0, external_sync: false, steady_only: false }
     }
 }
 
@@ -77,7 +80,7 @@ const PERR_ALPHA: f32 = 1.0 / 2400.0;
 
 pub struct Cqpsk {
     sps: f64,
-    opt: Options,
+    pub(crate) opt: Options,
     taps: Vec<f32>,
     // carrier
     last: Complex32,
@@ -104,6 +107,9 @@ pub struct Cqpsk {
     // detection
     dprev: Complex32,
     q4: Complex32,
+    /// [`Cqpsk::q4`]'s weights summed alike: |q4| over this is how steady
+    /// the 4th-power angle is, 1 for a clean signal, near 0 for noise.
+    q4_weight: f32,
     /// The 4th-power angle at the last symbol, and the quarter turns
     /// a symbol the residual turn stands beyond what that angle alone gives
     /// ([`Cqpsk::residual_turn`]).
@@ -168,6 +174,7 @@ impl Cqpsk {
             pos_n: 0,
             dprev: Complex32::default(),
             q4: Complex32::default(),
+            q4_weight: 0.0,
             q4_arg: 0.0,
             quarter: 0,
             perr: 0.0,
@@ -323,6 +330,7 @@ impl Cqpsk {
             let u = d / m;
             let u2 = u * u;
             self.q4 = self.q4 * 0.995 + u2 * u2 * m;
+            self.q4_weight = self.q4_weight * 0.995 + m;
         }
         let theta = if self.opt.coherent { 0.0 } else { self.residual_turn() };
         let r = d * Complex32::from_polar(1.0, -theta);
@@ -386,7 +394,13 @@ impl Cqpsk {
     /// is followed across the quarter's edge: one sitting on it (#228's tape
     /// B) would otherwise flip a quarter at each crossing. Weak or strong
     /// (#228's tape C, 5 to 7 dB, gained 10 % clean frames over following only
-    /// a steady angle). Only a small step across ±π is the angle going
+    /// a steady angle). But a weak angle may only flicker across the edge
+    /// (coherence 0.02 to 0.05, crossings a few symbols apart): an odd number
+    /// of crossings leaves the quarter wrong until the transmission is over
+    /// (#342: a simulcast control channel lost 45 messages). No coherence
+    /// tells the two apart, so [`Options::steady_only`] follows a steady angle
+    /// only, for a second receiver beside this one ([`crate::p25::diversity::Bank`]
+    /// keeps whichever decodes). Only a small step across ±π is the angle going
     /// round. Two voice frames (1728 symbols) without a sync, the
     /// transmission is over: the plain estimate again, before noise walks
     /// the angle about.
@@ -394,11 +408,12 @@ impl Cqpsk {
         let a = (-self.q4.im).atan2(-self.q4.re);
         if !self.opt.coherent {
             let synced = self.syncs > 0 && self.symbols - self.last_sync <= 1728;
+            let steady = !self.opt.steady_only || self.q4.norm() > 0.3 * self.q4_weight;
             if !synced {
                 self.quarter = 0;
-            } else if a - self.q4_arg > 1.5 * PI32 {
+            } else if steady && a - self.q4_arg > 1.5 * PI32 {
                 self.quarter = self.quarter.rem_euclid(4) - 1;
-            } else if a - self.q4_arg < -1.5 * PI32 {
+            } else if steady && a - self.q4_arg < -1.5 * PI32 {
                 self.quarter = (self.quarter + 2).rem_euclid(4) - 1;
             }
             self.q4_arg = a;
@@ -720,17 +735,20 @@ mod tests {
     /// The carrier estimate drifting out past the quarter's edge mid-call
     /// (+480 Hz to +960 Hz, as #228's tape B did): the steady angle is
     /// followed across it, and no frame is lost. (Not followed, 16 of 24.)
+    /// By the receiver that follows only a steady angle too.
     #[test]
     fn follows_the_carrier_estimate_across_the_quarter_edge() {
         let (_, iq) = long_way(|f| 0.45 + 0.35 * f as f64 / 23.0);
-        let mut rx = Cqpsk::new(48_000.0, Options::default());
-        let mut out = Vec::new();
-        for c in iq.chunks(4800) {
-            rx.push(c, &mut out);
+        for steady_only in [false, true] {
+            let mut rx = Cqpsk::new(48_000.0, Options { steady_only, ..Options::default() });
+            let mut out = Vec::new();
+            for c in iq.chunks(4800) {
+                rx.push(c, &mut out);
+            }
+            assert!(rx.syncs >= 23, "steady_only {steady_only}: syncs {}", rx.syncs);
+            let got = rx.offset_hz().expect("an offset once synced");
+            assert!(got.abs() < 100.0, "steady_only {steady_only}: offset {got}");
         }
-        assert!(rx.syncs >= 23, "syncs {}", rx.syncs);
-        let got = rx.offset_hz().expect("an offset once synced");
-        assert!(got.abs() < 100.0, "offset {got}");
     }
 
     /// Phase 2 the same (6000 baud, the 4th power's ±750 Hz, its S-ISCH
