@@ -3,12 +3,13 @@
 // plugins and the computer in a line each, and what happened lately.
 
 import { formatMhz } from "../config.ts";
-import { can, mayEdit, pluginOn, radioQuery, statsSince, setView, snapshot, start, usePolled, useApp, type AppState } from "../controller.ts";
+import { can, mayEdit, pluginOn, radioQuery, setSystemEnabled, statsSince, setView, start, usePolled, useApp, web, type AppState } from "../controller.ts";
 import { Card, Fig, Figs, HeatStrip, LiveSpark, Light, Meter, Sparkline, Stat, SystemTag, Trend } from "../charts.tsx";
-import { ago, bytes, compact, hmm, mhz, ms, num, pct } from "../fmt.ts";
-import type { FreqRow, MonitorEvent, RadioSummary } from "../protocol.ts";
-import { FOLDER_LABEL, change, connections, connectionsSummary, gainFix, goTo, rateOver, dashSystems, K, KIND_LABEL, pluginHealth, platformHealth, scoped, spoolRemovedFix, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, type DashSystem, type Usual } from "./data.ts";
+import { bytes, compact, hmm, num, pct } from "../fmt.ts";
+import type { FreqRow, RadioSummary } from "../protocol.ts";
+import { change, connections, connectionsSummary, goTo, rateOver, dashSystems, K, KIND_LABEL, METER_ZONES, pluginHealth, platformHealth, scoped, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, type DashSystem, type Usual } from "./data.ts";
 import { SourceCard } from "./Rf.tsx";
+import { EventFeed } from "./Events.tsx";
 import { SiteRows } from "./Systems.tsx";
 import { BAD_MAX, badLevel, voiceBadPct } from "./Decode.tsx";
 import { callsCounted, pluginCounted, sinceLabel } from "./counts.ts";
@@ -93,7 +94,7 @@ function Today({ s }: { s: AppState }) {
 // ── a system ─────────────────────────────────────────────────────────────────
 
 function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSystem; usuals: Record<string, Usual | null>; summary?: RadioSummary; freqs?: FreqRow[] }) {
-  const h = systemOverallHealth(s, x, usuals);
+  const h = systemOverallHealth(s, x);
   // Its (first) site's control channel; with several, each in a row of its own too.
   const site = x.sites[0];
   const cc = (k: string) => (site ? K.cc(site, k) : K.sys(x.name, `cc/${k}`));
@@ -126,9 +127,27 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
       onWhy={goTo(h)}
       className="sys-card"
       onTitle={() => setView("decode", x.name)}
-      actions={<span className="badge-kind">{st?.modulation ? `${KIND_LABEL[x.kind]} · ${st.modulation}` : KIND_LABEL[x.kind]}</span>}
+      actions={
+        <>
+          <span className="badge-kind">{st?.modulation ? `${KIND_LABEL[x.kind]} · ${st.modulation}` : KIND_LABEL[x.kind]}</span>
+          {/* (The desktop recorder takes the switch at once; the browser build at the next Start.) */}
+          {live && mayEdit() && !web && (
+            <button
+              className="btn ghost small"
+              onClick={() => setSystemEnabled(x.name, !x.enabled)}
+              title={x.enabled ? "Stop recording this system alone: the others record on (its radios stay open; Release one on the RF page to free it)" : "Record this system again"}
+            >
+              {x.enabled ? "Stop" : "Start"}
+            </button>
+          )}
+        </>
+      }
     >
-      {!live ? (
+      {live && !x.enabled ? (
+        <div className="sys-main">
+          <Stat label="Not recording" value="—" sub="The other systems record on. Its radios stay open: to free one, Release it on the RF page." />
+        </div>
+      ) : !live ? (
         <Stat
           label="Last 24 h"
           value={dayCalls === null ? "—" : compact(dayCalls)}
@@ -205,136 +224,12 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
             v={freqs.map((f) => f.badPct)}
             ramp="hot"
             max={BAD_MAX}
-            titles={freqs.map((f) => `${mhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost${f.snr !== null ? ` · SNR ${num(f.snr)} dB` : ""}`)}
+            titles={freqs.map((f) => `${formatMhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost${f.snr !== null ? ` · SNR ${num(f.snr)} dB` : ""}`)}
             onCell={() => setView("decode", x.name)}
             label="voice lost per frequency"
           />
           <span className="muted small">Voice lost per frequency · 24 h</span>
         </div>
-      )}
-    </Card>
-  );
-}
-
-// ── events ───────────────────────────────────────────────────────────────────
-
-export function eventText(e: MonitorEvent): string {
-  // A source by what it was called then ("Source 2 (roof)"), its radio on hover (eventTip).
-  const source = () => e.title ?? e.source;
-  switch (e.kind) {
-    case "tgFirstSeen":
-      return `${e.system}: new talkgroup ${e.alphaTag || e.talkgroup}`;
-    case "unitFirstSeen":
-      return `${e.system}: new radio ${e.alias || e.unit}`;
-    case "tonePattern":
-      return `${e.system}: ${e.signals?.length ? `${e.signals.join(", ")} (${e.text})` : e.text} on talkgroup ${e.alphaTag || e.talkgroup}`;
-    case "controlLost":
-      return `${e.system}${e.site ? ` site ${e.site}` : ""}: control channel lost${e.freqHz ? ` · ${mhz(e.freqHz)} MHz` : ""}`;
-    case "controlRegained":
-      return `${e.system}${e.site ? ` site ${e.site}` : ""}: control channel back`;
-    case "sourceDrops":
-      return `${source()}: dropping samples`;
-    case "sourceClipping":
-      return `${source()}: gain too high · ${e.pct}% clipping`;
-    case "sourceQuiet":
-      return `${source()}: gain may be low · peaks ${e.peakDb} dBFS`;
-    case "sourceRecovered":
-      return `${source()}: clean again`;
-    case "pluginHealth":
-      return `${e.plugin}: ${e.state}${e.message ? ` — ${e.message}` : ""}`;
-    case "linkDown":
-      return `${e.target}: not answering`;
-    case "linkUp":
-      return `${e.target}: back · down ${e.downS ? `${Math.round(e.downS)} s` : "briefly"}`;
-    case "diskLow":
-      return `Disk ${e.path}: ${e.freePct}% free`;
-    case "folderUnwritable":
-      return `Can't write to ${FOLDER_LABEL[e.folder ?? ""] ?? e.folder}: ${e.why}`;
-    case "folderWritable":
-      return `Can write to ${FOLDER_LABEL[e.folder ?? ""] ?? e.folder} again${e.lost ? ` · ${e.lost} files not saved` : ""}`;
-    case "spoolLow":
-      return `RAM spool ${e.freePct}% free — ${e.critical ? "calls soon go to disk" : "uploads behind"}`;
-    case "spoolFull":
-      return `RAM spool full: ${e.calls} call${e.calls === 1 ? "" : "s"} to the recordings folder`;
-    case "spoolRecovered":
-      return `RAM spool OK · ${e.freePct}% free`;
-    case "spoolRemoved":
-      return `RAM spool deleted${e.remade ? " · made again" : " — calls go to the recordings folder"}`;
-    case "clockOff":
-      return e.why ?? "The clock is off";
-    case "clockOk":
-      return "Clock right again";
-    case "clockStep":
-      return (e.byMs ?? 0) > 0 ? `Clock jumped ${ms(e.byMs)} forward` : `Clock set back ${ms(e.byMs)}`;
-    default:
-      return `${e.kind}${e.system ? ` (${e.system})` : ""}`;
-  }
-}
-
-/** The longer why behind an event, if any: its row's tooltip. */
-function eventTip(e: MonitorEvent): string | undefined {
-  switch (e.kind) {
-    case "spoolRemoved":
-      return spoolRemovedFix(e.spool);
-    case "folderUnwritable":
-      return [e.detail, e.fix].filter(Boolean).join(". ");
-    case "folderWritable":
-      return e.path;
-    case "clockStep":
-      return (e.byMs ?? 0) > 0 ? "Its time service set it, or the computer slept" : undefined;
-    case "sourceClipping":
-      return `${e.source}: samples at full scale${gainFix(snapshot(), "high", " on its RF card")}`;
-    case "sourceQuiet":
-      return `${e.source}: samples a few ADC steps tall for a minute${gainFix(snapshot(), "low", " on its RF card")}`;
-    case "sourceDrops":
-    case "sourceRecovered":
-      return e.source;
-    default:
-      return undefined;
-  }
-}
-
-function eventPlace(e: MonitorEvent): () => void {
-  switch (e.kind) {
-    case "tgFirstSeen":
-      return () => setView("radio", e.system ?? "", "tg", e.talkgroup ?? 0);
-    case "unitFirstSeen":
-      return () => setView("radio", e.system ?? "", "unit", e.unit ?? 0);
-    case "tonePattern":
-      return () => setView("radio", e.system ?? "");
-    case "controlLost":
-    case "controlRegained":
-      return () => setView("decode", e.system ?? "");
-    case "sourceDrops":
-    case "sourceClipping":
-    case "sourceQuiet":
-    case "sourceRecovered":
-      return () => setView("rf");
-    case "pluginHealth":
-      return () => setView("plugins");
-    default:
-      return () => setView("platform");
-  }
-}
-
-export function EventFeed({ events, limit = 12 }: { events: MonitorEvent[]; limit?: number }) {
-  const shown = [...events].reverse().slice(0, limit);
-  return (
-    <Card title="Lately" className="events">
-      {shown.length === 0 ? (
-        <p className="empty">Nothing notable yet.</p>
-      ) : (
-        <ul className="feed">
-          {shown.map((e, i) => (
-            <li key={`${e.t}-${i}`}>
-              <button className="linkish feed-item" onClick={eventPlace(e)} title={eventTip(e)}>
-                <Light level={e.level === "info" ? "idle" : e.level} />
-                <span className="feed-text">{eventText(e)}</span>
-                <span className="muted small">{ago(e.t)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
       )}
     </Card>
   );
@@ -352,7 +247,7 @@ function PluginsLine({ s }: { s: AppState }) {
         <ul className="line-list">
           {on.map((plugin) => {
             const p = pluginCounted(s, plugin);
-            const h = pluginHealth(p, true);
+            const h = pluginHealth(s, p, true);
             const m = p.runtime.metrics;
             return (
               <li key={p.id}>
@@ -379,25 +274,25 @@ function PlatformLine({ s }: { s: AppState }) {
       <div className="meters">
         <label>
           <span>CPU</span>
-          <Meter value={v["plat/cpu"] ?? null} max={100} zones={[75, 90]} label="CPU" />
+          <Meter value={v["plat/cpu"] ?? null} max={100} zones={METER_ZONES.cpu} label="CPU" />
           <b>{pct(v["plat/cpu"])}</b>
         </label>
         <label>
           <span>Memory</span>
-          <Meter value={v["plat/mem"] ?? null} max={100} zones={[85, 95]} label="memory" />
+          <Meter value={v["plat/mem"] ?? null} max={100} zones={METER_ZONES.memory} label="memory" />
           <b>{pct(v["plat/mem"])}</b>
         </label>
         {disk && (
           <label>
             <span>Disk</span>
-            <Meter value={100 - (100 * disk.freeBytes) / Math.max(1, disk.totalBytes)} max={100} zones={[90, 95]} label="disk" />
+            <Meter value={100 - (100 * disk.freeBytes) / Math.max(1, disk.totalBytes)} max={100} zones={METER_ZONES.disk} label="disk" />
             <b>{bytes(disk.freeBytes)} free</b>
           </label>
         )}
         {spool && (
           <label>
             <span>RAM spool</span>
-            <Meter value={spool.missing ? null : 100 - (100 * spool.freeBytes) / Math.max(1, spool.totalBytes)} max={100} zones={[75, 90]} label="RAM spool" />
+            <Meter value={spool.missing ? null : 100 - (100 * spool.freeBytes) / Math.max(1, spool.totalBytes)} max={100} zones={METER_ZONES.spool} label="RAM spool" />
             <b>{spool.missing ? "gone" : `${bytes(spool.freeBytes)} free`}</b>
           </label>
         )}

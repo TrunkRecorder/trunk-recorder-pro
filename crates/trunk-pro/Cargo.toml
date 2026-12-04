@@ -71,6 +71,8 @@ postgres = { version = "0.19", features = ["with-serde_json-1"] }
 tar = "0.4"
 zip = { version = "8", default-features = false, features = ["deflate-flate2"] }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system", "disk", "network", "component"] }
+# Saying on the local network that the recorder is here (advertise.rs): mDNS / DNS-SD, pure Rust, its own thread.
+mdns-sd = { version = "0.22", default-features = false }
 # `trunk-pro tune`: a client of a running recorder's /api/ws (already in the tree for the server's tests).
 tungstenite = "0.29"
 

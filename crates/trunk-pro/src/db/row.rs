@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use trunk_recorder_plugin::{CallRecord, ErrorInterval, FreqEntry, SiteRef, SrcEntry, StoredCall, ToneEntry, TonePattern};
+use trunk_recorder_plugin::{CallCopy, CallRecord, ErrorInterval, FreqEntry, SrcEntry, StoredCall, ToneEntry, TonePattern};
 
 use super::sql::{Row, V};
 
@@ -67,11 +67,11 @@ struct Detail {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     patched_talkgroups: Vec<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    sites: Vec<SiteRef>,
+    copies: Vec<CallCopy>,
     #[serde(skip_serializing_if = "is_zero")]
     site_id: u32,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    end_reason: String,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "trunk_recorder_plugin::known")]
+    end_reason: Option<trunk_recorder_plugin::CallEnd>,
     /// Fields of the record this version doesn't know.
     #[serde(skip_serializing_if = "Map::is_empty")]
     extra: Map<String, Value>,
@@ -95,9 +95,9 @@ pub fn call_values(row: &CallRow) -> Vec<V> {
         tone_patterns: r.tone_patterns.clone(),
         signals: r.signals.clone(),
         patched_talkgroups: r.patched_talkgroups.clone(),
-        sites: r.sites.clone(),
+        copies: r.copies.clone(),
         site_id: r.site_id,
-        end_reason: r.end_reason.clone(),
+        end_reason: r.end_reason,
         extra: r.extra.clone(),
     };
     vec![
@@ -259,7 +259,7 @@ pub fn stored_call(r: &Row, at: usize, short_name: String, src_list: Vec<SrcEntr
         system_id: r.int(i(1)) as u32,
         site: r.text(i(2)),
         site_id: detail.site_id,
-        sites: detail.sites,
+        copies: detail.copies,
         patched_talkgroups: detail.patched_talkgroups,
         freq_list: detail.freq_list,
         error_list: detail.error_list,
@@ -275,6 +275,14 @@ pub fn stored_call(r: &Row, at: usize, short_name: String, src_list: Vec<SrcEntr
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_detail_with_an_end_it_doesnt_know_keeps_the_rest() {
+        let d: Detail = serde_json::from_str(r#"{ "signals": ["a"], "end_reason": "next_transmission" }"#).unwrap();
+        assert_eq!((d.signals, d.end_reason), (vec!["a".to_string()], None));
+        let d: Detail = serde_json::from_str(r#"{ "end_reason": "terminator" }"#).unwrap();
+        assert_eq!(d.end_reason, Some(trunk_recorder_plugin::CallEnd::Terminator));
+    }
 
     pub(crate) fn record(tg: u32, start_ms: i64) -> CallRecord {
         CallRecord {

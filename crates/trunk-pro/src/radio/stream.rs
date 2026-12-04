@@ -25,8 +25,6 @@ use crate::sdr::{Control, Gain, Radio, Silence, Sink};
 /// Connecting, s; and how long a read may wait before the stop is looked at.
 const CONNECT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_secs(1);
-/// Nothing from the server this long: it has gone, connect again.
-const SILENT: Duration = Duration::from_secs(10);
 /// Channels kept: a stereo stream's two (a row records one or both mixed).
 const CHANNELS: usize = 2;
 
@@ -43,9 +41,6 @@ impl Radio for StreamConfig {
     /// (Audio: nothing to tune, and no gain.)
     fn retune_to(&mut self, _hz: f64) {}
     fn gain_to(&mut self, _g: Gain) {}
-    fn gain(&self) -> Option<Gain> {
-        None
-    }
 
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, _ctl: Option<&Control>) -> Result<(), String> {
         let (url, authorization) = request_url(self.url.trim())?;
@@ -68,14 +63,14 @@ impl Radio for StreamConfig {
             None => None,
             Some(v) => Some(v.to_str().ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|&v| v > 0).ok_or("it gave a bad ICY metadata interval")?),
         };
-        let body = Body { inner: Mutex::new(response.into_body().into_reader()), stop: stop.clone(), heard: Silence::new(SILENT) };
+        let body = Body { inner: Mutex::new(response.into_body().into_reader()), stop: stop.clone(), heard: Silence::new(Silence::SLOW) };
         let input = Icy { inner: body, interval, audio_left: interval.unwrap_or(0), meta_left: None };
         decode(input, extension(&url), stop, &mut |audio, channels| sink.audio(audio, channels, Instant::now()))
     }
 }
 
 /// The server's bytes as the decoder reads them: a read that times out waits again (the stop
-/// looked at), up to [`SILENT`]. (In a mutex: the decoder's input must be `Sync`, a body isn't.)
+/// looked at), up to [`Silence::SLOW`]: nothing from the server this long, and it has gone: connect again. (In a mutex: the decoder's input must be `Sync`, a body isn't.)
 struct Body<R> {
     inner: Mutex<R>,
     stop: Arc<AtomicBool>,
@@ -96,7 +91,7 @@ impl<R: Read> Read for Body<R> {
                     return Ok(n);
                 }
                 Err(e) if timed_out(&e) && !self.heard.over(Instant::now()) => continue,
-                Err(e) if timed_out(&e) => return Err(io::Error::new(io::ErrorKind::TimedOut, format!("nothing from the server for {} s", SILENT.as_secs()))),
+                Err(e) if timed_out(&e) => return Err(io::Error::new(io::ErrorKind::TimedOut, format!("nothing from the server for {} s", Silence::SLOW.as_secs()))),
                 Err(e) => return Err(e),
             }
         }
@@ -238,6 +233,13 @@ fn decode(input: impl Read + Send + Sync + 'static, ext: Option<String>, stop: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stream quiet long enough to be filled in with silence (the session's) is still read: its
+    /// reader connects again only after longer, so a pause is filled before the stream is given up.
+    #[test]
+    fn filled_in_before_read_again() {
+        assert!(Duration::from_secs_f64(trunk_app::session::BURSTY_QUIET_MS / 1000.0) < Silence::SLOW);
+    }
 
     fn wav(rate: u32, channels: u16, frames: &[(i16, i16)]) -> Vec<u8> {
         let data: Vec<u8> = frames.iter().flat_map(|&(l, r)| if channels == 2 { [l.to_le_bytes(), r.to_le_bytes()].concat() } else { l.to_le_bytes().to_vec() }).collect();

@@ -29,6 +29,7 @@ use trunk_recorder_plugin::{Level, Manifest, Metrics, Outcome, State};
 use super::delay::Delays;
 use super::hold::Hold;
 use super::host::Notes;
+use super::launch::Launch;
 use super::store::{self, Catalog};
 use crate::store::Shelf;
 use super::{executable, plugins_dir, try_describe, DescribeError, Archive, Encoder, Note, PluginHost, Spec};
@@ -39,15 +40,18 @@ use crate::runtime::{publish, Hub};
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Runtime {
-    /// "off" (not recording, or disabled) | "starting" | "ok" | "warning" | "error"
-    pub state: &'static str,
+    /// Off (not recording, or disabled), starting, or what it said, worst of its copies' and notices'.
+    pub state: State,
     pub message: String,
     /// Calls handled since recording started.
     pub ok: u64,
+    /// Not for it.
     pub skipped: u64,
+    /// The service turned it away, as it means to.
+    pub declined: u64,
     pub failed: u64,
     pub last_failure: String,
-    /// Why calls were skipped or failed (what the plugin said of each), most first.
+    /// Why calls were skipped, declined or failed (what the plugin said of each), most first.
     pub reasons: Vec<Reason>,
     /// Its recent log lines.
     pub log: VecDeque<LogEntry>,
@@ -63,46 +67,42 @@ pub struct Runtime {
     pub uptime_s: Option<f64>,
     /// Finished calls waiting out a delay for it (its copies' too).
     pub held: usize,
-    /// Results per minute, the last hour: (minute start, Unix s; [ok, skipped, failed]).
-    pub minutes: VecDeque<(i64, [u32; 3])>,
+    /// Results per minute, the last hour: (minute start, Unix s; [ok, skipped, declined, failed]).
+    pub minutes: VecDeque<(i64, [u32; 4])>,
     /// What it says stays true until it says otherwise (settings to fix), beside `message`:
     /// `state` is the worst of its status and these.
     pub notices: Vec<RuntimeNotice>,
+    /// The keys of its required settings left empty, for the whole recorder or for some system it's
+    /// on for ([`Launch::unset`]): it isn't started until they're filled in, and the interface
+    /// says it needs setting up. Judged from the config as it is, recording or not.
+    pub needs: Vec<String>,
     /// With copies of it running (a system with several): each copy's state
     /// and message, and figures, by copy (0: the first). `state`, `message`
     /// and `metrics` are what they come to.
     #[serde(skip)]
-    copies: BTreeMap<usize, (&'static str, String)>,
+    copies: BTreeMap<usize, (State, String)>,
     #[serde(skip)]
     copy_metrics: BTreeMap<usize, Metrics>,
     /// Each copy's notices, by key.
     #[serde(skip)]
-    copy_notices: BTreeMap<(usize, String), (&'static str, String)>,
+    copy_notices: BTreeMap<(usize, String), (State, String)>,
 }
 
-/// A plugin's [`State`] as the interface names it.
-fn state_name(s: State) -> &'static str {
-    match s {
-        State::Ok => "ok",
-        State::Warning => "warning",
-        State::Error => "error",
-    }
-}
-
-/// One of a plugin's notices: "warning" or "error" (or "ok"), and what it says.
+/// One of a plugin's notices: its state (warning, error, or ok), and what it says.
 #[derive(Clone, Debug, Serialize)]
 pub struct RuntimeNotice {
-    pub state: &'static str,
+    pub state: State,
     pub message: String,
 }
 
 impl Default for Runtime {
     fn default() -> Self {
         Runtime {
-            state: "off",
+            state: State::Off,
             message: String::new(),
             ok: 0,
             skipped: 0,
+            declined: 0,
             failed: 0,
             last_failure: String::new(),
             reasons: Vec::new(),
@@ -117,6 +117,7 @@ impl Default for Runtime {
             held: 0,
             minutes: VecDeque::new(),
             notices: Vec::new(),
+            needs: Vec::new(),
             copies: BTreeMap::new(),
             copy_metrics: BTreeMap::new(),
             copy_notices: BTreeMap::new(),
@@ -124,27 +125,28 @@ impl Default for Runtime {
     }
 }
 
-/// A reason a plugin gave for calls it skipped or failed (its `call.result` message, as it
-/// said it), and how many.
+/// A reason a plugin gave for calls it skipped, declined or failed (its `call.result` message, as it
+/// said it), and how many. None: it gave none. `rest`: the calls of all the reasons past those kept apart.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Reason {
     pub outcome: Outcome,
-    pub reason: String,
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rest: bool,
     pub calls: u64,
 }
 
 /// Reasons kept apart for each outcome; the rest are counted together.
 const REASONS: usize = 8;
-const OTHER_REASONS: &str = "other reasons";
 
 impl Runtime {
-    /// A result: counted, in its minute, and (skipped or failed) by what the plugin said.
+    /// A result: counted, in its minute, and (all but done) by what the plugin said.
     fn count(&mut self, outcome: Outcome, message: &str) {
         let t = crate::clock::unix_s();
         self.last_result = Some(t);
         let m = (t as i64).div_euclid(60) * 60;
         if self.minutes.back().is_none_or(|b| b.0 != m) {
-            self.minutes.push_back((m, [0; 3]));
+            self.minutes.push_back((m, [0; 4]));
             while self.minutes.front().is_some_and(|f| f.0 <= m - 3600) {
                 self.minutes.pop_front();
             }
@@ -161,32 +163,35 @@ impl Runtime {
                 b[1] += 1;
                 self.skipped += 1;
             }
-            Outcome::Failed => {
+            Outcome::Declined => {
                 b[2] += 1;
+                self.declined += 1;
+            }
+            Outcome::Failed => {
+                b[3] += 1;
                 self.failed += 1;
                 self.last_fail = Some(t);
             }
         }
-        let mut why = Some(message.trim()).filter(|m| !m.is_empty()).unwrap_or("no reason given");
-        let named = self.reasons.iter().filter(|r| r.outcome == outcome && r.reason != OTHER_REASONS);
-        if !self.reasons.iter().any(|r| r.outcome == outcome && r.reason == why) && named.count() >= REASONS {
-            why = OTHER_REASONS;
-        }
-        match self.reasons.iter_mut().find(|r| r.outcome == outcome && r.reason == why) {
+        let said = Some(message.trim()).filter(|m| !m.is_empty());
+        let apart = |r: &Reason| r.outcome == outcome && !r.rest;
+        let known = self.reasons.iter().any(|r| apart(r) && r.reason.as_deref() == said);
+        let rest = !known && self.reasons.iter().filter(|r| apart(r)).count() >= REASONS;
+        match self.reasons.iter_mut().find(|r| r.outcome == outcome && if rest { r.rest } else { !r.rest && r.reason.as_deref() == said }) {
             Some(r) => r.calls += 1,
-            None => self.reasons.push(Reason { outcome, reason: why.to_string(), calls: 1 }),
+            None => self.reasons.push(Reason { outcome, reason: said.filter(|_| !rest).map(String::from), rest, calls: 1 }),
         }
         self.reasons.sort_by_key(|r| std::cmp::Reverse(r.calls));
     }
 
     /// Copy `copy`'s state: the plugin's is the worst of its copies' and their notices.
-    fn set_state(&mut self, copy: usize, state: &'static str, message: &str) {
+    fn set_state(&mut self, copy: usize, state: State, message: &str) {
         self.copies.insert(copy, (state, message.to_string()));
         self.fold();
     }
 
     /// Copy `copy`'s notice `key` (None: its notices, all of them), or with no `state`, none.
-    fn set_notice(&mut self, copy: usize, key: Option<&str>, state: Option<&'static str>, message: &str) {
+    fn set_notice(&mut self, copy: usize, key: Option<&str>, state: Option<State>, message: &str) {
         match (key, state) {
             (Some(k), Some(st)) => {
                 self.copy_notices.insert((copy, k.to_string()), (st, message.to_string()));
@@ -202,16 +207,15 @@ impl Runtime {
     /// `state` and `message`: the worst of the copies' states and notices (of equals, a state
     /// before a notice, and the first copy's).
     fn fold(&mut self) {
-        let rank = |s: &str| ["off", "starting", "ok", "warning", "error"].iter().position(|x| *x == s).unwrap_or(0);
         let said = |c: usize, m: &str| if c == 0 { m.to_string() } else { format!("copy {}: {m}", c + 1) };
         let states = self.copies.iter().map(|(c, (s, m))| (*c, *s, m));
         let notices = self.copy_notices.iter().map(|((c, _), (s, m))| (*c, *s, m));
         let all: Vec<_> = states.chain(notices).collect();
-        if let Some((c, st, msg)) = all.into_iter().rev().max_by_key(|(_, s, _)| rank(s)) {
+        if let Some((c, st, msg)) = all.into_iter().rev().max_by_key(|(_, s, _)| *s) {
             self.state = st;
             self.message = said(c, msg);
         }
-        self.notices = self.copy_notices.iter().map(|((c, _), (s, m))| RuntimeNotice { state: s, message: said(*c, m) }).collect();
+        self.notices = self.copy_notices.iter().map(|((c, _), (s, m))| RuntimeNotice { state: *s, message: said(*c, m) }).collect();
     }
 
     /// Copy `copy`'s figures: the plugin's are its copies' together.
@@ -248,10 +252,10 @@ impl Runtime {
     /// For the dashboard's series: 0 ok, 1 warning, 2 error (off: nothing).
     fn state_code(&self) -> Option<f64> {
         match self.state {
-            "ok" | "starting" => Some(0.0),
-            "warning" => Some(1.0),
-            "error" => Some(2.0),
-            _ => None,
+            State::Ok | State::Starting => Some(0.0),
+            State::Warning => Some(1.0),
+            State::Error => Some(2.0),
+            State::Off => None,
         }
     }
 }
@@ -260,7 +264,7 @@ impl Runtime {
 pub struct LogEntry {
     /// Unix seconds.
     pub time: f64,
-    pub level: &'static str,
+    pub level: Level,
     pub text: String,
 }
 
@@ -283,9 +287,10 @@ fn alone(mut h: Arc<PluginHost>) -> PluginHost {
     }
 }
 
-/// What a recording's plugins start with: the systems, the capture folder,
-/// what answers their `calls.query` and what saves their `settings.save`.
-type StartEnv = (Vec<super::RunSystem>, PathBuf, super::Calls, super::Saves, super::Products);
+/// What a recording's plugins start with: the systems and radios (as the run has them: a change to
+/// either waits for the next Start), the capture folder, what answers their `calls.query` and what
+/// saves their `settings.save`.
+type StartEnv = (Vec<super::RunSystem>, Vec<trunk_recorder_plugin::SourceScope>, PathBuf, super::Calls, super::Saves, super::Products);
 
 /// The plugins' part of the app's shared state.
 pub struct Plugins {
@@ -356,6 +361,29 @@ impl Plugins {
         all
     }
 
+    /// Which of each plugin's required settings `cfg` leaves empty ([`Runtime::needs`]), by the rule
+    /// that decides whether it starts ([`Launch`]), for every plugin there is, recording or not. The
+    /// `pluginRuntime` of each whose answer changed.
+    fn judge(&self, cfg: &Config) -> Vec<ToClient> {
+        let systems = super::systems_of(cfg);
+        let mut changed = Vec::new();
+        for (id, e) in Self::entries(cfg) {
+            let Ok(m) = self.manifest(&executable(&id, &e)) else { continue };
+            let mut keys: BTreeSet<String> = BTreeSet::new();
+            for s in Spec::of(cfg, &id, &e) {
+                keys.extend(Launch::of(&s, &m, &systems).unset.into_iter().map(|u| u.key));
+            }
+            let keys: Vec<String> = keys.into_iter().collect();
+            let mut rt = self.runtime.lock().unwrap();
+            let r = rt.entry(id.clone()).or_default();
+            if r.needs != keys {
+                r.needs = keys;
+                changed.push(ToClient::PluginRuntime { id, runtime: json!(r) });
+            }
+        }
+        changed
+    }
+
     fn manifest(&self, exe: &Path) -> Result<Manifest, String> {
         let mtime = std::fs::metadata(exe).and_then(|m| m.modified()).ok();
         if let Some((t, m)) = self.manifests.lock().unwrap().get(exe) {
@@ -375,6 +403,8 @@ impl Plugins {
     /// settings are in the config.)
     pub fn list(&self, cfg: &Config) -> ToClient {
         let all = Self::entries(cfg);
+        // (Told as it's changed by a config change; here, as it is now.)
+        self.judge(cfg);
         let runtime = self.runtime.lock().unwrap().clone();
         let plugins: Vec<Value> = all
             .iter()
@@ -401,11 +431,47 @@ impl Plugins {
         ToClient::Plugins(body(json!({ "plugins": plugins, "encoderFound": found })))
     }
 
+    /// The problems of each plugin that's on ([`trunk_app::problems::plugin`]): it can't be run, or
+    /// while it runs, a service it talks to down, its own word, or too many of its last hour's calls failed.
+    pub fn problems(&self, cfg: &Config) -> Vec<trunk_app::problems::Problem> {
+        use trunk_app::problems::{plugin, PluginFacts};
+        let facts: Vec<(PluginFacts, PathBuf)> = {
+            let rt = self.runtime.lock().unwrap();
+            let on = cfg.plugins.iter().filter(|(_, e)| e.enabled);
+            on.map(|(id, e)| {
+                let mut f = PluginFacts { id: id.clone(), ..Default::default() };
+                if let Some(r) = rt.get(id).filter(|r| r.state != State::Off) {
+                    f.state = match r.state {
+                        State::Warning => Some((Level::Warning, r.message.clone())),
+                        State::Error => Some((Level::Error, r.message.clone())),
+                        _ => None,
+                    };
+                    let down = r.metrics.as_ref().and_then(|m| m.endpoints.iter().find(|x| x.state == trunk_recorder_plugin::EndpointState::Down));
+                    f.down = down.map(|x| (x.name.clone(), x.last_error.clone()));
+                    let [ok, failed] = r.minutes.iter().fold([0u64; 2], |a, (_, b)| [a[0] + b[0] as u64, a[1] + b[3] as u64]);
+                    (f.failed, f.tries) = (failed, ok + failed);
+                }
+                (f, executable(id, e))
+            })
+            .collect()
+        };
+        facts.into_iter().filter_map(|(mut f, exe)| {
+            f.problem = self.manifest(&exe).err();
+            plugin(&f)
+        })
+        .collect()
+    }
+
+    /// Whether a plugin that's on takes an .m4a of each call ([`super::takes_m4a`]).
+    pub fn wants_m4a(&self, cfg: &Config) -> bool {
+        cfg.plugins.iter().filter(|(_, e)| e.enabled).any(|(id, e)| self.manifest(&executable(id, e)).is_ok_and(|m| super::takes_m4a(&m)))
+    }
+
     /// Start the config's enabled plugins for a recording.
     /// `calls`: answers the plugins' `calls.query`; `saves`: saves their `settings.save`;
     /// `products`: takes their `call.product`.
     pub fn start(&self, cfg: &Config, calls: super::Calls, saves: super::Saves, products: super::Products) {
-        *self.env.lock().unwrap() = Some((super::systems_of(cfg), PathBuf::from(&cfg.recording.capture_dir), calls, saves, products));
+        *self.env.lock().unwrap() = Some((super::systems_of(cfg), super::sources_of(cfg), PathBuf::from(&cfg.recording.capture_dir), calls, saves, products));
         self.set_delays(cfg);
         let host = self.new_host(cfg, true, Arc::new(AtomicBool::new(true)));
         self.hold.attach(host.as_ref().map(PluginHost::outlet));
@@ -429,8 +495,8 @@ impl Plugins {
         }
         let mut rt = self.runtime.lock().unwrap();
         for r in rt.values_mut() {
-            if r.state != "error" || r.message.is_empty() {
-                r.state = "off";
+            if r.state != State::Error || r.message.is_empty() {
+                r.state = State::Off;
                 r.message.clear();
             }
         }
@@ -443,6 +509,9 @@ impl Plugins {
     /// the others carry on. A change to which plugins run, or to what they all run with, restarts
     /// them all ([`Plugins::reload`]).
     pub fn apply(&self, old: &Config, new: &Config) {
+        for changed in self.judge(new) {
+            publish(&self.hub, changed);
+        }
         match super::change(old, new) {
             super::Change::None => {}
             super::Change::Plugins(changed) => {
@@ -487,7 +556,7 @@ impl Plugins {
     /// `fresh`: a new recording (counts start over); else a restart within one.
     /// `go`: when the processes may start (`PluginHost::start_when`).
     fn new_host(&self, cfg: &Config, fresh: bool, go: Arc<AtomicBool>) -> Option<PluginHost> {
-        let (systems, capture_dir, calls, saves, products) = self.env.lock().unwrap().clone()?;
+        let (systems, sources, capture_dir, calls, saves, products) = self.env.lock().unwrap().clone()?;
         let notes = self.notes();
         let specs = Spec::enabled(cfg);
         {
@@ -495,9 +564,9 @@ impl Plugins {
             for (id, e) in &cfg.plugins {
                 let r = rt.entry(id.clone()).or_default();
                 if fresh {
-                    *r = Runtime { log: std::mem::take(&mut r.log), ..Default::default() };
+                    *r = Runtime { log: std::mem::take(&mut r.log), needs: std::mem::take(&mut r.needs), ..Default::default() };
                 }
-                r.state = if e.enabled { "starting" } else { "off" };
+                r.state = if e.enabled { State::Starting } else { State::Off };
                 r.message.clear();
                 r.copies.clear();
                 r.copy_metrics.clear();
@@ -509,7 +578,7 @@ impl Plugins {
         if specs.is_empty() {
             return None;
         }
-        let host = PluginHost::start_when(specs, &cfg.recording.m4a, &systems, &capture_dir, notes, go, Some(self.hold.clone()), Some(calls), Some(saves), Some(products));
+        let host = PluginHost::start_when(specs, &cfg.recording.m4a, &systems, &sources, &capture_dir, notes, go, Some(self.hold.clone()), Some(calls), Some(saves), Some(products));
         (!host.is_empty()).then_some(host)
     }
 
@@ -560,6 +629,7 @@ impl Plugins {
             sink.gauge(&format!("{k}/state"), code);
             sink.counter(&format!("{k}/ok"), r.ok);
             sink.counter(&format!("{k}/skipped"), r.skipped);
+            sink.counter(&format!("{k}/declined"), r.declined);
             sink.counter(&format!("{k}/failed"), r.failed);
             sink.counter(&format!("{k}/dropped"), r.dropped);
             sink.counter(&format!("{k}/restarts"), r.restarts);
@@ -605,9 +675,9 @@ impl Plugins {
             let id = id.to_string();
             let tell = |text: &str| if copy == 0 { text.to_string() } else { format!("copy {}: {text}", copy + 1) };
             // A change of health is an event (not every "ok" of a starting plugin).
-            let health_event = |was: &'static str, r: &Runtime| {
-                if was != r.state && !(was == "starting" || was == "off") || r.state == "error" && was != "error" {
-                    let e = trunk_app::stats::MonitorEvent::PluginHealth { plugin: id.clone(), state: r.state.to_string(), message: r.message.clone() };
+            let health_event = |was: State, r: &Runtime| {
+                if was != r.state && !matches!(was, State::Starting | State::Off) || r.state == State::Error && was != State::Error {
+                    let e = trunk_app::stats::MonitorEvent::PluginHealth { plugin: id.clone(), state: r.state, message: r.message.clone() };
                     if let Some(v) = monitor.emit(crate::clock::unix_s(), e) {
                         publish(&hub, ToClient::MonitorEvent(body(v)));
                     }
@@ -625,7 +695,7 @@ impl Plugins {
                     }
                     Note::Log { level, text, .. } => {
                         if *level != Level::Debug {
-                            r.log.push_back(LogEntry { time: crate::clock::unix_s(), level: level_name(*level), text: tell(text) });
+                            r.log.push_back(LogEntry { time: crate::clock::unix_s(), level: *level, text: tell(text) });
                             if r.log.len() > LOG_LINES {
                                 r.log.pop_front();
                             }
@@ -633,12 +703,12 @@ impl Plugins {
                     }
                     Note::State { state, message, .. } => {
                         let was = r.state;
-                        r.set_state(copy, state_name(*state), message);
+                        r.set_state(copy, *state, message);
                         health_event(was, r);
                     }
                     Note::Notice { key, state, message, .. } => {
                         let was = r.state;
-                        r.set_notice(copy, key.as_deref(), state.map(state_name), message);
+                        r.set_notice(copy, key.as_deref(), *state, message);
                         health_event(was, r);
                     }
                     Note::Result { outcome, message, path, .. } => {
@@ -757,15 +827,6 @@ fn shellexpand_home(p: &str) -> String {
     }
 }
 
-fn level_name(l: Level) -> &'static str {
-    match l {
-        Level::Error => "error",
-        Level::Warn => "warn",
-        Level::Info => "info",
-        Level::Debug => "debug",
-    }
-}
-
 
 /// The plugins' `store` message for a catalog.
 pub(crate) fn store_message(cat: &store::Catalog) -> ToClient {
@@ -791,21 +852,49 @@ mod tests {
     #[test]
     fn a_notice_outlasts_the_status() {
         let mut r = Runtime::default();
-        r.set_state(0, "ok", "running");
-        r.set_notice(0, Some("sites"), Some("warning"), "system 77 is uploading 2 sites");
-        assert_eq!((r.state, r.message.as_str()), ("warning", "system 77 is uploading 2 sites"));
-        r.set_state(0, "ok", "retries cleared");
-        assert_eq!(r.state, "warning", "an ok status doesn't hide it");
-        r.set_state(0, "error", "refused");
-        assert_eq!((r.state, r.message.as_str()), ("error", "refused"));
+        r.set_state(0, State::Ok, "running");
+        r.set_notice(0, Some("sites"), Some(State::Warning), "system 77 is uploading 2 sites");
+        assert_eq!((r.state, r.message.as_str()), (State::Warning, "system 77 is uploading 2 sites"));
+        r.set_state(0, State::Ok, "retries cleared");
+        assert_eq!(r.state, State::Warning, "an ok status doesn't hide it");
+        r.set_state(0, State::Error, "refused");
+        assert_eq!((r.state, r.message.as_str()), (State::Error, "refused"));
         assert_eq!(r.notices.len(), 1, "still shown beside it");
-        r.set_state(0, "ok", "running");
-        r.set_notice(1, Some("sites"), Some("warning"), "the other");
+        r.set_state(0, State::Ok, "running");
+        r.set_notice(1, Some("sites"), Some(State::Warning), "the other");
         assert_eq!(r.notices.iter().map(|n| n.message.as_str()).collect::<Vec<_>>(), ["system 77 is uploading 2 sites", "copy 2: the other"]);
         r.set_notice(0, Some("sites"), None, "");
-        assert_eq!((r.state, r.message.as_str()), ("warning", "copy 2: the other"));
+        assert_eq!((r.state, r.message.as_str()), (State::Warning, "copy 2: the other"));
         r.set_notice(1, None, None, "");
-        assert_eq!((r.state, r.message.as_str(), r.notices.len()), ("ok", "running", 0));
+        assert_eq!((r.state, r.message.as_str(), r.notices.len()), (State::Ok, "running", 0));
+    }
+
+    /// What needs setting up is the host's answer, judged from the config, recording or not: the
+    /// required settings left empty, and told again only when the answer changes.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_plugin_needs_is_judged_from_the_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-needs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("needy");
+        let manifest = r#"{"id":"needy","name":"Needy","version":"1.0.0","api":1,"subscribe":["call.concluded"],"config":{"type":"object","properties":{"server":{"type":"string","title":"Server","x-required":true},"note":{"type":"string"}}}}"#;
+        std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = |settings: Value| Config::from_value(json!({ "plugins": { "needy": { "enabled": true, "path": exe.display().to_string(), "settings": settings } } })).unwrap();
+        let p = Plugins::new(tokio::sync::broadcast::channel(8).0, trunk_app::stats::Shared::new());
+        let needs = |cfg: &Config| -> Value {
+            let ToClient::Plugins(b) = p.list(cfg) else { panic!("the list") };
+            serde_json::to_value(&b).unwrap()["plugins"].as_array().unwrap().iter().find(|x| x["id"] == "needy").unwrap()["runtime"]["needs"].clone()
+        };
+        let (empty, filled) = (config(json!({ "note": "x" })), config(json!({ "server": "https://s" })));
+        assert_eq!(needs(&empty), json!(["server"]), "not recording, and it says so");
+        assert!(p.judge(&empty).is_empty(), "the same answer isn't told again");
+        let told = p.judge(&filled);
+        assert_eq!(told.len(), 1, "the answer changed: told");
+        assert_eq!(needs(&filled), json!([]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Skipped and failed calls are counted by what the plugin said, each outcome apart, most
@@ -821,25 +910,27 @@ mod tests {
             (Outcome::Failed, "talkgroup filter"),
             (Outcome::Skipped, " "),
             (Outcome::Skipped, "already received"),
+            (Outcome::Declined, "already received"),
         ];
         for (o, m) in results {
             r.count(o, m);
         }
-        let got: Vec<(Outcome, &str, u64)> = r.reasons.iter().map(|x| (x.outcome, x.reason.as_str(), x.calls)).collect();
+        let got: Vec<(Outcome, Option<&str>, u64)> = r.reasons.iter().map(|x| (x.outcome, x.reason.as_deref(), x.calls)).collect();
         let want = [
-            (Outcome::Skipped, "already received", 3),
-            (Outcome::Skipped, "talkgroup filter", 1),
-            (Outcome::Failed, "talkgroup filter", 1),
-            (Outcome::Skipped, "no reason given", 1),
+            (Outcome::Skipped, Some("already received"), 3),
+            (Outcome::Skipped, Some("talkgroup filter"), 1),
+            (Outcome::Failed, Some("talkgroup filter"), 1),
+            (Outcome::Skipped, None, 1),
+            (Outcome::Declined, Some("already received"), 1),
         ];
         assert_eq!(got, want);
-        assert_eq!((r.ok, r.skipped, r.failed), (1, 5, 1));
+        assert_eq!((r.ok, r.skipped, r.declined, r.failed), (1, 5, 1, 1), "skipped and declined are counted apart");
         for i in 0..REASONS + 3 {
             r.count(Outcome::Failed, &format!("reason {i}"));
         }
         let failed: Vec<&Reason> = r.reasons.iter().filter(|x| x.outcome == Outcome::Failed).collect();
         assert_eq!(failed.len(), REASONS + 1, "the first reason and 7 more apart, the rest together");
-        assert_eq!(failed.iter().find(|x| x.reason == OTHER_REASONS).map(|x| x.calls), Some(4));
+        assert_eq!(failed.iter().find(|x| x.rest).map(|x| (x.reason.clone(), x.calls)), Some((None, 4)), "the rest, which no reason names");
         assert_eq!(failed.iter().map(|x| x.calls).sum::<u64>(), r.failed);
         assert_eq!(r.reasons.iter().filter(|x| x.outcome == Outcome::Skipped).count(), 3, "skips keep their own");
     }

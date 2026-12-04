@@ -16,12 +16,15 @@ import type {
   Session,
   MonitorEvent,
   PlatformInfo,
+  Problem,
+  Reach,
   RadioResult,
   ToRecorder,
   HeardCode,
   AudioChunk,
   CallEntry,
   CallView,
+  DroppedCall,
   CaptureRule,
   CaptureWhat,
   Config,
@@ -67,6 +70,7 @@ import type {
 } from "./protocol.ts";
 import {
   type ImportTodo,
+  type SystemInput,
   activeSites,
   detectRadios,
   pickable,
@@ -130,6 +134,8 @@ export interface AppState {
   /** Each system's control channel log, by short name: the lines that came while its page showed it. */
   log: Record<string, LogLine[]>;
   history: CallEntry[];
+  /** Calls lost lately, newest first (`history.dropped`, then each `callDropped`): recorded and not kept, or never recorded for want of a radio. */
+  dropped: DroppedCall[];
   /** Each system's radios' talker aliases, by short name. */
   units: Record<string, UnitAliases>;
   /** Each system's radios whose IDs came in MDC1200, by short name: shown in hex (unitIdOf). */
@@ -192,11 +198,13 @@ export interface AppState {
   /** Which page is showing, and what in it (`#/rf/0` → page "rf", path ["0"]). */
   view: View;
   path: string[];
-  /** The dashboard: each series' value now (the recorder's `stats`, every second while recording). */
-  stats: { t: number; values: Record<string, number> } | null;
-  /** The computer's and the plugins' series, and the computer's own figures (desktop app, every 2 s). */
-  host: { t: number; values: Record<string, number>; platform: PlatformInfo } | null;
-  /** Notable events, oldest first (the last 200). */
+  /** The dashboard: each series' value now (the recorder's `stats`, every second while recording), and the problems the recorder judges its sources, sites and systems to have. */
+  stats: { t: number; values: Record<string, number>; problems: Problem[] } | null;
+  /** The computer's and the plugins' series, the computer's own figures, and the problems the recorder judges the computer and the plugins to have (desktop app, every 2 s). */
+  host: { t: number; values: Record<string, number>; platform: PlatformInfo; problems: Problem[] } | null;
+  /** Where the built-in interface can be reached (desktop app; control access only, every 2 s). */
+  reach: Reach | null;
+  /** Notable events, oldest first (as many as the recorder keeps: withEvent). */
   events: MonitorEvent[];
   /** The latest `rfDetail` per source and `decodeDetail` per system (only while watched). */
   rfDetail: Record<number, Extract<FromRecorder, { type: "rfDetail" }>>;
@@ -223,8 +231,23 @@ export interface CountsReset {
 
 export type SetupTab = "systems" | "conventional" | "radios" | "recording" | "access" | "data" | "plugins";
 
-export type View = "overview" | "listen" | "rf" | "decode" | "radio" | "plugin" | "plugins" | "interfaces" | "platform" | "setup";
-const VIEWS: View[] = ["overview", "listen", "rf", "decode", "radio", "plugin", "plugins", "interfaces", "platform", "setup"];
+export type View = "overview" | "listen" | "rf" | "decode" | "radio" | "events" | "plugin" | "plugins" | "interfaces" | "platform" | "setup";
+const VIEWS: View[] = ["overview", "listen", "rf", "decode", "radio", "events", "plugin", "plugins", "interfaces", "platform", "setup"];
+
+/** Each page's name, as the navigation has it. */
+export const VIEW_LABEL: Record<View, string> = {
+  overview: "Overview",
+  rf: "RF",
+  decode: "Decode",
+  radio: "Radio system",
+  events: "Events",
+  listen: "Listen",
+  plugin: "Plugin",
+  plugins: "Plugins",
+  interfaces: "Interfaces",
+  platform: "Platform",
+  setup: "Setup",
+};
 
 /** `#/radio/dcfd/tg/101` → ["radio", ["dcfd", "tg", "101"]]; the old `#plugins` too. */
 function routeFromHash(): { view: View; path: string[] } {
@@ -264,6 +287,7 @@ let state: AppState = {
   spectra: [],
   log: {},
   history: [],
+  dropped: [],
   units: {},
   mdcUnits: {},
   heard: {},
@@ -299,6 +323,7 @@ let state: AppState = {
   ...routeFromHash(),
   stats: null,
   host: null,
+  reach: null,
   events: [],
   rfDetail: {},
   decodeDetail: {},
@@ -429,6 +454,16 @@ transport.onMessage = (m: FromRecorder) => {
 /** Lines kept of each system's control channel log. */
 export const LOG_KEPT = 2000;
 
+/** Events kept: as many as the recorder keeps (stats/events.rs RECENT + RECENT_AIR). */
+export const EVENTS_KEPT = 1500;
+
+/** `events` with `e` added: a start of an episode replaces its events, an end its end (stats/events.rs Monitor::emit). */
+export function withEvent(events: MonitorEvent[], e: MonitorEvent, kept = EVENTS_KEPT): MonitorEvent[] {
+  const ep = e.episode;
+  const rest = ep === undefined ? events : events.filter((x) => x.episode !== ep || (e.ends ? !x.ends : false));
+  return [...rest, e].slice(-kept);
+}
+
 /** `log` with `lines` added: each system's own, the newest LOG_KEPT, so one system's never push out another's.
  *  (The recorder's own lines, no system's, aren't shown on any page.) */
 export function withLog(log: Record<string, LogLine[]>, lines: LogLine[], kept = LOG_KEPT): Record<string, LogLine[]> {
@@ -452,7 +487,7 @@ function take(m: FromRecorder): void {
       for (const u of unanswered) sendNameEdit(u);
       break;
     case "state":
-      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
+      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], dropped: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
       // A new run counts from nothing: what it counts is all since the reset.
       if (m.phase === "starting") keepCountsReset((k) => !runCounted(k));
       if (m.phase === "idle") set({ nowPlaying: null, stats: null });
@@ -489,7 +524,10 @@ function take(m: FromRecorder): void {
       set({ mdcUnits: { ...state.mdcUnits, [m.system]: { ...state.mdcUnits[m.system], ...Object.fromEntries(m.units.map((u) => [u, true])) } } });
       break;
     case "history":
-      set({ history: m.entries, mdcUnits: mdcHeard(state.mdcUnits, m.entries) });
+      set({ history: m.entries, dropped: m.dropped, mdcUnits: mdcHeard(state.mdcUnits, m.entries) });
+      break;
+    case "callDropped":
+      set({ dropped: [m, ...state.dropped].slice(0, DROPPED_KEPT) });
       break;
     case "status":
       set({ status: m.status, sources: m.sources, load: m.load, calls: m.calls });
@@ -556,7 +594,7 @@ function take(m: FromRecorder): void {
       break;
     }
     case "error":
-      set({ error: m.message, ...(/^Couldn't (save|delete) /.test(m.message) ? { saveStatus: "failed" as const, saveError: m.message } : {}) });
+      set({ error: m.message, ...(m.save ? { saveStatus: "failed" as const, saveError: m.message } : {}) });
       break;
     case "notice":
       set({ notice: m.message });
@@ -567,13 +605,18 @@ function take(m: FromRecorder): void {
       break;
     }
     case "stats":
-      set({ stats: { t: m.t, values: m.values } });
+      set({ stats: { t: m.t, values: m.values, problems: m.problems } });
       feedSeries(m.t, m.values);
       break;
     case "host":
-      set({ host: { t: m.t, values: m.values, platform: m.platform } });
+      set({ host: { t: m.t, values: m.values, platform: m.platform, problems: m.problems } });
       feedSeries(m.t, m.values);
       break;
+    case "reach": {
+      const { type: _, ...reach } = m;
+      set({ reach });
+      break;
+    }
     case "rfDetail":
       set({ rfDetail: { ...state.rfDetail, [m.source]: m } });
       break;
@@ -581,7 +624,7 @@ function take(m: FromRecorder): void {
       set({ decodeDetail: { ...state.decodeDetail, [m.system]: m } });
       break;
     case "monitorEvent":
-      set({ events: [...state.events, m].slice(-200) });
+      set({ events: withEvent(state.events, m) });
       break;
     case "tune": {
       const { type: _, ...tune } = m;
@@ -1322,6 +1365,15 @@ export function systemAt(c: Config, at: SystemRef): System | Conventional | unde
   return typeof at === "number" ? c.systems[at] : c.conventional[at.conv];
 }
 
+/** The configured system with short name `name` (trunked or conventional), and where it is: the one lookup by name. */
+export function systemNamed(c: Config | null | undefined, name: string): { sys: System | Conventional; at: SystemRef } | null {
+  if (!c) return null;
+  const t = c.systems.findIndex((x) => x.shortName === name);
+  if (t >= 0) return { sys: c.systems[t], at: t };
+  const v = c.conventional.findIndex((x) => x.shortName === name);
+  return v >= 0 ? { sys: c.conventional[v], at: { conv: v } } : null;
+}
+
 /** The lists a system keeps in the config, each edited as a whole (editList). */
 type SystemList = "pluginDelays" | "signals";
 type ListOf<K extends SystemList> = NonNullable<System[K]>;
@@ -1610,6 +1662,9 @@ export function settingsOpened(): void {
   set({ pluginJustInstalled: null });
 }
 
+/** How many lost calls the page keeps (the recorder's greeting gives its last 200). */
+const DROPPED_KEPT = 200;
+
 export function dismissError(): void {
   set({ error: null, runError: null });
 }
@@ -1746,7 +1801,7 @@ export function spareRadios(s: Pick<AppState, "devices" | "radios" | "config">):
   if (!can("drivers")) return [];
   // (None a source names or may open as "the first found", and none that can't be told apart: Config::radio_picks.)
   const picks = s.config ? pickable(s.config, null, s.devices, s.radios) : null;
-  return detectRadios(s.devices, s.radios)
+  return detectRadios(s.devices, s.radios, picks ?? undefined)
     .filter((d) => !d.busy && !picks?.at(d.at).unpickable && !picks?.at(d.at).first)
     .map((d) => d.source);
 }
@@ -1791,7 +1846,7 @@ export function profileSource(source: number, centerHz: number): void {
   transport.send({ type: "profileSource", source, centerHz });
 }
 
-/** Tune Setup's source `source` (configIndex) by what its systems decode, while recording, and keep the best (saved); progress in `tune`. */
+/** Tune the source numbered `source` (its id) by what its systems decode, while recording, and keep the best (saved); progress in `tune`. */
 export function tuneGain(source: number): void {
   flushConfig();
   transport.send({ type: "tuneGain", source, apply: true });
@@ -1823,6 +1878,15 @@ export interface LicenseLookup {
 /** A frequency to look up, and how wide its signal is. */
 export type LicenseSignal = { freqHz: number; widthHz?: number };
 
+/** Answer asker `id` with `none` when nothing came in 30 s (the recorder went away), and forget it. */
+function giveUpOn<T>(waiting: Map<number, (r: T) => void>, id: number, none: T): void {
+  setTimeout(() => {
+    const answer = waiting.get(id);
+    waiting.delete(id);
+    answer?.(none);
+  }, 30_000);
+}
+
 let licenseIds = 0;
 const licenseWaiting = new Map<number, (r: { results: LicenseResultRow[]; error: string | null }) => void>();
 
@@ -1832,7 +1896,7 @@ export function lookupLicenses(lat: number, lon: number, radiusM: number, signal
   return new Promise((resolve) => {
     licenseWaiting.set(id, resolve);
     // No answer (the recorder went away): say so rather than wait for ever.
-    setTimeout(() => licenseWaiting.get(id)?.({ results: [], error: "No answer from the license lookup." }), 30_000);
+    giveUpOn(licenseWaiting, id, { results: [], error: "No answer from the license lookup." });
     transport.send({ type: "licenseQuery", id, lat, lon, radiusM, signals });
   });
 }
@@ -1857,7 +1921,7 @@ export function lookupCallSigns(callSigns: string[]): Promise<{ results: CallSig
   const id = ++licenseIds;
   return new Promise((resolve) => {
     callSignWaiting.set(id, resolve);
-    setTimeout(() => callSignWaiting.get(id)?.({ results: [], error: "No answer from the license lookup." }), 30_000);
+    giveUpOn(callSignWaiting, id, { results: [], error: "No answer from the license lookup." });
     transport.send({ type: "callSignQuery", id, callSigns });
   });
 }
@@ -2122,12 +2186,14 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
 /**
  * Add a site (a neighbour the control channel announced, or a scanned
  * control channel): to the system it is of, if that is set up, else as a new
- * system. What it went into ("dcfd-1-3, a site of dcfd").
+ * system. What it went into ("dcfd-1-3, a site of dcfd"). TETRA's address
+ * doesn't say whose it is: `from`, the system announcing it, and whether it's of that system.
  */
-export function addSite(controlChannels: number[], expect: SiteIdentity): string {
+export function addSite(controlChannels: number[], expect: SiteIdentity, from?: { shortName: string; same: boolean }): string {
   let name = "";
   updateConfig((c) => {
-    const k = systemOfSite(c, expect);
+    const by = c.systems.findIndex((x) => x.shortName === from?.shortName);
+    const k = from?.same ? by : systemOfSite(c, expect);
     if (k >= 0) {
       const sys = c.systems[k];
       const site = newSiteOf(sys, { name: newSiteName(sys, expect), controlChannelsHz: controlChannels, expect });
@@ -2136,7 +2202,19 @@ export function addSite(controlChannels: number[], expect: SiteIdentity): string
       name = siteLabel(sys, site);
       return;
     }
-    const sys = newSystem(c, { shortName: shortNameFor(c, expect), controlChannelsHz: controlChannels, expect });
+    const sys = newSystem(c, { shortName: shortNameFor(c, expect), ...(by >= 0 ? { type: c.systems[by].type } : {}), controlChannelsHz: controlChannels, expect });
+    withLicenses(sys, sys.sites[0], true);
+    c.systems.push(sys);
+    name = sys.shortName;
+  });
+  return name;
+}
+
+/** A site the scan found, as a new system of its kind: its name, control channel and what the scan read of it. The system's name. */
+function addFoundSite(fields: SystemInput): string {
+  let name = "";
+  updateConfig((c) => {
+    const sys = newSystem(c, fields);
     withLicenses(sys, sys.sites[0], true);
     c.systems.push(sys);
     name = sys.shortName;
@@ -2146,37 +2224,23 @@ export function addSite(controlChannels: number[], expect: SiteIdentity): string
 
 /** A trunked DMR site the scan found: its control / rest channel and colour code. */
 export function addDmrSite(freqHz: number, colorCode: number | null): string {
-  let name = "";
-  updateConfig((c) => {
-    const sys = newSystem(c, {
-      shortName: colorCode === null ? "dmr" : `dmr-cc${colorCode}`,
-      type: "dmr",
-      controlChannelsHz: [freqHz],
-      ...(colorCode === null ? {} : { colorCode }),
-    });
-    withLicenses(sys, sys.sites[0], true);
-    c.systems.push(sys);
-    name = sys.shortName;
-  });
-  return name;
+  return addFoundSite({ shortName: colorCode === null ? "dmr" : `dmr-cc${colorCode}`, type: "dmr", controlChannelsHz: [freqHz], ...(colorCode === null ? {} : { colorCode }) });
+}
+
+/** A TETRA site the scan found: its main carrier, and location area. */
+export function addTetraSite(freqHz: number, area: number | null): string {
+  return addFoundSite({ shortName: area === null ? "tetra" : `tetra-${area}`, type: "tetra", controlChannelsHz: [freqHz] });
 }
 
 /** An NXDN Type-C site the scan found: its control channel, rate and RAN. */
 export function addNxdnSite(freqHz: number, rate: "nxdn48" | "nxdn96", ran: number | null): string {
-  let name = "";
-  updateConfig((c) => {
-    const sys = newSystem(c, {
-      shortName: ran === null ? "nxdn" : `nxdn-ran${ran}`,
-      type: "nxdn",
-      controlChannelsHz: [freqHz],
-      ...(rate === "nxdn96" ? { nxdnRate: rate } : {}),
-      ...(ran === null ? {} : { ran }),
-    });
-    withLicenses(sys, sys.sites[0], true);
-    c.systems.push(sys);
-    name = sys.shortName;
+  return addFoundSite({
+    shortName: ran === null ? "nxdn" : `nxdn-ran${ran}`,
+    type: "nxdn",
+    controlChannelsHz: [freqHz],
+    ...(rate === "nxdn96" ? { nxdnRate: rate } : {}),
+    ...(ran === null ? {} : { ran }),
   });
-  return name;
 }
 
 /** A conventional NXDN channel the scan found, with its RAN: into the first conventional system (or a new one). Its name. */
@@ -2219,7 +2283,13 @@ export function stop(): void {
   transport.send({ type: "stop" });
 }
 
-/** Release the run's radio `source` while recording (closed, to swap or look at it; the others record on), or resume it. Not saved. */
+/** System `shortName` (trunked or conventional) switched on or off, as Setup's Record switch (the recorder saves it): while recording, it stops or starts at once and the others record on (a system off at Start waits for the next one). Its radios stay open. After this browser's edit not sent yet. */
+export function setSystemEnabled(shortName: string, enabled: boolean): void {
+  flushConfig();
+  transport.send({ type: "setSystemEnabled", system: shortName, enabled });
+}
+
+/** Release the run's radio `source` (its id) while recording (closed, to swap or look at it; the others record on), or resume it. Not saved. */
 export function releaseRadio(source: number, release: boolean): void {
   transport.send({ type: release ? "releaseRadio" : "resumeRadio", source });
 }

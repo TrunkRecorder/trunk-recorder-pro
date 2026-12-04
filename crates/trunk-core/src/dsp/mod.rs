@@ -19,8 +19,8 @@ pub mod rolloff;
 pub mod simd;
 pub mod squelch;
 
-pub use channelizer::{Channelizer, HeadId};
-pub use front::Front;
+pub use channelizer::{ChannelWidth, Channelizer, HeadId};
+pub use front::{Front, Samples};
 pub use squelch::SquelchTiming;
 
 /// How an analog channel is demodulated (a conventional system and its

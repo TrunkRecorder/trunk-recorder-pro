@@ -5,14 +5,16 @@
 // time.
 
 import { useState } from "react";
-import { autoTuneOn, configIndex, formatGain, formatMhz, placeText, SOURCE_KINDS, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
+import { autoTuneOn, formatGain, formatMhz, placeText, SOURCE_KINDS, sourceIndex, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
 import { can, mayEdit, releaseRadio, setView, tuneGain, tuneStop, useApp, useTopic, web, type AppState, type StatsRange } from "../controller.ts";
 import { BackBar, Card, Choice, Fig, Figs, Hint, Info, LiveSpark, Meter, Stat, TimeSeries, useWidth, type Line } from "../charts.tsx";
-import { compact, dur, mhz, num, signed } from "../fmt.ts";
+import { compact, dur, num, signed } from "../fmt.ts";
 import type { ChannelSnapshot, GainSetting, Source, SourceStatus } from "../protocol.ts";
+import { lossKinds } from "../rules.ts";
 import { Waterfall, type CcMark } from "../Waterfall.tsx";
 import { AdviceNote, useSourceAdvice } from "../sourceAdvice.tsx";
-import { gainOff, K, onRadio, openedSerial, recentAvg, running, runningSites, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val } from "./data.ts";
+import { THRESHOLDS } from "../problems.gen.ts";
+import { deliveredRate, gainOff, K, onRadio, openedSerial, recentAvg, running, runningSites, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val } from "./data.ts";
 import { adjacentCcMarks, ccMarks } from "./Systems.tsx";
 import { systemChoices } from "./Calls.tsx";
 import { channelWhat, quality } from "./Decode.tsx";
@@ -54,29 +56,30 @@ function gainText(c: Source | undefined): string {
 export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: SourceStatus; i: number; compact?: boolean }) {
   const h = sourceHealth(s, src);
   const off = gainOff(s, src);
-  // Its place in Setup now, for its name and gain (both taken while recording), and what tuneGain names it by.
-  const k = s.config ? configIndex(s.sources, s.config, src) : -1;
-  const noise = val(s, K.src(src.label, "noise"));
-  const peak = val(s, K.src(src.label, "peak"));
-  const clip = val(s, K.src(src.label, "clipPct"));
-  const drops = recentAvg(K.src(src.label, "dropped"), 60) ?? 0;
+  // Its place in Setup now, for its name and gain (both taken while recording).
+  const k = s.config ? sourceIndex(s.config, src.id) : -1;
+  const noise = val(s, K.src(src, "noise"));
+  const peak = val(s, K.src(src, "peak"));
+  const clip = val(s, K.src(src, "clipPct"));
+  const drops = recentAvg(K.src(src, "dropped"), 60) ?? 0;
   // Its totals since start, or since this browser's Reset counts.
   const n = sourceCounts(s, src);
   // A stream: audio, demodulated already — no band, gain, crystal or ADC to show.
   const audio = !!SOURCE_KINDS[src.settings.type]?.audio;
+  const rate = deliveredRate(src.rateMeasured, src.rateHz);
   // Called by its title and kind ("Source 2 (roof) · SoapySDR"); its label, the radio (a SoapySDR's whole device arguments), on hover.
   const name = sourceName(s, src);
   const sn = openedSerial(src);
   // A radio (not a capture file or a stream) can be released while recording, to swap or look at it.
-  const releasable = src.settings.type !== "file" && src.settings.type !== "stream" && mayEdit() && can("releaseRadio") && running(s) && !src.ended;
+  const releasable = SOURCE_KINDS[src.settings.type].radio && mayEdit() && can("releaseRadio") && running(s) && !src.ended;
   return (
-    <Card title={<span title={sourceHover(src)}>{name}</span>} level={h.level} why={h.why} onTitle={() => setView("rf", i)} actions={<>{sn && <span className="badge-kind" title={sn.first ? "Names no serial: the first free radio, this one" : "The serial it opened"}>SN {sn.serial}{sn.first ? " · first free" : ""}</span>}<span className="badge-kind">{audio ? `Audio · ${num(src.rateHz / 1e3, 0)} kHz` : `${mhz(src.centerHz, 3)} MHz · ${num(src.rateHz / 1e6, 2)} MS/s`}</span></>}>
+    <Card title={<span title={sourceHover(src)}>{name}</span>} level={h.level} why={h.why} onTitle={() => setView("rf", i)} actions={<>{sn && <span className="badge-kind" title={sn.first ? "Names no serial: the first free radio, this one" : "The serial it opened"}>SN {sn.serial}{sn.first ? " · first free" : ""}</span>}<span className="badge-kind">{audio ? `Audio · ${num(src.rateHz / 1e3, 0)} kHz` : `${formatMhz(src.centerHz, 3)} MHz · ${num(src.rateHz / 1e6, 2)} MS/s`}</span></>}>
       <div className={small ? "src-grid small" : "src-grid"}>
         <Stat
           label={audio ? "Quiet floor" : "Noise floor"}
           value={num(noise)}
           unit="dBFS"
-          spark={<LiveSpark k={K.src(src.label, "noise")} color="var(--series-1)" minSpan={6} title={`${audio ? "Quiet floor" : "Noise floor"}, last 10 min`} />}
+          spark={<LiveSpark k={K.src(src, "noise")} color="var(--series-1)" minSpan={6} title={`${audio ? "Quiet floor" : "Noise floor"}, last 10 min`} />}
           hint={audio ? "Its audio's level between calls: a call opens when its rows' audio rises the squelch above it." : "Median power per FFT bin; rises with gain or interference."}
         />
         {!audio && (
@@ -86,8 +89,8 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
             {peak === null ? "—" : num(-peak, 0)}
             <span className="stat-unit">dB</span>
           </div>
-          <Meter value={peak === null ? null : peak + 60} max={60} zones={[54, 59]} title={`Peaks at ${num(peak)} dBFS`} label="peak level" />
-          <div className="stat-sub">{clip ? <Figs inline items={[{ k: "Clipping", v: num(clip, 2), u: "%", level: clip > 0.5 ? "warn" : undefined }]} /> : "No clipping"}</div>
+          <Meter value={peak === null ? null : peak + 60} max={60} zones={[54, 60 + THRESHOLDS.fullScaleDb]} title={`Peaks at ${num(peak)} dBFS`} label="peak level" />
+          <div className="stat-sub">{clip ? <Figs inline items={[{ k: "Clipping", v: num(clip, 2), u: "%", level: off?.dir === "high" ? "warn" : undefined }]} /> : "No clipping"}</div>
         </div>
         )}
         {!audio && (
@@ -107,7 +110,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
               ]}
             />
           }
-          spark={small ? undefined : <LiveSpark k={K.src(src.label, "ppm")} color="var(--series-2)" minSpan={1} title="Measured error, last 10 min" />}
+          spark={small ? undefined : <LiveSpark k={K.src(src, "ppm")} color="var(--series-2)" minSpan={1} title="Measured error, last 10 min" />}
           hint="Median of the last 20 measurements on control channels and digital calls. Steady: set ppm; drifting: temperature."
         />
         )}
@@ -116,8 +119,17 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
           value={compact(drops)}
           unit="samples/s"
           level={drops > 0 ? "bad" : undefined}
-          sub={<Figs inline items={[{ k: sinceLabel(s), v: compact(n.dropped), level: n.dropped > 0 ? "warn" : undefined }]} />}
-          hint="Lost by the driver (USB or CPU); calls lose audio"
+          sub={
+            <Figs
+              inline
+              items={[
+                { k: sinceLabel(s), v: compact(n.dropped), level: n.dropped > 0 ? "warn" : undefined },
+                // Where they went, once any did: each kind as the log says it (the recorder's LossKind).
+                ...lossKinds().map(({ kind, label, cause }) => n.lost[kind] > 0 && { k: label, v: compact(n.lost[kind]), title: cause[0].toUpperCase() + cause.slice(1) }),
+              ]}
+            />
+          }
+          hint="Samples lost; calls lose audio. Under it, where they were counted: reported by the driver, dropped because the decoder fell behind (Queue full), or reported by nobody and found against the clock (Unreported: often USB or a busy computer)."
         />
       </div>
       {src.released && (
@@ -140,7 +152,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
           <span className="muted">{off.why}</span>
         </div>
       )}
-      {k >= 0 && !audio && (!small || off) && mayEdit() && can("tuneGain") && running(s) && !src.ended && !src.released && <TuneGain s={s} k={k} off={off?.dir ?? null} />}
+      {k >= 0 && !audio && (!small || off) && mayEdit() && can("tuneGain") && running(s) && !src.ended && !src.released && <TuneGain s={s} id={src.id} off={off?.dir ?? null} />}
       {!small && (
         <div className="row src-facts">
           {/* (Gain: Setup's — the desktop recorder takes a new gain while recording.) */}
@@ -148,9 +160,11 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
             inline
             items={[
               !audio && { k: "Gain", v: gainLine(k >= 0 ? s.config!.sources[k] : src.settings, src.gainSet) },
-              audio
-                ? { k: "Rate", v: num(src.rateMeasured / 1e3, 2), u: `of ${num(src.rateHz / 1e3, 0)} kS/s`, level: src.rateMeasured > 0 && Math.abs(src.rateMeasured / src.rateHz - 1) > 0.05 ? "warn" : undefined }
-                : { k: "Rate", v: num(src.rateMeasured / 1e6, 3), u: `of ${num(src.rateHz / 1e6, 3)} MS/s`, level: src.rateMeasured > 0 && Math.abs(src.rateMeasured / src.rateHz - 1) > 0.05 ? "warn" : undefined },
+              { k: "Rate", v: rate.v, u: rate.u, level: rate.off ? "warn" : undefined },
+              // How its decoding keeps up: busy nearly all the time, it can't; with its queue full, blocks are dropped.
+              src.decodingPct != null && { k: "Decoding", v: num(src.decodingPct, 0), u: "% busy", level: src.decodingPct >= 95 ? "bad" : src.decodingPct >= 80 ? "warn" : undefined, title: "The share of the time its decoding thread was busy, last few seconds" },
+              src.queuePct != null && { k: "Queue", v: num(src.queuePct, 0), u: "% full", level: src.queuePct >= 100 ? "bad" : src.queuePct >= 50 ? "warn" : undefined, title: "Its queue to the decoder at its fullest, last few seconds: full, and blocks are dropped" },
+              src.waitedMs != null && { k: "Waited", v: num(src.waitedMs, 0), u: "ms", title: "The longest a block took from its driver to its decoder, last few seconds" },
               n.errors > 0 && { k: "Errors", v: n.errors, level: "bad", title: src.lastError ?? undefined },
             ]}
           />
@@ -167,11 +181,11 @@ function ReleaseRadio({ s, src }: { s: AppState; src: SourceStatus }) {
   return (
     <div className="row src-note">
       {src.released ? (
-        <button className="btn primary small" title="Open the radio again, at the centre and gain it had" onClick={() => releaseRadio(src.index, false)}>
+        <button className="btn primary small" title="Open the radio again, at the centre and gain it had" onClick={() => releaseRadio(src.id, false)}>
           Resume
         </button>
       ) : (
-        <button className="btn ghost small" title="Close the radio so it can be swapped or looked at; the other radios record on. Not saved." onClick={() => releaseRadio(src.index, true)}>
+        <button className="btn ghost small" title="Close the radio so it can be swapped or looked at; the other radios record on. Not saved." onClick={() => releaseRadio(src.id, true)}>
           Release
         </button>
       )}
@@ -188,14 +202,14 @@ export function gainSettingText(g: GainSetting | undefined): string {
 }
 
 /**
- * Setup's source `k`'s gain tuned by what its systems decode (tuneGain, the
+ * Source `id`'s gain tuned by what its systems decode (tuneGain, the
  * best kept): the button, then how it's going (`tune`) and how it ended. `off`:
  * the gain looks low or high (gainOff), so the button stands out.
  */
-function TuneGain({ s, k, off }: { s: AppState; k: number; off: "low" | "high" | null }) {
+function TuneGain({ s, id, off }: { s: AppState; id: number; off: "low" | "high" | null }) {
   const t = s.tune;
   const busy = t?.phase === "running";
-  const mine = t?.source === k ? t : null;
+  const mine = t?.source === id ? t : null;
   if (mine && busy)
     return (
       <div className="row src-tune">
@@ -216,7 +230,7 @@ function TuneGain({ s, k, off }: { s: AppState; k: number; off: "low" | "high" |
   const kept = mine?.tried.filter((x) => x.kept).length ?? 0;
   return (
     <div className="row src-tune">
-      <button className={off ? "btn primary small" : "btn ghost small"} disabled={busy} title={busy ? `Tuning ${t?.radio}` : "Try gains on the air, scored by decoding; keeps the best"} onClick={() => tuneGain(k)}>
+      <button className={off ? "btn primary small" : "btn ghost small"} disabled={busy} title={busy ? `Tuning ${t?.radio}` : "Try gains on the air, scored by decoding; keeps the best"} onClick={() => tuneGain(id)}>
         Tune gain
       </button>
       {mine && (
@@ -286,33 +300,33 @@ function BandRow({ s, label, sources, ccs, conv, calls }: {
           <g key={i}>
             <rect x={x(src.centerHz - src.rateHz / 2)} width={x(src.centerHz + src.rateHz / 2) - x(src.centerHz - src.rateHz / 2)} y={30} height={20} rx={4} className="band-src" />
             <rect x={x(src.centerHz - half)} width={x(src.centerHz + half) - x(src.centerHz - half)} y={30} height={20} rx={4} className="band-usable">
-              <title>{`${sourceName(s, src)} (${src.label}): ${mhz(src.centerHz - src.rateHz / 2, 3)}–${mhz(src.centerHz + src.rateHz / 2, 3)} MHz (usable ${mhz(src.centerHz - half, 3)}–${mhz(src.centerHz + half, 3)})`}</title>
+              <title>{`${sourceName(s, src)} (${src.label}): ${formatMhz(src.centerHz - src.rateHz / 2, 3)}–${formatMhz(src.centerHz + src.rateHz / 2, 3)} MHz (usable ${formatMhz(src.centerHz - half, 3)}–${formatMhz(src.centerHz + half, 3)})`}</title>
             </rect>
           </g>
         );
       })}
       {conv.map((c, i) => (
         <line key={`v${i}`} x1={x(c.hz)} x2={x(c.hz)} y1={30} y2={50} className="band-conv" vectorEffect="non-scaling-stroke">
-          <title>{`${c.name}${c.label ? ` · ${c.label}` : ""} · ${mhz(c.hz)} MHz`}</title>
+          <title>{`${c.name}${c.label ? ` · ${c.label}` : ""} · ${formatMhz(c.hz)} MHz`}</title>
         </line>
       ))}
       {calls.map((c) => (
         <line key={`c${c.id}`} x1={x(c.freqHz)} x2={x(c.freqHz)} y1={22} y2={58} className={`band-call ${c.state}`} vectorEffect="non-scaling-stroke">
-          <title>{`${c.systemName} TG ${c.alphaTag || c.talkgroup} · ${mhz(c.freqHz)} MHz · ${c.state}`}</title>
+          <title>{`${c.systemName} TG ${c.alphaTag || c.talkgroup} · ${formatMhz(c.freqHz)} MHz · ${c.state}`}</title>
         </line>
       ))}
       {ccs.map((c) => (
         <g key={`${c.faint ? "a" : "cc"}${c.hz}`}>
           <line x1={x(c.hz)} x2={x(c.hz)} y1={14} y2={56} stroke={c.color} strokeWidth={c.faint ? 2 : 3} className={c.faint ? "band-adj" : undefined} vectorEffect="non-scaling-stroke">
-            <title>{`${c.title} · ${mhz(c.hz)} MHz`}</title>
+            <title>{`${c.title} · ${formatMhz(c.hz)} MHz`}</title>
           </line>
         </g>
       ))}
       <text x={2} y={70} className="axis">
-        {mhz(lo, 3)}
+        {formatMhz(lo, 3)}
       </text>
       <text x={W - 2} y={70} textAnchor="end" className="axis">
-        {mhz(hi, 3)} MHz
+        {formatMhz(hi, 3)} MHz
       </text>
     </svg>
   );
@@ -396,21 +410,21 @@ function ChannelPlot({ profile, channels, src, color }: { profile: number[]; cha
     <svg ref={measure} viewBox={`0 0 ${W} ${H}`} className="chplot" role="img" aria-label="noise floor and channel power">
       {profile.map((p, i) => (
         <rect key={i} x={i * bw + 1} width={bw - 2} y={y(p)} height={H - 18 - y(p)} className="floor-bar">
-          <title>{`${mhz(src.centerHz - src.rateHz / 2 + (i + 0.5) * (src.rateHz / profile.length), 3)} MHz: floor ${num(p)} dBFS`}</title>
+          <title>{`${formatMhz(src.centerHz - src.rateHz / 2 + (i + 0.5) * (src.rateHz / profile.length), 3)} MHz: floor ${num(p)} dBFS`}</title>
         </rect>
       ))}
       {channels.map((c) => (
         <g key={`${c.system}${c.freqHz}`}>
           <line x1={x(c.freqHz)} x2={x(c.freqHz)} y1={y(c.noiseDb)} y2={y(c.powerDb)} stroke={color(c.system)} strokeWidth={2} vectorEffect="non-scaling-stroke" />
           <circle cx={x(c.freqHz)} cy={y(c.powerDb)} r={c.kind === "control" ? 6 : 4} fill={color(c.system)} className="ring" />
-          <title>{`${c.system} ${c.kind} · ${mhz(c.freqHz)} MHz · ${num(c.snrDb)} dB above the floor${c.offsetHz !== null ? ` · ${signed(c.offsetHz, 0)} Hz off` : ""}`}</title>
+          <title>{`${c.system} ${c.kind} · ${formatMhz(c.freqHz)} MHz · ${num(c.snrDb)} dB above the floor${c.offsetHz !== null ? ` · ${signed(c.offsetHz, 0)} Hz off` : ""}`}</title>
         </g>
       ))}
       <text x={4} y={H - 4} className="axis">
-        {mhz(src.centerHz - src.rateHz / 2, 3)}
+        {formatMhz(src.centerHz - src.rateHz / 2, 3)}
       </text>
       <text x={W - 4} y={H - 4} textAnchor="end" className="axis">
-        {mhz(src.centerHz + src.rateHz / 2, 3)} MHz
+        {formatMhz(src.centerHz + src.rateHz / 2, 3)} MHz
       </text>
       <text x={4} y={12} className="axis">
         {hi} dBFS
@@ -476,8 +490,8 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
   const [range, setRange] = useState<StatsRange>("24h");
   const ranges = useRanges();
   useTopic(`rf:${i}`);
-  const k = (x: string) => K.src(src.label, x);
-  const hist = useHistory([k("noise"), k("peak"), k("ppm"), k("tune"), k("dropped"), k("clipPct")], range, 360);
+  const k = (x: string) => K.src(src, x);
+  const hist = useHistory([k("noise"), k("peak"), k("ppm"), k("tune"), k("dropped"), k("clipPct")].filter(Boolean), range, 360);
   const d = s.rfDetail[i];
   const color = (sys: string) => systemColor(s.config, sys);
   const line = (key: string, label: string, c: string, extra: Partial<Line> = {}): Line => ({ label, color: c, data: hist?.[key] ?? null, ...extra });
@@ -575,7 +589,7 @@ export function RfPage() {
               inline
               items={[
                 { k: "Type", v: src.type },
-                { k: "Centre", v: src.centerHz ? mhz(src.centerHz, 3) : "auto", u: src.centerHz ? "MHz" : undefined },
+                { k: "Centre", v: src.centerHz ? formatMhz(src.centerHz, 3) : "auto", u: src.centerHz ? "MHz" : undefined },
                 { k: "Rate", v: num(src.rateHz / 1e6, 2), u: "MS/s" },
                 { k: "Gain", v: gainText(src) },
               ]}

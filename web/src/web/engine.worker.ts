@@ -144,7 +144,7 @@ async function profileSource(req: { source: number; centerHz: number }): Promise
     if (src.type === "rtlsdr") {
       if (!(req.centerHz > 0)) throw new Error("Choose a frequency to look at.");
       const p = new WebProfiler(req.source, req.centerHz, src.rateHz);
-      rtl = await WebRtl.open(src.serial, req.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
+      rtl = await WebRtl.open(JSON.stringify(config), req.source, req.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
       while (!p.done()) {
         const b = (await rtl.next()) as { bytes: Uint8Array } | undefined;
         if (!b) break;
@@ -196,7 +196,7 @@ async function surveyStart(req: { source: number; bands: string[]; findGain: boo
     surveyTimer = setInterval(surveyPoll, 100);
     if (src.type === "rtlsdr") {
       const first = s.command() as { tune?: number } | undefined;
-      const rtl = await WebRtl.open(src.serial, first?.tune ?? src.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
+      const rtl = await WebRtl.open(JSON.stringify(config), req.source, first?.tune ?? src.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
       surveyRtl = rtl;
       s.tuned(first?.tune ?? src.centerHz);
       void pumpSurveyRtl(s, rtl);
@@ -421,7 +421,7 @@ async function start(): Promise<void> {
       if (why) {
         throw new Error(`${sourceTitle(cfg, i)}: ${why}`);
       } else if (s.type === "rtlsdr") {
-        const rtl = await WebRtl.open(s.serial, centers[i] ?? s.centerHz, s.rateHz, s.agc ? undefined : s.gainDb, s.ppm);
+        const rtl = await WebRtl.open(JSON.stringify(cfg), i, centers[i] ?? s.centerHz, s.rateHz, s.agc ? undefined : s.gainDb, s.ppm);
         rtls.push(rtl);
         void pumpRtl(i, rtl);
       } else if (s.type === "file") {

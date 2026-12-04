@@ -4,6 +4,12 @@ This page walks you through a first run, from looking up your radio system to he
 recorded call. It assumes Trunk Recorder Pro is already installed; if it isn't, start with
 [Installing](install/README.md).
 
+> **Keep the interface off the internet.** The app answers only on this computer unless you change
+> that. The supplied Docker Compose file publishes port 8080 on every host address: see
+> [Docker](install/docker.md#security). Signing in is off until you turn it on. To reach it
+> from elsewhere use a VPN or a reverse proxy with authentication and HTTPS, never an open port:
+> [Keeping the recorder safe](guides/security.md).
+
 It takes a little research to set up a trunked system, but once it's working you shouldn't have
 to touch it again. Most of the work is done for you: **Find my system** scans the air, finds the
 control channel, measures your radio's frequency error and gain, and fills in the settings.
@@ -149,7 +155,7 @@ If you know the control channels, press **Add a system** on the **Systems** tab 
 
 - **Short name**: the folder its calls go in (letters, digits, `.`, `_` and `-`).
 - **Name**: optional, for display.
-- **Type**: **P25**, **SmartNet / SmartZone**, **EDACS (analog / ProVoice)**, **DMR (trunked)**,
+- **Type**: **P25**, **SmartNet / SmartZone**, **EDACS (analog / ProVoice)**, **TETRA**, **DMR (trunked)**,
   **NXDN (trunked)** or **LTR / LTR-Net / Passport**.
 
 Then, on its site under **Sites** (open it):

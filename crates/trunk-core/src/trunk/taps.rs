@@ -9,10 +9,10 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use trunk_recorder_plugin::{AirFrame, FrameErrors, Tap, TapChunk, TapData, TapInfo, TapNote, TapSet, TAPS};
+pub use trunk_recorder_plugin::{AirFrame, FrameErrors, Tap, TapChunk, TapData, TapInfo, TapNote, TapSet, VoiceMode, TAPS};
 
 use super::record::TRANSMISSION_GAP_S;
-use super::voice::TrackerOut;
+use super::voice::{TrackerOut, SLOTS};
 
 /// A stream goes on this long at most, s: a carrier that never drops (a paging transmitter, a
 /// stuck microphone) is cut into streams of this, so none is held or saved without end.
@@ -49,7 +49,7 @@ pub struct OnAir {
     pub talkgroup: Option<u32>,
     pub unit: Option<u32>,
     /// [`TapChunk::voice_mode`].
-    pub voice_mode: &'static str,
+    pub voice_mode: Option<VoiceMode>,
 }
 
 /// Each stream of a run has a number of its own.
@@ -89,7 +89,7 @@ pub struct Streams {
     open: Vec<Stream>,
     /// Each slot's transmission is encrypted on the air, as far as the decoder has said: what
     /// is vocoded of it was decrypted ([`TapChunk::decrypted`]).
-    secret: [bool; 2],
+    secret: [bool; SLOTS],
     /// Chunks cut and not yet handed out.
     ready: Vec<TapChunk>,
 }
@@ -98,7 +98,7 @@ impl Streams {
     /// For a channel of system `system` (its number in the run) at `freq_hz`, decoded at `rate`
     /// samples a second, with `set` turned on.
     pub fn new(set: TapSet, system: u16, freq_hz: f64, rate: f64) -> Streams {
-        Streams { set, system, freq_hz, gap: (TRANSMISSION_GAP_S * rate) as u64, max: (MAX_STREAM_S * rate) as u64, open: Vec::new(), secret: [false; 2], ready: Vec::new() }
+        Streams { set, system, freq_hz, gap: (TRANSMISSION_GAP_S * rate) as u64, max: (MAX_STREAM_S * rate) as u64, open: Vec::new(), secret: [false; SLOTS], ready: Vec::new() }
     }
 
     /// The taps its decoder is asked for.
@@ -113,7 +113,8 @@ impl Streams {
         if self.set.is_empty() {
             return Some(o);
         }
-        let slot = slot as u8 & 1;
+        // (A TDMA channel's two slots, TETRA's four.)
+        let slot = (slot % SLOTS) as u8;
         match o {
             TrackerOut::Tap(p) => {
                 self.piece(slot, p);
@@ -196,8 +197,8 @@ impl Streams {
             call_id: None,
             talkgroup: None,
             unit: None,
-            voice_mode: String::new(),
-            decrypted: s.tap == Tap::VoiceFrames && self.secret[s.slot as usize & 1],
+            voice_mode: None,
+            decrypted: s.tap == Tap::VoiceFrames && self.secret[s.slot as usize % SLOTS],
             time: 0.0,
             data,
             notes: std::mem::take(&mut s.notes),
@@ -216,7 +217,7 @@ impl Streams {
                 self.cut(i, true);
                 let s = self.open.remove(i);
                 if s.tap == Tap::VoiceFrames {
-                    self.secret[s.slot as usize & 1] = false;
+                    self.secret[s.slot as usize % SLOTS] = false;
                 }
             } else {
                 i += 1;
@@ -255,7 +256,7 @@ impl Streams {
     fn hand(&mut self, who: impl Fn(u8) -> OnAir, out: &mut Vec<TapChunk>) {
         out.extend(self.ready.drain(..).map(|mut c| {
             let on = who(c.slot);
-            (c.call_id, c.talkgroup, c.unit, c.voice_mode) = (on.call_id, on.talkgroup, on.unit, on.voice_mode.to_string());
+            (c.call_id, c.talkgroup, c.unit, c.voice_mode) = (on.call_id, on.talkgroup, on.unit, on.voice_mode);
             c
         }));
     }
@@ -302,13 +303,13 @@ mod tests {
         let mut out = Vec::new();
         assert!(s.sift(0, pcm(100)).is_none());
         assert!(s.sift(0, pcm(50)).is_none());
-        s.flush(2400, |_| OnAir { call_id: Some(7), talkgroup: Some(101), unit: Some(9), voice_mode: "fm" }, &mut out);
+        s.flush(2400, |_| OnAir { call_id: Some(7), talkgroup: Some(101), unit: Some(9), voice_mode: Some(VoiceMode::Fm) }, &mut out);
         s.sift(0, pcm(10));
         s.flush(2400, nobody, &mut out);
         assert_eq!(out.len(), 2);
         assert_eq!((out[0].seq, out[0].first, out[0].last, out[0].offset, out[0].data.len()), (0, true, false, 0, 150));
         assert_eq!((out[1].seq, out[1].first, out[1].last, out[1].offset, out[1].data.len()), (1, false, false, 150, 10));
-        assert_eq!((out[0].system, out[0].freq_hz, out[0].call_id, out[0].talkgroup, out[0].unit, out[0].voice_mode.as_str()), (2, 152.0e6, Some(7), Some(101), Some(9), "fm"));
+        assert_eq!((out[0].system, out[0].freq_hz, out[0].call_id, out[0].talkgroup, out[0].unit, out[0].voice_mode), (2, 152.0e6, Some(7), Some(101), Some(9), Some(VoiceMode::Fm)));
         assert_eq!(out[0].stream, out[1].stream);
         // Quiet for the gap: over, with a last chunk that carries nothing.
         out.clear();

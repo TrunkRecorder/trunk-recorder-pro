@@ -18,7 +18,7 @@
 #
 # macOS signing (optional; otherwise the app is signed ad hoc):
 #   MACOS_SIGN_IDENTITY   "Developer ID Application: …" (in the keychain)
-#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   notarize and staple the DMG
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   notarize and staple the DMG (CI: release tags only)
 set -euo pipefail
 
 kind=$1 version=$2 bin=$3 out=$4
@@ -57,12 +57,24 @@ macos)
   chmod 755 "$app/Contents/MacOS/trunk-pro"
   sed "s/@VERSION@/$version/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
   cp "$root/packaging/icons/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
-  if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
-    codesign --force --options runtime --timestamp --entitlements "$root/packaging/macos/entitlements.plist" --sign "$MACOS_SIGN_IDENTITY" "$app"
-  else
-    codesign --force --sign - "$app"
-  fi
-  codesign --verify --strict "$app"
+  # Signs the app, or the bare binary in the tarball, which needs its own
+  # signature: one copied out of the signed app still seals the app's
+  # Info.plist and resources, fails to verify and is killed at launch.
+  sign() { # <app or binary>
+    if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+      codesign --force --options runtime --timestamp --identifier org.trunkrecorder.pro --entitlements "$root/packaging/macos/entitlements.plist" --sign "$MACOS_SIGN_IDENTITY" "$1"
+    else
+      codesign --force --identifier org.trunkrecorder.pro --sign - "$1"
+    fi
+    codesign --verify --strict "$1"
+  }
+  notarize() { # <dmg or zip>; a DMG is stapled too
+    if [ -n "${MACOS_SIGN_IDENTITY:-}" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
+      xcrun notarytool submit "$1" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+      case "$1" in *.dmg) xcrun stapler staple "$1" ;; esac
+    fi
+  }
+  sign "$app"
   ln -s /Applications "$work/dmg/Applications"
   docs "$work/dmg"
   dmg="$out/trunk-pro-$version-macos.dmg"
@@ -76,15 +88,17 @@ macos)
   done
   if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
     codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$dmg"
-    if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
-      xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
-      xcrun stapler staple "$dmg"
-    fi
+    notarize "$dmg"
   fi
-  # The command-line binary alone (servers, scripts).
+  # The command-line binary alone (servers, scripts). A bare binary can't be
+  # stapled; notarized, Gatekeeper finds the ticket online.
   d="$work/trunk-pro-$version-macos-universal"
   mkdir -p "$d"
-  cp "$app/Contents/MacOS/trunk-pro" "$d/"
+  install -m755 "$bin" "$d/trunk-pro"
+  sign "$d/trunk-pro"
+  "$d/trunk-pro" --version
+  (cd "$work" && ditto -c -k "$d/trunk-pro" cli.zip)
+  notarize "$work/cli.zip"
   docs "$d"
   tgz "$d" "$out/trunk-pro-$version-macos-universal.tar.gz"
   ;;

@@ -17,7 +17,33 @@ pub fn signal_taps() -> String {
     serde_json::json!(trunk_core::trunk::taps::TAPS).to_string()
 }
 
-fn read(json: &str) -> Result<Config, String> {
+/// Every fate of a call (why it wasn't recorded or kept, how it ended) with its label, as JSON
+/// ([`trunk_core::trunk::calls::fates`]): the dashboard's one table of them.
+#[wasm_bindgen(js_name = callFates)]
+pub fn call_fates() -> String {
+    serde_json::json!(trunk_core::trunk::calls::fates()).to_string()
+}
+
+/// A filename format as the recorder reads it ([`trunk_app::filename::parse`]): JSON `{ pieces, problems }`.
+#[wasm_bindgen(js_name = filenameFormat)]
+pub fn filename_format(format: &str) -> String {
+    let (pieces, problems) = trunk_app::filename::parse(format);
+    serde_json::json!({ "pieces": pieces, "problems": problems }).to_string()
+}
+
+/// What's wrong with one piece of a format (JSON, as [`filename_format`] gives them) on its own: "" nothing.
+#[wasm_bindgen(js_name = filenamePieceProblem)]
+pub fn filename_piece_problem(piece: &str) -> String {
+    serde_json::from_str::<trunk_app::filename::Piece>(piece).ok().and_then(|p| p.problem()).unwrap_or_default()
+}
+
+/// The tokens a filename format may use, as JSON.
+#[wasm_bindgen(js_name = filenameTokens)]
+pub fn filename_tokens() -> String {
+    serde_json::json!(trunk_app::filename::TOKENS).to_string()
+}
+
+pub(crate) fn read(json: &str) -> Result<Config, String> {
     Config::from_json(json).map_err(|e| format!("Bad config: {e}"))
 }
 
@@ -198,12 +224,12 @@ pub fn config_needs_restart(json: &str, run_json: &str) -> bool {
 }
 
 /// Config `json` with what waits for the next Start put back as `run_json` has it
-/// ([`Config::undo_restart`]): the browser build's `undoRestart`, as the desktop
+/// ([`Config::live_parts`]): the browser build's `undoRestart`, as the desktop
 /// recorder's. None when either can't be read.
 #[wasm_bindgen(js_name = configUndoRestart)]
 pub fn config_undo_restart(json: &str, run_json: &str) -> Option<String> {
     let (c, run) = (read(json).ok()?, read(run_json).ok()?);
-    serde_json::to_string(&c.undo_restart(&run)).ok()
+    serde_json::to_string(&c.live_parts(&run)).ok()
 }
 
 /// Each source's centre, Hz: as set, or where Start places it (0: nowhere it fits).
@@ -212,14 +238,21 @@ pub fn config_centers(json: &str) -> Vec<f64> {
     read(json).map_or_else(|_| Vec::new(), |c| c.resolved_centers())
 }
 
-/// Each source's label and title: JSON `[{ label, title }]`. The label
-/// ([`trunk_app::config::Source::label`], "RTL-SDR SN 200") is the radio: what
-/// a system's or channel's `receiveOn` names it by, and its status by. The
+/// Each source's label and title: JSON `[{ label, title }]`, for showing. The label
+/// ([`trunk_app::config::Source::label`], "RTL-SDR SN 200") is the radio it opens; the
 /// title ([`trunk_app::config::Source::title`], "Source 2 (Whip)") is what it's called.
+/// (A source is told from another by its id, which `receiveOn` and its status name it by.)
 #[wasm_bindgen(js_name = configSources)]
 pub fn config_sources(json: &str) -> String {
     let named = |c: Config| c.sources.iter().enumerate().map(|(i, s)| serde_json::json!({ "label": s.label(), "title": s.title(i) })).collect::<Vec<_>>();
     read(json).map_or_else(|_| "[]".into(), |c| serde_json::json!(named(c)).to_string())
+}
+
+/// The id a source added to config `json` now is given ([`Config::free_source_id`]).
+#[wasm_bindgen(js_name = configFreeSourceId)]
+pub fn config_free_source_id(json: &str) -> u32 {
+    // (As it is: reading it would number the sources a page has added and not numbered yet.)
+    serde_json::from_str::<Config>(json).unwrap_or_default().free_source_id().0
 }
 
 /// The radios found, as source `i` (-1: a new one, or one to scan with) may be set to them
@@ -275,7 +308,7 @@ fn found_rates(found: &str) -> Option<trunk_app::rates::Rates> {
 /// (`found`, its JSON), else its kind's, the usual first.
 #[wasm_bindgen(js_name = sourceRates)]
 pub fn source_rates(kind: &str, found: &str) -> Vec<u32> {
-    trunk_app::rates::offered(kind, found_rates(found).as_ref())
+    trunk_app::config::SourceInfo::of(kind).map_or_else(Vec::new, |k| trunk_app::rates::offered(k, found_rates(found).as_ref()))
 }
 
 /// The inputs a source of kind `kind` picks from, by number (a HydraSDR's); none for the others.
@@ -320,6 +353,14 @@ pub fn channels_write(json: &str) -> String {
 /// Each conventional mode and what a row of it can say ([`ConvMode`]'s questions), in the order Setup
 /// lists them: JSON `[{ mode, name, codeName?, takesCode, matchesTalkgroup, airNamesTalkgroup, analog,
 /// analogReceiver, hasFm, slotted }]`.
+/// Where a source's samples can be lost (the status's `lost`, trunk-app's LossKind), for the
+/// dashboard to say as the log does: JSON `[{ kind, label, cause }]`.
+#[wasm_bindgen(js_name = lossKinds)]
+pub fn loss_kinds() -> String {
+    let kinds: Vec<_> = trunk_app::protocol::LossKind::ALL.iter().map(|&k| serde_json::json!({ "kind": k, "label": k.label(), "cause": k.cause() })).collect();
+    serde_json::to_string(&kinds).unwrap_or_default()
+}
+
 #[wasm_bindgen(js_name = convModes)]
 pub fn conv_modes() -> String {
     let modes: Vec<_> = ConvMode::ALL

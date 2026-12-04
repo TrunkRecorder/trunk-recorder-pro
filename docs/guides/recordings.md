@@ -95,7 +95,7 @@ It is written on a single line.
 |---|---|
 | `call_num` | The call's number |
 | `transmission_id` | The same on every copy of one transmission saved from a system's sites: `<shortName>-<talkgroup>-<radio>-<start ms>` (the first radio heard talking on the best copy, with half a second of its audio, `0` for none; the first copy's start). With conversations on, the call's first transmission names it |
-| `end_reason` | Why it ended: `terminator` (its voice channel's, with conversations off: P25, DMR, NXDN), `squelch` (analog, with conversations off: its squelch shut for half a second), `next_transmission` (the next one's audio on its channel), `timeout` (nothing heard of it for the call timeout), `too_long` (it carries on in the next call), `reassigned` (its channel given to another talkgroup, or a conventional channel's to another row), `stopped` (recording stopped). The log's **Concluding Recorded Call** line ends with it too |
+| `end_reason` | Why it ended: `terminator` (its voice channel's, with conversations off: P25, DMR, NXDN; EDACS ProVoice's frames stopping for half a second; TETRA's slot no longer carrying its call), `squelch` (analog, with conversations off: its squelch shut for half a second), `nextTransmission` (the next one's audio on its channel), `timeout` (nothing heard of it for the call timeout), `tooLong` (it carries on in the next call), `reassigned` (its channel given to another talkgroup, or a conventional channel's to another row), `released` (the control channel said the call is over: TETRA's release, conversations on or off), `stopped` (recording stopped). The log's **Concluding Recorded Call** line ends with it too |
 | `freq` | Frequency, Hz |
 | `freq_error` | How far off the channel the voice was, Hz (0 when not measured). Conventional P25, DMR and NXDN calls have it too; conventional analog receivers don't measure one |
 | `signal`, `noise` | The channel's power during the call and the noise floor under it, dBFS, one decimal; `null` if not measured |
@@ -128,7 +128,7 @@ It is written on a single line.
 | `short_name` | The system's short name |
 | `site` | The site the kept copy was heard on (a system of one site: its short name). Not on conventional calls. A call heard on several sites is saved once |
 | `site_id` | The `id` of that site in the config: the same across renames. Not on conventional calls |
-| `sites` | Every site the call was recorded on (`id` and `name`), `site` first. Not on conventional calls |
+| `copies` | Every copy of the call, the best first: one per site that recorded it (a conventional call: its one). Each has `site_id` and `site` (absent on conventional calls), `source` (the radio, its place in `sources`), `fate` (`only`; the kept copy's why: `preferred`, `mostAudio`, `fewestErrors`, `earliest`; `ownAudio`, kept too for audio no kept copy had; or `duplicate`), `not_saved` (kept but too short, say: `short`), `preferred` (`true` when its site is the one preferred), `audio_ms` and `clean_ms` (audio, and of it decoded cleanly: copies are ranked by it), `frames`, `bad_frames`, `error_count`, and `signal` and `snr` (dB). Every saved copy of a call has the same list |
 | `system_id` | The system's `id` in the config: the same across renames |
 | `patched_talkgroups` | Only when the talkgroup was patched with others: all of them |
 | `freqList` | One entry for the call: `freq`, `time`, `pos` (0), `len` (seconds of audio), `error_count` (FEC errors), `spike_count` (0) |
@@ -248,7 +248,8 @@ What "the plugins are done" means:
 
 - **Every plugin that takes finished calls answers on each call**: done (it uploaded, streamed or
   handled it), skipped (it deliberately didn't, for example a system it has no settings for, an
-  encrypted call or a filtered talkgroup) or failed (it gave up). **Done and skipped count the
+  encrypted call or a filtered talkgroup), declined (the service turned it away, as it means to:
+  it has the call already) or failed (it gave up). **Done, skipped and declined count the
   same**: the plugin is finished with the call. Only a failure matters, and only with **Keep when a
   plugin fails** on.
 - **Nothing is deleted until every one of them has answered.**
@@ -353,8 +354,8 @@ override them under **Recording** in the **Recording** group of its card; each o
 - **Call timeout, s** (`callTimeoutS`, 3): a call ends this long after its last grant or audio.
 - **Conversations** (`conversationMode`, on): a call is the talkgroup's whole conversation, until
   it has been quiet for the call timeout. Off, each transmission is a call of its own, ended by its
-  voice channel's terminator (P25 Phase 1 and 2, DMR, NXDN; analog: its squelch shut for half a
-  second), or the next transmission's audio on its channel, or the call timeout when neither comes. Trunked systems only. Setup suggests Off for a system with several sites; see
+  voice channel's terminator (P25 Phase 1 and 2, DMR, NXDN; EDACS ProVoice: its frames stopped for
+  half a second; analog: its squelch shut for half a second), or the next transmission's audio on its channel, or the call timeout when neither comes. Trunked systems only. Setup suggests Off for a system with several sites; see
   [Calls heard on several sites](multi-site.md#calls-heard-on-several-sites).
 
 The first two and **Conversations** apply to trunked systems; they have no effect on conventional

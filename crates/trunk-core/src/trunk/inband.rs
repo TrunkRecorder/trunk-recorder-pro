@@ -12,7 +12,7 @@ use crate::dsp::inband::pattern::{patterns, Pattern};
 use crate::dsp::inband::subaudible::{ToneDetector, ToneHeard};
 use crate::dsp::inband::units::{Signalling, UnitId};
 use crate::dsp::inband::{audio::AudioTones, Chunk, Detector, Found, Origin, Tap, ToneKind, ToneSeg};
-use crate::mbe::{Kind, FRAME_SAMPLES};
+use crate::mbe::Kind;
 
 /// Clean frames that aren't the tone it carries on through: a vocoder's tone
 /// detector misses a frame of a long tone now and then (seen on paging), and
@@ -24,13 +24,21 @@ const BRIDGE_CLEAN: u32 = 1;
 const SETTLE: usize = 8000;
 
 /// Which detectors a call has besides the tones every call is searched for.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InBandSpec {
     /// Analog FM: MDC1200 and FleetSync unit IDs, from audio de-emphasised
     /// with this time constant, s (0: none).
     pub units: Option<f64>,
     /// Analog FM: its CTCSS tone or DCS code ([`Tap::Subaudible`]).
     pub subaudible: bool,
+    /// The most a tone's level may vary, dB, and still be one (its system's `tone_steady_db`).
+    pub steady_db: f32,
+}
+
+impl Default for InBandSpec {
+    fn default() -> Self {
+        InBandSpec { units: None, subaudible: false, steady_db: crate::dsp::inband::audio::TONE_STEADY_DB }
+    }
 }
 
 /// What a call's voice newly carried.
@@ -79,7 +87,7 @@ impl std::fmt::Debug for InBand {
 
 impl InBand {
     pub fn new(spec: InBandSpec) -> Self {
-        let mut detectors: Vec<Box<dyn Detector>> = vec![Box::<AudioTones>::default()];
+        let mut detectors: Vec<Box<dyn Detector>> = vec![Box::new(AudioTones::with_steady_db(spec.steady_db))];
         if let Some(tau) = spec.units {
             detectors.push(Box::new(Signalling::with_deemphasis(tau)));
         }
@@ -104,21 +112,22 @@ impl InBand {
         self.code
     }
 
-    /// The call's `k`th frame (its audio starts at sample `k`·160).
+    /// The call's `k`th frame (its audio starts at sample `k`·its codec's samples a frame).
     pub fn frame(&mut self, f: &VoiceFrame, k: usize) {
-        let start = k * FRAME_SAMPLES;
+        let n = f.codec.samples();
+        let start = k * n;
         match (f.tone, self.open) {
             // The tone goes on (a damaged frame the vocoder repeated it through too).
             (Some((id, level)), Some((open, _))) if id == open => {
                 let s = self.segs.last_mut().unwrap();
-                s.len = start + FRAME_SAMPLES - s.start;
+                s.len = start + n - s.start;
                 s.level = s.level.max(Some(level));
                 self.open = Some((id, 0));
             }
             // Another tone, played from its own frame (ID 255, silence: none).
             (Some((id, level)), _) if f.kind == Kind::Tone => {
                 self.open = ToneKind::from_tone_id(id).map(|kind| {
-                    self.segs.push(ToneSeg { kind, start, len: FRAME_SAMPLES, level: Some(level), origin: Origin::Frame });
+                    self.segs.push(ToneSeg { kind, start, len: n, level: Some(level), origin: Origin::Frame });
                     (id, 0)
                 });
             }
@@ -225,6 +234,7 @@ impl InBand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mbe::FRAME_SAMPLES;
     use crate::dsp::inband::pattern::PatternKind;
     use crate::mbe::{lcg, Decoder, Profile};
     use crate::trunk::frames::Codec;
@@ -350,7 +360,7 @@ mod tests {
     #[test]
     fn codes_are_found_with_the_tones() {
         use crate::dsp::inband::subaudible::Tone;
-        let mut t = InBand::new(InBandSpec { units: None, subaudible: true });
+        let mut t = InBand::new(InBandSpec { units: None, subaudible: true, ..Default::default() });
         let tone: Vec<f32> = (0..16000).map(|n| 0.1 * (2.0 * std::f32::consts::PI * 151.4 * n as f32 / 8000.0).sin()).collect();
         let mut code = None;
         for (k, c) in tone.chunks(FRAME_SAMPLES).enumerate() {
@@ -366,6 +376,7 @@ mod tests {
 #[cfg(test)]
 mod cost {
     use super::*;
+    use crate::mbe::FRAME_SAMPLES;
     use std::time::Instant;
 
     fn audio(secs: usize) -> Vec<f32> {

@@ -100,7 +100,7 @@ the log says `Not started: <why>`, the first problem found. The reasons:
 | `Conventional channel … MHz: …` | Its tone, NAC, colour code or RAN can't be read (`151.5 Hz isn't a standard CTCSS tone — 151.4?`); see [Typing a code](guides/tones.md#typing-a-code) |
 | `Conventional channel … MHz: a bandwidth is 4–20 kHz.` | A channel's **Bandwidth kHz** is outside that range |
 | `<system>: AM low cut is 0–600 Hz.` (also `Squelch open delay is 0–500 ms.`, `Squelch hang is 0–1000 ms.`) | A conventional system's demodulation setting is out of range |
-| `File name format: Unknown token: {x}.` (or `<system>'s file name format: …`, or `A { has no closing }.`) | A file name format has a token that isn't one of [the listed ones](configuration/recording.md#file-names), or a `{` with no `}` |
+| `File name format: Unknown token {x}.` (or `<system>'s file name format: …`, `A { has no closing }.`, `"con" is a name Windows reserves.`, `Starts with /…`) | A file name format has a token that isn't one of [the listed ones](configuration/recording.md#file-names), a `{` with no `}`, or a name Windows can't keep or a folder that goes nowhere: the recorder checks what Setup's editor does |
 | `Conventional channel … MHz is listed with different modes …` (or sources, or bandwidths) | Rows sharing a frequency need the same mode, sources and bandwidth |
 | `Conventional channel … MHz is listed twice without a tone …` (or NAC, or code) | Give each row its own code; one may have none |
 | `Conventional channel … MHz is auto — it has no tone or code to split a frequency by, so it is one row without one.` (or AM) | Remove the other rows or the code, or give the channel a mode |
@@ -201,7 +201,10 @@ That line is logged as an error whenever a control channel decodes fewer message
 **Decode rate warning** in Setup → Recording → Log (`log.controlWarnRatePerS`, 10 by default). Set
 it to `-1` to log the rate every 10 seconds even when it's fine, which is handy while you tune.
 Every 200 seconds the log also prints each system's average rate under `Control Channel Decode
-Rates:`.
+Rates:`. The rate is per second the control channel was on the air: a DMR Capacity Plus or Hytera
+XPT rest channel, or an LTR repeater, sends only while there are calls, so such a site is judged
+once it has sent for 5 seconds, not while it's quiet; nor is it shown lost while it's quiet, once
+it has decoded. A site like that which never decodes still shows lost.
 
 What to try, in order:
 
@@ -269,16 +272,56 @@ the RF page shows **Dropped** above zero, and the event feed says
 `<source>: dropping samples`. `trunk-pro capture` prints how many it dropped too.
 
 The radio delivers samples at a fixed rate and the driver has only a small buffer: if the app
-doesn't collect them in time, they're lost. Causes, most likely first:
+doesn't collect them in time, they're lost.
 
-- **CPU.** Check the Platform page and **Decoding load** on the Overview. A lower sample rate,
-  fewer sources, or a faster computer helps.
-- **USB.** Several dongles on one hub or one bus, a long or poor cable, or a Raspberry Pi with a weak
-  power supply. Spread dongles across ports. An RTL-SDR reports the samples its chip dropped at each
-  retune or gain change; losses the driver doesn't report show up as samples falling behind the
-  clock and are logged as "lost without its driver saying so".
-- **A busy computer.** If the queue to the decoder is full, the block is dropped there and counted
-  (the gap is filled), rather than letting the radio's own buffer overflow unseen. Receive threads run
+**Where they were counted** points at which cause to look at first. The recorder counts each kind
+apart:
+
+| Kind | What it means | Look at first |
+|---|---|---|
+| **Queue full** | The source's decoder fell behind, its queue (256 blocks, a few seconds of samples) filled, and blocks were dropped there. | CPU: decoding for this radio |
+| **Driver** | The radio's driver reported them lost: its buffers overflowed because the thread reading the radio ran late, or USB transfers failed. | A busy computer, then USB |
+| **Unreported** | Nobody reported them: they show up as the radio's sample clock falling behind the computer's. | USB, then a busy computer |
+
+**Unreported** is only what the clock shows, not where the samples went. It most often means the
+USB bus, or the computer too busy to collect them in time, but a driver that undercounts its own
+losses looks the same, and kinds can come together. So read it beside the other kinds and the
+figures below.
+
+The RF page shows the kinds under **Dropped** for each radio. Beside them are three figures for how
+its decoding keeps up:
+
+- **Decoding**: the share of the time its decoding thread was busy (in decoding work, including any wait for
+  a CPU, so not the same as CPU use). Near 100 %, it can't keep up.
+- **Queue**: its queue to the decoder at its fullest. Full, and blocks are dropped.
+- **Waited**: the longest a block took from the driver to the decoder.
+
+A minute that lost samples is summed up in the log, by kind, with the same figures and what the
+biggest share most likely points at:
+
+```text
+Source 1: 3000 ms of samples lost in the last minute (3000 ms not reported, found against the clock); decoding kept its thread busy 41 % of the time, its queue was up to 1 % full, blocks waited up to 9 ms — nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; a driver that undercounts its losses looks the same
+```
+
+Here decoding had plenty of time and its queue stayed nearly empty, so decoding is an unlikely cause.
+A minute with decoding busy 80 % of the time or more, or its queue half full or more, is logged too,
+as nothing lost but close to it. That summary is the only loss message: a shortfall nobody
+reported is counted as **Unreported** when it's found and told in the minute's summary. The stats
+keep each kind by the minute (`<source>/dropped/driver`, `…/queue`, `…/unreported`), so an
+hour can be looked at afterwards.
+
+Causes, most likely first:
+
+- **CPU.** **Queue full**, with **Decoding** near 100 % or **Queue** near full. Check the
+  Platform page and **Decoding load** on the Overview too. A lower sample rate, fewer channels on
+  that radio, fewer sources, or a faster computer helps.
+- **USB.** **Unreported** (or **Driver**) while decoding keeps up. Several dongles on one hub or one
+  bus, a long or poor cable, or a Raspberry Pi with a weak power supply. Spread dongles across
+  ports. An RTL-SDR reports the samples its chip dropped at each retune or gain change.
+- **A busy computer.** **Driver** or **Unreported** while this radio's decoding keeps up: something
+  kept the thread reading the radio from running in time (other sources' decoding, other programs,
+  power saving). If the queue to the decoder is full, the block is dropped there and counted as
+  **Queue full** (the gap is filled), rather than letting the radio's own buffer overflow unseen. Receive threads run
   at real-time priority on macOS and Linux. On Linux that needs `CAP_SYS_NICE`; if it is refused, the log
   says once "can't run at real-time priority". Allow it with
   `sudo setcap cap_sys_nice+ep $(which trunk-pro)` (again after each update). A user systemd unit

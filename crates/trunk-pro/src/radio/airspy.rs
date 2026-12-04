@@ -10,7 +10,7 @@
 //! thread of the driver's keeping the USB transfers going. An RFOne has three inputs (ANT,
 //! with the bias-T, and CABLE1 / CABLE2).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use libairspy_rs::commands::SampleType;
 use libairspy_rs::{Device, Error, Family, Samples};
 
 use super::{ppm_corrected, Caps, Deadline, DriverInfo, Rates};
-use crate::sdr::{Applied, Control, Gain, Preset, Regained, Retuned, Silence, Sink, Stage, Stages, Tunable};
+use crate::sdr::{pump, Control, Gain, Preset, Regained, Retuned, Silence, Sink, Stage, Stages, Tunable};
 
 /// The family a source's radio is of: which USB ids, serials and firmware are its.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +90,7 @@ fn identify(lib: Lib, d: &Device) -> (Caps, String) {
         Lib::Airspy => model_of(&version, &rates),
         Lib::Hydrasdr => "RFOne",
     };
-    let caps = Caps { model: model.to_string(), rates: Rates::List(rates), gains: Default::default() };
+    let caps = Caps { model: model.to_string(), rates: Some(Rates::List(rates)), gains: Default::default() };
     if let Ok(id) = d.partid_serialno() {
         super::remember(&key(lib, serial_of(&id.serial_no)), caps.clone());
     }
@@ -185,9 +185,6 @@ impl crate::sdr::Radio for AirspyConfig {
         if matches!(g, Gain::Stages(_) | Gain::Preset(..)) {
             self.gain = g;
         }
-    }
-    fn gain(&self) -> Option<Gain> {
-        Some(self.gain)
     }
     fn rate_hz(&self) -> f64 {
         self.rate_hz
@@ -307,9 +304,6 @@ fn settings(g: Gain) -> Vec<(Setting, u8)> {
     }
 }
 
-/// How long without a block before the radio is taken for stuck (a block is 7–52 ms of samples).
-const SILENT: Duration = Duration::from_secs(2);
-
 /// One run of a source's radio, from opening it to its stopping.
 fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
     let lib = cfg.lib;
@@ -318,8 +312,8 @@ fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl:
     let what = name(lib, &caps.model);
     // (Its serial as Setup lists and a source names it.)
     sink.opened(d.partid_serialno().map(|id| format!("{:016X}", serial_of(&id.serial_no))).unwrap_or_default(), &what);
-    if !caps.rates.allows(cfg.rate_hz) {
-        return Err(super::rate_refusal(&what, &caps.rates, cfg.rate_hz));
+    if let Some(rates) = caps.rates.as_ref().filter(|r| !r.allows(cfg.rate_hz)) {
+        return Err(super::rate_refusal(&what, rates, cfg.rate_hz));
     }
     let said = |what: &str, e: &Error| said(lib, what, e);
     let serial = if cfg.serial.is_empty() { "(first)" } else { &cfg.serial };
@@ -330,7 +324,7 @@ fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl:
     live.tune(cfg.center_hz)?;
     // (As a gain set while running is: a reopened radio comes back the same.)
     let r = live.set_gain(cfg.gain)?;
-    sink.gained(Some(cfg.gain), r.gain);
+    sink.gained(r.gain);
     if lib == Lib::Hydrasdr {
         live.off_ant = cfg.rf_port != 0;
         live.d.set_rf_port(cfg.rf_port).map_err(|e| said("input", &e))?;
@@ -343,33 +337,37 @@ fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl:
     live.d.start_rx_polled().map_err(|e| said("start", &e))?;
     log::info!("{what} {serial} (firmware {}): {:.4} MHz, {:.3} MSPS, {}", version.trim(), cfg.center_hz / 1e6, cfg.rate_hz / 1e6, cfg.gain);
     let wait = Duration::from_millis(if ctl.is_some() { 10 } else { 100 });
-    let mut silence = Silence::new(SILENT);
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        if let Some(c) = ctl
-            && let Applied::Closed = c.apply(&mut live, cfg.center_hz, sink)?
-        {
-            return Ok(());
-        }
-        let open = live.d.recv(wait, |t| match t.samples {
-            // (Dropped real samples, as IQ: half as many.)
-            Samples::Int16(s) => sink.real16(s, t.dropped_samples / 2, Instant::now()),
-            _ => true,
-        });
-        match open {
-            Ok(Some(true)) => silence.heard(Instant::now()),
-            Ok(Some(false)) => return Ok(()),
-            Ok(None) => silence.check(&what, Instant::now())?,
-            Err(_) => return Err(format!("{} stopped streaming (unplugged?)", lib.brand())),
-        }
-    }
+    // (No block for this long, a block being 7–52 ms of samples: the radio is stuck.)
+    pump(
+        sink,
+        stop,
+        ctl,
+        Silence::new(Silence::BLOCKS),
+        &mut live,
+        |live, c, sink| c.apply(live, cfg.center_hz, sink),
+        |live, sink, silence, _| {
+            let open = live.d.recv(wait, |t| match t.samples {
+                // (Dropped real samples, as IQ: half as many.)
+                Samples::Int16(s) => sink.real16(s, t.dropped_samples / 2, Instant::now()),
+                _ => true,
+            });
+            match open {
+                Ok(Some(true)) => {
+                    silence.heard(Instant::now());
+                    Ok(true)
+                }
+                Ok(Some(false)) => Ok(false),
+                Ok(None) => silence.check(&what, Instant::now()).map(|()| true),
+                Err(_) => Err(format!("{} stopped streaming (unplugged?)", lib.brand())),
+            }
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn model_from_firmware_or_rates() {
@@ -385,13 +383,13 @@ mod tests {
 
     #[test]
     fn device_json_carries_model_and_rates() {
-        let r2 = Caps { model: "R2".into(), rates: Rates::List(vec![10_000_000, 2_500_000]), gains: Default::default() };
+        let r2 = Caps { model: "R2".into(), rates: Some(Rates::List(vec![10_000_000, 2_500_000])), gains: Default::default() };
         let d = describe(Lib::Airspy, 0x735863DC2F650AE3, Some(&r2));
         assert_eq!(d["serial"], "735863DC2F650AE3");
         assert_eq!(d["label"], "Airspy R2 · SN 735863DC2F650AE3");
         assert_eq!(d["model"], "R2");
         assert_eq!(d["rates"], serde_json::json!([10_000_000, 2_500_000]));
-        let rfone = Caps { model: "RFOne".into(), rates: Rates::List(vec![10_000_000, 5_000_000, 2_500_000]), gains: Default::default() };
+        let rfone = Caps { model: "RFOne".into(), rates: Some(Rates::List(vec![10_000_000, 5_000_000, 2_500_000])), gains: Default::default() };
         assert_eq!(describe(Lib::Hydrasdr, 0x1A2B3C4D5E6F7081, Some(&rfone))["label"], "HydraSDR RFOne · SN 1A2B3C4D5E6F7081");
         // One not asked yet that couldn't be opened (another program has it): by serial only.
         let d = describe(Lib::Airspy, 1, None);
@@ -437,7 +435,7 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let t = std::thread::spawn({
                 let stop = stop.clone();
-                move || crate::sdr::run_with(0, cfg, tx, stop, None)
+                move || crate::sdr::run_with(0, cfg, None, tx, stop, None)
             });
             let (mut n, mut dropped, mut power, mut first, mut error) = (0u64, 0u64, 0f64, None, None);
             let until = Instant::now() + Duration::from_secs(3);

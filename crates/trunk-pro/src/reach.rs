@@ -3,8 +3,8 @@
 //! Cloudflare Tunnel, or `server.hostname`. A direct way (an address of this
 //! computer's) depends on the address the recorder listens on (`--bind`,
 //! else `server.bind`); a tunnel or proxy running here reaches it on
-//! localhost whatever that is. Sent with the platform figures
-//! (`platform.reach`): Setup → Access and the Interfaces page show it.
+//! localhost whatever that is. Sent as the `reach` message, to control
+//! access alone: Setup → Access and the Interfaces page show it.
 //!
 //! What's found, not what's configured: the computer's addresses (as the
 //! platform sampler reads them), `tailscale status` and `tailscale serve
@@ -100,6 +100,9 @@ pub struct Reach {
     /// This run's address is `--bind`'s, on the command line.
     pub flag: bool,
     pub routes: Vec<Route>,
+    /// The name apps on the local network list it by, while it's announced there ([`crate::advertise`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advertised: Option<String>,
 }
 
 /// What Tailscale and cloudflared said, of the ways that lead to this port.
@@ -200,7 +203,7 @@ pub fn reach(server: &Server, now: IpAddr, port: u16, flag: bool, addrs: &[(Stri
             routes.push(Route { via: Via::Hostname, url, iface: None, public: false, direct: false });
         }
     }
-    Reach { now: Bind::of(&now.to_string()), saved: Bind::of(&server.bind), flag, routes }
+    Reach { now: Bind::of(&now.to_string()), saved: Bind::of(&server.bind), flag, routes, advertised: None }
 }
 
 /// A URL's host, lowercase.

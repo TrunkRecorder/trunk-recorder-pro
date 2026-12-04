@@ -29,9 +29,12 @@
 
 use std::collections::HashMap;
 
+use trunk_recorder_plugin::{CallCopy, CopyFate, NotSaved};
+
 use super::calls::{Call, CallId};
 use super::engine::Event;
 use super::recorded::Recorded;
+use super::tally::FrameCount;
 
 
 /// Grants for one call reach each site's control channel at nearly the same time.
@@ -109,32 +112,38 @@ pub struct Kept {
     pub call: Call,
     clean_s: f64,
     heard: Span,
-    audio: bool,
+    stretches: Vec<Span>,
     talkers: Vec<u32>,
 }
 
 impl Kept {
     pub fn of(h: &Held) -> Kept {
-        Kept { call: h.call.clone(), clean_s: h.clean_s(), heard: h.heard(), audio: h.audio.is_some(), talkers: h.talkers() }
+        Kept { call: h.call.clone(), clean_s: h.clean_s(), heard: h.heard(), stretches: h.stretches.clone(), talkers: h.talkers() }
     }
 
     /// `h` is a duplicate of this: another site's copy of the same
-    /// talkgroup's same audio ([`Held::heard`], within [`AUDIO_SLACK_S`]),
-    /// the same talkers in it (those known on both, [`Held::talkers`]),
+    /// talkgroup's same audio, every stretch of it heard while this was
+    /// hearing audio too ([`Held::stretches`], within [`AUDIO_SLACK_S`]),
     /// decoded no better (but for [`PREFERRED_SHARE`], as [`pick`] has it).
-    /// A copy of what this missed (a transmission it didn't have, a talker it
-    /// didn't hear, a part it lost to a fade) isn't. How long each site's
-    /// control channel went on mentioning the channel afterwards, and whom
-    /// it named then, is no part of it; nor which call each was grouped in
-    /// (saved copies of other calls are weighed too: [`Recent`]).
+    /// A copy of what this missed (a transmission it didn't have, a part it
+    /// lost to a fade) isn't. Whom each site's control channel named is no
+    /// part of it: a talkgroup is one talker at a time, and a site that
+    /// hears poorly names the next talker's grant early (#231). Nor is how
+    /// long it went on mentioning the channel afterwards, nor which call
+    /// each was grouped in (saved copies of other calls are weighed too:
+    /// [`Recent`]). With no audio on one or the other: the same talkers (those
+    /// known on both, [`Held::talkers`]) granted within [`TWIN_WINDOW_S`].
     pub fn holds(&self, h: &Held) -> bool {
         let (a, b) = (&self.call, &h.call);
-        let slack = if self.audio && h.audio.is_some() { AUDIO_SLACK_S } else { TWIN_WINDOW_S };
-        let theirs = h.talkers();
+        let same = if self.stretches.is_empty() || h.stretches.is_empty() {
+            let theirs = h.talkers();
+            self.heard.holds_within(h.heard(), TWIN_WINDOW_S) && (self.talkers.is_empty() || theirs.iter().all(|t| self.talkers.contains(t)))
+        } else {
+            h.stretches.iter().all(|&s| self.stretches.iter().any(|k| k.holds_within(s, AUDIO_SLACK_S)))
+        };
         a.site != b.site
             && (a.system, a.talkgroup, a.unit_to_unit) == (b.system, b.talkgroup, b.unit_to_unit)
-            && self.heard.holds_within(h.heard(), slack)
-            && (self.talkers.is_empty() || theirs.iter().all(|t| self.talkers.contains(t)))
+            && same
             && self.clean_s >= h.clean_s() * PREFERRED_SHARE
     }
 }
@@ -170,13 +179,26 @@ pub struct Held {
     pub on: super::record::RecordedOn,
     /// When its audio was heard, from the first to the last (none: it has none).
     pub(crate) audio: Option<Span>,
+    /// When its audio was heard, each stretch ([`super::record::Transmissions::stretches`]).
+    pub(crate) stretches: Vec<Span>,
+    /// Its site is the one preferred for its call ([`MultiSite::conclude`]'s `prefers`).
+    pub preferred: bool,
 }
 
 impl Held {
     /// Call `call`'s recording `rec`, made `on`: as it ended, before it's trimmed.
     pub fn new(call: Call, rec: Recorded, on: super::record::RecordedOn) -> Held {
         let audio = rec.tx.heard().map(|(start_s, end_s)| Span { start_s, end_s });
-        Held { call, rec, on, audio }
+        let stretches = rec.tx.stretches().into_iter().map(|(start_s, end_s)| Span { start_s, end_s }).collect();
+        Held { call, rec, on, audio, stretches, preferred: false }
+    }
+
+    /// [`Held::new`], trimmed to what the saved call will have (`min_tx_s`: its system's shortest transmission
+    /// kept), as it is weighed against other copies and saved: trunked or conventional, once.
+    pub fn ended(call: Call, rec: Recorded, on: super::record::RecordedOn, min_tx_s: f64) -> Held {
+        let mut h = Held::new(call, rec, on);
+        h.trim(min_tx_s);
+        h
     }
 
     /// When it was heard: its audio's first to last, else (none) its call's
@@ -215,6 +237,28 @@ impl Held {
     pub fn clean_s(&self) -> f64 {
         self.rec.clean_s()
     }
+
+    /// As its call's record tells of it ([`CallCopy`]), from site `site_id` named `site` (0, "": a
+    /// conventional channel), with what became of it.
+    pub fn copy(&self, site_id: super::SiteId, site: &str, fate: CopyFate, not_saved: Option<NotSaved>) -> CallCopy {
+        let n = FrameCount::of(&self.rec.frames.errors);
+        let ms = |s: f64| (s * 1000.0).round() as i64;
+        CallCopy {
+            site_id: site_id.0,
+            site: site.to_string(),
+            source: self.on.source,
+            fate: Some(fate),
+            not_saved,
+            preferred: self.preferred,
+            audio_ms: ms(self.rec.audio.len() as f64 / crate::mbe::SAMPLE_RATE as f64),
+            clean_ms: ms(self.clean_s()),
+            frames: n.frames,
+            bad_frames: n.bad,
+            error_count: n.errors,
+            signal: self.rec.reception.signal_db(),
+            snr: self.rec.reception.snr_db(),
+        }
+    }
 }
 
 /// A copy of a call: as last heard, and whether it's still going.
@@ -244,6 +288,8 @@ pub struct Saving {
     /// The call they're copies of, by the id the world knows it by.
     pub call: CallId,
     pub copies: Vec<Held>,
+    /// What made the first the one to save ([`pick`]).
+    pub why: CopyFate,
 }
 
 /// A call's copies, ended, waiting for copies of another call that may hold them.
@@ -410,7 +456,7 @@ impl MultiSite {
     /// call's recordings, once the last copy has (whether they may be saved
     /// once), and what's told.
     fn end(&mut self, c: &Call, held: Option<Held>) -> (Option<(Saving, bool)>, Option<Event>) {
-        let alone = |held: Option<Held>| Some((Saving { call: c.id, copies: held.into_iter().collect() }, false));
+        let alone = |held: Option<Held>| Some((Saving { call: c.id, copies: held.into_iter().collect(), why: CopyFate::Only }, false));
         let Some(&id) = self.of.get(&c.id) else { return (alone(held), None) };
         let Some(v) = self.convs.get_mut(&id) else { return (alone(held), None) };
         if let Some(m) = v.members.iter_mut().find(|m| m.call.id == c.id) {
@@ -426,7 +472,7 @@ impl MultiSite {
             self.of.remove(&m.call.id);
         }
         let told = v.view();
-        (Some((Saving { call: v.id, copies: v.held }, v.link)), Some(Event::CallEnd(told)))
+        (Some((Saving { call: v.id, copies: v.held, why: CopyFate::Only }, v.link)), Some(Event::CallEnd(told)))
     }
 
     /// Copy `c` ended (`held`: its recording, None when it wasn't
@@ -445,11 +491,14 @@ impl MultiSite {
         let (ended, told) = self.end(c, held);
         if let Some((mut saving, link)) = ended {
             let copies = &mut saving.copies;
-            let preferred: Vec<bool> = copies.iter().map(|h| prefers(&h.call)).collect();
-            if let Some(k) = pick(copies, &preferred) {
+            for h in copies.iter_mut() {
+                h.preferred = prefers(&h.call);
+            }
+            if let Some((k, why)) = pick(copies) {
                 let first = copies.remove(k);
                 copies.sort_by(|a, b| b.clean_s().total_cmp(&a.clean_s()));
                 copies.insert(0, first);
+                saving.why = why;
             }
             self.waiting.push(Waiting { saving, key: LiveKey::of(c), link, ended_s: Span::of(c).end_s });
         }
@@ -488,18 +537,30 @@ impl MultiSite {
     }
 }
 
-/// Which copy to keep: a preferred one (`preferred[i]`) holding
-/// [`PREFERRED_SHARE`] of the best clean audio, else the most clean audio;
-/// ties to the fewest FEC errors, then the earliest start.
-pub fn pick(copies: &[Held], preferred: &[bool]) -> Option<usize> {
+/// Which copy to keep, and what made it the one: a preferred one ([`Held::preferred`]) holding
+/// [`PREFERRED_SHARE`] of the best clean audio, else the most clean audio; ties to the fewest FEC
+/// errors, then the earliest start.
+pub fn pick(copies: &[Held]) -> Option<(usize, CopyFate)> {
     let best = copies.iter().map(Held::clean_s).fold(0.0, f64::max);
     let rank = |i: &usize| {
         let h = &copies[*i];
         (h.clean_s(), std::cmp::Reverse(h.rec.frames.errors.total_errors()), -h.call.start_s)
     };
     let cmp = |a: &usize, b: &usize| rank(a).partial_cmp(&rank(b)).unwrap_or(std::cmp::Ordering::Equal);
-    let pref = (0..copies.len()).filter(|&i| preferred.get(i) == Some(&true) && copies[i].clean_s() >= best * PREFERRED_SHARE).max_by(cmp);
-    pref.or_else(|| (0..copies.len()).max_by(cmp))
+    let top = (0..copies.len()).max_by(cmp)?;
+    let pref = (0..copies.len()).filter(|&i| copies[i].preferred && copies[i].clean_s() >= best * PREFERRED_SHARE).max_by(cmp);
+    let k = pref.unwrap_or(top);
+    // (What sets it above the next best.)
+    let why = match (0..copies.len()).filter(|&i| i != k).max_by(cmp) {
+        None => CopyFate::Only,
+        Some(_) if k != top => CopyFate::Preferred,
+        Some(next) => match (rank(&k), rank(&next)) {
+            (a, b) if a.0 > b.0 => CopyFate::MostAudio,
+            (a, b) if a.1 > b.1 => CopyFate::FewestErrors,
+            _ => CopyFate::Earliest,
+        },
+    };
+    Some((k, why))
 }
 
 #[cfg(test)]
@@ -512,6 +573,12 @@ mod tests {
 
     fn call(id: CallId, site: u16, start_s: f64) -> Call {
         Call { id, site: Some(site), start_s, ..Default::default() }
+    }
+
+    /// [`pick`] of `copies`, those `preferred` preferred.
+    fn picked(copies: &[Held], preferred: &[bool]) -> Option<(usize, CopyFate)> {
+        let copies: Vec<Held> = copies.iter().zip(preferred).map(|(h, &p)| Held { preferred: p, ..h.clone() }).collect();
+        pick(&copies)
     }
 
     /// `good` clean frames then `bad` repeated ones, `errs` bit errors each.
@@ -591,6 +658,44 @@ mod tests {
         assert!(!kept.holds(&copy(5, 1, 0.3, 12.0, &[7], 100)), "it went on after this one ended");
         assert!(!kept.holds(&copy(6, 1, 0.3, 5.1, &[9], 100)), "another talker");
         assert!(!kept.holds(&copy(7, 1, 0.3, 5.1, &[7], 120)), "it decoded more: a part this lost");
+    }
+
+    /// Site `site`'s copy, its audio heard over `stretches` (s), with `talkers` named (unit, when).
+    fn heard_over(id: CallId, site: u16, stretches: &[(f64, f64)], talkers: &[(u32, f64)]) -> Held {
+        let mut rec = Recorded::new(InBandSpec::default());
+        for &(from, to) in stretches {
+            let mut t = from;
+            while t <= to + 1e-9 {
+                rec.tx.note(rec.audio.len(), t);
+                for _ in 0..9 {
+                    rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None });
+                }
+                rec.audio.extend(std::iter::repeat_n(0.1, 9 * FRAME_SAMPLES));
+                t += 0.18;
+            }
+        }
+        let sources = talkers.iter().map(|&(src, time_s)| CallSource { src, time_s, ..Default::default() }).collect();
+        let call = Call { talkgroup: 2030, start_s: stretches[0].0, sources, ..call(id, site, stretches[0].0) };
+        let mut h = Held::new(call, rec, Default::default());
+        h.trim(0.0);
+        h
+    }
+
+    /// Copies with audio are the same when heard at the same time, whoever
+    /// their control channels named: a talkgroup has one talker at a time.
+    #[test]
+    fn a_copy_heard_while_one_saved_was_heard_is_held_by_it() {
+        // 221629/221630: waseca heard 169028 for 14 s; waterville, weak, the first 2.2 s of it, with the next talker's grant 1.6 s in.
+        let waseca = Kept::of(&heard_over(1, 0, &[(0.0, 14.0)], &[(169028, -0.1)]));
+        assert!(waseca.holds(&heard_over(2, 1, &[(0.04, 2.2)], &[(169028, -0.1), (158586, 1.66)])));
+        // 261534/261535: rice, weak, heard 0.7 s of it with the next talker's grant before its audio came.
+        let waseca = Kept::of(&heard_over(3, 0, &[(0.0, 4.7)], &[(169027, -0.1)]));
+        assert!(waseca.holds(&heard_over(4, 2, &[(0.7, 1.4)], &[(169027, -0.1), (158646, 0.0)])));
+        // A transmission it didn't hear (in its gap), or a part it lost to a fade, isn't held.
+        let gappy = Kept::of(&heard_over(5, 0, &[(0.0, 3.0), (8.0, 11.0)], &[(7, 0.0)]));
+        assert!(!gappy.holds(&heard_over(6, 1, &[(4.0, 6.0)], &[(7, 4.0)])), "one it missed");
+        assert!(!gappy.holds(&heard_over(7, 1, &[(0.0, 11.0)], &[(7, 0.0)])), "the fade");
+        assert!(gappy.holds(&heard_over(8, 1, &[(0.1, 2.9), (8.2, 10.9)], &[(9, 0.0)])), "the same two");
     }
 
     /// Site 0's copy of transmission 2 begins as a call of its own (site
@@ -704,7 +809,7 @@ mod tests {
     fn a_call_is_told_as_its_copies_together_have_it() {
         let src = |src, time_s| CallSource { src, time_s, ..Default::default() };
         let mut m = MultiSite::default();
-        let first = Call { reason: Some(crate::trunk::calls::Reason::NoSource), sources: vec![src(7, 0.0)], ..call(1, 0, 0.0) };
+        let first = Call { reason: Some(crate::trunk::calls::NotRecorded::NoSource), sources: vec![src(7, 0.0)], ..call(1, 0, 0.0) };
         begin(&mut m, first.clone());
         let second = Call { recording: true, freq_hz: 851_000_000, sources: vec![src(9, 0.5)], ..call(2, 1, 0.4) };
         let Some(Event::CallUpdate(c)) = begin(&mut m, second.clone()) else { panic!("it's being recorded after all") };
@@ -753,14 +858,16 @@ mod tests {
     #[test]
     fn keeps_the_cleanest_copy_unless_a_preferred_one_is_nearly_as_good() {
         let copies = [held(1, 0, 100, 20, 0), held(2, 1, 110, 0, 5), held(3, 2, 110, 0, 1)];
-        assert_eq!(pick(&copies, &[false; 3]), Some(2), "ties go to fewer FEC errors");
-        assert_eq!(pick(&copies, &[true, false, false]), Some(0), "100 of 110 clean is enough");
+        assert_eq!(picked(&copies, &[false; 3]), Some((2, CopyFate::FewestErrors)), "ties go to fewer FEC errors");
+        assert_eq!(picked(&copies, &[true, false, false]), Some((0, CopyFate::Preferred)), "100 of 110 clean is enough");
+        assert_eq!(picked(&copies, &[false, false, true]), Some((2, CopyFate::FewestErrors)), "the best anyway: for what makes it so");
         let copies = [held(1, 0, 50, 70, 0), held(2, 1, 110, 0, 0)];
-        assert_eq!(pick(&copies, &[true, false]), Some(1), "a preferred site that faded loses");
+        assert_eq!(picked(&copies, &[true, false]), Some((1, CopyFate::MostAudio)), "a preferred site that faded loses");
         let mut silent = held(1, 0, 0, 0, 0);
         silent.call.encrypted = true;
-        assert_eq!(pick(&[silent.clone(), held(2, 0, 0, 0, 0)], &[false, false]), Some(0), "nothing to choose by: the first to start");
-        assert_eq!(pick(&[], &[]), None);
+        assert_eq!(picked(&[silent.clone(), held(2, 0, 0, 0, 0)], &[false, false]), Some((0, CopyFate::Earliest)), "nothing to choose by: the first to start");
+        assert_eq!(picked(&[held(1, 0, 10, 0, 0)], &[false]), Some((0, CopyFate::Only)));
+        assert_eq!(picked(&[], &[]), None);
     }
 
     #[test]
@@ -787,7 +894,7 @@ mod tests {
         late.rec.tx.mark_decrypted(5.0);
         late.trim(0.0);
         assert!((late.clean_s() - 50.0 * frame_s).abs() < 1e-9);
-        assert_eq!(pick(&[late.clone(), held(2, 1, 100, 0, 0)], &[true, false]), Some(1));
+        assert_eq!(picked(&[late.clone(), held(2, 1, 100, 0, 0)], &[true, false]).map(|p| p.0), Some(1));
         // A burst under the site's minimum isn't counted.
         let mut burst = held(1, 0, 10, 50, 0);
         burst.rec.tx.note(0, 0.0);

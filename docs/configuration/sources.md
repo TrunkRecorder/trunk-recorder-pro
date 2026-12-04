@@ -28,9 +28,21 @@ These work the same way on every type; each type's table below repeats them with
 named: Setup, the RF page, the survey, to-dos and the log. That way you can tell radios apart by what
 they are for (an antenna, a band) as well as by their position in the list. It only names the source: it
 changes nothing about how the source records, and changing it while recording takes effect at once, with
-no restart. A system kept on particular sources (`receiveOn`) names the radio by its label
-(`"RTL-SDR SN 200"`, shown beside the title on the RF page), so renaming a source never moves anything
-off it.
+no restart.
+
+### Id
+
+Every source has an `id` the recorder gives it when the config is first read or saved, and keeps: it
+stays the same when the source's serial, address or arguments are edited, or it moves in the list, and
+a removed source's is never given again (`nextSourceId` is kept above them all). It is what a system's
+or channel's `receiveOn` names the source by (`"receiveOn": [2]`), what its events and problems name it
+by, and what its saved AutoTune score is kept by. Its statistics series go by its radio instead
+(`src/rtlsdr-00000200/…`: its kind and the serial it opened, or a network radio's address), so their
+history follows the radio; by its id (`src/<id>/…`) when the radio gives no serial or another says
+the same one ([Statistics and history](../api/README.md#statistics-and-history)). Leave the ids
+alone; to keep a system on a source in a file you edit by hand, look up its `id` here. A config that
+named its sources by label in `receiveOn` (`"RTL-SDR SN 200"`) is read as one that names them by id,
+and says so in the log.
 
 ### Center frequency and Auto
 
@@ -114,7 +126,8 @@ server ([below](#an-rtl-sdr-on-the-network-rtl_tcp)).
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `type` | ✓ | | string | `"rtlsdr"` |
-| `serial` | | `""` | string | The dongle's serial number. `""` = the first free dongle |
+| `serial` | | `""` | string | The dongle's serial number. `""` (with no `deviceIndex`) = the first free dongle: the first no other source names; each source on it takes the next one, in the order of the sources, and one another program has open is passed over for the next |
+| `deviceIndex` | | | integer | The dongle's place among the RTL-SDRs plugged in, counted from 0 (Trunk Recorder's `rtl=0`), instead of `serial`. For dongles that can't be told apart by serial; unplugging one, a restart or another hub can move it. Not with `serial` too |
 | `address` | | | string | Its `rtl_tcp` server, `host` or `host:port`, when it's on another machine. Left out: on USB |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |
 | `rateHz` | ✓ | | number | Sample rate. 2 400 000 is typical; the interface offers 2 048 000, 2 560 000, 3 200 000, 1 920 000 and 1 024 000 too |
@@ -141,7 +154,7 @@ from -1 to 42 dB, and manual gain is better than AGC, which sits low. It can't t
 1090–1230 MHz. For a dongle with an FC0012, FC0013 or FC2580 tuner, use a `soapy` source with
 `"args": "driver=rtlsdr"`; see [other radios](../install/other-radios.md).
 
-Two dongles with the same serial, or with none, can't be told apart: Setup greys them out and says the `rtl_eeprom -s` to run to give each its own.
+Two dongles with the same serial, or with none, can't be told apart by it: Setup picks them by `deviceIndex` instead, and says the `rtl_eeprom -s` to run to give each its own serial, which stays put.
 
 ## `"type": "usrp"`
 
@@ -365,7 +378,9 @@ channel table) adds the stream and a row for it at once.
 
 A stream is a source like a radio: it connects when recording starts, connects again 2 s after it drops (or
 when nothing has come for 10 s), and its errors show on the RF page and in the log. Its clock is its audio, as
-a radio's is its samples: the time it was away goes by as silence, so a call in progress then ends. The RF page
-shows its **quiet floor** (its audio's level between calls) where a radio shows its noise floor.
+a radio's is its samples: the time it was away goes by as silence, so a call in progress then ends. A feed's
+server sends its audio in bursts, a second or so apart: a pause is only that once it passes 5 s, and its rate
+on the RF page (in kS/s) is measured over 30 s. The RF page shows its **quiet floor** (its audio's level between
+calls) where a radio shows its noise floor.
 
 Respect a feed's terms: many don't allow recording or sharing what they carry.

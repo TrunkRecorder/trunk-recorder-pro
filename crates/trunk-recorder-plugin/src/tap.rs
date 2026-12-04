@@ -131,13 +131,8 @@ impl Tap {
     }
 
     /// The topic its chunks go to plugins on: `tap.<id>`.
-    pub fn topic(self) -> String {
-        format!("{TAP_TOPIC}{}", self.id())
-    }
-
-    /// The tap topic `topic` names, if it is one.
-    pub fn of_topic(topic: &str) -> Option<Tap> {
-        topic.strip_prefix(TAP_TOPIC).and_then(Tap::from_id)
+    pub fn topic(self) -> crate::Topic {
+        crate::Topic::Tap(self)
     }
 
     fn bit(self) -> u32 {
@@ -160,11 +155,6 @@ impl TapSet {
 
     pub fn of(taps: impl IntoIterator<Item = Tap>) -> TapSet {
         taps.into_iter().fold(TapSet::NONE, TapSet::with)
-    }
-
-    /// The taps the topics in `topics` name.
-    pub fn of_topics<'a>(topics: impl IntoIterator<Item = &'a str>) -> TapSet {
-        TapSet::of(topics.into_iter().filter_map(Tap::of_topic))
     }
 
     #[must_use]
@@ -214,13 +204,16 @@ pub enum TapData {
         #[serde(with = "frames_hex")]
         frames: Vec<Vec<u8>>,
     },
+    /// Something a newer recorder's tap carries: the chunk's notes are still read.
+    #[serde(other)]
+    Other,
 }
 
 impl TapData {
     /// How many samples or frames it holds.
     pub fn len(&self) -> usize {
         match self {
-            TapData::None => 0,
+            TapData::None | TapData::Other => 0,
             TapData::Pcm { samples, .. } => samples.len(),
             TapData::Frames { frames, .. } => frames.len(),
         }
@@ -234,6 +227,7 @@ impl TapData {
     pub fn format(&self) -> TapData {
         match self {
             TapData::None => TapData::None,
+            TapData::Other => TapData::Other,
             TapData::Pcm { rate, .. } => TapData::Pcm { rate: *rate, samples: Vec::new() },
             TapData::Frames { codec, .. } => TapData::Frames { codec: *codec, frames: Vec::new() },
         }
@@ -385,6 +379,63 @@ impl FrameErrors {
     }
 }
 
+/// What a channel's voice is: a call's `voice_mode` in its JSON, a tap chunk's `voice_mode`. In
+/// JSON its name (`p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `tetra`, `fm`, `am`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VoiceMode {
+    /// P25 Phase 1.
+    #[serde(rename = "p25")]
+    P25,
+    /// P25 Phase 2 TDMA.
+    #[serde(rename = "p25_phase2")]
+    P25Phase2,
+    #[serde(rename = "dmr")]
+    Dmr,
+    /// NXDN at 4800 baud.
+    #[serde(rename = "nxdn48")]
+    Nxdn48,
+    /// NXDN at 9600 baud.
+    #[serde(rename = "nxdn96")]
+    Nxdn96,
+    /// EDACS ProVoice.
+    #[serde(rename = "provoice")]
+    Provoice,
+    /// TETRA (ACELP).
+    #[serde(rename = "tetra")]
+    Tetra,
+    /// Analog FM.
+    #[serde(rename = "fm")]
+    Fm,
+    /// Analog AM.
+    #[serde(rename = "am")]
+    Am,
+}
+
+impl VoiceMode {
+    /// Every mode.
+    pub const ALL: [VoiceMode; 9] = [VoiceMode::P25, VoiceMode::P25Phase2, VoiceMode::Dmr, VoiceMode::Nxdn48, VoiceMode::Nxdn96, VoiceMode::Provoice, VoiceMode::Tetra, VoiceMode::Fm, VoiceMode::Am];
+
+    /// Its JSON spelling.
+    pub fn name(self) -> &'static str {
+        match self {
+            VoiceMode::P25 => "p25",
+            VoiceMode::P25Phase2 => "p25_phase2",
+            VoiceMode::Dmr => "dmr",
+            VoiceMode::Nxdn48 => "nxdn48",
+            VoiceMode::Nxdn96 => "nxdn96",
+            VoiceMode::Provoice => "provoice",
+            VoiceMode::Tetra => "tetra",
+            VoiceMode::Fm => "fm",
+            VoiceMode::Am => "am",
+        }
+    }
+
+    /// The mode `name` names.
+    pub fn from_name(name: &str) -> Option<VoiceMode> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+}
+
 /// A piece of a tap's stream ([`crate::HostMessage::Tap`], on topic [`Tap::topic`]), and the
 /// first line of the stream's saved notes.
 ///
@@ -424,11 +475,10 @@ pub struct TapChunk {
     /// The radio talking, where the call has named one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<u32>,
-    /// What the channel's voice is, named as [`crate::CallInfo::voice_mode`] names it: "p25" |
-    /// "p25_phase2" | "dmr" | "nxdn48" | "nxdn96" | "provoice" | "fm" | "am". Empty while a
-    /// channel that takes any (a conventional one on auto) hasn't heard which.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub voice_mode: String,
+    /// What the channel's voice is, as a call's `voice_mode` names it. Left out while a channel
+    /// that takes any (a conventional one on auto) hasn't heard which.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::known")]
+    pub voice_mode: Option<VoiceMode>,
     /// [`Tap::VoiceFrames`]: its transmission is encrypted on the air, so what it holds was
     /// (or may have been) decrypted with the system's keys. Such a chunk goes only to plugins
     /// that may have decrypted calls (`shareDecrypted`).
@@ -472,12 +522,10 @@ mod tests {
         for i in TAPS {
             assert_eq!(serde_json::to_value(i.tap).unwrap(), i.id);
             assert_eq!(Tap::from_id(i.id), Some(i.tap));
-            assert_eq!(Tap::of_topic(&i.tap.topic()), Some(i.tap));
+            assert_eq!(crate::Topic::parse(&i.tap.topic().name()), i.tap.topic());
             assert!(i.id.contains('.') && !i.id.contains("raw"), "{}: <stage>.<what>", i.id);
         }
-        assert_eq!(Tap::of_topic("voice"), None);
-        assert_eq!(Tap::of_topic("tap.nothing"), None);
-        let set = TapSet::of_topics(["voice", "tap.voice.air"]);
+        let set = TapSet::of([Tap::VoiceAir]);
         assert!(set.has(Tap::VoiceAir) && !set.has(Tap::FmDiscriminator));
         assert_eq!(set.iter().collect::<Vec<_>>(), [Tap::VoiceAir]);
         assert!(TapSet::NONE.is_empty());
@@ -502,7 +550,7 @@ mod tests {
             call_id: Some(4),
             talkgroup: Some(101),
             unit: None,
-            voice_mode: "p25".into(),
+            voice_mode: Some(VoiceMode::P25),
             decrypted: false,
             time: 1.75e9,
             data: TapData::Frames { codec: Codec::Imbe, frames: vec![frame.clone()] },
@@ -517,7 +565,13 @@ mod tests {
         let TapData::Frames { frames, .. } = &back.data else { panic!("frames") };
         assert_eq!(frames[0][..88], frame[..]);
         assert_eq!(back.notes_as::<AirFrame>(), [(9, air)]);
-        assert!(v_has_no(&serde_json::to_value(&chunk).unwrap(), &["unit", "decrypted"]) && back.voice_mode == "p25");
+        assert!(v_has_no(&serde_json::to_value(&chunk).unwrap(), &["unit", "decrypted"]) && back.voice_mode == Some(VoiceMode::P25));
+        assert_eq!(serde_json::to_value(&chunk).unwrap()["voice_mode"], "p25");
+        assert!(v_has_no(&serde_json::to_value(TapChunk { voice_mode: None, ..chunk.clone() }).unwrap(), &["voice_mode"]), "left out while not known");
+        for m in VoiceMode::ALL {
+            assert_eq!((serde_json::to_value(m).unwrap(), VoiceMode::from_name(m.name())), (m.name().into(), Some(m)));
+        }
+        assert_eq!(serde_json::from_value::<VoiceMode>(serde_json::json!("tetra")).unwrap(), VoiceMode::Tetra);
 
         // A vocoded frame: its bits and its note are the frame again, and a saved line of them reads as one.
         let vf = VoiceFrame { codec: Codec::Ambe, bits: (0..49).map(|i| (i % 2) as u8).collect(), e0: 0, errs: 3, erased: false, kind: FrameKind::Tone, tone: Some((5, 20)) };

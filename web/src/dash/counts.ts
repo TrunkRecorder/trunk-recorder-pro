@@ -8,12 +8,14 @@
 
 import type { AppState } from "../controller.ts";
 import { clockAt } from "../fmt.ts";
-import type { PlatformInfo, PluginInfo, PluginRuntime, SourceStatus, SystemStatus } from "../protocol.ts";
+import type { LossKind, Lost, PlatformInfo, PluginInfo, PluginRuntime, SourceStatus, SystemStatus } from "../protocol.ts";
+import { lossKinds } from "../rules.ts";
 
 type Disk = PlatformInfo["disks"][number];
 
 const K = {
-  src: (label: string, what: "dropped" | "errors") => `src/${label}/${what}`,
+  // (A source's by its number, not its series' key: these are its row's counts this run, whichever radio it opened.)
+  src: (id: number, what: "dropped" | `lost/${LossKind}` | "errors") => `src/${id}/${what}`,
   calls: "calls",
   sys: (shortName: string) => `sys/${shortName}/calls`,
   plg: (id: string, what: string) => `plg/${id}/${what}`,
@@ -30,8 +32,9 @@ export function runCounted(key: string): boolean {
 export function countTotals(s: AppState): Record<string, number> {
   const t: Record<string, number> = {};
   for (const src of s.sources) {
-    t[K.src(src.label, "dropped")] = src.dropped;
-    t[K.src(src.label, "errors")] = src.errors;
+    t[K.src(src.id, "dropped")] = src.dropped;
+    for (const { kind } of lossKinds()) t[K.src(src.id, `lost/${kind}`)] = src.lost?.[kind] ?? 0;
+    t[K.src(src.id, "errors")] = src.errors;
   }
   if (s.status) {
     t[K.calls] = s.status.callsConcluded;
@@ -40,7 +43,7 @@ export function countTotals(s: AppState): Record<string, number> {
   for (const p of s.plugins?.plugins ?? []) {
     const r = p.runtime;
     for (const c of PLUGIN_COUNTS) t[K.plg(p.id, c)] = r[c] ?? 0;
-    for (const x of r.reasons ?? []) t[K.plg(p.id, `why/${x.outcome}/${x.reason}`)] = x.calls;
+    for (const x of r.reasons ?? []) t[K.plg(p.id, `why/${x.outcome}/${reasonText(x)}`)] = x.calls;
   }
   const spool = s.host?.platform.disks.find((d) => d.name === "spool");
   if (spool) {
@@ -61,9 +64,10 @@ export function sinceLabel(s: AppState): string {
   return s.countsReset ? `Since ${clockAt(s.countsReset.at)}` : "Since start";
 }
 
-/** A radio's dropped samples and errors since the reset. */
-export function sourceCounts(s: AppState, src: SourceStatus): { dropped: number; errors: number } {
-  return { dropped: since(s, K.src(src.label, "dropped"), src.dropped), errors: since(s, K.src(src.label, "errors"), src.errors) };
+/** A radio's dropped samples and errors since the reset, and of the dropped, where. */
+export function sourceCounts(s: AppState, src: SourceStatus): { dropped: number; lost: Lost; errors: number } {
+  const lost = Object.fromEntries(lossKinds().map(({ kind }) => [kind, since(s, K.src(src.id, `lost/${kind}`), src.lost?.[kind] ?? 0)])) as Lost;
+  return { dropped: since(s, K.src(src.id, "dropped"), src.dropped), lost, errors: since(s, K.src(src.id, "errors"), src.errors) };
 }
 
 /** The calls concluded since the reset: every system's, or one's. */
@@ -72,11 +76,14 @@ export function callsCounted(s: AppState, sys?: SystemStatus): number {
   return s.status ? since(s, K.calls, s.status.callsConcluded) : 0;
 }
 
+/** What a reason is called: what the plugin said, or that it said none, or the rest of them. */
+export const reasonText = (x: { reason: string | null; rest?: boolean }) => x.reason ?? (x.rest ? "other reasons" : "no reason given");
+
 /** A plugin with its results (sent, skipped, failed, why, restarts, fell behind) since the reset. */
 export function pluginCounted(s: AppState, p: PluginInfo): PluginInfo {
   if (!s.countsReset) return p;
   const r = p.runtime;
-  const runtime: PluginRuntime = { ...r, reasons: r.reasons?.map((x) => ({ ...x, calls: since(s, K.plg(p.id, `why/${x.outcome}/${x.reason}`), x.calls) })).filter((x) => x.calls > 0) };
+  const runtime: PluginRuntime = { ...r, reasons: r.reasons?.map((x) => ({ ...x, calls: since(s, K.plg(p.id, `why/${x.outcome}/${reasonText(x)}`), x.calls) })).filter((x) => x.calls > 0) };
   for (const c of PLUGIN_COUNTS) runtime[c] = since(s, K.plg(p.id, c), r[c] ?? 0);
   return { ...p, runtime };
 }

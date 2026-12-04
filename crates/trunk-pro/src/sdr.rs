@@ -7,14 +7,12 @@
 //! sink never holds a live radio up: a full queue costs that block, counted,
 //! not the driver's own buffer (which an RTL-SDR would overflow unseen).
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use num_complex::Complex32;
-use trunk_app::gain::{ElementName, SOAPY_MAX_ELEMENTS};
 use trunk_app::session::OpenedRadio;
 
 use crate::radio::priority;
@@ -23,8 +21,11 @@ use crate::radio::priority;
 pub enum SourceMsg {
     /// Samples, the samples lost just before them (the driver's count, and
     /// blocks the queue had no room for), and when the driver handed them
-    /// over (the source's clock is measured by it).
-    Samples { source: usize, block: Block, dropped: u64, at: Instant },
+    /// over (the source's clock is measured by it). `queue_lost`: of `dropped`, those
+    /// the queue had no room for (its decoding fell behind), not the driver's.
+    /// `queued`: the blocks in the queue as this one went in, itself included;
+    /// `slot` counts it out of the queue when it's taken (dropped).
+    Samples { source: usize, block: Block, dropped: u64, queue_lost: u64, queued: usize, slot: Slot, at: Instant },
     /// A [`Control`] request was applied: the samples after this are at
     /// `center_hz`, and the radio made `gap` samples' worth of quiet on purpose
     /// for it (an RTL-SDR's halt), not lost.
@@ -56,6 +57,27 @@ pub enum Block {
     Real16(Pooled<i16>),
     /// A stream's audio ([`crate::radio::stream`]): 8 kHz, `channels` interleaved.
     Audio { samples: Pooled<f32>, channels: usize },
+}
+
+/// A block's place in its source's queue ([`SourceMsg::Samples`]): the [`Sink`] counts it in as
+/// it sends the block, and dropping this (the block taken, or never sent) counts it out. So the
+/// [`Sink`]'s count is the blocks in the queue, and each block says how many there were as it
+/// went in.
+pub struct Slot(Option<Arc<AtomicUsize>>);
+
+impl Slot {
+    /// Taken from the queue: counted out now (once), not when dropped.
+    pub fn taken(&mut self) {
+        if let Some(n) = self.0.take() {
+            n.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.taken();
+    }
 }
 
 impl Block {
@@ -149,9 +171,16 @@ pub struct Sink {
     tx: SyncSender<SourceMsg>,
     /// A radio: never waits for room (a capture file played as fast as it can be does).
     live: bool,
-    /// Samples in blocks the queue had no room for, told with the next one.
+    /// Samples to tell with the next block: the driver's count that came with a block the queue
+    /// had no room for, and the samples of such blocks ([`SourceMsg::Samples`]'s `queue_lost`).
     lost: u64,
+    queue_lost: u64,
+    /// The blocks of samples in the queue now ([`Slot`]).
+    queued: Arc<AtomicUsize>,
     closed: bool,
+    /// The gain the radio is asked for now: what it opens with ([`Source::gain`], or the last it was changed
+    /// to, [`Control::apply`]). Its driver says what that set it to ([`Sink::gained`]).
+    pub asked: Option<Gain>,
     bytes: Pool<u8>,
     iq: Pool<Complex32>,
     real: Pool<i16>,
@@ -167,7 +196,7 @@ impl Sink {
     /// For source `source` at `rate_hz`; `live`: a radio (see [`Sink::live`]).
     pub fn new(source: usize, tx: SyncSender<SourceMsg>, rate_hz: f64, live: bool) -> Sink {
         let gather = ((rate_hz * 2.0 * GATHER.as_secs_f64()) as usize).clamp(16 << 10, 1 << 20);
-        Sink { source, tx, live, lost: 0, closed: false, bytes: Pool::default(), iq: Pool::default(), real: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None }
+        Sink { source, tx, live, lost: 0, queue_lost: 0, queued: Arc::default(), closed: false, asked: None, bytes: Pool::default(), iq: Pool::default(), real: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None }
     }
 
     /// An empty buffer for `n` I/Q samples, to fill and [`Sink::send`].
@@ -230,13 +259,17 @@ impl Sink {
             // The driver's threads are all running by now.
             priority::raise_new(&b);
         }
-        let dropped = dropped + std::mem::take(&mut self.lost);
-        let msg = SourceMsg::Samples { source: self.source, block, dropped, at };
+        let queue_lost = std::mem::take(&mut self.queue_lost);
+        let dropped = dropped + std::mem::take(&mut self.lost) + queue_lost;
+        // (Counted in now; its slot counts it out again if there's no room for it.)
+        let queued = self.queued.fetch_add(1, Ordering::Relaxed) + 1;
+        let msg = SourceMsg::Samples { source: self.source, block, dropped, queue_lost, queued, slot: Slot(Some(self.queued.clone())), at };
         let sent = if self.live {
             match self.tx.try_send(msg) {
-                Err(TrySendError::Full(SourceMsg::Samples { block, dropped, .. })) => {
+                Err(TrySendError::Full(SourceMsg::Samples { block, dropped, queue_lost, .. })) => {
                     // Dropped here, where it's counted, not in the driver's buffer, where it isn't.
-                    self.lost = dropped + block.len() as u64;
+                    self.lost = dropped - queue_lost;
+                    self.queue_lost = queue_lost + block.len() as u64;
                     Ok(())
                 }
                 Err(TrySendError::Full(_)) => Ok(()),
@@ -252,10 +285,10 @@ impl Sink {
         !self.closed
     }
 
-    /// The gain the radio is set to, and was asked for ([`SourceMsg::Gain`]),
+    /// The gain the radio is set to, and was asked for ([`Sink::asked`]; [`SourceMsg::Gain`]),
     /// when it can say. (Never waits for room: the next change says it again.)
-    pub fn gained(&mut self, asked: Option<Gain>, set: Option<Gain>) {
-        if let (Some(asked), Some(set)) = (asked, set) {
+    pub fn gained(&mut self, set: Option<Gain>) {
+        if let (Some(asked), Some(set)) = (self.asked, set) {
             let _ = self.tx.try_send(SourceMsg::Gain { source: self.source, asked, set });
         }
     }
@@ -290,12 +323,20 @@ pub struct Inbox {
     rx: Receiver<SourceMsg>,
     real: Option<trunk_core::dsp::real_iq::RealToIq>,
     iq: Pool<Complex32>,
+    /// Its thread's time spent decoding, when it's counted ([`Inbox::timed`]).
+    busy: Option<Arc<trunk_app::session::Busy>>,
 }
 
 impl Inbox {
     /// One source's queue.
     pub fn new(rx: Receiver<SourceMsg>) -> Inbox {
-        Inbox { rx, real: None, iq: Pool::default() }
+        Inbox { rx, real: None, iq: Pool::default(), busy: None }
+    }
+
+    /// Turning real samples into I/Q counts in `busy`, its thread's time spent decoding
+    /// ([`trunk_app::Feeder::busy`]).
+    pub fn timed(&mut self, busy: Arc<trunk_app::session::Busy>) {
+        self.busy = Some(busy);
     }
 
     pub fn recv_timeout(&mut self, d: Duration) -> Result<SourceMsg, RecvTimeoutError> {
@@ -307,10 +348,18 @@ impl Inbox {
     }
 
     fn iq_of(&mut self, m: SourceMsg) -> SourceMsg {
-        let SourceMsg::Samples { source, block: Block::Real16(s), dropped, at } = m else { return m };
+        let SourceMsg::Samples { source, block: Block::Real16(s), dropped, queue_lost, queued, mut slot, at } = m else { return m };
+        // (Out of the queue before it's made I/Q: taken.)
+        slot.taken();
+        if let Some(b) = &self.busy {
+            b.begin();
+        }
         let mut iq = self.iq.take(s.len() / 2 + 64);
         self.real.get_or_insert_with(trunk_core::dsp::real_iq::RealToIq::new).push(&s, iq.vec());
-        SourceMsg::Samples { source, block: Block::Iq(iq), dropped, at }
+        if let Some(b) = &self.busy {
+            b.end();
+        }
+        SourceMsg::Samples { source, block: Block::Iq(iq), dropped, queue_lost, queued, slot, at }
     }
 }
 
@@ -330,140 +379,7 @@ pub struct Control {
 }
 
 pub use sdr_core::gain::Stage;
-
-/// A gain for a running radio.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Gain {
-    /// Its AGC (an RTL-SDR's tuner AGC; an Airspy's runs its LNA and mixer, see [`Stages::agc`]).
-    Agc,
-    /// One overall gain, dB: the radio spreads it over its stages.
-    Db(f32),
-    /// Stage by stage (an Airspy's, a HackRF's).
-    Stages(Stages),
-    /// A step of one of the radio's own gain tables (libairspy's).
-    Preset(Preset, u8),
-    /// A step of a server's own gain index (a SpyServer's), 0 up.
-    Step(u32),
-    /// A SoapySDR device's gain, whole: its overall gain and every gain element it sets.
-    Soapy(SoapyGain),
-}
-
-/// A SoapySDR device's gain as a source has it: the overall gain, dB (None: left as the device
-/// has it), then each element it sets by the name its driver gave it (MIXER, TIA …), which the
-/// overall gain alone would undo. Whole, so setting it puts the device back exactly as the source
-/// has it: elements a trial set and the source doesn't are filled by the overall gain again.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct SoapyGain {
-    pub overall: Option<f64>,
-    elements: [(ElementName, f64); SOAPY_MAX_ELEMENTS],
-    n: u8,
-}
-
-impl SoapyGain {
-    /// None: more than [`SOAPY_MAX_ELEMENTS`] elements, or a name that doesn't fit ([`ElementName`]).
-    pub fn new(overall: Option<f64>, elements: &BTreeMap<String, f64>) -> Option<SoapyGain> {
-        let mut g = SoapyGain { overall, ..Default::default() };
-        for (k, v) in elements {
-            *g.elements.get_mut(usize::from(g.n))? = (ElementName::new(k)?, *v);
-            g.n += 1;
-        }
-        Some(g)
-    }
-    /// Each element it sets, by name, in name order.
-    pub fn elements(&self) -> impl Iterator<Item = (&str, f64)> {
-        self.elements[..usize::from(self.n)].iter().map(|(k, v)| (k.as_str(), *v))
-    }
-}
-
-impl std::fmt::Display for SoapyGain {
-    /// "31 dB · LNA 9 · MIX 6 · VGA 10".
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let overall = self.overall.map(|db| format!("{} dB", (db * 10.0).round() / 10.0));
-        let parts: Vec<String> = overall.into_iter().chain(self.elements().map(|(k, v)| format!("{k} {v}"))).collect();
-        f.write_str(&parts.join(" · "))
-    }
-}
-
-/// A radio's own table of gains, one step setting every stage.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Preset {
-    Linearity,
-    Sensitivity,
-}
-
-/// Gain stage by stage ([`Stage`]: sdr-core's names), each in the radio's
-/// own count — an Airspy's steps (LNA 0–14, mixer and VGA 0–15), a HackRF's
-/// dB (its amp 0 or 14) — and whether its AGC runs the stages left out.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Stages {
-    levels: [Option<f32>; 5],
-    pub agc: bool,
-}
-
-impl Stages {
-    /// These, with `stage` at `level`.
-    pub fn with(mut self, stage: Stage, level: f32) -> Stages {
-        self.levels[stage.index()] = Some(level);
-        self
-    }
-    /// These, the radio's AGC running the stages left out.
-    pub fn agc(mut self) -> Stages {
-        self.agc = true;
-        self
-    }
-    /// The level set for `stage`, if any.
-    pub fn get(&self, stage: Stage) -> Option<f32> {
-        self.levels[stage.index()]
-    }
-}
-
-impl std::fmt::Display for Stages {
-    /// "AGC · VGA 10", "LNA 16 · VGA 20 · AMP on".
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let mut parts: Vec<String> = self.agc.then(|| "AGC".to_string()).into_iter().collect();
-        for s in Stage::ALL {
-            if let Some(v) = self.get(s) {
-                parts.push(match s {
-                    Stage::Amp => format!("AMP {}", if v > 0.0 { "on" } else { "off" }),
-                    _ => format!("{} {v}", s.label()),
-                });
-            }
-        }
-        write!(f, "{}", parts.join(" · "))
-    }
-}
-
-impl std::fmt::Display for Gain {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            Gain::Agc => write!(f, "AGC"),
-            Gain::Db(db) => write!(f, "{} dB", (db * 10.0).round() / 10.0),
-            Gain::Stages(s) => write!(f, "{s}"),
-            Gain::Preset(Preset::Linearity, step) => write!(f, "linearity {step}"),
-            Gain::Preset(Preset::Sensitivity, step) => write!(f, "sensitivity {step}"),
-            Gain::Step(step) => write!(f, "step {step}"),
-            Gain::Soapy(g) => write!(f, "{g}"),
-        }
-    }
-}
-
-impl Gain {
-    /// The same gain, but for float rounding (an RTL-SDR's step is an f32: 33.799999…).
-    pub fn same(&self, o: &Gain) -> bool {
-        let near = |a: f32, b: f32| (a - b).abs() < 0.05;
-        match (self, o) {
-            (Gain::Db(a), Gain::Db(b)) => near(*a, *b),
-            (Gain::Stages(a), Gain::Stages(b)) => {
-                a.agc == b.agc
-                    && Stage::ALL.iter().all(|&s| match (a.get(s), b.get(s)) {
-                        (Some(x), Some(y)) => near(x, y),
-                        (x, y) => x.is_none() && y.is_none(),
-                    })
-            }
-            _ => self == o,
-        }
-    }
-}
+pub use trunk_app::gain::{Gain, Preset, SoapyGain, Stages};
 
 impl Control {
     /// Let go of the radio (`on`: closed at its next block, then left closed) or take it back
@@ -505,7 +421,8 @@ impl Control {
             let r = radio.set_gain(g)?;
             gap += r.gap;
             *self.current_gain.lock().unwrap() = Some(g);
-            sink.gained(Some(g), r.gain);
+            sink.asked = Some(g);
+            sink.gained(r.gain);
         }
         let hz = self.current_hz.lock().unwrap().unwrap_or(center_hz);
         Ok(if sink.tuned(hz, gap) { Applied::Tuned } else { Applied::Closed })
@@ -564,23 +481,20 @@ pub trait Radio: Send + 'static {
     fn retune_to(&mut self, hz: f64);
     /// It opens with `g` from now on (the gain last set while running).
     fn gain_to(&mut self, g: Gain);
-    /// The gain it opens with (None: none it sets, or none a [`Gain`] says).
-    /// Its driver says what that set it to ([`Sink::gained`]), as [`Tunable::set_gain`] does for a change.
-    fn gain(&self) -> Option<Gain>;
     /// Open it and stream into `sink` until `stop` or an error, retuning on
     /// `ctl`'s requests (each answered with [`SourceMsg::Tuned`]).
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String>;
 }
 
-/// Stream `radio` as source `source` until `stop` is set; blocks go to
-/// `tx`. Reopens it after errors (a USB stall, a sleep/wake, an unplug, a
+/// Stream `radio` as source `source`, which asks `asked` of it ([`Source::gain`]), until `stop` is
+/// set; blocks go to `tx`. Reopens it after errors (a USB stall, a sleep/wake, an unplug, a
 /// stuck stream) after its back-off, at the centre and gain `ctl` last set.
 /// This thread, and the threads the radio's driver starts, run real time
 /// ([`priority`]).
 ///
 /// Released ([`Control::hold`]), it's closed and isn't opened again until taken back: each is said
 /// once ([`SourceMsg::Released`]).
-pub fn run_with<R: Radio>(source: usize, mut radio: R, tx: SyncSender<SourceMsg>, stop: Arc<AtomicBool>, ctl: Option<Arc<Control>>) {
+pub fn run_with<R: Radio>(source: usize, mut radio: R, asked: Option<Gain>, tx: SyncSender<SourceMsg>, stop: Arc<AtomicBool>, ctl: Option<Arc<Control>>) {
     priority::raise_self();
     let held = || ctl.as_ref().is_some_and(|c| c.held());
     let mut released = false;
@@ -600,10 +514,13 @@ pub fn run_with<R: Radio>(source: usize, mut radio: R, tx: SyncSender<SourceMsg>
         if let Some(c) = ctl.as_ref().and_then(|c| *c.current_hz.lock().unwrap()) {
             radio.retune_to(c);
         }
-        if let Some(g) = ctl.as_ref().and_then(|c| *c.current_gain.lock().unwrap()) {
+        // (What it opens with: the gain last set while running, else the source's.)
+        let now = ctl.as_ref().and_then(|c| *c.current_gain.lock().unwrap());
+        if let Some(g) = now {
             radio.gain_to(g);
         }
         let mut sink = Sink::new(source, tx.clone(), radio.rate_hz(), true);
+        sink.asked = now.or(asked);
         sink.raise = Some(priority::before());
         let r = radio.stream_once(&mut sink, &stop, ctl.as_deref());
         drop(sink);
@@ -632,6 +549,14 @@ pub struct Silence {
 }
 
 impl Silence {
+    /// How long a radio may send no samples before it is taken for stuck, by how it hands them over: a USB
+    /// radio's blocks come every few ms (a dongle's, an Airspy's, a HackRF's) ...
+    pub const BLOCKS: Duration = Duration::from_secs(2);
+    /// ... a link may pause (a socket to `rtl_tcp` or a SpyServer, a USRP's second-long reads) ...
+    pub const LINK: Duration = Duration::from_secs(3);
+    /// ... and a read that itself waits seconds (a bladeRF's 3.5 s, SoapySDR's, an internet stream's) allows several.
+    pub const SLOW: Duration = Duration::from_secs(10);
+
     /// For a stream started at `at` that may go `limit` without a sample.
     pub fn since(limit: Duration, at: Instant) -> Silence {
         Silence { limit, last: at }
@@ -658,6 +583,144 @@ impl Silence {
             return Err(format!("{name}: no samples for {} s", self.limit.as_secs()));
         }
         Ok(())
+    }
+}
+
+/// A radio's read loop, the shape its drivers share: until `stop`, each time round the controls are applied
+/// (`apply`: a retune or gain change the survey or Setup asked for, [`Control::apply`] on the radio; a radio
+/// released, [`Applied::Closed`], ends it) and then `read` reads once: it sends what it got on to `sink`, notes
+/// samples heard ([`Silence::heard`]) or, after a read without any, asks [`Silence::check`], and says whether
+/// anyone is still taking them (false ends it, as an error does). `apply`'s answer is `read`'s too (a retune
+/// restarts a timestamp's count). The driver keeps what the radio is open in `radio`, and what a read keeps
+/// from one to the next in `read`; what to do on the way out, with the result, is its own.
+pub fn pump<R>(
+    sink: &mut Sink,
+    stop: &AtomicBool,
+    ctl: Option<&Control>,
+    mut silence: Silence,
+    radio: &mut R,
+    mut apply: impl FnMut(&mut R, &Control, &mut Sink) -> Result<Applied, String>,
+    mut read: impl FnMut(&mut R, &mut Sink, &mut Silence, Applied) -> Result<bool, String>,
+) -> Result<(), String> {
+    while !stop.load(Ordering::Relaxed) {
+        let applied = match ctl {
+            Some(c) => match apply(radio, c, sink)? {
+                Applied::Closed => return Ok(()),
+                a => a,
+            },
+            None => Applied::Nothing,
+        };
+        if !read(radio, sink, &mut silence, applied)? {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// A stream's timestamps, as what they say of samples lost: a buffer that
+/// starts later than the samples before it end lost the difference.
+///
+/// A read without a time continues the one before: SoapyRemote stamps only
+/// the first read of a network buffer split over several (the rest of it
+/// comes back with no time), so those samples count too, or the next
+/// buffer's time looks ahead by them (#209). And timestamps that don't keep
+/// to the sample count are noticed over the first second, said once, and
+/// ignored: samples lost are then counted by overflows, as with none.
+///
+/// That's judged over windows of samples, not step by step: SoapyRTLSDR
+/// before 0.3.4 counts its buffers' times in bytes but the reads within one
+/// in samples, so over SoapyRemote's small reads most steps keep to the
+/// count and each buffer's first jumps by a buffer (#209: ~2.4 M "lost" a
+/// second). Over a window its times run at twice real time. The median
+/// window is taken, so a loss (the stream's first buffer, say) doesn't
+/// decide it.
+pub struct Stamps {
+    rate: f64,
+    /// Where the next sample's time should be, ns.
+    next_ns: Option<f64>,
+    /// Whether any read was stamped.
+    stamped: bool,
+    trust: Trust,
+    /// While learning: the window's first time and its samples since, each
+    /// window's time against its samples', and the samples the times say
+    /// were lost (counted once they're trusted).
+    window: Option<(f64, u64)>,
+    ratios: Vec<f64>,
+    held: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Trust {
+    Learning,
+    Yes,
+    /// They run at this many times real time.
+    No(f64),
+}
+
+impl Stamps {
+    /// A window's samples, s, and the windows looked at before deciding.
+    const WINDOW_S: f64 = 0.1;
+    const WINDOWS: usize = 9;
+
+    pub fn new(rate: f64) -> Stamps {
+        Stamps { rate, next_ns: None, stamped: false, trust: Trust::Learning, window: None, ratios: Vec::new(), held: 0 }
+    }
+
+    /// Whether lost samples are going by the timestamps.
+    pub fn timed(&self) -> bool {
+        self.stamped && !matches!(self.trust, Trust::No(_))
+    }
+
+    /// `n` samples read, stamped `time_ns` (none: continuing the read
+    /// before); the samples lost before them.
+    pub fn read(&mut self, n: usize, time_ns: Option<i64>) -> u64 {
+        let rate = self.rate;
+        let ns = |k: u64| k as f64 * 1e9 / rate;
+        let Some(t) = time_ns.map(|t| t as f64) else {
+            if let Some((_, k)) = self.window.as_mut() {
+                *k += n as u64;
+            }
+            self.next_ns = self.next_ns.map(|x| x + ns(n as u64));
+            return 0;
+        };
+        let gap = self.next_ns.map_or(0, |want| ((t - want) * rate / 1e9).round().max(0.0) as u64);
+        if self.trust == Trust::Learning {
+            match self.window {
+                Some((t0, k)) if k as f64 >= rate * Self::WINDOW_S => {
+                    self.ratios.push((t - t0) / ns(k));
+                    self.window = Some((t, 0));
+                }
+                None => self.window = Some((t, 0)),
+                Some(_) => {}
+            }
+            if let Some((_, k)) = self.window.as_mut() {
+                *k += n as u64;
+            }
+            self.held += gap;
+            if self.ratios.len() >= Self::WINDOWS {
+                self.decide();
+            }
+        }
+        self.stamped = true;
+        self.next_ns = Some(t + ns(n as u64));
+        match self.trust {
+            Trust::Yes => gap + std::mem::take(&mut self.held),
+            Trust::No(_) | Trust::Learning => 0,
+        }
+    }
+
+    /// Times that keep to the samples over the median window, or a rate other than real time.
+    fn decide(&mut self) {
+        let mut r = std::mem::take(&mut self.ratios);
+        self.window = None;
+        r.sort_by(f64::total_cmp);
+        let median = r[r.len() / 2];
+        self.trust = if (median - 1.0).abs() < 0.05 { Trust::Yes } else { Trust::No(median) };
+        if let Trust::No(k) = self.trust {
+            self.held = 0;
+            let hint = if (k - 2.0).abs() < 0.1 { " (SoapyRTLSDR before 0.3.4 does: it counts bytes, not samples; update it)" } else { "" };
+            log::warn!("SoapySDR: this driver's timestamps run at {k:.2}× real time{hint}; going by the sample count instead");
+        }
     }
 }
 
@@ -742,6 +805,123 @@ fn periodic(b: &[u8]) -> bool {
 mod tests {
     use super::*;
 
+    const RATE: f64 = 2_400_000.0;
+
+    /// Reads of `sizes`, as SoapyRemote gives them: a network buffer of `buf`
+    /// samples split over the reads asked for, only each buffer's first read
+    /// stamped; `scale`: the time's rate against real time; `lost`: buffers
+    /// (by number) the network lost. The samples lost, in all.
+    fn remote(stamps: &mut Stamps, reads: usize, ask: usize, buf: usize, scale: f64, lost: &[usize]) -> u64 {
+        let (mut total, mut b, mut left) = (0, 0usize, 0usize);
+        for _ in 0..reads {
+            let mut time = None;
+            if left == 0 {
+                while lost.contains(&b) {
+                    b += 1;
+                }
+                time = Some((b as f64 * buf as f64 * 1e9 / RATE * scale) as i64);
+                left = buf;
+                b += 1;
+            }
+            let n = ask.min(left);
+            left -= n;
+            total += stamps.read(n, time);
+        }
+        total
+    }
+
+    /// #209: SoapyRemote's buffers of 2012 split by reads of a 10 ms block:
+    /// the unstamped rest of each continues it, so nothing is lost.
+    #[test]
+    fn a_split_buffers_unstamped_rest_continues_it() {
+        let mut s = Stamps::new(RATE);
+        assert_eq!(remote(&mut s, 5000, 1500, 2012, 1.0, &[]), 0);
+        assert_eq!(s.trust, Trust::Yes);
+    }
+
+    /// A buffer the network lost: its samples, once.
+    #[test]
+    fn a_buffer_lost_is_counted() {
+        let mut s = Stamps::new(RATE);
+        assert_eq!(remote(&mut s, 5000, 1500, 2012, 1.0, &[500]), 2012);
+        // (While learning too: held until the times are trusted.)
+        let mut s = Stamps::new(RATE);
+        assert_eq!(remote(&mut s, 5000, 1500, 2012, 1.0, &[3]), 2012);
+    }
+
+    /// SoapyRTLSDR before 0.3.4: times at twice real time aren't believed, and nothing's counted lost.
+    #[test]
+    fn timestamps_at_twice_real_time_are_ignored() {
+        let mut s = Stamps::new(RATE);
+        assert_eq!(remote(&mut s, 5000, 16384, 16384, 2.0, &[]), 0);
+        assert!(matches!(s.trust, Trust::No(k) if (k - 2.0).abs() < 0.01), "{:?}", s.trust);
+        assert!(!s.timed(), "overflows count instead");
+    }
+
+    /// #209: SoapyRTLSDR 0.3.3 behind SoapyRemote. Its buffers' times count
+    /// bytes (each starts two buffers' worth of time after the last) while
+    /// the reads within one count samples, and the remote splits them into
+    /// network buffers of 2012, each stamped at its first sample: most steps
+    /// keep to the count, but over time the times run at twice real time.
+    #[test]
+    fn an_old_rtlsdr_behind_soapyremote_is_noticed() {
+        const DRIVER: usize = 16_384;
+        const NET: usize = 2012;
+        let mut s = Stamps::new(RATE);
+        let (mut lost, mut sample) = (0u64, 0usize);
+        // The network buffers, as (time, samples): within a driver buffer, never across one.
+        let net = (0..2_000).flat_map(|b| {
+            let base = b * 2 * DRIVER;
+            (0..DRIVER).step_by(NET).map(move |o| (((base + o) as f64 * 1e9 / RATE) as i64, NET.min(DRIVER - o)))
+        });
+        // Read 10 ms at a time, as the source does: a network buffer's rest comes unstamped.
+        let ask = (RATE / 100.0) as usize;
+        let mut left = 0usize;
+        let mut pending = net.peekable();
+        while sample < 2_000 * DRIVER - ask {
+            let mut got = 0;
+            while got < ask {
+                let time = if left == 0 {
+                    let (t, n) = pending.next().unwrap();
+                    left = n;
+                    Some(t)
+                } else {
+                    None
+                };
+                let n = (ask - got).min(left);
+                left -= n;
+                got += n;
+                lost += s.read(n, time);
+            }
+            sample += got;
+        }
+        assert!(matches!(s.trust, Trust::No(k) if (k - 2.0).abs() < 0.1), "{:?}", s.trust);
+        assert_eq!(lost, 0, "nothing counted lost: the times aren't believed");
+    }
+
+    /// SoapyRemote's first buffer comes late (#209: 54.6 ms): one window off,
+    /// the median keeps to the count, and the times are trusted.
+    #[test]
+    fn a_late_first_buffer_doesnt_decide_it() {
+        let late = (0.0546 * RATE) as usize;
+        let mut s = Stamps::new(RATE);
+        let (mut total, mut t) = (s.read(2012, Some(0)), 2012 + late);
+        for _ in 0..3000 {
+            total += s.read(2012, Some((t as f64 * 1e9 / RATE) as i64));
+            t += 2012;
+        }
+        assert_eq!(s.trust, Trust::Yes);
+        assert_eq!(total, late as u64, "the late start, once");
+    }
+
+    /// No timestamps at all: nothing from them.
+    #[test]
+    fn no_timestamps_counts_nothing() {
+        let mut s = Stamps::new(RATE);
+        assert_eq!((0..100).map(|_| s.read(2012, None)).sum::<u64>(), 0);
+        assert!(!s.timed());
+    }
+
     fn noise(n: usize, mut x: u32) -> Vec<u8> {
         (0..n)
             .map(|_| {
@@ -797,8 +977,8 @@ mod tests {
     }
 
     /// A full queue never holds a live radio up: the block is dropped and its
-    /// samples told with the next one; small transfers are gathered; signed
-    /// bytes arrive offset.
+    /// samples told with the next one, as the queue's (`queue_lost`), apart from the
+    /// driver's own count; small transfers are gathered; signed bytes arrive offset.
     #[test]
     fn a_live_sink_never_waits_and_counts_what_it_drops() {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -810,12 +990,18 @@ mod tests {
         b.vec().resize(10, Complex32::default());
         assert!(s.send(Block::Iq(b), 0, t), "full: dropped, not waited for");
         let take = |rx: &Receiver<SourceMsg>| match rx.try_recv() {
-            Ok(SourceMsg::Samples { block, dropped, .. }) => (block.len(), dropped),
+            Ok(SourceMsg::Samples { block, dropped, queue_lost, .. }) => (block.len(), dropped, queue_lost),
             _ => panic!("samples"),
         };
-        assert_eq!(take(&rx), (0, 3));
+        assert_eq!(take(&rx), (0, 3, 0), "the driver's 3: not the queue's");
         s.iq(&[Complex32::default(); 2], 1, t);
-        assert_eq!(take(&rx), (2, 1 + 10), "the dropped block's 10 told with the next");
+        assert_eq!(take(&rx), (2, 1 + 10, 10), "the dropped block's 10 told with the next, as the queue's");
+        // A block dropped with the driver's count on it: the count is still the driver's, the block the queue's.
+        s.iq(&[Complex32::default(); 3], 0, t);
+        s.iq(&[Complex32::default(); 5], 7, t);
+        assert_eq!(take(&rx), (3, 0, 0));
+        s.iq(&[Complex32::default(); 4], 2, t);
+        assert_eq!(take(&rx), (4, 2 + 7 + 5, 5), "the driver's 7 and 2, the queue's 5");
         // 2.4 MS/s: gathered into ~120 KB messages.
         s.bytes(Wire::Signed, &[0, 1, 0x80, 0xff], 0, t);
         s.bytes(Wire::Signed, &[5; 16384], 0, t);
@@ -827,6 +1013,34 @@ mod tests {
         }
         drop(rx);
         assert!(!s.iq(&[], 0, t), "nobody takes them: stop");
+    }
+
+    /// How full the queue is: each block says how many were in it as it went in, itself
+    /// included; a block taken, or one there was no room for, is counted out.
+    #[test]
+    fn each_block_says_how_full_the_queue_was() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(3);
+        let mut s = Sink::new(0, tx, 10e6, true);
+        let t = Instant::now();
+        for _ in 0..4 {
+            s.iq(&[Complex32::default(); 2], 0, t);
+        }
+        assert_eq!(s.queued.load(Ordering::Relaxed), 3, "the 4th had no room: counted out");
+        let mut inbox = Inbox::new(rx);
+        let queued = |m: SourceMsg| match m {
+            SourceMsg::Samples { queued, .. } => queued,
+            _ => panic!("samples"),
+        };
+        assert_eq!(queued(inbox.try_recv().unwrap()), 1);
+        s.iq(&[Complex32::default(); 2], 0, t);
+        let got: Vec<usize> = (0..3).map(|_| queued(inbox.try_recv().unwrap())).collect();
+        assert_eq!(got, [2, 3, 3], "one taken, one more in");
+        assert_eq!(s.queued.load(Ordering::Relaxed), 0);
+        // An Airspy's block is out of the queue once taken, before it's made I/Q.
+        s.real16(&[1000i16; 4096], 0, t);
+        let m = inbox.try_recv().unwrap();
+        assert_eq!(s.queued.load(Ordering::Relaxed), 0, "taken, though still held");
+        assert_eq!(queued(m), 1);
     }
 
     #[test]
@@ -891,6 +1105,104 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(SourceMsg::Tuned { .. })), "a gain it doesn't take: nothing said of it");
     }
 
+    /// The one read loop: it ends on stop, on the radio being released (the controls applied first, each time round),
+    /// on a read saying nobody is taking samples, and on a quiet spell; a retune is told to the read after it.
+    #[test]
+    fn the_read_loop_applies_the_controls_and_ends_as_a_driver_would() {
+        struct Fake;
+        impl Tunable for Fake {
+            fn tune(&mut self, hz: f64) -> Result<Retuned, String> {
+                Ok(Retuned { hz, gap: 0 })
+            }
+            fn set_gain(&mut self, _: Gain) -> Result<Regained, String> {
+                Ok(Regained::LEFT_ALONE)
+            }
+        }
+        let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+        let mut sink = Sink::new(0, tx, 1e6, true);
+        let (stop, ctl) = (AtomicBool::new(false), Control::default());
+        let apply = |r: &mut Fake, c: &Control, sink: &mut Sink| c.apply(r, 851e6, sink);
+        // Controls first, then a read; what the retune did goes with the read after it.
+        *ctl.freq_hz.lock().unwrap() = Some(852e6);
+        let mut seen = Vec::new();
+        let r = pump(&mut sink, &stop, Some(&ctl), Silence::new(Silence::LINK), &mut Fake, apply, |_, _, _, applied| {
+            seen.push(applied);
+            Ok(seen.len() < 3)
+        });
+        assert_eq!((r, seen), (Ok(()), vec![Applied::Tuned, Applied::Nothing, Applied::Nothing]), "a read saying no one takes samples ends it");
+        // Released: it ends before any read.
+        ctl.hold(true);
+        let r = pump(&mut sink, &stop, Some(&ctl), Silence::new(Silence::LINK), &mut Fake, apply, |_, _, _, _| panic!("read a released radio"));
+        assert_eq!(r, Ok(()));
+        // No controls: reads only; stopped: not even one.
+        let mut reads = 0;
+        let r = pump(&mut sink, &stop, None, Silence::new(Silence::LINK), &mut Fake, apply, |_, _, _, applied| {
+            reads += 1;
+            assert_eq!(applied, Applied::Nothing);
+            Ok(reads < 5)
+        });
+        assert_eq!((r, reads), (Ok(()), 5));
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(pump(&mut sink, &stop, None, Silence::new(Silence::LINK), &mut Fake, apply, |_, _, _, _| panic!("read after stop")), Ok(()));
+        // A quiet spell: reads without samples are errors once there have been none for the limit; samples start it again.
+        stop.store(false, Ordering::Relaxed);
+        let long_ago = Instant::now() - Duration::from_secs(60);
+        let r = pump(&mut sink, &stop, None, Silence::since(Silence::SLOW, long_ago), &mut Fake, apply, |_, _, silence, _| silence.check("X", Instant::now()).map(|()| true));
+        assert_eq!(r, Err("X: no samples for 10 s".into()));
+        let mut n = 0;
+        let r = pump(&mut sink, &stop, None, Silence::since(Silence::SLOW, long_ago), &mut Fake, apply, |_, _, silence, _| {
+            n += 1;
+            silence.heard(Instant::now());
+            silence.check("X", Instant::now()).map(|()| n < 4)
+        });
+        assert_eq!((r, n), (Ok(()), 4));
+    }
+
+    /// A radio is asked the gain its source asks ([`Source::gain`]) when it opens, and, reopened after an error,
+    /// the last it was set to while running: what its driver says it set it to goes with it.
+    #[test]
+    fn a_radio_opens_asked_its_sources_gain_or_the_last_it_was_set_to() {
+        struct Says(Arc<AtomicBool>);
+        impl Radio for Says {
+            const BACKOFF: Duration = Duration::from_millis(1);
+            fn rate_hz(&self) -> f64 {
+                1e6
+            }
+            fn retune_to(&mut self, _: f64) {}
+            fn gain_to(&mut self, _: Gain) {}
+            fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, _: Option<&Control>) -> Result<(), String> {
+                // (It sets what it's asked, to the nearest step.)
+                sink.gained(sink.asked.map(|g| if let Gain::Db(db) = g { Gain::Db((db / 3.0).round() * 3.0) } else { g }));
+                while !stop.load(Ordering::Relaxed) {
+                    if self.0.swap(false, Ordering::Relaxed) {
+                        return Err("failed".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(())
+            }
+        }
+        let (fail, ctl, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(Control::default()), Arc::new(AtomicBool::new(false)));
+        let (tx, rx) = std::sync::mpsc::sync_channel(64);
+        let t = {
+            let (fail, ctl, stop) = (fail.clone(), ctl.clone(), stop.clone());
+            std::thread::spawn(move || run_with(0, Says(fail), Some(Gain::Db(33.8)), tx, stop, Some(ctl)))
+        };
+        let gain = |rx: &Receiver<SourceMsg>| loop {
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(SourceMsg::Gain { asked, set, .. }) => return (asked, set),
+                Ok(_) => {}
+                Err(e) => panic!("nothing said: {e}"),
+            }
+        };
+        assert_eq!(gain(&rx), (Gain::Db(33.8), Gain::Db(33.0)), "the source's, as the radio set it");
+        *ctl.current_gain.lock().unwrap() = Some(Gain::Db(20.0));
+        fail.store(true, Ordering::Relaxed);
+        assert_eq!(gain(&rx), (Gain::Db(20.0), Gain::Db(21.0)), "reopened: the last it was set to");
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap();
+    }
+
     /// Released while recording: the radio closes at its next block and isn't opened again (said
     /// once) until resumed, when it opens as after an error, at the centre last set.
     #[test]
@@ -915,9 +1227,6 @@ mod tests {
                 self.1 = hz;
             }
             fn gain_to(&mut self, _: Gain) {}
-            fn gain(&self) -> Option<Gain> {
-                None
-            }
             fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
                 self.0.lock().unwrap().push(self.1);
                 while !stop.load(Ordering::Relaxed) {
@@ -940,7 +1249,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(64);
         let t = {
             let (opens, ctl, stop) = (opens.clone(), ctl.clone(), stop.clone());
-            std::thread::spawn(move || run_with(2, Counted(opens, 851e6), tx, stop, Some(ctl)))
+            std::thread::spawn(move || run_with(2, Counted(opens, 851e6), None, tx, stop, Some(ctl)))
         };
         let released = |rx: &Receiver<SourceMsg>| loop {
             match rx.recv_timeout(Duration::from_secs(5)) {

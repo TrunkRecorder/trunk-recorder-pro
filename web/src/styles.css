@@ -971,6 +971,7 @@ h2.big { font-size: 26px; text-transform: none; letter-spacing: -0.01em; color: 
 .badge.unknown { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
 .badge.enc { background: color-mix(in srgb, var(--series-6) 25%, transparent); color: var(--text); }
 .badge.ign { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
+.chip.signal { margin-left: 4px; }
 .btn.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 
 /* ── figures ── */
@@ -1100,10 +1101,11 @@ select.clip-options { max-width: 100%; }
 .meters .meter { margin: 0; }
 .line-list, .feed, .air, .barlist, .timeline, .legend-list, .unavailable { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .line-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.feed-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; padding: 6px 4px; border-radius: 6px; }
+.feed-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 10px; width: 100%; padding: 6px 4px; border-radius: 6px; }
 .feed-item:hover { background: var(--panel-2); color: var(--text); }
 .feed-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .events { align-self: stretch; }
+.events-table td.nowrap, .events-table td.mono { white-space: nowrap; }
 .air li { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .air .chip { cursor: pointer; background: transparent; font: inherit; font-size: 12px; }
 .barlist li { display: grid; grid-template-columns: minmax(90px, 160px) minmax(0, 1fr) 40px; gap: 10px; align-items: center; font-size: 13px; }
@@ -1602,4 +1604,16 @@ table.taps tr.auto td { color: var(--muted); }
 /* What plugins made of a call (dash/Products.tsx): a line each under its row. */
 .products { list-style: none; margin: 2px 0 4px; padding: 0 8px; display: flex; flex-direction: column; gap: 2px; grid-column: 1 / -1; }
 .products li { display: flex; align-items: baseline; gap: 8px; font-size: 13px; border: 0; padding: 0; }
+/* A call's reception, folded under its row: how clean, from how many sites; open, each site's copy. */
+.call-quality { grid-column: 1 / -1; margin: 0 0 4px; padding: 0 8px; font-size: 13px; }
+.call-quality summary { display: flex; align-items: baseline; gap: 10px; cursor: pointer; color: var(--muted); }
+.call-quality[open] summary { margin-bottom: 6px; }
+.call-quality .figs { margin-bottom: 6px; }
+.call-copies td { vertical-align: middle; }
+.call-copies .badge-kind { margin-left: 6px; }
+.copy-clean { min-width: 140px; }
+.copy-clean .meter { display: inline-block; width: 90px; vertical-align: middle; margin-right: 8px; }
+.fate-kept { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
+.fate-dup { color: var(--muted); }
+.fate-lost { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
 .products .product-text { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }

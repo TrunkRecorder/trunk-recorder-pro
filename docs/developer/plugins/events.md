@@ -28,7 +28,7 @@ nobody subscribed to, so subscribing to a topic you don't use costs everyone som
 
 ## Systems and sites in events
 
-Events name their system three ways:
+Every event about a system names it by its id, `system_id`; most also by its name and its number:
 
 | Field | What it is |
 |---|---|
@@ -36,12 +36,13 @@ Events name their system three ways:
 | `short_name` | What users know it by. Unique among the recorder's systems, and it changes when the system is renamed |
 | `system` | Its number for this run only (`SystemInfo::index`). From 0: the trunked systems first, then the conventional ones. Adding, removing or turning off a system renumbers the rest |
 
-A system's `kind` in `hello` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional`) says
+A system's `kind` in `hello` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `tetra` or `conventional`) says
 which kind it is; tell a conventional system by it, not by its number.
 
-Calls and unit events also carry **`site`**, the name of the site they were heard on (a system of
-one site: its short name; none for a conventional system's call), and **`site_id`**, the site's
-identity as `system_id` is the system's (`SiteInfo::id`).
+Calls, unit events, tone patterns and log lines also carry **`site`**, the name of the site they were
+heard on (a system of one site: its short name; none for a conventional system's call), and
+**`site_id`**, the site's identity as `system_id` is the system's (`SiteInfo::id`). A `log` line has
+the site's id only.
 
 A call heard on several sites of a system is one call: one `call.start` when its first copy
 begins and one `call.end` when its last copy ends, under the first copy's `id`. Its `site` and
@@ -105,8 +106,9 @@ Fields worth knowing:
   **`transmission_id`**. A system with `conversationMode` off makes each transmission a call of its
   own.
 - **`end_reason`** says why it ended: `terminator` (its voice channel's, with conversations off),
-  `squelch` (analog, with conversations off), `next_transmission`, `timeout`, `too_long`,
-  `reassigned` or `stopped`; empty when not said (a recorder before it). (Since SDK 0.16.1.)
+  `squelch` (analog, with conversations off), `nextTransmission`, `timeout`, `tooLong`,
+  `reassigned`, `released` (the control channel said it's over: TETRA; since SDK 0.21.0) or `stopped`; absent when
+  not said (a recorder before it, or a name newer than the plugin's SDK). (Since SDK 0.16.1.)
 
 Only recorded calls conclude. Calls the recorder didn't record (encrypted, no free recorder, an
 unknown talkgroup when those aren't recorded) have no files.
@@ -152,7 +154,7 @@ ends; its files, if it was recorded, come later in `call.concluded`.
 | `decrypted` | Some of its voice was decrypted with the system's keys |
 | `duplex`, `packet`, `priority` | The grant's service options. Priority 1 is lowest, 4 the default, 7 highest; 0 not given |
 | `recording` | Whether it's recorded |
-| `reason` | Why not: `encrypted`, `unknown_tg` (not in the talkgroup list, and unknown talkgroups aren't recorded), `no_recorder` (all in use), `no_source` (no radio covers its frequency). More may be added |
+| `reason` | Why not: `encrypted`, `unknownTg` (not in the talkgroup list, and unknown talkgroups aren't recorded), `noRecorder` (all in use), `noSource` (no radio covers its frequency). More may be added |
 | `start_time` | Unix s |
 | `units` | Radios heard on the call so far. At `call.end`, all of them |
 | `sources` | The same radios, in order, each with its name (`tag`, as the call JSON's `srcList` will have it), when it was first heard (`time`), and what its own transmission said of itself: `emergency`, `encrypted`, `duplex`, `packet`, `priority` |
@@ -161,20 +163,27 @@ ends; its files, if it was recorded, come later in `call.concluded`.
 
 ## `unit`
 
-A radio did something on the control channel.
+A radio did something: the control channel said it, or a call's voice or data carried it.
 
 ```json
 { "type": "unit", "system": 0, "system_id": 1, "short_name": "county", "site": "county", "site_id": 1, "kind": "affiliation", "unit": 1116707, "tag": "Engine 12", "talkgroup": 101, "alpha_tag": "Fire Dispatch", "emergency": false, "time": 1790771551.4 }
 ```
 
+A position, which no one site tells, and the radio's alias:
+
+```json
+{ "type": "unit", "system": 0, "system_id": 1, "short_name": "county", "kind": "position", "lat": 38.9072, "lon": -77.0369, "unit": 1116707, "talkgroup": 101, "emergency": false, "time": 1790771553.0 }
+{ "type": "unit", "system": 0, "system_id": 1, "short_name": "county", "kind": "alias", "text": "ENGINE 12", "unit": 1116707, "talkgroup": null, "emergency": false, "time": 1790771560.1 }
+```
+
 | Field | |
 |---|---|
-| `system`, `system_id`, `short_name`, `site`, `site_id` | [Its system](#systems-and-sites-in-events), and the site whose control channel told it |
-| `kind` | What it did (below) |
+| `system`, `system_id`, `short_name`, `site`, `site_id` | [Its system](#systems-and-sites-in-events), and the site whose control channel told it (none of a position or an alias) |
+| `kind` | What it did (below), with what it carries beside it |
 | `unit` | The radio's ID |
 | `tag` | Its name, as a call's would be (the units file, its talker alias); left out when there's none |
-| `talkgroup` | The talkgroup involved, for the kinds that have one (below); else `null` |
-| `alpha_tag` | The talkgroup's name, from the system's talkgroups; left out when there's none |
+| `talkgroup` | The talkgroup involved, for the kinds that have one (below), or the radio called; else `null` |
+| `alpha_tag` | The talkgroup's name, from the system's talkgroups; left out when there's none, or the radio is a radio called |
 | `emergency` | The message said it's an emergency (an emergency alarm, a data grant's options) |
 | `time` | Unix s |
 
@@ -186,11 +195,17 @@ A radio did something on the control channel.
 | `acknowledge` | It acknowledged the system | none |
 | `location` | It reported its location | the talkgroup |
 | `data_grant` | It was granted a data channel | none |
-| `answer_request` | Another radio asked to call it | the talkgroup |
+| `answer_request` | Another radio asked to call it | the radio called |
+| `private_call` | It was granted a call to another radio, or a telephone call | the radio called |
 | `call_alert` | It was paged | the talkgroup |
 | `emergency_alarm` | It sent an emergency alarm | the talkgroup |
+| `position` | It sent its position in a call's voice or a data message (`lat`, `lon`, decimal degrees) | the call's talkgroup |
+| `alias` | It was heard to be called this (`text`), as its talker alias is sent | the call's talkgroup |
+| `other` | A kind a newer recorder tells that this version doesn't know | |
 
-P25 systems report all of these. SmartNet systems report fewer.
+P25 systems report all of these. SmartNet systems report fewer. A group call's grant isn't a unit
+event (it's a call's), and a message that names no radio isn't one either. Handle the kinds you
+know and ignore `other`: the SDK's `UnitWhat` does it for you.
 
 ## `audio`
 
@@ -200,6 +215,8 @@ base64-encoded. `chunk.samples()` decodes it.
 ```json
 { "type": "audio", "call_id": 412, "system": 0, "system_id": 1, "short_name": "county", "talkgroup": 101, "sample_rate": 8000, "pcm": "AAABAP7/…" }
 ```
+
+A call decrypted with the system's keys also has `"decrypted": true` (only plugins allowed decrypted calls are sent it).
 
 Chunks of one call come in order. Chunks of different calls are interleaved: tell them apart by
 `call_id`, and subscribe to `call.start` and `call.end` to know when a call's audio begins and
@@ -238,7 +255,7 @@ Each frame:
 
 | Field | |
 |---|---|
-| `codec` | `imbe` (P25 Phase 1, ProVoice: 88 bits) or `ambe` (AMBE+2 half rate: P25 Phase 2, DMR, NXDN: 49 bits) |
+| `codec` | `imbe` (P25 Phase 1, ProVoice: 88 bits), `ambe` (AMBE+2 half rate: P25 Phase 2, DMR, NXDN: 49 bits) or `acelp` (TETRA: 137 bits, 30 ms) |
 | `bits` | The frame's information bits as hex, first bit first, the last byte padded with zeros. `VoiceFrame` has them as a list of 0s and 1s |
 | `errs` | The bit errors FEC corrected in the frame |
 | `e0` | IMBE: those in u0, the word carrying pitch. AMBE: 0 |
@@ -296,7 +313,7 @@ closes; a carrier that never drops is cut every 10 minutes.
 | `freq_hz`, `slot` | The channel, and its TDMA slot (0 where there is one) |
 | `call_id`, `talkgroup` | The call on the channel as the chunk was made. Left out when there was none: a tap doesn't wait for a call |
 | `unit` | Who is talking, as the call's `sources` give it. Left out when it isn't known |
-| `voice_mode` | What the channel's voice is sent as, named as a call's `voice_mode`: `p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `fm`, `am`. Left out until the decoder knows |
+| `voice_mode` | What the channel's voice is sent as, named as a call's `voice_mode`: `p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `tetra`, `fm`, `am`. Left out until the decoder knows |
 | `decrypted` | The chunk holds voice the recorder decrypted with the system's keys (`voice.frames` only). Left out when false. Such chunks go only to a plugin the user allowed decrypted calls (`shareDecrypted`) |
 | `time` | Unix seconds when the recorder handed it out; its data is from just before |
 | `data` | `{"kind": "pcm", "rate": 22050, "pcm": "<base64>"}`: 16-bit mono PCM, little-endian, as `audio`'s. `{"kind": "frames", "codec": "imbe", "frames": ["<hex>", …]}`: vocoder frames, each its bits as `voice`'s. `{"kind": "none"}`: notes only |
@@ -387,6 +404,7 @@ JSON is kept. They go when the call does.
 
 Every site's state, every 5 seconds: an entry for each site, so a system of several sites has
 several, with the same `index`, `system_id` and `short_name` and its own `site_name` and `site_id`.
+And what's wrong now (`problems`), as the recorder judges it.
 
 ```json
 {
@@ -396,6 +414,10 @@ several, with the same `index`, `system_id` and `short_name` and its own `site_n
       "key": "sys/county", "protocol": "p25", "control_channel_hz": 851012500, "source": 0,
       "identity": { "nac": 928, "wacn": 781824, "sysId": 939, "rfss": 1, "site": 5 },
       "decode_rate": 38.5, "active_calls": 3, "recording": 2 }
+  ],
+  "problems": [
+    { "about": { "of": "site", "id": 1 }, "level": "warning", "what": { "kind": "controlPoor", "lostPct": 14.2 }, "since": 1790771431.0 },
+    { "about": { "of": "disk", "id": "recordings" }, "level": "warning", "what": { "kind": "diskFull", "usedPct": 91.0 }, "since": 1790768000.0 }
   ]
 }
 ```
@@ -405,13 +427,25 @@ several, with the same `index`, `system_id` and `short_name` and its own `site_n
 | `index`, `system_id`, `short_name` | [Its system](#systems-and-sites-in-events) |
 | `site_name`, `site_id` | This site's name (a system of one site: its short name) and id |
 | `key` | Where the site's series are in [`totals`](#series) |
-| `protocol` | `p25`, `smartnet`, `edacs`, `dmr` or `nxdn` |
+| `protocol` | Its system's `kind`: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr` or `tetra` |
 | `control_channel_hz` | The control channel being decoded; `null` while it searches |
 | `source` | The radio it's heard on (`SourceScope::index`) |
+| `voice_sources` | The radios its calls' copies have been recorded on since recording started (`SourceScope::index`; each call's `copies[].source`): a site whose voice channels are beyond its control channel's radio is heard on these too. Left out until its first recorded call ends |
 | `symbol_rate` | The control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`) |
 | `identity` | What the site's control channel says it is, each field once it has: P25 `nac`, `wacn`, `sysId`, `rfss`, `site`; SmartNet `sysId` and `site` (when OBT sends it); DMR `colorCode`, Tier III also `network` and `site`; NXDN `ran`, Type-C also `sysId` and `site` |
 | `decode_rate` | Control channel messages decoded per second. A healthy P25 control channel gives about 40 |
 | `active_calls`, `recording` | Calls going on, and those being recorded |
+
+`problems` is the list the dashboard shows and `GET /api/v1/problems` answers
+([Problems](../../api/README.md#problems) has every kind, its figures and when it's raised): the
+recording's sources, sites and systems while it records, then the computer's, its disks', folders'
+and clock's, the call store's and the plugins'. Each is `about` something by its id (a source's,
+site's or system's config `id`, as `hello` and `systems[]` have them), at a `level` (`info`, a
+suggestion; `warning`; `error`), with its `what` (`kind` and figures) and `since` (Unix s). Those of
+a system or a site the plugin is off for are left out; empty or missing, nothing is wrong. A plugin
+that tells of the recorder's health keeps the last list and compares: a problem is the same one
+while its `about` and `kind` are (`Problem::same`). A kind or a thing a newer recorder adds reads as
+`What::Other` or `About::Other`.
 
 ## `totals`
 
@@ -428,7 +462,7 @@ Since SDK 0.12.0.
   },
   "sites": [{ "index": 0, "system_id": 1, "short_name": "county", "site_name": "county", "site_id": 1, "key": "sys/county", "protocol": "p25", "control_channel_hz": 851012500, "identity": {} }],
   "channels": [],
-  "sources": [{ "key": "src/800", "index": 0, "name": "800", "driver": "airspy", "auto_tune": false }]
+  "sources": [{ "key": "src/airspy-26A464DC2B2F1B53", "index": 0, "name": "Airspy SN 26A464DC2B2F1B53", "driver": "airspy", "auto_tune": false }]
 }
 ```
 
@@ -438,8 +472,8 @@ Since SDK 0.12.0.
 | `since` | When recording started: the totals count from here. A later `since` than the last message's means recording restarted, and the totals with it |
 | `series` | Each series by [key](#series), a `Total` |
 | `sites` | Each trunked site, as `status` has it |
-| `channels` | Each conventional frequency: its `key`, `index` and `short_name` (its system's), `freq_hz`, `mode` (`fm`, `am`, `p25`, `dmr`, `nxdn48`, `nxdn96`), its rows' `names`, the code its rows record by when they share one (`access`: `CTCSS 151.4`, `DCS 023N`, `NAC 293`, `CC 1`), and its `source` |
-| `sources` | Each radio: its `key`, `index`, `name` (its label in Setup), `driver` (`airspy`, `hackrf`, `rtlsdr`, …) and whether AutoTune corrects it (`auto_tune`) |
+| `channels` | Each conventional frequency: its `key`, `index`, `system_id` and `short_name` (its system's), `freq_hz`, `mode` (`fm`, `am`, `p25`, `dmr`, `nxdn48`, `nxdn96`), its rows' `names`, the code its rows record by when they share one (`access`: `CTCSS 151.4`, `DCS 023N`, `NAC 293`, `CC 1`), and its `source` |
+| `sources` | Each radio: its `key`, `id`, `index`, `title` ("Source 2 (roof)"), `name` (its label: what it opens, "RTL-SDR SN 200"), `driver` (`airspy`, `hackrf`, `rtlsdr`, …) and whether AutoTune corrects it (`auto_tune`); the same as `hello`'s [sources](protocol.md#hello), with the `key` |
 | `clock` | When it's there: how the recorder's clock is kept (`sync`: `ntp`, `gps`, `ptp`, `none`, `unknown`) and how far it is from a P25 system's broadcast time (`system_offset_ms`) |
 
 A `Total` is a counter's count (`sum`) and the seconds in which it counted any (`s`), or a gauge's
@@ -459,18 +493,21 @@ its sites' and channels'.
 | Key | What |
 |---|---|
 | `<site>/cc/{good,bad,airSym,syncLossSym}` | Control channel blocks decoded and lost; the symbols of air the good ones account for, and of time without frame sync (P25; `SiteScope::symbol_rate`) |
-| `<site>/cc/{locked,snr,phaseErr,signal,noise}` | Gauges: decoding (1/0), its level over the floor beside it, its symbols' phase error |
-| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency` |
-| `<site>/notSaved/why/<why>` | Calls recorded there and not kept: `silent`, `short`, `encrypted` |
-| `<site>/voice/<imbe\|ambe>/{frames,bad,errors}` | The vocoder frames of every copy recorded (saved or not), by codec |
+| `<site>/cc/onAirMs` | Milliseconds the control channel was on the air: all of them for one that always sends; for a Capacity Plus or XPT rest channel or an LTR repeater, those it sent blocks in (and a second after). `good` over it is the rate a second on the air |
+| `<site>/cc/{locked,snr,phaseErr,signal,noise}` | Gauges: decoding (1/0; a Capacity Plus, XPT or LTR site that has decoded is 1 while it's quiet), its level over the floor beside it, its symbols' phase error |
+| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder` |
+| `<site>/notSaved`, `<site>/notSaved/why/<why>` | Calls recorded there and not kept, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`. Counted once, where the call was heard: a system's is their sum |
+| `<site>/voice/<imbe\|ambe\|acelp>/{frames,bad,errors}` | The vocoder frames of every copy recorded (saved or not), by codec |
 | `<channel>/{calls,voice}/…` | As for a site, with `calls/skipped`: transmissions no row took |
 | `<channel>/{open,signal,closed,noise,snr}` | Gauges: open (1/0), its level while open and while closed, the floor beside it, open over the floor |
-| `src/<label>/{samples,dropped,clipPct,ppm,tune}` | Each radio: samples and samples lost (their `s`: seconds running, and seconds losing any), clipping, its frequency error and AutoTune's correction |
+| `<source>/{samples,dropped,clipPct,ppm,tune}` | Each radio: samples and samples lost (their `s`: seconds running, and seconds losing any), clipping, its frequency error and AutoTune's correction |
 | `sys/<short name>/{calls,airMs,audioBytes,notSaved,dup}` | Each system's calls (once each, however many sites heard them) |
-| `sys/<short name>/notSaved/why/<why>` | Its calls not saved, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData` (adding up to `notSaved`) |
+| `sys/<short name>/notSaved/why/<why>` | Its calls not saved, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise` (adding up to `notSaved`, and to its sites' and channels') |
 
 `<site>` is the site's `key` (`sys/<short name>`, or `sys/<short name>/site/<site>` for a system
-of several), `<channel>` a channel's (`sys/<short name>/ch/<Hz>`), and `src/<label>` a radio's. A
+of several), `<channel>` a channel's (`sys/<short name>/ch/<Hz>`), and `<source>` a radio's (its `key` in `sources`): `src/<kind>-<serial>` by the radio it opened, `src/<kind>-<address>`
+for one on the network, or `src/<id>` (the number its config gives it) for a capture file, a radio with no serial and
+radios that say the same serial. A radio on USB is in `sources` once it has opened. A
 series appears once it has counted something.
 
 ## `tone_pattern`
@@ -482,7 +519,7 @@ beside the call's.
 
 ```json
 {
-  "type": "tone_pattern", "short_name": "county", "system_id": 1, "site": "county", "call_num": 412,
+  "type": "tone_pattern", "short_name": "county", "system_id": 1, "site": "county", "site_id": 1, "call_num": 412,
   "talkgroup": 101, "alpha_tag": "Fire Dispatch", "src_tag": "Station 1", "time": 1790771552.0,
   "pattern": "two_tone", "tones": [849.63, 1292.85], "lengths": [1.0, 3.04],
   "format": "Quick Call II", "pos": 0.4, "len": 4.04, "src": 1116707, "origin": "frame",
@@ -492,7 +529,7 @@ beside the call's.
 
 | Field | |
 |---|---|
-| `short_name`, `system_id`, `site` | [Its system and site](#systems-and-sites-in-events) |
+| `short_name`, `system_id`, `site`, `site_id` | [Its system and site](#systems-and-sites-in-events) |
 | `call_num`, `talkgroup`, `alpha_tag` | The call it's on |
 | `src`, `src_tag` | The radio talking when it began (0: not known), and its name |
 | `decrypted` | Heard in voice decrypted with the system's keys: only plugins allowed decrypted calls (`shareDecrypted`) get those |
@@ -514,14 +551,16 @@ The SDK has the pattern's fields in `TonePatternEvent::pattern`.
 Each line the recorder logs, at the level its log is set to. Since SDK 0.10.0.
 
 ```json
-{ "type": "log", "time": 1790771552.1, "level": "info", "system": "county", "text": "[county]\t412C\tTG: 101 …", "line": "[2026-09-30 14:02:11.123456] (info)   [county]\t412C\tTG: 101 …" }
+{ "type": "log", "time": 1790771552.1, "level": "info", "system": "county", "system_id": 1, "site_id": 1, "talkgroup": 101, "text": "[county]\t412C\tTG: 101 …", "line": "[2026-09-30 14:02:11.123456] (info)   [county]\t412C\tTG: 101 …" }
 ```
 
 | Field | |
 |---|---|
 | `time` | Unix s |
 | `level` | `trace`, `debug`, `info`, `warning`, `error` or `fatal` |
-| `system` | The system's short name, when the line is about one |
+| `system` | What the line calls the system it's about, to show: its short name, or `short_name/site` for a site with a name of its own. Absent when the line is about no system |
+| `system_id`, `site_id` | The system's and the site's ids (absent: none). Know them by these, not by `system` |
+| `talkgroup` | The talkgroup of the call it's about, when it's of one |
 | `text` | The line after its time and level |
 | `line` | The whole line as the console prints it, without colour |
 
@@ -537,9 +576,9 @@ their series (the radios', shared by systems, stay), `log` lines about it aren't
 no one system still are), and `calls.query` doesn't find its calls.
 
 A site it's off for isn't among its system's `sites` in `hello`, and its unit events, `status`
-entry and `totals` site and series aren't sent (the system's own series, of all its sites, still
-are), nor a recorded call only it heard (a call another site heard as well still comes). Calls as
-they go (`call.start`, `call.update`, `call.end`, live audio) are the system's, and still come.
+entry, `log` lines and `totals` site and series aren't sent (the system's own series, of all its
+sites, still are). Calls are the system's whichever site heard them: `call.start`, `call.update`,
+`call.end`, `call.concluded`, live audio and voice, taps and tone patterns still come.
 
 There's nothing to do in the plugin. Just don't count on hearing of every system or site.
 
@@ -562,5 +601,8 @@ without its `call.start`.
 
 ## Topics may grow
 
-New fields and new topics may appear in later versions of the recorder. Ignore what you don't
-know; the SDK does this for you.
+New fields, new topics and new names (a system kind, a reason, a voice mode) may appear in later
+versions of the recorder. Ignore what you don't know; the SDK does this for you, reading a name
+it doesn't have as its type's `Other`, or as none where the field is optional. In Rust, that
+means a `match` on one of these types has an `Other` arm to fill in: say what your plugin does
+with a kind it wasn't built for (usually nothing).

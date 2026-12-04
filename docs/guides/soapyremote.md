@@ -28,7 +28,17 @@ It listens on port 55132. Run it as a service that is started again whenever it 
 on Debian and Ubuntu ([installing the drivers](../install/other-radios.md#installing-the-drivers)).
 Restart Trunk Recorder Pro, and `trunk-pro devices` lists the `remote` module.
 
-**The source**: in **Setup → Radios**, add a **SoapySDR** source with device arguments such as
+**The source**: in **Setup → Radios**, add a **SoapySDR** source. The server announces itself on the
+local network (mDNS / Bonjour, `_soapy._tcp`, through Avahi on Linux), and the recorder finds it
+within seconds, without a search:
+
+| | |
+|---|---|
+| **SoapyRemote** row | Each server found: its host name and how many radios it offers. *Not listed*, with why, when they can't be (the client module missing here); *in use* when a source already uses it (it isn't asked again while it streams) |
+| **Device** list | Its radios, as *AirSpy One [serial] on 192.168.1.20:55132*: pick one for its arguments, the server, its driver, serial and `remote:prot=tcp` |
+| **Find** | Asks every server again, through SoapyRemote's own search (and finds ones on networks that don't carry mDNS, by SSDP) |
+
+A server on another network (a VPN, a tailnet) isn't announced here: type its arguments, such as
 
 ```text
 driver=remote,remote=tcp://<server>:55132,remote:driver=airspy,remote:prot=tcp
@@ -100,10 +110,11 @@ That's one machine, not a rule. SoapyAirspy holds eight of the Airspy's transfer
 **The count is an estimate.** An Airspy's samples carry no timestamps, so the recorder counts each
 overflow as one network buffer, about 1,000 samples over TCP, while the server may have lost one or
 more of the Airspy's 65,536-sample transfers (6.5 ms each at 10 MSPS). A bigger shortfall is also caught
-against the wall clock and logged as `… samples (… ms) lost without its driver saying so`. Judge
+against the wall clock, counted as **Unreported** and told in the log's summary of the minute
+(`<source>/dropped/unreported` in the stats). Judge
 drops by **how often** rather than how many samples: count the minutes with any, in windows of the
 same length (an hour, say), before and after a change. The RF page's **Over time** chart shows them,
-and `statsQuery` gives the per-minute `src/<label>/dropped` series
+and `statsQuery` gives the per-minute `<source>/dropped` series (`src/soapy-<host>:<port>`, by the server's address)
 ([Statistics and history](../api/README.md#statistics-and-history)). Leave out the minutes around a
 deliberate restart, and press [Reset counts](dashboard.md#reset-counts) after a fix so a new drop
 stands out.
@@ -132,5 +143,5 @@ stands out.
   started again.
 
 To notice a remote radio that has stopped, watch its light on the RF page, or its
-`src/<label>/samples` series ([Statistics and history](../api/README.md#statistics-and-history))
+`<source>/samples` series ([Statistics and history](../api/README.md#statistics-and-history))
 falling to zero.

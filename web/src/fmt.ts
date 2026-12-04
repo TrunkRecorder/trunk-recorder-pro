@@ -74,9 +74,9 @@ export function ago(t: number | null | undefined, now = Date.now() / 1000): stri
   return `${dur(d)} ago`;
 }
 
-/** 851.0125 (MHz). */
-export function mhz(hz: number | null | undefined, d = 4): string {
-  return hz ? (hz / 1e6).toFixed(d) : "—";
+/** A frequency in MHz, as the log writes it: 851.01250 (`digits` decimals). */
+export function formatMhz(hz: number, digits = 5): string {
+  return (hz / 1e6).toFixed(digits);
 }
 
 /** +1.25 (a signed number). */
@@ -116,4 +116,9 @@ export function ticks(lo: number, hi: number, n = 4): number[] {
 /** A series key part: as the recorder makes it (crates/trunk-core/src/metrics.rs key_part). */
 export function keyPart(s: string): string {
   return s.trim().replaceAll("/", "_");
+}
+
+/** One CSV line: each cell quoted when it holds a comma, a quote or a line break (RFC 4180). */
+export function csvLine(cells: (string | number)[]): string {
+  return cells.map((c) => (/[",\r\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : String(c))).join(",");
 }

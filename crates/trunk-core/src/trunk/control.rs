@@ -14,6 +14,7 @@
 //! NXDN:     every carrier of the site: 4FSK → frames → CAC / VCALL / SCCH → Message
 //! EDACS:    9600 baud 2FSK → framer (3× vote, BCH) → Parser → Message
 //! LTR:      every repeater of the site: FM → 300 baud status words → Message
+//! TETRA:    π/4-DQPSK → bursts → MAC, call control → Site → Message
 //! ```
 
 use std::collections::BTreeMap;
@@ -21,18 +22,20 @@ use std::collections::BTreeMap;
 use num_complex::Complex32;
 
 use super::engine::{NoteLevel, SmartnetConfig, SiteConfig};
-use super::identity::{IdField, Identity};
+use super::identity::{site_fields, IdField, Identity};
 use super::message::{Message, MessageType, P25Parser};
 use super::patches;
 use super::voice::VoiceParams;
 use crate::dmr;
-use crate::dsp::AnalogTuning;
+use crate::dsp::{AnalogTuning, ChannelWidth};
 use crate::edacs;
+use trunk_recorder_plugin::SystemKind;
 use crate::ltr;
 use crate::metrics::{Instrumented, Sink};
 use crate::nxdn;
-use crate::p25::diversity::{best_frame, control_frame, Bank, BankConfig, Group};
+use crate::p25::diversity::{best_frame, control_frame, Bank, BankConfig, Group, Kind};
 use crate::smartnet;
+use crate::tetra;
 
 /// One-sided channel filter cutoff of a P25 control channel, Hz.
 pub const P25_CUTOFF_HZ: f64 = 7000.0;
@@ -52,19 +55,22 @@ pub enum Protocol {
     Edacs(edacs::EdacsConfig),
     /// LTR Standard, LTR-Net or Passport: every repeater (and [`ltr::LtrConfig::lcn_table`]'s) is watched.
     Ltr(ltr::LtrConfig),
+    /// TETRA trunked mode.
+    Tetra,
 }
 
 impl Protocol {
-    /// Its name as the config's `type` gives it, and as plugins and the call
-    /// JSON's `system_type` have it (a conventional system's is "conventional").
-    pub fn kind(&self) -> &'static str {
+    /// Its kind, as plugins and the call JSON's `system_type` (its name) have it (a conventional
+    /// system's is [`SystemKind::Conventional`]).
+    pub fn kind(&self) -> SystemKind {
         match self {
-            Protocol::P25 => "p25",
-            Protocol::SmartNet(_) => "smartnet",
-            Protocol::Dmr(_) => "dmr",
-            Protocol::Nxdn(_) => "nxdn",
-            Protocol::Edacs(_) => "edacs",
-            Protocol::Ltr(_) => "ltr",
+            Protocol::P25 => SystemKind::P25,
+            Protocol::SmartNet(_) => SystemKind::Smartnet,
+            Protocol::Dmr(_) => SystemKind::Dmr,
+            Protocol::Nxdn(_) => SystemKind::Nxdn,
+            Protocol::Edacs(_) => SystemKind::Edacs,
+            Protocol::Ltr(_) => SystemKind::Ltr,
+            Protocol::Tetra => SystemKind::Tetra,
         }
     }
 
@@ -90,6 +96,7 @@ pub enum ProtocolStatus {
     Edacs,
     /// Which LTR it is, its site, LCN table and repeaters.
     Ltr(ltr::SiteStatus),
+    Tetra,
 }
 
 /// Which carriers a system listens to.
@@ -97,10 +104,10 @@ pub enum ProtocolStatus {
 pub enum CarrierPlan {
     /// One control channel at a time, hunted through the system's list
     /// when it stops decoding (P25, SmartNet).
-    Hunt { cutoff_hz: f64 },
+    Hunt { width: ChannelWidth },
     /// Every one of these carriers at once (a DMR site: Capacity Plus's rest
     /// channel moves), and what to say when it starts.
-    Watch { carriers: Vec<f64>, cutoff_hz: f64, note: String },
+    Watch { carriers: Vec<f64>, width: ChannelWidth, note: String },
 }
 
 /// What a control channel decoded, in the order it decoded it: a step the
@@ -124,6 +131,9 @@ impl Step {
         Step { good: decoded || !msgs.is_empty(), msgs, identity }
     }
 }
+
+/// A control channel is locked with something good from it this recently, s ([`ControlChannel::locked_s`]).
+pub const LOCKED_S: f64 = 2.0;
 
 /// One trunking protocol's control channel(s): IQ in, [`Step`]s out.
 pub trait ControlChannel: Send {
@@ -166,7 +176,8 @@ pub trait ControlChannel: Send {
     }
     /// How it is modulated, for the dashboard ("" while unknown).
     fn modulation(&self) -> &'static str;
-    /// Watching several carriers: the one carrying the control channel now.
+    /// Watching several carriers: the one carrying the control channel now. Hunting: the one the
+    /// site says its control channel is on, when it says, whichever is received.
     fn control_hz(&self) -> Option<u64> {
         None
     }
@@ -177,6 +188,20 @@ pub trait ControlChannel: Send {
     /// How long a patch stands without being heard again, s.
     fn patch_hold_s(&self) -> f64 {
         patches::P25_HOLD_S
+    }
+    /// It is locked (the dashboard's light, the lost and regained alerts, the gain tuner)
+    /// with something good from it this recently, s: a control channel that never stops
+    /// sending, 2 s; a site that sends only now and then, as long as it may go quiet.
+    fn locked_s(&self) -> f64 {
+        LOCKED_S
+    }
+    /// How long it may be off the air and still be locked, s. 0: it sends all the time, so
+    /// its every second is air its blocks should fill. One that falls silent between calls
+    /// (Capacity Plus, XPT: for ever; LTR: [`ltr::QUIET_S`]) is on the air only while its
+    /// blocks come: its decode rate is judged over that ([`super::engine::SiteStatus::air_s`]),
+    /// and once it has decoded, quiet isn't lost.
+    fn quiet_s(&self) -> f64 {
+        0.0
     }
     /// It sends a call's grant again every few seconds while the call goes on, its hang time
     /// too, maybe less often than the call timeout (DMR's Late Entry): calls are held as long as
@@ -239,6 +264,7 @@ pub fn build(cfg: &SiteConfig, rate: f64) -> Box<dyn ControlChannel> {
             let note = format!("Watching {} EDACS frequencies (the control channel, and each channel to check the list)", site.carriers().len());
             Box::new(Watched { site, note })
         }
+        Protocol::Tetra => Box::new(Tetra::default()),
         Protocol::Dmr(dc) => {
             let site = dmr::Site::new(&cfg.control_channels, rate, dc.clone());
             let note = format!("Watching {} DMR frequencies", site.carriers.len());
@@ -351,7 +377,7 @@ impl ControlChannel for P25 {
         sink.counter("syncLossSym", self.sync_loss_sym);
     }
     fn plan(&self) -> CarrierPlan {
-        CarrierPlan::Hunt { cutoff_hz: P25_CUTOFF_HZ }
+        CarrierPlan::Hunt { width: ChannelWidth::narrow(P25_CUTOFF_HZ) }
     }
     fn restart(&mut self, rate: f64) {
         self.bank = Bank::new(rate, self.bank_cfg);
@@ -374,7 +400,7 @@ impl ControlChannel for P25 {
         let was = self.bank.detected();
         self.bank.push(iq, &mut groups);
         if let Some(m) = self.bank.detected().filter(|_| was.is_none()) {
-            let (what, setting) = if m == "CQPSK" { ("CQPSK (simulcast)", "qpsk") } else { ("C4FM", "fsk4") };
+            let (what, setting) = if m == Kind::Cqpsk { ("CQPSK (simulcast)", "qpsk") } else { ("C4FM", "fsk4") };
             self.notes.push((NoteLevel::Info, format!("Modulation detected: {what}; only its receivers run now (set modulation \"{setting}\" to skip detecting it)")));
         }
         self.groups(&groups, out);
@@ -404,14 +430,14 @@ impl ControlChannel for P25 {
         true
     }
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::Nac, IdField::Wacn, IdField::SysId, IdField::Rfss, IdField::Site]
+        site_fields(SystemKind::P25)
     }
     fn voice_params(&self, id: &Identity) -> VoiceParams {
         let tdma_key = match (id.nac(), id.sys_id(), id.wacn()) {
             (Some(nac), Some(sys), Some(wacn)) => Some((nac as u32, sys, wacn)),
             _ => None,
         };
-        VoiceParams { tdma_key, nac: id.nac().map(|n| n as u16), ..Default::default() }
+        VoiceParams { tdma_key, nac: id.nac().map(|n| n as u16), p25_kind: self.bank.detected(), ..Default::default() }
     }
     fn modulation(&self) -> &'static str {
         self.bank.modulation()
@@ -448,7 +474,7 @@ impl ControlChannel for Smartnet {
         }
     }
     fn plan(&self) -> CarrierPlan {
-        CarrierPlan::Hunt { cutoff_hz: smartnet::CHANNEL_CUTOFF_HZ }
+        CarrierPlan::Hunt { width: ChannelWidth::narrow(smartnet::CHANNEL_CUTOFF_HZ) }
     }
     fn restart(&mut self, rate: f64) {
         let mut p = smartnet::Parser::new(self.cfg.bandplan.clone());
@@ -484,7 +510,7 @@ impl ControlChannel for Smartnet {
         Default::default()
     }
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::SysId, IdField::Site]
+        site_fields(SystemKind::Smartnet)
     }
     fn modulation(&self) -> &'static str {
         "2FSK"
@@ -494,6 +520,77 @@ impl ControlChannel for Smartnet {
     }
     fn status(&self) -> ProtocolStatus {
         ProtocolStatus::SmartNet
+    }
+}
+
+/// TETRA: the main carrier's control channel. The identity is the cell's
+/// network (its MNC), colour code, and its location area as its site.
+#[derive(Default)]
+struct Tetra {
+    site: tetra::site::Site,
+}
+
+impl ControlChannel for Tetra {
+    fn name(&self) -> &'static str {
+        "TETRA"
+    }
+    fn plan(&self) -> CarrierPlan {
+        CarrierPlan::Hunt { width: tetra::WIDTH }
+    }
+    fn restart(&mut self, rate: f64) {
+        self.site.restart(rate);
+    }
+    fn push(&mut self, _carrier: usize, iq: &[Complex32], t0: f64, _rate: f64, out: &mut Vec<Step>) {
+        let good0 = self.counts().0;
+        let mut msgs = Vec::new();
+        self.site.push(iq, t0, &mut msgs);
+        let id = self.site.carrier().map(|c| c.cell.site_identity()).unwrap_or_default();
+        out.push(Step::new(msgs, id, self.counts().0 > good0));
+    }
+    fn counts(&self) -> (u64, u64) {
+        self.site.counts()
+    }
+    fn blocks(&self) -> &'static str {
+        "blocks"
+    }
+    fn offset_hz(&self) -> Option<f32> {
+        self.site.carrier()?.offset_hz()
+    }
+    fn quality(&self) -> super::voice::ChannelQuality {
+        super::voice::ChannelQuality { sep: None, phase_err_deg: self.site.carrier().and_then(|c| c.phase_error_deg()) }
+    }
+    fn report(&self, sink: &mut dyn Sink) {
+        if let Some(off) = self.offset_hz() {
+            sink.gauge("offset", off as f64);
+        }
+        if let Some(e) = self.quality().phase_err_deg {
+            sink.gauge("phaseErr", e as f64);
+        }
+        // Rates: over the symbol rate, the share of the main carrier's air decoded, and of the
+        // time running without frame sync.
+        sink.counter("airSym", self.site.air_symbols());
+        sink.counter("syncLossSym", self.site.sync_loss_symbols());
+    }
+    fn symbol_rate(&self) -> Option<u32> {
+        Some(tetra::BAUD as u32)
+    }
+    fn identity_fields(&self) -> &'static [IdField] {
+        &[IdField::Network, IdField::ColorCode, IdField::Site]
+    }
+    fn voice_params(&self, _identity: &Identity) -> VoiceParams {
+        VoiceParams { tetra: self.site.cell_time(), ..Default::default() }
+    }
+    fn modulation(&self) -> &'static str {
+        "π/4-DQPSK"
+    }
+    fn control_hz(&self) -> Option<u64> {
+        Some(self.site.carrier()?.cell.sysinfo()?.main_hz()?.round() as u64)
+    }
+    fn take_notes(&mut self) -> Vec<(NoteLevel, String)> {
+        self.site.take_notes().into_iter().map(|t| (NoteLevel::Info, t)).collect()
+    }
+    fn status(&self) -> ProtocolStatus {
+        ProtocolStatus::Tetra
     }
 }
 
@@ -533,6 +630,12 @@ trait WatchedSite: Send {
     fn patch_hold_s(&self) -> f64 {
         patches::P25_HOLD_S
     }
+    fn locked_s(&self) -> f64 {
+        LOCKED_S
+    }
+    fn quiet_s(&self) -> f64 {
+        0.0
+    }
     fn repeats_grants(&self) -> bool {
         false
     }
@@ -553,7 +656,7 @@ impl<S: WatchedSite> ControlChannel for Watched<S> {
         self.site.name()
     }
     fn plan(&self) -> CarrierPlan {
-        CarrierPlan::Watch { carriers: self.site.carriers_hz(), cutoff_hz: self.site.cutoff_hz(), note: self.note.clone() }
+        CarrierPlan::Watch { carriers: self.site.carriers_hz(), width: ChannelWidth::narrow(self.site.cutoff_hz()), note: self.note.clone() }
     }
     fn push(&mut self, carrier: usize, iq: &[Complex32], t0: f64, rate: f64, out: &mut Vec<Step>) {
         let good0 = self.site.counts().0;
@@ -591,6 +694,12 @@ impl<S: WatchedSite> ControlChannel for Watched<S> {
     }
     fn patch_hold_s(&self) -> f64 {
         self.site.patch_hold_s()
+    }
+    fn locked_s(&self) -> f64 {
+        self.site.locked_s()
+    }
+    fn quiet_s(&self) -> f64 {
+        self.site.quiet_s()
     }
     fn repeats_grants(&self) -> bool {
         self.site.repeats_grants()
@@ -663,7 +772,7 @@ impl WatchedSite for edacs::site::Site {
         "messages"
     }
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::Site]
+        site_fields(SystemKind::Edacs)
     }
     fn modulation(&self) -> &'static str {
         "2FSK 9600"
@@ -734,7 +843,7 @@ impl WatchedSite for dmr::Site {
     fn identity_fields(&self) -> &'static [IdField] {
         match self.variant {
             Some(dmr::Variant::CapacityPlus | dmr::Variant::ConnectPlus | dmr::Variant::Xpt) => &[IdField::ColorCode],
-            _ => &[IdField::ColorCode, IdField::Network, IdField::Site],
+            _ => site_fields(SystemKind::Dmr),
         }
     }
     fn modulation(&self) -> &'static str {
@@ -745,6 +854,12 @@ impl WatchedSite for dmr::Site {
     }
     fn voice_params(&self) -> VoiceParams {
         VoiceParams { dmr: self.variant, ..Default::default() }
+    }
+    /// A Tier III, Capacity Max or Connect Plus control channel sends all the time; a Capacity
+    /// Plus or XPT rest channel (and a site not known yet) keys only for its calls, and may be
+    /// quiet for hours.
+    fn quiet_s(&self) -> f64 {
+        if self.variant.is_some_and(dmr::Variant::grants) { 0.0 } else { f64::INFINITY }
     }
     /// A Tier III site repeats a kept channel's grant, Late Entry set, at intervals the network
     /// chooses (5.3 s measured on one, against the 3 s call timeout).
@@ -799,7 +914,7 @@ impl WatchedSite for nxdn::trunking::Site {
     }
     fn identity_fields(&self) -> &'static [IdField] {
         match self.kind() {
-            nxdn::trunking::Kind::TypeC => &[IdField::SysId, IdField::Site, IdField::Ran],
+            nxdn::trunking::Kind::TypeC => site_fields(SystemKind::Nxdn),
             nxdn::trunking::Kind::TypeD => &[IdField::Ran],
         }
     }
@@ -857,14 +972,27 @@ impl WatchedSite for ltr::Site {
     fn blocks(&self) -> &'static str {
         "words"
     }
+    /// LTR-Net's and Passport's site (and a site's not known yet); LTR Standard names none, so a site lock
+    /// can't hold one off for ever.
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::Site]
+        match self.flavor() {
+            Some(ltr::Flavor::Standard) => &[],
+            _ => site_fields(SystemKind::Ltr),
+        }
     }
     fn modulation(&self) -> &'static str {
         self.flavor().map_or("LTR", ltr::Flavor::name)
     }
     fn status(&self) -> ProtocolStatus {
         ProtocolStatus::Ltr(ltr::Site::status(self))
+    }
+    /// Between calls a site is heard only in its idle bursts.
+    fn locked_s(&self) -> f64 {
+        ltr::QUIET_S
+    }
+    /// Its idle bursts come at least this often.
+    fn quiet_s(&self) -> f64 {
+        ltr::QUIET_S
     }
     /// A repeater sends its call's word all through the call, hang time too.
     fn repeats_grants(&self) -> bool {

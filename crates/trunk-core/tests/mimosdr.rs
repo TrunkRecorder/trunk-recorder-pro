@@ -28,6 +28,7 @@ fn ours(bytes: &[u8]) -> Vec<f32> {
         match f.codec {
             Codec::Imbe => dec.imbe(&f.bits[..].try_into().unwrap(), f.e0, if f.erased { 0 } else { f.errs }, f.erased, &mut buf),
             Codec::Ambe => dec.ambe(&f.bits[..].try_into().unwrap(), f.errs, &mut buf),
+            Codec::Acelp => unreachable!("an .sdr has no TETRA"),
         };
         out.extend_from_slice(&buf);
     }

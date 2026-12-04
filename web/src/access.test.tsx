@@ -55,9 +55,9 @@ function hello(c: Config, access: ApiAccess, user?: string, phase: Phase = "idle
   transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [], load: 0, calls: [] });
 }
 
-const ROUTES: [View, ...string[]][] = [["overview"], ["listen"], ["rf"], ["decode"], ["decode", "dcfd"], ["radio"], ["radio", "dcfd"], ["radio", "dcfd", "tg", "101"], ["radio", "dcfd", "unit", "5"], ["plugin", "openmhz"], ["plugins"], ["interfaces"], ["platform"], ["platform", "storage"], ["setup"]];
+const ROUTES: [View, ...string[]][] = [["overview"], ["listen"], ["rf"], ["decode"], ["decode", "dcfd"], ["radio"], ["radio", "dcfd"], ["radio", "dcfd", "tg", "101"], ["radio", "dcfd", "unit", "5"], ["events"], ["events", "dcfd"], ["plugin", "openmhz"], ["plugins"], ["interfaces"], ["platform"], ["platform", "storage"], ["setup"]];
 const row = { tg: 101, alphaTag: "Fire Dispatch", ignore: false } as TgRow;
-const sys = { name: "dcfd", kind: "p25" as const, status: null, sites: [], scopes: [] };
+const sys = { name: "dcfd", kind: "p25" as const, status: null, sites: [], scopes: [], enabled: true };
 
 test("View: every page renders on the config it's given, without setup, plugins, interfaces, Start or editors", () => {
   hello(redacted(), "listen", "kiosk");
@@ -417,9 +417,10 @@ test("Interfaces: HTTPS's certificate and key, and the host name, beside the por
   assert.match(renderToString(<InterfacesPage />), /aria-label="Host name" [^>]*value="radiobox.tail1234.ts.net"/);
 });
 
-/** The recorder's `host` message, with where it can be reached (and, `container`, inside one). */
+/** The recorder's `host` message (`container`: inside one), and its `reach` message, where it can be reached (to control access alone). */
 function hosted(reach: Reach, container: string | null = null): void {
-  transport.onMessage({ type: "host", t: 1, values: {}, platform: { container, reach } as unknown as PlatformInfo });
+  transport.onMessage({ type: "host", t: 1, values: {}, platform: { container } as unknown as PlatformInfo, problems: [] });
+  transport.onMessage({ type: "reach", ...reach });
 }
 
 test("Access: Direct connections, this computer only or other devices too (server.bind), and every way it can be reached (forum: can you access from other devices?)", () => {
@@ -454,6 +455,15 @@ test("Access: Direct connections, this computer only or other devices too (serve
   assert.match(open, /Network en0 .*http:\/\/192\.168\.1\.100:8080 .*Tailnet utun4 .*http:\/\/radio\.tail1234\.ts\.net:8080/);
   assert.match(open, /Sign-in is off: anyone who can open these can change settings/);
   assert.doesNotMatch(open, /Restart to apply/);
+  assert.doesNotMatch(text(html), /Announce on this network/, "this computer alone: nothing to announce");
+  assert.match(open, /Announce on this network .*Once it listens on other devices' network/);
+  hosted({ ...every, advertised: "Luke's Mac mini (2)" });
+  const announced = renderToString(<AccessSection c={{ ...lan, server: { ...lan.server, name: "Shack" } }} />);
+  assert.match(text(announced), /Apps list it as “Luke's Mac mini \(2\)”/, "the name in use, renamed when another recorder has it");
+  assert.match(announced, /aria-label="Network name" [^>]*value="Shack"/);
+  const quiet = text(renderToString(<AccessSection c={{ ...lan, server: { ...lan.server, advertise: false } }} />));
+  assert.match(quiet, /Off: apps list it only by an address typed in/);
+  assert.doesNotMatch(quiet, /Empty: this computer's name/);
   const on = { ...lan, server: { ...lan.server, auth: full().server.auth } };
   assert.doesNotMatch(text(renderToString(<AccessSection c={on} />)), /Sign-in is off/, "not with sign-in on");
 

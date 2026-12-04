@@ -120,7 +120,7 @@ trunk-pro --log-level debug
 trunk-pro devices [--usrp [args]]
 ```
 
-Lists the RTL-SDRs it can see (model and serial number; one the app is recording from is shown as `recording`, not opened), the HackRFs, the Airspys and the HydraSDRs (the Airspy and HydraSDR drivers are built in: `Airspy: built in`, `HydraSDR: built in`), then whether the optional bladeRF (libbladeRF), USRP (UHD) and SoapySDR drivers are installed. For Airspy,
+Lists the RTL-SDRs it can see (index, model and serial number; one the app is recording from is shown as `recording`, not opened), the HackRFs, the Airspys and the HydraSDRs (the Airspy and HydraSDR drivers are built in: `Airspy: built in`, `HydraSDR: built in`), then whether the optional bladeRF (libbladeRF), USRP (UHD) and SoapySDR drivers are installed. For Airspy,
 HydraSDR and bladeRF it lists the devices: Airspys with their model (R2 or Mini) and the sample rates they run
 at, HydraSDRs with theirs, bladeRFs with their full serials; for
 SoapySDR it lists the installed modules (and any that failed to load, with why) and the devices
@@ -135,7 +135,7 @@ trunk-pro devices --usrp
 ## capture
 
 ```bash
-trunk-pro capture <out.cu8> --freq Hz [--rate 2400000] [--gain dB] [--ppm 0] [--serial S]
+trunk-pro capture <out.cu8> --freq Hz [--rate 2400000] [--gain dB] [--ppm 0] [--serial S | --index N]
                   [--seconds 10] [--buflen n] [--buffers n]
 ```
 
@@ -150,6 +150,7 @@ to a bug report.
 | `--gain dB` | tuner AGC | Fixed gain |
 | `--ppm n` | 0 | Frequency correction |
 | `--serial S` | first dongle | Which dongle |
+| `--index N` | | Which dongle, by its place among those plugged in (from 0), instead of `--serial` |
 | `--seconds n` | 10 | How long |
 | `--buflen n` `--buffers n` | 0 (the driver's) | USB transfer size in bytes and transfers in flight, as a source's [`bufLen` and `buffers`](configuration/sources.md#type-rtlsdr). `survey` and `rolloff` take them too |
 
@@ -220,6 +221,8 @@ trunk-pro replay p25.cu8 --center 858500000 --rate 2400000 \
 | `--dmr-trunk` | The `--cc` frequencies are a trunked DMR site's |
 | `--dmr-channels Hz,…` | More DMR voice frequencies to watch |
 | `--color-code n` | The site's colour code |
+| `--tetra` | The `--cc` frequencies are a TETRA site's |
+| `--tetra-codec path` | TETRA: where the speech codec's tables are (a folder, or ETSI's archive); see [TETRA](guides/tetra.md) |
 | `--nxdn-trunk typeC\|typeD` | The `--cc` frequencies are an NXDN site's (Type-C unless `typeD` or `d`) |
 | `--nxdn-rate 48\|96` | NXDN48 or NXDN96 (default 48) |
 | `--nxdn-channels Hz,…` | More NXDN frequencies to watch |
@@ -283,7 +286,7 @@ trunk-pro replay vhf.cu8 --center 154500000 --rate 2400000 --fm 154130000,154415
 ## survey
 
 ```bash
-trunk-pro survey [--serial S] [--bands 800,700,…] [--gain dB | --no-gain] [--ppm 0] [--seconds 30]
+trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--gain dB | --no-gain] [--ppm 0] [--seconds 30]
                  [--rate 2400000] [--buflen n] [--buffers n]
 trunk-pro survey <capture> --center Hz [--rate Hz] [--format cu8|cs16|cf32]
 trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5
@@ -302,6 +305,7 @@ settings (`suggest`) and how long it took.
 | Option | Default | What it does |
 |---|---|---|
 | `--serial S` | first dongle | Which RTL-SDR |
+| `--index N` | | Which RTL-SDR, by its place among those plugged in (from 0), instead of `--serial` |
 | `--bands list` | `800,700,900,uhf,vhf` | Any of `800`, `700`, `900`, `uhf`, `vhf`, and also `uhf-fed` (380–420 MHz), `uhf-420` (420–450 MHz), `biz-uhf`, `biz-vhf` (business bands, where most DMR is) and `t-band` (470–512 MHz), which are only scanned when you name them. An id it doesn't know stops the scan with *Not a band*. |
 | `--ranges list` | | Ranges of your own, `lo-hi`, commas between, each end in MHz (under 10 000) or Hz: `--ranges 420-450,433.05-434.79`. Scanned after the bands; given alone, just them. |
 | `--gain dB` | AGC, then a gain search | A fixed gain; turns off the gain search |
@@ -325,7 +329,7 @@ trunk-pro survey --bands 800,700
 ## rolloff
 
 ```bash
-trunk-pro rolloff [--serial S] --center Hz [--rate 2400000] [--gain dB] [--full]
+trunk-pro rolloff [--serial S | --index N] --center Hz [--rate 2400000] [--gain dB] [--full]
 trunk-pro rolloff <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
 ```
 
@@ -474,6 +478,8 @@ stdout with a summary on stderr. Where a tool takes `--rate`, `--fs` is accepted
 | `tool smartnet` | One SmartNet control channel's messages |
 | `tool dmrscan` | Every DMR carrier in a capture |
 | `tool dmr` | One DMR channel's link control, CSBKs and calls |
+| `tool tetrascan` | Every TETRA carrier in a capture, with its cell |
+| `tool tetra` | One TETRA carrier's cell, calls and MAC messages |
 | `tool nxdnscan` | Every NXDN carrier in a capture |
 | `tool nxdn` | One NXDN channel's messages |
 | `tool revoice` | Run a call's saved vocoder frames through the vocoder again |
@@ -493,7 +499,7 @@ trunk-pro tool voice|frames <capture.cu8> --center Hz --rate Hz --freq Hz [optio
 | Option | Default | What it does |
 |---|---|---|
 | `--demod cqpsk\|c4fm\|auto` | `auto` | Which receivers run (`auto`: both) |
-| `--diversity` | off | Also run an equalised CQPSK receiver and pick the best frame |
+| `--diversity` | off | Also run an equalised CQPSK receiver and one following only a steady carrier angle, and pick the best frame |
 | `--eq n` `--mu x` | 9, 0.02 | The equaliser's taps and step size |
 | `--trellis greedy` | Viterbi | `cc`: the trellis decoder |
 | `--soft none` | soft | Hard decisions only |
@@ -535,6 +541,21 @@ trunk-pro tool dmr <capture.cu8> --center Hz --rate Hz --freq Hz [--bursts] [--a
 codes and what they carry. `dmr` prints one channel's messages; `--bursts` prints every burst, and
 `--audio` writes a slot's voice (8 kHz, 32-bit float).
 
+### tool tetrascan and tetra
+
+```bash
+trunk-pro tool tetrascan <capture.cu8> --center Hz [--rate Hz] [--seconds N] [--step 12500]
+trunk-pro tool tetra <capture.cu8> --center Hz --freq Hz [--rate Hz] [--messages] [--speech prefix]
+```
+
+TETRA trunked mode, downlink (EN 300 392-2). `tetrascan` runs every channel through the π/4-DQPSK
+receiver and lists the carriers with a cell on them: its country and network codes, colour code,
+location area and main carrier, and what the carrier holds: with the seconds of its air decoded and
+without frame sync, what a node health report's `cc.airSym` and `cc.syncLossSym` count. `tetra` prints one carrier's cell,
+system information and calls (`--messages`: every MAC-RESOURCE); `--speech` writes each call's
+speech frames to `<prefix>-<n>.chd`, in the standard's layout (EN 300 395-2 clause 8), which
+[`tool revoice`](#tool-revoice) plays.
+
 ### tool nxdnscan and nxdn
 
 ```bash
@@ -550,15 +571,20 @@ NXDN capture, see [`tool nxdnsynth`](developer/tools.md#tool-nxdnsynth).
 ### tool revoice
 
 ```bash
-trunk-pro tool revoice <frames.sdr | frames.jsonl> <out.wav> [--profile enhanced|fixed|mbelib]
-                       [--seed 1] [--hard-fec] [--s16]
+trunk-pro tool revoice <frames.sdr | frames.jsonl | speech.chd> <out.wav> [--profile enhanced|fixed|mbelib]
+                       [--seed 1] [--hard-fec] [--s16] [--tetra-codec <folder or .zip>]
 ```
 
 Runs a transmission's saved vocoder frames through the vocoder again, for example to hear it with another
 vocoder (`enhanced` unless `--profile` says otherwise; recording's own default is `fixed`). The frames are those the
 [`voice.frames` signal tap](configuration/recording.md#taps) saves (Setup → Recording → Advanced → Signal taps, or
-`replay --taps voice.frames`): its `.sdr` or its `.jsonl`. `--hard-fec` uses the standard's repeat rule; `--s16` writes raw
-16-bit samples instead of a WAV.
+`replay --taps voice.frames`): its `.sdr` or its `.jsonl`; or TETRA speech `tool tetra --speech` wrote (`.chd`). `--hard-fec`
+uses the standard's repeat rule; `--s16` writes raw 16-bit samples instead of a WAV.
+
+TETRA's frames (ACELP) need its speech codec's two tables, which aren't in this repository: ETSI publishes them in
+the archive for [EN 300 395-2](https://www.etsi.org/deliver/etsi_en/300300_300399/30039502/). `--tetra-codec` takes that
+archive as it is (`en_30039502v….zip`), a folder holding it, or the two files from it (`CLSP_334.TAB`,
+`ENER_QUA.TAB`); without it, the `tetra-codec` folder beside the config, where the recorder looks ([TETRA](guides/tetra.md)).
 
 ### tool sdr
 

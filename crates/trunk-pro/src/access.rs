@@ -268,6 +268,35 @@ pub fn holds(u: &AuthUser, credential: &str) -> bool {
     }
 }
 
+/// The sign-in routes whose POST bodies are credentials: a password or token (`/api/login`),
+/// a passkey's answer, an app's code and verifier (`/api/app/token`), its approval or its token
+/// to revoke.
+const SIGN_IN: &[&str] = &["/api/login", "/api/passkey/", "/api/app/token", "/api/app/approve", "/api/app/revoke"];
+
+/// What credential a request (`method`, `target`, its `headers`) carries, if it does: the
+/// things [`identify`] takes as who sends it (an `Authorization` header, `?token=`, this
+/// recorder's session cookie `trp_…`, Cloudflare Access's token), or signing in itself (its
+/// body, [`SIGN_IN`]). A configured proxy's header isn't one: it says nothing a request can't
+/// say of itself. The one test of what must not cross the network readable
+/// ([`crate::tls`]'s plain HTTP refusal).
+pub fn carries_credential<'a>(method: &str, target: &str, headers: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Option<&'static str> {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let header = |name: &'static str| headers.clone().filter(move |(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v);
+    if header("authorization").next().is_some() {
+        Some("an Authorization header")
+    } else if query.split('&').any(|kv| kv.starts_with("token=")) {
+        Some("an access token (?token=)")
+    } else if header("cookie").flat_map(|c| c.split(';')).any(|c| c.trim().starts_with("trp_")) {
+        Some("a session cookie")
+    } else if header(cloudflare::HEADER).next().is_some() {
+        Some("a Cloudflare Access token")
+    } else if method == "POST" && SIGN_IN.iter().any(|r| if r.ends_with('/') { path.starts_with(r) } else { path == *r }) {
+        Some("signing in")
+    } else {
+        None
+    }
+}
+
 /// Who a request from `peer` is: the first valid secret of its
 /// `Authorization: Bearer` and its `token=` query parameter (a user's access
 /// token, or an app's: [`app::signs_in`]), else

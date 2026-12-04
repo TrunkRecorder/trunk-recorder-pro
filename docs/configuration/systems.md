@@ -1,7 +1,7 @@
 # Trunked systems
 
 Each entry in `systems` is one trunked system: its talkgroups, radios and rules, and its `sites`,
-each a control channel to follow. This page lists the keys for P25, SmartNet, DMR, NXDN, EDACS and LTR systems
+each a control channel to follow. This page lists the keys for P25, SmartNet, DMR, NXDN, EDACS, LTR and TETRA systems
 and their sites, unit names and the site lock. For how to set each kind
 up, see the guides: [P25](../guides/p25.md), [SmartNet](../guides/smartnet.md),
 [DMR](../guides/dmr.md), [NXDN](../guides/nxdn.md), [multi-site](../guides/multi-site.md) and
@@ -34,12 +34,12 @@ a system of its own.)
 | `fcc` | | `{}` | object | Optional: who is licensed on each of its frequencies. See [FCC licenses](#fcc-licenses) |
 | `share` | | `false` | bool | Share it with the community directory while it records. See [Sharing with the directory](#sharing-with-the-directory) |
 | `directory` | | none | object | Set by its first share (or an import from the directory): the directory's record of it, `{ id }`. Shares land on that record. What changes as it's shared (the record's version, when it was last shared) is kept in the store, so sharing doesn't change the config again |
-| `type` | | `"p25"` | string | `"p25"`, `"smartnet"`, `"dmr"`, `"nxdn"`, `"edacs"` or `"ltr"` (any case). Anything else is refused when the config is read |
-| `enabled` | | `true` | bool | `false` keeps it in the config without recording it |
+| `type` | | `"p25"` | string | `"p25"`, `"smartnet"`, `"dmr"`, `"nxdn"`, `"edacs"`, `"ltr"` or `"tetra"` (any case). Anything else is refused when the config is read |
+| `enabled` | | `true` | bool | `false` keeps it in the config without recording it. Switched while recording (Setup's **Record**, the dashboard's **Stop** / **Start**), it stops or starts this system at once and the others keep recording; its radios stay open ([Stopping one system](../guides/dashboard.md#stopping-one-system)). A system off at Start waits for the next one |
 | `sites` | | `[]` | array | Where it is recorded from: one entry per site. See [Keys for each site](#keys-for-each-site) |
 | `preferredSite` | | `""` | string | Multi-site: a site's `name` (a site with none: the system's `shortName`), the one to keep calls from for the talkgroups whose row names no `Preferred Site` or `Preferred NAC`. See [Multi-site](#multi-site) |
 | `unitNames` | | empty | object | Which names the system's radios go by. See [Unit names](#unit-names) |
-| `receiveOn` | | `[]` | array | The sources its control channels and voice channels may be received on, by label (`"RTL-SDR SN 200"`, as the dashboard names a source: the radio, wherever it is in `sources`). Empty: any source that reaches a channel. A label that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). A source's label edited in Setup (its serial, address or args) is followed here. See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
+| `receiveOn` | | `[]` | array | The sources its control channels and voice channels may be received on, by source `id` (`[1, 3]`; see [Id](sources.md#id): it stays the same wherever the source is in `sources` and whatever it is set to). Empty: any source that reaches a channel. An id that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
 | `keys` | | `""` | string | P25: the encryption keys it decrypts with, a key source's name (desktop app only; not in the interface). See [Encryption keys](#encryption-keys-keys) |
 | `recording` | | `{}` | object | This system's own call rules; a rule left out follows the global `recording`. See [recording.md](recording.md#per-system-rules) |
 | `plugins` | | `{}` | object | This system's plugin settings, by plugin id. See [plugins.md](plugins.md#per-system-settings) |
@@ -217,7 +217,7 @@ or ProVoice; `lcnTableHz` turns the number into a frequency. Every frequency of 
 `controlChannelsHz` and `lcnTableHz`) is watched at once, so the control channel is found wherever
 the site has moved it, and the list is checked against the air: when a call is assigned an LCN,
 the carrier that keys just then is that channel. Once three calls agree, the LCN is that frequency,
-whatever the list says, and the log says so ("LCN 4 is 860.1125 MHz on the air, not 857.0375 MHz
+whatever the list says, and the log says so ("LCN 4 is 860.11250 MHz on the air, not 857.03750 MHz
 as the channel list has it"); what was learned is kept in the store
 for the next start. Only listed frequencies are watched: a call on an LCN whose frequency is in
 neither list is logged once and not recorded, so add the frequency to `lcnTableHz`. A grant to the frequency the control channel is on is never
@@ -227,6 +227,12 @@ announces (`site`).
 
 On an analog call, the 9600 baud signalling burst at the start of each transmission (on the voice
 channel) is left out of the audio.
+
+## TETRA
+
+TETRA trunked mode sites. A site needs only its `controlChannelsHz` (the cell's main carrier): the cell
+says which carrier and slot each call is on. Its calls are recorded when the speech codec's tables are
+set up, else followed: see [TETRA](../guides/tetra.md#recording-voice-the-codecs-tables).
 
 Groups are AFS numbers, written in decimal in the talkgroup file (RadioReference's DEC column:
 AFS 03-091 is 457); radios are logical IDs (LIDs). A talkgroup marked `DE` (digital, encrypted) is
@@ -275,9 +281,9 @@ when one doesn't match, and why the file's numbers are decimal while Setup shows
 | `wacn` | | (any) | integer | P25 WACN |
 | `sysId` | | (any) | integer | P25 or SmartNet System ID; NXDN Type-C system code |
 | `rfss` | | (any) | integer | P25 RFSS |
-| `site` | | (any) | integer | P25 site; SmartNet site (when the system sends it); NXDN Type-C site code; DMR Tier III site; EDACS site; LTR-Net or Passport site |
-| `colorCode` | | (any) | integer | DMR colour code |
-| `network` | | (any) | integer | DMR Tier III network (its System Identity Code's) |
+| `site` | | (any) | integer | P25 site; SmartNet site (when the system sends it); NXDN Type-C site code; DMR Tier III site; EDACS site; LTR-Net or Passport site; TETRA location area |
+| `colorCode` | | (any) | integer | DMR or TETRA colour code |
+| `network` | | (any) | integer | DMR Tier III network (its System Identity Code's); TETRA network code (MNC) |
 | `ran` | | (any) | integer | NXDN RAN |
 
 Values are plain **decimal** numbers in the file: NAC `0x443` is `"nac": 1091`.
@@ -289,9 +295,12 @@ Only the fields a protocol announces are compared:
   otherwise grants wait for it forever.
 - **NXDN Type-C**: `sysId` and `site`, from the site's SITE_INFO, and `ran`. **NXDN Type-D**: `ran`.
 - **EDACS**: `site`.
-- **LTR**: `site` (LTR-Net and Passport only; LTR Standard names none, so Setup offers no lock).
-- **DMR**: `colorCode`; Tier III and Capacity Max also `network` and `site`. Setup's **Site lock**
-  has no DMR fields: the site's own `colorCode` (or NXDN's `ran`) keeps sites apart.
+- **LTR**: `site` (LTR-Net and Passport; an LTR Standard site names none, so a lock on it is ignored).
+- **TETRA**: `site` (the cell's location area).
+- **DMR**: `colorCode`; Tier III and Capacity Max also `network` and `site` (a Capacity Plus,
+  Connect Plus or XPT site states neither, so a lock on them is ignored there). Setup's **Site
+  lock** offers `network` and `site`: the site's own `colorCode` (or NXDN's `ran`) is a field of
+  its own.
 
 ## Multi-site
 

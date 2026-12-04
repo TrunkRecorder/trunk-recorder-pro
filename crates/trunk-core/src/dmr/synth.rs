@@ -245,6 +245,8 @@ mod tests {
         assert!(lcs.iter().all(|&(s, _, tg, src)| s == 1 && tg == 4321 && src == 98765), "{lcs:?}");
         assert_eq!(lcs.iter().filter(|l| l.1 == crate::dmr::LcFrom::Embedded).count(), 6);
         assert_eq!(ch.slots[1].color_code, Some(5));
+        // Each link control a good block, the embedded ones too (a failed one is a lost block).
+        assert_eq!((ch.slots[1].good_blocks, ch.slots[1].bad_blocks), (lcs.len() as u64, 0));
     }
 
 
@@ -614,7 +616,7 @@ mod tests {
             }
         }
         let mut c = Collect::default();
-        e.report(&["src".to_string()], &mut c);
+        e.report(&[Some("src".to_string())], &mut c);
         let cc = |n: &str| c.0.iter().find(|(k, _)| k.ends_with(&format!("/cc/{n}"))).map(|(_, v)| *v);
         let off = cc("offset").expect("the offset reported");
         assert!((off - 600.0).abs() < 100.0, "{off:.0} Hz");

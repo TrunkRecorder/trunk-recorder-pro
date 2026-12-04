@@ -106,7 +106,7 @@ fn air(fs: f64, secs: f64, mut each: impl FnMut(&[Complex32], f64)) {
 }
 
 pub(crate) fn conventional_config() -> Config {
-    serde_json::from_value(json!({
+    Config::from_value(json!({
         "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
         "conventional": [{ "shortName": "conv", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire", "code": "151.4" }] }],
         "recording": { "callTimeoutS": 1 }
@@ -120,6 +120,7 @@ pub(crate) fn conventional_config() -> Config {
 fn a_recording_sessions_messages() {
     let mut s = Session::new(conventional_config(), &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
     s.set_topics(trunk_app::stats::Topics::new(["spectrum:0", "log", "rf:0", "decode:conv"].map(String::from)));
+    s.source_opened(0, trunk_app::session::OpenedRadio { serial: "00000201".into(), model: "Blog V4".into() });
     let (mut out, mut msgs) = (Vec::new(), Vec::new());
     air(2_400_000.0, 4.5, |iq, t| {
         s.push_iq(0, iq, 0, 1.75e12 + t * 1000.0);
@@ -136,7 +137,7 @@ fn a_recording_sessions_messages() {
     }
     assert!(msgs.iter().any(|m| m["type"] == "status" && !m["calls"].as_array().unwrap().is_empty()), "no status with a call in it");
     let stats = msgs.iter().rfind(|m| m["type"] == "stats").unwrap();
-    assert!(stats["values"]["src/RTL-SDR (first)/noise"].is_number(), "{stats}");
+    assert!(stats["values"]["src/rtlsdr-00000201/noise"].is_number(), "by the radio it opened: {stats}");
     assert!(stats["values"]["sys/conv/calls"].is_number() || stats["values"]["all/calls"].is_number(), "{stats}");
     check_all("FromRecorder", &msgs);
 }
@@ -234,7 +235,7 @@ fn a_late_radio_keeps_to_the_wall_clock() {
     assert!((radio - 3500.0).abs() < 100.0, "the call starts {radio} ms in");
     // A capture played as fast as it can be keeps its own time.
     let mut replay = conventional_config();
-    replay.sources = vec![trunk_app::config::Source { kind: crate::config::SourceKind::File { path: "x.cu8".into(), realtime: false, format: None }, center_hz: 155_000_000.0, rate_hz: 2_400_000.0, ppm: 0.0, auto_tune: false, guard_hz: trunk_app::config::DEFAULT_GUARD_HZ, name: String::new() }];
+    replay.sources = vec![trunk_app::config::Source { id: Default::default(), kind: crate::config::SourceKind::File { path: "x.cu8".into(), realtime: false, format: None }, center_hz: 155_000_000.0, rate_hz: 2_400_000.0, ppm: 0.0, auto_tune: false, guard_hz: trunk_app::config::DEFAULT_GUARD_HZ, name: String::new() }];
     let file = start_of(replay);
     assert!((file - 500.0).abs() < 100.0, "the replayed call starts {file} ms in");
 }
@@ -332,7 +333,7 @@ fn call_times_follow_the_wall_clock_not_the_recordings() {
 #[test]
 fn a_fast_replay_ignores_the_wall_clock() {
     let mut replay = conventional_config();
-    replay.sources = vec![trunk_app::config::Source { kind: crate::config::SourceKind::File { path: "x.cu8".into(), realtime: false, format: None }, center_hz: 155_000_000.0, rate_hz: 2_400_000.0, ppm: 0.0, auto_tune: false, guard_hz: trunk_app::config::DEFAULT_GUARD_HZ, name: String::new() }];
+    replay.sources = vec![trunk_app::config::Source { id: Default::default(), kind: crate::config::SourceKind::File { path: "x.cu8".into(), realtime: false, format: None }, center_hz: 155_000_000.0, rate_hz: 2_400_000.0, ppm: 0.0, auto_tune: false, guard_hz: trunk_app::config::DEFAULT_GUARD_HZ, name: String::new() }];
     let plain = wall_run(replay.clone(), |_| 0.0);
     let moved = wall_run(replay, |_| 10_000.0);
     assert_eq!(moved.record.start_time_ms, plain.record.start_time_ms);
@@ -357,9 +358,9 @@ fn a_wall_clock_correction_that_isnt_one_is_ignored() {
 #[test]
 fn autotune_starts_from_the_saved_score() {
     let mut cfg = conventional_config();
-    cfg.sources[0] = serde_json::from_value(json!({ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 2, "autoTune": true })).unwrap();
+    cfg.sources[0] = serde_json::from_value(json!({ "id": 1, "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 2, "autoTune": true })).unwrap();
     let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
-    s.load_tune(r#"{"RTL-SDR (first)": {"errorPpm": 3.0, "atPpm": 1}, "Airspy SN 1": {"errorPpm": -1.0, "atPpm": 0}}"#);
+    s.load_tune(r#"{"1": {"errorPpm": 3.0, "atPpm": 1}, "2": {"errorPpm": -1.0, "atPpm": 0}}"#);
     assert!(!s.due(1.75e12, true).iter().any(|x| matches!(x, trunk_app::saving::Saved::Tune(_))), "nothing new to save");
     let (mut out, mut msgs) = (Vec::new(), Vec::new());
     s.poll(1.75e12, &mut out);
@@ -464,10 +465,12 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
     let (hub, _) = tokio::sync::broadcast::channel(16);
     let shared = trunk_app::stats::Shared::new();
     let db = db(hub.clone());
-    // (As a config read or set has them.)
+    // (As a config read or set has them, its new ids its own from then on: [`crate::server::accept`].)
     cfg.assign_system_ids();
+    cfg.keep_ids_from(0);
     db.set_systems(&cfg);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(crate::statstore::memory_minutes(&db))));
+    let _ = shared.history.set(series.clone());
     let ctx = Arc::new(crate::runtime::Ctx {
         config_path: dir.join("config.json"),
         config: Mutex::new(cfg),
@@ -497,6 +500,8 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         topics: Mutex::new(Default::default()),
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
+        problems: Default::default(),
+        reach_last: Mutex::new(None),
         spool: Mutex::new(None),
         folders: Default::default(),
         taps: Default::default(),
@@ -508,6 +513,8 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         passkeys: Default::default(),
         cloudflare: Default::default(),
         tls: Default::default(),
+        advertiser: Default::default(),
+        tetra_codec: trunk_app::tetra_codec::TetraCodec::beside(&dir.join("config.json")),
     });
     ctx
 }
@@ -600,17 +607,23 @@ fn the_servers_messages() {
         };
         r.call_start(p25, &c, now - 10);
         r.call_end(p25, &c, now - 6);
-        r.message(p25, &trunk_core::trunk::Message { kind: trunk_core::trunk::MessageType::Affiliation, source: 7, talkgroup: 101, ..Default::default() }, now);
+        r.unit(p25, &trunk_recorder_plugin::UnitEvent { unit: 7, talkgroup: Some(101), what: trunk_recorder_plugin::UnitWhat::Affiliation, ..Default::default() }, now);
         r.concluded(p25, &serde_json::from_value(json!({ "freq": 851_012_500u64, "snr": 18.5, "errorList": [{ "frames": 50, "error_count": 2, "bad_frames": 0 }] })).unwrap(), now);
     }
     ctx.series.lock().unwrap().insert(&trunk_app::stats::Rollup { t: now / 60 * 60, values: [("sys/p25/cc/good".to_string(), [30.0, 28.0, 33.0])].into() });
     ctx.event(trunk_app::stats::MonitorEvent::ControlLost { system: "p25".into(), site: Some("south".into()), freq_hz: Some(851_012_500) });
-    ctx.event(trunk_app::stats::MonitorEvent::PluginHealth { plugin: "openmhz".into(), state: "warning".into(), message: "3 uploads waiting".into() });
+    ctx.event(trunk_app::stats::MonitorEvent::PluginHealth { plugin: "openmhz".into(), state: trunk_recorder_plugin::State::Warning, message: "3 uploads waiting".into() });
     let mut agg = trunk_app::stats::Aggregator::default();
     let mut platform = crate::platform::Platform::new(vec![crate::platform::Watched { name: "data", path: dir.clone() }], Arc::new(crate::platform::Probes::default()), Default::default());
     agg.begin(now as f64);
     let p = platform.sample(&mut agg, true);
-    *ctx.host_last.lock().unwrap() = Some(crate::monitor::message(now as f64, &agg, p));
+    let problems = {
+        use trunk_app::problems::{About, Level, Problem, What};
+        let at = |about, level, what| Problem { about, level, what, since: now as f64 };
+        [at(About::Disk("data".into()), Level::Warning, What::DiskFull { used_pct: 92.0 }), at(About::Plugin("openmhz".into()), Level::Error, What::ServiceDown { name: "OpenMHz".into(), error: "timed out".into() }), at(About::Computer, Level::Warning, What::MemoryShort { used_pct: None })]
+    };
+    *ctx.host_last.lock().unwrap() = Some(crate::monitor::message(now as f64, &agg, p, &problems));
+    *ctx.reach_last.lock().unwrap() = Some(ToClient::Reach(trunk_app::protocol::body(json!({ "now": { "address": "0.0.0.0", "listen": "every" }, "saved": { "address": "0.0.0.0", "listen": "every" }, "flag": false, "routes": [{ "via": "network", "url": "http://192.168.1.5:8080", "public": false, "direct": true }] }))));
     let unit_names = trunk_core::trunk::read_unit_names("7,Engine 7\n").unit_names;
     *ctx.names.lock().unwrap() = [(p25, trunk_app::config::SystemNames { talkgroups: trunk_core::trunk::parse_rows("101,Fire Dispatch\n"), unit_names })].into();
     // (The name book knows the systems as the server sets it from the config.)
@@ -627,17 +640,22 @@ fn the_servers_messages() {
     let (all, some) = (kinds(&greeting), kinds(&listening));
     assert_eq!(all.last().map(String::as_str), Some("hello"));
     assert_eq!(all.iter().filter(|k| *k == "monitorEvent").count(), 2);
-    for k in ["state", "config", "talkgroups", "heard", "history", "radios", "survey", "host", "devices", "keys", "plugins", "interfaces"] {
+    for k in ["state", "config", "talkgroups", "heard", "history", "radios", "survey", "host", "reach", "devices", "keys", "plugins", "interfaces"] {
         assert!(all.iter().any(|a| a == k), "the greeting has no {k}: {all:?}");
     }
-    for k in ["devices", "keys", "plugins", "interfaces"] {
+    for k in ["devices", "keys", "plugins", "interfaces", "reach"] {
         assert!(!some.iter().any(|a| a == k), "a listen-only greeting has {k}");
     }
     // `host` is every connection's heartbeat (transport.ts's frozen and behind checks): it goes to
-    // all of them, listen-only and watching no topics, stamped with the server's clock.
+    // all of them, listen-only and watching no topics, stamped with the server's clock; a
+    // listen-only one gets its figures without where on the computer things are kept.
     let host = ctx.host_last.lock().unwrap().clone().unwrap();
-    assert!(matches!(crate::runtime::Out::of(&host), crate::runtime::Out::Text(_)), "host is sent to some connections only");
+    assert!(matches!(crate::runtime::Out::of(&host), crate::runtime::Out::Split { .. }), "host is sent to every connection, as each may have it");
+    assert!(!listening.iter().find(|m| m["type"] == "host").unwrap().to_string().contains(&dir.display().to_string()), "a listen-only connection is told no folder of the computer");
     assert!(listening.iter().find(|m| m["type"] == "host").unwrap()["t"].is_number());
+    let host_problems = |g: &[Value]| g.iter().find(|m| m["type"] == "host").unwrap()["problems"].as_array().map_or(0, Vec::len);
+    assert_eq!((host_problems(&greeting), host_problems(&listening)), (3, 2), "a listen-only connection isn't told the plugins'");
+    assert!(!listening.iter().any(|m| m.to_string().contains("192.168.1.5")) && !listening.iter().find(|m| m["type"] == "host").unwrap()["platform"].as_object().unwrap().contains_key("reach"), "a listen-only connection is told no address of the recorder");
     assert!(greeting.last().unwrap()["configPath"].is_string() && listening.last().unwrap().get("configPath").is_none());
     assert_eq!((&greeting.last().unwrap()["access"], &greeting.last().unwrap()["user"], &listening.last().unwrap()["access"]), (&json!("control"), &json!("luke"), &json!("listen")));
     assert!(listening.last().unwrap().get("user").is_none());
@@ -700,8 +718,8 @@ fn the_servers_messages() {
         crate::server::tr_config(&dir.join("nothing.json").display().to_string()),
         ToClient::Quit,
         // A call lost: a write that failed (the platform's), and one no radio took (the session's own are made by a run above).
-        ToClient::CallDropped(trunk_app::protocol::DroppedCall::not_saved(&trunk_recorder_plugin::CallRecord { call_num: 178_192, short_name: "wmata".into(), talkgroup: 34992, freq: 496_612_500, start_time_ms: 1_795_809_540_000, call_length: 14.9, signal: Some(-61.2), noise: Some(-84.0), ..Default::default() }, trunk_core::trunk::NotSaved::WriteFailed, Some("Disk full: no space left on device".into()))),
-        ToClient::CallDropped(trunk_app::protocol::DroppedCall { call_num: 7, system: "dcfd".into(), site: Some("south".into()), talkgroup: 101, alpha_tag: "FD Disp".into(), freq_hz: 853_000_000, source: None, start_time: 1_795_809_540.0, length_s: 3.0, stage: trunk_app::protocol::DropStage::NotRecorded, why: "noRecorder", detail: None, signal: None, noise: None, voice_frames: None, bad_frames: None }),
+        ToClient::CallDropped(trunk_app::protocol::DroppedCall::of(&trunk_recorder_plugin::CallRecord { call_num: 178_192, short_name: "wmata".into(), talkgroup: 34992, freq: 496_612_500, start_time_ms: 1_795_809_540_000, stop_time_ms: 1_795_809_555_000, call_length: 14.9, signal: Some(-61.2), noise: Some(-84.0), ..Default::default() }, None, trunk_core::trunk::CallLoss::NotSaved(trunk_core::trunk::NotSaved::WriteFailed), Some("Disk full: no space left on device".into()))),
+        ToClient::CallDropped(trunk_app::protocol::DroppedCall { call_num: 7, system: "dcfd".into(), site: Some("south".into()), talkgroup: 101, alpha_tag: "FD Disp".into(), freq_hz: 853_000_000, source: None, start_time: 1_795_809_540.0, length_s: 3.0, lost: trunk_core::trunk::CallLoss::NotRecorded(trunk_core::trunk::NotRecorded::NoRecorder), detail: None, signal: None, noise: None, voice_frames: None, bad_frames: None }),
         ToClient::TokenCreated { id: 4, name: "luke".into(), secret: Some(secret), error: None },
         ToClient::TokenCreated { id: 5, name: "luke".into(), secret: None, error: Some("There's a user named \"luke\" already.".into()) },
         ToClient::LicenseResult { id: 1, results: vec![json!({ "freqHz": 857_987_500, "historical": false, "licenses": [{ "callSign": "WPXT459", "licensee": "DISTRICT OF COLUMBIA", "serviceCode": "YE", "serviceDesc": null, "freqHz": 857_987_500, "emission": "8K10F1E", "distanceM": 1374, "bearingDeg": 115, "bearingCardinal": "ESE", "city": "WASHINGTON", "state": "DC", "status": "A", "locationKind": "fixed" }] })], error: None },
@@ -712,7 +730,7 @@ fn the_servers_messages() {
         ToClient::UnitNames { system: "dcfd".into(), unit_names: trunk_core::trunk::replace_rows(&[], trunk_core::trunk::read_unit_names("1234,Engine 12\n/^7(\\d{3})$/,Medic $1\n").unit_names, Some(&trunk_core::trunk::Origin { name: "units.csv".into(), at: 1_762_500_000, ..Default::default() })) },
         ToClient::UnitNameEdited { system: "dcfd".into(), unit: 1234, name: "Bus 14".into(), origin: trunk_core::trunk::Origin::edited(1_762_500_000) },
         // What the recorder itself logs (logging::to_browsers).
-        ToClient::Log { lines: vec![trunk_app::protocol::LogLine { time: Some(1_750_000_000.5), level: Some("warning"), kind: "error".into(), text: "No RAM spool".into(), ..Default::default() }] },
+        ToClient::Log { lines: vec![trunk_app::protocol::LogLine { time: Some(1_750_000_000.5), level: Some(trunk_recorder_plugin::Level::Warning), kind: "error".into(), text: "No RAM spool".into(), ..Default::default() }] },
     ];
     let msgs: Vec<Value> = greeting.into_iter().chain(msgs.iter().map(ToClient::to_value)).chain(queries).chain(ctx.shared.recent_events()).collect();
     let _ = std::fs::remove_dir_all(&dir);
@@ -730,6 +748,23 @@ fn every_message_type_is_declared() {
     let (to, read) = (declared("ToRecorder"), names(Command::TYPES));
     assert_eq!(read.difference(&to).collect::<Vec<_>>(), Vec::<&String>::new(), "read but not in protocol.ts's ToRecorder");
     assert_eq!(to.difference(&read).collect::<Vec<_>>(), Vec::<&String>::new(), "in protocol.ts's ToRecorder but not read");
+}
+
+/// protocol.ts names a call's fates as the recorder's enums spell them (`why`, `reason`, `end_reason`).
+#[test]
+fn the_fates_protocol_ts_names_are_the_recorders() {
+    use trunk_core::trunk::{CallEnd, NotRecorded, NotSaved};
+    let keys = |ty: &str| schema()["definitions"][ty]["enum"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(keys("NotRecordedWhy"), NotRecorded::ALL.map(|f| f.key().to_string()));
+    assert_eq!(keys("NotSavedWhy"), NotSaved::ALL.map(|f| f.key().to_string()));
+    assert_eq!(keys("CallEndWhy"), CallEnd::ALL.map(|f| f.key().to_string()));
+    assert_eq!(keys("LogLevel"), trunk_recorder_plugin::Level::ALL.map(|l| l.name().to_string()));
+    // (And what a radio did, as a unit event says it.)
+    assert_eq!(keys("UnitKind"), trunk_recorder_plugin::UnitWhat::ALL.map(|w| w.key.to_string()));
+    // (And a plugin's states, and what became of a call at one.)
+    assert_eq!(keys("PluginState"), trunk_recorder_plugin::State::ALL.map(|s| s.key().to_string()));
+    use trunk_recorder_plugin::Outcome;
+    assert_eq!(keys("PluginOutcome"), [Outcome::Ok, Outcome::Skipped, Outcome::Declined, Outcome::Failed].map(|o| serde_json::to_value(o).unwrap().as_str().unwrap().to_string()), "the SDK's Outcome");
 }
 
 /// What the interface sends is what the server reads (the shapes, as the docs give them).
@@ -836,7 +871,7 @@ fn live_voice_is_the_plugin_topics_chunk() {
 
 /// Sources on the network for a list of radios: a SpyServer remembered as opened, an `rtl_tcp` nothing answers at.
 fn network_sources() -> Vec<trunk_app::config::Source> {
-    crate::radio::remember(&crate::radio::spyserver::key("spy.test"), crate::radio::Caps { model: "Airspy R2 / Mini".into(), rates: crate::radio::Rates::List(vec![2_500_000, 1_250_000]), gains: trunk_app::gain::Reported { steps: (0..=21).map(f64::from).collect(), ..Default::default() } });
+    crate::radio::remember(&crate::radio::spyserver::key("spy.test"), crate::radio::Caps { model: "Airspy R2 / Mini".into(), rates: Some(crate::radio::Rates::List(vec![2_500_000, 1_250_000])), gains: trunk_app::gain::Reported { steps: (0..=21).map(f64::from).collect(), ..Default::default() } });
     let src = |kind: serde_json::Value| -> trunk_app::config::Source { serde_json::from_value(kind).unwrap() };
     vec![
         src(json!({ "type": "spyserver", "address": "spy.test", "centerHz": 0, "rateHz": 2500000 })),
@@ -849,10 +884,12 @@ fn network_sources() -> Vec<trunk_app::config::Source> {
 /// that are left out when empty).
 #[test]
 fn a_unit_event_is_the_plugin_topics() {
-    use trunk_recorder_plugin::{HostMessage, UnitEvent};
-    let full = UnitEvent { system: 0, system_id: 3, short_name: "dcfd".into(), site: "north".into(), site_id: 7, kind: "affiliation".into(), unit: 1234, tag: "E1".into(), talkgroup: Some(101), alpha_tag: "Fire Dispatch".into(), emergency: false, time: 1.75e9 };
-    let bare = UnitEvent { site: String::new(), site_id: 0, kind: "registration".into(), tag: String::new(), talkgroup: None, alpha_tag: String::new(), ..full.clone() };
-    for e in [full, bare] {
+    use trunk_recorder_plugin::{HostMessage, UnitEvent, UnitWhat};
+    let full = UnitEvent { system: 0, system_id: 3, short_name: "dcfd".into(), site: "north".into(), site_id: 7, unit: 1234, tag: "E1".into(), talkgroup: Some(101), alpha_tag: "Fire Dispatch".into(), emergency: false, time: 1.75e9, what: UnitWhat::Affiliation };
+    let bare = UnitEvent { site: String::new(), site_id: 0, tag: String::new(), talkgroup: None, alpha_tag: String::new(), what: UnitWhat::Registration, ..full.clone() };
+    let position = UnitEvent { what: UnitWhat::Position { lat: 38.9, lon: -77.0 }, site: String::new(), site_id: 0, ..full.clone() };
+    let alias = UnitEvent { what: UnitWhat::Alias { text: "ENGINE 1".into() }, ..bare.clone() };
+    for e in [full, bare, position, alias] {
         let msg = ToClient::UnitEvent { event: e.clone() }.to_value();
         check("FromRecorder", &msg).unwrap();
         let mut plugin = serde_json::to_value(HostMessage::Unit(e)).unwrap();
@@ -869,6 +906,7 @@ fn totals_make_a_node_health_report() {
     let epoch = 1.75e12;
     let mut s = Session::new(conventional_config(), &Default::default(), epoch, &|_| None, |_| 0).unwrap();
     s.plugin_topics.totals = true;
+    s.source_opened(0, trunk_app::session::OpenedRadio { serial: "00000201".into(), model: "Blog V4".into() });
     let (mut out, mut health) = (Vec::new(), Vec::new());
     let mut take = |out: &mut Vec<Output>| {
         health.extend(out.drain(..).filter_map(|o| if let Output::Plugin(trunk_recorder_plugin::HostMessage::Totals(h)) = o { Some(h) } else { None }));
@@ -910,6 +948,7 @@ fn totals_make_a_node_health_report() {
 fn node_health_examples_read_and_write_back_unchanged() {
     let examples = [
         ("p25-trunked.json", include_str!("../../../docs/api/node-health/p25-trunked.json")),
+        ("tetra-trunked.json", include_str!("../../../docs/api/node-health/tetra-trunked.json")),
         ("dmr-capacity-plus-two-receivers.json", include_str!("../../../docs/api/node-health/dmr-capacity-plus-two-receivers.json")),
         ("conventional-relative-levels.json", include_str!("../../../docs/api/node-health/conventional-relative-levels.json")),
     ];

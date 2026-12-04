@@ -24,18 +24,18 @@ import {
   newSiteName,
   newSystem,
   resolvedCenters,
-  runningSource,
   autoTuneOn,
   sameOnTheAir,
   siteActive,
   siteNameOf,
   receiverOf,
-  sourceLabels,
   sourceNames,
   newStream,
+  numberSource,
   systemColor,
   usableHalfWidth,
   siteLockFields,
+  SYSTEM_KINDS,
   siteText,
   systemType,
   pickable,
@@ -58,6 +58,8 @@ import {
   SOURCE_KINDS,
   sourceTitle,
   type Advice,
+  deviceId,
+  nameDongle,
 } from "./config.ts";
 import {
   can,
@@ -94,7 +96,7 @@ import { SystemDelays } from "./Delays.tsx";
 import { SignalTaps } from "./Taps.tsx";
 import { SystemSignals } from "./Signals.tsx";
 import { IconAntenna, IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
-import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyState, Source, SampleFormat, Stereo, StorageSettings, System } from "./protocol.ts";
+import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyServer, SoapyState, Source, SampleFormat, Stereo, StorageSettings, System } from "./protocol.ts";
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
 import { SurveyPanel } from "./Survey.tsx";
@@ -109,7 +111,7 @@ import { ManageData, RemoveSystem } from "./DataTools.tsx";
 import { confirmed } from "./asking.ts";
 import { FolderCheck } from "./FolderCheck.tsx";
 import { AccessSection } from "./Access.tsx";
-import { BiasT, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
+import { BiasT, CopyButton, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
 import { asTyped, cleanShortName, lcnTable, mhz, mhzList, msps } from "./fieldText.ts";
 import { SourceSuggestion, SourcesAdvice, useSourceAdvice } from "./sourceAdvice.tsx";
 import { openTodos, waiting, type Waiting } from "./todo.ts";
@@ -676,21 +678,24 @@ function DriverMissing(props: { kind: Source["type"]; detail: string; platform: 
 }
 const OS_LABEL: Record<string, string> = { macos: "macOS", linux: "Debian / Ubuntu", windows: "Windows" };
 
-/** A found radio's note in a picker's list: why it can't be picked ("", it can). */
+/** A found radio's note in a picker's list: why it can't be picked, or that it's picked by its index, shown before it ("", neither). */
 const pickNote = (p: RadioPick | undefined) => {
   const u = p?.unpickable;
-  return !u ? "" : u.why === "source" ? ` (${u.title}'s)` : u.why === "noSerial" ? " (no serial)" : " (same serial as another)";
+  if (u) return u.why === "source" ? ` (${u.title}'s)` : u.why === "noSerial" ? " (no serial)" : " (same serial as another)";
+  return p?.at != null ? " (by index)" : "";
 };
 
-/** A found radio that can't be told apart from another of its family. */
-const twin = (p: RadioPick) => p.unpickable?.why === "noSerial" || p.unpickable?.why === "sameSerial";
+/** A found radio that can't be told apart from another of its family by its serial (an RTL-SDR's is picked by its index instead). */
+const twin = (p: RadioPick) => p.at != null || p.unpickable?.why === "noSerial" || p.unpickable?.why === "sameSerial";
 /** Whether a kind's found radios have anything to say about picking one (PickHint). */
 const pickSays = (picks: RadioPick[]) => picks.some((p) => twin(p) || p.first);
 
 /**
  * What a kind's found radios say about picking one (Config::radio_picks): those that can't be
- * told apart, and how to fix it (an RTL-SDR's serial is set with rtl_eeprom; another kind's is
- * its maker's, the same on clones); another source on "the first found", which may take any.
+ * told apart, and how to fix it (an RTL-SDR's is picked by its index meanwhile, and its serial
+ * is set with rtl_eeprom; another kind's is its maker's, the same on clones); another source on
+ * "the first found": which one it takes (an RTL-SDR's, the first no other source names), or that
+ * it may take any.
  */
 function PickHint(props: { kind: Source["type"]; picks: RadioPick[]; freeSerial?: string }) {
   const web = !can("drivers");
@@ -704,19 +709,59 @@ function PickHint(props: { kind: Source["type"]; picks: RadioPick[]; freeSerial?
       {twins > 0 &&
         (props.kind === "rtlsdr" ? (
           <>
-            {them} can&apos;t be picked: a dongle with no serial, or the same serial as another, can&apos;t be told apart. Give each its own: with only that dongle plugged in, run{" "}
+            {them} can only be picked by index: a dongle with no serial, or the same serial as another, can&apos;t be told apart by it, and its index (its place in USB&apos;s order) can change when a dongle is unplugged, the computer restarts or a hub changes. Give each its own serial: with only that dongle plugged in, run{" "}
             <code>rtl_eeprom -d 0 -s {props.freeSerial}</code> on this computer, unplug it and plug it back in, then {web ? "Connect… it again" : "Refresh"}.
           </>
         ) : (
           <>{them} can&apos;t be picked: they report the same serial (clones can), so a source naming it opens whichever is found first. First available uses one of them.</>
         ))}
       {twins > 0 && first && " "}
-      {first && (
-        <>
-          {first.title} opens the first {label} found, which may be any of these: give it its own too.
-        </>
-      )}
+      {first &&
+        (SOURCE_KINDS[props.kind].byPlace ? (
+          <>{props.picks.flatMap((p, n) => (p.first ? [`${p.first.title} on First available takes Index ${n}`] : [])).join("; ")}: the first no other source names.</>
+        ) : (
+          <>
+            {first.title} opens the first {label} found, which may be any of these: give it its own too.
+          </>
+        ))}
     </span>
+  );
+}
+
+/**
+ * A USB RTL-SDR source's dongle, from those found (`picks`: Config::radio_picks, in their order): each by its index
+ * and serial, named as its pick says (nameDongle). What the source names stays listed when no found dongle is offered
+ * so: one not plugged in, or a serial several share (each of those is offered by its index), so the list never shows
+ * another pick than what's saved.
+ */
+function DongleSelect(props: { src: Source; devices: Device[]; picks: RadioPick[]; onPick: (d?: Device, pick?: RadioPick) => void }) {
+  const { src, devices, picks } = props;
+  const mine = deviceId(src);
+  // The one an option would name it, as the source is saved.
+  const as = devices.findIndex((d, n) => {
+    const x = { ...src };
+    nameDongle(x, d, picks[n]);
+    return deviceId(x) === mine;
+  });
+  const sharing = src.type === "rtlsdr" && src.deviceIndex == null && src.serial ? devices.filter((d) => d.serial === src.serial).length : 0;
+  const kept = !!mine && as < 0;
+  return (
+    <select value={!mine ? "" : kept ? "kept" : String(as)} onChange={(e) => e.target.value !== "kept" && props.onPick(devices[Number(e.target.value)], picks[Number(e.target.value)])}>
+      <option value="">First available</option>
+      {kept && src.type === "rtlsdr" && (
+        <option value="kept">
+          {src.deviceIndex != null ? `Index ${src.deviceIndex}` : `SN ${src.serial}`}
+          {sharing > 1 ? ` (${sharing} dongles have it)` : " (not connected)"}
+        </option>
+      )}
+      {devices.map((d, n) => (
+        <option key={d.index} value={String(n)} disabled={!!picks[n]?.unpickable}>
+          Index {d.index} · {d.product}
+          {d.serial ? ` · SN ${d.serial}` : ""}
+          {pickNote(picks[n])}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -753,6 +798,26 @@ function SerialPicker(props: { kind: SerialKind; serial: string; picks: RadioPic
  * SoapySDR's installed modules (one per device family): what each can open, or
  * why it didn't load. A module installed since start shows up on Find.
  */
+/** SoapyRemote servers found on the local network: their radios are in the Device list. */
+function SoapyServers(props: { servers: SoapyServer[] }) {
+  return (
+    <div className="field wide">
+      <span className="field-label">
+        SoapyRemote
+        <Info>Servers on this network (SoapySDRServer announces itself), each asked for its radios when found. Their radios are in the Device list; Find asks them again.</Info>
+      </span>
+      <div className="row">
+        {props.servers.map((s) => (
+          <span key={s.server} className={`chip ${s.error ? "warn" : "ok"}`} title={s.error ?? s.server}>
+            {s.host} <span className="muted">{s.error ? "not listed" : s.radios === undefined ? "in use" : `${s.radios} radio${s.radios === 1 ? "" : "s"}`}</span>
+            {s.error && <Info>{s.error}</Info>}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function SoapyModules(props: { soapy: SoapyState }) {
   const { modules, searchPaths } = props.soapy;
   if (modules === undefined) return null;
@@ -799,13 +864,13 @@ type EditSource = (fn: (x: Source) => void) => void;
 function PpmField(props: { src: Exclude<Source, { type: "file" }>; edit: EditSource }) {
   const { src, edit } = props;
   return (
-    <Field label="Correction, ppm" info={src.type === "rtlsdr" ? "Whole numbers only: an RTL-SDR's driver takes no fractions." : undefined}>
+    <Field label="Correction, ppm" info={SOURCE_KINDS[src.type].wholePpm ? "Whole numbers only: an RTL-SDR's driver takes no fractions." : undefined}>
       <NumberInput
         label="Frequency correction, ppm"
         value={src.ppm}
         onChange={(v) =>
           edit((x) => {
-            if (x.type !== "file") x.ppm = x.type === "rtlsdr" ? Math.round(v ?? 0) : v ?? 0;
+            if (x.type !== "file") x.ppm = SOURCE_KINDS[x.type].wholePpm ? Math.round(v ?? 0) : v ?? 0;
           })
         }
       />
@@ -848,7 +913,7 @@ function UsbTransfers(props: { src: Extract<Source, { type: "rtlsdr" }>; edit: E
 function AutoTune(props: { c: Config; src: Source; i: number; edit: EditSource }) {
   const { c, src, i, edit } = props;
   const s = useApp();
-  const st = runningSource(s.sources, c, i);
+  const st = s.sources.find((x) => x.id === src.id);
   const err = st?.errorPpm ?? null;
   const apply = src.type !== "file" && err !== null && Math.abs(err) >= 0.3 ? st?.ppmApply ?? null : null;
   return (
@@ -1006,18 +1071,17 @@ function GainStages(props: { i: number; gains: Record<string, number>; disabled:
 /** `fresh`: just added (measuring its roll-off is offered). */
 /**
  * The sources a system or channel may be received on, as Setup offers them:
- * each radio by its label (what receiveOn names it by, wherever it is in the
+ * each source by its id (what receiveOn names it by, wherever it is in the
  * list), then any it names that isn't a source now, to take off.
  */
-function receiveChoices(c: Config, on: string[] | undefined): { label: string; name: string; gone: boolean }[] {
+function receiveChoices(c: Config, on: number[] | undefined): { id: number; name: string; gone: boolean }[] {
   const named = sourceNames(c);
-  const labels = named.map((x) => x.label);
-  const here = [...new Set(labels)].map((label) => ({ label, name: `${named.filter((x) => x.label === label).map((x) => x.title).join(", ")} · ${label}`, gone: false }));
-  return [...here, ...(on ?? []).filter((l) => !labels.includes(l)).map((label) => ({ label, name: `${label} (not a source now)`, gone: true }))];
+  const here = c.sources.map((x, i) => ({ id: x.id!, name: `${named[i].title} · ${named[i].label}`, gone: false }));
+  return [...here, ...(on ?? []).filter((id) => !c.sources.some((x) => x.id === id)).map((id) => ({ id, name: `Source ${id} (not a source now)`, gone: true }))];
 }
 
 /** A system's sources: none ticked, any that reaches its channels. Shown with two or more sources. */
-function ReceiveOn(props: { c: Config; on: string[] | undefined; onChange: (on: string[] | undefined) => void }) {
+function ReceiveOn(props: { c: Config; on: number[] | undefined; onChange: (on: number[] | undefined) => void }) {
   const on = props.on ?? [];
   if (props.c.sources.length < 2 && !on.length) return null;
   return (
@@ -1025,12 +1089,12 @@ function ReceiveOn(props: { c: Config; on: string[] | undefined; onChange: (on: 
       <span className="field-label">Receive on</span>
       <div className="row">
         {receiveChoices(props.c, on).map((x) => (
-          <label key={x.label} className={`toggle${x.gone ? " bad" : ""}`}>
+          <label key={x.id} className={`toggle${x.gone ? " bad" : ""}`}>
             <input
               type="checkbox"
-              checked={on.includes(x.label)}
+              checked={on.includes(x.id)}
               onChange={(e) => {
-                const next = e.target.checked ? [...on, x.label] : on.filter((l) => l !== x.label);
+                const next = e.target.checked ? [...on, x.id] : on.filter((id) => id !== x.id);
                 props.onChange(next.length ? next : undefined);
               }}
             />
@@ -1044,21 +1108,22 @@ function ReceiveOn(props: { c: Config; on: string[] | undefined; onChange: (on: 
 }
 
 /** A conventional channel's source: any that reaches it, or the one picked (a longer list from a hand-edited config is kept and shown). */
-function ReceiveOnSelect(props: { c: Config; ch: Channel; disabled?: boolean; onChange: (on: string[] | undefined) => void }) {
+function ReceiveOnSelect(props: { c: Config; ch: Channel; disabled?: boolean; onChange: (on: number[] | undefined) => void }) {
   const on = props.ch.receiveOn ?? [];
   const value = JSON.stringify(on);
   const choices = receiveChoices(props.c, on);
+  const longer = on.map((id) => choices.find((x) => x.id === id)?.name ?? `Source ${id}`).join(", ");
   return (
-    <select className="clip-options" value={on.length ? value : ""} disabled={props.disabled} aria-label="Source" onChange={(e) => props.onChange(e.target.value ? (JSON.parse(e.target.value) as string[]) : undefined)}>
+    <select className="clip-options" value={on.length ? value : ""} disabled={props.disabled} aria-label="Source" onChange={(e) => props.onChange(e.target.value ? (JSON.parse(e.target.value) as number[]) : undefined)}>
       <option value="">Any</option>
       {choices.map((x) => (
-        <option key={x.label} value={JSON.stringify([x.label])} title={x.name}>
+        <option key={x.id} value={JSON.stringify([x.id])} title={x.name}>
           {shorten(x.name)}
         </option>
       ))}
       {on.length > 1 && (
-        <option value={value} title={on.join(", ")}>
-          {shorten(on.join(", "))}
+        <option value={value} title={longer}>
+          {shorten(longer)}
         </option>
       )}
     </select>
@@ -1186,19 +1251,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
             }
           >
             <div className="row">
-              <select value={src.serial} onChange={(e) => edit((x) => x.type === "rtlsdr" && void (x.serial = e.target.value))}>
-                <option value="">First available</option>
-                {s.devices.map((d, n) => {
-                  const p = picks.of("rtlsdr")[n];
-                  return (
-                    <option key={d.index} value={d.serial} disabled={!!p?.unpickable}>
-                      {d.product}
-                      {d.serial ? ` · SN ${d.serial}` : ""}
-                      {pickNote(p)}
-                    </option>
-                  );
-                })}
-              </select>
+              <DongleSelect src={src} devices={s.devices} picks={picks.of("rtlsdr")} onPick={(d, pick) => edit((x) => nameDongle(x, d, pick))} />
               {web ? (
                 <button className="btn ghost small" onClick={() => void connectDongle()}>
                   Connect…
@@ -1215,8 +1268,8 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
         {(viaNetwork || src.type === "spyserver") && (
           <Field
             label="Server address"
-            hint={netError ? <span className="warn-text" title={netError}>Not answering</span> : `host or host:port (${src.type === "spyserver" ? 5555 : 1234} if left off)`}
-            info={src.type === "spyserver" ? "Where spyserver is running. Any number can listen, but only the first to connect can tune the receiver." : "Where rtl_tcp is running. The port is 1234 unless the address gives one, as pi.local:4321. One client at a time."}
+            hint={netError ? <span className="warn-text" title={netError}>Not answering</span> : `host or host:port (${SOURCE_KINDS[src.type].port} if left off)`}
+            info={src.type === "spyserver" ? "Where spyserver is running. Any number can listen, but only the first to connect can tune the receiver." : `Where rtl_tcp is running. The port is ${SOURCE_KINDS.rtlsdr.port} unless the address gives one, as pi.local:4321. One client at a time.`}
             wide
           >
             <TextInput
@@ -1362,6 +1415,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
               <Field label="Device settings" info="key=value pairs; SoapySDRUtil --probe lists them." wide>
                 <TextInput className="mono" value={src.settings} placeholder="e.g. biastee=true" onChange={(v) => edit((x) => x.type === "soapy" && void (x.settings = v))} />
               </Field>
+              {!!radios?.soapy?.servers?.length && <SoapyServers servers={radios.soapy.servers} />}
               {radios?.soapy && <SoapyModules soapy={radios.soapy} />}
             </>
           ))}
@@ -1429,7 +1483,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
               <span className="warn-text" title={`This ${radioName(src.type, found)} runs at ${foundRates} MSPS, not ${src.rateHz / 1e6}`}>
                 Won&apos;t start · {radioName(src.type, found)}: {foundRates}
               </span>
-            ) : src.type === "rtlsdr" && src.rateHz > 2_400_000 ? (
+            ) : src.rateHz > (SOURCE_KINDS[src.type].steadyMax ?? Infinity) ? (
               <span className="warn-text" title="Past 2.4 MSPS an RTL-SDR loses samples without saying so, most of all beside another dongle: fine for a waterfall, not for decoding">
                 May drop samples · 2.4 is dependable
               </span>
@@ -1481,10 +1535,10 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           title="Gain"
           hint={
             <>
-              {SOURCE_KINDS[src.type].liveAgc || src.type === "hackrf" ? "Live, also while recording" : "dB live; AGC from next Start"}
+              {SOURCE_KINDS[src.type].liveAgc ? "Live, also while recording" : "dB live; AGC from next Start"}
               <Info>
                 {airspyGains(src) ? "A preset, or each stage set by hand. " : ""}Too little loses weak signals; too much overloads near strong ones.
-                {SOURCE_KINDS[src.type].liveAgc || src.type === "hackrf" ? "" : " The gain in dB applies at once, also while recording; AGC on or off when recording starts."}
+                {SOURCE_KINDS[src.type].liveAgc ? "" : " The gain in dB applies at once, also while recording; AGC on or off when recording starts."}
               </Info>
             </>
           }
@@ -1640,7 +1694,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
   const named = sourceNames(c);
   const streamOf = (ch: Channel): number | undefined => {
     if (ch.freqHz > 0) return undefined;
-    const at = c.sources.findIndex((x, i) => x.type === "stream" && (!ch.receiveOn?.length || ch.receiveOn.includes(named[i].label)));
+    const at = c.sources.findIndex((x) => x.type === "stream" && (!ch.receiveOn?.length || ch.receiveOn.includes(x.id!)));
     return at < 0 ? undefined : at;
   };
   // Adding a stream: its address, as it's typed (null: not adding one).
@@ -1696,11 +1750,12 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
   /** A stream at `url`, as a source, and a row recording it (under the next number no row uses: it has no frequency to be filed under). */
   const addStream = (url: string) => {
     updateConfig((x) => {
-      x.sources.push(newStream(url));
-      const label = sourceLabels(x)[x.sources.length - 1];
+      const stream = newStream(url);
+      x.sources.push(stream);
+      numberSource(x, stream);
       const v = x.conventional[k];
       const talkgroup = Math.max(0, ...v.channels.map((ch) => ch.talkgroup ?? 0)) + 1;
-      v.channels.push({ freqHz: 0, mode: "fm", name: "", enabled: true, talkgroup, receiveOn: [label] });
+      v.channels.push({ freqHz: 0, mode: "fm", name: "", enabled: true, talkgroup, receiveOn: [stream.id!] });
     });
     setStreamUrl(null);
   };
@@ -2347,14 +2402,6 @@ function DemodGroup(props: { conv: Conventional; edit: (fn: (d: Demod) => void) 
 }
 
 /** The site-lock inputs, in order. */
-const LOCK_INPUTS: { key: keyof SiteIdentity; label: string; hex: boolean }[] = [
-  { key: "nac", label: "NAC", hex: true },
-  { key: "wacn", label: "WACN", hex: true },
-  { key: "sysId", label: "System ID", hex: true },
-  { key: "rfss", label: "RFSS", hex: false },
-  { key: "site", label: "Site", hex: false },
-];
-
 /** A site's voice channels: where the radios are placed (with its channel table's), recorded when a grant names one. */
 function VoiceChannelsField(props: { site: Site; edit: (fn: (x: Site) => void) => void }) {
   const { site, edit } = props;
@@ -2590,7 +2637,6 @@ function SmartnetFields(props: { site: Site; edit: (fn: (x: Site) => void) => vo
   );
 }
 
-const SYSTEM_TYPES: Record<System["type"], string> = { p25: "P25", smartnet: "SmartNet / SmartZone", dmr: "DMR (trunked)", nxdn: "NXDN (trunked)", edacs: "EDACS (analog / ProVoice)", ltr: "LTR / LTR-Net / Passport" };
 
 /** A system's own settings, as a confirm names them: making two systems one keeps the first's (plugin settings: see
  * [`joinPluginSettings`]). */
@@ -2669,6 +2715,8 @@ function SiteCard(props: { c: Config; i: number; k: number; onRemoveSystem: () =
   const dupName = sys.sites.some((x, j) => j !== k && siteNameOf(sys, x) === name);
   // The lock, on the fields this protocol states (others are ignored).
   const lockFields = siteLockFields(sys);
+  const lockInputs = SYSTEM_KINDS[sys.type].siteLock.filter((x) => lockFields.includes(x.key));
+  const lockHex = lockInputs.filter((x) => x.hex).map((x) => x.label);
   const lockedTo: SiteIdentity = Object.fromEntries(lockFields.filter((f) => site.expect[f] != null).map((f) => [f, site.expect[f]]));
   const locked = Object.keys(lockedTo).length > 0;
   // Its to-dos' fields: `site-<system>-<k>`, `cc-<system>-<k>`.
@@ -2799,12 +2847,12 @@ function SiteCard(props: { c: Config; i: number; k: number; onRemoveSystem: () =
               )}
               This site only, not a neighbour · empty: any{" "}
               <Info>
-                Follow only a control channel announcing this site.{" "}
-                {sys.type === "edacs" ? "The site number as the control channel says it." : sys.type === "smartnet" || sys.type === "nxdn" ? "System ID in hex." : "NAC, WACN and System ID in hex."}
+                Follow only a control channel announcing this site; a field its control channel never states is ignored.{" "}
+                {lockHex.length ? `${lockHex.join(", ")} in hex.` : "As the control channel says it."}
               </Info>
             </p>
             <div className="id-grid">
-              {LOCK_INPUTS.filter((x) => lockFields.includes(x.key)).map((x) => (
+              {lockInputs.map((x) => (
                 <Field key={x.key} label={x.label}>
                   <NumberInput label={x.label} hex={x.hex} value={site.expect[x.key] ?? undefined} onChange={(v) => setExpect(x.key, v)} />
                 </Field>
@@ -2853,6 +2901,40 @@ function FccLicensesGroup(props: { target: FccTarget; fcc: FccLicenses | undefin
 function checkSites(sys: System): void {
   const why = findOnAir(lookForSystem(sys));
   if (why) setNotice(`${why} Find my system, below, is looking for ${sys.shortName}'s sites when you scan.`);
+}
+
+/** Where ETSI's EN 300 395-2 archive is published. */
+const ETSI_CODEC_URL = "https://www.etsi.org/deliver/etsi_en/300300_300399/30039502/";
+
+/** A TETRA system's speech codec: found, or what to do (calls are followed either way). */
+function TetraCodec() {
+  const codec = useSelect((x) => x.host?.platform.tetraCodec ?? null, (a, b) => a?.found === b?.found && a?.folder === b?.folder && a?.problem === b?.problem);
+  if (!codec) return null;
+  return (
+    <div className="field wide" id="need-tetra-codec">
+      <span className="field-label">Speech codec</span>
+      {codec.found ? (
+        <span className="tone-ok small">Found: ETSI's tables, in {codec.folder}</span>
+      ) : (
+        <>
+          <span className="warn-text small">Not set up: TETRA calls are followed, but not recorded.</span>
+          <span className="field-hint">
+            The codec needs two tables from ETSI's EN 300 395-2 archive, which don't come with the app.{" "}
+            On{" "}
+            <a href={ETSI_CODEC_URL} target="_blank" rel="noreferrer">
+              ETSI's page for it
+            </a>
+            , open <b>V1.3.3</b> and download <code>en_30039502v010303p0.zip</code> (the version tested). Put the .zip, as it
+            is, in this folder; it's found within 30 seconds, and calls are recorded from then on:
+          </span>
+          <span className="row">
+            <code>{codec.folder}</code> <CopyButton text={codec.folder} />
+          </span>
+          {codec.problem && <span className="field-hint muted">{codec.problem}</span>}
+        </>
+      )}
+    </div>
+  );
 }
 
 export function SystemCard(props: { c: Config; i: number }) {
@@ -2932,7 +3014,7 @@ export function SystemCard(props: { c: Config; i: number }) {
             <h3>{sys.shortName || "(no name)"}</h3>
             <span className="set-card-sub">
               {sys.name?.trim() ? `${sys.name.trim()} · ` : ""}
-              {SYSTEM_TYPES[sys.type]}
+              {SYSTEM_KINDS[sys.type].choice}
             </span>
           </div>
           <div className="row set-card-chips">
@@ -3000,13 +3082,14 @@ export function SystemCard(props: { c: Config; i: number }) {
               })
             }
           >
-            {Object.entries(SYSTEM_TYPES).map(([k, label]) => (
+            {Object.entries(SYSTEM_KINDS).map(([k, { choice }]) => (
               <option key={k} value={k}>
-                {label}
+                {choice}
               </option>
             ))}
           </select>
         </Field>
+        {sys.type === "tetra" && <TetraCodec />}
         {sys.type === "smartnet" && (
           <Field label="Default voice" hint="Unknown talkgroups, until granted">
             <select value={sys.defaultMode ?? "digital"} onChange={(e) => edit((x) => void (e.target.value === "analog" ? (x.defaultMode = "analog") : delete x.defaultMode))}>
@@ -3241,6 +3324,7 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
       { key: "normalizeAudio", kind: "bool", label: "Even out loudness" },
       { key: "digitalLevelDb", kind: "num", label: "Digital level, dB", min: -20, max: 20 },
       { key: "analogLevelDb", kind: "num", label: "Analog level, dB", min: -20, max: 20 },
+      { key: "toneSteadyDb", kind: "num", label: "Tone steadiness, dB", hint: "Tone levels must not vary by more than this amount to be detected.", min: 6, max: 20 },
     ],
   },
   {
@@ -3700,6 +3784,7 @@ export function Setup() {
                   updateConfig((x) => {
                     const n = newDongle();
                     x.sources.push(n);
+                    numberSource(x, n);
                     addCard(c.sources.map(srcKey), srcKey(n, x.sources.length - 1, x.sources));
                   });
                 }}

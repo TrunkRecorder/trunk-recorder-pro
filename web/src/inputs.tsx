@@ -65,7 +65,7 @@ export function Toggle(props: { label: string; checked: boolean; onChange: (v: b
 export function BiasT(props: { src: Source; checked: boolean; onChange: (v: boolean) => void }) {
   // (A dongle's is switched by the desktop app's driver: the browser's WebUSB one leaves it as it is.)
   const offered = hasBiasT(props.src) && (props.src.type !== "rtlsdr" || can("drivers"));
-  return offered ? <Toggle label="Bias-T" hint={SOURCE_KINDS[props.src.type].biasT} checked={props.checked} onChange={props.onChange} /> : null;
+  return offered ? <Toggle label="Bias-T" hint={SOURCE_KINDS[props.src.type].biasTHint} checked={props.checked} onChange={props.onChange} /> : null;
 }
 
 /**
