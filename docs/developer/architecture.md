@@ -231,7 +231,7 @@ Stages in order. Thread in brackets.
    - `Message` → `publish` (the one way onto the hub: a tokio broadcast channel of 4096, sorted by
      who may hear it) → each WebSocket task; `Topic`, `Audio` → the hub too.
    - `Audio`, `Plugin` → `PluginHost` (per-plugin queues).
-   - `File` → the finish queue (1024), waiting up to 5 s when it's full.
+   - `File` → its talkgroup's finish thread (1,024 calls waiting between them), waiting up to 5 s when they're full.
    - `Log` → logging; `Rollup` → stats store.
 10. **Finish** [`finish-N`]. `plugins::plan` decides once which of the call's files are written
    and kept (its system's file rules and what the plugins take). The finisher writes them (to the
@@ -1059,7 +1059,7 @@ begun nearest it. Every copy saved gets the same `transmission_id`, from the fir
 |---|---|
 | A source's decoding (CPU can't keep up) | Its queue fills → its radio's sink drops blocks and counts them → `dropped` in status, gap filled, calls carry on with a hole; the busiest source's load is shown on the dashboard. Other sources decode on their own cores. |
 | One browser | Its WebSocket task falls behind the 4,096-message ring and skips messages. Recording and other browsers are unaffected. |
-| Disk / finish threads | A finish queue fills (1,024 calls across them) → the engine thread waits up to 5 s for a place, then writes the call itself (its whole plan, .m4a included). Its messages and plugin events wait meanwhile; decoding doesn't. |
+| Disk / finish threads | 1,024 calls wait for the finish threads → the engine thread waits up to 5 s for a place, then writes the call itself (its whole plan, .m4a included), unless calls of its talkgroup are waiting: it's queued after them all the same, so it isn't stored or sent before them (`FinishWaiting::admit`). Its messages and plugin events wait meanwhile; decoding doesn't. |
 | One plugin | Its 1,024-line queue fills → its events are dropped and counted. The engine and other plugins are unaffected. A call it never answered for counts as failed after 1 h. |
 | M4A encoder | Slows its finisher (1–3 run at once), as a slow disk does. An encode that fails leaves the call's WAV instead. |
 | A radio stalls | No data for 1 s → silence filled in by its feeder (`Feeder::idle`) so calls on that source time out; the driver reopens after 2–3 s. |

@@ -1260,30 +1260,32 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
     // calls all go to the same one ([`finisher_for`]), so they're stored and
     // handed to the plugins in the order the engine saved them: a short call
     // doesn't get ahead of a longer one said before it while that's encoding.
-    let n = finishers();
-    let (fin_tx, finishers): (Vec<mpsc::SyncSender<Finish>>, Vec<JoinHandle<()>>) = (0..n)
+    let waiting: Arc<Mutex<FinishWaiting>> = Default::default();
+    let (fin_tx, finishers): (Vec<mpsc::Sender<Finish>>, Vec<JoinHandle<()>>) = (0..finishers())
         .map(|i| {
-            let (tx, rx) = mpsc::sync_channel::<Finish>(1024usize.div_ceil(n));
-            let (ctx, dir, spool, encoder, told) = (ctx.clone(), dir.clone(), spool.clone(), encoder.clone(), told.clone());
-            (tx, std::thread::Builder::new().name(format!("finish-{i}")).spawn(move || finish_calls(&ctx, &dir, spool.as_deref(), &rx, encoder.as_ref(), &told)).expect("thread"))
+            let (tx, rx) = mpsc::channel::<Finish>();
+            let (ctx, dir, spool, encoder, told, waiting) = (ctx.clone(), dir.clone(), spool.clone(), encoder.clone(), told.clone(), waiting.clone());
+            (tx, std::thread::Builder::new().name(format!("finish-{i}")).spawn(move || finish_calls(&ctx, &dir, spool.as_deref(), &rx, encoder.as_ref(), &told, &waiting)).expect("thread"))
         })
         .unzip();
     let fin = |f: Finish| {
         // Behind on writing or encoding: decoding is on the sources' own
         // threads, so this waits a while; past that, it's finished here (by
-        // the same plan) rather than dropped.
+        // the same plan) rather than dropped, unless its talkgroup has calls
+        // waiting, which it would get ahead of ([`FinishWaiting::admit`]).
+        let key = (f.call.system, f.call.talkgroup);
         let until = Instant::now() + FINISH_WAIT;
-        let mut f = f;
-        let tx = &fin_tx[finisher_for(f.call.system, f.call.talkgroup, fin_tx.len())];
         loop {
-            match tx.try_send(f) {
-                Ok(()) => return,
-                Err(mpsc::TrySendError::Full(back)) if Instant::now() < until => {
-                    f = back;
-                    std::thread::sleep(Duration::from_millis(10));
+            let admit = waiting.lock().unwrap().admit(key, Instant::now() >= until);
+            match admit {
+                Admit::Queue => {
+                    if fin_tx[finisher_for(key.0, key.1, fin_tx.len())].send(f).is_err() {
+                        waiting.lock().unwrap().done(key);
+                    }
+                    return;
                 }
-                Err(mpsc::TrySendError::Full(back)) => return finish_one(&ctx, &dir, spool.as_deref(), back, encoder.as_ref(), &told),
-                Err(mpsc::TrySendError::Disconnected(_)) => return,
+                Admit::Wait => std::thread::sleep(Duration::from_millis(10)),
+                Admit::Here => return finish_one(&ctx, &dir, spool.as_deref(), f, encoder.as_ref(), &told),
             }
         }
     };
@@ -1444,6 +1446,56 @@ const DATA_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 20
 
 /// How long decoding waits for a place in the finish queue before finishing a call itself.
 const FINISH_WAIT: Duration = Duration::from_secs(5);
+/// The most calls waiting for the finish threads, all of them together, before decoding waits for a place.
+const FINISH_CAP: usize = 1024;
+
+/// The calls handed to the finish threads and not finished yet: how many, and how many of each
+/// talkgroup's (system, talkgroup).
+#[derive(Default)]
+struct FinishWaiting {
+    total: usize,
+    by: std::collections::HashMap<(u16, u32), usize>,
+}
+
+/// What's done with a call to finish ([`FinishWaiting::admit`]).
+#[derive(Debug, PartialEq)]
+enum Admit {
+    /// To its talkgroup's thread (counted as waiting).
+    Queue,
+    /// Not yet: the queue is full.
+    Wait,
+    /// Finished by the caller: the queue stayed full, and none of its talkgroup's calls wait.
+    Here,
+}
+
+impl FinishWaiting {
+    /// A call of `key` to finish, with [`FINISH_WAIT`] `over` or not: queued while there's room. Full past
+    /// the wait, it's finished by the caller, unless calls of its talkgroup are waiting: then it's queued
+    /// after them all the same (past the cap), finished in the order it was said.
+    fn admit(&mut self, key: (u16, u32), over: bool) -> Admit {
+        let mine = self.by.get(&key).copied().unwrap_or(0);
+        if self.total < FINISH_CAP || over && mine > 0 {
+            self.total += 1;
+            *self.by.entry(key).or_default() += 1;
+            Admit::Queue
+        } else if over {
+            Admit::Here
+        } else {
+            Admit::Wait
+        }
+    }
+
+    /// A call of `key` queued is finished.
+    fn done(&mut self, key: (u16, u32)) {
+        self.total = self.total.saturating_sub(1);
+        if let Some(n) = self.by.get_mut(&key) {
+            *n -= 1;
+            if *n == 0 {
+                self.by.remove(&key);
+            }
+        }
+    }
+}
 
 /// Which of `n` finish threads finishes a call of `system`'s `talkgroup`: always the same one, so
 /// its calls are finished one at a time, in the order they were saved.
@@ -1452,9 +1504,11 @@ fn finisher_for(system: u16, talkgroup: u32, n: usize) -> usize {
 }
 
 /// A finish thread: each call it's given, until the recording ends.
-fn finish_calls(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, rx: &mpsc::Receiver<Finish>, encoder: Option<&(plugins::Encoder, u32)>, told: &mpsc::Sender<EngineCmd>) {
+fn finish_calls(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, rx: &mpsc::Receiver<Finish>, encoder: Option<&(plugins::Encoder, u32)>, told: &mpsc::Sender<EngineCmd>, waiting: &Mutex<FinishWaiting>) {
     while let Ok(f) = rx.recv() {
+        let key = (f.call.system, f.call.talkgroup);
         finish_one(ctx, dir, spool, f, encoder, told);
+        waiting.lock().unwrap().done(key);
     }
 }
 
@@ -2427,6 +2481,26 @@ mod folder_tests {
         let used: std::collections::BTreeSet<usize> = (2030..2036).map(|tg| finisher_for(0, tg, 3)).collect();
         assert_eq!(used.len(), 3);
         assert_eq!(finisher_for(0, 2030, 0), 0);
+    }
+
+    /// The finish threads take FINISH_CAP calls between them. Full past FINISH_WAIT, a call is finished
+    /// by the engine itself, unless its talkgroup has calls waiting, which it would get ahead of.
+    #[test]
+    fn behind_a_talkgroups_calls_are_still_finished_in_order() {
+        let mut w = FinishWaiting::default();
+        let (busy, quiet) = ((0, 2030), (0, 74));
+        for _ in 0..FINISH_CAP {
+            assert_eq!(w.admit(busy, false), Admit::Queue);
+        }
+        assert_eq!(w.admit(quiet, false), Admit::Wait, "full: it waits for a place");
+        assert_eq!(w.admit(quiet, true), Admit::Here, "none of its talkgroup's wait: finished here, in order");
+        assert_eq!(w.admit(busy, true), Admit::Queue, "after its talkgroup's calls, past the cap");
+        assert_eq!(w.total, FINISH_CAP + 1);
+        for _ in 0..=FINISH_CAP {
+            w.done(busy);
+        }
+        assert!(w.by.is_empty() && w.total == 0);
+        assert_eq!(w.admit(quiet, false), Admit::Queue);
     }
 }
 
