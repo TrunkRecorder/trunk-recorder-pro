@@ -175,7 +175,7 @@ pub struct Args {
 /// any option, these included (`--start=0`).
 const FLAGS: &[&str] = &[
     "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
-    "no-unknown", "osw", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions",
+    "no-unknown", "osw", "patterns", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions",
 ];
 
 impl Args {

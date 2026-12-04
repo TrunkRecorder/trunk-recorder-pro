@@ -268,8 +268,8 @@ impl AudioTones {
                 .flat_map(|g| ((g * 0.96 / HZ_PER_BIN) as usize..=((g * 1.04 / HZ_PER_BIN).ceil() as usize)).map(|b| p[b]))
                 .fold(0.0f32, f32::max);
             let mut rest: Vec<f32> = (k0..=k1).filter(|&b| b.abs_diff(k) > 6).map(|b| p[b]).collect();
-            rest.sort_by(f32::total_cmp);
-            let floor = rest.get(rest.len() / 2).copied().unwrap_or(0.0);
+            let mid = rest.len() / 2;
+            let floor = if rest.is_empty() { 0.0 } else { *rest.select_nth_unstable_by(mid, f32::total_cmp).1 };
             let under = if under > floor * 10f32.powf(PITCH_OVER_FLOOR_DB / 10.0) { 10.0 * (under / p[k].max(1e-30)).log10() } else { f32::NEG_INFINITY };
             Heard::Tone { hz: f, db, under }
         })
