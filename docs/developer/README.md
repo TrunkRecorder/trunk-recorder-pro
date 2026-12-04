@@ -52,6 +52,11 @@ Run `npm run wasm` again after changing a rule in `trunk-app`'s config (or
 Release packages: `packaging/package.sh <macos|linux-x86_64|linux-aarch64|windows-x86_64|browser> <version> <binary> <out-dir>`
 (what CI runs; see the top of the script).
 
+The [release inventory](release-inventory.md) documents the checked CI candidate,
+`release-inventory.json` v1 schema, artifact identities and trust boundaries.
+Branch/PR/manual builds upload packages, inventory and `SHA256SUMS` as
+`release-candidate`; tag releases publish the same validated files.
+
 ## Releasing
 
 A release is a commit that bumps the version, and a tag on it. With
@@ -82,8 +87,8 @@ everything for the release already pushed to `main`:
 
 Then `.github/workflows/build.yml` takes over. It stops if the tag doesn't
 match `Cargo.toml`. It builds the packages (macOS DMG and CLI, Linux x86-64 /
-ARM64, Windows, browser) and publishes the GitHub release with `SHA256SUMS`
-and the changelog section. It then tells
+ARM64, Windows, browser), validates the complete package set, and publishes the GitHub release
+with `SHA256SUMS`, `release-inventory.json` and the changelog section. It then tells
 [trunkrecorder.pro](https://trunkrecorder.pro) to rebuild its download links
 and `/app/` (`SITE_DEPLOY_TOKEN`; without the token the site still finds the
 release within the hour). A tag with a suffix (`v0.2.1-rc.1`) makes a

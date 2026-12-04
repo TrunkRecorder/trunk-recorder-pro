@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Release package inventory.** CI validates the complete native/browser package set and produces
+  `release-inventory.json` with declared/package versions, source commit, channel, artifact identities,
+  byte sizes and SHA-256. Branch builds expose the checked candidate; tag releases include it beside
+  the existing packages and `SHA256SUMS`. This adds build facts, not compatibility or install approval.
+
 - **SoapyRemote radios found on the network.** SoapyRemote servers announce themselves (`_soapy._tcp`); the
   recorder finds them as they appear and lists their radios in a SoapySDR source's **Device** list without a
   search, with the arguments that open them (the server, its driver and serial, over TCP). A **SoapyRemote**

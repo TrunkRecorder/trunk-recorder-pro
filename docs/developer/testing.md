@@ -24,6 +24,23 @@ How to run the tests, and which ones a change needs. Building comes first: see
 - A change that moves decoding results says so: a new reference for `regress.sh`, or
   `--bless next` for the corpus.
 
+## Release inventory fixtures
+
+```bash
+python3 -B -m unittest discover -s scripts -p test_release_inventory.py
+```
+
+Python 3.11+ and Git on Linux; no network, credentials or compiled recorder needed. These
+fixtures exercise stable/prerelease/development identities, source/tag/Cargo
+mismatches, six-package native/browser mappings, missing/extra/duplicate job
+outputs, filenames, empty or changed bytes, symlinks and unsafe paths, malformed
+or oversized JSON, schema/types, checksums and deterministic repeated generation.
+They also run in CI's `meta` job. The `inventory` job then validates actual final
+packages on branch/PR/tag runs and uploads `release-candidate`; the tag-only
+release job verifies those bytes again. See [the contract](release-inventory.md).
+These fixtures do not establish archive internals, installed-build identity,
+publisher authentication or compatibility; no runtime release browser changes.
+
 ## Rust tests
 
 ```bash

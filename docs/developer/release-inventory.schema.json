@@ -1,0 +1,406 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Trunk Recorder Pro release inventory v1",
+  "description": "Build assertions and final package bytes; not publisher authentication, installed identity or compatibility. Cross-field and byte validation is required in addition to this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "repository",
+    "sourceCommit",
+    "declaredVersion",
+    "packageVersion",
+    "tag",
+    "channel",
+    "artifacts"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "repository": {
+      "type": "string",
+      "maxLength": 201,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$"
+    },
+    "sourceCommit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "minLength": 40,
+      "maxLength": 40
+    },
+    "declaredVersion": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "packageVersion": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "tag": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 129,
+      "pattern": "^v[0-9A-Za-z.+-]+$"
+    },
+    "channel": {
+      "enum": [
+        "stable",
+        "prerelease",
+        "development"
+      ]
+    },
+    "artifacts": {
+      "type": "array",
+      "minItems": 6,
+      "maxItems": 6,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/artifact"
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "const": "browser"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "const": "linux-aarch64"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "const": "linux-x86_64"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "const": "macos-app"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "const": "macos-cli"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "const": "windows-x86_64"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "channel": {
+          "const": "development"
+        },
+        "tag": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "channel": {
+          "enum": [
+            "stable",
+            "prerelease"
+          ]
+        },
+        "tag": {
+          "type": "string"
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "runtime",
+        "platform",
+        "architectures",
+        "format",
+        "filename",
+        "size",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "runtime": {
+          "enum": [
+            "native",
+            "browser"
+          ]
+        },
+        "platform": {
+          "enum": [
+            null,
+            "linux",
+            "macos",
+            "windows"
+          ]
+        },
+        "architectures": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "aarch64",
+              "x86_64",
+              "wasm32"
+            ]
+          }
+        },
+        "format": {
+          "enum": [
+            "tar.gz",
+            "zip",
+            "dmg"
+          ]
+        },
+        "filename": {
+          "type": "string",
+          "maxLength": 192,
+          "not": {
+            "pattern": "[\\s/\\\\]"
+          }
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "id": {
+              "const": "browser"
+            },
+            "runtime": {
+              "const": "browser"
+            },
+            "platform": {
+              "const": null
+            },
+            "architectures": {
+              "const": [
+                "wasm32"
+              ]
+            },
+            "format": {
+              "const": "zip"
+            },
+            "filename": {
+              "pattern": "^trunk-pro-[0-9A-Za-z.+-]+-browser\\.zip$"
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": {
+              "const": "linux-aarch64"
+            },
+            "runtime": {
+              "const": "native"
+            },
+            "platform": {
+              "const": "linux"
+            },
+            "architectures": {
+              "const": [
+                "aarch64"
+              ]
+            },
+            "format": {
+              "const": "tar.gz"
+            },
+            "filename": {
+              "pattern": "^trunk-pro-[0-9A-Za-z.+-]+-linux\\-aarch64\\.tar\\.gz$"
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": {
+              "const": "linux-x86_64"
+            },
+            "runtime": {
+              "const": "native"
+            },
+            "platform": {
+              "const": "linux"
+            },
+            "architectures": {
+              "const": [
+                "x86_64"
+              ]
+            },
+            "format": {
+              "const": "tar.gz"
+            },
+            "filename": {
+              "pattern": "^trunk-pro-[0-9A-Za-z.+-]+-linux\\-x86_64\\.tar\\.gz$"
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": {
+              "const": "macos-app"
+            },
+            "runtime": {
+              "const": "native"
+            },
+            "platform": {
+              "const": "macos"
+            },
+            "architectures": {
+              "const": [
+                "aarch64",
+                "x86_64"
+              ]
+            },
+            "format": {
+              "const": "dmg"
+            },
+            "filename": {
+              "pattern": "^trunk-pro-[0-9A-Za-z.+-]+-macos\\.dmg$"
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": {
+              "const": "macos-cli"
+            },
+            "runtime": {
+              "const": "native"
+            },
+            "platform": {
+              "const": "macos"
+            },
+            "architectures": {
+              "const": [
+                "aarch64",
+                "x86_64"
+              ]
+            },
+            "format": {
+              "const": "tar.gz"
+            },
+            "filename": {
+              "pattern": "^trunk-pro-[0-9A-Za-z.+-]+-macos\\-universal\\.tar\\.gz$"
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": {
+              "const": "windows-x86_64"
+            },
+            "runtime": {
+              "const": "native"
+            },
+            "platform": {
+              "const": "windows"
+            },
+            "architectures": {
+              "const": [
+                "x86_64"
+              ]
+            },
+            "format": {
+              "const": "zip"
+            },
+            "filename": {
+              "pattern": "^trunk-pro-[0-9A-Za-z.+-]+-windows\\-x86_64\\.zip$"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

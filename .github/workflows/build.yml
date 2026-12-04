@@ -1,6 +1,6 @@
 # Test, build and package Trunk Recorder Pro for every platform. A tag v*
 # (matching the version in Cargo.toml) publishes a GitHub release with the
-# packages, SHA256SUMS and that version's CHANGELOG.md section as notes.
+# packages, SHA256SUMS, release-inventory.json and that version's CHANGELOG.md section as notes.
 #
 # Packages (packaging/package.sh): macOS DMG (the app) + CLI tarball,
 # Linux x86-64 / ARM64 tarballs with an installer (glibc ≥ 2.28, not static:
@@ -35,6 +35,8 @@ jobs:
       version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+      - name: Release inventory fixtures (offline)
+        run: python3 -B -m unittest discover -s scripts -p test_release_inventory.py
       - id: v
         name: Version (the tag, or Cargo.toml's + -dev.<commit>)
         run: |
@@ -246,9 +248,28 @@ jobs:
             pkg/trunk-pro-*.tar.gz
             pkg/trunk-pro-*.zip
 
+  # Assemble the same checked candidate on branches, PRs and tags. Keep each job
+  # directory until validation so merged downloads cannot hide duplicate names.
+  inventory:
+    needs: [meta, web, build]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { pattern: pkg-*, path: packages }
+      - name: Assemble and validate release candidate
+        run: |
+          python3 scripts/release_inventory.py generate --artifacts packages --directory dist \
+            --repository "$GITHUB_REPOSITORY" --source-commit "$GITHUB_SHA" \
+            --ref "$GITHUB_REF" --package-version "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with: { name: release-candidate, path: dist/*, if-no-files-found: error }
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [meta, web, build, shots]
+    needs: [meta, inventory, shots]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -257,10 +278,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
-        with: { pattern: pkg-*, path: dist, merge-multiple: true }
-      - name: Checksums and release notes
+        with: { name: release-candidate, path: dist }
+      - name: Verify candidate before publication
         run: |
-          (cd dist && sha256sum trunk-pro-* > SHA256SUMS)
+          python3 scripts/release_inventory.py validate --directory dist \
+            --repository "$GITHUB_REPOSITORY" --source-commit "$GITHUB_SHA" \
+            --ref "$GITHUB_REF" --package-version "$VERSION"
+      - name: Release notes
+        run: |
           # This version's section of CHANGELOG.md: from "## [<version>]" to the next "## ".
           awk -v v="## [$VERSION]" 'index($0, v) == 1 {on = 1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "Trunk Recorder Pro $VERSION" > notes.md
