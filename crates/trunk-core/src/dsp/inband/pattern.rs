@@ -167,9 +167,9 @@ fn audio(a: &ToneSeg, b: &ToneSeg) -> bool {
     a.origin == Origin::Audio && b.origin == Origin::Audio
 }
 
-/// One tone: within a tone frame's step, and from the audio, not two.
+/// One tone: from the audio, not two; else within a tone frame's step.
 fn same(a: &ToneSeg, b: &ToneSeg) -> bool {
-    (hz(a) - hz(b)).abs() <= SAME_HZ && !(audio(a, b) && apart(a, b))
+    if audio(a, b) { !apart(a, b) } else { (hz(a) - hz(b)).abs() <= SAME_HZ }
 }
 
 /// Two tones of a pattern.
@@ -541,6 +541,24 @@ mod tests {
         // Westport FD: 1000 Hz alert; Wilton Fire: an 8 s group call.
         assert_eq!(kinds(&patterns(&[tone(1000.0, 0.5, 3.5)])), ["long"]);
         assert_eq!(kinds(&patterns(&[tone(812.5, 0.5, 7.96)])), ["long"]);
+    }
+
+    /// From the audio, tones are one or two by how far apart they are as a share of their
+    /// frequency; from tone frames, by the frames' 31.25 Hz grid, nothing finer.
+    #[test]
+    fn one_tone_or_two_by_origin() {
+        let heard = |f, at, len| ToneSeg { origin: Origin::Audio, ..tone(f, at, len) };
+        // A long alert whose reading moves 1.8 % (18 Hz at 1 kHz, 32 Hz at 2.5 kHz) part way: one tone.
+        assert_eq!(kinds(&patterns(&[heard(1000.0, 0.5, 1.2), heard(1018.0, 1.7, 2.0)])), ["long"]);
+        assert_eq!(kinds(&patterns(&[heard(2468.0, 0.5, 1.2), heard(2500.0, 1.7, 2.0)])), ["long"]);
+        // Quick Call II's closest neighbours, 2.7 % apart (group 3, 288.5 -> 296.5 Hz, 8 Hz): a page.
+        let p = patterns(&[heard(288.5, 0.5, 1.0), heard(296.5, 1.5, 3.0)]);
+        assert_eq!((kinds(&p), p[0].format), (vec!["two_tone"], Some("Quick Call II")));
+        // 140/141 from tone frames: 321.7 and 339.6 Hz fall in steps 10 and 11, a page.
+        let p = patterns(&[tone(312.5, 0.5, 1.0), tone(343.75, 1.5, 3.0)]);
+        assert_eq!((kinds(&p), p[0].format), (vec!["two_tone"], Some("Quick Call II")));
+        // 288.5 and 296.5 Hz both fall in step 9: from tone frames they are one tone, not a page.
+        assert_eq!(kinds(&patterns(&[tone(281.25, 0.5, 1.0), tone(281.25, 1.5, 3.0)])), ["long"]);
     }
 
     #[test]
