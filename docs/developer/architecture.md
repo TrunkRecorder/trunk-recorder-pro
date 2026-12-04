@@ -351,8 +351,9 @@ frame:
 - `auto`: both kinds run until one clearly needs fewer NID corrections (`Detect`), then only that
   one. A voice channel takes its control channel's kind once that's detected (`Bank::settle`, from
   `VoiceParams::p25_kind`): a site's control and voice channels are modulated alike, and most calls
-  end before a detection of their own would. The steady CQPSK receiver waits out detecting (the
-  other two tell CQPSK as well) and starts once CQPSK is chosen.
+  end before a detection of their own would. Detecting, the steady CQPSK receiver starts only once
+  CQPSK leads (fewer NID corrections so far): never on C4FM, early on simulcast, whose detection
+  can take tens of seconds when weak.
 - Each receiver has its own framer. Frames that start within 36 symbols of each other form a
   group; a group is released once every receiver has passed it by 0.35 s.
 - Selection: `best_frame` (fewest NID corrections), `best_tsbks` (per block, the first
