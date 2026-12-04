@@ -111,11 +111,15 @@ talkgroup. Recording each site, you'd get the same call several times. By defaul
 **How it works.** Calls on two sites of the same system are copies of each other when they're on
 the same talkgroup and began within 3 seconds of each other, one from each site. Every copy is
 recorded. When the last one ends, the best copy is saved. Another copy is dropped only when the
-saved one holds all of it: the same time (give or take 3 seconds), the same talkers, and decoded at
+saved one holds all of it (all it would be saved with: a scrap shorter than `minTransmissionS`, left
+out of its call anyway, doesn't count): the same time (give or take 3 seconds), the same talkers, and decoded at
 least as well (90% will do for the talkgroup's preferred site). Anything else is saved too: better
 a duplicate than a transmission lost. The log says which was dropped: "TG 101 FD Disp was heard on
 east and west: saved east's copy". Every copy saved carries the same `transmission_id` in its
-call JSON.
+call JSON. A busy talkgroup's calls can wait for another site's copies to end and then be saved
+together; they're still saved, and sent to plugins such as Broadcastify Calls, in the order they were said. A call
+that ends before one said ahead of it on its talkgroup (which missed its end and ran on to its timeout, say) waits
+for it.
 
 **Conversations or transmissions.** A call is usually the talkgroup's conversation: its
 transmissions, one talker after another, until it has been quiet for the call timeout. Sites don't

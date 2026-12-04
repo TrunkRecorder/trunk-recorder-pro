@@ -67,7 +67,7 @@ runs in a desktop process and in a Web Worker and gives bit-identical calls on t
 | `source-N` | one per source | Runs the radio (`sdr::run_with` over a `Radio`, or `runtime::run_file`) and sends `SourceMsg` blocks into its own queue. An Airspy's USB transfers are read on the driver's `airspy-reader` thread and taken here (an RFOne's the same way). |
 | `dsp-N` | one per source | The source's decoding thread (`runtime::feed_source`, a `Feeder`): pushes each block into the engine, which decodes it under the source's own lock and then follows it under the engine's. **The DSP runs here**, each source on a core of its own. |
 | `engine` | one | Owns the `Session`. Waits on its one `EngineCmd` channel (20 ms timeout), then `poll` → `deliver`; saves band plans, aliases, AutoTune scores and the radio registry from time to time. |
-| `finish-N` | 1–3 | The finish pool: writes every file of a call's plan (.json, .wav, .m4a, frames), sends `concluded`, hands calls to the plugin host and the Archive. |
+| `finish-N` | 1–3 | The finish pool: writes every file of a call's plan (.json, .wav, .m4a, frames), sends `concluded`, hands calls to the plugin host and the Archive. Each has its own queue, and a talkgroup's calls always go to the same one, so they're finished in the order they were saved. |
 | `plugin-<id>` + writer + stderr reader | per plugin process | Supervises one plugin child process, feeds its stdin, reads its stdout/stderr. `plugin-hold` keeps what plugin delays hold back. |
 | tokio runtime | pool | The axum web server; one task per WebSocket client, one listener per interface. |
 | `monitor`, `net-probe`, `spotlight`, `reach` | one each | Samples the computer and plugins every 2 s; TCP connectivity checks every 15 s; the Spotlight check of the recordings folder; once a minute, Tailscale and cloudflared asked what leads to the built-in interface ([`reach`](../../crates/trunk-pro/src/reach.rs)). |
@@ -231,7 +231,7 @@ Stages in order. Thread in brackets.
    - `Message` → `publish` (the one way onto the hub: a tokio broadcast channel of 4096, sorted by
      who may hear it) → each WebSocket task; `Topic`, `Audio` → the hub too.
    - `Audio`, `Plugin` → `PluginHost` (per-plugin queues).
-   - `File` → the finish queue (1024), waiting up to 5 s when it's full.
+   - `File` → its talkgroup's finish thread (1,024 calls waiting between them), waiting up to 5 s when they're full.
    - `Log` → logging; `Rollup` → stats store.
 10. **Finish** [`finish-N`]. `plugins::plan` decides once which of the call's files are written
    and kept (its system's file rules and what the plugins take). The finisher writes them (to the
@@ -978,9 +978,13 @@ if its clean voice is at least 90 % of the best, otherwise the most clean voice,
 errors, then earliest start. Each is saved unless one saved holds it, of this call or another saved lately (`Recent`: a site whose
 calls begin out of step can have a copy grouped with the wrong call) (`Kept::holds`: another site, the
 same talkgroup, its audio's whole `Span` give or take 0.5 s (`Held::heard`: first to last audio, not how
-long its control channel went on mentioning the channel), the same talkers in it where known
+long its control channel went on mentioning the channel; the audio it will be saved with, so not a transmission
+shorter than `minTransmissionS` that `Held::trim` leaves out), the same talkers in it where known
 (`Held::talkers`: those with half a second of its audio, not the next talker's grant nor a key-up), at
-least as much clean voice give or take 90 %); those become `Duplicate` events. A new copy joins the call
+least as much clean voice give or take 90 %); those become `Duplicate` events. Calls released together are
+weighed best first but written, and told to plugins, in the order they began (`Core::oldest_first`); and a call
+waits while one of its talkgroup begun before it is still going or waiting (one that ran on to its timeout, say),
+so a talkgroup's calls are released in that order too. A new copy joins the call
 begun nearest it. Every copy saved gets the same `transmission_id`, from the first copy's start
 (`SaveContext::first_s`) and the best copy's first talker (`SaveContext::first_talker`).
 
@@ -1055,7 +1059,7 @@ begun nearest it. Every copy saved gets the same `transmission_id`, from the fir
 |---|---|
 | A source's decoding (CPU can't keep up) | Its queue fills → its radio's sink drops blocks and counts them → `dropped` in status, gap filled, calls carry on with a hole; the busiest source's load is shown on the dashboard. Other sources decode on their own cores. |
 | One browser | Its WebSocket task falls behind the 4,096-message ring and skips messages. Recording and other browsers are unaffected. |
-| Disk / finish threads | Finish queue fills (1,024 calls) → the engine thread waits up to 5 s for a place, then writes the call itself (its whole plan, .m4a included). Its messages and plugin events wait meanwhile; decoding doesn't. |
+| Disk / finish threads | 1,024 calls wait for the finish threads → the engine thread waits up to 5 s for a place, then writes the call itself (its whole plan, .m4a included), unless calls of its talkgroup are waiting: it's queued after them all the same, so it isn't stored or sent before them (`FinishWaiting::admit`). Its messages and plugin events wait meanwhile; decoding doesn't. |
 | One plugin | Its 1,024-line queue fills → its events are dropped and counted. The engine and other plugins are unaffected. A call it never answered for counts as failed after 1 h. |
 | M4A encoder | Slows its finisher (1–3 run at once), as a slow disk does. An encode that fails leaves the call's WAV instead. |
 | A radio stalls | No data for 1 s → silence filled in by its feeder (`Feeder::idle`) so calls on that source time out; the driver reopens after 2–3 s. |

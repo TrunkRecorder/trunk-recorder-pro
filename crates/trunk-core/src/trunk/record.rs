@@ -147,16 +147,30 @@ impl Transmissions {
     /// When its audio was appended, each stretch with no gap over
     /// [`TRANSMISSION_GAP_S`]: (start, end), s, in order.
     pub fn stretches(&self) -> Vec<(f64, f64)> {
+        self.stretches_where(|_| true)
+    }
+
+    /// [`Transmissions::stretches`] of only the audio in `ranges` (sample
+    /// ranges, as [`Transmissions::kept`] gives them): when what the saved
+    /// call will have was heard.
+    pub fn stretches_in(&self, ranges: &[std::ops::Range<usize>]) -> Vec<(f64, f64)> {
+        self.stretches_where(|at| ranges.iter().any(|r| r.contains(&at)))
+    }
+
+    /// The stretches of the pieces appended at a sample index `keep` takes.
+    fn stretches_where(&self, keep: impl Fn(usize) -> bool) -> Vec<(f64, f64)> {
         let mut out: Vec<(f64, f64)> = Vec::new();
-        for &(t, _) in &self.marks {
+        for &(t, _) in self.marks.iter().filter(|&&(_, at)| keep(at)) {
             match out.last_mut() {
                 Some(r) if t - r.1 <= TRANSMISSION_GAP_S => r.1 = t,
                 _ => out.push((t, t)),
             }
         }
-        // (The last piece's time: appended at an index already marked, it's no mark of its own.)
-        if let (Some(r), Some(l)) = (out.last_mut(), self.last_s) {
-            r.1 = r.1.max(l);
+        // (The last piece's time, when it's taken: appended at an index already marked, it's no mark of its own.)
+        if let (Some(&(_, at)), Some(r), Some(l)) = (self.marks.last(), out.last_mut(), self.last_s) {
+            if keep(at) {
+                r.1 = r.1.max(l);
+            }
         }
         out
     }
