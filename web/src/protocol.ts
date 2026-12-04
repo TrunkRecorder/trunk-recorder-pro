@@ -648,6 +648,8 @@ export interface Config {
     tls?: TlsSetup;
     /** The name this computer is reached by over HTTPS (its certificate's): the URLs the recorder logs and opens, and where passkeys work besides localhost (absent: none). With a port ("radio.example.com:8443"): the dashboard's, where a proxy in front serves it. */
     hostname?: string;
+    /** Say on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) that the built-in interface is here, while it listens on more than this computer (absent: true). Read as the app starts. Not in a listen-only connection's config. */
+    advertise?: boolean;
   };
   /** The plugins, by id (desktop app). Their settings for each system are in the system. */
   plugins?: Record<string, PluginSetup>;

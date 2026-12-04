@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Found on the local network.** While the built-in interface listens on more than this computer
+  (`server.bind`), the recorder advertises it over mDNS / Bonjour as a `_trunk-pro._tcp` service, so apps on the
+  same network can list it without an address typed in. Its TXT record says the version, the API version, whether
+  it's HTTPS and the `server.hostname` a certificate is for. `server.advertise: false` turns it off. Not for
+  `127.0.0.1` (the default).
 - **Short tones from the audio: low ones kept, speech left out; tones under 2 % apart are one.** A tone's first and
   last 20 ms readings, their window half on it, are left out of its frequency's steadiness as they were of its
   level's: on a tone near 340 Hz they are off by up to 1 %, and a 643 Hz page's A tone, steady to 0.1 %, was lost

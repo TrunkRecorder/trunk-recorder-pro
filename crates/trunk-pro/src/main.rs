@@ -104,6 +104,7 @@
 //! ```
 
 mod access;
+mod advertise;
 mod api_v1;
 mod clock;
 mod corpus;
@@ -1233,10 +1234,13 @@ fn serve(a: &Args) {
     if !a.flag("no-open") {
         open_browser(ui_url.as_deref().unwrap_or(&url));
     }
+    // (Kept until the server stops: dropped, it says goodbye.)
+    let advertised = advertise::start(&ctx.config.lock().unwrap().server, addr);
     let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal(&e.to_string()));
     if let Err(e) = rt.block_on(server::serve(ctx.clone(), listener)) {
         fatal(&format!("web server on {addr}: {e}"));
     }
+    drop(advertised);
     ctx.db.checkpoint();
     if let Err(e) = ctx.db.flush() {
         log::warn!("Call store: {e}");
