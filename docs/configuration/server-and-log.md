@@ -30,21 +30,30 @@ below; the rest (HTTPS's files too) on the
 | `auth` | | off | object | Signing in: who may, with what role. See [Signing in](#signing-in) |
 | `tls` | | off | object | HTTPS on every interface's port: `cert` and `key`, PEM files. See [HTTPS](#https) |
 | `hostname` | | `""` | string | The name this computer is reached by over HTTPS, the one its certificate is for (`"radiobox.tail1234.ts.net"`). The log and the browser the app opens use it; [passkeys](../guides/remote-access.md#passkeys) work on it (besides `localhost`); bound to `127.0.0.1`, the recorder answers to it too (a proxy in front, `tailscale serve`, [Cloudflare Tunnel](../guides/remote-access.md#cloudflare-tunnel-and-access)). A port after it (`"radio.example.com:8443"`) says where the dashboard is reached when a proxy in front serves it on a port other than 443: passkeys work at that address alone |
-| `advertise` | | `true` | bool | Say on the local network that the recorder is here (mDNS / Bonjour, service type `_trunk-pro._tcp`), so apps there can list it without an address typed in. Only while `bind` lets other devices connect; never for `"127.0.0.1"` or `"::1"`. See [Found on the local network](#found-on-the-local-network). Config only |
+| `advertise` | | `true` | bool | Announce the recorder on the local network (Bonjour / mDNS, service type `_trunk-pro._tcp`), so apps there list it without an address typed in. Only while `bind` lets other devices connect, and not inside a container. **Setup → Access → Direct connections**. See [Found on the local network](#found-on-the-local-network) |
+| `name` | | `""` (this computer's name) | string | What apps on the local network list this recorder as. Two recorders on one computer with one name: the second is listed as *name (2)* |
 | `trpApi` | | `""` (https://trunkrecorder.pro) | string | Where the trunkrecorder.pro API is, for **Identify** and [sharing with the directory](systems.md#sharing-with-the-directory). Only for testing another copy of it (`"http://localhost:8788"`). Config only |
 
-`bind`, `port`, `tls` and `advertise` are read when the app starts; the rest apply at once.
+`bind`, `port` and `tls` are read when the app starts; the rest apply at once.
 
 ### Found on the local network
 
 While the built-in interface listens on more than this computer (`bind` other than `"127.0.0.1"` or
-`"::1"`), the recorder advertises it over mDNS / DNS-SD (Bonjour, Zeroconf) as a `_trunk-pro._tcp`
-service on its port, named *Trunk Recorder Pro on* and the computer's name (with the port, when
-that isn't 8080). Its TXT record holds `version` (the recorder's), `api` (as `GET /api/version`'s),
-`tls` (`1` over HTTPS) and, when set, `hostname` (the name, without a port: the one an HTTPS
-certificate is for). Who may connect is unchanged: signing in still applies. The log says
-*Advertised on the local network as "…"* when it starts; quitting withdraws it. `"advertise": false`
-turns it off. To see it from a Mac, `dns-sd -B _trunk-pro._tcp`; from Linux, `avahi-browse -r _trunk-pro._tcp`.
+`"::1"`), the recorder announces it over mDNS / DNS-SD (Bonjour, Zeroconf) as a `_trunk-pro._tcp`
+service on its port, so apps on the same network list it. Who may connect is unchanged: signing in
+still applies.
+
+| | |
+|---|---|
+| Name | `name`, else this computer's (macOS: its Computer Name; Linux: its pretty host name, else its host name) |
+| Two recorders, one name | The one announced second is listed as *name (2)*, the log says so, and Setup → Access shows the name in use. Set `name` on each to choose |
+| Host name | `trunk-pro-<host>.local`, its own: the computer's `<host>.local` stays the system's (Avahi, mDNSResponder) |
+| TXT record | `txtvers` (`1`), `id` (this install's, kept in its data folder), `version`, `api` (as `GET /api/version`'s), `tls` (`1` over HTTPS) and, when set, `hostname` (without a port: the name an HTTPS certificate is for) |
+| Docker | Not announced: a container's network isn't the local one |
+| Firewall | Other devices' queries arrive on UDP port 5353: Windows asks to allow it, as it does for the interface's port |
+
+The log says *Announced on the local network as "…"*; turning it off or quitting withdraws it. To see
+it from a Mac, `dns-sd -B _trunk-pro._tcp`; from Linux, `avahi-browse -r _trunk-pro._tcp`.
 
 ### `interfaces`
 
@@ -119,7 +128,7 @@ show. Everything else comes as its default or is left out:
 | Radios (`sources`) | Plugin settings and `pluginDelays`, the recorder's and each system's |
 | Systems, sites, channels, signals, names | Key sources (`keys`), and which a system uses |
 | Recording rules, vocoder, file name format | Users, proxy and Cloudflare settings (`server.auth`) |
-| `server.port`, `hostname`, `trpApi`, `autoStart` | `server.bind`, `allowedOrigins`, `interfaces`, `tls`, `advertise` |
+| `server.port`, `hostname`, `name`, `trpApi`, `autoStart` | `server.bind`, `allowedOrigins`, `interfaces`, `tls`, `advertise` |
 | [`storage`](storage.md) but its `url` | `storage.url` (it can hold a password) |
 | `log` but its `dir`, `monitor`, capture rules | Folders and files: `recording.captureDir`, `ramSpool.dir`, `log.dir`, `diagnostics.captureDir`, a conventional system's `channelFile` |
 | | Keys the recorder doesn't know (a typo, another program's) |

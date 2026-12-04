@@ -513,6 +513,7 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         passkeys: Default::default(),
         cloudflare: Default::default(),
         tls: Default::default(),
+        advertiser: Default::default(),
         tetra_codec: trunk_app::tetra_codec::TetraCodec::beside(&dir.join("config.json")),
     });
     ctx

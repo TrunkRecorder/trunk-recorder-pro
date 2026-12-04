@@ -1787,6 +1787,10 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     // A system switched on or off while recording: it stops or starts now, the others recording on.
     ctx.live_systems(old, new);
     ctx.restart_check(new);
+    // Announced on the local network or not, by another name, with another host name: at once.
+    if (&old.server.advertise, &old.server.name, &old.server.hostname) != (&new.server.advertise, &new.server.name, &new.server.hostname) {
+        ctx.announce();
+    }
     // Interfaces turned on or off, moved, added: served so at once.
     if old.server.interfaces != new.server.interfaces {
         ctx.interfaces_due.notify_one();

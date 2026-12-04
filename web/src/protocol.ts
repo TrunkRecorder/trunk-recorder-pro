@@ -648,8 +648,10 @@ export interface Config {
     tls?: TlsSetup;
     /** The name this computer is reached by over HTTPS (its certificate's): the URLs the recorder logs and opens, and where passkeys work besides localhost (absent: none). With a port ("radio.example.com:8443"): the dashboard's, where a proxy in front serves it. */
     hostname?: string;
-    /** Say on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) that the built-in interface is here, while it listens on more than this computer (absent: true). Read as the app starts. Not in a listen-only connection's config. */
+    /** Announce the built-in interface on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) while it listens on more than this computer (absent: true). Applies at once. Not in a listen-only connection's config. */
     advertise?: boolean;
+    /** What apps on the local network list this recorder as (absent: this computer's name). Two recorders on one computer with one name: the second is "<name> (2)". */
+    name?: string;
   };
   /** The plugins, by id (desktop app). Their settings for each system are in the system. */
   plugins?: Record<string, PluginSetup>;
@@ -2330,6 +2332,8 @@ export interface Reach {
   /** This run's address is `--bind`'s, on the command line. */
   flag: boolean;
   routes: Route[];
+  /** The name apps on the local network list it by, while it's announced there (server.advertise; absent: it isn't). */
+  advertised?: string;
 }
 
 /** The computer, as last sampled (desktop app). Missing values are listed in `unavailable`. */

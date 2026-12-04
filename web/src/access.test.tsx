@@ -455,6 +455,15 @@ test("Access: Direct connections, this computer only or other devices too (serve
   assert.match(open, /Network en0 .*http:\/\/192\.168\.1\.100:8080 .*Tailnet utun4 .*http:\/\/radio\.tail1234\.ts\.net:8080/);
   assert.match(open, /Sign-in is off: anyone who can open these can change settings/);
   assert.doesNotMatch(open, /Restart to apply/);
+  assert.doesNotMatch(text(html), /Announce on this network/, "this computer alone: nothing to announce");
+  assert.match(open, /Announce on this network .*Once it listens on other devices' network/);
+  hosted({ ...every, advertised: "Luke's Mac mini (2)" });
+  const announced = renderToString(<AccessSection c={{ ...lan, server: { ...lan.server, name: "Shack" } }} />);
+  assert.match(text(announced), /Apps list it as “Luke's Mac mini \(2\)”/, "the name in use, renamed when another recorder has it");
+  assert.match(announced, /aria-label="Network name" [^>]*value="Shack"/);
+  const quiet = text(renderToString(<AccessSection c={{ ...lan, server: { ...lan.server, advertise: false } }} />));
+  assert.match(quiet, /Off: apps list it only by an address typed in/);
+  assert.doesNotMatch(quiet, /Empty: this computer's name/);
   const on = { ...lan, server: { ...lan.server, auth: full().server.auth } };
   assert.doesNotMatch(text(renderToString(<AccessSection c={on} />)), /Sign-in is off/, "not with sign-in on");
 
