@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **P25 simulcast control channels and calls no longer lose frames to a weak carrier angle** (#342). Since 0.5.2
+  (#251) the CQPSK receiver follows its carrier estimate across the quarter-turn edge whenever frames sync, which
+  weak simulcast like #228's needs; but where the estimate only flickers across that edge from noise, it could end a
+  quarter turn out until the transmission was over (a simulcast control channel in the regression corpus lost 45
+  messages in 1.4 s, and calls lost frames). Phase 1 now runs a third CQPSK receiver, beside the plain and equalised
+  ones, that follows only a steady angle, and keeps whichever decodes. It waits out modulation detection and
+  shares the others' matched filter, so it costs nothing on a C4FM site and about 7 % more CPU on a CQPSK channel.
+
 - **P25 voice channels take their control channel's modulation.** With `modulation: auto`, each voice channel
   detected for itself, running both kinds of receiver for its first ~7 s, longer than most calls. Now it runs only
   the kind its site's control channel was found to be, from the start of the call (a site's control and voice
