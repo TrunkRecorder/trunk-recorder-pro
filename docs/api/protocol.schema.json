@@ -1798,6 +1798,14 @@
             "hostname": {
               "type": "string",
               "description": "The name this computer is reached by over HTTPS (its certificate's): the URLs the recorder logs and opens, and where passkeys work besides localhost (absent: none). With a port (\"radio.example.com:8443\"): the dashboard's, where a proxy in front serves it."
+            },
+            "advertise": {
+              "type": "boolean",
+              "description": "Announce the built-in interface on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) while it listens on more than this computer (absent: true). Applies at once. Not in a listen-only connection's config."
+            },
+            "name": {
+              "type": "string",
+              "description": "What apps on the local network list this recorder as (absent: this computer's name). Two recorders on one computer with one name: the second is \"<name> (2)\"."
             }
           },
           "required": [
@@ -4394,6 +4402,10 @@
               "items": {
                 "$ref": "#/definitions/Route"
               }
+            },
+            "advertised": {
+              "type": "string",
+              "description": "The name apps on the local network list it by, while it's announced there (server.advertise; absent: it isn't)."
             },
             "type": {
               "type": "string",

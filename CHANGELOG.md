@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Found on the local network.** While the built-in interface listens on more than this computer
+  (`server.bind`), the recorder announces it over mDNS / Bonjour as a `_trunk-pro._tcp` service, so apps on the
+  same network list it without an address typed in: by `server.name`, else the computer's name, and two
+  recorders on one computer with one name as *name (2)*. Its TXT record says its install id, version, API
+  version, whether it's HTTPS and the `server.hostname` a certificate is for. Setup → Access → Direct
+  connections turns it off and names it. Not in a container.
 - **P25 simulcast control channels and calls no longer lose frames to a weak carrier angle** (#342). Since 0.5.2
   (#251) the CQPSK receiver follows its carrier estimate across the quarter-turn edge whenever frames sync, which
   weak simulcast like #228's needs; but where the estimate only flickers across that edge from noise, it could end a

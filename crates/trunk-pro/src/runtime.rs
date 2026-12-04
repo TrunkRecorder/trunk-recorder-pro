@@ -184,6 +184,8 @@ pub struct Ctx {
     pub cloudflare: crate::access::cloudflare::Keys,
     /// HTTPS, when it's served (`server.tls` as the app started): every port's.
     pub tls: std::sync::OnceLock<crate::tls::Tls>,
+    /// The built-in interface, announced on the local network while others can connect ([`Ctx::announce`]).
+    pub advertiser: crate::advertise::Advertiser,
     /// A radio's gain being tuned ([`crate::tune`]), and its last report (for browsers that connect).
     pub tune: crate::tune::Slot,
     /// What plugins make of calls, on its way to the call each is of ([`crate::products`]).
@@ -299,6 +301,13 @@ impl Ctx {
         if let Some(v) = self.shared.emit(t, e) {
             publish(&self.hub, ToClient::MonitorEvent(body(v)));
         }
+    }
+
+    /// Announce the built-in interface on the local network as the config says now, or withdraw
+    /// it ([`crate::advertise`]). Blocks up to a second: not from async code.
+    pub fn announce(&self) {
+        let server = self.config.lock().unwrap().server.clone();
+        self.advertiser.sync(&server, std::net::SocketAddr::new(self.bind, self.interfaces.builtin_port()), self.tls.get().is_some());
     }
 
     /// The config is now `c` (call with its lock held, so versions follow

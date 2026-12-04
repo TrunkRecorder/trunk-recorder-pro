@@ -35,7 +35,7 @@ pub fn listen_config(c: &Config) -> Config {
     c.recording = recording(c.recording);
     // Withheld: how the recorder is reached and by whom (addresses, other
     // interfaces' ports, origins, the users, the certificate's files).
-    c.server = shown!(c.server, Server { port, auto_start, trp_api, hostname } withheld { bind, allowed_origins, interfaces, auth, tls, other });
+    c.server = shown!(c.server, Server { port, auto_start, trp_api, hostname, name } withheld { bind, allowed_origins, interfaces, auth, tls, advertise, other });
     c.log = shown!(c.log, LogSettings { level, console, file, syslog_friendly, syslog, color, frequency_format, talkgroup_display_format, status_as_string, control_warn_rate_per_s }
         withheld { dir, other });
     // The database's address can hold its password.

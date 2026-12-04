@@ -2581,6 +2581,14 @@ pub struct Server {
     /// besides `localhost` (browsers allow them on no IP address). Empty: none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub hostname: String,
+    /// Announce the built-in interface on the local network (mDNS / Bonjour, `_trunk-pro._tcp`)
+    /// while it listens on more than this computer (`bind`), so apps there list it. Applies at once.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub advertise: bool,
+    /// What apps on the local network list this recorder as. Empty: this computer's name.
+    /// Two recorders here with one name: the second is "<name> (2)".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// Keys this version doesn't know (a newer version's, a hand edit's):
     /// kept, and saved back as they were.
     #[serde(flatten)]
@@ -2589,7 +2597,7 @@ pub struct Server {
 
 impl Default for Server {
     fn default() -> Self {
-        Server { bind: "127.0.0.1".into(), port: 8080, auto_start: false, allowed_origins: vec![], interfaces: BTreeMap::new(), trp_api: String::new(), auth: Auth::default(), tls: None, hostname: String::new(), other: BTreeMap::new() }
+        Server { bind: "127.0.0.1".into(), port: 8080, auto_start: false, allowed_origins: vec![], interfaces: BTreeMap::new(), trp_api: String::new(), auth: Auth::default(), tls: None, hostname: String::new(), advertise: true, name: String::new(), other: BTreeMap::new() }
     }
 }
 
