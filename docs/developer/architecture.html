@@ -1120,7 +1120,7 @@ const DSP = [
   { id: "p25", tab: "P25 Phase 1", intro: "Control channels and Phase 1 (FDMA) voice share this chain. Several receivers listen to the same head and the bank keeps the best of each frame.",
     custom: { w: 1150, h: 330, nodes: [
       { id: "head", x: 20, y: 138, label: "Head", sub: "37.5 kHz · ±7 kHz", text: "A channelizer head: M bins of the shared spectrum, the 7 kHz filter, an inverse FFT. At 2.4 MSPS it outputs 37,500 complex samples a second, about 7.8 per symbol." },
-      { id: "cq", x: 250, y: 40, label: "CQPSK", sub: "π/4-DQPSK · Gardner", text: "For LSM / simulcast. Carrier tracker, RRC α 0.35 (89 taps, shared with the second CQPSK receiver), Gardner timing, differential detection with a 4th-power residual-phase estimate. Soft bits from |Im| and |Re|. See the CQPSK tab." },
+      { id: "cq", x: 250, y: 40, label: "CQPSK", sub: "π/4-DQPSK · Gardner", text: "For LSM / simulcast. Carrier tracker, RRC α 0.35 (89 taps, shared with the other CQPSK receivers), Gardner timing, differential detection with a 4th-power residual-phase estimate. Soft bits from |Im| and |Re|. See the CQPSK tab." },
       { id: "eq", x: 250, y: 138, label: "CQPSK + equaliser", sub: "T/2 CMA · 9 taps · μ 0.02", text: "The same receiver with a constant-modulus equaliser, which helps where simulcast transmitters arrive at different delays." },
       { id: "c4", x: 250, y: 236, label: "C4FM", sub: "4FSK · RRC α 0.5 · MSD", text: "Discriminator, matched filter, block timing, cluster-mean levels, and multi-symbol detection when the levels are poorly separated. See the C4FM tab." },
       { id: "f1", x: 480, y: 40, label: "Framer", sub: "sync · NID · status symbols", text: "Each receiver has its own <code>p25::Framer</code>: frame sync 0x5575F5FF77FF (≤ 4 bit errors, either polarity), a flywheel that accepts ≤ 12 errors where the next frame must start, BCH(63,16) NID decoding with recovery from the last NAC, status symbols removed." },
@@ -1144,7 +1144,7 @@ const DSP = [
   { id: "cqpsk", tab: "CQPSK receiver", intro: "Inside the CQPSK receiver (dsp/cqpsk.rs): P25 Phase 1 LSM / simulcast at 4,800 Bd, and Phase 2 H-DQPSK at 6,000 Bd.",
     nodes: [
       ["Carrier tracker", "phase-difference accumulator", "Per block, the sum of x·x*[n−1] is smoothed (0.97) and its angle drives an NCO that derotates the channel."],
-      ["RRC matched filter", "α 0.35 · 89 taps", "round(sps)·clamp(512/round(sps), 4, 11) taps, odd. Shared between the bank's two CQPSK receivers."],
+      ["RRC matched filter", "α 0.35 · 89 taps", "round(sps)·clamp(512/round(sps), 4, 11) taps, odd. Shared between the bank's CQPSK receivers."],
       ["Gardner timing", "PI kp 0.02 · ki 1e-4", "Timing error Re((c − prev)·conj(mid)) normalised by power; rate clamped to ±5 %. After about 1 s without frame sync, reacquire by picking the best of 16 phases by energy."],
       ["CMA equaliser", "optional · T/2", "Constant-modulus algorithm; taps reset if their energy leaves (0.05, 4). On in the bank's second receiver; off for Phase 2."],
       ["Differential detector", "4th-power residual phase", "d = s·conj(previous). A 4th-power average removes the remaining phase turn; a quadrant slicer gives the dibit. Phase 2 adds decision feedback (β 0.5)."],
@@ -1247,7 +1247,7 @@ const DSP = [
 
 /* ---------- 05 trunking messages ---------- */
 const PROTO = {
-  P25: { rx: ["Receiver bank", "CQPSK · CQPSK+EQ · C4FM", "Up to three receivers on one head; the bank keeps the best TSBKs of each frame group (section 04)."],
+  P25: { rx: ["Receiver bank", "CQPSK · CQPSK+EQ · CQPSK steady · C4FM", "Up to four receivers on one head; the bank keeps the best TSBKs of each frame group (section 04)."],
          fr: ["p25::Framer", "TSDU frames · NID", "Frame sync and NID per receiver. Only TSDU frames carry control messages; the NAC is voted from every frame's NID."],
          pa: ["Osp → P25Parser", "opcode · MFID → Message", "Soft Viterbi + CRC give 12-byte TSBKs (and MBTs); <code>p25::osp</code> reads each into a typed <code>Msg</code> by opcode and MFID (Motorola, L3Harris), and <code>P25Parser::parse</code> picks the <code>MessageType</code>. IDEN_UP messages update the band plan (<code>P25Parser::tables</code>) used to turn channel numbers into Hz. One <code>Step</code> per TSBK."],
          lock: "P25 locks on NAC, WACN, System ID, RFSS and site, as set in <code>expect</code>. Status (0x3b) and SysId (0x3a) messages fill in the identity.", plan: "Hunt: one control channel at a time, moving through <code>controlChannelsHz</code>." },
@@ -1784,7 +1784,7 @@ const CFG = {
   "systems[].sites[].name": ["string", "the system's shortName", "Unique in its system: Preferred Site, call JSON site, band plan file."],
   "systems[].sites[].enabled": ["bool", "true", "Active when enabled and it has a control channel."],
   "systems[].sites[].controlChannelsHz": ["array of Hz", "[]", "P25 / SmartNet: hunted in order. DMR / NXDN: every carrier watched."],
-  "systems[].sites[].modulation": ["auto · fsk4 · qpsk", "auto", "Which receivers the P25 bank runs: all three, C4FM only, or the two CQPSK."],
+  "systems[].sites[].modulation": ["auto · fsk4 · qpsk", "auto", "Which receivers the P25 bank runs: all four, C4FM only, or the three CQPSK."],
   "systems[].sites[].expect": ["{ nac, wacn, sysId, rfss, site, colorCode, network, ran }", "{}", "The site lock, in decimal. Messages from a site that doesn't match are ignored. Which fields each kind states: <code>identity::site_fields</code>."],
   "systems[].sites[].expect.nac": ["number", "—", "P25 NAC (decimal; 659 = 0x293)."],
   "systems[].sites[].expect.wacn": ["number", "—", "P25 WACN."],

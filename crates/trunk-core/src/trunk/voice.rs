@@ -422,11 +422,28 @@ pub struct VoiceParams {
     /// P25: the site's NAC. Phase 1 frames with another are another site's
     /// (a co-channel one), not the call's.
     pub nac: Option<u16>,
+    /// P25 Phase 1: the modulation its control channel detected, which its
+    /// voice channels' receivers then need not detect ([`Bank::settle`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p25_kind: Option<crate::p25::diversity::Kind>,
     /// DMR: the kind of system the site is (Hytera XPT's link control has 16-bit IDs).
     pub dmr: Option<crate::dmr::Variant>,
     /// TETRA: the cell, and its slots' time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tetra: Option<crate::tetra::CellTime>,
+}
+
+impl VoiceParams {
+    /// What a control channel says now, `p`, over what it said: each thing it doesn't say now is kept.
+    /// Not yet TETRA's cell time: with it a voice carrier decodes before its own BSCH is heard, and
+    /// `the_engine_records_calls_on_every_slot` finds a call's tapped frames short of its audio.
+    pub fn update(&mut self, p: &VoiceParams) {
+        let VoiceParams { tdma_key, nac, dmr, tetra: _, p25_kind } = *p;
+        self.tdma_key = tdma_key.or(self.tdma_key);
+        self.nac = nac.or(self.nac);
+        self.dmr = dmr.or(self.dmr);
+        self.p25_kind = p25_kind.or(self.p25_kind);
+    }
 }
 
 /// The most slots a voice channel has (TETRA's; P25 Phase 2 and DMR have two, the rest one).
@@ -870,6 +887,9 @@ impl VoiceDecoder for P25Fdma {
         if self.site_nac != p.nac {
             self.site_nac = p.nac;
             self.bank.expect_nac(p.nac);
+        }
+        if let Some(k) = p.p25_kind {
+            self.bank.settle(k);
         }
     }
     fn set_keys(&mut self, keys: Option<Arc<Keyring>>) {
