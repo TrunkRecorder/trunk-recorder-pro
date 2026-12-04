@@ -341,8 +341,19 @@ the FEC (SmartNet's receiver outputs bits instead).
 
 `p25::diversity::Bank` runs **several receivers on the same head** and takes the best of each
 frame:
-- CQPSK (π/4-DQPSK), CQPSK with a CMA equaliser (9 taps, μ 0.02), and C4FM, as the system's
-  `modulation` allows (`fsk4` → C4FM only, `qpsk` → the two CQPSK receivers, `auto` → all three).
+- CQPSK (π/4-DQPSK), CQPSK with a CMA equaliser (9 taps, μ 0.02), CQPSK following only a steady
+  carrier angle, and C4FM, as the system's `modulation` allows (`fsk4` → C4FM only, `qpsk` → the
+  three CQPSK receivers, `auto` → all four). The plain CQPSK receiver follows the 4th-power angle
+  across its quarter's edge whenever frames sync, which a weak simulcast whose estimate sits on
+  the edge needs (#228); a weak angle that only flickers across it can leave the quarter wrong
+  (#342). Nothing measured tells the two apart, so both run and the bank keeps what decodes.
+  (Phase 2: the plain and equalised receivers only.)
+- `auto`: both kinds run until one clearly needs fewer NID corrections (`Detect`), then only that
+  one. A voice channel takes its control channel's kind once that's detected (`Bank::settle`, from
+  `VoiceParams::p25_kind`): a site's control and voice channels are modulated alike, and most calls
+  end before a detection of their own would. Detecting, the steady CQPSK receiver starts only once
+  CQPSK leads (fewer NID corrections so far): never on C4FM, early on simulcast, whose detection
+  can take tens of seconds when weak.
 - Each receiver has its own framer. Frames that start within 36 symbols of each other form a
   group; a group is released once every receiver has passed it by 0.35 s.
 - Selection: `best_frame` (fewest NID corrections), `best_tsbks` (per block, the first

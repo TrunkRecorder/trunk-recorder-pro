@@ -1,4 +1,4 @@
-{"capture":"phase2","commit":"4d07b24","date":"2026-11-25","trp":"next"}
+{"capture":"phase2","commit":"6dc8bfda","date":"2026-12-04","trp":"next"}
 {"k":"registration","m":"008290e1","n":2}
 {"k":"data_grant","m":"019cbf74","n":6}
 {"k":"unknown","m":"01a5abae","n":3}
@@ -411,10 +411,10 @@
 {"c":"15db2373","f":859037500,"t":12662,"l":4860,"frames":243,"bad":0,"errs":146,"h":"1be5b309bf9f254e49e4250acb161dcf73e982ac514a453b6b2b"}
 {"c":"56b19b67","f":859037500,"t":51137,"l":0,"frames":0,"bad":0,"errs":0}
 {"c":"80d39184","f":858587500,"t":53837,"l":0,"frames":0,"bad":0,"errs":0}
-{"c":"89c530ab","f":857587500,"t":58337,"l":31140,"frames":1557,"bad":0,"errs":422,"h":"a6fc0530e7d836cc33f8536c108061896e3f481cf8087b518d3ec8f9866d6ecad85174c2b8e56c1835fc445bd1483a7cb583f35ca11bef8f4605c64cb44cf623efeca1a8bd984b489a430f268bdc2b42e7160663dc59b18a162a59cf7383d331240c7088d13c952365bb2035a5d7dbebe2e5be4d9e2ec9e43a2d6838385a5ddd34815b1ba9aba4fb1e300925790b8586dd33219e7e94d2ed6e1be67f"}
+{"c":"89c530ab","f":857587500,"t":58337,"l":31140,"frames":1557,"bad":0,"errs":428,"h":"a6fc0530e7d836cc33f8536c10806189bc21481cf8087b518d3ec8f9866d6ecad85174c2b8e56c1835fc445bd1483a7cb583f35ca11bef8f4605c64cb44cf623efeca1a8bd984b489a430f268bdc2b42e7160663dc59b18a162a59cf7383d331240c7088d13c952365bb2035a5d7dbebe2e5be4d9e2ec9e43a2d6838385a5ddd34815b1ba9aba4fb1e300925790b8586dd33219e7e94d2ed6e1be67f"}
 {"c":"630cf5c9","f":770468750,"t":62237,"l":0,"frames":0,"bad":0,"errs":0}
 {"c":"3667a3bc","f":770968750,"t":69737,"l":0,"frames":0,"bad":0,"errs":0,"h":"e7d2"}
 {"c":"d7241f8a","f":858587500,"t":73562,"l":0,"frames":0,"bad":0,"errs":0}
-{"c":"b6116f9e","f":857187500,"t":74237,"l":15120,"frames":756,"bad":2,"errs":342,"h":"7fe5f48a844b033dffb42376c263710d3d192db5263fe84d7d8eb7c9967697b19f80d18d2944e29686bf0fb627a4223073902be372257612e89fe10b79ab9a87214224390c043cf0025b9400"}
+{"c":"b6116f9e","f":857187500,"t":74237,"l":15120,"frames":756,"bad":2,"errs":346,"h":"7fe5f48a844b033dffb42376c263710d3d192db5263fe84d7d8eb7c9967697b19f80d18d2944e29686bf0fb627a4223073902be372257612e89fe10b79ab9a87214224390c043cf0025b9400"}
 {"c":"630cf5c9","f":769906250,"t":80987,"l":0,"frames":0,"bad":0,"errs":0}
 {"c":"2b07d074","f":769906250,"t":85037,"l":1600,"frames":80,"bad":1,"errs":17,"h":"263a2d445eba8c27"}

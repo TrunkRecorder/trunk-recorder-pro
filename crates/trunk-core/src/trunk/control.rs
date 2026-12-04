@@ -33,7 +33,7 @@ use trunk_recorder_plugin::SystemKind;
 use crate::ltr;
 use crate::metrics::{Instrumented, Sink};
 use crate::nxdn;
-use crate::p25::diversity::{best_frame, control_frame, Bank, BankConfig, Group};
+use crate::p25::diversity::{best_frame, control_frame, Bank, BankConfig, Group, Kind};
 use crate::smartnet;
 use crate::tetra;
 
@@ -400,7 +400,7 @@ impl ControlChannel for P25 {
         let was = self.bank.detected();
         self.bank.push(iq, &mut groups);
         if let Some(m) = self.bank.detected().filter(|_| was.is_none()) {
-            let (what, setting) = if m == "CQPSK" { ("CQPSK (simulcast)", "qpsk") } else { ("C4FM", "fsk4") };
+            let (what, setting) = if m == Kind::Cqpsk { ("CQPSK (simulcast)", "qpsk") } else { ("C4FM", "fsk4") };
             self.notes.push((NoteLevel::Info, format!("Modulation detected: {what}; only its receivers run now (set modulation \"{setting}\" to skip detecting it)")));
         }
         self.groups(&groups, out);
@@ -437,7 +437,7 @@ impl ControlChannel for P25 {
             (Some(nac), Some(sys), Some(wacn)) => Some((nac as u32, sys, wacn)),
             _ => None,
         };
-        VoiceParams { tdma_key, nac: id.nac().map(|n| n as u16), ..Default::default() }
+        VoiceParams { tdma_key, nac: id.nac().map(|n| n as u16), p25_kind: self.bank.detected(), ..Default::default() }
     }
     fn modulation(&self) -> &'static str {
         self.bank.modulation()
