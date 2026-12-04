@@ -1254,7 +1254,7 @@ suggestion), `warning` or `error`, `what` is its `kind` with its figures, and
 | source | `clipping` `pct`; else `fullScale` `peakDb` (warning) | Over 0.5% of samples at full scale over the last 10 s; else peaks over −1 dBFS |
 | source | `gainLow` `peakDb` (info) | `<source>/quiet` (below), unless **Tune gain** found no better gain for it and it wasn't changed since |
 | source | `ppmOff` `ppm`, `apply` (warning) | AutoTune off and its error over 2 ppm from what's applied; `apply`: the ppm that removes it |
-| source | `rateOff` `measuredHz`, `rateHz` (warning) | Delivering its samples over 5% off its rate |
+| source | `rateOff` `measuredHz`, `rateHz` (warning) | Delivering its samples over 5% off its rate (measured over 5 s; a stream's over 30 s) |
 | site | `noControlChannel` (error) | No control channel in any source's band |
 | site | `otherSystem` `why`, `controlLost` (error) | The control channel heard is another's; or it stopped decoding (hunting). A Capacity Plus or XPT site that has decoded isn't lost while it's quiet (an LTR site, for 30 s), only when it keys up and nothing decodes |
 | site | `underUsual` `rate`, `usual` (warning) | Decoding under 60% of its usual (the same quarter hour of the day on earlier days, from the dashboard's history: with the call store its last day, earlier runs' included; without, this run's, up to a week; over 5 msg/s), over the last 30 s; both a second on the air (`cc/onAirMs`), so a quiet Capacity Plus, XPT or LTR site isn't under it, and one on the air under 5 s of them isn't judged |

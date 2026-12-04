@@ -234,6 +234,13 @@ fn decode(input: impl Read + Send + Sync + 'static, ext: Option<String>, stop: &
 mod tests {
     use super::*;
 
+    /// A stream quiet long enough to be filled in with silence (the session's) is still read: its
+    /// reader connects again only after longer, so a pause is filled before the stream is given up.
+    #[test]
+    fn filled_in_before_read_again() {
+        assert!(Duration::from_secs_f64(trunk_app::session::BURSTY_QUIET_MS / 1000.0) < Silence::SLOW);
+    }
+
     fn wav(rate: u32, channels: u16, frames: &[(i16, i16)]) -> Vec<u8> {
         let data: Vec<u8> = frames.iter().flat_map(|&(l, r)| if channels == 2 { [l.to_le_bytes(), r.to_le_bytes()].concat() } else { l.to_le_bytes().to_vec() }).collect();
         let mut w = Vec::new();

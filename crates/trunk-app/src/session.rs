@@ -18,6 +18,7 @@ use trunk_core::Complex32;
 use crate::config::{Config, SourceKind};
 use crate::stats::{NameBook, Rollup, SampleMeter, Shared, Stats, Topics};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use trunk_recorder_plugin::{CallInfo, HostMessage, SystemStatus as PluginSystemStatus, TalkgroupName, Topic, UnitEvent, UnitWhat};
@@ -113,8 +114,60 @@ const QUIET_MS: f64 = 1000.0;
 /// A source's delivered rate is measured over this long, from one buffer's
 /// arrival to another's: drivers hand samples over in chunks (an RTL-SDR's
 /// are 131,072, 55 ms at 2.4 MS/s), and a window timed by the status tick
-/// would count a whole one in or out of it. ms.
+/// would count a whole one in or out of it. ms. (Its decoding's time is read
+/// over the same windows.)
 const RATE_WINDOW_MS: f64 = 5000.0;
+/// A bursty source's ([`Delivery::Bursty`]) [`QUIET_MS`], and the span its delivered rate is
+/// measured over, ms: a scanner feed at 16 kb/s sends 0.7 s of audio at a time, up to 1.6 s apart,
+/// which over 5 s is ±20 % from one window to the next, over 30 s under 3 %. (Quiet this long, a
+/// stream is down: its reader connects again once it's been quiet for `Silence::SLOW`, 10 s, which
+/// trunk-pro's stream tests hold longer than this.)
+pub const BURSTY_QUIET_MS: f64 = 5000.0;
+const BURSTY_RATE_MS: f64 = 30_000.0;
+
+/// How a source's samples come to it, which sets what's judged by their arrival: how long it may
+/// be quiet before silence is filled in, the span its delivered rate is measured over, and how its
+/// clock is fitted ([`ClockFit`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Delivery {
+    /// A radio's: blocks every few ms, made by its own clock; arriving late, they were lost.
+    #[default]
+    Steady,
+    /// Over a link that loses none and sends in bursts, as they come to its server (a stream's):
+    /// late is only late.
+    Bursty,
+}
+
+impl Delivery {
+    fn of(s: &crate::config::Source) -> Delivery {
+        if s.audio() { Delivery::Bursty } else { Delivery::Steady }
+    }
+
+    /// Quiet this long, ms of wall clock, it's filled in with silence ([`Feeder::idle`]), and its
+    /// rate is measured to now.
+    fn quiet_ms(self) -> f64 {
+        match self {
+            Delivery::Steady => QUIET_MS,
+            Delivery::Bursty => BURSTY_QUIET_MS,
+        }
+    }
+
+    /// The span its delivered rate is measured over, ms (in [`RATE_WINDOW_MS`] windows).
+    fn rate_ms(self) -> f64 {
+        match self {
+            Delivery::Steady => RATE_WINDOW_MS,
+            Delivery::Bursty => BURSTY_RATE_MS,
+        }
+    }
+
+    fn clock(self, rate: f64) -> SampleClock {
+        match self {
+            Delivery::Steady => SampleClock::new(rate),
+            Delivery::Bursty => SampleClock::with_config(rate, BURSTY_CLOCK),
+        }
+    }
+}
+
 /// A source's last error is shown this long after it, s.
 const ERROR_SHOWN_S: f64 = 300.0;
 /// A move of the wall clock this big or more is logged, ms
@@ -267,15 +320,18 @@ struct SourceStats {
     opened: Option<OpenedRadio>,
     /// Its radio released while recording ([`Session::source_released`]).
     released: bool,
-    /// The newest buffer's arrival (ms) and the samples to its end; and the
-    /// same where the rate's window began ([`RATE_WINDOW_MS`]).
+    /// The newest buffer's arrival (ms) and the samples to its end.
     arrived: Option<(f64, u64)>,
-    rate_mark: Option<(f64, u64)>,
+    /// Where each window since its rate's span began ended: arrival (ms) and samples
+    /// ([`Delivery::rate_ms`]).
+    rate_marks: VecDeque<(f64, u64)>,
     ended: bool,
     /// Pushed to since the last poll.
     fed: bool,
     /// Wall clock (ms) when it was last fed or filled in.
     fed_ms: Option<f64>,
+    /// How its samples come.
+    delivery: Delivery,
     /// Its sample clock against the wall clock (live sources only).
     clock: ClockFit,
     /// A [`Feeder`] feeds it from a thread of its own (and fills in its quiet spells there).
@@ -287,6 +343,23 @@ struct SourceStats {
     reading: Option<Reading>,
     minute: Option<Minute>,
     room: usize,
+}
+
+impl SourceStats {
+    /// A window of its rate's ended at `t` (ms), its samples to then `n`: its delivered rate, over
+    /// its span ([`Delivery::rate_ms`]) from the latest window's end at least that long before, once
+    /// there's one. (A steady source's: the window just ended.)
+    fn mark_rate(&mut self, t: f64, n: u64) {
+        let span = self.delivery.rate_ms();
+        self.rate_marks.push_back((t, n));
+        while self.rate_marks.len() > 2 && t - self.rate_marks[1].0 >= span {
+            self.rate_marks.pop_front();
+        }
+        let (t0, n0) = self.rate_marks[0];
+        if self.rate_marks.len() > 1 && t - t0 >= span {
+            self.rate_measured = (n - n0) as f64 * 1000.0 / (t - t0);
+        }
+    }
 }
 
 /// The most blocks in a source's queue as one went in, and the longest one waited, ms ([`Feeder::took`]).
@@ -480,10 +553,6 @@ struct ClockFit {
     /// Whether the wall clock means anything for it (not a capture played
     /// as fast as it can be).
     live: bool,
-    /// Its samples come over a link that loses none and delivers them in bursts, as they come to
-    /// its server (a stream's): fitted loosely ([`BURSTY`]), and a step is the link's delay, not
-    /// samples lost.
-    bursty: bool,
     /// Samples fed, silence filled in for gaps included.
     samples: u64,
     /// From the first samples.
@@ -495,21 +564,21 @@ struct ClockFit {
     unreported: u64,
 }
 
-/// A bursty link's clock fit ([`ClockFit::bursty`]): a stream's server sends what it has as it has
-/// it, a second's buffering either way being nothing out of the way.
-const BURSTY: ClockConfig = ClockConfig { window_s: 5.0, tau_min_s: 30.0, tau_max_s: 600.0, step_threshold_s: 1.0, step_windows: 3 };
+/// A bursty link's clock fit ([`Delivery::Bursty`]): a stream's server sends what it has as it has
+/// it, a second's buffering either way being nothing out of the way; and a step is the link's
+/// delay, not samples lost.
+const BURSTY_CLOCK: ClockConfig = ClockConfig { window_s: 5.0, tau_min_s: 30.0, tau_max_s: 600.0, step_threshold_s: 1.0, step_windows: 3 };
 
 impl ClockFit {
-    /// The samples so far ended at `at_ms` on the wall clock.
-    fn observe(&mut self, at_ms: f64, epoch_ms: f64, rate: f64) {
+    /// The samples so far, come as `delivery` has them, ended at `at_ms` on the wall clock.
+    fn observe(&mut self, at_ms: f64, epoch_ms: f64, rate: f64, delivery: Delivery) {
         if !self.live {
             return;
         }
-        let bursty = self.bursty;
-        let clock = self.clock.get_or_insert_with(|| if bursty { SampleClock::with_config(rate, BURSTY) } else { SampleClock::new(rate) });
+        let clock = self.clock.get_or_insert_with(|| delivery.clock(rate));
         if let Some(ClockEvent::Step { offset_s, .. }) = clock.observe(self.samples, (at_ms - epoch_ms) / 1000.0) {
             self.stepped = true;
-            if offset_s > 0.0 && !bursty {
+            if offset_s > 0.0 && delivery == Delivery::Steady {
                 self.unreported += (offset_s * rate).round() as u64;
             }
         }
@@ -618,7 +687,8 @@ impl Feeder {
         s.samples += n;
         s.arrived = Some((at_ms, s.samples));
         s.clock.samples += n;
-        s.clock.observe(at_ms, self.epoch_ms, self.rate_hz);
+        let delivery = s.delivery;
+        s.clock.observe(at_ms, self.epoch_ms, self.rate_hz, delivery);
         s.fed = true;
         // (Lost all the same: nobody's report, the clock's finding.)
         let lost = std::mem::take(&mut s.clock.unreported);
@@ -674,7 +744,7 @@ impl Feeder {
                 return;
             }
             let since = s.fed_ms.unwrap_or(now_ms);
-            if s.ended || now_ms - since < QUIET_MS {
+            if s.ended || now_ms - since < s.delivery.quiet_ms() {
                 return;
             }
             s.fed_ms = Some(now_ms);
@@ -802,7 +872,7 @@ impl Session {
         let stats = cfg
             .sources
             .iter()
-            .map(|s| Arc::new(Mutex::new(SourceStats { clock: ClockFit { live: !matches!(s.kind, SourceKind::File { realtime: false, .. }), bursty: s.audio(), ..Default::default() }, ..Default::default() })))
+            .map(|s| Arc::new(Mutex::new(SourceStats { delivery: Delivery::of(s), clock: ClockFit { live: !matches!(s.kind, SourceKind::File { realtime: false, .. }), ..Default::default() }, ..Default::default() })))
             .collect();
         let recordings = cfg.recordings();
         let meas = Stats::new(&cfg, Shared::new(), local_offset);
@@ -1188,24 +1258,23 @@ impl Session {
                 let mut s = s.lock().unwrap();
                 let Some((arrived, n)) = s.arrived else { continue };
                 // Quiet since its last buffer: measured to now, so the rate falls.
-                let t = if now_ms - arrived > QUIET_MS { now_ms } else { arrived };
-                if s.rate_mark.is_some_and(|(t0, _)| t - t0 < RATE_WINDOW_MS) {
+                let t = if now_ms - arrived > s.delivery.quiet_ms() { now_ms } else { arrived };
+                if s.rate_marks.back().is_some_and(|&(t0, _)| t - t0 < RATE_WINDOW_MS) {
                     continue;
                 }
                 // Its decoding over the window (its own thread's busy time, by the clock: filling in for lost
                 // samples is work too; its queue at its fullest and the longest wait), into the minute's.
                 let busy = s.threaded.then_some(&*self.busy[i]);
-                if let Some((t0, n0)) = s.rate_mark {
-                    s.rate_measured = (n - n0) as f64 * 1000.0 / (t - t0);
+                if s.rate_marks.is_empty() {
+                    s.window.open(busy, at);
+                } else {
                     let reading = s.window.close(busy, at);
                     s.reading = Some(reading);
                     if let Some(m) = &mut s.minute {
                         m.reading.add(reading);
                     }
-                } else {
-                    s.window.open(busy, at);
                 }
-                s.rate_mark = Some((t, n));
+                s.mark_rate(t, n);
             }
             // The caller's thread (the browser build's), over the same windows, once it has timed any work.
             if now_ms - self.caller_at_ms >= RATE_WINDOW_MS {
@@ -2430,7 +2499,7 @@ mod clock_tests {
             x ^= x >> 7;
             x ^= x << 17;
             c.samples = (t * 1e6 * (1.0 + ppm * 1e-6)) as u64 + if t > jump_at { extra } else { 0 };
-            c.observe(1000.0 * (t + 0.02 + (x % 8000) as f64 / 1e6), 0.0, 1e6);
+            c.observe(1000.0 * (t + 0.02 + (x % 8000) as f64 / 1e6), 0.0, 1e6, Delivery::Steady);
             if let Some(s) = c.steer(1e6) {
                 set.push(s);
             }
@@ -2488,7 +2557,7 @@ mod unreported_tests {
             let jitter = (x % 8000) as f64 / 1e6;
             sent += block;
             c.samples += block;
-            c.observe((t + 0.05 + jitter) * 1000.0, 0.0, rate);
+            c.observe((t + 0.05 + jitter) * 1000.0, 0.0, rate, Delivery::Steady);
             found += std::mem::take(&mut c.unreported);
             if !lost && t >= lose_at {
                 lost = true;
@@ -2630,6 +2699,77 @@ mod loss_tests {
             ToClient::Status { sources, .. } => sources[0].clone(),
             _ => unreachable!(),
         }
+    }
+
+    /// A scanner feed as a capture of one has it (16 kb/s MP3 over HTTPS): 0.68 s of audio at a
+    /// time, sent after 1.6, 0.42, 0.43, 0.43 and 0.52 s in turn, 8000 samples a second on average,
+    /// for `secs`; its feeder's idle every 50 ms and the session's poll every 500 ms, as the
+    /// runtime's are. The worst its delivered rate was off once it was measured (a share; none: it
+    /// wasn't), and the samples filled in for quiet.
+    fn feed_bursty(s: &mut Session, f: &Feeder, from_ms: f64, secs: f64) -> (Option<f64>, u64) {
+        let chunk = vec![0.0f32; 5440];
+        let gaps = [1600.0, 420.0, 430.0, 430.0, 520.0];
+        let (mut worst, mut next, mut k, mut t) = (None::<f64>, from_ms, 0, from_ms);
+        while t < from_ms + secs * 1000.0 {
+            if t >= next {
+                f.push_audio(&chunk, 1, 0, EPOCH + t);
+                next += gaps[k % gaps.len()];
+                k += 1;
+            }
+            f.idle(EPOCH + t);
+            if (t as u64) % 500 == 0 {
+                s.poll(EPOCH + t, &mut Vec::new());
+                let r = status(s)["rateMeasured"].as_f64().unwrap();
+                if r > 0.0 {
+                    worst = Some(worst.unwrap_or(0.0).max((r / 8000.0 - 1.0).abs()));
+                }
+            }
+            t += 50.0;
+        }
+        let st = s.stats[0].lock().unwrap();
+        (worst, st.clock.samples - st.samples)
+    }
+
+    /// A stream's audio comes in bursts, late but whole: its pauses aren't filled in with silence
+    /// (which would put seconds of it into its calls and run its clock ahead), and its delivered
+    /// rate, measured over 30 s, is not taken for off. Down for longer than a pause, it is filled in.
+    #[test]
+    fn a_streams_bursts_are_not_gaps() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "stream", "url": "https://feeds.example.com/123" }],
+            "conventional": [{ "shortName": "feed", "channels": [{ "talkgroup": 1, "name": "Dispatch" }] }]
+        })).unwrap();
+        let mut s = Session::new(cfg, &Default::default(), EPOCH, &|_| None, |_| 0).unwrap();
+        let f = s.feeder(0);
+        assert_eq!(s.stats[0].lock().unwrap().delivery, Delivery::Bursty);
+        let (worst, filled) = feed_bursty(&mut s, &f, 0.0, 120.0);
+        assert_eq!(filled, 0, "no silence for a pause");
+        let worst = worst.expect("its rate measured");
+        assert!(worst < crate::problems::RATE_OFF, "off by {:.1} %", worst * 100.0);
+        // Down 8 s (its reader gives up after 10): silence for what passed its 5 s.
+        for t in (0..8000).step_by(50) {
+            f.idle(EPOCH + 120_000.0 + t as f64);
+        }
+        let st = s.stats[0].lock().unwrap();
+        assert!((st.clock.samples - st.samples).abs_diff(40_000) <= 400, "{}", st.clock.samples - st.samples);
+    }
+
+    /// A radio's blocks every 55 ms, then nothing for 1.5 s: it's filled in after 1 s, as ever.
+    #[test]
+    fn a_radios_quiet_second_is_filled_in() {
+        let (_, f) = live_session();
+        let block = vec![Complex32::new(0.0, 0.0); 131_072];
+        let mut t = 0.0;
+        while t < 2000.0 {
+            f.push_iq(&block, 0, EPOCH + t);
+            f.idle(EPOCH + t);
+            t += 55.0;
+        }
+        for k in 0..30 {
+            f.idle(EPOCH + t + k as f64 * 50.0);
+        }
+        let s = f.stats.lock().unwrap();
+        assert!(s.clock.samples > s.samples, "filled in");
     }
 
     /// A live radio fed from its own thread: the queue's share of what's lost kept apart from

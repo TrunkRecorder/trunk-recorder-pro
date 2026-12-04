@@ -14,7 +14,7 @@ import { lossKinds } from "../rules.ts";
 import { Waterfall, type CcMark } from "../Waterfall.tsx";
 import { AdviceNote, useSourceAdvice } from "../sourceAdvice.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
-import { gainOff, K, onRadio, openedSerial, recentAvg, running, runningSites, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val } from "./data.ts";
+import { deliveredRate, gainOff, K, onRadio, openedSerial, recentAvg, running, runningSites, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val } from "./data.ts";
 import { adjacentCcMarks, ccMarks } from "./Systems.tsx";
 import { systemChoices } from "./Calls.tsx";
 import { channelWhat, quality } from "./Decode.tsx";
@@ -66,6 +66,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
   const n = sourceCounts(s, src);
   // A stream: audio, demodulated already — no band, gain, crystal or ADC to show.
   const audio = !!SOURCE_KINDS[src.settings.type]?.audio;
+  const rate = deliveredRate(src.rateMeasured, src.rateHz);
   // Called by its title and kind ("Source 2 (roof) · SoapySDR"); its label, the radio (a SoapySDR's whole device arguments), on hover.
   const name = sourceName(s, src);
   const sn = openedSerial(src);
@@ -159,9 +160,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
             inline
             items={[
               !audio && { k: "Gain", v: gainLine(k >= 0 ? s.config!.sources[k] : src.settings, src.gainSet) },
-              audio
-                ? { k: "Rate", v: num(src.rateMeasured / 1e3, 2), u: `of ${num(src.rateHz / 1e3, 0)} kS/s`, level: src.rateMeasured > 0 && Math.abs(src.rateMeasured / src.rateHz - 1) > 0.05 ? "warn" : undefined }
-                : { k: "Rate", v: num(src.rateMeasured / 1e6, 3), u: `of ${num(src.rateHz / 1e6, 3)} MS/s`, level: src.rateMeasured > 0 && Math.abs(src.rateMeasured / src.rateHz - 1) > 0.05 ? "warn" : undefined },
+              { k: "Rate", v: rate.v, u: rate.u, level: rate.off ? "warn" : undefined },
               // How its decoding keeps up: busy nearly all the time, it can't; with its queue full, blocks are dropped.
               src.decodingPct != null && { k: "Decoding", v: num(src.decodingPct, 0), u: "% busy", level: src.decodingPct >= 95 ? "bad" : src.decodingPct >= 80 ? "warn" : undefined, title: "The share of the time its decoding thread was busy, last few seconds" },
               src.queuePct != null && { k: "Queue", v: num(src.queuePct, 0), u: "% full", level: src.queuePct >= 100 ? "bad" : src.queuePct >= 50 ? "warn" : undefined, title: "Its queue to the decoder at its fullest, last few seconds: full, and blocks are dropped" },

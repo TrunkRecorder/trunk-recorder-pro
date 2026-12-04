@@ -39,6 +39,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   peak over the hiss) is a held harmonic of speech, not a tone: on saved P25 and DMR calls, nearly all of the short
   tones heard in the audio were. And tones from the audio less than 2 % apart are now one tone (an alert whose
   reading moved 1.8 % at 1 kHz was two); from tone frames, their 31.25 Hz step still decides.
+- **A stream's pauses aren't gaps.** An internet stream's server sends its audio in bursts: a 16 kb/s scanner
+  feed sends 0.7 s at a time, up to 1.6 s apart. Every pause of over 1 s was filled in with a second of silence
+  (on a capture of one feed, 29 % more audio than came; a call could keep up to half a second of one as a hole),
+  and its delivered rate, measured over 5 s, was off by up to 20 %, so it kept warning *Delivering 0.01 of 0.01
+  MS/s*. Now a stream is filled in after 5 s of quiet and its rate is measured over 30 s. The warning and the RF
+  page's card give a stream's rate in kS/s (*Delivering 7.01 of 8 kS/s*).
 - **An RTL-SDR by its device index** (gofaster, #336/#337). A source can name its dongle by its place among those
   plugged in (`deviceIndex`, counted from 0, as Trunk Recorder's `rtl=0`, which an import now brings over) instead of
   its serial. Setup's **Dongle** list shows each dongle's index (*Index 1 ·*) and offers dongles with no serial, or

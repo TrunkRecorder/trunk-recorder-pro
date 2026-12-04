@@ -300,7 +300,7 @@ export function problemText(s: AppState, p: Problem): string {
     case "ppmOff":
       return `${signed(w.ppm, 1)} ppm off — set ppm${w.apply != null ? ` to ${w.apply}` : ""} or turn on AutoTune`;
     case "rateOff":
-      return `Delivering ${num(w.measuredHz / 1e6, 2)} of ${num(w.rateHz / 1e6, 2)} MS/s`;
+      return `Delivering ${deliveredRate(w.measuredHz, w.rateHz).text}`;
     case "noControlChannel":
       return "No control channel — is one in a source's band?";
     case "otherSystem":
@@ -526,6 +526,18 @@ export function openedSerial(src: SourceStatus): { serial: string; first: boolea
   const st = src.settings;
   const named = "serial" in st ? st.serial : "args" in st ? st.args : null;
   return { serial: sn, first: named !== null && !named.trim() };
+}
+
+/**
+ * A source's delivered sample rate against its own, Hz, as the page says it: under 1 MS/s (a
+ * stream's audio) in kS/s, else MS/s. `v` the measured figure, `u` "of" its rate and the unit,
+ * `text` the two; `off` (its rate measured) as far off as the recorder's warning is.
+ */
+export function deliveredRate(measuredHz: number, rateHz: number): { v: string; u: string; text: string; off: boolean } {
+  const [scale, d, d0, unit] = rateHz < 1e6 ? [1e3, 2, 0, "kS/s"] : [1e6, 3, 3, "MS/s"];
+  const v = num(measuredHz / scale, d);
+  const u = `of ${num(rateHz / scale, d0)} ${unit}`;
+  return { v, u, text: `${v} ${u}`, off: measuredHz > 0 && Math.abs(measuredHz / rateHz - 1) > THRESHOLDS.rateOffPct / 100 };
 }
 
 /** Running source `src`'s hover: its label, and the radio it opened ("RTL-SDR (first) — opened Blog V4 · SN 00000201"). */
