@@ -378,7 +378,9 @@ channel table) adds the stream and a row for it at once.
 
 A stream is a source like a radio: it connects when recording starts, connects again 2 s after it drops (or
 when nothing has come for 10 s), and its errors show on the RF page and in the log. Its clock is its audio, as
-a radio's is its samples: the time it was away goes by as silence, so a call in progress then ends. The RF page
-shows its **quiet floor** (its audio's level between calls) where a radio shows its noise floor.
+a radio's is its samples: the time it was away goes by as silence, so a call in progress then ends. A feed's
+server sends its audio in bursts, a second or so apart: a pause is only that once it passes 5 s, and its rate
+on the RF page (in kS/s) is measured over 30 s. The RF page shows its **quiet floor** (its audio's level between
+calls) where a radio shows its noise floor.
 
 Respect a feed's terms: many don't allow recording or sharing what they carry.

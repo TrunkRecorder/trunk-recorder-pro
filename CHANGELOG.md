@@ -19,6 +19,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   talkgroup's calls are all finished by the same thread, and a call that ends before one begun ahead of it on its
   talkgroup (one that missed its terminator and ran on to its timeout) waits for it. On the same system about 1 call in 100 had been saved before
   an earlier call on its site and talkgroup.
+- **SoapyRemote radios found on the network.** SoapyRemote servers announce themselves (`_soapy._tcp`); the
+  recorder finds them as they appear and lists their radios in a SoapySDR source's **Device** list without a
+  search, with the arguments that open them (the server, its driver and serial, over TCP). A **SoapyRemote**
+  row shows each server and how many radios it offers, or why they can't be listed. **Find** now keeps the
+  server in a remote radio's arguments too (it was left out).
+- **Found on the local network.** While the built-in interface listens on more than this computer
+  (`server.bind`), the recorder announces it over mDNS / Bonjour as a `_trunk-pro._tcp` service, so apps on the
+  same network list it without an address typed in: by `server.name`, else the computer's name, and two
+  recorders on one computer with one name as *name (2)*. Its TXT record says its install id, version, API
+  version, whether it's HTTPS and the `server.hostname` a certificate is for. Setup → Access → Direct
+  connections turns it off and names it. Not in a container.
 - **P25 simulcast control channels and calls no longer lose frames to a weak carrier angle** (#342). Since 0.5.2
   (#251) the CQPSK receiver follows its carrier estimate across the quarter-turn edge whenever frames sync, which
   weak simulcast like #228's needs; but where the estimate only flickers across that edge from noise, it could end a
@@ -42,6 +53,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   peak over the hiss) is a held harmonic of speech, not a tone: on saved P25 and DMR calls, nearly all of the short
   tones heard in the audio were. And tones from the audio less than 2 % apart are now one tone (an alert whose
   reading moved 1.8 % at 1 kHz was two); from tone frames, their 31.25 Hz step still decides.
+- **A stream's pauses aren't gaps.** An internet stream's server sends its audio in bursts: a 16 kb/s scanner
+  feed sends 0.7 s at a time, up to 1.6 s apart. Every pause of over 1 s was filled in with a second of silence
+  (on a capture of one feed, 29 % more audio than came; a call could keep up to half a second of one as a hole),
+  and its delivered rate, measured over 5 s, was off by up to 20 %, so it kept warning *Delivering 0.01 of 0.01
+  MS/s*. Now a stream is filled in after 5 s of quiet and its rate is measured over 30 s. The warning and the RF
+  page's card give a stream's rate in kS/s (*Delivering 7.01 of 8 kS/s*).
 - **An RTL-SDR by its device index** (gofaster, #336/#337). A source can name its dongle by its place among those
   plugged in (`deviceIndex`, counted from 0, as Trunk Recorder's `rtl=0`, which an import now brings over) instead of
   its serial. Setup's **Dongle** list shows each dongle's index (*Index 1 ·*) and offers dongles with no serial, or

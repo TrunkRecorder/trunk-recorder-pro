@@ -96,7 +96,7 @@ import { SystemDelays } from "./Delays.tsx";
 import { SignalTaps } from "./Taps.tsx";
 import { SystemSignals } from "./Signals.tsx";
 import { IconAntenna, IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
-import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyState, Source, SampleFormat, Stereo, StorageSettings, System } from "./protocol.ts";
+import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyServer, SoapyState, Source, SampleFormat, Stereo, StorageSettings, System } from "./protocol.ts";
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
 import { SurveyPanel } from "./Survey.tsx";
@@ -798,6 +798,26 @@ function SerialPicker(props: { kind: SerialKind; serial: string; picks: RadioPic
  * SoapySDR's installed modules (one per device family): what each can open, or
  * why it didn't load. A module installed since start shows up on Find.
  */
+/** SoapyRemote servers found on the local network: their radios are in the Device list. */
+function SoapyServers(props: { servers: SoapyServer[] }) {
+  return (
+    <div className="field wide">
+      <span className="field-label">
+        SoapyRemote
+        <Info>Servers on this network (SoapySDRServer announces itself), each asked for its radios when found. Their radios are in the Device list; Find asks them again.</Info>
+      </span>
+      <div className="row">
+        {props.servers.map((s) => (
+          <span key={s.server} className={`chip ${s.error ? "warn" : "ok"}`} title={s.error ?? s.server}>
+            {s.host} <span className="muted">{s.error ? "not listed" : s.radios === undefined ? "in use" : `${s.radios} radio${s.radios === 1 ? "" : "s"}`}</span>
+            {s.error && <Info>{s.error}</Info>}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function SoapyModules(props: { soapy: SoapyState }) {
   const { modules, searchPaths } = props.soapy;
   if (modules === undefined) return null;
@@ -1395,6 +1415,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
               <Field label="Device settings" info="key=value pairs; SoapySDRUtil --probe lists them." wide>
                 <TextInput className="mono" value={src.settings} placeholder="e.g. biastee=true" onChange={(v) => edit((x) => x.type === "soapy" && void (x.settings = v))} />
               </Field>
+              {!!radios?.soapy?.servers?.length && <SoapyServers servers={radios.soapy.servers} />}
               {radios?.soapy && <SoapyModules soapy={radios.soapy} />}
             </>
           ))}

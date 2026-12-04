@@ -179,7 +179,7 @@ Stages in order. Thread in brackets.
    go on to the engine thread as `EngineCmd::Source`.
 3. **`Feeder::push` / `push_iq`** [`dsp-N`]. Records drops (`Feeder::gap` feeds them to
    `Engine::push_gap` as faint noise), feeds the wall-clock fit (`ClockFit`) and the sample meter,
-   then calls `Engine::push_u8` / `push_iq`. `Feeder::idle` fills in a source quiet for over 1 s.
+   then calls `Engine::push_u8` / `push_iq`. `Feeder::idle` fills in a source quiet for over 1 s (a stream's: 5 s; `Delivery`).
    Each block carries how many blocks its queue held as it went in (`queued`, counted by the
    `Sink` and counted out by its `Slot` once taken). Before each block, `feed_source` tells the
    feeder that and how long since the driver handed the block over (`Feeder::took`), the queue's
@@ -1769,9 +1769,13 @@ the radio's crystal error against the computer's clock.
    for folder names.
 10. **Gaps** (`Feeder::gap`, `Feeder::idle`; `fill_quiet` in the browser): samples a driver reports
     dropped (up to 10 s, `MAX_GAP_S`), and silence for a running source quiet for over 1 s
-    (`QUIET_MS`), are fed as faint noise and counted as samples, so sample time keeps pace with the
-    air. Calls on a dead source still time out. Conventional channels don't learn their noise floor
-    from it or open on it.
+    (`QUIET_MS`), are fed as faint noise (a stream's audio as silence) and counted as samples, so
+    sample time keeps pace with the air. Calls on a dead source still time out. Conventional channels don't learn their noise floor
+    from it or open on it. A source's `Delivery` says how its samples come: a radio's steadily
+    (`Steady`), a stream's in bursts, as its server sends them (`Bursty`: a 16 kb/s feed sends 0.7 s
+    of audio at a time, up to 1.6 s apart). A bursty source is filled in after 5 s of quiet, not 1,
+    its delivered rate is measured over 30 s, not 5 (in the same 5 s windows, its decoding's time
+    read over each), and its clock is fitted loosely, a step not counted as samples lost.
 
 A capture played as fast as it can be is not live: `ClockFit` ignores it and it keeps pure sample
 time.
@@ -2122,6 +2126,8 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Threads, lifecycle, deliver, finish | `trunk-pro/src/runtime.rs` |
 | SDR drivers | `trunk-pro/src/sdr.rs` (`Radio`, `run_with`), `trunk-pro/src/radio/` |
 | Web server | `trunk-pro/src/server.rs` |
+| Announcing it on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) | `trunk-pro/src/advertise.rs`, on the one daemon in `trunk-pro/src/mdns.rs` |
+| SoapyRemote servers found on the local network (`_soapy._tcp`) | `trunk-pro/src/radio/soapyremote.rs` |
 | What's kept between runs, the call store | `trunk-pro/src/kept.rs`, `db/`, `statstore.rs` |
 | Data folder | `trunk-pro/src/paths.rs` |
 | Log format | `trunk-app/src/log.rs`, `trunk-pro/src/logging.rs` |

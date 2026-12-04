@@ -4,11 +4,13 @@
 // a --bind on the command line overrides it), and every way to the built-in
 // interface it found this run: this computer, each network's address, the
 // tailnet's, Tailscale Serve or Funnel, a Cloudflare Tunnel, server.hostname.
-// A tunnel or proxy on this computer reaches it whatever it listens on.
+// A tunnel or proxy on this computer reaches it whatever it listens on. While
+// other devices can connect, it's announced on the local network
+// (server.advertise, by server.name), and the name apps list it by is shown.
 
 import { updateConfig, useSelect } from "./controller.ts";
 import { Info } from "./charts.tsx";
-import { CopyButton } from "./inputs.tsx";
+import { CopyButton, Field, TextInput, Toggle } from "./inputs.tsx";
 import { Group } from "./SetupLayout.tsx";
 import type { Config, Reach, Route } from "./protocol.ts";
 import { confirmed } from "./asking.ts";
@@ -115,8 +117,37 @@ export function Connections(props: { c: Config; signIn: boolean }) {
             </Info>
           </span>
         </div>
+        {listen !== "thisComputer" && <Announce c={props.c} reach={reach} container={!!container} />}
       </Group>
       {reach && <ReachList reach={reach} c={props.c} signIn={props.signIn} container={!!container} />}
+    </>
+  );
+}
+
+/** Announced on the local network (server.advertise), by which name (server.name, else this computer's). */
+function Announce(props: { c: Config; reach: Reach | null; container: boolean }) {
+  const on = props.c.server.advertise !== false;
+  const listed = props.reach?.advertised;
+  const hint = !on ? "Off: apps list it only by an address typed in" : props.container ? "Not from inside a container: its network isn't yours" : listed ? `Apps list it as “${listed}”` : "Once it listens on other devices' network";
+  return (
+    <>
+      <Toggle
+        label="Announce on this network"
+        checked={on}
+        onChange={(v) => updateConfig((x) => void (x.server.advertise = v ? undefined : false))}
+        hint={hint}
+        info={
+          <>
+            Bonjour (mDNS), service <code>_trunk-pro._tcp</code>: apps on the same network (Trunk Monitor, phones) find it without an address. Sign-in still decides who gets in. Two recorders on this computer with one name: the
+            second is listed as “Name (2)”.
+          </>
+        }
+      />
+      {on && !props.container && (
+        <Field label="Name" hint="Empty: this computer's name">
+          <TextInput aria-label="Network name" value={props.c.server.name ?? ""} placeholder={listed ?? "This computer's name"} maxLength={63} onChange={(v) => updateConfig((x) => void (x.server.name = v || undefined))} />
+        </Field>
+      )}
     </>
   );
 }

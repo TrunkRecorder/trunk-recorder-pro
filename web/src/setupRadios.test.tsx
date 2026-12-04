@@ -228,3 +228,26 @@ test("Setup: a dongle with no serial, or another's serial, is picked by its inde
   assert.equal(clones.match(/\(same serial as another\)/g)?.length, 2);
   assert.match(clones, /2 Airspys can't be picked: they report the same serial \(clones can\).* Source 1 opens the first Airspy found, which may be any of these: give it its own too/);
 });
+
+test("Setup: SoapyRemote servers announced on the network — their radios in the Device list without a search", () => {
+  const c = defaultConfig();
+  c.sources = [SOURCE_KINDS.soapy.fresh()];
+  setup(c);
+  const args = "driver=remote,remote=tcp://192.168.1.20:55132,remote:driver=airspy,remote:serial=a7,remote:prot=tcp";
+  const soapy = {
+    available: true,
+    detail: "SoapySDR 0.8.1",
+    modules: [{ name: "remote", path: "/opt/homebrew/lib/SoapySDR/modules0.8/libremoteSupport.so", version: "0.5.2", drivers: ["remote"], error: "" }],
+    devices: [{ args, label: "AirSpy One [a7] on 192.168.1.20:55132", driver: "remote" }],
+    servers: [
+      { host: "radiopi.local", server: "192.168.1.20:55132", radios: 1 },
+      { host: "shack.local", server: "192.168.1.21:55132", error: "SoapyRemote's client module isn't installed here" },
+      { host: "roof.local", server: "192.168.1.22:55132" },
+    ],
+  };
+  transport.onMessage({ type: "radios", radios: { soapy } as unknown as Radios });
+  const html = renderToString(<SourceCard c={c} i={0} />);
+  assert.ok(html.includes(`value="${args}"`), "offered with the arguments that open it");
+  assert.match(text(html), /AirSpy One \[a7\] on 192\.168\.1\.20:55132/);
+  assert.match(text(html), /SoapyRemote .*radiopi\.local 1 radio .*shack\.local not listed .*client module isn't installed here .*roof\.local in use/);
+});

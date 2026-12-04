@@ -155,7 +155,8 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
                 busy.store(false, std::sync::atomic::Ordering::Relaxed);
             });
         }
-        let reach = crate::reach::reach(&ctx.config.lock().unwrap().server, ctx.bind, port, ctx.bind_flag, &addrs, &found.lock().unwrap(), p["container"].is_string());
+        let mut reach = crate::reach::reach(&ctx.config.lock().unwrap().server, ctx.bind, port, ctx.bind_flag, &addrs, &found.lock().unwrap(), p["container"].is_string());
+        reach.advertised = ctx.advertiser.name();
         // (Addresses: told to control access alone, as a message of its own.)
         let reach = ToClient::Reach(body(serde_json::to_value(reach).unwrap_or(Value::Null)));
         // The store's tables and indexes, measured on a thread of their own:

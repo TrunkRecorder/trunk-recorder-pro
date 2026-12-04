@@ -46,6 +46,24 @@ fn container_from_cgroup(cg: &str) -> Option<&'static str> {
     }
 }
 
+/// This computer's name as its owner sees it: macOS's Computer Name ("Luke's Mac mini"), Linux's
+/// pretty host name (`hostnamectl --pretty`), else the host name's first label.
+pub fn computer_name() -> String {
+    let named = if cfg!(target_os = "macos") {
+        std::process::Command::new("scutil").args(["--get", "ComputerName"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    } else {
+        std::fs::read_to_string("/etc/machine-info").ok().and_then(|s| pretty_hostname(&s))
+    };
+    let named = named.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    named.unwrap_or_else(|| System::host_name().unwrap_or_default().split('.').next().unwrap_or("").to_string())
+}
+
+/// `PRETTY_HOSTNAME` in /etc/machine-info (shell quoting: `PRETTY_HOSTNAME="Shack Pi"`).
+fn pretty_hostname(info: &str) -> Option<String> {
+    let v = info.lines().find_map(|l| l.trim().strip_prefix("PRETTY_HOSTNAME="))?;
+    Some(v.trim().trim_matches(['"', '\'']).replace("\\\"", "\""))
+}
+
 /// cgroup v2 `cpu.max` ("max 100000" or "150000 100000") as cores; v1's quota and period.
 fn cpu_limit_cores() -> Option<f64> {
     if let Ok(s) = std::fs::read_to_string("/sys/fs/cgroup/cpu.max") {
@@ -511,6 +529,13 @@ mod tests {
         assert_eq!(container_from_cgroup("0::/system.slice/docker-abc.scope\n"), Some("docker"));
         assert_eq!(container_from_cgroup("0::/kubepods/burstable/pod1\n"), Some("kubernetes"));
         assert_eq!(container_from_cgroup("0::/init.scope\n"), None);
+    }
+
+    #[test]
+    fn machine_info() {
+        assert_eq!(pretty_hostname("CHASSIS=desktop\nPRETTY_HOSTNAME=\"Shack Pi\"\n").as_deref(), Some("Shack Pi"));
+        assert_eq!(pretty_hostname("PRETTY_HOSTNAME=radiobox\n").as_deref(), Some("radiobox"));
+        assert_eq!(pretty_hostname("CHASSIS=server\n"), None);
     }
 
     #[derive(Default)]

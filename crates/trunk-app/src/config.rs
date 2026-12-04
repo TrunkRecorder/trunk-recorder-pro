@@ -321,6 +321,17 @@ pub fn soapy_driver_is(args: &str, driver: &str, remote: bool) -> bool {
     soapy_pairs(args).iter().any(|(k, v)| (k.eq_ignore_ascii_case("driver") || remote && k.eq_ignore_ascii_case("remote:driver")) && v.eq_ignore_ascii_case(driver))
 }
 
+/// SoapyRemote's server port, when `remote=` leaves it off.
+pub const SOAPY_REMOTE_PORT: u16 = 55132;
+
+/// The SoapyRemote server SoapySDR device arguments `args` open a radio on, `host:port`
+/// (`remote=tcp://host:port`; scheme and port may be left off), if they name one.
+pub fn soapy_remote(args: &str) -> Option<String> {
+    let url = soapy_pairs(args).into_iter().find(|(k, _)| k.eq_ignore_ascii_case("remote"))?.1;
+    let at = url.split_once("://").map_or(url.as_str(), |(_, a)| a).trim_end_matches('/');
+    (!at.is_empty()).then(|| endpoint(at, SOAPY_REMOTE_PORT).to_lowercase())
+}
+
 /// A network source's `address` as `host:port`: a port left off is `default_port`.
 /// An IPv6 address is written in brackets (`[fe80::1]` or `[fe80::1]:5555`), as
 /// anywhere else, so that its colons aren't taken for a port's.
@@ -2581,6 +2592,14 @@ pub struct Server {
     /// besides `localhost` (browsers allow them on no IP address). Empty: none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub hostname: String,
+    /// Announce the built-in interface on the local network (mDNS / Bonjour, `_trunk-pro._tcp`)
+    /// while it listens on more than this computer (`bind`), so apps there list it. Applies at once.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub advertise: bool,
+    /// What apps on the local network list this recorder as. Empty: this computer's name.
+    /// Two recorders here with one name: the second is "<name> (2)".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// Keys this version doesn't know (a newer version's, a hand edit's):
     /// kept, and saved back as they were.
     #[serde(flatten)]
@@ -2589,7 +2608,7 @@ pub struct Server {
 
 impl Default for Server {
     fn default() -> Self {
-        Server { bind: "127.0.0.1".into(), port: 8080, auto_start: false, allowed_origins: vec![], interfaces: BTreeMap::new(), trp_api: String::new(), auth: Auth::default(), tls: None, hostname: String::new(), other: BTreeMap::new() }
+        Server { bind: "127.0.0.1".into(), port: 8080, auto_start: false, allowed_origins: vec![], interfaces: BTreeMap::new(), trp_api: String::new(), auth: Auth::default(), tls: None, hostname: String::new(), advertise: true, name: String::new(), other: BTreeMap::new() }
     }
 }
 
@@ -5310,6 +5329,9 @@ mod tests {
         let usb = serde_json::to_value(Source { id: Default::default(), kind: SourceKind::Rtlsdr { device_index: None, serial: "200".into(), address: String::new(), gain_db: 30.0, agc: false, bias_tee: false, buf_len: 0, buffers: 0 }, ..c.sources[0].clone() }).unwrap();
         assert_eq!(usb.get("address"), None, "a dongle on USB says nothing of an address");
         assert_eq!((endpoint("host", 1234), endpoint("host:99", 1234), endpoint("[fe80::1]", 5555), endpoint("[fe80::1]:6", 5555)), ("host:1234".into(), "host:99".into(), "[fe80::1]:5555".into(), "[fe80::1]:6".into()));
+        assert_eq!(soapy_remote("driver=remote,remote=tcp://RadioPi.local:55132/,remote:driver=airspy").as_deref(), Some("radiopi.local:55132"));
+        assert_eq!(soapy_remote("driver=remote, remote = 192.168.1.20").as_deref(), Some("192.168.1.20:55132"));
+        assert_eq!(soapy_remote("driver=airspy"), None);
         // One address, one radio: with or without its usual port, in any case; another kind's isn't it.
         let rtl = |address: &str| -> Source { serde_json::from_value(serde_json::json!({ "type": "rtlsdr", "address": address, "centerHz": 0, "rateHz": 2400000 })).unwrap() };
         let spy = |address: &str| -> Source { serde_json::from_value(serde_json::json!({ "type": "spyserver", "address": address, "centerHz": 0, "rateHz": 2500000 })).unwrap() };
