@@ -77,6 +77,13 @@ test("Overview: a card per system; one of several sites has a row per site", () 
   assert.match(page, /other P25 Stop Control channel — msg\/s Decoded … CC 852\.0+ MHz/, "a system of one site, as before, with its Stop");
 });
 
+test("Overview: Recorders says the most recording at once since the recorder started, under Channels open", () => {
+  twoSites();
+  setView("overview");
+  transport.onMessage({ type: "stats", t: Date.now() / 1000, values: { "eng/recording": 2, "eng/recorders": 8, "eng/channels": 3, "eng/recordingPeak": 6 }, problems: [] });
+  assert.match(text(renderToString(<Overview />)), /Recorders 2 \/ 8 .*Channels open 3 Peak 6/);
+});
+
 test("Overview: a system switched off while recording keeps its card, Not recording, with a Start that switches it on", () => {
   const c = defaultConfig();
   c.systems.push(newSystem(c, { shortName: "dcfd", controlChannelsHz: [851_000_000] }), newSystem(c, { shortName: "other", controlChannelsHz: [852_000_000] }));

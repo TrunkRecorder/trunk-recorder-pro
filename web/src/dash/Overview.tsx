@@ -71,7 +71,12 @@ function Today({ s }: { s: AppState }) {
         }
         level={recMax && rec >= recMax ? "warn" : undefined}
         spark={<Meter value={rec} max={Math.max(1, recMax)} zones={[recMax * 0.75, recMax]} label="recorders in use" />}
-        sub={<Figs inline items={[{ k: "Channels open", v: val(s, "eng/channels") ?? 0 }]} />}
+        sub={
+          <>
+            <Figs inline items={[{ k: "Channels open", v: val(s, "eng/channels") ?? 0 }]} />
+            <Figs inline items={[{ k: "Peak", v: val(s, "eng/recordingPeak") ?? rec, title: "Most calls recorded at once since the recorder started" }]} />
+          </>
+        }
       />
       <Stat
         label="Missed, 24 h"

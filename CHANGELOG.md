@@ -32,6 +32,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   the regression corpus took 38 % less CPU on a busy P25 site and 12 % on a multi-site one. Conventional channels
   still detect for themselves.
 
+- **Overview: the peak of recorders in use.** The **Recorders** tile says, under **Channels open**, the most calls
+  recorded at once since the recorder started (**Peak**), counted as each call takes a recorder, so a burst between
+  two updates counts too. It is a new series, `eng/recordingPeak`.
 - **Short tones from the audio: low ones kept, speech left out; tones under 2 % apart are one.** A tone's first and
   last 20 ms readings, their window half on it, are left out of its frequency's steadiness as they were of its
   level's: on a tone near 340 Hz they are off by up to 1 %, and a 643 Hz page's A tone, steady to 0.1 %, was lost
