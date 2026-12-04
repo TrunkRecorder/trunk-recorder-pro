@@ -1860,8 +1860,7 @@ impl Trunk {
             }
             // What the voice channels need from it (Phase 2's scrambler key), to every source's copy as it changes.
             let was = self.voice_params;
-            self.voice_params.tdma_key = p.tdma_key.or(was.tdma_key);
-            self.voice_params.nac = p.nac.or(was.nac);
+            self.voice_params.update(&p);
             if self.voice_params != was {
                 for rx in radio.rx.iter() {
                     rx.lock().unwrap().voice_params[self.site as usize] = self.voice_params;

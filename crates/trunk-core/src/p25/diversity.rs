@@ -124,6 +124,32 @@ impl Default for BankConfig {
 const KINDS: usize = 2;
 const CQPSK_KIND: usize = 0;
 const C4FM_KIND: usize = 1;
+
+/// Which kind of receiver a P25 Phase 1 channel needs: its modulation, as detected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Kind {
+    Cqpsk,
+    C4fm,
+}
+
+impl Kind {
+    fn of(k: usize) -> Kind {
+        if k == CQPSK_KIND { Kind::Cqpsk } else { Kind::C4fm }
+    }
+    fn index(self) -> usize {
+        match self {
+            Kind::Cqpsk => CQPSK_KIND,
+            Kind::C4fm => C4FM_KIND,
+        }
+    }
+    /// "CQPSK" or "C4FM".
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Cqpsk => "CQPSK",
+            Kind::C4fm => "C4FM",
+        }
+    }
+}
 /// Frames found before [`Bank::modulation`] names the kind carrying them.
 const MODULATION_FRAMES: u64 = 8;
 
@@ -246,9 +272,18 @@ impl<F: Framing> Bank<F> {
         self.detect.as_ref().is_none_or(|d| d.locked.is_none_or(|k| k == Self::kind(r)))
     }
 
-    /// The kind detected, once one is: "CQPSK" or "C4FM".
-    pub fn detected(&self) -> Option<&'static str> {
-        self.detect.as_ref()?.locked.map(|k| if k == CQPSK_KIND { "CQPSK" } else { "C4FM" })
+    /// The kind detected, once one is.
+    pub fn detected(&self) -> Option<Kind> {
+        self.detect.as_ref()?.locked.map(Kind::of)
+    }
+
+    /// Run only `kind`'s receivers from now, as if detected (detecting, with
+    /// both kinds): a voice channel takes its control channel's modulation, a
+    /// site's control and voice channels being modulated alike.
+    pub fn settle(&mut self, kind: Kind) {
+        if let Some(d) = self.detect.as_mut().filter(|d| d.locked.is_none() && self.cfg.detect) {
+            d.locked = Some(kind.index());
+        }
     }
 
     /// Detect afresh: the kind not chosen started again, from now.
@@ -855,7 +890,26 @@ mod detect_tests {
         };
         let (all, none) = run(false);
         let (detected, kind) = run(true);
-        assert_eq!((none, kind), (None, Some("C4FM")));
+        assert_eq!((none, kind), (None, Some(Kind::C4fm)));
         assert_eq!(detected, all, "the same frames");
+    }
+
+    /// Told the kind (its control channel's), a bank still detecting runs only
+    /// that kind's receivers; one not detecting, or detected already, is left be.
+    #[test]
+    fn settles_on_the_kind_it_is_told() {
+        let rate = 37_500.0;
+        let running = |b: &Bank| b.rx.iter().filter(|r| b.running(r)).map(|r| Kind::of(Bank::kind(r))).collect::<Vec<_>>();
+        let mut b = Bank::new(rate, BankConfig::default());
+        b.settle(Kind::C4fm);
+        assert_eq!((b.detected(), running(&b)), (Some(Kind::C4fm), vec![Kind::C4fm]));
+        b.settle(Kind::Cqpsk);
+        assert_eq!(b.detected(), Some(Kind::C4fm), "detected already");
+        let mut b = Bank::new(rate, BankConfig::default());
+        b.settle(Kind::Cqpsk);
+        assert_eq!(running(&b), vec![Kind::Cqpsk, Kind::Cqpsk]);
+        let mut b = Bank::new(rate, BankConfig { detect: false, ..Default::default() });
+        b.settle(Kind::C4fm);
+        assert_eq!((b.detected(), running(&b).len()), (None, 3), "not detecting: both kinds, always");
     }
 }

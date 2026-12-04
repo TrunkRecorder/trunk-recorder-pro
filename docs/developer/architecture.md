@@ -343,6 +343,10 @@ the FEC (SmartNet's receiver outputs bits instead).
 frame:
 - CQPSK (π/4-DQPSK), CQPSK with a CMA equaliser (9 taps, μ 0.02), and C4FM, as the system's
   `modulation` allows (`fsk4` → C4FM only, `qpsk` → the two CQPSK receivers, `auto` → all three).
+- `auto`: both kinds run until one clearly needs fewer NID corrections (`Detect`), then only that
+  one. A voice channel takes its control channel's kind once that's detected (`Bank::settle`, from
+  `VoiceParams::p25_kind`): a site's control and voice channels are modulated alike, and most calls
+  end before a detection of their own would.
 - Each receiver has its own framer. Frames that start within 36 symbols of each other form a
   group; a group is released once every receiver has passed it by 0.35 s.
 - Selection: `best_frame` (fewest NID corrections), `best_tsbks` (per block, the first
