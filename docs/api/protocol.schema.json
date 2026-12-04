@@ -9618,6 +9618,33 @@
       "additionalProperties": false,
       "description": "A SoapySDR module (one per device family): the drivers it registered, or why it didn't load."
     },
+    "SoapyServer": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "description": "Its host name (\"radiopi.local\")."
+        },
+        "server": {
+          "type": "string",
+          "description": "Where it's reached, `host:port`."
+        },
+        "radios": {
+          "type": "number",
+          "description": "The radios it offers, as asked when it was found (absent: not asked, a source uses it)."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why they couldn't be listed (SoapyRemote's client module missing here, among others)."
+        }
+      },
+      "required": [
+        "host",
+        "server"
+      ],
+      "additionalProperties": false,
+      "description": "A SoapyRemote server found on the local network (it announces `_soapy._tcp`)."
+    },
     "SoapyState": {
       "type": "object",
       "properties": {
@@ -9702,6 +9729,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "servers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SoapyServer"
+          }
         }
       },
       "required": [
@@ -9710,7 +9743,7 @@
         "devices"
       ],
       "additionalProperties": false,
-      "description": "SoapySDR and its modules; `modules` null = this SoapySDR (0.7) can't list them."
+      "description": "SoapySDR and its modules; `modules` null = this SoapySDR (0.7) can't list them. `devices`: null until searched, unless the SoapyRemote `servers` found on the network offer radios."
     },
     "Source": {
       "anyOf": [

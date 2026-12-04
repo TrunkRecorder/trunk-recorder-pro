@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **SoapyRemote radios found on the network.** SoapyRemote servers announce themselves (`_soapy._tcp`); the
+  recorder finds them as they appear and lists their radios in a SoapySDR source's **Device** list without a
+  search, with the arguments that open them (the server, its driver and serial, over TCP). A **SoapyRemote**
+  row shows each server and how many radios it offers, or why they can't be listed. **Find** now keeps the
+  server in a remote radio's arguments too (it was left out).
 - **Found on the local network.** While the built-in interface listens on more than this computer
   (`server.bind`), the recorder announces it over mDNS / Bonjour as a `_trunk-pro._tcp` service, so apps on the
   same network list it without an address typed in: by `server.name`, else the computer's name, and two

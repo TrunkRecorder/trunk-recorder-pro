@@ -120,6 +120,7 @@ mod interfaces;
 mod kept;
 mod licenses;
 mod logging;
+mod mdns;
 mod monitor;
 mod nxdntool;
 mod p25synth;
@@ -1236,11 +1237,16 @@ fn serve(a: &Args) {
         open_browser(ui_url.as_deref().unwrap_or(&url));
     }
     ctx.announce();
+    // SoapyRemote servers announced on the local network: their radios, in Setup's list as they're found.
+    let sources = { let weak = Arc::downgrade(&ctx); move || weak.upgrade().map(|c| c.config.lock().unwrap().sources.clone()).unwrap_or_default() };
+    let (hub, also) = (ctx.hub.clone(), sources.clone());
+    radio::soapyremote::watch(sources, move || runtime::publish(&hub, trunk_app::protocol::ToClient::Radios { radios: radio::radios_json(false, &also(), false) }));
     let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal(&e.to_string()));
     if let Err(e) = rt.block_on(server::serve(ctx.clone(), listener)) {
         fatal(&format!("web server on {addr}: {e}"));
     }
     ctx.advertiser.stop();
+    mdns::shutdown();
     ctx.db.checkpoint();
     if let Err(e) = ctx.db.flush() {
         log::warn!("Call store: {e}");

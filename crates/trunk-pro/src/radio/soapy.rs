@@ -330,15 +330,34 @@ pub fn search_paths() -> Vec<String> {
 
 /// Devices the loaded modules can see: [{args, label, driver}]. A real
 /// search (USB, network): some modules take seconds, so it runs only when asked.
+/// With SoapyRemote's module, that's every SoapyRemote server it finds too.
 pub fn find() -> Result<Vec<serde_json::Value>, String> {
+    enumerate("")
+}
+
+/// The radios a SoapyRemote server (`host:port`) offers, asked now ([`super::soapyremote`]); why
+/// they can't be listed, SoapyRemote's client module missing here among them.
+pub fn find_remote(server: &str) -> Result<Vec<serde_json::Value>, String> {
+    if modules().is_some_and(|m| !m.iter().any(|m| m.error.is_empty() && m.drivers.iter().any(|d| d == "remote"))) {
+        return Err(format!("SoapyRemote's client module isn't installed here ({REMOTE_MODULE})"));
+    }
+    enumerate(&format!("driver=remote,remote=tcp://{server}"))
+}
+
+/// What to install for SoapyRemote's client module.
+pub const REMOTE_MODULE: &str = "Debian and Ubuntu: soapysdr0.8-module-remote; macOS: brew install soapyremote";
+
+/// The devices SoapySDR finds for `args` ("" any), each with the arguments that open it again.
+fn enumerate(args: &str) -> Result<Vec<serde_json::Value>, String> {
     let a = api()?;
     modules();
+    let args = CString::new(args).map_err(|e| e.to_string())?;
     // Not while a radio opens: modules open radios to list them (SoapyAirspy, SoapyHackRF), and
     // the SDRplay module's search shares state with its open. (Some search the network for seconds.)
     let found = super::open("SoapySDR search", Deadline::Loads, true, move || {
         let mut n = 0usize;
-        // SAFETY: an empty args string; the list is freed below.
-        let list = unsafe { (a.enumerate)(c"".as_ptr(), &mut n) };
+        // SAFETY: a valid C string; the list is freed below.
+        let list = unsafe { (a.enumerate)(args.as_ptr(), &mut n) };
         Ok((Handed(list), n))
     })?;
     let (list, n) = (found.0.0, found.1);
@@ -349,17 +368,7 @@ pub fn find() -> Result<Vec<serde_json::Value>, String> {
     for i in 0..n {
         // SAFETY: n kwargs.
         let kv = unsafe { kwargs(&*list.add(i)) };
-        let get = |k: &str| kv.iter().find(|(key, v)| key == k && !v.is_empty()).map(|(_, v)| v.clone());
-        let driver = get("driver").unwrap_or_default();
-        let args = match get("serial") {
-            Some(s) if !driver.is_empty() => format!("driver={driver},serial={s}"),
-            _ => kv.iter().filter(|(k, _)| k != "label").map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","),
-        };
-        let mut label = get("label").unwrap_or_else(|| driver.clone());
-        // (A driver this recorder has its own source for: better used that way.)
-        if let Some(own) = trunk_app::config::SourceInfo::ALL.iter().find(|i| i.soapy_driver == Some(driver.as_str())) {
-            label.push_str(&format!(" — the {} source is recommended", own.label));
-        }
+        let (args, label, driver) = found_args(&kv);
         let mut j = serde_json::json!({ "args": args, "label": label, "driver": driver });
         if let Some(c) = super::known(&key(&args)) {
             c.add_to(&mut j);
@@ -371,11 +380,44 @@ pub fn find() -> Result<Vec<serde_json::Value>, String> {
     Ok(out)
 }
 
-/// For the interface: `{available, detail, modules, searchPaths, devices}`
-/// (`devices` null until searched).
+/// A found device's arguments that open it again, its label and driver. Behind SoapyRemote: the
+/// server, its driver and serial there, over TCP (`remote:prot=tcp`: UDP loses packets on a busy
+/// link), labelled with the server it's on.
+fn found_args(kv: &[(String, String)]) -> (String, String, String) {
+    let get = |k: &str| kv.iter().find(|(key, v)| key == k && !v.is_empty()).map(|(_, v)| v.clone());
+    let driver = get("driver").unwrap_or_default();
+    let mut label = get("label").unwrap_or_else(|| driver.clone());
+    if driver == "remote" {
+        if let Some(url) = get("remote") {
+            let mut args = format!("driver=remote,remote={url}");
+            for (k, v) in [("remote:driver", get("remote:driver")), ("remote:serial", get("serial"))] {
+                if let Some(v) = v {
+                    args.push_str(&format!(",{k}={v}"));
+                }
+            }
+            args.push_str(",remote:prot=tcp");
+            let server = trunk_app::config::soapy_remote(&args).unwrap_or(url);
+            return (args, format!("{label} on {server}"), driver);
+        }
+    }
+    let args = match get("serial") {
+        Some(s) if !driver.is_empty() => format!("driver={driver},serial={s}"),
+        _ => kv.iter().filter(|(k, _)| k != "label").map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","),
+    };
+    // (A driver this recorder has its own source for: better used that way.)
+    if let Some(own) = trunk_app::config::SourceInfo::ALL.iter().find(|i| i.soapy_driver == Some(driver.as_str())) {
+        label.push_str(&format!(" — the {} source is recommended", own.label));
+    }
+    (args, label, driver)
+}
+
+/// For the interface: `{available, detail, modules, searchPaths, devices, servers}`
+/// (`devices` null until searched, unless SoapyRemote servers found on the network offer some:
+/// [`super::soapyremote`]).
 pub fn json(search: bool) -> serde_json::Value {
     let i = info();
     let mut j = i.json();
+    j["servers"] = serde_json::json!(super::soapyremote::servers());
     if !i.loaded {
         j["devices"] = serde_json::Value::Null;
         return j;
@@ -385,17 +427,19 @@ pub fn json(search: bool) -> serde_json::Value {
         None => j["modules"] = serde_json::Value::Null,
     }
     j["searchPaths"] = serde_json::json!(search_paths());
-    j["devices"] = if search {
-        match find() {
-            Ok(v) => serde_json::Value::Array(v),
-            Err(e) => {
-                j["detail"] = serde_json::json!(e);
-                serde_json::json!([])
-            }
-        }
+    let announced = super::soapyremote::devices();
+    let found = if search {
+        find().unwrap_or_else(|e| {
+            j["detail"] = serde_json::json!(e);
+            vec![]
+        })
     } else {
-        serde_json::Value::Null
+        vec![]
     };
+    // (A server SoapyRemote's search finds is often one found announced as well: once.)
+    let mut seen = std::collections::HashSet::new();
+    let devices: Vec<_> = found.into_iter().chain(announced).filter(|d| seen.insert(d["args"].as_str().unwrap_or("").to_lowercase())).collect();
+    j["devices"] = if search || !devices.is_empty() { serde_json::Value::Array(devices) } else { serde_json::Value::Null };
     j
 }
 
@@ -780,6 +824,21 @@ fn stream_blocks<T: Tunable>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn found_radios_open_again() {
+        let kv = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        // Behind SoapyRemote, as its search lists one: the server kept, over TCP.
+        let remote = kv(&[("driver", "remote"), ("label", "AirSpy One [a74068c82f531693]"), ("remote", "tcp://192.168.1.20:55132"), ("remote:driver", "airspy"), ("serial", "a74068c82f531693")]);
+        assert_eq!(
+            found_args(&remote),
+            ("driver=remote,remote=tcp://192.168.1.20:55132,remote:driver=airspy,remote:serial=a74068c82f531693,remote:prot=tcp".into(), "AirSpy One [a74068c82f531693] on 192.168.1.20:55132".into(), "remote".into())
+        );
+        // Here: by its serial, and the recorder's own source recommended where it has one.
+        let (args, label, _) = found_args(&kv(&[("driver", "airspy"), ("label", "AirSpy One"), ("serial", "a7")]));
+        assert_eq!(args, "driver=airspy,serial=a7");
+        assert!(label.ends_with("source is recommended"));
+    }
 
     /// An open radio nothing is asked of.
     struct Still;
