@@ -16,6 +16,7 @@
 //!   analog FM:   discriminator, squelch, MDC1200 / FleetSync unit IDs
 //! ```
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use num_complex::Complex32;
@@ -1259,6 +1260,96 @@ impl VoiceDecoder for Analog {
     }
     fn quality(&self) -> ChannelQuality {
         ChannelQuality::default()
+    }
+}
+
+/// A voice channel's outputs for a slot no call is on, a pre-roll's worth,
+/// each with the talkgroup the voice channel named for it then. A call put
+/// on the slot later (the other TDMA slot of a channel already open) takes
+/// the latest not named for another talkgroup, as a new channel's pre-roll
+/// gives it its start: the control channel tells of a grant some time after
+/// the voice began.
+#[derive(Default)]
+pub struct Unclaimed {
+    outs: VecDeque<(u64, Option<u32>, TrackerOut)>,
+    /// Channel samples decoded, and how many of them it keeps.
+    pos: u64,
+    keep: u64,
+}
+
+impl Unclaimed {
+    pub fn new(keep: u64) -> Self {
+        Unclaimed { keep, ..Default::default() }
+    }
+
+    /// `n` more channel samples decoded.
+    pub fn advance(&mut self, n: usize) {
+        self.pos += n as u64;
+        while self.outs.front().is_some_and(|(at, _, _)| at + self.keep < self.pos) {
+            self.outs.pop_front();
+        }
+    }
+
+    pub fn push(&mut self, talkgroup: Option<u32>, o: TrackerOut) {
+        if self.keep > 0 {
+            self.outs.push_back((self.pos, talkgroup, o));
+        }
+    }
+
+    /// What a call on `talkgroup` takes: the latest outputs named for it, or
+    /// for none yet (a transmission joined late).
+    pub fn claim(&mut self, talkgroup: u32) -> impl Iterator<Item = TrackerOut> {
+        let n = self.outs.iter().rev().take_while(|(_, tg, _)| tg.is_none_or(|g| g == talkgroup)).count();
+        let outs = std::mem::take(&mut self.outs);
+        let skip = outs.len() - n;
+        outs.into_iter().skip(skip).map(|(_, _, o)| o)
+    }
+
+    /// [`Self::claim`] for the talkgroup the latest outputs name (a channel tape's call,
+    /// whose talkgroup the tape doesn't keep): all of them when none is named.
+    pub fn claim_latest(&mut self) -> impl Iterator<Item = TrackerOut> {
+        let tg = self.outs.iter().rev().find_map(|(_, tg, _)| *tg);
+        let n = self.outs.iter().rev().take_while(|(_, g, _)| g.is_none() || *g == tg).count();
+        let outs = std::mem::take(&mut self.outs);
+        let skip = outs.len() - n;
+        outs.into_iter().skip(skip).map(|(_, _, o)| o)
+    }
+}
+
+#[cfg(test)]
+mod unclaimed_tests {
+    use super::*;
+
+    /// A call put on a slot later takes what the slot heard of it: the
+    /// latest outputs not named for another talkgroup, a pre-roll's worth.
+    #[test]
+    fn a_slot_keeps_what_it_heard_for_a_call_put_on_it() {
+        let info = |source: u32| TrackerOut::Info { source: Some(source), flags: crate::trunk::calls::Flags::default() };
+        let mut u = Unclaimed::new(100);
+        u.push(Some(7), info(1));
+        u.advance(50);
+        u.push(Some(9), info(2));
+        u.push(None, info(3));
+        u.push(Some(9), info(4));
+        assert_eq!(u.claim(9).collect::<Vec<_>>(), [info(2), info(3), info(4)], "not the other talkgroup's");
+        assert_eq!(u.claim(9).count(), 0, "taken once");
+        u.push(None, info(5));
+        u.advance(101);
+        u.push(None, info(6));
+        assert_eq!(u.claim(9).collect::<Vec<_>>(), [info(6)], "a pre-roll's worth");
+        let mut off = Unclaimed::new(0);
+        off.push(None, info(1));
+        assert_eq!(off.claim(9).count(), 0, "no pre-roll: nothing kept");
+        // A channel tape's call, its talkgroup not kept: the latest named, or all when none is.
+        let mut t = Unclaimed::new(100);
+        t.push(Some(7), info(1));
+        t.push(None, info(2));
+        t.push(Some(9), info(3));
+        t.push(None, info(4));
+        assert_eq!(t.claim_latest().collect::<Vec<_>>(), [info(2), info(3), info(4)], "the latest talkgroup's run");
+        t.push(None, info(5));
+        t.push(None, info(6));
+        assert_eq!(t.claim_latest().collect::<Vec<_>>(), [info(5), info(6)], "none named: all");
     }
 }
 

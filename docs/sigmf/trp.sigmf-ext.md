@@ -31,7 +31,11 @@ A recording that changed frequency isn't saved.
 ## Annotations
 
 On a voice tape, what its decoder was told and when: `trp:voice_params` (`tdma_key`, `nac`, `dmr`: the DMR variant, null when none), `trp:slots` (which
-slots were being listened to, not which talkgroups) and `trp:squelch`.
+slots were being listened to, not which talkgroups) and `trp:squelch`. A replay keeps a slot's outputs from
+before it was listened to, a pre-roll's worth (1 s), for the call that comes on it, as the recorder does: a
+trunked call takes what its slot heard before the grant, and a conventional call opens on what was heard. (A
+conventional slot left off may also be traffic the recorder refused, which a tape can't tell apart: hence the
+bound there too.)
 
 ## Collections
 

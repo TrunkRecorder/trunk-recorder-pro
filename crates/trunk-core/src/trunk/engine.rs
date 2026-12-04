@@ -50,7 +50,7 @@ use super::voice::TrackerOut;
 use super::units::{UnitAlias, UnitAliases, UnitNameRow, UnitTags};
 use super::identity::{IdField, Identity};
 use super::control::{self, CarrierPlan, ControlChannel, Protocol, ProtocolStatus, Step};
-use super::voice::{self, ChannelQuality, CipherId, CodecTables, Decoding, VoiceDecoder, VoiceKind, VoiceParams, VoiceSpec, SLOTS};
+use super::voice::{self, ChannelQuality, CipherId, CodecTables, Decoding, Unclaimed, VoiceDecoder, VoiceKind, VoiceParams, VoiceSpec, SLOTS};
 use crate::alias::Alias;
 use trunk_recorder_plugin::SystemKind;
 use crate::dsp::inband::pattern::{Pattern, PatternKind};
@@ -892,49 +892,6 @@ fn on_slot(calls: &[Option<OnSlot>; SLOTS], voice: &dyn VoiceDecoder, slot: u8) 
     let slot = (slot as usize % SLOTS) as u8;
     let c = calls[slot as usize];
     OnAir { call_id: c.map(|c| c.id), talkgroup: c.map(|c| c.talkgroup).or_else(|| voice.air(slot).talkgroup), unit: None, voice_mode: voice.resolved().and_then(VoiceKind::mode) }
-}
-
-/// A voice channel's outputs for a slot no call is on, a pre-roll's worth,
-/// each with the talkgroup the voice channel named for it then. A call put
-/// on the slot later (the other TDMA slot of a channel already open) takes
-/// the latest not named for another talkgroup, as a new channel's pre-roll
-/// gives it its start: the control channel tells of a grant some time after
-/// the voice began.
-#[derive(Default)]
-struct Unclaimed {
-    outs: VecDeque<(u64, Option<u32>, TrackerOut)>,
-    /// Channel samples decoded, and how many of them it keeps.
-    pos: u64,
-    keep: u64,
-}
-
-impl Unclaimed {
-    fn new(keep: u64) -> Self {
-        Unclaimed { keep, ..Default::default() }
-    }
-
-    /// `n` more channel samples decoded.
-    fn advance(&mut self, n: usize) {
-        self.pos += n as u64;
-        while self.outs.front().is_some_and(|(at, _, _)| at + self.keep < self.pos) {
-            self.outs.pop_front();
-        }
-    }
-
-    fn push(&mut self, talkgroup: Option<u32>, o: TrackerOut) {
-        if self.keep > 0 {
-            self.outs.push_back((self.pos, talkgroup, o));
-        }
-    }
-
-    /// What a call on `talkgroup` takes: the latest outputs named for it, or
-    /// for none yet (a transmission joined late).
-    fn claim(&mut self, talkgroup: u32) -> impl Iterator<Item = TrackerOut> {
-        let n = self.outs.iter().rev().take_while(|(_, tg, _)| tg.is_none_or(|g| g == talkgroup)).count();
-        let outs = std::mem::take(&mut self.outs);
-        let skip = outs.len() - n;
-        outs.into_iter().skip(skip).map(|(_, _, o)| o)
-    }
 }
 
 /// A call on a voice channel's slot, and the talkgroup it was granted for.
@@ -3778,28 +3735,6 @@ mod tests {
         assert!(e.err().is_some_and(|m| m.contains("outside every source")), "a frequency on a stream");
         let e = Engine::new(EngineConfig { systems: vec![SystemConfig::conventional("feed")], sources: vec![SourceConfig { rate_hz: 8000.0, audio: true, ..Default::default() }], conventional: vec![ConvChannel { talkgroup: Some(1), ..ConvChannel::new(0.0, ConvMode::P25) }], ..Default::default() });
         assert!(e.err().is_some_and(|m| m.contains("FM or AM")), "digital on a stream");
-    }
-
-    /// A call put on a slot later takes what the slot heard of it: the
-    /// latest outputs not named for another talkgroup, a pre-roll's worth.
-    #[test]
-    fn a_slot_keeps_what_it_heard_for_a_call_put_on_it() {
-        let info = |source: u32| TrackerOut::Info { source: Some(source), flags: super::super::calls::Flags::default() };
-        let mut u = Unclaimed::new(100);
-        u.push(Some(7), info(1));
-        u.advance(50);
-        u.push(Some(9), info(2));
-        u.push(None, info(3));
-        u.push(Some(9), info(4));
-        assert_eq!(u.claim(9).collect::<Vec<_>>(), [info(2), info(3), info(4)], "not the other talkgroup's");
-        assert_eq!(u.claim(9).count(), 0, "taken once");
-        u.push(None, info(5));
-        u.advance(101);
-        u.push(None, info(6));
-        assert_eq!(u.claim(9).collect::<Vec<_>>(), [info(6)], "a pre-roll's worth");
-        let mut off = Unclaimed::new(0);
-        off.push(None, info(1));
-        assert_eq!(off.claim(9).count(), 0, "no pre-roll: nothing kept");
     }
 
     #[test]

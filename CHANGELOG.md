@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- `trunk-pro tool corpus run` replays a voice tape's slots as the recorder hears them: what a slot decoded in the
+  second before its call came on goes to the call (a trunked call's pre-roll, a conventional call's start), not
+  nowhere. A decoder that puts voice out sooner no longer loses it in the replay alone. Two captures' expected
+  output gains frames from this (`s-a7cd272107437edf` 54, `s-be8be73098169acd` 8).
+
 ## [0.6.5] — 2026-12-05
 
 Recording no longer stops for good when a decoder has a bug: the part that panicked is reset and the rest records on.

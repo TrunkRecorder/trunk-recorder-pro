@@ -22,6 +22,9 @@ use crate::corpus::{envelope_of, frame_hashes, short_hash, CallSummary, Results}
 use crate::toolkit::hex;
 
 const COLLECTION: &str = "capture.sigmf-collection";
+/// The pre-roll a voice tape's channel had (the recorder's default): what a slot keeps of its
+/// outputs for a call put on it later. A tape doesn't record its recorder's setting.
+const PREROLL_S: f64 = 1.0;
 
 /// A decoder mark as its SigMF annotation.
 fn annotation(m: &TapeMark) -> Value {
@@ -113,6 +116,18 @@ fn slot_hash(slot: usize) -> String {
     short_hash(format!("slot {slot}").as_bytes(), 8)
 }
 
+/// A decoder's fresh outputs: a slot's with a call on it to `out`, the others' kept for one.
+fn sort_outs(d: &dyn voice::VoiceDecoder, fresh: Vec<voice::VoiceOut>, on: &[bool; voice::SLOTS], unclaimed: &mut [voice::Unclaimed; voice::SLOTS], out: &mut Vec<voice::VoiceOut>) {
+    for v in fresh {
+        let s = v.slot as usize % voice::SLOTS;
+        if on[s] {
+            out.push(v);
+        } else {
+            unclaimed[s].push(d.air(s as u8).talkgroup, v.out);
+        }
+    }
+}
+
 /// A voice tape through its decoder, as live: pushed as it was, told what it was when it was.
 fn run_voice(meta: &Value, iq: &[Complex32], freq_hz: u64) -> Result<Results, String> {
     let VoiceTape { spec, first, block, .. } = VoiceTape::deserialize(&meta["global"]["trp:channel"]).map_err(|e| format!("This tape's trp:channel can't be read: {e}"))?;
@@ -120,11 +135,23 @@ fn run_voice(meta: &Value, iq: &[Complex32], freq_hz: u64) -> Result<Results, St
     let mut d = voice::build(&spec);
     let mut out = Vec::new();
     let (mut pos, mut m) = (0, 0);
-    // The slots a call was on: the others' outputs went to none.
+    // The slots a call was on. A slot's outputs before its call came are
+    // kept, and the call takes them, as the recorder's do.
     let mut on = [true; voice::SLOTS];
+    // A pre-roll's worth: what a trunked channel's slot keeps for a call put on it later. A
+    // conventional channel's call opens on what its decoder heard, the tape marking the slot
+    // after; but a slot left off there may also be traffic the recorder refused (a row's rule),
+    // which the tape can't tell apart, so the same bound.
+    let keep = (PREROLL_S * spec.rate) as u64;
+    let mut unclaimed: [voice::Unclaimed; voice::SLOTS] = std::array::from_fn(|_| voice::Unclaimed::new(keep));
     while pos < iq.len() {
         while marks.get(m).is_some_and(|x| x.sample as usize <= pos) {
             d.set_params(&marks[m].params);
+            for (s, u) in unclaimed.iter_mut().enumerate() {
+                if marks[m].slots[s] && !on[s] {
+                    out.extend(u.claim_latest().map(|o| voice::VoiceOut { slot: s as u8, out: o }));
+                }
+            }
             on = marks[m].slots;
             // (Which talkgroup doesn't matter to a decoder alone: only whether a call is on the slot.)
             d.listen(on.map(|on| on.then_some(0)));
@@ -138,12 +165,16 @@ fn run_voice(meta: &Value, iq: &[Complex32], freq_hz: u64) -> Result<Results, St
         }
         let mut fresh = Vec::new();
         d.push(&iq[pos..pos + n], &mut fresh);
-        out.extend(fresh.into_iter().filter(|v| on[v.slot as usize % voice::SLOTS]));
+        // (Its outputs stamped at the block's end, as the engine's are.)
+        for u in &mut unclaimed {
+            u.advance(n);
+        }
+        sort_outs(&*d, fresh, &on, &mut unclaimed, &mut out);
         pos += n;
     }
     let mut fresh = Vec::new();
     d.flush(&mut fresh);
-    out.extend(fresh.into_iter().filter(|v| on[v.slot as usize % voice::SLOTS]));
+    sort_outs(&*d, fresh, &on, &mut unclaimed, &mut out);
     let mut frames: BTreeMap<usize, Vec<_>> = BTreeMap::new();
     let mut audio: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
     for v in out {
