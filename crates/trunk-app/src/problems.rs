@@ -22,7 +22,8 @@ pub const CLIP_PCT: f64 = 0.5;
 pub const FULL_SCALE_DB: f64 = -1.0;
 /// A source's frequency error this far from what's applied, ppm, wants its ppm set (AutoTune off).
 pub const PPM_OFF: f64 = 2.0;
-/// A source delivering its samples this far off its rate (a share) isn't keeping up.
+/// A source delivering its samples this far off its rate (a share) isn't keeping up. (Measured over
+/// 5 s, a stream's over 30 s: trunk-app's `Delivery`.)
 pub const RATE_OFF: f64 = 0.05;
 /// A radio's error is a problem this long after it, s.
 pub const RADIO_ERROR_S: f64 = 60.0;
@@ -77,6 +78,7 @@ pub const THRESHOLDS: &[(&str, f64)] = &[
     ("memLowPct", MEM_LOW_PCT),
     ("memShortPct", MEM_SHORT_PCT),
     ("cpuPct", CPU_PCT),
+    ("rateOffPct", RATE_OFF * 100.0),
 ];
 
 /// What a problem is about, its kind and the problem: the SDK's, as plugins are told them.
