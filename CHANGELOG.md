@@ -5,6 +5,18 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.6.3] — 2026-12-04
+
+**Upgrading: update Broadcastify, OpenMHz and Rdio Scanner.** A multi-site call now tells plugins its sites as
+`copies` (SDK 0.22.0, below). With an uploader built on an earlier SDK, a call heard on several sites goes only to
+the settings of the site its copy was kept from, so a site with an account of its own misses calls. Broadcastify
+0.3.2, OpenMHz 0.2.2 and Rdio Scanner 0.1.14 are built for it: use **Update** on each plugin's card (Plugins
+page). Other plugins need nothing.
+
+New in this version: the recorder announces itself on the local network (Bonjour) and finds SoapyRemote radios
+there, an Events page, why each call's copy was kept, a talkgroup's calls saved in the order they were said,
+internet streams without false warnings or gaps, and P25 simulcast and voice-channel fixes.
+
 - **A copy cut short by the next transmission is found to be a duplicate again** (#231). A site's copy was weighed
   against the saved one with every scrap of audio it heard, including the next talker's first frames as it ended on
   the next transmission, which `minTransmissionS` then left out of its call. Its saved audio was all inside the saved
