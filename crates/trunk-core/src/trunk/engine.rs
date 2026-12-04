@@ -2877,10 +2877,28 @@ impl Core {
             c.site.and_then(|s| trunks.get(s as usize)).is_some_and(|t| t.preferred_for(c.talkgroup_info.as_ref(), system_site))
         };
         let (ready, told) = self.multisite.conclude(call, held, prefers);
+        let from = self.events.len();
         for saving in ready {
             self.save_copies(saving);
         }
+        self.oldest_first(from);
         told
+    }
+
+    /// The calls saved since event `from`, in the order they began. Calls released together (a busy talkgroup's,
+    /// held while another site's copies went on) are weighed best first, so a copy cut short is found held by a
+    /// whole one ([`MultiSite::conclude`]); but they're told, written and sent on as they were said: a plugin that
+    /// plays calls as they come (Broadcastify) would play a page's answer before the page.
+    fn oldest_first(&mut self, from: usize) {
+        let mut tail: Vec<Option<Event>> = self.events.drain(from..).map(Some).collect();
+        let slots: Vec<usize> = (0..tail.len()).filter(|&i| matches!(tail[i], Some(Event::Concluded(_)))).collect();
+        let mut saved: Vec<Event> = slots.iter().filter_map(|&i| tail[i].take()).collect();
+        let began = |e: &Event| if let Event::Concluded(k) = e { (k.record.start_time_ms, k.call.start_s) } else { (0, 0.0) };
+        saved.sort_by(|a, b| { let (a, b) = (began(a), began(b)); a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)) });
+        for (&i, e) in slots.iter().zip(saved) {
+            tail[i] = Some(e);
+        }
+        self.events.extend(tail.into_iter().flatten());
     }
 
     /// System `system`'s shortest transmission kept, s (its save rules').
@@ -4201,6 +4219,51 @@ mod tests {
         for (call, kept) in dups {
             assert!(call.site != kept.site && call.sources[0].src == kept.sources[0].src, "a copy of the same talker's, from the other site");
         }
+    }
+
+    /// Calls released together (east's one call held both of west's) are weighed best first, but written in
+    /// the order they began: the second transmission, longer, isn't sent on before the first.
+    #[test]
+    fn calls_released_together_are_written_as_they_were_said() {
+        use super::super::frames::{Codec, VoiceFrame};
+        let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
+        let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
+        sys.calls.conversation = false;
+        let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }], ..Default::default() };
+        let mut e = Core::new(cfg).unwrap();
+        let grant = |e: &mut Core, i: usize, t: f64, f: u64, src: i64| handle(e, i, &[Message { kind: MessageType::Grant, time_s: t, talkgroup: 101, freq_hz: f, source: src, ..Default::default() }]);
+        // Voice on site `i`'s call on `f`, at `t`.
+        let voice = |e: &mut Core, i: usize, f: u64, t: f64| {
+            let id = e.trunks[i].calls.calls.iter().find(|c| c.freq_hz == f).unwrap().id;
+            let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None };
+            e.trunks[i].now_s = t;
+            e.radio.pending.push((i as u16, id, TrackerOut::Audio(vec![0.1; mbe::FRAME_SAMPLES * 5], frame)));
+            e.apply_pending();
+            e.emit_call_events();
+        };
+        let (east, west, west2) = (851_500_000, 851_600_000, 851_700_000);
+        grant(&mut e, 0, 0.0, east, 7);
+        grant(&mut e, 1, 0.2, west, 7);
+        e.emit_call_events();
+        for t in [0.5, 0.7, 0.9, 1.1] {
+            voice(&mut e, 0, east, t);
+            voice(&mut e, 1, west, t + 0.1);
+        }
+        // The next talker: east's channel carries on, west grants another.
+        grant(&mut e, 0, 3.0, east, 9);
+        grant(&mut e, 1, 3.1, west2, 9);
+        e.emit_call_events();
+        for t in [3.5, 3.7, 3.9, 4.1, 4.3, 4.5, 4.7] {
+            voice(&mut e, 0, east, t);
+            voice(&mut e, 1, west2, t + 0.1);
+        }
+        for i in [0, 1] {
+            tick(&mut e, i, 20.0);
+            e.emit_call_events();
+        }
+        let ev = e.drain_events();
+        let order: Vec<Vec<u32>> = ev.iter().filter_map(|x| if let Event::Concluded(k) = x { Some(k.call.sources.iter().map(|s| s.src).collect()) } else { None }).collect();
+        assert_eq!(order, [vec![7], vec![9]], "as they were said");
     }
 
     /// East and west, two sites of one system, conversation mode as given

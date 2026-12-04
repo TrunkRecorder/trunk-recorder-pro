@@ -5,16 +5,42 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- **SoapyRemote radios found on the network.** SoapyRemote servers announce themselves (`_soapy._tcp`); the
-  recorder finds them as they appear and lists their radios in a SoapySDR source's **Device** list without a
-  search, with the arguments that open them (the server, its driver and serial, over TCP). A **SoapyRemote**
-  row shows each server and how many radios it offers, or why they can't be listed. **Find** now keeps the
-  server in a remote radio's arguments too (it was left out).
 - **Release package inventory.** CI validates the complete native/browser package set and produces
   `release-inventory.json` with declared/package versions, source commit, channel, artifact identities,
   byte sizes and SHA-256. Branch builds expose the checked candidate; tag releases include it beside
   the existing packages and `SHA256SUMS`. This adds build facts, not compatibility or install approval.
 
+## [0.6.3] — 2026-12-04
+
+**Upgrading: update Broadcastify, OpenMHz and Rdio Scanner.** A multi-site call now tells plugins its sites as
+`copies` (SDK 0.22.0, below). With an uploader built on an earlier SDK, a call heard on several sites goes only to
+the settings of the site its copy was kept from, so a site with an account of its own misses calls. Broadcastify
+0.3.2, OpenMHz 0.2.2 and Rdio Scanner 0.1.14 are built for it: use **Update** on each plugin's card (Plugins
+page). Other plugins need nothing.
+
+New in this version: the recorder announces itself on the local network (Bonjour) and finds SoapyRemote radios
+there, an Events page, why each call's copy was kept, a talkgroup's calls saved in the order they were said,
+internet streams without false warnings or gaps, and P25 simulcast and voice-channel fixes.
+
+- **A copy cut short by the next transmission is found to be a duplicate again** (#231). A site's copy was weighed
+  against the saved one with every scrap of audio it heard, including the next talker's first frames as it ended on
+  the next transmission, which `minTransmissionS` then left out of its call. Its saved audio was all inside the saved
+  copy's, yet the scrap made it look like a transmission the other had missed, and both were saved. A copy is now
+  weighed by the audio it's saved with. On a 13-site ARMER system on 0.6.2: 3 duplicate pairs in 14,000 calls, 2
+  of them this.
+- **Calls saved together go out in the order they were said.** A busy talkgroup's calls, held while another
+  site's copies went on, were saved and sent to plugins best copy first, so Broadcastify Calls, which plays calls as
+  they come, played a page's answer before the page: five calls on a dispatch talkgroup came out 1st, 5th, 4th,
+  3rd, 2nd. They're still weighed best first, but now saved oldest first. The finish threads then kept them in that
+  order only by chance (a short call was stored and sent while a longer one before it was still encoding), so now a
+  talkgroup's calls are all finished by the same thread, and a call that ends before one begun ahead of it on its
+  talkgroup (one that missed its terminator and ran on to its timeout) waits for it. On the same system about 1 call in 100 had been saved before
+  an earlier call on its site and talkgroup.
+- **SoapyRemote radios found on the network.** SoapyRemote servers announce themselves (`_soapy._tcp`); the
+  recorder finds them as they appear and lists their radios in a SoapySDR source's **Device** list without a
+  search, with the arguments that open them (the server, its driver and serial, over TCP). A **SoapyRemote**
+  row shows each server and how many radios it offers, or why they can't be listed. **Find** now keeps the
+  server in a remote radio's arguments too (it was left out).
 - **Found on the local network.** While the built-in interface listens on more than this computer
   (`server.bind`), the recorder announces it over mDNS / Bonjour as a `_trunk-pro._tcp` service, so apps on the
   same network list it without an address typed in: by `server.name`, else the computer's name, and two
