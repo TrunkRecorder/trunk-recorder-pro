@@ -5,6 +5,20 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A copy cut short by the next transmission is found to be a duplicate again** (#231). A site's copy was weighed
+  against the saved one with every scrap of audio it heard, including the next talker's first frames as it ended on
+  the next transmission, which `minTransmissionS` then left out of its call. Its saved audio was all inside the saved
+  copy's, yet the scrap made it look like a transmission the other had missed, and both were saved. A copy is now
+  weighed by the audio it's saved with. On a 13-site ARMER system on 0.6.2: 3 duplicate pairs in 14,000 calls, 2
+  of them this.
+- **Calls saved together go out in the order they were said.** A busy talkgroup's calls, held while another
+  site's copies went on, were saved and sent to plugins best copy first, so Broadcastify Calls, which plays calls as
+  they come, played a page's answer before the page: five calls on a dispatch talkgroup came out 1st, 5th, 4th,
+  3rd, 2nd. They're still weighed best first, but now saved oldest first. The finish threads then kept them in that
+  order only by chance (a short call was stored and sent while a longer one before it was still encoding), so now a
+  talkgroup's calls are all finished by the same thread, and a call that ends before one begun ahead of it on its
+  talkgroup (one that missed its terminator and ran on to its timeout) waits for it. On the same system about 1 call in 100 had been saved before
+  an earlier call on its site and talkgroup.
 - **P25 simulcast control channels and calls no longer lose frames to a weak carrier angle** (#342). Since 0.5.2
   (#251) the CQPSK receiver follows its carrier estimate across the quarter-turn edge whenever frames sync, which
   weak simulcast like #228's needs; but where the estimate only flickers across that edge from noise, it could end a

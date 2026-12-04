@@ -1247,23 +1247,27 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
         log::warn!("{}", if cfg.recording.m4a.encoder == crate::config::M4aEncoder::None { "M4A encoding is off: calls are kept as WAV only" } else { "No M4A encoder found (install ffmpeg): calls are kept as WAV only" });
     }
     // Calls are finished on threads of their own (each may be encoding an
-    // .m4a), so a slow disk or encoder doesn't hold up decoding.
-    let (fin_tx, fin_rx) = mpsc::sync_channel::<Finish>(1024);
-    let fin_rx = Arc::new(Mutex::new(fin_rx));
-    let finishers: Vec<JoinHandle<()>> = (0..finishers())
+    // .m4a), so a slow disk or encoder doesn't hold up decoding. A talkgroup's
+    // calls all go to the same one ([`finisher_for`]), so they're stored and
+    // handed to the plugins in the order the engine saved them: a short call
+    // doesn't get ahead of a longer one said before it while that's encoding.
+    let n = finishers();
+    let (fin_tx, finishers): (Vec<mpsc::SyncSender<Finish>>, Vec<JoinHandle<()>>) = (0..n)
         .map(|i| {
-            let (ctx, dir, spool, encoder, rx, told) = (ctx.clone(), dir.clone(), spool.clone(), encoder.clone(), fin_rx.clone(), told.clone());
-            std::thread::Builder::new().name(format!("finish-{i}")).spawn(move || finish_calls(&ctx, &dir, spool.as_deref(), &rx, encoder.as_ref(), &told)).expect("thread")
+            let (tx, rx) = mpsc::sync_channel::<Finish>(1024usize.div_ceil(n));
+            let (ctx, dir, spool, encoder, told) = (ctx.clone(), dir.clone(), spool.clone(), encoder.clone(), told.clone());
+            (tx, std::thread::Builder::new().name(format!("finish-{i}")).spawn(move || finish_calls(&ctx, &dir, spool.as_deref(), &rx, encoder.as_ref(), &told)).expect("thread"))
         })
-        .collect();
+        .unzip();
     let fin = |f: Finish| {
         // Behind on writing or encoding: decoding is on the sources' own
         // threads, so this waits a while; past that, it's finished here (by
         // the same plan) rather than dropped.
         let until = Instant::now() + FINISH_WAIT;
         let mut f = f;
+        let tx = &fin_tx[finisher_for(f.call.system, f.call.talkgroup, fin_tx.len())];
         loop {
-            match fin_tx.try_send(f) {
+            match tx.try_send(f) {
                 Ok(()) => return,
                 Err(mpsc::TrySendError::Full(back)) if Instant::now() < until => {
                     f = back;
@@ -1432,10 +1436,15 @@ const DATA_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 20
 /// How long decoding waits for a place in the finish queue before finishing a call itself.
 const FINISH_WAIT: Duration = Duration::from_secs(5);
 
+/// Which of `n` finish threads finishes a call of `system`'s `talkgroup`: always the same one, so
+/// its calls are finished one at a time, in the order they were saved.
+fn finisher_for(system: u16, talkgroup: u32, n: usize) -> usize {
+    ((u64::from(system) << 32 | u64::from(talkgroup)) % n.max(1) as u64) as usize
+}
+
 /// A finish thread: each call it's given, until the recording ends.
-fn finish_calls(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, rx: &Mutex<mpsc::Receiver<Finish>>, encoder: Option<&(plugins::Encoder, u32)>, told: &mpsc::Sender<EngineCmd>) {
-    loop {
-        let Ok(f) = rx.lock().unwrap().recv() else { return };
+fn finish_calls(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, rx: &mpsc::Receiver<Finish>, encoder: Option<&(plugins::Encoder, u32)>, told: &mpsc::Sender<EngineCmd>) {
+    while let Ok(f) = rx.recv() {
         finish_one(ctx, dir, spool, f, encoder, told);
     }
 }
@@ -2392,6 +2401,23 @@ mod folder_tests {
         assert!(dir.join("ohmarcs/2026/11/22/2-1.wav").exists() && dir.join("ohmarcs/2026/11/22/2-1.json").exists());
         assert_eq!(ctx.recent.lock().unwrap().len(), 1);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A talkgroup's calls are all finished by the same thread, so one can't be
+    /// stored or sent to the plugins before a call said ahead of it on that
+    /// talkgroup; the talkgroups are still spread over the threads.
+    #[test]
+    fn a_talkgroups_calls_are_finished_by_one_thread() {
+        for n in 1..=3 {
+            for (system, tg) in [(0, 74), (0, 2030), (1, 2030), (0, 21851), (2, 34020)] {
+                let t = finisher_for(system, tg, n);
+                assert!(t < n);
+                assert_eq!(t, finisher_for(system, tg, n));
+            }
+        }
+        let used: std::collections::BTreeSet<usize> = (2030..2036).map(|tg| finisher_for(0, tg, 3)).collect();
+        assert_eq!(used.len(), 3);
+        assert_eq!(finisher_for(0, 2030, 0), 0);
     }
 }
 
