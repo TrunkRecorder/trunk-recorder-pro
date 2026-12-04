@@ -120,8 +120,9 @@ const RATE_WINDOW_MS: f64 = 5000.0;
 /// A bursty source's ([`Delivery::Bursty`]) [`QUIET_MS`], and the span its delivered rate is
 /// measured over, ms: a scanner feed at 16 kb/s sends 0.7 s of audio at a time, up to 1.6 s apart,
 /// which over 5 s is ±20 % from one window to the next, over 30 s under 3 %. (Quiet this long, a
-/// stream is down: it is read again after 10 s.)
-const BURSTY_QUIET_MS: f64 = 5000.0;
+/// stream is down: its reader connects again once it's been quiet for `Silence::SLOW`, 10 s, which
+/// trunk-pro's stream tests hold longer than this.)
+pub const BURSTY_QUIET_MS: f64 = 5000.0;
 const BURSTY_RATE_MS: f64 = 30_000.0;
 
 /// How a source's samples come to it, which sets what's judged by their arrival: how long it may
