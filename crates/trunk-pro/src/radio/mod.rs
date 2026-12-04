@@ -16,6 +16,7 @@ pub mod rtl;
 pub mod rtltcp;
 mod sdrplay;
 pub mod soapy;
+pub mod soapyremote;
 pub mod spyserver;
 pub mod stream;
 pub mod uhd;

@@ -34,7 +34,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use mdns_sd::{DaemonEvent, Receiver, ServiceDaemon, ServiceInfo};
+use mdns_sd::{DaemonEvent, IfKind, Receiver, ServiceInfo};
 use trunk_app::config::Server;
 
 use crate::reach::{Bind, Listen};
@@ -54,7 +54,6 @@ pub struct Advertiser {
 
 struct Live {
     wanted: Wanted,
-    daemon: ServiceDaemon,
     events: Receiver<DaemonEvent>,
     /// The service's full name now (another's name taken: renamed).
     fullname: String,
@@ -120,28 +119,28 @@ impl Advertiser {
 }
 
 impl Live {
-    fn start(w: Wanted) -> Result<Live, mdns_sd::Error> {
+    fn start(w: Wanted) -> Result<Live, String> {
+        let daemon = crate::mdns::daemon()?;
         let txt: Vec<(&str, &str)> = w.txt.iter().map(|(k, v)| (*k, v.as_str())).collect();
         // All addresses: each of this computer's, as its network interfaces come and go. One: that one.
-        let info = if w.ip.is_unspecified() { ServiceInfo::new(SERVICE, &w.name, &w.host, "", w.port, &txt[..])?.enable_addr_auto() } else { ServiceInfo::new(SERVICE, &w.name, &w.host, w.ip, w.port, &txt[..])? };
-        let fullname = info.get_fullname().to_string();
-        let daemon = ServiceDaemon::new()?;
+        let info = if w.ip.is_unspecified() { ServiceInfo::new(SERVICE, &w.name, &w.host, "", w.port, &txt[..]).map(ServiceInfo::enable_addr_auto) } else { ServiceInfo::new(SERVICE, &w.name, &w.host, w.ip, w.port, &txt[..]) };
+        let mut info = info.map_err(|e| e.to_string())?;
         if w.ip.is_ipv4() {
             // (Bound to IPv4 alone: no AAAA records for addresses it doesn't answer on.)
-            let _ = daemon.disable_interface(mdns_sd::IfKind::IPv6);
+            info.set_interfaces(vec![IfKind::IPv4]);
         }
-        let events = daemon.monitor()?;
-        daemon.register(info)?;
+        let fullname = info.get_fullname().to_string();
+        let events = daemon.monitor().map_err(|e| e.to_string())?;
+        daemon.register(info).map_err(|e| e.to_string())?;
         log::info!("Announced on the local network as \"{}\" ({SERVICE}, port {})", w.name, w.port);
-        Ok(Live { wanted: w, daemon, events, fullname })
+        Ok(Live { wanted: w, events, fullname })
     }
 
-    /// The goodbye, so apps drop it from their lists at once, then the daemon's thread ends.
+    /// The goodbye, so apps drop it from their lists at once.
     fn withdraw(self) {
-        if let Ok(done) = self.daemon.unregister(&self.fullname) {
+        if let Ok(done) = crate::mdns::daemon().and_then(|d| d.unregister(&self.fullname).map_err(|e| e.to_string())) {
             let _ = done.recv_timeout(Duration::from_secs(1));
         }
-        let _ = self.daemon.shutdown();
     }
 }
 

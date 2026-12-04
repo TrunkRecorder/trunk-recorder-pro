@@ -152,11 +152,26 @@ export interface SoapyModule {
   drivers: string[];
   error: string;
 }
-/** SoapySDR and its modules; `modules` null = this SoapySDR (0.7) can't list them. */
+/** A SoapyRemote server found on the local network (it announces `_soapy._tcp`). */
+export interface SoapyServer {
+  /** Its host name ("radiopi.local"). */
+  host: string;
+  /** Where it's reached, `host:port`. */
+  server: string;
+  /** The radios it offers, as asked when it was found (absent: not asked, a source uses it). */
+  radios?: number;
+  /** Why they couldn't be listed (SoapyRemote's client module missing here, among others). */
+  error?: string;
+}
+/**
+ * SoapySDR and its modules; `modules` null = this SoapySDR (0.7) can't list them. `devices`: null until
+ * searched, unless the SoapyRemote `servers` found on the network offer radios.
+ */
 export interface SoapyState extends DriverState {
   modules?: SoapyModule[] | null;
   searchPaths?: string[];
   devices: (FoundRadio & { args: string; driver: string })[] | null;
+  servers?: SoapyServer[];
 }
 export interface Radios {
   usrp: DriverState;

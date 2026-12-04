@@ -28,7 +28,17 @@ It listens on port 55132. Run it as a service that is started again whenever it 
 on Debian and Ubuntu ([installing the drivers](../install/other-radios.md#installing-the-drivers)).
 Restart Trunk Recorder Pro, and `trunk-pro devices` lists the `remote` module.
 
-**The source**: in **Setup → Radios**, add a **SoapySDR** source with device arguments such as
+**The source**: in **Setup → Radios**, add a **SoapySDR** source. The server announces itself on the
+local network (mDNS / Bonjour, `_soapy._tcp`, through Avahi on Linux), and the recorder finds it
+within seconds, without a search:
+
+| | |
+|---|---|
+| **SoapyRemote** row | Each server found: its host name and how many radios it offers. *Not listed*, with why, when they can't be (the client module missing here); *in use* when a source already uses it (it isn't asked again while it streams) |
+| **Device** list | Its radios, as *AirSpy One [serial] on 192.168.1.20:55132*: pick one for its arguments, the server, its driver, serial and `remote:prot=tcp` |
+| **Find** | Asks every server again, through SoapyRemote's own search (and finds ones on networks that don't carry mDNS, by SSDP) |
+
+A server on another network (a VPN, a tailnet) isn't announced here: type its arguments, such as
 
 ```text
 driver=remote,remote=tcp://<server>:55132,remote:driver=airspy,remote:prot=tcp
