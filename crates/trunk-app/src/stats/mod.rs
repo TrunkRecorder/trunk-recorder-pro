@@ -47,13 +47,17 @@ use ring::Ring;
 const TICK_MS: f64 = 1000.0;
 
 /// What outlives a session: the radio registry, the names it answers with,
-/// and the event monitor (shared with the platform, which answers queries
-/// and adds its own events).
+/// the event monitor (shared with the platform, which answers queries
+/// and adds its own events), and the dashboard's history where the platform keeps one.
 #[derive(Default)]
 pub struct Shared {
     pub radio: Mutex<Registry>,
     pub names: Mutex<NameBook>,
     pub monitor: Mutex<Monitor>,
+    /// The dashboard's minutes, earlier runs' too (the desktop app's [`History`], read from its
+    /// store at startup): each control channel's usual rate starts from them. None in the
+    /// browser build, whose history is this session's only.
+    pub history: std::sync::OnceLock<Arc<Mutex<History>>>,
 }
 
 impl Shared {
@@ -256,26 +260,68 @@ fn air_since(air: &mut HashMap<CallId, (u64, u8)>, on: impl Iterator<Item = (Cal
     out
 }
 
-/// A site's control channel's last seconds: messages decoded a second over [`problems::RATE_S`],
-/// decoded and lost over [`problems::CONTROL_S`]; and its usual rate.
+/// A site's control channel's last seconds: messages decoded, and its share of each on the air,
+/// over [`problems::RATE_S`]; decoded and lost over [`problems::CONTROL_S`]; and its usual rate.
 struct SiteWatch {
     /// Its series' key ([`trunk_core::trunk::SiteKey::stats_key`]).
     key: String,
     rate: Ring<f64>,
+    air: Ring<f64>,
     good: Ring<f64>,
     bad: Ring<f64>,
     usual: problems::Usual,
+    /// Its usual has started from the dashboard's history ([`Shared::history`]), or there's none.
+    seeded: bool,
 }
 
 impl SiteWatch {
     fn new() -> SiteWatch {
-        SiteWatch { key: String::new(), rate: Ring::new(problems::RATE_S), good: Ring::new(problems::CONTROL_S), bad: Ring::new(problems::CONTROL_S), usual: Default::default() }
+        SiteWatch { key: String::new(), rate: Ring::new(problems::RATE_S), air: Ring::new(problems::RATE_S), good: Ring::new(problems::CONTROL_S), bad: Ring::new(problems::CONTROL_S), usual: Default::default(), seeded: false }
     }
+
+    /// Start its usual from `history`'s minutes (earlier runs' and this one's so far), once it's
+    /// read; with none, it starts from this run's.
+    fn seed(&mut self, history: Option<&Arc<Mutex<History>>>, local_offset: crate::session::LocalOffset) {
+        let Some(history) = history else {
+            self.seeded = true;
+            return;
+        };
+        let h = history.lock().unwrap();
+        if h.loading {
+            return;
+        }
+        let air: HashMap<i64, f32> = h.minutes(&format!("{}/cc/onAirMs", self.key)).collect();
+        let mut usual = problems::Usual::default();
+        for (t, good) in h.minutes(&format!("{}/cc/good", self.key)) {
+            if let Some(rate) = minute_rate(Some(good), air.get(&t).copied()) {
+                usual.minute(t + local_offset(t) as i64, rate);
+            }
+        }
+        (self.usual, self.seeded) = (usual, true);
+    }
+}
+
+/// A control channel's minute, toward its usual: messages decoded a second on the air, from the
+/// minute's averages of `cc/good` and `cc/onAirMs` (none: nothing decoded, or hardly on the air).
+fn minute_rate(good: Option<f32>, on_air_ms: Option<f32>) -> Option<f64> {
+    on_air_rate(f64::from(good?) * 60.0, air_share(on_air_ms.map(f64::from)) * 60.0)
 }
 
 /// A ring's average (none: empty).
 fn avg(r: &Ring<f64>) -> Option<f64> {
     (!r.is_empty()).then(|| r.iter().sum::<f64>() / r.len() as f64)
+}
+
+/// Messages decoded a second on the air: `good`, so many (a second's average), over `air_s`
+/// seconds on the air (none: under [`problems::RATE_AIR_MIN_S`]).
+fn on_air_rate(good: f64, air_s: f64) -> Option<f64> {
+    (air_s >= problems::RATE_AIR_MIN_S).then(|| good / air_s)
+}
+
+/// A control channel's share of a second (or a minute's average second) on the air, from
+/// `cc/onAirMs`'s rate (none: it isn't counted, so all of it).
+fn air_share(on_air_ms: Option<f64>) -> f64 {
+    on_air_ms.map_or(1.0, |ms| (ms / 1000.0).clamp(0.0, 1.0))
 }
 
 /// Today's totals (local day), for the big numbers.
@@ -530,10 +576,15 @@ impl Stats {
                 }
             }
             self.minute_calls.clear();
-            // Each control channel's minute, toward its usual rate.
-            for w in self.sites.values_mut() {
-                if let Some(v) = r.values.get(&format!("{}/cc/good", w.key)) {
-                    w.usual.minute(v[0] as f64);
+            // Each control channel's minute, toward its usual rate at that time of day; first, its
+            // usual from the history kept, once that's read.
+            for w in self.sites.values_mut().filter(|w| !w.key.is_empty()) {
+                if !w.seeded {
+                    w.seed(self.shared.history.get(), self.local_offset);
+                }
+                let get = |n: &str| r.values.get(&format!("{}/cc/{n}", w.key)).map(|v| v[0]);
+                if let Some(rate) = minute_rate(get("good"), get("onAirMs")) {
+                    w.usual.minute(r.t + (self.local_offset)(r.t) as i64, rate);
                 }
             }
             out.push(Output::Rollup(r));
@@ -636,6 +687,8 @@ impl Stats {
         // released, or their system switched off. Their state is forgotten, so locking again
         // after Resume, or once the system is on again, isn't news either.
         let mut off = std::collections::HashSet::new();
+        // Local time, for each site's usual at this time of day.
+        let local_s = self.now as i64 + (self.local_offset)(self.now as i64) as i64;
         for (system, cfg) in trunk_core::trunk::sites(&systems) {
             let key = systems[system as usize].site_key(cfg).stats_key();
             let y = status.sites.iter().find(|y| y.site_id == cfg.id);
@@ -649,6 +702,7 @@ impl Stats {
             let (good, bad) = (get("good"), get("bad"));
             if let (Some(_), Some(v)) = (y, good) {
                 w.rate.push(v);
+                w.air.push(air_share(get("onAirMs")));
                 w.good.push(v);
                 w.bad.push(bad.unwrap_or(0.0));
             }
@@ -659,10 +713,10 @@ impl Stats {
                 mismatch: y.and_then(|y| y.mismatch.clone()),
                 control_elsewhere_hz: y.and_then(|y| y.control_elsewhere_hz),
                 locked: get("locked").map(|l| l > 0.5),
-                rate: avg(&w.rate),
+                rate: on_air_rate(w.rate.iter().sum(), w.air.iter().sum()),
                 good: avg(&w.good).unwrap_or(0.0),
                 bad: avg(&w.bad).unwrap_or(0.0),
-                usual: w.usual.rate(),
+                usual: w.usual.rate(local_s),
             };
             list.extend(problems::site(&f));
         }
@@ -854,6 +908,45 @@ mod tests {
         assert!(tick(&mut st, false).is_empty(), "on again, still locking");
         assert_eq!(tick(&mut st, true), ["controlRegained"], "locked again, as at Start");
         assert_eq!(tick(&mut st, false), ["controlRegained", "controlLost"], "lost after that: news");
+    }
+
+    /// A control channel's rate is per second on the air: a Capacity Plus site that keyed 10 s of
+    /// the last 30 at 20 a second decodes 20 a second, not 6.7 (under its usual: a false alarm);
+    /// one hardly on the air isn't judged; one that sends all the time, as ever.
+    #[test]
+    fn the_rate_is_a_second_on_the_air() {
+        let rate = |secs: &[(f64, Option<f64>)]| on_air_rate(secs.iter().map(|s| s.0).sum(), secs.iter().map(|s| air_share(s.1)).sum());
+        let keyed: Vec<_> = (0..30).map(|i| if i < 10 { (20.0, Some(1000.0)) } else { (0.0, Some(0.0)) }).collect();
+        assert_eq!(rate(&keyed), Some(20.0));
+        assert_eq!(rate(&[(20.0, Some(1000.0)), (0.0, Some(0.0))]), None, "1 s on the air: not judged");
+        assert_eq!(rate(&vec![(30.0, Some(1003.0)); 30]), Some(30.0), "always on (the count's timing a little over a second)");
+        assert_eq!(rate(&vec![(30.0, None); 30]), Some(30.0), "not counted: all of it");
+    }
+
+    /// A site's usual starts from the history kept (earlier runs'), once it's read: yesterday's
+    /// 15:00 is today's usual then, per second on the air.
+    #[test]
+    fn the_usual_starts_from_the_history_kept() {
+        let (day, t) = (86_400, 20_000 * 86_400 + 15 * 3600);
+        let history = Arc::new(Mutex::new(History::default()));
+        for m in 0..15 {
+            let values = [("s/cc/good".to_string(), [20.0, 0.0, 0.0]), ("s/cc/onAirMs".to_string(), [500.0, 0.0, 0.0])];
+            history.lock().unwrap().insert(&Rollup { t: t + m * 60, values: values.into() });
+        }
+        history.lock().unwrap().insert(&Rollup { t: t + 900, values: [("s/cc/good".to_string(), [1.0, 0.0, 0.0])].into() });
+        let mut w = SiteWatch::new();
+        w.key = "s".into();
+        history.lock().unwrap().loading = true;
+        w.seed(Some(&history), |_| 0);
+        assert!(!w.seeded, "not while it's still being read");
+        history.lock().unwrap().loading = false;
+        w.seed(Some(&history), |_| 0);
+        assert!(w.seeded);
+        assert_eq!(w.usual.rate(t + day), Some(40.0), "20 a second, half of each second on the air");
+        assert_eq!(w.usual.rate(t + day + 3600), None);
+        let mut none = SiteWatch::new();
+        none.seed(None, |_| 0);
+        assert!(none.seeded, "no history (the browser build): this run's minutes only");
     }
 
     /// A P25 control channel's coverage is the air it decoded over its symbol rate, as the engine says it.

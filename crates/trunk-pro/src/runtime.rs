@@ -28,7 +28,7 @@ use trunk_app::{Feeder, Output, Session};
 
 use crate::db::Change;
 use trunk_app::calls::{CallsPage, CallsQuery, StoredCall};
-use crate::config::{Config, SampleFormat, Source, SourceKind};
+use crate::config::{Config, SampleFormat, Source, SourceKind, Takes};
 use trunk_app::protocol::Phase;
 use crate::plugins::{self, FileRules, PluginHost};
 use crate::radio::{airspy, bladerf, hackrf, rtl, soapy, spyserver, stream, uhd};
@@ -748,7 +748,7 @@ pub fn start(ctx: Arc<Ctx>, mut cfg: Config) -> Result<Runner, String> {
         let (tx, rx) = mpsc::sync_channel::<SourceMsg>(QUEUE_BLOCKS);
         queues.push(rx);
         let (stop, center) = (stop.clone(), *center);
-        let spawned = spawn_source(&src, i, center, tx, stop, Some(controls[i].clone()), &format!("source-{i}"));
+        let spawned = spawn_source(&src, cfg.takes(Some(i), src), i, center, tx, stop, Some(controls[i].clone()), &format!("source-{i}"));
         match spawned {
             Ok(t) => threads.push(t),
             Err(e) => return Err(undo(threads, e)),
@@ -964,8 +964,9 @@ pub fn load_names(shared: &trunk_app::stats::Shared, cfg: &Config, names: &NameL
 /// A thread named `name` streaming source `src` (number `i`) into `tx` at
 /// `center` until `stop`; `ctl`: retune and gain requests (the survey). A
 /// capture file plays at its own centre. Recording and the survey both
-/// start their sources this way.
-pub(crate) fn spawn_source(src: &Source, i: usize, center: f64, tx: SyncSender<SourceMsg>, stop: Arc<AtomicBool>, ctl: Option<Arc<sdr::Control>>, name: &str) -> std::io::Result<JoinHandle<()>> {
+/// start their sources this way. `takes`: which of the radios found it
+/// opens ([`Config::takes`]).
+pub(crate) fn spawn_source(src: &Source, takes: Takes, i: usize, center: f64, tx: SyncSender<SourceMsg>, stop: Arc<AtomicBool>, ctl: Option<Arc<sdr::Control>>, name: &str) -> std::io::Result<JoinHandle<()>> {
     let src = src.clone();
     let asked = src.gain();
     std::thread::Builder::new().name(name.to_string()).spawn(move || {
@@ -973,8 +974,8 @@ pub(crate) fn spawn_source(src: &Source, i: usize, center: f64, tx: SyncSender<S
         let server = src.server();
         let Source { kind, rate_hz, ppm, .. } = src;
         match kind {
-            SourceKind::Rtlsdr { serial, gain_db, agc, bias_tee, buf_len, buffers, .. } => {
-                sdr::run_with(i, rtl::RtlConfig { serial, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, asked, tx, stop, ctl)
+            SourceKind::Rtlsdr { gain_db, agc, bias_tee, buf_len, buffers, .. } => {
+                sdr::run_with(i, rtl::RtlConfig { takes, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, asked, tx, stop, ctl)
             }
             SourceKind::Usrp { args, gain_db, agc, antenna, wire_format } => {
                 sdr::run_with(i, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, asked, tx, stop, ctl)

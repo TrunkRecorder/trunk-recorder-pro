@@ -30,6 +30,10 @@ pub const RADIO_ERROR_S: f64 = 60.0;
 pub const RECENT_S: usize = 10;
 /// Seconds of a control channel's rate averaged, and of its messages that its share lost is judged over.
 pub const RATE_S: usize = 30;
+/// A control channel's rate is messages a second it was on the air
+/// ([`trunk_core::trunk::SiteStatus::air_s`]), judged only once it was on the air this long, s: a
+/// quiet Capacity Plus site isn't decoding nothing.
+pub const RATE_AIR_MIN_S: f64 = 5.0;
 pub const CONTROL_S: usize = 60;
 /// A control channel losing more than this share of its messages, %: a warning, then an error.
 pub const CONTROL_POOR_PCT: f64 = 10.0;
@@ -207,11 +211,13 @@ pub struct SiteFacts {
     pub control_elsewhere_hz: Option<u64>,
     /// Decoding this second (none: not said yet).
     pub locked: Option<bool>,
-    /// Messages a second: decoded, averaged over [`RATE_S`]; decoded and lost, over [`CONTROL_S`].
+    /// Messages a second: decoded, a second on the air over [`RATE_S`] (none: on the air under
+    /// [`RATE_AIR_MIN_S`] of them); decoded and lost, over [`CONTROL_S`].
     pub rate: Option<f64>,
     pub good: f64,
     pub bad: f64,
-    /// Its usual rate decoded (none: not known yet).
+    /// Its usual rate decoded, a second on the air, at this time of day ([`Usual`]; none: not
+    /// known yet).
     pub usual: Option<f64>,
 }
 
@@ -417,35 +423,63 @@ pub fn plugin(f: &PluginFacts) -> Option<Problem> {
     Some(problem(&About::Plugin(f.id.clone()), w))
 }
 
-/// A control channel's usual rate: the average of its last day's quarter hours, once there are
-/// six ([`Usual::rate`]), as the dashboard's history shows it.
+/// A control channel's usual rate at this time of day: the same quarter hour's average on the
+/// last [`Usual::DAYS`] days it was on the air then. A site busy by day and quiet at night, or
+/// quiet after a busy spell, is judged against itself at that hour, not against the day's average.
 #[derive(Clone, Debug, Default)]
 pub struct Usual {
-    /// The quarter hours' averages, oldest first, and the one being filled (sum, minutes).
-    quarters: std::collections::VecDeque<f64>,
-    filling: (f64, u32),
+    /// Per quarter hour of the local day: its averages on the days it was measured, oldest first
+    /// (empty until the first is).
+    quarters: Vec<std::collections::VecDeque<f64>>,
+    /// The quarter hour being filled: its number (local time, from 1970), Σ rate, minutes.
+    filling: Option<(i64, f64, u32)>,
+    /// The last minute added (local time, Unix s): one the history kept and this run's live
+    /// minutes both have counts once.
+    last: Option<i64>,
 }
 
 impl Usual {
-    /// Quarter hours kept (a day), and needed before it's known.
-    const KEPT: usize = 96;
-    const NEEDED: usize = 6;
+    /// Quarter hours in a day, and the days each keeps.
+    const DAY: i64 = 96;
+    const DAYS: usize = 7;
+    /// Minutes of a quarter hour measured for it to count (a minute hardly on the air isn't one).
+    const MINUTES_NEEDED: u32 = 5;
 
-    /// One minute's average rate.
-    pub fn minute(&mut self, rate: f64) {
-        self.filling.0 += rate;
-        self.filling.1 += 1;
-        if self.filling.1 == 15 {
-            if self.quarters.len() == Self::KEPT {
-                self.quarters.pop_front();
-            }
-            self.quarters.push_back(self.filling.0 / 15.0);
-            self.filling = (0.0, 0);
+    /// The minute starting at `local_s` (local time, Unix s), its rate a second on the air.
+    pub fn minute(&mut self, local_s: i64, rate: f64) {
+        if self.last.is_some_and(|l| local_s <= l) {
+            return;
         }
+        self.last = Some(local_s);
+        let q = local_s.div_euclid(900);
+        if self.filling.is_some_and(|f| f.0 != q) {
+            self.close();
+        }
+        let f = self.filling.get_or_insert((q, 0.0, 0));
+        f.1 += rate;
+        f.2 += 1;
     }
 
-    pub fn rate(&self) -> Option<f64> {
-        (self.quarters.len() >= Self::NEEDED).then(|| self.quarters.iter().sum::<f64>() / self.quarters.len() as f64)
+    fn close(&mut self) {
+        let Some((q, sum, n)) = self.filling.take() else { return };
+        if n < Self::MINUTES_NEEDED {
+            return;
+        }
+        if self.quarters.is_empty() {
+            self.quarters = vec![Default::default(); Self::DAY as usize];
+        }
+        let days = &mut self.quarters[q.rem_euclid(Self::DAY) as usize];
+        if days.len() == Self::DAYS {
+            days.pop_front();
+        }
+        days.push_back(sum / f64::from(n));
+    }
+
+    /// Its usual at `local_s` (local time, Unix s): that quarter hour's average on the earlier days
+    /// (none: not measured then yet). The quarter hour being filled isn't among them.
+    pub fn rate(&self, local_s: i64) -> Option<f64> {
+        let days = self.quarters.get(local_s.div_euclid(900).rem_euclid(Self::DAY) as usize)?;
+        (!days.is_empty()).then(|| days.iter().sum::<f64>() / days.len() as f64)
     }
 }
 
@@ -583,17 +617,36 @@ mod tests {
         assert_eq!(k(PluginFacts { failed: 2, tries: 9, ..f }), None, "too few to tell");
     }
 
+    /// The usual is the same quarter hour on earlier days: a busy afternoon isn't the night's.
     #[test]
-    fn usual_is_the_days_quarter_hours() {
+    fn usual_is_the_same_quarter_hour_on_earlier_days() {
+        const DAY: i64 = 86_400;
         let mut u = Usual::default();
-        for _ in 0..(15 * 5) {
-            u.minute(10.0);
+        let busy = 15 * 3600; // 15:00, busy at 40 a second
+        let quiet = 3 * 3600; // 03:00, quiet at 8
+        let quarter = |u: &mut Usual, t: i64, rate: f64| (0..15).for_each(|m| u.minute(t + m * 60, rate));
+        quarter(&mut u, quiet, 8.0);
+        quarter(&mut u, busy, 40.0);
+        assert_eq!(u.rate(DAY + busy), None, "still being filled");
+        u.minute(busy + 900, 1.0);
+        assert_eq!(u.rate(DAY + quiet), Some(8.0), "the night's, not the day's average");
+        assert_eq!(u.rate(DAY + busy), Some(40.0));
+        assert_eq!(u.rate(DAY + busy + 900), None, "a quarter hour not measured before");
+        quarter(&mut u, DAY + quiet, 10.0);
+        u.minute(DAY + quiet + 900, 1.0); // its quarter hour closes as the next begins
+        assert_eq!(u.rate(2 * DAY + quiet), Some(9.0), "the days averaged");
+        u.minute(DAY + quiet + 900, 99.0);
+        assert_eq!(u.filling, Some(((DAY + quiet + 900) / 900, 1.0, 1)), "a minute already added isn't again");
+        // Under five minutes measured, a quarter hour doesn't count.
+        (0..4).for_each(|m| u.minute(DAY + busy + m * 60, 1.0));
+        u.minute(DAY + busy + 900, 1.0);
+        assert_eq!(u.rate(2 * DAY + busy), Some(40.0));
+        // A week kept: the eighth day pushes out the first.
+        for d in 2..8 {
+            quarter(&mut u, d * DAY + quiet, 20.0);
         }
-        assert_eq!(u.rate(), None, "five quarter hours");
-        for _ in 0..15 {
-            u.minute(40.0);
-        }
-        assert_eq!(u.rate(), Some(15.0));
+        u.minute(8 * DAY, 1.0);
+        assert_eq!(u.rate(8 * DAY + quiet), Some((10.0 + 6.0 * 20.0) / 7.0));
     }
 
     /// The list keeps each problem's since; its edges are what appeared or got worse, and what went.

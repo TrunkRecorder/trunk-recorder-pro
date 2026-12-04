@@ -195,6 +195,14 @@ pub trait ControlChannel: Send {
     fn locked_s(&self) -> f64 {
         LOCKED_S
     }
+    /// How long it may be off the air and still be locked, s. 0: it sends all the time, so
+    /// its every second is air its blocks should fill. One that falls silent between calls
+    /// (Capacity Plus, XPT: for ever; LTR: [`ltr::QUIET_S`]) is on the air only while its
+    /// blocks come: its decode rate is judged over that ([`super::engine::SiteStatus::air_s`]),
+    /// and once it has decoded, quiet isn't lost.
+    fn quiet_s(&self) -> f64 {
+        0.0
+    }
     /// It sends a call's grant again every few seconds while the call goes on, its hang time
     /// too, maybe less often than the call timeout (DMR's Late Entry): calls are held as long as
     /// it's heard repeating ([`super::calls::CallManager::hold_repeats`]).
@@ -625,6 +633,9 @@ trait WatchedSite: Send {
     fn locked_s(&self) -> f64 {
         LOCKED_S
     }
+    fn quiet_s(&self) -> f64 {
+        0.0
+    }
     fn repeats_grants(&self) -> bool {
         false
     }
@@ -686,6 +697,9 @@ impl<S: WatchedSite> ControlChannel for Watched<S> {
     }
     fn locked_s(&self) -> f64 {
         self.site.locked_s()
+    }
+    fn quiet_s(&self) -> f64 {
+        self.site.quiet_s()
     }
     fn repeats_grants(&self) -> bool {
         self.site.repeats_grants()
@@ -841,6 +855,12 @@ impl WatchedSite for dmr::Site {
     fn voice_params(&self) -> VoiceParams {
         VoiceParams { dmr: self.variant, ..Default::default() }
     }
+    /// A Tier III, Capacity Max or Connect Plus control channel sends all the time; a Capacity
+    /// Plus or XPT rest channel (and a site not known yet) keys only for its calls, and may be
+    /// quiet for hours.
+    fn quiet_s(&self) -> f64 {
+        if self.variant.is_some_and(dmr::Variant::grants) { 0.0 } else { f64::INFINITY }
+    }
     /// A Tier III site repeats a kept channel's grant, Late Entry set, at intervals the network
     /// chooses (5.3 s measured on one, against the 3 s call timeout).
     fn repeats_grants(&self) -> bool {
@@ -968,6 +988,10 @@ impl WatchedSite for ltr::Site {
     }
     /// Between calls a site is heard only in its idle bursts.
     fn locked_s(&self) -> f64 {
+        ltr::QUIET_S
+    }
+    /// Its idle bursts come at least this often.
+    fn quiet_s(&self) -> f64 {
         ltr::QUIET_S
     }
     /// A repeater sends its call's word all through the call, hang time too.

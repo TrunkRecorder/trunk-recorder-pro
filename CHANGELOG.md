@@ -12,6 +12,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   peak over the hiss) is a held harmonic of speech, not a tone: on saved P25 and DMR calls, nearly all of the short
   tones heard in the audio were. And tones from the audio less than 2 % apart are now one tone (an alert whose
   reading moved 1.8 % at 1 kHz was two); from tone frames, their 31.25 Hz step still decides.
+- **An RTL-SDR by its device index** (gofaster, #336/#337). A source can name its dongle by its place among those
+  plugged in (`deviceIndex`, counted from 0, as Trunk Recorder's `rtl=0`, which an import now brings over) instead of
+  its serial. Setup's **Dongle** list shows each dongle's index (*Index 1 ·*) and offers dongles with no serial, or
+  another's, *(by index)* instead of greying them out, still saying the `rtl_eeprom` to run for a serial that stays
+  put. `trunk-pro capture`, `survey` and `rolloff` take `--index N`; `trunk-pro devices` shows each index. A dongle
+  with no serial that the app is recording from is shown as recording, not "in use by another program".
+- **Several RTL-SDR sources on First available.** Each opened the first dongle in USB order, so the second failed
+  ("RTL-SDR device or USB resource is busy"), and one could take a dongle another source names. Now each takes the
+  first dongle no other source names, past those the sources on First available before it take, among those plugged
+  in each time it opens, and one another program has open is passed over for the next. Setup's hint says which each
+  takes (*Source 2 on First available takes Index 1*). The desktop app and the browser version alike.
 - **Listen: signals on calls.** A call that carried one of its system's signals (a page, an alert tone) shows each
   by name on its row in Listen's calls and on the display. The filter box finds calls by a signal's name or ID, and
   **Signals only** (there once a system has signals) lists just the calls that carried one (#289).
@@ -56,6 +67,26 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   a plugin that read `sites` reads each copy's `site_id` and `site`. `System::targets` already does, so uploaders
   sending a site's calls to an account of its own need only the bump. `CopyFate` and `Fates::copy`;
   `SiteScope::voice_sources`. A call from an older recorder reads with no copies.
+- **A quiet Capacity Plus site is no longer taken for a failing one.** A DMR Capacity Plus or Hytera XPT rest
+  channel, a DMR site whose kind isn't known yet, and an LTR repeater send only while there are calls. Their decode
+  rate is now messages per second on the air (the new series `cc/onAirMs`): the log's check against
+  `log.controlWarnRatePerS` and its `Control Channel Decode Rates:` summary, and the `underUsual` problem and the
+  usual it compares with, judge them once they have been on the air 5 s, rather than reading quiet as decoding
+  nothing. And a site that has decoded is no longer "Control channel lost" while it's quiet (an LTR site, still,
+  after 30 s without its idle bursts); only when it keys up and nothing decodes, or never decoded at all. Control
+  channels that always send are judged as before. Plugins' `decode_rate` and the dashboard's rate chart are
+  unchanged: messages per second of the clock.
+- **DMR counts a decoded embedded link control as a good block.** A failed one was already counted lost, so during
+  calls a DMR site's share of blocks lost (the dashboard's, and its "poor control channel" problem) read worse than
+  it was. The messages and calls decoded don't change; a site's lock light now also stays on through a call's
+  link control.
+- **A control channel's usual rate is its usual at this time of day.** The `underUsual` warning compared the last
+  30 s with the average of the last day's quarter hours, busy and quiet alike, so a site that sends more while busy
+  (a Capacity Plus rest channel carrying grants) could read "under its usual" in a quiet spell after activity. It now
+  compares with the same quarter hour on earlier days (up to a week), starting from the dashboard's history: with the call
+  store its last day, earlier runs' included, so a restart keeps it. Without the store (and in the browser build),
+  a quarter hour has no usual until this run has measured it on an earlier day.
+
 - **SDK 0.21.1** (`trunk-recorder-plugin` on crates.io): `Status::problems` with the SDK's `Problem`, `About` and
   `What`; `Hello::sources` / `Setup::sources` and `Setup::source(id)`; `SourceScope::id` and `title`;
   `VoiceReport::acelp`. Each is new on the wire and read as empty from an older recorder. Rust code that builds these

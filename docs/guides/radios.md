@@ -293,21 +293,28 @@ falls inside a source's bandwidth — move the center frequency*.
 
 RTL-SDR dongles are told apart by their USB serial number. The **Dongle** list on a source card
 shows each connected dongle as its product name and serial (`· SN 200`); one another source
-names is greyed out, marked with that source (*(Source 1's)*). **First available** (an empty serial) opens the first
-RTL-SDR found. **Refresh** looks again after you plug one in.
+names is greyed out, marked with that source (*(Source 1's)*). **First available** (no serial, no index) opens the
+first dongle no other source names; with several sources on it, each takes the next one, in the order of the
+sources, so two never try to open the same dongle; one another program has open is passed over for the
+next. The hint under the list says which one each takes
+(*Source 2 on First available takes Index 1*). **Refresh** looks again after you plug one in.
 
 With more than one dongle, give each source a specific dongle, not **First available**: which
-dongle is "first" can change from one start to the next.
+dongle it takes can change when one is plugged in or unplugged, or from one start to the next.
 
 Many dongles leave the factory with the same serial (often `00000001`), or none. Trunk Recorder
-Pro can't tell those apart, and it has no way to change a dongle's serial. Use librtlsdr's
-`rtl_eeprom` tool to give each one its own serial (for example `rtl_eeprom -d 0 -s 00000200` for
-the first dongle), unplug and replug it, then pick it in Setup. With more than one dongle plugged in,
-Setup's **Dongle** list greys out each one it can't tell apart, *(no serial)* or *(same serial as
-another)*, and says what to run, with a serial none of them has. The first steps of the setup
-guide list every radio found; one that can't be told apart from one before it is shown but can't
-be picked. While another source is on **First available**, the list says it may take any of
-them: give it its own too.
+Pro can't tell those apart by serial, so Setup's **Dongle** list picks each of them by its index
+instead, *(by index)* (a dongle with no serial too, even alone). The list shows every dongle's
+index, *Index 1 ·*: its place among the dongles plugged in,
+counted from 0, as Trunk Recorder's `rtl=1` (the config's `deviceIndex`). An index is a place in
+USB's order, not a dongle: unplugging one, a restart or another hub can move it, and one another
+program has still counts. For a pick that stays put, use librtlsdr's `rtl_eeprom` tool to give
+each one its own serial (for example `rtl_eeprom -d 0 -s 00000200` for the first dongle; Trunk
+Recorder Pro can't change a serial itself), unplug and replug it, then pick it in Setup; the list
+says what to run, with a serial none of them has. While another source names the serial they
+share, the list says it may take any of them: give it its own too.
+A source that already names a serial several dongles share keeps it, listed as *SN 00000001 (2 dongles
+have it)*: it opens the first of them that's free, until you pick one.
 
 Every kind is checked the same way: an Airspy, HydraSDR, HackRF or bladeRF reporting the serial
 of another (clones can) is greyed out as *(same serial as another)*. Their serials are set by

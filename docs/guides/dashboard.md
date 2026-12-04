@@ -20,7 +20,9 @@ it. This is how the dashboard tells "the system is quiet tonight" from "receptio
 The lights, and what they say, are the recorder's judgement: it decides what's wrong (a radio clipping, a control
 channel losing messages, a disk filling, a plugin's service down) and the pages show it, as Trunk Monitor and
 `GET /api/v1/problems` do ([Problems](../api/README.md#problems)). A control channel well under its usual is judged
-against this run's last day.
+against the same quarter hour on earlier days, from the history the dashboard keeps (with the call store its last day,
+earlier runs' included; without, this run's, up to a week), so a site quiet at night, or quiet after a busy spell, is compared with
+itself at that hour.
 
 ### Reset counts
 

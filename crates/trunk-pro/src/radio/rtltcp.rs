@@ -391,7 +391,7 @@ mod tests {
     }
 
     fn cfg(port: u16) -> RtlConfig {
-        RtlConfig { serial: String::new(), server: Some(format!("127.0.0.1:{port}")), center_hz: 154_430_000, rate_hz: 2_400_000, gain_db: Some(19.7), ppm: -2.4, buf_len: 0, buffers: 0, bias_tee: false }
+        RtlConfig { takes: trunk_app::config::Takes::named(&trunk_app::config::SourceInfo::RTLSDR, "", None), server: Some(format!("127.0.0.1:{port}")), center_hz: 154_430_000, rate_hz: 2_400_000, gain_db: Some(19.7), ppm: -2.4, buf_len: 0, buffers: 0, bias_tee: false }
     }
 
     fn open(c: &RtlConfig) -> Result<Conn, String> {

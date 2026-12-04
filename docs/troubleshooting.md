@@ -201,7 +201,10 @@ That line is logged as an error whenever a control channel decodes fewer message
 **Decode rate warning** in Setup → Recording → Log (`log.controlWarnRatePerS`, 10 by default). Set
 it to `-1` to log the rate every 10 seconds even when it's fine, which is handy while you tune.
 Every 200 seconds the log also prints each system's average rate under `Control Channel Decode
-Rates:`.
+Rates:`. The rate is per second the control channel was on the air: a DMR Capacity Plus or Hytera
+XPT rest channel, or an LTR repeater, sends only while there are calls, so such a site is judged
+once it has sent for 5 seconds, not while it's quiet; nor is it shown lost while it's quiet, once
+it has decoded. A site like that which never decodes still shows lost.
 
 What to try, in order:
 

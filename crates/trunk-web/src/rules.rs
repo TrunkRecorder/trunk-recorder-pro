@@ -43,7 +43,7 @@ pub fn filename_tokens() -> String {
     serde_json::json!(trunk_app::filename::TOKENS).to_string()
 }
 
-fn read(json: &str) -> Result<Config, String> {
+pub(crate) fn read(json: &str) -> Result<Config, String> {
     Config::from_json(json).map_err(|e| format!("Bad config: {e}"))
 }
 

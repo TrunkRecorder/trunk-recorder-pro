@@ -190,7 +190,7 @@ How much is logged and where to. These are Trunk Recorder's log options. In Setu
 | `frequencyFormat` | | `"mhz"` | string | How frequencies read: `"mhz"` (857.987500 MHz), `"hz"` (857987500 Hz) or `"exp"` (8.579875e+08) |
 | `talkgroupDisplayFormat` | | `"id"` | string | How talkgroups read: `"id"` (3747), `"id_tag"` (3747 (DCFD Disp)) or `"tag_id"` ((DCFD Disp) 3747) |
 | `statusAsString` | | `true` | bool | States as words ("Monitoring"), not numbers |
-| `controlWarnRatePerS` | | `10` | number | Log an error when a control channel decodes fewer messages a second than this. `-1`: log the rate every time, as info |
+| `controlWarnRatePerS` | | `10` | number | Log an error when a control channel decodes fewer messages a second than this, a second on the air (a Capacity Plus, XPT or LTR site isn't judged while it's quiet). `-1`: log the rate every time, as info |
 
 The values of `level` (`"warn"` is `"warning"`), `frequencyFormat` and `talkgroupDisplayFormat` are
 read in any case, and `""` is the default; anything else makes the file unreadable.

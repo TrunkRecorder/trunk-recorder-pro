@@ -21,14 +21,16 @@ export type SampleFormat = "cu8" | "cs16" | "cf32";
  */
 export type Source = (
   /**
-   * An RTL-SDR: on USB (`serial` "" = the first free one), or on another machine through its `rtl_tcp` server
+   * An RTL-SDR: on USB (`serial` "" = the first free one; or `deviceIndex`, its place among the dongles plugged in,
+   * counted from 0, for one with no serial or another's: replugging, a restart or another hub can move it), or on
+   * another machine through its `rtl_tcp` server
    * (`address`: `host` or `host:port`, 1234 if left off; nothing to install, and it answers nothing, so what the
    * source says it's set to is what it asked for). `agc`: the tuner's AGC instead of `gainDb`. `biasTee`: power for
    * an LNA on the antenna cable (an RTL-SDR Blog V3 / V4). `bufLen` and `buffers` are USB's: bytes per transfer
    * (Trunk Recorder's buflen), a multiple of 512, 0 = the driver's 16384 bytes; transfers in flight, 0 = the
    * driver's 128 (about 2 MiB). Desktop app only.
    */
-  | { type: "rtlsdr"; serial: string; address?: string; gainDb: number; agc: boolean; biasTee: boolean; bufLen?: number; buffers?: number }
+  | { type: "rtlsdr"; serial: string; deviceIndex?: number; address?: string; gainDb: number; agc: boolean; biasTee: boolean; bufLen?: number; buffers?: number }
   /**
    * USRP through UHD (desktop app, UHD installed). `args` "" = first found; `agc` the device's AGC (B200/B210).
    * `wireFormat`: samples on the wire, "sc16", "sc12" (B2xx), "sc8"; "" or absent = sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS.
@@ -2131,7 +2133,7 @@ export type ProblemWhat =
   | { kind: "controlLost" }
   /** Control messages lost, %. */
   | { kind: "controlPoor"; lostPct: number }
-  /** Messages a second decoded, against its usual (this run's last day). */
+  /** Messages a second decoded, against its usual (the same quarter hour on earlier days, from the dashboard's history). */
   | { kind: "underUsual"; rate: number; usual: number }
   /** A system that lost calls in the last 5 minutes for want of a free recorder. */
   | { kind: "noRecorder" }

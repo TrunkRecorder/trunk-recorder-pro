@@ -55,10 +55,10 @@
 //!     List RTL-SDRs, Airspys and SoapySDR devices, whether the USRP (UHD)
 //!     and SoapySDR drivers are installed, and SoapySDR's modules;
 //!     --usrp also searches for USRPs.
-//! trunk-pro capture <out.cu8> --freq Hz --rate Hz [--gain dB] [--ppm 0] [--serial S] [--seconds 10]
+//! trunk-pro capture <out.cu8> --freq Hz --rate Hz [--gain dB] [--ppm 0] [--serial S | --index N] [--seconds 10]
 //!     Record raw u8 IQ, like rtl_sdr.
 //!
-//! trunk-pro survey [--serial S] [--bands 800,700,…] [--ranges 420-450,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30]
+//! trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--ranges 420-450,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30]
 //! trunk-pro survey <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
 //! trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
 //!     either: [--identify lat,lon[,km]] [--api URL] (FCC licenses near there, from trunkrecorder.pro)
@@ -70,7 +70,7 @@
 //!     voice channels, ppm). --no-gain: keep the default gain rather than
 //!     search for the best.
 //!
-//! trunk-pro rolloff [--serial S] --center Hz [--rate Hz] [--gain dB] [--full]
+//! trunk-pro rolloff [--serial S | --index N] --center Hz [--rate Hz] [--gain dB] [--full]
 //! trunk-pro rolloff <capture> --center Hz --rate Hz [--format cu8|cs16|cf32] [--full]
 //!     How far in from each edge the band's noise floor sags, and the guard
 //!     band to use (as Setup's "Profile roll-off"); JSON (--full: with the
@@ -248,7 +248,7 @@ usage:
       devices (and USRPs with --usrp); shows whether the optional USRP (UHD),
       bladeRF (libbladeRF) and SoapySDR drivers are installed, and which
       SoapySDR modules.
-  trunk-pro capture <out.cu8> --freq Hz [--rate 2400000] [--gain dB] [--ppm 0] [--serial S] [--seconds 10]
+  trunk-pro capture <out.cu8> --freq Hz [--rate 2400000] [--gain dB] [--ppm 0] [--serial S | --index N] [--seconds 10]
       Record raw IQ, like rtl_sdr.
   trunk-pro replay <capture.cu8> --center Hz --rate Hz --cc Hz[,Hz…] [--out calls] …
   trunk-pro replay --source cap.cu8,center,rate [--source …] --cc Hz …
@@ -268,7 +268,7 @@ usage:
       the frequency error measured on the control channel), --messages
       (print every control channel message), --summary file (each site's
       control channel blocks as JSON), --quiet.
-  trunk-pro survey [--serial S] [--bands 800,700,900,uhf,vhf,uhf-fed,uhf-420,biz-uhf,biz-vhf,t-band] [--ranges LO-HI,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30]
+  trunk-pro survey [--serial S | --index N] [--bands 800,700,900,uhf,vhf,uhf-fed,uhf-420,biz-uhf,biz-vhf,t-band] [--ranges LO-HI,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30]
   trunk-pro survey <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
   trunk-pro survey [--radio '{\"type\":\"bladerf\",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
                    (just these frequencies, MHz: which of a system's sites are heard here)
@@ -277,7 +277,7 @@ usage:
       control channels, then listen to the best one and report its IDs,
       alternates, neighbours, voice channels and the dongle's frequency
       correction (ppm). --no-gain: don't search for the best gain.
-  trunk-pro rolloff [--serial S] --center Hz [--rate Hz] [--gain dB] [--full]
+  trunk-pro rolloff [--serial S | --index N] --center Hz [--rate Hz] [--gain dB] [--full]
   trunk-pro rolloff <capture> --center Hz --rate Hz [--format cu8|cs16|cf32] [--full]
       How far in from each edge of the band the noise floor sags, and the
       guard band to leave there (--full: with the spectra and waterfall).
@@ -361,7 +361,7 @@ fn main() {
 fn devices(a: &Args) {
     println!("RTL-SDR (built in):");
     for d in radio::rtl::devices() {
-        println!("  {} · SN {}", d["product"].as_str().unwrap_or(""), d["serial"].as_str().unwrap_or(""));
+        println!("  index {} · {} · SN {}", d["index"], d["product"].as_str().unwrap_or(""), d["serial"].as_str().unwrap_or(""));
     }
     println!("HackRF (built in):");
     for d in radio::hackrf::devices() {
@@ -970,7 +970,7 @@ fn capture(a: &Args) {
     use std::sync::{atomic::AtomicBool, mpsc, Arc};
     let out = a.positional.first().unwrap_or_else(|| die("capture <out.cu8> --freq Hz …"));
     let cfg = radio::rtl::RtlConfig {
-        serial: a.get("serial").unwrap_or("").into(),
+        takes: trunk_app::config::Takes::named(&trunk_app::config::SourceInfo::RTLSDR, a.get("serial").unwrap_or(""), a.get("index").and_then(|n| n.parse().ok())),
         server: a.get("address").map(|a| trunk_app::config::endpoint(a, trunk_app::config::RTL_TCP_PORT)),
         bias_tee: a.flag("bias-tee"),
         center_hz: a.num("freq", 0.0) as u64,
@@ -1107,6 +1107,8 @@ fn serve(a: &Args) {
     kept::load_registry(&db, &shared);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(statstore::memory_minutes(&db))));
     let store = statstore::Store::start(series.clone(), db.clone(), cfg.storage.stats_days, cfg.storage.low_write);
+    // (Each control channel's usual rate starts from it.)
+    let _ = shared.history.set(series.clone());
     {
         // (A change people made that couldn't be saved is told to them.)
         let hub = hub.clone();
