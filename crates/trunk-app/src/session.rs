@@ -1625,6 +1625,12 @@ impl Session {
         true
     }
 
+    /// Why the engine stopped following its sources, if it did ([`Engine::broken`]): recording
+    /// must start afresh.
+    pub fn broken(&self) -> Option<String> {
+        self.engine.broken()
+    }
+
     /// The radio systems' own clocks (P25's SYNC_BCST, on Phase 2 systems)
     /// against the clock calls are stamped by: each site's latest. None from
     /// a capture: it carries its own day's.
@@ -1891,6 +1897,12 @@ impl Session {
                 };
                 self.records.push(Record::text(level, Some(self.log_system(system, site)), text.clone()));
                 self.log.push(LogLine { time_s: self.engine.status().now_s, kind: kind.into(), text, site: self.site_name(site), system: Some(name), ..Default::default() })
+            }
+            Event::Reset(r) => {
+                let name = r.system.map(|s| self.system_name(s).to_string());
+                let place = r.system.map(|s| self.log_system(s, r.site));
+                self.records.push(Record::text(Level::Warning, place, r.text.clone()));
+                self.log.push(LogLine { time_s: self.engine.status().now_s, kind: "error".into(), text: r.text, site: self.site_name(r.site), system: name, ..Default::default() })
             }
             Event::Audio(audio) => {
                 if !self.want_audio {

@@ -47,6 +47,9 @@ pub struct FitOptions {
 pub fn fit<const N: usize>(vals: &mut [f32], o: FitOptions) -> Fit {
     const { assert!(N == 2 || N == 4) };
     let n = vals.len();
+    if n == 0 {
+        return Fit { center: 0.0, outer: o.default_outer, thr: o.default_outer * 2.0 / 3.0, separation: None, believed: false };
+    }
     let (lo, hi) = (n * 2 / 100, (n * 98 / 100).min(n - 1));
     let q_lo = *vals.select_nth_unstable_by(lo, f32::total_cmp).1;
     let q_hi = *vals.select_nth_unstable_by(hi, f32::total_cmp).1;

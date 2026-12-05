@@ -235,10 +235,13 @@ impl AudioTones {
         let peak = |skip: Option<usize>| (k0..=k1).filter(|&k| skip.is_none_or(|s| k.abs_diff(s) > 6)).max_by(|&a, &b| p[a].total_cmp(&p[b])).unwrap();
         // A Hann window's main lobe spans ±3 of these bins.
         let share = |k: usize| p[k.saturating_sub(3)..=(k + 3).min(N / 2 - 1)].iter().sum::<f32>() / total;
+        // At most half a bin from `k`: the fit holds for a peak, and the band's edge bin may not be
+        // one: a stronger bin just past it read a 3540 Hz tone hundreds of Hz high, and near the fit's
+        // pole past the spectrum (#358).
         let hz = |k: usize| {
             let (a, b, c) = (p[k - 1].max(1e-30).ln(), p[k].max(1e-30).ln(), p[k + 1].max(1e-30).ln());
             let d = a - 2.0 * b + c;
-            (k as f32 + if d.abs() > 1e-12 { 0.5 * (a - c) / d } else { 0.0 }) * HZ_PER_BIN
+            (k as f32 + if d.abs() > 1e-12 { (0.5 * (a - c) / d).clamp(-0.5, 0.5) } else { 0.0 }) * HZ_PER_BIN
         };
         // The strongest bin in the band is a tone's only where the spectrum peaks: under energy
         // just past the band's edge it is that energy's skirt, where `hz` lands anywhere (a
@@ -457,6 +460,23 @@ mod tests {
         }
         let keys: String = run(&a, 160).iter().filter_map(|s| if let ToneKind::Dtmf(c) = s.kind { Some(c) } else { None }).collect();
         assert_eq!(keys, "091");
+    }
+
+    #[test]
+    fn a_tone_past_the_band_edge_is_read_within_it() {
+        // #358: the band's edge bin the strongest in it, a stronger one just past it: the peak's
+        // fit read tones there hundreds of Hz out, and its pitch's bins past the spectrum.
+        let bin = |f: f32| (f / HZ_PER_BIN).floor() * HZ_PER_BIN;
+        let edges = (bin(BAND.0) - 0.51 * HZ_PER_BIN, bin(BAND.1) + 0.51 * HZ_PER_BIN);
+        for f in (0..4000).map(|i| 280.0 + 0.01 * i as f32).chain((0..12000).map(|i| 3480.0 + 0.01 * i as f32)) {
+            let mut a = Vec::new();
+            tone(&mut a, &[f], &[0.4], 0.2);
+            for s in run(&a, 160) {
+                if let ToneKind::Single(hz) = s.kind {
+                    assert!((edges.0..=edges.1).contains(&hz), "{f} Hz read as {hz}");
+                }
+            }
+        }
     }
 
     #[test]

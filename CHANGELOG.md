@@ -5,11 +5,31 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+Recording no longer stops for good when a decoder has a bug: the part that panicked is reset and the rest records on.
+
 - **Recording stopped after a tone just above 3.5 kHz in a call's audio** (#358). The tone detector took the
   band's strongest bin for a tone even when it was the skirt of energy past the band's edge (3500 Hz), read a
-  frequency far outside the spectrum from it, and looked for a voice's pitch past the spectrum's end. The DSP
-  thread stopped, the others after it, and the recorder ran on recording nothing until restarted. A 3607.5 Hz
-  tone did it. Now a tone is only where the spectrum peaks, and energy above the band counts against it.
+  frequency far outside the spectrum from it, and looked for a voice's pitch past the spectrum's end (`index out of
+  bounds: the len is 256 but the index is 294`). The panic left the engine's lock poisoned: every source stopped
+  recording while the process (and systemd) said it was running. A 3607.5 Hz tone did it. Now a tone is only where
+  the spectrum peaks, and energy above the band counts against it (such a tone is none, not a 3,508 Hz tone).
+  Since v0.6.3.
+- **A panic is reset where it happened.** A trunked voice channel's receiver starts afresh (its calls go on), a
+  conventional channel closes and opens again on the next carrier, a call's tone detectors start afresh, and a
+  site's control channel decoder is made again (its calls end). Each is said in the log as
+  `… reset after a panic: …`; the third time, that part is left off until the next Start. A panic anywhere else
+  stops recording and starts it again by itself, at most 3 times in 10 minutes. Every panic is logged with its
+  thread and where it was. See [Troubleshooting](docs/troubleshooting.md#reset-after-a-panic).
+- **A radio reopened every 50 ms once its decoding stopped** (#358). With the decoding thread gone, a radio's
+  samples had nobody to take them: it closed at its first block and opened again at once, forever. On Linux each
+  reopen gave the device back to the kernel's `airspy` module (`Registered as swradio0` in the journal). The radio
+  now stays closed. And an Airspy no longer logs `stream tolerated 1 transient transfer errors` each time it's
+  closed: the transfer cut short by stopping isn't counted.
+- **Guards found looking for more of #358's kind.** P25 Phase 1: a symbol without soft bits (a NaN, as all-zero
+  samples give) inside a frame that has them took a TSBK's last block past the end of its soft bits, a panic; it
+  is now a 0 for that symbol. CQPSK: a NaN or infinite sample no longer stalls the symbol timing for good. MSD,
+  the level fit and the M4A tagger check their bounds; a tone carried in the voice frames no longer stretches a
+  tone the audio detector found after it. Decoding is unchanged on clean signals.
 
 ## [0.6.4] — 2026-12-05
 

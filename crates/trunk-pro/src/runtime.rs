@@ -381,6 +381,40 @@ impl Ctx {
         }
     }
 
+    /// The run whose stop flag is `run` stopped by a panic ([`Session::broken`]): started again,
+    /// the calls in progress lost at most, unless that happened [`CRASHES`] times in
+    /// [`CRASH_WINDOW`] (then it stays stopped, saying why: a panic each time is no recording
+    /// either). Not if it was stopped meanwhile, or another run started.
+    fn crashed(self: &Arc<Self>, run: Arc<AtomicBool>, why: String) {
+        let ctx = self.clone();
+        // (On a thread of its own: starting again stops the run, which joins the thread that crashed.)
+        let again = move || {
+            let again = {
+                let mut l = ctx.lifecycle.lock().unwrap();
+                if l.quitting || !l.recording.as_ref().is_some_and(|r| Arc::ptr_eq(&r.stop, &run)) {
+                    return;
+                }
+                let now = Instant::now();
+                l.crashes.retain(|&t| now.duration_since(t) < CRASH_WINDOW);
+                l.crashes.push(now);
+                l.crashes.len() <= CRASHES
+            };
+            if !again {
+                let mins = CRASH_WINDOW.as_secs() / 60;
+                log::error!("Recording stopped by a panic again, started again {CRASHES} times in {mins} minutes already: not started again");
+                ctx.set_phase(Phase::Idle, Some(format!("Stopped by a panic again (started again {CRASHES} times in {mins} minutes): {why}")), false);
+                return;
+            }
+            log::warn!("Recording started again after a panic");
+            if let Err(e) = ctx.begin_recording() {
+                log::error!("Recording couldn't start again after a panic: {e}");
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("restart".into()).spawn(again) {
+            log::error!("Recording couldn't start again after a panic: {e}");
+        }
+    }
+
     /// Start a survey, in place of one running: on a source once the radios
     /// are free ([`Ctx::free_radios`]), on a spare radio (one no source
     /// names) beside the recording.
@@ -527,6 +561,8 @@ pub struct Lifecycle {
     pub survey: Option<crate::survey::SurveyRunner>,
     /// The recorder is exiting: nothing starts any more.
     quitting: bool,
+    /// When recording last stopped by a panic and was started again ([`Ctx::crashed`]).
+    crashes: Vec<Instant>,
 }
 
 pub struct Runner {
@@ -1110,6 +1146,10 @@ fn iq_live(session: &Session) -> crate::iq_capture::Live {
 /// radio's blocks are dropped there and counted ([`crate::sdr::Sink`]).
 const QUEUE_BLOCKS: usize = 256;
 
+/// Recording started again after a panic at most this many times in [`CRASH_WINDOW`] ([`Ctx::crashed`]).
+const CRASHES: usize = 3;
+const CRASH_WINDOW: Duration = Duration::from_secs(600);
+
 fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<EngineCmd>, stop: Arc<AtomicBool>, epoch: (f64, Instant), air: Air, tap: Arc<crate::iq_capture::Tap>) {
     let now_ms = || epoch.0 + epoch.1.elapsed().as_secs_f64() * 1000.0;
     // An instant on the same clock (when a driver handed samples over).
@@ -1224,6 +1264,8 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
     let taps = ctx.iq.session_began(&cfg);
     ctx.iq.set_rules(crate::iq_rules::spawn(ctx.clone(), &cfg));
     session.want_facts = ctx.iq.has_rules();
+    // A decoding thread's panic, if one had one (the engine's own are caught in it: [`Session::broken`]).
+    let crash: Arc<std::sync::OnceLock<String>> = Default::default();
     let feeders: Vec<JoinHandle<()>> = queues
         .into_iter()
         .enumerate()
@@ -1235,8 +1277,13 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
                 at_ms[i].store(u64::MAX, Ordering::Relaxed);
             }
             let air = Air { at_ms: at_ms.clone(), me: i, rate_hz: src.rate_hz, samples: Default::default(), paced };
-            let tap = taps[i].clone();
-            std::thread::Builder::new().name(format!("dsp-{i}")).spawn(move || feed_source(f, q, ctl, stop, epoch, air, tap)).expect("thread")
+            let (tap, crash) = (taps[i].clone(), crash.clone());
+            let run = move || {
+                if let Err(e) = trunk_core::panics::caught(|| feed_source(f, q, ctl, stop, epoch, air, tap)) {
+                    let _ = crash.set(e);
+                }
+            };
+            std::thread::Builder::new().name(format!("dsp-{i}")).spawn(run).expect("thread")
         })
         .collect();
     // (The finishers' too: they tell it which calls were kept.)
@@ -1292,9 +1339,13 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
     let now_ms = || epoch.0 + epoch.1.elapsed().as_secs_f64() * 1000.0;
     let mut out = Vec::new();
     let mut ended_all = false;
-    loop {
+    // What stopped it if not Stop or its sources' end: a panic, in the engine or on this thread.
+    let crashed = trunk_core::panics::caught(|| loop {
         if stop.load(Ordering::Relaxed) {
-            break;
+            break None;
+        }
+        if let Some(why) = session.broken().or_else(|| crash.get().cloned()) {
+            break Some(why);
         }
         // (What the sources decoded meanwhile is collected below, every 20 ms at most.)
         // (What the sources decoded meanwhile is collected below, every 20 ms at most.)
@@ -1305,7 +1356,7 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
             next = rx.try_recv().ok();
         }
         if ended_all {
-            break;
+            break None;
         }
         // (The plugins can be swapped meanwhile: their settings changed. This iteration's, held by no lock.)
         let plugins = ctx.plugins.host();
@@ -1322,6 +1373,12 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
             ctx.clock.set_radio(session.radio_clocks());
             session.clock_sync = ctx.clock.sync_kind().map(str::to_string);
         }
+    })
+    .unwrap_or_else(Some);
+    if let Some(why) = &crashed {
+        log::error!("Recording stopped by a panic: {why}");
+        // (The sources stop, and with them their decoding threads.)
+        stop.store(true, Ordering::Relaxed);
     }
     *ctx.engine.lock().unwrap() = None;
     ctx.set_phase(Phase::Stopping, None, false);
@@ -1331,10 +1388,17 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
         let _ = f.join();
     }
     ctx.iq.session_ended();
-    session.correct_wall_clock(wall_less(now_ms()));
-    session.poll(now_ms(), &mut out);
-    session.finish(&mut out);
-    deliver(&ctx, &mut out, ctx.plugins.host().as_deref(), &rules, &fin);
+    // (After a panic the calls in progress are saved if they can be: the engine's state is the panic's.)
+    let ended = trunk_core::panics::caught(|| {
+        session.correct_wall_clock(wall_less(now_ms()));
+        session.poll(now_ms(), &mut out);
+        session.finish(&mut out);
+        deliver(&ctx, &mut out, ctx.plugins.host().as_deref(), &rules, &fin);
+    });
+    if let Err(e) = ended {
+        log::error!("Calls in progress lost: {e}");
+        out.clear();
+    }
     drop(fin_tx);
     for f in finishers {
         let _ = f.join();
@@ -1354,7 +1418,10 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
     }
     ctx.clock.recording(None);
     stop.store(true, Ordering::Relaxed);
-    ctx.set_phase(Phase::Idle, None, ended_all);
+    ctx.set_phase(Phase::Idle, crashed.as_ref().map(|why| format!("Stopped by a panic: {why}")), ended_all);
+    if let Some(why) = crashed {
+        ctx.crashed(stop, why);
+    }
 }
 
 /// One command for the running session. True when it was its last source's end.

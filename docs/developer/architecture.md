@@ -117,6 +117,22 @@ delivers the last calls, joins the finish threads, gives each plugin 10 s from w
 scores and the radio registry. Ctrl-C, SIGTERM and the interface's **Quit** all go through this
 path.
 
+**A panic** (`trunk-core/src/panics.rs`). Live data reaches a decoder's bug sooner or later
+(#358: a tone detector's index out of bounds), and a panic under a lock poisons it, so one panic
+used to stop every source while the process stayed up. Now the parts that decode air are reset
+where they panic, inside the lock they run under (`panics::caught`), and told as `Event::Reset`
+(a warning in the log and the system's log): a trunked voice channel's receiver is made afresh from its
+`VoiceSpec` (`SourceRx::decode_channel_safely`), a site's control channel decoder too
+(`CcResult::failed`, in `Core::after_block`: the site stops and starts), a conventional channel
+closes (`Conventional::on_block`), a call's tone detectors start afresh (`InBand::safely`). Each
+part is reset `panics::RESETS` (3) times at most, then left off: a bug that every block sets off
+isn't told every block. A panic anywhere else in the engine breaks it (`Engine::broken`: it then
+follows nothing more, and its locks are taken whatever a panic left them as). The engine thread
+then stops the run as Stop does, and `Ctx::crashed` starts recording again on a thread of its own,
+at most 3 times in 10 minutes (then it stays idle, saying why). The same happens when a dsp thread
+or the engine thread itself panics. The panic hook in `main` logs every panic with its thread and
+where it was (`panics::note`), which the reset's message carries too.
+
 **Survey** (`trunk-pro/src/survey.rs`, `trunk-core/src/survey.rs`) has the same shape: one source
 thread (`runtime::spawn_source`) retuned on request, and one survey thread stepping through the
 bands.
