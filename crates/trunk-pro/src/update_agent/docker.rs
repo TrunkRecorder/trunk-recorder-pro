@@ -146,8 +146,19 @@ pub fn pinned(image: &str) -> Option<String> {
         return Some(format!("The recorder's container was made from {}, a fixed image: the update agent can't update it. Make it from …:latest (the compose file's image) to update from here.", if image.is_empty() { "an image with no name" } else { image }));
     }
     let (repo, tag) = split_ref(image);
-    let version = tag.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit());
-    version.then(|| format!("The recorder runs {image}, pinned to {tag}: the update agent installs releases on {repo}:latest. To install one, change the version in your compose file and run docker compose up -d, or use :latest."))
+    version_like(tag).then(|| format!("The recorder runs {image}, pinned to {tag}: the update agent installs releases on {repo}:latest. To install one, change the version in your compose file and run docker compose up -d, or use :latest."))
+}
+
+/// Whether `s` names a version ("0.6.3", "v0.6"), not a tag that moves ("latest", "edge").
+fn version_like(s: &str) -> bool {
+    s.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// The version an install puts in place: the pulled image's version label when it's a version
+/// (an `edge` build's label is the branch's name), otherwise `asked`, the release GitHub named.
+fn installed_version(image: &Value, asked: &str) -> String {
+    let label = image["Config"]["Labels"][VERSION_LABEL].as_str().filter(|v| version_like(v));
+    label.map_or(asked, |v| v.trim_start_matches('v')).to_string()
 }
 
 /// The body to make container `old` again from `image` (pulled, its id `image_id`): its own
@@ -260,7 +271,7 @@ pub fn replace(docker: &Docker, target: &str, version: &str, say: &dyn Fn(&str))
     if pulled_id == old["Image"].as_str().unwrap_or("") {
         return Err(format!("{image} is still the image running: v{version} isn't on Docker Hub yet. Try again later."));
     }
-    let installed = pulled["Config"]["Labels"][VERSION_LABEL].as_str().unwrap_or(version).to_string();
+    let installed = installed_version(&pulled, version);
     let old_image = docker.inspect_image(old["Image"].as_str().unwrap_or("")).unwrap_or(Value::Null);
     say(&format!("Making the container for v{installed}"));
     let (temp, backup) = (format!("{name}-update"), format!("{name}-before-update"));
@@ -320,6 +331,18 @@ mod tests {
         assert_eq!(pinned("robotastic/trunk-recorder-pro:edge"), None, "a tag that moves");
         assert!(pinned("robotastic/trunk-recorder-pro@sha256:abc").is_some());
         assert!(pinned("sha256:abc").is_some() && pinned("").is_some());
+    }
+
+    /// What an install says it put in place: the image's version label, unless it isn't a
+    /// version (an edge build's), when it's the release GitHub named.
+    #[test]
+    fn the_version_installed_is_the_label_s_only_when_it_is_a_version() {
+        let labelled = |v: &str| json!({ "Config": { "Labels": { VERSION_LABEL: v } } });
+        assert_eq!(installed_version(&labelled("0.6.5"), "0.6.4"), "0.6.5");
+        assert_eq!(installed_version(&labelled("v0.6.5"), "0.6.4"), "0.6.5");
+        assert_eq!(installed_version(&labelled("edge"), "0.6.5"), "0.6.5");
+        assert_eq!(installed_version(&labelled("main"), "0.6.5"), "0.6.5");
+        assert_eq!(installed_version(&json!({ "Config": { "Labels": null } }), "0.6.5"), "0.6.5", "no label");
     }
 
     #[test]
