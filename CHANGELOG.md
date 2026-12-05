@@ -5,6 +5,74 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+Recording no longer stops for good when a decoder has a bug: the part that panicked is reset and the rest records on.
+
+- **Recording stopped after a tone just above 3.5 kHz in a call's audio** (#358). The tone detector took the
+  band's strongest bin for a tone even when it was the skirt of energy past the band's edge (3500 Hz), read a
+  frequency far outside the spectrum from it, and looked for a voice's pitch past the spectrum's end (`index out of
+  bounds: the len is 256 but the index is 294`). The panic left the engine's lock poisoned: every source stopped
+  recording while the process (and systemd) said it was running. A 3607.5 Hz tone did it. Now a tone is only where
+  the spectrum peaks, and energy above the band counts against it (such a tone is none, not a 3,508 Hz tone).
+  Since v0.6.3.
+- **A panic is reset where it happened.** A trunked voice channel's receiver starts afresh (its calls go on), a
+  conventional channel closes and opens again on the next carrier, a call's tone detectors start afresh, and a
+  site's control channel decoder is made again (its calls end). Each is said in the log as
+  `… reset after a panic: …`; the third time, that part is left off until the next Start. A panic anywhere else
+  stops recording and starts it again by itself, at most 3 times in 10 minutes. Every panic is logged with its
+  thread and where it was. See [Troubleshooting](docs/troubleshooting.md#reset-after-a-panic).
+- **A radio reopened every 50 ms once its decoding stopped** (#358). With the decoding thread gone, a radio's
+  samples had nobody to take them: it closed at its first block and opened again at once, forever. On Linux each
+  reopen gave the device back to the kernel's `airspy` module (`Registered as swradio0` in the journal). The radio
+  now stays closed. And an Airspy no longer logs `stream tolerated 1 transient transfer errors` each time it's
+  closed: the transfer cut short by stopping isn't counted.
+- **Guards found looking for more of #358's kind.** P25 Phase 1: a symbol without soft bits (a NaN, as all-zero
+  samples give) inside a frame that has them took a TSBK's last block past the end of its soft bits, a panic; it
+  is now a 0 for that symbol. CQPSK: a NaN or infinite sample no longer stalls the symbol timing for good. MSD,
+  the level fit and the M4A tagger check their bounds; a tone carried in the voice frames no longer stretches a
+  tone the audio detector found after it. Decoding is unchanged on clean signals.
+
+## [0.6.4] — 2026-12-05
+
+A fix for P25 control channels next to a much stronger channel, which on fast radios (Airspy, SDRplay, HackRF at
+3–10 MS/s) could decode nothing at all; RTL-SDRs gain from it too.
+
+- **A weak control channel beside a strong one, on a fast radio** (#355). Every radio's channel filter had 4,097
+  taps, sharp at an RTL-SDR's rate but 13 kHz from pass to stop at 10 MS/s. A weak P25 control channel whose
+  neighbour 12.5 kHz away was 22–28 dB stronger got that neighbour 17 dB down, stronger than itself, and on an
+  Airspy R2 at 10 MS/s decoded nothing. The filter now has twice the taps for each doubling of the rate above
+  2.56 MS/s (16,385 at 10 MS/s), as sharp as at 2.4 MS/s; RTL-SDR rates are unchanged. And P25 control channels
+  are opened 6 kHz wide, not 7, which decoded more at every tuning error tried. On jlutz33's capture, through the
+  whole recorder: 0 messages from the weak site before, 2,183 good after, its calls followed, the other seven
+  sites as they were. Radios above 2.56 MS/s show noise floors and levels per
+  narrower FFT bin, so 3 dB (3–5 MS/s) or 6 dB (6–10 MS/s) lower than before; channel-to-floor figures, SNR and
+  squelch are unchanged. About 4 % more CPU on those radios. `tool cc` and `tool p2` take `--cutoff`.
+
+## [0.6.3] — 2026-12-04
+
+**Upgrading: update Broadcastify, OpenMHz and Rdio Scanner.** A multi-site call now tells plugins its sites as
+`copies` (SDK 0.22.0, below). With an uploader built on an earlier SDK, a call heard on several sites goes only to
+the settings of the site its copy was kept from, so a site with an account of its own misses calls. Broadcastify
+0.3.2, OpenMHz 0.2.2 and Rdio Scanner 0.1.14 are built for it: use **Update** on each plugin's card (Plugins
+page). Other plugins need nothing.
+
+New in this version: the recorder announces itself on the local network (Bonjour) and finds SoapyRemote radios
+there, an Events page, why each call's copy was kept, a talkgroup's calls saved in the order they were said,
+internet streams without false warnings or gaps, and P25 simulcast and voice-channel fixes.
+
+- **A copy cut short by the next transmission is found to be a duplicate again** (#231). A site's copy was weighed
+  against the saved one with every scrap of audio it heard, including the next talker's first frames as it ended on
+  the next transmission, which `minTransmissionS` then left out of its call. Its saved audio was all inside the saved
+  copy's, yet the scrap made it look like a transmission the other had missed, and both were saved. A copy is now
+  weighed by the audio it's saved with. On a 13-site ARMER system on 0.6.2: 3 duplicate pairs in 14,000 calls, 2
+  of them this.
+- **Calls saved together go out in the order they were said.** A busy talkgroup's calls, held while another
+  site's copies went on, were saved and sent to plugins best copy first, so Broadcastify Calls, which plays calls as
+  they come, played a page's answer before the page: five calls on a dispatch talkgroup came out 1st, 5th, 4th,
+  3rd, 2nd. They're still weighed best first, but now saved oldest first. The finish threads then kept them in that
+  order only by chance (a short call was stored and sent while a longer one before it was still encoding), so now a
+  talkgroup's calls are all finished by the same thread, and a call that ends before one begun ahead of it on its
+  talkgroup (one that missed its terminator and ran on to its timeout) waits for it. On the same system about 1 call in 100 had been saved before
+  an earlier call on its site and talkgroup.
 - **SoapyRemote radios found on the network.** SoapyRemote servers announce themselves (`_soapy._tcp`); the
   recorder finds them as they appear and lists their radios in a SoapySDR source's **Device** list without a
   search, with the arguments that open them (the server, its driver and serial, over TCP). A **SoapyRemote**

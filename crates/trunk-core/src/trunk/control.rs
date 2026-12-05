@@ -37,8 +37,11 @@ use crate::p25::diversity::{best_frame, control_frame, Bank, BankConfig, Group, 
 use crate::smartnet;
 use crate::tetra;
 
-/// One-sided channel filter cutoff of a P25 control channel, Hz.
-pub const P25_CUTOFF_HZ: f64 = 7000.0;
+/// One-sided channel filter cutoff of a P25 control channel, Hz. 6 kHz, under its voice channels' 7: a
+/// strong carrier on the next 12.5 kHz channel starts 7.5 kHz out, and Phase 1 (C4FM or CQPSK, 4.8 ksym/s)
+/// needs under 6. Measured on a weak control channel beside one 22–28 dB stronger, 6 kHz decoded more at
+/// every tuning error up to 3 kHz either way than 7 (#355).
+pub const P25_CUTOFF_HZ: f64 = 6000.0;
 
 /// A trunked system's protocol, and what it needs to be set up. (Voice
 /// isn't part of it: each grant says what its call carries.)
@@ -1058,6 +1061,38 @@ mod tests {
         let total = reported.last().unwrap().1;
         assert!((4300..=5600).contains(&total), "a second of nothing is about 4800 symbols: {total}");
         assert!(reported.windows(2).all(|w| w[1].1 >= w[0].1), "only grows");
+    }
+
+    /// A P25 control channel's neighbour on the next 12.5 kHz channel, its band from 7.5 kHz out (#355), is
+    /// held at least 50 dB down at an RTL-SDR's rates and an Airspy's: tones 7.5 to 15 kHz from the
+    /// channel, through a source's own filter at the control channel's cutoff, against one on it. (At
+    /// 10 MS/s with 4,097 taps and 7 kHz they came through 8 dB down at 7.5 kHz and 21 at 10: a neighbour
+    /// 22–28 dB stronger came through stronger than the channel. At 2.4 MS/s, 7 kHz left 7.5 kHz 16 dB down.)
+    #[test]
+    fn the_next_channel_is_held_off_at_any_rate() {
+        use crate::dsp::Channelizer;
+        for fs in [1_024_000.0, 2_400_000.0, 10_000_000.0] {
+            let level = |d: f64| {
+                let mut c = Channelizer::new(fs, 24_000.0, 0.0);
+                let (head, _, _) = c.add_head(100_000.0, P25_CUTOFF_HZ, 0.0);
+                let x: Vec<Complex32> = (0..(0.06 * fs) as usize).map(|i| Complex32::from_polar(1.0, (std::f64::consts::TAU * (100_000.0 + d) * i as f64 / fs) as f32)).collect();
+                let (mut i, mut blocks, mut p) = (0, 0, 0.0f64);
+                while i < x.len() {
+                    let (took, ran) = c.feed(&x[i..]);
+                    i += took;
+                    // (After the filter's first blocks, which start from silence.)
+                    if ran && { blocks += 1; blocks } > 2 {
+                        p += c.output(head).unwrap_or_default().iter().map(|v| v.norm_sqr() as f64).sum::<f64>();
+                    }
+                }
+                p
+            };
+            let on = level(0.0);
+            for d in [7_500.0, 8_500.0, 10_000.0, 12_500.0, 15_000.0] {
+                let db = 10.0 * (level(-d) / on).log10();
+                assert!(db < -50.0, "{} MS/s: {} kHz out, {db:.0} dB", fs / 1e6, d / 1e3);
+            }
+        }
     }
 
     /// The modulation shown goes by the kind of receiver that found the frames, not by its

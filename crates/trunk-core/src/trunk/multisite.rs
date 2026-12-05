@@ -228,8 +228,16 @@ impl Held {
         out
     }
 
-    /// Leave out what the saved call won't have ([`Recorded::trim`]).
+    /// Leave out what the saved call won't have ([`Recorded::trim`]), and
+    /// when it was heard with it: a copy is weighed by the audio it would be
+    /// saved with, not by a scrap left out (the next talker's first frames,
+    /// heard as a weak site's copy ends on the next transmission, #231).
     pub fn trim(&mut self, min_tx_s: f64) {
+        if let Some(ranges) = self.rec.tx.kept(self.rec.audio.len(), min_tx_s, crate::mbe::SAMPLE_RATE) {
+            let kept: Vec<Span> = self.rec.tx.stretches_in(&ranges).into_iter().map(|(start_s, end_s)| Span { start_s, end_s }).collect();
+            self.audio = kept.first().zip(kept.last()).map(|(a, b)| Span { start_s: a.start_s, end_s: b.end_s });
+            self.stretches = kept;
+        }
         self.rec.trim(&mut self.call.sources, min_tx_s);
     }
 
@@ -297,6 +305,8 @@ struct Waiting {
     saving: Saving,
     key: LiveKey,
     link: bool,
+    /// When its first copy began.
+    began_s: f64,
     /// When its last copy ended.
     ended_s: f64,
 }
@@ -485,8 +495,11 @@ impl MultiSite {
     /// waits itself: sites whose calls begin out of step group a copy with
     /// another call than the one holding it, and one saved can't be
     /// unsaved (#231: a site's copy cut short by the next transmission was
-    /// saved before another site's whole one). Not past [`SAVE_WAIT_S`]:
-    /// a busy talkgroup's calls could chain on.
+    /// saved before another site's whole one). It waits too while a call of
+    /// its talkgroup begun before it is going or waits, so a talkgroup's
+    /// calls are saved in the order they began (one saved first would be
+    /// played first). Not past [`SAVE_WAIT_S`]: a busy talkgroup's calls
+    /// could chain on.
     pub fn conclude(&mut self, c: &Call, held: Option<Held>, prefers: impl Fn(&Call) -> bool) -> (Vec<Saving>, Option<Event>) {
         let (ended, told) = self.end(c, held);
         if let Some((mut saving, link)) = ended {
@@ -500,7 +513,8 @@ impl MultiSite {
                 copies.insert(0, first);
                 saving.why = why;
             }
-            self.waiting.push(Waiting { saving, key: LiveKey::of(c), link, ended_s: Span::of(c).end_s });
+            let began_s = saving.copies.iter().map(|h| h.call.start_s).fold(c.start_s, f64::min);
+            self.waiting.push(Waiting { saving, key: LiveKey::of(c), link, began_s, ended_s: Span::of(c).end_s });
         }
         (self.ready(Span::of(c).end_s), told)
     }
@@ -509,12 +523,15 @@ impl MultiSite {
     fn ready(&mut self, now_s: f64) -> Vec<Saving> {
         let going: Vec<&Call> = self.convs.values().flat_map(|v| v.members.iter().filter(|m| m.open).map(|m| &m.call)).collect();
         let w = &self.waiting;
-        let mut waits: Vec<bool> = w.iter().map(|x| now_s - x.ended_s < SAVE_WAIT_S && !x.saving.copies.is_empty() && going.iter().any(|c| x.waits_for(c))).collect();
-        // (And those that may be held by a call that waits.)
+        // (A call of its talkgroup begun before it, still going: saved after it otherwise.)
+        let began = |v: &Conversation| v.members.iter().map(|m| m.call.start_s).fold(f64::INFINITY, f64::min);
+        let behind = |x: &Waiting| self.convs.values().any(|v| v.members.first().is_some_and(|m| LiveKey::of(&m.call) == x.key) && began(v) < x.began_s);
+        let mut waits: Vec<bool> = w.iter().map(|x| now_s - x.ended_s < SAVE_WAIT_S && !x.saving.copies.is_empty() && (going.iter().any(|c| x.waits_for(c)) || behind(x))).collect();
+        // (And those that may be held by a call that waits, or begun after one of their talkgroup that waits.)
         loop {
             let more: Vec<usize> = (0..w.len())
                 .filter(|&i| !waits[i] && now_s - w[i].ended_s < SAVE_WAIT_S && !w[i].saving.copies.is_empty())
-                .filter(|&i| (0..w.len()).any(|j| j != i && waits[j] && w[j].saving.copies.iter().any(|h| w[i].waits_for(&h.call))))
+                .filter(|&i| (0..w.len()).any(|j| j != i && waits[j] && (w[j].saving.copies.iter().any(|h| w[i].waits_for(&h.call)) || (w[j].key == w[i].key && w[j].began_s < w[i].began_s))))
                 .collect();
             if more.is_empty() {
                 break;
@@ -662,6 +679,11 @@ mod tests {
 
     /// Site `site`'s copy, its audio heard over `stretches` (s), with `talkers` named (unit, when).
     fn heard_over(id: CallId, site: u16, stretches: &[(f64, f64)], talkers: &[(u32, f64)]) -> Held {
+        heard_over_kept(id, site, stretches, talkers, 0.0)
+    }
+
+    /// [`heard_over`], trimmed as a system keeping transmissions of `min_tx_s` or more would save it.
+    fn heard_over_kept(id: CallId, site: u16, stretches: &[(f64, f64)], talkers: &[(u32, f64)], min_tx_s: f64) -> Held {
         let mut rec = Recorded::new(InBandSpec::default());
         for &(from, to) in stretches {
             let mut t = from;
@@ -677,8 +699,23 @@ mod tests {
         let sources = talkers.iter().map(|&(src, time_s)| CallSource { src, time_s, ..Default::default() }).collect();
         let call = Call { talkgroup: 2030, start_s: stretches[0].0, sources, ..call(id, site, stretches[0].0) };
         let mut h = Held::new(call, rec, Default::default());
-        h.trim(0.0);
+        h.trim(min_tx_s);
         h
+    }
+
+    /// A copy is weighed by the audio it's saved with: a scrap too short to
+    /// keep doesn't make it a copy of something the saved one missed.
+    #[test]
+    fn a_scrap_left_out_doesnt_make_a_copy_its_own() {
+        // 309467/309468: waseca heard 169026 for 0.7 s; rice, weak, the same 0.5 s, then (ending on the next
+        // transmission) 0.2 s of the next talker 4.5 s later, which minTransmissionS 0.3 leaves out of its call.
+        let waseca = Kept::of(&heard_over_kept(1, 0, &[(0.0, 0.54)], &[(169026, -0.1)], 0.3));
+        let rice = heard_over_kept(2, 2, &[(0.04, 0.58), (4.5, 4.5)], &[(169026, -0.1)], 0.3);
+        assert_eq!(rice.rec.audio.len(), 4 * 9 * FRAME_SAMPLES, "saved without the scrap");
+        assert!(waseca.holds(&rice), "so it's a duplicate");
+        // Kept, the same piece is a transmission waseca missed.
+        let rice = heard_over_kept(3, 2, &[(0.04, 0.58), (4.5, 4.5)], &[(169026, -0.1)], 0.0);
+        assert!(!waseca.holds(&rice), "a transmission it didn't hear");
     }
 
     /// Copies with audio are the same when heard at the same time, whoever
@@ -739,6 +776,48 @@ mod tests {
         let kept = Kept::of(&v[0].copies[0]);
         let cut = v[1].copies.iter().find(|h| h.call.id == 4).unwrap();
         assert!(kept.holds(cut), "so the copy cut short is a duplicate");
+        assert!(m.is_empty());
+    }
+
+    /// A talkgroup's call that ends while one begun before it is still going
+    /// waits for it: saved first, it would be played first. Here (as on a
+    /// live system) the first missed its terminator and ran on to its
+    /// timeout, and the next ended first; and a call held for another
+    /// site's copy holds those begun after it the same way.
+    #[test]
+    fn a_call_waits_for_its_talkgroups_calls_begun_before_it() {
+        let none = |_: &Call| false;
+        let tg = |id, site, start_s, end_s| Call { talkgroup: 74, last_audio_s: end_s, last_update_s: end_s, ..call(id, site, start_s) };
+        let with = |c: &Call, good| {
+            let mut h = held(c.id as CallId, c.site.unwrap(), good, 0, 0);
+            h.call = c.clone();
+            h
+        };
+        let sorted = |v: &[Saving]| {
+            let mut s = ids(v);
+            s.sort();
+            s
+        };
+        // One site: the first runs on to its timeout.
+        let mut m = MultiSite::default();
+        let (first, next) = (tg(1, 0, 0.0, 5.7), tg(2, 0, 3.6, 5.2));
+        for c in [&first, &next] {
+            begin(&mut m, c.clone());
+        }
+        assert!(m.conclude(&next, Some(with(&next, 50)), none).0.is_empty(), "the call begun before it is still going");
+        let (v, _) = m.conclude(&first, Some(with(&first, 50)), none);
+        assert_eq!(sorted(&v), [1, 2], "both at once, for the engine to save oldest first");
+        assert!(m.is_empty());
+        // Two sites: the page's copies end, but it waits for a call that may hold one; the answer waits for the page.
+        let mut m = MultiSite::default();
+        let (page, page_far, answer) = (tg(1, 0, 0.0, 4.0), tg(2, 1, 0.1, 9.0), tg(3, 0, 5.0, 6.0));
+        for c in [&page, &page_far, &answer] {
+            begin(&mut m, c.clone());
+        }
+        assert!(m.conclude(&page, Some(with(&page, 200)), none).0.is_empty(), "its other copy is going");
+        assert!(m.conclude(&answer, Some(with(&answer, 50)), none).0.is_empty());
+        let (v, _) = m.conclude(&page_far, Some(with(&page_far, 150)), none);
+        assert_eq!(sorted(&v), [1, 3]);
         assert!(m.is_empty());
     }
 

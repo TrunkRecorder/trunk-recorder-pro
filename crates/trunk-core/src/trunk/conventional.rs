@@ -860,6 +860,8 @@ struct Chan {
     /// Its squelch, learned ([`ConvChannel::auto_squelch`]).
     auto: Option<AutoSquelch>,
     open: Option<Open>,
+    /// How many times it panicked and was closed ([`crate::panics::RESETS`]: then it stays closed).
+    resets: u32,
 }
 
 impl Chan {
@@ -966,6 +968,12 @@ impl<'a> CallRules<'a> {
 }
 
 impl Conventional {
+    /// Channel `i`'s receiver while it's open (a test puts a broken one in its place).
+    #[cfg(test)]
+    pub(super) fn open_voice(&mut self, i: usize) -> Option<&mut Box<dyn VoiceDecoder>> {
+        self.chans.get_mut(i)?.open.as_mut().map(|o| &mut o.voice)
+    }
+
     /// `sources`: the engine's. A channel no source can hear ([`ConvChannel::heard_on`]) is an error.
     pub fn new(channels: &[ConvChannel], sources: &[SourceConfig], cfg: ConvConfig, bank_cfg: BankConfig) -> Result<Self, String> {
         let mut chans = Vec::new();
@@ -1001,7 +1009,7 @@ impl Conventional {
             let tune_ref = !mode.analog() && rows.iter().any(|r| r.tune_ref);
             let watch = (mode == ConvMode::Am && pick.is_none()).then(am::LineWatch::default);
             let auto = rows.iter().all(|r| r.auto_squelch).then(AutoSquelch::default);
-            chans.push(Chan { freq_hz, chosen: mode, system, analog, shape, squelch_db, rows, routed, skipped: [None, None], tally: CopyTally::default(), source: src, tuning, tune_ref, offset_hz, pick, slice, power: 0.0, watch, ignored: Vec::new(), bar_db: bar, raised: false, auto, open: None });
+            chans.push(Chan { freq_hz, chosen: mode, system, analog, shape, squelch_db, rows, routed, skipped: [None, None], tally: CopyTally::default(), source: src, tuning, tune_ref, offset_hz, pick, slice, power: 0.0, watch, ignored: Vec::new(), bar_db: bar, raised: false, auto, open: None, resets: 0 });
         }
         if !outside.is_empty() {
             return Err(format!("Conventional channel(s) outside every source's bandwidth: {} MHz — move a center frequency or disable them.", outside.join(", ")));
@@ -1178,105 +1186,123 @@ impl Conventional {
         let dflt = self.cfg.squelch_db;
         let mut bins = Vec::new();
         for (idx, ch) in self.chans.iter_mut().enumerate() {
-            if ch.source != source || self.disabled.contains(&ch.system) {
+            if ch.source != source || self.disabled.contains(&ch.system) || ch.resets >= crate::panics::RESETS {
                 continue;
             }
-            let rules = &CallRules::of(system(ch.system));
-            let floor = self.floors[source].slices[ch.slice].max(1e-30);
-            // (A stream's channel: its audio's power.)
-            let Some(bp) = front.power(ch.offset_hz, ch.shape.detect_half_bw, ch.pick) else { continue };
-            ch.power = if ch.power == 0.0 { bp } else { ch.power + a * (bp - ch.power) };
-            let snr_db = match (&mut ch.watch, front.air()) {
-                _ if gap => f64::NEG_INFINITY,
-                // AM: its carrier's line, above where noise alone puts the strongest bins
-                // (steady lines left out), or its band power, whichever is the stronger.
-                (Some(w), Some(chz)) => {
-                    let first = chz.band_bins(ch.offset_hz, ch.shape.detect_half_bw, &mut bins);
-                    w.update(&bins, first, chz.bin_hz(), floor, chz.block_seconds(), a).max(10.0 * (ch.power / floor).log10())
+            let ran = crate::panics::caught(|| {
+                let rules = &CallRules::of(system(ch.system));
+                let floor = self.floors[source].slices[ch.slice].max(1e-30);
+                // (A stream's channel: its audio's power.)
+                let Some(bp) = front.power(ch.offset_hz, ch.shape.detect_half_bw, ch.pick) else { return };
+                ch.power = if ch.power == 0.0 { bp } else { ch.power + a * (bp - ch.power) };
+                let snr_db = match (&mut ch.watch, front.air()) {
+                    _ if gap => f64::NEG_INFINITY,
+                    // AM: its carrier's line, above where noise alone puts the strongest bins
+                    // (steady lines left out), or its band power, whichever is the stronger.
+                    (Some(w), Some(chz)) => {
+                        let first = chz.band_bins(ch.offset_hz, ch.shape.detect_half_bw, &mut bins);
+                        w.update(&bins, first, chz.bin_hz(), floor, chz.block_seconds(), a).max(10.0 * (ch.power / floor).log10())
+                    }
+                    _ => 10.0 * (ch.power / floor).log10(),
+                };
+                // (The receiver's own squelch, and reception, go by the configured threshold: a learned one
+                // only decides what opens the channel.)
+                let base = ch.base_db(dflt);
+                let learned = ch.learned_db(dflt);
+                let meter_thr = front.threshold(floor, ch.shape.meter_bw, (base - CLOSE_BELOW_DB).max(3.0));
+                if ch.open.is_none() {
+                    if ch.raised && snr_db < learned {
+                        ch.raised = false;
+                    }
+                    if !ch.raised {
+                        ch.bar_db = learned;
+                    }
+                    // Under a learned squelch, now and then one is let in anyway: what it carries keeps the learning honest.
+                    let probe = snr_db >= base && snr_db < ch.bar_db && !ch.raised && ch.auto.as_mut().is_some_and(|a| a.probe_due(now_s));
+                    if snr_db >= ch.bar_db || probe {
+                        Self::open(ch, front, now_s, self.cfg.preroll_s, self.tape_sink.on(), self.bank_cfg, self.cfg.vocoder, meter_thr, idx as u32, ids, rules, out);
+                    }
+                    return;
                 }
-                _ => 10.0 * (ch.power / floor).log10(),
-            };
-            // (The receiver's own squelch, and reception, go by the configured threshold: a learned one
-            // only decides what opens the channel.)
-            let base = ch.base_db(dflt);
-            let learned = ch.learned_db(dflt);
-            let meter_thr = front.threshold(floor, ch.shape.meter_bw, (base - CLOSE_BELOW_DB).max(3.0));
-            if ch.open.is_none() {
-                if ch.raised && snr_db < learned {
-                    ch.raised = false;
-                }
-                if !ch.raised {
-                    ch.bar_db = learned;
-                }
-                // Under a learned squelch, now and then one is let in anyway: what it carries keeps the learning honest.
-                let probe = snr_db >= base && snr_db < ch.bar_db && !ch.raised && ch.auto.as_mut().is_some_and(|a| a.probe_due(now_s));
-                if snr_db >= ch.bar_db || probe {
-                    Self::open(ch, front, now_s, self.cfg.preroll_s, self.tape_sink.on(), self.bank_cfg, self.cfg.vocoder, meter_thr, idx as u32, ids, rules, out);
-                }
-                continue;
-            }
-            let o = ch.open.as_mut().unwrap();
-            o.peak_db = o.peak_db.max(snr_db);
-            let o = ch.open.as_ref().unwrap();
-            let Some(samples) = front.output(o.head, ch.pick) else { continue };
-            if let Some(w) = &ch.watch {
-                // A spur learned while it's open isn't listened to either.
-                let ignore = w.ignored();
-                if ignore != ch.ignored {
-                    ch.open.as_mut().unwrap().voice.set_ignore(&ignore);
-                    ch.ignored = ignore;
-                }
-            }
-            Self::run(ch, &samples, now_s, meter_thr, idx as u32, ids, rules, out);
-            // Reception: the channel's power while its carrier is up, against the floor (both as a channel's head would see them).
-            if snr_db >= base {
-                let bw = ch.shape.meter_bw;
-                let (sig, noise) = (front.noise_in_band(ch.power, bw), front.noise_in_band(floor, bw));
-                for l in ch.open.as_mut().unwrap().live.iter_mut().flatten() {
-                    if now_s - l.call.last_audio_s < 0.5 {
-                        l.rec.reception.signal(sig);
-                        l.rec.reception.noise(noise);
+                let o = ch.open.as_mut().unwrap();
+                o.peak_db = o.peak_db.max(snr_db);
+                let o = ch.open.as_ref().unwrap();
+                let Some(samples) = front.output(o.head, ch.pick) else { return };
+                if let Some(w) = &ch.watch {
+                    // A spur learned while it's open isn't listened to either.
+                    let ignore = w.ignored();
+                    if ignore != ch.ignored {
+                        ch.open.as_mut().unwrap().voice.set_ignore(&ignore);
+                        ch.ignored = ignore;
                     }
                 }
-            }
-            // Wind down.
-            let (on, tune) = (ch.on(idx), ch.tune_ref);
-            let Open { live, judged, .. } = ch.open.as_mut().unwrap();
-            for live in live.iter_mut() {
-                if live.as_ref().is_some_and(|l| rules.calls.quiet(&l.call, now_s)) {
-                    Open::judged(judged, Self::end(live.take().unwrap(), CallEnd::Timeout, on, tune, out));
-                }
-            }
-            let o = ch.open.as_ref().unwrap();
-            if o.live.iter().all(Option::is_none) && now_s - o.last_carrier_s.max(o.opened_s) > CLOSE_HANG_S && now_s >= o.held_until_s {
-                if !o.carrier_seen {
-                    // The meter never confirmed it: leakage or a spur. Wait
-                    // for the band to rise further (or fall back) first.
-                    ch.bar_db = snr_db + FALSE_OPEN_RAISE_DB;
-                    ch.raised = true;
-                }
-                if ch.open.as_ref().unwrap().voice.resolved().is_none() {
-                    // An auto channel that closes undecided (a call shorter than its wait) settles now, its call ending with it
-                    // (as of when the carrier went, not the hang after).
-                    let ended_s = ch.open.as_ref().unwrap().last_carrier_s;
-                    Self::flush_open(ch, ended_s, idx as u32, ids, rules, out);
-                    let Open { live, judged, .. } = ch.open.as_mut().unwrap();
-                    for l in live.iter_mut().filter_map(Option::take) {
-                        Open::judged(judged, Self::end(l, CallEnd::Timeout, on, tune, out));
+                Self::run(ch, &samples, now_s, meter_thr, idx as u32, ids, rules, out);
+                // Reception: the channel's power while its carrier is up, against the floor (both as a channel's head would see them).
+                if snr_db >= base {
+                    let bw = ch.shape.meter_bw;
+                    let (sig, noise) = (front.noise_in_band(ch.power, bw), front.noise_in_band(floor, bw));
+                    for l in ch.open.as_mut().unwrap().live.iter_mut().flatten() {
+                        if now_s - l.call.last_audio_s < 0.5 {
+                            l.rec.reception.signal(sig);
+                            l.rec.reception.noise(noise);
+                        }
                     }
                 }
-                let mut o = ch.open.take().unwrap();
-                if let (Some(head), Some(chz)) = (o.head, front.air_mut()) {
-                    chz.remove_head(head);
+                // Wind down.
+                let (on, tune) = (ch.on(idx), ch.tune_ref);
+                let Open { live, judged, .. } = ch.open.as_mut().unwrap();
+                for live in live.iter_mut() {
+                    if live.as_ref().is_some_and(|l| rules.calls.quiet(&l.call, now_s)) {
+                        Open::judged(judged, Self::end(live.take().unwrap(), CallEnd::Timeout, on, tune, out));
+                    }
                 }
-                // What it carried, for the squelch to learn from. A digital channel that opened and
-                // decoded nothing (no sync: a carrier, the band) heard noise.
-                let digital = !ch.chosen.analog();
-                if let (Some(a), Some(speech)) = (ch.auto.as_mut(), o.speech().or(digital.then_some(false))) {
-                    a.seen(now_s, o.peak_db, speech, base);
+                let o = ch.open.as_ref().unwrap();
+                if o.live.iter().all(Option::is_none) && now_s - o.last_carrier_s.max(o.opened_s) > CLOSE_HANG_S && now_s >= o.held_until_s {
+                    if !o.carrier_seen {
+                        // The meter never confirmed it: leakage or a spur. Wait
+                        // for the band to rise further (or fall back) first.
+                        ch.bar_db = snr_db + FALSE_OPEN_RAISE_DB;
+                        ch.raised = true;
+                    }
+                    if ch.open.as_ref().unwrap().voice.resolved().is_none() {
+                        // An auto channel that closes undecided (a call shorter than its wait) settles now, its call ending with it
+                        // (as of when the carrier went, not the hang after).
+                        let ended_s = ch.open.as_ref().unwrap().last_carrier_s;
+                        Self::flush_open(ch, ended_s, idx as u32, ids, rules, out);
+                        let Open { live, judged, .. } = ch.open.as_mut().unwrap();
+                        for l in live.iter_mut().filter_map(Option::take) {
+                            Open::judged(judged, Self::end(l, CallEnd::Timeout, on, tune, out));
+                        }
+                    }
+                    let mut o = ch.open.take().unwrap();
+                    if let (Some(head), Some(chz)) = (o.head, front.air_mut()) {
+                        chz.remove_head(head);
+                    }
+                    // What it carried, for the squelch to learn from. A digital channel that opened and
+                    // decoded nothing (no sync: a carrier, the band) heard noise.
+                    let digital = !ch.chosen.analog();
+                    if let (Some(a), Some(speech)) = (ch.auto.as_mut(), o.speech().or(digital.then_some(false))) {
+                        a.seen(now_s, o.peak_db, speech, base);
+                    }
+                    o.tapped(None, now_s, out);
+                    keep_tape(&self.tape_sink, &mut o);
                 }
-                o.tapped(None, now_s, out);
-                keep_tape(&self.tape_sink, &mut o);
+            });
+            // A panic (a receiver's or a detector's bug on some air): the channel closes, its calls
+            // ended, and opens afresh on the next carrier.
+            if let Err(why) = ran {
+                if let Some(o) = ch.open.take() {
+                    if let (Some(head), Some(chz)) = (o.head, front.air_mut()) {
+                        chz.remove_head(head);
+                    }
+                    let (on, tune) = (ch.on(idx), ch.tune_ref);
+                    for l in o.live.into_iter().flatten() {
+                        let _ = crate::panics::caught(|| Self::end(l, CallEnd::Stopped, on, tune, out));
+                    }
+                }
+                ch.resets += 1;
+                let closed = if ch.resets >= crate::panics::RESETS { " (closed till recording starts again)" } else { "" };
+                crate::panics::reset(Some(ch.system as u16), None, &format!("Channel {:.5} MHz{closed}", ch.freq_hz / 1e6), &why);
             }
         }
     }

@@ -381,6 +381,40 @@ impl Ctx {
         }
     }
 
+    /// The run whose stop flag is `run` stopped by a panic ([`Session::broken`]): started again,
+    /// the calls in progress lost at most, unless that happened [`CRASHES`] times in
+    /// [`CRASH_WINDOW`] (then it stays stopped, saying why: a panic each time is no recording
+    /// either). Not if it was stopped meanwhile, or another run started.
+    fn crashed(self: &Arc<Self>, run: Arc<AtomicBool>, why: String) {
+        let ctx = self.clone();
+        // (On a thread of its own: starting again stops the run, which joins the thread that crashed.)
+        let again = move || {
+            let again = {
+                let mut l = ctx.lifecycle.lock().unwrap();
+                if l.quitting || !l.recording.as_ref().is_some_and(|r| Arc::ptr_eq(&r.stop, &run)) {
+                    return;
+                }
+                let now = Instant::now();
+                l.crashes.retain(|&t| now.duration_since(t) < CRASH_WINDOW);
+                l.crashes.push(now);
+                l.crashes.len() <= CRASHES
+            };
+            if !again {
+                let mins = CRASH_WINDOW.as_secs() / 60;
+                log::error!("Recording stopped by a panic again, started again {CRASHES} times in {mins} minutes already: not started again");
+                ctx.set_phase(Phase::Idle, Some(format!("Stopped by a panic again (started again {CRASHES} times in {mins} minutes): {why}")), false);
+                return;
+            }
+            log::warn!("Recording started again after a panic");
+            if let Err(e) = ctx.begin_recording() {
+                log::error!("Recording couldn't start again after a panic: {e}");
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("restart".into()).spawn(again) {
+            log::error!("Recording couldn't start again after a panic: {e}");
+        }
+    }
+
     /// Start a survey, in place of one running: on a source once the radios
     /// are free ([`Ctx::free_radios`]), on a spare radio (one no source
     /// names) beside the recording.
@@ -527,6 +561,8 @@ pub struct Lifecycle {
     pub survey: Option<crate::survey::SurveyRunner>,
     /// The recorder is exiting: nothing starts any more.
     quitting: bool,
+    /// When recording last stopped by a panic and was started again ([`Ctx::crashed`]).
+    crashes: Vec<Instant>,
 }
 
 pub struct Runner {
@@ -1110,6 +1146,10 @@ fn iq_live(session: &Session) -> crate::iq_capture::Live {
 /// radio's blocks are dropped there and counted ([`crate::sdr::Sink`]).
 const QUEUE_BLOCKS: usize = 256;
 
+/// Recording started again after a panic at most this many times in [`CRASH_WINDOW`] ([`Ctx::crashed`]).
+const CRASHES: usize = 3;
+const CRASH_WINDOW: Duration = Duration::from_secs(600);
+
 fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<EngineCmd>, stop: Arc<AtomicBool>, epoch: (f64, Instant), air: Air, tap: Arc<crate::iq_capture::Tap>) {
     let now_ms = || epoch.0 + epoch.1.elapsed().as_secs_f64() * 1000.0;
     // An instant on the same clock (when a driver handed samples over).
@@ -1224,6 +1264,8 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
     let taps = ctx.iq.session_began(&cfg);
     ctx.iq.set_rules(crate::iq_rules::spawn(ctx.clone(), &cfg));
     session.want_facts = ctx.iq.has_rules();
+    // A decoding thread's panic, if one had one (the engine's own are caught in it: [`Session::broken`]).
+    let crash: Arc<std::sync::OnceLock<String>> = Default::default();
     let feeders: Vec<JoinHandle<()>> = queues
         .into_iter()
         .enumerate()
@@ -1235,8 +1277,13 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
                 at_ms[i].store(u64::MAX, Ordering::Relaxed);
             }
             let air = Air { at_ms: at_ms.clone(), me: i, rate_hz: src.rate_hz, samples: Default::default(), paced };
-            let tap = taps[i].clone();
-            std::thread::Builder::new().name(format!("dsp-{i}")).spawn(move || feed_source(f, q, ctl, stop, epoch, air, tap)).expect("thread")
+            let (tap, crash) = (taps[i].clone(), crash.clone());
+            let run = move || {
+                if let Err(e) = trunk_core::panics::caught(|| feed_source(f, q, ctl, stop, epoch, air, tap)) {
+                    let _ = crash.set(e);
+                }
+            };
+            std::thread::Builder::new().name(format!("dsp-{i}")).spawn(run).expect("thread")
         })
         .collect();
     // (The finishers' too: they tell it which calls were kept.)
@@ -1256,39 +1303,49 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
         log::warn!("{}", if cfg.recording.m4a.encoder == crate::config::M4aEncoder::None { "M4A encoding is off: calls are kept as WAV only" } else { "No M4A encoder found (install ffmpeg): calls are kept as WAV only" });
     }
     // Calls are finished on threads of their own (each may be encoding an
-    // .m4a), so a slow disk or encoder doesn't hold up decoding.
-    let (fin_tx, fin_rx) = mpsc::sync_channel::<Finish>(1024);
-    let fin_rx = Arc::new(Mutex::new(fin_rx));
-    let finishers: Vec<JoinHandle<()>> = (0..finishers())
+    // .m4a), so a slow disk or encoder doesn't hold up decoding. A talkgroup's
+    // calls all go to the same one ([`finisher_for`]), so they're stored and
+    // handed to the plugins in the order the engine saved them: a short call
+    // doesn't get ahead of a longer one said before it while that's encoding.
+    let waiting: Arc<Mutex<FinishWaiting>> = Default::default();
+    let (fin_tx, finishers): (Vec<mpsc::Sender<Finish>>, Vec<JoinHandle<()>>) = (0..finishers())
         .map(|i| {
-            let (ctx, dir, spool, encoder, rx, told) = (ctx.clone(), dir.clone(), spool.clone(), encoder.clone(), fin_rx.clone(), told.clone());
-            std::thread::Builder::new().name(format!("finish-{i}")).spawn(move || finish_calls(&ctx, &dir, spool.as_deref(), &rx, encoder.as_ref(), &told)).expect("thread")
+            let (tx, rx) = mpsc::channel::<Finish>();
+            let (ctx, dir, spool, encoder, told, waiting) = (ctx.clone(), dir.clone(), spool.clone(), encoder.clone(), told.clone(), waiting.clone());
+            (tx, std::thread::Builder::new().name(format!("finish-{i}")).spawn(move || finish_calls(&ctx, &dir, spool.as_deref(), &rx, encoder.as_ref(), &told, &waiting)).expect("thread"))
         })
-        .collect();
+        .unzip();
     let fin = |f: Finish| {
         // Behind on writing or encoding: decoding is on the sources' own
         // threads, so this waits a while; past that, it's finished here (by
-        // the same plan) rather than dropped.
+        // the same plan) rather than dropped, unless its talkgroup has calls
+        // waiting, which it would get ahead of ([`FinishWaiting::admit`]).
+        let key = (f.call.system, f.call.talkgroup);
         let until = Instant::now() + FINISH_WAIT;
-        let mut f = f;
         loop {
-            match fin_tx.try_send(f) {
-                Ok(()) => return,
-                Err(mpsc::TrySendError::Full(back)) if Instant::now() < until => {
-                    f = back;
-                    std::thread::sleep(Duration::from_millis(10));
+            let admit = waiting.lock().unwrap().admit(key, Instant::now() >= until);
+            match admit {
+                Admit::Queue => {
+                    if fin_tx[finisher_for(key.0, key.1, fin_tx.len())].send(f).is_err() {
+                        waiting.lock().unwrap().done(key);
+                    }
+                    return;
                 }
-                Err(mpsc::TrySendError::Full(back)) => return finish_one(&ctx, &dir, spool.as_deref(), back, encoder.as_ref(), &told),
-                Err(mpsc::TrySendError::Disconnected(_)) => return,
+                Admit::Wait => std::thread::sleep(Duration::from_millis(10)),
+                Admit::Here => return finish_one(&ctx, &dir, spool.as_deref(), f, encoder.as_ref(), &told),
             }
         }
     };
     let now_ms = || epoch.0 + epoch.1.elapsed().as_secs_f64() * 1000.0;
     let mut out = Vec::new();
     let mut ended_all = false;
-    loop {
+    // What stopped it if not Stop or its sources' end: a panic, in the engine or on this thread.
+    let crashed = trunk_core::panics::caught(|| loop {
         if stop.load(Ordering::Relaxed) {
-            break;
+            break None;
+        }
+        if let Some(why) = session.broken().or_else(|| crash.get().cloned()) {
+            break Some(why);
         }
         // (What the sources decoded meanwhile is collected below, every 20 ms at most.)
         // (What the sources decoded meanwhile is collected below, every 20 ms at most.)
@@ -1299,7 +1356,7 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
             next = rx.try_recv().ok();
         }
         if ended_all {
-            break;
+            break None;
         }
         // (The plugins can be swapped meanwhile: their settings changed. This iteration's, held by no lock.)
         let plugins = ctx.plugins.host();
@@ -1316,6 +1373,12 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
             ctx.clock.set_radio(session.radio_clocks());
             session.clock_sync = ctx.clock.sync_kind().map(str::to_string);
         }
+    })
+    .unwrap_or_else(Some);
+    if let Some(why) = &crashed {
+        log::error!("Recording stopped by a panic: {why}");
+        // (The sources stop, and with them their decoding threads.)
+        stop.store(true, Ordering::Relaxed);
     }
     *ctx.engine.lock().unwrap() = None;
     ctx.set_phase(Phase::Stopping, None, false);
@@ -1325,10 +1388,17 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
         let _ = f.join();
     }
     ctx.iq.session_ended();
-    session.correct_wall_clock(wall_less(now_ms()));
-    session.poll(now_ms(), &mut out);
-    session.finish(&mut out);
-    deliver(&ctx, &mut out, ctx.plugins.host().as_deref(), &rules, &fin);
+    // (After a panic the calls in progress are saved if they can be: the engine's state is the panic's.)
+    let ended = trunk_core::panics::caught(|| {
+        session.correct_wall_clock(wall_less(now_ms()));
+        session.poll(now_ms(), &mut out);
+        session.finish(&mut out);
+        deliver(&ctx, &mut out, ctx.plugins.host().as_deref(), &rules, &fin);
+    });
+    if let Err(e) = ended {
+        log::error!("Calls in progress lost: {e}");
+        out.clear();
+    }
     drop(fin_tx);
     for f in finishers {
         let _ = f.join();
@@ -1348,7 +1418,10 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
     }
     ctx.clock.recording(None);
     stop.store(true, Ordering::Relaxed);
-    ctx.set_phase(Phase::Idle, None, ended_all);
+    ctx.set_phase(Phase::Idle, crashed.as_ref().map(|why| format!("Stopped by a panic: {why}")), ended_all);
+    if let Some(why) = crashed {
+        ctx.crashed(stop, why);
+    }
 }
 
 /// One command for the running session. True when it was its last source's end.
@@ -1440,12 +1513,69 @@ const DATA_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 20
 
 /// How long decoding waits for a place in the finish queue before finishing a call itself.
 const FINISH_WAIT: Duration = Duration::from_secs(5);
+/// The most calls waiting for the finish threads, all of them together, before decoding waits for a place.
+const FINISH_CAP: usize = 1024;
+
+/// The calls handed to the finish threads and not finished yet: how many, and how many of each
+/// talkgroup's (system, talkgroup).
+#[derive(Default)]
+struct FinishWaiting {
+    total: usize,
+    by: std::collections::HashMap<(u16, u32), usize>,
+}
+
+/// What's done with a call to finish ([`FinishWaiting::admit`]).
+#[derive(Debug, PartialEq)]
+enum Admit {
+    /// To its talkgroup's thread (counted as waiting).
+    Queue,
+    /// Not yet: the queue is full.
+    Wait,
+    /// Finished by the caller: the queue stayed full, and none of its talkgroup's calls wait.
+    Here,
+}
+
+impl FinishWaiting {
+    /// A call of `key` to finish, with [`FINISH_WAIT`] `over` or not: queued while there's room. Full past
+    /// the wait, it's finished by the caller, unless calls of its talkgroup are waiting: then it's queued
+    /// after them all the same (past the cap), finished in the order it was said.
+    fn admit(&mut self, key: (u16, u32), over: bool) -> Admit {
+        let mine = self.by.get(&key).copied().unwrap_or(0);
+        if self.total < FINISH_CAP || over && mine > 0 {
+            self.total += 1;
+            *self.by.entry(key).or_default() += 1;
+            Admit::Queue
+        } else if over {
+            Admit::Here
+        } else {
+            Admit::Wait
+        }
+    }
+
+    /// A call of `key` queued is finished.
+    fn done(&mut self, key: (u16, u32)) {
+        self.total = self.total.saturating_sub(1);
+        if let Some(n) = self.by.get_mut(&key) {
+            *n -= 1;
+            if *n == 0 {
+                self.by.remove(&key);
+            }
+        }
+    }
+}
+
+/// Which of `n` finish threads finishes a call of `system`'s `talkgroup`: always the same one, so
+/// its calls are finished one at a time, in the order they were saved.
+fn finisher_for(system: u16, talkgroup: u32, n: usize) -> usize {
+    ((u64::from(system) << 32 | u64::from(talkgroup)) % n.max(1) as u64) as usize
+}
 
 /// A finish thread: each call it's given, until the recording ends.
-fn finish_calls(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, rx: &Mutex<mpsc::Receiver<Finish>>, encoder: Option<&(plugins::Encoder, u32)>, told: &mpsc::Sender<EngineCmd>) {
-    loop {
-        let Ok(f) = rx.lock().unwrap().recv() else { return };
+fn finish_calls(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, rx: &mpsc::Receiver<Finish>, encoder: Option<&(plugins::Encoder, u32)>, told: &mpsc::Sender<EngineCmd>, waiting: &Mutex<FinishWaiting>) {
+    while let Ok(f) = rx.recv() {
+        let key = (f.call.system, f.call.talkgroup);
         finish_one(ctx, dir, spool, f, encoder, told);
+        waiting.lock().unwrap().done(key);
     }
 }
 
@@ -2401,6 +2531,43 @@ mod folder_tests {
         assert!(dir.join("ohmarcs/2026/11/22/2-1.wav").exists() && dir.join("ohmarcs/2026/11/22/2-1.json").exists());
         assert_eq!(ctx.recent.lock().unwrap().len(), 1);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A talkgroup's calls are all finished by the same thread, so one can't be
+    /// stored or sent to the plugins before a call said ahead of it on that
+    /// talkgroup; the talkgroups are still spread over the threads.
+    #[test]
+    fn a_talkgroups_calls_are_finished_by_one_thread() {
+        for n in 1..=3 {
+            for (system, tg) in [(0, 74), (0, 2030), (1, 2030), (0, 21851), (2, 34020)] {
+                let t = finisher_for(system, tg, n);
+                assert!(t < n);
+                assert_eq!(t, finisher_for(system, tg, n));
+            }
+        }
+        let used: std::collections::BTreeSet<usize> = (2030..2036).map(|tg| finisher_for(0, tg, 3)).collect();
+        assert_eq!(used.len(), 3);
+        assert_eq!(finisher_for(0, 2030, 0), 0);
+    }
+
+    /// The finish threads take FINISH_CAP calls between them. Full past FINISH_WAIT, a call is finished
+    /// by the engine itself, unless its talkgroup has calls waiting, which it would get ahead of.
+    #[test]
+    fn behind_a_talkgroups_calls_are_still_finished_in_order() {
+        let mut w = FinishWaiting::default();
+        let (busy, quiet) = ((0, 2030), (0, 74));
+        for _ in 0..FINISH_CAP {
+            assert_eq!(w.admit(busy, false), Admit::Queue);
+        }
+        assert_eq!(w.admit(quiet, false), Admit::Wait, "full: it waits for a place");
+        assert_eq!(w.admit(quiet, true), Admit::Here, "none of its talkgroup's wait: finished here, in order");
+        assert_eq!(w.admit(busy, true), Admit::Queue, "after its talkgroup's calls, past the cap");
+        assert_eq!(w.total, FINISH_CAP + 1);
+        for _ in 0..=FINISH_CAP {
+            w.done(busy);
+        }
+        assert!(w.by.is_empty() && w.total == 0);
+        assert_eq!(w.admit(quiet, false), Admit::Queue);
     }
 }
 

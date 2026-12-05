@@ -249,11 +249,13 @@ macro_rules! hot_path {
                 let Some(&(prev, _)) = self.done.back() else { return sk };
                 let next = self.pending[1].0;
                 let (a, b) = (prev.sample - self.sps / 2.0, next.sample + self.sps / 2.0);
-                if a < self.iq_base as f64 {
+                // (And the window within the IQ kept, its instants in order: the receiver's
+                // re-timing at a burst moves them, a long way never, but never trusted.)
+                if a < self.iq_base as f64 || b >= self.iq_end as f64 || b < a {
                     return sk;
                 }
                 let (n0, n1) = (a.ceil() as u64, b.floor() as u64);
-                let len = (n1 - n0 + 1) as usize;
+                let len = (n1 + 1).saturating_sub(n0) as usize;
                 let padded = len.div_ceil(LANES) * LANES;
                 // The fixed symbols: re-decided before `prev`, the receiver's after `next`.
                 let mut fixed = std::mem::take(&mut self.fixed);

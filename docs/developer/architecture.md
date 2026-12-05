@@ -67,7 +67,7 @@ runs in a desktop process and in a Web Worker and gives bit-identical calls on t
 | `source-N` | one per source | Runs the radio (`sdr::run_with` over a `Radio`, or `runtime::run_file`) and sends `SourceMsg` blocks into its own queue. An Airspy's USB transfers are read on the driver's `airspy-reader` thread and taken here (an RFOne's the same way). |
 | `dsp-N` | one per source | The source's decoding thread (`runtime::feed_source`, a `Feeder`): pushes each block into the engine, which decodes it under the source's own lock and then follows it under the engine's. **The DSP runs here**, each source on a core of its own. |
 | `engine` | one | Owns the `Session`. Waits on its one `EngineCmd` channel (20 ms timeout), then `poll` → `deliver`; saves band plans, aliases, AutoTune scores and the radio registry from time to time. |
-| `finish-N` | 1–3 | The finish pool: writes every file of a call's plan (.json, .wav, .m4a, frames), sends `concluded`, hands calls to the plugin host and the Archive. |
+| `finish-N` | 1–3 | The finish pool: writes every file of a call's plan (.json, .wav, .m4a, frames), sends `concluded`, hands calls to the plugin host and the Archive. Each has its own queue, and a talkgroup's calls always go to the same one, so they're finished in the order they were saved. |
 | `plugin-<id>` + writer + stderr reader | per plugin process | Supervises one plugin child process, feeds its stdin, reads its stdout/stderr. `plugin-hold` keeps what plugin delays hold back. |
 | tokio runtime | pool | The axum web server; one task per WebSocket client, one listener per interface. |
 | `monitor`, `net-probe`, `spotlight`, `reach` | one each | Samples the computer and plugins every 2 s; TCP connectivity checks every 15 s; the Spotlight check of the recordings folder; once a minute, Tailscale and cloudflared asked what leads to the built-in interface ([`reach`](../../crates/trunk-pro/src/reach.rs)). |
@@ -116,6 +116,22 @@ delivers the last calls, joins the finish threads, gives each plugin 10 s from w
 `shutdown` (after up to 30 s to work through its queue), and saves band plans, aliases, AutoTune
 scores and the radio registry. Ctrl-C, SIGTERM and the interface's **Quit** all go through this
 path.
+
+**A panic** (`trunk-core/src/panics.rs`). Live data reaches a decoder's bug sooner or later
+(#358: a tone detector's index out of bounds), and a panic under a lock poisons it, so one panic
+used to stop every source while the process stayed up. Now the parts that decode air are reset
+where they panic, inside the lock they run under (`panics::caught`), and told as `Event::Reset`
+(a warning in the log and the system's log): a trunked voice channel's receiver is made afresh from its
+`VoiceSpec` (`SourceRx::decode_channel_safely`), a site's control channel decoder too
+(`CcResult::failed`, in `Core::after_block`: the site stops and starts), a conventional channel
+closes (`Conventional::on_block`), a call's tone detectors start afresh (`InBand::safely`). Each
+part is reset `panics::RESETS` (3) times at most, then left off: a bug that every block sets off
+isn't told every block. A panic anywhere else in the engine breaks it (`Engine::broken`: it then
+follows nothing more, and its locks are taken whatever a panic left them as). The engine thread
+then stops the run as Stop does, and `Ctx::crashed` starts recording again on a thread of its own,
+at most 3 times in 10 minutes (then it stays idle, saying why). The same happens when a dsp thread
+or the engine thread itself panics. The panic hook in `main` logs every panic with its thread and
+where it was (`panics::note`), which the reset's message carries too.
 
 **Survey** (`trunk-pro/src/survey.rs`, `trunk-core/src/survey.rs`) has the same shape: one source
 thread (`runtime::spawn_source`) retuned on request, and one survey thread stepping through the
@@ -231,7 +247,7 @@ Stages in order. Thread in brackets.
    - `Message` → `publish` (the one way onto the hub: a tokio broadcast channel of 4096, sorted by
      who may hear it) → each WebSocket task; `Topic`, `Audio` → the hub too.
    - `Audio`, `Plugin` → `PluginHost` (per-plugin queues).
-   - `File` → the finish queue (1024), waiting up to 5 s when it's full.
+   - `File` → its talkgroup's finish thread (1,024 calls waiting between them), waiting up to 5 s when they're full.
    - `Log` → logging; `Rollup` → stats store.
 10. **Finish** [`finish-N`]. `plugins::plan` decides once which of the call's files are written
    and kept (its system's file rules and what the plugins take). The finisher writes them (to the
@@ -265,20 +281,20 @@ CyberEther's multi-head `filter_engine`. One forward FFT per block serves every 
 
 | Parameter | Value |
 |---|---|
-| FFT size N | 16,384 |
-| Filter taps P | 4,097 (Blackman windowed-sinc, unit DC gain) |
-| New samples per block L = N − P + 1 | 12,288 (5.12 ms at 2.4 MSPS) |
-| Decimation D | largest power of two with D ≤ N/64 (= 256) and fs/D ≥ 24 kHz |
+| FFT size N | 4 × (P − 1): 16,384 up to 2.56 MS/s |
+| Filter taps P | 4,097 up to 2.56 MS/s, twice as many for each doubling above (8,193 at 3–5 MS/s, 16,385 at 6–10): `filter_taps`, so the transition band (about 5.5 fs / P) stays under 3.5 kHz and a strong neighbour 12.5 kHz away is held off at any rate (#355). Blackman windowed-sinc, unit DC gain |
+| New samples per block L = N − P + 1 | 12,288 (5.12 ms at 2.4 MSPS); 49,152 (4.9 ms at 10 MSPS) |
+| Decimation D | largest power of two with D ≤ N/64 (256 at N 16,384) and fs/D ≥ 24 kHz |
 | Bins per head M = N/D | 256 at 2.4 MSPS |
 | Head output rate fs/D | 37.5 kHz at 2.4 MSPS |
-| Bin spacing fs/N | 146.5 Hz at 2.4 MSPS |
+| Bin spacing fs/N | 146.5 Hz at 2.4 MSPS; 90–160 Hz at any rate above 2.56 MSPS |
 
 Output rate by sample rate: 2.4 MSPS → D 64, 37.5 kHz; 3.2 MSPS → D 128, 25 kHz; 6 MSPS →
 D 128, 46.875 kHz; 8 MSPS → D 256, 31.25 kHz; 10 MSPS → D 256, 39.0625 kHz.
 
 **A head** is one channel being listened to. `add_head(offset, cutoff, preroll_s)`:
 - picks the nearest bin to the offset and a residual NCO for the remainder;
-- takes the filter for that cutoff (cached; a direct DFT of the 4,097-tap filter at only the M
+- takes the filter for that cutoff (cached; a direct DFT of the P-tap filter at only the M
   bins around DC);
 - per block: multiplies M bins of the shared spectrum by the filter, runs an M-point inverse FFT
   (this is the decimation), keeps the valid outputs, applies the overlap-save phase correction
@@ -290,7 +306,8 @@ So each extra channel costs an M-point inverse FFT, not another full-rate filter
 
 | Channel | Cutoff |
 |---|---|
-| P25 control and voice (Phase 1 and 2), conventional P25 | 7,000 Hz |
+| P25 control channel | 6,000 Hz (`P25_CUTOFF_HZ`: a strong neighbour 12.5 kHz away starts 7.5 kHz out, #355) |
+| P25 voice (Phase 1 and 2), conventional P25 | 7,000 Hz |
 | DMR, trunked and conventional | 6,250 Hz |
 | NXDN48 | 3,400 Hz |
 | NXDN96 | 6,250 Hz |
@@ -978,9 +995,13 @@ if its clean voice is at least 90 % of the best, otherwise the most clean voice,
 errors, then earliest start. Each is saved unless one saved holds it, of this call or another saved lately (`Recent`: a site whose
 calls begin out of step can have a copy grouped with the wrong call) (`Kept::holds`: another site, the
 same talkgroup, its audio's whole `Span` give or take 0.5 s (`Held::heard`: first to last audio, not how
-long its control channel went on mentioning the channel), the same talkers in it where known
+long its control channel went on mentioning the channel; the audio it will be saved with, so not a transmission
+shorter than `minTransmissionS` that `Held::trim` leaves out), the same talkers in it where known
 (`Held::talkers`: those with half a second of its audio, not the next talker's grant nor a key-up), at
-least as much clean voice give or take 90 %); those become `Duplicate` events. A new copy joins the call
+least as much clean voice give or take 90 %); those become `Duplicate` events. Calls released together are
+weighed best first but written, and told to plugins, in the order they began (`Core::oldest_first`); and a call
+waits while one of its talkgroup begun before it is still going or waiting (one that ran on to its timeout, say),
+so a talkgroup's calls are released in that order too. A new copy joins the call
 begun nearest it. Every copy saved gets the same `transmission_id`, from the first copy's start
 (`SaveContext::first_s`) and the best copy's first talker (`SaveContext::first_talker`).
 
@@ -1055,7 +1076,7 @@ begun nearest it. Every copy saved gets the same `transmission_id`, from the fir
 |---|---|
 | A source's decoding (CPU can't keep up) | Its queue fills → its radio's sink drops blocks and counts them → `dropped` in status, gap filled, calls carry on with a hole; the busiest source's load is shown on the dashboard. Other sources decode on their own cores. |
 | One browser | Its WebSocket task falls behind the 4,096-message ring and skips messages. Recording and other browsers are unaffected. |
-| Disk / finish threads | Finish queue fills (1,024 calls) → the engine thread waits up to 5 s for a place, then writes the call itself (its whole plan, .m4a included). Its messages and plugin events wait meanwhile; decoding doesn't. |
+| Disk / finish threads | 1,024 calls wait for the finish threads → the engine thread waits up to 5 s for a place, then writes the call itself (its whole plan, .m4a included), unless calls of its talkgroup are waiting: it's queued after them all the same, so it isn't stored or sent before them (`FinishWaiting::admit`). Its messages and plugin events wait meanwhile; decoding doesn't. |
 | One plugin | Its 1,024-line queue fills → its events are dropped and counted. The engine and other plugins are unaffected. A call it never answered for counts as failed after 1 h. |
 | M4A encoder | Slows its finisher (1–3 run at once), as a slow disk does. An encode that fails leaves the call's WAV instead. |
 | A radio stalls | No data for 1 s → silence filled in by its feeder (`Feeder::idle`) so calls on that source time out; the driver reopens after 2–3 s. |
