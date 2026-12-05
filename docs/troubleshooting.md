@@ -387,6 +387,25 @@ trunk-pro plugin run openmhz ~/TrunkRecorderPro/dcfd --limit 3
 
 See [Plugins](plugins/README.md).
 
+## "reset after a panic"
+
+A bug in the recorder (a decoder reading past the end of its data on some unusual air, say) is a
+*panic*. The recorder catches it, resets the part that panicked and records on. The log (and the
+system's log on its page) says what was reset, and a log line `Panic on thread …` says where in
+the code:
+
+| Message | What happened |
+|---|---|
+| `Voice channel 851.01250 MHz reset after a panic: …` | Its receiver started afresh; its calls go on, missing a moment. The third time, the channel closes; its calls end at their timeout |
+| `Channel 155.47500 MHz reset after a panic: …` | A conventional channel closed, its call ended (saved). It opens again on the next carrier; the third time, it stays closed until the next Start |
+| `A call's tone detectors reset after a panic: …` | Tones and pages found so far are kept; the third time, that call is recorded without tone detection |
+| `Control channel decoding reset after a panic: …` | The site started afresh: its calls ended, and it learns its band plan again. The third time, the site stays stopped until the next Start |
+| `Recording stopped by a panic: …`, then `Recording started again after a panic` | A panic anywhere else stops recording; it starts again by itself within a few seconds. Calls in progress may be lost |
+| `Stopped by a panic again (started again 3 times in 10 minutes)` | It stopped for good: press **Start**, and report it |
+
+Every one of these is a bug: please [report it](#reporting-a-bug), with the `Panic on thread`
+line from the log and, if you can, a capture of the channel.
+
 ## The RAM spool
 
 `No RAM spool (…): calls go to the recordings folder` means the spool couldn't be made; recording

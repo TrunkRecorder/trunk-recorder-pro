@@ -523,6 +523,11 @@ pub fn run_with<R: Radio>(source: usize, mut radio: R, asked: Option<Gain>, tx: 
         sink.asked = now.or(asked);
         sink.raise = Some(priority::before());
         let r = radio.stream_once(&mut sink, &stop, ctl.as_deref());
+        // Nobody takes its samples any more (its decoding thread is gone): opened again, it would
+        // close at its first block, again and again (#358: an Airspy reopened every 50 ms).
+        if sink.closed {
+            return;
+        }
         drop(sink);
         // (Closing a radio being released can fail on the way out: not news.)
         if let Err(e) = r
@@ -1201,6 +1206,41 @@ mod tests {
         assert_eq!(gain(&rx), (Gain::Db(20.0), Gain::Db(21.0)), "reopened: the last it was set to");
         stop.store(true, Ordering::Relaxed);
         t.join().unwrap();
+    }
+
+    /// Its samples' taker gone (the decoding thread ended): the radio closes and its thread ends,
+    /// not opened again and again.
+    #[test]
+    fn a_radio_nobody_takes_from_is_not_opened_again() {
+        struct Opens(Arc<AtomicUsize>);
+        impl Radio for Opens {
+            const BACKOFF: Duration = Duration::from_millis(1);
+            fn rate_hz(&self) -> f64 {
+                1e6
+            }
+            fn retune_to(&mut self, _: f64) {}
+            fn gain_to(&mut self, _: Gain) {}
+            fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, _: Option<&Control>) -> Result<(), String> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                while !stop.load(Ordering::Relaxed) && sink.iq(&[Complex32::default(); 16], 0, Instant::now()) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(())
+            }
+        }
+        let (opens, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let (tx, rx) = std::sync::mpsc::sync_channel(64);
+        drop(rx);
+        let t = {
+            let (opens, stop) = (opens.clone(), stop.clone());
+            std::thread::spawn(move || run_with(0, Opens(opens), None, tx, stop, None))
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while !t.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(t.is_finished(), "still opening it: {} times", opens.load(Ordering::Relaxed));
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
     }
 
     /// Released while recording: the radio closes at its next block and isn't opened again (said

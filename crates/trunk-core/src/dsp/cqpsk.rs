@@ -217,8 +217,12 @@ impl Cqpsk {
             let m = Complex32::new(Self::at(&self.yi, self.y_base, mid), Self::at(&self.yq, self.y_base, mid));
             let e = (c.re - self.prev.re) * m.re + (c.im - self.prev.im) * m.im;
             let p = c.norm_sqr();
-            self.power = if self.power == 0.0 { p } else { self.power + 0.01 * (p - self.power) };
-            let en = if self.power > 0.0 { (e / self.power).clamp(-1.0, 1.0) } else { 0.0 } as f64;
+            // (A NaN or infinite sample: no correction, not a NaN `power` or `pos` that ends the loop
+            // for good.)
+            if p.is_finite() {
+                self.power = if self.power == 0.0 { p } else { self.power + 0.01 * (p - self.power) };
+            }
+            let en = if self.power > 0.0 && e.is_finite() { (e / self.power).clamp(-1.0, 1.0) } else { 0.0 } as f64;
             self.rate = (self.rate - ki * en * sps).clamp(-sps * 0.05, sps * 0.05);
             self.pos = next - kp * en * sps;
             let s = Complex32::new(Self::at(&self.yi, self.y_base, self.pos), Self::at(&self.yq, self.y_base, self.pos));

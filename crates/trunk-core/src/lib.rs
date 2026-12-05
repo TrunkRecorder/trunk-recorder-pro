@@ -39,6 +39,7 @@ pub mod nxdn;
 pub mod position;
 pub mod metrics;
 pub mod p25;
+pub mod panics;
 pub mod smartnet;
 pub mod sitecheck;
 pub mod survey;
