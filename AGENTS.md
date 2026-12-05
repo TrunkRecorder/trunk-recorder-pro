@@ -42,7 +42,7 @@ release notes.
 
 ## Approach
 
-Avoid bolt-on solutions and do not add duplication. sometime it is better to rearchitect an approach. We are looking for holestic solutions
+Avoid bolt-on solutions and do not add duplication. sometime it is better to rearchitect an approach. We are looking for holistic solutions
 and it would be better to use common data objects, and creating abstractions, so always look for where else something similar is 
 being done and see if it makes sense to build a common, shared solution that works for both components.
 
