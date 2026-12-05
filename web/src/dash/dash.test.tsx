@@ -7,7 +7,7 @@ import { renderToString } from "react-dom/server";
 import { defaultConfig, newConventional, newSoapy, newSystem } from "../config.ts";
 import { setSystemEnabled, setView, snapshot, transport, withEvent } from "../controller.ts";
 import { clearSeries, feedSeries } from "../series.ts";
-import { coverage, dashSystems, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
+import { coverage, dashSystems, highest, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
 import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
@@ -77,11 +77,16 @@ test("Overview: a card per system; one of several sites has a row per site", () 
   assert.match(page, /other P25 Stop Control channel — msg\/s Decoded … CC 852\.0+ MHz/, "a system of one site, as before, with its Stop");
 });
 
-test("Overview: Recorders says the most recording at once since this instance started, under Channels open", () => {
+test("Overview: Recorders says the most recording at once in the last 24 h, under Channels open", () => {
   twoSites();
   setView("overview");
-  transport.onMessage({ type: "stats", t: Date.now() / 1000, values: { "eng/recording": 2, "eng/recorders": 8, "eng/channels": 3, "eng/recordingPeak": 6 }, problems: [] });
-  assert.match(text(renderToString(<Overview />)), /Recorders 2 \/ 8 .*Channels open 3 Peak 6/);
+  transport.onMessage({ type: "stats", t: Date.now() / 1000, values: { "eng/recording": 2, "eng/recorders": 8, "eng/channels": 3 }, problems: [] });
+  // (Before the history answers: now's.)
+  assert.match(text(renderToString(<Overview />)), /Recorders 2 \/ 8 .*Channels open 3 Peak, 24 h 2/);
+  // The peak is each step's highest, not its average.
+  const h = { t0: 0, stepS: 1800, v: [1.5, null, 3.2], lo: [0, null, 1], hi: [4, null, 6], n: [30, 0, 30] };
+  assert.equal(highest(h), 6);
+  assert.equal(highest(undefined), null);
 });
 
 test("Overview: a system switched off while recording keeps its card, Not recording, with a Start that switches it on", () => {

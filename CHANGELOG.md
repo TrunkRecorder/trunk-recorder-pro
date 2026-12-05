@@ -30,6 +30,9 @@ Recording no longer stops for good when a decoder has a bug: the part that panic
   is now a 0 for that symbol. CQPSK: a NaN or infinite sample no longer stalls the symbol timing for good. MSD,
   the level fit and the M4A tagger check their bounds; a tone carried in the voice frames no longer stretches a
   tone the audio detector found after it. Decoding is unchanged on clean signals.
+- **Overview: the peak of recorders in use** (#351). The **Recorders** tile says, beside **Channels open**, the most
+  calls recorded at once in the last 24 hours (**Peak, 24 h**): each minute's highest of `eng/recording`, from the
+  history, so it spans restarts.
 
 ## [0.6.4] — 2026-12-05
 
@@ -100,9 +103,6 @@ internet streams without false warnings or gaps, and P25 simulcast and voice-cha
   the regression corpus took 38 % less CPU on a busy P25 site and 12 % on a multi-site one. Conventional channels
   still detect for themselves.
 
-- **Overview: the peak of recorders in use.** The **Recorders** tile says, under **Channels open**, the most calls
-  recorded at once since this instance started (**Peak**), counted as each call takes a recorder, so a burst between
-  two updates counts too. It is a new series, `eng/recordingPeak`.
 - **Short tones from the audio: low ones kept, speech left out; tones under 2 % apart are one.** A tone's first and
   last 20 ms readings, their window half on it, are left out of its frequency's steadiness as they were of its
   level's: on a tone near 340 Hz they are off by up to 1 %, and a 643 Hz page's A tone, steady to 0.1 %, was lost

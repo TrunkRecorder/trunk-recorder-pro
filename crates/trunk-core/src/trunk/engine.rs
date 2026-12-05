@@ -1207,8 +1207,6 @@ struct Radio {
     /// Each system's sources ([`SystemConfig::pins`]), by system.
     pins: Vec<Pins>,
     recordings: HashMap<CallId, Recording>,
-    /// The most recordings at once since the engine started (`eng/recordingPeak`).
-    peak_recording: usize,
     free_nums: Vec<u32>,
     next_num: u32,
     max_recorders: usize,
@@ -1410,7 +1408,6 @@ impl SysHost<'_> {
                 decrypted: false,
             },
         );
-        r.peak_recording = r.peak_recording.max(r.recordings.len());
         self.open_channel(call, src);
         Ok(())
     }
@@ -2151,7 +2148,6 @@ impl Core {
             cfgs: cfgs.clone(),
             pins: cfg.systems.iter().map(|s| s.pins.clone()).collect(),
             recordings: HashMap::new(),
-            peak_recording: 0,
             free_nums: Vec::new(),
             next_num: 0,
             max_recorders: cfg.max_recorders,
@@ -2465,7 +2461,6 @@ impl Core {
             levels.push(Leveled { key, src: c.source, hz: c.freq_hz, pick: c.pick, open: Some(c.open), wide: None });
         }
         sink.gauge("eng/recording", self.radio.recordings.len() as f64);
-        sink.gauge("eng/recordingPeak", self.radio.peak_recording as f64);
         sink.gauge("eng/channels", (self.radio.channel_count() + self.conv.open_count()) as f64);
         sink.gauge("eng/recorders", self.radio.max_recorders as f64);
         levels
@@ -4194,35 +4189,6 @@ mod tests {
         assert_eq!((e.radio.followed, e.radio.channel_count()), (0, 0));
         handle(&mut e, 0, &[grant(105, 851_900_000, 11.0, true)]);
         assert!(e.trunks[0].calls.calls.iter().any(|c| c.talkgroup == 105 && c.followed));
-    }
-
-    /// `eng/recordingPeak` is the most calls recorded at once since the engine started: it
-    /// stays when they end, and counts each call as it's taken, not only at a report.
-    #[test]
-    fn the_recording_peak_holds_after_its_calls_end() {
-        let mut e = Core::new(one_site("s", |_| ())).unwrap();
-        #[derive(Default)]
-        struct Gauges(std::collections::BTreeMap<String, f64>);
-        impl Sink for Gauges {
-            fn counter(&mut self, _: &str, _: u64) {}
-            fn gauge(&mut self, name: &str, v: f64) {
-                self.0.insert(name.to_string(), v);
-            }
-        }
-        let at = |e: &Core| {
-            let mut g = Gauges::default();
-            e.report_systems(&mut g);
-            (g.0["eng/recording"], g.0["eng/recordingPeak"])
-        };
-        assert_eq!(at(&e), (0.0, 0.0));
-        let grant = |tg: u32, f: u64, t: f64| Message { kind: MessageType::Grant, time_s: t, talkgroup: tg, freq_hz: f, ..Default::default() };
-        handle(&mut e, 0, &[grant(101, 851_500_000, 0.0), grant(102, 851_600_000, 0.0), grant(103, 851_700_000, 0.0)]);
-        assert_eq!(at(&e), (3.0, 3.0));
-        tick(&mut e, 0, 10.0);
-        e.emit_call_events();
-        assert_eq!(at(&e), (0.0, 3.0), "their calls ended, the peak stays");
-        handle(&mut e, 0, &[grant(104, 851_800_000, 11.0)]);
-        assert_eq!(at(&e), (1.0, 3.0), "fewer at once since: still 3");
     }
 
     #[test]
