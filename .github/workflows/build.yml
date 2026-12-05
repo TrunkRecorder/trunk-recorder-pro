@@ -45,6 +45,11 @@ jobs:
               echo "::error::tag $GITHUB_REF_NAME doesn't match Cargo.toml version $cargo_v"
               exit 1
             fi
+            # A release names the corpus's expected output as its own (not for a prerelease).
+            if [[ "$v" == "$cargo_v" ]] && ls corpus/expected/*/next.jsonl >/dev/null 2>&1; then
+              echo "::error::corpus/expected has next.jsonl: run trunk-pro tool corpus release $v and commit it before tagging"
+              exit 1
+            fi
           else
             v="$cargo_v-dev.${GITHUB_SHA::7}"
           fi
