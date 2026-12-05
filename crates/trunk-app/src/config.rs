@@ -530,7 +530,7 @@ impl SourceInfo {
     pub const RTLSDR: SourceInfo = SourceInfo {
         key: "rtlsdr",
         label: "RTL-SDR",
-        rates: &[2_400_000, 2_048_000, 2_560_000, 3_200_000, 1_920_000, 1_024_000],
+        rates: &[2_400_000, 2_048_000, 2_560_000, 3_200_000, 1_920_000, 1_024_000, 256_000],
         steady_max: Some(2_400_000),
         port: Some(RTL_TCP_PORT),
         soapy_driver: Some("rtlsdr"),
