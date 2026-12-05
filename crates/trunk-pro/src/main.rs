@@ -154,6 +154,8 @@ mod tetratool;
 mod tool;
 mod tune;
 mod unlock;
+mod update_agent;
+mod updates;
 
 pub use trunk_app::config;
 
@@ -333,6 +335,11 @@ usage:
       Signing in: add and remove users, each with an access token (its
       secret is printed once), and turn it on or off. A running recorder
       takes the change when it's restarted.
+  trunk-pro update-agent [--target <container>]
+      In Docker: install a new release when Setup -> General asks, by making
+      the recorder's container (default trunk-pro) again from its image,
+      pulled anew. Runs in a container of its own, beside the recorder's, with
+      the Docker socket and the same /data (docs/install/docker.md).
   trunk-pro --version
 
 Docs: https://github.com/TrunkRecorder/trunk-recorder-pro
@@ -364,6 +371,8 @@ fn main() {
         Some("plugin") => plugins::cli::run(&Args::parse(&argv[1..])),
         Some("interface") => interfaces::cli::run(&Args::parse(&argv[1..])),
         Some("access") => access::cli::run(&Args::parse(&argv[1..])),
+        #[cfg(unix)]
+        Some("update-agent") => update_agent::cli(&Args::parse(&argv[1..])),
         _ => die(USAGE),
     }
 }
@@ -1188,6 +1197,7 @@ fn serve(a: &Args) {
         cloudflare: Default::default(),
         tls: tls.map(std::sync::OnceLock::from).unwrap_or_default(),
         advertiser: Default::default(),
+        updates: Default::default(),
         tetra_codec: match a.get("tetra-codec") {
             Some(p) => trunk_app::tetra_codec::TetraCodec::new(p.into()),
             None => trunk_app::tetra_codec::TetraCodec::beside(&config_path),

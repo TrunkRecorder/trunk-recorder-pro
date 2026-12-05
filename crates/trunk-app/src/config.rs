@@ -3107,6 +3107,8 @@ pub struct Config {
     pub storage: StorageSettings,
     /// The dashboard's watch on the computer (desktop app).
     pub monitor: MonitorSettings,
+    /// Checking for a newer release, and installing it (Setup → General; desktop app).
+    pub updates: UpdateSettings,
     /// Rules that record what the radios receive when something happens (desktop app).
     #[serde(skip_serializing_if = "Diagnostics::is_empty")]
     pub diagnostics: Diagnostics,
@@ -3203,6 +3205,7 @@ impl Default for Config {
             storage: StorageSettings::default(),
             diagnostics: Diagnostics::default(),
             monitor: MonitorSettings::default(),
+            updates: UpdateSettings::default(),
             notes: vec![],
             numbered: false,
             fresh: Vec::new(),
@@ -3300,15 +3303,48 @@ pub struct MonitorSettings {
     /// The clock off by this much or more, ms: a warning, and calls marked
     /// `clock_off` (a problem at 5 s, or 4 times this). Applies at once.
     pub clock_warn_ms: f64,
-    /// Ask GitHub once a day for the app's latest release: the dashboard
-    /// says when there's a newer one. Applies at once.
-    pub check_updates: bool,
 }
 
 impl Default for MonitorSettings {
     fn default() -> Self {
-        MonitorSettings { check_hosts: Vec::new(), check_every_s: 15, network_checks: true, time_server: "pool.ntp.org".into(), clock_warn_ms: 250.0, check_updates: true }
+        MonitorSettings { check_hosts: Vec::new(), check_every_s: 15, network_checks: true, time_server: "pool.ntp.org".into(), clock_warn_ms: 250.0 }
     }
+}
+
+choice! {
+    /// How often the app asks GitHub for its latest release (`updates.check`).
+    pub enum UpdateCheck {
+        Daily = "daily",
+        #[default]
+        Weekly = "weekly",
+        Monthly = "monthly",
+        /// Only when asked (Setup → General's **Check now**).
+        Manual = "manual",
+    }
+}
+
+impl UpdateCheck {
+    /// The time between checks; none: only when asked.
+    pub fn every(self) -> Option<std::time::Duration> {
+        let days = match self {
+            UpdateCheck::Daily => 1,
+            UpdateCheck::Weekly => 7,
+            UpdateCheck::Monthly => 30,
+            UpdateCheck::Manual => return None,
+        };
+        Some(std::time::Duration::from_secs(days * 24 * 3600))
+    }
+}
+
+/// Checking for a newer release of the app, and installing it (Setup → General).
+/// Nothing is ever installed unasked: a newer release is only said, and in Docker
+/// the update agent installs it when **Install update** is pressed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdateSettings {
+    /// How often GitHub is asked for the latest release (and at start when that's
+    /// due). Applies at once.
+    pub check: UpdateCheck,
 }
 
 impl MonitorSettings {

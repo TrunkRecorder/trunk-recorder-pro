@@ -682,6 +682,8 @@ export interface Config {
   diagnostics?: Diagnostics;
   /** What the dashboard watches on the computer (desktop app). */
   monitor?: MonitorSettings;
+  /** Checking for updates (desktop app). */
+  updates?: UpdateSettings;
 }
 
 export interface StorageSettings {
@@ -718,8 +720,15 @@ export interface MonitorSettings {
   timeServer: string;
   /** The clock off by this much or more, ms: a warning, and calls marked clock_off (a problem at 5 s, or 4 times this). */
   clockWarnMs: number;
-  /** Ask GitHub once a day for the app's latest release: the dashboard says when there's a newer one (default true). Applies at once. */
-  checkUpdates: boolean;
+}
+
+/** How often GitHub is asked for the app's latest release: "manual" only when asked (Setup → General's Check now). */
+export type UpdateCheck = "daily" | "weekly" | "monthly" | "manual";
+
+/** Checking for a newer release, and installing it (Setup → General; desktop app). Nothing is installed unasked. */
+export interface UpdateSettings {
+  /** How often (default "weekly"), and at start when that's due. Applies at once. */
+  check: UpdateCheck;
 }
 
 /**
@@ -2367,8 +2376,8 @@ export interface PlatformInfo {
   folders?: FolderRow[];
   /** macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS; not sent to listen-only connections). */
   spotlight?: { path: string; state: "indexed" | "excluded" | "unknown"; why: string } | null;
-  /** A newer release on GitHub than the one running (checked once a day); null when up to date, not checked yet, or `monitor.checkUpdates` is off. */
-  update?: { version: string; url: string } | null;
+  /** The app's releases as last checked (`updates.check`), and in Docker its update agent. */
+  update?: UpdateStatus;
   /** With a TETRA system set up: where the recorder looks for its speech codec's tables (ETSI's EN 300 395-2 archive) and whether they're there (looked for every 30 s); null without one. */
   tetraCodec?: { folder: string; found: boolean; problem: string | null } | null;
   probes: ProbeRow[];
@@ -2390,7 +2399,37 @@ export interface PlatformInfo {
   };
 }
 
-/** The store's tables and indexes, biggest first, and its files. */
+/** The app's latest release as GitHub last said, and whether it's newer than the one running (`hello.version`). */
+export interface UpdateStatus {
+  /** The latest release (null: GitHub not asked yet, or never answered). `publishedAt`: Unix s. */
+  latest: { version: string; url: string; publishedAt: number | null } | null;
+  /** `latest` is newer than the one running. */
+  available: boolean;
+  /** When GitHub last answered, Unix s (null: never). */
+  checkedAt: number | null;
+  /** Asking now (`checkForUpdates`, or the schedule). */
+  checking: boolean;
+  /** Why the last check got no answer (null: it did). */
+  error: string | null;
+  /** In Docker (`platform.container` "docker"): the update agent, the container beside it that installs a release (docs/install/docker.md); null elsewhere. Not sent to listen-only connections. */
+  agent?: UpdateAgent | null;
+}
+
+/** The update agent as it last said (a file beside the config that it writes every few seconds). */
+export interface UpdateAgent {
+  /** It has said so lately: it's running. False: it isn't (never set up, or stopped). */
+  connected: boolean;
+  /** The image the recorder's container runs ("robotastic/trunk-recorder-pro:latest"). */
+  image: string | null;
+  /** Why it can't install (the image is pinned to a version), else null. */
+  blocked: string | null;
+  /** What it's doing now ("Pulling robotastic/trunk-recorder-pro:latest"), else null. */
+  installing: string | null;
+  /** How the last install went: `at` Unix s, `ok`, and what it says (the version installed, or why not). */
+  last: { at: number; ok: boolean; message: string } | null;
+}
+
+
 export interface StoreSizes {
   objects: { name: string; table: string; index: boolean; bytes: number; rows?: number }[];
   /** SQLite: the database file; PostgreSQL: its tables and indexes added up. */
@@ -3099,6 +3138,10 @@ export type ToRecorder =
   | { type: "compactData"; id: number }
   /** A new user `name` (1–64 characters, not taken) with `access` and an access token, put in the config's server.auth.users; works with signing in off too. Answered with tokenCreated. */
   | { type: "createToken"; id: number; name: string; access: ApiAccess }
+  /** Ask GitHub for the app's latest release now (Setup → General's Check now): the next `host` message's `platform.update` says how it went. */
+  | { type: "checkForUpdates" }
+  /** In Docker, have the update agent install the latest release (`platform.update.available`): it pulls the image and makes the recorder's container again from it, which restarts the recorder. `platform.update.agent` says how it goes; a refusal (no agent, nothing newer, a pinned image) is an `error`. */
+  | { type: "installUpdate" }
   | { type: "quit" };
 
 /** Live audio: one 20 ms (or longer) chunk of a call, 8 kHz. */

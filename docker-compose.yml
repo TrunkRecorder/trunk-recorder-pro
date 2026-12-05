@@ -6,6 +6,11 @@
 #
 # Settings, plugins and recordings are kept in ./data on the host.
 #
+# To install updates from Setup -> General, also run the update agent:
+#   docker compose --profile update-agent up -d
+# (or COMPOSE_PROFILES=update-agent in a .env file here). It is given the
+# Docker socket, which is root on the host: docs/install/docker.md#updates.
+#
 # The host must not hold the dongles: if the kernel's DVB driver claims them
 # trunk-pro detaches it itself, but stop any other SDR app first.
 
@@ -33,3 +38,18 @@ services:
     # Start recording right away instead of waiting for the Start button
     # (or turn on "Start recording when the app starts" in the settings).
     # command: ["serve", "--no-open", "--bind", "0.0.0.0", "--start"]
+
+  # The update agent (off unless the update-agent profile is on): installs a new
+  # release when Setup -> General asks, by pulling the image and making the
+  # trunk-pro container again from it. It shares ./data with the recorder, and
+  # listens on no port.
+  trunk-pro-update-agent:
+    image: robotastic/trunk-recorder-pro:latest
+    container_name: trunk-pro-update-agent
+    profiles: ["update-agent"]
+    restart: unless-stopped
+    command: ["update-agent"]
+    volumes:
+      - ./data:/data
+      # The Docker daemon: root on the host. Only the trunk-pro container is touched.
+      - /var/run/docker.sock:/var/run/docker.sock

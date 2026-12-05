@@ -145,13 +145,87 @@ without a restart. Then `docker compose restart` and open `https://<host>:8080`.
 ```bash
 docker compose logs -f              # follow the log
 docker compose restart              # restart the recorder
-docker compose pull && docker compose up -d     # update to the newest image
+docker compose pull && docker compose up -d     # update to the newest image (or Install update: see Updates)
 docker compose down                 # stop and remove the container (./data is kept)
 docker compose exec trunk-pro trunk-pro devices # list the dongles the container sees
+docker compose logs -f trunk-pro-update-agent   # what the update agent did
 ```
 
 When the container stops, Docker sends it SIGTERM and Trunk Recorder Pro saves the calls in
 progress before it exits.
+
+## Updates
+
+Setup → **General** shows the version running and the latest release, checked as often as you
+choose there ([`updates.check`](../configuration/server-and-log.md#updates)). To install a new
+release from that page, with **Install update**, run the **update agent** beside the recorder. Without
+it, update with `docker compose pull && docker compose up -d` as before.
+
+The agent is the same image running `trunk-pro update-agent`, in a container of its own. When you
+press **Install update**, it:
+
+1. pulls the image the recorder's container was made from (`robotastic/trunk-recorder-pro:latest`);
+2. makes a new container from it with the recorder's own settings (its ports, folders, devices,
+   environment, restart policy and networks, read from the container itself, so a `docker run`
+   container works as well as a Compose one);
+3. stops the recorder (it saves the calls in progress), keeps the old container as
+   `trunk-pro-before-update`, and starts the new one;
+4. once the new one is up (running 20 s without a restart), removes the old one. If the new one
+   doesn't come up within 2 minutes, it removes it and starts the old one again.
+
+Setup → General says how it went. The agent never installs anything on its own, and acts only on
+the container named `trunk-pro`, pulling only the image that container was made from.
+
+### Turning it on
+
+The compose file has the agent, behind the `update-agent` profile:
+
+```yaml
+  trunk-pro-update-agent:
+    image: robotastic/trunk-recorder-pro:latest
+    container_name: trunk-pro-update-agent
+    profiles: ["update-agent"]
+    restart: unless-stopped
+    command: ["update-agent"]
+    volumes:
+      - ./data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+```
+
+Start it with the recorder:
+
+```bash
+docker compose --profile update-agent up -d
+```
+
+or put `COMPOSE_PROFILES=update-agent` in a `.env` file beside the compose file, so that
+`docker compose up -d` starts it every time. Setup → General then says **Update agent connected**.
+
+Without Compose, beside a `docker run` recorder:
+
+```bash
+docker run -d --name trunk-pro-update-agent --restart unless-stopped \
+  -v "$PWD/data:/data" \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  robotastic/trunk-recorder-pro:latest update-agent
+```
+
+- **It must share the recorder's `./data`.** The two talk through files in
+  `/data/config/trunk-pro/update-agent/`: the agent says there every few seconds that it's running,
+  and the recorder asks there for an install. The agent listens on no port.
+- **Another container name:** `--target <name>` (or `TRP_UPDATE_TARGET`) after `update-agent`.
+- **A pinned image** (`:0.6.3`, `:0.6`, a digest) isn't updated: the next `docker compose up -d`
+  would put the pinned version back. Setup → General says so; change the version in the compose
+  file instead, or use `:latest`. `:edge` is pulled again like `:latest`.
+- **A release published on GitHub before its image is on Docker Hub:** the agent finds the image
+  unchanged and says so; try again later.
+- **The agent itself** updates with `docker compose pull && docker compose --profile update-agent up -d`.
+
+> **The Docker socket is the host.** Whatever can use `/var/run/docker.sock` can start a container
+> with the host's files, so it is as good as root on the host. The agent is given it only to remake
+> the recorder's container. Run the agent only if you're comfortable with that, and keep the
+> recorder's interface off the internet with signing in on ([Security](#security)): an Admin of the
+> recorder can install an update, though nothing else, through it.
 
 ## Without Compose
 
@@ -186,6 +260,8 @@ or `docker compose up -d --build`.
 - **The page doesn't load from another machine.** Check the `ports:` line (a `127.0.0.1:` prefix
   limits it to the host) and the host's firewall.
 - **Call times are in UTC.** The `/etc/localtime` volume is missing.
+- **Setup → General says the update agent isn't running.** Check it's up (`docker compose ps`) and
+  that it mounts the same `./data` as the recorder; its log says where it's writing.
 
 The **Platform** page in the interface knows it's in a container: its CPU and memory figures are
 the container's limits, and its disks are the mounted volumes.

@@ -11,7 +11,7 @@ import { mayEdit, updateConfig, useApp, useTopic, type StatsRange } from "../con
 import { Card, Choice, Fig, Figs, HeatStrip, Info, LiveSpark, Meter, Ribbon, Stat, TimeSeries, type Level } from "../charts.tsx";
 import { ago, bytes, clockAt, dur, ms, num, pct } from "../fmt.ts";
 import { FOLDER_LABEL, METER_ZONES, PROBLEM_LIGHT, connections, connectionsSummary, folderWhy, platformHealth, problemsOf, total, useHistory, useRanges } from "./data.ts";
-import { Field, NumberInput, TextArea, TextInput, Toggle } from "../inputs.tsx";
+import { Field, NumberInput, TextArea, TextInput } from "../inputs.tsx";
 import { Switch } from "../SetupLayout.tsx";
 import { StorageView } from "./Storage.tsx";
 import { diskCounted } from "./counts.ts";
@@ -361,13 +361,6 @@ function NetworkSettings({ m }: { m: MonitorSettings }) {
       >
         <TextInput className="mono" value={m.timeServer} placeholder="pool.ntp.org" onChange={(t) => set((x) => void (x.timeServer = t))} />
       </Field>
-      <Toggle
-        label="Check for updates"
-        hint="GitHub, once a day"
-        info="Asks github.com for the latest release; a newer one shows beside the version in the sidebar."
-        checked={m.checkUpdates}
-        onChange={(v) => set((x) => void (x.checkUpdates = v))}
-      />
     </div>
   );
 }

@@ -707,6 +707,18 @@ trunk-pro access on
 systemctl --user restart trunk-pro    # or however the recorder runs
 ```
 
+## update-agent
+
+```bash
+trunk-pro update-agent [--target <container>] [--config file.json]
+```
+
+Docker only: the [update agent](install/docker.md#updates), run in a container of its own beside the
+recorder's, with the Docker socket and the same `/data`. It installs a new release when Setup →
+**General**'s **Install update** asks: it pulls the image the recorder's container (`--target`,
+default `trunk-pro`, or `TRP_UPDATE_TARGET`) was made from, makes that container again from it, and
+puts the old one back if the new one doesn't come up. It runs until stopped, and does nothing unasked.
+
 ## Environment variables
 
 | Variable | What it does |
@@ -716,6 +728,8 @@ systemctl --user restart trunk-pro    # or however the recorder runs
 | `TRUNK_PRO_SOAPY` | The SoapySDR library file to load, instead of searching |
 | `TRUNK_PRO_SIMD` | `portable`: on an Intel/AMD CPU with AVX2, use the portable signal processing anyway (meant to give the same results; for comparing, and in case of trouble). The log says which is used at startup: `DSP code: AVX2 + FMA` or `DSP code: portable (…)` |
 | `TRP_CORPUS_CACHE` | Where [`tool corpus`](developer/tools.md#tool-corpus) keeps its files, when `--cache` isn't given |
+| `TRP_UPDATE_TARGET` | [`update-agent`](#update-agent): the recorder's container, when `--target` isn't given (default `trunk-pro`) |
+| `DOCKER_HOST` | [`update-agent`](#update-agent): the Docker daemon's socket, as `unix:///path` (default `/var/run/docker.sock`) |
 | `NO_COLOR` | When set (and `log.color` is empty), the log isn't coloured |
 | `XDG_CONFIG_HOME` | Linux: where the default config folder goes (`$XDG_CONFIG_HOME/trunk-pro`) |
 | `HOME` (or `USERPROFILE`) | Your home folder: the default config folder (macOS, Linux) and recordings folder (`~/TrunkRecorderPro`), and `~/` in paths |

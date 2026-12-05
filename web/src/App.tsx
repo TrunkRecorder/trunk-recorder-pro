@@ -4,7 +4,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { startProblem } from "./config.ts";
 import { ARRIVED_TO_IMPORT, DirectoryImport } from "./directoryImport.tsx";
-import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, useTopic, VIEW_LABEL, web, type View } from "./controller.ts";
+import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, resetCounts, setNotice, setSetupTab, setView, start, stop, undoRestartChanges, useApp, useSelect, useTopic, VIEW_LABEL, web, type View } from "./controller.ts";
 import { clockAt } from "./fmt.ts";
 import { guideWanted, SetupGuide } from "./Onboarding.tsx";
 import { InterfacesPage } from "./Interfaces.tsx";
@@ -129,7 +129,13 @@ export function App() {
   // The lights: recomputed with what they depend on, a few times a second at most.
   const health = useSelect((x) => pageHealth(x), (a, b) => Object.keys(a).every((k) => a[k].level === b[k].level && a[k].why === b[k].why));
   // Only re-renders when a release actually shows up (or goes away), not every `host` tick.
-  const update = useSelect((x) => x.host?.platform.update ?? null, (a, b) => a?.version === b?.version);
+  // A newer release: Setup → General says so, and installs it in Docker (its notes on GitHub, for one that may only look).
+  const showUpdate = () => {
+    if (!edit) return void window.open(update?.url, "_blank", "noreferrer");
+    setSetupTab("general");
+    setView("setup");
+  };
+  const update = useSelect((x) => (x.host?.platform.update?.available ? (x.host.platform.update.latest ?? null) : null), (a, b) => a?.version === b?.version);
   const running = isRecording(s.phase);
   // The browser build records in this tab: keep the screen (and so the tab) awake.
   useWakeLock(!!web && running);
@@ -165,14 +171,14 @@ export function App() {
           <span className="logo" aria-hidden="true" />
           <div className="brand-text">
             <b>Trunk Recorder Pro</b>
-            <span className="muted small">
-              {s.version ? `v${s.version}` : ""}
-              {update && (
-                <a className="badge update" href={update.url} target="_blank" rel="noreferrer" title="A newer release, on GitHub">
+            {update && (
+              <span className="small">
+                {/* (The version running is on Setup → General, with the update.) */}
+                <button className="badge update" onClick={showUpdate} title="A newer release: Setup → General">
                   v{update.version} available
-                </a>
-              )}
-            </span>
+                </button>
+              </span>
+            )}
           </div>
         </div>
         <Nav view={s.view} health={health} />

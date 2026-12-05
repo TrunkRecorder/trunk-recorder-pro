@@ -1727,6 +1727,9 @@ frequency, out of band too). Setup's Radios tab and the RF page show it (`web/sr
     (`COMPACT_AFTER`) the store makes them over the whole copy in `registry` and lets them go
     (the browser build writes each changed system whole instead);
   - the dashboard's history in `stats_minutes` (2 days) and `stats_hours` (section 12.2).
+  - the app's latest release as GitHub last said it, and when, in `kept` (`updates`): what
+    `updates.check`'s schedule goes by across restarts, and Setup → General shows at once
+    (`trunk-pro/src/updates.rs`).
 - `trunk-pro.sqlite` (`trunk-pro/src/db/`) is the call store: one row per finished call, written
   in batches by the `db-writer` thread. The recording and its `.json` are still files; the row is
   how `callsQuery` finds them without reading the folder. The live list (`Ctx::recent`, the last
@@ -2038,7 +2041,7 @@ hub skips the oldest without notice.
 |---|---|
 | Recording | `setConfig`, `setTalkgroups`, `setUnitNames`, `setUnitName`, `setTalkgroup`, `undoRestart`, `start`, `stop`, `quit`, `channelFile`, `tuneGain`, `tuneStop` |
 | Watching | `subscribe`, `listen`, `statsQuery`, `radioQuery`, `callsQuery` |
-| Setup | `devices`, `findRadios`, `listDir`, `readTrConfig`, `profileSource`, `surveyStart`, `surveyListen`, `surveyRescan`, `surveyStop`, `licenseQuery`, `callSignQuery`, `iqCapture*`, `iqRuleCheck`, `dataSummary`, `deleteData`, `compactData`, `createToken` (docs/api/README.md lists them all) |
+| Setup | `devices`, `findRadios`, `listDir`, `readTrConfig`, `profileSource`, `surveyStart`, `surveyListen`, `surveyRescan`, `surveyStop`, `licenseQuery`, `callSignQuery`, `iqCapture*`, `iqRuleCheck`, `dataSummary`, `deleteData`, `compactData`, `createToken`, `checkForUpdates`, `installUpdate` (docs/api/README.md lists them all) |
 | Plugins and interfaces | `plugins`, `addPlugin`, `removePlugin`, `pluginAction`, `interfaces`, `addInterface`, `removeInterface`; their stores: `store {kind, refresh?}`, `install {kind, id}` or `{kind, repository, tag?}` (progress in `installProgress {kind, key, id, stage, message}`), `kind` `plugin` or `interface` |
 | Keys | `unlockKeys {source, password}`, `lockKeys {source}` (key containers without a password file) |
 
@@ -2147,6 +2150,7 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | SoapyRemote servers found on the local network (`_soapy._tcp`) | `trunk-pro/src/radio/soapyremote.rs` |
 | What's kept between runs, the call store | `trunk-pro/src/kept.rs`, `db/`, `statstore.rs` |
 | Data folder | `trunk-pro/src/paths.rs` |
+| Updates: checking for a release (`updates.check`), and in Docker the update agent that installs it | `trunk-pro/src/updates.rs`, `update_agent/` (`docker.rs`: the Docker Engine API, the container made again); in the page, `web/src/General.tsx` (Setup → General) |
 | Log format | `trunk-app/src/log.rs`, `trunk-pro/src/logging.rs` |
 | Analysis tools (`trunk-pro tool` cc / voice / frames / p2 / snr / dmr / nxdn …) | `trunk-pro/src/tool.rs`, `toolkit.rs` (what they share), `snrtool.rs`, `dmrtool.rs`, `nxdntool.rs` |
 | Plugin host | `trunk-pro/src/plugins/` |

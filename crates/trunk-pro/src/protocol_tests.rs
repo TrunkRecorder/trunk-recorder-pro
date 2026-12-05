@@ -514,6 +514,7 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         cloudflare: Default::default(),
         tls: Default::default(),
         advertiser: Default::default(),
+        updates: Default::default(),
         tetra_codec: trunk_app::tetra_codec::TetraCodec::beside(&dir.join("config.json")),
     });
     ctx
@@ -805,6 +806,8 @@ fn messages_to_the_recorder() {
         json!({ "type": "setTalkgroup", "system": "dcfd", "talkgroup": 101, "edit": { "ignore": true } }),
         json!({ "type": "setTalkgroup", "system": "dcfd", "talkgroup": 102, "edit": { "alphaTag": "FIRE4A", "description": "", "tag": "Fire Tac", "category": "Fire" } }),
         json!({ "type": "createToken", "id": 6, "name": "kiosk", "access": "listen" }),
+        json!({ "type": "checkForUpdates" }),
+        json!({ "type": "installUpdate" }),
     ];
     check_all("ToRecorder", &msgs);
     // And the recorder reads each as the docs give it.

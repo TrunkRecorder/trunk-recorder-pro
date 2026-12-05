@@ -2321,6 +2321,7 @@ const IconQuestion = () => icon(<><circle className="ln" cx="16" cy="16" r="12" 
 export const IconAntenna = () => icon(<><path className="ln" d="M16 29 V12 M11 29 h10" /><circle className="ac" cx="16" cy="10" r="2.5" /><path className="acs" d="M21 5 a8 8 0 0 1 0 10 M11 5 a8 8 0 0 0 0 10" /></>);
 export const IconDatabase = () => icon(<><ellipse className="ln" cx="16" cy="7" rx="10" ry="4" /><path className="ln" d="M6 7 v18 a10 4 0 0 0 20 0 V7" /><path className="acs" d="M6 13 a10 4 0 0 0 20 0 M6 19 a10 4 0 0 0 20 0" /></>);
 export const IconLock = () => icon(<><rect className="ln" x="6" y="14" width="20" height="14" rx="2" /><path className="ln" d="M11 14 V10 a5 5 0 0 1 10 0 v4" /><circle className="ac" cx="16" cy="21" r="2" /></>);
+export const IconGear = () => icon(<><path className="ln" d="M14 3 h4 l.8 3.6 a10 10 0 0 1 2.9 1.7 l3.5 -1.1 l2 3.5 l-2.7 2.5 a10 10 0 0 1 0 3.4 l2.7 2.5 l-2 3.5 l-3.5 -1.1 a10 10 0 0 1 -2.9 1.7 L18 29 h-4 l-.8 -3.6 a10 10 0 0 1 -2.9 -1.7 l-3.5 1.1 l-2 -3.5 l2.7 -2.5 a10 10 0 0 1 0 -3.4 L4.8 10.7 l2 -3.5 l3.5 1.1 a10 10 0 0 1 2.9 -1.7 z" /><circle className="ac" cx="16" cy="16" r="4" /></>);
 export const IconFolder = () => icon(<path className="ln" d="M3 8 h9 l3 3 h14 v15 h-26 z" />);
 const IconDrive = () => icon(<><rect className="ln" x="3" y="10" width="26" height="12" rx="3" /><circle className="ac" cx="23" cy="16" r="2" /><path className="ln" d="M7 16 h9" /></>);
 const IconClock = () => icon(<><circle className="ln" cx="16" cy="16" r="12" /><path className="acs" d="M16 9 v7 l5 3" /></>);

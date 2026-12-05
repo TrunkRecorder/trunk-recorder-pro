@@ -34,6 +34,8 @@ pub enum Kind {
     Heard,
     Tune,
     Registry,
+    /// The app's latest release as GitHub last said it (trunk-pro's `updates`).
+    Updates,
 }
 
 impl Kind {
@@ -45,6 +47,7 @@ impl Kind {
             Kind::Heard => "heard",
             Kind::Tune => "tune",
             Kind::Registry => "registry",
+            Kind::Updates => "updates",
         }
     }
 }

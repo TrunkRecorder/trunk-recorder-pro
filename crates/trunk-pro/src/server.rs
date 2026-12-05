@@ -2200,6 +2200,15 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             publish(&ctx.hub, plugins_list(ctx).await);
             failed(r)
         }
+        Command::CheckForUpdates => {
+            crate::updates::check_now(ctx);
+            None
+        }
+        Command::InstallUpdate => {
+            let ctx2 = ctx.clone();
+            let r = tokio::task::spawn_blocking(move || crate::updates::install(&ctx2)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(r.map_or_else(ToClient::error, ToClient::notice))
+        }
         Command::Interfaces => {
             let cfg = ctx.config.lock().unwrap().clone();
             Some(ctx.interfaces.list(&cfg, &ctx.config_path))
@@ -3724,6 +3733,8 @@ mod tests {
             (r#"{"type":"deleteData","id":1,"kinds":[]}"#, C),
             (r#"{"type":"compactData","id":1}"#, C),
             (r#"{"type":"createToken","id":1,"name":"intruder","access":"control"}"#, C),
+            (r#"{"type":"checkForUpdates"}"#, C),
+            (r#"{"type":"installUpdate"}"#, C),
             (r#"{"type":"quit"}"#, C),
         ]
     }
