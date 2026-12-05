@@ -60,6 +60,8 @@ pub struct InBand {
     /// The vocoder's tone being played: its ID, and the clean frames since.
     open: Option<(u8, u32)>,
     detectors: Vec<Box<dyn Detector>>,
+    /// How many times its detectors panicked and were made afresh ([`crate::panics::RESETS`]).
+    resets: u32,
     code: Option<ToneHeard>,
     /// Tones starting before this sample have been made into patterns.
     settled_to: usize,
@@ -94,7 +96,7 @@ impl InBand {
         if spec.subaudible {
             detectors.push(Box::<ToneDetector>::default());
         }
-        InBand { spec, segs: Vec::new(), patterns: Vec::new(), open: None, detectors, code: None, settled_to: 0, finished: false }
+        InBand { spec, segs: Vec::new(), patterns: Vec::new(), open: None, detectors, resets: 0, code: None, settled_to: 0, finished: false }
     }
 
     /// Its tones so far, in the call's audio.
@@ -112,8 +114,25 @@ impl InBand {
         self.code
     }
 
+    /// `f`, and if it panics (a detector's bug on some audio, #358) the detectors start afresh,
+    /// the tones found so far kept: the call records on.
+    fn safely<T: Default>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        crate::panics::caught(|| f(self)).unwrap_or_else(|why| {
+            crate::panics::reset(None, None, "A call's tone detectors", &why);
+            self.resets += 1;
+            // (Past RESETS times, none: the call records on without them.)
+            self.detectors = if self.resets < crate::panics::RESETS { InBand::new(self.spec).detectors } else { Vec::new() };
+            self.open = None;
+            T::default()
+        })
+    }
+
     /// The call's `k`th frame (its audio starts at sample `k`·its codec's samples a frame).
     pub fn frame(&mut self, f: &VoiceFrame, k: usize) {
+        self.safely(|t| t.framed(f, k))
+    }
+
+    fn framed(&mut self, f: &VoiceFrame, k: usize) {
         let n = f.codec.samples();
         let start = k * n;
         match (f.tone, self.open) {
@@ -141,14 +160,16 @@ impl InBand {
     /// `samples` of the call's audio, from its sample `at` (after the frames
     /// they came from, if any).
     pub fn audio(&mut self, samples: &[f32], at: usize) -> News {
-        let mut news = self.detect(Tap::Voice, samples, at);
-        news.patterns = self.settle(at + samples.len());
-        news
+        self.safely(|t| {
+            let mut news = t.detect(Tap::Voice, samples, at);
+            news.patterns = t.settle(at + samples.len());
+            news
+        })
     }
 
     /// FM: the same audio before the voice high-pass.
     pub fn subaudible(&mut self, samples: &[f32], at: usize) -> News {
-        self.detect(Tap::Subaudible, samples, at)
+        self.safely(|t| t.detect(Tap::Subaudible, samples, at))
     }
 
     fn detect(&mut self, tap: Tap, samples: &[f32], at: usize) -> News {
@@ -181,6 +202,10 @@ impl InBand {
     /// The call's audio is all in: what its detectors were in the middle of,
     /// and the patterns its last tones made. (Once: again, nothing.)
     pub fn finish(&mut self) -> News {
+        self.safely(Self::finish_now)
+    }
+
+    fn finish_now(&mut self) -> News {
         if std::mem::replace(&mut self.finished, true) {
             return News::default();
         }
@@ -323,6 +348,34 @@ mod tests {
         t.take(vec![Found::Tone(heard)]);
         t.frame(&f, 1);
         assert_eq!(t.segs.iter().map(|s| (s.origin, s.start, s.len)).collect::<Vec<_>>(), vec![(Origin::Frame, 0, 2 * 160), (Origin::Audio, 0, 80)]);
+    }
+
+    /// A detector that panics on audio: the call goes on, the detectors afresh, the reset told.
+    #[test]
+    fn a_detector_that_panics_is_reset() {
+        struct Panics;
+        impl Detector for Panics {
+            fn push(&mut self, c: &crate::dsp::inband::Chunk, _: &mut Vec<Found>) {
+                let _ = c.audio[c.audio.len() + 3];
+            }
+        }
+        let mut t = InBand::default();
+        t.segs.push(ToneSeg { kind: ToneKind::Single(1000.0), start: 0, len: 800, level: None, origin: Origin::Audio });
+        t.detectors.push(Box::new(Panics));
+        crate::panics::take_resets();
+        assert_eq!(t.audio(&[0.0; FRAME_SAMPLES], 0), News::default());
+        let resets = crate::panics::take_resets();
+        assert_eq!(resets.len(), 1);
+        assert!(resets[0].text.contains("index out of bounds"), "{resets:?}");
+        assert_eq!((t.detectors.len(), t.segs.len()), (1, 1), "afresh, the tone found kept");
+        t.audio(&[0.0; FRAME_SAMPLES], FRAME_SAMPLES);
+        assert!(crate::panics::take_resets().is_empty());
+        // The third time, the call goes on with none.
+        for k in 2..4 {
+            t.detectors.push(Box::new(Panics));
+            t.audio(&[0.0; FRAME_SAMPLES], k * FRAME_SAMPLES);
+        }
+        assert_eq!((crate::panics::take_resets().len(), t.detectors.len()), (2, 0));
     }
 
     #[test]

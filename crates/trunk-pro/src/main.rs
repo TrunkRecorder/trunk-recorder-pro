@@ -339,6 +339,14 @@ Docs: https://github.com/TrunkRecorder/trunk-recorder-pro
 ";
 
 fn main() {
+    // A panic is logged with its thread and where it was (the recorder resets what panicked and
+    // goes on: trunk_core::panics), and said on stderr as always.
+    let said = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = trunk_core::panics::note(info);
+        log::error!("Panic on thread {}: {text}", std::thread::current().name().unwrap_or("?"));
+        said(info);
+    }));
     // Finder may pass a process serial number (-psn_…) to an app bundle.
     let argv: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("-psn_")).collect();
     match argv.first().map(|s| s.as_str()) {
