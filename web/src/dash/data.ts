@@ -222,6 +222,12 @@ export function total(d: SeriesData | undefined): number | null {
 }
 
 /** A series' rate per second over a span of history (the minutes measured only); null with under 3 minutes. */
+/** The highest a series reached (a gauge's per-step highs). */
+export function highest(d: SeriesData | undefined): number | null {
+  const v = (d?.hi ?? d?.v ?? []).filter((x): x is number => x !== null);
+  return v.length ? Math.max(...v) : null;
+}
+
 export function rateOver(d: SeriesData | undefined): number | null {
   const mins = d?.n?.reduce((a, b) => a + b, 0) ?? 0;
   const t = total(d);

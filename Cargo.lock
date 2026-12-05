@@ -3671,7 +3671,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-app"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -3694,7 +3694,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-core"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "aes",
  "des",
@@ -3710,7 +3710,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-pro"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3771,7 +3771,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-web"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "js-sys",
  "rtlsdr-nusb",
