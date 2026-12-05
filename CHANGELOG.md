@@ -30,6 +30,9 @@ Recording no longer stops for good when a decoder has a bug: the part that panic
   is now a 0 for that symbol. CQPSK: a NaN or infinite sample no longer stalls the symbol timing for good. MSD,
   the level fit and the M4A tagger check their bounds; a tone carried in the voice frames no longer stretches a
   tone the audio detector found after it. Decoding is unchanged on clean signals.
+- **Overview: the peak of recorders in use** (#351). The **Recorders** tile says, beside **Channels open**, the most
+  calls recorded at once in the last 24 hours (**Peak, 24 h**): each minute's highest of `eng/recording`, from the
+  history, so it spans restarts.
 
 ## [0.6.4] — 2026-12-05
 

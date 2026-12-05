@@ -7,7 +7,7 @@ import { can, mayEdit, pluginOn, radioQuery, setSystemEnabled, statsSince, setVi
 import { Card, Fig, Figs, HeatStrip, LiveSpark, Light, Meter, Sparkline, Stat, SystemTag, Trend } from "../charts.tsx";
 import { bytes, compact, hmm, num, pct } from "../fmt.ts";
 import type { FreqRow, RadioSummary } from "../protocol.ts";
-import { change, connections, connectionsSummary, goTo, rateOver, dashSystems, K, KIND_LABEL, METER_ZONES, pluginHealth, platformHealth, scoped, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, type DashSystem, type Usual } from "./data.ts";
+import { change, connections, connectionsSummary, goTo, highest, rateOver, dashSystems, K, KIND_LABEL, METER_ZONES, pluginHealth, platformHealth, scoped, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, type DashSystem, type Usual } from "./data.ts";
 import { SourceCard } from "./Rf.tsx";
 import { EventFeed } from "./Events.tsx";
 import { SiteRows } from "./Systems.tsx";
@@ -20,7 +20,7 @@ function Today({ s }: { s: AppState }) {
   const systems = dashSystems(s);
   // Copies of calls missed for want of a recorder or a source, by system (its sites' and channels').
   const missedKeys = (x: DashSystem) => [...scoped(x.scopes, "calls/why/noRecorder"), ...scoped(x.scopes, "calls/why/noSource")];
-  const h24 = useHistory(["all/calls", "all/audioBytes", "all/airMs", ...systems.flatMap(missedKeys)], "24h", 48);
+  const h24 = useHistory(["all/calls", "all/audioBytes", "all/airMs", "eng/recording", ...systems.flatMap(missedKeys)], "24h", 48);
   // Today (since local midnight) from the history: it spans restarts. This run's own count covers the minute not yet in it.
   const midnight = new Date();
   midnight.setHours(0, 0, 0, 0);
@@ -36,6 +36,8 @@ function Today({ s }: { s: AppState }) {
   const onAir = perS("all/airMs") / 1000;
   const rec = val(s, "eng/recording") ?? 0;
   const recMax = val(s, "eng/recorders") ?? s.config?.recording.maxRecorders ?? 0;
+  // The most recording at once in the last 24 h: each minute's highest, kept across restarts (and now's).
+  const recPeak = Math.max(highest(h24?.["eng/recording"]) ?? 0, rec);
   // Each system's, most first: with several, the stat says which.
   const missedBy = systems
     .map((x) => ({ name: x.name, n: Math.round(missedKeys(x).reduce((a, k) => a + (total(h24?.[k]) ?? 0), 0)) }))
@@ -71,7 +73,15 @@ function Today({ s }: { s: AppState }) {
         }
         level={recMax && rec >= recMax ? "warn" : undefined}
         spark={<Meter value={rec} max={Math.max(1, recMax)} zones={[recMax * 0.75, recMax]} label="recorders in use" />}
-        sub={<Figs inline items={[{ k: "Channels open", v: val(s, "eng/channels") ?? 0 }]} />}
+        sub={
+          <Figs
+            inline
+            items={[
+              { k: "Channels open", v: val(s, "eng/channels") ?? 0 },
+              { k: "Peak, 24 h", v: recPeak, title: "Most calls recorded at once in the last 24 hours" },
+            ]}
+          />
+        }
       />
       <Stat
         label="Missed, 24 h"
