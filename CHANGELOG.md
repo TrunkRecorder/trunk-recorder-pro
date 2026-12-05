@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Recording stopped after a tone just above 3.5 kHz in a call's audio** (#358). The tone detector took the
+  band's strongest bin for a tone even when it was the skirt of energy past the band's edge (3500 Hz), read a
+  frequency far outside the spectrum from it, and looked for a voice's pitch past the spectrum's end. The DSP
+  thread stopped, the others after it, and the recorder ran on recording nothing until restarted. A 3607.5 Hz
+  tone did it. Now a tone is only where the spectrum peaks, and energy above the band counts against it.
+
 ## [0.6.4] — 2026-12-05
 
 A fix for P25 control channels next to a much stronger channel, which on fast radios (Airspy, SDRplay, HackRF at
