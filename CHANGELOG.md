@@ -7,11 +7,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 Recording no longer stops for good when a decoder has a bug: the part that panicked is reset and the rest records on.
 
-- **Recording stopped after a tone detector panic** (#358). On some audio the tone detector's frequency estimate,
-  at the edge of its 300–3,500 Hz band, came out hundreds of Hz off, and its check for speech read past the end of
-  its spectrum (`index out of bounds: the len is 256 but the index is 294`). The panic left the engine's lock
-  poisoned: every source stopped recording while the process (and systemd) said it was running. The estimate now
-  stays within half a bin of its peak. Since v0.6.3.
+- **Recording stopped after a tone just above 3.5 kHz in a call's audio** (#358). The tone detector took the
+  band's strongest bin for a tone even when it was the skirt of energy past the band's edge (3500 Hz), read a
+  frequency far outside the spectrum from it, and looked for a voice's pitch past the spectrum's end (`index out of
+  bounds: the len is 256 but the index is 294`). The panic left the engine's lock poisoned: every source stopped
+  recording while the process (and systemd) said it was running. A 3607.5 Hz tone did it. Now a tone is only where
+  the spectrum peaks, and energy above the band counts against it (such a tone is none, not a 3,508 Hz tone).
+  Since v0.6.3.
 - **A panic is reset where it happened.** A trunked voice channel's receiver starts afresh (its calls go on), a
   conventional channel closes and opens again on the next carrier, a call's tone detectors start afresh, and a
   site's control channel decoder is made again (its calls end). Each is said in the log as

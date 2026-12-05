@@ -229,24 +229,28 @@ impl AudioTones {
         fft.process(&mut self.buf);
         let (k0, k1) = ((BAND.0 / HZ_PER_BIN) as usize, (BAND.1 / HZ_PER_BIN) as usize);
         let p: Vec<f32> = self.buf[..N / 2].iter().map(|c| c.norm_sqr()).collect();
-        let total: f32 = p[(FLOOR_HZ / HZ_PER_BIN) as usize..=k1].iter().sum::<f32>().max(1e-20);
+        // (To the spectrum's end, not the band's: a tone just past the band is not its skirt's
+        // share of what little the band holds.)
+        let total: f32 = p[(FLOOR_HZ / HZ_PER_BIN) as usize..].iter().sum::<f32>().max(1e-20);
         let peak = |skip: Option<usize>| (k0..=k1).filter(|&k| skip.is_none_or(|s| k.abs_diff(s) > 6)).max_by(|&a, &b| p[a].total_cmp(&p[b])).unwrap();
         // A Hann window's main lobe spans ±3 of these bins.
         let share = |k: usize| p[k.saturating_sub(3)..=(k + 3).min(N / 2 - 1)].iter().sum::<f32>() / total;
-        // At most half a bin from `k`: the fit holds for a peak, and the band's edge bin may not be
-        // one: a stronger bin just past it read a 3540 Hz tone hundreds of Hz high, and near the fit's
-        // pole past the spectrum (#358).
+        // (Asked only of a peak, [`peaked`]: there within half a bin of `k`.)
         let hz = |k: usize| {
             let (a, b, c) = (p[k - 1].max(1e-30).ln(), p[k].max(1e-30).ln(), p[k + 1].max(1e-30).ln());
             let d = a - 2.0 * b + c;
-            (k as f32 + if d.abs() > 1e-12 { (0.5 * (a - c) / d).clamp(-0.5, 0.5) } else { 0.0 }) * HZ_PER_BIN
+            (k as f32 + if d.abs() > 1e-12 { 0.5 * (a - c) / d } else { 0.0 }) * HZ_PER_BIN
         };
+        // The strongest bin in the band is a tone's only where the spectrum peaks: under energy
+        // just past the band's edge it is that energy's skirt, where `hz` lands anywhere (a
+        // 3607 Hz tone read 16 kHz, and its pitch was looked for past the spectrum's end, #358).
+        let peaked = |k: usize| p[k] >= p[k - 1] && p[k] >= p[k + 1];
         // A key first: its low tone alone, the high one well down (FM's
         // de-emphasis), would pass for one tone.
         let k = peak(None);
         let j = peak(Some(k));
         let (s1, s2) = (share(k), share(j));
-        if s1 + s2 >= PURE && s1.min(s2) >= 0.02 {
+        if s1 + s2 >= PURE && s1.min(s2) >= 0.02 && peaked(k) && peaked(j) {
             let ((lo, plo), (hi, phi)) = if hz(k) < hz(j) { ((hz(k), p[k]), (hz(j), p[j])) } else { ((hz(j), p[j]), (hz(k), p[k])) };
             let twist = 10.0 * (phi / plo.max(1e-30)).log10();
             let ratio = hi / lo;
@@ -260,7 +264,7 @@ impl AudioTones {
                 }
             }
         }
-        (s1 >= PURE).then(|| {
+        (s1 >= PURE && peaked(k)).then(|| {
             let f = hz(k);
             // The voice's pitch, if it is a harmonic: ½, ⅓ or ¼ its frequency (±4 %, a bin at
             // least), a peak over the hiss ([`PITCH_OVER_FLOOR_DB`]), else none.
@@ -310,6 +314,39 @@ mod tests {
         }
         d.finish(&mut out);
         segs(out)
+    }
+
+    /// A tone just over the band (3500 Hz) is none: the band's strongest bin is its skirt, not a
+    /// peak. (3607.5 Hz read 16 kHz and stopped the DSP thread, #358.) One inside it still is.
+    #[test]
+    fn a_tone_past_the_band_is_none() {
+        for amp in [0.02, 0.4, 0.9] {
+            let mut f = 3520.0;
+            while f < 4000.0 {
+                let mut a = Vec::new();
+                quiet(&mut a, 0.1);
+                tone(&mut a, &[f], &[amp], 0.5);
+                quiet(&mut a, 0.1);
+                let segs = run(&a, 333);
+                assert!(segs.is_empty(), "{f} Hz at {amp}: {segs:?}");
+                f += 2.5;
+            }
+        }
+        let mut a = Vec::new();
+        quiet(&mut a, 0.1);
+        tone(&mut a, &[3450.0], &[0.4], 0.5);
+        quiet(&mut a, 0.1);
+        let segs = run(&a, 333);
+        assert!(matches!(segs[..], [ToneSeg { kind: ToneKind::Single(f), .. }] if (f - 3450.0).abs() < 3.0), "{segs:?}");
+        // Under the band's low edge: never read below its first bin's half.
+        let edge = (BAND.0 / HZ_PER_BIN).floor() * HZ_PER_BIN - 0.51 * HZ_PER_BIN;
+        for f in (0..400).map(|i| 280.0 + 0.1 * i as f32) {
+            let mut a = Vec::new();
+            tone(&mut a, &[f], &[0.4], 0.2);
+            for s in run(&a, 160) {
+                assert!(!matches!(s.kind, ToneKind::Single(hz) if hz < edge), "{f} Hz read as {:?}", s.kind);
+            }
+        }
     }
 
     #[test]
@@ -430,23 +467,6 @@ mod tests {
         }
         let keys: String = run(&a, 160).iter().filter_map(|s| if let ToneKind::Dtmf(c) = s.kind { Some(c) } else { None }).collect();
         assert_eq!(keys, "091");
-    }
-
-    #[test]
-    fn a_tone_past_the_band_edge_is_read_within_it() {
-        // #358: the band's edge bin the strongest in it, a stronger one just past it: the peak's
-        // fit read tones there hundreds of Hz out, and its pitch's bins past the spectrum.
-        let bin = |f: f32| (f / HZ_PER_BIN).floor() * HZ_PER_BIN;
-        let edges = (bin(BAND.0) - 0.51 * HZ_PER_BIN, bin(BAND.1) + 0.51 * HZ_PER_BIN);
-        for f in (0..4000).map(|i| 280.0 + 0.01 * i as f32).chain((0..12000).map(|i| 3480.0 + 0.01 * i as f32)) {
-            let mut a = Vec::new();
-            tone(&mut a, &[f], &[0.4], 0.2);
-            for s in run(&a, 160) {
-                if let ToneKind::Single(hz) = s.kind {
-                    assert!((edges.0..=edges.1).contains(&hz), "{f} Hz read as {hz}");
-                }
-            }
-        }
     }
 
     #[test]
