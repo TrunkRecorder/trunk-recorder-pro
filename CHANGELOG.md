@@ -5,6 +5,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A weak control channel beside a strong one, on a fast radio** (#355). Every radio's channel filter had 4,097
+  taps, sharp at an RTL-SDR's rate but 13 kHz from pass to stop at 10 MS/s. A weak P25 control channel whose
+  neighbour 12.5 kHz away was 22–28 dB stronger got that neighbour 17 dB down, stronger than itself, and on an
+  Airspy R2 at 10 MS/s decoded nothing. The filter now has twice the taps for each doubling of the rate above
+  2.56 MS/s (16,385 at 10 MS/s), as sharp as at 2.4 MS/s; RTL-SDR rates are unchanged. And P25 control channels
+  are opened 6 kHz wide, not 7, which decoded more at every tuning error tried. Measured on jlutz33's capture:
+  none of 2,400 messages before, about 2,100 after. Radios above 2.56 MS/s show noise floors and levels per
+  narrower FFT bin, so 3 dB (3–5 MS/s) or 6 dB (6–10 MS/s) lower than before; channel-to-floor figures, SNR and
+  squelch are unchanged. About 4 % more CPU on those radios. `tool cc` and `tool p2` take `--cutoff`.
+
 ## [0.6.3] — 2026-12-04
 
 **Upgrading: update Broadcastify, OpenMHz and Rdio Scanner.** A multi-site call now tells plugins its sites as

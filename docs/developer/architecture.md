@@ -265,20 +265,20 @@ CyberEther's multi-head `filter_engine`. One forward FFT per block serves every 
 
 | Parameter | Value |
 |---|---|
-| FFT size N | 16,384 |
-| Filter taps P | 4,097 (Blackman windowed-sinc, unit DC gain) |
-| New samples per block L = N − P + 1 | 12,288 (5.12 ms at 2.4 MSPS) |
-| Decimation D | largest power of two with D ≤ N/64 (= 256) and fs/D ≥ 24 kHz |
+| FFT size N | 4 × (P − 1): 16,384 up to 2.56 MS/s |
+| Filter taps P | 4,097 up to 2.56 MS/s, twice as many for each doubling above (8,193 at 3–5 MS/s, 16,385 at 6–10): `filter_taps`, so the transition band (about 5.5 fs / P) stays under 3.5 kHz and a strong neighbour 12.5 kHz away is held off at any rate (#355). Blackman windowed-sinc, unit DC gain |
+| New samples per block L = N − P + 1 | 12,288 (5.12 ms at 2.4 MSPS); 49,152 (4.9 ms at 10 MSPS) |
+| Decimation D | largest power of two with D ≤ N/64 (256 at N 16,384) and fs/D ≥ 24 kHz |
 | Bins per head M = N/D | 256 at 2.4 MSPS |
 | Head output rate fs/D | 37.5 kHz at 2.4 MSPS |
-| Bin spacing fs/N | 146.5 Hz at 2.4 MSPS |
+| Bin spacing fs/N | 146.5 Hz at 2.4 MSPS; 90–160 Hz at any rate above 2.56 MSPS |
 
 Output rate by sample rate: 2.4 MSPS → D 64, 37.5 kHz; 3.2 MSPS → D 128, 25 kHz; 6 MSPS →
 D 128, 46.875 kHz; 8 MSPS → D 256, 31.25 kHz; 10 MSPS → D 256, 39.0625 kHz.
 
 **A head** is one channel being listened to. `add_head(offset, cutoff, preroll_s)`:
 - picks the nearest bin to the offset and a residual NCO for the remainder;
-- takes the filter for that cutoff (cached; a direct DFT of the 4,097-tap filter at only the M
+- takes the filter for that cutoff (cached; a direct DFT of the P-tap filter at only the M
   bins around DC);
 - per block: multiplies M bins of the shared spectrum by the filter, runs an M-point inverse FFT
   (this is the decimation), keeps the valid outputs, applies the overlap-save phase correction
@@ -290,7 +290,8 @@ So each extra channel costs an M-point inverse FFT, not another full-rate filter
 
 | Channel | Cutoff |
 |---|---|
-| P25 control and voice (Phase 1 and 2), conventional P25 | 7,000 Hz |
+| P25 control channel | 6,000 Hz (`P25_CUTOFF_HZ`: a strong neighbour 12.5 kHz away starts 7.5 kHz out, #355) |
+| P25 voice (Phase 1 and 2), conventional P25 | 7,000 Hz |
 | DMR, trunked and conventional | 6,250 Hz |
 | NXDN48 | 3,400 Hz |
 | NXDN96 | 6,250 Hz |
