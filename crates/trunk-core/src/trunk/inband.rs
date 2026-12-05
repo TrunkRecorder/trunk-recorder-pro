@@ -118,11 +118,13 @@ impl InBand {
         let start = k * n;
         match (f.tone, self.open) {
             // The tone goes on (a damaged frame the vocoder repeated it through too).
+            // (Its seg the last from frames: the detectors' tones may have come after it.)
             (Some((id, level)), Some((open, _))) if id == open => {
-                let s = self.segs.last_mut().unwrap();
-                s.len = start + n - s.start;
-                s.level = s.level.max(Some(level));
-                self.open = Some((id, 0));
+                self.open = self.segs.iter_mut().rev().find(|s| s.origin == Origin::Frame).map(|s| {
+                    s.len = (start + n).saturating_sub(s.start);
+                    s.level = s.level.max(Some(level));
+                    (id, 0)
+                });
             }
             // Another tone, played from its own frame (ID 255, silence: none).
             (Some((id, level)), _) if f.kind == Kind::Tone => {
@@ -304,6 +306,23 @@ mod tests {
         // ID 255 (silence) and reserved IDs end a tone and make none.
         let t = run(&[five, (tone_bits(255, 0), 0), (tone_bits(200, 50), 0), five]);
         assert_eq!(t.segs.len(), 2);
+    }
+
+    /// A tone the audio's detectors found ends while the frames' tone goes on: the frames' is
+    /// the one that grows.
+    #[test]
+    fn a_tone_from_the_audio_between_frames_is_left_alone() {
+        let mut dec = Decoder::new(lcg(1), Profile::Enhanced);
+        let mut buf = [0f32; FRAME_SAMPLES];
+        let bits = tone_bits(133, 100);
+        let kind = dec.ambe(&bits, 0, &mut buf);
+        let f = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs: 0, erased: false, kind, tone: dec.tone_played(kind) };
+        let mut t = InBand::default();
+        t.frame(&f, 0);
+        let heard = ToneSeg { kind: ToneKind::Single(1000.0), start: 0, len: 80, level: None, origin: Origin::Audio };
+        t.take(vec![Found::Tone(heard)]);
+        t.frame(&f, 1);
+        assert_eq!(t.segs.iter().map(|s| (s.origin, s.start, s.len)).collect::<Vec<_>>(), vec![(Origin::Frame, 0, 2 * 160), (Origin::Audio, 0, 80)]);
     }
 
     #[test]
