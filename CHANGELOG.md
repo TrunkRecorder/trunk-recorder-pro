@@ -5,7 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.6.5] — 2026-12-05
+
 Recording no longer stops for good when a decoder has a bug: the part that panicked is reset and the rest records on.
+In #358 a tone just above 3.5 kHz did that, and every source stopped recording while the web page looked fine;
+that bug is fixed too. **Upgrade if you run v0.6.3 or v0.6.4.**
 
 - **Recording stopped after a tone just above 3.5 kHz in a call's audio** (#358). The tone detector took the
   band's strongest bin for a tone even when it was the skirt of energy past the band's edge (3500 Hz), read a
