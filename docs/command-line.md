@@ -499,6 +499,7 @@ trunk-pro tool voice|frames <capture.cu8> --center Hz --rate Hz --freq Hz [optio
 | Option | Default | What it does |
 |---|---|---|
 | `--demod cqpsk\|c4fm\|auto` | `auto` | Which receivers run (`auto`: both) |
+| `--cutoff Hz` | the recorder's | The channel filter's one-sided cutoff: 6000 for a control channel, 7000 for voice |
 | `--diversity` | off | Also run an equalised CQPSK receiver and one following only a steady carrier angle, and pick the best frame |
 | `--eq n` `--mu x` | 9, 0.02 | The equaliser's taps and step size |
 | `--trellis greedy` | Viterbi | `cc`: the trellis decoder |
@@ -514,7 +515,7 @@ trunk-pro tool voice|frames <capture.cu8> --center Hz --rate Hz --freq Hz [optio
 
 ```bash
 trunk-pro tool p2 <capture.cu8> --center Hz --rate Hz --freq Hz --nac N --sysid N --wacn N
-                  [--slot 0|1] [--audio out.f32] [--eq 0] [--soft none]
+                  [--slot 0|1] [--audio out.f32] [--eq 0] [--soft none] [--cutoff 7000]
 ```
 
 `--nac`, `--sysid` and `--wacn` give the scrambling seed; they're decimal unless written with

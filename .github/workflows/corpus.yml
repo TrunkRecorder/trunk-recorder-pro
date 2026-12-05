@@ -18,6 +18,10 @@ jobs:
     if: vars.CORPUS_READY == 'true'
     runs-on: ubuntu-latest
     steps:
+      # (All the captures, nightly, are more than a runner's free disk with the build: 14.7 GB since
+      # #355's 4.9 GB one. The toolchains the runner image brings and this doesn't use make room.)
+      - if: github.event_name != 'pull_request'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
