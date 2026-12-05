@@ -179,7 +179,7 @@ async function scenario(id, list) {
   const port = await freePort();
   const sources = (sc.captures ?? []).map(([c, f, centerHz]) => ({ type: "file", path: join(CORPUS, "captures", c, f), format: "cu8", realtime: true, centerHz, rateHz: 2400000 }));
   // (No update badge, no probes of the network: nothing of this machine's day in a picture.)
-  writeFileSync(config, JSON.stringify({ server: { port }, monitor: { checkUpdates: false, networkChecks: false }, sources, recording: { captureDir: join(dir, "calls") }, ...sc.config }, null, 2));
+  writeFileSync(config, JSON.stringify({ server: { port }, monitor: { networkChecks: false }, updates: { check: "manual" }, sources, recording: { captureDir: join(dir, "calls") }, ...sc.config }, null, 2));
   const tokens = {};
   for (const [user, access] of sc.users ?? []) {
     const r = spawnSync(BIN, ["access", "add", user, "--access", access, "--config", config], { encoding: "utf8" });

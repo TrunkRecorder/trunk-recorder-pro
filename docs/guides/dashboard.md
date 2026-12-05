@@ -402,8 +402,7 @@ the spool, and **Room for** at last week's daily average (and **Per day**). **Ne
 connection: the hosts checked (`monitor.checkHosts`, none by default), with their history minute by
 minute, and each service a plugin reports, with how it answers. Its settings are under the list:
 the **Checks** switch (off: no hosts and no time server are asked), the hosts to check, how often,
-the time server, and **Check for updates** (asks GitHub once a day; a newer release shows beside
-the version in the sidebar). **This computer** shows the system, cores, uptime and anything the
+and the time server (how often to check for updates is on Setup → **General**). **This computer** shows the system, cores, uptime and anything the
 platform can't measure.
 
 When the app has a store, the page has two tabs, **Computer** (the above) and **Storage**.

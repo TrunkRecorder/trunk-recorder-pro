@@ -906,6 +906,11 @@ pub enum Command {
     /// config (the token's secret's hash): answered with `tokenCreated` `id`,
     /// the secret in it.
     CreateToken { id: u64, name: String, access: ApiAccess },
+    /// Ask GitHub for the app's latest release now: the `host` message's `platform.update` says how it went.
+    CheckForUpdates,
+    /// In Docker, have the update agent install the latest release: refused (an error) without
+    /// an agent, with nothing newer, or with the image pinned to a version.
+    InstallUpdate,
     Quit,
 }
 

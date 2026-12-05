@@ -985,6 +985,8 @@ too.
 | `dataSummary` | `id` | What the store keeps of each system (→ `dataSummary`). A table's CSV is `GET /api/v1/export/{table}`. |
 | `deleteData` | `id`, `kinds` (of `calls`, `talkgroups`, `unitNames`, `talkerAliases`, `registry`, `dashboardHistory`), `system?` (its id; none: every system's) | Delete these kinds of data from the store and from what the recorder holds; recordings stay on disk (→ `dataDeleted`). |
 | `compactData` | `id` | Give the space deleted data left in the store back to the disk (SQLite: VACUUM; PostgreSQL: VACUUM FULL); writes wait meanwhile (→ `dataCompacted`). |
+| `checkForUpdates` | — | Ask GitHub for the app's latest release now; the next `host` message's `platform.update` says how it went (`latest`, `available`, `checkedAt`, `checking`, `error`). |
+| `installUpdate` | — | In Docker, have the [update agent](../install/docker.md#updates) install the latest release: it pulls the image and makes the recorder's container again, which restarts the recorder. Refused with an `error` without a running agent, with nothing newer, or with the image pinned to a version; `platform.update.agent` (control access only) says how it goes. |
 | `quit` | — | Stop recording and exit the recorder. |
 
 A listening-only interface needs nothing but `listen` (and `subscribe` and the queries). `start` and `stop` need `"access": "control"`.

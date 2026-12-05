@@ -95,7 +95,7 @@ import { joinPluginSettings, renameSystemRefs } from "./pluginSettings.ts";
 import { SystemDelays } from "./Delays.tsx";
 import { SignalTaps } from "./Taps.tsx";
 import { SystemSignals } from "./Signals.tsx";
-import { IconAntenna, IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
+import { IconAntenna, IconDongle, IconDatabase, IconFolder, IconGear, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
 import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyServer, SoapyState, Source, SampleFormat, Stereo, StorageSettings, System } from "./protocol.ts";
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
@@ -111,6 +111,7 @@ import { ManageData, RemoveSystem } from "./DataTools.tsx";
 import { confirmed } from "./asking.ts";
 import { FolderCheck } from "./FolderCheck.tsx";
 import { AccessSection } from "./Access.tsx";
+import { GeneralTab } from "./General.tsx";
 import { BiasT, CopyButton, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
 import { asTyped, cleanShortName, lcnTable, mhz, mhzList, msps } from "./fieldText.ts";
 import { SourceSuggestion, SourcesAdvice, useSourceAdvice } from "./sourceAdvice.tsx";
@@ -3658,6 +3659,7 @@ let shownTab: SetupTab = "systems";
 const currentTab = () => shownTab;
 
 const TABS: { id: SetupTab; label: string; icon: () => React.ReactNode }[] = [
+  { id: "general", label: "General", icon: IconGear },
   { id: "systems", label: "Systems", icon: IconTower },
   { id: "conventional", label: "Conventional", icon: IconAntenna },
   { id: "radios", label: "Radios", icon: IconDongle },
@@ -3672,6 +3674,7 @@ function SetupTabs(props: { c: Config; tab: SetupTab }) {
   const s = useApp();
   const todos = waiting(s);
   const count: Record<SetupTab, number | null> = {
+    general: null,
     systems: props.c.systems.length,
     conventional: props.c.conventional.reduce((n, v) => n + v.channels.length, 0),
     radios: props.c.sources.length,
@@ -3889,6 +3892,7 @@ export function Setup() {
           </section>
         </Section>
       )}
+      {tab === "general" && <GeneralTab c={c} />}
       {tab === "access" && can("service") && <AccessSection c={c} />}
       {tab === "recording" && can("keys") && s.lockable.length > 0 && (
         <Section

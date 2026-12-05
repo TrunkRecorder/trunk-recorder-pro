@@ -389,12 +389,13 @@ fn release_json(owner: &str, repo: &str, tag: Option<&str>) -> Result<Value, Str
     serde_json::from_slice(&body).map_err(|e| format!("GitHub's answer isn't readable ({e})"))
 }
 
-/// The latest release of `repository`: its tag and its page.
-pub fn latest_release(repository: &str) -> Result<(String, String), String> {
+/// The latest release of `repository`: its tag, its page, and when it was published (Unix s).
+pub fn latest_release(repository: &str) -> Result<(String, String, Option<i64>), String> {
     let (owner, repo, _) = parse_github(repository)?;
     let rel = release_json(&owner, &repo, None)?;
+    let published = rel["published_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp());
     match (rel["tag_name"].as_str(), rel["html_url"].as_str()) {
-        (Some(tag), Some(url)) => Ok((tag.to_string(), url.to_string())),
+        (Some(tag), Some(url)) => Ok((tag.to_string(), url.to_string(), published)),
         _ => Err(format!("{owner}/{repo}'s latest release has no tag")),
     }
 }

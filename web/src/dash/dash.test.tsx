@@ -532,11 +532,10 @@ test("Platform: the Network card's Checks switch turns the hosts checked and the
   assert.match(page, /Offset, measured — not asked: checks off/);
 });
 
-test("Platform: the daily look for a newer release is on by default, switched on the Network card", () => {
+test("Platform: how often the app checks for updates is Setup → General's, not the Network card's", () => {
   setView("platform");
   host({ os: synced });
-  assert.equal(snapshot().config!.monitor!.checkUpdates, true);
-  assert.match(text(renderToString(<PlatformPage />)), /Check for updates.*GitHub, once a day/);
+  assert.doesNotMatch(text(renderToString(<PlatformPage />)), /Check for updates/);
 });
 
 test("Platform: the connections are the hosts checked and the plugins' services; none checked by default (#148)", () => {

@@ -11,7 +11,7 @@ guides; these pages list what each key does.
 | [systems.md](systems.md) | Trunked systems (`systems`), unit names, site lock |
 | [conventional.md](conventional.md) | Conventional systems and channels (`conventional`), the channel CSV |
 | [recording.md](recording.md) | Where and how calls are saved (`recording`), per-system rules, file names |
-| [server-and-log.md](server-and-log.md) | The web server (`server`) and signing in (`server.auth`), the log (`log`), the dashboard's checks (`monitor`) |
+| [server-and-log.md](server-and-log.md) | The web server (`server`) and signing in (`server.auth`), the log (`log`), the dashboard's checks (`monitor`), checking for updates (`updates`) |
 | [plugins.md](plugins.md) | Which plugins run and their settings (`plugins`) |
 | [storage.md](storage.md) | The store (`storage`): what's kept between runs, how much it writes, reporting from it |
 
@@ -85,6 +85,7 @@ with `--config` files in different folders never share band plans, talker aliase
 | `server` | | see page | object | The built-in interface's address and port; the other interfaces, each on a port of its own; signing in. [server-and-log.md](server-and-log.md#server) |
 | `log` | | see page | object | How much is logged and where to. [server-and-log.md](server-and-log.md#log) |
 | `monitor` | | see page | object | What the dashboard checks: hosts, the time server, the clock. [server-and-log.md](server-and-log.md#monitor) |
+| `updates` | | `{ "check": "weekly" }` | object | How often to check for a newer release. [server-and-log.md](server-and-log.md#updates) |
 | `storage` | | `{ "backend": "sqlite", "retentionDays": 120, "commitSeconds": 300, "statsDays": 365 }` | object | The call store: where it's kept, how long calls stay in it, and how far apart it commits. [storage.md](storage.md) |
 | `plugins` | | `{}` | object | Which plugins run and their recorder-wide settings, by plugin id. [plugins.md](plugins.md) |
 | `keys` | | `{}` | object | P25 encryption key sources, by name: where each set of keys is read from. [Encryption keys](systems.md#encryption-keys-keys) |

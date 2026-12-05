@@ -30,6 +30,18 @@ Recording no longer stops for good when a decoder has a bug: the part that panic
   is now a 0 for that symbol. CQPSK: a NaN or infinite sample no longer stalls the symbol timing for good. MSD,
   the level fit and the M4A tagger check their bounds; a tone carried in the voice frames no longer stretches a
   tone the audio detector found after it. Decoding is unchanged on clean signals.
+- **Setup → General, and updates installed from it in Docker.** A new first tab on Setup: **System** has the
+  version running (no longer under the name in the sidebar, which keeps the **v… available** badge, now opening
+  this tab), and **Updates** says how often to check GitHub for a new release (**Daily**, **Weekly**, the default,
+  **Monthly** or **Manually**), when it last did, **Check now**, and the latest release with its notes or
+  **You are up to date!**. The last answer is kept in the store, so a weekly or monthly check outlasts a restart
+  instead of asking at every start. In Docker, the new **update agent** (`trunk-pro update-agent`, the same
+  image in a container of its own, with the Docker socket; the compose file's `update-agent` profile) installs
+  it when **Install update** is pressed: it pulls the image, makes the recorder's container again with its own
+  settings, and puts the old one back if the new one doesn't come up in 2 minutes. Nothing is installed unasked;
+  an image pinned to a version isn't touched. See [Run in Docker → Updates](docs/install/docker.md#updates).
+  The config's `monitor.checkUpdates` is now `updates.check` (`true` reads as `"weekly"`, `false` as
+  `"manual"`), and the **Check for updates** switch is gone from the Platform page's Network card.
 
 ## [0.6.4] — 2026-12-05
 

@@ -28,8 +28,8 @@ On the left is the list of pages:
 | **Interfaces** | Other interfaces (a player, a scanner wall) for people who listen, each on a port of its own: installing them, their ports and what they may do |
 | **Setup** | Sources, systems, recording, the log, plugins |
 
-A plugin that has a page of its own is listed under **Plugins**. Under the name is the version,
-with a `v<x> available` badge when a newer release is out. Someone signed in as a View user
+A plugin that has a page of its own is listed under **Plugins**. Under the name, a `v<x> available`
+badge says when a newer release is out; it opens Setup → **General**, which has the version running. Someone signed in as a View user
 sees no **Plugins**, **Interfaces** or **Setup**, and **Platform** needs the app's host access.
 
 Next to a page's name is a light, and hovering over it says why it is that colour:
@@ -71,11 +71,12 @@ same recorder.
   <img src="../img/shots/setup-systems-light.png" alt="Setup, on its Systems tab">
 </picture>
 
-**Setup** has six tabs (four in the browser version: no Data, no Plugins); the number on each is
-how many of that thing you have:
+**Setup** has eight tabs (five in the browser version: no Access, Data or Plugins); the number on
+each is how many of that thing you have:
 
 | Tab | What's there | Details |
 |---|---|---|
+| **General** | **System**: the version running (in Docker, and the image). **Updates** (desktop): **Check for updates** (daily, weekly, monthly or manually) with when it last did and **Check now**; **Current release**, with **Release notes** when it's newer, or **You are up to date!**; in Docker, the **Update agent** (how to set it up, or **Update agent connected**) and **Install update** beside the notes | [Updates](../configuration/server-and-log.md#updates), [Docker updates](../install/docker.md#updates) |
 | **Systems** | Your trunked systems, **Import…** (a Trunk Recorder config, or a [system from the directory](from-the-directory.md)) and **Add a system**, then **Find my system** below the list | [Find my system](find-my-system.md), [P25](p25.md), [SmartNet](smartnet.md), [DMR](dmr.md), [NXDN](nxdn.md) |
 | **Conventional** | Conventional systems and their channels | [Conventional](conventional.md) |
 | **Radios** | Your sources (dongles, other radios, capture files), **Add a source**, **Dongle not showing up?** | [Radios](radios.md) |

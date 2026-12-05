@@ -229,7 +229,7 @@ export interface CountsReset {
   base: Record<string, number>;
 }
 
-export type SetupTab = "systems" | "conventional" | "radios" | "recording" | "access" | "data" | "plugins";
+export type SetupTab = "general" | "systems" | "conventional" | "radios" | "recording" | "access" | "data" | "plugins";
 
 export type View = "overview" | "listen" | "rf" | "decode" | "radio" | "events" | "plugin" | "plugins" | "interfaces" | "platform" | "setup";
 const VIEWS: View[] = ["overview", "listen", "rf", "decode", "radio", "events", "plugin", "plugins", "interfaces", "platform", "setup"];
@@ -1703,7 +1703,7 @@ export function closeGuide(): void {
 function loadSetupTab(): SetupTab {
   try {
     const t = localStorage.getItem(TAB_KEY);
-    if (t === "systems" || t === "conventional" || t === "radios" || t === "recording" || t === "access" || t === "data" || t === "plugins") return t;
+    if (t === "general" || t === "systems" || t === "conventional" || t === "radios" || t === "recording" || t === "access" || t === "data" || t === "plugins") return t;
   } catch {
     // Not remembered.
   }
@@ -2281,6 +2281,16 @@ export async function quitApp(): Promise<void> {
 
 export function stop(): void {
   transport.send({ type: "stop" });
+}
+
+/** Ask GitHub for the app's latest release now (Setup → General): `host.platform.update` says how it went. */
+export function checkForUpdates(): void {
+  transport.send({ type: "checkForUpdates" });
+}
+
+/** In Docker, have the update agent install the latest release (the recorder restarts). */
+export function installUpdate(): void {
+  transport.send({ type: "installUpdate" });
 }
 
 /** System `shortName` (trunked or conventional) switched on or off, as Setup's Record switch (the recorder saves it): while recording, it stops or starts at once and the others record on (a system off at Start waits for the next one). Its radios stay open. After this browser's edit not sent yet. */

@@ -42,7 +42,25 @@ pub fn config(v: &mut serde_json::Value) -> Vec<String> {
     notes.extend(talkgroups(v));
     notes.extend(unit_names(v));
     notes.extend(source_ids(v));
+    notes.extend(updates(v));
     notes
+}
+
+/// `monitor.checkUpdates` (on or off; on: once a day) became `updates.check`, how often
+/// (Setup → General): on is weekly, the default, and off is only when asked. A config that
+/// has both keeps `updates.check`. Returns what changed, to tell.
+fn updates(v: &mut serde_json::Value) -> Vec<String> {
+    use serde_json::{json, Value};
+    let Some(old) = v.get_mut("monitor").and_then(Value::as_object_mut).and_then(|m| m.remove("checkUpdates")) else { return vec![] };
+    let check = if old.as_bool() == Some(false) { "manual" } else { "weekly" };
+    let Some(top) = v.as_object_mut() else { return vec![] };
+    let updates = top.entry("updates").or_insert_with(|| json!({}));
+    let Some(u) = updates.as_object_mut() else { return vec![] };
+    if u.contains_key("check") {
+        return vec![];
+    }
+    u.insert("check".into(), json!(check));
+    vec![format!("monitor.checkUpdates is now updates.check (\"{check}\"): how often to check for updates is on Setup → General.")]
 }
 
 /// `receiveOn` named sources by label ("RTL-SDR SN 200"); a source has an id now, and it names those
@@ -531,6 +549,27 @@ mod tests {
         assert_eq!(kept["a"][0].origin.as_ref().map(|o| (o.kind, o.name.as_str())), Some((trunk_core::trunk::OriginKind::File, "a.unit-names.csv")));
         assert!(dir.join("a.unit-names.csv.imported").exists() && !dir.join("a.unit-names.csv").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `monitor.checkUpdates` becomes `updates.check`: on weekly, off only when asked; an
+    /// `updates.check` already there stays, and a config without either is weekly.
+    #[test]
+    fn check_updates_becomes_how_often() {
+        use crate::config::UpdateCheck;
+        let read = |json: &str| Config::from_json(json).unwrap();
+        let on = read(r#"{ "monitor": { "checkUpdates": true, "checkEveryS": 30 } }"#);
+        assert_eq!((on.updates.check, on.monitor.check_every_s), (UpdateCheck::Weekly, 30));
+        assert!(on.notes.iter().any(|n| n.contains("updates.check")), "{:?}", on.notes);
+        assert_eq!(read(r#"{ "monitor": { "checkUpdates": false } }"#).updates.check, UpdateCheck::Manual);
+        let both = read(r#"{ "monitor": { "checkUpdates": false }, "updates": { "check": "daily" } }"#);
+        assert_eq!(both.updates.check, UpdateCheck::Daily);
+        assert!(both.notes.is_empty(), "nothing to tell: {:?}", both.notes);
+        let none = read("{}");
+        assert!(none.notes.is_empty() && none.updates.check == UpdateCheck::Weekly);
+        let saved = serde_json::to_value(&on).unwrap();
+        assert!(saved["monitor"].get("checkUpdates").is_none() && saved["updates"]["check"] == "weekly", "{saved}");
+        assert!(read(&saved.to_string()).notes.is_empty(), "upgraded once");
+        assert!(Config::from_json(r#"{ "updates": { "check": "hourly" } }"#).is_err(), "a choice not listed");
     }
 
     /// The `files` store is gone: a config that had it reads as the default.

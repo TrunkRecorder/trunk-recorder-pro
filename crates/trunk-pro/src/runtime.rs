@@ -192,6 +192,8 @@ pub struct Ctx {
     pub products: crate::products::Products,
     /// TETRA's speech codec tables: where they're looked for, and what's found there (Setup's and the engine's alike).
     pub tetra_codec: trunk_app::tetra_codec::TetraCodec,
+    /// The app's latest release as last checked ([`crate::updates`]).
+    pub updates: crate::updates::Updates,
 }
 
 /// Something for the running session to do: the one way into the engine

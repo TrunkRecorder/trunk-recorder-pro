@@ -27,7 +27,7 @@ macro_rules! shown {
 pub fn listen_config(c: &Config) -> Config {
     // Withheld: plugin settings (API keys) and what's sent when, key
     // sources, and what the config has that the recorder doesn't know.
-    let mut c = shown!(c.clone(), Config { sources, systems, conventional, next_system_id, next_site_id, next_source_id, recording, server, log, storage, monitor, diagnostics }
+    let mut c = shown!(c.clone(), Config { sources, systems, conventional, next_system_id, next_site_id, next_source_id, recording, server, log, storage, monitor, updates, diagnostics }
         withheld { plugins, plugin_delays, keys, other, notes, numbered, fresh });
     c.sources = c.sources.into_iter().map(|s| shown!(s, Source { id, kind, center_hz, rate_hz, ppm, auto_tune, guard_hz, name })).map(source).collect();
     c.systems = c.systems.into_iter().map(system).collect();
@@ -41,7 +41,7 @@ pub fn listen_config(c: &Config) -> Config {
     // The database's address can hold its password.
     c.storage = shown!(c.storage, StorageSettings { backend, low_write, retention_days, commit_seconds, stats_days, radio_index, registry_radios, registry_days, talkgroup_index }
         withheld { url });
-    c.monitor = shown!(c.monitor, MonitorSettings { check_hosts, check_every_s, network_checks, time_server, clock_warn_ms, check_updates });
+    c.monitor = shown!(c.monitor, MonitorSettings { check_hosts, check_every_s, network_checks, time_server, clock_warn_ms });
     c.diagnostics = shown!(c.diagnostics, Diagnostics { rules, budget } withheld { capture_dir });
     c
 }
@@ -63,6 +63,8 @@ pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
             p.get_mut(rows).and_then(Value::as_array_mut).into_iter().flatten().for_each(|r| without(r, keys));
         }
         without(p, &["spotlight"]);
+        // (The update agent installs, which is control access's.)
+        p.get_mut("update").into_iter().for_each(|u| without(u, &["agent"]));
     }
     if let Some(ps) = b.get_mut("problems").and_then(Value::as_array_mut) {
         listen_problems(ps);
@@ -163,7 +165,8 @@ mod tests {
         let full = trunk_app::protocol::body(json!({ "t": 1.5, "values": { "plat/cpu": 3 }, "platform": {
             "os": "macOS", "disks": [{ "name": "recordings", "path": "/Users/MARK-me/calls", "mount": "/Users/MARK-me", "totalBytes": 100, "freeBytes": 40 }],
             "folders": [{ "name": "recordings", "path": "/Users/MARK-me/calls", "ok": false, "why": "Not a folder", "detail": "/Users/MARK-me/calls: not a directory", "fix": "Remove /Users/MARK-me/calls", "lost": 2 }],
-            "spotlight": { "path": "/Users/MARK-me/calls", "state": "indexed", "why": "10 files" } },
+            "spotlight": { "path": "/Users/MARK-me/calls", "state": "indexed", "why": "10 files" },
+            "update": { "latest": { "version": "0.7.0" }, "available": true, "agent": { "connected": true, "image": "MARK-registry/trp:latest" } } },
             "problems": [{ "about": { "of": "plugin", "id": "MARK-plugin" }, "level": "error", "what": { "kind": "serviceDown", "name": "MARK-service", "error": "" }, "since": 1 },
                          { "about": { "of": "disk", "id": "recordings" }, "level": "warning", "what": { "kind": "diskFull", "usedPct": 92 }, "since": 1 }] }));
         let sent = serde_json::Value::Object(listen_host(&full));
@@ -172,6 +175,7 @@ mod tests {
         assert_eq!((&sent["platform"]["disks"][0]["freeBytes"], &sent["platform"]["disks"][0]["name"]), (&json!(40), &json!("recordings")));
         assert_eq!((&sent["platform"]["folders"][0]["why"], &sent["platform"]["folders"][0]["lost"], &sent["platform"]["folders"][0]["ok"]), (&json!("Not a folder"), &json!(2), &json!(false)));
         assert_eq!(sent["problems"].as_array().map(Vec::len), Some(1), "the disk's, not the plugin's");
+        assert_eq!((&sent["platform"]["update"]["available"], sent["platform"]["update"].get("agent")), (&json!(true), None), "a newer release, not the update agent");
         assert_eq!(listen_host(&trunk_app::protocol::body(json!({ "t": 1 }))), trunk_app::protocol::body(json!({ "t": 1 })), "a host with no platform is as it was");
     }
 }
