@@ -18,6 +18,11 @@ Recording no longer stops for good when a decoder has a bug: the part that panic
   `… reset after a panic: …`; the third time, that part is left off until the next Start. A panic anywhere else
   stops recording and starts it again by itself, at most 3 times in 10 minutes. Every panic is logged with its
   thread and where it was. See [Troubleshooting](docs/troubleshooting.md#reset-after-a-panic).
+- **A radio reopened every 50 ms once its decoding stopped** (#358). With the decoding thread gone, a radio's
+  samples had nobody to take them: it closed at its first block and opened again at once, forever. On Linux each
+  reopen gave the device back to the kernel's `airspy` module (`Registered as swradio0` in the journal). The radio
+  now stays closed. And an Airspy no longer logs `stream tolerated 1 transient transfer errors` each time it's
+  closed: the transfer cut short by stopping isn't counted.
 - **Guards found looking for more of #358's kind.** P25 Phase 1: a symbol without soft bits (a NaN, as all-zero
   samples give) inside a frame that has them took a TSBK's last block past the end of its soft bits, a panic; it
   is now a 0 for that symbol. CQPSK: a NaN or infinite sample no longer stalls the symbol timing for good. MSD,

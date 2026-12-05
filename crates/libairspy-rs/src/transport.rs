@@ -297,6 +297,11 @@ fn run_bulk_stream_impl(
         let Some(c) = ep.wait_next_complete(EVENT_TIMEOUT) else {
             continue;
         };
+        // Stopping: `stop_rx` switches the receiver off with transfers in flight, and the one that
+        // ends meanwhile is no transient error (each close said "tolerated 1" without this).
+        if !shared.running() {
+            break;
+        }
         if !handle_bulk_completion(&mut ep, shared, c, &mut run, buffer_size) {
             break;
         }
