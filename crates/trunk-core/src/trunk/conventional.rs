@@ -743,6 +743,9 @@ struct Open {
     /// Per slot: a cipher heard ahead of any voice (a P25 HDU in a run of
     /// its own), for the voice that follows it.
     cipher_ahead: [Option<CipherId>; 2],
+    /// Per slot: traffic no row takes ([`Conventional::collect`]), from then until a row takes
+    /// some or the carrier drops. Off on its tape.
+    refused: [bool; 2],
     /// Its signal taps' streams.
     streams: Streams,
 }
@@ -1342,9 +1345,9 @@ impl Conventional {
         };
         let voice = voice::build(&spec);
         // (A tape is of the air: a stream's audio is kept as its calls are.)
-        let tape = (tapes && head.is_some()).then(|| VoiceTape::new(spec, ch.freq_hz));
+        let tape = (tapes && head.is_some()).then(|| VoiceTape::new(spec, ch.freq_hz, None));
         let meter = (!ch.mode().analog()).then(|| ChannelFilter::new(rate));
-        ch.open = Some(Open { tape, head, voice, meter, opened_s: now_s, carrier_seen: false, last_carrier_s: now_s, peak_db: f64::NEG_INFINITY, judged: [0, 0], live: [None, None], held_until_s: 0.0, tx: None, cipher_ahead: [None; 2], streams: Streams::new(rules.taps, ch.system as u16, ch.freq_hz, rate) });
+        ch.open = Some(Open { tape, head, voice, meter, opened_s: now_s, carrier_seen: false, last_carrier_s: now_s, peak_db: f64::NEG_INFINITY, judged: [0, 0], live: [None, None], held_until_s: 0.0, tx: None, cipher_ahead: [None; 2], refused: [false; 2], streams: Streams::new(rules.taps, ch.system as u16, ch.freq_hz, rate) });
         Self::run(ch, &pre, now_s, meter_thr, num, ids, rules, out);
     }
 
@@ -1358,10 +1361,6 @@ impl Conventional {
             Samples::Iq(iq) => {
                 // Digital: the carrier by the meter; analog: by the decoder's squelch, at the same threshold.
                 let metered = o.meter.as_mut().map(|m| m.meter(iq) > meter_thr);
-                let slots = o.live.each_ref().map(|l| l.is_some());
-                if let Some(t) = &mut o.tape {
-                    t.run(iq, VoiceParams::default(), [slots[0], slots[1], false, false], meter_thr);
-                }
                 o.voice.push(iq, &mut vout);
                 metered
             }
@@ -1386,7 +1385,15 @@ impl Conventional {
         for (slot, h) in heard.into_iter().enumerate() {
             Self::slot_call(ch, slot, h, now_s, num, ids, rules, out);
         }
-        ch.open.as_mut().unwrap().tapped(Some(samples.len()), now_s, out);
+        let o = ch.open.as_mut().unwrap();
+        // (Taped once routed: which slots' traffic a row refused is known only then.)
+        if let (Some(t), Samples::Iq(iq)) = (&mut o.tape, samples) {
+            t.run(iq, VoiceParams::default(), [!o.refused[0], !o.refused[1], false, false], meter_thr);
+        }
+        if !carrier {
+            o.refused = [false; 2];
+        }
+        o.tapped(Some(samples.len()), now_s, out);
     }
 
     /// What the channel's receiver put out, gathered for each slot's call
@@ -1435,17 +1442,24 @@ impl Conventional {
                 *ahead = None;
             }
         }
+        let mut refused = [false; 2];
         if ch.routed && mode == ConvMode::Fm {
             if let Some(code) = Self::route(&ch.rows, &mut o.tx, &mut heard[0], carrier) {
+                refused[0] = true;
                 Self::skip(&mut ch.skipped[0], &mut ch.tally, ch.freq_hz, code, now_s, rules, out);
             }
         }
         if ch.routed && mode != ConvMode::Fm {
             for (slot, h) in heard.iter_mut().enumerate() {
                 if let Some(code) = Self::route_digital(&ch.rows, slot, h) {
+                    refused[slot] = true;
                     Self::skip(&mut ch.skipped[slot], &mut ch.tally, ch.freq_hz, code, now_s, rules, out);
                 }
             }
+        }
+        // (A refused transmission stays refused through its gaps, until a row takes some.)
+        for (slot, h) in heard.iter().enumerate() {
+            o.refused[slot] = refused[slot] || (o.refused[slot] && h.row.is_none());
         }
         heard
     }
@@ -2667,6 +2681,20 @@ mod tests {
 
     /// [`p25_calls`], with the system's talkgroup file.
     fn p25_calls_of(txs: &[(f64, u16, u16)], rows: Vec<ConvChannel>, secs: f64, talkgroups: Talkgroups) -> (Vec<(Call, String)>, Vec<String>) {
+        let e = p25_engine(txs, rows, secs, talkgroups, false);
+        let (mut calls, mut skipped) = (Vec::new(), Vec::new());
+        for ev in e.drain_events() {
+            match ev {
+                Event::Concluded(k) => calls.push((k.call.clone(), k.record.to_json())),
+                Event::ConvSkipped { code, .. } => skipped.push(code),
+                _ => {}
+            }
+        }
+        (calls, skipped)
+    }
+
+    /// [`p25_calls_of`]'s engine, run to the end (`tapes`: its channels taped).
+    fn p25_engine(txs: &[(f64, u16, u16)], rows: Vec<ConvChannel>, secs: f64, talkgroups: Talkgroups, tapes: bool) -> Engine {
         use crate::p25::synth::{dibits, imbe, modulate, Tx};
         let (fs, center, freq) = (480_000.0, 155_000_000.0, 155_050_000.0);
         let mut x = 3u32;
@@ -2696,6 +2724,7 @@ mod tests {
             sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
             conventional: rows.into_iter().map(|r| ConvChannel { freq_hz: freq, ..r }).collect(),
             systems: vec![SystemConfig { talkgroups, ..conv_system("conv") }],
+            tapes,
             ..Default::default()
         };
         let e = Engine::new(cfg).unwrap();
@@ -2703,15 +2732,7 @@ mod tests {
             e.push_iq(0, c);
         }
         e.finish();
-        let (mut calls, mut skipped) = (Vec::new(), Vec::new());
-        for ev in e.drain_events() {
-            match ev {
-                Event::Concluded(k) => calls.push((k.call.clone(), k.record.to_json())),
-                Event::ConvSkipped { code, .. } => skipped.push(code),
-                _ => {}
-            }
-        }
-        (calls, skipped)
+        e
     }
 
     /// A P25 row: its code (NAC / talkgroup), the number it files under, its name.
@@ -2749,6 +2770,23 @@ mod tests {
             [(45351, Some(1), "Townville PW".into()), (45353, Some(2), "Townville Parks".into()), (7, Some(7), "Townville (other)".into())]
         );
         assert_eq!(skipped, ["NAC 4F1 TG 1"]);
+    }
+
+    /// A conventional channel's tape marks a slot on from the block its call opened in, and off
+    /// while no row takes its traffic: what a replay keeps is what the recorder did.
+    #[test]
+    fn a_conventional_tape_marks_what_its_rows_refused() {
+        let slot0 = |rows: Vec<ConvChannel>| {
+            let e = p25_engine(&[(0.3, 0x293, 1), (3.3, 0x293, 2)], rows, 6.0, Talkgroups::default(), true);
+            let tapes = e.take_voice_tapes();
+            assert!(!tapes.is_empty() && tapes.iter().all(|t| t.preroll_s.is_none()), "conventional");
+            tapes.iter().map(|t| t.marks.iter().map(|m| m.slots[0]).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        let marks = slot0(vec![p25_row("293 TG 1", None, "")]);
+        assert!(marks.iter().all(|m| m[0]), "on from the first block: {marks:?}");
+        assert!(marks.iter().flatten().any(|on| !on), "TG 2 refused: {marks:?}");
+        let marks = slot0(vec![p25_row("293", None, "")]);
+        assert!(marks.iter().flatten().all(|&on| on), "nothing refused: {marks:?}");
     }
 
     /// The talkgroup file's Ignore holds for a row with names of its own, and
