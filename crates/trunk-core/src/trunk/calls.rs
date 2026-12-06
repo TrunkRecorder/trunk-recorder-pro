@@ -1009,7 +1009,18 @@ impl CallManager {
     }
 
     fn matches(c: &Call, m: &Message) -> bool {
-        c.talkgroup == m.talkgroup && c.freq_hz == m.freq_hz && c.voice.same_place(m.voice)
+        (c.talkgroup == m.talkgroup || Self::answered(c, m)) && c.freq_hz == m.freq_hz && c.voice.same_place(m.voice)
+    }
+
+    /// `m` is unit-to-unit call `c` the other way: the unit called (its
+    /// "talkgroup") now talks to a unit that talked on it. One call, whichever
+    /// unit is source and target (TIA-102.AABD-B §3.5.1, Table 3-1); so is its
+    /// release (TETRA's names the call's latest direction).
+    fn answered(c: &Call, m: &Message) -> bool {
+        c.unit_to_unit
+            && matches!(m.kind, MessageType::UuVGrant | MessageType::UuVUpdate | MessageType::Release)
+            && m.source == c.talkgroup as i64
+            && c.sources.iter().any(|s| s.src == m.talkgroup)
     }
 
     fn refresh(c: &mut Call, m: &Message, now_s: f64, patches: &Patches) -> bool {
@@ -1400,6 +1411,34 @@ mod tests {
         // A supergroup granted the channel of a talkgroup patched into it: the same conversation.
         m.handle(&[patch(3.0, 65001, [301, 0, 0]), Message { voice: slot(0), ..msg(MessageType::Grant, 3.0, 65001) }], &mut Host, &mut ev);
         assert_eq!(m.calls.iter().map(|c| c.talkgroup).collect::<Vec<_>>(), [301, 11501, 65001]);
+    }
+
+    #[test]
+    fn a_unit_to_unit_call_answered_on_its_channel_is_one_call() {
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        let uu = |kind, t, source: i64, target| Message { source, ..msg(kind, t, target) };
+        m.handle(&[uu(MessageType::UuVGrant, 0.0, 1001, 2002)], &mut Host, &mut ev);
+        ev.clear();
+        // 2002 answers 1001 on the same channel: the same call, 2002 a talker on it.
+        m.handle(&[uu(MessageType::UuVGrant, 2.0, 2002, 1001), uu(MessageType::UuVUpdate, 2.5, 2002, 1001)], &mut Host, &mut ev);
+        assert!(ev.iter().all(|e| matches!(e, CallEvent::Update(_))), "{ev:?}");
+        assert_eq!(m.calls.len(), 1);
+        assert_eq!((m.calls[0].talkgroup, m.calls[0].sources.iter().map(|s| s.src).collect::<Vec<_>>()), (2002, vec![1001, 2002]));
+        // A third unit given the channel: that's another call, and this one is over.
+        m.handle(&[uu(MessageType::UuVGrant, 3.0, 3003, 1001)], &mut Host, &mut ev);
+        assert!(matches!(&ev[ev.len() - 2..], [CallEvent::End(a), CallEvent::Start(b)] if a.talkgroup == 2002 && b.talkgroup == 1001));
+        // A group grant naming the same two numbers isn't the call answered.
+        let mut ev = Vec::new();
+        m.handle(&[Message { source: 1001, ..msg(MessageType::Grant, 4.0, 3003) }], &mut Host, &mut ev);
+        assert!(matches!(&ev[..], [CallEvent::End(a), CallEvent::Start(b)] if a.talkgroup == 1001 && a.end == Some(CallEnd::Reassigned) && b.talkgroup == 3003 && !b.unit_to_unit));
+        // Released by the reply's direction: this call is over.
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[uu(MessageType::UuVGrant, 0.0, 1001, 2002), uu(MessageType::UuVGrant, 1.0, 2002, 1001)], &mut Host, &mut ev);
+        m.handle(&[uu(MessageType::Release, 2.0, 2002, 1001)], &mut Host, &mut ev);
+        assert!(m.calls.is_empty());
+        assert!(matches!(ev.last(), Some(CallEvent::End(c)) if c.talkgroup == 2002 && c.end == Some(CallEnd::Released)));
     }
 
     /// A site that sends a call's grant again as an update every 5.3 s (DMR's

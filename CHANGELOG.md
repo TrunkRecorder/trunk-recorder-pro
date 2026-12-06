@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A unit-to-unit call answered is one call.** When the called radio called back on the same channel while the
+  call was up, the call ended (`reassigned`) and a second one started, filed under the first caller's ID. Now, with
+  conversations on, the reply goes on with the call, the answering radio a talker on it (TIA-102.AABD-B §3.5.1,
+  Table 3-1: either radio as source or target keeps both on the channel). A third radio given the channel still
+  ends it. Any system's unit-to-unit grants: P25, DMR, NXDN, EDACS, TETRA.
+
 ## [0.6.5] — 2026-12-05
 
 Recording no longer stops for good when a decoder has a bug: the part that panicked is reset and the rest records on.
