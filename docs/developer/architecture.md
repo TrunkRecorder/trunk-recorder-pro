@@ -974,7 +974,9 @@ transmission: `Core::apply_pending`, taking a recorded call's audio after more t
 `TRANSMISSION_GAP_S` (0.5 s) of none, or a new talker after the last had talked that long, asks
 `CallManager::next_transmission`, and the audio (and
 what's queued after it in that pass) goes to the new call. The talkers announced since the last
-audio (a grant before its voice) move with it.
+audio (a grant before its voice) move with it. A trunked call whose voice sends a terminator (P25,
+DMR, NXDN) isn't split by a gap with none announced: that's frames lost on a weak site, and its rest,
+split off, would be a transmission no other site has, saved beside their copy of the whole.
 
 The recorder is freed in `Core::conclude`, at the end of the block, when the recording is
 removed and its number returned to `free_nums`.

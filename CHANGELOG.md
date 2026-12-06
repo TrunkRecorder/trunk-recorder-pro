@@ -29,6 +29,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   it's an R2, and a source won't start on rates its radio didn't list (set by the R2's pair, a Mini at 2.5 MSPS ran
   at 3): "didn't say which sample rates it runs at …: unplug it and plug it back in". Nothing needs installing for an
   Airspy: the driver is built in.
+- **A transmission isn't split where a weak site lost its frames a while.** With `conversationMode` off, a
+  trunked P25, DMR or NXDN call's audio after more than 0.5 s of none was a new transmission even with no talker
+  granted since: a fade on one site cut a transmission in two, and its rest, a transmission no other site had,
+  was saved beside another site's copy of the whole, the same message twice. It's the same transmission now
+  unless a talker was announced since (its transmission would have ended on its terminator, and the next is
+  granted first). Analog, ProVoice and TETRA voice, and conventional channels, still end on the gap. On a 13-site
+  ARMER system, 546 such splits in 44 hours, nearly all on its weaker sites.
 
 ## [0.6.5] — 2026-12-05
 

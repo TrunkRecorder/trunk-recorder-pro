@@ -81,6 +81,12 @@ impl Voice {
         matches!(self, Voice::Fm | Voice::Am)
     }
 
+    /// Its transmissions end on a terminator the voice channel sends (P25, DMR, NXDN); analog
+    /// voice, EDACS ProVoice and TETRA are over when their audio stops.
+    pub fn terminated(self) -> bool {
+        matches!(self, Voice::P25 | Voice::P25Tdma { .. } | Voice::Dmr { .. } | Voice::Nxdn(_))
+    }
+
     /// P25 Phase 2 (Trunk Recorder's `phase2_tdma`).
     pub fn tdma(self) -> bool {
         matches!(self, Voice::P25Tdma { .. })
@@ -553,13 +559,24 @@ impl CallConfig {
     /// a new talker heard while the audio ran on (analog hang time, a quick
     /// handover), once the last had talked that long. Where in its `sources`
     /// the new one's talkers start; None: the same transmission.
+    ///
+    /// A trunked call whose voice ends on a terminator ([`Voice::terminated`])
+    /// isn't split by a gap with no talker announced since: its transmission
+    /// would have ended on its terminator, and the next one is granted first.
+    /// It's the same transmission, its frames lost a while (a weak site's
+    /// fade); split, its rest would be a transmission no other site has, and
+    /// saved beside their copy of the whole.
     pub fn new_transmission(&self, c: &Call, from_s: f64) -> Option<usize> {
         const GAP: f64 = super::record::TRANSMISSION_GAP_S;
         if self.conversation || !c.recording {
             return None;
         }
         if from_s - c.last_audio_s > GAP {
-            return Some(c.sources.iter().position(|s| s.time_s > c.last_audio_s).unwrap_or(c.sources.len()));
+            let next = c.sources.iter().position(|s| s.time_s > c.last_audio_s);
+            if next.is_none() && c.site.is_some() && c.voice.terminated() {
+                return None;
+            }
+            return Some(next.unwrap_or(c.sources.len()));
         }
         match c.sources.as_slice() {
             [.., last, new] if new.time_s - last.time_s > GAP => Some(c.sources.len() - 1),
@@ -1329,6 +1346,28 @@ mod tests {
             assert!(CallManager::note_source(&mut m.m.calls[0], Some(12), 5.5, Flags::default()));
             assert_eq!(m.m.next_transmission(third, 5.6, &mut Host, &mut ev), None);
         }
+    }
+
+    /// Conversation mode off: a trunked P25 call's audio after a gap, with no
+    /// talker announced since, is the same transmission (its frames lost a
+    /// while); with one announced, a new one. Voice that ends without a
+    /// terminator (analog, ProVoice) and conventional calls split on the gap.
+    #[test]
+    fn a_gap_with_no_talker_announced_is_the_same_transmission() {
+        let cfg = CallConfig { conversation: false, ..Default::default() };
+        let talker = |src, time_s| CallSource { src, time_s, audio_pos: None, flags: Flags::default(), position: None, signal: None };
+        let c = Call { site: Some(0), recording: true, start_s: 0.0, last_audio_s: 1.3, sources: vec![talker(7, 0.0)], ..Default::default() };
+        assert_eq!(cfg.new_transmission(&c, 2.0), None, "a fade: the same transmission");
+        let granted = Call { sources: vec![talker(7, 0.0), talker(9, 1.8)], ..c.clone() };
+        assert_eq!(cfg.new_transmission(&granted, 2.0), Some(1), "the next talker's grant came first");
+        for voice in [Voice::Dmr { slot: 0, color_code: None }, Voice::P25Tdma { slot: 1 }] {
+            assert_eq!(cfg.new_transmission(&Call { voice, ..c.clone() }, 2.0), None, "{voice:?}");
+        }
+        for voice in [Voice::Fm, Voice::ProVoice] {
+            assert_eq!(cfg.new_transmission(&Call { voice, ..c.clone() }, 2.0), Some(1), "{voice:?}: its gap ends it");
+        }
+        assert_eq!(cfg.new_transmission(&Call { site: None, ..c.clone() }, 2.0), Some(1), "conventional");
+        assert_eq!(cfg.new_transmission(&c, 1.6), None, "no gap");
     }
 
     #[test]
