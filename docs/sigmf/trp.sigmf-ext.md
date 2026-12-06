@@ -12,7 +12,7 @@ can open the recording and ignore these fields.
 | `trp:tier` | string | What the file holds: `wideband`, `control` or `voice` |
 | `trp:purpose` | string | Why it was made: by hand, `bug` (showing a problem) or `healthy` (a system working well); or `rule` |
 | `trp:rule` | object | The rule that made it: `id`, `on`, `if` |
-| `trp:channel` | object | A channel tape's (`VoiceTape` / `ControlTape` as serde writes them, the IQ and marks aside): for `voice`, `freq_hz`, how its decoder is built (`spec`: `voice::VoiceSpec` without keys), `first` and `block` (its push sizes) and `truncated`; for `control`, `site`, `carrier`, `freq_hz`, `rate`, `block`, `t0_s` and `bandplan` |
+| `trp:channel` | object | A channel tape's (`VoiceTape` / `ControlTape` as serde writes them, the IQ and marks aside): for `voice`, `freq_hz`, how its decoder is built (`spec`: `voice::VoiceSpec` without keys), `first` and `block` (its push sizes), `preroll_s` (a trunked channel's pre-roll; null on a conventional channel) and `truncated`; for `control`, `site`, `carrier`, `freq_hz`, `rate`, `block`, `t0_s` and `bandplan` |
 | `trp:app` | object | The recorder that made it: `version` |
 | `trp:source` | object | How the radio was set: `type`, `rateHz`, `ppm`, `autoTune`, `guardHz` and its gain settings. No serial number or device address |
 | `trp:start_unix_ms` | double | When the first sample was received, Unix milliseconds (radios of a collection start together by it) |
@@ -30,12 +30,12 @@ A recording that changed frequency isn't saved.
 
 ## Annotations
 
-On a voice tape, what its decoder was told and when: `trp:voice_params` (`tdma_key`, `nac`, `dmr`: the DMR variant, null when none), `trp:slots` (which
-slots were being listened to, not which talkgroups) and `trp:squelch`. A replay keeps a slot's outputs from
-before it was listened to, a pre-roll's worth (1 s), for the call that comes on it, as the recorder does: a
-trunked call takes what its slot heard before the grant, and a conventional call opens on what was heard. (A
-conventional slot left off may also be traffic the recorder refused, which a tape can't tell apart: hence the
-bound there too.)
+On a voice tape, what its decoder was told and when: `trp:voice_params` (`tdma_key`, `nac`, `dmr`: the DMR variant, null when none), `trp:slots` and
+`trp:squelch`. `trp:slots` says which slots' outputs went to a call, not which talkgroups. On a trunked channel,
+those are the slots with a call on them; another slot's outputs are kept for `preroll_s`, and a call put on it
+later takes them, as a call takes what its slot heard before the grant. On a conventional channel, the slots are
+those whose traffic no row refused (marked once the block is routed, so the block a call opens in is on); nothing
+is kept for later. A tape without `preroll_s` replays as trunked with the default pre-roll (1 s).
 
 ## Collections
 

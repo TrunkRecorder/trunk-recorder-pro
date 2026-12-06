@@ -868,8 +868,8 @@ struct Channel {
     noise: f64,
     /// What it received ([`EngineConfig::tapes`]).
     tape: Option<VoiceTape>,
-    /// What each slot with no call on it decoded ([`Unclaimed`]).
-    unclaimed: [Unclaimed; SLOTS],
+    /// What its slots with no call on them decoded ([`Unclaimed`]).
+    unclaimed: Unclaimed,
     /// Its signal taps' streams.
     streams: Streams,
     /// How its receiver was made (made afresh after a panic, keys as last set), and how many
@@ -1237,9 +1237,7 @@ impl Radio {
         ch.voice.listen(ch.calls.map(|c| c.map(|c| c.talkgroup)));
         let mut out = Vec::new();
         ch.voice.push(iq, &mut out);
-        for u in &mut ch.unclaimed {
-            u.advance(iq.len());
-        }
+        ch.unclaimed.advance(iq.len());
         if flush {
             ch.voice.flush(&mut out);
         }
@@ -1255,10 +1253,7 @@ impl Radio {
             let slot = slot % SLOTS;
             match ch.calls[slot] {
                 Some(c) => pending.push((ch.site, c.id, o)),
-                None => {
-                    let tg = ch.voice.air(slot as u8).talkgroup;
-                    ch.unclaimed[slot].push(tg, o);
-                }
+                None => ch.unclaimed.push(&*ch.voice, slot, o),
             }
         }
         let Channel { streams, calls, voice, .. } = ch;
@@ -1289,7 +1284,7 @@ impl SysHost<'_> {
             if ch.voice.kind() == kind {
                 ch.calls[slot] = Some(OnSlot::of(call));
                 // What the slot already heard of it.
-                r.pending.extend(ch.unclaimed[slot].claim(call.talkgroup).map(|o| (self.site, call.id, o)));
+                r.pending.extend(ch.unclaimed.claim(slot, Some(call.talkgroup)).map(|o| (self.site, call.id, o)));
                 return;
             }
             // The frequency carries another kind of call now (P25 Dynamic
@@ -1316,11 +1311,10 @@ impl SysHost<'_> {
         let squelch = s.chz().threshold(prof[slice].max(1e-30), ChannelFilter::noise_bandwidth(), ANALOG_SQUELCH_DB);
         let spec = VoiceSpec::for_channel(kind, rate, start_sample as f64 / s.cfg().rate_hz + s.clock_offset_s, call.freq_hz as f64, squelch, &self.decoding);
         let voice = voice::build(&spec);
-        let tape = r.tape_sink.on().then(|| VoiceTape::new(spec.clone(), call.freq_hz as f64));
+        let tape = r.tape_sink.on().then(|| VoiceTape::new(spec.clone(), call.freq_hz as f64, Some(r.preroll_s)));
         let mut calls = [None; SLOTS];
         calls[slot] = Some(OnSlot::of(call));
-        let keep = (r.preroll_s * rate) as u64;
-        let unclaimed = std::array::from_fn(|_| Unclaimed::new(keep));
+        let unclaimed = Unclaimed::new((r.preroll_s * rate) as u64);
         let streams = Streams::new(self.decoding.taps, call.system, call.freq_hz as f64, rate);
         let mut ch = Channel { site: self.site, head, calls, voice, freq_hz: call.freq_hz as f64, tuning, meter: ChannelFilter::new(rate), noise, tape, unclaimed, streams, spec, resets: 0 };
         // Pre-roll: decode the replayed air now (a panic: no channel, as for a call not recorded).
