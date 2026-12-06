@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A transmission isn't split where a weak site lost its frames a while.** With `conversationMode` off, a
+  trunked P25, DMR or NXDN call's audio after more than 0.5 s of none was a new transmission even with no talker
+  granted since: a fade on one site cut a transmission in two, and its rest, a transmission no other site had,
+  was saved beside another site's copy of the whole, the same message twice. It's the same transmission now
+  unless a talker was announced since (its transmission would have ended on its terminator, and the next is
+  granted first). Analog, ProVoice and TETRA voice, and conventional channels, still end on the gap. On a 13-site
+  ARMER system, 546 such splits in 44 hours, nearly all on its weaker sites.
 - **Live audio as Opus, about a tenth of the bytes, and `listen` of several talkgroups.** A page that asks
   (`listen`'s `codec: "opus"`, when `hello.capabilities` has `audioOpus`) gets each call it hears as Opus; the built-in
   **Listen** and client.js ask on their own over `https:` or `localhost`. `listen` takes `filters`, a list of
