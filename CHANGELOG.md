@@ -11,6 +11,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   the traffic there, and on from the block its call opens in. A decoder that puts voice out sooner no longer loses
   it in the replay alone. Two captures' expected output gains frames from this (`s-a7cd272107437edf` 54,
   `s-be8be73098169acd` 8).
+- **An Airspy Mini could be listed as an Airspy R2** in Setup → Radios and `trunk-pro devices`, and then offered
+  (and held to) the R2's 10 / 2.5 MSPS. When its firmware didn't list its sample rates as it was opened, the driver
+  assumed the R2's pair, as libairspy does, and the model was guessed from those; a failed read of its firmware
+  string, or firmware that doesn't name the board, left nothing else to go by. Now rates the firmware didn't list
+  are taken for none, a Mini's 6 MSPS is looked for before an R2's 2.5, and a radio that didn't answer in full is
+  asked again the next time the radios are listed instead of being remembered for the run.
 
 ## [0.6.5] — 2026-12-05
 

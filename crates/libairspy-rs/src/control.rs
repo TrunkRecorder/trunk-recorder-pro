@@ -504,6 +504,7 @@ pub(crate) mod tests {
         let device = Device::from_transport(transport as Arc<_>);
         // Default type is Float32Iq: rates undoubled.
         assert_eq!(device.samplerates(), vec![6_000_000, 3_000_000]);
+        assert!(device.samplerates_listed());
     }
 
     #[test]
@@ -522,6 +523,7 @@ pub(crate) mod tests {
         // against the independent wire transcription so production
         // drift is caught.
         assert_eq!(device.samplerates(), wire::FALLBACK_SAMPLERATES.to_vec());
+        assert!(!device.samplerates_listed(), "the fallback is said to be one");
     }
 
     #[test]

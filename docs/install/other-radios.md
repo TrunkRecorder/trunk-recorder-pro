@@ -117,8 +117,8 @@ back to WinUSB. `trunk-pro devices` shows `Airspy: built in`. If an Airspy misbe
 [tell us](https://github.com/TrunkRecorder/trunk-recorder-pro/issues).
 
 - **Airspy**: pick it from the list (blank is the first one found). Each is listed with its model
-  ("Airspy R2 · SN …"), asked once per run. One another program has open is listed too, without
-  its model.
+  ("Airspy R2 · SN …"), asked once per run (again next time if it didn't answer in full). One
+  another program has open is listed too, without its model.
 - **Sample rate**: 10 or 2.5 MSPS on the R2, 6 or 3 MSPS on the Mini. The list offers what the
   Airspy picked runs at, and moves to one of its rates when you pick a different Airspy. A rate it
   can't do is flagged here, and the source won't start at it ("this Airspy R2 runs at 10 / 2.5
