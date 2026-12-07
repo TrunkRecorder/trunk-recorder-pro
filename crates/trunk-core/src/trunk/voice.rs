@@ -16,6 +16,7 @@
 //!   analog FM:   discriminator, squelch, MDC1200 / FleetSync unit IDs
 //! ```
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use num_complex::Complex32;
@@ -1259,6 +1260,112 @@ impl VoiceDecoder for Analog {
     }
     fn quality(&self) -> ChannelQuality {
         ChannelQuality::default()
+    }
+}
+
+/// A voice channel's outputs for slots no call is on, a pre-roll's worth,
+/// each with the talkgroup the voice channel named for it then. A call put
+/// on a slot later (the other TDMA slot of a channel already open) takes
+/// the latest not named for another talkgroup, as a new channel's pre-roll
+/// gives it its start: the control channel tells of a grant some time after
+/// the voice began.
+#[derive(Default)]
+pub struct Unclaimed {
+    outs: [VecDeque<(u64, Option<u32>, TrackerOut)>; SLOTS],
+    /// Channel samples decoded, and how many of them it keeps.
+    pos: u64,
+    keep: u64,
+}
+
+impl Unclaimed {
+    pub fn new(keep: u64) -> Self {
+        Unclaimed { keep, ..Default::default() }
+    }
+
+    /// `n` more channel samples decoded.
+    pub fn advance(&mut self, n: usize) {
+        self.pos += n as u64;
+        for outs in &mut self.outs {
+            while outs.front().is_some_and(|(at, _, _)| at + self.keep < self.pos) {
+                outs.pop_front();
+            }
+        }
+    }
+
+    /// `voice`'s output `o` on `slot`, which no call is on: named for the talkgroup its air gives.
+    pub fn push(&mut self, voice: &dyn VoiceDecoder, slot: usize, o: TrackerOut) {
+        if self.keep > 0 {
+            let tg = voice.air(slot as u8).talkgroup;
+            self.outs[slot % SLOTS].push_back((self.pos, tg, o));
+        }
+    }
+
+    /// What a call put on `slot` for `talkgroup` takes: the latest outputs
+    /// named for it, or for none yet (a transmission joined late). None: the
+    /// talkgroup the latest named (a tape's call, whose talkgroup it doesn't keep).
+    pub fn claim(&mut self, slot: usize, talkgroup: Option<u32>) -> impl Iterator<Item = TrackerOut> {
+        let outs = std::mem::take(&mut self.outs[slot % SLOTS]);
+        let tg = talkgroup.or_else(|| outs.iter().rev().find_map(|(_, tg, _)| *tg));
+        let n = outs.iter().rev().take_while(|(_, g, _)| g.is_none() || *g == tg).count();
+        let skip = outs.len() - n;
+        outs.into_iter().skip(skip).map(|(_, _, o)| o)
+    }
+}
+
+#[cfg(test)]
+mod unclaimed_tests {
+    use super::*;
+
+    /// A decoder whose air names `tg` on every slot.
+    struct Names(Option<u32>);
+
+    impl VoiceDecoder for Names {
+        fn kind(&self) -> VoiceKind {
+            VoiceKind::Tdma
+        }
+        fn push(&mut self, _iq: &[Complex32], _out: &mut Vec<VoiceOut>) {}
+        fn offset_hz(&self) -> Option<f32> {
+            None
+        }
+        fn quality(&self) -> ChannelQuality {
+            ChannelQuality::default()
+        }
+        fn air(&self, _slot: u8) -> AirInfo {
+            AirInfo { talkgroup: self.0, ..Default::default() }
+        }
+    }
+
+    /// A call put on a slot later takes what the slot heard of it: the
+    /// latest outputs not named for another talkgroup, a pre-roll's worth.
+    #[test]
+    fn a_slot_keeps_what_it_heard_for_a_call_put_on_it() {
+        let info = |source: u32| TrackerOut::Info { source: Some(source), flags: crate::trunk::calls::Flags::default() };
+        let mut u = Unclaimed::new(100);
+        u.push(&Names(Some(7)), 1, info(1));
+        u.advance(50);
+        u.push(&Names(Some(9)), 1, info(2));
+        u.push(&Names(None), 1, info(3));
+        u.push(&Names(Some(9)), 1, info(4));
+        u.push(&Names(Some(9)), 0, info(9));
+        assert_eq!(u.claim(1, Some(9)).collect::<Vec<_>>(), [info(2), info(3), info(4)], "not the other talkgroup's, nor the other slot's");
+        assert_eq!(u.claim(1, Some(9)).count(), 0, "taken once");
+        u.push(&Names(None), 1, info(5));
+        u.advance(101);
+        u.push(&Names(None), 1, info(6));
+        assert_eq!(u.claim(1, Some(9)).collect::<Vec<_>>(), [info(6)], "a pre-roll's worth");
+        let mut off = Unclaimed::new(0);
+        off.push(&Names(None), 0, info(1));
+        assert_eq!(off.claim(0, Some(9)).count(), 0, "no pre-roll: nothing kept");
+        // A tape's call, its talkgroup not kept: the latest named, or all when none is.
+        let mut t = Unclaimed::new(100);
+        t.push(&Names(Some(7)), 0, info(1));
+        t.push(&Names(None), 0, info(2));
+        t.push(&Names(Some(9)), 0, info(3));
+        t.push(&Names(None), 0, info(4));
+        assert_eq!(t.claim(0, None).collect::<Vec<_>>(), [info(2), info(3), info(4)], "the latest talkgroup's run");
+        t.push(&Names(None), 0, info(5));
+        t.push(&Names(None), 0, info(6));
+        assert_eq!(t.claim(0, None).collect::<Vec<_>>(), [info(5), info(6)], "none named: all");
     }
 }
 

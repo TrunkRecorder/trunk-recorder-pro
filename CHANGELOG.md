@@ -10,6 +10,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   conversations on, the reply goes on with the call, the answering radio a talker on it (TIA-102.AABD-B §3.5.1,
   Table 3-1: either radio as source or target keeps both on the channel). A third radio given the channel still
   ends it. Any system's unit-to-unit grants: P25, DMR, NXDN, EDACS, TETRA.
+- `trunk-pro tool corpus run` replays a voice tape's slots as the recorder hears them: what a trunked slot decoded
+  before its call came on (its pre-roll) goes to the call, not nowhere. Voice tapes now say whether their channel
+  was conventional, and a trunked one's pre-roll; a conventional tape marks a slot off only while its rows refuse
+  the traffic there, and on from the block its call opens in. A decoder that puts voice out sooner no longer loses
+  it in the replay alone. Two captures' expected output gains frames from this (`s-a7cd272107437edf` 54,
+  `s-be8be73098169acd` 8).
 
 ## [0.6.5] — 2026-12-05
 
