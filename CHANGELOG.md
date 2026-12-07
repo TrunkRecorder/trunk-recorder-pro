@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Phase 2: a Harris talker alias sent after the transmission was lost.** An L3Harris radio's alias (MAC
+  message 0xA8) names no radio: it is whoever talked. It often comes in the hangtime after MAC_END_PTT, and the
+  end of the transmission had already forgotten the talker, so the alias was dropped. Now a slot's last talker
+  stays named until the next transmission starts, and a Harris position sent then is kept too. (Phase 1 already
+  kept it over the terminators.)
 - `trunk-pro tool corpus run` replays a voice tape's slots as the recorder hears them: what a trunked slot decoded
   before its call came on (its pre-roll) goes to the call, not nowhere. Voice tapes now say whether their channel
   was conventional, and a trunked one's pre-roll; a conventional tape marks a slot off only while its rows refuse

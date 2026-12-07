@@ -234,8 +234,8 @@ Conventional systems take a unit names file too, on their own card.
 
 ## Talker aliases
 
-Many P25 radios send their programmed name ("E12 CAPT") along with their unit ID while they talk:
-a *talker alias*. Trunk Recorder Pro reads them on P25 voice channels, Phase 1 and Phase 2, in
+Many P25 radios send their programmed name ("E12 CAPT") along with their unit ID while they talk, or just
+after: a *talker alias*. Trunk Recorder Pro reads them on P25 voice channels, Phase 1 and Phase 2, in
 Motorola's and Harris's formats, on NXDN voice channels in Kenwood's format (see
 [NXDN](nxdn.md#talker-aliases)), and on DMR channels (see [DMR](dmr.md#over-the-air-radio-names)),
 and learns them as it goes. There is nothing to turn on.
