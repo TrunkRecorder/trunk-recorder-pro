@@ -1423,7 +1423,7 @@ impl Conventional {
                 TrackerOut::WrongKey(c) => out.push(ConvOut::WrongKey(ch.system as u16, c)),
                 TrackerOut::Ended => h.ended = true,
                 // (A conventional channel has no grants: the air's talkgroup is its own.)
-                TrackerOut::AliasLc(_) | TrackerOut::Talkgroup(_) | TrackerOut::Tap(_) => {}
+                TrackerOut::AliasLc(_) | TrackerOut::Talkgroup(_) | TrackerOut::Began | TrackerOut::Tap(_) => {}
                 TrackerOut::BaseStationId(call_sign) => out.push(ConvOut::Event(Event::CallSign { system: ch.system as u16, freq_hz: ch.freq_hz.round() as u64, call_sign })),
             }
         }

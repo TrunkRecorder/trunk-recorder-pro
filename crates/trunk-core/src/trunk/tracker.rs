@@ -21,6 +21,17 @@ use std::sync::Arc;
 /// An LDU's length, s (1728 symbols at 4800 baud).
 const LDU_S: f64 = 0.18;
 
+/// LDUs back after this long without any are told apart: the same
+/// transmission's keep its beat, a new one's has its own ([`TrackerOut::Began`]).
+/// The calls' transmission gap ([`super::record::TRANSMISSION_GAP_S`]).
+const RESUME_GAP_S: f64 = super::record::TRANSMISSION_GAP_S;
+
+/// How far off the last LDUs' beat an LDU may be and keep it, s: a frame's
+/// time is found to a few symbols (a symbol is 0.2 ms), and the transmitter's
+/// clock holds it over a fade. A new key-up's beat lands in it by chance one
+/// time in about 11, and on the right LDU half of those.
+const BEAT_TOLERANCE_S: f64 = 0.008;
+
 /// A unit address that names a radio: not "no one" or "everyone" (BAAC-C §2.4).
 fn radio(id: u32) -> Option<u32> {
     (id != 0 && id != 0xff_ffff).then_some(id)
@@ -139,6 +150,7 @@ impl VoiceTracker {
         let best = best_frame(g);
         match best.nid.duid {
             HDU => {
+                out.push(TrackerOut::Began);
                 self.end(out);
                 let h = best_hdu(g);
                 self.start(t, h.map(|h| h.tgid as u32).filter(|&tg| tg != 0));
@@ -153,6 +165,9 @@ impl VoiceTracker {
                 }
             }
             LDU1 | LDU2 => {
+                if self.active && !self.keeps_beat(best.nid.duid, t) {
+                    out.push(TrackerOut::Began);
+                }
                 self.touch(t, out);
                 if self.lost_ldu2(best.nid.duid, t) {
                     // Its sync is gone with it: wait for the next good one.
@@ -384,6 +399,22 @@ impl VoiceTracker {
         duid != expected || missed >= if last == LDU1 { 1 } else { 2 }
     }
 
+    /// Whether an LDU at `t` is the transmission going on: soon after the
+    /// last LDU, or after a gap on its beat (at a whole number of LDUs from
+    /// it, and the LDU due there). Back off the beat, it's a new
+    /// transmission whose start was lost: the same radio again, its
+    /// terminator missed, or another, its grant missed.
+    fn keeps_beat(&self, duid: u8, t: f64) -> bool {
+        let Some((last, lt)) = self.last_ldu else { return true };
+        let dt = t - lt;
+        if dt <= RESUME_GAP_S {
+            return true;
+        }
+        let n = (dt / LDU_S).round();
+        let expected = if n as u64 % 2 == 1 { if last == LDU1 { LDU2 } else { LDU1 } } else { last };
+        (dt - n * LDU_S).abs() <= BEAT_TOLERANCE_S && duid == expected
+    }
+
     fn report_cipher(&mut self, es: &EncryptionSync, out: &mut Vec<TrackerOut>) {
         out.extend(self.crypt.report_cipher(es, self.active));
     }
@@ -485,6 +516,25 @@ mod tests {
         assert!(lost(&mut t, LDU1, LDU2, 0.54));
         t.last_ldu = None;
         assert!(!t.lost_ldu2(LDU1, 3.0));
+    }
+
+    #[test]
+    fn ldus_back_on_their_beat_are_the_same_transmission() {
+        let mut t = tracker(None);
+        t.active = true;
+        let keeps = |t: &mut VoiceTracker, last: u8, duid: u8, dt: f64| {
+            t.last_ldu = Some((last, 10.0));
+            t.keeps_beat(duid, 10.0 + dt)
+        };
+        assert!(keeps(&mut t, LDU1, LDU2, 0.18), "the next LDU");
+        assert!(keeps(&mut t, LDU1, LDU1, 0.36), "soon after: not judged");
+        // A fade of 1.26 s: seven LDUs on, the other kind due.
+        assert!(keeps(&mut t, LDU1, LDU2, 7.0 * 0.18 + 0.004));
+        assert!(keeps(&mut t, LDU2, LDU2, 10.0 * 0.18 - 0.005));
+        assert!(!keeps(&mut t, LDU1, LDU2, 7.0 * 0.18 + 0.05), "off the beat: a new key-up");
+        assert!(!keeps(&mut t, LDU1, LDU1, 7.0 * 0.18), "on the beat, but the wrong LDU");
+        t.last_ldu = None;
+        assert!(t.keeps_beat(LDU1, 3.0));
     }
 
     /// One LDU's nine frames of `clear` voice under `ks` (as the air carries them).

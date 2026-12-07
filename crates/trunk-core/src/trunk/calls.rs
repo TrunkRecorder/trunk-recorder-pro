@@ -81,12 +81,6 @@ impl Voice {
         matches!(self, Voice::Fm | Voice::Am)
     }
 
-    /// Its transmissions end on a terminator the voice channel sends (P25, DMR, NXDN); analog
-    /// voice, EDACS ProVoice and TETRA are over when their audio stops.
-    pub fn terminated(self) -> bool {
-        matches!(self, Voice::P25 | Voice::P25Tdma { .. } | Voice::Dmr { .. } | Voice::Nxdn(_))
-    }
-
     /// P25 Phase 2 (Trunk Recorder's `phase2_tdma`).
     pub fn tdma(self) -> bool {
         matches!(self, Voice::P25Tdma { .. })
@@ -302,6 +296,9 @@ pub struct Call {
     /// `last_update_s` would end every call that much early.
     pub heard_s: f64,
     pub last_audio_s: f64,
+    /// When its voice channel last showed a transmission beginning
+    /// ([`super::voice::TrackerOut::Began`]); none yet: before its start.
+    pub began_s: f64,
     pub sources: Vec<CallSource>,
     pub talkgroup_info: Option<Talkgroup>,
     /// Every talkgroup patched with this one while the call lasted, its own
@@ -354,6 +351,7 @@ impl Call {
             last_update_s: start_s,
             heard_s: now_s,
             last_audio_s: start_s,
+            began_s: f64::NEG_INFINITY,
             sources: Vec::new(),
             talkgroup_info,
             patched_talkgroups: Vec::new(),
@@ -393,6 +391,7 @@ impl Call {
             last_update_s,
             heard_s: _,
             last_audio_s: _,
+            began_s: _,
             sources: _,
             talkgroup_info,
             patched_talkgroups,
@@ -426,6 +425,7 @@ impl Call {
             last_update_s: last_update_s.max(now_s),
             heard_s: now_s,
             last_audio_s: now_s,
+            began_s: f64::NEG_INFINITY,
             sources,
             talkgroup_info,
             patched_talkgroups,
@@ -560,12 +560,13 @@ impl CallConfig {
     /// handover), once the last had talked that long. Where in its `sources`
     /// the new one's talkers start; None: the same transmission.
     ///
-    /// A trunked call whose voice ends on a terminator ([`Voice::terminated`])
-    /// isn't split by a gap with no talker announced since: its transmission
-    /// would have ended on its terminator, and the next one is granted first.
-    /// It's the same transmission, its frames lost a while (a weak site's
-    /// fade); split, its rest would be a transmission no other site has, and
-    /// saved beside their copy of the whole.
+    /// A trunked P25 call isn't split by a gap with no talker announced and no
+    /// transmission begun since ([`Call::began_s`]: an HDU, or LDUs off the
+    /// last one's beat): it's the same transmission, its frames lost a while
+    /// (a weak site's fade). Split, its rest would be a transmission no other
+    /// site has, and saved beside their copy of the whole. (Split or not by
+    /// the gap alone: a site that missed a terminator would keep the same
+    /// radio's next transmission in it, saved beside the other sites' copies.)
     pub fn new_transmission(&self, c: &Call, from_s: f64) -> Option<usize> {
         const GAP: f64 = super::record::TRANSMISSION_GAP_S;
         if self.conversation || !c.recording {
@@ -573,7 +574,7 @@ impl CallConfig {
         }
         if from_s - c.last_audio_s > GAP {
             let next = c.sources.iter().position(|s| s.time_s > c.last_audio_s);
-            if next.is_none() && c.site.is_some() && c.voice.terminated() {
+            if next.is_none() && c.site.is_some() && c.voice == Voice::P25 && c.began_s <= c.last_audio_s {
                 return None;
             }
             return Some(next.unwrap_or(c.sources.len()));
@@ -1353,17 +1354,16 @@ mod tests {
     /// while); with one announced, a new one. Voice that ends without a
     /// terminator (analog, ProVoice) and conventional calls split on the gap.
     #[test]
-    fn a_gap_with_no_talker_announced_is_the_same_transmission() {
+    fn a_gap_with_no_transmission_begun_is_the_same_transmission() {
         let cfg = CallConfig { conversation: false, ..Default::default() };
         let talker = |src, time_s| CallSource { src, time_s, audio_pos: None, flags: Flags::default(), position: None, signal: None };
-        let c = Call { site: Some(0), recording: true, start_s: 0.0, last_audio_s: 1.3, sources: vec![talker(7, 0.0)], ..Default::default() };
+        let c = Call { site: Some(0), recording: true, start_s: 0.0, last_audio_s: 1.3, began_s: 0.0, sources: vec![talker(7, 0.0)], ..Default::default() };
         assert_eq!(cfg.new_transmission(&c, 2.0), None, "a fade: the same transmission");
         let granted = Call { sources: vec![talker(7, 0.0), talker(9, 1.8)], ..c.clone() };
         assert_eq!(cfg.new_transmission(&granted, 2.0), Some(1), "the next talker's grant came first");
-        for voice in [Voice::Dmr { slot: 0, color_code: None }, Voice::P25Tdma { slot: 1 }] {
-            assert_eq!(cfg.new_transmission(&Call { voice, ..c.clone() }, 2.0), None, "{voice:?}");
-        }
-        for voice in [Voice::Fm, Voice::ProVoice] {
+        let began = Call { began_s: 1.9, ..c.clone() };
+        assert_eq!(cfg.new_transmission(&began, 2.0), Some(1), "an HDU, or LDUs off the beat: the same radio again");
+        for voice in [Voice::Dmr { slot: 0, color_code: None }, Voice::P25Tdma { slot: 1 }, Voice::Fm, Voice::ProVoice] {
             assert_eq!(cfg.new_transmission(&Call { voice, ..c.clone() }, 2.0), Some(1), "{voice:?}: its gap ends it");
         }
         assert_eq!(cfg.new_transmission(&Call { site: None, ..c.clone() }, 2.0), Some(1), "conventional");
