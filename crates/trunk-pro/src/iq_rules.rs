@@ -381,7 +381,7 @@ impl Worker {
             log::info!("Capture rule {}: today's capture budget is spent", rule.id);
             return;
         }
-        let req = Request { after_s: after.max(1.0), before_s: before, note: format!("Rule {}", rule.id), purpose: "rule", rule: Some(rule_json(rule)), trigger: Some(trigger) };
+        let req = Request { source: None, after_s: after.max(1.0), before_s: before, note: format!("Rule {}", rule.id), purpose: "rule", rule: Some(rule_json(rule)), trigger: Some(trigger) };
         if let Err(e) = iq_capture::begin_capture(&self.ctx, &req) {
             log::info!("Capture rule {}: {e}", rule.id);
         }

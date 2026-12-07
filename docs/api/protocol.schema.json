@@ -1210,6 +1210,9 @@
             "kind": {
               "type": "string",
               "const": "radios"
+            },
+            "source": {
+              "type": "number"
             }
           },
           "required": [
@@ -1255,7 +1258,7 @@
           "additionalProperties": false
         }
       ],
-      "description": "What a capture asked for by hand records: every radio, one site's control channel (its `index`), or the next call on a system (on one of its talkgroups)."
+      "description": "What a capture asked for by hand records: every radio (or one: its `index` in `status.sources`), one site's control channel (its `index`), or the next call on a system (on one of its talkgroups)."
     },
     "CarrierCall": {
       "type": "object",
@@ -5759,6 +5762,10 @@
         "name": {
           "type": "string"
         },
+        "text": {
+          "type": "string",
+          "description": "What it's of, in words (\"Every radio\", \"Source 2 (north)\")."
+        },
         "seconds": {
           "type": "number"
         },
@@ -5768,6 +5775,7 @@
       },
       "required": [
         "name",
+        "text",
         "seconds",
         "elapsedS"
       ],

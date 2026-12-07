@@ -295,6 +295,7 @@ fn job_done(slot: &Option<Job>) -> bool {
 
 struct Active {
     name: String,
+    text: String,
     seconds: u32,
     started: Instant,
 }
@@ -453,9 +454,11 @@ pub fn estimate(cfg: &Config, seconds: f64) -> u64 {
     cfg.sources.iter().map(|s| (s.rate_hz * seconds) as u64 * bytes_per_sample(&s.kind)).sum()
 }
 
-/// A capture of every radio.
+/// A capture of every radio, or of one.
 #[derive(Clone)]
 pub struct Request {
+    /// Radio `source` (its index) alone; None: every radio.
+    pub source: Option<usize>,
     /// Seconds from now, and already received.
     pub after_s: f64,
     pub before_s: f64,
@@ -504,11 +507,11 @@ pub fn start(ctx: &Arc<Ctx>, what: CaptureWhat, seconds: u32, note: &str, proble
     let purpose = if problem { "bug" } else { "healthy" };
     let note = note.trim().to_string();
     let asked = match what {
-        CaptureWhat::Radios => {
+        CaptureWhat::Radios { source } => {
             if !(MIN_S..=MAX_S).contains(&seconds) {
                 return Err(format!("A capture is {MIN_S} to {MAX_S} seconds long."));
             }
-            return begin_capture(ctx, &Request { after_s: seconds as f64, before_s: 0.0, note, purpose, rule: None, trigger: None });
+            return begin_capture(ctx, &Request { source, after_s: seconds as f64, before_s: 0.0, note, purpose, rule: None, trigger: None });
         }
         CaptureWhat::Control { site } => {
             if !(MIN_S..=CONTROL_MAX_S).contains(&seconds) {
@@ -552,18 +555,25 @@ pub fn cancel(ctx: &Ctx, key: u64) {
     ctx.iq.take_waiting(key);
 }
 
-/// Capture every radio of the running session, in the background.
+/// Capture every radio of the running session (or the one `req` names), in the background.
 pub fn begin_capture(ctx: &Arc<Ctx>, req: &Request) -> Result<(), String> {
     let seconds = (req.after_s + req.before_s).ceil() as u32;
     let taps = ctx.iq.taps.lock().unwrap().clone();
     let cfg = ctx.run.lock().unwrap().clone().filter(|c| c.sources.len() == taps.len() && !taps.is_empty()).ok_or("Start recording first: a capture is of what the radios are receiving now.")?;
+    let (text, cfg, taps) = match req.source {
+        None => ("Every radio".to_string(), cfg, taps),
+        Some(i) => {
+            let tap = taps.get(i).ok_or("That radio isn't recording.")?.clone();
+            (cfg.sources[i].title(i), one_radio(&cfg, i), vec![tap])
+        }
+    };
     let name = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
     {
         let mut active = ctx.iq.active.lock().unwrap();
         if active.is_some() {
             return Err("A capture is already running.".into());
         }
-        *active = Some(Active { name: name.clone(), seconds, started: Instant::now() });
+        *active = Some(Active { name: name.clone(), text, seconds, started: Instant::now() });
     }
     *ctx.iq.last_error.lock().unwrap() = None;
     let begun = begin(ctx, &cfg, taps, &name, req);
@@ -571,6 +581,14 @@ pub fn begin_capture(ctx: &Arc<Ctx>, req: &Request) -> Result<(), String> {
         *ctx.iq.active.lock().unwrap() = None;
     }
     begun
+}
+
+/// `cfg` as a capture of its radio `i` alone is made and replayed: that radio,
+/// at the centre it's tuned to now; what it doesn't receive stays unreceived.
+fn one_radio(cfg: &Config, i: usize) -> Config {
+    let mut s = cfg.sources[i].clone();
+    s.center_hz = cfg.resolved_centers()[i];
+    Config { sources: vec![s], ..cfg.clone() }
 }
 
 fn begin(ctx: &Arc<Ctx>, cfg: &Config, taps: Vec<Arc<Tap>>, name: &str, req: &Request) -> Result<(), String> {
@@ -1033,7 +1051,7 @@ pub fn listing(ctx: &Ctx, id: u64, error: Option<String>) -> ToClient {
     let cfg = ctx.config.lock().unwrap().clone();
     let mut captures: Vec<IqCapture> = fs::read_dir(root(&cfg)).into_iter().flatten().flatten().filter_map(|e| describe(&e.path())).collect();
     captures.sort_by(|a, b| b.name.cmp(&a.name));
-    let active = ctx.iq.active.lock().unwrap().as_ref().map(|a| IqCaptureActive { name: a.name.clone(), seconds: a.seconds, elapsed_s: a.started.elapsed().as_secs_f64() });
+    let active = ctx.iq.active.lock().unwrap().as_ref().map(|a| IqCaptureActive { name: a.name.clone(), text: a.text.clone(), seconds: a.seconds, elapsed_s: a.started.elapsed().as_secs_f64() });
     let error = error.or_else(|| ctx.iq.last_error.lock().unwrap().clone());
     let waiting = ctx.iq.waiting.lock().unwrap().iter().map(|w| IqCaptureWaiting { key: w.key, text: w.text.clone(), seconds: match w.asked { Asked::Control { seconds, .. } => Some(seconds), Asked::Call { .. } => None }, elapsed_s: w.started.elapsed().as_secs_f64() }).collect();
     ToClient::IqCaptures { id, active, waiting, captures, root: root(&cfg).display().to_string(), recording: !ctx.iq.taps.lock().unwrap().is_empty(), presets: crate::iq_rules::presets(), can_send: crate::iq_send::available(), error }
@@ -1295,6 +1313,20 @@ mod tests {
         assert!(b.systems[0].pins.allows(0), "still received on its radio");
         assert_eq!(a.sources[0].center_hz, b.sources[0].center_hz);
         assert_eq!(b.conventional.len(), 1);
+    }
+
+    #[test]
+    fn one_radio_is_captured_where_it_is_tuned() {
+        let mut cfg = secret_config();
+        let second = serde_json::from_value(json!({ "id": 2, "type": "rtlsdr", "rateHz": 2400000, "name": "north" })).unwrap();
+        cfg.sources.push(second);
+        let centers = cfg.resolved_centers();
+        let one = one_radio(&cfg, 1);
+        assert_eq!(one.sources.len(), 1);
+        assert_eq!((one.sources[0].id, one.resolved_centers()[0]), (cfg.sources[1].id, centers[1]), "its own radio, at the centre it's tuned to");
+        let back = Config::from_value(decode_config(&one, &[written(SampleFormat::Cu8)])).unwrap();
+        assert_eq!(back.sources.len(), 1, "a replay of it opens one radio");
+        assert!(!back.unreceivable().is_empty(), "what was pinned to the other radio is set aside, not decoded");
     }
 
     #[test]

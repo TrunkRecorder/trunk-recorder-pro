@@ -14,7 +14,7 @@ type What = CaptureWhat["kind"];
 const WHATS: { v: What; label: string }[] = [
   { v: "control", label: "Control channel" },
   { v: "call", label: "Next call" },
-  { v: "radios", label: "Every radio" },
+  { v: "radios", label: "Radios" },
 ];
 /** What each is for, in a few words; and at length (WHAT_WHY, behind an ⓘ). */
 const WHAT_SHORT: Record<What, string> = {
@@ -25,7 +25,7 @@ const WHAT_SHORT: Record<What, string> = {
 const WHAT_WHY: Record<What, string> = {
   control: "Records one site's control channel from now on. Small, and the best start when calls aren't granted or followed, or the control channel decodes badly.",
   call: "Waits for the next call on a system (or one talkgroup) and records its voice channel from start to end. For calls that sound bad, are silent or go missing.",
-  radios: "Records everything every radio receives. Large, so use it when the problem isn't one channel's, or for a known-good sample of your system.",
+  radios: "Records everything every radio receives, or one radio. Large, so use it when the problem isn't one channel's, or for a known-good sample of your system.",
 };
 const LENGTHS: Record<What, string[]> = { control: ["30", "60"], call: [], radios: ["30", "60", "120"] };
 
@@ -71,6 +71,7 @@ export function IqCaptureCard({ initial, systems: given }: { initial?: IqCapture
   const [what, setWhat] = useState<What>("control");
   const [length, setLength] = useState("30");
   const [site, setSite] = useState<number | null>(null);
+  const [radio, setRadio] = useState("");
   const [system, setSystem] = useState("");
   const [talkgroup, setTalkgroup] = useState("");
   const [shows, setShows] = useState<Shows>("problem");
@@ -101,7 +102,7 @@ export function IqCaptureCard({ initial, systems: given }: { initial?: IqCapture
   const chosenSystem = system || systems[0]?.shortName || "";
   const tg = talkgroup.trim() ? Number(talkgroup.trim()) : undefined;
   const asked: CaptureWhat | null =
-    what === "radios" ? { kind: "radios" } : what === "control" ? (chosenSite === null ? null : { kind: "control", site: chosenSite }) : chosenSystem && (tg === undefined || Number.isInteger(tg)) ? { kind: "call", system: chosenSystem, ...(tg === undefined ? {} : { talkgroup: tg }) } : null;
+    what === "radios" ? { kind: "radios", ...(radio ? { source: Number(radio) } : {}) } : what === "control" ? (chosenSite === null ? null : { kind: "control", site: chosenSite }) : chosenSystem && (tg === undefined || Number.isInteger(tg)) ? { kind: "call", system: chosenSystem, ...(tg === undefined ? {} : { talkgroup: tg }) } : null;
   const start = () => {
     if (!asked) return;
     setBusy(true);
@@ -116,13 +117,13 @@ export function IqCaptureCard({ initial, systems: given }: { initial?: IqCapture
     void iqCaptureDelete(c.name).then(shown);
   };
   const recording = list?.recording ?? false;
-  const label = what === "control" ? "Record the control channel" : what === "call" ? "Record the next call" : "Record every radio";
+  const label = what === "control" ? "Record the control channel" : what === "call" ? "Record the next call" : radio ? "Record this radio" : "Record every radio";
   return (
     <Card
       title={
         <>
           IQ capture
-          <Info>Record a control channel, a call or every radio, to replay later or to send in when something isn't working. It stays on this computer unless you send it.</Info>
+          <Info>Record a control channel, a call, one radio or every radio, to replay later or to send in when something isn't working. It stays on this computer unless you send it.</Info>
         </>
       }
       id="iq-capture"
@@ -145,6 +146,16 @@ export function IqCaptureCard({ initial, systems: given }: { initial?: IqCapture
           ) : (
             <span className="hint">No control channel running</span>
           ))}
+        {what === "radios" && (
+          <select aria-label="Radio" value={radio} onChange={(e) => setRadio(e.target.value)}>
+            <option value="">Every radio</option>
+            {app.sources.map((x) => (
+              <option key={x.index} value={x.index}>
+                Source {x.index + 1} · {x.label}
+              </option>
+            ))}
+          </select>
+        )}
         {what === "call" && (
           <>
             <select aria-label="System" value={chosenSystem} onChange={(e) => setSystem(e.target.value)}>
@@ -172,7 +183,7 @@ export function IqCaptureCard({ initial, systems: given }: { initial?: IqCapture
         <ul className="iq-list">
           {active && (
             <li>
-              Every radio: {Math.min(Math.floor(active.elapsedS), active.seconds)} of {active.seconds} s
+              {active.text}: {Math.min(Math.floor(active.elapsedS), active.seconds)} of {active.seconds} s
             </li>
           )}
           {waiting.map((w) => (
