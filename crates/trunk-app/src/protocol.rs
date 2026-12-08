@@ -587,8 +587,8 @@ pub struct IqWaterfall {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum CaptureWhat {
-    /// Everything every radio receives; `source`: radio `source` (its `index` in the status) alone.
-    Radios { #[serde(default)] source: Option<usize> },
+    /// Everything every radio receives; `source`: that radio alone (its `id` in the status).
+    Radios { #[serde(default)] source: Option<trunk_core::trunk::SourceId> },
     /// One site's control channel (its `index` in the status), from now on.
     Control { site: u16 },
     /// The voice channel of the next call on system `system` (a short name), or on its talkgroup `talkgroup`.
@@ -1048,7 +1048,7 @@ mod tests {
             _ => panic!(),
         };
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":60}"#), (CaptureWhat::Radios { source: None }, false), "every radio, as it always was");
-        assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":60,"what":{"kind":"radios","source":1}}"#).0, CaptureWhat::Radios { source: Some(1) }, "one radio");
+        assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":60,"what":{"kind":"radios","source":1}}"#).0, CaptureWhat::Radios { source: Some(trunk_core::trunk::SourceId(1)) }, "one radio, by its id");
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":30,"problem":true,"what":{"kind":"control","site":2}}"#), (CaptureWhat::Control { site: 2 }, true));
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":0,"what":{"kind":"call","system":"dcfd","talkgroup":101}}"#).0, CaptureWhat::Call { system: "dcfd".into(), talkgroup: Some(101) });
         assert_eq!(Command::parse(r#"{"type":"iqCaptureCancel","id":1,"key":3}"#).unwrap().needs(), ApiAccess::Control);

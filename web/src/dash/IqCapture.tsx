@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { iqCaptureCancel, iqCaptureDelete, iqCaptureReview, iqCaptures, iqCaptureSend, iqCaptureStart, iqCaptureWithdraw, iqRuleCheck, updateConfig, useApp, type IqCaptureReview, type IqCaptures } from "../controller.ts";
 import { Card, Choice, Figs, Hint, Info } from "../charts.tsx";
 import { bytes } from "../fmt.ts";
+import { sourceName } from "./data.ts";
 import type { CaptureRule, CaptureWhat, IqCapture, IqWaterfall, SystemStatus } from "../protocol.ts";
 import { confirmed } from "../asking.ts";
 
@@ -101,8 +102,10 @@ export function IqCaptureCard({ initial, systems: given }: { initial?: IqCapture
   const chosenSite = site ?? sites[0]?.site ?? null;
   const chosenSystem = system || systems[0]?.shortName || "";
   const tg = talkgroup.trim() ? Number(talkgroup.trim()) : undefined;
+  // (One radio by its id, while it's still one of them.)
+  const chosenRadio = app.sources.length > 1 && app.sources.some((x) => String(x.id) === radio) ? radio : "";
   const asked: CaptureWhat | null =
-    what === "radios" ? { kind: "radios", ...(radio ? { source: Number(radio) } : {}) } : what === "control" ? (chosenSite === null ? null : { kind: "control", site: chosenSite }) : chosenSystem && (tg === undefined || Number.isInteger(tg)) ? { kind: "call", system: chosenSystem, ...(tg === undefined ? {} : { talkgroup: tg }) } : null;
+    what === "radios" ? { kind: "radios", ...(chosenRadio ? { source: Number(chosenRadio) } : {}) } : what === "control" ? (chosenSite === null ? null : { kind: "control", site: chosenSite }) : chosenSystem && (tg === undefined || Number.isInteger(tg)) ? { kind: "call", system: chosenSystem, ...(tg === undefined ? {} : { talkgroup: tg }) } : null;
   const start = () => {
     if (!asked) return;
     setBusy(true);
@@ -117,7 +120,7 @@ export function IqCaptureCard({ initial, systems: given }: { initial?: IqCapture
     void iqCaptureDelete(c.name).then(shown);
   };
   const recording = list?.recording ?? false;
-  const label = what === "control" ? "Record the control channel" : what === "call" ? "Record the next call" : radio ? "Record this radio" : "Record every radio";
+  const label = what === "control" ? "Record the control channel" : what === "call" ? "Record the next call" : chosenRadio ? "Record this radio" : "Record every radio";
   return (
     <Card
       title={
@@ -146,12 +149,12 @@ export function IqCaptureCard({ initial, systems: given }: { initial?: IqCapture
           ) : (
             <span className="hint">No control channel running</span>
           ))}
-        {what === "radios" && (
-          <select aria-label="Radio" value={radio} onChange={(e) => setRadio(e.target.value)}>
+        {what === "radios" && app.sources.length > 1 && (
+          <select aria-label="Radio" value={chosenRadio} onChange={(e) => setRadio(e.target.value)}>
             <option value="">Every radio</option>
             {app.sources.map((x) => (
-              <option key={x.index} value={x.index}>
-                Source {x.index + 1} · {x.label}
+              <option key={x.id} value={x.id}>
+                {sourceName(app, x)}
               </option>
             ))}
           </select>

@@ -6,7 +6,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 ## [Unreleased]
 
 - The **IQ capture** card can record one radio instead of every radio: pick it beside **Radios**. The capture is
-  that radio's alone, at the centre it was tuned to; its replay sets aside what only the other radios received.
+  that radio's alone, at the centre it was tuned to, and of the sites and conventional channels it reaches: its
+  replay tries nothing else, and what it says live decoded is those sites' alone.
 - `trunk-pro tool corpus run` replays a voice tape's slots as the recorder hears them: what a trunked slot decoded
   before its call came on (its pre-roll) goes to the call, not nowhere. Voice tapes now say whether their channel
   was conventional, and a trunked one's pre-roll; a conventional tape marks a slot off only while its rows refuse

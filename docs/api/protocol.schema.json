@@ -1258,7 +1258,7 @@
           "additionalProperties": false
         }
       ],
-      "description": "What a capture asked for by hand records: every radio (or one: its `index` in `status.sources`), one site's control channel (its `index`), or the next call on a system (on one of its talkgroups)."
+      "description": "What a capture asked for by hand records: every radio (or one: its `id` in `status.sources`), one site's control channel (its `index`), or the next call on a system (on one of its talkgroups)."
     },
     "CarrierCall": {
       "type": "object",

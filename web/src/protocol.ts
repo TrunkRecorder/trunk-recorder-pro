@@ -2843,7 +2843,7 @@ export interface Diagnostics {
   budget?: { capturesPerDay: number; mbPerDay: number; ramMb: number };
 }
 
-/** What a capture asked for by hand records: every radio (or one: its `index` in `status.sources`), one site's control channel (its `index`), or the next call on a system (on one of its talkgroups). */
+/** What a capture asked for by hand records: every radio (or one: its `id` in `status.sources`), one site's control channel (its `index`), or the next call on a system (on one of its talkgroups). */
 export type CaptureWhat = { kind: "radios"; source?: number } | { kind: "control"; site: number } | { kind: "call"; system: string; talkgroup?: number };
 
 /** A capture asked for by hand that waits on the air: a control channel recording for `seconds`, or the next call. */
