@@ -161,6 +161,11 @@ pub struct ToneSeg {
     /// Tone frames: the loudest level they named (AD, 0–127).
     pub level: Option<u8>,
     pub origin: Origin,
+    /// From the audio, but not a tone alone: too short (under 60 ms: a Morse dot at 13 WPM or
+    /// faster, as often a blip of speech), or with a voice's pitch under it (speech's held
+    /// harmonic, or a tone in hiss). Only Morse reads these, among tones at their pitch; a call's
+    /// tones leave them out once read (`trunk::inband`'s settling).
+    pub doubtful: bool,
 }
 
 /// A tone frame's level AD as dBm0: 127 is +3.17 dBm0, 0.711 dB a step
