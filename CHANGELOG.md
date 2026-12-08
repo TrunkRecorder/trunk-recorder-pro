@@ -6,9 +6,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 ## [Unreleased]
 
 - **RTL-SDR at 256 kS/s.** For a radio that only watches one channel, such as a control channel: a quarter of
-  the USB traffic and processing of 1.024 MS/s. Setup offers it, never as the default. Lower the guard band to
-  about 25 kHz (or profile the roll-off) to use about 200 kHz of it; the default keeps the middle 128 kHz.
-
+  the USB traffic and processing of 1.024 MS/s. Setup offers it, never as the default, and its suggestions never
+  pick it: it's chosen by hand. Lower the guard band to about 25 kHz (or profile the roll-off) to use about 200 kHz
+  of it; the default keeps the middle 128 kHz.
 - `trunk-pro tool corpus run` replays a voice tape's slots as the recorder hears them: what a trunked slot decoded
   before its call came on (its pre-roll) goes to the call, not nowhere. Voice tapes now say whether their channel
   was conventional, and a trunked one's pre-roll; a conventional tape marks a slot off only while its rows refuse

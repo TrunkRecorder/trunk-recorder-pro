@@ -42,7 +42,7 @@ The sample rates offered for each kind:
 
 | Kind | Offered | Notes |
 |---|---|---|
-| RTL-SDR | 2.4, 2.048, 2.56, 3.2, 1.92, 1.024, 0.256 MSPS | 2.4 MSPS is the default; above 2.4 the card says *May drop samples · 2.4 is dependable*; 0.256 is for a single channel or a few neighbours (see [Guard band](#guard-band-and-roll-off)) |
+| RTL-SDR | 2.4, 2.048, 2.56, 3.2, 1.92, 1.024, 0.256 MSPS | 2.4 MSPS is the default; above 2.4 the card says *May drop samples · 2.4 is dependable*; 0.256 is for a single channel or a few neighbours (see [Guard band](#guard-band-and-roll-off)), and only by hand: Setup's suggestions never pick it |
 | HackRF | 1 to 20 MSPS | |
 | SpyServer | 2.5, 3, 2.4, 5, 6, 10, 1.25 MSPS, or any rate typed in | one the server offers: its top rate halved, to the nearest whole Hz (an R2's usually starts at 2.5, then 1.25…); another is refused, with the ones it offers (the recorder asks the server at the address, and Setup lists those) |
 | USRP | 2.4 to 20 MSPS, or any rate typed in | any rate its master clock divides to; default 8 MSPS |
