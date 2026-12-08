@@ -338,6 +338,9 @@ pub struct Device {
     handle: Arc<dyn UsbTransport>,
     family: Family,
     supported_samplerates: Vec<u32>,
+    /// The firmware listed `supported_samplerates` (else they're
+    /// [`Family::fallback_samplerates`], assumed).
+    samplerates_listed: bool,
     workers: Option<StreamWorkers>,
     sample_type: SampleType,
     /// `device->packing_enabled` — toggled by the packing setter (M4).
@@ -471,6 +474,14 @@ impl Device {
         rates_for_sample_type(&self.supported_samplerates, self.sample_type)
     }
 
+    /// Whether the firmware listed [`Device::samplerates`] when it was
+    /// opened; false when they're the fallback assumed for its family
+    /// (an R2's for an Airspy: wrong for a Mini).
+    #[must_use]
+    pub fn samplerates_listed(&self) -> bool {
+        self.samplerates_listed
+    }
+
     /// `airspy_read_samplerates_from_fw`: a 4-byte count query
     /// (wIndex = 0) followed by a count-word read (wIndex = count).
     fn read_samplerates_from_fw(&self) -> Result<Vec<u32>> {
@@ -511,6 +522,7 @@ impl Device {
             handle,
             family,
             supported_samplerates: Vec::new(),
+            samplerates_listed: false,
             workers: None,
             // airspy_open_init: sample_type = AIRSPY_SAMPLE_FLOAT32_IQ,
             // packing_enabled = false.
@@ -520,10 +532,20 @@ impl Device {
             kernel_int16: HB_KERNEL_INT16.to_vec(),
         };
         // airspy_open_init caches the firmware rate table at open,
-        // falling back to a fixed pair when the query fails.
-        device.supported_samplerates = device
+        // falling back to a fixed pair when the query fails. Deviation:
+        // asked twice (a radio just plugged in can miss the first), and
+        // whether it answered is kept: the fallback is an R2's, which a
+        // Mini that didn't answer would be taken for.
+        match device
             .read_samplerates_from_fw()
-            .unwrap_or_else(|_| family.fallback_samplerates().to_vec());
+            .or_else(|_| device.read_samplerates_from_fw())
+        {
+            Ok(rates) => {
+                device.supported_samplerates = rates;
+                device.samplerates_listed = true;
+            }
+            Err(_) => device.supported_samplerates = family.fallback_samplerates().to_vec(),
+        }
         // airspy_open_init then switches packing off, whatever the last
         // program left the firmware in, ignoring the result (firmware
         // before v1.0.0-rc7 has no such request).

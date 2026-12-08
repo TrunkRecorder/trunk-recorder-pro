@@ -11,6 +11,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   the traffic there, and on from the block its call opens in. A decoder that puts voice out sooner no longer loses
   it in the replay alone. Two captures' expected output gains frames from this (`s-a7cd272107437edf` 54,
   `s-be8be73098169acd` 8).
+- **An Airspy Mini was taken for an R2 and refused its own rates** ("this Airspy R2 runs at 10 / 2.5 MSPS, not 3").
+  A Mini that didn't answer when asked for its firmware and rates, as one just plugged in can do, was given the rates
+  the driver assumes (an R2's, as libairspy assumes), called an R2 from them, and remembered that way until restart;
+  set to 2.5 MSPS it would have run at 3 without saying. Now the radio is asked twice, a model is only read from
+  rates it listed, the assumed rates are used only for one whose firmware says it's an R2 (or an RFOne), and a guess
+  isn't remembered. A radio that still doesn't say is refused with "didn't say which sample rates it runs at …:
+  unplug it and plug it back in", and asked again when next opened. Nothing needs installing for an Airspy: the
+  driver is built in.
 
 ## [0.6.5] — 2026-12-05
 
