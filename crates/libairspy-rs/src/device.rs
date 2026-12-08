@@ -534,8 +534,12 @@ impl Device {
             kernel_int16: HB_KERNEL_INT16.to_vec(),
         };
         // airspy_open_init caches the firmware rate table at open,
-        // falling back to a fixed pair when the query fails.
-        match device.read_samplerates_from_fw() {
+        // falling back to a fixed pair when the query fails. Deviation:
+        // asked twice, as a radio just plugged in can miss the first.
+        match device
+            .read_samplerates_from_fw()
+            .or_else(|_| device.read_samplerates_from_fw())
+        {
             Ok(rates) => {
                 device.supported_samplerates = rates;
                 device.samplerates_listed = true;
