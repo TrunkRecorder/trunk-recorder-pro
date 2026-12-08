@@ -5,14 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- Tones in a call's audio: a tone that drops out for a single 20 ms block is read as one tone, not two. A Morse
-  ID's dashes on an FM channel came out as pairs of dots. A short tone that hears a voice's pitch in only half its
-  blocks is no longer counted as speech. This moves which tones calls have where their audio carries them (analog,
-  P25 Phase 1).
-- Morse IDs are read from a call's audio at the speeds they're sent (20 WPM and more): a dot, too short to be a
-  tone of its own (under 60 ms), now counts as part of a Morse ID among at least two dashes at its pitch, but is
-  not listed with the call's tones. Before, IDs faster than about 13 WPM came out as a pulsed tone, or as the
-  wrong letters. A Morse pattern needs two dashes now, not one.
+- Tones in a call's audio: a tone that drops out for a single 20 ms block and comes back at its level is read as
+  one tone, not two. A Morse ID's dashes on an FM channel came out as pairs of dots.
+- Morse IDs are read from a call's audio at the speeds they're sent (up to 25 WPM), in quiet or in hiss: a dot too
+  short to be a tone of its own (under 60 ms), or an element with a voice's pitch under it, counts as part of a
+  Morse ID among at least two dashes at its pitch that are tones of their own, but is not listed with the call's
+  tones. Dots, dashes and gaps are measured against the ID's own dashes, so how long the audio reads a tone in
+  hiss doesn't change the letters. Before, IDs faster than about 13 WPM came out as a pulsed tone, or as the wrong
+  letters.
 - `trunk-pro tool corpus run` replays a voice tape's slots as the recorder hears them: what a trunked slot decoded
   before its call came on (its pre-roll) goes to the call, not nowhere. Voice tapes now say whether their channel
   was conventional, and a trunked one's pre-roll; a conventional tape marks a slot off only while its rows refuse

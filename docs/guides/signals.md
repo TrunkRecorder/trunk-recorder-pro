@@ -17,7 +17,7 @@ Half-rate radios that don't send tone frames are measured like Phase 1. A tone f
 has to hold steady for a while before it counts (a tenth of a second for a key, more for a lone
 beep), so speech is rarely taken for one. A Morse ID's dots are shorter than that: they're
 read only as part of a Morse ID, among at least two dashes at the same pitch, and are not listed
-as tones of their own. The same detectors pick up an analog call's unit IDs
+as tones of their own (nor is an element that sounds like a voice's pitch). The same detectors pick up an analog call's unit IDs
 (MDC1200, FleetSync) and its CTCSS tone or DCS code: see [Tones and access codes](tones.md).
 
 ## What the tones make up
