@@ -53,6 +53,10 @@ pub enum Found {
     Code(subaudible::ToneHeard),
     /// A tone that ended.
     Tone(ToneSeg),
+    /// A tone in the audio too short to be one alone (under 60 ms): a Morse dot at 13 WPM or
+    /// faster, but as often speech. Only Morse reads these ([`pattern::patterns_with`]); a call's
+    /// tones leave them out.
+    Short(ToneSeg),
 }
 
 /// A detector of one kind of in-band signalling, one per call.

@@ -195,11 +195,17 @@ pub fn format_of(a: f32, gap: f32, b: f32) -> Option<&'static str> {
 
 /// The patterns `segs` (one call's, in order) make.
 pub fn patterns(segs: &[ToneSeg]) -> Vec<Pattern> {
+    patterns_with(segs, &[])
+}
+
+/// The patterns `segs` make, with the audio's short tones among them (in order:
+/// [`super::Found::Short`]), which only Morse reads: its dots.
+pub fn patterns_with(segs: &[ToneSeg], shorts: &[ToneSeg]) -> Vec<Pattern> {
     let mut out = digits(segs);
     let singles = singles(segs);
     let mut i = 0;
     while i < singles.len() {
-        let (p, n) = hi_low(&singles[i..]).or_else(|| morse(&singles[i..])).or_else(|| pulsed(&singles[i..])).or_else(|| two_tone(&singles[i..])).or_else(|| sequence(&singles[i..])).unwrap_or_else(|| {
+        let (p, n) = hi_low(&singles[i..]).or_else(|| morse(&singles[i..], shorts)).or_else(|| pulsed(&singles[i..])).or_else(|| two_tone(&singles[i..])).or_else(|| sequence(&singles[i..])).unwrap_or_else(|| {
             let s = &singles[i];
             let l = secs(s.len);
             let kind = if l >= LONG_S { PatternKind::Long } else { PatternKind::Beep };
@@ -444,26 +450,49 @@ const MORSE: &[(&str, char)] = &[
 ];
 
 /// Morse: one tone keyed in dots and dashes (a dash three dots, a letter's
-/// gap three, a word's seven), read as text. At least four elements, both
-/// lengths among them, and text that reads (two letters or more, a fifth
-/// at most not Morse).
-fn morse(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
+/// gap three, a word's seven), read as text. At least four elements, two
+/// dashes among them, and text that reads (two letters or more, a fifth
+/// at most not Morse). Its dots may be among `shorts` (the audio's, under
+/// 60 ms): those of its tone before, between and after the tones of `run`.
+fn morse(run: &[ToneSeg], shorts: &[ToneSeg]) -> Option<(Pattern, usize)> {
     let first = run.first()?;
     let f = hz(first);
     let short = |s: &ToneSeg| secs(s.len) <= 0.6;
-    let mut n = 0;
-    while run.get(n).is_some_and(|s| same(s, first) && short(s) && (n == 0 || gap(&run[n - 1], s) <= 0.8)) {
-        n += 1;
+    // Its tones in `run` (the most it can be), then the short ones among them, in order.
+    let m = run.iter().take_while(|s| same(s, first) && short(s)).count();
+    let until = run.get(m).map_or(usize::MAX, |s| s.start);
+    let mut els: Vec<ToneSeg> = run[..m].iter().chain(shorts.iter().filter(|s| s.start < until && same(s, first))).copied().collect();
+    els.sort_by_key(|s| s.start);
+    let at = els.iter().position(|s| s == first)?;
+    // The audio reads a tone short by about a block (its window's edges on it, and the gap between
+    // long by as much): a 150 ms dash 140, a 50 ms dot 20–40 ms.
+    for s in els.iter_mut().filter(|s| s.origin == Origin::Audio) {
+        s.start = s.start.saturating_sub(super::audio::BLOCK / 2);
+        s.len += super::audio::BLOCK;
     }
-    if n < 4 {
+    // The run: from `first`, back over the dots just before it and on, none more than 0.8 s apart.
+    let (mut a, mut b) = (at, at + 1);
+    while a > 0 && gap(&els[a - 1], &els[a]) <= 0.8 {
+        a -= 1;
+    }
+    while b < els.len() && gap(&els[b - 1], &els[b]) <= 0.8 {
+        b += 1;
+    }
+    let els = &els[a..b];
+    // (Of `run`, those it took: its tones up to its last.)
+    let n = run[..m].iter().take_while(|s| s.start < end(&els[els.len() - 1])).count();
+    if els.len() < 4 {
         return None;
     }
-    let lens: Vec<f32> = run[..n].iter().map(|s| secs(s.len)).collect();
+    let lens: Vec<f32> = els.iter().map(|s| secs(s.len)).collect();
     let min = lens.iter().copied().fold(f32::MAX, f32::min);
     let dot = median(lens.iter().copied().filter(|&l| l < 2.0 * min).collect());
-    if !lens.iter().any(|&l| l > 2.0 * dot) || lens.iter().any(|&l| l > 4.5 * dot) {
+    // (Two dashes at least: speech, a harmonic held for one and a few blips at its pitch, read "5 I T".)
+    if lens.iter().filter(|&&l| l > 2.0 * dot).count() < 2 || lens.iter().any(|&l| l > 4.5 * dot) {
         return None;
     }
+    // The gaps by the dash's third: the audio reads a dash to a block, a dot (one or two) to 40 or 60 ms.
+    let unit = median(lens.iter().copied().filter(|&l| l > 2.0 * dot).collect()) / 3.0;
     let (mut text, mut sym, mut unknown) = (String::new(), String::new(), 0);
     let mut letter = |sym: &mut String, text: &mut String| {
         if !sym.is_empty() {
@@ -473,13 +502,13 @@ fn morse(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
             sym.clear();
         }
     };
-    for k in 0..n {
+    for k in 0..els.len() {
         if k > 0 {
-            let g = gap(&run[k - 1], &run[k]);
-            if g > 2.0 * dot {
+            let g = gap(&els[k - 1], &els[k]);
+            if g > 2.0 * unit {
                 letter(&mut sym, &mut text);
             }
-            if g > 5.0 * dot {
+            if g > 5.0 * unit {
                 text.push(' ');
             }
         }
@@ -490,9 +519,9 @@ fn morse(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
     if letters < 2 || unknown * 5 > letters {
         return None;
     }
-    let mut p = pattern(PatternKind::Morse, vec![f], vec![dot], &run[..n]);
+    let mut p = pattern(PatternKind::Morse, vec![f], vec![dot], els);
     p.digits = text;
-    p.cycles = n as u32;
+    p.cycles = els.len() as u32;
     Some((p, n))
 }
 

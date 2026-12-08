@@ -12,7 +12,8 @@
 //! → runs of blocks alike (one tone within 1 %, or one key; one block of a
 //!   tone that hears nothing is bridged) → a tone when long enough: a key
 //!   40 ms; one tone 60 ms, steady in level and frequency (a vowel holds its
-//!   pitch harmonic only roughly)
+//!   pitch harmonic only roughly). One tone shorter, as steady: a short one
+//!   ([`Found::Short`]), which only Morse reads (its dots).
 //! ```
 //!
 //! A frequency is the median of its blocks' (each interpolated between
@@ -123,16 +124,12 @@ impl AudioTones {
 impl Detector for AudioTones {
     /// Tones that ended go to `out`; blocks the tone frames named are left alone.
     fn push(&mut self, c: &Chunk, out: &mut Vec<Found>) {
-        let mut segs = Vec::new();
-        self.feed(c.audio, c.at, |p| c.named.iter().any(|r| r.contains(&p)), &mut segs);
-        out.extend(segs.into_iter().map(Found::Tone));
+        self.feed(c.audio, c.at, |p| c.named.iter().any(|r| r.contains(&p)), out);
     }
 
     /// The tone running at the end of the call, if it is one.
     fn finish(&mut self, out: &mut Vec<Found>) {
-        let mut segs = Vec::new();
-        self.close(&mut segs);
-        out.extend(segs.into_iter().map(Found::Tone));
+        self.close(out);
     }
 
     /// Where the tone being heard now began.
@@ -144,7 +141,7 @@ impl Detector for AudioTones {
 impl AudioTones {
     /// `samples` of the call's audio, starting at its sample `at`; `skip(p)`:
     /// the block at sample `p` is accounted for (a tone frame named it).
-    fn feed(&mut self, samples: &[f32], at: usize, skip: impl Fn(usize) -> bool, out: &mut Vec<ToneSeg>) {
+    fn feed(&mut self, samples: &[f32], at: usize, skip: impl Fn(usize) -> bool, out: &mut Vec<Found>) {
         if at != self.at {
             // A gap in the audio (or a call's first): start afresh.
             self.close(out);
@@ -172,7 +169,7 @@ impl AudioTones {
         }
     }
 
-    fn add(&mut self, block: usize, heard: Option<Heard>, out: &mut Vec<ToneSeg>) {
+    fn add(&mut self, block: usize, heard: Option<Heard>, out: &mut Vec<Found>) {
         let alike = |a: &Heard, b: &Heard| match (a, b) {
             (Heard::Tone { hz: x, .. }, Heard::Tone { hz: y, .. }) => (x - y).abs() <= 0.01 * x.max(*y),
             (Heard::Key(x), Heard::Key(y)) => x == y,
@@ -192,15 +189,15 @@ impl AudioTones {
         }
     }
 
-    fn close(&mut self, out: &mut Vec<ToneSeg>) {
+    fn close(&mut self, out: &mut Vec<Found>) {
         self.hole = false;
         let run = std::mem::take(&mut self.run);
         let Some(&(start, first)) = run.first() else { return };
         // (From its first block to its last: a bridged block counts.)
         let len = run[run.len() - 1].0 + BLOCK - start;
         match first {
-            Heard::Key(kind) if run.len() >= MIN_KEY_BLOCKS => out.push(ToneSeg { kind, start, len, level: None, origin: Origin::Audio }),
-            Heard::Tone { .. } if run.len() >= MIN_TONE_BLOCKS => {
+            Heard::Key(kind) if run.len() >= MIN_KEY_BLOCKS => out.push(Found::Tone(ToneSeg { kind, start, len, level: None, origin: Origin::Audio })),
+            Heard::Tone { .. } => {
                 let (mut hz, mut db, mut under) = (Vec::new(), Vec::new(), Vec::new());
                 for r in &run {
                     if let Heard::Tone { hz: h, db: d, under: u } = r.1 {
@@ -214,7 +211,9 @@ impl AudioTones {
                 under.sort_by(f32::total_cmp);
                 // (Speech where most of its blocks hear a pitch: half is a tie, not speech. A CW
                 // ID's dash had a burst at ½ its frequency in its last two of four.)
-                let speech = run.len() < SHORT_BLOCKS && under[(under.len() - 1) / 2] > SPEECH_UNDER_DB;
+                // (Not asked of a short tone: only Morse reads those, which asks its own (its tone's
+                // pitch, keyed, as text). In hiss 10 dB down a CW ID's dot had −19 dB at ½.)
+                let speech = run.len() >= MIN_TONE_BLOCKS && run.len() < SHORT_BLOCKS && under[(under.len() - 1) / 2] > SPEECH_UNDER_DB;
                 hz.sort_by(f32::total_cmp);
                 let f = hz[hz.len() / 2];
                 let (lo, hi) = db.iter().fold((f32::MAX, f32::MIN), |(l, h), &d| (l.min(d), h.max(d)));
@@ -222,7 +221,8 @@ impl AudioTones {
                 // (The allowance from the whole run: leaving the edges out takes none of it.)
                 let steady = strays <= (STRAY * run.len() as f32) as usize && hi - lo <= self.steady_db && !speech;
                 if steady {
-                    out.push(ToneSeg { kind: ToneKind::Single(f), start, len, level: None, origin: Origin::Audio });
+                    let seg = ToneSeg { kind: ToneKind::Single(f), start, len, level: None, origin: Origin::Audio };
+                    out.push(if run.len() >= MIN_TONE_BLOCKS { Found::Tone(seg) } else { Found::Short(seg) });
                 }
             }
             _ => {}
@@ -319,8 +319,9 @@ mod tests {
         out.extend(std::iter::repeat_n(0.0, (secs * SR) as usize));
     }
 
+    /// The tones found (the short ones left out).
     fn segs(found: Vec<Found>) -> Vec<ToneSeg> {
-        found.into_iter().map(|f| if let Found::Tone(t) = f { t } else { unreachable!() }).collect()
+        found.into_iter().filter_map(|f| if let Found::Tone(t) = f { Some(t) } else { None }).collect()
     }
 
     fn run(audio: &[f32], chunk: usize) -> Vec<ToneSeg> {
@@ -521,18 +522,28 @@ mod tests {
     }
 
     /// A CW ID heard on 461.825 MHz FM, 2026-12-07: "WQCV A8" at 800 Hz, 20 WPM (50 ms dots,
-    /// 150 ms dashes), in hiss about 10 dB down. Its 12 dashes are read whole, none of them as
-    /// two dots split where one block dipped under [`PURE`] (at 0.96 s and 3.08 s). The dots,
-    /// under three blocks, are not read yet.
+    /// 150 ms dashes), in hiss about 10 dB down. Its 12 dashes are tones, read whole: none of them
+    /// two, split where one block dipped under [`PURE`] (at 0.96 s and 3.08 s). Its dots, one or
+    /// two blocks, are short tones (which Morse reads: `trunk::inband`'s `a_cw_id_reads`).
     #[test]
-    fn a_cw_ids_dashes_are_whole() {
+    fn a_cw_ids_dashes_and_dots() {
         let (rate, a) = crate::wav::decode(include_bytes!("testdata/cw-id-800hz.wav")).unwrap();
         assert_eq!(rate, 8000);
-        let segs = run(&a, 160);
+        let mut d = AudioTones::default();
+        let mut found = Vec::new();
+        for (i, c) in a.chunks(160).enumerate() {
+            d.push(&Chunk { audio: c, at: i * 160, named: &[] }, &mut found);
+        }
+        d.finish(&mut found);
+        let shorts: Vec<ToneSeg> = found.iter().filter_map(|f| if let Found::Short(t) = f { Some(*t) } else { None }).collect();
+        let segs = segs(found);
         let dashes: Vec<_> = segs.iter().map(|s| s.len as f32 / SR).collect();
         assert!(segs.iter().all(|s| matches!(s.kind, ToneKind::Single(f) if (f - 800.0).abs() < 4.0)), "{segs:?}");
         assert!(dashes.iter().all(|&l| (0.12..=0.18).contains(&l)), "{dashes:?}");
         assert_eq!(dashes.len(), 12, "{dashes:?}");
+        // Its 10 dots (W's, Q's, C's two, V's three, A's, 8's two) are short tones.
+        assert_eq!(shorts.len(), 10, "{shorts:?}");
+        assert!(shorts.iter().all(|s| matches!(s.kind, ToneKind::Single(f) if (f - 800.0).abs() < 4.0) && s.len <= 2 * BLOCK), "{shorts:?}");
     }
 
     /// A page's A tone as a patched analog feed sent it: held, then faded 10 dB over 0.3 s. Its

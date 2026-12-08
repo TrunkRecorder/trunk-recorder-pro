@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use super::frames::VoiceFrame;
-use crate::dsp::inband::pattern::{patterns, Pattern};
+use crate::dsp::inband::pattern::{patterns_with, Pattern};
 use crate::dsp::inband::subaudible::{ToneDetector, ToneHeard};
 use crate::dsp::inband::units::{Signalling, UnitId};
 use crate::dsp::inband::{audio::AudioTones, Chunk, Detector, Found, Origin, Tap, ToneKind, ToneSeg};
@@ -55,6 +55,8 @@ pub struct News {
 pub struct InBand {
     spec: InBandSpec,
     segs: Vec<ToneSeg>,
+    /// The audio's short tones ([`Found::Short`]): Morse's dots, not its tones.
+    shorts: Vec<ToneSeg>,
     /// The patterns told so far ([`News::patterns`]).
     patterns: Vec<Pattern>,
     /// The vocoder's tone being played: its ID, and the clean frames since.
@@ -77,7 +79,7 @@ impl Default for InBand {
 /// A copy's detectors start afresh.
 impl Clone for InBand {
     fn clone(&self) -> Self {
-        InBand { segs: self.segs.clone(), patterns: self.patterns.clone(), open: self.open, code: self.code, settled_to: self.settled_to, finished: self.finished, ..InBand::new(self.spec) }
+        InBand { segs: self.segs.clone(), shorts: self.shorts.clone(), patterns: self.patterns.clone(), open: self.open, code: self.code, settled_to: self.settled_to, finished: self.finished, ..InBand::new(self.spec) }
     }
 }
 
@@ -96,7 +98,7 @@ impl InBand {
         if spec.subaudible {
             detectors.push(Box::<ToneDetector>::default());
         }
-        InBand { spec, segs: Vec::new(), patterns: Vec::new(), open: None, detectors, resets: 0, code: None, settled_to: 0, finished: false }
+        InBand { spec, segs: Vec::new(), shorts: Vec::new(), patterns: Vec::new(), open: None, detectors, resets: 0, code: None, settled_to: 0, finished: false }
     }
 
     /// Its tones so far, in the call's audio.
@@ -194,6 +196,7 @@ impl InBand {
                     self.code = Some(h);
                 }
                 Found::Tone(t) => self.segs.push(t),
+                Found::Short(t) => self.shorts.push(t),
             }
         }
         news
@@ -236,8 +239,12 @@ impl InBand {
             }
         }
         let Some((i, end)) = cut else { return Vec::new() };
-        self.settled_to = end;
-        let made = patterns(&v[..=i]);
+        // (The short tones between: a Morse ID's dots, those after its last dash too. Speech's go
+        // with them, read by Morse alone, and don't hold a pattern open.)
+        let from = std::mem::replace(&mut self.settled_to, end);
+        let shorts: Vec<ToneSeg> = self.shorts.iter().filter(|s| (from..end.saturating_add(SETTLE)).contains(&s.start)).copied().collect();
+        self.shorts.retain(|s| s.start >= end.saturating_add(SETTLE));
+        let made = patterns_with(&v[..=i], &shorts);
         self.patterns.extend(made.iter().cloned());
         made
     }
@@ -253,6 +260,7 @@ impl InBand {
             b > a
         };
         self.segs.retain_mut(|s| keep(&mut s.start, &mut s.len));
+        self.shorts.retain_mut(|s| keep(&mut s.start, &mut s.len));
         self.patterns.retain_mut(|p| keep(&mut p.start, &mut p.len));
         self.open = None;
     }
@@ -413,13 +421,31 @@ mod tests {
         assert_eq!(t.patterns().len(), 1, "kept for the call JSON");
     }
 
+    /// A CW ID in an FM call's audio (`dsp/inband/testdata/cw-id-800hz.wav`, 20 WPM): its dashes
+    /// are tones and its dots short ones, which Morse reads with them. The call's tones are its 12
+    /// dashes alone.
+    #[test]
+    fn a_cw_id_reads() {
+        let (_, a) = crate::wav::decode(include_bytes!("../dsp/inband/testdata/cw-id-800hz.wav")).unwrap();
+        let mut t = InBand::default();
+        let mut told = Vec::new();
+        for (i, c) in a.chunks(333).enumerate() {
+            told.extend(t.audio(c, i * 333).patterns);
+        }
+        told.extend(t.finish().patterns);
+        let read: Vec<_> = told.iter().map(|p| (p.kind.name(), p.digits.as_str())).collect();
+        assert_eq!(read, [("morse", "WQCVA8")], "{told:?}");
+        assert_eq!(t.patterns(), &told[..]);
+        assert_eq!(t.segs().len(), 12, "{:?}", t.segs());
+    }
+
     #[test]
     fn trimming_moves_tones_and_patterns_with_the_audio() {
         let mut t = InBand::default();
         let seg = |start, len| ToneSeg { kind: ToneKind::Single(1000.0), start, len, level: None, origin: Origin::Frame };
         t.segs = vec![seg(1000, 500), seg(20_000, 9000), seg(40_000, 9000)];
         for k in 1..3 {
-            t.patterns.extend(patterns(&t.segs[k..k + 1]));
+            t.patterns.extend(crate::dsp::inband::pattern::patterns(&t.segs[k..k + 1]));
         }
         assert_eq!(t.patterns.len(), 2, "two long tones");
         (t.settled_to, t.finished) = (usize::MAX, true);
