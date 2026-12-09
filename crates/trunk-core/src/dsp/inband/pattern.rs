@@ -193,13 +193,17 @@ pub fn format_of(a: f32, gap: f32, b: f32) -> Option<&'static str> {
     FORMATS.iter().find(|f| near_a(a, f.a) && near(b, f.b) && (gap - f.gap).abs() <= 0.08).map(|f| f.name)
 }
 
-/// The patterns `segs` (one call's, in order) make.
+/// The patterns `segs` (one call's, in order) make. Its doubtful tones ([`ToneSeg::doubtful`])
+/// only Morse reads.
 pub fn patterns(segs: &[ToneSeg]) -> Vec<Pattern> {
     let mut out = digits(segs);
     let singles = singles(segs);
+    let doubtful: Vec<ToneSeg> = segs.iter().filter(|s| s.doubtful).copied().collect();
     let mut i = 0;
     while i < singles.len() {
-        let (p, n) = hi_low(&singles[i..]).or_else(|| morse(&singles[i..])).or_else(|| pulsed(&singles[i..])).or_else(|| two_tone(&singles[i..])).or_else(|| sequence(&singles[i..])).unwrap_or_else(|| {
+        // (Its doubtful ones after the tone before.)
+        let after = i.checked_sub(1).map_or(0, |j| end(&singles[j]));
+        let (p, n) = hi_low(&singles[i..]).or_else(|| morse(&singles[i..], &doubtful, after)).or_else(|| pulsed(&singles[i..])).or_else(|| two_tone(&singles[i..])).or_else(|| sequence(&singles[i..])).unwrap_or_else(|| {
             let s = &singles[i];
             let l = secs(s.len);
             let kind = if l >= LONG_S { PatternKind::Long } else { PatternKind::Beep };
@@ -268,7 +272,7 @@ fn pattern(kind: PatternKind, hz: Vec<f32>, lengths: Vec<f32>, run: &[ToneSeg]) 
 /// more) by up to 100 ms: pages heard on the air drop out that long. (A
 /// pulsed tone's gaps are longer than a frame, its pulses mostly shorter.)
 fn singles(segs: &[ToneSeg]) -> Vec<ToneSeg> {
-    let all: Vec<ToneSeg> = segs.iter().filter(|s| matches!(s.kind, ToneKind::Single(_))).copied().collect();
+    let all: Vec<ToneSeg> = segs.iter().filter(|s| matches!(s.kind, ToneKind::Single(_)) && !s.doubtful).copied().collect();
     let mut out: Vec<ToneSeg> = Vec::new();
     for (k, s) in all.iter().enumerate() {
         let touches = |o: Option<&ToneSeg>, before: bool| o.is_some_and(|o| if before { gap(o, s) <= 0.025 && secs(o.len) > secs(s.len) } else { gap(s, o) <= 0.025 && secs(o.len) > secs(s.len) });
@@ -444,26 +448,50 @@ const MORSE: &[(&str, char)] = &[
 ];
 
 /// Morse: one tone keyed in dots and dashes (a dash three dots, a letter's
-/// gap three, a word's seven), read as text. At least four elements, both
-/// lengths among them, and text that reads (two letters or more, a fifth
-/// at most not Morse).
-fn morse(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
+/// gap three, a word's seven), read as text. At least four elements, two
+/// dashes among them, and text that reads (two letters or more, a fifth
+/// at most not Morse). Its elements may be among `doubtful` (the audio's,
+/// [`ToneSeg::doubtful`]): those of its tone before, between and after the
+/// tones of `run`, none before `after`; two of its dashes are tones alone.
+fn morse(run: &[ToneSeg], doubtful: &[ToneSeg], after: usize) -> Option<(Pattern, usize)> {
     let first = run.first()?;
     let f = hz(first);
-    let short = |s: &ToneSeg| secs(s.len) <= 0.6;
-    let mut n = 0;
-    while run.get(n).is_some_and(|s| same(s, first) && short(s) && (n == 0 || gap(&run[n - 1], s) <= 0.8)) {
-        n += 1;
+    // Its tones in `run` (the most it can be), then the doubtful ones among them, in order.
+    let m = run.iter().take_while(|s| same(s, first) && secs(s.len) <= 0.6).count();
+    let until = run.get(m).map_or(usize::MAX, |s| s.start);
+    let mut els: Vec<ToneSeg> = run[..m].iter().chain(doubtful.iter().filter(|s| (after..until).contains(&s.start) && same(s, first))).copied().collect();
+    els.sort_by_key(|s| s.start);
+    let at = els.iter().position(|s| s == first)?;
+    // From `first`, back over the dots just before it and on, none more than 0.8 s apart.
+    let (mut a, mut b) = (at, at + 1);
+    while a > 0 && gap(&els[a - 1], &els[a]) <= 0.8 {
+        a -= 1;
     }
-    if n < 4 {
+    while b < els.len() && gap(&els[b - 1], &els[b]) <= 0.8 {
+        b += 1;
+    }
+    let els = &els[a..b];
+    if els.len() < 4 {
         return None;
     }
-    let lens: Vec<f32> = run[..n].iter().map(|s| secs(s.len)).collect();
-    let min = lens.iter().copied().fold(f32::MAX, f32::min);
-    let dot = median(lens.iter().copied().filter(|&l| l < 2.0 * min).collect());
-    if !lens.iter().any(|&l| l > 2.0 * dot) || lens.iter().any(|&l| l > 4.5 * dot) {
+    // (Of `run`, those it took: its tones up to its last.)
+    let n = run[..m].iter().take_while(|s| s.start < end(&els[els.len() - 1])).count();
+    // Dots and dashes either side of halfway. The audio reads each tone long or short by about the
+    // same, by the hiss (in quiet up to a block long, in hiss as short), and a gap the other way:
+    // a dash still reads two dots longer than a dot, which gives the dot as sent and the skew.
+    let lens: Vec<f32> = els.iter().map(|s| secs(s.len)).collect();
+    let (min, max) = lens.iter().fold((f32::MAX, 0.0f32), |(a, b), &l| (a.min(l), b.max(l)));
+    let dash = |l: f32| l > (min + max) / 2.0;
+    let (dot_read, dash_read) = (median(lens.iter().copied().filter(|&l| !dash(l)).collect()), median(lens.iter().copied().filter(|&l| dash(l)).collect()));
+    // (Two dashes at least that are tones alone: speech, a harmonic held for one and a few blips
+    // at its pitch, read "5 I T"; speech's 0.1 s harmonics near 3 kHz, "I IS ?N".)
+    // (None half as long again as a dash: a long tone.)
+    let sure = els.iter().filter(|s| !s.doubtful && dash(secs(s.len))).count();
+    if sure < 2 || dash_read < 2.0 * dot_read || max > 1.5 * dash_read {
         return None;
     }
+    let dot = (dash_read - dot_read) / 2.0;
+    let skew = dot_read - dot;
     let (mut text, mut sym, mut unknown) = (String::new(), String::new(), 0);
     let mut letter = |sym: &mut String, text: &mut String| {
         if !sym.is_empty() {
@@ -473,9 +501,9 @@ fn morse(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
             sym.clear();
         }
     };
-    for k in 0..n {
+    for k in 0..els.len() {
         if k > 0 {
-            let g = gap(&run[k - 1], &run[k]);
+            let g = gap(&els[k - 1], &els[k]) + skew;
             if g > 2.0 * dot {
                 letter(&mut sym, &mut text);
             }
@@ -483,16 +511,16 @@ fn morse(run: &[ToneSeg]) -> Option<(Pattern, usize)> {
                 text.push(' ');
             }
         }
-        sym.push(if lens[k] > 2.0 * dot { '-' } else { '.' });
+        sym.push(if dash(lens[k]) { '-' } else { '.' });
     }
     letter(&mut sym, &mut text);
     let letters = text.chars().filter(|c| *c != ' ').count();
     if letters < 2 || unknown * 5 > letters {
         return None;
     }
-    let mut p = pattern(PatternKind::Morse, vec![f], vec![dot], &run[..n]);
+    let mut p = pattern(PatternKind::Morse, vec![f], vec![dot], els);
     p.digits = text;
-    p.cycles = n as u32;
+    p.cycles = els.len() as u32;
     Some((p, n))
 }
 
@@ -503,7 +531,7 @@ mod tests {
     const S: f32 = SAMPLE_RATE as f32;
 
     fn tone(f: f32, at: f32, len: f32) -> ToneSeg {
-        ToneSeg { kind: ToneKind::Single(f), start: (at * S) as usize, len: (len * S) as usize, level: None, origin: Origin::Frame }
+        ToneSeg { kind: ToneKind::Single(f), start: (at * S) as usize, len: (len * S) as usize, level: None, origin: Origin::Frame, doubtful: false }
     }
 
     fn kinds(p: &[Pattern]) -> Vec<&'static str> {
@@ -619,7 +647,7 @@ mod tests {
 
     #[test]
     fn digit_strings() {
-        let d = |c, at, len| ToneSeg { kind: ToneKind::Dtmf(c), start: (at * S) as usize, len: (len * S) as usize, level: None, origin: Origin::Frame };
+        let d = |c, at, len| ToneSeg { kind: ToneKind::Dtmf(c), start: (at * S) as usize, len: (len * S) as usize, level: None, origin: Origin::Frame, doubtful: false };
         let p = patterns(&[d('1', 0.0, 0.1), d('2', 0.2, 0.1), d('#', 0.4, 0.1), d('9', 2.0, 0.1), d('4', 5.0, 0.04)]);
         assert_eq!(p.iter().map(|p| p.digits.as_str()).collect::<Vec<_>>(), ["12#", "9"], "a lone 40 ms digit is left out");
     }

@@ -10,12 +10,42 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   end of the transmission had already forgotten the talker, so the alias was dropped. Now a slot's last talker
   stays named until the next transmission starts, and a Harris position sent then is kept too. (Phase 1 already
   kept it over the terminators.)
+- **A unit-to-unit call answered is one call.** When the called radio called back on the same channel while the
+  call was up, the call ended (`reassigned`) and a second one started, filed under the first caller's ID. Now, with
+  conversations on, the reply goes on with the call, the answering radio a talker on it (TIA-102.AABD-B §3.5.1,
+  Table 3-1: either radio as source or target keeps both on the channel). A third radio given the channel still
+  ends it. Any system's unit-to-unit grants: P25, DMR, NXDN, EDACS, TETRA.
+- **RTL-SDR at 256 kS/s.** For a radio that only watches one channel, such as a control channel: a quarter of
+  the USB traffic and processing of 1.024 MS/s. Setup offers it, never as the default, and its suggestions never
+  pick it: it's chosen by hand. Lower the guard band to about 25 kHz (or profile the roll-off) to use about 200 kHz
+  of it; the default keeps the middle 128 kHz.
+- The **IQ capture** card can record one radio instead of every radio: pick it beside **Radios**. The capture is
+  that radio's alone, at the centre it was tuned to, and of the sites and conventional channels it reaches: its
+  replay tries nothing else, and what it says live decoded is those sites' alone.
+- Tones in a call's audio: a tone that drops out for a single 20 ms block and comes back at its level is read as
+  one tone, not two. A Morse ID's dashes on an FM channel came out as pairs of dots.
+- Morse IDs are read from a call's audio at the speeds they're sent (up to 25 WPM), in quiet or in hiss: a dot too
+  short to be a tone of its own (under 60 ms), or an element with a voice's pitch under it, counts as part of a
+  Morse ID among at least two dashes at its pitch that are tones of their own, but is not listed with the call's
+  tones. Dots, dashes and gaps are measured against the ID's own dashes, so how long the audio reads a tone in
+  hiss doesn't change the letters. Before, IDs faster than about 13 WPM came out as a pulsed tone, or as the wrong
+  letters.
 - `trunk-pro tool corpus run` replays a voice tape's slots as the recorder hears them: what a trunked slot decoded
   before its call came on (its pre-roll) goes to the call, not nowhere. Voice tapes now say whether their channel
   was conventional, and a trunked one's pre-roll; a conventional tape marks a slot off only while its rows refuse
   the traffic there, and on from the block its call opens in. A decoder that puts voice out sooner no longer loses
   it in the replay alone. Two captures' expected output gains frames from this (`s-a7cd272107437edf` 54,
   `s-be8be73098169acd` 8).
+- **An Airspy Mini could be listed as an Airspy R2** in Setup → Radios and `trunk-pro devices`, and then offered
+  (and held to) the R2's 10 / 2.5 MSPS. When its firmware didn't list its sample rates as it was opened, the driver
+  assumed the R2's pair, as libairspy does, and the model was guessed from those; a failed read of its firmware
+  string, or firmware that doesn't name the board, left nothing else to go by. Now rates the firmware didn't list
+  are taken for none, a Mini's 6 MSPS is looked for before an R2's 2.5, and a radio that didn't answer in full is
+  asked again the next time the radios are listed instead of being remembered for the run. Both are asked twice as
+  it opens (one just plugged in can miss the first), the assumed pair stands only for a radio whose firmware says
+  it's an R2, and a source won't start on rates its radio didn't list (set by the R2's pair, a Mini at 2.5 MSPS ran
+  at 3): "didn't say which sample rates it runs at …: unplug it and plug it back in". Nothing needs installing for an
+  Airspy: the driver is built in.
 
 ## [0.6.5] — 2026-12-05
 

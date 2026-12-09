@@ -584,16 +584,21 @@ pub struct IqWaterfall {
 }
 
 /// What a capture asked for by hand records (`iqCaptureStart`).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum CaptureWhat {
-    /// Everything every radio receives.
-    #[default]
-    Radios,
+    /// Everything every radio receives; `source`: that radio alone (its `id` in the status).
+    Radios { #[serde(default)] source: Option<trunk_core::trunk::SourceId> },
     /// One site's control channel (its `index` in the status), from now on.
     Control { site: u16 },
     /// The voice channel of the next call on system `system` (a short name), or on its talkgroup `talkgroup`.
     Call { system: String, #[serde(default)] talkgroup: Option<u32> },
+}
+
+impl Default for CaptureWhat {
+    fn default() -> Self {
+        CaptureWhat::Radios { source: None }
+    }
 }
 
 /// A capture asked for by hand that's waiting on the air (`iqCaptures`): a
@@ -614,6 +619,8 @@ pub struct IqCaptureWaiting {
 #[serde(rename_all = "camelCase")]
 pub struct IqCaptureActive {
     pub name: String,
+    /// What it's of, in words ("Every radio", "Source 2 (north)").
+    pub text: String,
     pub seconds: u32,
     pub elapsed_s: f64,
 }
@@ -1040,7 +1047,8 @@ mod tests {
             Command::IqCaptureStart { what, problem, .. } => (what, problem),
             _ => panic!(),
         };
-        assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":60}"#), (CaptureWhat::Radios, false), "every radio, as it always was");
+        assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":60}"#), (CaptureWhat::Radios { source: None }, false), "every radio, as it always was");
+        assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":60,"what":{"kind":"radios","source":1}}"#).0, CaptureWhat::Radios { source: Some(trunk_core::trunk::SourceId(1)) }, "one radio, by its id");
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":30,"problem":true,"what":{"kind":"control","site":2}}"#), (CaptureWhat::Control { site: 2 }, true));
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":0,"what":{"kind":"call","system":"dcfd","talkgroup":101}}"#).0, CaptureWhat::Call { system: "dcfd".into(), talkgroup: Some(101) });
         assert_eq!(Command::parse(r#"{"type":"iqCaptureCancel","id":1,"key":3}"#).unwrap().needs(), ApiAccess::Control);
