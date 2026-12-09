@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Phase 2: a Harris talker alias sent after the transmission was lost.** An L3Harris radio's alias (MAC
+  message 0xA8) names no radio: it is whoever talked. It often comes in the hangtime after MAC_END_PTT, and the
+  end of the transmission had already forgotten the talker, so the alias was dropped. Now a slot's last talker
+  stays named until the next transmission starts, and a Harris position sent then is kept too. (Phase 1 already
+  kept it over the terminators.)
 - **A unit-to-unit call answered is one call.** When the called radio called back on the same channel while the
   call was up, the call ended (`reassigned`) and a second one started, filed under the first caller's ID. Now, with
   conversations on, the reply goes on with the call, the answering radio a talker on it (TIA-102.AABD-B §3.5.1,
