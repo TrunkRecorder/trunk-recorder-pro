@@ -2497,7 +2497,7 @@ export interface TgRow {
   new: boolean;
   /** Calls per hour, oldest first. */
   hourly: number[];
-  /** A system of several sites: the site it was most active on in the query's hours (by airtime), and how many it was heard on. */
+  /** A system of several sites: the site it was most active on in the query's hours (by airtime; none when two are level to the tenth of a second), and how many it was heard on. */
   site?: string | null;
   siteCount?: number;
 }

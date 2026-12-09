@@ -301,8 +301,8 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
                 <td className="mono">{dur(r.secs)}</td>
                 {sited && (
                   <td className="small" title={r.siteCount ? `Heard on ${r.siteCount} site${r.siteCount === 1 ? "" : "s"} in this range` : undefined}>
-                    {r.site ?? "—"}
-                    {(r.siteCount ?? 0) > 1 && <span className="muted"> +{(r.siteCount ?? 1) - 1}</span>}
+                    {r.site ?? ((r.siteCount ?? 0) > 1 ? <span className="muted">level</span> : "—")}
+                    {r.site && (r.siteCount ?? 0) > 1 && <span className="muted"> +{(r.siteCount ?? 1) - 1}</span>}
                   </td>
                 )}
                 <td className="spark-cell">

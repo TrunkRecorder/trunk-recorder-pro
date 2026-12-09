@@ -261,7 +261,7 @@ latest **Events** (its title opens the [Events](interface.md#events) page for th
 The **Talkgroups** table can show **All**, **New**, **Unknown**, **Ignored** or **Encrypted** (more
 than half their calls encrypted), sorted by **Airtime**, **Calls**, **Latest** or **Newest** (and, for a system of several sites, **Site**). In
 such a system the table has a **Most active site** column: where the talkgroup had the most airtime in the
-range, and "+2" for the other sites it was heard on. The
+range, and "+2" for the other sites it was heard on; "level" when two sites had the same airtime, "—" when none was heard yet. The
 **Ignore** button (trunked systems only, for people who may edit) stops recording a talkgroup by
 marking it Ignore in the system's talkgroups; it takes effect at once, even while recording. Click
 it again (**Ignored ✕**) to record it again.
@@ -278,7 +278,7 @@ A talkgroup's **Sites** card, for a system of several sites, has **Last hour**, 
 **7 days**. Each site's row has its **Calls** (grants on its control channel, whether or not the call was
 recorded, and whichever site's copy was kept), **Airtime**, **Share** of the sites' airtime together,
 **Radios** (affiliated with the talkgroup at that site now, as it last told) and **Last heard**, with the
-most active marked. A call heard on two sites counts on both, so the calls here can add up to more than the
+most active marked (none, on a tie). A call heard on two sites counts on both, so the calls here can add up to more than the
 talkgroup's. Only counts, never where a radio is. The figures start when this version first runs; earlier
 calls weren't counted by site.
 

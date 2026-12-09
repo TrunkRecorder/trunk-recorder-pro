@@ -8,7 +8,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Which site a talkgroup is heard on** (issue 338), for a system of several sites. A talkgroup's page has a
   **Sites** card (last hour, 24 hours or 7 days): each site's grants of it, airtime, share of the air, the radios
   affiliated there now and when it was last heard, the most active marked. The Talkgroups table has a **Most
-  active site** column ("West +2") and sorts by site. Counted from each site's own grants (`CopyEnd`), so a call
+  active site** column ("West +2", or "level" when sites tie) and sorts by site. Counted from each site's own grants (`CopyEnd`), so a call
   dropped as another site's duplicate, or one nothing recorded, still counts where it was heard. The same from
   `GET /api/v1/talkgroups/{system}/{talkgroup}/sites` and `radioQuery` `sites`.
 

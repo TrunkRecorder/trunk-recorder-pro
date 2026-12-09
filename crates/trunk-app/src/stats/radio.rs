@@ -1004,10 +1004,21 @@ fn site_air(g: &Tg, now: i64, hours: i64) -> Vec<(&str, u32, f32, i64)> {
     v
 }
 
+/// Whether the first of `secs` (airtime, most first) is ahead of the second, as the dashboard shows
+/// them (to 0.1 s): a site leads only if it has more than the next, not the same, or it is alone.
+fn leads(secs: &[f32]) -> bool {
+    let tenths = |x: f32| (x as f64 * 10.0).round();
+    match secs {
+        [] => false,
+        [a] => *a > 0.0,
+        [a, b, ..] => tenths(*a) > tenths(*b),
+    }
+}
+
 /// Where a talkgroup was heard in the last `hours`, and where its radios are: a row for each site it
 /// had grants on in them, or has radios affiliated at now, the most active first (airtime, then
 /// grants): `{site, calls, secs, share (of the sites' airtime, %), last (ever), affiliated, top}`.
-/// `top` marks the first, when it was heard. Empty for a talkgroup of a system with one site.
+/// `top` marks the first, when it leads ([`leads`]: not on a tie). Empty for a talkgroup of a system with one site.
 fn tg_sites(s: &SystemRadio, tg: u32, g: &Tg, now: i64, hours: i64) -> Vec<Value> {
     if g.sites.is_empty() {
         return Vec::new();
@@ -1025,13 +1036,14 @@ fn tg_sites(s: &SystemRadio, tg: u32, g: &Tg, now: i64, hours: i64) -> Vec<Value
     rows.retain(|r| r.1 > 0 || r.4 > 0);
     rows.sort_by(|a, b| b.2.total_cmp(&a.2).then(b.1.cmp(&a.1)).then(b.4.cmp(&a.4)).then(b.3.cmp(&a.3)));
     let air: f32 = rows.iter().map(|r| r.2).sum();
+    let lead = leads(&rows.iter().map(|r| r.2).collect::<Vec<_>>());
     rows.iter()
         .enumerate()
         .map(|(i, &(site, calls, secs, last, aff))| {
             json!({
                 "site": site, "calls": calls, "secs": (secs as f64 * 10.0).round() / 10.0,
                 "share": if air > 0.0 { (secs as f64 * 1000.0 / air as f64).round() / 10.0 } else { 0.0 },
-                "last": last, "affiliated": aff, "top": i == 0 && calls > 0,
+                "last": last, "affiliated": aff, "top": i == 0 && lead,
             })
         })
         .collect()
@@ -1056,7 +1068,7 @@ fn tg_row(system: SystemId, s: &SystemRadio, tg: u32, g: &Tg, now: i64, hours: i
         "new": is_new(s, g.first, now),
         "ciphers": ciphers_in(g, now, hours).into_iter().map(|(a, k, n, t)| json!({ "algid": a, "keyId": k, "name": algid_name(a), "calls": n, "last": t })).collect::<Vec<_>>(),
         "hourly": c,
-        "site": sites.first().map(|r| r.0),
+        "site": sites.first().filter(|_| leads(&sites.iter().map(|r| r.2).collect::<Vec<_>>())).map(|r| r.0),
         "siteCount": sites.len(),
     })
 }
@@ -1424,6 +1436,38 @@ mod tests {
     fn affiliate(r: &mut Registry, unit: u32, tg: u32, site: &str, t: i64) {
         let e = UnitEvent { system_id: sid("dcfd").0, short_name: "dcfd".into(), site: site.into(), unit, talkgroup: Some(tg), what: UnitWhat::Affiliation, ..Default::default() };
         r.unit(sid("dcfd"), &e, t);
+    }
+
+    #[test]
+    fn no_site_is_most_active_on_a_tie() {
+        let mut r = Registry::default();
+        let t0 = 1_700_000_000;
+        let d = sid("dcfd");
+        r.copy_end(d, &copy(100, 0, 0.0, 2.0), "West", t0);
+        r.copy_end(d, &copy(100, 1, 0.0, 2.0), "East", t0);
+        // Within the 0.1 s the dashboard shows is level too; and a talkgroup of one site is its own leader.
+        r.copy_end(d, &copy(101, 0, 0.0, 2.04), "West", t0);
+        r.copy_end(d, &copy(101, 1, 0.0, 2.01), "East", t0);
+        r.copy_end(d, &copy(102, 0, 0.0, 3.0), "West", t0);
+        r.copy_end(d, &copy(102, 1, 0.0, 2.0), "East", t0);
+        affiliate(&mut r, 1, 999, "West", t0); // (the system is asked for by name, which a radio's event tells)
+        let (tg, unit) = names();
+        let n = Names { tg: &tg, unit: &unit, signals: &no_signals, name: &sname, id: &sidof };
+        let now = t0 + 60;
+        let tops = |key: u32| {
+            let q = r.query(&json!({ "what": "sites", "system": "dcfd", "key": key, "hours": 24 }), now, &n);
+            q["sites"].as_array().unwrap().iter().map(|x| x["top"] == true).collect::<Vec<_>>()
+        };
+        assert_eq!(tops(100), [false, false], "the same airtime: none leads");
+        assert_eq!(tops(101), [false, false], "the same to the tenth of a second");
+        assert_eq!(tops(102), [true, false], "one ahead leads");
+        for tg in [100, 102] {
+            r.call_end(d, &call(tg, &[], 0.0, 2.0), t0); // (the list is of the conversations' talkgroups)
+        }
+        let list = r.query(&json!({ "what": "talkgroups", "system": "dcfd", "hours": 24 }), now, &n);
+        let row = |tg: u32| list["rows"].as_array().unwrap().iter().find(|x| x["tg"] == tg).unwrap().clone();
+        assert_eq!((row(100)["site"].clone(), row(100)["siteCount"].clone()), (json!(null), json!(2)), "level: no site named, both counted");
+        assert_eq!(row(102)["site"], "West");
     }
 
     #[test]
