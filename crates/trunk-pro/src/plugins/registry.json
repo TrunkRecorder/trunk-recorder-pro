@@ -219,26 +219,26 @@
       "repository": "https://github.com/TrunkRecorder/trunk-plugin-notify",
       "license": "GPL-3.0-or-later",
       "tier": "official",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "api": 1,
-      "tag": "v0.3.0",
-      "commit": "5a27cce7b787a42a6ae0deb7489b1418da54daca",
+      "tag": "v0.4.0",
+      "commit": "5854eaa48ec47221e0d8991b07bbce2e012e8f7c",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.3.0/notify-0.3.0-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "c517ed24433c5ea6cf6b766b2196c5f159362f1fe6969fcdade4d3c15e07230a"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.4.0/notify-0.4.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "e98f077580c0025570bf64c15e693e9ecef7a842689f0aa6c59c01b18ea2c775"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.3.0/notify-0.3.0-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "77ec2d5fc9828387d3c565187d4e2e601193c81b27ee9d9b8c6a601d45b1dcd9"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.4.0/notify-0.4.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "660dd3dd61a83d4db8f4a5cbe513df0f72f4e7c84cff014c1c82ac088b74e593"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.3.0/notify-0.3.0-universal-apple-darwin.tar.gz",
-          "sha256": "8a4992b2115b4e89ea9c7f1d96e5043dfb19178f71807c47a4a2a3fcd55f0061"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.4.0/notify-0.4.0-universal-apple-darwin.tar.gz",
+          "sha256": "980efabd3a7b6af347c7a675e39753d4d80dce770c95f28ba399c157ca481314"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.3.0/notify-0.3.0-x86_64-pc-windows-msvc.zip",
-          "sha256": "0dac8c444ee12db27ba4afefee3f4ae6e2950f7829398cd9fca688f102bf4cd6"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.4.0/notify-0.4.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "254a9669b0d3d79e5dae2c2712b2be4ee234c55bc8d528be37cfd8b5bd6c6f08"
         }
       }
     },
@@ -391,6 +391,36 @@
         "x86_64-pc-windows-msvc": {
           "url": "https://github.com/TrunkRecorder/trunk-plugin-simplestream/releases/download/v0.1.9/simplestream-0.1.9-x86_64-pc-windows-msvc.zip",
           "sha256": "428fb31eb59f72338340249f4a6bece1c01ed9f1392834f2cd9cfe99b48d35fa"
+        }
+      }
+    },
+    {
+      "id": "trunk-plugin-ais",
+      "name": "AIS",
+      "description": "Decodes AIS ship reports from the two marine AIS channels: a vessel map, NMEA out over UDP, and rescue-beacon alerts.",
+      "repository": "https://github.com/cinsu/trunk-plugin-ais",
+      "license": "MIT",
+      "tier": "community",
+      "version": "0.1.3",
+      "api": 1,
+      "tag": "v0.1.3",
+      "commit": "bc46862a95523d59899a708d41f42bb0c84d6358",
+      "assets": {
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/cinsu/trunk-plugin-ais/releases/download/v0.1.3/trunk-plugin-ais-0.1.3-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "7edabaa8d653a6605c532c632d5e61f019e5ca9f9d9ebfda81d1da919dde5e7e"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/cinsu/trunk-plugin-ais/releases/download/v0.1.3/trunk-plugin-ais-0.1.3-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "a54a8f49dc759e3cf33bca6c8c2806ab953f02060b730f7f1e8056aec8730533"
+        },
+        "universal-apple-darwin": {
+          "url": "https://github.com/cinsu/trunk-plugin-ais/releases/download/v0.1.3/trunk-plugin-ais-0.1.3-universal-apple-darwin.tar.gz",
+          "sha256": "9439cca55cf7766148b4d225d3b9d94343aea123f8f62493e9ab793a6db4befb"
+        },
+        "x86_64-pc-windows-msvc": {
+          "url": "https://github.com/cinsu/trunk-plugin-ais/releases/download/v0.1.3/trunk-plugin-ais-0.1.3-x86_64-pc-windows-msvc.zip",
+          "sha256": "cda00d1312334f3ade44e7ddb3640d65ff89b62430b8b41c6606fc0d0581b7c5"
         }
       }
     },

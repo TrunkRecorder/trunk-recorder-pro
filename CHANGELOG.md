@@ -5,6 +5,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.6.6] — 2026-12-09
+
+Harris Phase 2 talker aliases sent just after a transmission are kept, a unit-to-unit call answered on its channel
+stays one call, Morse IDs are read at 20–25 WPM, and an Airspy Mini is no longer taken for an R2. New: an RTL-SDR
+at 256 kS/s (chosen by hand) and an IQ capture of one radio. **Upgrade if you have an Airspy Mini.**
+
+- The plugin list offers **AIS** (ship reports from the two marine AIS channels, a vessel map and rescue-beacon
+  alerts) and **Notifications 0.4.0**, and the interface list **TRP ScannerPro** (a handheld-scanner style player
+  for phones).
 - **Phase 2: a Harris talker alias sent after the transmission was lost.** An L3Harris radio's alias (MAC
   message 0xA8) names no radio: it is whoever talked. It often comes in the hangtime after MAC_END_PTT, and the
   end of the transmission had already forgotten the talker, so the alias was dropped. Now a slot's last talker
