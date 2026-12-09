@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A unit-to-unit call answered is one call.** When the called radio called back on the same channel while the
+  call was up, the call ended (`reassigned`) and a second one started, filed under the first caller's ID. Now, with
+  conversations on, the reply goes on with the call, the answering radio a talker on it (TIA-102.AABD-B §3.5.1,
+  Table 3-1: either radio as source or target keeps both on the channel). A third radio given the channel still
+  ends it. Any system's unit-to-unit grants: P25, DMR, NXDN, EDACS, TETRA.
 - **RTL-SDR at 256 kS/s.** For a radio that only watches one channel, such as a control channel: a quarter of
   the USB traffic and processing of 1.024 MS/s. Setup offers it, never as the default, and its suggestions never
   pick it: it's chosen by hand. Lower the guard band to about 25 kHz (or profile the roll-off) to use about 200 kHz
