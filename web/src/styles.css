@@ -1122,6 +1122,9 @@ select.clip-options { max-width: 100%; }
 .legend-list li { display: flex; align-items: center; gap: 6px; }
 .legend-list b { margin-left: auto; font-variant-numeric: tabular-nums; }
 .spark-cell { min-width: 140px; width: 30%; }
+.share { display: flex; align-items: center; gap: 8px; }
+.share-track { flex: 0 1 6em; min-width: 3em; height: 8px; border-radius: 4px; background: var(--panel-2); overflow: hidden; }
+.share-fill { display: block; height: 100%; background: var(--series-1); }
 table.clickable-rows tbody tr { cursor: pointer; }
 table.clickable-rows tbody tr:hover td { background: var(--panel-2); }
 table.calls tr.ignored td { opacity: 0.55; }

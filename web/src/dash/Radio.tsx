@@ -674,7 +674,12 @@ export function SitesTable({ rows }: { rows: TgSiteRow[] }) {
               <td className="mono">{x.calls}</td>
               <td className="mono">{dur(x.secs)}</td>
               <td className="spark-cell">
-                <span className="bar" style={{ display: "inline-block", width: `${Math.max(2, x.share)}%`, maxWidth: "6em" }} /> <span className="mono small">{x.share}%</span>
+                <div className="share">
+                  <span className="share-track">
+                    <span className="share-fill" style={{ width: `${Math.max(2, x.share)}%` }} />
+                  </span>
+                  <span className="mono small">{x.share}%</span>
+                </div>
               </td>
               <td className="mono">{x.affiliated || "—"}</td>
               <td className="small">{x.last ? ago(x.last) : "—"}</td>
