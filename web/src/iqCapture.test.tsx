@@ -32,10 +32,10 @@ test("The button waits for the radios", () => {
 
 test("Captures waiting on the air say how they're going, and can be given up", () => {
   const waiting = [{ key: 1, text: "30 s of capplus's control channel", seconds: 30, elapsedS: 12.7 }, { key: 2, text: "The next call on dcfd, talkgroup 101", elapsedS: 3 }];
-  const html = text(renderToString(<IqCaptureCard initial={{ ...answer, waiting, active: { name: "x", seconds: 60, elapsedS: 5 } }} systems={systems} />));
+  const html = text(renderToString(<IqCaptureCard initial={{ ...answer, waiting, active: { name: "x", text: "Source 2 (north)", seconds: 60, elapsedS: 5 } }} systems={systems} />));
   assert.match(html, /30 s of capplus's control channel: 12 of 30 s/);
   assert.match(html, /The next call on dcfd, talkgroup 101: waiting for a call…/);
-  assert.match(html, /Every radio: 5 of 60 s/);
+  assert.match(html, /Source 2 \(north\): 5 of 60 s/, "which radio it is of");
   assert.match(html, /Cancel/);
 });
 
