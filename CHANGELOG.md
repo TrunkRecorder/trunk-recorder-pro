@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **RTL-SDR at 256 kS/s.** For a radio that only watches one channel, such as a control channel: a quarter of
+  the USB traffic and processing of 1.024 MS/s. Setup offers it, never as the default, and its suggestions never
+  pick it: it's chosen by hand. Lower the guard band to about 25 kHz (or profile the roll-off) to use about 200 kHz
+  of it; the default keeps the middle 128 kHz.
 - The **IQ capture** card can record one radio instead of every radio: pick it beside **Radios**. The capture is
   that radio's alone, at the centre it was tuned to, and of the sites and conventional channels it reaches: its
   replay tries nothing else, and what it says live decoded is those sites' alone.

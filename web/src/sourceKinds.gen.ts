@@ -3,7 +3,7 @@
 
 /** What each kind of source is, beside its settings. */
 export const SOURCE_INFO = {
-  rtlsdr: { label: "RTL-SDR", device: "serial", hexId: false, rates: [2400000, 2048000, 2560000, 3200000, 1920000, 1024000], freeRate: false, steadyMax: 2400000, radio: true, port: 1234, network: false, native: false, library: false, soapyDriver: "rtlsdr", liveAgc: true, biasT: true, wholePpm: true, byPlace: true, audio: false },
+  rtlsdr: { label: "RTL-SDR", device: "serial", hexId: false, rates: [2400000, 2048000, 2560000, 3200000, 1920000, 1024000, 256000], freeRate: false, steadyMax: 2400000, radio: true, port: 1234, network: false, native: false, library: false, soapyDriver: "rtlsdr", liveAgc: true, biasT: true, wholePpm: true, byPlace: true, audio: false },
   usrp: { label: "USRP", device: "args", hexId: false, rates: [2400000, 4000000, 5000000, 6400000, 8000000, 10000000, 12500000, 16000000, 20000000], freeRate: true, steadyMax: undefined, radio: true, port: undefined, network: false, native: false, library: true, soapyDriver: "uhd", liveAgc: false, biasT: false, wholePpm: false, byPlace: false, audio: false },
   airspy: { label: "Airspy", device: "serial", hexId: true, rates: [10000000, 6000000, 3000000, 2500000], freeRate: false, steadyMax: undefined, radio: true, port: undefined, network: false, native: true, library: false, soapyDriver: "airspy", liveAgc: true, biasT: true, wholePpm: false, byPlace: false, audio: false },
   hydrasdr: { label: "HydraSDR", device: "serial", hexId: true, rates: [10000000, 5000000, 2500000], freeRate: false, steadyMax: undefined, radio: true, port: undefined, network: false, native: true, library: false, soapyDriver: "hydrasdr", liveAgc: true, biasT: true, wholePpm: false, byPlace: false, audio: false },

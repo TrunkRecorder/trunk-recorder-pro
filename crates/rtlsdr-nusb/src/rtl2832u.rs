@@ -354,9 +354,13 @@ pub(crate) fn corrected_crystal(ppm: i32) -> u64 {
 pub(crate) fn correction_word(ppm: i32) -> u16 {
     (-((i64::from(ppm) * (1 << 24)).div_euclid(1_000_000)) & 0x3fff) as u16
 }
+/// The resampler word for `rate`, and the rate it gives. Below 0.3 MS/s the
+/// ratio needs bit 28, which the registers don't hold: the chip takes it from
+/// bit 27 (as librtlsdr reckons the rate it gets).
 pub(crate) fn sample_rate(rate: u32) -> (u32, u32) {
     let ratio = ((XTAL_HZ << 22) / u64::from(rate)) as u32 & 0x0ffffffc;
-    (ratio, ((XTAL_HZ << 22) / u64::from(ratio)) as u32)
+    let runs = ratio | ((ratio & 0x0800_0000) << 1);
+    (ratio, ((XTAL_HZ << 22) / u64::from(runs)) as u32)
 }
 fn if_word(hz: u64, crystal: u64) -> u32 {
     (-(((hz << 22) / crystal) as i64) & 0x3fffff) as u32
@@ -512,15 +516,22 @@ mod tests {
     }
 
     #[test]
+    fn the_low_range_takes_bit_28_from_bit_27() {
+        assert_eq!(sample_rate(256_000), (0x0c20_0000, 256_000), "112.5 × 2^22, exact");
+        assert_eq!(sample_rate(1_024_000).0 & 0x0800_0000, 0, "the high range never sets bit 27");
+    }
+
+    #[test]
     fn divider_and_signed_correction_boundaries() {
         for ppm in [-488, -1, 0, 1, 488] {
             let word = correction_word(ppm);
             let signed = ((word << 2) as i16) >> 2;
             assert!((i64::from(signed) * 1_000_000 + i64::from(ppm) * (1 << 24)).abs() < 1_000_000);
-            for rate in [900_001, 1_024_000, 2_048_000, 2_400_000, 3_200_000] {
+            for rate in [225_001, 256_000, 300_000, 900_001, 1_024_000, 2_048_000, 2_400_000, 3_200_000] {
                 let (ratio, actual) = sample_rate(rate);
                 assert_eq!(ratio & 3, 0);
-                assert!(actual >= rate && actual - rate < 2);
+                assert!(ratio <= 0x0fff_fffc, "{rate}: fits the registers");
+                assert!(actual >= rate && actual - rate < 2, "{rate}: runs at {actual}");
             }
         }
     }
