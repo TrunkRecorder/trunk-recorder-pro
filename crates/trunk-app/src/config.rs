@@ -476,6 +476,9 @@ pub struct SourceInfo {
     /// saying so once a second dongle streams beside it (measured on Pi, Mac and x86 hosts alike), which
     /// breaks decoding (on USB or behind `rtl_tcp`). Advice never goes past it. None: any it offers.
     pub steady_max: Option<u32>,
+    /// The lowest rate advice goes to: one below it is so narrow (an RTL-SDR's 256 kS/s, a channel or
+    /// a few) that it's chosen by hand. None: any it offers.
+    pub advise_min: Option<u32>,
     /// A radio (a driver's, or a server's), not a capture file or a stream: it has a gain, a crystal
     /// error and a radio to release.
     pub radio: bool,
@@ -514,6 +517,7 @@ impl SourceInfo {
         rates: &[],
         free_rate: false,
         steady_max: None,
+        advise_min: None,
         radio: true,
         port: None,
         network: false,
@@ -530,8 +534,9 @@ impl SourceInfo {
     pub const RTLSDR: SourceInfo = SourceInfo {
         key: "rtlsdr",
         label: "RTL-SDR",
-        rates: &[2_400_000, 2_048_000, 2_560_000, 3_200_000, 1_920_000, 1_024_000],
+        rates: &[2_400_000, 2_048_000, 2_560_000, 3_200_000, 1_920_000, 1_024_000, 256_000],
         steady_max: Some(2_400_000),
+        advise_min: Some(1_024_000),
         port: Some(RTL_TCP_PORT),
         soapy_driver: Some("rtlsdr"),
         live_agc: true,
@@ -758,7 +763,7 @@ impl Source {
         if !info.radio {
             return Choices::default();
         }
-        Choices { movable: true, rates: crate::rates::offered(info, found), steady_max: info.steady_max }
+        Choices { movable: true, rates: crate::rates::offered(info, found), steady_max: info.steady_max, advise_min: info.advise_min }
     }
     /// Its server, `host:port`, when it's a radio on the network: an RTL-SDR behind `rtl_tcp` (a port
     /// left off is 1234), a SpyServer (5555). The one answer to whether a source is one, and where.
@@ -5831,6 +5836,9 @@ mod tests {
             assert_eq!(i.port.is_some(), matches!(i.device, Some(Device::Address)) || i.key == "rtlsdr", "{}: a port where it can be a server", i.key);
             if let Some(max) = i.steady_max {
                 assert!(i.rates.contains(&max), "{}: its steady rate is one it offers", i.key);
+            }
+            if let Some(min) = i.advise_min {
+                assert!(i.rates.contains(&min) && i.steady_max.is_none_or(|max| min <= max), "{}: its lowest advised rate is one it offers", i.key);
             }
         }
         assert_eq!(SourceInfo::ALL.iter().filter(|i| i.whole_ppm || i.steady_max.is_some()).map(|i| i.key).collect::<Vec<_>>(), ["rtlsdr"]);

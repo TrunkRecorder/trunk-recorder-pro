@@ -71,8 +71,9 @@ in this order:
 4. a lower total sample rate, which means less CPU and USB traffic;
 5. the fewest changes.
 
-The suggestions never put an RTL-SDR past 2.4 MSPS, where many machines drop samples (a rate you set
-by hand stays).
+The suggestions never put an RTL-SDR past 2.4 MSPS, where many machines drop samples, or below
+1.024 MSPS: 0.256 MSPS is narrow enough (a channel or a few) that you choose it yourself. A rate you
+set by hand stays.
 
 Only a strict improvement is suggested. A capture file's center and rate are the recording's, so they're
 never suggested. Each source's card says what to set, and **Use** takes it. A source is set back to

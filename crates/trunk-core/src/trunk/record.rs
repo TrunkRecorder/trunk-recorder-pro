@@ -418,7 +418,7 @@ mod tests {
         use crate::dsp::inband::{Origin, ToneKind};
         let src = |src, audio_pos| CallSource { src, time_s: 0.0, audio_pos, ..Default::default() };
         let sources = [src(7, Some(0)), src(9, Some(16000)), src(11, None)];
-        let t = ToneSeg { kind: ToneKind::Dtmf('#'), start: 20000, len: 800, level: Some(127), origin: Origin::Frame };
+        let t = ToneSeg { kind: ToneKind::Dtmf('#'), start: 20000, len: 800, level: Some(127), origin: Origin::Frame, doubtful: false };
         let e = tone_entry(&t, &sources);
         assert_eq!((e.kind.as_str(), e.value.as_str(), e.pos, e.len, e.src, e.origin.as_str()), ("dtmf", "#", 2.5, 0.1, 9, "frame"));
         let r = CallRecord { tones: vec![e], ..Default::default() };
@@ -426,7 +426,7 @@ mod tests {
         assert!(json.contains(r##""tones":[{"type":"dtmf","value":"#","pos":2.5,"len":0.1,"src":9,"origin":"frame","level":3.2}]"##), "{json}");
         assert!(!CallRecord::default().to_json().contains("tones"), "none: no field");
         // Its pattern: a page, written with its format.
-        let page = [ToneSeg { kind: ToneKind::Single(781.25), start: 16000, len: 7840, level: None, origin: Origin::Frame }, ToneSeg { kind: ToneKind::Single(875.0), start: 24000, len: 23840, level: None, origin: Origin::Frame }];
+        let page = [ToneSeg { kind: ToneKind::Single(781.25), start: 16000, len: 7840, level: None, origin: Origin::Frame, doubtful: false }, ToneSeg { kind: ToneKind::Single(875.0), start: 24000, len: 23840, level: None, origin: Origin::Frame, doubtful: false }];
         let p: Vec<TonePattern> = inband::pattern::patterns(&page).iter().map(|p| tone_pattern(p, talking_at(&sources, p.start), vec!["NORWALK_EMS".into()])).collect();
         let r = CallRecord { tone_patterns: p, ..Default::default() };
         let json = r.to_json();
