@@ -95,6 +95,25 @@ pub struct Tg {
     /// only for one kept before they did (v0.3.0), until it's loaded.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enc_hourly: bool,
+    /// Where it was heard, a system with several sites only: each site's grants of it
+    /// ([`Registry::copy_end`]). Few: a system's sites.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<TgSite>,
+}
+
+/// One site's part of a talkgroup: the grants of it that site's control channel made, whether or
+/// not each was recorded and whichever copy was kept (so, over its sites, more than the talkgroup's
+/// calls: one call heard on two sites is a grant on each), and the air they held.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TgSite {
+    /// The site's name, as the config has it (what the log calls it too).
+    pub site: String,
+    pub last: i64,
+    pub calls: u32,
+    pub secs: f32,
+    /// (hour, (grants that ended in it, seconds of air)), oldest first, last week only.
+    pub hours: VecDeque<(i64, (u32, f32))>,
 }
 
 /// A talkgroup's hour: the calls that ended in it, its seconds of air, and
@@ -186,6 +205,9 @@ pub struct Unit {
     /// The talkgroup it last affiliated with, and when.
     pub aff: Option<u32>,
     pub aff_t: i64,
+    /// The site that told it (its name; empty: not known, or one site's system).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub aff_site: String,
     /// Registered (true) / deregistered (false), when heard.
     pub reg: Option<bool>,
     /// Talkgroups it transmitted on: (talkgroup, transmissions), most first.
@@ -369,6 +391,16 @@ pub struct Registry {
 fn pair_key(a: u32, b: u32) -> u64 {
     let (lo, hi) = if a < b { (a, b) } else { (b, a) };
     (lo as u64) << 32 | hi as u64
+}
+
+/// A call's `secs` of air, ended at `end` (it began at `start`), by the hours it was on (those of the last
+/// week; a channel held open past the hour isn't all the last one's): (hour, its seconds).
+fn air_by_hour(start: i64, end: i64, secs: f32) -> impl Iterator<Item = (i64, f32)> {
+    let last = end.div_euclid(3600);
+    (start.div_euclid(3600).max(last - HOURS + 1)..=last).map(move |hh| {
+        let on = (end.min((hh + 1) * 3600) - start.max(hh * 3600)).max(0) as f32;
+        (hh, if end > start { secs * on / (end - start) as f32 } else { secs })
+    })
 }
 
 fn bump_hour<T>(hours: &mut VecDeque<(i64, T)>, h: i64, f: impl FnOnce(&mut T), new: impl FnOnce() -> T) {
@@ -645,10 +677,8 @@ impl Registry {
             if let Some(cp) = c.cipher {
                 note_cipher(&mut g.ciphers, cp.algid, cp.keyid, t);
             }
-            // Its air in the hours it was on (a channel held open past the hour isn't all the last one's); the call, its encryption and cipher in the last.
-            for hh in start.div_euclid(3600).max(h - HOURS + 1)..=h {
-                let on = (t.min((hh + 1) * 3600) - start.max(hh * 3600)).max(0) as f32;
-                let air = if t > start { secs * on / (t - start) as f32 } else { secs };
+            // Its air in the hours it was on; the call, its encryption and cipher in the last.
+            for (hh, air) in air_by_hour(start, t, secs) {
                 bump_hour(&mut g.hours, hh, |v: &mut TgHour| {
                     v.secs += air;
                     if hh == h {
@@ -705,6 +735,36 @@ impl Registry {
         firsts
     }
 
+    /// A site's copy of a call ended at `t` (Unix s): the talkgroup was active on `site` (its name; a
+    /// system of one site tells none, and keeps none) for as long as its channel was held. Counted
+    /// from each site's own grants, so a call dropped as a duplicate of another site's, and one
+    /// nothing recorded, count where they were heard.
+    pub fn copy_end(&mut self, system: SystemId, c: &Call, site: &str, t: i64) {
+        if site.is_empty() || c.unit_to_unit {
+            return;
+        }
+        let secs = (c.last_update_s - c.start_s).max(0.0) as f32;
+        let start = t - secs.round() as i64;
+        let s = self.sys(system, t);
+        s.changed.tg(c.talkgroup);
+        let g = s.tgs.entry(c.talkgroup).or_insert_with(|| Tg { first: start, enc_hourly: true, ..Default::default() });
+        let i = g.sites.iter().position(|x| x.site == site).unwrap_or_else(|| {
+            g.sites.push(TgSite { site: site.to_string(), ..Default::default() });
+            g.sites.len() - 1
+        });
+        let x = &mut g.sites[i];
+        x.last = x.last.max(t);
+        x.calls += 1;
+        x.secs += secs;
+        let h = t.div_euclid(3600);
+        for (hh, air) in air_by_hour(start, t, secs) {
+            bump_hour(&mut x.hours, hh, |v: &mut (u32, f32)| {
+                v.1 += air;
+                v.0 += (hh == h) as u32;
+            }, Default::default);
+        }
+    }
+
     /// What a radio did ([`UnitEvent`]): affiliation, registration, a private call, … Returns the
     /// radio and talkgroup of an affiliation it hadn't.
     pub fn unit(&mut self, system: SystemId, e: &UnitEvent, t: i64) -> Option<(u32, u32)> {
@@ -717,6 +777,7 @@ impl Registry {
                 let changed = u.aff != Some(talkgroup);
                 u.aff = Some(talkgroup);
                 u.aff_t = t;
+                u.aff_site = e.site.clone();
                 if changed {
                     append(&mut s.affiliations, &[(t, unit, talkgroup)], MAX_AFFILIATIONS);
                     s.changed.affiliations += 1;
@@ -729,6 +790,7 @@ impl Registry {
                 u.reg = Some(e.what == UnitWhat::Registration);
                 if e.what == UnitWhat::Deregistration {
                     u.aff = None;
+                    u.aff_site.clear();
                 }
                 None
             }
@@ -826,7 +888,7 @@ impl Registry {
         }
     }
 
-    /// `radioQuery {what, system, key?, hours?, limit?}` at `now` (Unix s):
+    /// `radioQuery {what, system, key?, hours?, limit?}` (what: summary, talkgroups, units, tg, sites, unit, freqs, tones, lengths) at `now` (Unix s):
     /// the reply's body (the caller adds `type` and `id`).
     pub fn query(&self, q: &Value, now: i64, names: &Names) -> Value {
         let what = q["what"].as_str().unwrap_or("summary");
@@ -846,6 +908,11 @@ impl Registry {
             "units" => units(system, s, now, hours, limit, names),
             "tg" => match key {
                 Some(k) => tg_detail(system, s, k, now, hours, names),
+                None => json!({ "error": "which talkgroup?" }),
+            },
+            // Where a talkgroup is heard (null: it never was).
+            "sites" => match key {
+                Some(k) => json!({ "tg": k, "sites": s.tgs.get(&k).map(|g| tg_sites(s, k, g, now, hours)) }),
                 None => json!({ "error": "which talkgroup?" }),
             },
             "unit" => match key {
@@ -923,10 +990,59 @@ fn ciphers_in(g: &Tg, now: i64, hours: i64) -> Vec<(u8, u16, u32, i64)> {
     out
 }
 
+/// Each site `g` has, by its grants in the last `hours` (none, for one it was last heard on before), most active first: (site, grants, seconds, last heard ever).
+fn site_air(g: &Tg, now: i64, hours: i64) -> Vec<(&str, u32, f32, i64)> {
+    let mut v: Vec<_> = g
+        .sites
+        .iter()
+        .map(|x| {
+            let (calls, secs) = window(&x.hours, now, hours).fold((0, 0.0), |a, (_, h)| (a.0 + h.0, a.1 + h.1));
+            (x.site.as_str(), calls, secs, x.last)
+        })
+        .collect();
+    v.sort_by(|a, b| b.2.total_cmp(&a.2).then(b.1.cmp(&a.1)).then(b.3.cmp(&a.3)));
+    v
+}
+
+/// Where a talkgroup was heard in the last `hours`, and where its radios are: a row for each site it
+/// had grants on in them, or has radios affiliated at now, the most active first (airtime, then
+/// grants): `{site, calls, secs, share (of the sites' airtime, %), last (ever), affiliated, top}`.
+/// `top` marks the first, when it was heard. Empty for a talkgroup of a system with one site.
+fn tg_sites(s: &SystemRadio, tg: u32, g: &Tg, now: i64, hours: i64) -> Vec<Value> {
+    if g.sites.is_empty() {
+        return Vec::new();
+    }
+    let mut rows: Vec<(&str, u32, f32, i64, u32)> = site_air(g, now, hours)
+        .into_iter()
+        .map(|(site, calls, secs, last)| (site, calls, secs, last, s.units.values().filter(|u| u.aff == Some(tg) && u.aff_site == site).count() as u32))
+        .collect();
+    for u in s.units.values().filter(|u| u.aff == Some(tg) && !u.aff_site.is_empty() && !g.sites.iter().any(|x| x.site == u.aff_site)) {
+        match rows.iter_mut().find(|r| r.0 == u.aff_site) {
+            Some(r) => r.4 += 1,
+            None => rows.push((u.aff_site.as_str(), 0, 0.0, 0, 1)),
+        }
+    }
+    rows.retain(|r| r.1 > 0 || r.4 > 0);
+    rows.sort_by(|a, b| b.2.total_cmp(&a.2).then(b.1.cmp(&a.1)).then(b.4.cmp(&a.4)).then(b.3.cmp(&a.3)));
+    let air: f32 = rows.iter().map(|r| r.2).sum();
+    rows.iter()
+        .enumerate()
+        .map(|(i, &(site, calls, secs, last, aff))| {
+            json!({
+                "site": site, "calls": calls, "secs": (secs as f64 * 10.0).round() / 10.0,
+                "share": if air > 0.0 { (secs as f64 * 1000.0 / air as f64).round() / 10.0 } else { 0.0 },
+                "last": last, "affiliated": aff, "top": i == 0 && calls > 0,
+            })
+        })
+        .collect()
+}
+
 fn tg_row(system: SystemId, s: &SystemRadio, tg: u32, g: &Tg, now: i64, hours: i64, names: &Names) -> Value {
     let info = (names.tg)(system, tg);
     let (c, sec) = hourly(g, now, hours);
     let calls = c.iter().sum::<u32>();
+    let mut sites = site_air(g, now, hours);
+    sites.retain(|r| r.1 > 0);
     let enc: u32 = window(&g.hours, now, hours).map(|(_, x)| x.enc).sum();
     json!({
         "tg": tg,
@@ -940,6 +1056,8 @@ fn tg_row(system: SystemId, s: &SystemRadio, tg: u32, g: &Tg, now: i64, hours: i
         "new": is_new(s, g.first, now),
         "ciphers": ciphers_in(g, now, hours).into_iter().map(|(a, k, n, t)| json!({ "algid": a, "keyId": k, "name": algid_name(a), "calls": n, "last": t })).collect::<Vec<_>>(),
         "hourly": c,
+        "site": sites.first().map(|r| r.0),
+        "siteCount": sites.len(),
     })
 }
 
@@ -1298,6 +1416,79 @@ mod tests {
         assert_eq!(q["systems"]["dcfd"]["newTgs"][0]["tg"], 200);
     }
 
+    /// A site's copy of a call, `tg` from `start` to `end`.
+    fn copy(tg: u32, site: u16, start: f64, end: f64) -> Call {
+        Call { site: Some(site), ..call(tg, &[], start, end) }
+    }
+
+    fn affiliate(r: &mut Registry, unit: u32, tg: u32, site: &str, t: i64) {
+        let e = UnitEvent { system_id: sid("dcfd").0, short_name: "dcfd".into(), site: site.into(), unit, talkgroup: Some(tg), what: UnitWhat::Affiliation, ..Default::default() };
+        r.unit(sid("dcfd"), &e, t);
+    }
+
+    #[test]
+    fn a_talkgroup_is_counted_on_each_site_that_granted_it() {
+        let mut r = Registry::default();
+        let t0 = 1_700_000_000;
+        let d = sid("dcfd");
+        // West held it 30 s and 20 s, East 10 s; the call is one (East's copy dropped): its own counts are the call's.
+        r.copy_end(d, &copy(100, 0, 0.0, 30.0), "West", t0 + 30);
+        r.copy_end(d, &copy(100, 1, 0.0, 10.0), "East", t0 + 30);
+        r.copy_end(d, &copy(100, 0, 0.0, 20.0), "West", t0 + 3600 * 2);
+        // A system of one site tells none, and a private call is no talkgroup's.
+        r.copy_end(d, &copy(200, 0, 0.0, 5.0), "", t0);
+        r.copy_end(d, &Call { unit_to_unit: true, ..copy(300, 0, 0.0, 5.0) }, "West", t0);
+        let s = &r.systems[&d];
+        assert!(!s.tgs.contains_key(&200) && !s.tgs.contains_key(&300));
+        affiliate(&mut r, 7, 100, "East", t0);
+        affiliate(&mut r, 8, 100, "East", t0);
+        affiliate(&mut r, 9, 100, "North", t0);
+        let (tg, unit) = names();
+        let n = Names { tg: &tg, unit: &unit, signals: &no_signals, name: &sname, id: &sidof };
+        let ask = |r: &Registry, hours: i64| r.query(&json!({ "what": "sites", "system": "dcfd", "key": 100, "hours": hours }), t0 + 3600 * 2 + 60, &n);
+        let q = ask(&r, 24);
+        let rows = q["sites"].as_array().unwrap();
+        assert_eq!(rows.iter().map(|x| x["site"].as_str().unwrap()).collect::<Vec<_>>(), ["West", "East", "North"], "most active first, then radios alone");
+        assert_eq!((rows[0]["calls"].clone(), rows[0]["secs"].clone(), rows[0]["share"].clone()), (json!(2), json!(50.0), json!(83.3)));
+        assert_eq!((rows[1]["calls"].clone(), rows[1]["affiliated"].clone()), (json!(1), json!(2)));
+        assert_eq!((rows[2]["calls"].clone(), rows[2]["affiliated"].clone(), rows[2]["top"].clone()), (json!(0), json!(1), json!(false)));
+        assert_eq!(rows.iter().map(|x| x["top"] == true).collect::<Vec<_>>(), [true, false, false]);
+        // The last hour: West's later grant alone; East's last heard is still told.
+        let q = ask(&r, 1);
+        let rows = q["sites"].as_array().unwrap();
+        assert_eq!((rows[0]["site"].clone(), rows[0]["calls"].clone(), rows[0]["secs"].clone()), (json!("West"), json!(1), json!(20.0)));
+        assert_eq!(rows[1]["site"], "East");
+        assert_eq!((rows[1]["calls"].clone(), rows[1]["last"].clone()), (json!(0), json!(t0 + 30)));
+        // The list says the most active site and how many were heard (its calls are the conversation's, ended once).
+        r.call_end(d, &call(100, &[], 0.0, 20.0), t0 + 3600 * 2);
+        let list = r.query(&json!({ "what": "talkgroups", "system": "dcfd", "hours": 24 }), t0 + 3600 * 2 + 60, &n);
+        assert_eq!((list["rows"][0]["site"].clone(), list["rows"][0]["siteCount"].clone()), (json!("West"), json!(2)));
+        // Kept, and read back.
+        let again: Tg = serde_json::from_value(serde_json::to_value(&r.systems[&d].tgs[&100]).unwrap()).unwrap();
+        assert_eq!(again.sites.len(), 2);
+        // A radio that deregisters is no longer at a site.
+        let off = UnitEvent { system_id: d.0, site: "East".into(), unit: 7, what: UnitWhat::Deregistration, ..Default::default() };
+        r.unit(d, &off, t0 + 60);
+        let rows = ask(&r, 24)["sites"].clone();
+        assert_eq!(rows[1]["affiliated"], 1);
+    }
+
+    #[test]
+    fn a_talkgroup_of_one_site_has_no_sites() {
+        let mut r = Registry::default();
+        let c = call(100, &[], 0.0, 10.0);
+        r.call_end(sid("dcfd"), &c, 1_700_000_010);
+        let (tg, unit) = names();
+        let n = Names { tg: &tg, unit: &unit, signals: &no_signals, name: &sname, id: &sidof };
+        let q = r.query(&json!({ "what": "sites", "system": "dcfd", "key": 100 }), 1_700_000_100, &n);
+        assert_eq!(q["sites"], json!([]));
+        let q = r.query(&json!({ "what": "sites", "system": "dcfd", "key": 101 }), 1_700_000_100, &n);
+        assert_eq!(q["sites"], json!(null), "never heard");
+        let q = r.query(&json!({ "what": "tg", "system": "dcfd", "key": 100 }), 1_700_000_100, &n);
+        assert_eq!((q["row"]["site"].clone(), q["row"]["siteCount"].clone()), (json!(null), json!(0)));
+        assert!(serde_json::to_value(&r.systems[&sid("dcfd")].tgs[&100]).unwrap().get("sites").is_none(), "none: not saved");
+    }
+
     #[test]
     fn a_talkgroup_nothing_names_is_named_as_its_calls_were() {
         // A conventional catch-all that files under the air's talkgroup names every one it hears.
@@ -1490,7 +1681,7 @@ mod tests {
         let t = 1_790_000_000i64;
         let mut s = SystemRadio::new(t);
         for u in 0..6_000u32 {
-            s.units.insert(1_000_000 + u, Unit { first: t, last: t, last_tx: t, tx: 1, tx_secs: 1.0, aff: None, aff_t: 0, reg: None, tgs: Default::default(), recent: Default::default(), signal: String::new() });
+            s.units.insert(1_000_000 + u, Unit { first: t, last: t, last_tx: t, tx: 1, tx_secs: 1.0, aff: None, aff_t: 0, aff_site: String::new(), reg: None, tgs: Default::default(), recent: Default::default(), signal: String::new() });
         }
         let mut r = Registry::default();
         r.put(sid("x"), s);
@@ -1636,7 +1827,7 @@ mod tests {
             }
             for u in 0..units as u32 {
                 let recent = (0..MAX_RECENT_TX as i64).map(|k| (t + k * 60, 10_000 + u % 500, 4.25f32)).collect();
-                s.units.insert(1_000_000 + u, Unit { first: t, last: t + 600_000, last_tx: t + 599_000, tx: 321, tx_secs: 1234.5, aff: Some(10_001), aff_t: t, reg: Some(true), tgs: (0..TOP_TGS as u32).map(|k| (10_000 + k, 40 - k)).collect(), recent, signal: String::new() });
+                s.units.insert(1_000_000 + u, Unit { first: t, last: t + 600_000, last_tx: t + 599_000, tx: 321, tx_secs: 1234.5, aff: Some(10_001), aff_t: t, aff_site: String::new(), reg: Some(true), tgs: (0..TOP_TGS as u32).map(|k| (10_000 + k, 40 - k)).collect(), recent, signal: String::new() });
             }
             for p in 0..pairs as u64 {
                 s.pairs.insert(pair_key(1_000_000 + (p % 20_000) as u32, 1_020_000 + p as u32), Pair { n: 17, last: t });

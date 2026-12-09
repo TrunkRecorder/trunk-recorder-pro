@@ -3858,6 +3858,7 @@ mod tests {
             ("/api/v1/calls/{*path}", "GET", "/api/v1/calls/nope.json", None, None, ["404", "g", "404", "404", "404"], Some(["404", "g", "404", "404", "404"])),
             ("/api/v1/storage", "GET", "/api/v1/storage", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
             ("/api/v1/problems", "GET", "/api/v1/problems", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
+            ("/api/v1/talkgroups/{system}/{talkgroup}/sites", "GET", "/api/v1/talkgroups/x/1/sites", None, None, ["404", "g", "404", "404", "404"], Some(["404", "g", "404", "404", "404"])),
             ("/api/v1/export/{table}", "GET", "/api/v1/export/calls", None, None, ["200", "g", "403", "403", "200"], Some(["403", "g", "403", "403", "403"])),
             ("/calls/{*path}", "GET", "/calls/x.wav", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
             ("/store/screenshots/{sha256}", "GET", "/store/screenshots/00", None, None, ["404", "g", "403", "403", "404"], None),

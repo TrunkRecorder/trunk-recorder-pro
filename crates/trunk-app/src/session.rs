@@ -1865,7 +1865,12 @@ impl Session {
         }
         if let Some(sys) = self.event_system(&ev) {
             let name = self.system_name(sys).to_string();
-            self.meas.observe(&ev, self.system_id(sys), &name, &self.engine, out);
+            // (Where a talkgroup was heard is kept for a system of several sites.)
+            let site = match &ev {
+                Event::CopyEnd(c) if self.sites.iter().filter(|x| x.0 == c.system).nth(1).is_some() => self.site_name(c.site),
+                _ => String::new(),
+            };
+            self.meas.observe(&ev, self.system_id(sys), &name, &site, &self.engine, out);
         }
         match ev {
             Event::Message { site, msg: m } => {
@@ -2135,7 +2140,7 @@ impl Session {
     fn event_system(&self, ev: &Event) -> Option<u16> {
         match ev {
             Event::Message { site, .. } => Some(self.system_of(*site)),
-            Event::CallStart(c) | Event::CallEnd(c) => Some(c.system),
+            Event::CallStart(c) | Event::CallEnd(c) | Event::CopyEnd(c) => Some(c.system),
             Event::NotSaved(u) => Some(u.call.system),
             Event::Concluded(k) => Some(k.call.system),
             Event::Duplicate { call, .. } => Some(call.system),

@@ -488,8 +488,9 @@ impl Stats {
         }
     }
 
-    /// One of the session's events. `id`, `name`: its system's id and short name.
-    pub fn observe(&mut self, ev: &Event, id: SystemId, name: &str, engine: &Engine, out: &mut Vec<Output>) {
+    /// One of the session's events. `id`, `name`: its system's id and short name. `site`: the name of the
+    /// site a copy of a call was on, when its system has several (else empty).
+    pub fn observe(&mut self, ev: &Event, id: SystemId, name: &str, site: &str, engine: &Engine, out: &mut Vec<Output>) {
         let t = self.now as i64;
         let sys = system_key(name);
         match ev {
@@ -508,6 +509,7 @@ impl Stats {
                     self.emit(MonitorEvent::TgActive { system: name.to_string(), talkgroup: c.talkgroup, units }, out);
                 }
             }
+            Event::CopyEnd(c) => self.shared.radio.lock().unwrap().copy_end(id, c, site, t),
             Event::CallEnd(c) => {
                 // Not recorded for want of a recorder or a source: the system is missing calls ([`problems::system`]).
                 let missed = c.reason.filter(|_| !c.recording).and_then(|r| match r {

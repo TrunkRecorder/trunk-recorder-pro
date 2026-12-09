@@ -4771,6 +4771,7 @@
                 "talkgroups",
                 "units",
                 "tg",
+                "sites",
                 "unit",
                 "freqs",
                 "lengths",
@@ -4928,6 +4929,20 @@
             },
             "lengths": {
               "$ref": "#/definitions/LengthHistogram"
+            },
+            "sites": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/TgSiteRow"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "sites: where the talkgroup (tg) is heard (null: it never was; empty: a system of one site)."
             },
             "recent": {
               "type": "array",
@@ -11873,6 +11888,16 @@
             "type": "number"
           },
           "description": "Calls per hour, oldest first."
+        },
+        "site": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A system of several sites: the site it was most active on in the query's hours (by airtime), and how many it was heard on."
+        },
+        "siteCount": {
+          "type": "number"
         }
       },
       "required": [
@@ -11892,6 +11917,49 @@
       ],
       "additionalProperties": false,
       "description": "A talkgroup as heard (radioQuery talkgroups / tg)."
+    },
+    "TgSiteRow": {
+      "type": "object",
+      "properties": {
+        "site": {
+          "type": "string"
+        },
+        "calls": {
+          "type": "number",
+          "description": "Grants of the talkgroup on that site in the query's hours, recorded or not, whichever site's copy was kept."
+        },
+        "secs": {
+          "type": "number",
+          "description": "The air they held."
+        },
+        "share": {
+          "type": "number",
+          "description": "Its percentage of the sites' airtime together."
+        },
+        "last": {
+          "type": "number",
+          "description": "When it was last heard on that site, ever (Unix s; 0: never, radios only)."
+        },
+        "affiliated": {
+          "type": "number",
+          "description": "Radios affiliated with the talkgroup at that site now."
+        },
+        "top": {
+          "type": "boolean",
+          "description": "The most active site."
+        }
+      },
+      "required": [
+        "site",
+        "calls",
+        "secs",
+        "share",
+        "last",
+        "affiliated",
+        "top"
+      ],
+      "additionalProperties": false,
+      "description": "One site's part of a talkgroup (radioQuery sites), the most active first."
     },
     "TlsSetup": {
       "type": "object",
@@ -13005,6 +13073,7 @@
                 "talkgroups",
                 "units",
                 "tg",
+                "sites",
                 "unit",
                 "freqs",
                 "lengths",
