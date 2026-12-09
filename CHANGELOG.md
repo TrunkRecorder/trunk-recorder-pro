@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **An RTL-SDR that stops sending samples is reset over USB** before it's reopened (Linux and macOS), as
+  unplugging it and plugging it back in would. A wedged dongle (still plugged in, sending nothing) wasn't brought
+  back by reopening it: the source reopened it every 2 seconds for as long as it stayed wedged. The log says
+  `RTL-SDR … stalled: reset its USB device, as if unplugged and plugged back in`. A reset that didn't bring samples
+  back isn't tried again until the dongle has sent some. `tools/rtl-wedge` wedges a dongle to test this.
+
 ## [0.6.6] — 2026-12-09
 
 Harris Phase 2 talker aliases sent just after a transmission are kept, a unit-to-unit call answered on its channel
