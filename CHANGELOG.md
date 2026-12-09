@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- The **IQ capture** card can record one radio instead of every radio: pick it beside **Radios**. The capture is
+  that radio's alone, at the centre it was tuned to, and of the sites and conventional channels it reaches: its
+  replay tries nothing else, and what it says live decoded is those sites' alone.
 - Tones in a call's audio: a tone that drops out for a single 20 ms block and comes back at its level is read as
   one tone, not two. A Morse ID's dashes on an FM channel came out as pairs of dots.
 - Morse IDs are read from a call's audio at the speeds they're sent (up to 25 WPM), in quiet or in hiss: a dot too
