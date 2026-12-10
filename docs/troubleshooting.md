@@ -171,6 +171,14 @@ USB trouble shows as `Source 0: <error>` (sources counted from 0) in the log and
 dongle that was unplugged and plugged back in carries on. If it keeps happening, suspect the cable,
 the hub or the power supply (a Raspberry Pi with a weak supply is a common one).
 
+An RTL-SDR can wedge: it stays plugged in but stops sending samples, and opening it again doesn't
+bring it back. When a dongle's samples stop, its stream is stuck (below) or its USB endpoint keeps
+refusing transfers (`USB transfer error: endpoint stalled`), its USB device is reset
+before it's reopened, as unplugging it and plugging it back in would, and the log says `RTL-SDR …
+stalled: reset its USB device, as if unplugged and plugged back in` (Linux and macOS). A reset that
+doesn't bring samples back isn't tried at every reopen: the next one waits until the dongle has
+sent samples again. A dongle that wedges again and again points at its hub or power supply.
+
 Opening a radio, and searching for one, gives up after a deadline (5 s for an RTL-SDR, HackRF or
 Airspy; 15 s for a bladeRF or SoapySDR device; 30 s for a USRP). A radio whose firmware is stuck says:
 
