@@ -298,7 +298,6 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
     }
     let _ = dev.shutdown().wait();
     drop(dev);
-    drop(using);
     if let (Err(_), Some(at)) = (&result, at)
         && stalled
         && sink.may_reset()
@@ -309,6 +308,9 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
             Err(e) => log::warn!("{name}: couldn't reset its USB device: {e}"),
         }
     }
+    // (Ours until it's been reset: another source taking the first free dongle mustn't open it in
+    // between, and have it reset under it.)
+    drop(using);
     result
 }
 
