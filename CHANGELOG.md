@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Tone rows play their recorded calls.** On a radio system's **Tones** card, ▶ now opens and
+  plays the newest saved call carrying the matching tone pattern. A synthetic preview is still used
+  when no matching recorded call is available. **Add** opens the same signal editor used in Setup,
+  prefilled for review instead of adding the pattern immediately.
 - **An RTL-SDR that stops sending samples is reset over USB** before it's reopened (Linux and macOS), as
   unplugging it and plugging it back in would. A wedged dongle (still plugged in, sending nothing) wasn't brought
   back by reopening it: the source reopened it every 2 seconds for as long as it stayed wedged. The log says

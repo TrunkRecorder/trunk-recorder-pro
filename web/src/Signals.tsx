@@ -5,19 +5,53 @@
 // system's card. What's wrong with one, and what the recorder counts as it,
 // are the recorder's (rules.ts): Start refuses a config with one it can't use.
 
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Fig, Info } from "./charts.tsx";
-import { editList, systemAt, systemNamed, useApp, useSelect, type SystemRef } from "./controller.ts";
+import { callsQuery, editList, systemAt, systemNamed, useApp, useSelect, type SystemRef } from "./controller.ts";
 import { numberList, talkgroupList, type TextCodec } from "./fieldText.ts";
 import { DraftInput, Field, NumberInput, TalkgroupHint, TextInput } from "./inputs.tsx";
 import { PlayButton } from "./PlayButton.tsx";
 import { SignalButtons } from "./Plugins.tsx";
-import type { Config, SignalDef } from "./protocol.ts";
+import type { CallEntry, Config, SignalDef } from "./protocol.ts";
 import { signalId, signalNote, signalProblem, signalText } from "./rules.ts";
 import type { ToneSpec } from "./tonePlayer.ts";
 
 /** What ▶ plays for a signal. */
 export const defSpec = (d: SignalDef): ToneSpec => ({ pattern: d.pattern, tones: d.tonesHz ?? [], lengths: d.lengthsS ?? [], digits: d.digits, knox: d.knox });
+
+const signalSystemKey = (at: SystemRef) => typeof at === "number" ? `system:${at}` : `conventional:${at.conv}`;
+let signalDraft: { at: SystemRef; key: string; d: SignalDef } | null = null;
+const signalDraftListeners = new Set<() => void>();
+const signalDraftSnapshot = () => signalDraft;
+const subscribeSignalDraft = (listener: () => void) => {
+  signalDraftListeners.add(listener);
+  return () => void signalDraftListeners.delete(listener);
+};
+
+/** Open the setup signal editor with a heard pattern filled in. */
+export function beginSignalDraft(at: SystemRef, d: SignalDef): void {
+  signalDraft = { at, key: signalSystemKey(at), d };
+  signalDraftListeners.forEach((listener) => listener());
+}
+
+/** Find the newest recorded call carrying a signal. */
+export function signalMatchesCall(d: SignalDef, c: CallEntry): boolean {
+  return !!c.record.tone_patterns?.some((p) => {
+    if (p.pattern !== d.pattern || (p.digits ?? "") !== (d.digits ?? "") || !!p.knox !== !!d.knox) return false;
+    if (d.pattern === "digits" || d.pattern === "morse") return true;
+    if (!d.tonesHz?.length || p.tones.length !== d.tonesHz.length) return false;
+    return p.tones.every((tone, i) => {
+      const target = d.tonesHz![i];
+      const tolerance = p.origin === "frame" ? 31.25 : Math.abs(target) * 0.015;
+      return Math.abs(tone - target) <= tolerance;
+    });
+  });
+}
+
+export async function recordedSignalCall(system: string, d: SignalDef): Promise<CallEntry | null> {
+  const answer = await callsQuery({ system, limit: 500 });
+  return (answer.entries ?? []).find((c) => signalMatchesCall(d, c)) ?? null;
+}
 
 /** The kinds a signal can be typed in as: its pattern, with digit strings told apart by their keypad (`knox`). */
 type Kind = SignalDef["pattern"] | "dtmf" | "knox";
@@ -206,6 +240,13 @@ export function SystemSignals(props: { system: SystemRef }) {
   const c = useApp().config;
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState<SignalDef | null>(null);
+  const wanted = useSyncExternalStore(subscribeSignalDraft, signalDraftSnapshot);
+  useEffect(() => {
+    if (!wanted || wanted.key !== signalSystemKey(props.system)) return;
+    setDraft(wanted.d);
+    signalDraft = null;
+    signalDraftListeners.forEach((listener) => listener());
+  }, [wanted, props.system]);
   const sys = c && systemAt(c, props.system);
   if (!c || !sys?.shortName) return null;
   const defs = sys.signals ?? [];
@@ -257,7 +298,7 @@ export function SystemSignals(props: { system: SystemRef }) {
                     <td className="mono small">{d.talkgroups?.join(", ") || "any"}</td>
                     <td className="nowrap">
                       <SignalButtons system={sys.shortName} d={d} />
-                      <PlayButton spec={defSpec(d)} />
+                      <PlayButton spec={defSpec(d)} recorded={() => recordedSignalCall(sys.shortName, d)} />
                       <button type="button" className="btn ghost small" onClick={() => setEditing(editing === i ? null : i)}>
                         {editing === i ? "Done" : "Edit"}
                       </button>
@@ -282,7 +323,7 @@ export function SystemSignals(props: { system: SystemRef }) {
                   <td colSpan={5}>
                     <SignalFields d={draft} taken={taken(null)} onChange={setDraft} />
                     <div className="row">
-                      <PlayButton spec={defSpec(draft)} />
+                      <PlayButton spec={defSpec(draft)} recorded={() => recordedSignalCall(sys.shortName, draft)} />
                       <span className="spacer" />
                       <button type="button" className="btn small primary" disabled={!!signalProblem(draft) || taken(null)(draft.id)} onClick={add}>
                         Add

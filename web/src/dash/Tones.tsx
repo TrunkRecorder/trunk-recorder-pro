@@ -6,14 +6,14 @@
 // card in Setup), by an id the call JSON and plugins use.
 
 import { useState } from "react";
-import { mayEdit, radioQuery, systemNamed, usePolled, useSelect, type AppState, type SystemRef } from "../controller.ts";
+import { callsQuery, mayEdit, radioQuery, systemNamed, usePolled, useSelect, type AppState, type SystemRef } from "../controller.ts";
 import { Card, Choice, Info } from "../charts.tsx";
 import { ago } from "../fmt.ts";
-import type { Conventional, SignalDef, System, ToneRow } from "../protocol.ts";
+import type { CallEntry, Conventional, SignalDef, System, ToneRow } from "../protocol.ts";
 import { PlayButton } from "../PlayButton.tsx";
 import { signalId } from "../rules.ts";
 import { showTodo } from "../Setup.tsx";
-import { addSignal, SignalChips } from "../Signals.tsx";
+import { beginSignalDraft, SignalChips } from "../Signals.tsx";
 import { unitIdText } from "../units.ts";
 import { running, type DashSystem } from "./data.ts";
 
@@ -29,6 +29,29 @@ export const rowSignal = (r: ToneRow): SignalDef => ({
   ...(r.lengths.length ? { lengthsS: r.lengths } : {}),
   talkgroups: [String(r.tg)],
 });
+
+/** Whether a saved call carries the pattern in this tones row. */
+export const toneMatchesCall = (r: ToneRow, c: CallEntry): boolean =>
+  !!c.record.tone_patterns?.some((p) => {
+    if (p.pattern !== r.pattern || (p.digits ?? "") !== r.digits || !!p.knox !== r.knox) return false;
+    if (p.tones.length !== r.tones.length) return false;
+    return p.tones.every((tone, i) => {
+      const tolerance = r.frame ? 31.25 : Math.abs(r.tones[i]) * 0.015;
+      return Math.abs(tone - r.tones[i]) <= tolerance;
+    });
+  });
+
+/** Find the newest saved call for a tones row. */
+export async function recordedToneCall(system: string, r: ToneRow): Promise<CallEntry | null> {
+  const answer = await callsQuery({
+    system,
+    talkgroup: r.tg,
+    from: r.first * 1000,
+    to: (r.last + 1) * 1000,
+    limit: 500,
+  });
+  return (answer.entries ?? []).find((c) => toneMatchesCall(r, c)) ?? null;
+}
 
 type Show = "heard" | "all" | "named";
 
@@ -77,11 +100,14 @@ export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: strin
               <td className="small">{ago(x.last)}</td>
               <td className="small">{x.radios.map((u) => u.name || unitIdText(mdc, u.unit)).join(", ") || "—"}</td>
               <td className="nowrap">
-                <PlayButton spec={x} />
+                <PlayButton spec={x} recorded={() => recordedToneCall(system, x)} />
                 {x.signals.length ? (
                   <SignalChips system={system} ids={x.signals} />
                 ) : at !== null ? (
-                  <button className="btn ghost small" title="Make it a signal of this system, on this talkgroup (edit it on the system's card in Setup)" onClick={() => addSignal(at, rowSignal(x))}>
+                  <button className="btn ghost small" title="Edit and add this heard pattern as a signal on the system's Setup card" onClick={() => {
+                    beginSignalDraft(at, rowSignal(x));
+                    showTodo(typeof at === "number" ? `signals-${system}` : `convsignals-${system}`);
+                  }}>
                     Add
                   </button>
                 ) : null}
