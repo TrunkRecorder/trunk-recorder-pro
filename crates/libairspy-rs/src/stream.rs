@@ -351,7 +351,7 @@ struct Polled {
 impl Device {
     /// `airspy_set_receiver_mode`: `AIRSPY_RECEIVER_MODE` with the
     /// mode in wValue.
-    fn set_receiver_mode(&self, mode: ReceiverMode) -> Result<()> {
+    pub(crate) fn set_receiver_mode(&self, mode: ReceiverMode) -> Result<()> {
         // airspy_set_receiver_mode sends no payload (NULL, 0).
         let payload: [u8; 0] = [];
         let n = self.vendor_out(Command::ReceiverMode, mode as u16, NO_WINDEX, &payload)?;
@@ -823,6 +823,7 @@ mod tests {
             BulkRead::Fill(0xEF),
         ]);
         let mut device = Device::from_transport(Arc::clone(&transport) as Arc<_>);
+        transport.take_recorded();
         device.set_sample_type(SampleType::Raw).expect("set type");
 
         let (tx, rx) = mpsc::channel();
@@ -1036,6 +1037,7 @@ mod tests {
         let transport = Arc::new(MockTransport::default());
         transport.script_bulk(vec![BulkRead::Fill(0x11)]);
         let mut device = Device::from_transport(Arc::clone(&transport) as Arc<_>);
+        transport.take_recorded();
         device.set_sample_type(SampleType::Raw).expect("set type");
         device.start_rx(|_| true).expect("start_rx");
         device.stop_rx().expect("stop");
@@ -1068,6 +1070,7 @@ mod tests {
         let transport = Arc::new(MockTransport::default());
         transport.script_bulk(vec![BulkRead::Fill(0x11)]);
         let mut device = Device::from_transport_as(Family::Rfone, Arc::clone(&transport) as Arc<_>);
+        transport.take_recorded();
         device.set_sample_type(SampleType::Raw).expect("set type");
         device.start_rx(|_| true).expect("start_rx");
         device.stop_rx().expect("stop");

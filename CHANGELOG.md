@@ -125,8 +125,10 @@ at 256 kS/s (chosen by hand) and an IQ capture of one radio. **Upgrade if you ha
   asked again the next time the radios are listed instead of being remembered for the run. Both are asked twice as
   it opens (one just plugged in can miss the first), the assumed pair stands only for a radio whose firmware says
   it's an R2, and a source won't start on rates its radio didn't list (set by the R2's pair, a Mini at 2.5 MSPS ran
-  at 3): "didn't say which sample rates it runs at …: unplug it and plug it back in". Nothing needs installing for an
-  Airspy: the driver is built in.
+  at 3): "didn't say which sample rates it runs at …: unplug it and plug it back in". An Airspy is now switched off
+  as it opens, before it's asked, and the second ask waits a moment: one left streaming by a program that was killed,
+  or reopened the moment a Restart closed it, could miss both asks and refuse to start. One that couldn't be switched
+  off as it closed is said in the log. Nothing needs installing for an Airspy: the driver is built in.
 
 ## [0.6.5] — 2026-12-05
 
