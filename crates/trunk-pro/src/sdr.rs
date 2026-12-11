@@ -40,6 +40,10 @@ pub enum SourceMsg {
     Opened { source: usize, radio: OpenedRadio },
     /// A finite source (a capture file) has no more data.
     End { source: usize },
+    /// The source's radio is being opened again ([`run_with`]: after an error, a server reconnected
+    /// to, a release): after the samples before it, so its decoding thread fills in what it missed
+    /// before the next ([`trunk_app::Feeder::reopened`]).
+    Reopened,
     /// Source `source`'s radio was let go of ([`Control::hold`]: closed, nothing opens it) or,
     /// `released` false, taken back (opened again as after an error).
     Released { source: usize, released: bool },
@@ -529,6 +533,7 @@ pub fn run_with<R: Radio>(source: usize, mut radio: R, asked: Option<Gain>, tx: 
     let held = || ctl.as_ref().is_some_and(|c| c.held());
     let mut released = false;
     let mut may_reset = true;
+    let mut opened = false;
     while !stop.load(Ordering::Relaxed) {
         if held() {
             if !released {
@@ -549,6 +554,10 @@ pub fn run_with<R: Radio>(source: usize, mut radio: R, asked: Option<Gain>, tx: 
         let now = ctl.as_ref().and_then(|c| *c.current_gain.lock().unwrap());
         if let Some(g) = now {
             radio.gain_to(g);
+        }
+        // (Waits for room if it must: it marks where the gap is, as a retune's does.)
+        if std::mem::replace(&mut opened, true) && tx.send(SourceMsg::Reopened).is_err() {
+            return;
         }
         let mut sink = Sink::new(source, tx.clone(), radio.rate_hz(), true);
         sink.asked = now.or(asked);
@@ -1230,17 +1239,22 @@ mod tests {
             let (fail, ctl, stop) = (fail.clone(), ctl.clone(), stop.clone());
             std::thread::spawn(move || run_with(0, Says(fail), Some(Gain::Db(33.8)), tx, stop, Some(ctl)))
         };
-        let gain = |rx: &Receiver<SourceMsg>| loop {
-            match rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(SourceMsg::Gain { asked, set, .. }) => return (asked, set),
-                Ok(_) => {}
-                Err(e) => panic!("nothing said: {e}"),
+        // The gain it opened at, and whether it was said to be opened again first (its decoding fills in the gap).
+        let gain = |rx: &Receiver<SourceMsg>| {
+            let mut reopened = false;
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(SourceMsg::Gain { asked, set, .. }) => return (asked, set, reopened),
+                    Ok(SourceMsg::Reopened) => reopened = true,
+                    Ok(_) => {}
+                    Err(e) => panic!("nothing said: {e}"),
+                }
             }
         };
-        assert_eq!(gain(&rx), (Gain::Db(33.8), Gain::Db(33.0)), "the source's, as the radio set it");
+        assert_eq!(gain(&rx), (Gain::Db(33.8), Gain::Db(33.0), false), "the source's, as the radio set it; opened the first time");
         *ctl.current_gain.lock().unwrap() = Some(Gain::Db(20.0));
         fail.store(true, Ordering::Relaxed);
-        assert_eq!(gain(&rx), (Gain::Db(20.0), Gain::Db(21.0)), "reopened: the last it was set to");
+        assert_eq!(gain(&rx), (Gain::Db(20.0), Gain::Db(21.0), true), "reopened, and said so: the last it was set to");
         stop.store(true, Ordering::Relaxed);
         t.join().unwrap();
     }

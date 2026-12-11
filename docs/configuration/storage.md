@@ -19,6 +19,7 @@ how much it writes. In Setup: **Data**. For where the files themselves are, see
 | `statsDays` | `365` | Days of the dashboard's history; `0` keeps it all |
 | `registryRadios` | `20000` | Radios the radio registry keeps per system; `0`: no cap. See [The radio registry](#the-radio-registry) |
 | `registryDays` | `365` | Days a talkgroup, radio or pair not heard is kept; `0`: however old |
+| `siteActivity` | `true` | Where each talkgroup and radio is heard, for a system of several sites. See [The radio registry](#the-radio-registry) |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/shots/setup-data-dark.png">
@@ -64,7 +65,8 @@ of its databases. macOS doesn't count a thread's writes, so it isn't shown there
 
 - no call index (the call list and every query answer from the recent calls, and say so);
 - the dashboard's history by the hour only;
-- a commit an hour.
+- a commit an hour;
+- no activity by site (`siteActivity`).
 
 Everything else is kept as usual.
 
@@ -132,6 +134,14 @@ What's forgotten comes back as new if it's heard again. A statewide system can f
 in days, so raise it on a computer with the memory. Both apply at once (Setup → Data), and
 Platform → Storage shows how full each system's registry is. `radioQuery`'s `summary` gives the
 caps (`caps`), and a `limit` up to `caps.radios` returns every radio heard.
+
+For a system of several sites, the registry also keeps where each talkgroup is heard (its grants and
+airtime on each site, by hour for a day and by day for the week) and the site each radio last
+affiliated through: a talkgroup's **Sites** card and the Talkgroups list's most active site. It
+writes a little more each time a talkgroup is heard (on a busy simulated system, a call a second,
+about a sixth more registry writes with two sites, a third more with four). `siteActivity: false`
+(Setup → Data → **Activity by site**) turns it off, and `lowWrite` does too; what was kept goes
+within a week. A system of one site keeps nothing more either way.
 
 ### Commits
 

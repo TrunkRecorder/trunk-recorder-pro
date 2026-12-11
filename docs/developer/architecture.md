@@ -1316,6 +1316,7 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 | `Error` | `source`, `error: String` (passed on to the engine thread) |
 | `End` | `source` (passed on to the engine thread) |
 | `Tuned` | `center_hz` (survey only) |
+| `Reopened` | none: `run_with` is opening its radio again (after an error, a server reconnected to, a release), in order with its samples; the feeder fills in what it missed before the next block |
 
 **`EngineCmd`** (`trunk-pro/src/runtime.rs`): what the engine thread is told, on its one channel:
 `Source(SourceMsg)` (an error or end), `Topics(Topics)`, `Talkgroups { system: SystemId, rows }`,
@@ -1799,12 +1800,24 @@ the radio's crystal error against the computer's clock.
 10. **Gaps** (`Feeder::gap`, `Feeder::idle`; `fill_quiet` in the browser): samples a driver reports
     dropped (up to 10 s, `MAX_GAP_S`), and silence for a running source quiet for over 1 s
     (`QUIET_MS`), are fed as faint noise (a stream's audio as silence) and counted as samples, so
-    sample time keeps pace with the air. Calls on a dead source still time out. Conventional channels don't learn their noise floor
-    from it or open on it. A source's `Delivery` says how its samples come: a radio's steadily
-    (`Steady`), a stream's in bursts, as its server sends them (`Bursty`: a 16 kb/s feed sends 0.7 s
-    of audio at a time, up to 1.6 s apart). A bursty source is filled in after 5 s of quiet, not 1,
-    its delivered rate is measured over 30 s, not 5 (in the same 5 s windows, its decoding's time
-    read over each), and its clock is fitted loosely, a step not counted as samples lost.
+    sample time keeps pace with the air. A radio opened again (`SourceMsg::Reopened`,
+    `Feeder::resume`) has what it missed filled in before its next block: the wall clock since its
+    last block, less what was filled in since, not counted as lost (a network radio's reconnect is
+    shorter than its 5 s quiet). Not a stream's: its server sends its last seconds as it's connected
+    to again, which is what it missed. Calls on a dead source still time out. Conventional channels don't learn their noise floor
+    from it or open on it. A source's `Delivery` says how its samples come: a radio's on this
+    computer steadily (`Steady`), a stream's in bursts as its server sends them (`Bursty`: a 16 kb/s
+    feed sends 0.7 s of audio at a time, up to 1.6 s apart), a radio's over the network
+    (`Source::on_network`: behind `rtl_tcp`, a SpyServer or SoapyRemote) as TCP lets them through
+    (`Link`: a retransmit or a queue on the way holds them up). `Link` is judged as `Bursty`: it is filled in after
+    5 s of quiet, not 1, its delivered rate is measured over 30 s, not 5 (in the same 5 s windows,
+    its decoding's time read over each), and its clock is fitted loosely, a step not counted as
+    samples lost: what a radio's server drops is its driver's to report (a SpyServer's skipped
+    messages, SoapyRemote's overflows; `rtl_tcp` says nothing). A loosely fitted clock takes a
+    steady shortfall for a slow crystal, so a `Link` source (not a stream) is also checked by
+    `Shortfall`: each 30 s span's least lag against the radio's own rate rising by more than a
+    crystal allows (`CRYSTAL_PPM`, 1000) three spans running is samples missing, counted as
+    unreported (a delay that lasts raises one span). Its `clockPpm` isn't given past that bound.
 
 A capture played as fast as it can be is not live: `ClockFit` ignores it and it keeps pure sample
 time.
@@ -1881,7 +1894,7 @@ asks.
 
 | Producer | Feeds | Output |
 |---|---|---|
-| `ControlChannel::report` (per protocol; default nothing), `Engine::report` (levels, ppm, calls), `SampleMeter` (headroom and clipping, 1 sample in 16), `Tally` (calls, airtime, reasons, voice errors, counted from events) | `Aggregator` | `stats` message every 1 s; a `Rollup` every minute |
+| `ControlChannel::report` (per protocol; default nothing), `Engine::report` (levels, ppm, calls), `SampleMeter` (headroom and clipping, 1 sample in 16; a network radio's link delay, `lateMs`, from `ClockFit`), `Tally` (calls, airtime, reasons, voice errors, counted from events) | `Aggregator` | `stats` message every 1 s; a `Rollup` every minute |
 | `Rollup` | `History` (in memory: a week with no store, or a day with one) and the store | `statsQuery` → `statsResult` |
 | Session events → `Stats::observe` | `Registry` | `radioQuery` → `radioResult` (`Shared::radio_query`, names from the `NameBook`); the registry's changes go to the store every 15 min and at stop |
 | Session events → `Stats::observe` | `Monitor` | watchers (the hook for alert rules; none yet) and `monitorEvent` |
@@ -1913,6 +1926,12 @@ asks.
   history is read back in the background at start (`statsResult.loading` meanwhile).
 - **`Registry`**: per system, bounded maps of talkgroups (5,000), units (20,000), unit pairs,
   frequencies and affiliations, with a week of hourly activity.
+  Where a talkgroup is heard (a system of several sites only): `Registry::copy_end`, from each site's own
+  `CopyEnd`, adds its grant and air to the talkgroup's `TgSite` for that site (its `SiteId`, last heard, a day by hour
+  and the week before by day: the row is rewritten whenever the talkgroup is heard, so it's kept small),
+  recorded or not and whichever copy is saved. A radio's affiliation keeps the site that told it
+  (`Unit::aff_site`). `Session::sited` is the one rule for both: only a system of several sites keeps them. `radioQuery` `sites` (and `/api/v1/talkgroups/{system}/{talkgroup}/sites`) answers from them;
+  the talkgroups list says each one's most active site.
 - **`Monitor`**: notable events (talkgroup or unit first seen, talkgroup active, call volume,
   control channel lost / regained (`MonitorEvent::ControlLost { system, site, … }`: the system's
   short name and the site's own name), source drops, clipping, disk and spool space). A

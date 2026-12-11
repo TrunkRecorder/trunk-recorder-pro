@@ -39,7 +39,7 @@ pub fn listen_config(c: &Config) -> Config {
     c.log = shown!(c.log, LogSettings { level, console, file, syslog_friendly, syslog, color, frequency_format, talkgroup_display_format, status_as_string, control_warn_rate_per_s }
         withheld { dir, other });
     // The database's address can hold its password.
-    c.storage = shown!(c.storage, StorageSettings { backend, low_write, retention_days, commit_seconds, stats_days, radio_index, registry_radios, registry_days, talkgroup_index }
+    c.storage = shown!(c.storage, StorageSettings { backend, low_write, retention_days, commit_seconds, stats_days, radio_index, registry_radios, registry_days, talkgroup_index, site_activity }
         withheld { url });
     c.monitor = shown!(c.monitor, MonitorSettings { check_hosts, check_every_s, network_checks, time_server, clock_warn_ms, check_updates });
     c.diagnostics = shown!(c.diagnostics, Diagnostics { rules, budget } withheld { capture_dir });

@@ -173,7 +173,7 @@ An Ettus USRP, through UHD. UHD must be installed separately; the app loads it w
 | `antenna` | | `""` | string | e.g. `RX2`, `TX/RX`. `""` = the device's default |
 | `ppm` | | `0` | number | Frequency correction, ppm |
 | `autoTune` | | `false` | bool | Apply the measured frequency error by itself |
-| `wireFormat` | | `""` | string | Samples on the USB cable: `""` = chosen for you, `"sc16"`, `"sc12"` (B200 / B210 / B200mini / B205mini only) or `"sc8"`. UHD refuses anything else |
+| `wireFormat` | | `""` | string | Samples on the USB cable: `""` = chosen for you, `"sc16"`, `"sc12"` (B200 / B210 / B200mini / B205mini only) or `"sc8"`; anything else is refused when the config is read |
 | `guardHz` | | `75000` | number | Left unused at each edge of the band, Hz |
 
 On a B200 / B210 / B200mini on a USB 2.0 link above 8 MSPS, the automatic choice is `sc12`, which needs a quarter less of the
@@ -310,7 +310,7 @@ libbladeRF and the board's FPGA image must be installed separately (Debian / Ubu
 | `agc` | | `false` | bool | The board's AGC instead of `gainDb` |
 | `biasTee` | | `false` | bool | Power an LNA through the antenna cable (bladeRF 2.0 only) |
 | `oversample` | | `false` | bool | Run the AD9361 at twice its rate: 6.25 to 122.88 MSPS (bladeRF 2.0 with firmware 2.5.0, FPGA image 0.16.0 and libbladeRF 2.6.0 or later). Its samples are sc8 or sc12, not sc16 |
-| `wireFormat` | | `""` | string | Samples on the USB: `""` = sc16, or sc8 with `oversample`; `"sc16"`; `"sc12"`, sc16's 12 bits packed into three quarters of the bytes; `"sc8"`, half the bytes, at some cost in range. sc12 and sc8 need a bladeRF 2.0. sc12 carries no timestamps, so samples the board drops aren't counted |
+| `wireFormat` | | `""` | string | Samples on the USB: `""` = sc16, or sc8 with `oversample`; `"sc16"`; `"sc12"`, sc16's 12 bits packed into three quarters of the bytes; `"sc8"`, half the bytes, at some cost in range. sc12 and sc8 need a bladeRF 2.0. sc12 carries no timestamps, so samples the board drops aren't counted; anything else is refused when the config is read |
 | `ppm` | | `0` | number | Frequency correction, ppm |
 | `autoTune` | | `false` | bool | Apply the measured frequency error by itself |
 | `guardHz` | | `75000` | number | Left unused at each edge of the band, Hz |

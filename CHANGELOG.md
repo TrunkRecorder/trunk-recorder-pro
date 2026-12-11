@@ -46,6 +46,35 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   back by reopening it: the source reopened it every 2 seconds for as long as it stayed wedged. The log says
   `RTL-SDR … stalled: reset its USB device, as if unplugged and plugged back in`. A reset that didn't bring samples
   back isn't tried again until the dongle has sent some. `tools/rtl-wedge` wedges a dongle to test this.
+- **Which site a talkgroup is heard on** (issue 338), for a system of several sites. A talkgroup's page has a
+  **Sites** card (24 hours or 7 days): each site's grants of it, airtime, share of the air, the radios
+  affiliated there now and when it was last heard, the most active marked. The Talkgroups table has a **Most
+  active site** column ("West +2", or "level" when sites tie) and sorts by site. Counted from each site's own grants (`CopyEnd`), so a call
+  dropped as another site's duplicate, or one nothing recorded, still counts where it was heard. The same from
+  `GET /api/v1/talkgroups/{system}/{talkgroup}/sites` and `radioQuery` `sites`. Kept by site id, so a renamed site
+  keeps its figures; by hour for a day and by day for the week, to keep the registry's writes small. A system of one
+  site stores nothing more. Setup → Data → **Activity by site** (`storage.siteActivity`) turns it off, and Low-write
+  does too.
+- **A radio on the network (`rtl_tcp`, SpyServer, SoapyRemote) no longer reports dropped samples when the network
+  only held them up.** Its samples were judged as a USB radio's: arriving 5 ms or more later than before for 3 s
+  (a TCP retransmit, a queue in a router or on either computer) was counted as samples lost, **Unreported**,
+  though the server had sent every one. They're now taken as an internet stream's are: late is only late. A
+  quiet spell is filled in after 5 s, not 1, the delivered rate is measured over 30 s, and the clock follows the
+  link loosely. What the server itself drops is still counted where it says so (a SpyServer's skipped messages,
+  SoapyRemote's overflows). Samples that never come, nobody saying so (an `rtl_tcp` server, or a SpyServer
+  dropping them without a gap in its numbering), are still counted as **Unreported** when they go on: the
+  samples coming slower than a crystal allows (0.1 % short) for 90 s running. A delay that lasts isn't. **Clock
+  vs PC** isn't shown for such a radio while they do: it ran tens of thousands of ppm slow, which is no crystal's.
+- A radio opened again while recording (a server connected to again, a radio reopened after an error, one taken
+  back after Release) has the time it missed filled in with silence as its samples come again, so they go on at
+  the time they were made. (Not a stream: its server sends its last seconds as it's connected to again.) Before, only what passed a quiet spell was filled in (1 s on USB, 5 s over the
+  network), and the rest left the source's clock behind the air until it re-anchored.
+- **Link delay** for a radio over the network (`rtl_tcp`, SpyServer, SoapyRemote): how late its
+  samples came each second, against the link at its best, under **Dropped** on the RF page, with its history on
+  the source's page (`<source>/lateMs` in the stats). Late isn't lost; samples that never come, steadily, are
+  counted as **Unreported** (above). A minute in which a radio's samples came 250 ms
+  late or more is told in the log's summary of the minute, as information ("its samples came up to 640 ms late,
+  the network or its server holding them up").
 
 ## [0.6.6] — 2026-12-09
 

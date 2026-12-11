@@ -45,9 +45,17 @@ pub struct SampleMeter {
     /// The last [`QUIET_S`] reports' peaks, dBFS, and whether it's quiet now.
     peaks: VecDeque<f64>,
     quiet: bool,
+    /// Since the last report, the latest its samples came against its sample clock, ms ([`Self::late`]).
+    late_ms: Option<f64>,
 }
 
 impl SampleMeter {
+    /// Samples that came `ms` later than its sample clock expects them, from the link's best
+    /// (a source over the network: the session's `ClockFit`).
+    pub fn late(&mut self, ms: f64) {
+        self.late_ms = Some(self.late_ms.map_or(ms, |m| m.max(ms)));
+    }
+
     /// RTL-SDR u8 IQ (127.5 is zero; 0 and 255 are the rails).
     pub fn u8(&mut self, bytes: &[u8]) {
         self.samples += bytes.len() as u64 / 2;
@@ -107,7 +115,8 @@ impl SampleMeter {
 
     /// Report under the source's scope and start the next window: `peak`
     /// (dBFS), `clipPct` (% of samples at the rails), `quiet` (1 while it is,
-    /// [`Self::quiet`]), and the totals `samples` (→ the measured rate),
+    /// [`Self::quiet`]), `lateMs` (the latest its samples came, a source over the network:
+    /// [`Self::late`]; absent when none came), and the totals `samples` (→ the measured rate),
     /// `dropped` (and by where, `dropped/driver`, `dropped/queue`, `dropped/unreported`), `errors`. `voiced`: it carried a call within
     /// [`VOICE_VOUCHES_S`], so it isn't quiet.
     pub fn report(&mut self, sink: &mut dyn Sink, voiced: bool) {
@@ -133,6 +142,9 @@ impl SampleMeter {
         self.quiet = !voiced && self.peaks.len() == QUIET_S && self.peak_avg() < line + if self.quiet { QUIET_HYST_DB } else { 0.0 };
         if self.quiet {
             sink.gauge("quiet", 1.0);
+        }
+        if let Some(ms) = self.late_ms.take() {
+            sink.gauge("lateMs", ms.round());
         }
         self.peak = 0.0;
         self.looked = 0;
@@ -181,6 +193,23 @@ mod tests {
         m.report(&mut g, false);
         assert_eq!(g.0.iter().find(|(n, _)| n == "clipPct").unwrap().1, 100.0);
         assert_eq!(g.0.iter().find(|(n, _)| n == "samples").unwrap().1, 4096.0);
+    }
+
+    /// How late a network source's samples came: the latest in each second, absent in a second
+    /// that said nothing of it (a radio on USB, or nothing came).
+    #[test]
+    fn the_latest_samples_of_a_second() {
+        let mut m = SampleMeter::default();
+        let late = |m: &mut SampleMeter| {
+            let mut g = G::default();
+            m.report(&mut g, false);
+            g.0.iter().find(|(n, _)| n == "lateMs").map(|g| g.1)
+        };
+        for ms in [3.2, 140.6, 12.0] {
+            m.late(ms);
+        }
+        assert_eq!(late(&mut m), Some(141.0));
+        assert_eq!(late(&mut m), None);
     }
 
     /// `seconds` of RTL samples ±`counts` from the middle, reported each second; whether it's quiet after.
