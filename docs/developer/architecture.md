@@ -205,7 +205,8 @@ Stages in order. Thread in brackets.
 3. **`Feeder::push` / `push_i16` / `push_iq`** [`dsp-N`]. Records drops (`Feeder::gap` feeds them to
    `Engine::push_gap` as faint noise), feeds the wall-clock fit (`ClockFit`) and the sample meter,
    then calls `Engine::push_u8` / `push_i16` / `push_iq`. 8-bit and 16-bit samples are made float
-   only as the channelizer copies them into its block (`Channelizer::feed_u8` / `feed_i16`): float
+   only as the channelizer copies them into its block (`Channelizer::feed_u8` / `feed_i16`; 16-bit
+   read as its `I16Scale` says, `dsp::iq16`, one rule for the survey, profiler, meter and IQ capture too): float
    IQ is four times an 8-bit sample's bytes through the queue and this thread's cache, and at tens of
    MSPS that costs more than the conversion does (`tools/format-cost`). `Feeder::idle` fills in a source quiet for over 1 s (a stream's: 5 s; `Delivery`).
    Each block carries how many blocks its queue held as it went in (`queued`, counted by the
@@ -1312,7 +1313,7 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 
 | Variant | Fields |
 |---|---|
-| `Samples` | `source: usize`, `block: Block`, `dropped: u64`, `at: Instant`. `Block` is `U8` (offset 8-bit IQ), `I16` (16-bit IQ and the bits its values hold), `Iq` (float) or `Real16` (an Airspy's real samples, made IQ by the `Inbox`), each in a reused `Pooled` buffer |
+| `Samples` | `source: usize`, `block: Block`, `dropped: u64`, `at: Instant`. `Block` is `U8` (offset 8-bit IQ), `I16` (16-bit IQ and how it's read, `dsp::iq16::I16Scale`: the bits its values hold and a gain to divide out, a SpyServer's), `Iq` (float) or `Real16` (an Airspy's real samples, made IQ by the `Inbox`), each in a reused `Pooled` buffer |
 | `Error` | `source`, `error: String` (passed on to the engine thread) |
 | `End` | `source` (passed on to the engine thread) |
 | `Tuned` | `center_hz` (survey only) |

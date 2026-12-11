@@ -13,9 +13,10 @@ use sdr_core::clock::{ClockConfig, ClockEvent, SampleClock};
 use crate::log::{Body, CallState, CallTag, Level, LogSystem, Record};
 use crate::heard::HeardCodes;
 use crate::saving::Saved;
+use trunk_core::dsp::iq16::I16Scale;
 use trunk_core::Complex32;
 
-use crate::config::{Config, SourceKind};
+use crate::config::{Config, SampleFormat, SourceKind};
 use crate::stats::{NameBook, Rollup, SampleMeter, Shared, Stats, Topics};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::collections::VecDeque;
@@ -759,12 +760,21 @@ impl Feeder {
         });
     }
 
-    /// 16-bit IQ holding `bits`-bit values; as [`Session::push_i16`].
-    pub fn push_i16(&self, v: &[i16], bits: u32, dropped: u64, at_ms: f64) {
+    /// 16-bit IQ read as `scale` says; as [`Session::push_i16`].
+    pub fn push_i16(&self, v: &[i16], scale: I16Scale, dropped: u64, at_ms: f64) {
         self.timed(v.len() as u64 / 2, dropped, at_ms, true, || {
-            self.engine.push_i16(self.source, v, bits);
-            self.meter.lock().unwrap().i16(v, bits);
+            self.engine.push_i16(self.source, v, scale);
+            self.meter.lock().unwrap().i16(v, scale);
         });
+    }
+
+    /// A capture's bytes in its `format`, as that format's push takes them.
+    pub fn push_bytes(&self, format: SampleFormat, bytes: &[u8], dropped: u64, at_ms: f64) {
+        match format {
+            SampleFormat::Cu8 => self.push(bytes, dropped, at_ms),
+            SampleFormat::Cs16 => self.push_i16(&crate::samples::i16s(bytes).collect::<Vec<_>>(), I16Scale::BITS16, dropped, at_ms),
+            SampleFormat::Cf32 => self.push_iq(&crate::samples::to_iq(format, bytes), dropped, at_ms),
+        }
     }
 
     /// Float IQ; as [`Session::push_iq`].
@@ -1226,14 +1236,23 @@ impl Session {
         });
     }
 
-    /// 16-bit IQ from `source`, interleaved, holding `bits`-bit values (a bladeRF's 12, a
-    /// 16-bit capture's 16); as [`push`](Self::push).
-    pub fn push_i16(&mut self, source: usize, v: &[i16], bits: u32, dropped: u64, at_ms: f64) {
+    /// 16-bit IQ from `source`, interleaved, read as `scale` says (a bladeRF's 12 bits, a 16-bit
+    /// capture's 16); as [`push`](Self::push).
+    pub fn push_i16(&mut self, source: usize, v: &[i16], scale: I16Scale, dropped: u64, at_ms: f64) {
         let f = self.feed_of(source);
         f.take(v.len() as u64 / 2, dropped, at_ms, || {
-            f.engine.push_i16(source, v, bits);
-            f.meter.lock().unwrap().i16(v, bits);
+            f.engine.push_i16(source, v, scale);
+            f.meter.lock().unwrap().i16(v, scale);
         });
+    }
+
+    /// A capture's bytes from `source` in its `format`; as [`Feeder::push_bytes`].
+    pub fn push_bytes(&mut self, source: usize, format: SampleFormat, bytes: &[u8], dropped: u64, at_ms: f64) {
+        match format {
+            SampleFormat::Cu8 => self.push(source, bytes, dropped, at_ms),
+            SampleFormat::Cs16 => self.push_i16(source, &crate::samples::i16s(bytes).collect::<Vec<_>>(), I16Scale::BITS16, dropped, at_ms),
+            SampleFormat::Cf32 => self.push_iq(source, &crate::samples::to_iq(format, bytes), dropped, at_ms),
+        }
     }
 
     /// Float IQ from `source` (USRP, Airspy, float captures); as [`push`](Self::push).

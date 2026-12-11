@@ -3492,9 +3492,9 @@ impl Engine {
         self.feed(source, data.len(), |r, off| Some(r.src.chz_mut().feed_u8(&data[off..])));
     }
 
-    /// Feed a source's 16-bit IQ, interleaved, holding `bits`-bit values (whole pairs).
-    pub fn push_i16(&self, source: usize, data: &[i16], bits: u32) {
-        self.feed(source, data.len(), |r, off| Some(r.src.chz_mut().feed_i16(&data[off..], bits)));
+    /// Feed a source's 16-bit IQ, interleaved, read as `scale` says (whole pairs).
+    pub fn push_i16(&self, source: usize, data: &[i16], scale: crate::dsp::iq16::I16Scale) {
+        self.feed(source, data.len(), |r, off| Some(r.src.chz_mut().feed_i16(&data[off..], scale)));
     }
 
     /// Feed a source's float IQ.

@@ -3,6 +3,7 @@
 //! or the Ettus PPA), or the Ettus installer on Windows — plus the FPGA
 //! images (`uhd_images_downloader`) that UHD needs to open a device.
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
@@ -493,7 +494,7 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
             }
             // SAFETY: its capacity is per × 2 values (i16_buffer), and the read filled n ≤ per samples of two.
             buf.vec().set_len(n.min(per) * 2);
-            Ok(sink.send(Block::I16 { iq: buf, bits: 16 }, dropped, Instant::now()))
+            Ok(sink.send(Block::I16 { iq: buf, scale: I16Scale::BITS16 }, dropped, Instant::now()))
         })
     }
 }

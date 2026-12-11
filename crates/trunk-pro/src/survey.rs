@@ -69,7 +69,7 @@ fn apply(session: &mut SurveySession, ctl: &Control, file_center: Option<f64>) {
 fn feed(session: &mut SurveySession, msg: SourceMsg) -> bool {
     match msg {
         SourceMsg::Samples { block: Block::U8(b), .. } => session.survey().push_u8(&b),
-        SourceMsg::Samples { block: Block::I16 { iq, bits }, .. } => session.survey().push_i16(&iq, bits),
+        SourceMsg::Samples { block: Block::I16 { iq, scale }, .. } => session.survey().push_i16(&iq, scale),
         SourceMsg::Samples { block: Block::Iq(b), .. } => session.survey().push_iq(&b),
         // (The callers' inbox makes these I/Q.)
         SourceMsg::Samples { block: Block::Real16(_) | Block::Audio { .. }, .. } => {}

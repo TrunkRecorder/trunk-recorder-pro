@@ -10,6 +10,7 @@
 //! to 122.88 MSPS, with 8-bit or packed samples, given firmware 2.5.0, FPGA
 //! 0.16.0 and libbladeRF 2.6.0.
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
@@ -678,7 +679,7 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
                 // SAFETY: its capacity is per × 2 values (i16_buffer), and the read filled n × 2 of them.
                 iq.vec().set_len(n * 2);
                 // (Q11: 12-bit values, sc12 unpacked to them too.)
-                Ok(sink.send(crate::sdr::Block::I16 { iq, bits: 12 }, dropped, at))
+                Ok(sink.send(crate::sdr::Block::I16 { iq, scale: I16Scale::BITS12 }, dropped, at))
             },
         )?;
         drop(d);

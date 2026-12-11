@@ -308,12 +308,12 @@ impl Channelizer {
         (2 * take, ran)
     }
 
-    /// 16-bit interleaved IQ holding `bits`-bit values (full scale 2^(bits−1)); as
-    /// [`Channelizer::feed_u8`], counting values.
-    pub fn feed_i16(&mut self, v: &[i16], bits: u32) -> (usize, bool) {
+    /// 16-bit interleaved IQ read as `scale` says ([`super::iq16`]); as [`Channelizer::feed_u8`],
+    /// counting values.
+    pub fn feed_i16(&mut self, v: &[i16], scale: super::iq16::I16Scale) -> (usize, bool) {
         let take = (self.l - self.fill).min(v.len() / 2);
         let base = self.p - 1 + self.fill;
-        i16_to_iq(&v[..2 * take], bits, &mut self.x[base..base + take]);
+        super::iq16::to_iq(&v[..2 * take], scale, &mut self.x[base..base + take]);
         self.fill += take;
         let ran = self.fill == self.l;
         if ran {
@@ -562,31 +562,6 @@ fn u8_to_iq_portable(u8: &[u8], x: &mut [Complex32]) {
     }
 }
 
-/// 16-bit I/Q holding `bits`-bit values → complex samples in about [−1, 1].
-pub fn i16_to_iq(v: &[i16], bits: u32, x: &mut [Complex32]) {
-    #[cfg(target_arch = "x86_64")]
-    if simd::avx2() {
-        // SAFETY: the CPU has AVX2 and FMA.
-        return unsafe { i16_to_iq_avx2(v, bits, x) };
-    }
-    i16_to_iq_portable(v, bits, x)
-}
-
-/// [`i16_to_iq`] compiled for AVX2 and FMA ([`simd`]).
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-fn i16_to_iq_avx2(v: &[i16], bits: u32, x: &mut [Complex32]) {
-    i16_to_iq_portable(v, bits, x)
-}
-
-#[inline(always)]
-fn i16_to_iq_portable(v: &[i16], bits: u32, x: &mut [Complex32]) {
-    let k = 1.0 / (1u32 << (bits - 1)) as f32;
-    for (o, pair) in x.iter_mut().zip(v.chunks_exact(2)) {
-        *o = Complex32::new(pair[0] as f32 * k, pair[1] as f32 * k);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,25 +577,6 @@ mod tests {
         };
         let Some((p, a)) = crate::dsp::simd::both(run) else { return };
         assert!(p.iter().zip(&a).all(|(p, a)| p.re.to_bits() == a.re.to_bits() && p.im.to_bits() == a.im.to_bits()));
-    }
-
-    /// As for bytes: the same samples on both paths, at 12 and 16 bits, the full scale 1.
-    #[test]
-    fn i16_same_on_both_paths() {
-        let v: Vec<i16> = (0..70_002u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 16) as i16).collect();
-        for bits in [12, 16] {
-            let run = || {
-                let mut x = vec![Complex32::default(); v.len() / 2];
-                i16_to_iq(&v, bits, &mut x);
-                x
-            };
-            let Some((p, a)) = crate::dsp::simd::both(run) else { continue };
-            assert!(p.iter().zip(&a).all(|(p, a)| p.re.to_bits() == a.re.to_bits() && p.im.to_bits() == a.im.to_bits()));
-        }
-        let mut x = [Complex32::default(); 2];
-        i16_to_iq(&[-2048, 2047, i16::MIN, 16384], 12, &mut x[..1]);
-        i16_to_iq(&[i16::MIN, 16384], 16, &mut x[1..]);
-        assert_eq!(x, [Complex32::new(-1.0, 2047.0 / 2048.0), Complex32::new(-1.0, 0.5)]);
     }
 
     #[test]

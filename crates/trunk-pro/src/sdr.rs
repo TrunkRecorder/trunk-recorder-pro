@@ -7,6 +7,7 @@
 //! sink never holds a live radio up: a full queue costs that block, counted,
 //! not the driver's own buffer (which an RTL-SDR would overflow unseen).
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -53,10 +54,10 @@ pub enum SourceMsg {
 pub enum Block {
     /// 8-bit offset I/Q (RTL-SDR; a HackRF's signed bytes, offset as sent).
     U8(Pooled<u8>),
-    /// 16-bit I/Q holding `bits`-bit values (full scale 2^(bits−1): a bladeRF's 12, a 16-bit
-    /// capture's 16), made float as the channelizer takes them, as 8-bit samples are: a quarter
-    /// fewer bytes through the queue and the decoding thread than float I/Q.
-    I16 { iq: Pooled<i16>, bits: u32 },
+    /// 16-bit I/Q, read as `scale` says (the bits its values hold, a gain to divide out:
+    /// [`trunk_core::dsp::iq16::I16Scale`]), made float as the channelizer takes them, as 8-bit
+    /// samples are: a quarter of the bytes of float I/Q through the queue and the decoding thread.
+    I16 { iq: Pooled<i16>, scale: I16Scale },
     /// Float I/Q.
     Iq(Pooled<Complex32>),
     /// Real samples at twice the I/Q rate (an Airspy's or RFOne's ADC, libairspy's

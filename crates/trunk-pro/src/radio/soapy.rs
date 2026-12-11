@@ -6,6 +6,7 @@
 //! Windows. Works with SoapySDR 0.7 and 0.8, whose `setupStream` differ.
 //! Samples arrive as CF32 (SoapySDR converts from the device's format).
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_long, c_longlong, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -728,11 +729,11 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
         }
 
         // As the device sends them when that's 16-bit, else float.
-        let bits = a.native_format.and_then(|f| {
+        let scale = a.native_format.and_then(|f| {
             let mut full = 0.0;
-            cs16_bits(&owned(a, f(d.dev, RX, 0, &mut full)), full)
+            cs16_scale(&owned(a, f(d.dev, RX, 0, &mut full)), full)
         });
-        let format = if bits.is_some() { c"CS16" } else { c"CF32" };
+        let format = if scale.is_some() { c"CS16" } else { c"CF32" };
         let chan = [0usize];
         d.stream = match a.setup_stream {
             SetupStream::V08(f) => f(d.dev, RX, format.as_ptr(), chan.as_ptr(), 1, std::ptr::null()),
@@ -751,22 +752,22 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
         check(a, "start", (a.activate)(d.dev, d.stream, 0, 0, 0))?;
         d.active = true;
 
-        log::info!("SoapySDR {}: {}", cfg.args, bits.map_or("float samples (CF32)".to_string(), |b| format!("{b}-bit samples (CS16), as it sends them")));
+        log::info!("SoapySDR {}: {}", cfg.args, scale.map_or("float samples (CF32)".to_string(), |s| format!("{}-bit samples (CS16), as it sends them", s.held())));
         let (dev, stream) = (d.dev, d.stream);
         let failed = |e| check(a, "receive", e);
-        match bits {
-            Some(bits) => stream_blocks(&mut d, cfg, per, mtu, sink, stop, ctl, Instant::now, reader(a, dev, stream), |iq| Block::I16 { iq, bits }, failed),
+        match scale {
+            Some(scale) => stream_blocks(&mut d, cfg, per, mtu, sink, stop, ctl, Instant::now, reader(a, dev, stream), |iq| Block::I16 { iq, scale }, failed),
             None => stream_blocks(&mut d, cfg, per, mtu, sink, stop, ctl, Instant::now, reader(a, dev, stream), Block::Iq, failed),
         }
     }
 }
 
-/// The bits of a device's 16-bit samples, when its native format is CS16 and its full scale
-/// 2^(bits−1) (a bladeRF's 2048: 12): those are streamed as they are ([`Block::I16`]), not made
-/// float by SoapySDR.
-fn cs16_bits(format: &str, full_scale: f64) -> Option<u32> {
+/// How a device's 16-bit samples are read, when its native format is CS16 and its full scale
+/// 2^(bits−1) (a bladeRF's 2048: 12 bits): those are streamed as they are ([`Block::I16`]), not
+/// made float by SoapySDR.
+fn cs16_scale(format: &str, full_scale: f64) -> Option<I16Scale> {
     let bits = full_scale.log2() + 1.0;
-    (format == "CS16" && (2.0..=16.0).contains(&bits) && bits.fract() == 0.0).then_some(bits as u32)
+    (format == "CS16" && bits.fract() == 0.0).then(|| I16Scale::bits(bits as u32)).flatten()
 }
 
 /// What a stream is read as: float I/Q, or 16-bit I/Q (two values a sample).
@@ -876,13 +877,13 @@ mod tests {
     /// A device sending 16-bit samples is streamed so, at its full scale's bits; anything else as float.
     #[test]
     fn sixteen_bit_when_the_device_sends_that() {
-        assert_eq!(cs16_bits("CS16", 2048.0), Some(12), "a bladeRF");
-        assert_eq!(cs16_bits("CS16", 32768.0), Some(16));
-        assert_eq!(cs16_bits("CS16", 2000.0), None, "not a power of two");
-        assert_eq!(cs16_bits("CS16", 65536.0), None, "more than 16 bits");
-        assert_eq!(cs16_bits("CS8", 128.0), None);
-        assert_eq!(cs16_bits("CF32", 1.0), None);
-        assert_eq!(cs16_bits("", 0.0), None, "it didn't say");
+        assert_eq!(cs16_scale("CS16", 2048.0), Some(I16Scale::BITS12), "a bladeRF");
+        assert_eq!(cs16_scale("CS16", 32768.0), Some(I16Scale::BITS16));
+        assert_eq!(cs16_scale("CS16", 2000.0), None, "not a power of two");
+        assert_eq!(cs16_scale("CS16", 65536.0), None, "more than 16 bits");
+        assert_eq!(cs16_scale("CS8", 128.0), None);
+        assert_eq!(cs16_scale("CF32", 1.0), None);
+        assert_eq!(cs16_scale("", 0.0), None, "it didn't say");
     }
 
     #[test]

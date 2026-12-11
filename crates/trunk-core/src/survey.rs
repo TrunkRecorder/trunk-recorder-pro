@@ -1810,13 +1810,13 @@ impl Survey {
         self.iq = iq;
     }
 
-    /// 16-bit interleaved IQ holding `bits`-bit values; clipping counted as for 8-bit.
-    pub fn push_i16(&mut self, v: &[i16], bits: u32) {
+    /// 16-bit interleaved IQ read as `scale` says; clipping counted as for 8-bit, at its rails.
+    pub fn push_i16(&mut self, v: &[i16], scale: crate::dsp::iq16::I16Scale) {
         let mut iq = std::mem::take(&mut self.iq);
         iq.clear();
         iq.resize(v.len() / 2, Complex32::default());
-        crate::dsp::channelizer::i16_to_iq(v, bits, &mut iq);
-        let rail = (1i32 << (bits - 1)) - 1;
+        crate::dsp::iq16::to_iq(v, scale, &mut iq);
+        let rail = scale.rail();
         self.clip.0 += v.chunks_exact(2).filter(|p| p.iter().any(|&x| x as i32 >= rail || (x as i32) < -rail)).count() as u64;
         self.clip.1 += iq.len() as u64;
         self.push_iq(&iq);
@@ -2179,9 +2179,9 @@ mod tests {
     #[test]
     fn sixteen_bit_clipping_is_counted() {
         let mut s = Survey::new(SurveyConfig { rate_hz: 1e6, fixed_center_hz: Some(851_000_000.0), ..Default::default() });
-        s.push_i16(&[2047, 0, 0, -2048, 100, -100, 2046, -2047], 12);
+        s.push_i16(&[2047, 0, 0, -2048, 100, -100, 2046, -2047], crate::dsp::iq16::I16Scale::BITS12);
         assert_eq!(s.clip, (2, 4));
-        s.push_i16(&[i16::MAX, 0, i16::MIN + 1, 5], 16);
+        s.push_i16(&[i16::MAX, 0, i16::MIN + 1, 5], crate::dsp::iq16::I16Scale::BITS16);
         assert_eq!(s.clip, (3, 6));
     }
 

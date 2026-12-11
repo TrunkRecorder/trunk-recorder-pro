@@ -12,6 +12,7 @@
 //! no capture is running. A capture's samples queue for a writer thread; a
 //! writer that falls behind ends the capture, it never holds up decoding.
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -53,8 +54,8 @@ enum Chunk {
     /// When the first sample was received, Unix ms.
     Begin(f64),
     Bytes(Vec<u8>),
-    /// 16-bit I/Q holding `bits`-bit values ([`Block::I16`]).
-    I16(Vec<i16>, u32),
+    /// 16-bit I/Q, read as its scale says ([`Block::I16`]).
+    I16(Vec<i16>, I16Scale),
     Iq(Vec<Complex32>),
     /// Samples lost here.
     Gap(u64),
@@ -162,7 +163,7 @@ impl Chunk {
     fn of(block: &Block, keep: usize) -> Chunk {
         match block {
             Block::U8(b) => Chunk::Bytes(b[..keep * 2].to_vec()),
-            Block::I16 { iq, bits } => Chunk::I16(iq[..keep * 2].to_vec(), *bits),
+            Block::I16 { iq, scale } => Chunk::I16(iq[..keep * 2].to_vec(), *scale),
             Block::Iq(b) => Chunk::Iq(b[..keep].to_vec()),
             Block::Real16(_) => unreachable!("the inbox makes them I/Q"),
             Block::Audio { .. } => unreachable!("a stream's audio isn't captured: Tap::samples"),
@@ -717,13 +718,13 @@ fn write_samples(rx: mpsc::Receiver<Chunk>, path: &Path, activity: &Activity) ->
                 out = b;
                 &out
             }
-            Ok(Chunk::I16(v, bits)) => {
+            Ok(Chunk::I16(v, scale)) => {
                 w.format = Some(SampleFormat::Cs16);
                 w.samples += v.len() as u64 / 2;
                 out.clear();
                 out.reserve(v.len() * 2);
                 for x in &v {
-                    out.extend_from_slice(&(x << (16 - bits)).to_le_bytes());
+                    out.extend_from_slice(&scale.to_cs16(*x).to_le_bytes());
                 }
                 &out
             }
@@ -1441,8 +1442,8 @@ mod tests {
         let path = dir.join("x");
         let at = Instant::now();
         tap.arm(Job { tx, left: 3, not_before: at, started: false, rate_hz: 1000.0, center_hz: 1e6, clock: (at, 0.0), failed: Arc::default(), activity: Arc::default() });
-        tap.samples(&Block::I16 { iq: pool.copy(&[-2048, 2047, 1, -1]), bits: 12 }, 0, at);
-        tap.samples(&Block::I16 { iq: pool.copy(&[100, -100, 5, 6]), bits: 16 }, 0, at);
+        tap.samples(&Block::I16 { iq: pool.copy(&[-2048, 2047, 1, -1]), scale: I16Scale::BITS12 }, 0, at);
+        tap.samples(&Block::I16 { iq: pool.copy(&[100, -100, 5, 6]), scale: I16Scale::BITS16 }, 0, at);
         let w = write_samples(rx, &path, &Activity::default()).unwrap();
         assert_eq!((w.samples, w.format), (3, Some(SampleFormat::Cs16)));
         let back: Vec<i16> = fs::read(&path).unwrap().as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect();

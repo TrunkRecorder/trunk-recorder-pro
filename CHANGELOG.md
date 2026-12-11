@@ -6,7 +6,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 ## [Unreleased]
 
 - **16-bit samples stay 16-bit until the channelizer takes them.** A bladeRF's sc16 and sc12, a USRP's, a
-  SoapySDR device's that sends 16-bit samples (a bladeRF through SoapyBladeRF) and cs16 captures were made
+  SoapySDR device's that sends 16-bit samples (a bladeRF through SoapyBladeRF), a SpyServer's 16-bit stream
+  (its digital gain still divided out) and cs16 captures were made
   float I/Q on the radio's thread, which then went through the queue and the decoding thread at twice their
   bytes; they're now made float only as the channelizer copies them in, as 8-bit samples are. Replaying a
   16-bit capture takes 11 % less CPU: on a Ryzen AI 9 HX 370, one core keeps up with 124 MSPS instead of 111

@@ -3,6 +3,7 @@
 //! (`<captureDir>/<shortName>/<YYYY>/<M>/<D>/<tg>-<epoch>_<freq>.wav|json`, a folder per system) and
 //! publishes what happens to the browser interface through the [`Hub`].
 
+use trunk_core::dsp::iq16::I16Scale;
 use crate::kept;
 use trunk_app::config::{edit_names, NameLists, SystemNames};
 use trunk_app::protocol::TalkgroupEdit;
@@ -1079,7 +1080,7 @@ pub(crate) fn run_file(source: usize, path: &str, rate_hz: f64, realtime: bool, 
             SampleFormat::Cs16 => {
                 let mut v = sink.i16_buffer(buf.len() / 2);
                 v.vec().extend(trunk_app::samples::i16s(&buf));
-                sink.send(sdr::Block::I16 { iq: v, bits: 16 }, 0, Instant::now())
+                sink.send(sdr::Block::I16 { iq: v, scale: I16Scale::BITS16 }, 0, Instant::now())
             }
             SampleFormat::Cf32 => sink.iq(&trunk_app::samples::to_iq(format, &buf), 0, Instant::now()),
         };
@@ -1173,7 +1174,7 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
             tap.samples(&block, dropped, at);
             match &block {
                 Block::U8(b) => feeder.push(b, dropped, at_ms(at)),
-                Block::I16 { iq, bits } => feeder.push_i16(iq, *bits, dropped, at_ms(at)),
+                Block::I16 { iq, scale } => feeder.push_i16(iq, *scale, dropped, at_ms(at)),
                 Block::Iq(b) => feeder.push_iq(b, dropped, at_ms(at)),
                 Block::Real16(_) => unreachable!("the inbox makes them I/Q"),
                 Block::Audio { samples, channels } => feeder.push_audio(samples, *channels, dropped, at_ms(at)),
@@ -2776,7 +2777,7 @@ mod file_tests {
             })
         };
         match first(&cs16, SampleFormat::Cs16) {
-            Some(Block::I16 { iq, bits: 16 }) => assert_eq!(&iq[..], &values),
+            Some(Block::I16 { iq, scale: I16Scale::BITS16 }) => assert_eq!(&iq[..], &values),
             _ => panic!("cs16: not 16-bit"),
         }
         assert!(matches!(first(&cf32, SampleFormat::Cf32), Some(Block::Iq(iq)) if iq[..] == [trunk_core::Complex32::new(0.5, -0.25)]));

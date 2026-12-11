@@ -4,6 +4,7 @@
 //! low), plus the counts the session already keeps. Looks at one sample in
 //! [`EVERY`], so it costs next to nothing on the sample path.
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::collections::VecDeque;
 
 use trunk_core::metrics::Sink;
@@ -78,10 +79,10 @@ impl SampleMeter {
         self.looked += looked;
     }
 
-    /// 16-bit IQ, interleaved, holding `bits`-bit values: as [`Self::iq`] at full scale 2^(bits−1).
-    pub fn i16(&mut self, v: &[i16], bits: u32) {
+    /// 16-bit IQ, interleaved, read as `scale` says: as [`Self::iq`] at its full scale.
+    pub fn i16(&mut self, v: &[i16], scale: I16Scale) {
         self.samples += v.len() as u64 / 2;
-        let full = (1u32 << (bits - 1)) as f32;
+        let full = scale.full();
         let mut peak = 0u16;
         let mut clipped = 0u64;
         let mut looked = 0u64;
@@ -255,12 +256,12 @@ mod tests {
             m.report(&mut g, false);
             ["peak", "clipPct", "samples"].map(|k| g.0.iter().find(|(n, _)| n == k).unwrap().1)
         };
-        for (bits, full) in [(12, 2048.0f32), (16, 32768.0)] {
+        for (scale, full) in [(I16Scale::BITS12, 2048.0f32), (I16Scale::BITS16, 32768.0)] {
             let v: Vec<i16> = (0..4096).map(|i| [(full * 0.1) as i16, -(full * 0.995) as i16][(i / 32) % 2]).collect();
             let iq: Vec<Complex32> = v.chunks_exact(2).map(|p| Complex32::new(p[0] as f32 / full, p[1] as f32 / full)).collect();
-            let (a, b) = (report(&|m| m.i16(&v, bits)), report(&|m| m.iq(&iq)));
-            assert!((a[0] - b[0]).abs() < 1e-9 && a[1..] == b[1..], "{bits} bits: {a:?} {b:?}");
-            assert!(a[1] > 0.0, "{bits} bits: the −0.995 samples clip");
+            let (a, b) = (report(&|m| m.i16(&v, scale)), report(&|m| m.iq(&iq)));
+            assert!((a[0] - b[0]).abs() < 1e-9 && a[1..] == b[1..], "{scale:?}: {a:?} {b:?}");
+            assert!(a[1] > 0.0, "{scale:?}: the −0.995 samples clip");
         }
     }
 
