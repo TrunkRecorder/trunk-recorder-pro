@@ -204,6 +204,12 @@ pub enum TrackerOut {
     /// transmission is over. With conversation mode off that ends its call
     /// ([`super::calls::CallManager::terminated`]).
     Ended,
+    /// A transmission began, with or without a terminator before it: P25
+    /// Phase 1's HDU, or LDUs back after a gap off the last ones' beat (a
+    /// transmission's LDUs come every 0.18 s; a fade's keep that beat, a new
+    /// key-up has its own). A call with audio since is split there, not only
+    /// for a gap ([`super::calls::CallConfig::new_transmission`]).
+    Began,
     /// A signal tap's piece ([`VoiceSpec::taps`]): for whoever taps the channel, not its call
     /// ([`super::taps::Streams::sift`] takes it out).
     Tap(TapPiece),
@@ -226,7 +232,7 @@ impl TrackerOut {
     pub fn evidence(&self) -> Evidence {
         match self {
             TrackerOut::AnalogAudio(_) | TrackerOut::Subaudible(_) | TrackerOut::Tap(_) => Evidence::None,
-            TrackerOut::Audio(..) => Evidence::Frame,
+            TrackerOut::Audio(..) | TrackerOut::Began => Evidence::Frame,
             TrackerOut::Info { .. }
             | TrackerOut::Cipher(_)
             | TrackerOut::Decrypted

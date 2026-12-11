@@ -2663,6 +2663,13 @@ impl Core {
             let Some(t) = self.trunks.get_mut(site as usize) else { continue };
             let system = t.system;
             let now = t.now_s;
+            // A transmission began on the channel: its call is split there if its audio comes after a gap.
+            if let TrackerOut::Began = o {
+                if let Some(c) = t.calls.calls.iter_mut().find(|c| c.id == id) {
+                    c.began_s = now;
+                }
+                continue;
+            }
             // Conversation mode off: the transmission's terminator ends its call; the channel is kept for the next.
             if let TrackerOut::Ended = o {
                 if self.radio.recordings.get(&id).is_some_and(|r| !r.rec.audio.is_empty()) {
@@ -2777,7 +2784,7 @@ impl Core {
                 TrackerOut::Subaudible(_) => {}
                 // (Handled above.)
                 // (A tap's piece went to its stream: [`Radio::route`].)
-                TrackerOut::Talkgroup(_) | TrackerOut::Ended | TrackerOut::Tap(_) => {}
+                TrackerOut::Talkgroup(_) | TrackerOut::Ended | TrackerOut::Began | TrackerOut::Tap(_) => {}
                 TrackerOut::Position(p) => self.events.extend(CallManager::position(system, call, &p, &mut self.call_events)),
                 TrackerOut::Alias(a) => {
                     let tg = call.map(|c| c.talkgroup);

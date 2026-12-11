@@ -74,6 +74,15 @@ at 256 kS/s (chosen by hand) and an IQ capture of one radio. **Upgrade if you ha
   it's an R2, and a source won't start on rates its radio didn't list (set by the R2's pair, a Mini at 2.5 MSPS ran
   at 3): "didn't say which sample rates it runs at …: unplug it and plug it back in". Nothing needs installing for an
   Airspy: the driver is built in.
+- **A transmission isn't split where a weak site lost its frames a while.** With `conversationMode` off, a
+  trunked P25 Phase 1 call's audio after more than 0.5 s of none was a new transmission even with no talker
+  granted since: a fade on one site cut a transmission in two, and its rest, a transmission no other site had,
+  was saved beside another site's copy of the whole, the same message twice. It's the same transmission now
+  unless a talker was announced since or a new one began: an HDU, or LDUs back off the last ones' 0.18 s beat
+  (a fade keeps that beat, a new key-up has its own, so a weak site that missed a terminator still splits
+  there). Phase 2, DMR, NXDN, analog, ProVoice and TETRA voice, and conventional channels, still end on the
+  gap. On a 13-site ARMER system, same-talker splits went from about 270 a day (nearly
+  all on its weaker sites) to 5 in 25 hours.
 
 ## [0.6.5] — 2026-12-05
 
