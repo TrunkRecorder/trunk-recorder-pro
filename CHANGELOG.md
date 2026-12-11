@@ -5,6 +5,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A wrong access token is refused.** A token sent that isn't one of the recorder's (removed, made again,
+  mistyped) now gets 401, on every route and the WebSocket, even with anonymous View on: before, it was taken as
+  no token at all and quietly got View, so an app couldn't tell "your token was refused". No token is unchanged.
+- **Plugins can raise alerts.** A plugin's `alert` (SDK `Host::alert`: a title, text, and the system, talkgroup and
+  call it's about) goes on the event feed: Lately and Events on the dashboard, and `monitorEvent` of kind `alert`
+  to every connection, View too, kept for an app that connects later. Apps no longer have to read alerts out of a
+  plugin's log lines.
+- **Copy works over plain HTTP.** The Copy buttons (an access token's, say) did nothing on a page served over
+  HTTP, where browsers offer no clipboard API; they now copy as a selection there.
 - **The Tones card plays the call a pattern was heard on.** On a radio system's **Tones** card, ▶ plays
   the call the pattern was last heard on, in the Listen player (the tones themselves when that call wasn't
   kept). **Add** now opens the system's **Signals** in Setup with the pattern filled in, to look over

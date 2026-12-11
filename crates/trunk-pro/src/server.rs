@@ -310,11 +310,23 @@ async fn admitted(ctx: &Arc<Ctx>, loopback: bool, door: Door, mut req: Request, 
             let mut res = if cors && req.method() == Method::OPTIONS && req.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD) {
                 let allow = [(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST"), (header::ACCESS_CONTROL_ALLOW_HEADERS, "Authorization, Content-Type"), (header::ACCESS_CONTROL_MAX_AGE, "600")];
                 (StatusCode::NO_CONTENT, allow).into_response()
-            } else if auth.enabled && who.grants(&auth, &ctx.sessions).is_none() && !open(req.uri().path()) {
-                sign_in(&req)
             } else {
-                req.extensions_mut().insert(Caller { door, who });
-                next.run(req).await
+                match who {
+                    // (A token sent that's no one's, and no one else's say: refused, not anonymous. Pages open to anyone still answer.)
+                    Err(access::Unknown) if !open(req.uri().path()) => {
+                        log::debug!("{}", access::Logged::Refused { what: "an access token that isn't one of this recorder's" });
+                        unknown_token()
+                    }
+                    who => {
+                        let who = who.unwrap_or(Who::Anonymous);
+                        if auth.enabled && who.grants(&auth, &ctx.sessions).is_none() && !open(req.uri().path()) {
+                            sign_in(&req)
+                        } else {
+                            req.extensions_mut().insert(Caller { door, who });
+                            next.run(req).await
+                        }
+                    }
+                }
             };
             if let (true, Some(v)) = (cors, origin.and_then(|o| HeaderValue::from_str(&o).ok())) {
                 res.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
@@ -352,6 +364,13 @@ fn sign_in(req: &Request) -> Response {
         return sign_in_page(StatusCode::UNAUTHORIZED);
     }
     (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "Sign in first: an access token as Authorization: Bearer, ?token=, or POST /api/login.\n").into_response()
+}
+
+/// The answer to a request whose access token ([`access::identify`]) is
+/// none of this recorder's: a 401, whatever anonymous access allows, so a
+/// token removed or mistyped says so (a WebSocket is refused before it opens).
+fn unknown_token() -> Response {
+    (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, r#"Bearer error="invalid_token""#)], "That access token isn't one of this recorder's.\n").into_response()
 }
 
 /// The sign-in page, as `status`: 401 in place of a page asked for, 200 at
@@ -3015,6 +3034,16 @@ mod tests {
         ctx.config.lock().unwrap().server.auth.anonymous = Some(crate::config::ApiAccess::Listen);
         assert_eq!(get("/api/v1/calls", vec![]).await.0, 200);
         assert_eq!(get("/api/v1/export/calls", vec![]).await.0, 403);
+        // A token sent that's no one's (removed, mistyped), nothing else saying who, is refused, not taken as anonymous; the WebSocket too.
+        let wrong = format!("trp_{}", "0".repeat(64));
+        for (p, h) in [("/api/v1/calls", bearer(&wrong)), ("/api/ws", bearer(&wrong)), ("/calls/x.wav", bearer(&wrong))] {
+            let (code, h, _) = get(p, h).await;
+            assert_eq!((code, h.get("www-authenticate").map(|v| v.to_str().unwrap())), (401, Some(r#"Bearer error="invalid_token""#)), "{p}");
+        }
+        assert_eq!(http(addr, "GET", &format!("/api/v1/calls?token={wrong}"), &[], None).await.0, 401, "?token=");
+        assert_eq!(get("/api/v1/calls", [bearer(&wrong), vec![("cookie", cookie.clone())]].concat()).await.0, 200, "a session still says who");
+        assert_eq!(get("/api/schema", bearer(&wrong)).await.0, 200, "what's open to anyone still answers");
+        assert_eq!(get("/api/v1/calls", vec![("authorization", "Bearer ".into())]).await.0, 200, "no secret in it: none sent");
         // Off: the port's access, as ever; signing in still says who (the user's role, not the port's).
         ctx.config.lock().unwrap().server.auth.enabled = false;
         assert_eq!(get("/api/v1/export/calls", vec![]).await.0, 200);
