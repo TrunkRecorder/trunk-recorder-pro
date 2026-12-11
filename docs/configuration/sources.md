@@ -332,10 +332,9 @@ one, so installing `bladerf-fpga` 0.16.0 makes one with firmware 2.4.0 unusable 
 updated. The source
 says which to update; `bladeRF-cli -f bladeRF_fw_v2.6.0.img` updates the firmware even then.
 
-sc12's samples reach the DSP as float I/Q, four times the bytes of sc8's. At 122.88 MSPS that can be more
-than one core keeps up with: with one FM channel on a Ryzen AI 9 HX 370, sc12 kept up at 110 MSPS but not
-at 122.88, where the recorder's queue filled and dropped samples (`dropped/queue`); sc8 took about 60 %
-of a core.
+sc16 and sc12 samples reach the DSP as the board's 12-bit values, twice the bytes of sc8's, and are made
+float only as the channelizer takes them. With one FM channel at 122.88 MSPS on a Ryzen AI 9 HX 370, the
+recorder took 56–75 % of a core with sc12 and 60–73 % with sc8, depending on which kind of core it ran on.
 
 Samples that USB drops are counted from the board's sample timestamps.
 

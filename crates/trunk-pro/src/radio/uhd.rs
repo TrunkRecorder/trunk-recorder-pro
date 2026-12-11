@@ -3,13 +3,13 @@
 //! or the Ettus PPA), or the Ettus installer on Windows — plus the FPGA
 //! images (`uhd_images_downloader`) that UHD needs to open a device.
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use libloading::Library;
-use num_complex::Complex32;
 use trunk_app::config::WireFormat;
 
 use super::{cstr, ppm_corrected, Deadline, DriverInfo, Handed};
@@ -438,7 +438,9 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
             actual / 1e6,
             if usb2 && cfg.rate_hz > 8e6 && otw == "sc16" { " — USB 2.0 has little room for that: expect overflows (a USB 3 port, or wire format sc12)" } else { "" }
         );
-        let (cpu, otw, sargs) = (c"fc32".to_owned(), CString::new(otw).map_err(|e| e.to_string())?, c"".to_owned());
+        // 16-bit on the host whatever the wire carries (UHD scales sc12 and sc8 up): sent as such
+        // ([`Block::I16`]), not made float here.
+        let (cpu, otw, sargs) = (c"sc16".to_owned(), CString::new(otw).map_err(|e| e.to_string())?, c"".to_owned());
         let mut chan = [0usize];
         let mut sa = StreamArgs {
             cpu_format: cpu.as_ptr() as *mut c_char,
@@ -461,8 +463,7 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
         let mut next_t: Option<f64> = None;
         // (A USRP that has sent no samples for this long has stopped.)
         pump(sink, stop, ctl, Silence::new(Silence::LINK), &mut s, |s, c, sink| c.apply(s, cfg.center_hz, sink), |s, sink, silence, _| {
-            let mut buf = sink.iq_buffer(per);
-            buf.vec().resize(per, Complex32::default());
+            let mut buf = sink.i16_buffer(per * 2);
             let mut ptr = buf.vec().as_mut_ptr() as *mut c_void;
             let mut n = 0usize;
             check(a, "receive", (a.rx_streamer_recv)(s.rx, &mut ptr, per, &mut s.md, 1.0, false, &mut n))?;
@@ -491,8 +492,9 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
                 }
                 next_t = Some(t + n as f64 / cfg.rate_hz);
             }
-            buf.vec().truncate(n);
-            Ok(sink.send(Block::Iq(buf), dropped, Instant::now()))
+            // SAFETY: its capacity is per × 2 values (i16_buffer), and the read filled n ≤ per samples of two.
+            buf.vec().set_len(n.min(per) * 2);
+            Ok(sink.send(Block::I16 { iq: buf, scale: I16Scale::BITS16 }, dropped, Instant::now()))
         })
     }
 }

@@ -161,8 +161,8 @@ Stages in order. Thread in brackets.
      Sent as raw `u8` (`Block::U8`, in a reused `Pooled` buffer).
    - HackRF One (`radio/hackrf.rs`, pure Rust over `nusb`): raw bytes like an RTL-SDR, firmware
      2021.03 or newer.
-   - USRP (`radio/uhd.rs`, UHD loaded at run time): about 10 ms per block, float IQ
-     (`Block::Iq`). Adds `num_recv_frames=1024` to the device args; picks the wire format from the
+   - USRP (`radio/uhd.rs`, UHD loaded at run time): about 10 ms per block, 16-bit IQ as UHD hands it
+     over (`sc16` on the host, whatever the wire carries; `Block::I16`). Adds `num_recv_frames=1024` to the device args; picks the wire format from the
      USB link speed (`radio/usb_speed.rs`); doubles a B2xx's master clock when UHD would run it at the rate.
    - Airspy and HydraSDR RFOne (`radio/airspy.rs`, one driver built in: `crates/libairspy-rs`, pure Rust over
      USB; an RFOne is found by its own USB ids, serial and firmware, an Airspy by its own): a USB
@@ -189,20 +189,26 @@ Stages in order. Thread in brackets.
      synchronous interface as sc16 or sc8 with metadata, so overruns show as gaps in the sample
      timestamps and are reported as dropped, or as sc12 (packed), which has none. libbladeRF 2.6.0
      renumbered its sample formats under the same soname, so the numbers are asked of the library
-     (`bladerf_format_to_string`) or told by its version. sc8 goes to the `Inbox` as 8-bit bytes,
-     as a HackRF's do. Oversampling (a bladeRF 2.0's AD9361 at twice its rate, to 122.88 MSPS)
+     (`bladerf_format_to_string`) or told by its version. sc16 and sc12 are read straight into the
+     block sent, as 12-bit values (`Block::I16`); sc8 goes to the `Inbox` as 8-bit bytes, as a
+     HackRF's do. Oversampling (a bladeRF 2.0's AD9361 at twice its rate, to 122.88 MSPS)
      is set before the rate.
-   - SoapySDR (`radio/soapy.rs`): about 10 ms per block, float IQ.
-   - File (`runtime::run_file`): 32,768 samples per chunk, paced to real time or as fast as the
+   - SoapySDR (`radio/soapy.rs`): about 10 ms per block, 16-bit IQ when the device sends that (its
+     native format CS16, at a full scale of 2^(bits−1): `Block::I16`), else float IQ.
+   - File (`runtime::run_file`): 32,768 samples per chunk (a cs16 capture's as `Block::I16`), paced to real time or as fast as the
      engine takes them. Captures played as fast as they go keep within 100 ms of air of each other
      (`runtime::Air`).
    Each block is stamped with `Instant::now()` (`at`) and carries the driver's `dropped` count.
 2. **Source queue** [between threads]. One `sync_channel::<SourceMsg>(256)` per source, from its
    `source-N` to its `dsp-N`. A live radio's `Sink` never blocks: when the queue is full the block is dropped and counted (see section 7). Errors and ends
    go on to the engine thread as `EngineCmd::Source`.
-3. **`Feeder::push` / `push_iq`** [`dsp-N`]. Records drops (`Feeder::gap` feeds them to
+3. **`Feeder::push` / `push_i16` / `push_iq`** [`dsp-N`]. Records drops (`Feeder::gap` feeds them to
    `Engine::push_gap` as faint noise), feeds the wall-clock fit (`ClockFit`) and the sample meter,
-   then calls `Engine::push_u8` / `push_iq`. `Feeder::idle` fills in a source quiet for over 1 s (a stream's: 5 s; `Delivery`).
+   then calls `Engine::push_u8` / `push_i16` / `push_iq`. 8-bit and 16-bit samples are made float
+   only as the channelizer copies them into its block (`Channelizer::feed_u8` / `feed_i16`; 16-bit
+   read as its `I16Scale` says, `dsp::iq16`, one rule for the survey, profiler, meter and IQ capture too): float
+   IQ is four times an 8-bit sample's bytes through the queue and this thread's cache, and at tens of
+   MSPS that costs more than the conversion does (`tools/format-cost`). `Feeder::idle` fills in a source quiet for over 1 s (a stream's: 5 s; `Delivery`).
    Each block carries how many blocks its queue held as it went in (`queued`, counted by the
    `Sink` and counted out by its `Slot` once taken). Before each block, `feed_source` tells the
    feeder that and how long since the driver handed the block over (`Feeder::took`), the queue's
@@ -1307,7 +1313,7 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 
 | Variant | Fields |
 |---|---|
-| `Samples` | `source: usize`, `block: Block`, `dropped: u64`, `at: Instant`. `Block` is `U8` (offset 8-bit IQ), `Iq` (float) or `Real16` (an Airspy's real samples, made IQ by the `Inbox`), each in a reused `Pooled` buffer |
+| `Samples` | `source: usize`, `block: Block`, `dropped: u64`, `at: Instant`. `Block` is `U8` (offset 8-bit IQ), `I16` (16-bit IQ and how it's read, `dsp::iq16::I16Scale`: the bits its values hold and a gain to divide out, a SpyServer's), `Iq` (float) or `Real16` (an Airspy's real samples, made IQ by the `Inbox`), each in a reused `Pooled` buffer |
 | `Error` | `source`, `error: String` (passed on to the engine thread) |
 | `End` | `source` (passed on to the engine thread) |
 | `Tuned` | `center_hz` (survey only) |

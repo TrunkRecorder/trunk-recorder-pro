@@ -11,6 +11,7 @@ pub mod filters;
 pub mod front;
 pub mod fm;
 pub mod inband;
+pub mod iq16;
 pub mod levels;
 pub mod msd;
 pub mod nrz;

@@ -12,6 +12,7 @@
 //! no capture is running. A capture's samples queue for a writer thread; a
 //! writer that falls behind ends the capture, it never holds up decoding.
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -53,6 +54,8 @@ enum Chunk {
     /// When the first sample was received, Unix ms.
     Begin(f64),
     Bytes(Vec<u8>),
+    /// 16-bit I/Q, read as its scale says ([`Block::I16`]).
+    I16(Vec<i16>, I16Scale),
     Iq(Vec<Complex32>),
     /// Samples lost here.
     Gap(u64),
@@ -151,6 +154,7 @@ impl Chunk {
     fn samples(&self) -> u64 {
         match self {
             Chunk::Bytes(b) => b.len() as u64 / 2,
+            Chunk::I16(v, _) => v.len() as u64 / 2,
             Chunk::Iq(v) => v.len() as u64,
             _ => 0,
         }
@@ -159,6 +163,7 @@ impl Chunk {
     fn of(block: &Block, keep: usize) -> Chunk {
         match block {
             Block::U8(b) => Chunk::Bytes(b[..keep * 2].to_vec()),
+            Block::I16 { iq, scale } => Chunk::I16(iq[..keep * 2].to_vec(), *scale),
             Block::Iq(b) => Chunk::Iq(b[..keep].to_vec()),
             Block::Real16(_) => unreachable!("the inbox makes them I/Q"),
             Block::Audio { .. } => unreachable!("a stream's audio isn't captured: Tap::samples"),
@@ -711,6 +716,16 @@ fn write_samples(rx: mpsc::Receiver<Chunk>, path: &Path, activity: &Activity) ->
                 w.format = Some(SampleFormat::Cu8);
                 w.samples += b.len() as u64 / 2;
                 out = b;
+                &out
+            }
+            Ok(Chunk::I16(v, scale)) => {
+                w.format = Some(SampleFormat::Cs16);
+                w.samples += v.len() as u64 / 2;
+                out.clear();
+                out.reserve(v.len() * 2);
+                for x in &v {
+                    out.extend_from_slice(&scale.to_cs16(*x).to_le_bytes());
+                }
                 &out
             }
             Ok(Chunk::Iq(iq)) => {
@@ -1414,6 +1429,25 @@ mod tests {
         assert_eq!(w.start_ms, 5000.0 - 4.0, "its first block began before it arrived");
         assert_eq!(fs::metadata(&path).unwrap().len(), 14);
         assert!(failed.lock().unwrap().is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 16-bit samples are written as they came, a bladeRF's 12-bit values at the file's full scale; a
+    /// capture longer than wanted is cut at a whole sample.
+    #[test]
+    fn sixteen_bit_samples_are_written_at_full_scale() {
+        let (pool, tap) = (crate::sdr::Pool::<i16>::default(), Tap::default());
+        let (tx, rx) = mpsc::sync_channel(16);
+        let dir = temp("i16");
+        let path = dir.join("x");
+        let at = Instant::now();
+        tap.arm(Job { tx, left: 3, not_before: at, started: false, rate_hz: 1000.0, center_hz: 1e6, clock: (at, 0.0), failed: Arc::default(), activity: Arc::default() });
+        tap.samples(&Block::I16 { iq: pool.copy(&[-2048, 2047, 1, -1]), scale: I16Scale::BITS12 }, 0, at);
+        tap.samples(&Block::I16 { iq: pool.copy(&[100, -100, 5, 6]), scale: I16Scale::BITS16 }, 0, at);
+        let w = write_samples(rx, &path, &Activity::default()).unwrap();
+        assert_eq!((w.samples, w.format), (3, Some(SampleFormat::Cs16)));
+        let back: Vec<i16> = fs::read(&path).unwrap().as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect();
+        assert_eq!(back, [-32768, 32752, 16, -16, 100, -100]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

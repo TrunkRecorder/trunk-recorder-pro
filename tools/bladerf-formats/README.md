@@ -16,6 +16,9 @@ pip install websockets
 ./check.py --fpga hostedxA4.rbf --expect-refused sc12,over-sc12   # an older FPGA image
 ./check.py --modes over,over --ticks          # a mode twice, with the rate of each second
 ./check.py --modes over-sc12 --rate 100e6     # another rate
+./check.py --modes over-sc12 --threads        # and each busy thread's CPU and page faults
+./check.py --modes over-sc12 --cpus 4-11      # the recorder on these CPUs only
+./check.py --modes soapy,soapy-fast           # the board through SoapySDR (SoapyBladeRF)
 ```
 
 It starts with the versions of libbladeRF and of the board's firmware and FPGA image. `--fpga`
@@ -27,6 +30,14 @@ oversampling mode. `--stall` pauses the recorder (SIGSTOP) for that many seconds
 board overruns: with sc16 and sc8 the source counts what was lost as `dropped/driver`. The
 seconds before the samples reach the rate set (the board starting up) are left out of the
 measurement, and the line says how many.
+
+`--threads` adds the recorder's busy threads from the third second to the end: each one's share of
+a core in user and kernel time, and its minor page faults a second (`dsp-0` decodes, `source-0`
+reads the radio). `--cpus` runs the recorder on those CPUs only (`taskset -c`): on a hybrid CPU,
+whose cores differ in speed and cache, a thread's share of a core depends on where it ran, so
+builds are compared on one kind of core at a time, by turns. The `soapy` and `soapy-fast` modes
+(10 and 61.44 MSPS) open the board through SoapySDR instead (`"type": "soapy"`,
+`driver=bladerf`); they aren't in the default run.
 
 Each mode runs `trunk-pro serve` on a config of its own in a temporary folder, with one bladeRF
 source and one FM channel, so the usual config, calls and data aren't touched. Close anything else
