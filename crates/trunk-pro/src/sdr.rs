@@ -190,13 +190,31 @@ pub struct Sink {
     pending: Option<(Pooled<u8>, u64, Instant)>,
     /// The threads before the radio opened: its driver's are raised on the first samples.
     raise: Option<priority::Before>,
+    /// Whether any samples came this time it was open.
+    heard: bool,
+    /// Whether a reset of the radio's USB device was allowed when it opened ([`run_with`]), and
+    /// what the driver reset ([`Sink::reset`]).
+    may_reset: bool,
+    reset: Option<String>,
 }
 
 impl Sink {
     /// For source `source` at `rate_hz`; `live`: a radio (see [`Sink::live`]).
     pub fn new(source: usize, tx: SyncSender<SourceMsg>, rate_hz: f64, live: bool) -> Sink {
         let gather = ((rate_hz * 2.0 * GATHER.as_secs_f64()) as usize).clamp(16 << 10, 1 << 20);
-        Sink { source, tx, live, lost: 0, queue_lost: 0, queued: Arc::default(), closed: false, asked: None, bytes: Pool::default(), iq: Pool::default(), real: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None }
+        Sink { source, tx, live, lost: 0, queue_lost: 0, queued: Arc::default(), closed: false, asked: None, bytes: Pool::default(), iq: Pool::default(), real: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None, heard: false, may_reset: true, reset: None }
+    }
+
+    /// Whether the driver may reset the radio's USB device now that its stream has stalled: a
+    /// wedged radio often comes back from a reset as from being unplugged. Once per stall: not
+    /// again until a stream has brought samples since the last reset ([`run_with`]).
+    pub fn may_reset(&self) -> bool {
+        self.may_reset || self.heard
+    }
+
+    /// The driver reset the radio's USB device (`what`, for the log).
+    pub fn reset(&mut self, what: impl Into<String>) {
+        self.reset = Some(what.into());
     }
 
     /// An empty buffer for `n` I/Q samples, to fill and [`Sink::send`].
@@ -225,6 +243,7 @@ impl Sink {
     /// 8-bit I/Q straight from the radio, gathered into messages of about
     /// [`GATHER`]; `dropped` samples were lost just before `raw`.
     pub fn bytes(&mut self, wire: Wire, raw: &[u8], dropped: u64, at: Instant) -> bool {
+        self.heard |= !raw.is_empty();
         if dropped > 0 {
             // (The gap starts a message: it comes before these samples.)
             self.flush();
@@ -255,6 +274,7 @@ impl Sink {
     }
 
     fn put(&mut self, block: Block, dropped: u64, at: Instant) -> bool {
+        self.heard = true;
         if let Some(b) = self.raise.take() {
             // The driver's threads are all running by now.
             priority::raise_new(&b);
@@ -498,6 +518,7 @@ pub fn run_with<R: Radio>(source: usize, mut radio: R, asked: Option<Gain>, tx: 
     priority::raise_self();
     let held = || ctl.as_ref().is_some_and(|c| c.held());
     let mut released = false;
+    let mut may_reset = true;
     while !stop.load(Ordering::Relaxed) {
         if held() {
             if !released {
@@ -522,7 +543,13 @@ pub fn run_with<R: Radio>(source: usize, mut radio: R, asked: Option<Gain>, tx: 
         let mut sink = Sink::new(source, tx.clone(), radio.rate_hz(), true);
         sink.asked = now.or(asked);
         sink.raise = Some(priority::before());
+        sink.may_reset = may_reset;
         let r = radio.stream_once(&mut sink, &stop, ctl.as_deref());
+        // A reset that brought no samples isn't tried again; one is allowed again once samples come.
+        may_reset = sink.reset.is_none() && sink.may_reset();
+        if let Some(what) = sink.reset.take() {
+            log::warn!("{what}");
+        }
         // Nobody takes its samples any more (its decoding thread is gone): opened again, it would
         // close at its first block, again and again (#358: an Airspy reopened every 50 ms).
         if sink.closed {
@@ -1241,6 +1268,47 @@ mod tests {
         }
         assert!(t.is_finished(), "still opening it: {} times", opens.load(Ordering::Relaxed));
         assert_eq!(opens.load(Ordering::Relaxed), 1);
+    }
+
+    /// A radio that stalls is reset at its first stall, and again only after a stream that
+    /// brought samples: a reset that didn't bring it back isn't tried at every reopen.
+    #[test]
+    fn a_stalled_radio_is_reset_once_until_samples_come_again() {
+        /// Each open: whether samples come before it stalls; and whether it was reset then.
+        struct Stalls(Mutex<Vec<bool>>, Mutex<Vec<bool>>);
+        impl Radio for Arc<Stalls> {
+            const BACKOFF: Duration = Duration::from_millis(1);
+            fn rate_hz(&self) -> f64 {
+                1e6
+            }
+            fn retune_to(&mut self, _: f64) {}
+            fn gain_to(&mut self, _: Gain) {}
+            fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, _: Option<&Control>) -> Result<(), String> {
+                let mut script = self.0.lock().unwrap();
+                if script.is_empty() {
+                    stop.store(true, Ordering::Relaxed);
+                    return Ok(());
+                }
+                if script.remove(0) {
+                    sink.bytes(Wire::Offset, &[0x80; 512], 0, Instant::now());
+                }
+                let reset = sink.may_reset();
+                if reset {
+                    sink.reset("reset");
+                }
+                self.1.lock().unwrap().push(reset);
+                Err("stalled".into())
+            }
+        }
+        let resets = |script: &[bool]| {
+            let radio = Arc::new(Stalls(Mutex::new(script.to_vec()), Mutex::new(Vec::new())));
+            let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+            run_with(0, radio.clone(), None, tx, Arc::new(AtomicBool::new(false)), None);
+            let r = radio.1.lock().unwrap().clone();
+            r
+        };
+        assert_eq!(resets(&[true, false, false, true, true]), [true, false, false, true, true], "samples, then a stall: reset each time");
+        assert_eq!(resets(&[false, false, false, true, false]), [true, false, false, true, false], "silent from the start: reset once, then not until samples came");
     }
 
     /// Released while recording: the radio closes at its next block and isn't opened again (said

@@ -14,6 +14,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   plugin's log lines.
 - **Copy works over plain HTTP.** The Copy buttons (an access token's, say) did nothing on a page served over
   HTTP, where browsers offer no clipboard API; they now copy as a selection there.
+- **An RTL-SDR that stops sending samples is reset over USB** before it's reopened (Linux and macOS), as
+  unplugging it and plugging it back in would. A wedged dongle (still plugged in, sending nothing) wasn't brought
+  back by reopening it: the source reopened it every 2 seconds for as long as it stayed wedged. The log says
+  `RTL-SDR … stalled: reset its USB device, as if unplugged and plugged back in`. A reset that didn't bring samples
+  back isn't tried again until the dongle has sent some. `tools/rtl-wedge` wedges a dongle to test this.
 
 ## [0.6.6] — 2026-12-09
 
