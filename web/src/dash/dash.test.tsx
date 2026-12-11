@@ -926,6 +926,25 @@ test("RF: a source's figures are read by the series key the recorder gave it, no
   assert.match(page("src/3"), /Headroom 20 dB .*Clipping 3\.00 %/, "by its number when the recorder says so");
 });
 
+test("RF: a radio over the network shows how late its samples came; one on USB doesn't", () => {
+  const c = defaultConfig();
+  c.sources = [{ id: 1, type: "rtlsdr", serial: "", address: "pi.local", gainDb: 40, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }];
+  running(c, []);
+  const src: SourceStatus = { index: 0, id: 1, key: "src/rtlsdr-pi.local:1234", device: { kind: "rtlsdr", address: "pi.local:1234" }, label: "rtl_tcp pi.local:1234", centerHz: 851_000_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: c.sources[0] };
+  const page = (values: Record<string, number>) => {
+    transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [src], load: 0, calls: [] });
+    transport.onMessage({ type: "stats", t: Date.now() / 1000, values, problems: [] });
+    setView("rf");
+    return text(renderToString(<RfPage />));
+  };
+  assert.match(page({ "src/rtlsdr-pi.local:1234/lateMs": 240 }), /Link delay 240 ms/);
+  setView("rf", 0);
+  assert.match(text(renderToString(<RfPage />)), /Link delay, ms/, "its history, on its own page");
+  assert.doesNotMatch(page({ "src/rtlsdr-pi.local:1234/peak": -20 }), /Link delay/, "the recorder said nothing of it (a radio on USB never does)");
+  setView("rf", 0);
+  assert.doesNotMatch(text(renderToString(<RfPage />)), /Link delay/, "nor any history of it");
+});
+
 test("RF: a source whose gain may be low suggests so (no warning) and offers Tune gain; the tuning's progress, then what it kept", () => {
   const c = defaultConfig();
   c.sources = [{ id: 1, type: "rtlsdr", serial: "1", gainDb: 25.4, agc: false, biasTee: false, centerHz: 851_000_000, rateHz: 2_400_000, ppm: 0 }];

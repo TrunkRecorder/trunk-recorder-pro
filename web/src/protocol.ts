@@ -1136,7 +1136,7 @@ export interface SourceStatus {
   unused?: boolean;
   /** The ppm that removes `errorPpm` (`settings.ppm` less it, as the radio takes it: an RTL-SDR whole ppm); null until measured. */
   ppmApply?: number | null;
-  /** The radio's crystal error, measured from its sample clock against this computer's clock, ppm (+: fast); null until measured (about 10 s). */
+  /** The radio's crystal error, measured from its sample clock against this computer's clock, ppm (+: fast); null until measured (about 10 s), and for a radio over the network whose rate is past any crystal's (±1000 ppm: samples missing, counted as `lost.unreported`). */
   clockPpm?: number | null;
   /** The correction autoTune applies now, ppm. */
   tunePpm?: number;
@@ -2060,7 +2060,7 @@ export interface DirListing {
 // ── The dashboard ────────────────────────────────────────────────────────────
 //
 // Series are named by `/`-separated keys (crates/trunk-app/src/stats):
-//   <source>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune}   (<source>: SourceStatus.key, src/<kind>-<serial or address> or src/<id>)
+//   <source>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune,lateMs}   (<source>: SourceStatus.key, src/<kind>-<serial or address> or src/<id>; lateMs: over the network)
 //   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>
 //   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,coverage,syncLossSym,phaseErr}
 //   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency|noDecoder>

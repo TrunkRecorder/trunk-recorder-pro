@@ -216,7 +216,9 @@ There are three ways to find the number:
   to N ppm** when the error is 0.3 ppm or more. The error is measured whether AutoTune is on or
   not. The **RF** page shows it too, and the dashboard warns when a source is more than 2 ppm off
   with AutoTune off. (The RF page also shows the *sample clock*, `clockPpm` in a source's status:
-  the radio's crystal measured against the computer's clock, which times the calls.)
+  the radio's crystal measured against the computer's clock, which times the calls. It isn't shown
+  for a radio over the network whose samples are going missing on the way: see
+  [A radio over the network](../troubleshooting.md#a-radio-over-the-network).)
 - **AutoTune** corrects for it automatically (see below).
 
 ### AutoTune

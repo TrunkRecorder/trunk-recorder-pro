@@ -116,7 +116,7 @@ Each source then has a card:
 | **Noise floor**, dBFS | The median power across the band. It rises with gain, and with interference. A sudden rise with no gain change means something nearby started making noise. |
 | **Headroom**, dB | How far the strongest signals are below full scale (the point where the radio clips). Under the meter: the share of samples clipping, if any. |
 | **Frequency error**, ppm | How far off the radio's frequency is, measured against the control channels (the towers' frequencies are very accurate). With AutoTune on it's corrected as it's measured; otherwise it says **AutoTune** off. It needs a control channel to measure. Steady: set the source's ppm. Drifting: temperature. See [Radios](radios.md). |
-| **Dropped**, samples/s | Samples lost because the computer or the USB bus didn't keep up. Anything but zero is red: calls on that source lose audio. Under it, where they were counted: **Driver** (reported by the radio's driver), **Queue full** (decoding fell behind) and **Unreported** (reported by nobody, found against the clock). See [Dropped samples](../troubleshooting.md#dropped-samples). |
+| **Dropped**, samples/s | Samples lost because the computer or the USB bus didn't keep up. Anything but zero is red: calls on that source lose audio. Under it, where they were counted: **Driver** (reported by the radio's driver), **Queue full** (decoding fell behind) and **Unreported** (reported by nobody, found against the clock). For a radio over the network (`rtl_tcp`, SpyServer, SoapyRemote), **Link delay**: how late its samples came in the last second, against the link at its best. Late isn't lost; samples that never come, steadily, are counted as **Unreported**. See [Dropped samples](../troubleshooting.md#dropped-samples) and [A radio over the network](../troubleshooting.md#a-radio-over-the-network). |
 
 Under **Frequency error** is **Clock vs PC**, the radio's sample clock against this computer's,
 in ppm. A source that none of the systems or channels use shows an **Unused** chip with
@@ -179,7 +179,7 @@ Click a source's name for its own page, which adds:
   **Quality** (see [Decode](#decode)). If every carrier is off by about the same ppm, it says so:
   set the source's ppm or turn on AutoTune.
 - **Over time**: noise floor and peaks, frequency error (measured and corrected), dropped samples,
-  clipping.
+  clipping, and for a radio over the network its link delay.
 
 On the desktop app, editors also see an **IQ capture** card at the bottom of the page; see
 [Recordings](recordings.md).
