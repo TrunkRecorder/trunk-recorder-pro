@@ -5,6 +5,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A wrong access token is refused.** A token sent that isn't one of the recorder's (removed, made again,
+  mistyped) now gets 401, on every route and the WebSocket, even with anonymous View on: before, it was taken as
+  no token at all and quietly got View, so an app couldn't tell "your token was refused". No token is unchanged.
+- **Plugins can raise alerts.** A plugin's `alert` (SDK `Host::alert`: a title, text, and the system, talkgroup and
+  call it's about) goes on the event feed: Lately and Events on the dashboard, and `monitorEvent` of kind `alert`
+  to every connection, View too, kept for an app that connects later. Apps no longer have to read alerts out of a
+  plugin's log lines.
+- **Copy works over plain HTTP.** The Copy buttons (an access token's, say) did nothing on a page served over
+  HTTP, where browsers offer no clipboard API; they now copy as a selection there.
+
 ## [0.6.6] — 2026-12-09
 
 Harris Phase 2 talker aliases sent just after a transmission are kept, a unit-to-unit call answered on its channel

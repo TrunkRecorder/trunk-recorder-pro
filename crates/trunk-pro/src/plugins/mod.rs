@@ -462,6 +462,7 @@ pub fn notes_to_log() -> host::Notes {
         }
         // (In the plugin's pluginRuntime.)
         Note::Metrics { .. } => {}
+        Note::Alert { plugin, alert } => log(&plugin, false, &format!("alert: {}{}", alert.title, if alert.text.is_empty() { String::new() } else { format!(": {}", alert.text) })),
     })
 }
 

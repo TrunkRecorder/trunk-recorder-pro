@@ -666,7 +666,7 @@ impl Plugins {
                 archive.result(path, plugin, *outcome, *took_ms);
             }
             let label = match &n {
-                Note::Log { plugin, .. } | Note::State { plugin, .. } | Note::Notice { plugin, .. } | Note::Result { plugin, .. } | Note::Metrics { plugin, .. } => {
+                Note::Log { plugin, .. } | Note::State { plugin, .. } | Note::Notice { plugin, .. } | Note::Result { plugin, .. } | Note::Metrics { plugin, .. } | Note::Alert { plugin, .. } => {
                     plugin.clone()
                 }
             };
@@ -683,6 +683,15 @@ impl Plugins {
                     }
                 }
             };
+            // An alert is the feed's, by its plugin (a copy's too), not the plugin's card's.
+            if let Note::Alert { alert, .. } = &n {
+                let e = trunk_app::stats::MonitorEvent::alert(&id, alert.clone());
+                if let Some(v) = monitor.emit(crate::clock::unix_s(), e) {
+                    publish(&hub, ToClient::MonitorEvent(body(v)));
+                }
+                log(n);
+                return;
+            }
             if !id.is_empty() {
                 let mut rt = runtime.lock().unwrap();
                 let r = rt.entry(id.clone()).or_default();
@@ -718,6 +727,7 @@ impl Plugins {
                         }
                     }
                     Note::Metrics { metrics, .. } => r.set_metrics(copy, metrics.clone()),
+                    Note::Alert { .. } => {}
                 }
                 publish(&hub, ToClient::PluginRuntime { id: id.clone(), runtime: json!(r) });
             }

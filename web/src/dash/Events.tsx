@@ -64,6 +64,8 @@ export function eventText(e: MonitorEvent): string {
       return e.problem ? problemText(snapshot(), e.problem) : e.kind;
     case "problemGone":
       return e.problem ? `Cleared · ${problemText(snapshot(), e.problem)}` : e.kind;
+    case "alert":
+      return `${e.title}${e.text ? ` · ${e.text}` : ""}`;
     default:
       return `${e.kind}${e.system ? ` (${e.system})` : ""}`;
   }
@@ -89,6 +91,8 @@ function eventTip(e: MonitorEvent): string | undefined {
     case "sourceDrops":
     case "sourceRecovered":
       return radio();
+    case "alert":
+      return [e.plugin, e.rule].filter(Boolean).join(" · ");
     default:
       return undefined;
   }
@@ -113,6 +117,8 @@ export function eventAt(e: MonitorEvent): Place {
       return ["rf"];
     case "pluginHealth":
       return ["plugins"];
+    case "alert":
+      return e.system && e.talkgroup !== undefined ? ["radio", e.system, "tg", e.talkgroup] : e.system ? ["radio", e.system] : ["plugins"];
     default:
       return ["platform"];
   }

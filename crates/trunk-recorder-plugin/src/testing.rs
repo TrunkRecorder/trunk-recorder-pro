@@ -70,6 +70,16 @@ impl Output {
             .collect()
     }
     /// Every metrics report, in order.
+    pub fn alerts(&self) -> Vec<crate::Alert> {
+        self.messages
+            .iter()
+            .filter_map(|m| match m {
+                PluginMessage::Alert(a) => Some(a.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn metrics(&self) -> Vec<Metrics> {
         self.messages
             .iter()

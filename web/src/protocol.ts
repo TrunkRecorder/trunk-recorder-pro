@@ -2250,7 +2250,8 @@ export interface MonitorEventBody {
     | "clockOk"
     | "clockStep"
     | "problem"
-    | "problemGone";
+    | "problemGone"
+    | "alert";
   /** A system's short name (talkgroup, radio, call volume, control channel events). */
   system?: string;
   /** Control channel events: the site's own name, when it has one other than its system's. */
@@ -2270,13 +2271,18 @@ export interface MonitorEventBody {
   source?: number;
   /** Source events: its radio, when known (what its series go by: SourceStatus.key). */
   device?: SourceDevice;
-  /** Source events: what the source was called then ("Source 2 (roof)", Source::title). */
+  /** Source events: what the source was called then ("Source 2 (roof)", Source::title). alert: its headline ("Emergency"). */
   title?: string;
   perS?: number;
   pct?: number;
   /** sourceQuiet: its peaks over the last minute, averaged, dBFS (gain may be low: no call on it for a day). */
   peakDb?: number;
+  /** pluginHealth, alert: the plugin's id. */
   plugin?: string;
+  /** alert: what in the plugin raised it (a rule's name); the call it's about, concluded (`transmissionId`, filed at `path`) or still running (`callId`). With `system`, `talkgroup`, `unit`, `text`. */
+  rule?: string;
+  transmissionId?: string;
+  callId?: number;
   state?: PluginState;
   message?: string;
   target?: string;
