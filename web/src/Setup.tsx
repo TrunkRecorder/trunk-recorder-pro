@@ -3638,6 +3638,23 @@ function DataTab(props: { c: Config }) {
           <Field label="Forget after, days unheard" hint="0: never" info="A talkgroup, radio or pair not heard for this long.">
             <NumberInput label="Forget after, days unheard" value={st?.registryDays ?? 365} onChange={(v) => set({ registryDays: Math.max(0, Math.round(v ?? 365)) })} />
           </Field>
+          {!low && (
+            <div className="field wide index-switch">
+              <div className="row">
+                <Switch label="Activity by site" checked={st?.siteActivity !== false} onChange={(v) => set({ siteActivity: v ? undefined : false })} />
+                <Info label="Activity by site">
+                  For a system of several sites: where each talkgroup is heard (its page's Sites card, the Talkgroups list's most active site) and where each radio last affiliated. A system of one site keeps nothing more either way.
+                </Info>
+              </div>
+              <Figs
+                inline
+                items={[
+                  { k: "Writes", v: "Low", title: "A little more of the registry written each time a talkgroup is heard: a day by hour, the week by day, per site" },
+                  { k: "Off", v: "No Sites card" },
+                ]}
+              />
+            </div>
+          )}
         </Group>
         <Group title="How long">
           <Field label="Call history, days" hint="0: forever · files untouched" info="How long calls stay findable by talkgroup and radio. Their files aren't touched.">

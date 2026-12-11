@@ -1904,6 +1904,12 @@ asks.
   history is read back in the background at start (`statsResult.loading` meanwhile).
 - **`Registry`**: per system, bounded maps of talkgroups (5,000), units (20,000), unit pairs,
   frequencies and affiliations, with a week of hourly activity.
+  Where a talkgroup is heard (a system of several sites only): `Registry::copy_end`, from each site's own
+  `CopyEnd`, adds its grant and air to the talkgroup's `TgSite` for that site (its `SiteId`, last heard, a day by hour
+  and the week before by day: the row is rewritten whenever the talkgroup is heard, so it's kept small),
+  recorded or not and whichever copy is saved. A radio's affiliation keeps the site that told it
+  (`Unit::aff_site`). `Session::sited` is the one rule for both: only a system of several sites keeps them. `radioQuery` `sites` (and `/api/v1/talkgroups/{system}/{talkgroup}/sites`) answers from them;
+  the talkgroups list says each one's most active site.
 - **`Monitor`**: notable events (talkgroup or unit first seen, talkgroup active, call volume,
   control channel lost / regained (`MonitorEvent::ControlLost { system, site, … }`: the system's
   short name and the site's own name), source drops, clipping, disk and spool space). A

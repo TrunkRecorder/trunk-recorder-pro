@@ -607,7 +607,7 @@ fn the_servers_messages() {
         };
         r.call_start(p25, &c, now - 10);
         r.call_end(p25, &c, now - 6);
-        r.unit(p25, &trunk_recorder_plugin::UnitEvent { unit: 7, talkgroup: Some(101), what: trunk_recorder_plugin::UnitWhat::Affiliation, ..Default::default() }, now);
+        r.unit(p25, &trunk_recorder_plugin::UnitEvent { unit: 7, talkgroup: Some(101), what: trunk_recorder_plugin::UnitWhat::Affiliation, ..Default::default() }, None, now);
         r.concluded(p25, &serde_json::from_value(json!({ "freq": 851_012_500u64, "snr": 18.5, "errorList": [{ "frames": 50, "error_count": 2, "bad_frames": 0 }] })).unwrap(), now);
     }
     ctx.series.lock().unwrap().insert(&trunk_app::stats::Rollup { t: now / 60 * 60, values: [("sys/p25/cc/good".to_string(), [30.0, 28.0, 33.0])].into() });

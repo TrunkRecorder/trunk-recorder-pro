@@ -23,6 +23,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   back by reopening it: the source reopened it every 2 seconds for as long as it stayed wedged. The log says
   `RTL-SDR … stalled: reset its USB device, as if unplugged and plugged back in`. A reset that didn't bring samples
   back isn't tried again until the dongle has sent some. `tools/rtl-wedge` wedges a dongle to test this.
+- **Which site a talkgroup is heard on** (issue 338), for a system of several sites. A talkgroup's page has a
+  **Sites** card (24 hours or 7 days): each site's grants of it, airtime, share of the air, the radios
+  affiliated there now and when it was last heard, the most active marked. The Talkgroups table has a **Most
+  active site** column ("West +2", or "level" when sites tie) and sorts by site. Counted from each site's own grants (`CopyEnd`), so a call
+  dropped as another site's duplicate, or one nothing recorded, still counts where it was heard. The same from
+  `GET /api/v1/talkgroups/{system}/{talkgroup}/sites` and `radioQuery` `sites`. Kept by site id, so a renamed site
+  keeps its figures; by hour for a day and by day for the week, to keep the registry's writes small. A system of one
+  site stores nothing more. Setup → Data → **Activity by site** (`storage.siteActivity`) turns it off, and Low-write
+  does too.
 
 ## [0.6.6] — 2026-12-09
 
