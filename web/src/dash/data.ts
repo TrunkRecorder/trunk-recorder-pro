@@ -93,6 +93,8 @@ export interface DashSystem {
   scopes: string[];
   /** Its switch: off while recording goes on without it, nothing of it runs (its radios stay open). */
   enabled: boolean;
+  /** Where its talkgroups and radios are heard is kept, by site: several sites, and the storage settings keep it (the recorder's `StorageSettings::keeps_sites`). */
+  bySite?: boolean;
 }
 
 /** One site of a dashboard system. */
@@ -125,7 +127,8 @@ export function dashSystems(s: AppState): DashSystem[] {
         return { id: site.id, name, key: siteKey(x.shortName, name), status: status?.sites.find((y) => y.name === name) ?? null };
       });
       const enabled = active.has(x) && status?.enabled !== false;
-      return { id: x.id, name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled };
+      const bySite = sites.length > 1 && s.config!.storage?.siteActivity !== false && !s.config!.storage?.lowWrite;
+      return { id: x.id, name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled, bySite };
     });
   for (const c of s.config.conventional) {
     if (!c.channels.some((ch) => ch.enabled)) continue;

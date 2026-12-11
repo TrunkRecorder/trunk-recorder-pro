@@ -1719,6 +1719,14 @@ impl Session {
         site.and_then(|s| self.sites.get(s as usize)).map_or(String::new(), |s| s.1.clone())
     }
 
+    /// Site `site`'s id when its system has several sites: the registry keeps where a talkgroup
+    /// and a radio were heard only then (a system of one site keeps nothing more), and only while
+    /// the storage settings keep it ([`crate::config::StorageSettings::keeps_sites`]).
+    fn sited(&self, site: Option<u16>) -> Option<trunk_core::trunk::SiteId> {
+        let s = self.sites.get(site? as usize)?;
+        (self.cfg.storage.keeps_sites() && s.2 .0 != 0 && self.sites.iter().filter(|x| x.0 == s.0).nth(1).is_some()).then_some(s.2)
+    }
+
     /// Site `site`'s id, as plugins know it (0: none).
     fn site_id(&self, site: Option<u16>) -> u32 {
         site.and_then(|s| self.sites.get(s as usize)).map_or(0, |s| s.2 .0)
@@ -2001,7 +2009,7 @@ impl Session {
             time: self.wall(time_s),
             what,
         };
-        self.meas.unit(&e, out);
+        self.meas.unit(&e, self.sited(site), out);
         if let UnitWhat::Alias { text } = &e.what {
             out.push(Output::Message(ToClient::UnitAlias { system: e.short_name.clone(), unit, alias: text.clone() }));
         }
@@ -2024,7 +2032,11 @@ impl Session {
         }
         if let Some(sys) = self.event_system(&ev) {
             let name = self.system_name(sys).to_string();
-            self.meas.observe(&ev, self.system_id(sys), &name, &self.engine, out);
+            let site = match &ev {
+                Event::CopyEnd(c) => self.sited(c.site),
+                _ => None,
+            };
+            self.meas.observe(&ev, self.system_id(sys), &name, site, &self.engine, out);
         }
         match ev {
             Event::Message { site, msg: m } => {
@@ -2294,7 +2306,7 @@ impl Session {
     fn event_system(&self, ev: &Event) -> Option<u16> {
         match ev {
             Event::Message { site, .. } => Some(self.system_of(*site)),
-            Event::CallStart(c) | Event::CallEnd(c) => Some(c.system),
+            Event::CallStart(c) | Event::CallEnd(c) | Event::CopyEnd(c) => Some(c.system),
             Event::NotSaved(u) => Some(u.call.system),
             Event::Concluded(k) => Some(k.call.system),
             Event::Duplicate { call, .. } => Some(call.system),
@@ -3801,6 +3813,43 @@ mod tone_tests {
         let (topic, e) = topic.expect("to the topic");
         assert!(plugin.is_none());
         assert_eq!((topic.as_str(), e.short_name.as_str(), e.site.as_str(), e.what.key(), e.unit, e.talkgroup), ("unit", "dcfd", "north", "affiliation", 1234, Some(101)));
+    }
+
+    /// Where a talkgroup and a radio were heard is kept for a system of several sites, by site id;
+    /// a system of one site keeps nothing more than it did.
+    #[test]
+    fn only_a_system_of_several_sites_keeps_where_it_was_heard() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 858000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [
+                { "shortName": "one", "type": "p25", "sites": [{ "name": "north", "controlChannelsHz": [857_987_500.0] }] },
+                { "shortName": "many", "type": "p25", "sites": [{ "name": "east", "controlChannelsHz": [858_237_500.0] }, { "name": "west", "controlChannelsHz": [858_487_500.0] }] }
+            ]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        assert_eq!((s.sited(Some(0)), s.sited(Some(1)).is_some(), s.sited(Some(2)).is_some(), s.sited(None)), (None, true, true, None));
+        let mut out = Vec::new();
+        for site in 0..3u16 {
+            let system = s.system_of(site);
+            s.handle(Event::Message { site, msg: trunk_core::trunk::Message { kind: trunk_core::trunk::MessageType::Affiliation, source: 1000 + site as i64, talkgroup: 101, ..Default::default() } }, &mut out);
+            let call = trunk_core::trunk::Call { system, site: Some(site), talkgroup: 101, start_s: 0.0, last_update_s: 5.0, ..Default::default() };
+            s.handle(Event::CallStart(call.clone()), &mut out);
+            s.handle(Event::CopyEnd(call), &mut out);
+        }
+        let radio = s.meas.shared().radio.lock().unwrap();
+        let reg = |i: u16| &radio.systems[&s.system_id(i)];
+        let one = reg(0);
+        assert!(one.tgs[&101].sites.is_empty() && one.units[&1000].aff_site.is_none(), "one site: nothing more kept");
+        let many = reg(1);
+        assert_eq!(many.tgs[&101].sites.iter().map(|x| x.site).collect::<Vec<_>>(), [s.site_id(Some(1)), s.site_id(Some(2))].map(trunk_core::trunk::SiteId));
+        assert_eq!(many.units[&1002].aff_site, Some(trunk_core::trunk::SiteId(s.site_id(Some(2)))));
+        drop(radio);
+        // Switched off, or writing as little as can be: nothing kept by site.
+        s.cfg.storage.site_activity = false;
+        assert_eq!(s.sited(Some(1)), None);
+        s.cfg.storage = crate::config::StorageSettings { low_write: true, ..Default::default() };
+        assert_eq!(s.sited(Some(1)), None);
     }
 
     /// What a radio does is one event, whichever part of the engine heard it: a control channel

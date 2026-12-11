@@ -259,18 +259,28 @@ latest **Events** (its title opens the [Events](interface.md#events) page for th
 **Control channel log**, and last the **Tones** card (see [Signals](signals.md#the-tones-card)).
 
 The **Talkgroups** table can show **All**, **New**, **Unknown**, **Ignored** or **Encrypted** (more
-than half their calls encrypted), sorted by **Airtime**, **Calls**, **Latest** or **Newest**. The
+than half their calls encrypted), sorted by **Airtime**, **Calls**, **Latest** or **Newest** (and, for a system of several sites, **Site**). In
+such a system the table has a **Most active site** column: where the talkgroup had the most airtime in the
+range, and "+2" for the other sites it was heard on; "level" when two sites had the same airtime, "—" when none was heard yet. The
 **Ignore** button (trunked systems only, for people who may edit) stops recording a talkgroup by
 marking it Ignore in the system's talkgroups; it takes effect at once, even while recording. Click
 it again (**Ignored ✕**) to record it again.
 
 Click a talkgroup or a radio anywhere for its own page. A talkgroup's page has **NOT IN FILE** and
 **IGNORED** badges, **Calls, 7 days**, **Airtime, 7 days**, **Encrypted** and **Affiliated now**,
-then **Last 7 days**, **Who talks here**, **Encryption heard** (cipher and key ID, when
+then **Last 7 days**, **Sites** (a system of several sites: see below), **Who talks here**, **Encryption heard** (cipher and key ID, when
 encrypted calls were heard), its **Calls** (with **Play** and **Load older**) and **Affiliated
 with it**. A radio's page has a **DEREGISTERED** badge when it deregistered, with who it talks
 with, its latest transmissions, calls and affiliations. Names are edited there; see
 [Editing a talkgroup](talkgroups-and-units.md#editing-a-talkgroup).
+
+A talkgroup's **Sites** card, for a system of several sites, has **24 h** and **7 days** (counted by
+day beyond the last 24 hours, so up to a day more at the far end). Each site's row has its **Calls** (grants on its control channel, whether or not the call was
+recorded, and whichever site's copy was kept), **Airtime**, **Share** of the sites' airtime together,
+**Radios** (affiliated with the talkgroup at that site now, as it last told) and **Last heard**, with the
+most active marked (none, on a tie). A call heard on two sites counts on both, so the calls here can add up to more than the
+talkgroup's. Only counts, never where a radio is. The figures start when this version first runs; earlier
+calls weren't counted by site.
 
 ### Active calls
 

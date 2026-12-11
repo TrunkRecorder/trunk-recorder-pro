@@ -5,11 +5,33 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A wrong access token is refused.** A token sent that isn't one of the recorder's (removed, made again,
+  mistyped) now gets 401, on every route and the WebSocket, even with anonymous View on: before, it was taken as
+  no token at all and quietly got View, so an app couldn't tell "your token was refused". No token is unchanged.
+- **Plugins can raise alerts.** A plugin's `alert` (SDK `Host::alert`: a title, text, and the system, talkgroup and
+  call it's about) goes on the event feed: Lately and Events on the dashboard, and `monitorEvent` of kind `alert`
+  to every connection, View too, kept for an app that connects later. Apps no longer have to read alerts out of a
+  plugin's log lines.
+- **Copy works over plain HTTP.** The Copy buttons (an access token's, say) did nothing on a page served over
+  HTTP, where browsers offer no clipboard API; they now copy as a selection there.
+- **The Tones card plays the call a pattern was heard on.** On a radio system's **Tones** card, ▶ plays
+  the call the pattern was last heard on, in the Listen player (the tones themselves when that call wasn't
+  kept). **Add** now opens the system's **Signals** in Setup with the pattern filled in, to look over
+  before adding it, instead of adding it straight away.
 - **An RTL-SDR that stops sending samples is reset over USB** before it's reopened (Linux and macOS), as
   unplugging it and plugging it back in would. A wedged dongle (still plugged in, sending nothing) wasn't brought
   back by reopening it: the source reopened it every 2 seconds for as long as it stayed wedged. The log says
   `RTL-SDR … stalled: reset its USB device, as if unplugged and plugged back in`. A reset that didn't bring samples
   back isn't tried again until the dongle has sent some. `tools/rtl-wedge` wedges a dongle to test this.
+- **Which site a talkgroup is heard on** (issue 338), for a system of several sites. A talkgroup's page has a
+  **Sites** card (24 hours or 7 days): each site's grants of it, airtime, share of the air, the radios
+  affiliated there now and when it was last heard, the most active marked. The Talkgroups table has a **Most
+  active site** column ("West +2", or "level" when sites tie) and sorts by site. Counted from each site's own grants (`CopyEnd`), so a call
+  dropped as another site's duplicate, or one nothing recorded, still counts where it was heard. The same from
+  `GET /api/v1/talkgroups/{system}/{talkgroup}/sites` and `radioQuery` `sites`. Kept by site id, so a renamed site
+  keeps its figures; by hour for a day and by day for the week, to keep the registry's writes small. A system of one
+  site stores nothing more. Setup → Data → **Activity by site** (`storage.siteActivity`) turns it off, and Low-write
+  does too.
 - **A radio on the network (`rtl_tcp`, SpyServer, SoapyRemote) no longer reports dropped samples when the network
   only held them up.** Its samples were judged as a USB radio's: arriving 5 ms or more later than before for 3 s
   (a TCP retransmit, a queue in a router or on either computer) was counted as samples lost, **Unreported**,
@@ -24,7 +46,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   back after Release) has the time it missed filled in with silence as its samples come again, so they go on at
   the time they were made. (Not a stream: its server sends its last seconds as it's connected to again.) Before, only what passed a quiet spell was filled in (1 s on USB, 5 s over the
   network), and the rest left the source's clock behind the air until it re-anchored.
-- **Link delay** for a radio over the network (`rtl_tcp`, SpyServer, SoapyRemote) or a stream: how late its
+- **Link delay** for a radio over the network (`rtl_tcp`, SpyServer, SoapyRemote): how late its
   samples came each second, against the link at its best, under **Dropped** on the RF page, with its history on
   the source's page (`<source>/lateMs` in the stats). Late isn't lost; samples that never come, steadily, are
   counted as **Unreported** (above). A minute in which a radio's samples came 250 ms

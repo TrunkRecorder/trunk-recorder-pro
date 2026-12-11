@@ -139,7 +139,7 @@ use trunk_app::gain::Reported;
 /// What a radio said it is when it was opened: its model ("R2", "bladeRF 2.0"), rates, and gains
 /// where they aren't its kind's own (an RTL-SDR's tuner behind `rtl_tcp`, a SpyServer's steps, a
 /// SoapySDR radio's gain elements).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Caps {
     pub model: String,
     /// What it runs at (none: it didn't say).

@@ -149,6 +149,29 @@ pub enum MonitorEvent {
     /// And it's gone.
     #[serde(rename_all = "camelCase")]
     ProblemGone { problem: crate::problems::Problem },
+    /// A plugin's [`trunk_recorder_plugin::Alert`] (an emergency, a rule matched), by its `plugin`
+    /// ([`MonitorEvent::alert`]): `system` the short name it's about.
+    #[serde(rename_all = "camelCase")]
+    Alert {
+        plugin: String,
+        title: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        text: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        rule: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        system: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        talkgroup: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unit: Option<u32>,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        transmission_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        call_id: Option<u32>,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        path: String,
+    },
     /// The wall clock jumped `by_ms` (positive: forward): its time service
     /// set it, or the computer slept. Calls being recorded keep their clock.
     #[serde(rename_all = "camelCase")]
@@ -161,6 +184,12 @@ pub fn source_place(e: &Value, sources: &[crate::config::Source]) -> Option<usiz
 }
 
 impl MonitorEvent {
+    /// Plugin `plugin`'s alert, on the feed.
+    pub fn alert(plugin: &str, a: trunk_recorder_plugin::Alert) -> Self {
+        let trunk_recorder_plugin::Alert { title, text, rule, short_name, talkgroup, unit, transmission_id, call_id, path } = a;
+        MonitorEvent::Alert { plugin: plugin.to_string(), title, text, rule, system: short_name, talkgroup, unit, transmission_id, call_id, path }
+    }
+
     /// Made on every call or more often: built only for watchers.
     pub fn frequent(&self) -> bool {
         matches!(self, MonitorEvent::TgActive { .. } | MonitorEvent::UnitActive { .. } | MonitorEvent::UnitAffiliated { .. } | MonitorEvent::CallVolume { .. })
@@ -374,6 +403,17 @@ mod tests {
         assert!(m.emit(101.0, MonitorEvent::TgActive { system: "dcfd".into(), talkgroup: 1, units: vec![] }).is_none());
         assert_eq!(seen.lock().unwrap().len(), 2);
         assert_eq!(m.recent().len(), 1);
+    }
+
+    /// A plugin's alert, as a plugin sends it, is the feed's: camelCase, by its plugin, kept for one connecting later.
+    #[test]
+    fn a_plugins_alert_is_on_the_feed() {
+        let sent: trunk_recorder_plugin::PluginMessage = serde_json::from_value(json!({ "type": "alert", "title": "Emergency", "text": "TG 1541 Prisons PICC", "rule": "Emergencies", "short_name": "phila", "talkgroup": 1541, "call_id": 77 })).unwrap();
+        let trunk_recorder_plugin::PluginMessage::Alert(a) = sent else { panic!("{sent:?}") };
+        let mut m = Monitor::default();
+        let v = m.emit(100.0, MonitorEvent::alert("notify", a)).unwrap();
+        assert_eq!(v, json!({ "type": "monitorEvent", "t": 100.0, "level": "info", "kind": "alert", "plugin": "notify", "title": "Emergency", "text": "TG 1541 Prisons PICC", "rule": "Emergencies", "system": "phila", "talkgroup": 1541, "callId": 77 }));
+        assert_eq!(m.recent(), [v]);
     }
 
     fn mem(level: crate::problems::Level) -> crate::problems::Problem {

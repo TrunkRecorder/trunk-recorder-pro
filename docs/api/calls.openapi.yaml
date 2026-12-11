@@ -110,6 +110,31 @@ paths:
                     type: array
                     items: { $ref: "protocol.schema.json#/definitions/Problem" }
         "404": { description: The door is off. }
+  /api/v1/talkgroups/{system}/{talkgroup}/sites:
+    get:
+      summary: Where a talkgroup is heard
+      description: "The sites of a system a talkgroup was heard on, the most active first. Counted from each site's own grants of it (recorded or not, whichever site's copy was kept), so over its sites the calls can exceed the talkgroup's. Empty for a system of one site."
+      parameters:
+        - { name: system, in: path, required: true, description: "The system's short name.", schema: { type: string } }
+        - { name: talkgroup, in: path, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: hours, in: query, description: "How far back: 1 to 168, default 24.", schema: { type: integer, minimum: 1, maximum: 168 } }
+      responses:
+        "200":
+          description: The sites.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [system, talkgroup, hours, sites]
+                properties:
+                  system: { type: string }
+                  talkgroup: { type: integer }
+                  hours: { type: integer }
+                  sites:
+                    type: array
+                    items: { $ref: "protocol.schema.json#/definitions/TgSiteRow" }
+        "400": { description: "`hours` or `talkgroup` is not a number.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: "The door is off (no body), or the talkgroup was never heard on that system (`{\"error\": ...}`).", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /api/v1/export/{table}:
     get:
       summary: A table of the store as a CSV file

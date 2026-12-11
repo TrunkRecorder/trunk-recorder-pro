@@ -12,8 +12,8 @@ import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, E
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
 import { Overview } from "./Overview.tsx";
-import { EventFeed, EventsPage, eventRows, eventsCsv, eventText, lasted } from "./Events.tsx";
-import { OriginNote, RadioPage, TalkgroupNamesEditor } from "./Radio.tsx";
+import { EventFeed, EventsPage, eventAt, eventRows, eventsCsv, eventText, lasted } from "./Events.tsx";
+import { OriginNote, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
 import { ToneTable } from "./Tones.tsx";
 import { RfPage } from "./Rf.tsx";
 import { PlatformPage } from "./Platform.tsx";
@@ -361,6 +361,28 @@ test("Radio: a talkgroup's names are edited on its page, as its talkgroup file's
   assert.equal(renderToString(<OriginNote origin={undefined} />), "");
 });
 
+test("Radio: a system of several sites says where each talkgroup is most active (#338); one of one site has no such column", () => {
+  twoSites();
+  const row = { tg: 100, alphaTag: "Fire", known: true, ignore: false, first: 1, last: 2, calls: 5, secs: 60, totalCalls: 9, encPct: 0, ciphers: [], new: false, hourly: [5] };
+  const rows = [{ ...row, site: "south", siteCount: 3 }, { ...row, tg: 101, alphaTag: "EMS", site: "dcfd", siteCount: 1 }, { ...row, tg: 102, alphaTag: "Law", site: null, siteCount: 0 }];
+  const systems = dashSystems(snapshot());
+  const dcfd = renderToString(<Talkgroups sys={systems.find((x) => x.name === "dcfd")!} rows={rows} hours={24} />);
+  assert.match(text(dcfd), /Most active site/);
+  assert.match(text(dcfd), /Fire .* south \+2 /, "the most active, and how many others heard it");
+  assert.match(text(dcfd), /EMS .* dcfd (?!\+)/, "heard on one site: no +");
+  assert.match(text(dcfd), /Newest\s*Site/, "sortable by site");
+  assert.doesNotMatch(text(renderToString(<Talkgroups sys={systems.find((x) => x.name === "other")!} rows={rows} hours={24} />)), /Most active site/);
+  assert.doesNotMatch(text(renderToString(<Talkgroups sys={{ ...systems.find((x) => x.name === "dcfd")!, bySite: false }} rows={rows} hours={24} />)), /Most active site/, "Activity by site off");
+  const sites = text(renderToString(<SitesTable rows={[
+    { site: "West", siteId: 1, calls: 412, secs: 6720, share: 85.2, last: Math.floor(Date.now() / 1000) - 120, affiliated: 14, top: true },
+    { site: "East", siteId: 2, calls: 0, secs: 0, share: 0, last: 0, affiliated: 2, top: false },
+  ]} />));
+  assert.match(sites, /West\s*MOST ACTIVE\s*412\s*1 h 52 m\s*85\.2%\s*14\s*2 m ago/);
+  assert.match(sites, /East\s*0\s*0 s\s*0%\s*2\s*—/, "radios there, none heard talking");
+  assert.doesNotMatch(sites.split("East")[1], /MOST ACTIVE/);
+  assert.match(text(renderToString(<SitesTable rows={[]} />)), /Not heard on any site in this range/);
+});
+
 test("Radio: each system's card opens its system from anywhere on it, without an Open link", () => {
   twoSites();
   setView("radio");
@@ -416,6 +438,12 @@ test("Radio: a system's Tones card names its signals and goes to them in Setup; 
   assert.match(lines[1], /^20342 DTMF 12# — 3 .* ▶ Add$/, "not a signal yet: Add");
   assert.equal(eventText({ type: "monitorEvent", t: 0, level: "info", kind: "tonePattern", system: "dcfd", talkgroup: 20341, text: "two-tone 781.25 → 875 Hz", signals: ["NORWALK_EMS"] }), "dcfd: NORWALK_EMS (two-tone 781.25 → 875 Hz) on talkgroup 20341");
   assert.equal(eventText({ type: "monitorEvent", t: 0, level: "info", kind: "tonePattern", system: "wood", talkgroup: 1, alphaTag: "Fire Dispatch", text: "two-tone 470.5 → 1034.7 Hz", signals: [] }), "wood: two-tone 470.5 → 1034.7 Hz on talkgroup Fire Dispatch", "by its call's name");
+  // A plugin's alert: its headline and text; its row opens the talkgroup it's about, else its system, else the plugins.
+  const alert = { type: "monitorEvent", t: 0, level: "info", kind: "alert", plugin: "notify", title: "Emergency", text: "TG 1541 Prisons PICC", system: "phila", talkgroup: 1541 } as const;
+  assert.equal(eventText(alert), "Emergency · TG 1541 Prisons PICC");
+  assert.deepEqual(eventAt(alert), ["radio", "phila", "tg", 1541]);
+  assert.deepEqual(eventAt({ ...alert, talkgroup: undefined }), ["radio", "phila"]);
+  assert.deepEqual(eventAt({ ...alert, system: undefined, talkgroup: undefined }), ["plugins"]);
 });
 
 test("Radio: a warning of calls out of band links to the frequencies, on the Overview and the system's page", () => {
