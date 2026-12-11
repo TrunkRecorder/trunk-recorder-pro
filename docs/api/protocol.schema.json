@@ -9924,7 +9924,7 @@
               "type": "string"
             },
             "wireFormat": {
-              "type": "string"
+              "$ref": "#/definitions/WireFormat"
             }
           },
           "required": [
@@ -10151,7 +10151,7 @@
               "type": "boolean"
             },
             "wireFormat": {
-              "type": "string"
+              "$ref": "#/definitions/WireFormat"
             }
           },
           "required": [
@@ -14090,6 +14090,15 @@
       ],
       "additionalProperties": false,
       "description": "A watched site's detail, one shape whatever its protocol (the recorder's WatchedDetail)."
+    },
+    "WireFormat": {
+      "type": "string",
+      "enum": [
+        "sc16",
+        "sc12",
+        "sc8"
+      ],
+      "description": "Samples on a radio's link (a USRP's or bladeRF's `wireFormat`): 16-bit, 12-bit packed, or 8-bit IQ; absent, the driver chooses."
     }
   }
 }

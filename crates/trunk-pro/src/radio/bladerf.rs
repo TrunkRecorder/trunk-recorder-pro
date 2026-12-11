@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use libloading::Library;
 use num_complex::Complex32;
+use trunk_app::config::{WireFormat, OVERSAMPLE_NOT_SC16};
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
 use crate::sdr::{pump, Applied, Control, Gain, Regained, Retuned, Silence, Sink, Tunable, Wire};
@@ -106,25 +107,6 @@ impl Formats {
     }
 }
 
-/// Samples on the USB.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum WireFormat {
-    Sc16,
-    /// SC16 Q11 packed into 12 bits: no metadata, so overruns can't be counted.
-    Sc12,
-    Sc8,
-}
-
-impl WireFormat {
-    fn name(self) -> &'static str {
-        match self {
-            WireFormat::Sc16 => "sc16",
-            WireFormat::Sc12 => "sc12",
-            WireFormat::Sc8 => "sc8",
-        }
-    }
-}
-
 /// The format numbers this board, its FPGA image and libbladeRF take, or why not.
 #[derive(Clone, Debug, PartialEq)]
 struct Can {
@@ -199,20 +181,19 @@ fn oversampling(lib: (u16, u16, u16), lib_says: &str, fw: Option<(u16, u16, u16)
     ))
 }
 
-/// The wire format `set` ("" chooses: sc16, or sc8 oversampling, as libbladeRF has it) and its
+/// The wire format `set` (Auto chooses: sc16, or sc8 oversampling, as libbladeRF has it) and its
 /// number, or why the board can't.
-fn wire(set: &str, oversample: bool, can: &Can) -> Result<(WireFormat, c_int), String> {
-    match set.trim() {
-        "" | "sc16" if !oversample => Ok((WireFormat::Sc16, can.sc16)),
-        "sc16" => Err("an oversampling bladeRF sends sc12 (packed) or sc8 samples, not sc16".into()),
-        "sc12" => can.sc12.clone().map(|n| (WireFormat::Sc12, n)),
-        "sc8" => can.sc8.clone().map(|n| (WireFormat::Sc8, n)),
-        "" => match (&can.sc8, &can.sc12) {
+fn wire(set: WireFormat, oversample: bool, can: &Can) -> Result<(WireFormat, c_int), String> {
+    match (set, oversample) {
+        (WireFormat::Auto | WireFormat::Sc16, false) => Ok((WireFormat::Sc16, can.sc16)),
+        (WireFormat::Sc16, true) => Err(OVERSAMPLE_NOT_SC16.into()),
+        (WireFormat::Sc12, _) => can.sc12.clone().map(|n| (WireFormat::Sc12, n)),
+        (WireFormat::Sc8, _) => can.sc8.clone().map(|n| (WireFormat::Sc8, n)),
+        (WireFormat::Auto, true) => match (&can.sc8, &can.sc12) {
             (Ok(n), _) => Ok((WireFormat::Sc8, *n)),
             (Err(_), Ok(n)) => Ok((WireFormat::Sc12, *n)),
             (Err(e), Err(_)) => Err(format!("oversampling needs sc8 or sc12 samples: {e}")),
         },
-        other => Err(format!("the bladeRF's wire format is sc16, sc12 or sc8, not \"{other}\"")),
     }
 }
 /// BLADERF_GAIN_DEFAULT (the board's AGC) and BLADERF_GAIN_MGC (manual).
@@ -438,8 +419,8 @@ pub struct BladerfConfig {
     pub bias_tee: bool,
     /// The AD9361 at twice its rate, to 122.88 MSPS, with sc8 or sc12 samples (bladeRF 2.0 only).
     pub oversample: bool,
-    /// "sc16", "sc12" (packed), "sc8", or "" to choose ([`wire`]).
-    pub wire_format: String,
+    /// Auto chooses ([`wire`]).
+    pub wire_format: WireFormat,
     pub ppm: f64,
 }
 
@@ -592,7 +573,7 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
             return Err(e);
         }
 
-        let (wire, format) = wire(&cfg.wire_format, cfg.oversample, &can(&a.formats, &a.describe, bladerf2, fpga)).map_err(|e| format!("this {what}: {e}"))?;
+        let (wire, format) = wire(cfg.wire_format, cfg.oversample, &can(&a.formats, &a.describe, bladerf2, fpga)).map_err(|e| format!("this {what}: {e}"))?;
 
         let want = cfg.rate_hz.round() as c_uint;
         let mut actual: c_uint = 0;
@@ -642,7 +623,7 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
             actual as f64 / 1e6,
             if cfg.oversample { " oversampling" } else { "" },
             if cfg.oversample { "bandwidth as oversampling sets it".to_string() } else { format!("bandwidth {:.3} MHz", bw_actual as f64 / 1e6) },
-            if wire == WireFormat::Sc12 { "sc12 samples (no timestamps: dropped samples aren't counted)".to_string() } else { format!("{} samples", wire.name()) },
+            if wire == WireFormat::Sc12 { "sc12 samples (no timestamps: dropped samples aren't counted)".to_string() } else { format!("{} samples", wire.as_str()) },
             if cfg.agc { "AGC".to_string() } else { format!("gain {} dB", cfg.gain_db) }
         );
 
@@ -734,26 +715,26 @@ mod tests {
         let new = Formats::of_version((2, 6, 0));
         let ok = can(&new, "2.6.0", true, Some((0, 16, 0)));
         assert_eq!(ok, Can { sc16: 2, sc12: Ok(1), sc8: Ok(5) });
-        for (set, oversample, want) in [("", false, (WireFormat::Sc16, 2)), ("sc16", false, (WireFormat::Sc16, 2)), ("sc12", false, (WireFormat::Sc12, 1)), ("sc8", false, (WireFormat::Sc8, 5)), ("", true, (WireFormat::Sc8, 5)), ("sc12", true, (WireFormat::Sc12, 1)), ("sc8", true, (WireFormat::Sc8, 5))] {
+        use WireFormat::{Auto, Sc12, Sc16, Sc8};
+        for (set, oversample, want) in [(Auto, false, (Sc16, 2)), (Sc16, false, (Sc16, 2)), (Sc12, false, (Sc12, 1)), (Sc8, false, (Sc8, 5)), (Auto, true, (Sc8, 5)), (Sc12, true, (Sc12, 1)), (Sc8, true, (Sc8, 5))] {
             assert_eq!(wire(set, oversample, &ok), Ok(want), "{set:?} oversampling {oversample}");
         }
-        assert!(wire("sc16", true, &ok).unwrap_err().contains("not sc16"));
-        assert!(wire("sc4", false, &ok).unwrap_err().contains("sc16, sc12 or sc8"));
+        assert_eq!(wire(Sc16, true, &ok).unwrap_err(), OVERSAMPLE_NOT_SC16);
 
         let fpga15 = can(&new, "2.6.0", true, Some((0, 15, 3)));
         assert_eq!(fpga15.sc8, Ok(5));
         assert_eq!(fpga15.sc12.clone().unwrap_err(), "sc12 (packed) samples need the bladeRF's FPGA image 0.16.0 or later; it has 0.15.3: install a newer one (Nuand's hostedxA4 / hostedxA9 image)");
         assert!(can(&new, "2.6.0", true, Some((0, 15, 0))).sc8.unwrap_err().contains("0.15.1 or later; it has 0.15.0"), "8-bit RX timestamps were fixed in 0.15.1");
         assert!(can(&new, "2.6.0", true, None).sc12.unwrap_err().contains("couldn't be read"));
-        assert_eq!(wire("", true, &can(&new, "2.6.0", true, Some((0, 15, 0)))).unwrap_err(), "oversampling needs sc8 or sc12 samples: sc8 samples need the bladeRF's FPGA image 0.15.1 or later; it has 0.15.0: install a newer one (Nuand's hostedxA4 / hostedxA9 image)");
+        assert_eq!(wire(Auto, true, &can(&new, "2.6.0", true, Some((0, 15, 0)))).unwrap_err(), "oversampling needs sc8 or sc12 samples: sc8 samples need the bladeRF's FPGA image 0.15.1 or later; it has 0.15.0: install a newer one (Nuand's hostedxA4 / hostedxA9 image)");
         let v25 = can(&Formats::of_version((2, 5, 0)), "2.5.0-2023.02", true, Some((0, 16, 0)));
         assert_eq!(v25.sc12.clone().unwrap_err(), "sc12 (packed) samples need libbladeRF 2.6.0 (release 2025.10) or later; this is 2.5.0-2023.02");
-        assert_eq!(wire("", true, &v25), Ok((WireFormat::Sc8, 4)));
-        assert_eq!(wire("", false, &v25), Ok((WireFormat::Sc16, 1)));
+        assert_eq!(wire(Auto, true, &v25), Ok((WireFormat::Sc8, 4)));
+        assert_eq!(wire(Auto, false, &v25), Ok((WireFormat::Sc16, 1)));
         assert!(can(&Formats::of_version((2, 5, 1)), "2.5.1-git", true, Some((0, 16, 0))).sc8.unwrap_err().contains("can't say how it numbers"));
         let x40 = can(&new, "2.6.0", false, Some((0, 16, 0)));
         assert!(x40.sc12.unwrap_err().contains("need a bladeRF 2.0") && x40.sc8.unwrap_err().contains("need a bladeRF 2.0"));
-        assert_eq!(wire("", false, &can(&new, "2.6.0", false, None)), Ok((WireFormat::Sc16, 2)), "sc16 needs nothing more");
+        assert_eq!(wire(Auto, false, &can(&new, "2.6.0", false, None)), Ok((WireFormat::Sc16, 2)), "sc16 needs nothing more");
     }
 
     /// Oversampling takes libbladeRF 2.6.0, firmware 2.5.0 and FPGA 0.16.0; a refusal names what to update.

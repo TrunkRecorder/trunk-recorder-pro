@@ -10,6 +10,9 @@
 /** I/Q samples as bytes: 8-bit offset, 16-bit signed or 32-bit float (a capture file's, a SpyServer's on the link). */
 export type SampleFormat = "cu8" | "cs16" | "cf32";
 
+/** Samples on a radio's link (a USRP's or bladeRF's `wireFormat`): 16-bit, 12-bit packed, or 8-bit IQ; absent, the driver chooses. */
+export type WireFormat = "sc16" | "sc12" | "sc8";
+
 /**
  * A radio, or a capture to replay (`type`), its own keys beside the ones every
  * source has: `centerHz`, `rateHz`, `ppm`, and `autoTune`: correct its
@@ -33,9 +36,9 @@ export type Source = (
   | { type: "rtlsdr"; serial: string; deviceIndex?: number; address?: string; gainDb: number; agc: boolean; biasTee: boolean; bufLen?: number; buffers?: number }
   /**
    * USRP through UHD (desktop app, UHD installed). `args` "" = first found; `agc` the device's AGC (B200/B210).
-   * `wireFormat`: samples on the wire, "sc16", "sc12" (B2xx), "sc8"; "" or absent = sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS.
+   * `wireFormat`: samples on the wire, "sc16", "sc12" (B2xx), "sc8"; absent = sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS.
    */
-  | { type: "usrp"; args: string; gainDb: number; agc: boolean; antenna: string; wireFormat?: string }
+  | { type: "usrp"; args: string; gainDb: number; agc: boolean; antenna: string; wireFormat?: WireFormat }
   /** Airspy R2 / Mini by the driver built in (desktop app). */
   | ({
       type: "airspy";
@@ -58,10 +61,10 @@ export type Source = (
    * bladeRF 2.0 micro (xA4 / xA9) or original bladeRF through libbladeRF (desktop app). `serial` "" = the first;
    * `bandwidthHz` the analog filter, 0 = the sample rate; `agc` the board's AGC instead of `gainDb`; `biasTee` bladeRF 2.0 only.
    * `oversample`: the AD9361 at twice its rate, 6.25–122.88 MSPS, with sc8 or sc12 samples (bladeRF 2.0 only; `bandwidthHz` 0).
-   * `wireFormat`: samples on the USB, "sc16", "sc12" (packed, no timestamps), "sc8" (bladeRF 2.0 only); "" or absent = sc16,
+   * `wireFormat`: samples on the USB, "sc16", "sc12" (packed, no timestamps), "sc8" (bladeRF 2.0 only); absent = sc16,
    * or sc8 oversampling.
    */
-  | { type: "bladerf"; serial: string; bandwidthHz: number; gainDb: number; agc: boolean; biasTee: boolean; oversample?: boolean; wireFormat?: string }
+  | { type: "bladerf"; serial: string; bandwidthHz: number; gainDb: number; agc: boolean; biasTee: boolean; oversample?: boolean; wireFormat?: WireFormat }
   /**
    * HackRF One, natively (desktop app; nothing to install). `serial` "" = the first. Gain by stage: `lnaDb` the IF LNA
    * 0–40 (8 dB steps), `vgaDb` the baseband VGA 0–62 (2 dB steps), `amp` the +14 dB RF amp; `biasTee` powers an LNA on the antenna port.

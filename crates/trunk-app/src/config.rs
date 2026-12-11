@@ -104,10 +104,10 @@ pub enum SourceKind {
         agc: bool,
         #[serde(default)]
         antenna: String,
-        /// Samples on the wire: "sc16", "sc12" (B2xx), "sc8"; "" = sc16, or
-        /// sc12 for a B2xx on a USB 2.0 link above 8 MSPS.
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        wire_format: String,
+        /// Samples on the wire: sc12 for a B2xx only; Auto = sc16, or sc12
+        /// for a B2xx on a USB 2.0 link above 8 MSPS.
+        #[serde(default, skip_serializing_if = "WireFormat::is_auto")]
+        wire_format: WireFormat,
     },
     /// An Airspy R2 / Mini, by the driver built in. `serial` hex, "" = the first.
     #[serde(rename_all = "camelCase")]
@@ -162,10 +162,10 @@ pub enum SourceKind {
         bias_tee: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         oversample: bool,
-        /// Samples on the USB: "sc16", "sc12" (packed), "sc8" (bladeRF 2.0
-        /// only); "" = sc16, or with `oversample` the best the board takes.
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        wire_format: String,
+        /// Samples on the USB: sc12 and sc8 a bladeRF 2.0 only; Auto = sc16,
+        /// or with `oversample` the best the board takes.
+        #[serde(default, skip_serializing_if = "WireFormat::is_auto")]
+        wire_format: WireFormat,
     },
     /// A HackRF One, natively (nothing to install). `serial` "" = the first.
     /// Gain by stage: the IF LNA 0–40 dB (8 dB steps), the baseband VGA 0–62
@@ -301,8 +301,37 @@ fn airspy_stage() -> u8 {
 fn bladerf_gain() -> f64 {
     30.0
 }
-/// A USRP's or bladeRF's `wire_format`: "" chooses.
-pub const WIRE_FORMATS: [&str; 4] = ["", "sc16", "sc12", "sc8"];
+/// Samples on a radio's link, a USRP's or bladeRF's `wireFormat`: 16-bit, 12-bit packed, or 8-bit
+/// IQ. `Auto` ("", or absent) leaves it to the driver.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WireFormat {
+    #[default]
+    #[serde(rename = "")]
+    Auto,
+    Sc16,
+    Sc12,
+    Sc8,
+}
+
+impl WireFormat {
+    pub fn is_auto(&self) -> bool {
+        *self == WireFormat::Auto
+    }
+
+    /// As the config, UHD and the log say it ("sc12"; "auto").
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WireFormat::Auto => "auto",
+            WireFormat::Sc16 => "sc16",
+            WireFormat::Sc12 => "sc12",
+            WireFormat::Sc8 => "sc8",
+        }
+    }
+}
+
+/// Why a bladeRF can't oversample with sc16 samples: the config check's, and the driver's.
+pub const OVERSAMPLE_NOT_SC16: &str = "an oversampling bladeRF sends sc12 (packed) or sc8 samples, not sc16: pick one of those, or leave the wire format on Auto";
 fn spyserver_gain() -> u32 {
     14
 }
@@ -4200,15 +4229,9 @@ impl Config {
                         return Some(format!("{}: the HydraSDR's bias-T is on {} only, not {input}: turn the bias-T off, or use {0}.", s.title(i), HYDRASDR_INPUTS[0]));
                     }
                 }
-                SourceKind::Usrp { wire_format, .. } if !WIRE_FORMATS.contains(&wire_format.trim()) => {
-                    return Some(format!("{}: the USRP's wire format is sc16, sc12 or sc8 (or empty, to choose).", s.title(i)));
-                }
                 SourceKind::Bladerf { wire_format, oversample, bandwidth_hz, .. } => {
-                    if !WIRE_FORMATS.contains(&wire_format.trim()) {
-                        return Some(format!("{}: the bladeRF's wire format is sc16, sc12 (packed) or sc8 (or empty, to choose).", s.title(i)));
-                    }
-                    if *oversample && wire_format.trim() == "sc16" {
-                        return Some(format!("{}: an oversampling bladeRF sends sc12 (packed) or sc8 samples, not sc16: pick one of those, or leave the wire format empty to choose.", s.title(i)));
+                    if *oversample && *wire_format == WireFormat::Sc16 {
+                        return Some(format!("{}: {OVERSAMPLE_NOT_SC16}.", s.title(i)));
                     }
                     if *oversample && *bandwidth_hz > 0.0 {
                         return Some(format!("{}: a bladeRF's filter bandwidth can't be set while it oversamples (libbladeRF leaves the AD9361's filters as oversampling needs them): leave it blank.", s.title(i)));
@@ -5210,7 +5233,7 @@ mod tests {
     fn a_bladerf_s_oversampling_and_wire_format() {
         let src = |v: serde_json::Value| -> Source { serde_json::from_value(v).unwrap() };
         let plain = src(serde_json::json!({ "type": "bladerf", "centerHz": 154e6, "rateHz": 10e6 }));
-        assert!(matches!(&plain.kind, SourceKind::Bladerf { oversample: false, wire_format, .. } if wire_format.is_empty()));
+        assert!(matches!(&plain.kind, SourceKind::Bladerf { oversample: false, wire_format: WireFormat::Auto, .. }));
         let j = serde_json::to_value(&plain).unwrap();
         assert_eq!((j.get("oversample"), j.get("wireFormat")), (None, None), "unset, not written");
         let problem = |extra: serde_json::Value| {
@@ -5231,8 +5254,10 @@ mod tests {
         ] {
             assert_eq!(problem(ok.clone()), None, "{ok}");
         }
-        assert!(problem(serde_json::json!({ "wireFormat": "sc4" })).unwrap().contains("wire format is sc16, sc12 (packed) or sc8"));
-        assert!(problem(serde_json::json!({ "oversample": true, "wireFormat": "sc16" })).unwrap().contains("sc12 (packed) or sc8 samples, not sc16"));
+        let j = serde_json::to_value(src(serde_json::json!({ "type": "bladerf", "centerHz": 154e6, "rateHz": 10e6, "wireFormat": "sc12" }))).unwrap();
+        assert_eq!(j["wireFormat"], "sc12");
+        assert!(serde_json::from_value::<Source>(serde_json::json!({ "type": "bladerf", "centerHz": 154e6, "rateHz": 10e6, "wireFormat": "sc4" })).is_err());
+        assert!(problem(serde_json::json!({ "oversample": true, "wireFormat": "sc16" })).unwrap().contains(OVERSAMPLE_NOT_SC16));
         assert!(problem(serde_json::json!({ "oversample": true, "bandwidthHz": 20e6 })).unwrap().contains("bandwidth can't be set while it oversamples"));
     }
 
