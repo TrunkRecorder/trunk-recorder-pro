@@ -186,8 +186,12 @@ Stages in order. Thread in brackets.
    radios (RTL-SDR, HackRF) for a stuck stream, the same bytes repeating or a rate over 1.5× the
    nominal for 2 s, and reopens. A transfer refused for memory names Linux's `usbfs_memory_mb`.
    - bladeRF (`radio/bladerf.rs`, libbladeRF loaded at run time): samples come through the
-     synchronous interface with metadata, so overruns show as gaps in the sample timestamps and are
-     reported as dropped.
+     synchronous interface as sc16 or sc8 with metadata, so overruns show as gaps in the sample
+     timestamps and are reported as dropped, or as sc12 (packed), which has none. libbladeRF 2.6.0
+     renumbered its sample formats under the same soname, so the numbers are asked of the library
+     (`bladerf_format_to_string`) or told by its version. sc8 goes to the `Inbox` as 8-bit bytes,
+     as a HackRF's do. Oversampling (a bladeRF 2.0's AD9361 at twice its rate, to 122.88 MSPS)
+     is set before the rate.
    - SoapySDR (`radio/soapy.rs`): about 10 ms per block, float IQ.
    - File (`runtime::run_file`): 32,768 samples per chunk, paced to real time or as fast as the
      engine takes them. Captures played as fast as they go keep within 100 ms of air of each other

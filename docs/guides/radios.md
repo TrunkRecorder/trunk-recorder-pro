@@ -48,7 +48,7 @@ The sample rates offered for each kind:
 | USRP | 2.4 to 20 MSPS, or any rate typed in | any rate its master clock divides to; default 8 MSPS |
 | Airspy | 10, 6, 3, 2.5 MSPS | R2: 10 or 2.5; Mini: 6 or 3 |
 | HydraSDR | 10, 5, 2.5 MSPS | |
-| bladeRF | any rate typed in, 0.52 to 61.44 MSPS | over ~40 MSPS needs USB 3 and a fast CPU |
+| bladeRF | any rate typed in, 0.52 to 61.44 MSPS; 6.25 to 122.88 oversampling (bladeRF 2.0) | over ~40 MSPS needs USB 3 and a fast CPU |
 | SoapySDR | 2 to 10 MSPS, or any rate typed in | one the device supports |
 
 Wider costs more CPU, but not by much: see [CPU](#cpu). A system whose frequencies spread wider

@@ -2491,6 +2491,15 @@
           "minItems": 2,
           "maxItems": 2
         },
+        "oversampleRange": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "What it runs at oversampling, Hz, when it can (a bladeRF 2.0's)."
+        },
         "gains": {
           "type": "array",
           "items": {
@@ -6178,6 +6187,15 @@
           "minItems": 2,
           "maxItems": 2
         },
+        "oversampleRange": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "What it runs at oversampling, Hz, when it can (a bladeRF 2.0's)."
+        },
         "gains": {
           "type": "array",
           "items": {
@@ -9711,6 +9729,15 @@
                     "minItems": 2,
                     "maxItems": 2
                   },
+                  "oversampleRange": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "description": "What it runs at oversampling, Hz, when it can (a bladeRF 2.0's)."
+                  },
                   "gains": {
                     "type": "array",
                     "items": {
@@ -10104,6 +10131,12 @@
             },
             "biasTee": {
               "type": "boolean"
+            },
+            "oversample": {
+              "type": "boolean"
+            },
+            "wireFormat": {
+              "type": "string"
             }
           },
           "required": [

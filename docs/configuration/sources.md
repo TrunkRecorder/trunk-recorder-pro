@@ -304,14 +304,38 @@ libbladeRF and the board's FPGA image must be installed separately (Debian / Ubu
 | `type` | ✓ | | string | `"bladerf"` |
 | `serial` | | `""` | string | The board's serial (32 hex digits). `""` = the first found. Set it whenever another program has a bladeRF open |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |
-| `rateHz` | ✓ | | number | Any rate from 520 834 to 61 440 000. Over ~40 MSPS needs USB 3 and a fast CPU |
-| `bandwidthHz` | | `0` | number | The analog low-pass filter, Hz. `0` = the sample rate |
+| `rateHz` | ✓ | | number | Any rate from 520 834 to 61 440 000, or 6 250 000 to 122 880 000 with `oversample`. Over ~40 MSPS needs USB 3 and a fast CPU |
+| `bandwidthHz` | | `0` | number | The analog low-pass filter, Hz. `0` = the sample rate. Must be `0` with `oversample`, which sets the filters itself |
 | `gainDb` | | `30` | number | Overall RX gain, dB (bladeRF 2.0: about −15 to 60). Ignored with `agc` |
 | `agc` | | `false` | bool | The board's AGC instead of `gainDb` |
 | `biasTee` | | `false` | bool | Power an LNA through the antenna cable (bladeRF 2.0 only) |
+| `oversample` | | `false` | bool | Run the AD9361 at twice its rate: 6.25 to 122.88 MSPS (bladeRF 2.0 with firmware 2.5.0, FPGA image 0.16.0 and libbladeRF 2.6.0 or later). Its samples are sc8 or sc12, not sc16 |
+| `wireFormat` | | `""` | string | Samples on the USB: `""` = sc16, or sc8 with `oversample`; `"sc16"`; `"sc12"`, sc16's 12 bits packed into three quarters of the bytes; `"sc8"`, half the bytes, at some cost in range. sc12 and sc8 need a bladeRF 2.0. sc12 carries no timestamps, so samples the board drops aren't counted |
 | `ppm` | | `0` | number | Frequency correction, ppm |
 | `autoTune` | | `false` | bool | Apply the measured frequency error by itself |
 | `guardHz` | | `75000` | number | Left unused at each edge of the band, Hz |
+
+sc8 needs libbladeRF 2.5.0 (release 2023.02) and FPGA image 0.15.1 or later; sc12 needs libbladeRF 2.6.0
+(release 2025.10) and FPGA image 0.16.0 or later. A source that asks for one its board, FPGA image or
+libbladeRF can't do isn't started, and says which. At 122.88 MSPS sc8 takes 246 MB/s of the USB and sc12
+369 MB/s: USB 3 on a port of its own.
+
+Oversampling needs the larger USB buffers of firmware 2.5.0 and FPGA image 0.16.0 (with older ones the
+board drops about 0.01 % of the samples at 122.88 MSPS), and libbladeRF 2.6.0, the first to use them. A
+board without them isn't offered the oversampling rates, and a source that asks says what to update:
+Nuand's firmware 2.6.0 and FPGA image 0.16.0. Flash both before power-cycling the board, since
+libbladeRF won't open it with only one of them new.
+
+That holds for any bladeRF: firmware 2.4.0 with FPGA image 0.16.0, or 2.6.0 with 0.15.x, isn't opened.
+A bladeRF with no FPGA image in its flash (as original bladeRFs usually are) is given the installed
+one, so installing `bladerf-fpga` 0.16.0 makes one with firmware 2.4.0 unusable until its firmware is
+updated. The source
+says which to update; `bladeRF-cli -f bladeRF_fw_v2.6.0.img` updates the firmware even then.
+
+sc12's samples reach the DSP as float I/Q, four times the bytes of sc8's. At 122.88 MSPS that can be more
+than one core keeps up with: with one FM channel on a Ryzen AI 9 HX 370, sc12 kept up at 110 MSPS but not
+at 122.88, where the recorder's queue filled and dropped samples (`dropped/queue`); sc8 took about 60 %
+of a core.
 
 Samples that USB drops are counted from the board's sample timestamps.
 

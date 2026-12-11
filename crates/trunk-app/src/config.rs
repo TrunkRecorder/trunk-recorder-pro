@@ -146,7 +146,8 @@ pub enum SourceKind {
     /// libbladeRF 2.x (installed separately; loaded at run time). `serial`
     /// "" = the first. `bandwidth_hz`: the analog filter, 0 = the sample
     /// rate. `agc`: the board's AGC instead of `gain_db`. `bias_tee`: power
-    /// an LNA over the RX coax (bladeRF 2.0 only).
+    /// an LNA over the RX coax (bladeRF 2.0 only). `oversample`: the AD9361
+    /// at twice its rate, 6.25–122.88 MSPS (bladeRF 2.0 only).
     #[serde(rename_all = "camelCase")]
     Bladerf {
         #[serde(default)]
@@ -159,6 +160,12 @@ pub enum SourceKind {
         agc: bool,
         #[serde(default)]
         bias_tee: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        oversample: bool,
+        /// Samples on the USB: "sc16", "sc12" (packed), "sc8" (bladeRF 2.0
+        /// only); "" = sc16, or with `oversample` the best the board takes.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        wire_format: String,
     },
     /// A HackRF One, natively (nothing to install). `serial` "" = the first.
     /// Gain by stage: the IF LNA 0–40 dB (8 dB steps), the baseband VGA 0–62
@@ -294,6 +301,8 @@ fn airspy_stage() -> u8 {
 fn bladerf_gain() -> f64 {
     30.0
 }
+/// A USRP's or bladeRF's `wire_format`: "" chooses.
+pub const WIRE_FORMATS: [&str; 4] = ["", "sc16", "sc12", "sc8"];
 fn spyserver_gain() -> u32 {
     14
 }
@@ -4181,8 +4190,19 @@ impl Config {
                         return Some(format!("{}: the HydraSDR's bias-T is on {} only, not {input}: turn the bias-T off, or use {0}.", s.title(i), HYDRASDR_INPUTS[0]));
                     }
                 }
-                SourceKind::Usrp { wire_format, .. } if !["", "sc16", "sc12", "sc8"].contains(&wire_format.trim()) => {
+                SourceKind::Usrp { wire_format, .. } if !WIRE_FORMATS.contains(&wire_format.trim()) => {
                     return Some(format!("{}: the USRP's wire format is sc16, sc12 or sc8 (or empty, to choose).", s.title(i)));
+                }
+                SourceKind::Bladerf { wire_format, oversample, bandwidth_hz, .. } => {
+                    if !WIRE_FORMATS.contains(&wire_format.trim()) {
+                        return Some(format!("{}: the bladeRF's wire format is sc16, sc12 (packed) or sc8 (or empty, to choose).", s.title(i)));
+                    }
+                    if *oversample && wire_format.trim() == "sc16" {
+                        return Some(format!("{}: an oversampling bladeRF sends sc12 (packed) or sc8 samples, not sc16: pick one of those, or leave the wire format empty to choose.", s.title(i)));
+                    }
+                    if *oversample && *bandwidth_hz > 0.0 {
+                        return Some(format!("{}: a bladeRF's filter bandwidth can't be set while it oversamples (libbladeRF leaves the AD9361's filters as oversampling needs them): leave it blank.", s.title(i)));
+                    }
                 }
                 _ => {}
             }
@@ -5174,6 +5194,38 @@ mod tests {
         assert!(h.may_be(&other) && h.may_be(&h.clone()));
     }
 
+    /// A bladeRF's oversampling and wire format are set apart; a config without them reads and
+    /// saves as before; the ones it can't run with are refused before the radio opens.
+    #[test]
+    fn a_bladerf_s_oversampling_and_wire_format() {
+        let src = |v: serde_json::Value| -> Source { serde_json::from_value(v).unwrap() };
+        let plain = src(serde_json::json!({ "type": "bladerf", "centerHz": 154e6, "rateHz": 10e6 }));
+        assert!(matches!(&plain.kind, SourceKind::Bladerf { oversample: false, wire_format, .. } if wire_format.is_empty()));
+        let j = serde_json::to_value(&plain).unwrap();
+        assert_eq!((j.get("oversample"), j.get("wireFormat")), (None, None), "unset, not written");
+        let problem = |extra: serde_json::Value| {
+            let mut c: Config = serde_json::from_str(r#"{ "sources": [], "conventional": [{ "channels": [{ "freqHz": 154430000, "mode": "fm" }] }] }"#).unwrap();
+            let mut s = serde_json::json!({ "type": "bladerf", "centerHz": 154e6, "rateHz": 10e6 });
+            s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            c.sources.push(src(s));
+            c.problem()
+        };
+        for ok in [
+            serde_json::json!({}),
+            serde_json::json!({ "wireFormat": "sc12" }),
+            serde_json::json!({ "wireFormat": "sc8" }),
+            serde_json::json!({ "wireFormat": "sc16" }),
+            serde_json::json!({ "oversample": true }),
+            serde_json::json!({ "oversample": true, "wireFormat": "sc12" }),
+            serde_json::json!({ "oversample": true, "wireFormat": "sc8", "rateHz": 122.88e6 }),
+        ] {
+            assert_eq!(problem(ok.clone()), None, "{ok}");
+        }
+        assert!(problem(serde_json::json!({ "wireFormat": "sc4" })).unwrap().contains("wire format is sc16, sc12 (packed) or sc8"));
+        assert!(problem(serde_json::json!({ "oversample": true, "wireFormat": "sc16" })).unwrap().contains("sc12 (packed) or sc8 samples, not sc16"));
+        assert!(problem(serde_json::json!({ "oversample": true, "bandwidthHz": 20e6 })).unwrap().contains("bandwidth can't be set while it oversamples"));
+    }
+
     /// Found radios as a source picks them, every kind alike: one with no serial, or another's,
     /// can't be (with more than one of its family plugged in), except an RTL-SDR, which is picked
     /// by its index instead; one another source names (by serial or index) can't be; one may be
@@ -5787,6 +5839,7 @@ mod tests {
             serde_json::json!({ "type": "usrp", "args": "serial=31A", "centerHz": 858e6, "rateHz": 8e6, "gainDb": 32, "antenna": "TX/RX", "ppm": -1.98, "wireFormat": "sc12" }),
             serde_json::json!({ "type": "airspy", "centerHz": 852e6, "rateHz": 6e6, "gainMode": "manual", "lnaStep": 12 }),
             serde_json::json!({ "type": "bladerf", "centerHz": 857e6, "rateHz": 8e6 }),
+            serde_json::json!({ "type": "bladerf", "centerHz": 857e6, "rateHz": 122.88e6, "oversample": true, "wireFormat": "sc12" }),
             serde_json::json!({ "type": "hackrf", "centerHz": 852e6, "rateHz": 8e6, "lnaDb": 24, "amp": true }),
             serde_json::json!({ "type": "soapy", "args": "driver=sdrplay", "centerHz": 852e6, "rateHz": 8e6 }),
             serde_json::json!({ "type": "file", "path": "a.cu8", "centerHz": 852e6, "rateHz": 2.4e6, "realtime": true }),

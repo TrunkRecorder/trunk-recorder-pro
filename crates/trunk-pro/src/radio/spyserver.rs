@@ -455,7 +455,7 @@ pub fn key(server: &str) -> String {
 impl Info {
     /// What it said of the receiver behind it, as a radio's [`Caps`]: its model, the rates it offers, its gain steps (0 up).
     fn caps(&self) -> Caps {
-        Caps { model: self.model(), rates: Some(Rates::List(self.offered())), gains: trunk_app::gain::Reported { steps: (0..=self.max_gain).map(f64::from).collect(), ..Default::default() } }
+        Caps { model: self.model(), rates: Some(Rates::List(self.offered())), gains: trunk_app::gain::Reported { steps: (0..=self.max_gain).map(f64::from).collect(), ..Default::default() }, ..Default::default() }
     }
 }
 

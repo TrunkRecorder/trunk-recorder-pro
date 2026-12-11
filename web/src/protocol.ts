@@ -57,8 +57,11 @@ export type Source = (
   /**
    * bladeRF 2.0 micro (xA4 / xA9) or original bladeRF through libbladeRF (desktop app). `serial` "" = the first;
    * `bandwidthHz` the analog filter, 0 = the sample rate; `agc` the board's AGC instead of `gainDb`; `biasTee` bladeRF 2.0 only.
+   * `oversample`: the AD9361 at twice its rate, 6.25–122.88 MSPS, with sc8 or sc12 samples (bladeRF 2.0 only; `bandwidthHz` 0).
+   * `wireFormat`: samples on the USB, "sc16", "sc12" (packed, no timestamps), "sc8" (bladeRF 2.0 only); "" or absent = sc16,
+   * or sc8 oversampling.
    */
-  | { type: "bladerf"; serial: string; bandwidthHz: number; gainDb: number; agc: boolean; biasTee: boolean }
+  | { type: "bladerf"; serial: string; bandwidthHz: number; gainDb: number; agc: boolean; biasTee: boolean; oversample?: boolean; wireFormat?: string }
   /**
    * HackRF One, natively (desktop app; nothing to install). `serial` "" = the first. Gain by stage: `lnaDb` the IF LNA
    * 0–40 (8 dB steps), `vgaDb` the baseband VGA 0–62 (2 dB steps), `amp` the +14 dB RF amp; `biasTee` powers an LNA on the antenna port.
@@ -131,6 +134,8 @@ export interface FoundRadio {
   model?: string;
   rates?: number[];
   rateRange?: [number, number];
+  /** What it runs at oversampling, Hz, when it can (a bladeRF 2.0's). */
+  oversampleRange?: [number, number];
   /** The gains it can be set to, where they aren't its kind's own (an RTL-SDR's tuner behind `rtl_tcp`; a SpyServer's steps, 0 up). */
   gains?: number[];
 }

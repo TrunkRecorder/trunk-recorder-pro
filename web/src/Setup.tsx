@@ -997,6 +997,22 @@ function AirspyGainFields(props: { src: Extract<Source, { type: "airspy" | "hydr
 }
 
 /** A HackRF's gain stages: the IF LNA (8 dB steps), the baseband VGA (2 dB steps) and the +14 dB RF amp. */
+/** Samples on a radio's link (a USRP's or bladeRF's `wireFormat`): "" chooses, as `auto` says. */
+function WireFormat(props: { value: string | undefined; info: string; auto: string; options: [string, string][]; onChange: (v: string | undefined) => void }) {
+  return (
+    <Field label="Wire format" info={props.info}>
+      <select value={props.value ?? ""} aria-label="Wire format" onChange={(e) => props.onChange(e.target.value || undefined)}>
+        <option value="">{props.auto}</option>
+        {props.options.map(([v, label]) => (
+          <option key={v} value={v}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
 function HackrfGainFields(props: { src: Extract<Source, { type: "hackrf" }>; edit: EditSource }) {
   const { src, edit } = props;
   const range = (max: number, step: number) => Array.from({ length: max / step + 1 }, (_, n) => n * step);
@@ -1329,14 +1345,37 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           </Field>
         )}
         {src.type === "usrp" && (
-          <Field label="Wire format" info="Samples on the USB or network link: sc12 and sc8 take less of it, at some cost in range.">
-            <select value={src.wireFormat ?? ""} aria-label="Wire format" onChange={(e) => edit((x) => x.type === "usrp" && void (x.wireFormat = e.target.value || undefined))}>
-              <option value="">Auto — sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS</option>
-              <option value="sc16">sc16</option>
-              <option value="sc12">sc12 (B2xx)</option>
-              <option value="sc8">sc8</option>
-            </select>
-          </Field>
+          <WireFormat
+            value={src.wireFormat}
+            info="Samples on the USB or network link: sc12 and sc8 take less of it, at some cost in range."
+            auto="Auto — sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS"
+            options={[["sc16", "sc16"], ["sc12", "sc12 (B2xx)"], ["sc8", "sc8"]]}
+            onChange={(v) => edit((x) => x.type === "usrp" && void (x.wireFormat = v))}
+          />
+        )}
+        {src.type === "bladerf" && (
+          <Toggle
+            label="Oversample"
+            hint="6.25–122.88 MSPS, sc8 or sc12 samples (bladeRF 2.0)"
+            checked={!!src.oversample}
+            onChange={(v) =>
+              edit((x) => {
+                if (x.type !== "bladerf") return;
+                x.oversample = v || undefined;
+                if (v) x.bandwidthHz = 0;
+                if (v && x.wireFormat === "sc16") x.wireFormat = undefined;
+              })
+            }
+          />
+        )}
+        {src.type === "bladerf" && (
+          <WireFormat
+            value={src.wireFormat}
+            info="Samples on the USB: sc12 packs sc16's 12 bits into three quarters of the bytes but has no timestamps, so dropped samples aren't counted; sc8 takes half, at some cost in range. Both need a bladeRF 2.0."
+            auto={src.oversample ? "Auto — sc8" : "Auto — sc16"}
+            options={[...(src.oversample ? [] : [["sc16", "sc16"] as [string, string]]), ["sc12", "sc12 (packed)"], ["sc8", "sc8"]]}
+            onChange={(v) => edit((x) => x.type === "bladerf" && void (x.wireFormat = v))}
+          />
         )}
         {pickedBySerial(src) && !missing && (
           <SerialPicker
@@ -1508,8 +1547,8 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           />
         </Field>
         {src.type === "bladerf" && (
-          <Field label="Filter bandwidth, MHz" info="The analog low-pass filter. Blank: the sample rate.">
-            <DraftInput className="mono" codec={mhz} value={src.bandwidthHz} placeholder={formatMhz(src.rateHz, 2)} aria-label="Filter bandwidth, MHz" onChange={(hz) => edit((x) => x.type === "bladerf" && void (x.bandwidthHz = hz))} />
+          <Field label="Filter bandwidth, MHz" info="The analog low-pass filter. Blank: the sample rate. Oversampling sets it itself.">
+            <DraftInput className="mono" codec={mhz} value={src.bandwidthHz} placeholder={src.oversample ? "set by oversampling" : formatMhz(src.rateHz, 2)} disabled={!!src.oversample} aria-label="Filter bandwidth, MHz" onChange={(hz) => edit((x) => x.type === "bladerf" && void (x.bandwidthHz = hz))} />
           </Field>
         )}
         <div className="wide">

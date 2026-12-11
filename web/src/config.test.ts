@@ -241,6 +241,29 @@ test("foundRadio: what the picked radio runs at, once its driver has asked it; a
   assert.equal(sourceFor("airspy", mini.serial, mini).rateHz, 6_000_000);
   assert.equal(sourceFor("airspy", "C", busy).rateHz, 6_000_000, "not asked: the default");
   assert.equal(sourceFor("bladerf", blade.serial, blade).rateHz, 10_000_000, "in its range: the default");
+
+  // An oversampling bladeRF 2.0 runs at its oversampling range.
+  const blade2 = { ...blade, oversampleRange: [6_250_000, 122_880_000] as [number, number] };
+  const bladeSource = (oversample: boolean) => ({ ...(SOURCE_KINDS.bladerf.fresh() as Extract<Source, { type: "bladerf" }>), oversample });
+  const over = foundRadio({ ...radios, bladerf: driver([blade2]) }, bladeSource(true));
+  assert.deepEqual(over?.rateRange, [6_250_000, 122_880_000]);
+  assert.ok(rateOk(122_880_000, over) && !rateOk(2_400_000, over));
+  assert.equal(ratesText(over), "6.25–122.88");
+  assert.deepEqual(foundRadio({ ...radios, bladerf: driver([blade2]) }, bladeSource(false))?.rateRange, [520_834, 61_440_000]);
+  assert.equal(foundRadio(radios, bladeSource(true)), blade, "not asked yet: as found");
+});
+
+test("importing a bladeRF's oversampling and sample format from its osmosdr device string", () => {
+  const imported = (device: string) => importTrunkRecorderConfig(JSON.stringify({ sources: [{ center: 857e6, rate: 122.88e6, gain: 40, device }], systems: [] }), defaultConfig()).config.sources.find((x) => x.type === "bladerf");
+  const over = imported("bladerf=0,feature=oversample,sample_format=16bit_packed,bandwidth=56e6");
+  assert.ok(over?.type === "bladerf");
+  assert.deepEqual([over.oversample, over.wireFormat, over.bandwidthHz], [true, "sc12", 0]);
+  const eight = imported("bladerf=0,sample_format=8bit");
+  assert.ok(eight?.type === "bladerf");
+  assert.deepEqual([eight.oversample, eight.wireFormat], [undefined, "sc8"]);
+  const plain = imported("bladerf=0");
+  assert.ok(plain?.type === "bladerf");
+  assert.deepEqual([plain.oversample, plain.wireFormat], [undefined, undefined]);
 });
 
 test("advice for the sources (the recorder's Config::advice): a typed-in centre that misses the site's voice channels moves, and can go back to auto", () => {
