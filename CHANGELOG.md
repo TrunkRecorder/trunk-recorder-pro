@@ -12,7 +12,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   dropped as another site's duplicate, or one nothing recorded, still counts where it was heard. The same from
   `GET /api/v1/talkgroups/{system}/{talkgroup}/sites` and `radioQuery` `sites`. Kept by site id, so a renamed site
   keeps its figures; by hour for a day and by day for the week, to keep the registry's writes small. A system of one
-  site stores nothing more.
+  site stores nothing more. Setup → Data → **Activity by site** (`storage.siteActivity`) turns it off, and Low-write
+  does too.
 
 ## [0.6.6] — 2026-12-09
 

@@ -717,6 +717,8 @@ impl Registry {
             g.note_name(c);
             g.calls += 1;
             g.secs += secs;
+            // (A site not heard for a week, removed from the config or no longer kept, goes.)
+            g.sites.retain(|x| x.last > t - HOURS * 3600);
             g.enc += c.encrypted as u32;
             if let Some(cp) = c.cipher {
                 note_cipher(&mut g.ciphers, cp.algid, cp.keyid, t);
@@ -1580,6 +1582,9 @@ mod tests {
         // As saved: ids, no names.
         let row = serde_json::to_value(&r.systems[&d].tgs[&100]).unwrap();
         assert_eq!(row["sites"][0]["site"], 1);
+        // A site not heard for a week (removed, or no longer kept) goes with the talkgroup's next call.
+        r.call_end(d, &call(100, &[], 0.0, 5.0), later + 7 * 86_400 + 1);
+        assert!(r.systems[&d].tgs[&100].sites.is_empty());
     }
 
     #[test]

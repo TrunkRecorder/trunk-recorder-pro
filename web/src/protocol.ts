@@ -705,6 +705,8 @@ export interface StorageSettings {
   registryDays?: number;
   /** Index calls by their talkgroups (default true), so a talkgroup's calls page back as far as the store keeps them; off, a talkgroup's list is its recent calls. */
   talkgroupIndex?: boolean;
+  /** Keep where each talkgroup and radio is heard, for a system of several sites (default true): a talkgroup's Sites card and most active site. Off under `lowWrite`. */
+  siteActivity?: boolean;
 }
 
 export interface MonitorSettings {

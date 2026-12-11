@@ -10664,6 +10664,10 @@
         "talkgroupIndex": {
           "type": "boolean",
           "description": "Index calls by their talkgroups (default true), so a talkgroup's calls page back as far as the store keeps them; off, a talkgroup's list is its recent calls."
+        },
+        "siteActivity": {
+          "type": "boolean",
+          "description": "Keep where each talkgroup and radio is heard, for a system of several sites (default true): a talkgroup's Sites card and most active site. Off under `lowWrite`."
         }
       },
       "required": [

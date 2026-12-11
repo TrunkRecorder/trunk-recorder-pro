@@ -1561,10 +1561,11 @@ impl Session {
     }
 
     /// Site `site`'s id when its system has several sites: the registry keeps where a talkgroup
-    /// and a radio were heard only then (a system of one site keeps nothing more).
+    /// and a radio were heard only then (a system of one site keeps nothing more), and only while
+    /// the storage settings keep it ([`crate::config::StorageSettings::keeps_sites`]).
     fn sited(&self, site: Option<u16>) -> Option<trunk_core::trunk::SiteId> {
         let s = self.sites.get(site? as usize)?;
-        (s.2 .0 != 0 && self.sites.iter().filter(|x| x.0 == s.0).nth(1).is_some()).then_some(s.2)
+        (self.cfg.storage.keeps_sites() && s.2 .0 != 0 && self.sites.iter().filter(|x| x.0 == s.0).nth(1).is_some()).then_some(s.2)
     }
 
     /// Site `site`'s id, as plugins know it (0: none).
@@ -3361,6 +3362,12 @@ mod tone_tests {
         let many = reg(1);
         assert_eq!(many.tgs[&101].sites.iter().map(|x| x.site).collect::<Vec<_>>(), [s.site_id(Some(1)), s.site_id(Some(2))].map(trunk_core::trunk::SiteId));
         assert_eq!(many.units[&1002].aff_site, Some(trunk_core::trunk::SiteId(s.site_id(Some(2)))));
+        drop(radio);
+        // Switched off, or writing as little as can be: nothing kept by site.
+        s.cfg.storage.site_activity = false;
+        assert_eq!(s.sited(Some(1)), None);
+        s.cfg.storage = crate::config::StorageSettings { low_write: true, ..Default::default() };
+        assert_eq!(s.sited(Some(1)), None);
     }
 
     /// What a radio does is one event, whichever part of the engine heard it: a control channel

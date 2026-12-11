@@ -372,6 +372,7 @@ test("Radio: a system of several sites says where each talkgroup is most active 
   assert.match(text(dcfd), /EMS .* dcfd (?!\+)/, "heard on one site: no +");
   assert.match(text(dcfd), /Newest\s*Site/, "sortable by site");
   assert.doesNotMatch(text(renderToString(<Talkgroups sys={systems.find((x) => x.name === "other")!} rows={rows} hours={24} />)), /Most active site/);
+  assert.doesNotMatch(text(renderToString(<Talkgroups sys={{ ...systems.find((x) => x.name === "dcfd")!, bySite: false }} rows={rows} hours={24} />)), /Most active site/, "Activity by site off");
   const sites = text(renderToString(<SitesTable rows={[
     { site: "West", siteId: 1, calls: 412, secs: 6720, share: 85.2, last: Math.floor(Date.now() / 1000) - 120, affiliated: 14, top: true },
     { site: "East", siteId: 2, calls: 0, secs: 0, share: 0, last: 0, affiliated: 2, top: false },

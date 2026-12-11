@@ -223,8 +223,8 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
   const [filter, setFilter] = useState<TgFilter>("all");
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<"secs" | "calls" | "last" | "first" | "site">("secs");
-  // A system of several sites says where each talkgroup is most active.
-  const sited = sys.sites.length > 1;
+  // A system of several sites says where each talkgroup is most active (when that's kept).
+  const sited = !!sys.bySite;
   const shown = useMemo(() => {
     const f = q.trim().toLowerCase();
     return rows
@@ -600,7 +600,7 @@ function TgView({ s, sys, tg }: { s: AppState; sys: DashSystem; tg: number }) {
           )}
         </Card>
         <div className="stack">
-          {sys.sites.length > 1 && <Sites sys={sys} tg={tg} running={running(s)} />}
+          {sys.bySite && <Sites sys={sys} tg={tg} running={running(s)} />}
           <Lengths h={r.lengths} />
           {row.ciphers.length > 0 && <Ciphers ciphers={row.ciphers} />}
           <CallsCard sys={sys} talkgroup={tg} />
