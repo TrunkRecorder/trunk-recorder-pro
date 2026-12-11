@@ -47,12 +47,12 @@ whose audio is played. The call's JSON has the same patterns once it's saved.
 At the bottom of each system's page on the **Radio system** tab, the **Tones** card lists every
 pattern heard in the span you've chosen: which talkgroup carried it, its tones and timing, the
 codes it may be, how often, when last, which radios sent it, and the signals it is. ▶ plays the
-recorded call that carried the matching pattern; if no recording is available, it plays the tone
-pattern in the browser instead. **Add** opens the system's normal signal editor in Setup, prefilled
-with the heard pattern, where the ID and fields can be adjusted before saving. The columns are
-**Talkgroup**, **Heard**, **Likely**, **Times**, **Last** and **Sent by**. **Add** (for people who may
-edit) is prefilled from the talkgroup's alpha tag (or the pattern's name) and that talkgroup. The
-ID or fields can still be changed before saving. Once a pattern is a signal, its name (or its id,
+call it was last heard on, in the Listen player; when that call wasn't kept, it plays the tones in
+the browser instead. The columns are **Talkgroup**, **Heard**, **Likely**, **Times**, **Last** and
+**Sent by**. **Add** (for people who may edit) opens **Signals** on the system's card in Setup with
+the pattern filled in as a new signal: its id comes from the talkgroup's alpha tag (or the pattern's
+name), with `_2`, `_3` added if that id is taken, and it counts only on that talkgroup. Change
+anything you like, then press **Add** there to keep it. Once a pattern is a signal, its name (or its id,
 when it has none) shows as a chip in place of **Add**, as on the Listen page; hover it for the id.
 
 Above the table, the system's signals are listed as chips (or "No signals yet"). **Show** chooses

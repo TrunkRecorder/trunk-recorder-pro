@@ -6,8 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CallEntry, ToneRow } from "../protocol.ts";
 import { signalId, signalNote, signalProblem, toneSteps } from "../rules.ts";
-import { rowSignal, toneMatchesCall } from "./Tones.tsx";
-import { signalMatchesCall } from "../Signals.tsx";
+import { heardOn, rowSignal } from "./Tones.tsx";
 
 const row = (r: Partial<ToneRow>): ToneRow => ({
   tg: 20341, alphaTag: "Norwalk EMS 1", pattern: "two_tone", tones: [781.25, 875], lengths: [0.98, 2.98], digits: "", knox: false, cycles: 0, format: "Quick Call II",
@@ -42,16 +41,11 @@ test("patterns play as the recorder says they sound", () => {
   assert.ok(toneSteps({ pattern: "morse", tones: [990], lengths: [0.05], digits: "E" }).length > 0);
 });
 
-test("a Tones row finds a saved call by its matching pattern", () => {
+test("▶ finds the call a row was last heard on by the recorder's own description of it", () => {
   const r = row({});
-  const c = (patterns: CallEntry["record"]["tone_patterns"]): CallEntry =>
-    ({ path: "dcfd/call", record: { talkgroup: 20341, tone_patterns: patterns } }) as CallEntry;
-  assert.equal(toneMatchesCall(r, c([{ pattern: "two_tone", tones: [781.25, 875], lengths: [0.98, 2.98], digits: "", knox: false, pos: 0, len: 4, src: 7, origin: "frame", text: r.text }])), true);
-  assert.equal(toneMatchesCall(r, c([{ pattern: "digits", tones: [0], lengths: [], digits: "12#", knox: false, pos: 0, len: 2, src: 7, origin: "audio", text: "DTMF 12#" }])), false);
-});
-
-test("a Setup signal matches the saved call used by its play button", () => {
-  const d = { id: "NORWALK_EMS", pattern: "two_tone" as const, tonesHz: [781.25, 875] };
-  const c = ({ path: "dcfd/call", record: { talkgroup: 20341, tone_patterns: [{ pattern: "two_tone", tones: [781.25, 875], lengths: [0.98, 2.98], digits: "", knox: false, pos: 0, len: 4, src: 7, origin: "frame", text: "two-tone" }] } }) as CallEntry;
-  assert.equal(signalMatchesCall(d, c), true);
+  const call = (patterns: { pattern: ToneRow["pattern"]; text: string }[]) =>
+    ({ path: "dcfd/call", record: { talkgroup: 20341, tone_patterns: patterns.map((p) => ({ ...p, tones: [], lengths: [], pos: 0, len: 4, src: 7, origin: "frame" })) } }) as unknown as CallEntry;
+  assert.ok(heardOn(r, call([{ pattern: "digits", text: "DTMF 12#" }, { pattern: "two_tone", text: r.text }])));
+  assert.ok(!heardOn(r, call([{ pattern: "two_tone", text: "two-tone 781.25 → 875 Hz, 1.00 + 3.00 s (Quick Call II)" }])), "another hearing of it");
+  assert.ok(!heardOn(r, call([])));
 });

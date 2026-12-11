@@ -5,53 +5,19 @@
 // system's card. What's wrong with one, and what the recorder counts as it,
 // are the recorder's (rules.ts): Start refuses a config with one it can't use.
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { Fig, Info } from "./charts.tsx";
-import { callsQuery, editList, systemAt, systemNamed, useApp, useSelect, type SystemRef } from "./controller.ts";
+import { editList, systemAt, systemNamed, useApp, useSelect, type SystemRef } from "./controller.ts";
 import { numberList, talkgroupList, type TextCodec } from "./fieldText.ts";
 import { DraftInput, Field, NumberInput, TalkgroupHint, TextInput } from "./inputs.tsx";
 import { PlayButton } from "./PlayButton.tsx";
 import { SignalButtons } from "./Plugins.tsx";
-import type { CallEntry, Config, SignalDef } from "./protocol.ts";
+import type { Config, SignalDef } from "./protocol.ts";
 import { signalId, signalNote, signalProblem, signalText } from "./rules.ts";
 import type { ToneSpec } from "./tonePlayer.ts";
 
 /** What ▶ plays for a signal. */
 export const defSpec = (d: SignalDef): ToneSpec => ({ pattern: d.pattern, tones: d.tonesHz ?? [], lengths: d.lengthsS ?? [], digits: d.digits, knox: d.knox });
-
-const signalSystemKey = (at: SystemRef) => typeof at === "number" ? `system:${at}` : `conventional:${at.conv}`;
-let signalDraft: { at: SystemRef; key: string; d: SignalDef } | null = null;
-const signalDraftListeners = new Set<() => void>();
-const signalDraftSnapshot = () => signalDraft;
-const subscribeSignalDraft = (listener: () => void) => {
-  signalDraftListeners.add(listener);
-  return () => void signalDraftListeners.delete(listener);
-};
-
-/** Open the setup signal editor with a heard pattern filled in. */
-export function beginSignalDraft(at: SystemRef, d: SignalDef): void {
-  signalDraft = { at, key: signalSystemKey(at), d };
-  signalDraftListeners.forEach((listener) => listener());
-}
-
-/** Find the newest recorded call carrying a signal. */
-export function signalMatchesCall(d: SignalDef, c: CallEntry): boolean {
-  return !!c.record.tone_patterns?.some((p) => {
-    if (p.pattern !== d.pattern || (p.digits ?? "") !== (d.digits ?? "") || !!p.knox !== !!d.knox) return false;
-    if (d.pattern === "digits" || d.pattern === "morse") return true;
-    if (!d.tonesHz?.length || p.tones.length !== d.tonesHz.length) return false;
-    return p.tones.every((tone, i) => {
-      const target = d.tonesHz![i];
-      const tolerance = p.origin === "frame" ? 31.25 : Math.abs(target) * 0.015;
-      return Math.abs(tone - target) <= tolerance;
-    });
-  });
-}
-
-export async function recordedSignalCall(system: string, d: SignalDef): Promise<CallEntry | null> {
-  const answer = await callsQuery({ system, limit: 500 });
-  return (answer.entries ?? []).find((c) => signalMatchesCall(d, c)) ?? null;
-}
 
 /** The kinds a signal can be typed in as: its pattern, with digit strings told apart by their keypad (`knox`). */
 type Kind = SignalDef["pattern"] | "dtmf" | "knox";
@@ -239,14 +205,14 @@ const WHAT =
 export function SystemSignals(props: { system: SystemRef }) {
   const c = useApp().config;
   const [editing, setEditing] = useState<number | null>(null);
-  const [draft, setDraft] = useState<SignalDef | null>(null);
-  const wanted = useSyncExternalStore(subscribeSignalDraft, signalDraftSnapshot);
+  // (A pattern the Tones card's Add sent here: the new signal, to look over before adding.)
+  const [draft, setDraft] = useState<SignalDef | null>(() => {
+    const d = heard && sameRef(heard.at, props.system) ? heard.d : null;
+    return d && { ...d, id: freeId((c && systemAt(c, props.system)?.signals) || [], d.id) };
+  });
   useEffect(() => {
-    if (!wanted || wanted.key !== signalSystemKey(props.system)) return;
-    setDraft(wanted.d);
-    signalDraft = null;
-    signalDraftListeners.forEach((listener) => listener());
-  }, [wanted, props.system]);
+    if (heard && sameRef(heard.at, props.system)) heard = null;
+  }, [props.system]);
   const sys = c && systemAt(c, props.system);
   if (!c || !sys?.shortName) return null;
   const defs = sys.signals ?? [];
@@ -298,7 +264,7 @@ export function SystemSignals(props: { system: SystemRef }) {
                     <td className="mono small">{d.talkgroups?.join(", ") || "any"}</td>
                     <td className="nowrap">
                       <SignalButtons system={sys.shortName} d={d} />
-                      <PlayButton spec={defSpec(d)} recorded={() => recordedSignalCall(sys.shortName, d)} />
+                      <PlayButton spec={defSpec(d)} />
                       <button type="button" className="btn ghost small" onClick={() => setEditing(editing === i ? null : i)}>
                         {editing === i ? "Done" : "Edit"}
                       </button>
@@ -323,7 +289,7 @@ export function SystemSignals(props: { system: SystemRef }) {
                   <td colSpan={5}>
                     <SignalFields d={draft} taken={taken(null)} onChange={setDraft} />
                     <div className="row">
-                      <PlayButton spec={defSpec(draft)} recorded={() => recordedSignalCall(sys.shortName, draft)} />
+                      <PlayButton spec={defSpec(draft)} />
                       <span className="spacer" />
                       <button type="button" className="btn small primary" disabled={!!signalProblem(draft) || taken(null)(draft.id)} onClick={add}>
                         Add
@@ -350,16 +316,24 @@ export function SystemSignals(props: { system: SystemRef }) {
   );
 }
 
+/** A heard pattern waiting for its system's Signals to open it as a new signal: taken once they're drawn. */
+let heard: { at: SystemRef; d: SignalDef } | null = null;
+
+const sameRef = (a: SystemRef, b: SystemRef) => (typeof a === "number" ? a === b : typeof b !== "number" && a.conv === b.conv);
+
+/** `id`, or (taken among `all`) a second, third… one. */
+const freeId = (all: SignalDef[], id: string) => {
+  let free = id;
+  for (let n = 2; all.some((x) => x.id === free); n++) free = `${id}_${n}`;
+  return free;
+};
+
 /**
- * Add a signal to system `at` (the Tones card's Add: one heard, there): its
- * id made free among the system's, as a second, third… one.
+ * Have system `at`'s Signals open `d` (one heard: the Tones card's Add) as a
+ * new signal, to look over (its id made free) and add, when next drawn.
  */
-export function addSignal(at: SystemRef, d: SignalDef): void {
-  editList(at, "signals", (all) => {
-    let id = d.id;
-    for (let n = 2; all.some((x) => x.id === id); n++) id = `${d.id}_${n}`;
-    return [...all, { ...d, id }];
-  });
+export function draftSignal(at: SystemRef, d: SignalDef): void {
+  heard = { at, d };
 }
 
 /** System `system`'s signals `ids` (as the recorder named them on a call, or a tones row): each by its name, else its ID (and by its ID once the system no longer has it). */

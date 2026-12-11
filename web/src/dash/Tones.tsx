@@ -13,7 +13,7 @@ import type { CallEntry, Conventional, SignalDef, System, ToneRow } from "../pro
 import { PlayButton } from "../PlayButton.tsx";
 import { signalId } from "../rules.ts";
 import { showTodo } from "../Setup.tsx";
-import { beginSignalDraft, SignalChips } from "../Signals.tsx";
+import { draftSignal, SignalChips } from "../Signals.tsx";
 import { unitIdText } from "../units.ts";
 import { running, type DashSystem } from "./data.ts";
 
@@ -30,28 +30,19 @@ export const rowSignal = (r: ToneRow): SignalDef => ({
   talkgroups: [String(r.tg)],
 });
 
-/** Whether a saved call carries the pattern in this tones row. */
-export const toneMatchesCall = (r: ToneRow, c: CallEntry): boolean =>
-  !!c.record.tone_patterns?.some((p) => {
-    if (p.pattern !== r.pattern || (p.digits ?? "") !== r.digits || !!p.knox !== r.knox) return false;
-    if (p.tones.length !== r.tones.length) return false;
-    return p.tones.every((tone, i) => {
-      const tolerance = r.frame ? 31.25 : Math.abs(r.tones[i]) * 0.015;
-      return Math.abs(tone - r.tones[i]) <= tolerance;
-    });
-  });
-
-/** Find the newest saved call for a tones row. */
+/**
+ * The saved call a tones row was last heard on: the newest call on its
+ * talkgroup that started by then (heard as it's sent, so after its call
+ * started) carrying the same pattern, which the recorder describes as it did
+ * the row's (one description for both). None: that call wasn't kept.
+ */
 export async function recordedToneCall(system: string, r: ToneRow): Promise<CallEntry | null> {
-  const answer = await callsQuery({
-    system,
-    talkgroup: r.tg,
-    from: r.first * 1000,
-    to: (r.last + 1) * 1000,
-    limit: 500,
-  });
-  return (answer.entries ?? []).find((c) => toneMatchesCall(r, c)) ?? null;
+  const page = await callsQuery({ system, talkgroup: r.tg, to: (r.last + 1) * 1000, limit: 10 });
+  return (page.entries ?? []).find((c) => heardOn(r, c)) ?? null;
 }
+
+/** Whether call `c` carries row `r`'s pattern, as its newest hearing. */
+export const heardOn = (r: ToneRow, c: CallEntry): boolean => !!c.record.tone_patterns?.some((p) => p.pattern === r.pattern && p.text === r.text);
 
 type Show = "heard" | "all" | "named";
 
@@ -104,10 +95,14 @@ export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: strin
                 {x.signals.length ? (
                   <SignalChips system={system} ids={x.signals} />
                 ) : at !== null ? (
-                  <button className="btn ghost small" title="Edit and add this heard pattern as a signal on the system's Setup card" onClick={() => {
-                    beginSignalDraft(at, rowSignal(x));
-                    showTodo(typeof at === "number" ? `signals-${system}` : `convsignals-${system}`);
-                  }}>
+                  <button
+                    className="btn ghost small"
+                    title="Make it a signal of this system, on this talkgroup: opened in Setup to look over first"
+                    onClick={() => {
+                      draftSignal(at, rowSignal(x));
+                      showTodo(typeof at === "number" ? `signals-${system}` : `convsignals-${system}`);
+                    }}
+                  >
                     Add
                   </button>
                 ) : null}

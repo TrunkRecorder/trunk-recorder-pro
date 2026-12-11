@@ -1,48 +1,20 @@
 // ▶ for a tone pattern: plays it here, in the browser; pressed again while it
-// plays, stops it (some are long).
+// plays, stops it (some are long). Given a `recorded` call to look for (a
+// pattern heard), it plays that call instead, in the Listen player (which
+// stops it), and the tones only when there's none.
 
 import { useEffect, useRef, useState } from "react";
-import { play, type Playing, type ToneSpec } from "./tonePlayer.ts";
-import { playable, playNow, setFeed, useListen } from "./listen.ts";
+import { playable, playNow } from "./listen.ts";
 import type { CallEntry } from "./protocol.ts";
+import { play, type Playing, type ToneSpec } from "./tonePlayer.ts";
 
 export function PlayButton({ spec, recorded }: { spec: ToneSpec; recorded?: () => Promise<CallEntry | null> }) {
   const [playing, setPlaying] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [callPath, setCallPath] = useState<string | null>(null);
-  const livePath = useListen((s) => s.playing?.path ?? null);
+  const [looking, setLooking] = useState(false);
   const now = useRef<Playing | null>(null);
   // (Gone from the page: quiet.)
   useEffect(() => () => now.current?.stop(), []);
-  useEffect(() => {
-    if (callPath && livePath !== callPath) setCallPath(null);
-  }, [callPath, livePath]);
-  const toggle = () => {
-    if (loading) return;
-    if (callPath) {
-      setFeed(false);
-      setCallPath(null);
-      setPlaying(false);
-      return;
-    }
-    if (now.current) return now.current.stop();
-    if (recorded) {
-      setLoading(true);
-      void recorded().then((c) => {
-        setLoading(false);
-        if (c && playable(c)) {
-          setCallPath(c.path);
-          setPlaying(true);
-          playNow(c);
-        } else {
-          tone();
-        }
-      }).catch(() => tone());
-      return;
-    }
-    tone();
-  };
-  const tone = () => {
+  const tones = () => {
     const p = play(spec);
     now.current = p;
     setPlaying(true);
@@ -51,10 +23,22 @@ export function PlayButton({ spec, recorded }: { spec: ToneSpec; recorded?: () =
       setPlaying(false);
     });
   };
-  const active = playing || loading;
+  const toggle = () => {
+    if (now.current) return now.current.stop();
+    if (!recorded) return tones();
+    setLooking(true);
+    void recorded()
+      .catch(() => null)
+      .then((c) => {
+        setLooking(false);
+        if (c && playable(c)) playNow(c);
+        else tones();
+      });
+  };
+  const title = playing ? "Stop" : recorded ? "Play the newest call it was heard on (its tones, when that call wasn't kept)" : "Play it here";
   return (
-    <button type="button" className={`btn ghost small${active ? " on" : ""}`} title={active ? "Stop" : recorded ? "Play the recorded call" : "Play it here"} aria-label={active ? "Stop" : "Play"} onClick={toggle} disabled={loading}>
-      {active ? "■" : "▶"}
+    <button type="button" className={`btn ghost small${playing ? " on" : ""}`} title={title} aria-label={playing ? "Stop" : "Play"} onClick={toggle} disabled={looking}>
+      {playing ? "■" : "▶"}
     </button>
   );
 }
