@@ -85,8 +85,7 @@ fn open(lib: Lib, serial: &str) -> Result<Device, String> {
 /// list of radios when it said both; and its firmware string ("" when it didn't say).
 fn identify(lib: Lib, d: &Device) -> (Caps, String) {
     // (Asked twice, as the driver asks for the rates: a radio just plugged in can miss the first.)
-    let ask = || d.version_string().ok().filter(|v| !v.trim().is_empty());
-    let version = ask().or_else(ask);
+    let version = d.ask_twice(|d| d.version_string().ok().filter(|v| !v.trim().is_empty()).ok_or(Error::Other)).ok();
     let (caps, said_all) = caps_of(lib, version.as_deref(), d.samplerates(), d.samplerates_listed());
     if said_all {
         if let Ok(id) = d.partid_serialno() {

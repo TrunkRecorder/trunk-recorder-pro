@@ -823,6 +823,7 @@ mod tests {
             BulkRead::Fill(0xEF),
         ]);
         let mut device = Device::from_transport(Arc::clone(&transport) as Arc<_>);
+        transport.take_recorded();
         device.set_sample_type(SampleType::Raw).expect("set type");
 
         let (tx, rx) = mpsc::channel();
@@ -1036,6 +1037,7 @@ mod tests {
         let transport = Arc::new(MockTransport::default());
         transport.script_bulk(vec![BulkRead::Fill(0x11)]);
         let mut device = Device::from_transport(Arc::clone(&transport) as Arc<_>);
+        transport.take_recorded();
         device.set_sample_type(SampleType::Raw).expect("set type");
         device.start_rx(|_| true).expect("start_rx");
         device.stop_rx().expect("stop");
@@ -1068,6 +1070,7 @@ mod tests {
         let transport = Arc::new(MockTransport::default());
         transport.script_bulk(vec![BulkRead::Fill(0x11)]);
         let mut device = Device::from_transport_as(Family::Rfone, Arc::clone(&transport) as Arc<_>);
+        transport.take_recorded();
         device.set_sample_type(SampleType::Raw).expect("set type");
         device.start_rx(|_| true).expect("start_rx");
         device.stop_rx().expect("stop");
