@@ -135,16 +135,23 @@ enum Delivery {
     /// A radio on this computer: blocks every few ms, made by its own clock; arriving late, they were lost.
     #[default]
     Steady,
-    /// Over the network ([`crate::config::Source::on_network`]): a stream's, sent in bursts as they
-    /// come to its server, or a radio's behind `rtl_tcp`, a SpyServer or SoapyRemote, held up now and
-    /// then by TCP (a retransmit, a queue in a router or in either computer). Late is only late: samples
-    /// the server dropped are its driver's to report (a SpyServer's skipped messages, SoapyRemote's overflows).
+    /// A stream's audio, sent in bursts as it comes to its server: late is only late.
     Bursty,
+    /// A radio over the network ([`crate::config::Source::on_network`]), behind `rtl_tcp`, a SpyServer
+    /// or SoapyRemote: judged as [`Delivery::Bursty`], as TCP holds its samples up now and then (a
+    /// retransmit, a queue in a router or in either computer). Samples the server dropped are its
+    /// driver's to report (a SpyServer's skipped messages, SoapyRemote's overflows); how late they
+    /// came is measured (the link's delay), and a steady shortfall looked for ([`Shortfall`]).
+    Link,
 }
 
 impl Delivery {
     fn of(s: &crate::config::Source) -> Delivery {
-        if s.on_network() { Delivery::Bursty } else { Delivery::Steady }
+        match () {
+            _ if s.audio() => Delivery::Bursty,
+            _ if s.on_network() => Delivery::Link,
+            _ => Delivery::Steady,
+        }
     }
 
     /// Quiet this long, ms of wall clock, it's filled in with silence ([`Feeder::idle`]), and its
@@ -152,7 +159,7 @@ impl Delivery {
     fn quiet_ms(self) -> f64 {
         match self {
             Delivery::Steady => QUIET_MS,
-            Delivery::Bursty => BURSTY_QUIET_MS,
+            Delivery::Bursty | Delivery::Link => BURSTY_QUIET_MS,
         }
     }
 
@@ -160,14 +167,14 @@ impl Delivery {
     fn rate_ms(self) -> f64 {
         match self {
             Delivery::Steady => RATE_WINDOW_MS,
-            Delivery::Bursty => BURSTY_RATE_MS,
+            Delivery::Bursty | Delivery::Link => BURSTY_RATE_MS,
         }
     }
 
     fn clock(self, rate: f64) -> SampleClock {
         match self {
             Delivery::Steady => SampleClock::new(rate),
-            Delivery::Bursty => SampleClock::with_config(rate, BURSTY_CLOCK),
+            Delivery::Bursty | Delivery::Link => SampleClock::with_config(rate, BURSTY_CLOCK),
         }
     }
 }
@@ -789,9 +796,10 @@ impl Feeder {
         s.clock.samples += n;
         s.clock_at_arrival = s.clock.samples;
         let delivery = s.delivery;
-        // How late they came: its link's delay, for a source over the network (a radio's on USB is
-        // the driver's buffering, and late there is lost: counted below).
-        let late = s.clock.observe(at_ms, self.epoch_ms, self.rate_hz, delivery).filter(|_| delivery == Delivery::Bursty);
+        // How late they came: its link's delay, for a radio over the network (a radio's on USB is
+        // the driver's buffering, and late there is lost: counted below; a stream's audio comes
+        // seconds apart by design).
+        let late = s.clock.observe(at_ms, self.epoch_ms, self.rate_hz, delivery).filter(|_| delivery == Delivery::Link);
         if let Some(ms) = late {
             s.late_ms = Some(s.late_ms.map_or(ms, |m| m.max(ms)));
         }
@@ -1020,7 +1028,7 @@ impl Session {
             .map(|s| {
                 let delivery = Delivery::of(s);
                 // (A radio over the network: its samples that never come are looked for, as its clock doesn't.)
-                let shortfall = (delivery == Delivery::Bursty && s.kind.info().radio).then(Shortfall::default);
+                let shortfall = (delivery == Delivery::Link).then(Shortfall::default);
                 Arc::new(Mutex::new(SourceStats { delivery, clock: ClockFit { live: !matches!(s.kind, SourceKind::File { realtime: false, .. }), shortfall, ..Default::default() }, ..Default::default() }))
             })
             .collect();
@@ -1267,8 +1275,7 @@ impl Session {
                     continue;
                 }
                 let lost = s.lost;
-                // (A stream's audio comes seconds apart by design: its lateness isn't news.)
-                let late = s.late_ms.take().filter(|_| !self.cfg.sources[i].audio());
+                let late = s.late_ms.take();
                 let Some(m) = s.minute.replace(Minute { at_ms: now_ms, lost, reading: Reading::default() }) else { continue };
                 minute_summary(&self.cfg.sources[i].title(i), rate, lost.since(m.lost), m.reading.decoding_pct(), m.reading.queue_pct(s.room), m.reading.peak.waited_ms, late)
             };
@@ -2723,7 +2730,7 @@ mod shortfall_tests {
             x ^= x << 17;
             c.samples += block;
             let at = t + 0.02 + (x % 15_000) as f64 / 1e6 + if t >= delay_at { delay_s } else { 0.0 };
-            c.observe(at * 1000.0, 0.0, rate, Delivery::Bursty);
+            c.observe(at * 1000.0, 0.0, rate, Delivery::Link);
         }
         (c.unreported as f64 / rate, c.ppm())
     }
@@ -2985,6 +2992,7 @@ mod loss_tests {
         assert_eq!(s.stats[0].lock().unwrap().delivery, Delivery::Bursty);
         let (worst, filled) = feed_bursty(&mut s, &f, 0.0, 120.0);
         assert_eq!(filled, 0, "no silence for a pause");
+        assert_eq!(s.stats[0].lock().unwrap().late_ms, None, "its audio comes seconds apart by design: no link delay said");
         let worst = worst.expect("its rate measured");
         assert!(worst < crate::problems::RATE_OFF, "off by {:.1} %", worst * 100.0);
         // Down 8 s (its reader gives up after 10): silence for what passed its 5 s.
@@ -3015,7 +3023,7 @@ mod loss_tests {
 
     /// An RTL-SDR's blocks, 131,072 samples at 2.4 MS/s, for 60 s, every one 300 ms later than the
     /// last from 30 s on, and the samples the clock found lost unreported. On USB a lasting delay
-    /// means samples lost; over the network ([`Delivery::Bursty`]) it is TCP holding them up (a
+    /// means samples lost; over the network ([`Delivery::Link`]) it is TCP holding them up (a
     /// retransmit, a queue on the way), not samples lost: SpyServer and SoapyRemote say when their
     /// server dropped any, and rtl_tcp can't.
     #[test]
@@ -3042,7 +3050,7 @@ mod loss_tests {
         let (delivery, lost) = delayed("");
         assert_eq!(delivery, Delivery::Steady);
         assert!(lost.abs_diff(720_000) < 72_000, "on USB, 300 ms lost: {lost}");
-        assert_eq!(delayed("pi.local"), (Delivery::Bursty, 0), "behind rtl_tcp, only late");
+        assert_eq!(delayed("pi.local"), (Delivery::Link, 0), "behind rtl_tcp, only late");
     }
 
     /// An RTL-SDR behind rtl_tcp, its blocks 20 ms after they were made, its server out for `out_ms`

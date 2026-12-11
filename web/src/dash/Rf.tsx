@@ -62,7 +62,7 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
   const peak = val(s, K.src(src, "peak"));
   const clip = val(s, K.src(src, "clipPct"));
   const drops = recentAvg(K.src(src, "dropped"), 60) ?? 0;
-  // A radio or stream over the network: how late its samples came in the last second, against the link at its best.
+  // A radio over the network: how late its samples came in the last second, against the link at its best.
   const late = val(s, K.src(src, "lateMs"));
   // Its totals since start, or since this browser's Reset counts.
   const n = sourceCounts(s, src);
