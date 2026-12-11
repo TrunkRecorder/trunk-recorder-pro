@@ -704,6 +704,13 @@ fn the_servers_messages() {
         crate::runtime::PhaseInfo { phase: trunk_app::protocol::Phase::Running, error: Some("x".into()), ended: false, restart_needed: true }.message(),
         crate::server::devices(),
         ToClient::Radios { radios: crate::radio::radios_json(false, &[], false) },
+        // bladeRFs as they're found (the list above has only those plugged in here): one not opened yet, one that has been.
+        {
+            crate::radio::remember("bladerf:0123456789abcdef0123456789abcdef", crate::radio::Caps { model: "bladeRF 2.0".into(), rates: Some(crate::radio::Rates::Range { min: 520_834.0, max: 61_440_000.0 }), ..Default::default() });
+            let mut radios = crate::radio::radios_json(false, &[], false);
+            radios["bladerf"]["devices"] = json!([crate::radio::bladerf::found_radio("f2da893abbe57870603b8df72b72f75f", ""), crate::radio::bladerf::found_radio("0123456789abcdef0123456789abcdef", "bladeRF 2.0")]);
+            ToClient::Radios { radios }
+        },
         // Radios on the network: one that said what it is when opened, one not asked yet, one that can't be.
         ToClient::Radios { radios: crate::radio::radios_json(false, &network_sources(), true) },
         ctx.plugins.list(&cfg),

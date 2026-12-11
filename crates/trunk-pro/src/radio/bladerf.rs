@@ -217,24 +217,23 @@ pub fn devices() -> Vec<serde_json::Value> {
             return Ok(vec![]);
         }
         // SAFETY: n entries.
-        let out = unsafe { std::slice::from_raw_parts(list, n as usize) }.iter().map(|d| (carr(&d.serial), carr(&d.product), d.usb_bus, d.usb_addr)).collect::<Vec<_>>();
+        let out = unsafe { std::slice::from_raw_parts(list, n as usize) }.iter().map(|d| (carr(&d.serial), carr(&d.product))).collect::<Vec<_>>();
         // SAFETY: the list get_device_list returned.
         unsafe { (a.free_device_list)(list) };
         Ok(out)
     });
-    found
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(serial, product, bus, address)| {
-            let product = if product.is_empty() { "bladeRF".to_string() } else { product };
-            let short = if serial.len() > 12 { &serial[..12] } else { &serial };
-            let mut j = serde_json::json!({ "serial": serial, "label": format!("{product} · SN {short}…"), "bus": bus, "address": address });
-            if let Some(c) = super::known(&key(&serial)) {
-                c.add_to(&mut j);
-            }
-            j
-        })
-        .collect()
+    found.unwrap_or_default().into_iter().map(|(serial, product)| found_radio(&serial, &product)).collect()
+}
+
+/// One of [`devices`]: a `FoundRadio`.
+pub fn found_radio(serial: &str, product: &str) -> serde_json::Value {
+    let product = if product.is_empty() { "bladeRF" } else { product };
+    let short = if serial.len() > 12 { &serial[..12] } else { serial };
+    let mut j = serde_json::json!({ "serial": serial, "label": format!("{product} · SN {short}…") });
+    if let Some(c) = super::known(&key(serial)) {
+        c.add_to(&mut j);
+    }
+    j
 }
 
 #[derive(Clone, Debug)]
