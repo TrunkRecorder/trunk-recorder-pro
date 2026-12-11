@@ -18,6 +18,19 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   the call the pattern was last heard on, in the Listen player (the tones themselves when that call wasn't
   kept). **Add** now opens the system's **Signals** in Setup with the pattern filled in, to look over
   before adding it, instead of adding it straight away.
+- **bladeRF: oversampling and the sample format on the USB, each set on its own.** A bladeRF 2.0 can
+  **oversample** (the AD9361 at twice its rate, 6.25 to 122.88 MSPS) and send **sc12** (sc16's 12 bits
+  packed into three quarters of the bytes) or **sc8** samples (half the bytes) instead of sc16: Setup
+  has an **Oversample** switch and a **Wire format** beside it, and the config `oversample` and
+  `wireFormat`. Oversampling takes sc8 (the default then) or sc12, and firmware 2.5.0, FPGA image
+  0.16.0 and libbladeRF 2.6.0 (older ones drop samples at its rates). A board, FPGA image or libbladeRF
+  that can't do what's asked isn't started, and the source says which and what version it needs.
+  sc12 has no timestamps, so samples the board drops aren't counted. A Trunk Recorder config's
+  `feature=oversample` and `sample_format=` are imported.
+- **bladeRF with libbladeRF 2.6.0 (release 2025.10): dropped samples weren't counted.** That
+  libbladeRF numbers its sample formats differently under the same library name, and the source asked
+  for the packed format, which has no timestamps, instead of sc16 with them. The numbers are now asked
+  of the library. `tools/bladerf-formats` records with each format and mode and says what came.
 - **An RTL-SDR that stops sending samples is reset over USB** before it's reopened (Linux and macOS), as
   unplugging it and plugging it back in would. A wedged dongle (still plugged in, sending nothing) wasn't brought
   back by reopening it: the source reopened it every 2 seconds for as long as it stayed wedged. The log says

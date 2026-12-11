@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use libloading::Library;
 use num_complex::Complex32;
+use trunk_app::config::WireFormat;
 
 use super::{cstr, ppm_corrected, Deadline, DriverInfo, Handed};
 use crate::sdr::{pump, Block, Control, Gain, Regained, Retuned, Silence, Sink, Tunable};
@@ -232,8 +233,8 @@ pub struct UsrpConfig {
     pub agc: bool,
     pub antenna: String,
     pub ppm: f64,
-    /// Samples on the wire: "sc16", "sc12" (B2xx), "sc8", or "" to choose ([`wire_format`]).
-    pub wire_format: String,
+    /// Samples on the wire; Auto chooses ([`wire_format`]).
+    pub wire_format: WireFormat,
 }
 
 impl crate::sdr::Radio for UsrpConfig {
@@ -275,10 +276,10 @@ const MAX_MASTER_CLOCK_HZ: f64 = 61.44e6;
 /// carries, with no room to catch up after the host stalls — where sc12
 /// (the AD9364's ADC is 12-bit: nothing real is lost) takes a quarter less
 /// (sdr-uhd's policy).
-fn wire_format(set: &str, b2xx: bool, usb2: bool, rate_hz: f64) -> &str {
-    match set.trim() {
-        "" if b2xx && usb2 && rate_hz > 8e6 => "sc12",
-        "" => "sc16",
+fn wire_format(set: WireFormat, b2xx: bool, usb2: bool, rate_hz: f64) -> WireFormat {
+    match set {
+        WireFormat::Auto if b2xx && usb2 && rate_hz > 8e6 => WireFormat::Sc12,
+        WireFormat::Auto => WireFormat::Sc16,
         f => f,
     }
 }
@@ -428,7 +429,7 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
 
         // A B2xx on USB 2.0 (a port, a hub, a cable) is the usual cause of overflows at high rates.
         let usb2 = b2xx && super::usb_speed::slowest(super::usb_speed::ETTUS_VID).is_some_and(super::usb_speed::is_usb2_class);
-        let otw = wire_format(&cfg.wire_format, b2xx, usb2, cfg.rate_hz);
+        let otw = wire_format(cfg.wire_format, b2xx, usb2, cfg.rate_hz).as_str();
         log::info!(
             "{} {}{}: {:.3} MSPS, {otw} on the wire{}",
             if board.is_empty() { "USRP" } else { &board },
@@ -498,7 +499,7 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
 
 #[cfg(test)]
 mod tests {
-    use super::{device_args, wire_format};
+    use super::{device_args, wire_format, WireFormat};
 
     #[test]
     fn recv_frames_added_unless_set() {
@@ -509,10 +510,10 @@ mod tests {
 
     #[test]
     fn wire_format_chosen_for_the_link() {
-        assert_eq!(wire_format("", true, true, 10e6), "sc12", "a B2xx on USB 2.0 above 8 MSPS");
-        assert_eq!(wire_format("", true, true, 8e6), "sc16");
-        assert_eq!(wire_format("", true, false, 20e6), "sc16", "USB 3");
-        assert_eq!(wire_format("", false, true, 10e6), "sc16", "not a B2xx");
-        assert_eq!(wire_format("sc8", true, false, 1e6), "sc8", "as set");
+        assert_eq!(wire_format(WireFormat::Auto, true, true, 10e6), WireFormat::Sc12, "a B2xx on USB 2.0 above 8 MSPS");
+        assert_eq!(wire_format(WireFormat::Auto, true, true, 8e6), WireFormat::Sc16);
+        assert_eq!(wire_format(WireFormat::Auto, true, false, 20e6), WireFormat::Sc16, "USB 3");
+        assert_eq!(wire_format(WireFormat::Auto, false, true, 10e6), WireFormat::Sc16, "not a B2xx");
+        assert_eq!(wire_format(WireFormat::Sc8, true, false, 1e6), WireFormat::Sc8, "as set");
     }
 }
