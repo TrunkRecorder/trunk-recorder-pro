@@ -3271,16 +3271,26 @@ pub struct StorageSettings {
     /// same, asking by `talkgroup`); off, a talkgroup's list is its recent
     /// calls. About a third as costly as the radio index.
     pub talkgroup_index: bool,
+    /// Keep where each talkgroup and radio is heard, for a system of several
+    /// sites (a talkgroup's Sites card, its most active site): a little more
+    /// of the registry written each time a talkgroup is heard. Off under
+    /// `low_write` ([`StorageSettings::keeps_sites`]).
+    pub site_activity: bool,
 }
 
 impl StorageSettings {
+    /// Whether the registry keeps where talkgroups and radios are heard (a system of several sites).
+    pub fn keeps_sites(&self) -> bool {
+        self.site_activity && !self.low_write
+    }
+
     /// What `commitSeconds` may be.
     pub const COMMIT_SECONDS: std::ops::RangeInclusive<u32> = 10..=3600;
 }
 
 impl Default for StorageSettings {
     fn default() -> Self {
-        StorageSettings { backend: StorageBackend::Sqlite, low_write: false, url: String::new(), retention_days: 120, commit_seconds: 300, stats_days: 365, radio_index: true, talkgroup_index: true, registry_radios: 20_000, registry_days: 365 }
+        StorageSettings { backend: StorageBackend::Sqlite, low_write: false, url: String::new(), retention_days: 120, commit_seconds: 300, stats_days: 365, radio_index: true, talkgroup_index: true, site_activity: true, registry_radios: 20_000, registry_days: 365 }
     }
 }
 

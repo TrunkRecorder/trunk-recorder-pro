@@ -710,6 +710,8 @@ export interface StorageSettings {
   registryDays?: number;
   /** Index calls by their talkgroups (default true), so a talkgroup's calls page back as far as the store keeps them; off, a talkgroup's list is its recent calls. */
   talkgroupIndex?: boolean;
+  /** Keep where each talkgroup and radio is heard, for a system of several sites (default true): a talkgroup's Sites card and most active site. Off under `lowWrite`. */
+  siteActivity?: boolean;
 }
 
 export interface MonitorSettings {
@@ -2508,6 +2510,29 @@ export interface TgRow {
   new: boolean;
   /** Calls per hour, oldest first. */
   hourly: number[];
+  /** A system of several sites: the site it was most active on in the query's hours (by airtime; none when two are level to the tenth of a second), and how many it was heard on. */
+  site?: string | null;
+  siteCount?: number;
+}
+
+/** One site's part of a talkgroup (radioQuery sites), the most active first. */
+export interface TgSiteRow {
+  /** Its name now. */
+  site: string;
+  /** Its id (a rename keeps it). */
+  siteId: number;
+  /** Grants of the talkgroup on that site in the query's hours, recorded or not, whichever site's copy was kept. */
+  calls: number;
+  /** The air they held. */
+  secs: number;
+  /** Its percentage of the sites' airtime together. */
+  share: number;
+  /** When it was last heard on that site, ever (Unix s; 0: never, radios only). */
+  last: number;
+  /** Radios affiliated with the talkgroup at that site now. */
+  affiliated: number;
+  /** The most active site. */
+  top: boolean;
 }
 
 /** A cipher heard on a talkgroup: P25 ALGID and key ID. */
@@ -2598,7 +2623,7 @@ export type RadioResult = { type: "radioResult" } & RadioResultBody;
 
 export interface RadioResultBody {
   id: number;
-  what: "summary" | "talkgroups" | "units" | "tg" | "unit" | "freqs" | "lengths" | "tones";
+  what: "summary" | "talkgroups" | "units" | "tg" | "sites" | "unit" | "freqs" | "lengths" | "tones";
   error?: string;
   system?: string;
   /** summary */
@@ -2620,6 +2645,8 @@ export interface RadioResultBody {
   talkers?: { unit: number; alias: string; n: number; lastTx: number }[];
   affiliated?: { unit: number; alias: string }[];
   lengths?: LengthHistogram;
+  /** sites: where the talkgroup (tg) is heard (null: it never was; empty: a system of one site). */
+  sites?: TgSiteRow[] | null;
   /** unit: its latest transmissions, affiliations, talkgroups, and the radios it's heard with. */
   recent?: { t: number; tg: number; alphaTag: string; secs: number }[];
   affiliations?: { t: number; tg: number; alphaTag: string }[];
@@ -3087,7 +3114,7 @@ export type ToRecorder =
   /** Press plugin `plugin`'s button `action` on `value` (the settings object it's on, as edited). */
   | { type: "pluginAction"; id: number; plugin: string; action: string; value: unknown }
   /** The radio registry: talkgroups, radios, frequencies heard. `key`: the talkgroup or radio for "tg" / "unit"; `limit`: rows at most (default 500, up to the registry's cap: the summary's `caps`). */
-  | { type: "radioQuery"; id: number; what: "summary" | "talkgroups" | "units" | "tg" | "unit" | "freqs" | "lengths" | "tones"; system?: string; key?: number; hours?: number; limit?: number }
+  | { type: "radioQuery"; id: number; what: "summary" | "talkgroups" | "units" | "tg" | "sites" | "unit" | "freqs" | "lengths" | "tones"; system?: string; key?: number; hours?: number; limit?: number }
   /** The radios' captures on disk (answered with iqCaptures). */
   | { type: "iqCaptures"; id: number }
   /** Record `what` (every radio, by default) to files, nothing sent anywhere: for `seconds` (every radio or one: 5 to 300; a control channel: 5 to 60; the next call: as long as it is), showing a problem (`problem`) or everything working (answered with iqCaptures). */
