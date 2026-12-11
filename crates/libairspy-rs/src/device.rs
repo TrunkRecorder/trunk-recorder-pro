@@ -10,7 +10,7 @@ use nusb::MaybeFuture as _;
 
 use std::sync::Arc;
 
-use crate::commands::{Command, SampleType};
+use crate::commands::{Command, ReceiverMode, SampleType};
 use crate::error::{Error, Result};
 use crate::filters::{HB_KERNEL_FLOAT, HB_KERNEL_INT16};
 use crate::stream::StreamWorkers;
@@ -551,8 +551,9 @@ impl Device {
         // Deviation: the receiver is switched off first, whatever it was
         // left in: a program killed while streaming leaves it on, and a
         // radio streaming into an endpoint nobody reads can miss the
-        // requests that follow. Ignored, as packing off is.
-        let _ = device.stop_rx();
+        // requests that follow. Ignored, as packing off is. (No stream of
+        // its own yet: just the mode, not stop_rx.)
+        let _ = device.set_receiver_mode(ReceiverMode::Off);
         // airspy_open_init caches the firmware rate table at open,
         // falling back to a fixed pair when the query fails. Deviation:
         // asked twice ([`Device::ask_twice`]).
