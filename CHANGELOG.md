@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A talkgroup moved to a new channel stays one call (P25 Phase 2).** When a site grants a call
+  and then, mid-transmission, moves it to another frequency or the TDMA carrier's other slot — a
+  simulcast does this at call setup — the recording now follows the move instead of a new call
+  starting and the first being left behind as a 1–2 voice-frame fragment. Those fragments were
+  being uploaded and, sharing the real call's talkgroup and start second, could crowd it out at
+  Broadcastify. A call that goes quiet and reappears on a new channel is still its next
+  transmission, a call of its own, unchanged.
 - **A wrong access token is refused.** A token sent that isn't one of the recorder's (removed, made again,
   mistyped) now gets 401, on every route and the WebSocket, even with anonymous View on: before, it was taken as
   no token at all and quietly got View, so an app couldn't tell "your token was refused". No token is unchanged.

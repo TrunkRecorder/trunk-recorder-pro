@@ -805,11 +805,17 @@ carrier within 4 s. NXDN emits Grant/Update/UuV* from `VCallAssgn` and from hear
 keys) with each step, so a talkgroup file edited while recording reaches every site from one
 place. A call's identity is (talkgroup, frequency, its place on the channel: Phase 2 or not, the
 slot). `grant()` ignores `freq_hz == 0`; if a matching call exists it is refreshed
-(`last_update_s`, patches, encrypted/emergency latch, a new source unit); otherwise a new `Call`
-gets the next id from the shared `CallIds` counter (one sequence for every system and
-conventional channel) and is admitted. A talkgroup of mode `A` turns a Phase 1 grant into
-`Voice::Fm` (a two-slot grant keeps its slot); one of an encrypted mode (E, TE, DE) marks the call
-encrypted.
+(`last_update_s`, patches, encrypted/emergency latch, a new source unit). A talkgroup is only in
+one place at a time, so if it has no matching call but is already recording one on a different
+channel and still mid-transmission (last audio within `TRANSMISSION_GAP_S`), that call **follows
+the move** (`RecorderHost::relocate`: give up the old channel, open the new one, keeping the id,
+recorder and audio) rather than a new one starting with the old left behind as a fragment — a P25
+Phase 2 simulcast grants a call then moves it, often to another frequency or the carrier's other
+slot, at setup. A call that has gone quiet for a gap and reappears on a new channel is its next
+transmission, not a move. Otherwise a new `Call` gets the next id from the shared `CallIds`
+counter (one sequence for every system and conventional channel) and is admitted. A talkgroup of
+mode `A` turns a Phase 1 grant into `Voice::Fm` (a two-slot grant keeps its slot); one of an
+encrypted mode (E, TE, DE) marks the call encrypted.
 
 ### 5.5 Hunting
 

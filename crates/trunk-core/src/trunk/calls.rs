@@ -605,6 +605,15 @@ pub trait RecorderHost {
     fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), NotRecorded> {
         self.record(new)
     }
+    /// The site moved a recording call to a new channel (`moved`'s `freq_hz`
+    /// and `voice`; it was on `was`'s): move its recorder there, keeping its
+    /// id, recorder and audio so far, so the call follows the move instead of
+    /// a new one starting and the old being left behind. `Err` (no source
+    /// covers the new channel): it can't follow, and the caller ends it. The
+    /// default can't move a recorder, so a host that records implements it.
+    fn relocate(&mut self, _was: &Call, _moved: &Call) -> Result<(), NotRecorded> {
+        Err(NotRecorded::NoSource)
+    }
 }
 
 /// What happened, for the owner to act on and report.
@@ -1073,6 +1082,40 @@ impl CallManager {
             Voice::P25 if tg.as_ref().is_some_and(|t| t.mode.starts_with('A')) => Voice::Fm,
             v => v,
         };
+        // A talkgroup is in one place at a time. If the site put it on a new
+        // channel while a call of its own was recording there, still mid
+        // transmission, that call follows the move — it keeps its id, recorder
+        // and audio — rather than a new one starting with the old left behind
+        // as a fragment. (A P25 Phase 2 simulcast grants a call then moves it,
+        // often to another frequency or the carrier's other slot, at setup;
+        // without this the stray one or two voice frames upload and, sharing
+        // the real call's dedup key, push the real call out.) A call that has
+        // gone quiet for a gap and reappears on a new channel is its next
+        // transmission, a call of its own as before — not a move. Only a
+        // recording call moves: a followed or skipped one uploads nothing, and
+        // a host that can't move a recorder ([`RecorderHost::relocate`]) ends
+        // it and starts anew too.
+        if let Some(i) = self.calls.iter().position(|c| {
+            c.talkgroup == m.talkgroup && c.unit_to_unit == unit_to_unit && c.recording && now_s - c.last_audio_s <= super::record::TRANSMISSION_GAP_S
+        }) {
+            let was = self.calls[i].clone();
+            let mut moved = Call { freq_hz: m.freq_hz, voice, ..was.clone() };
+            Self::refresh(&mut moved, m, now_s, &self.patches);
+            moved.encrypted |= m.encrypted;
+            if moved.voice.decryptable() && m.nac != 0 {
+                moved.nac = Some(m.nac);
+            }
+            match host.relocate(&was, &moved) {
+                Ok(()) => {
+                    self.calls[i] = moved.clone();
+                    ev.push(CallEvent::Update(moved));
+                    return;
+                }
+                // The new channel isn't covered: the call can't follow it. It
+                // ends where it was, and the grant makes a call of its own below.
+                Err(_) => Self::close(self.calls.remove(i), CallEnd::Reassigned, host, ev),
+            }
+        }
         let mut c = Call {
             unit_to_unit,
             emergency: m.emergency,
@@ -1137,6 +1180,19 @@ mod tests {
 
     struct Host;
     impl RecorderHost for Host {
+        fn record(&mut self, _: &Call) -> Result<(), NotRecorded> {
+            Ok(())
+        }
+        fn release(&mut self, _: &Call) {}
+        fn relocate(&mut self, _: &Call, _: &Call) -> Result<(), NotRecorded> {
+            Ok(())
+        }
+    }
+
+    /// A host that can't move a recorder (`relocate` declines): a moved call
+    /// ends where it was and a new one starts, as before the move was handled.
+    struct NoRelocate;
+    impl RecorderHost for NoRelocate {
         fn record(&mut self, _: &Call) -> Result<(), NotRecorded> {
             Ok(())
         }
@@ -1411,6 +1467,75 @@ mod tests {
         // A supergroup granted the channel of a talkgroup patched into it: the same conversation.
         m.handle(&[patch(3.0, 65001, [301, 0, 0]), Message { voice: slot(0), ..msg(MessageType::Grant, 3.0, 65001) }], &mut Host, &mut ev);
         assert_eq!(m.calls.iter().map(|c| c.talkgroup).collect::<Vec<_>>(), [301, 11501, 65001]);
+    }
+
+    /// A talkgroup is in one place at a time: when the site moves a recording
+    /// call to a new channel (a P25 Phase 2 simulcast does, at setup, often to
+    /// another frequency), the call follows — one call, its id and audio kept
+    /// — not a new one with the first left as a 1-2 frame fragment. (Forum
+    /// 505632 / node 6987: those fragments upload and, sharing the real call's
+    /// dedup key, push the real call out.)
+    #[test]
+    fn a_talkgroup_the_site_moves_to_a_new_channel_is_one_call() {
+        let slot = |s| Voice::P25Tdma { slot: s };
+        let grant = |t, freq, s| Message { voice: slot(s), freq_hz: freq, ..msg(MessageType::Grant, t, 3017) };
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[grant(0.0, 771_506_250, 0)], &mut Host, &mut ev);
+        assert_eq!(m.calls.len(), 1);
+        let id = m.calls[0].id;
+        assert!(m.calls[0].recording);
+        ev.clear();
+        // Moved to another frequency a moment later.
+        m.handle(&[grant(0.1, 771_831_250, 0)], &mut Host, &mut ev);
+        assert_eq!(m.calls.len(), 1, "one call, not a fragment and a real call");
+        assert_eq!((m.calls[0].id, m.calls[0].freq_hz), (id, 771_831_250), "the same call, now on the new channel");
+        assert!(matches!(&ev[..], [CallEvent::Update(c)] if c.id == id), "it moved, with no new Start: {ev:?}");
+        // The carrier's other slot is a new channel too: the move follows there.
+        m.handle(&[grant(0.2, 771_831_250, 1)], &mut Host, &mut ev);
+        assert_eq!((m.calls.len(), m.calls[0].id, m.calls[0].voice), (1, id, slot(1)));
+    }
+
+    /// The move is seen on an Update as well as a Grant (`new_call_from_update`).
+    #[test]
+    fn an_update_on_a_new_channel_moves_the_call() {
+        let on = |kind, freq| Message { voice: Voice::P25Tdma { slot: 0 }, freq_hz: freq, ..msg(kind, 0.1, 3017) };
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[on(MessageType::Grant, 771_506_250)], &mut Host, &mut ev);
+        let id = m.calls[0].id;
+        m.handle(&[on(MessageType::Update, 771_831_250)], &mut Host, &mut ev);
+        assert_eq!((m.calls.len(), m.calls[0].id, m.calls[0].freq_hz), (1, id, 771_831_250));
+    }
+
+    /// Two talkgroups sharing a Phase 2 carrier (its two slots) are two calls:
+    /// the move folds a call into itself, never one talkgroup into another.
+    #[test]
+    fn two_talkgroups_on_one_carrier_stay_two_calls() {
+        let g = |tg, s| Message { voice: Voice::P25Tdma { slot: s }, freq_hz: 771_831_250, ..msg(MessageType::Grant, 0.0, tg) };
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[g(3017, 0), g(3750, 1)], &mut Host, &mut ev);
+        assert_eq!(m.calls.iter().map(|c| c.talkgroup).collect::<Vec<_>>(), [3017, 3750]);
+    }
+
+    /// A host that can't move a recorder ([`RecorderHost::relocate`] declines):
+    /// the moved call ends where it was and a new one starts — no fragment is
+    /// left to time out, but it is two calls, not one.
+    #[test]
+    fn without_relocation_a_moved_call_ends_and_a_new_one_starts() {
+        let g = |t, freq| Message { voice: Voice::P25Tdma { slot: 0 }, freq_hz: freq, ..msg(MessageType::Grant, t, 3017) };
+        let tgs = Talkgroups::default();
+        let pol = || Policy { talkgroups: &tgs, can_decrypt: false };
+        let mut m = CallManager::new(CallConfig::default());
+        let mut ev = Vec::new();
+        m.handle(&[g(0.0, 771_506_250)], 0.0, pol(), &mut NoRelocate, &mut ev);
+        let id = m.calls[0].id;
+        ev.clear();
+        m.handle(&[g(0.1, 771_831_250)], 0.1, pol(), &mut NoRelocate, &mut ev);
+        assert_eq!(m.calls.len(), 1, "the stale call ended, not left to time out");
+        assert_ne!(m.calls[0].id, id, "a new call");
+        assert!(matches!(&ev[..], [CallEvent::End(a), CallEvent::Start(b)] if a.id == id && a.end == Some(CallEnd::Reassigned) && b.talkgroup == 3017), "{ev:?}");
     }
 
     #[test]

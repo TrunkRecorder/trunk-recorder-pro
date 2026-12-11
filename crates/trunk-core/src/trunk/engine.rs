@@ -1376,6 +1376,18 @@ impl RecorderHost for SysHost<'_> {
         self.take_recorder(new)
     }
 
+    fn relocate(&mut self, was: &Call, moved: &Call) -> Result<(), NotRecorded> {
+        // A recording lives under its call id, not its channel, so a call the
+        // site moved keeps its recorder and its audio so far: give up the old
+        // channel, open the new one. (Neither step touches `recordings` or the
+        // recorder number; `was` is recording, so `release` clears its slot.)
+        let Some(src) = self.radio.source_for(moved.system as usize, moved.freq_hz as f64) else {
+            return Err(NotRecorded::NoSource);
+        };
+        self.release(was);
+        self.open_channel(moved, src);
+        Ok(())
+    }
 
     fn follow(&mut self, call: &Call) -> bool {
         // Only with a recorder's worth of room to spare, and only where its voice channel says who talks.
