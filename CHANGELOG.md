@@ -5,6 +5,93 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A wrong access token is refused.** A token sent that isn't one of the recorder's (removed, made again,
+  mistyped) now gets 401, on every route and the WebSocket, even with anonymous View on: before, it was taken as
+  no token at all and quietly got View, so an app couldn't tell "your token was refused". No token is unchanged.
+- **Plugins can raise alerts.** A plugin's `alert` (SDK `Host::alert`: a title, text, and the system, talkgroup and
+  call it's about) goes on the event feed: Lately and Events on the dashboard, and `monitorEvent` of kind `alert`
+  to every connection, View too, kept for an app that connects later. Apps no longer have to read alerts out of a
+  plugin's log lines.
+- **Copy works over plain HTTP.** The Copy buttons (an access token's, say) did nothing on a page served over
+  HTTP, where browsers offer no clipboard API; they now copy as a selection there.
+- **The Tones card plays the call a pattern was heard on.** On a radio system's **Tones** card, ▶ plays
+  the call the pattern was last heard on, in the Listen player (the tones themselves when that call wasn't
+  kept). **Add** now opens the system's **Signals** in Setup with the pattern filled in, to look over
+  before adding it, instead of adding it straight away.
+- **bladeRF: oversampling and the sample format on the USB, each set on its own.** A bladeRF 2.0 can
+  **oversample** (the AD9361 at twice its rate, 6.25 to 122.88 MSPS) and send **sc12** (sc16's 12 bits
+  packed into three quarters of the bytes) or **sc8** samples (half the bytes) instead of sc16: Setup
+  has an **Oversample** switch and a **Wire format** beside it, and the config `oversample` and
+  `wireFormat`. Oversampling takes sc8 (the default then) or sc12, and firmware 2.5.0, FPGA image
+  0.16.0 and libbladeRF 2.6.0 (older ones drop samples at its rates). A board, FPGA image or libbladeRF
+  that can't do what's asked isn't started, and the source says which and what version it needs.
+  sc12 has no timestamps, so samples the board drops aren't counted. A Trunk Recorder config's
+  `feature=oversample` and `sample_format=` are imported.
+- **bladeRF with libbladeRF 2.6.0 (release 2025.10): dropped samples weren't counted.** That
+  libbladeRF numbers its sample formats differently under the same library name, and the source asked
+  for the packed format, which has no timestamps, instead of sc16 with them. The numbers are now asked
+  of the library. `tools/bladerf-formats` records with each format and mode and says what came.
+- **An RTL-SDR that stops sending samples is reset over USB** before it's reopened (Linux and macOS), as
+  unplugging it and plugging it back in would. A wedged dongle (still plugged in, sending nothing) wasn't brought
+  back by reopening it: the source reopened it every 2 seconds for as long as it stayed wedged. The log says
+  `RTL-SDR … stalled: reset its USB device, as if unplugged and plugged back in`. A reset that didn't bring samples
+  back isn't tried again until the dongle has sent some. `tools/rtl-wedge` wedges a dongle to test this.
+- **Which site a talkgroup is heard on** (issue 338), for a system of several sites. A talkgroup's page has a
+  **Sites** card (24 hours or 7 days): each site's grants of it, airtime, share of the air, the radios
+  affiliated there now and when it was last heard, the most active marked. The Talkgroups table has a **Most
+  active site** column ("West +2", or "level" when sites tie) and sorts by site. Counted from each site's own grants (`CopyEnd`), so a call
+  dropped as another site's duplicate, or one nothing recorded, still counts where it was heard. The same from
+  `GET /api/v1/talkgroups/{system}/{talkgroup}/sites` and `radioQuery` `sites`. Kept by site id, so a renamed site
+  keeps its figures; by hour for a day and by day for the week, to keep the registry's writes small. A system of one
+  site stores nothing more. Setup → Data → **Activity by site** (`storage.siteActivity`) turns it off, and Low-write
+  does too.
+- **A radio on the network (`rtl_tcp`, SpyServer, SoapyRemote) no longer reports dropped samples when the network
+  only held them up.** Its samples were judged as a USB radio's: arriving 5 ms or more later than before for 3 s
+  (a TCP retransmit, a queue in a router or on either computer) was counted as samples lost, **Unreported**,
+  though the server had sent every one. They're now taken as an internet stream's are: late is only late. A
+  quiet spell is filled in after 5 s, not 1, the delivered rate is measured over 30 s, and the clock follows the
+  link loosely. What the server itself drops is still counted where it says so (a SpyServer's skipped messages,
+  SoapyRemote's overflows). Samples that never come, nobody saying so (an `rtl_tcp` server, or a SpyServer
+  dropping them without a gap in its numbering), are still counted as **Unreported** when they go on: the
+  samples coming slower than a crystal allows (0.1 % short) for 90 s running. A delay that lasts isn't. **Clock
+  vs PC** isn't shown for such a radio while they do: it ran tens of thousands of ppm slow, which is no crystal's.
+- A radio opened again while recording (a server connected to again, a radio reopened after an error, one taken
+  back after Release) has the time it missed filled in with silence as its samples come again, so they go on at
+  the time they were made. (Not a stream: its server sends its last seconds as it's connected to again.) Before, only what passed a quiet spell was filled in (1 s on USB, 5 s over the
+  network), and the rest left the source's clock behind the air until it re-anchored.
+- **Link delay** for a radio over the network (`rtl_tcp`, SpyServer, SoapyRemote): how late its
+  samples came each second, against the link at its best, under **Dropped** on the RF page, with its history on
+  the source's page (`<source>/lateMs` in the stats). Late isn't lost; samples that never come, steadily, are
+  counted as **Unreported** (above). A minute in which a radio's samples came 250 ms
+  late or more is told in the log's summary of the minute, as information ("its samples came up to 640 ms late,
+  the network or its server holding them up").
+
+## [0.6.6] — 2026-12-09
+
+Harris Phase 2 talker aliases sent just after a transmission are kept, a unit-to-unit call answered on its channel
+stays one call, Morse IDs are read at 20–25 WPM, and an Airspy Mini is no longer taken for an R2. New: an RTL-SDR
+at 256 kS/s (chosen by hand) and an IQ capture of one radio. **Upgrade if you have an Airspy Mini.**
+
+- The plugin list offers **AIS** (ship reports from the two marine AIS channels, a vessel map and rescue-beacon
+  alerts) and **Notifications 0.4.0**, and the interface list **TRP ScannerPro** (a handheld-scanner style player
+  for phones).
+- **Phase 2: a Harris talker alias sent after the transmission was lost.** An L3Harris radio's alias (MAC
+  message 0xA8) names no radio: it is whoever talked. It often comes in the hangtime after MAC_END_PTT, and the
+  end of the transmission had already forgotten the talker, so the alias was dropped. Now a slot's last talker
+  stays named until the next transmission starts, and a Harris position sent then is kept too. (Phase 1 already
+  kept it over the terminators.)
+- **A unit-to-unit call answered is one call.** When the called radio called back on the same channel while the
+  call was up, the call ended (`reassigned`) and a second one started, filed under the first caller's ID. Now, with
+  conversations on, the reply goes on with the call, the answering radio a talker on it (TIA-102.AABD-B §3.5.1,
+  Table 3-1: either radio as source or target keeps both on the channel). A third radio given the channel still
+  ends it. Any system's unit-to-unit grants: P25, DMR, NXDN, EDACS, TETRA.
+- **RTL-SDR at 256 kS/s.** For a radio that only watches one channel, such as a control channel: a quarter of
+  the USB traffic and processing of 1.024 MS/s. Setup offers it, never as the default, and its suggestions never
+  pick it: it's chosen by hand. Lower the guard band to about 25 kHz (or profile the roll-off) to use about 200 kHz
+  of it; the default keeps the middle 128 kHz.
+- The **IQ capture** card can record one radio instead of every radio: pick it beside **Radios**. The capture is
+  that radio's alone, at the centre it was tuned to, and of the sites and conventional channels it reaches: its
+  replay tries nothing else, and what it says live decoded is those sites' alone.
 - Tones in a call's audio: a tone that drops out for a single 20 ms block and comes back at its level is read as
   one tone, not two. A Morse ID's dashes on an FM channel came out as pairs of dots.
 - Morse IDs are read from a call's audio at the speeds they're sent (up to 25 WPM), in quiet or in hiss: a dot too

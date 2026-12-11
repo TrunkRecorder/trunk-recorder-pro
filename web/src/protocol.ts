@@ -10,6 +10,9 @@
 /** I/Q samples as bytes: 8-bit offset, 16-bit signed or 32-bit float (a capture file's, a SpyServer's on the link). */
 export type SampleFormat = "cu8" | "cs16" | "cf32";
 
+/** Samples on a radio's link (a USRP's or bladeRF's `wireFormat`): 16-bit, 12-bit packed, or 8-bit IQ; absent, the driver chooses. */
+export type WireFormat = "sc16" | "sc12" | "sc8";
+
 /**
  * A radio, or a capture to replay (`type`), its own keys beside the ones every
  * source has: `centerHz`, `rateHz`, `ppm`, and `autoTune`: correct its
@@ -33,9 +36,9 @@ export type Source = (
   | { type: "rtlsdr"; serial: string; deviceIndex?: number; address?: string; gainDb: number; agc: boolean; biasTee: boolean; bufLen?: number; buffers?: number }
   /**
    * USRP through UHD (desktop app, UHD installed). `args` "" = first found; `agc` the device's AGC (B200/B210).
-   * `wireFormat`: samples on the wire, "sc16", "sc12" (B2xx), "sc8"; "" or absent = sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS.
+   * `wireFormat`: samples on the wire, "sc16", "sc12" (B2xx), "sc8"; absent = sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS.
    */
-  | { type: "usrp"; args: string; gainDb: number; agc: boolean; antenna: string; wireFormat?: string }
+  | { type: "usrp"; args: string; gainDb: number; agc: boolean; antenna: string; wireFormat?: WireFormat }
   /** Airspy R2 / Mini by the driver built in (desktop app). */
   | ({
       type: "airspy";
@@ -57,8 +60,11 @@ export type Source = (
   /**
    * bladeRF 2.0 micro (xA4 / xA9) or original bladeRF through libbladeRF (desktop app). `serial` "" = the first;
    * `bandwidthHz` the analog filter, 0 = the sample rate; `agc` the board's AGC instead of `gainDb`; `biasTee` bladeRF 2.0 only.
+   * `oversample`: the AD9361 at twice its rate, 6.25–122.88 MSPS, with sc8 or sc12 samples (bladeRF 2.0 only; `bandwidthHz` 0).
+   * `wireFormat`: samples on the USB, "sc16", "sc12" (packed, no timestamps), "sc8" (bladeRF 2.0 only); absent = sc16,
+   * or sc8 oversampling.
    */
-  | { type: "bladerf"; serial: string; bandwidthHz: number; gainDb: number; agc: boolean; biasTee: boolean }
+  | { type: "bladerf"; serial: string; bandwidthHz: number; gainDb: number; agc: boolean; biasTee: boolean; oversample?: boolean; wireFormat?: WireFormat }
   /**
    * HackRF One, natively (desktop app; nothing to install). `serial` "" = the first. Gain by stage: `lnaDb` the IF LNA
    * 0–40 (8 dB steps), `vgaDb` the baseband VGA 0–62 (2 dB steps), `amp` the +14 dB RF amp; `biasTee` powers an LNA on the antenna port.
@@ -131,6 +137,8 @@ export interface FoundRadio {
   model?: string;
   rates?: number[];
   rateRange?: [number, number];
+  /** What it runs at oversampling, Hz, when it can (a bladeRF 2.0's). */
+  oversampleRange?: [number, number];
   /** The gains it can be set to, where they aren't its kind's own (an RTL-SDR's tuner behind `rtl_tcp`; a SpyServer's steps, 0 up). */
   gains?: number[];
 }
@@ -705,6 +713,8 @@ export interface StorageSettings {
   registryDays?: number;
   /** Index calls by their talkgroups (default true), so a talkgroup's calls page back as far as the store keeps them; off, a talkgroup's list is its recent calls. */
   talkgroupIndex?: boolean;
+  /** Keep where each talkgroup and radio is heard, for a system of several sites (default true): a talkgroup's Sites card and most active site. Off under `lowWrite`. */
+  siteActivity?: boolean;
 }
 
 export interface MonitorSettings {
@@ -1134,7 +1144,7 @@ export interface SourceStatus {
   unused?: boolean;
   /** The ppm that removes `errorPpm` (`settings.ppm` less it, as the radio takes it: an RTL-SDR whole ppm); null until measured. */
   ppmApply?: number | null;
-  /** The radio's crystal error, measured from its sample clock against this computer's clock, ppm (+: fast); null until measured (about 10 s). */
+  /** The radio's crystal error, measured from its sample clock against this computer's clock, ppm (+: fast); null until measured (about 10 s), and for a radio over the network whose rate is past any crystal's (±1000 ppm: samples missing, counted as `lost.unreported`). */
   clockPpm?: number | null;
   /** The correction autoTune applies now, ppm. */
   tunePpm?: number;
@@ -2058,7 +2068,7 @@ export interface DirListing {
 // ── The dashboard ────────────────────────────────────────────────────────────
 //
 // Series are named by `/`-separated keys (crates/trunk-app/src/stats):
-//   <source>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune}   (<source>: SourceStatus.key, src/<kind>-<serial or address> or src/<id>)
+//   <source>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune,lateMs}   (<source>: SourceStatus.key, src/<kind>-<serial or address> or src/<id>; lateMs: over the network)
 //   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>
 //   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,coverage,syncLossSym,phaseErr}
 //   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency|noDecoder>
@@ -2250,7 +2260,8 @@ export interface MonitorEventBody {
     | "clockOk"
     | "clockStep"
     | "problem"
-    | "problemGone";
+    | "problemGone"
+    | "alert";
   /** A system's short name (talkgroup, radio, call volume, control channel events). */
   system?: string;
   /** Control channel events: the site's own name, when it has one other than its system's. */
@@ -2270,13 +2281,18 @@ export interface MonitorEventBody {
   source?: number;
   /** Source events: its radio, when known (what its series go by: SourceStatus.key). */
   device?: SourceDevice;
-  /** Source events: what the source was called then ("Source 2 (roof)", Source::title). */
+  /** Source events: what the source was called then ("Source 2 (roof)", Source::title). alert: its headline ("Emergency"). */
   title?: string;
   perS?: number;
   pct?: number;
   /** sourceQuiet: its peaks over the last minute, averaged, dBFS (gain may be low: no call on it for a day). */
   peakDb?: number;
+  /** pluginHealth, alert: the plugin's id. */
   plugin?: string;
+  /** alert: what in the plugin raised it (a rule's name); the call it's about, concluded (`transmissionId`, filed at `path`) or still running (`callId`). With `system`, `talkgroup`, `unit`, `text`. */
+  rule?: string;
+  transmissionId?: string;
+  callId?: number;
   state?: PluginState;
   message?: string;
   target?: string;
@@ -2497,6 +2513,29 @@ export interface TgRow {
   new: boolean;
   /** Calls per hour, oldest first. */
   hourly: number[];
+  /** A system of several sites: the site it was most active on in the query's hours (by airtime; none when two are level to the tenth of a second), and how many it was heard on. */
+  site?: string | null;
+  siteCount?: number;
+}
+
+/** One site's part of a talkgroup (radioQuery sites), the most active first. */
+export interface TgSiteRow {
+  /** Its name now. */
+  site: string;
+  /** Its id (a rename keeps it). */
+  siteId: number;
+  /** Grants of the talkgroup on that site in the query's hours, recorded or not, whichever site's copy was kept. */
+  calls: number;
+  /** The air they held. */
+  secs: number;
+  /** Its percentage of the sites' airtime together. */
+  share: number;
+  /** When it was last heard on that site, ever (Unix s; 0: never, radios only). */
+  last: number;
+  /** Radios affiliated with the talkgroup at that site now. */
+  affiliated: number;
+  /** The most active site. */
+  top: boolean;
 }
 
 /** A cipher heard on a talkgroup: P25 ALGID and key ID. */
@@ -2587,7 +2626,7 @@ export type RadioResult = { type: "radioResult" } & RadioResultBody;
 
 export interface RadioResultBody {
   id: number;
-  what: "summary" | "talkgroups" | "units" | "tg" | "unit" | "freqs" | "lengths" | "tones";
+  what: "summary" | "talkgroups" | "units" | "tg" | "sites" | "unit" | "freqs" | "lengths" | "tones";
   error?: string;
   system?: string;
   /** summary */
@@ -2609,6 +2648,8 @@ export interface RadioResultBody {
   talkers?: { unit: number; alias: string; n: number; lastTx: number }[];
   affiliated?: { unit: number; alias: string }[];
   lengths?: LengthHistogram;
+  /** sites: where the talkgroup (tg) is heard (null: it never was; empty: a system of one site). */
+  sites?: TgSiteRow[] | null;
   /** unit: its latest transmissions, affiliations, talkgroups, and the radios it's heard with. */
   recent?: { t: number; tg: number; alphaTag: string; secs: number }[];
   affiliations?: { t: number; tg: number; alphaTag: string }[];
@@ -2843,8 +2884,8 @@ export interface Diagnostics {
   budget?: { capturesPerDay: number; mbPerDay: number; ramMb: number };
 }
 
-/** What a capture asked for by hand records: every radio, one site's control channel (its `index`), or the next call on a system (on one of its talkgroups). */
-export type CaptureWhat = { kind: "radios" } | { kind: "control"; site: number } | { kind: "call"; system: string; talkgroup?: number };
+/** What a capture asked for by hand records: every radio (or one: its `id` in `status.sources`), one site's control channel (its `index`), or the next call on a system (on one of its talkgroups). */
+export type CaptureWhat = { kind: "radios"; source?: number } | { kind: "control"; site: number } | { kind: "call"; system: string; talkgroup?: number };
 
 /** A capture asked for by hand that waits on the air: a control channel recording for `seconds`, or the next call. */
 export interface IqCaptureWaiting {
@@ -2858,6 +2899,8 @@ export interface IqCaptureWaiting {
 /** A capture being made. */
 export interface IqCaptureActive {
   name: string;
+  /** What it's of, in words ("Every radio", "Source 2 (north)"). */
+  text: string;
   seconds: number;
   elapsedS: number;
 }
@@ -2978,7 +3021,7 @@ export type FromRecorder =
   | ({ type: "radioResult" } & RadioResultBody)
   /** Answers callsQuery: newest first (by start, then path); `next`: more remain, ask again with it as the `cursor`; `error`: only the recent calls (the call store is off). */
   | { type: "callsResult"; id: number; entries: CallEntry[]; next?: string; error?: string }
-  /** Answers iqCaptures, iqCaptureStart and iqCaptureDelete: the captures on disk in `root`, newest first; `active`: the capture of every radio being made; `waiting`: those asked for that wait on the air; `recording`: the radios are running; `presets`: the capture rules shipped; `canSend`: there's a corpus service to send captures to; `error`: why the last request or capture failed. */
+  /** Answers iqCaptures, iqCaptureStart and iqCaptureDelete: the captures on disk in `root`, newest first; `active`: the capture of every radio (or one) being made; `waiting`: those asked for that wait on the air; `recording`: the radios are running; `presets`: the capture rules shipped; `canSend`: there's a corpus service to send captures to; `error`: why the last request or capture failed. */
   | { type: "iqCaptures"; id: number; active?: IqCaptureActive; waiting: IqCaptureWaiting[]; captures: IqCapture[]; root: string; recording: boolean; presets: CaptureRule[]; canSend: boolean; error?: string }
   /** Answers iqCaptureReview: what capture `name` would publish. */
   | { type: "iqCaptureReview"; id: number; name: string; metadata: unknown; diagnostics: unknown; waterfalls: IqWaterfall[]; error?: string }
@@ -3074,10 +3117,10 @@ export type ToRecorder =
   /** Press plugin `plugin`'s button `action` on `value` (the settings object it's on, as edited). */
   | { type: "pluginAction"; id: number; plugin: string; action: string; value: unknown }
   /** The radio registry: talkgroups, radios, frequencies heard. `key`: the talkgroup or radio for "tg" / "unit"; `limit`: rows at most (default 500, up to the registry's cap: the summary's `caps`). */
-  | { type: "radioQuery"; id: number; what: "summary" | "talkgroups" | "units" | "tg" | "unit" | "freqs" | "lengths" | "tones"; system?: string; key?: number; hours?: number; limit?: number }
+  | { type: "radioQuery"; id: number; what: "summary" | "talkgroups" | "units" | "tg" | "sites" | "unit" | "freqs" | "lengths" | "tones"; system?: string; key?: number; hours?: number; limit?: number }
   /** The radios' captures on disk (answered with iqCaptures). */
   | { type: "iqCaptures"; id: number }
-  /** Record `what` (every radio, by default) to files, nothing sent anywhere: for `seconds` (every radio: 5 to 300; a control channel: 5 to 60; the next call: as long as it is), showing a problem (`problem`) or everything working (answered with iqCaptures). */
+  /** Record `what` (every radio, by default) to files, nothing sent anywhere: for `seconds` (every radio or one: 5 to 300; a control channel: 5 to 60; the next call: as long as it is), showing a problem (`problem`) or everything working (answered with iqCaptures). */
   | { type: "iqCaptureStart"; id: number; seconds: number; note?: string; what?: CaptureWhat; problem?: boolean }
   /** Give up capture `key`, asked for and still waiting or running (answered with iqCaptures). */
   | { type: "iqCaptureCancel"; id: number; key: number }

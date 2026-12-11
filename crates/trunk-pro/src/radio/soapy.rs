@@ -657,7 +657,7 @@ impl Device {
 /// elements, either one without the other (a module may list its elements and no rates, or the rates and
 /// no elements: the gain tuner needs the elements, the list of radios the rates); none: it said neither.
 fn caps_of(rates: Option<Rates>, elements: Vec<ReportedStage>) -> Option<Caps> {
-    (rates.is_some() || !elements.is_empty()).then(|| Caps { model: String::new(), rates, gains: Reported { elements, ..Default::default() } })
+    (rates.is_some() || !elements.is_empty()).then(|| Caps { model: String::new(), rates, gains: Reported { elements, ..Default::default() }, ..Default::default() })
 }
 
 fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<&Control>) -> Result<(), String> {

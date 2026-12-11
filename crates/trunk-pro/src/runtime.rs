@@ -1037,8 +1037,8 @@ pub(crate) fn spawn_source(src: &Source, takes: Takes, i: usize, center: f64, tx
             SourceKind::Hydrasdr { serial, gains, bias_tee, packing, rf_port } => {
                 sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, serial, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
             }
-            SourceKind::Bladerf { serial, bandwidth_hz, gain_db, agc, bias_tee } => {
-                sdr::run_with(i, bladerf::BladerfConfig { serial, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, ppm }, asked, tx, stop, ctl)
+            SourceKind::Bladerf { serial, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format } => {
+                sdr::run_with(i, bladerf::BladerfConfig { serial, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Soapy { args, agc, gain_db, gains, antenna, settings } => {
                 let gains = gains.into_iter().collect();
@@ -1179,6 +1179,7 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
             tap.tuned(center_hz, gap);
             feeder.quiet(gap);
         }
+        SourceMsg::Reopened => feeder.reopened(),
         m => {
             let _ = ctl.send(EngineCmd::Source(m));
         }

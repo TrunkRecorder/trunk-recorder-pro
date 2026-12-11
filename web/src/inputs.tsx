@@ -248,18 +248,45 @@ export function ReleaseSlider(props: {
   );
 }
 
+/** Copies `text` to the clipboard: by `navigator.clipboard`, which pages over plain HTTP don't
+ *  have (only HTTPS and localhost do), else as a selection copied (call from a click). */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // (Refused: the old way next.)
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+  }
+}
+
 /** A button that copies `text` to the clipboard, and says so for a moment. */
 export function CopyButton(props: { text: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
+  const [said, setSaid] = useState<"Copied" | "Not copied" | null>(null);
   const copy = () => {
-    void navigator.clipboard?.writeText(props.text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+    void copyText(props.text).then((ok) => {
+      setSaid(ok ? "Copied" : "Not copied");
+      setTimeout(() => setSaid(null), 1500);
     });
   };
   return (
     <button type="button" className={props.className ?? "btn small"} onClick={copy}>
-      {copied ? "Copied" : "Copy"}
+      {said ?? "Copy"}
     </button>
   );
 }

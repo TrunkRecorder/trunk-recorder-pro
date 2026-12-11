@@ -167,7 +167,7 @@ const SOURCE_COPY: Record<Source["type"], SourceCopy> = {
   hydrasdr: { fresh: newHydrasdr, rateHint: "RFOne: 10, 5 or 2.5", biasTHint: "Powers an LNA via the ANT port (4.5 V, up to 300 mA)" },
   bladerf: {
     fresh: newBladerf,
-    rateHint: "0.52–61.44 MSPS (original bladeRF: to 40)",
+    rateHint: "0.52–61.44 MSPS, 6.25–122.88 oversampling (original bladeRF: to 40)",
     driver: { name: "libbladeRF 2.x", macos: "brew install libbladerf", linux: "sudo apt install libbladerf2 bladerf-fpga-hostedxa4", windows: "Nuand's bladeRF installer" },
     biasTHint: "Powers an LNA via the antenna cable (bladeRF 2.0)",
   },
@@ -243,9 +243,10 @@ export function foundRadio(radios: Radios | null | undefined, x: Source): FoundR
   if (!needsDriver(x) || !radios) return undefined;
   const devices: FoundRadio[] = radios[x.type]?.devices ?? [];
   const id = deviceId(x).trim();
-  if (!id) return devices[0];
   // (A bladeRF may be named by the start of its serial.)
-  return devices.find((d) => (x.type === "bladerf" ? !!d.serial?.toLowerCase().startsWith(id.toLowerCase()) : (d.serial ?? d.args) === id));
+  const found = id ? devices.find((d) => (x.type === "bladerf" ? !!d.serial?.toLowerCase().startsWith(id.toLowerCase()) : (d.serial ?? d.args) === id)) : devices[0];
+  // An oversampling bladeRF runs at its oversampling rates.
+  return x.type === "bladerf" && x.oversample && found?.oversampleRange ? { ...found, rateRange: found.oversampleRange } : found;
 }
 
 
@@ -1102,8 +1103,11 @@ export function importTrunkRecorderConfig(
     }
     if (bladerfDriver || /(^|,)\s*bladerf(=|,|$)/i.test(dev)) {
       // osmosdr: "bladerf=0" (index) or "bladerf=<serial>", anywhere in the string ("numchan=1,bladerf=…"),
-      // with options such as biastee=rx|on, bandwidth=…
+      // with options such as biastee=rx|on, bandwidth=…, feature=oversample, sample_format=8bit|16bit|16bit_packed
       const id = /bladerf=([^,\s]*)/i.exec(dev)?.[1] ?? "";
+      const oversample = /feature=oversample/i.test(dev);
+      const format = /sample_format=([^,\s]*)/i.exec(dev)?.[1]?.toLowerCase();
+      const wireFormat = format === "8" || format === "8bit" ? "sc8" : format === "16packed" || format === "16bit_packed" ? "sc12" : format === "16" || format === "16bit" ? "sc16" : undefined;
       const bw = /bandwidth=(\d+(?:\.\d+)?(?:e\d+)?)/i.exec(dev)?.[1];
       const bwHz = typeof s.bandwidth === "number" ? s.bandwidth : bw ? Number(bw) : 0;
       // Trunk Recorder's bladeRF gain is one overall dB value (gain, or gainSettings.full).
@@ -1113,10 +1117,12 @@ export function importTrunkRecorderConfig(
         serial: /^\d{1,2}$/.test(id) ? "" : id,
         centerHz: center,
         rateHz: typeof s.rate === "number" ? s.rate : 10_000_000,
-        bandwidthHz: bwHz,
+        bandwidthHz: oversample ? 0 : bwHz,
         gainDb: gain ?? full ?? 30,
         agc,
         biasTee: /bias(tee)?=(1|on|rx|both|true)/i.test(dev),
+        ...(oversample ? { oversample } : {}),
+        ...(wireFormat ? { wireFormat } : {}),
         ppm,
         ...autoTune,
       });

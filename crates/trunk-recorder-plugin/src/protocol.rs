@@ -1440,7 +1440,7 @@ pub struct ChannelScope {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SourceScope {
-    /// Its series' key (`src/…`, as `status.sources[].key`): `<key>/{samples,dropped,clipPct,ppm,tune}`.
+    /// Its series' key (`src/…`, as `status.sources[].key`): `<key>/{samples,dropped,clipPct,ppm,tune,lateMs}` (`lateMs`: over the network).
     /// Empty in `hello`: a radio's key is known once it opens.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
@@ -1560,6 +1560,42 @@ pub struct StoredCall {
 
 // ─── Plugin → recorder ────────────────────────────────────────────────────
 
+/// Something a plugin tells the people watching the recorder, as it happens: an emergency, a
+/// talkgroup heard for the first time, a page a rule matched. The recorder puts it on its event
+/// feed (the dashboard's Lately and Events, every connection's `monitorEvent` of kind `alert`,
+/// View's too) and keeps it with the recent events for a client that connects later. Not for
+/// the plugin's own health ([`PluginMessage::Status`], [`PluginMessage::Notice`]) nor for every
+/// call. What it's about, when it's about a call: its system, talkgroup, radio, and the call by
+/// its `transmission_id` (concluded) or `call_id` (still running), and `path` where it's filed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Alert {
+    /// The headline: "Emergency", a rule's own title.
+    pub title: String,
+    /// For a person to read: "TG 1541 Prisons PICC".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// What in the plugin raised it (a rule's name).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rule: String,
+    /// The system it's about, by [`SystemInfo::short_name`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub short_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub talkgroup: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<u32>,
+    /// The concluded call it's about ([`CallRecord::transmission_id`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub transmission_id: String,
+    /// The running call it's about ([`CallInfo`]'s `id`, a [`crate::TapChunk::call_id`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<u32>,
+    /// Where the call is filed ([`ConcludedCall::path`]): what a client plays.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum PluginMessage {
@@ -1591,6 +1627,9 @@ pub enum PluginMessage {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         message: String,
     },
+    /// Something for the people watching the recorder to know now ([`Alert`]).
+    #[serde(rename = "alert")]
+    Alert(Alert),
     /// What became of a concluded call (`path`: [`ConcludedCall::path`]).
     #[serde(rename = "call.result")]
     CallResult {

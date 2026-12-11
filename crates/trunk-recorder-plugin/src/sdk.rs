@@ -287,6 +287,11 @@ impl Host {
         self.send(&PluginMessage::Notice { key: key.into(), state: None, message: String::new() });
     }
 
+    /// Tell the people watching the recorder something now (see [`crate::Alert`]): on its event feed.
+    pub fn alert(&self, alert: crate::Alert) {
+        self.send(&PluginMessage::Alert(alert));
+    }
+
     /// How the plugin's work is going (see [`Metrics`]): queue, timing,
     /// the services it talks to. At most every few seconds.
     pub fn metrics(&self, m: &Metrics) {

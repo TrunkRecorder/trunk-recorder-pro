@@ -171,6 +171,14 @@ USB trouble shows as `Source 0: <error>` (sources counted from 0) in the log and
 dongle that was unplugged and plugged back in carries on. If it keeps happening, suspect the cable,
 the hub or the power supply (a Raspberry Pi with a weak supply is a common one).
 
+An RTL-SDR can wedge: it stays plugged in but stops sending samples, and opening it again doesn't
+bring it back. When a dongle's samples stop, its stream is stuck (below) or its USB endpoint keeps
+refusing transfers (`USB transfer error: endpoint stalled`), its USB device is reset
+before it's reopened, as unplugging it and plugging it back in would, and the log says `RTL-SDR …
+stalled: reset its USB device, as if unplugged and plugged back in` (Linux and macOS). A reset that
+doesn't bring samples back isn't tried at every reopen: the next one waits until the dongle has
+sent samples again. A dongle that wedges again and again points at its hub or power supply.
+
 Opening a radio, and searching for one, gives up after a deadline (5 s for an RTL-SDR, HackRF or
 Airspy; 15 s for a bladeRF or SoapySDR device; 30 s for a USRP). A radio whose firmware is stuck says:
 
@@ -281,7 +289,7 @@ apart:
 |---|---|---|
 | **Queue full** | The source's decoder fell behind, its queue (256 blocks, a few seconds of samples) filled, and blocks were dropped there. | CPU: decoding for this radio |
 | **Driver** | The radio's driver reported them lost: its buffers overflowed because the thread reading the radio ran late, or USB transfers failed. | A busy computer, then USB |
-| **Unreported** | Nobody reported them: they show up as the radio's sample clock falling behind the computer's. | USB, then a busy computer |
+| **Unreported** | Nobody reported them: they show up as the radio's sample clock falling behind the computer's. For a radio over the network (`rtl_tcp`, SpyServer, SoapyRemote), whose samples TCP holds up now and then, only a steady shortfall counts: fewer samples than a crystal allows (0.1 % short), for 90 s running. | USB, then a busy computer; over the network, the server and the link |
 
 **Unreported** is only what the clock shows, not where the samples went. It most often means the
 USB bus, or the computer too busy to collect them in time, but a driver that undercounts its own
@@ -300,7 +308,7 @@ A minute that lost samples is summed up in the log, by kind, with the same figur
 biggest share most likely points at:
 
 ```text
-Source 1: 3000 ms of samples lost in the last minute (3000 ms not reported, found against the clock); decoding kept its thread busy 41 % of the time, its queue was up to 1 % full, blocks waited up to 9 ms — nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; a driver that undercounts its losses looks the same
+Source 1: 3000 ms of samples lost in the last minute (3000 ms not reported, found against the clock); decoding kept its thread busy 41 % of the time, its queue was up to 1 % full, blocks waited up to 9 ms — nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; for a radio over the network, its server or the link dropping them; a driver that undercounts its losses looks the same
 ```
 
 Here decoding had plenty of time and its queue stayed nearly empty, so decoding is an unlikely cause.
@@ -333,6 +341,45 @@ Causes, most likely first:
 - **Something else on the computer** hogging it for a moment (a backup, a screen-sharing session).
 - **A radio on another machine** (SoapyRemote) can also lose samples on that machine, before they
   reach this one: look at both. See [A radio on another machine](guides/soapyremote.md#dropped-samples).
+  The next section covers any radio over the network.
+
+### A radio over the network
+
+A radio behind `rtl_tcp`, a SpyServer or SoapyRemote sends its samples over TCP, which holds them up
+now and then (a retransmit, Wi-Fi, a queue in a router or on either computer) and lets them through
+late, all at once. Late isn't lost, so the recorder tells the two apart:
+
+- **Link delay**, under **Dropped** on the RF page (`<source>/lateMs` in the stats, with its history
+  on the source's page): how late its samples came in the last second, against the link at its best.
+  Spikes are the network. A minute in which they came 250 ms late or more (more than one TCP
+  retransmit) is told in the log's summary of the minute, as information:
+
+  ```text
+  Source 1: nothing lost in the last minute, but its samples came up to 640 ms late, the network or its server holding them up (late, not lost)
+  ```
+
+- **Driver**: what the server says it dropped. A SpyServer's are its skipped messages (a gap in their
+  numbering), SoapyRemote's its overflows. `rtl_tcp` says nothing.
+- **Unreported**: samples that never came, nobody saying so. The link may hold samples up, but it
+  can't make a radio slower than its crystal: so every 30 s the recorder takes the least delay of the
+  span, and when that rises by more than a crystal could account for (0.1 %, where a cheap RTL-SDR is
+  off by some tens of ppm) three spans running, the samples are going missing on the way, and the
+  rise is counted. A delay that lasts raises one span, not three, so it isn't counted. Smaller
+  steady losses than 0.1 % look like a crystal and aren't counted.
+
+While samples are going missing so, **Clock vs PC** isn't shown for the radio: its sample clock runs
+slow by the share missing (tens of thousands of ppm for a few percent), which is no crystal's. Its
+delivered rate is short by as much, and from 5 % short the dashboard says its rate is off.
+
+What to look at, when **Unreported** counts for a radio over the network:
+
+- **The link.** The log says what the stream needs as it starts, for example
+  `2.500 MSPS … (80.0 Mbit/s)`. Wi-Fi or a busy 100 Mbit/s link may not carry it. A narrower sample
+  format (a SpyServer's `cu8` instead of `cs16` halves it) or a lower sample rate needs less; if
+  **Unreported** stops, the link was it.
+- **The server.** Its radio's own USB (the causes above apply on that machine), its CPU, and its log:
+  a SpyServer or `rtl_tcp` server that falls behind drops samples without numbering the gap.
+- **Both, as Driver and Unreported together**: some drops the server says, more it doesn't.
 
 **Airspys** drop a buffer (6.5 ms at 10 MS/s) when the thread taking them runs more than ~50 ms
 late. The recorder takes the Airspy's raw samples and turns them into IQ on its own decoding

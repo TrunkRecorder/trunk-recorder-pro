@@ -96,7 +96,7 @@ import { SystemDelays } from "./Delays.tsx";
 import { SignalTaps } from "./Taps.tsx";
 import { SystemSignals } from "./Signals.tsx";
 import { IconAntenna, IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
-import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyServer, SoapyState, Source, SampleFormat, Stereo, StorageSettings, System } from "./protocol.ts";
+import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyServer, SoapyState, Source, SampleFormat, Stereo, StorageSettings, System, WireFormat } from "./protocol.ts";
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
 import { SurveyPanel } from "./Survey.tsx";
@@ -996,6 +996,22 @@ function AirspyGainFields(props: { src: Extract<Source, { type: "airspy" | "hydr
   );
 }
 
+/** Samples on a radio's link (a USRP's or bladeRF's `wireFormat`): none chooses, as `auto` says. */
+function WireFormatField(props: { value: WireFormat | undefined; info: string; auto: string; options: [WireFormat, string][]; onChange: (v: WireFormat | undefined) => void }) {
+  return (
+    <Field label="Wire format" info={props.info}>
+      <select value={props.value ?? ""} aria-label="Wire format" onChange={(e) => props.onChange((e.target.value || undefined) as WireFormat | undefined)}>
+        <option value="">{props.auto}</option>
+        {props.options.map(([v, label]) => (
+          <option key={v} value={v}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
 /** A HackRF's gain stages: the IF LNA (8 dB steps), the baseband VGA (2 dB steps) and the +14 dB RF amp. */
 function HackrfGainFields(props: { src: Extract<Source, { type: "hackrf" }>; edit: EditSource }) {
   const { src, edit } = props;
@@ -1329,14 +1345,37 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           </Field>
         )}
         {src.type === "usrp" && (
-          <Field label="Wire format" info="Samples on the USB or network link: sc12 and sc8 take less of it, at some cost in range.">
-            <select value={src.wireFormat ?? ""} aria-label="Wire format" onChange={(e) => edit((x) => x.type === "usrp" && void (x.wireFormat = e.target.value || undefined))}>
-              <option value="">Auto — sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS</option>
-              <option value="sc16">sc16</option>
-              <option value="sc12">sc12 (B2xx)</option>
-              <option value="sc8">sc8</option>
-            </select>
-          </Field>
+          <WireFormatField
+            value={src.wireFormat}
+            info="Samples on the USB or network link: sc12 and sc8 take less of it, at some cost in range."
+            auto="Auto — sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS"
+            options={[["sc16", "sc16"], ["sc12", "sc12 (B2xx)"], ["sc8", "sc8"]]}
+            onChange={(v) => edit((x) => x.type === "usrp" && void (x.wireFormat = v))}
+          />
+        )}
+        {src.type === "bladerf" && (
+          <Toggle
+            label="Oversample"
+            hint="6.25–122.88 MSPS, sc8 or sc12 samples (bladeRF 2.0)"
+            checked={!!src.oversample}
+            onChange={(v) =>
+              edit((x) => {
+                if (x.type !== "bladerf") return;
+                x.oversample = v || undefined;
+                if (v) x.bandwidthHz = 0;
+                if (v && x.wireFormat === "sc16") x.wireFormat = undefined;
+              })
+            }
+          />
+        )}
+        {src.type === "bladerf" && (
+          <WireFormatField
+            value={src.wireFormat}
+            info="Samples on the USB: sc12 packs sc16's 12 bits into three quarters of the bytes but has no timestamps, so dropped samples aren't counted; sc8 takes half, at some cost in range. Both need a bladeRF 2.0."
+            auto={src.oversample ? "Auto — sc8" : "Auto — sc16"}
+            options={[...(src.oversample ? [] : [["sc16", "sc16"] as [WireFormat, string]]), ["sc12", "sc12 (packed)"], ["sc8", "sc8"]]}
+            onChange={(v) => edit((x) => x.type === "bladerf" && void (x.wireFormat = v))}
+          />
         )}
         {pickedBySerial(src) && !missing && (
           <SerialPicker
@@ -1508,8 +1547,8 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           />
         </Field>
         {src.type === "bladerf" && (
-          <Field label="Filter bandwidth, MHz" info="The analog low-pass filter. Blank: the sample rate.">
-            <DraftInput className="mono" codec={mhz} value={src.bandwidthHz} placeholder={formatMhz(src.rateHz, 2)} aria-label="Filter bandwidth, MHz" onChange={(hz) => edit((x) => x.type === "bladerf" && void (x.bandwidthHz = hz))} />
+          <Field label="Filter bandwidth, MHz" info="The analog low-pass filter. Blank: the sample rate. Oversampling sets it itself.">
+            <DraftInput className="mono" codec={mhz} value={src.bandwidthHz} placeholder={src.oversample ? "set by oversampling" : formatMhz(src.rateHz, 2)} disabled={!!src.oversample} aria-label="Filter bandwidth, MHz" onChange={(hz) => edit((x) => x.type === "bladerf" && void (x.bandwidthHz = hz))} />
           </Field>
         )}
         <div className="wide">
@@ -3638,6 +3677,23 @@ function DataTab(props: { c: Config }) {
           <Field label="Forget after, days unheard" hint="0: never" info="A talkgroup, radio or pair not heard for this long.">
             <NumberInput label="Forget after, days unheard" value={st?.registryDays ?? 365} onChange={(v) => set({ registryDays: Math.max(0, Math.round(v ?? 365)) })} />
           </Field>
+          {!low && (
+            <div className="field wide index-switch">
+              <div className="row">
+                <Switch label="Activity by site" checked={st?.siteActivity !== false} onChange={(v) => set({ siteActivity: v ? undefined : false })} />
+                <Info label="Activity by site">
+                  For a system of several sites: where each talkgroup is heard (its page's Sites card, the Talkgroups list's most active site) and where each radio last affiliated. A system of one site keeps nothing more either way.
+                </Info>
+              </div>
+              <Figs
+                inline
+                items={[
+                  { k: "Writes", v: "Low", title: "A little more of the registry written each time a talkgroup is heard: a day by hour, the week by day, per site" },
+                  { k: "Off", v: "No Sites card" },
+                ]}
+              />
+            </div>
+          )}
         </Group>
         <Group title="How long">
           <Field label="Call history, days" hint="0: forever · files untouched" info="How long calls stay findable by talkgroup and radio. Their files aren't touched.">
