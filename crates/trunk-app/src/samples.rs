@@ -4,6 +4,11 @@ use trunk_core::Complex32;
 
 use crate::config::SampleFormat;
 
+/// `cs16` bytes (little-endian) → the 16-bit values, I and Q interleaved.
+pub fn i16s(bytes: &[u8]) -> impl Iterator<Item = i16> + '_ {
+    bytes.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b))
+}
+
 /// Interleaved I/Q bytes in `format` → complex samples in about [−1, 1].
 pub fn to_iq(format: SampleFormat, bytes: &[u8]) -> Vec<Complex32> {
     match format {

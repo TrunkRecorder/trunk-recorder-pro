@@ -19,7 +19,7 @@ use trunk_app::config::{soapy_driver_is, soapy_pairs};
 use trunk_app::gain::{Reported, ReportedStage};
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
-use crate::sdr::{pump, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Stamps, Tunable};
+use crate::sdr::{pump, Block, Control, Gain, Pooled, Radio, Regained, Retuned, Silence, Sink, Stamps, Tunable};
 
 type Dev = *mut c_void;
 type Stream = *mut c_void;
@@ -90,6 +90,8 @@ struct Api {
     /// What the open device says it is (its hardware key, "R820T"; its info, often a serial).
     hardware_key: Option<unsafe extern "C" fn(Dev) -> *mut c_char>,
     hardware_info: Option<unsafe extern "C" fn(Dev) -> Kwargs>,
+    /// The format it sends, and its full scale ([`cs16_bits`]).
+    native_format: Option<unsafe extern "C" fn(Dev, c_int, usize, *mut f64) -> *mut c_char>,
 }
 
 /// SoapySDRRange.
@@ -185,6 +187,7 @@ fn api() -> Result<&'static Api, String> {
                 write_setting: f!("SoapySDRDevice_writeSetting"),
                 hardware_key: opt!("SoapySDRDevice_getHardwareKey"),
                 hardware_info: opt!("SoapySDRDevice_getHardwareInfo"),
+                native_format: opt!("SoapySDRDevice_getNativeStreamFormat"),
                 _lib: lib,
             })
         }
@@ -724,12 +727,18 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
             sink.gained(sink.asked.and_then(|g| d.gain_set(g)));
         }
 
+        // As the device sends them when that's 16-bit, else float.
+        let bits = a.native_format.and_then(|f| {
+            let mut full = 0.0;
+            cs16_bits(&owned(a, f(d.dev, RX, 0, &mut full)), full)
+        });
+        let format = if bits.is_some() { c"CS16" } else { c"CF32" };
         let chan = [0usize];
         d.stream = match a.setup_stream {
-            SetupStream::V08(f) => f(d.dev, RX, c"CF32".as_ptr(), chan.as_ptr(), 1, std::ptr::null()),
+            SetupStream::V08(f) => f(d.dev, RX, format.as_ptr(), chan.as_ptr(), 1, std::ptr::null()),
             SetupStream::V07(f) => {
                 let mut s: Stream = std::ptr::null_mut();
-                check(a, "stream", f(d.dev, &mut s, RX, c"CF32".as_ptr(), chan.as_ptr(), 1, std::ptr::null()))?;
+                check(a, "stream", f(d.dev, &mut s, RX, format.as_ptr(), chan.as_ptr(), 1, std::ptr::null()))?;
                 s
             }
         };
@@ -742,18 +751,56 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
         check(a, "start", (a.activate)(d.dev, d.stream, 0, 0, 0))?;
         d.active = true;
 
+        log::info!("SoapySDR {}: {}", cfg.args, bits.map_or("float samples (CF32)".to_string(), |b| format!("{b}-bit samples (CS16), as it sends them")));
         let (dev, stream) = (d.dev, d.stream);
-        let read = |buf: &mut [Complex32], flags: &mut c_int, t: &mut c_longlong| {
-            let ptrs = [buf.as_mut_ptr() as *mut c_void];
-            (a.read_stream)(dev, stream, ptrs.as_ptr(), buf.len(), flags, t, 1_000_000)
-        };
-        stream_blocks(&mut d, cfg, per, mtu, sink, stop, ctl, Instant::now, read, |e| check(a, "receive", e))
+        let failed = |e| check(a, "receive", e);
+        match bits {
+            Some(bits) => stream_blocks(&mut d, cfg, per, mtu, sink, stop, ctl, Instant::now, reader(a, dev, stream), |iq| Block::I16 { iq, bits }, failed),
+            None => stream_blocks(&mut d, cfg, per, mtu, sink, stop, ctl, Instant::now, reader(a, dev, stream), Block::Iq, failed),
+        }
+    }
+}
+
+/// The bits of a device's 16-bit samples, when its native format is CS16 and its full scale
+/// 2^(bits−1) (a bladeRF's 2048: 12): those are streamed as they are ([`Block::I16`]), not made
+/// float by SoapySDR.
+fn cs16_bits(format: &str, full_scale: f64) -> Option<u32> {
+    let bits = full_scale.log2() + 1.0;
+    (format == "CS16" && (2.0..=16.0).contains(&bits) && bits.fract() == 0.0).then_some(bits as u32)
+}
+
+/// What a stream is read as: float I/Q, or 16-bit I/Q (two values a sample).
+trait Sample: Copy + Default {
+    const VALUES: usize;
+    fn buffer(sink: &Sink, n: usize) -> Pooled<Self>;
+}
+
+impl Sample for Complex32 {
+    const VALUES: usize = 1;
+    fn buffer(sink: &Sink, n: usize) -> Pooled<Self> {
+        sink.iq_buffer(n)
+    }
+}
+
+impl Sample for i16 {
+    const VALUES: usize = 2;
+    fn buffer(sink: &Sink, n: usize) -> Pooled<Self> {
+        sink.i16_buffer(n)
+    }
+}
+
+/// SoapySDR's readStream into a buffer of `S`: the samples read, or an error code.
+fn reader<S: Sample>(a: &Api, dev: Dev, stream: Stream) -> impl FnMut(&mut [S], &mut c_int, &mut c_longlong) -> c_int + '_ {
+    move |buf, flags, t| {
+        let ptrs = [buf.as_mut_ptr() as *mut c_void];
+        // SAFETY: an open, started stream, read into a buffer of buf.len() / S::VALUES samples.
+        unsafe { (a.read_stream)(dev, stream, ptrs.as_ptr(), buf.len() / S::VALUES, flags, t, 1_000_000) }
     }
 }
 
 /// An open, started stream's reads into `sink`, in blocks of `per` samples, until `stop`, the receiver
 /// going, or an error. `read` is SoapySDR's readStream (samples read, or an error code), `now` the clock,
-/// `failed` an error code as an error.
+/// `block` a buffer read as the block sent, `failed` an error code as an error.
 ///
 /// A read of 0 is nothing yet, not success: SoapyRemote's server starts sending at `setupStream`, before
 /// the stream is activated, so a remote Airspy's first reads are a backlog of empty packets. Those are
@@ -762,7 +809,7 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
 /// [`crate::sdr::run_with`] opened it again, which made a new backlog: about 8 reopens a second and no
 /// samples.
 #[allow(clippy::too_many_arguments)]
-fn stream_blocks<T: Tunable>(
+fn stream_blocks<T: Tunable, S: Sample>(
     d: &mut T,
     cfg: &SoapyConfig,
     per: usize,
@@ -771,7 +818,8 @@ fn stream_blocks<T: Tunable>(
     stop: &AtomicBool,
     ctl: Option<&Control>,
     now: impl Fn() -> Instant,
-    mut read: impl FnMut(&mut [Complex32], &mut c_int, &mut c_longlong) -> c_int,
+    mut read: impl FnMut(&mut [S], &mut c_int, &mut c_longlong) -> c_int,
+    block: impl Fn(Pooled<S>) -> Block,
     failed: impl Fn(c_int) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut stamps = Stamps::new(cfg.rate_hz);
@@ -779,12 +827,12 @@ fn stream_blocks<T: Tunable>(
     // (Whether an empty read was said.)
     let mut said_empty = false;
     pump(sink, stop, ctl, Silence::since(Silence::SLOW, now()), d, |d, c, sink| c.apply(d, cfg.center_hz, sink), |_, sink, silence, _| {
-        let mut buf = sink.iq_buffer(per);
-        buf.vec().resize(per, Complex32::default());
+        let mut buf = S::buffer(sink, per * S::VALUES);
+        buf.vec().resize(per * S::VALUES, S::default());
         let (mut got, mut dropped) = (0usize, 0u64);
         while got < per {
             let (mut flags, mut t) = (0 as c_int, 0 as c_longlong);
-            let n = read(&mut buf.vec()[got..], &mut flags, &mut t);
+            let n = read(&mut buf.vec()[got * S::VALUES..], &mut flags, &mut t);
             if n > 0 {
                 silence.heard(now());
                 dropped += stamps.read(n as usize, (flags & HAS_TIME != 0).then_some(t));
@@ -816,14 +864,26 @@ fn stream_blocks<T: Tunable>(
         if got == 0 {
             return Ok(true);
         }
-        buf.vec().truncate(got);
-        Ok(sink.send(Block::Iq(buf), dropped, Instant::now()))
+        buf.vec().truncate(got * S::VALUES);
+        Ok(sink.send(block(buf), dropped, Instant::now()))
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device sending 16-bit samples is streamed so, at its full scale's bits; anything else as float.
+    #[test]
+    fn sixteen_bit_when_the_device_sends_that() {
+        assert_eq!(cs16_bits("CS16", 2048.0), Some(12), "a bladeRF");
+        assert_eq!(cs16_bits("CS16", 32768.0), Some(16));
+        assert_eq!(cs16_bits("CS16", 2000.0), None, "not a power of two");
+        assert_eq!(cs16_bits("CS16", 65536.0), None, "more than 16 bits");
+        assert_eq!(cs16_bits("CS8", 128.0), None);
+        assert_eq!(cs16_bits("CF32", 1.0), None);
+        assert_eq!(cs16_bits("", 0.0), None, "it didn't say");
+    }
 
     #[test]
     fn found_radios_open_again() {
@@ -888,7 +948,7 @@ mod tests {
         fn gain_to(&mut self, _: Gain) {}
         fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
             self.opens.fetch_add(1, Ordering::Relaxed);
-            stream_blocks(&mut Still, &soapy(1e6), 10_000, 1000, sink, stop, ctl, Instant::now, empties_then_samples(self.empty), failed)
+            stream_blocks(&mut Still, &soapy(1e6), 10_000, 1000, sink, stop, ctl, Instant::now, empties_then_samples(self.empty), Block::Iq, failed)
         }
     }
 
@@ -937,7 +997,7 @@ mod tests {
                 clock.set(clock.get() + waits);
                 code
             };
-            let r = stream_blocks(&mut Still, &soapy(1e6), 10_000, 1000, &mut sink, &AtomicBool::new(false), None, || clock.get(), read, failed);
+            let r = stream_blocks(&mut Still, &soapy(1e6), 10_000, 1000, &mut sink, &AtomicBool::new(false), None, || clock.get(), read, Block::Iq, failed);
             let e = r.expect_err(name);
             assert!(e.contains("no samples for 10 s"), "{name}: {e}");
             let waited = clock.get() - t0;
@@ -967,7 +1027,7 @@ mod tests {
             }
             buf.len() as c_int
         };
-        let r = stream_blocks(&mut Still, &soapy(1e6), 10_000, 1000, &mut sink, &stop, None, || clock.get(), read, failed);
+        let r = stream_blocks(&mut Still, &soapy(1e6), 10_000, 1000, &mut sink, &stop, None, || clock.get(), read, Block::Iq, failed);
         assert_eq!(r, Ok(()));
         drop(sink);
         assert_eq!(rx.try_iter().count(), 2, "both blocks sent");

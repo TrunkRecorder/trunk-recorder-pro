@@ -16,7 +16,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use libloading::Library;
-use num_complex::Complex32;
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
 use crate::sdr::{pump, Applied, Control, Gain, Regained, Retuned, Silence, Sink, Tunable, Wire};
@@ -648,7 +647,7 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
         );
 
         let meta = wire != WireFormat::Sc12;
-        let mut raw = vec![0i16; per * 2];
+        let mut raw = if wire == WireFormat::Sc8 { vec![0i16; per] } else { Vec::new() };
         let mut next_t: Option<u64> = None;
         // (A bladeRF that has sent no samples for this long has stopped: about three 3.5 s reads.)
         pump(
@@ -664,7 +663,10 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
                     next_t = None;
                 }
                 let mut md = Metadata { timestamp: 0, flags: META_FLAG_RX_NOW, status: 0, actual_count: 0, reserved: [0; 32] };
-                let r = (a.sync_rx)(d.dev, raw.as_mut_ptr() as *mut c_void, per as c_uint, &mut md, 3500);
+                // sc16 and sc12 straight into the block sent ([`Block::I16`]); sc8 into `raw`.
+                let mut block = (wire != WireFormat::Sc8).then(|| sink.i16_buffer(per * 2));
+                let into = block.as_mut().map_or(raw.as_mut_ptr(), |b| b.vec().as_mut_ptr());
+                let r = (a.sync_rx)(d.dev, into as *mut c_void, per as c_uint, &mut md, 3500);
                 if r == ERR_TIMEOUT {
                     return silence.check("bladeRF", Instant::now()).map_err(|e| format!("{e} (unplugged?)")).map(|()| true);
                 }
@@ -692,9 +694,11 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
                     let bytes = std::slice::from_raw_parts(raw.as_ptr() as *const u8, n * 2);
                     return Ok(sink.bytes(Wire::Signed, bytes, dropped, at));
                 }
-                let mut samples = sink.iq_buffer(n);
-                samples.vec().extend(raw[..n * 2].as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i as f32 / 2048.0, q as f32 / 2048.0)));
-                Ok(sink.send(crate::sdr::Block::Iq(samples), dropped, at))
+                let Some(mut iq) = block else { return Ok(true) };
+                // SAFETY: its capacity is per × 2 values (i16_buffer), and the read filled n × 2 of them.
+                iq.vec().set_len(n * 2);
+                // (Q11: 12-bit values, sc12 unpacked to them too.)
+                Ok(sink.send(crate::sdr::Block::I16 { iq, bits: 12 }, dropped, at))
             },
         )?;
         drop(d);

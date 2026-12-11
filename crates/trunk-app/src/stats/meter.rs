@@ -70,6 +70,24 @@ impl SampleMeter {
         self.looked += looked;
     }
 
+    /// 16-bit IQ, interleaved, holding `bits`-bit values: as [`Self::iq`] at full scale 2^(bits−1).
+    pub fn i16(&mut self, v: &[i16], bits: u32) {
+        self.samples += v.len() as u64 / 2;
+        let full = (1u32 << (bits - 1)) as f32;
+        let mut peak = 0u16;
+        let mut clipped = 0u64;
+        let mut looked = 0u64;
+        for iq in v.chunks_exact(2).step_by(EVERY) {
+            let m = iq[0].unsigned_abs().max(iq[1].unsigned_abs());
+            peak = peak.max(m);
+            clipped += (m as f32 / full >= 0.99) as u64;
+            looked += 1;
+        }
+        self.peak = self.peak.max(peak as f32 / full);
+        self.clipped += clipped;
+        self.looked += looked;
+    }
+
     /// Float IQ (full scale 1).
     pub fn iq(&mut self, iq: &[Complex32]) {
         self.samples += iq.len() as u64;
@@ -196,6 +214,25 @@ mod tests {
         assert!(m.quiet().is_some());
         m.report(&mut G::default(), false);
         assert_eq!(m.quiet(), None, "stopped");
+    }
+
+    /// 16-bit samples read as the float ones they stand for, at 12 bits and at 16.
+    #[test]
+    fn sixteen_bit_as_float() {
+        let report = |feed: &dyn Fn(&mut SampleMeter)| {
+            let mut m = SampleMeter::default();
+            feed(&mut m);
+            let mut g = G::default();
+            m.report(&mut g, false);
+            ["peak", "clipPct", "samples"].map(|k| g.0.iter().find(|(n, _)| n == k).unwrap().1)
+        };
+        for (bits, full) in [(12, 2048.0f32), (16, 32768.0)] {
+            let v: Vec<i16> = (0..4096).map(|i| [(full * 0.1) as i16, -(full * 0.995) as i16][(i / 32) % 2]).collect();
+            let iq: Vec<Complex32> = v.chunks_exact(2).map(|p| Complex32::new(p[0] as f32 / full, p[1] as f32 / full)).collect();
+            let (a, b) = (report(&|m| m.i16(&v, bits)), report(&|m| m.iq(&iq)));
+            assert!((a[0] - b[0]).abs() < 1e-9 && a[1..] == b[1..], "{bits} bits: {a:?} {b:?}");
+            assert!(a[1] > 0.0, "{bits} bits: the −0.995 samples clip");
+        }
     }
 
     #[test]

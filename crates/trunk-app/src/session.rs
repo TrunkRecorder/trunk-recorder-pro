@@ -630,34 +630,50 @@ impl Feeder {
         self.busy.clone()
     }
 
+    /// A block of `n` samples (a stream's: frames) after the `dropped` lost before it: those
+    /// counted, `feed` run (the engine, the meter), then the clock fed. Every push, of every
+    /// format, comes through here.
+    fn take(&self, n: u64, dropped: u64, at_ms: f64, feed: impl FnOnce()) {
+        self.gap(dropped);
+        feed();
+        self.fed(n, at_ms);
+    }
+
+    /// [`Feeder::take`], its time counted as this thread's decoding.
+    fn timed(&self, n: u64, dropped: u64, at_ms: f64, feed: impl FnOnce()) {
+        self.busy.begin();
+        self.take(n, dropped, at_ms, feed);
+        self.busy.end();
+    }
+
     /// Raw u8 IQ; as [`Session::push`].
     pub fn push(&self, bytes: &[u8], dropped: u64, at_ms: f64) {
-        self.busy.begin();
-        self.gap(dropped);
-        self.engine.push_u8(self.source, bytes);
-        self.meter.lock().unwrap().u8(bytes);
-        self.fed(bytes.len() as u64 / 2, at_ms);
-        self.busy.end();
+        self.timed(bytes.len() as u64 / 2, dropped, at_ms, || {
+            self.engine.push_u8(self.source, bytes);
+            self.meter.lock().unwrap().u8(bytes);
+        });
+    }
+
+    /// 16-bit IQ holding `bits`-bit values; as [`Session::push_i16`].
+    pub fn push_i16(&self, v: &[i16], bits: u32, dropped: u64, at_ms: f64) {
+        self.timed(v.len() as u64 / 2, dropped, at_ms, || {
+            self.engine.push_i16(self.source, v, bits);
+            self.meter.lock().unwrap().i16(v, bits);
+        });
     }
 
     /// Float IQ; as [`Session::push_iq`].
     pub fn push_iq(&self, iq: &[Complex32], dropped: u64, at_ms: f64) {
-        self.busy.begin();
-        self.gap(dropped);
-        self.engine.push_iq(self.source, iq);
-        self.meter.lock().unwrap().iq(iq);
-        self.fed(iq.len() as u64, at_ms);
-        self.busy.end();
+        self.timed(iq.len() as u64, dropped, at_ms, || {
+            self.engine.push_iq(self.source, iq);
+            self.meter.lock().unwrap().iq(iq);
+        });
     }
 
     /// A stream's audio ([`Source::audio`]), `channels` interleaved; as [`Feeder::push_iq`]. (A
     /// stream has no sample meter: that is of a radio's IQ.)
     pub fn push_audio(&self, audio: &[f32], channels: usize, dropped: u64, at_ms: f64) {
-        self.busy.begin();
-        self.gap(dropped);
-        self.engine.push_audio(self.source, audio, channels);
-        self.fed((audio.len() / channels.max(1)) as u64, at_ms);
-        self.busy.end();
+        self.timed((audio.len() / channels.max(1)) as u64, dropped, at_ms, || self.engine.push_audio(self.source, audio, channels));
     }
 
     /// Of the samples lost before the next block (its `dropped`), `n` the queue to this thread
@@ -1044,19 +1060,29 @@ impl Session {
     /// driver handed them over, on `poll`'s clock.
     pub fn push(&mut self, source: usize, bytes: &[u8], dropped: u64, at_ms: f64) {
         let f = self.feed_of(source);
-        f.gap(dropped);
-        f.engine.push_u8(source, bytes);
-        f.meter.lock().unwrap().u8(bytes);
-        f.fed(bytes.len() as u64 / 2, at_ms);
+        f.take(bytes.len() as u64 / 2, dropped, at_ms, || {
+            f.engine.push_u8(source, bytes);
+            f.meter.lock().unwrap().u8(bytes);
+        });
+    }
+
+    /// 16-bit IQ from `source`, interleaved, holding `bits`-bit values (a bladeRF's 12, a
+    /// 16-bit capture's 16); as [`push`](Self::push).
+    pub fn push_i16(&mut self, source: usize, v: &[i16], bits: u32, dropped: u64, at_ms: f64) {
+        let f = self.feed_of(source);
+        f.take(v.len() as u64 / 2, dropped, at_ms, || {
+            f.engine.push_i16(source, v, bits);
+            f.meter.lock().unwrap().i16(v, bits);
+        });
     }
 
     /// Float IQ from `source` (USRP, Airspy, float captures); as [`push`](Self::push).
     pub fn push_iq(&mut self, source: usize, iq: &[Complex32], dropped: u64, at_ms: f64) {
         let f = self.feed_of(source);
-        f.gap(dropped);
-        f.engine.push_iq(source, iq);
-        f.meter.lock().unwrap().iq(iq);
-        f.fed(iq.len() as u64, at_ms);
+        f.take(iq.len() as u64, dropped, at_ms, || {
+            f.engine.push_iq(source, iq);
+            f.meter.lock().unwrap().iq(iq);
+        });
     }
 
     fn feed_of(&self, source: usize) -> Feeder {

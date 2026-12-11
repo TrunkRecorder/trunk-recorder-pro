@@ -611,6 +611,7 @@ fn replay(a: &Args) {
                             let t = epoch_ms + ((pos - starts[i]) / bps) as f64 / rates[i] * 1000.0;
                             match formats[i] {
                                 config::SampleFormat::Cu8 => feeder.push(&buf, 0, t),
+                                config::SampleFormat::Cs16 => feeder.push_i16(&trunk_app::samples::i16s(&buf).collect::<Vec<_>>(), 16, 0, t),
                                 f => feeder.push_iq(&trunk_app::samples::to_iq(f, &buf), 0, t),
                             }
                             pos = end;
@@ -664,6 +665,7 @@ fn replay(a: &Args) {
                     file.read_exact(&mut buf).unwrap_or_else(|e| die(&format!("{}: {e}", files[i])));
                     match formats[i] {
                         config::SampleFormat::Cu8 => session.push(i, &buf, lost, at(now_s)),
+                        config::SampleFormat::Cs16 => session.push_i16(i, &trunk_app::samples::i16s(&buf).collect::<Vec<_>>(), 16, lost, at(now_s)),
                         f => session.push_iq(i, &trunk_app::samples::to_iq(f, &buf), lost, at(now_s)),
                     }
                     fed0 += if i == 0 { (buf.len() / bps) as u64 } else { 0 };

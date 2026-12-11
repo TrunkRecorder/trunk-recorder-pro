@@ -122,6 +122,14 @@ impl Profiler {
         }
     }
 
+    /// 16-bit interleaved IQ holding `bits`-bit values.
+    pub fn push_i16(&mut self, v: &[i16], bits: u32) {
+        let k = 1.0 / (1u32 << (bits - 1)) as f32;
+        for p in v.chunks_exact(2) {
+            self.push_one(Complex32::new(p[0] as f32 * k, p[1] as f32 * k));
+        }
+    }
+
     pub fn push_iq(&mut self, iq: &[Complex32]) {
         for &s in iq {
             self.push_one(s);
