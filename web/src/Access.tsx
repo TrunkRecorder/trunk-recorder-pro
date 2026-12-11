@@ -16,6 +16,7 @@ import { useState } from "react";
 import { createToken, passkeySignIn, signIn, signOut, signOutEverywhere, snapshot, subscribe, updateConfig, useSelect, type SignedIn } from "./controller.ts";
 import { Info } from "./charts.tsx";
 import { textList } from "./fieldText.ts";
+import { QrSvg } from "./QrSvg.tsx";
 import { CopyButton, DraftInput, Field, TextInput } from "./inputs.tsx";
 import { Group, Section, Switch } from "./SetupLayout.tsx";
 import { AddPasskey, AppChip, day, PasskeyChip } from "./Passkeys.tsx";
@@ -67,6 +68,12 @@ export async function enableWith(secret: string, passkey = false): Promise<strin
   if (!(await untilConfig((x) => x.server.auth?.users?.[who.user]?.access === "control"))) return "Token not saved yet";
   updateConfig((x) => void (authOf(x).enabled = true));
   return null;
+}
+
+/** What TRP Companion's camera reads to add this recorder: its address, the token's secret and the name to show.
+ *  Everything is percent-encoded, so no character of any of them can end or start a field. */
+export function pairingLink(origin: string, secret: string, name: string): string {
+  return `trp://pair?url=${encodeURIComponent(origin)}&token=${encodeURIComponent(secret)}&name=${encodeURIComponent(name)}`;
 }
 
 /** A user just made: their token's secret, shown this once. */
@@ -425,6 +432,15 @@ export function AccessSection(props: { c: Config; made?: Made }) {
               <button className="btn ghost small" onClick={() => setMade(null)}>
                 Done
               </button>
+            </div>
+          )}
+          {made?.access === "listen" && (
+            <div className="pair-qr" role="group" aria-label="Scan with TRP Companion">
+              <QrSvg text={pairingLink(location.origin, made.secret, made.name)} label="QR code to pair TRP Companion" />
+              <div>
+                <b>Scan with TRP Companion</b>
+                <p className="small muted">In the app: add a recorder, then scan. The code holds this token, so it goes away with it (Done).</p>
+              </div>
             </div>
           )}
           {adding && (

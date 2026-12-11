@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Pair TRP Companion with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with
+  TRP Companion**, a QR code of `trp://pair?url=…&token=…&name=…`: the page's address, the token's secret and the
+  user's name. It is shown only for View tokens and only while the secret is on screen. The code is drawn in
+  the page, by a small encoder of our own (`web/src/qr.ts`, after Nayuki's MIT-licensed generator).
 - **A wrong access token is refused.** A token sent that isn't one of the recorder's (removed, made again,
   mistyped) now gets 401, on every route and the WebSocket, even with anonymous View on: before, it was taken as
   no token at all and quietly got View, so an app couldn't tell "your token was refused". No token is unchanged.

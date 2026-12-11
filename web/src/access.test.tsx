@@ -9,7 +9,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { App } from "./App.tsx";
-import { AccessSection, enableWith, unencrypted } from "./Access.tsx";
+import { AccessSection, enableWith, pairingLink, unencrypted } from "./Access.tsx";
+import { QrCode } from "./qr.ts";
 import { defaultConfig, newSystem } from "./config.ts";
 import { mayEdit, passkeyName, passkeysHere, type OwnPasskey, type SignedInApp, setSetupTab, setView, snapshot, transport, type View } from "./controller.ts";
 import { IgnoreToggle, NameButton } from "./dash/Radio.tsx";
@@ -320,6 +321,27 @@ test("Access: a user just made shows their token's secret once, to copy", () => 
   const page = text(renderToString(<AccessSection c={full()} made={{ name: made.name, access: "listen", secret: made.secret }} />));
   assert.match(page, /wall View trp_0123abcd Copy Shown once/);
   assert.doesNotMatch(text(renderToString(<AccessSection c={full()} />)), /trp_/, "nowhere else");
+});
+
+test("Access: a View token's banner has a QR code to pair TRP Companion, an Admin's has none", () => {
+  const secret = "trp_" + "0123abcd".repeat(8);
+  const html = renderToString(<AccessSection c={full()} made={{ name: "Joe's iPhone", access: "listen", secret }} />);
+  assert.match(text(html), /Scan with TRP Companion/);
+  assert.match(html, /<svg class="qr"[^>]*aria-label="QR code to pair TRP Companion"/);
+  // The payload: the page's own address, the secret and the name, each percent-encoded.
+  const link = pairingLink("http://localhost", secret, "Joe's iPhone");
+  assert.equal(link, `trp://pair?url=http%3A%2F%2Flocalhost&token=${secret}&name=Joe's%20iPhone`);
+  const url = new URL(link);
+  assert.equal(url.protocol, "trp:");
+  assert.equal(url.searchParams.get("url"), "http://localhost");
+  assert.equal(url.searchParams.get("token"), secret);
+  assert.equal(url.searchParams.get("name"), "Joe's iPhone");
+  assert.equal(pairingLink("https://t.example:8443", "trp_x", "a&b=c#d").split("&").length, 3, "no name can add a field");
+  // The code on screen is that link: its first module row has a finder pattern, and it is the size the link needs.
+  const qr = QrCode.encodeText(link)!;
+  assert.match(html, new RegExp(`viewBox="0 0 ${qr.size + 8} ${qr.size + 8}"`));
+  assert.equal(text(renderToString(<AccessSection c={full()} made={{ name: "luke", access: "control", secret }} />)).includes("Scan with"), false);
+  assert.doesNotMatch(renderToString(<AccessSection c={full()} />), /class="qr"/, "only while the secret is on screen");
 });
 
 test("Access: signing in turns on only after this browser signed in as an Admin", async () => {
