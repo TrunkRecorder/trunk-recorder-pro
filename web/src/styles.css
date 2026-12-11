@@ -712,6 +712,15 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .tab-todo { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--warn); color: #1a1205; }
 @media (max-width: 900px) { .setup-tabs { position: static; } }
 
+/* A row that scrolls sideways: an arrow over each end with more past it (ScrollArrows.tsx), taking no room in the row. */
+.scroll-arrow { --w: 44px; position: sticky; z-index: 1; display: grid; place-items: center; flex: none; align-self: stretch; width: var(--w); color: var(--text); cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; }
+.scroll-arrow.left { left: 0; margin-right: calc(-1 * var(--w) - var(--row-gap)); background: linear-gradient(to left, transparent, var(--row-bg) 45%); justify-items: start; }
+.scroll-arrow.right { right: 0; margin-left: calc(-1 * var(--w) - var(--row-gap)); background: linear-gradient(to right, transparent, var(--row-bg) 45%); justify-items: end; }
+.scroll-arrow svg { width: 20px; height: 20px; }
+.setup-tabs { --row-bg: var(--bg); --row-gap: 2px; }
+.rail { --row-bg: var(--panel); --row-gap: 10px; }
+@media (min-width: 901px) { .rail > .scroll-arrow { display: none; } }
+
 /* A section: its heading, what it is for and its actions, over its cards. */
 .set-section { display: flex; flex-direction: column; gap: 16px; }
 .set-section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; }
@@ -924,9 +933,10 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .banners { margin-bottom: 12px; }
 @media (max-width: 900px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
-  .rail { position: sticky; top: 0; z-index: 6; height: auto; flex-direction: row; align-items: center; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; gap: 10px; }
+  .rail { position: sticky; top: 0; z-index: 6; height: auto; flex-direction: row; align-items: center; padding: 8px 0; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; gap: 10px; }
+  .rail .brand { margin-left: 12px; }
   .rail .brand-text { display: none; }
-  .rail-nav { flex-direction: row; }
+  .rail-nav { flex-direction: row; margin-right: 12px; }
   .rail-nav button { padding: 6px 10px; white-space: nowrap; }
   .rail-nav button.on { box-shadow: inset 0 -2px 0 var(--accent); }
   .nav-icon { display: none; }

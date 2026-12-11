@@ -12,7 +12,7 @@
 // header, or Cloudflare Access's team and Audience tag, and what others get;
 // its names mapped to users are a hand edit.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createToken, passkeySignIn, signIn, signOut, signOutEverywhere, snapshot, subscribe, updateConfig, useSelect, type SignedIn } from "./controller.ts";
 import { Info } from "./charts.tsx";
 import { textList } from "./fieldText.ts";
@@ -255,6 +255,14 @@ export function AccessSection(props: { c: Config; made?: Made }) {
   // Turning on: an Admin user to make first, or the token secret of one made before (another browser, the command line).
   const [step, setStep] = useState<"admin" | "paste" | null>(null);
   const [paste, setPaste] = useState("");
+  // Sign-in turned on and something to fill in first: what, shown and ready to type in (it may be off the screen).
+  const asked = useRef<HTMLInputElement>(null);
+  const [asks, setAsks] = useState(0);
+  useEffect(() => {
+    if (!asks) return;
+    asked.current?.focus({ preventScroll: true });
+    asked.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [asks]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [enabling, setEnabling] = useState(false);
@@ -278,6 +286,7 @@ export function AccessSection(props: { c: Config; made?: Made }) {
       return updateConfig((x) => void (authOf(x).enabled = false));
     }
     if (made?.access === "control" && users[made.name]) return void finish(made.secret);
+    setAsks((n) => n + 1);
     if (admins) return setStep("paste");
     setStep("admin");
     setAdding({ name: adding?.name ?? "", access: "control" });
@@ -351,7 +360,7 @@ export function AccessSection(props: { c: Config; made?: Made }) {
               }}
             >
               <Field label="Secret">
-                <input type="password" className="mono" autoComplete="off" aria-label="Admin token secret" value={paste} onChange={(e) => setPaste(e.target.value)} />
+                <input ref={asked} type="password" className="mono" autoComplete="off" aria-label="Admin token secret" value={paste} onChange={(e) => setPaste(e.target.value)} />
               </Field>
               <button className="btn primary" type="submit" disabled={busy || !paste.trim()}>
                 Sign in and turn on
@@ -367,6 +376,7 @@ export function AccessSection(props: { c: Config; made?: Made }) {
                 onClick={() => {
                   setStep("admin");
                   setAdding({ name: "", access: "control" });
+                  setAsks((n) => n + 1);
                 }}
               >
                 New Admin token
@@ -436,7 +446,7 @@ export function AccessSection(props: { c: Config; made?: Made }) {
               }}
             >
               <Field label="Name">
-                <input autoComplete="off" maxLength={64} value={adding.name} placeholder="kitchen-tablet" onChange={(e) => setAdding({ ...adding, name: e.target.value })} />
+                <input ref={step === "admin" ? asked : undefined} autoComplete="off" maxLength={64} value={adding.name} placeholder="kitchen-tablet" onChange={(e) => setAdding({ ...adding, name: e.target.value })} />
               </Field>
               <Field label="Role">
                 <select value={adding.access} disabled={step === "admin"} onChange={(e) => setAdding({ ...adding, access: e.target.value as ApiAccess })}>

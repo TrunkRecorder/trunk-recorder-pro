@@ -114,6 +114,7 @@ import { AccessSection } from "./Access.tsx";
 import { BiasT, CopyButton, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
 import { asTyped, cleanShortName, lcnTable, mhz, mhzList, msps } from "./fieldText.ts";
 import { SourceSuggestion, SourcesAdvice, useSourceAdvice } from "./sourceAdvice.tsx";
+import { ScrollArrows } from "./ScrollArrows.tsx";
 import { openTodos, waiting, type Waiting } from "./todo.ts";
 import { allModes, modeInfo } from "./modes.ts";
 import { folderProblem, parseAccess, sameAccess, sameChannel, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
@@ -3726,6 +3727,7 @@ const TABS: { id: SetupTab; label: string; icon: () => React.ReactNode }[] = [
 /** The setup page's tabs: how many of each, and what an import left to do there. */
 function SetupTabs(props: { c: Config; tab: SetupTab }) {
   const s = useApp();
+  const row = useRef<HTMLElement>(null);
   const todos = waiting(s);
   const count: Record<SetupTab, number | null> = {
     systems: props.c.systems.length,
@@ -3737,23 +3739,25 @@ function SetupTabs(props: { c: Config; tab: SetupTab }) {
     plugins: s.plugins ? s.plugins.plugins.length : null,
   };
   return (
-    <nav className="setup-tabs" role="tablist" aria-label="Setup">
-      {TABS.filter((t) => (t.id !== "plugins" || can("plugins")) && (t.id !== "access" || can("service")) && (t.id !== "data" || !web)).map((t) => {
-        const todo = todos.filter((x) => x.target && tabOf(x.target) === t.id).length;
-        return (
-          <button key={t.id} role="tab" aria-selected={props.tab === t.id} className={props.tab === t.id ? "on" : ""} onClick={() => setSetupTab(t.id)}>
-            <t.icon />
-            <span>{t.label}</span>
-            {count[t.id] !== null && <span className="tab-count">{count[t.id]}</span>}
-            {todo > 0 && (
-              <span className="tab-todo" title={`${todo} to do here`}>
-                {todo}
-              </span>
-            )}
-          </button>
-        );
-      })}
-      <SaveStatus />
+    <nav className="setup-tabs" role="tablist" aria-label="Setup" ref={row}>
+      <ScrollArrows row={row}>
+        {TABS.filter((t) => (t.id !== "plugins" || can("plugins")) && (t.id !== "access" || can("service")) && (t.id !== "data" || !web)).map((t) => {
+          const todo = todos.filter((x) => x.target && tabOf(x.target) === t.id).length;
+          return (
+            <button key={t.id} role="tab" aria-selected={props.tab === t.id} className={props.tab === t.id ? "on" : ""} onClick={() => setSetupTab(t.id)}>
+              <t.icon />
+              <span>{t.label}</span>
+              {count[t.id] !== null && <span className="tab-count">{count[t.id]}</span>}
+              {todo > 0 && (
+                <span className="tab-todo" title={`${todo} to do here`}>
+                  {todo}
+                </span>
+              )}
+            </button>
+          );
+        })}
+        <SaveStatus />
+      </ScrollArrows>
     </nav>
   );
 }
