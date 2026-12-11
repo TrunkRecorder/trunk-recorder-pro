@@ -2504,7 +2504,10 @@ export interface TgRow {
 
 /** One site's part of a talkgroup (radioQuery sites), the most active first. */
 export interface TgSiteRow {
+  /** Its name now. */
   site: string;
+  /** Its id (a rename keeps it). */
+  siteId: number;
   /** Grants of the talkgroup on that site in the query's hours, recorded or not, whichever site's copy was kept. */
   calls: number;
   /** The air they held. */

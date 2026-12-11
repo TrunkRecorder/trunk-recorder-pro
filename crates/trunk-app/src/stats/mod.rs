@@ -111,6 +111,8 @@ pub struct NameBook {
     signals: HashMap<SystemId, Vec<Signal>>,
     /// Each system's short name, as the config has it now.
     short_names: HashMap<SystemId, String>,
+    /// Each site's name, by its system and id.
+    site_names: HashMap<(SystemId, trunk_core::trunk::SiteId), String>,
 }
 
 impl NameBook {
@@ -133,7 +135,8 @@ impl NameBook {
         let signals = |sys: SystemId, h: &Heard, tg: u32| self.signals(sys, h, tg);
         let name = |sys: SystemId| self.name(sys);
         let id = |n: &str| self.id(n);
-        f(&radio::Names { tg: &tg, unit: &unit, signals: &signals, name: &name, id: &id })
+        let site = |sys: SystemId, x: trunk_core::trunk::SiteId| self.site_names.get(&(sys, x)).cloned().unwrap_or_else(|| format!("Site {x}"));
+        f(&radio::Names { tg: &tg, unit: &unit, signals: &signals, name: &name, id: &id, site: &site })
     }
 
     /// The system named `short_name` now.
@@ -184,6 +187,7 @@ impl NameBook {
         self.talkgroups = systems.iter().map(|s| (s.id, s.talkgroups.clone())).collect();
         self.unit_tags = systems.iter().map(|s| (s.id, s.unit_tags.clone())).collect();
         self.signals = systems.iter().map(|s| (s.id, s.signals.clone())).collect();
+        self.site_names = systems.iter().flat_map(|s| s.sites.iter().map(|x| ((s.id, x.id), x.name.clone()))).collect();
         for s in systems {
             self.short_names.entry(s.id).or_insert_with(|| s.short_name.clone());
         }
@@ -478,9 +482,9 @@ impl Stats {
 
     /// What a radio did ([`UnitEvent`]: the one event the `unit` topic, the radio registry and
     /// the monitor's feed all have): the registry learns of it, and an affiliation it hadn't is a
-    /// [`MonitorEvent::UnitAffiliated`] for watchers.
-    pub fn unit(&mut self, e: &UnitEvent, out: &mut Vec<Output>) {
-        let aff = self.shared.radio.lock().unwrap().unit(SystemId(e.system_id), e, self.now as i64);
+    /// [`MonitorEvent::UnitAffiliated`] for watchers. `site`: the site that told it, when its system has several.
+    pub fn unit(&mut self, e: &UnitEvent, site: Option<trunk_core::trunk::SiteId>, out: &mut Vec<Output>) {
+        let aff = self.shared.radio.lock().unwrap().unit(SystemId(e.system_id), e, site, self.now as i64);
         if let Some((unit, talkgroup)) = aff {
             if self.shared.monitor.lock().unwrap().wants_frequent() {
                 self.emit(MonitorEvent::UnitAffiliated { system: e.short_name.clone(), unit, talkgroup }, out);
@@ -488,9 +492,9 @@ impl Stats {
         }
     }
 
-    /// One of the session's events. `id`, `name`: its system's id and short name. `site`: the name of the
-    /// site a copy of a call was on, when its system has several (else empty).
-    pub fn observe(&mut self, ev: &Event, id: SystemId, name: &str, site: &str, engine: &Engine, out: &mut Vec<Output>) {
+    /// One of the session's events. `id`, `name`: its system's id and short name. `site`: the site
+    /// a copy of a call was on, when its system has several ([`crate::Session`]'s rule).
+    pub fn observe(&mut self, ev: &Event, id: SystemId, name: &str, site: Option<trunk_core::trunk::SiteId>, engine: &Engine, out: &mut Vec<Output>) {
         let t = self.now as i64;
         let sys = system_key(name);
         match ev {
@@ -509,7 +513,11 @@ impl Stats {
                     self.emit(MonitorEvent::TgActive { system: name.to_string(), talkgroup: c.talkgroup, units }, out);
                 }
             }
-            Event::CopyEnd(c) => self.shared.radio.lock().unwrap().copy_end(id, c, site, t),
+            Event::CopyEnd(c) => {
+                if let Some(site) = site {
+                    self.shared.radio.lock().unwrap().copy_end(id, c, site, t);
+                }
+            }
             Event::CallEnd(c) => {
                 // Not recorded for want of a recorder or a source: the system is missing calls ([`problems::system`]).
                 let missed = c.reason.filter(|_| !c.recording).and_then(|r| match r {

@@ -9,7 +9,7 @@ import { callsQuery, editTalkgroup, mayEdit, nameUnit, radioQuery, setTalkgroupI
 import { NameFields, ranked, Suggestions, TALKGROUP_NAME_FIELDS, type NameFieldDef } from "../NameFields.tsx";
 import { originText } from "../origins.ts";
 import { isPattern, ownUnitName, unitIdMatches } from "../units.ts";
-import { BackBar, Bipartite, Card, Choice, Clip, Fig, Figs, Heatmap, HeatStrip, Histogram, Info, Light, RadialEgo, Stat, SystemTag, type Node } from "../charts.tsx";
+import { BackBar, Bipartite, Card, Choice, Clip, Fig, Figs, Heatmap, HeatStrip, Histogram, Info, Light, Meter, RadialEgo, Stat, SystemTag, type Node } from "../charts.tsx";
 import { ago, clockAt, compact, dur, hmm, num } from "../fmt.ts";
 import { callFates, fateLabel } from "../rules.ts";
 import type { CallEntry, CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
@@ -623,12 +623,6 @@ function TgView({ s, sys, tg }: { s: AppState; sys: DashSystem; tg: number }) {
   );
 }
 
-const SITE_WINDOWS = [
-  { v: "1h", label: "Last hour", hours: 1 },
-  { v: "24h", label: "24 hours", hours: 24 },
-  { v: "7d", label: "7 days", hours: 168 },
-] as const;
-
 /**
  * Where a talkgroup is heard, for a system of several sites: each site's grants of it, its airtime
  * and share of the air, the radios affiliated there now, when it was last heard there, and the most
@@ -636,12 +630,11 @@ const SITE_WINDOWS = [
  * (and the calls here can add up to more than the talkgroup's). Hidden for a system of one site.
  */
 function Sites({ sys, tg, running: live }: { sys: DashSystem; tg: number; running: boolean }) {
-  const [win, setWin] = useState<(typeof SITE_WINDOWS)[number]["v"]>("24h");
-  const hours = SITE_WINDOWS.find((w) => w.v === win)!.hours;
-  const r = usePolled(`tgsites:${sys.name}:${tg}:${hours}`, () => radioQuery({ what: "sites", system: sys.name, key: tg, hours }), live ? 30_000 : 0);
+  const [hours, setHours] = useState<Hours>("24");
+  const r = usePolled(`tgsites:${sys.name}:${tg}:${hours}`, () => radioQuery({ what: "sites", system: sys.name, key: tg, hours: Number(hours) }), live ? 30_000 : 0);
   const rows = (r?.sites ?? []) as TgSiteRow[];
   return (
-    <Card title="Sites" actions={<Choice value={win} onChange={setWin} label="Range" options={SITE_WINDOWS.map((w) => ({ v: w.v, label: w.label }))} />}>
+    <Card title="Sites" actions={<Choice value={hours} options={HOURS} onChange={setHours} label="Span" />}>
       <SitesTable rows={rows} />
     </Card>
   );
@@ -666,7 +659,7 @@ export function SitesTable({ rows }: { rows: TgSiteRow[] }) {
         </thead>
         <tbody>
           {rows.map((x) => (
-            <tr key={x.site}>
+            <tr key={x.siteId}>
               <td>
                 <b>{x.site}</b>
                 {x.top && heard && <span className="badge new">MOST ACTIVE</span>}
@@ -674,12 +667,8 @@ export function SitesTable({ rows }: { rows: TgSiteRow[] }) {
               <td className="mono">{x.calls}</td>
               <td className="mono">{dur(x.secs)}</td>
               <td className="spark-cell">
-                <div className="share">
-                  <span className="share-track">
-                    <span className="share-fill" style={{ width: `${Math.max(2, x.share)}%` }} />
-                  </span>
-                  <span className="mono small">{x.share}%</span>
-                </div>
+                <span className="mono small">{x.share}%</span>
+                <Meter value={x.share} max={100} label={`${x.site}: share of the airtime`} />
               </td>
               <td className="mono">{x.affiliated || "—"}</td>
               <td className="small">{x.last ? ago(x.last) : "—"}</td>

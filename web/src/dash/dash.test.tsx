@@ -373,8 +373,8 @@ test("Radio: a system of several sites says where each talkgroup is most active 
   assert.match(text(dcfd), /Newest\s*Site/, "sortable by site");
   assert.doesNotMatch(text(renderToString(<Talkgroups sys={systems.find((x) => x.name === "other")!} rows={rows} hours={24} />)), /Most active site/);
   const sites = text(renderToString(<SitesTable rows={[
-    { site: "West", calls: 412, secs: 6720, share: 85.2, last: Math.floor(Date.now() / 1000) - 120, affiliated: 14, top: true },
-    { site: "East", calls: 0, secs: 0, share: 0, last: 0, affiliated: 2, top: false },
+    { site: "West", siteId: 1, calls: 412, secs: 6720, share: 85.2, last: Math.floor(Date.now() / 1000) - 120, affiliated: 14, top: true },
+    { site: "East", siteId: 2, calls: 0, secs: 0, share: 0, last: 0, affiliated: 2, top: false },
   ]} />));
   assert.match(sites, /West\s*MOST ACTIVE\s*412\s*1 h 52 m\s*85\.2%\s*14\s*2 m ago/);
   assert.match(sites, /East\s*0\s*0 s\s*0%\s*2\s*—/, "radios there, none heard talking");

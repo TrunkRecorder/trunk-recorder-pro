@@ -402,21 +402,24 @@ mod tests {
     async fn a_talkgroups_sites_are_the_registrys() {
         let dir = TestDir::new("api-v1-sites");
         let ctx = runtime::test_ctx(&dir.join("api-v1-sites-cap"));
-        let sys = trunk_core::trunk::SystemConfig::trunked("njt", vec![]);
+        use trunk_core::trunk::{SiteConfig, SiteId};
+        let site = |id, name: &str| SiteConfig { id: SiteId(id), name: name.into(), ..Default::default() };
+        let sys = trunk_core::trunk::SystemConfig::trunked("njt", vec![site(1, "Mainline"), site(2, "Pilesgrove")]);
         ctx.shared.names.lock().unwrap().set_systems(std::slice::from_ref(&sys));
         let now = crate::clock::unix_s() as i64;
         let copy = |site| trunk_core::trunk::Call { talkgroup: 5, site: Some(site), start_s: 0.0, last_update_s: 30.0, ..Default::default() };
         {
             let mut r = ctx.shared.radio.lock().unwrap();
-            r.copy_end(sys.id, &copy(0), "Mainline", now);
-            r.copy_end(sys.id, &copy(1), "Pilesgrove", now);
-            r.copy_end(sys.id, &copy(0), "Mainline", now);
+            r.copy_end(sys.id, &copy(0), SiteId(1), now);
+            r.copy_end(sys.id, &copy(1), SiteId(2), now);
+            r.copy_end(sys.id, &copy(0), SiteId(1), now);
         }
         let (code, body) = get(&ctx, "/api/v1/talkgroups/njt/5/sites?hours=6").await;
         assert_eq!(code, 200, "{body}");
         let v = json_of(&body);
         assert_eq!((v["system"].clone(), v["talkgroup"].clone(), v["hours"].clone()), (json!("njt"), json!(5), json!(6)));
         assert_eq!((v["sites"][0]["site"].clone(), v["sites"][0]["calls"].clone(), v["sites"][0]["top"].clone()), (json!("Mainline"), json!(2), json!(true)));
+        assert_eq!(v["sites"][0]["siteId"], 1, "and its id, which a rename keeps");
         assert_eq!(v["sites"][1]["site"], "Pilesgrove");
         assert_eq!(get(&ctx, "/api/v1/talkgroups/njt/6/sites").await.0, 404);
         assert_eq!(get(&ctx, "/api/v1/talkgroups/nowhere/5/sites").await.0, 404);

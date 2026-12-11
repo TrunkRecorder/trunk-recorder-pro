@@ -274,8 +274,8 @@ with it**. A radio's page has a **DEREGISTERED** badge when it deregistered, wit
 with, its latest transmissions, calls and affiliations. Names are edited there; see
 [Editing a talkgroup](talkgroups-and-units.md#editing-a-talkgroup).
 
-A talkgroup's **Sites** card, for a system of several sites, has **Last hour**, **24 hours** and
-**7 days**. Each site's row has its **Calls** (grants on its control channel, whether or not the call was
+A talkgroup's **Sites** card, for a system of several sites, has **24 h** and **7 days** (counted by
+day beyond the last 24 hours, so up to a day more at the far end). Each site's row has its **Calls** (grants on its control channel, whether or not the call was
 recorded, and whichever site's copy was kept), **Airtime**, **Share** of the sites' airtime together,
 **Radios** (affiliated with the talkgroup at that site now, as it last told) and **Last heard**, with the
 most active marked (none, on a tie). A call heard on two sites counts on both, so the calls here can add up to more than the

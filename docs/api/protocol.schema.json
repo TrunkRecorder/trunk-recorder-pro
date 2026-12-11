@@ -11922,7 +11922,12 @@
       "type": "object",
       "properties": {
         "site": {
-          "type": "string"
+          "type": "string",
+          "description": "Its name now."
+        },
+        "siteId": {
+          "type": "number",
+          "description": "Its id (a rename keeps it)."
         },
         "calls": {
           "type": "number",
@@ -11951,6 +11956,7 @@
       },
       "required": [
         "site",
+        "siteId",
         "calls",
         "secs",
         "share",
