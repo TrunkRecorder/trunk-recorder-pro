@@ -1440,7 +1440,7 @@ pub struct ChannelScope {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SourceScope {
-    /// Its series' key (`src/…`, as `status.sources[].key`): `<key>/{samples,dropped,clipPct,ppm,tune}`.
+    /// Its series' key (`src/…`, as `status.sources[].key`): `<key>/{samples,dropped,clipPct,ppm,tune,lateMs}` (`lateMs`: over the network).
     /// Empty in `hello`: a radio's key is known once it opens.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,

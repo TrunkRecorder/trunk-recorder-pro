@@ -1008,7 +1008,7 @@ fn capture(a: &Args) {
                 dropped += d;
             }
             Ok(sdr::SourceMsg::Error { error, .. }) => eprintln!("{error}"),
-            Ok(sdr::SourceMsg::Samples { .. } | sdr::SourceMsg::Tuned { .. } | sdr::SourceMsg::Gain { .. } | sdr::SourceMsg::Opened { .. } | sdr::SourceMsg::Released { .. }) => {}
+            Ok(sdr::SourceMsg::Samples { .. } | sdr::SourceMsg::Tuned { .. } | sdr::SourceMsg::Gain { .. } | sdr::SourceMsg::Opened { .. } | sdr::SourceMsg::Released { .. } | sdr::SourceMsg::Reopened) => {}
             Ok(sdr::SourceMsg::End { .. }) | Err(_) => break,
         }
     }

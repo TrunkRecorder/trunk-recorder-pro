@@ -1179,6 +1179,7 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
             tap.tuned(center_hz, gap);
             feeder.quiet(gap);
         }
+        SourceMsg::Reopened => feeder.reopened(),
         m => {
             let _ = ctl.send(EngineCmd::Source(m));
         }

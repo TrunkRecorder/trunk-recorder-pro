@@ -840,22 +840,37 @@ impl Source {
     /// go by (a capture file, a radio that gives no serial). None: not known yet.
     pub fn device(&self, opened: Option<&str>) -> Option<Option<metrics::Device>> {
         let kind = self.kind.info().key.to_string();
-        let at = |address: &str| Some(Some(metrics::Device { kind: kind.clone(), id: DeviceId::Address(without_login(address).to_string()) }));
-        if let Some(server) = self.server() {
-            return at(&server);
+        if let Some(address) = self.network_address() {
+            return Some(Some(metrics::Device { kind, id: DeviceId::Address(address) }));
         }
-        match &self.kind {
-            SourceKind::Stream { url } => return at(&stream_address(url)),
-            SourceKind::Soapy { args, .. } => {
-                if let Some((_, remote)) = soapy_pairs(args).into_iter().find(|(k, v)| k.eq_ignore_ascii_case("remote") && !v.is_empty()) {
-                    return at(remote.split_once("://").map_or(remote.as_str(), |(_, a)| a));
-                }
-            }
-            SourceKind::File { .. } => return Some(None),
-            _ => {}
+        if matches!(self.kind, SourceKind::File { .. }) {
+            return Some(None);
         }
         let serial = opened?.trim();
         Some((!serial.is_empty()).then(|| metrics::Device { kind, id: DeviceId::Serial(serial.to_string()) }))
+    }
+
+    /// Whether its samples come over the network ([`Source::network_address`], or a SoapyRemote server
+    /// it finds itself: `driver=remote` without `remote=`). The one answer to it: what its samples are
+    /// judged by on arrival.
+    pub fn on_network(&self) -> bool {
+        self.network_address().is_some() || matches!(&self.kind, SourceKind::Soapy { args, .. } if soapy_driver_is(args, "remote", false))
+    }
+
+    /// Where its samples come from over the network, without a login, when that's known: a radio's
+    /// server ([`Source::server`]), a SoapyRemote one (`remote=`), a stream's host and path (its series'
+    /// key). None: from this computer, or from a SoapyRemote server it finds itself ([`Source::on_network`]).
+    pub fn network_address(&self) -> Option<String> {
+        let address = match &self.kind {
+            _ if let Some(server) = self.server() => server,
+            SourceKind::Stream { url } => stream_address(url),
+            SourceKind::Soapy { args, .. } => {
+                let (_, remote) = soapy_pairs(args).into_iter().find(|(k, v)| k.eq_ignore_ascii_case("remote") && !v.is_empty())?;
+                remote.split_once("://").map_or(remote.as_str(), |(_, a)| a).to_string()
+            }
+            _ => return None,
+        };
+        Some(without_login(&address).to_string())
     }
 }
 
@@ -5296,6 +5311,17 @@ mod tests {
         let remote = src(serde_json::json!({ "type": "soapy", "args": "driver=remote,remote=tcp://me@server:55132,remote:driver=airspy", "centerHz": 0, "rateHz": 2500000 }));
         let stream = src(serde_json::json!({ "type": "stream", "url": "https://user:pw@feeds.example.com/123?key=abc" }));
         let file = src(serde_json::json!({ "type": "file", "path": "/tmp/a.cu8", "realtime": false, "centerHz": 0, "rateHz": 2400000 }));
+        // Over the network, by where, without a login: a radio's server, SoapyRemote's, a stream's host and path.
+        let local_soapy = src(serde_json::json!({ "type": "soapy", "args": "driver=airspy", "centerHz": 0, "rateHz": 2500000 }));
+        assert_eq!(
+            [&usb, &tcp, &spy, &remote, &stream, &file, &local_soapy].map(|s| s.network_address()),
+            [None, Some("Pi.local:1234".into()), Some("pi.local:6000".into()), Some("server:55132".into()), Some("feeds.example.com/123".into()), None, None]
+        );
+        // On the network all the same: a SoapyRemote server it finds itself (no address to go by), and the rest
+        // with one; not a radio or a file on this computer.
+        let found = src(serde_json::json!({ "type": "soapy", "args": "driver=remote,remote:driver=airspy", "centerHz": 0, "rateHz": 2500000 }));
+        assert_eq!((found.network_address(), found.on_network()), (None, true));
+        assert_eq!([&usb, &tcp, &spy, &remote, &stream, &file, &local_soapy].map(|s| s.on_network()), [false, true, true, true, true, false, false]);
         let json = |d: Option<Option<metrics::Device>>| serde_json::to_value(d.flatten()).unwrap();
         assert_eq!(usb.device(None), None, "not opened: not known yet");
         assert_eq!(usb.device(Some(" ")), Some(None), "opened, no serial");
