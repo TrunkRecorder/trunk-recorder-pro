@@ -73,6 +73,13 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether the radio is gone (unplugged): nothing to say about a
+    /// request it didn't take.
+    #[must_use]
+    pub const fn is_disconnected(&self) -> bool {
+        matches!(self, Self::Transfer(nusb::transfer::TransferError::Disconnected))
+    }
+
     /// The C `enum airspy_error` integer code for this error.
     #[must_use]
     pub const fn code(&self) -> i32 {

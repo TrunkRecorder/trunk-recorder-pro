@@ -6,6 +6,10 @@
 >
 > - **Packing off at open**, as `airspy_open_init` leaves it (a radio left packing by another
 >   program would otherwise stream packed samples read as unpacked).
+> - **Receiver off at open, and the rate table asked twice** (`ask_twice`, 100 ms apart): a radio
+>   left streaming (its program killed) or just plugged in can miss the first requests, and C's
+>   single query then takes the fallback pair, an R2's rates for a Mini too. A receiver that couldn't be switched off
+>   as the device closed is logged (not for one unplugged).
 > - **Conversion filters** can be replaced (`set_conversion_filter_float32` / `_int16`), as
 >   `airspy_set_conversion_filter_*`.
 > - **The consumer can be the caller's thread**: `start_rx_polled` and `recv` hand each block to
