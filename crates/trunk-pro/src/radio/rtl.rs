@@ -250,13 +250,17 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
     if let Some(p) = &plugged {
         OPEN.lock().unwrap().insert(p.clone());
     }
-    let _using = Using(plugged);
+    let at = plugged.clone();
+    let using = Using(plugged);
     sink.gained(Some(gain_set(&dev)));
     let mut rx = dev.rx_stream_with(cfg.rx_buffers()).map_err(|e| format!("{name} USB transfers: {e}"))?;
     rx.start().wait().map_err(|e| format!("{name}: {e}"))?;
     let mut check = StreamCheck::new(cfg.rate_hz as f64);
     // (A dongle that has sent no samples for this long has stopped.)
     let silent = Silence::BLOCKS;
+    // Silent, replaying itself, or its endpoint refusing again and again: wedged, which a USB reset
+    // may cure (unlike other USB errors, such as being unplugged).
+    let mut stalled = false;
     let result = {
         let mut radio = Rtl { dev: &mut dev, rx: &mut rx, rate: cfg.rate_hz as f64 };
         pump(
@@ -269,11 +273,16 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
             |radio, sink, silence, _| match radio.rx.next_block(Some(silent)).wait() {
                 Ok(Some(block)) => {
                     silence.heard(Instant::now());
-                    take(&mut check, sink, block.raw_bytes(), block.dropped_samples(), Instant::now())
-                        .map_err(|e| format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in"))
+                    take(&mut check, sink, block.raw_bytes(), block.dropped_samples(), Instant::now()).map_err(|e| {
+                        stalled = true;
+                        format!("{name} {e}; reopening it. If this keeps happening, unplug it and plug it back in")
+                    })
                 }
-                Ok(None) => silence.check(&name, Instant::now()).map(|()| true),
-                Err(e) => Err(format!("{name} USB: {e}")),
+                Ok(None) => silence.check(&name, Instant::now()).map(|()| true).inspect_err(|_| stalled = true),
+                Err(e) => {
+                    stalled |= matches!(e, rtlsdr_nusb::Error::Transfer(nusb::transfer::TransferError::Stall));
+                    Err(format!("{name} USB: {e}"))
+                }
             },
         )
     };
@@ -288,7 +297,32 @@ fn stream_once(cfg: &RtlConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<
         );
     }
     let _ = dev.shutdown().wait();
+    drop(dev);
+    if let (Err(_), Some(at)) = (&result, at)
+        && stalled
+        && sink.may_reset()
+        && cfg!(not(windows))
+    {
+        match reset_usb(&name, at) {
+            Ok(()) => sink.reset(format!("{name} stalled: reset its USB device, as if unplugged and plugged back in")),
+            Err(e) => log::warn!("{name}: couldn't reset its USB device: {e}"),
+        }
+    }
+    // (Ours until it's been reset: another source taking the first free dongle mustn't open it in
+    // between, and have it reset under it.)
+    drop(using);
     result
+}
+
+/// Reset the USB device of the dongle plugged in at `at`: one whose stream stopped often comes
+/// back from this (nusb can't on Windows). Under the opening lock and its deadline, as an open.
+fn reset_usb(name: &str, at: Plugged) -> Result<(), String> {
+    super::open(name, Deadline::Quick, true, move || {
+        let usb = nusb::list_devices().wait().map_err(|e| format!("USB: {e}"))?;
+        let info = usb.into_iter().find(|u| u.bus_id() == at.0 && u.device_address() == at.1).ok_or("it's no longer plugged in")?;
+        let dev = info.open().wait().map_err(|e| e.to_string())?;
+        dev.reset().wait().map_err(|e| e.to_string())
+    })
 }
 
 fn rx_stats_unknown() -> rtlsdr_nusb::StreamingStats {

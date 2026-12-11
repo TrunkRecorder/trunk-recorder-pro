@@ -146,7 +146,8 @@ server ([below](#an-rtl-sdr-on-the-network-rtl_tcp)).
 The defaults (128 transfers of 16 KiB) suit any number of dongles on one bus, so `bufLen` and
 `buffers` rarely need setting. A retune or gain change halts the dongle's output for a moment and
 changes only the tuner; the samples the chip dropped meanwhile (it counts them itself) are reported
-as dropped. A USB stall is cleared in place, without reopening the dongle.
+as dropped. A USB stall is cleared in place, without reopening the dongle. A dongle that stops sending
+samples altogether is reset over USB and reopened ([Source errors while recording](../troubleshooting.md#source-errors-while-recording)).
 
 The native driver handles R820T and R828D tuners (the RTL-SDR Blog V3, V4 and V4L, and most
 current dongles) and the older Elonics E4000. The E4000 runs at zero IF, so a small DC spike sits at the

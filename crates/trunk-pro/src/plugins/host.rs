@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use trunk_app::PluginTopics;
 use trunk_recorder_plugin::{
-    format, Action, AudioChunk, CallFiles, CallRecord, CallsPage, CallsQuery, ConcludedCall, Hello, HostInfo, HostMessage, Level, LogLine, Manifest, Metrics, Outcome, PluginMessage, Product, Shutdown, State,
+    format, Action, Alert, AudioChunk, CallFiles, CallRecord, CallsPage, CallsQuery, ConcludedCall, Hello, HostInfo, HostMessage, Level, LogLine, Manifest, Metrics, Outcome, PluginMessage, Product, Shutdown, State,
     SourceScope, Status, TapChunk, Topic, Totals, VoiceChunk, API_VERSION, EXIT_CONFIG,
 };
 use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
@@ -43,6 +43,8 @@ pub enum Note {
     Result { plugin: String, path: String, outcome: Outcome, message: String, url: String, took_ms: Option<u64> },
     /// Its figures (queue, timing, the services it talks to).
     Metrics { plugin: String, metrics: Metrics },
+    /// Something it tells the people watching, for the event feed.
+    Alert { plugin: String, alert: Alert },
 }
 
 /// A plugin's process as the host sees it.
@@ -1178,6 +1180,7 @@ fn run_once(sh: &Shared, p: &Plugin, rx: Receiver<Arc<str>>) -> (Result<Ended, S
             Ok(PluginMessage::Notice { key, state, message }) => Note::Notice { plugin: p.id.clone(), key: Some(key), state, message },
             Ok(PluginMessage::CallResult { path, outcome, message, url, took_ms }) => Note::Result { plugin: p.id.clone(), path, outcome, message, url, took_ms },
             Ok(PluginMessage::Metrics(metrics)) => Note::Metrics { plugin: p.id.clone(), metrics },
+            Ok(PluginMessage::Alert(alert)) => Note::Alert { plugin: p.id.clone(), alert },
             // (To the button that was pressed, waiting in `action`.)
             Ok(PluginMessage::ActionResult { request, ok, message }) => {
                 if let Some(tx) = sh.answers.lock().unwrap().remove(&request) {

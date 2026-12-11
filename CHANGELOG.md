@@ -5,6 +5,24 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A wrong access token is refused.** A token sent that isn't one of the recorder's (removed, made again,
+  mistyped) now gets 401, on every route and the WebSocket, even with anonymous View on: before, it was taken as
+  no token at all and quietly got View, so an app couldn't tell "your token was refused". No token is unchanged.
+- **Plugins can raise alerts.** A plugin's `alert` (SDK `Host::alert`: a title, text, and the system, talkgroup and
+  call it's about) goes on the event feed: Lately and Events on the dashboard, and `monitorEvent` of kind `alert`
+  to every connection, View too, kept for an app that connects later. Apps no longer have to read alerts out of a
+  plugin's log lines.
+- **Copy works over plain HTTP.** The Copy buttons (an access token's, say) did nothing on a page served over
+  HTTP, where browsers offer no clipboard API; they now copy as a selection there.
+- **The Tones card plays the call a pattern was heard on.** On a radio system's **Tones** card, ▶ plays
+  the call the pattern was last heard on, in the Listen player (the tones themselves when that call wasn't
+  kept). **Add** now opens the system's **Signals** in Setup with the pattern filled in, to look over
+  before adding it, instead of adding it straight away.
+- **An RTL-SDR that stops sending samples is reset over USB** before it's reopened (Linux and macOS), as
+  unplugging it and plugging it back in would. A wedged dongle (still plugged in, sending nothing) wasn't brought
+  back by reopening it: the source reopened it every 2 seconds for as long as it stayed wedged. The log says
+  `RTL-SDR … stalled: reset its USB device, as if unplugged and plugged back in`. A reset that didn't bring samples
+  back isn't tried again until the dongle has sent some. `tools/rtl-wedge` wedges a dongle to test this.
 - **Which site a talkgroup is heard on** (issue 338), for a system of several sites. A talkgroup's page has a
   **Sites** card (24 hours or 7 days): each site's grants of it, airtime, share of the air, the radios
   affiliated there now and when it was last heard, the most active marked. The Talkgroups table has a **Most

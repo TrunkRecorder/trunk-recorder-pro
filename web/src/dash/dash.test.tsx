@@ -12,7 +12,7 @@ import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, E
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
 import { Overview } from "./Overview.tsx";
-import { EventFeed, EventsPage, eventRows, eventsCsv, eventText, lasted } from "./Events.tsx";
+import { EventFeed, EventsPage, eventAt, eventRows, eventsCsv, eventText, lasted } from "./Events.tsx";
 import { OriginNote, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
 import { ToneTable } from "./Tones.tsx";
 import { RfPage } from "./Rf.tsx";
@@ -438,6 +438,12 @@ test("Radio: a system's Tones card names its signals and goes to them in Setup; 
   assert.match(lines[1], /^20342 DTMF 12# — 3 .* ▶ Add$/, "not a signal yet: Add");
   assert.equal(eventText({ type: "monitorEvent", t: 0, level: "info", kind: "tonePattern", system: "dcfd", talkgroup: 20341, text: "two-tone 781.25 → 875 Hz", signals: ["NORWALK_EMS"] }), "dcfd: NORWALK_EMS (two-tone 781.25 → 875 Hz) on talkgroup 20341");
   assert.equal(eventText({ type: "monitorEvent", t: 0, level: "info", kind: "tonePattern", system: "wood", talkgroup: 1, alphaTag: "Fire Dispatch", text: "two-tone 470.5 → 1034.7 Hz", signals: [] }), "wood: two-tone 470.5 → 1034.7 Hz on talkgroup Fire Dispatch", "by its call's name");
+  // A plugin's alert: its headline and text; its row opens the talkgroup it's about, else its system, else the plugins.
+  const alert = { type: "monitorEvent", t: 0, level: "info", kind: "alert", plugin: "notify", title: "Emergency", text: "TG 1541 Prisons PICC", system: "phila", talkgroup: 1541 } as const;
+  assert.equal(eventText(alert), "Emergency · TG 1541 Prisons PICC");
+  assert.deepEqual(eventAt(alert), ["radio", "phila", "tg", 1541]);
+  assert.deepEqual(eventAt({ ...alert, talkgroup: undefined }), ["radio", "phila"]);
+  assert.deepEqual(eventAt({ ...alert, system: undefined, talkgroup: undefined }), ["plugins"]);
 });
 
 test("Radio: a warning of calls out of band links to the frequencies, on the Overview and the system's page", () => {

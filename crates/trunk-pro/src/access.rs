@@ -303,9 +303,13 @@ pub fn carries_credential<'a>(method: &str, target: &str, headers: impl Iterator
 /// (`cookie_ok`) a valid session in this recorder's cookie whose user still
 /// has its credential, else (`cookie_ok` too) who the proxy in front says
 /// ([`proxied`]; Cloudflare's token checked with `keys`). Signing in off, or none valid: anonymous.
-pub fn identify(auth: &Auth, sessions: &Sessions, keys: &cloudflare::Keys, headers: &HeaderMap, query: Option<&str>, cookie_ok: bool, peer: Option<IpAddr>) -> Who {
+/// A secret sent that's none of them, with nothing else saying who, is [`Unknown`], not
+/// anonymous: a token removed, made again or mistyped says so, where anonymous View would
+/// quietly answer in its place. (A session or the proxy still says who: a proxy in front may
+/// send a bearer token of its own.)
+pub fn identify(auth: &Auth, sessions: &Sessions, keys: &cloudflare::Keys, headers: &HeaderMap, query: Option<&str>, cookie_ok: bool, peer: Option<IpAddr>) -> Result<Who, Unknown> {
     if !auth.enabled {
-        return Who::Anonymous;
+        return Ok(Who::Anonymous);
     }
     // The scheme's case is anyone's (RFC 9110), and one space or more follows it.
     let bearer = headers.get_all(header::AUTHORIZATION).into_iter().filter_map(|v| {
@@ -313,13 +317,23 @@ pub fn identify(auth: &Auth, sessions: &Sessions, keys: &cloudflare::Keys, heade
         scheme.eq_ignore_ascii_case("bearer").then(|| secret.trim_start().to_string())
     });
     let param = query.into_iter().flat_map(|q| q.split('&')).filter_map(|kv| kv.strip_prefix("token=").map(str::to_string));
-    let secret = bearer.chain(param).find_map(|s| signs_in(auth, &s).or_else(|| app::signs_in(sessions, &s)));
+    let sent: Vec<String> = bearer.chain(param).filter(|s| !s.is_empty()).collect();
+    let secret = sent.iter().find_map(|s| signs_in(auth, s).or_else(|| app::signs_in(sessions, s)));
     // (A session's user removed, or their token made again since: nobody.)
     let session = || if cookie_ok { sessions.of(headers).filter(|w| w.grants(auth, sessions).is_some()) } else { None };
     // (A browser sends the proxy its cookie from another site's page too: the header counts where the cookie would.)
     let proxy = || if cookie_ok { proxied(auth, keys, headers, peer) } else { None };
-    secret.or_else(session).or_else(proxy).unwrap_or(Who::Anonymous)
+    match secret.or_else(session).or_else(proxy) {
+        Some(who) => Ok(who),
+        None if sent.is_empty() => Ok(Who::Anonymous),
+        None => Err(Unknown),
+    }
 }
+
+/// A request sent a secret ([`identify`]) that isn't one of this recorder's
+/// users' or apps': refused (401), whatever anonymous access allows.
+#[derive(Debug, PartialEq)]
+pub struct Unknown;
 
 /// Who the proxy in front (`server.auth.proxy`) says a request from `peer`
 /// is: the name in its header (one, not empty), if `peer` is one of the
@@ -622,26 +636,26 @@ mod tests {
         let none = HeaderMap::new();
         let sessions = Sessions::fresh();
         let keys = cloudflare::Keys::from(|_| Err("offline".into()));
-        assert_eq!(identify(&auth, &sessions, &keys, &with(header::AUTHORIZATION, format!("Bearer {s}")), None, false, None), luke);
+        assert_eq!(identify(&auth, &sessions, &keys, &with(header::AUTHORIZATION, format!("Bearer {s}")), None, false, None).unwrap(), luke);
         for v in [format!("bearer {s}"), format!("BEARER   {s}")] {
-            assert_eq!(identify(&auth, &sessions, &keys, &with(header::AUTHORIZATION, v.clone()), None, false, None), luke, "{v}: any case, any spaces");
+            assert_eq!(identify(&auth, &sessions, &keys, &with(header::AUTHORIZATION, v.clone()), None, false, None).unwrap(), luke, "{v}: any case, any spaces");
         }
-        assert_eq!(identify(&auth, &sessions, &keys, &with(header::AUTHORIZATION, format!("Basic {s}")), None, false, None), Who::Anonymous, "another scheme");
-        assert_eq!(identify(&auth, &sessions, &keys, &none, Some(&format!("a=1&token={s}")), false, None), luke);
+        assert_eq!(identify(&auth, &sessions, &keys, &with(header::AUTHORIZATION, format!("Basic {s}")), None, false, None).unwrap(), Who::Anonymous, "another scheme");
+        assert_eq!(identify(&auth, &sessions, &keys, &none, Some(&format!("a=1&token={s}")), false, None).unwrap(), luke);
         let cookie = with(header::COOKIE, format!("other=1; trp_00000000=nope; {}={}", sessions.cookie, sessions.issue("luke", &hash)));
-        let session = identify(&auth, &sessions, &keys, &cookie, None, true, None);
+        let session = identify(&auth, &sessions, &keys, &cookie, None, true, None).unwrap();
         assert!(matches!(&session, Who::User { name, credential, until: Some(_) } if *name == "luke" && *credential == hash), "a session in this recorder's cookie, until it expires: {session:?}");
-        assert_eq!(identify(&auth, &sessions, &keys, &with(header::COOKIE, format!("{}={s}", sessions.cookie)), None, true, None), Who::Anonymous, "a secret is no session");
-        assert_eq!(identify(&auth, &sessions, &keys, &cookie, None, false, None), Who::Anonymous, "a cookie from another site's page doesn't count");
-        assert_eq!(identify(&auth, &sessions, &keys, &with(header::AUTHORIZATION, "Bearer trp_0123".into()), Some("token=trp_4567"), true, None), Who::Anonymous, "unknown secrets");
-        assert_eq!(identify(&Auth { enabled: false, ..auth.clone() }, &sessions, &keys, &with(header::AUTHORIZATION, format!("Bearer {s}")), None, true, None), Who::Anonymous, "signing in off");
+        assert_eq!(identify(&auth, &sessions, &keys, &with(header::COOKIE, format!("{}={s}", sessions.cookie)), None, true, None).unwrap(), Who::Anonymous, "a secret is no session");
+        assert_eq!(identify(&auth, &sessions, &keys, &cookie, None, false, None).unwrap(), Who::Anonymous, "a cookie from another site's page doesn't count");
+        assert_eq!(identify(&auth, &sessions, &keys, &with(header::AUTHORIZATION, "Bearer trp_0123".into()), Some("token=trp_4567"), true, None), Err(Unknown), "unknown secrets");
+        assert_eq!(identify(&Auth { enabled: false, ..auth.clone() }, &sessions, &keys, &with(header::AUTHORIZATION, format!("Bearer {s}")), None, true, None).unwrap(), Who::Anonymous, "signing in off");
         assert!(add_user(&mut auth, "luke", ApiAccess::Listen).unwrap_err().contains("already"));
         for bad in ["", "  ", "a\nb", &"x".repeat(65)] {
             assert!(add_user(&mut auth, bad, ApiAccess::Listen).is_err(), "{bad:?}");
         }
         // A user with no token signs in with nothing.
         auth.users.get_mut("luke").unwrap().token = None;
-        assert_eq!(identify(&auth, &sessions, &keys, &with(header::AUTHORIZATION, format!("Bearer {s}")), None, false, None), Who::Anonymous, "no token");
+        assert_eq!(identify(&auth, &sessions, &keys, &with(header::AUTHORIZATION, format!("Bearer {s}")), None, false, None), Err(Unknown), "no token");
         assert_eq!(luke.grants(&auth, &sessions), None);
     }
 
@@ -709,7 +723,7 @@ mod tests {
             }
             h
         };
-        let who = |auth: &Auth, h: &HeaderMap, cookie_ok: bool, peer: IpAddr| identify(auth, &sessions, &keys, h, None, cookie_ok, Some(peer));
+        let who = |auth: &Auth, h: &HeaderMap, cookie_ok: bool, peer: IpAddr| identify(auth, &sessions, &keys, h, None, cookie_ok, Some(peer)).unwrap();
         let luke = Who::Proxy { asserted: "luke@example.com".into(), user: "luke".into(), via: Via::Header(local) };
         let h = named(&[("remote-user", "luke@example.com")]);
         assert_eq!(who(&auth, &h, true, local), luke, "mapped to luke");
@@ -717,7 +731,7 @@ mod tests {
         assert_eq!(who(&auth, &named(&[("Remote-User", " luke ")]), true, v6), Who::Proxy { asserted: "luke".into(), user: "luke".into(), via: Via::Header(v6) }, "the same name, trimmed; a v6 block");
         assert_eq!(who(&auth, &h, true, elsewhere), Who::Anonymous, "from another address: anyone could send it");
         assert_eq!(who(&auth, &h, false, local), Who::Anonymous, "another site's page: as the cookie, it doesn't count");
-        assert_eq!(identify(&auth, &sessions, &keys, &h, None, true, None), Who::Anonymous, "no peer known");
+        assert_eq!(identify(&auth, &sessions, &keys, &h, None, true, None).unwrap(), Who::Anonymous, "no peer known");
         assert_eq!(who(&auth, &named(&[("Remote-User", "luke"), ("Remote-User", "kiosk")]), true, local), Who::Anonymous, "two names: neither");
         assert_eq!(who(&auth, &named(&[("Remote-User", " ")]), true, local), Who::Anonymous, "no name");
         assert_eq!(who(&auth, &named(&[("X-Forwarded-User", "luke")]), true, local), Who::Anonymous, "another header");
@@ -745,7 +759,7 @@ mod tests {
         assert_eq!(luke.grants(&Auth { proxy: None, ..auth.clone() }, &sessions), None, "no proxy");
         auth.users.remove("luke");
         assert_eq!(luke.grants(&auth, &sessions), None, "luke removed");
-        assert_eq!(identify(&Auth { enabled: false, ..auth.clone() }, &sessions, &keys, &h, None, true, Some(local)), Who::Anonymous, "signing in off");
+        assert_eq!(identify(&Auth { enabled: false, ..auth.clone() }, &sessions, &keys, &h, None, true, Some(local)).unwrap(), Who::Anonymous, "signing in off");
     }
 
     /// Behind Cloudflare Access: who its token says, checked, from any
@@ -778,16 +792,16 @@ mod tests {
             h
         };
         let elsewhere: IpAddr = "203.0.113.9".parse().unwrap();
-        let who = |auth: &Auth, h: &HeaderMap, cookie_ok: bool| identify(auth, &sessions, &keys, h, None, cookie_ok, Some(elsewhere));
+        let who = |auth: &Auth, h: &HeaderMap, cookie_ok: bool| identify(auth, &sessions, &keys, h, None, cookie_ok, Some(elsewhere)).unwrap();
         let luke = Who::Proxy { asserted: "luke@example.com".into(), user: "luke".into(), via: Via::Cloudflare { app: cf.clone(), until: now + 3600 + 60 } };
         let h = named(&[("Cf-Access-Jwt-Assertion", &token)]);
         assert_eq!(who(&auth, &h, true), luke, "from an address not listed: the signature is the proof");
-        assert_eq!(identify(&auth, &sessions, &keys, &h, None, true, None), luke, "no peer known");
+        assert_eq!(identify(&auth, &sessions, &keys, &h, None, true, None).unwrap(), luke, "no peer known");
         assert_eq!(luke.grants(&auth, &sessions), Some(ApiAccess::Control));
         assert_eq!(who(&auth, &h, false), Who::Anonymous, "another site's page: as the cookie, it doesn't count");
         for (pairs, why) in [(vec![("Cf-Access-Authenticated-User-Email", "luke@example.com")], "the email header alone"), (vec![("Remote-User", "luke")], "the proxy's header: not Cloudflare's"),
                              (vec![("Cf-Access-Jwt-Assertion", "nope")], "not a token"), (vec![("Cf-Access-Jwt-Assertion", token.as_str()), ("Cf-Access-Jwt-Assertion", token.as_str())], "two tokens")] {
-            assert_eq!(identify(&auth, &sessions, &keys, &named(&pairs), None, true, Some("127.0.0.1".parse().unwrap())), Who::Anonymous, "{why}");
+            assert_eq!(identify(&auth, &sessions, &keys, &named(&pairs), None, true, Some("127.0.0.1".parse().unwrap())).unwrap(), Who::Anonymous, "{why}");
         }
         let mut c = claims("luke@example.com", now);
         c["aud"] = serde_json::json!(["another application"]);
@@ -983,27 +997,28 @@ mod tests {
             for (n, v) in pairs {
                 h.append(header::HeaderName::from_bytes(n.as_bytes()).unwrap(), HeaderValue::from_bytes(v).unwrap());
             }
-            identify(&auth, &sessions, &keys, &h, query, true, None).user().map(str::to_string)
+            identify(&auth, &sessions, &keys, &h, query, true, None).map(|w| w.user().map(str::to_string))
         };
-        let luke = Some("luke".to_string());
+        let luke = Ok(Some("luke".to_string()));
         let bearer = format!("Bearer {s}");
         assert_eq!(who(&[("authorization", bearer.as_bytes())], None), luke);
         assert_eq!(who(&[("authorization", format!("Bearer \t {s}  ").as_bytes())], None), luke, "spaces around it");
         let mut not_utf8 = bearer.clone().into_bytes();
         not_utf8.push(0xff);
-        assert_eq!(who(&[("authorization", &not_utf8)], None), None, "not UTF-8");
+        assert_eq!(who(&[("authorization", &not_utf8)], None), Ok(None), "not UTF-8");
         for v in ["Bearer", "Bearer ", "Bearer  ", s, &format!("Token {s}"), &format!("Bearer{s}")] {
-            assert_eq!(who(&[("authorization", v.as_bytes())], None), None, "{v:?}");
+            assert_eq!(who(&[("authorization", v.as_bytes())], None), Ok(None), "{v:?}");
         }
-        assert_eq!(who(&[("authorization", format!("Bearer {hash}").as_bytes())], Some(&format!("token={hash}"))), None, "its hash is no secret");
-        assert_eq!(who(&[("authorization", format!("Bearer {}", "a".repeat(64 << 10)).as_bytes())], None), None, "64 KiB");
+        assert_eq!(who(&[("authorization", format!("Bearer {hash}").as_bytes())], Some(&format!("token={hash}"))), Err(Unknown), "its hash is no secret");
+        assert_eq!(who(&[("authorization", format!("Bearer {}", "a".repeat(64 << 10)).as_bytes())], None), Err(Unknown), "64 KiB");
         assert_eq!(who(&[("authorization", b"Bearer trp_00"), ("authorization", bearer.as_bytes())], None), luke, "the second of two");
         assert_eq!(who(&[("authorization", b"Bearer trp_00")], Some(&format!("token=trp_11&token={s}"))), luke, "the first that's one");
-        assert_eq!(who(&[], Some(&format!("xtoken={s}&token_={s}"))), None, "another parameter");
+        assert_eq!(who(&[("authorization", b"Bearer trp_00")], Some("token=trp_11")), Err(Unknown), "none that's one");
+        assert_eq!(who(&[], Some(&format!("xtoken={s}&token_={s}"))), Ok(None), "another parameter");
         let mut cookie = format!("{}={}", sessions.cookie, sessions.issue("luke", &hash)).into_bytes();
         assert_eq!(who(&[("cookie", &cookie)], None), luke);
         cookie.push(0xff);
-        assert_eq!(who(&[("cookie", &cookie)], None), None, "a cookie header that isn't UTF-8");
+        assert_eq!(who(&[("cookie", &cookie)], None), Ok(None), "a cookie header that isn't UTF-8");
     }
 
     /// A proxy set as it can't be (written so by hand: the interface won't
@@ -1024,12 +1039,12 @@ mod tests {
             auth.proxy = Some(AuthProxy { from: vec![from.into()], other, ..Default::default() });
             assert!(auth.problem().is_some(), "{from}");
             for peer in [anyone, "::ffff:203.0.113.9".parse().unwrap()] {
-                assert_eq!(identify(&auth, &sessions, &keys, &h, None, true, Some(peer)), Who::Anonymous, "{from} {peer}");
+                assert_eq!(identify(&auth, &sessions, &keys, &h, None, true, Some(peer)).unwrap(), Who::Anonymous, "{from} {peer}");
             }
             assert_eq!(forged.grants(&auth, &sessions), None, "{from}");
         }
         auth.proxy = Some(AuthProxy { from: vec!["203.0.113.0/24".into()], ..Default::default() });
-        assert_eq!(identify(&auth, &sessions, &keys, &h, None, true, Some(anyone)), forged, "as it can be");
+        assert_eq!(identify(&auth, &sessions, &keys, &h, None, true, Some(anyone)).unwrap(), forged, "as it can be");
         assert_eq!(forged.grants(&auth, &sessions), Some(ApiAccess::Control));
     }
 }

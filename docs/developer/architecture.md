@@ -147,7 +147,10 @@ Stages in order. Thread in brackets.
    `stream_once`), run by one loop, `sdr::run_with`, that reopens it after an error (RTL-SDR and
    HackRF 2 s, the others 3 s). `runtime::spawn_source` starts a source this way for recording, the survey and
    profiling. A driver's read loop is `sdr::pump` (until stop it applies the controls, a retune or gain change or
-   a release, then reads once; no samples for `Silence::BLOCKS`, `LINK` or `SLOW` is an error and a reopen), the
+   a release, then reads once; no samples for `Silence::BLOCKS`, `LINK` or `SLOW` is an error and a reopen; an
+   RTL-SDR that went silent, got stuck or kept stalling its endpoint is first reset over USB, at most once until a
+   stream brings samples again:
+   `Sink::may_reset`, `Sink::reset`, kept between opens by `run_with`), the
    timestamps' count of samples lost `sdr::Stamps`. Produces a block of IQ:
    - RTL-SDR (`radio/rtl.rs`, pure-Rust `rtlsdr-nusb`, our fork in `crates/rtlsdr-nusb` with
      settable transfers, `RxBuffers`): by default 16 KiB USB transfers (8,192 IQ samples, about
