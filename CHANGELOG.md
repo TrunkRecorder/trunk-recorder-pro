@@ -5,6 +5,18 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **The config's number ranges are kept in one place, and the recorder holds to them too.** The
+  ranges Setup allows (call timeout, shortest and longest call, levels, tone steadiness, pre-roll,
+  recorders, M4A bitrate, RAM spool size, squelch, the demod settings, a channel's bandwidth,
+  commit interval) were typed into the interface by hand, again in the docs, and the recorder
+  checked only some of them: a config written by hand or sent through the API could hold 500
+  recorders. They are now `@minimum` / `@maximum` in `protocol.ts`, so `GET /api/schema` serves
+  them (as `minimum` / `maximum` on the config's types) and Setup reads them from it
+  (`limits.gen.ts`, made by `npm run schema`); the recorder's copy (`trunk-app/src/limits.rs`) is
+  held equal to it by a test. A value outside its range is used as the nearest end of it, and the
+  log says so once; the levels are now held to ±20 dB and the RAM spool to 8192 MB, the
+  interface's ranges (the recorder allowed ±40 and 65536). The M4A `encoder` is a closed choice in
+  the schema too.
 - **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
   app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
   from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the

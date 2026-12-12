@@ -1613,6 +1613,13 @@ it learns. The command-line flags that override it for one run are in
   channel `mode`…): each is declared once by the `choice!` macro (`trunk-app/src/choice.rs`) with
   its names, read in any case (`"P25"`, `"QPSK"`), "" meaning the default. A source's `type` is the
   tag of `Source`, put in its own case by `Config::from_value` before it is read.
+- Number ranges are declared in `web/src/protocol.ts` (`@minimum` / `@maximum`): `npm run schema` puts
+  them in `protocol.schema.json` (served at `/api/schema`) and `web/src/limits.gen.ts` (Setup holds
+  a typed value to them, `limits.ts`). The recorder's copy is `trunk-app/src/limits.rs`, which
+  `protocol_tests::config_ranges_are_the_recorders` holds equal to the schema. A value outside its
+  range is used clamped where it's used (`Limit::clamp`), and `Config::outside_limits` is logged by
+  `accept`, once per value; the demod block and a channel's bandwidth are refused by
+  `Config::problem` instead.
 - In code a `Source` (`trunk-app/src/config.rs`) holds the keys every type has plus a
   `kind: SourceKind` (flattened, tagged by `type`) with the rest; the JSON stays flat.
 

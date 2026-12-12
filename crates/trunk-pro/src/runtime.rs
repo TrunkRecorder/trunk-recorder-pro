@@ -1307,7 +1307,7 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
         move |system: u16| (each.get(system as usize).copied().unwrap_or(all), ids.get(system as usize).copied())
     };
     let spool = ctx.spool.lock().unwrap().clone();
-    let encoder = plugins::Encoder::find(cfg.recording.m4a.encoder).map(|e| (e, cfg.recording.m4a.bitrate_kbps.clamp(8, 320)));
+    let encoder = plugins::Encoder::find(cfg.recording.m4a.encoder).map(|e| (e, trunk_app::limits::M4A_BITRATE_KBPS.clamp_u32(cfg.recording.m4a.bitrate_kbps)));
     if encoder.is_none() && cfg.recordings().iter().any(|r| r.archive_m4a) {
         log::warn!("{}", if cfg.recording.m4a.encoder == crate::config::M4aEncoder::None { "M4A encoding is off: calls are kept as WAV only" } else { "No M4A encoder found (install ffmpeg): calls are kept as WAV only" });
     }

@@ -51,7 +51,7 @@ being done and see if it makes sense to build a common, shared solution that wor
 
 The npm commands run in `web/`.
 
-- `docs/api/protocol.schema.json`: `npm run schema`, from `web/src/protocol.ts`.
+- `docs/api/protocol.schema.json` and `web/src/limits.gen.ts`: `npm run schema`, from `web/src/protocol.ts`.
 - `web/src/web/pkg/`, `web/dist/`, `web/dist-web/`: `npm run wasm`, `npm run build`, `npm run build:web` (not in git).
 - `docs/img/shots/`: `npm run shots`, a release step.
 - `corpus/expected/`: `target/release/trunk-pro tool corpus run --out /tmp/after --bless next`

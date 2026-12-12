@@ -43,6 +43,7 @@ import {
   type HeldForm,
 } from "./controller.ts";
 import { activeSystems, siteNameOf } from "./config.ts";
+import { within } from "./limits.ts";
 import { EveryDelays, PluginDelay } from "./Delays.tsx";
 import { IconPuzzle, IconUpload, IconWave } from "./Onboarding.tsx";
 import { showTodo } from "./Setup.tsx";
@@ -57,7 +58,7 @@ import { fieldsOf, ignoredOf, offFor, offForSite, overridable, overridableSchema
 import { applies, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
 import { signalChoices, signalRef } from "./Signals.tsx";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
-import type { Config, System, Talkgroup, InstallProgress, PluginContribution, PluginInfo, PluginListing, PluginManifest, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
+import type { Config, System, Talkgroup, InstallProgress, M4aEncoder, PluginContribution, PluginInfo, PluginListing, PluginManifest, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
 import { Author, InstallStage, newer, STAGES, StoreCard, StorePanel, TierChip, webUrl, type StoreWords } from "./StoreParts.tsx";
 import { confirmed } from "./asking.ts";
 
@@ -1150,7 +1151,7 @@ export function M4aSettings() {
           <label className="field-label" htmlFor="m4a-encoder">
             Encoder
           </label>
-          <select id="m4a-encoder" value={a.encoder} onChange={(e) => setM4a({ encoder: e.target.value })}>
+          <select id="m4a-encoder" value={a.encoder} onChange={(e) => setM4a({ encoder: e.target.value as M4aEncoder })}>
             <option value="auto">Automatic (ffmpeg, then afconvert, then fdkaac)</option>
             <option value="ffmpeg">ffmpeg</option>
             <option value="afconvert">afconvert (macOS)</option>
@@ -1172,7 +1173,7 @@ export function M4aSettings() {
             onChange={(e) => setKbps(e.target.value)}
             onBlur={() => {
               const k = Math.round(Number(kbps));
-              if (k >= 8 && k <= 320 && k !== a.bitrateKbps) setM4a({ bitrateKbps: k });
+              if (within("Recording.m4a.bitrateKbps", k) === k && k !== a.bitrateKbps) setM4a({ bitrateKbps: k });
               else setKbps(String(a.bitrateKbps));
             }}
           />

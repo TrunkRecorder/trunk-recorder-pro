@@ -397,7 +397,7 @@ impl PluginHost {
                 std::thread::Builder::new().name(format!("plugin-{}", sh.plugins[i].id)).spawn(move || supervise(&sh, i, rx)).expect("thread")
             })
             .collect();
-        let encoder = encoder.map(|e| (e, audio.bitrate_kbps.clamp(8, 320)));
+        let encoder = encoder.map(|e| (e, trunk_app::limits::M4A_BITRATE_KBPS.clamp_u32(audio.bitrate_kbps)));
         // (These plugins' from now on: the ones they replace stop taking the lines.)
         let log_tap = shared.plugins.iter().any(|p| p.manifest.subscribes(&Topic::Log)).then(|| {
             let sh = Arc::downgrade(&shared);

@@ -26,7 +26,7 @@ every other interface's ([Serving your interface](#serving-your-interface)):
 | `GET /api/client.js` | The client library ([client.js](#clientjs)) |
 | `GET /api/examples/…` | The examples, runnable: e.g. `/api/examples/wall.html` |
 | `GET /api/protocol.ts` | Every message, as TypeScript types with comments: **the definition** |
-| `GET /api/schema` | The same as JSON Schema (draft-07): `definitions.FromRecorder` / `definitions.ToRecorder` |
+| `GET /api/schema` | The same as JSON Schema (draft-07): `definitions.FromRecorder` / `definitions.ToRecorder`. The config's types (`Config`, `Recording`, `Conventional`, `Channel`, `Demod`, `StorageSettings`) carry each number's range as `minimum` / `maximum` and each closed choice as `enum`: what an editor of the config should hold to |
 | `GET /api/version` | `{"app": "trunk-pro", "version": "…", "api": 1}` (`api`: the interface API version). Always open, signed in or not |
 | `GET /api/session` | `{ auth, access, user, proxy, passkeys, passkeyOrigin, ownPasskeys, appSignIn, apps, app }`: whether signing in is on, what this request may do, whether (and where) passkeys work, the user's own passkeys, whether an app signs in by way of the browser here, and the apps signed in ([Signing in](#signing-in)) |
 | `POST /api/login`, `POST /api/logout` | Sign a browser in with an access token (a session cookie; answers `{ access, user }`), and out (`{"all": true}`: everywhere) |
