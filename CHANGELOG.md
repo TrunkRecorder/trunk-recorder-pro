@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A paging code is named from a tone frame within the tolerance a signal is matched by.** Which codes a page
+  may be (the Tones page's **May be**) took a tone frame's tone within 18.6 Hz of a code's, while a signal matched
+  within 15.7 Hz + 0.5 %, so the two could disagree about the same tone; `tables::tolerance` is now the one rule, and
+  Setup's note on a signal prints its figures from it. **What changes:** above about 600 Hz a Phase 2 page may list
+  one or two more codes (Norwalk's 781.25 → 875 Hz: QC2 126/128, then 156/158); signal matching is unchanged.
 - **A trouble's events are its problem's start and end** (breaking, `monitorEvent`). A lasting trouble was judged
   twice: once into the problems list (the lights) and again, by other lines, into a dozen event kinds of its own, so
   the feed and the lights could disagree. A row could stay **going on** for ever (a site switched off, a radio

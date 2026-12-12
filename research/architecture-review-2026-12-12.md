@@ -258,9 +258,9 @@ labels through wasm.
   60 ms and a spectral test under 0.3 s in the detector
   (`audio.rs:46,64-70`), then 0.15 s and 0.1 s by length in the pattern layer
   (`pattern.rs:141-142`).
-- [ ] **V** Pitch bounds three ways (bug above); **R** a frame tone's
+- [x] **V** Pitch bounds three ways (bug above); **R** a frame tone's
   tolerance two ways (`tables.rs:84-86` vs `:92-94`), retyped as prose in
-  three places. **Not done: the pitch bounds are one named pair now (section 2); a frame tone's tolerance two ways (`tolerance` vs `fits`) is left to the tone step.**
+  three places. **Done: the pitch bounds are one named pair now (section 2); `tables::tolerance` (`AUDIO_TOL`, `FRAME_TOL`) is the one tolerance and `fits` asks it, so code naming and signal matching agree; `tolerance_note` prints the figures from the constants and the config/protocol.ts comments point to it (the user docs keep the figures, as documentation).**
 - [x] **R** `InBandSpec` is built by hand at `engine.rs:1368` and
   `conventional.rs:1609`, and `tone_steady_db` is carried twice in
   conventional. The same shape as the `VoiceSpec::for_channel` fix. S. **Done: confirmed; `SystemConfig::decoding` is the one `Decoding` builder (trunked `Trunk::host`, conventional `open`), `Decoding::inband(analog, subaudible)` the one `InBandSpec` builder (trunked `take_recorder`, conventional `slot_heard` from the open channel's kept `Decoding`); `CallRules` holds the system instead of copies of its keys, taps and steadiness (test `a_calls_inband_spec_is_its_channels_decoding`).**

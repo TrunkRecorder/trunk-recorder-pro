@@ -9283,7 +9283,7 @@
         },
         "extraTolerancePct": {
           "type": "number",
-          "description": "How much further than usual (1.5 % in audio; 15.7 Hz + 0.5 % from Phase 2 tone frames) a heard tone may be, % of it."
+          "description": "How much further than the recorder allows by itself (which `signalNote` says in figures) a heard tone may be, % of it."
         },
         "talkgroups": {
           "type": "array",

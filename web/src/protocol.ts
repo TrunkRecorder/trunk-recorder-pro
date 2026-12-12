@@ -369,7 +369,7 @@ export interface SignalDef {
   knox?: boolean;
   /** How long each tone is, s, as the call JSON's `lengths` (for playing it back; not matched on). */
   lengthsS?: number[];
-  /** How much further than usual (1.5 % in audio; 15.7 Hz + 0.5 % from Phase 2 tone frames) a heard tone may be, % of it. */
+  /** How much further than the recorder allows by itself (which `signalNote` says in figures) a heard tone may be, % of it. */
   extraTolerancePct?: number;
   /** The talkgroups it's sent on: numbers, ranges ("1000-1099") and patterns ("507*"); absent: any. */
   talkgroups?: string[];

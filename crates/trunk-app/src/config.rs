@@ -1143,8 +1143,8 @@ pub struct SignalDef {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lengths_s: Vec<f64>,
     /// How much further a heard tone may be than the recorder allows by
-    /// itself, % of the tone (1.5 % in audio; 15.7 Hz + 0.5 % from P25 Phase
-    /// 2's tone frames). 0: no further.
+    /// itself ([`trunk_core::dsp::inband::tables::tolerance`], which the wasm
+    /// `signalNote` says in figures), % of the tone. 0: no further.
     #[serde(skip_serializing_if = "is_default")]
     pub extra_tolerance_pct: f64,
     /// The talkgroups it's sent on: numbers, ranges (`1000-1099`) and
