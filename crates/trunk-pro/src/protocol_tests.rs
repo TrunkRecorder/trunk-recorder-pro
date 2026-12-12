@@ -734,7 +734,7 @@ fn the_servers_messages() {
         ToClient::Radios { radios: crate::radio::radios_json(false, &[], false) },
         // bladeRFs as they're found (the list above has only those plugged in here): one not opened yet, one that has been.
         {
-            crate::radio::remember("bladerf:0123456789abcdef0123456789abcdef", crate::radio::Caps { model: "bladeRF 2.0".into(), rates: Some(crate::radio::Rates::Range { min: 520_834.0, max: 61_440_000.0 }), ..Default::default() });
+            crate::radio::remember("bladerf", "0123456789abcdef0123456789abcdef", crate::radio::Caps { model: "bladeRF 2.0".into(), rates: Some(crate::radio::Rates::Range { min: 520_834.0, max: 61_440_000.0 }), ..Default::default() });
             let mut radios = crate::radio::radios_json(false, &[], false);
             radios["bladerf"]["devices"] = json!([crate::radio::bladerf::found_radio("f2da893abbe57870603b8df72b72f75f", ""), crate::radio::bladerf::found_radio("0123456789abcdef0123456789abcdef", "bladeRF 2.0")]);
             ToClient::Radios { radios }
@@ -959,7 +959,7 @@ fn live_voice_is_the_plugin_topics_chunk() {
 
 /// Sources on the network for a list of radios: a SpyServer remembered as opened, an `rtl_tcp` nothing answers at.
 fn network_sources() -> Vec<trunk_app::config::Source> {
-    crate::radio::remember(&crate::radio::spyserver::key("spy.test"), crate::radio::Caps { model: "Airspy R2 / Mini".into(), rates: Some(crate::radio::Rates::List(vec![2_500_000, 1_250_000])), gains: trunk_app::gain::Reported { steps: (0..=21).map(f64::from).collect(), ..Default::default() }, ..Default::default() });
+    crate::radio::remember("spyserver", "spy.test", crate::radio::Caps { model: "Airspy R2 / Mini".into(), rates: Some(crate::radio::Rates::List(vec![2_500_000, 1_250_000])), gains: trunk_app::gain::Reported { steps: (0..=21).map(f64::from).collect(), ..Default::default() }, ..Default::default() });
     let src = |kind: serde_json::Value| -> trunk_app::config::Source { serde_json::from_value(kind).unwrap() };
     vec![
         src(json!({ "type": "spyserver", "address": "spy.test", "centerHz": 0, "rateHz": 2500000 })),

@@ -116,11 +116,6 @@ fn rates_of(ranges: &[(f64, f64)]) -> Option<Rates> {
     Some(Rates::Range { min, max })
 }
 
-/// Its key among the radios [`super::known`]: its device arguments, as a source names it.
-pub(super) fn key(args: &str) -> String {
-    format!("soapy:{}", args.trim())
-}
-
 // SAFETY: plain C entry points; each device is used from one thread.
 unsafe impl Send for Api {}
 unsafe impl Sync for Api {}
@@ -374,7 +369,7 @@ fn enumerate(args: &str) -> Result<Vec<serde_json::Value>, String> {
         let kv = unsafe { kwargs(&*list.add(i)) };
         let (args, label, driver) = found_args(&kv);
         let mut j = serde_json::json!({ "args": args, "label": label, "driver": driver });
-        if let Some(c) = super::known(&key(&args)) {
+        if let Some(c) = super::known("soapy", &args) {
             c.add_to(&mut j);
         }
         out.push(j);
@@ -694,7 +689,7 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
         // What it runs at, for the list of radios and the refusal; its gain elements, for the gain tuner.
         let rates = d.rates();
         if let Some(caps) = caps_of(rates.clone(), d.elements()) {
-            super::remember(&key(&cfg.args), caps);
+            super::remember("soapy", &cfg.args, caps);
         }
         check(a, "sample rate", (a.set_sample_rate)(d.dev, RX, 0, cfg.rate_hz))?;
         let actual = (a.get_sample_rate)(d.dev, RX, 0);
@@ -1143,7 +1138,7 @@ mod tests {
         let args = "driver=lime,serial=elements-without-rates";
         let caps = caps_of(None, vec![el("LNA"), el("TIA")]).expect("elements alone are kept");
         assert_eq!(caps.rates, None);
-        super::super::remember(&key(args), caps);
+        super::super::remember("soapy", args, caps);
         let src = source(serde_json::json!({ "args": args, "agc": false, "gainDb": 20 }));
         assert_eq!(super::super::reported_gains(&src).elements, vec![el("LNA"), el("TIA")]);
         assert!(caps_of(Some(Rates::List(vec![2_000_000])), vec![]).is_some_and(|c| c.gains.elements.is_empty()), "rates alone, too");

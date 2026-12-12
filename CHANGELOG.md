@@ -5,6 +5,22 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Every radio found by serial takes its own on First available: Airspy, HydraSDR, HackRF and bladeRF as an
+  RTL-SDR does.** Which found radio a source opens (`Takes`, #337) was worked out for every source but used by the
+  RTL-SDR driver alone; the others opened "the first", so a source on **First available** that started first could
+  take the radio another source names by serial, and each driver worded its own "(first)". Now one
+  `radio::open_taken` opens what `Takes` gives for all five: sources on First available each take the next radio
+  of their kind no other source names, one another program has is passed over, and each is named alike in the log
+  ("Airspy SN 735863dc2f650ae3", "HackRF (first)"). Setup's hint says which one each takes (*Source 2 on First
+  available takes #2 listed*) instead of "may be any of these", which stays for USRPs and SoapySDR devices (their
+  drivers pick by device arguments). A bladeRF named by a libbladeRF device identifier (`libusb:instance=1`)
+  opens that, as before. The radios' remembered models and rates (what a list of radios shows while one records)
+  are kept under one key for every kind, its kind and id in lower case, where five formats were. A capture's
+  `trp:source` and the diagnostics' radios are the source's settings with what names it taken out
+  (`Source::radio_settings`, every field decided in one place) instead of a hand list of keys, which had left out
+  a bladeRF's bandwidth, an RFOne's input and a SpyServer's format and gain. Not tried on hardware: the radios
+  here are in use. **What changes:** `trp:source` and the diagnostics' `radios[]` now carry `id`, `centerHz` and
+  every setting of the kind; a source's name is left out as before.
 - **A radio's samples are one type to everything that takes them.** Each sample format (8-bit, 16-bit, real,
   float) cost a method in the engine, the session, its feeders, the survey, the roll-off profiler and the radio
   meter, a dispatch in each caller, and identical copies in `Session` and `Feeder` (#388 added one to each). A

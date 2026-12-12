@@ -237,7 +237,7 @@ test("Setup: a dongle with no serial, or another's serial, is picked by its inde
   lone.sources = [SOURCE_KINDS.rtlsdr.fresh()];
   assert.match(renderToString(<SourceCard c={lone} i={0} />).replace(/<!-- -->/g, ""), /<option value="0">Index 0 · RTL2838UHIDIR \(by index\)<\/option>/);
 
-  // Every kind alike: two Airspys with one serial (clones), and Source 1 on the first found.
+  // Every kind named by serial alike: two Airspys with one serial (clones), and Source 1 on the first found takes the first.
   const a = defaultConfig();
   a.sources = [{ ...SOURCE_KINDS.airspy.fresh(), serial: "" } as Config["sources"][number], { ...SOURCE_KINDS.airspy.fresh(), serial: "" } as Config["sources"][number]];
   setup(a);
@@ -245,7 +245,7 @@ test("Setup: a dongle with no serial, or another's serial, is picked by its inde
   transport.onMessage({ type: "radios", radios: { usrp: { available: false, detail: "" }, hackrf: { available: true, detail: "built in", devices: [] }, airspy: { available: true, detail: "built in", devices: [airspy, airspy] }, hydrasdr: { available: false, detail: "" }, bladerf: { available: false, detail: "" } } as unknown as Radios });
   const clones = text(renderToString(<SourceCard c={a} i={1} />));
   assert.equal(clones.match(/\(same serial as another\)/g)?.length, 2);
-  assert.match(clones, /2 Airspys can't be picked: they report the same serial \(clones can\).* Source 1 opens the first Airspy found, which may be any of these: give it its own too/);
+  assert.match(clones, /2 Airspys can't be picked: they report the same serial \(clones can\).* Source 1 on First available takes #1 listed: the first no other source names\./);
 });
 
 test("Setup: SoapyRemote servers announced on the network — their radios in the Device list without a search", () => {

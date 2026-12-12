@@ -1024,7 +1024,8 @@ pub fn load_names(shared: &trunk_app::stats::Shared, cfg: &Config, names: &NameL
 /// `center` until `stop`; `ctl`: retune and gain requests (the survey). A
 /// capture file plays at its own centre. Recording and the survey both
 /// start their sources this way. `takes`: which of the radios found it
-/// opens ([`Config::takes`]).
+/// opens ([`Config::takes`]; an RTL-SDR, Airspy, HydraSDR, bladeRF or
+/// HackRF: [`crate::radio::open_taken`]).
 pub(crate) fn spawn_source(src: &Source, takes: Takes, i: usize, center: f64, tx: SyncSender<SourceMsg>, stop: Arc<AtomicBool>, ctl: Option<Arc<sdr::Control>>, name: &str) -> std::io::Result<JoinHandle<()>> {
     let src = src.clone();
     let asked = src.gain();
@@ -1039,20 +1040,20 @@ pub(crate) fn spawn_source(src: &Source, takes: Takes, i: usize, center: f64, tx
             SourceKind::Usrp { args, gain_db, agc, antenna, wire_format } => {
                 sdr::run_with(i, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, asked, tx, stop, ctl)
             }
-            SourceKind::Hackrf { serial, lna_db, vga_db, amp, bias_tee } => {
-                sdr::run_with(i, hackrf::HackrfConfig { serial, center_hz: center, rate_hz, gain: hackrf_stages(lna_db, vga_db, amp), bias_tee, ppm }, asked, tx, stop, ctl)
+            SourceKind::Hackrf { lna_db, vga_db, amp, bias_tee, .. } => {
+                sdr::run_with(i, hackrf::HackrfConfig { takes, center_hz: center, rate_hz, gain: hackrf_stages(lna_db, vga_db, amp), bias_tee, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Spyserver { iq_format, gain, digital_gain_db, .. } => {
                 sdr::run_with(i, spyserver::SpyserverConfig { server: server.clone().unwrap_or_default(), center_hz: center, rate_hz, format: iq_format, gain, digital_gain_db }, asked, tx, stop, ctl)
             }
-            SourceKind::Airspy { serial, gains, bias_tee, packing } => {
-                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Airspy, serial, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port: 0, ppm }, asked, tx, stop, ctl)
+            SourceKind::Airspy { gains, bias_tee, packing, .. } => {
+                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Airspy, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port: 0, ppm }, asked, tx, stop, ctl)
             }
-            SourceKind::Hydrasdr { serial, gains, bias_tee, packing, rf_port } => {
-                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, serial, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
+            SourceKind::Hydrasdr { gains, bias_tee, packing, rf_port, .. } => {
+                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Bladerf { serial, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format } => {
-                sdr::run_with(i, bladerf::BladerfConfig { serial, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, bladerf::BladerfConfig { serial, takes, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Soapy { args, agc, gain_db, gains, antenna, settings } => {
                 let gains = gains.into_iter().collect();

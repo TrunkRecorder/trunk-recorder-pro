@@ -797,7 +797,6 @@ const SYSTEM_KEYS: &[&str] = &["shortName", "type", "enabled", "defaultMode", "n
 const SITE_KEYS: &[&str] = &["name", "enabled", "controlChannelsHz", "modulation", "expect", "voiceChannelsHz", "bandplan", "bandplanBaseHz", "bandplanSpacingHz", "bandplanOffset", "bandplanHighHz", "lcnTableHz", "dmrChannelsHz", "colorCode", "nxdnRate", "nxdnChannelsHz", "ran", "esk"];
 const CONVENTIONAL_KEYS: &[&str] = &["shortName", "enabled", "squelchDb", "demod", "channels", "recording"];
 const CHANNEL_KEYS: &[&str] = &["freqHz", "mode", "talkgroup", "code", "slot", "matchTalkgroup", "squelchDb", "bandwidthKhz", "enabled", "receiveOn", "autoTune"];
-pub(crate) const RADIO_KEYS: &[&str] = &["type", "rateHz", "ppm", "autoTune", "guardHz", "gainDb", "agc", "antenna", "wireFormat", "gainMode", "gainStep", "lnaStep", "mixerStep", "vgaStep", "lnaDb", "vgaDb", "amp", "biasTee", "gains", "bufLen", "buffers", "packing", "oversample"];
 
 /// The config's systems and how they're recorded, as a config for this
 /// capture's files: what decoding them takes, and nothing else.
@@ -972,7 +971,7 @@ fn save(ctx: &Ctx, cfg: &Config, dir: &Path, req: &Request, before: &(Live, f64)
     let note = &req.note;
     let mut streams = Vec::new();
     for (i, w) in written.iter().enumerate() {
-        let source = keep(&serde_json::to_value(&cfg.sources[i]).unwrap_or_default(), RADIO_KEYS);
+        let source = cfg.sources[i].radio_settings();
         let meta = recording_meta(w, centers[i], cfg.sources[i].rate_hz, source, note, &context);
         let text = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
         let name = format!("source-{i}");
@@ -1352,7 +1351,7 @@ mod tests {
     fn nothing_private_reaches_the_metadata() {
         let cfg = secret_config();
         let c = decode_config(&cfg, &[written(SampleFormat::Cs16)]);
-        let source = keep(&serde_json::to_value(&cfg.sources[0]).unwrap(), RADIO_KEYS);
+        let source = cfg.sources[0].radio_settings();
         let text = format!("{c}{source}");
         assert!(!text.contains("SECRET"), "{text}");
         assert_eq!((&c["systems"][0]["receiveOn"][0], &c["sources"][0]["id"]), (&json!(1), &json!(1)), "pinned to its radio, by its id, which the capture's file keeps");

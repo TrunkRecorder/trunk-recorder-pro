@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 use libairspy_rs::commands::SampleType;
 use libairspy_rs::{Device, Error, Family, Samples};
 
-use super::{ppm_corrected, Caps, Deadline, DriverInfo, Rates};
+use trunk_app::config::Takes;
+
+use super::{ppm_corrected, Caps, Deadline, DriverInfo, Rates, Refused};
 use crate::sdr::{pump, Control, Gain, Preset, Regained, Retuned, Silence, Sink, Stage, Stages, Tunable};
 
 /// The family a source's radio is of: which USB ids, serials and firmware are its.
@@ -60,24 +62,21 @@ fn said(lib: Lib, what: &str, e: &Error) -> String {
     format!("{} {what}: {e}", lib.brand())
 }
 
-/// What a radio is opened as ([`super::open`]): "Airspy 735863DC2F650AE3", "Airspy (first)".
-fn open_name(lib: Lib, serial: &str) -> String {
-    format!("{} {}", lib.brand(), if serial.is_empty() { "(first)" } else { serial })
+/// The serials of its family's radios plugged in, in the driver's order, with a deadline ([`super::open`]).
+fn search(lib: Lib) -> Result<Vec<u64>, String> {
+    super::open(&format!("{} search", lib.brand()), Deadline::Quick, true, move || libairspy_rs::list_family(lib.family()).map_err(|e| said(lib, "search", &e)))
 }
 
-/// A source's `serial` (hex) as a number; None for "" (the first radio).
-fn serial_number(lib: Lib, serial: &str) -> Result<Option<u64>, String> {
-    if serial.is_empty() {
-        return Ok(None);
-    }
-    u64::from_str_radix(serial.trim_start_matches("0x"), 16).map(Some).map_err(|_| format!("{} serial {serial:?} isn't hex", lib.brand()))
+/// Open the radio with serial `sn`, with a deadline, one radio at a time ([`super::open`]).
+fn open_serial(lib: Lib, sn: u64) -> Result<Device, String> {
+    super::open(&format!("{} {sn:016X}", lib.brand()), Deadline::Quick, true, move || Device::open_family(lib.family(), sn).map_err(|e| said(lib, "open", &e)))
 }
 
-/// Open the radio `serial` (hex; "" = the first of its family), with a deadline, one radio
-/// at a time ([`super::open`]).
-fn open(lib: Lib, serial: &str) -> Result<Device, String> {
-    let sn = serial_number(lib, serial)?;
-    super::open(&open_name(lib, serial), Deadline::Quick, true, move || Device::open_family(lib.family(), sn.unwrap_or(0)).map_err(|e| said(lib, "open", &e)))
+/// Open the radio a source takes among its family's plugged in ([`super::open_taken`]).
+fn open(lib: Lib, takes: &Takes) -> Result<Device, String> {
+    let found = search(lib)?;
+    let ids: Vec<String> = found.iter().map(|s| format!("{s:016X}")).collect();
+    super::open_taken(&format!("{} {}", lib.brand(), takes.said()), takes, &ids.iter().map(String::as_str).collect::<Vec<_>>(), |place| open_serial(lib, found[place]).map_err(Refused::Taken))
 }
 
 /// What an open radio says it is: its model and the IQ rates it lists (ask as opened, for IQ
@@ -89,7 +88,7 @@ fn identify(lib: Lib, d: &Device) -> (Caps, String) {
     let (caps, said_all) = caps_of(lib, version.as_deref(), d.samplerates(), d.samplerates_listed());
     if said_all {
         if let Ok(id) = d.partid_serialno() {
-            super::remember(&key(lib, serial_of(&id.serial_no)), caps.clone());
+            super::remember(lib.id(), &format!("{:016X}", serial_of(&id.serial_no)), caps.clone());
         }
     }
     (caps, version.unwrap_or_default())
@@ -115,11 +114,6 @@ fn caps_of(lib: Lib, version: Option<&str>, rates: Vec<u32>, listed: bool) -> (C
 /// The 64-bit serial a radio is opened by (as airspy_info prints it), from the four words it reads out.
 fn serial_of(serial_no: &[u32; 4]) -> u64 {
     ((serial_no[2] as u64) << 32) | serial_no[3] as u64
-}
-
-/// Its key among the radios [`super::known`].
-fn key(lib: Lib, serial: u64) -> String {
-    format!("{}:{serial:016X}", lib.id())
 }
 
 /// An Airspy's model: "R2" or "Mini", from the firmware string (its board id can't tell them
@@ -165,13 +159,13 @@ fn describe(lib: Lib, serial: u64, caps: Option<&Caps>) -> serde_json::Value {
 /// a moment to ask its model and rates (as airspy_info does), once; one streaming for a source
 /// is shown as it said when it opened.
 pub fn devices(lib: Lib) -> Vec<serde_json::Value> {
-    let found = super::open(&format!("{} search", lib.brand()), Deadline::Quick, true, move || libairspy_rs::list_family(lib.family()).map_err(|e| said(lib, "search", &e))).unwrap_or_default();
-    found
+    search(lib)
+        .unwrap_or_default()
         .into_iter()
         .map(|s| {
             // (Opened here and closed when dropped: nothing else uses the handle.)
-            let asked = || open(lib, &format!("{s:016X}")).ok().map(|d| identify(lib, &d).0);
-            let caps = super::known(&key(lib, s)).or_else(asked);
+            let asked = || open_serial(lib, s).ok().map(|d| identify(lib, &d).0);
+            let caps = super::known(lib.id(), &format!("{s:016X}")).or_else(asked);
             describe(lib, s, caps.as_ref())
         })
         .collect()
@@ -180,8 +174,8 @@ pub fn devices(lib: Lib) -> Vec<serde_json::Value> {
 #[derive(Clone, Debug)]
 pub struct AirspyConfig {
     pub lib: Lib,
-    /// Hex serial; "" = the first.
-    pub serial: String,
+    /// Which of its family's radios plugged in it opens ([`super::open_taken`]).
+    pub takes: Takes,
     pub center_hz: f64,
     pub rate_hz: f64,
     /// A [`Gain::Preset`], or [`Gain::Stages`] (LNA 0–14, mixer 0–15, VGA 0–15 steps; with `agc`, the VGA alone).
@@ -330,7 +324,7 @@ fn unlisted(what: &str, want_hz: f64) -> String {
 /// One run of a source's radio, from opening it to its stopping.
 fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
     let lib = cfg.lib;
-    let d = open(lib, &cfg.serial)?;
+    let d = open(lib, &cfg.takes)?;
     let (caps, version) = identify(lib, &d);
     let what = name(lib, &caps.model);
     // (Its serial as Setup lists and a source names it.)
@@ -342,7 +336,7 @@ fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl:
         None => return Err(unlisted(&what, cfg.rate_hz)),
     }
     let said = |what: &str, e: &Error| said(lib, what, e);
-    let serial = if cfg.serial.is_empty() { "(first)" } else { &cfg.serial };
+    let serial = cfg.takes.said();
     let mut live = Live { lib, d, ppm: cfg.ppm, off_ant: false };
     live.d.set_sample_type(SampleType::Int16Real).map_err(|e| said("sample type", &e))?;
     // (By the IQ rate even for real samples: the firmware's rates are listed and set as IQ.)
@@ -454,8 +448,11 @@ mod tests {
     #[test]
     fn serial_as_airspy_info_prints_it() {
         let sn = serial_of(&[0, 0, 0x735863DC, 0x2F650AE3]);
-        assert_eq!(key(Lib::Airspy, sn), "airspy:735863DC2F650AE3");
-        assert_eq!(key(Lib::Hydrasdr, sn), "hydrasdr:735863DC2F650AE3");
+        assert_eq!(format!("{sn:016X}"), "735863DC2F650AE3");
+        // Remembered by its kind and serial: a list of radios finds it in either case, not the other family's.
+        super::super::remember(Lib::Hydrasdr.id(), &format!("{sn:016X}"), Caps { model: "RFOne".into(), ..Default::default() });
+        assert_eq!(super::super::known("hydrasdr", "735863dc2f650ae3").map(|c| c.model), Some("RFOne".into()));
+        assert_eq!(super::super::known("airspy", "735863DC2F650AE3"), None);
     }
 
     #[test]
@@ -483,7 +480,7 @@ mod tests {
         use crate::sdr::{Block, SourceMsg};
         let serial = std::env::var("TRP_HYDRASDR_SERIAL").unwrap_or_default();
         let run = |rate_hz: f64, rf_port: u8, bias_tee: bool| {
-            let cfg = AirspyConfig { lib: Lib::Hydrasdr, serial: serial.clone(), center_hz: 852e6, rate_hz, gain: Gain::Preset(Preset::Linearity, 14), bias_tee, packing: true, rf_port, ppm: 0.0 };
+            let cfg = AirspyConfig { lib: Lib::Hydrasdr, takes: Takes::named(&trunk_app::config::SourceInfo::HYDRASDR, &serial, None), center_hz: 852e6, rate_hz, gain: Gain::Preset(Preset::Linearity, 14), bias_tee, packing: true, rf_port, ppm: 0.0 };
             let (tx, rx) = std::sync::mpsc::sync_channel(256);
             let stop = Arc::new(AtomicBool::new(false));
             let t = std::thread::spawn({

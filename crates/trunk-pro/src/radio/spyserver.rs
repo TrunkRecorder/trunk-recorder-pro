@@ -453,11 +453,6 @@ fn handshake(sock: &mut TcpStream, name: &str) -> Result<(Info, ClientSync, Vec<
     }
 }
 
-/// What the SpyServer at `server` (`host:port`) is remembered by ([`super::remember`]).
-pub fn key(server: &str) -> String {
-    super::net::key("spyserver", server)
-}
-
 impl Info {
     /// What it said of the receiver behind it, as a radio's [`Caps`]: its model, the rates it offers, its gain steps (0 up).
     fn caps(&self) -> Caps {
@@ -473,7 +468,7 @@ fn hello(name: &str, server: &str) -> Result<(TcpStream, Info, ClientSync, Vec<u
     if info.device == 0 {
         return Err(format!("{name}: the server has no receiver attached"));
     }
-    super::remember(&key(server), info.caps());
+    super::remember("spyserver", server, info.caps());
     Ok((sock, info, sync, pending))
 }
 
@@ -870,8 +865,9 @@ mod tests {
         assert!(settings.is_empty(), "{settings:?}");
         assert!(ask("127.0.0.1:1").is_err(), "nothing there");
         // Remembered, as any radio is when opened: a list of radios and the gain-tuning tool read it.
-        assert_eq!(super::super::known(&key(&address)), Some(caps));
-        assert_eq!(super::super::known(&key("never.asked:5555")), None);
+        assert_eq!(super::super::known("spyserver", &address.to_uppercase()), Some(caps), "a host in any case");
+        assert_eq!(super::super::known("spyserver", "never.asked:5555"), None);
+        assert_eq!(super::super::known("rtlsdr", &address), None, "another kind's");
     }
 
     #[test]

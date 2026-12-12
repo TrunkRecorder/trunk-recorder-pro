@@ -115,6 +115,12 @@ the way the found servers list does: the host in lower case, `55132` when the co
 login. One whose config spelled it `tcp://RadioPi.local/` was `src/soapy-RadioPi.local_`; ask for the new key
 (`hello` says it) rather than building it.
 
+**11. A capture's `trp:source` and the diagnostics' `radios[]` carry every setting of the source's kind.** They
+were a hand list of keys; now they are the source as the config writes it with what names the radio taken out
+(serial, index, address, device arguments, SoapySDR device settings, file path, stream URL, name). New: `id`,
+`centerHz`, and the settings the list had missed (a bladeRF's bandwidth, an RFOne's input, a SpyServer's format
+and gain). A reader that listed the keys it expects should take any it finds.
+
 ### Plugins (`trunk-recorder-plugin` 0.23.0)
 
 Rebuild on 0.23.0. A plugin built on 0.22 keeps running against the new recorder with these gaps: every copy's

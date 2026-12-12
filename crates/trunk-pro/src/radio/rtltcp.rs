@@ -116,11 +116,6 @@ fn rsp_is_16_bit(b: &[u8]) -> bool {
     b.len() >= RSP_LEN && u32::from_be_bytes([b[20], b[21], b[22], b[23]]) == 2
 }
 
-/// What a radio behind the `rtl_tcp` at `server` (`host:port`) is remembered by ([`super::remember`]).
-pub fn key(server: &str) -> String {
-    super::net::key("rtlsdr", server)
-}
-
 /// A connected server.
 struct Conn {
     sock: TcpStream,
@@ -181,7 +176,7 @@ fn connect(name: &str, server: &str) -> Result<Conn, String> {
         }
         first.clear();
     }
-    super::remember(&key(server), greeting.caps());
+    super::remember("rtlsdr", server, greeting.caps());
     let steps = greeting.steps();
     Ok(Conn { sock, first, greeting, steps })
 }
@@ -406,7 +401,7 @@ mod tests {
         let mut conn = open(&c).unwrap();
         assert_eq!(tuner_name(conn.greeting.tuner_code), "R820T");
         // What it said is remembered, as any radio's is when opened: for a list of radios, and the gain-tuning tool.
-        let caps = super::super::known(&key(c.server.as_deref().unwrap())).unwrap();
+        let caps = super::super::known("rtlsdr", c.server.as_deref().unwrap()).unwrap();
         assert_eq!((caps.model.as_str(), caps.gains.steps.len(), caps.gains.steps[11]), ("R820T", 29, 19.7));
         assert_eq!(conn.first, samples[..4], "the first bytes are samples, and are kept");
         configure(&mut conn, &c).unwrap();

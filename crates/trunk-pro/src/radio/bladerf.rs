@@ -17,9 +17,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use libloading::Library;
-use trunk_app::config::{WireFormat, OVERSAMPLE_NOT_SC16};
+use trunk_app::config::{Takes, WireFormat, OVERSAMPLE_NOT_SC16};
 
-use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
+use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates, Refused};
 use crate::sdr::{pump, Applied, Control, Gain, Regained, Retuned, Silence, Sink, Tunable, Wire};
 
 type Dev = *mut c_void;
@@ -367,16 +367,16 @@ fn check(a: &Api, what: &str, r: c_int) -> Result<(), String> {
     Err(format!("bladeRF {what}: {}", unsafe { cstr((a.strerror)(r)) }))
 }
 
-/// Its key among the radios [`super::known`].
-fn key(serial: &str) -> String {
-    format!("bladerf:{serial}")
-}
-
 /// Attached bladeRFs: [{serial, label}], and the rates one runs at once it has opened in this
 /// run (a bladeRF 2.0 runs at 0.52–61.44 MSPS, 6.25–122.88 oversampling; the original at up to 40).
 pub fn devices() -> Vec<serde_json::Value> {
     let Ok(a) = api() else { return vec![] };
-    let found = super::open("bladeRF search", Deadline::Quick, true, move || {
+    search(a).unwrap_or_default().into_iter().map(|(serial, product)| found_radio(&serial, &product)).collect()
+}
+
+/// The bladeRFs plugged in, in libbladeRF's order: each one's serial and product, with a deadline ([`super::open`]).
+fn search(a: &'static Api) -> Result<Vec<(String, String)>, String> {
+    super::open("bladeRF search", Deadline::Quick, true, move || {
         let mut list: *mut DevInfo = std::ptr::null_mut();
         // SAFETY: libbladeRF allocates `n` entries, freed below.
         let n = unsafe { (a.get_device_list)(&mut list) };
@@ -388,8 +388,7 @@ pub fn devices() -> Vec<serde_json::Value> {
         // SAFETY: the list get_device_list returned.
         unsafe { (a.free_device_list)(list) };
         Ok(out)
-    });
-    found.unwrap_or_default().into_iter().map(|(serial, product)| found_radio(&serial, &product)).collect()
+    })
 }
 
 /// One of [`devices`]: a `FoundRadio`.
@@ -397,7 +396,7 @@ pub fn found_radio(serial: &str, product: &str) -> serde_json::Value {
     let product = if product.is_empty() { "bladeRF" } else { product };
     let short = if serial.len() > 12 { &serial[..12] } else { serial };
     let mut j = serde_json::json!({ "serial": serial, "label": format!("{product} · SN {short}…") });
-    if let Some(c) = super::known(&key(serial)) {
+    if let Some(c) = super::known("bladerf", serial) {
         c.add_to(&mut j);
     }
     j
@@ -405,8 +404,11 @@ pub fn found_radio(serial: &str, product: &str) -> serde_json::Value {
 
 #[derive(Clone, Debug)]
 pub struct BladerfConfig {
-    /// Serial (all 32 hex digits, or enough of the start to be unique); "" = the first.
+    /// Serial (all 32 hex digits, or enough of the start to be unique; "" = the first available),
+    /// or a libbladeRF device identifier ("libusb:instance=1"), opened as it says.
     pub serial: String,
+    /// Which of the bladeRFs plugged in it opens, named by serial ([`super::open_taken`]).
+    pub takes: Takes,
     pub center_hz: f64,
     pub rate_hz: f64,
     /// The analog low-pass filter; 0 = as wide as the sample rate.
@@ -486,31 +488,46 @@ impl Drop for Device {
     }
 }
 
-/// libbladeRF's open string for a serial: "" = the first device.
-fn identifier(serial: &str) -> String {
+/// A libbladeRF device identifier a source gives as its serial ("*:serial=…", "libusb:instance=1"):
+/// opened as it says, not looked for among those plugged in.
+fn identifier(serial: &str) -> Option<&str> {
     let s = serial.trim();
-    if s.is_empty() {
-        String::new()
-    } else if s.contains(':') || s.contains('=') {
-        // Already a libbladeRF device identifier ("*:serial=…", "libusb:instance=1").
-        s.to_string()
-    } else {
-        format!("*:serial={s}")
+    (s.contains(':') || s.contains('=')).then_some(s)
+}
+
+impl BladerfConfig {
+    /// How it's named in the log and its errors: "bladeRF (first)", "bladeRF SN f12ce103".
+    fn name(&self) -> String {
+        match identifier(&self.serial) {
+            Some(id) => format!("bladeRF {id}"),
+            None => format!("bladeRF {}", self.takes.said()),
+        }
     }
+}
+
+/// Open the bladeRF libbladeRF's device identifier `id` names, as `name`. (Loading its FPGA image can take seconds.)
+fn open_id(a: &'static Api, name: &str, id: String) -> Result<Handed<Device>, String> {
+    let id = CString::new(id).map_err(|e| e.to_string())?;
+    super::open(name, Deadline::Loads, true, move || {
+        let mut dev: Dev = std::ptr::null_mut();
+        // SAFETY: libbladeRF fills `dev`; the Device closes it.
+        let r = unsafe { (a.open)(&mut dev, id.as_ptr()) };
+        check(a, "open", r).map_err(|e| e + update(r))?;
+        Ok(Handed(Device { a, dev, enabled: false, ppm: 0.0 }))
+    })
 }
 
 fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<&Control>) -> Result<(), String> {
     let a = api()?;
-    let id = CString::new(identifier(&cfg.serial)).map_err(|e| e.to_string())?;
-    let first = cfg.serial.trim().is_empty();
-    // (Loading its FPGA image can take seconds.)
-    let dev = super::open(&format!("bladeRF {}", if first { "(first)" } else { &cfg.serial }), Deadline::Loads, true, move || {
-        let mut dev: Dev = std::ptr::null_mut();
-        // SAFETY: libbladeRF fills `dev`; the Device closes it.
-        let r = unsafe { (a.open)(&mut dev, if first { std::ptr::null() } else { id.as_ptr() }) };
-        check(a, "open", r).map_err(|e| e + update(r))?;
-        Ok(Handed(Device { a, dev, enabled: false, ppm: 0.0 }))
-    })?;
+    let name = cfg.name();
+    let dev = match identifier(&cfg.serial) {
+        Some(id) => open_id(a, &name, id.to_string())?,
+        None => {
+            let found = search(a)?;
+            let ids: Vec<&str> = found.iter().map(|(serial, _)| serial.as_str()).collect();
+            super::open_taken(&name, &cfg.takes, &ids, |place| open_id(a, &name, format!("*:serial={}", ids[place])).map_err(Refused::Taken))?
+        }
+    };
     let mut d = dev.0;
     d.ppm = cfg.ppm;
     // SAFETY: libbladeRF calls on the device opened above.
@@ -553,7 +570,7 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
             }
         }
         if known {
-            super::remember(&key(&carr(&info.serial)), Caps { model: carr(&info.product), rates: rates.clone(), oversample_rates: oversample_rates.clone(), ..Default::default() });
+            super::remember("bladerf", &carr(&info.serial), Caps { model: carr(&info.product), rates: rates.clone(), oversample_rates: oversample_rates.clone(), ..Default::default() });
         }
         if cfg.oversample {
             can_oversample?;
@@ -617,8 +634,8 @@ fn stream_once(cfg: &BladerfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Opt
         set_gain(a, d.dev, cfg)?;
         sink.gained(gain_set(a, d.dev));
         log::info!(
-            "bladeRF {} ({board}): {:.4} MHz, {:.3} MSPS{}, {}, {}, {}",
-            if cfg.serial.is_empty() { "(first)" } else { &cfg.serial },
+            "{} ({board}): {:.4} MHz, {:.3} MSPS{}, {}, {}, {}",
+            name,
             cfg.center_hz / 1e6,
             actual as f64 / 1e6,
             if cfg.oversample { " oversampling" } else { "" },
@@ -693,9 +710,9 @@ mod tests {
 
     #[test]
     fn identifiers() {
-        assert_eq!(identifier(""), "");
-        assert_eq!(identifier(" f12ce103 "), "*:serial=f12ce103");
-        assert_eq!(identifier("libusb:instance=1"), "libusb:instance=1");
+        assert_eq!(identifier(""), None);
+        assert_eq!(identifier(" f12ce103 "), None, "a serial: looked for among those plugged in");
+        assert_eq!(identifier("libusb:instance=1"), Some("libusb:instance=1"));
     }
 
     /// libbladeRF 2.6.0 renumbered its formats under the same soname: each library's own numbers.

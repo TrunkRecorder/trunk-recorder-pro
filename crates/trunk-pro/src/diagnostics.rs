@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use sysinfo::{Disks, System};
 use trunk_app::config::{Config, NameLists};
 
-use crate::iq_capture::{keep, Activity, Live, QUEUE, RADIO_KEYS, RECORDING_KEYS};
+use crate::iq_capture::{keep, Activity, Live, QUEUE, RECORDING_KEYS};
 
 /// Of the recent events, the ones and fields that say how the radios, the clock and the computer
 /// did: the problems of the sources, sites, clock, disks, folders and computer (a source by its
@@ -164,7 +164,7 @@ fn radios(cfg: &Config, live: &Live) -> Vec<Value> {
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let mut v = keep(&serde_json::to_value(s).unwrap_or_default(), RADIO_KEYS);
+            let mut v = s.radio_settings();
             v["index"] = json!(i);
             if let Some(c) = live.sources.get(i) {
                 v["samples"] = json!(c.samples);

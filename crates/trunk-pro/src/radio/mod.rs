@@ -114,6 +114,33 @@ fn open_within<T: Send + 'static>(name: &str, deadline: Duration, shared: bool, 
     }
 }
 
+/// Why one radio a source may take didn't open ([`open_taken`]).
+pub enum Refused {
+    /// Another program or source has it, or it wouldn't open: the next is tried.
+    Taken(String),
+    /// What no other radio would open either (a tuner the driver doesn't drive): said at once.
+    Failed(String),
+}
+
+/// Open the radio a source takes (`takes`, [`Config::takes`](trunk_app::config::Config::takes))
+/// among those its driver found now: `ids`, theirs in the driver's order ("" for one with none).
+/// Each it may take ([`Takes::order`]) is tried with `open` (its place in `ids`) until one opens,
+/// one refused passed over for the next; else the last refusal, or why there was none to try
+/// ([`Takes::none_left`]). The one way a driver of radios found by serial (RTL-SDR, Airspy,
+/// HydraSDR, HackRF, bladeRF) picks its radio, so two sources on First available don't take one
+/// radio, nor one another source names.
+pub fn open_taken<T>(name: &str, takes: &Takes, ids: &[&str], mut open: impl FnMut(usize) -> Result<T, Refused>) -> Result<T, String> {
+    let mut last = format!("open {name}: {}", takes.none_left(ids.len()));
+    for place in takes.order(ids) {
+        match open(place) {
+            Ok(t) => return Ok(t),
+            Err(Refused::Taken(e)) => last = e,
+            Err(Refused::Failed(e)) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
 /// A value from a vendor library (a device handle) that may be handed to the
 /// thread that asked for it: the libraries are thread-safe per handle, and
 /// [`open`]'s thread only ever passes it on.
@@ -133,7 +160,7 @@ pub fn usb_memory_hint(e: &str) -> String {
 
 /// The sample rates a radio runs at, as it said when opened (trunk-app's: Setup and advice read it too).
 pub use trunk_app::rates::Rates;
-use trunk_app::config::{Source, SourceKind};
+use trunk_app::config::{Source, SourceKind, Takes};
 use trunk_app::gain::Reported;
 
 /// What a radio said it is when it was opened: its model ("R2", "bladeRF 2.0"), rates, and gains
@@ -170,19 +197,25 @@ impl Caps {
     }
 }
 
-/// What each radio said when it was last opened in this run, by `"<kind>:<serial or args>"`.
-static KNOWN: LazyLock<Mutex<HashMap<String, Caps>>> = LazyLock::new(Default::default);
+/// What each radio said when it was last opened in this run, by [`known_as`].
+static KNOWN: LazyLock<Mutex<HashMap<(String, String), Caps>>> = LazyLock::new(Default::default);
 
-/// Remember what the radio `key` ("airspy:<serial>") said when opened: a list of
-/// radios then shows it while it records (when it can't be opened to ask), and
-/// doesn't open it to ask again.
-pub fn remember(key: &str, caps: Caps) {
-    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), caps);
+/// What a radio is remembered by: its kind (a source's `type`: "airspy", "rtlsdr" behind `rtl_tcp`,
+/// "soapy") and what names it there (its serial, a server's `host:port`, SoapySDR device arguments),
+/// in lower case (a hex serial or a host name is the same in any case). The one key for every kind.
+fn known_as(kind: &str, id: &str) -> (String, String) {
+    (kind.to_string(), id.trim().to_lowercase())
 }
 
-/// What the radio `key` said when it was last opened in this run.
-pub fn known(key: &str) -> Option<Caps> {
-    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned()
+/// Remember what the radio `id` of `kind` ([`known_as`]) said when opened: a list of radios then
+/// shows it while it records (when it can't be opened to ask), and doesn't open it to ask again.
+pub fn remember(kind: &str, id: &str, caps: Caps) {
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(known_as(kind, id), caps);
+}
+
+/// What the radio `id` of `kind` ([`known_as`]) said when it was last opened in this run.
+pub fn known(kind: &str, id: &str) -> Option<Caps> {
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&known_as(kind, id)).cloned()
 }
 
 /// " · 10 / 2.5 MSPS" for a found radio's JSON whose rates are known (`trunk-pro devices`), else "".
@@ -355,17 +388,15 @@ pub struct OnNetwork<'a> {
     pub kind: &'static str,
     /// As the source gives it (what Setup matches its listing by).
     pub address: &'a str,
-    /// `host:port`.
+    /// `host:port`: what it's remembered by too ([`remember`]).
     pub server: String,
-    /// What it's remembered by ([`remember`]).
-    pub key: String,
 }
 
 pub fn on_network(src: &Source) -> Option<OnNetwork<'_>> {
     let server = src.server()?;
     let (SourceKind::Rtlsdr { address, .. } | SourceKind::Spyserver { address, .. }) = &src.kind else { return None };
     let kind = src.kind.info().key;
-    Some(OnNetwork { kind, address: address.trim(), key: net::key(kind, &server), server })
+    Some(OnNetwork { kind, address: address.trim(), server })
 }
 
 /// The radios on the network `sources` name (an RTL-SDR's `rtl_tcp` server, a SpyServer), as a list of radios has
@@ -377,10 +408,10 @@ pub fn network_json(sources: &[Source], ask: bool) -> Vec<serde_json::Value> {
     sources
         .iter()
         .filter_map(on_network)
-        .filter(|n| seen.insert(n.key.clone()))
+        .filter(|n| seen.insert((n.kind, n.server.to_lowercase())))
         .map(|n| {
             let mut j = serde_json::json!({ "kind": n.kind, "address": n.address, "label": n.address });
-            let caps = match known(&n.key) {
+            let caps = match known(n.kind, &n.server) {
                 Some(c) => Ok(c),
                 None if ask => match n.kind {
                     "rtlsdr" => rtltcp::ask(&n.server),
@@ -405,11 +436,11 @@ pub fn network_json(sources: &[Source], ask: bool) -> Vec<serde_json::Value> {
 /// RTL-SDR's tuner behind `rtl_tcp`, a SpyServer's steps, a SoapySDR radio's gain elements): what the gain-tuning
 /// tool walks. Empty: not opened yet in this run, or its kind's own.
 pub fn reported_gains(src: &Source) -> Reported {
-    let key = match &src.kind {
-        SourceKind::Soapy { args, .. } => soapy::key(args),
-        _ => on_network(src).map(|n| n.key).unwrap_or_default(),
+    let caps = match &src.kind {
+        SourceKind::Soapy { args, .. } => known("soapy", args),
+        _ => on_network(src).and_then(|n| known(n.kind, &n.server)),
     };
-    known(&key).map(|c| c.gains).unwrap_or_default()
+    caps.map(|c| c.gains).unwrap_or_default()
 }
 
 fn bladerf_json() -> serde_json::Value {

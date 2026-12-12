@@ -326,10 +326,10 @@ composed once in `CallManager::grant`.
   (`trunk-app/src/config.rs:367-371`, #352); `network_address()` strips the
   scheme only (`:905-907`). One server spelled two ways gets two device keys.
   S. **Done: `Source::network_address` reads `remote=` through `soapy_remote`, which also drops a login; a test spells one server three ways.**
-- [ ] **R** `Takes` (#337) is computed for every source and used by the RTL
+- [x] **R** `Takes` (#337) is computed for every source and used by the RTL
   driver alone (`runtime.rs:1019-1050`); two Airspy, HackRF or bladeRF
   sources on "first available" still open the same radio, and each driver
-  words its own "(first)". M.
+  words its own "(first)". M. **Done: `radio::open_taken` opens what `Takes` gives for RTL-SDR, Airspy, HydraSDR, HackRF and bladeRF (each lists its radios, then opens each it may take by serial, one refused passed over), each named by `Takes::said`; `radio_picks` says which radio a First-available source of those kinds takes, and Setup's hint says so. Partly true as reported: by the code, two Airspys on First didn't open one radio (the driver passes over one already claimed), but one on First could take the radio another source names. USRP and SoapySDR stay with their drivers' own search (named by device arguments, which `Takes` can't compare). Not tried on hardware.**
 - [x] **R** Sample formats cost a `push_*` method in five consumers and a
   dispatch in four callers; `Session` and `Feeder` hold identical copies
   (`session.rs:755-797` vs `:1238-1279`). #388 added to each. Fix: one
@@ -337,7 +337,7 @@ composed once in `CallManager::grant`.
 - [ ] **R** Open 11-29 items extended, not closed: found radios as per-kind
   JSON (three more shapes: `bladerf.rs:396`, `soapyremote.rs:124`,
   `airspy.rs:153`) and five `Caps` key formats. `RADIO_KEYS` is a hand list
-  every new driver option must join (`iq_capture.rs:796`).
+  every new driver option must join (`iq_capture.rs:796`). **Partly done: `Caps` are remembered under one key, `(kind, id in lower case)` (`radio::remember`/`known`; the five key functions gone); `RADIO_KEYS` is gone for `Source::radio_settings`, which names every field of every kind as kept or cleared (the list had already dropped a bladeRF's bandwidth, an RFOne's input and a SpyServer's format and gain). Not done: found radios as one typed `FoundRadio`, and the `devices`/`radios` messages as one with `busy` for every kind: a wire change for Setup, onboarding, the browser build's Connect flow and `protocol.ts` together, which wants its own step (the 11-29 item it extends is still open).**
 - [x] **R** Two rules for "an address another device could use":
   `reach::usable` (`reach.rs:137-145`) and SoapyRemote's, which also skips
   docker and veth interfaces (`soapyremote.rs:51,130-134`). **Done: `reach::usable` (the address) and `reach::on_virtual` (the interface, the list moved from SoapyRemote) serve both; the routes no longer list a Docker bridge's address (a bug: a Pi running Docker offered `172.17.0.1`).**

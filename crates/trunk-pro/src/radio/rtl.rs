@@ -10,7 +10,7 @@ use rtlsdr_nusb::{Device, DeviceDescriptor, GainConfig, MaybeFuture, RawIq, RxBu
 
 use trunk_app::config::Takes;
 
-use super::Deadline;
+use super::{Deadline, Refused};
 use crate::sdr::{pump, Control, Gain, Radio, Regained, Retuned, Silence, Sink, StreamCheck, Tunable, Wire};
 
 #[derive(Clone, Debug)]
@@ -211,28 +211,25 @@ impl Drop for Using {
     }
 }
 
-/// Open the dongle `cfg` takes among those plugged in now ([`Takes::order`]): the first that
+/// Open the dongle `cfg` takes among those plugged in now ([`super::open_taken`]): the first that
 /// opens, passing over one this program or another has open, and its place in USB.
 fn open_dongle(cfg: &RtlConfig, name: &str) -> Result<(Device<RawIq>, Option<Plugged>), String> {
     let found = listed()?;
     let ids: Vec<&str> = found.iter().map(|l| l.d.serial.as_deref().unwrap_or("")).collect();
-    let mut last = format!("open {name}: {}", cfg.takes.none_left(found.len()));
-    for place in cfg.takes.order(&ids) {
+    super::open_taken(name, &cfg.takes, &ids, |place| {
         let l = &found[place];
         if l.ours() {
-            last = format!("open {name}: index {place} is recording already");
-            continue;
+            return Err(Refused::Taken(format!("open {name}: index {place} is recording already")));
         }
         let b = Device::builder().raw_iq().index(place).frequency_hz(cfg.center_hz).sample_rate_hz(cfg.rate_hz).correction_ppm(cfg.ppm.round() as i32);
         let b = b.gain(cfg.gain_db.map_or(GainConfig::Auto, GainConfig::Manual)).bias_tee(cfg.bias_tee);
-        match super::open(name, Deadline::Quick, true, move || Ok(b.open().wait()))? {
-            Ok(dev) => return Ok((dev, l.plugged())),
-            Err(e) if e.kind() == rtlsdr_nusb::ErrorKind::Busy => last = format!("open {name}: index {place}: {e}"),
-            Err(rtlsdr_nusb::Error::UnsupportedTuner) => return Err(format!("open {name}: {UNSUPPORTED_TUNER}")),
-            Err(e) => return Err(format!("open {name}: {e}")),
+        match super::open(name, Deadline::Quick, true, move || Ok(b.open().wait())).map_err(Refused::Failed)? {
+            Ok(dev) => Ok((dev, l.plugged())),
+            Err(e) if e.kind() == rtlsdr_nusb::ErrorKind::Busy => Err(Refused::Taken(format!("open {name}: index {place}: {e}"))),
+            Err(rtlsdr_nusb::Error::UnsupportedTuner) => Err(Refused::Failed(format!("open {name}: {UNSUPPORTED_TUNER}"))),
+            Err(e) => Err(Refused::Failed(format!("open {name}: {e}"))),
         }
-    }
-    Err(last)
+    })
 }
 
 /// A block from the dongle as it arrives: checked ([`StreamCheck`]), then

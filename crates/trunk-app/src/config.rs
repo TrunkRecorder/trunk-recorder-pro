@@ -692,6 +692,13 @@ impl SourceInfo {
         Self::ALL.into_iter().find(|i| i.key.eq_ignore_ascii_case(key.trim()))
     }
 
+    /// Whether its driver opens the radio [`Takes`] gives among those it found (a kind named by
+    /// serial: RTL-SDR, Airspy, HydraSDR, bladeRF, HackRF). One named by device arguments (USRP,
+    /// SoapySDR) is picked by its driver's own search.
+    fn takes_by_serial(&self) -> bool {
+        self.device == Some(Device::Serial)
+    }
+
     /// Whether a source's radios are told apart by what a driver lists (its serial, or device arguments).
     fn listed(&self) -> bool {
         matches!(self.device, Some(Device::Serial | Device::Args))
@@ -851,6 +858,32 @@ impl Source {
     pub fn scope(&self, index: usize, key: String) -> trunk_recorder_plugin::SourceScope {
         trunk_recorder_plugin::SourceScope { key, id: self.id.0, index, title: self.title(index), name: self.label(), driver: self.kind.info().key.to_string(), auto_tune: self.auto_tune }
     }
+    /// How its radio is set, without what names it or where it is (a serial, an index, an address,
+    /// device arguments and SoapySDR device settings, a file's path, a stream's URL) or its name, as
+    /// the config writes it, a field left empty left out: what a capture's metadata and the
+    /// diagnostics keep of a source. Every field of every kind is named here, kept or cleared, so
+    /// one added doesn't compile until it's decided.
+    pub fn radio_settings(&self) -> serde_json::Value {
+        let Source { id, kind, center_hz, rate_hz, ppm, auto_tune, guard_hz, name: _ } = self.clone();
+        let kind = match kind {
+            SourceKind::Rtlsdr { serial: _, device_index: _, address: _, gain_db, agc, bias_tee, buf_len, buffers } => SourceKind::Rtlsdr { serial: String::new(), device_index: None, address: String::new(), gain_db, agc, bias_tee, buf_len, buffers },
+            SourceKind::Usrp { args: _, gain_db, agc, antenna, wire_format } => SourceKind::Usrp { args: String::new(), gain_db, agc, antenna, wire_format },
+            SourceKind::Airspy { serial: _, gains, bias_tee, packing } => SourceKind::Airspy { serial: String::new(), gains, bias_tee, packing },
+            SourceKind::Hydrasdr { serial: _, gains, bias_tee, packing, rf_port } => SourceKind::Hydrasdr { serial: String::new(), gains, bias_tee, packing, rf_port },
+            SourceKind::Bladerf { serial: _, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format } => SourceKind::Bladerf { serial: String::new(), bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format },
+            SourceKind::Hackrf { serial: _, lna_db, vga_db, amp, bias_tee } => SourceKind::Hackrf { serial: String::new(), lna_db, vga_db, amp, bias_tee },
+            SourceKind::Spyserver { address: _, iq_format, gain, digital_gain_db } => SourceKind::Spyserver { address: String::new(), iq_format, gain, digital_gain_db },
+            SourceKind::Soapy { args: _, agc, gain_db, gains, antenna, settings: _ } => SourceKind::Soapy { args: String::new(), agc, gain_db, gains, antenna, settings: String::new() },
+            SourceKind::File { path: _, realtime, format } => SourceKind::File { path: String::new(), realtime, format },
+            SourceKind::Stream { url: _ } => SourceKind::Stream { url: String::new() },
+        };
+        let mut v = serde_json::to_value(Source { id, kind, center_hz, rate_hz, ppm, auto_tune, guard_hz, name: String::new() }).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.retain(|_, x| x.as_str() != Some(""));
+        }
+        v
+    }
+
     /// For the interface: "RTL-SDR SN 200", "USRP serial=…", "file x.cu8".
     pub fn label(&self) -> String {
         let info = self.kind.info();
@@ -1239,9 +1272,10 @@ fn names_found(k: Family, name: &Name, place: usize, a: &str) -> bool {
 }
 
 /// Which of the radios its driver finds a source opens, tried in this order ([`Config::takes`]):
-/// those it names (by id: each found with it; by place: that one), or on the first found of a
-/// kind named by place ([`SourceInfo::by_place`], an RTL-SDR on USB) those no other source names,
-/// from the one past those the sources on the first found before it take. So two on First
+/// those it names (by id: each found with it; by place, an RTL-SDR's [`SourceInfo::by_place`]:
+/// that one), or on the first found those no other source names, from the one past those the
+/// sources on the first found before it take. Every kind named by serial opens by it (trunk-pro's
+/// `radio::open_taken`). So two on First
 /// available don't both take the first found, nor one another's, and one another program holds
 /// is passed over for the next.
 #[derive(Clone, Debug)]
@@ -1334,7 +1368,7 @@ pub struct RadioPick {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unpickable: Option<Unpickable>,
     /// Another source opens "the first found" of its kind and takes this one ([`Takes`]; a kind
-    /// not named by place: maybe this one).
+    /// its driver picks, named by device arguments: maybe this one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first: Option<SourceRef>,
     /// Its kind may be named by place ([`SourceInfo::by_place`]), and it can't be told apart by its
@@ -4117,10 +4151,11 @@ impl Config {
         let others: Vec<(usize, RadioId)> = self.sources.iter().enumerate().filter(|(j, _)| Some(*j) != i).filter_map(|(j, s)| Some((j, s.radio_id()?))).collect();
         let source = |j: usize| SourceRef { index: j, title: self.sources[j].title(j) };
         let placed = |k: Family| SourceInfo::of(k.0).is_some_and(|i| i.by_place);
+        let by_takes = |k: Family| SourceInfo::of(k.0).is_some_and(SourceInfo::takes_by_serial);
         // The found radio a source opens first ([`Takes::order`]): none when it's on the first found of a kind its driver picks.
         let opens = |j: Option<usize>, src: &Source| -> Option<usize> {
             let t = self.takes(j, src);
-            if t.name == Name::First && !placed(t.family) {
+            if t.name == Name::First && !by_takes(t.family) {
                 return None;
             }
             let kin: Vec<(usize, &str)> = ids.iter().enumerate().filter_map(|(n, id)| id.as_ref().filter(|(k, _)| *k == t.family).map(|(_, a)| (n, a.as_str()))).collect();
@@ -4147,7 +4182,7 @@ impl Config {
                 // By its place when its serial can't name it (shared, or none: even alone, "" is the
                 // first found), or when this source names it so.
                 let by_place = placed(*k) && (twins.is_some() || a.is_empty() || mine.as_ref().is_some_and(|(f, b)| f == k && *b == Name::At(place)));
-                let first = firsts.iter().find(|(j, takes)| self.sources[*j].radio_id().is_some_and(|(f, _)| f == *k) && (!placed(*k) || *takes == Some(n))).map(|(j, _)| source(*j));
+                let first = firsts.iter().find(|(j, takes)| self.sources[*j].radio_id().is_some_and(|(f, _)| f == *k) && (!by_takes(*k) || *takes == Some(n))).map(|(j, _)| source(*j));
                 RadioPick { unpickable: if by_place { taken } else { twins.or(taken) }, first, at: by_place.then_some(place) }
             })
             .collect();
@@ -5419,7 +5454,8 @@ mod tests {
     /// Sources on First available each take a dongle of their own: the first no other source names,
     /// past those the ones before them take, then the rest (one another program holds is passed
     /// over); none left, none. A source by serial or index takes the one it names; a spare takes
-    /// none a source names or would take. A kind its driver picks has none said.
+    /// none a source names or would take. Every kind named by serial alike; a kind its driver picks
+    /// (by device arguments) has none said.
     #[test]
     fn each_source_takes_its_own_dongle() {
         let f = |id: &str| FoundRadio { kind: "rtlsdr".into(), id: id.into() };
@@ -5444,11 +5480,19 @@ mod tests {
         let found = ["00000002", "", "", "00000007"].map(f);
         let p = c.radio_picks(Some(0), &found);
         assert_eq!((p.radios.iter().map(|r| r.first.as_ref().map(|s| s.index)).collect::<Vec<_>>(), p.own), (vec![None, None, None, Some(2)], Some(2)));
-        // A kind its driver picks: which isn't said, and any may be its.
-        c.sources = vec![serde_json::from_value(serde_json::json!({ "type": "airspy", "serial": "", "centerHz": 0, "rateHz": 10e6 })).unwrap(), c.sources[0].clone()];
-        let airspy = [FoundRadio { kind: "airspy".into(), id: "1a".into() }, FoundRadio { kind: "airspy".into(), id: "2b".into() }];
-        let p = c.radio_picks(Some(1), &airspy);
-        assert_eq!((p.radios.iter().map(|r| r.first.as_ref().map(|s| s.index)).collect::<Vec<_>>(), c.radio_picks(Some(0), &airspy).own), (vec![Some(0), Some(0)], None));
+        // Any kind named by serial takes as a dongle does: two Airspys on First available, one each,
+        // past the one a third names.
+        let airspy = |serial: &str| -> Source { serde_json::from_value(serde_json::json!({ "type": "airspy", "serial": serial, "centerHz": 0, "rateHz": 10e6 })).unwrap() };
+        c.sources = vec![airspy(""), airspy("1A"), airspy("")];
+        let found = ["1a", "2b", "3c"].map(|id| FoundRadio { kind: "airspy".into(), id: id.into() });
+        let firsts = |p: &RadioPicks| p.radios.iter().map(|r| r.first.as_ref().map(|s| s.index)).collect::<Vec<_>>();
+        assert_eq!((firsts(&c.radio_picks(Some(1), &found)), c.radio_picks(Some(0), &found).own, c.radio_picks(Some(2), &found).own), (vec![None, Some(0), Some(2)], Some(1), Some(2)));
+        assert_eq!(opens(&c, &["1A", "2B", "3C"]), [Some(1), Some(0), Some(2)], "a serial in any case");
+        // A kind its driver picks (by device arguments): which isn't said, and any may be its.
+        let usrp = serde_json::from_value(serde_json::json!({ "type": "usrp", "args": "", "centerHz": 0, "rateHz": 10e6 })).unwrap();
+        c.sources = vec![usrp, c.sources[0].clone()];
+        let usrps = [FoundRadio { kind: "usrp".into(), id: "serial=1a".into() }, FoundRadio { kind: "usrp".into(), id: "serial=2b".into() }];
+        assert_eq!((firsts(&c.radio_picks(Some(1), &usrps)), c.radio_picks(Some(0), &usrps).own), (vec![Some(0), Some(0)], None));
     }
 
     /// An RTL-SDR named by its index: not with a serial too; another by that index is the same
@@ -5507,6 +5551,35 @@ mod tests {
         let rows = [(SourceId(1), usb.device(Some("00000001"))), (SourceId(2), usb.device(Some("00000001"))), (SourceId(3), stream.device(None)), (SourceId(4), file.device(None)), (SourceId(5), usb.device(None))];
         let keys = metrics::source_keys(&rows.iter().map(|(id, d)| (*id, d.as_ref().map(Option::as_ref))).collect::<Vec<_>>());
         assert_eq!(keys, [Some("src/1".to_string()), Some("src/2".into()), Some("src/stream-feeds.example.com_123".into()), Some("src/4".into()), None]);
+    }
+
+    /// What a capture's metadata and the diagnostics keep of a source: how its radio is set, every
+    /// kind's settings (a bladeRF's bandwidth, an RFOne's input, a SpyServer's format and gain), and
+    /// nothing that names it or where it is, nor its name.
+    #[test]
+    fn a_radios_settings_without_what_names_it() {
+        let src = |v: serde_json::Value| -> Source {
+            let mut o = serde_json::json!({ "centerHz": 851e6, "rateHz": 2.4e6, "name": "SECRET-NAME" });
+            o.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+            serde_json::from_value(o).unwrap()
+        };
+        let all = [
+            src(serde_json::json!({ "type": "rtlsdr", "serial": "SECRET", "deviceIndex": 1, "address": "SECRET.local", "bufLen": 65536 })),
+            src(serde_json::json!({ "type": "usrp", "args": "serial=SECRET", "antenna": "RX2" })),
+            src(serde_json::json!({ "type": "airspy", "serial": "SECRET", "gainMode": "manual" })),
+            src(serde_json::json!({ "type": "hydrasdr", "serial": "SECRET", "rfPort": 1 })),
+            src(serde_json::json!({ "type": "bladerf", "serial": "SECRET", "bandwidthHz": 5e6 })),
+            src(serde_json::json!({ "type": "hackrf", "serial": "SECRET", "amp": true })),
+            src(serde_json::json!({ "type": "spyserver", "address": "SECRET:5555", "iqFormat": "cs16", "gain": 9 })),
+            src(serde_json::json!({ "type": "soapy", "args": "driver=lime,serial=SECRET", "settings": "SECRET=1", "antenna": "LNAW" })),
+            src(serde_json::json!({ "type": "file", "path": "/SECRET.cu8", "realtime": true })),
+            src(serde_json::json!({ "type": "stream", "url": "https://SECRET@feeds.example.com/1" })),
+        ];
+        let kept: Vec<serde_json::Value> = all.iter().map(Source::radio_settings).collect();
+        assert!(!serde_json::to_string(&kept).unwrap().contains("SECRET"), "{kept:?}");
+        let got = |k: usize, key: &str| kept[k][key].clone();
+        assert_eq!(vec![got(0, "bufLen"), got(1, "antenna"), got(2, "gainMode"), got(3, "rfPort"), got(4, "bandwidthHz"), got(5, "amp"), got(6, "iqFormat"), got(6, "gain"), got(7, "antenna"), got(8, "realtime")], serde_json::json!([65536, "RX2", "manual", 1, 5e6, true, "cs16", 9, "LNAW", true]).as_array().unwrap().clone());
+        assert!(kept.iter().zip(&all).all(|(k, s)| k["type"] == s.kind.info().key && k["rateHz"] == s.rate_hz));
     }
 
     /// A radio on the network is named by its address (the port left off is its server's usual one), is
