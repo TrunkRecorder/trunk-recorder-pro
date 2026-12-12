@@ -107,7 +107,7 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
   const h = systemOverallHealth(s, x);
   // Its (first) site's control channel; with several, each in a row of its own too.
   const site = x.sites[0];
-  const cc = (k: string) => (site ? K.cc(site, k) : K.sys(x.name, `cc/${k}`));
+  const cc = (k: string) => (site ? K.cc(site, k) : K.sys(x, `cc/${k}`));
   const st = site?.status;
   const usual = usuals[cc("good")] ?? null;
   const several = x.sites.length > 1;
@@ -115,16 +115,16 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
   const good = recentAvg(cc("good"), 60) ?? 0;
   const bad = recentAvg(cc("bad"), 60) ?? 0;
   const decoded = good + bad > 0 ? (100 * good) / (good + bad) : null;
-  const callsMin = (recentAvg(K.sys(x.name, "calls"), 600) ?? 0) * 60;
+  const callsMin = (recentAvg(K.sys(x, "calls"), 600) ?? 0) * 60;
   const onAir = s.calls.filter((c) => c.systemName === x.name);
   const tgs = [...new Map(onAir.map((c) => [c.talkgroup, c])).values()].slice(0, 4);
   const lost = voiceBadPct(x.scopes);
   const snr = val(s, cc("snr"));
   // Not recording: the last day from the history instead.
-  const day = useHistory([cc("good"), K.sys(x.name, "calls")], "24h", 48);
+  const day = useHistory([cc("good"), K.sys(x, "calls")], "24h", 48);
   const live = running(s);
   const dayRate = usualOf(day?.[cc("good")]);
-  const dayCalls = total(day?.[K.sys(x.name, "calls")]);
+  const dayCalls = total(day?.[K.sys(x, "calls")]);
   // A conventional system: its calls this run, and its channels (open: a signal on them now).
   const channels = x.kind === "conventional" ? (s.config?.conventional.find((v) => v.shortName === x.name)?.channels.filter((ch) => ch.enabled).length ?? 0) : 0;
   return (
@@ -141,10 +141,10 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
         <>
           <span className="badge-kind">{st?.modulation ? `${KIND_LABEL[x.kind]} · ${st.modulation}` : KIND_LABEL[x.kind]}</span>
           {/* (The desktop recorder takes the switch at once; the browser build at the next Start.) */}
-          {live && mayEdit() && !web && (
+          {live && mayEdit() && !web && x.id !== undefined && (
             <button
               className="btn ghost small"
-              onClick={() => setSystemEnabled(x.name, !x.enabled)}
+              onClick={() => setSystemEnabled(x.id!, !x.enabled)}
               title={x.enabled ? "Stop recording this system alone: the others record on (its radios stay open; Release one on the RF page to free it)" : "Record this system again"}
             >
               {x.enabled ? "Stop" : "Start"}
@@ -195,7 +195,7 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
           <Stat
             label={`Calls ${sinceLabel(s).toLowerCase()}`}
             value={x.status ? compact(callsCounted(s, x.status)) : "—"}
-            spark={<LiveSpark k={K.sys(x.name, "calls")} mul={60} lo={0} title="Calls a minute, 10 min" />}
+            spark={<LiveSpark k={K.sys(x, "calls")} mul={60} lo={0} title="Calls a minute, 10 min" />}
             sub={<Figs inline items={[{ k: "24 h", v: dayCalls === null ? "—" : compact(dayCalls) }, { k: "Channels", v: channels }, !!x.status?.conventionalOpen && { k: "Open", v: x.status.conventionalOpen, title: "A signal on them now" }]} />}
           />
         </div>

@@ -13,7 +13,7 @@ test("TETRA: neighbouring sites not set up here, and adding one goes to the syst
   c.systems.push(newSystem(c, { shortName: "tet", type: "tetra", controlChannelsHz: [858_562_500] }));
   const at = (site: number, network: number, freqHz: number): AdjacentSite => ({ wacn: 0, sysId: network, rfss: 0, site, freqHz });
   const cell: RunningSite = {
-    index: 0, name: "tet", shortName: "tet", label: "tet", nowS: 10, controlChannelHz: 858_562_500, source: 0, identity: { network: 42, colorCode: 17, site: 401 },
+    index: 0, siteId: 1, key: "sys/tet", name: "tet", shortName: "tet", label: "tet", nowS: 10, controlChannelHz: 858_562_500, source: 0, identity: { network: 42, colorCode: 17, site: 401 },
     good: 100, bad: 0, modulation: null, activeCalls: 0, recording: 0, callsConcluded: 0, mismatch: null,
     adjacent: [at(401, 42, 858_562_500), at(402, 42, 857_762_500), at(5, 7, 410_006_250)],
   };

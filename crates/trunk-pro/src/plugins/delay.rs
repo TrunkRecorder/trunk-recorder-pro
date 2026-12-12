@@ -32,7 +32,7 @@
 //! and the longer delay wins.
 //!
 //! Another way to pick (a talkgroup's tag, emergencies, the hour) is a field
-//! of [`About`], one of [`Rule`], and its part of `picks` and `within`.
+//! of [`Subject`], one of [`Rule`], and its part of `picks` and `within`.
 
 use std::time::Duration;
 
@@ -45,10 +45,10 @@ use trunk_core::trunk::{SiteId, SystemId};
 use crate::config::{Config, DelayRule};
 
 /// What something sent to the plugins is about: what the rules pick by, and what decides whether
-/// a plugin may have it at all ([`About::of`] makes it, for every message).
+/// a plugin may have it at all ([`Subject::of`] makes it, for every message).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct About {
+pub struct Subject {
     /// Its system (none: no one system's, as the recorder's status: never
     /// delayed). By id: a rename keeps its delays.
     pub system: SystemId,
@@ -65,33 +65,49 @@ fn is_no_site(s: &SiteId) -> bool {
     s.0 == 0
 }
 
-impl About {
+impl Subject {
     /// What message `m` to a plugin is about: the one place the plugin gate's input is read off
     /// a message, by the ids it carries, never a name. (Status and totals are of every system:
     /// each plugin is sent the part it's on for.)
-    pub fn of(m: &HostMessage) -> About {
-        let on = |system: u32, talkgroup: Option<u32>| About { system: SystemId(system), talkgroup, ..Default::default() };
+    pub fn of(m: &HostMessage) -> Subject {
+        let on = |system: u32, talkgroup: Option<u32>| Subject { system: SystemId(system), talkgroup, ..Default::default() };
         match m {
             // (Decided 2026-11-29: a plugin is on or off for calls by their system alone, and for
             // what they send, their audio, voice and taps too: `sitesOff` is for what is of one
             // site, a unit's event or a line of the log. So no call is of a site here.)
             HostMessage::CallStart(c) | HostMessage::CallUpdate(c) | HostMessage::CallEnd(c) => on(c.system_id, Some(c.talkgroup)),
-            HostMessage::CallConcluded(c) => About::record(&c.call),
-            HostMessage::Audio(a) => About { decrypted: a.decrypted, ..on(a.system_id, Some(a.talkgroup)) },
-            HostMessage::Voice(v) => About { decrypted: v.decrypted, ..on(v.system_id, Some(v.talkgroup)) },
-            HostMessage::Tap(t) => About { decrypted: t.decrypted, ..on(t.system_id, t.talkgroup) },
+            HostMessage::CallConcluded(c) => Subject::record(&c.call),
+            HostMessage::Audio(a) => Subject { decrypted: a.decrypted, ..on(a.system_id, Some(a.talkgroup)) },
+            HostMessage::Voice(v) => Subject { decrypted: v.decrypted, ..on(v.system_id, Some(v.talkgroup)) },
+            HostMessage::Tap(t) => Subject { decrypted: t.decrypted, ..on(t.system_id, t.talkgroup) },
             // (Its tones may have been heard in decrypted voice.)
-            HostMessage::TonePattern(t) => About { decrypted: t.decrypted, ..on(t.system_id, Some(t.talkgroup)) },
-            HostMessage::Unit(u) => About { site: SiteId(u.site_id), ..on(u.system_id, u.talkgroup) },
-            HostMessage::Log(l) => About { site: SiteId(l.site_id), ..on(l.system_id, l.talkgroup) },
+            HostMessage::TonePattern(t) => Subject { decrypted: t.decrypted, ..on(t.system_id, Some(t.talkgroup)) },
+            HostMessage::Unit(u) => Subject { site: SiteId(u.site_id), ..on(u.system_id, u.talkgroup) },
+            HostMessage::Log(l) => Subject { site: SiteId(l.site_id), ..on(l.system_id, l.talkgroup) },
             // (A product is of its call, as `record` has it.)
-            _ => About::default(),
+            _ => Subject::default(),
+        }
+    }
+
+    /// What a problem about `about` is about, as the gate reads it: a system by its id; a site by
+    /// its id and the system of `systems` (the run's) that has it (none when none does: the gate
+    /// then sends it to no plugin, as a message of a system the run doesn't have); the rest (a
+    /// radio, the computer, the store, a plugin) no one system's, every plugin's.
+    pub fn problem(about: &trunk_recorder_plugin::About, systems: &[super::RunSystem]) -> Subject {
+        use trunk_recorder_plugin::About as Of;
+        match *about {
+            Of::System(id) => Subject { system: SystemId(id), ..Default::default() },
+            Of::Site(id) => {
+                let system = systems.iter().find(|s| s.info.sites.iter().any(|y| y.id == id)).map(|s| s.id).unwrap_or_default();
+                Subject { system, site: SiteId(id), ..Default::default() }
+            }
+            _ => Subject::default(),
         }
     }
 
     /// What finished call `r` (a concluded one, or one in the store) is about.
-    pub fn record(r: &CallRecord) -> About {
-        About { system: SystemId(r.system_id), talkgroup: Some(r.talkgroup), decrypted: r.decrypted, site: SiteId(0) }
+    pub fn record(r: &CallRecord) -> Subject {
+        Subject { system: SystemId(r.system_id), talkgroup: Some(r.talkgroup), decrypted: r.decrypted, site: SiteId(0) }
     }
 }
 
@@ -123,7 +139,7 @@ impl Rule {
         Rule { system, plugins: clean(&r.plugins), talkgroups: tgs(&r.talkgroups), except: tgs(&r.except_talkgroups), delay }
     }
 
-    fn picks(&self, label: &str, about: &About) -> bool {
+    fn picks(&self, label: &str, about: &Subject) -> bool {
         self.system.is_none_or(|s| s == about.system)
             && (self.plugins.is_empty() || self.plugins.iter().any(|p| covers(p, label)))
             && (self.talkgroups.is_empty() || about.talkgroup.is_some_and(|tg| self.talkgroups.iter().any(|p| talkgroup_matches(p, tg))))
@@ -179,7 +195,7 @@ impl Delays {
     }
 
     /// How long plugin `label` (its id; a copy's `id#2`) waits for something about `about`.
-    pub fn delay(&self, label: &str, about: &About) -> Duration {
+    pub fn delay(&self, label: &str, about: &Subject) -> Duration {
         if about.system == SystemId::default() {
             return Duration::ZERO;
         }
@@ -200,15 +216,15 @@ mod tests {
     }
     /// About `system`: dcfd, the first system of each test's config (numbered 1 as it's read), or
     /// another not in it; "": none.
-    fn on(system: &str, tg: Option<u32>) -> About {
+    fn on(system: &str, tg: Option<u32>) -> Subject {
         let id = match system {
             "" => 0,
             "dcfd" => 1,
             _ => 99,
         };
-        About { system: SystemId(id), talkgroup: tg, ..Default::default() }
+        Subject { system: SystemId(id), talkgroup: tg, ..Default::default() }
     }
-    fn mins(d: &Delays, plugin: &str, about: &About) -> u64 {
+    fn mins(d: &Delays, plugin: &str, about: &Subject) -> u64 {
         d.delay(plugin, about).as_secs() / MIN
     }
 
@@ -220,26 +236,26 @@ mod tests {
         use trunk_recorder_plugin::{AudioChunk, CallInfo, CallRecord, ConcludedCall, LogLine, TonePatternEvent, UnitEvent, VoiceChunk};
         let system = SystemId(7);
         let site = SiteId(9);
-        let call = About { system, talkgroup: Some(5), ..Default::default() };
+        let call = Subject { system, talkgroup: Some(5), ..Default::default() };
         let c = CallInfo { system: 3, system_id: 7, site_id: 9, talkgroup: 5, ..Default::default() };
         for m in [HostMessage::CallStart(c.clone()), HostMessage::CallUpdate(c.clone()), HostMessage::CallEnd(c)] {
-            assert_eq!(About::of(&m), call, "a call is of its system alone");
+            assert_eq!(Subject::of(&m), call, "a call is of its system alone");
         }
         let record = CallRecord { system_id: 7, site_id: 9, talkgroup: 5, decrypted: true, ..Default::default() };
-        assert_eq!(About::of(&HostMessage::CallConcluded(ConcludedCall { call: record.clone(), ..Default::default() })), About { decrypted: true, ..call.clone() });
-        assert_eq!(About::record(&record), About { decrypted: true, ..call.clone() }, "a call in the store, as one concluded");
+        assert_eq!(Subject::of(&HostMessage::CallConcluded(ConcludedCall { call: record.clone(), ..Default::default() })), Subject { decrypted: true, ..call.clone() });
+        assert_eq!(Subject::record(&record), Subject { decrypted: true, ..call.clone() }, "a call in the store, as one concluded");
         let a = AudioChunk { system_id: 7, talkgroup: 5, decrypted: true, ..Default::default() };
-        assert_eq!(About::of(&HostMessage::Audio(a)), About { decrypted: true, ..call.clone() });
+        assert_eq!(Subject::of(&HostMessage::Audio(a)), Subject { decrypted: true, ..call.clone() });
         let v = VoiceChunk { system_id: 7, talkgroup: 5, ..Default::default() };
-        assert_eq!(About::of(&HostMessage::Voice(v)), call);
+        assert_eq!(Subject::of(&HostMessage::Voice(v)), call);
         let t = TonePatternEvent { system_id: 7, site_id: 9, talkgroup: 5, decrypted: true, ..Default::default() };
-        assert_eq!(About::of(&HostMessage::TonePattern(t)), About { decrypted: true, ..call.clone() });
+        assert_eq!(Subject::of(&HostMessage::TonePattern(t)), Subject { decrypted: true, ..call.clone() });
         let u = UnitEvent { system_id: 7, site_id: 9, talkgroup: Some(5), ..Default::default() };
-        assert_eq!(About::of(&HostMessage::Unit(u)), About { site, ..call.clone() }, "a unit's event is of the site that heard it");
+        assert_eq!(Subject::of(&HostMessage::Unit(u)), Subject { site, ..call.clone() }, "a unit's event is of the site that heard it");
         let l = LogLine { system_id: 7, site_id: 9, talkgroup: Some(5), ..Default::default() };
-        assert_eq!(About::of(&HostMessage::Log(l)), About { site, ..call.clone() });
-        assert_eq!(About::of(&HostMessage::Log(LogLine::default())), About::default(), "a line about no system");
-        assert_eq!(About::of(&HostMessage::Status(Default::default())), About::default(), "status and totals are of every system");
+        assert_eq!(Subject::of(&HostMessage::Log(l)), Subject { site, ..call.clone() });
+        assert_eq!(Subject::of(&HostMessage::Log(LogLine::default())), Subject::default(), "a line about no system");
+        assert_eq!(Subject::of(&HostMessage::Status(Default::default())), Subject::default(), "status and totals are of every system");
     }
 
     /// The examples in the module's documentation.

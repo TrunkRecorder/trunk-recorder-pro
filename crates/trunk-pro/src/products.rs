@@ -17,7 +17,7 @@ use trunk_core::trunk::SystemId;
 use trunk_recorder_plugin::{CallRecord, Product, ProductCall};
 
 use crate::db::Change;
-use crate::plugins::delay::About;
+use crate::plugins::delay::Subject;
 use crate::runtime::Ctx;
 use crate::runtime::publish_on;
 
@@ -57,7 +57,7 @@ struct Done {
     transmission_id: String,
     call: ProductCall,
     /// Whose it is, for the plugins' rules (a system off, a delay, `shareDecrypted`).
-    about: About,
+    about: Subject,
     /// Its JSON is kept: its products go beside it.
     sidecar: bool,
 }
@@ -65,7 +65,7 @@ struct Done {
 impl Done {
     fn of(system: SystemId, rel: &str, r: &CallRecord, sidecar: bool) -> Done {
         let call = ProductCall { system_id: system.0, short_name: r.short_name.clone(), talkgroup: r.talkgroup, talkgroup_tag: r.talkgroup_tag.clone(), freq_hz: r.freq as f64, path: rel.replace('\\', "/") };
-        Done { call_num: r.call_num, transmission_id: r.transmission_id.clone(), call, about: About::record(r), sidecar }
+        Done { call_num: r.call_num, transmission_id: r.transmission_id.clone(), call, about: Subject::record(r), sidecar }
     }
 }
 

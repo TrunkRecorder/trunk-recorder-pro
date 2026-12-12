@@ -39,8 +39,8 @@ pub fn limit(q: &CallsQuery) -> usize {
 }
 
 /// Whether call `c` is one `q` wants: its system (any of `names`, every name
-/// its calls were filed under; none: any), talkgroup, radio, time, and past
-/// the cursor.
+/// its calls were filed under; none: any), talkgroup, radio, time, path, and
+/// past the cursor.
 pub fn matches(c: &StoredCall, q: &CallsQuery, names: &[String]) -> bool {
     let r = &c.record;
     let after = q.cursor.as_deref().and_then(Cursor::decode);
@@ -49,6 +49,7 @@ pub fn matches(c: &StoredCall, q: &CallsQuery, names: &[String]) -> bool {
         && q.unit.is_none_or(|u| r.src_list.iter().any(|s| s.src == u))
         && q.from.is_none_or(|t| r.start_time_ms >= t)
         && q.to.is_none_or(|t| r.start_time_ms < t)
+        && q.path.as_deref().is_none_or(|p| c.path == p)
         && after.is_none_or(|a| Cursor::of(c) < a)
 }
 

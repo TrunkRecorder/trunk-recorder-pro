@@ -19,7 +19,7 @@ use serde_json::json;
 
 use crate::access::Caller;
 use crate::config::ApiAccess;
-use trunk_app::protocol::CallsQuery;
+use trunk_app::protocol::{CallsPage, CallsQuery};
 use crate::runtime::{self, Ctx};
 
 /// The routes, to be mounted ahead of the `/api/{*path}` docs catch-all.
@@ -88,6 +88,7 @@ fn query(q: &HashMap<String, String>) -> Result<CallsQuery, Fail> {
         to: number(q, "to")?,
         cursor: param(q, "cursor").map(str::to_string),
         limit: number(q, "limit")?,
+        path: param(q, "path").map(str::to_string),
     })
 }
 
@@ -130,19 +131,16 @@ async fn call(
     if let Some(r) = hidden(&ctx, &caller) {
         return r;
     }
-    let path = path.replace('\\', "/");
-    // (A call finished lately may not be committed yet: the live list has it.)
-    let live = ctx.recent.lock().unwrap().iter().find(|c| c.path == path).cloned();
-    if let Some(c) = live {
-        return Json(c).into_response();
-    }
-    if !ctx.db.indexes_calls() {
-        return error(StatusCode::NOT_FOUND, "no such call among the recent calls (no call index)").into_response();
-    }
-    match read(&ctx, move |db| db.one(&path)).await {
-        Ok(Some(entry)) => Json(entry).into_response(),
-        Ok(None) => error(StatusCode::NOT_FOUND, "no such call").into_response(),
-        Err(r) => r.into_response(),
+    // (The same query as callsQuery's `path`: the store, with calls not committed yet.)
+    let q = CallsQuery { path: Some(path.replace('\\', "/")), limit: Some(1), ..Default::default() };
+    let ctx2 = ctx.clone();
+    match tokio::task::spawn_blocking(move || runtime::calls(&ctx2, &q)).await {
+        Ok(CallsPage { mut entries, error: stored, .. }) => match entries.pop() {
+            Some(entry) => Json(entry).into_response(),
+            None if stored.is_some() => error(StatusCode::NOT_FOUND, "no such call among the recent calls (no call index)").into_response(),
+            None => error(StatusCode::NOT_FOUND, "no such call").into_response(),
+        },
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()).into_response(),
     }
 }
 

@@ -123,8 +123,8 @@ impl WebSession {
     /// The outputs for the page. (A call's file is stored by the page as it's given: saved, as the session counts it.)
     fn hand_over(&mut self) -> Array {
         for o in &self.out {
-            if let Output::File { call, wav, .. } = o {
-                self.s.saved(call, wav.len() as u64);
+            if let Output::File { call, wav, rel, record } = o {
+                self.s.saved(call, record.call_num, rel, wav.len() as u64);
             }
         }
         to_js(&mut self.out, &mut self.history)

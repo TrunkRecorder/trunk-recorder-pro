@@ -4,9 +4,10 @@
 import "../testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CallEntry, ToneRow } from "../protocol.ts";
+import type { CallEntry, ToRecorder, ToneRow } from "../protocol.ts";
+import { transport } from "../controller.ts";
 import { signalId, signalNote, signalProblem, toneSteps } from "../rules.ts";
-import { heardOn, rowSignal } from "./Tones.tsx";
+import { recordedToneCall, rowSignal } from "./Tones.tsx";
 
 const row = (r: Partial<ToneRow>): ToneRow => ({
   tg: 20341, alphaTag: "Norwalk EMS 1", pattern: "two_tone", tones: [781.25, 875], lengths: [0.98, 2.98], digits: "", knox: false, cycles: 0, format: "Quick Call II",
@@ -45,11 +46,18 @@ test("patterns play as the recorder says they sound", () => {
   assert.ok(toneSteps({ pattern: "morse", tones: [990], lengths: [0.05], digits: "E" }).length > 0);
 });
 
-test("▶ finds the call a row was last heard on by the recorder's own description of it", () => {
-  const r = row({});
-  const call = (patterns: { pattern: ToneRow["pattern"]; text: string }[]) =>
-    ({ path: "dcfd/call", record: { talkgroup: 20341, tone_patterns: patterns.map((p) => ({ ...p, tones: [], lengths: [], pos: 0, len: 4, src: 7, origin: "frame" })) } }) as unknown as CallEntry;
-  assert.ok(heardOn(r, call([{ pattern: "digits", text: "DTMF 12#" }, { pattern: "two_tone", text: r.text }])));
-  assert.ok(!heardOn(r, call([{ pattern: "two_tone", text: "two-tone 781.25 → 875 Hz, 1.00 + 3.00 s (Quick Call II)" }])), "another hearing of it");
-  assert.ok(!heardOn(r, call([])));
+test("▶ asks for the call a row was last heard on by the path the recorder kept with it", async () => {
+  const sent: ToRecorder[] = [];
+  const send = transport.send.bind(transport);
+  const call = { path: "dcfd/2026/12/12/20341-1765500000_851012500", record: { talkgroup: 20341 } } as unknown as CallEntry;
+  transport.send = (m) => {
+    sent.push(m);
+    if (m.type === "callsQuery") queueMicrotask(() => transport.onMessage({ type: "callsResult", id: m.id, entries: [call] }));
+  };
+  try {
+    assert.equal(await recordedToneCall(call.path), call);
+    assert.deepEqual(sent.map((m) => ({ ...m, id: 0 })), [{ type: "callsQuery", id: 0, path: call.path, limit: 1 }], "that call, by its path alone");
+  } finally {
+    transport.send = send;
+  }
 });

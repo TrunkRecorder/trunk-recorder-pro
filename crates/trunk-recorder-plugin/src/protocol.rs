@@ -1530,6 +1530,10 @@ pub struct CallsQuery {
     /// Calls on a page, 1 to 500 (100).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
+    /// The call filed at this path alone ([`StoredCall::path`], [`ConcludedCall::path`], an
+    /// [`Alert::path`]): how one call is fetched by what the store keys it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// A page of recorded calls, newest first: the answer to a [`CallsQuery`].
@@ -1570,10 +1574,12 @@ pub struct StoredCall {
 /// feed (the dashboard's Lately and Events, every connection's `monitorEvent` of kind `alert`,
 /// View's too) and keeps it with the recent events for a client that connects later. Not for
 /// the plugin's own health ([`PluginMessage::Status`], [`PluginMessage::Notice`]) nor for every
-/// call. What it's about, when it's about a call: its system, talkgroup, radio, and the call by
-/// its `transmission_id` (concluded) or `call_id` (still running), and `path` where it's filed.
+/// call. What it's about, when it's about a call: its system (by id), talkgroup, radio, and the
+/// call by its `transmissionId` (concluded) or `callId` (still running), and `path` where it's
+/// filed. Its fields are camelCase on the wire, as the feed's events are (it is one of them,
+/// with the plugin's id and the system's short name beside it).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Alert {
     /// The headline: "Emergency", a rule's own title.
     pub title: String,
@@ -1583,9 +1589,10 @@ pub struct Alert {
     /// What in the plugin raised it (a rule's name).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub rule: String,
-    /// The system it's about, by [`SystemInfo::short_name`].
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub short_name: String,
+    /// The system it's about, by its id ([`SystemInfo::id`], every host message's `system_id`);
+    /// 0: none. One the recorder doesn't have is read as none (the alert is still shown).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub system_id: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub talkgroup: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

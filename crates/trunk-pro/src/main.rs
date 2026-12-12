@@ -954,7 +954,7 @@ fn write_calls(out: &mut Vec<Output>, session: &mut Session, out_dir: &str, mult
         let Output::File { rel, call, wav, record } = o else { continue };
         let dir = dir_of(session.config().short_name_of(call.system).unwrap_or("conv"));
         // (Written: saved, as the recorder counts it.)
-        session.saved(&call, wav.len() as u64);
+        session.saved(&call, record.call_num, &rel, wav.len() as u64);
         // (Its name as the recorder gives it, without the date folders. Appended, not
         // with_extension: a TDMA base name ends in ".<slot>".)
         let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();

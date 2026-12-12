@@ -1176,14 +1176,17 @@ encodes nothing itself. A call decrypted with the recorder's keys goes only to p
 `shareDecrypted`.
 
 **Who may have what** (`delay.rs`, `host.rs`). Every message to a plugin carries its system's id (and
-a site's, where it's of one), and `About::of(&HostMessage)` is the one place that reads what a
+a site's, where it's of one), and `Subject::of(&HostMessage)` is the one place that reads what a
 message is about from them (its system, talkgroup, decrypted, and its site): a stored call's is
-`About::record`. The host never finds a system by name or number. `Shared::may_take(plugin, about)` is the one
-rule (`shareDecrypted`, then `Scope::off(system, site)`, the plugin's `systemsOff` and `sitesOff`),
-for what's sent, held, queried (`calls.query`), waited on (the takers of a finished call) and,
-with `Scope::off` alone, what `hello`, `status` and `totals` leave out. A call, with its audio,
-voice, taps and tone patterns, is of its system alone (a site off changes nothing for it): only a
-unit's event and a log line are of a site. A message of a system the run doesn't have goes to no plugin.
+`Subject::record`, and a problem in `status` is `Subject::problem` (its system, or its site and
+the run's system that has it). The host never finds a system by name or number. `Shared::known`
+drops a subject of a system or site the run doesn't have (sent to no plugin), and
+`Shared::may_take(plugin, subject)` is the one rule (`shareDecrypted`, then `Scope::off(system,
+site)`, the plugin's `systemsOff` and `sitesOff`), for what's sent, held, queried (`calls.query`),
+waited on (the takers of a finished call), a `status` message's problems and, with `Scope::off`
+alone, what `hello`, `status` and `totals` leave out of their systems and sites. A call, with its
+audio, voice, taps and tone patterns, is of its system alone (a site off changes nothing for it):
+only a unit's event, a log line and a problem are of a site.
 
 **Delays** (`delay.rs`, `hold.rs`; `pluginDelays`). What a plugin is to have late goes to the
 hold instead of its queue, and is given to it when due (a finished call is kept on disk until

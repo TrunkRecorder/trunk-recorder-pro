@@ -451,7 +451,7 @@ recording's sources, sites and systems while it records, then the computer's, it
 and clock's, the call store's and the plugins'. Each is `about` something by its id (a source's,
 site's or system's config `id`, as `hello` and `systems[]` have them), at a `level` (`info`, a
 suggestion; `warning`; `error`), with its `what` (`kind` and figures) and `since` (Unix s). Those of
-a system or a site the plugin is off for are left out; empty or missing, nothing is wrong. A plugin
+a system or a site the plugin is off for, or that the run doesn't have, are left out; empty or missing, nothing is wrong. A plugin
 that tells of the recorder's health keeps the last list and compares: a problem is the same one
 while its `about` and `kind` are (`Problem::same`). A kind or a thing a newer recorder adds reads as
 `What::Other` or `About::Other`.

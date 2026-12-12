@@ -253,6 +253,13 @@ pub fn config_undo_restart(json: &str, run_json: &str) -> Option<String> {
     serde_json::to_string(&c.live_parts(&run)).ok()
 }
 
+/// Where each system's series go ([`Config::series_keys`]): JSON `[{ id, key, sites: [[siteId,
+/// key]], channels: [key] }]`, trunked then conventional.
+#[wasm_bindgen(js_name = configSeriesKeys)]
+pub fn config_series_keys(json: &str) -> String {
+    read(json).map_or_else(|_| "[]".into(), |c| serde_json::json!(c.series_keys()).to_string())
+}
+
 /// Each source's centre, Hz: as set, or where Start places it (0: nowhere it fits).
 #[wasm_bindgen(js_name = configCenters)]
 pub fn config_centers(json: &str) -> Vec<f64> {

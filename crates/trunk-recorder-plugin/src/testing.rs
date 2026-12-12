@@ -169,7 +169,7 @@ pub fn temp_dir(name: &str) -> PathBuf {
     d
 }
 
-/// A hello with `config` and one P25 system, "sys1" (index 0), with no
+/// A hello with `config` and one P25 system, "sys1" (index 0, id 1: what an [`crate::Alert`] names it by), with no
 /// settings of its own — set `systems[0].config` for those — and one radio, "Source 1" (id 1, an
 /// RTL-SDR). Calls are under
 /// `dir`, and the plugin's data folder is `dir/data`. Calls come as WAV and
@@ -181,7 +181,7 @@ pub fn hello(dir: &Path, config: Value) -> Hello {
         api: API_VERSION,
         host: HostInfo { name: "test".into(), version: "0".into() },
         config,
-        systems: vec![SystemInfo { index: 0, short_name: "sys1".into(), kind: SystemKind::P25, config: Value::Null, ..Default::default() }],
+        systems: vec![SystemInfo { index: 0, id: 1, short_name: "sys1".into(), kind: SystemKind::P25, config: Value::Null, ..Default::default() }],
         capture_dir: dir.to_path_buf(),
         data_dir,
         audio_formats: vec!["wav".into(), format::M4A.into()],
@@ -189,7 +189,7 @@ pub fn hello(dir: &Path, config: Value) -> Hello {
     }
 }
 
-/// A 3-second call on talkgroup `tg` of `short_name` (system 0), with its
+/// A 3-second call on talkgroup `tg` of `short_name` (system 0, id 1: [`hello`]'s), with its
 /// files written under `dir`: the JSON, a WAV of silence, and an "M4A"
 /// (placeholder bytes, not real audio) in `files.m4a`.
 pub fn call(dir: &Path, short_name: &str, tg: u32) -> ConcludedCall {
@@ -198,7 +198,7 @@ pub fn call(dir: &Path, short_name: &str, tg: u32) -> ConcludedCall {
     let base = dir.join(&path);
     std::fs::create_dir_all(base.parent().unwrap()).expect("call dir");
     let record = json!({
-        "call_num": tg, "short_name": short_name, "talkgroup": tg, "talkgroup_tag": format!("TG {tg}"),
+        "call_num": tg, "short_name": short_name, "system_id": 1, "talkgroup": tg, "talkgroup_tag": format!("TG {tg}"),
         "freq": 851012500u64, "start_time": start, "stop_time": start + 3, "call_length": 3, "call_length_ms": 3000,
         "emergency": 0, "encrypted": 0, "audio_type": "digital",
         "freqList": [{ "freq": 851012500u64, "time": start, "pos": 0, "len": 3, "error_count": 2, "spike_count": 0 }],
