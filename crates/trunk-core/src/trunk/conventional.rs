@@ -1087,6 +1087,12 @@ impl Conventional {
         }
     }
 
+    /// The channels left off after their decoding panicked [`crate::panics::RESETS`] times (till
+    /// recording starts again): each one's system and frequency, Hz.
+    pub fn left_off(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.chans.iter().filter(|c| c.resets >= crate::panics::RESETS).map(|c| (c.system, c.freq_hz))
+    }
+
     /// Heads open now.
     pub fn open_count(&self) -> usize {
         self.chans.iter().filter(|c| c.open.is_some()).count()

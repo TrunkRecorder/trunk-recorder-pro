@@ -24,18 +24,29 @@ fn schema() -> Value {
 
 /// The message types `direction` ("FromRecorder" or "ToRecorder") declares.
 fn declared(direction: &str) -> BTreeSet<String> {
-    schema()["definitions"][direction]["anyOf"].as_array().unwrap().iter().filter_map(|b| b["properties"]["type"]["const"].as_str().map(str::to_string)).collect()
+    let s = schema();
+    s["definitions"][direction]["anyOf"].as_array().unwrap().iter().flat_map(|b| types(&s, b)).collect()
+}
+
+/// The message types a branch of the union is (a union of its own, as `MonitorEvent`, each of its members'), by its `$ref`s.
+fn types(s: &Value, b: &Value) -> Vec<String> {
+    let b = match b["$ref"].as_str() { Some(r) => &s["definitions"][r.trim_start_matches("#/definitions/")], None => b };
+    match b["anyOf"].as_array() {
+        Some(members) => members.iter().flat_map(|m| types(s, m)).collect(),
+        None => b["properties"]["type"]["const"].as_str().map(str::to_string).into_iter().collect(),
+    }
 }
 
 /// Check `msg` against its type's shape in `direction`: Err says each place it differs.
 fn check(direction: &str, msg: &Value) -> Result<(), String> {
     let s = schema();
     let ty = msg["type"].as_str().ok_or_else(|| format!("a message with no type: {msg}"))?;
-    let branches: Vec<Value> = s["definitions"][direction]["anyOf"].as_array().unwrap().iter().filter(|b| b["properties"]["type"]["const"] == ty).cloned().collect();
+    let branches: Vec<Value> = s["definitions"][direction]["anyOf"].as_array().unwrap().iter().filter(|b| types(&s, b).iter().any(|t| t == ty)).cloned().collect();
     if branches.is_empty() {
         return Err(format!("\"{ty}\" isn't in protocol.ts's {direction}"));
     }
-    let mut one = if branches.len() == 1 { branches[0].clone() } else { json!({ "anyOf": branches }) };
+    // (A `$ref` takes no siblings in draft 7: wrapped, so `definitions` beside it are read.)
+    let mut one = if branches.len() == 1 && branches[0]["$ref"].is_null() { branches[0].clone() } else { json!({ "anyOf": branches }) };
     one["definitions"] = s["definitions"].clone();
     let v = jsonschema::draft7::new(&one).map_err(|e| format!("schema: {e}"))?;
     let errors: Vec<String> = v.iter_errors(msg).map(|e| format!("at {}: {e}", e.instance_path())).collect();
@@ -611,10 +622,15 @@ fn the_servers_messages() {
         r.concluded(p25, &serde_json::from_value(json!({ "freq": 851_012_500u64, "snr": 18.5, "errorList": [{ "frames": 50, "error_count": 2, "bad_frames": 0 }] })).unwrap(), now);
     }
     ctx.series.lock().unwrap().insert(&trunk_app::stats::Rollup { t: now / 60 * 60, values: [("sys/p25/cc/good".to_string(), [30.0, 28.0, 33.0])].into() });
-    ctx.event(trunk_app::stats::MonitorEvent::ControlLost { system: "p25".into(), site: Some("south".into()), freq_hz: Some(851_012_500) });
-    ctx.event(trunk_app::stats::MonitorEvent::PluginHealth { plugin: "openmhz".into(), state: trunk_recorder_plugin::State::Warning, message: "3 uploads waiting".into() });
+    {
+        use trunk_app::problems::{About, Edge, Level, Problem, What};
+        use trunk_app::stats::{MonitorEvent, Named};
+        let raised = |about, level, what, named| ctx.event(MonitorEvent::edge(Edge::Raised(Problem { about, level, what, since: now as f64 }), named));
+        raised(About::Site(2), Level::Error, What::ControlLost { hz: Some(851_012_500.0) }, Named { system: Some("p25".into()), site: Some("south".into()), ..Default::default() });
+        raised(About::Plugin("openmhz".into()), Level::Warning, What::PluginState { message: "3 uploads waiting".into() }, Named::default());
+        raised(About::Folder("recordings".into()), Level::Error, What::Unwritable { why: "Disk full".into(), lost: 2 }, Named::default());
+    }
     let folder = dir.join("recordings").display().to_string();
-    ctx.event(trunk_app::stats::MonitorEvent::FolderUnwritable { folder: "recordings".into(), path: folder.clone(), why: "Disk full".into(), detail: format!("Writing {folder}/a.wav: no space left"), fix: Some(format!("Free space on {folder}")) });
     let mut agg = trunk_app::stats::Aggregator::default();
     let mut platform = crate::platform::Platform::new(vec![crate::platform::Watched { name: "data", path: dir.clone() }], Arc::new(crate::platform::Probes::default()), Default::default());
     agg.begin(now as f64);
@@ -657,12 +673,13 @@ fn the_servers_messages() {
     assert!(matches!(crate::runtime::Out::of(&host), crate::runtime::Out::Split { .. }), "host is sent to every connection, as each may have it");
     assert!(!listening.iter().find(|m| m["type"] == "host").unwrap().to_string().contains(&dir.display().to_string()), "a listen-only connection is told no folder of the computer");
     assert!(listening.iter().find(|m| m["type"] == "host").unwrap()["t"].is_number());
-    // The events replayed name no folder of the computer to it either (the same keys `host`'s rows leave out).
-    let folder_event = |g: &[Value]| g.iter().find(|m| m["kind"] == "folderUnwritable").unwrap().clone();
-    assert_eq!(folder_event(&greeting)["path"], json!(folder), "control access is told where");
-    let told = folder_event(&listening);
-    assert_eq!((&told["folder"], &told["why"]), (&json!("recordings"), &json!("Disk full")), "{told}");
-    assert!(!told.to_string().contains(&folder) && ["path", "detail", "fix"].iter().all(|k| told.get(*k).is_none()), "a listen-only connection is told no folder of the computer in an event: {told}");
+    // The events replayed are told as their problems are: a plugin's to control access alone, and
+    // none names a folder of the computer.
+    let events = |g: &[Value]| g.iter().filter(|m| m["type"] == "monitorEvent").map(|m| m["problem"]["about"]["of"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+    assert_eq!((events(&greeting), events(&listening)), (vec!["site".to_string(), "plugin".into(), "folder".into()], vec!["site".to_string(), "folder".into()]));
+    let told = listening.iter().find(|m| m["problem"]["about"]["of"] == "folder").unwrap();
+    assert_eq!((&told["problem"]["what"]["why"], &told["problem"]["what"]["lost"]), (&json!("Disk full"), &json!(2)), "{told}");
+    assert!(!listening.iter().filter(|m| m["type"] == "monitorEvent").any(|m| m.to_string().contains(&folder)));
     let host_problems = |g: &[Value]| g.iter().find(|m| m["type"] == "host").unwrap()["problems"].as_array().map_or(0, Vec::len);
     assert_eq!((host_problems(&greeting), host_problems(&listening)), (3, 2), "a listen-only connection isn't told the plugins'");
     assert!(!listening.iter().any(|m| m.to_string().contains("192.168.1.5")) && !listening.iter().find(|m| m["type"] == "host").unwrap()["platform"].as_object().unwrap().contains_key("reach"), "a listen-only connection is told no address of the recorder");
@@ -791,6 +808,48 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     let mut kinds = trunk_core::survey::Kind::ALL.map(|k| k.as_str().to_string());
     kinds.sort();
     assert_eq!(survey, kinds);
+}
+
+/// The event feed's kinds and a problem's kinds, as protocol.ts unions them, are the recorder's:
+/// each member's `kind` (a const, or an enum of several), none missing, none extra.
+#[test]
+fn the_event_and_problem_kinds_in_protocol_ts_are_the_recorders() {
+    use trunk_app::stats::MonitorEvent;
+    use trunk_recorder_plugin::problem::What;
+    let s = schema();
+    let kinds = |ty: &str| -> BTreeSet<String> {
+        s["definitions"][ty]["anyOf"].as_array().unwrap().iter().flat_map(|m| {
+            let m = match m["$ref"].as_str() { Some(r) => &s["definitions"][r.trim_start_matches("#/definitions/")], None => m };
+            let k = &m["properties"]["kind"];
+            match k["const"].as_str() { Some(c) => vec![c.to_string()], None => k["enum"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect() }
+        }).collect()
+    };
+    assert_eq!(kinds("MonitorEvent"), MonitorEvent::KINDS.iter().map(|k| k.to_string()).collect());
+    // One of each kind of problem (a new one won't build until it's here), but Other: a newer recorder's, read.
+    let every = |w: &What| match w {
+        What::Dropping { .. } | What::RadioError { .. } | What::Clipping { .. } | What::FullScale { .. } | What::GainLow { .. } | What::PpmOff { .. } | What::RateOff { .. }
+        | What::NoControlChannel | What::OtherSystem { .. } | What::ControlElsewhere { .. } | What::ControlLost { .. } | What::ControlPoor { .. } | What::UnderUsual { .. }
+        | What::NoRecorder | What::OutOfBand | What::NoCodec | What::DecoderStopped { .. } | What::Unwritable { .. } | What::DiskFull { .. } | What::SpoolGone
+        | What::SpoolRemoved { .. } | What::SpoolFilling { .. } | What::MemoryShort { .. } | What::CpuBusy { .. } | What::Throttled | What::Hot { .. } | What::HostsDown { .. }
+        | What::ClockOff { .. } | What::NoEncoder { .. } | What::StoreOff { .. } | What::WriterStopped | What::WriteFailed { .. } | What::BackupFailed { .. }
+        | What::RetentionFailed { .. } | What::PluginProblem { .. } | What::ServiceDown { .. } | What::PluginState { .. } | What::CallsFailing { .. } => true,
+        What::Other => false,
+    };
+    let e = String::new;
+    let whats = [
+        What::Dropping { per_s: 0.0 }, What::RadioError { error: e() }, What::Clipping { pct: 0.0 }, What::FullScale { peak_db: 0.0 }, What::GainLow { peak_db: 0.0 },
+        What::PpmOff { ppm: 0.0, apply: None }, What::RateOff { measured_hz: 0.0, rate_hz: 0.0 }, What::NoControlChannel, What::OtherSystem { why: e() },
+        What::ControlElsewhere { hz: 0.0 }, What::ControlLost { hz: None }, What::ControlPoor { lost_pct: 0.0 }, What::UnderUsual { rate: 0.0, usual: 0.0 },
+        What::NoRecorder, What::OutOfBand, What::NoCodec, What::DecoderStopped { hz: vec![] }, What::Unwritable { why: e(), lost: 0 }, What::DiskFull { used_pct: 0.0 },
+        What::SpoolGone, What::SpoolRemoved { times: 0 }, What::SpoolFilling { used_pct: 0.0 }, What::MemoryShort { used_pct: None }, What::CpuBusy { pct: 0.0 },
+        What::Throttled, What::Hot { celsius: 0.0 }, What::HostsDown { up_pct: 0.0, down: vec![] }, What::ClockOff { why: e() }, What::NoEncoder { off: false },
+        What::StoreOff { error: e() }, What::WriterStopped, What::WriteFailed { error: e() }, What::BackupFailed { error: e() }, What::RetentionFailed { error: e() },
+        What::PluginProblem { why: e() }, What::ServiceDown { name: e(), error: e() }, What::PluginState { message: e() }, What::CallsFailing { failed: 0, tries: 0 },
+    ];
+    assert!(whats.iter().all(every));
+    let named: BTreeSet<String> = whats.iter().map(What::kind).collect();
+    assert_eq!(named.len(), whats.len(), "one of each");
+    assert_eq!(kinds("ProblemWhat"), named);
 }
 
 /// What the interface sends is what the server reads (the shapes, as the docs give them).

@@ -106,9 +106,9 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
   (`conventional.rs:972`), a trunked one by `keys` non-empty
   (`engine.rs:273`): with an empty keyring they differ. Older; #400 added a
   field to both builders by hand. **Done: `CallRules` holds `SystemConfig::policy()` (non-empty keyring is the rule); empty-keyring test.**
-- [ ] **R** "Going on" sticks. A site switched off is skipped
+- [x] **R** "Going on" sticks. A site switched off is skipped
   (`stats/mod.rs:744`) and Stop drops the session's `Stats`, so an open
-  `ControlLost` or source episode is never ended in the feed.
+  `ControlLost` or source episode is never ended in the feed. **Done: every list end is an edge: a site off or a radio released drops out of the judged list and its told problems end (`problems::List::set`, `stats/mod.rs:730`); `Stats::stop` (`stats/mod.rs:763`), called from `Session::finish` (`session.rs:1545`), ends the rest at Stop; and "going on" in the browser also needs the problem on the list now (`Events.tsx:159`). Tests `a_released_radios_site_ends_its_problem_and_raises_none`, `a_switched_off_systems_sites_end_their_problems_and_raise_none`. (An engine panic still clears the out queue, so an end can be lost there; the list check keeps the row from showing going on.)**
 - [x] **R** With `dropDuplicateCalls` off, a later copy that an earlier saved
   one fully holds is still marked `Duplicate` and not saved: `save_copies`
   asks `self.recent.holding` unconditionally (`engine.rs:3002`). Older. **Done: confirmed; `save_copies` asks `Recent` only with duplicates dropped; test `duplicates_kept_save_a_copy_another_call_holds`.**
@@ -117,9 +117,9 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
   `RESETS`, and can repeat on every grant. **Not done: confirmed (`take_recorder` keeps the `Recording` and returns `Ok` after `open_channel`'s caught panic, and the new `Channel`'s `resets` starts at 0 each grant), but a local fix needs a `NotRecorded` reason for "its channel's decoder failed" (an SDK named-set decision; `NoDecoder` means a codec not set up) and a reset count kept across grants, which is `panics::Resets` (step 5).**
 - [x] **R** A TETRA neighbour added from the survey takes a Network lock the
   engine enforces and Setup cannot show or clear (theme 3). **Done: confirmed; one `site_fields(Tetra)` (MCC, network, colour code, location area) feeds both the kind table and the lock check, so Setup's lock offers MCC, Network and Site (web test `siteLock.test.tsx`).**
-- [ ] **R** The browser keeps one 1500-event list where the recorder keeps
+- [x] **R** The browser keeps one 1500-event list where the recorder keeps
   two rings (500 heard, 1000 other): a burst of heard events pushes out
-  troubles the recorder still has (`web/src/controller.ts` `EVENTS_KEPT`).
+  troubles the recorder still has (`web/src/controller.ts` `EVENTS_KEPT`). **Done: two rings from a generated constant: `stats/events.rs` writes `web/src/events.gen.ts` (`EVENTS_KEPT { heard: 500, rest: 1000 }`, `HEARD_KINDS`), and `withEvent` (`controller.ts:484`) keeps each; test that heard events do not push out the rest (web and `new_radios_dont_push_out_troubles`).**
 - [x] **R** Small: `hello.computer` runs `scutil` on every WebSocket greeting
   (`server.rs:1347`); `storage.siteActivity` is read from the run's config
   but counted live, so no restart banner; `Rf.tsx:552` warns at 1 ppm where
@@ -132,34 +132,34 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
 
 ### 3.1 Events are a second model of the same troubles
 
-- [ ] **V** `MonitorEvent` has its own kinds, its own level scale
+- [x] **V** `MonitorEvent` has its own kinds, its own level scale
   (`"info" | "warn" | "bad" | "ok"`, `stats/events.rs:199`) and, new in #340,
   its own identity: `episode()` builds strings by hand
   (`events.rs:228-249`): `control/{system}/{site}` from names,
   `source/{id}`, `plugin/{id}`, `folder/{name}`, `"spool"`, `"clock"`,
-  `problem/{about json}/{kind}`. The last arm is the SDK `About` restated.
-- [ ] **V** Problem edges are translated into separate event kinds in two
+  `problem/{about json}/{kind}`. The last arm is the SDK `About` restated. **Done: the level is the SDK `Level` (`MonitorEvent::level`); the episode key is `(About, Discriminant<What>)` (`stats/events.rs:221`), no strings; test `episodes_are_by_what_its_about_and_its_kind` (a renamed site goes on).**
+- [x] **V** Problem edges are translated into separate event kinds in two
   places (`stats/mod.rs:739-780`: `ControlLost` about `Site(id)` becomes
   `ControlLost { system: short_name, site: site_name }`;
   `trunk-pro/src/monitor.rs:306-321`), and five emitters keep their own edge
   state for troubles that are also problems (**R**: `folder.rs:249,260`,
-  `clock.rs:320-322`, `monitor.rs:64,249`, `plugins/manage.rs:677-684`).
-- [ ] **V** The Events page filters a system's events by
+  `clock.rs:320-322`, `monitor.rs:64,249`, `plugins/manage.rs:677-684`). **Done: one event per edge, `MonitorEvent::Problem`/`ProblemGone` carrying the `Problem` (`MonitorEvent::edge`, `stats/events.rs:131`), from each list in one place: `Stats::tell` (`stats/mod.rs:735`) and the monitor thread (`trunk-pro/src/monitor.rs:209`). The five emitters lost their edge state: `folder.rs` (no `Tell`), `clock.rs` (`look` gives only `ClockStep`), `monitor.rs` (`Probes`, `SpoolRemoved`), `platform.rs` (`Transition` gone), `plugins/manage.rs` (no health event). Old kinds removed (CHANGELOG maps each).**
+- [x] **V** The Events page filters a system's events by
   `e.system === shortName` (`web/src/dash/Events.tsx:219,256`); problem
-  events carry no `system`, so a system's own problems are not on its page.
-- [ ] **R** The session's own problem kinds (`ppmOff`, `rateOff`,
+  events carry no `system`, so a system's own problems are not on its page. **Done: a problem event is placed and filtered by its `About` resolved against the config by id (`systemOfAbout`, `web/src/dash/data.ts:292`; `eventSystem`, `Events.tsx:114`; `problemAt`, `Events.tsx:77`); the events it carries (`system`, `site`, `title`, `device`, `stats::Named`) are words only. Test: a site's problem named by an old system name shows on its system's page and not the other's.**
+- [x] **R** The session's own problem kinds (`ppmOff`, `rateOff`,
   `fullScale`, `controlPoor`, `underUsual`) raise no events, so "Going on N"
-  misses them while the lights show them.
-- [ ] **V** Two lasting conditions are told outside the list. TETRA's missing
+  misses them while the lights show them. **Done: every problem on a list is an edge, whatever its kind; "Going on" is the list's warnings and errors (`troubles`, `Events.tsx`). Test "Going on" counts the list (a suggestion is not trouble).**
+- [x] **V** Two lasting conditions are told outside the list. TETRA's missing
   speech codec is a log line and a `platform.tetraCodec` field that Setup
   alone reads (`runtime.rs:767-770`, `monitor.rs:135-142`,
   `web/src/Setup.tsx:2955-2965`); `problems.rs` has no codec problem, the
   pattern the last review removed for M4A (`NoEncoder`). **R**: a channel or
   site left off after three panic resets is only `Event::Reset`, a log line
-  (`session.rs:2131-2135`).
-- [ ] **R** Adding a problem that also gets an event touches nine places
+  (`session.rs:2131-2135`). **Done: `What::NoCodec` about each TETRA system that's on, judged by the host judge from `tetraCodec` (`problems.rs` `HostFacts::needs_codec`); Setup and the waiting list read the problem; the start-up log line is gone. A site or conventional channel left off after its resets is `Status::left_off` (`engine.rs` `LeftOff`) → `What::DecoderStopped { hz }` about the site or the system. Tests in `problems.rs`, `a_site_left_off_after_its_panics_is_in_the_status`, `tetraCodec.test.tsx`.**
+- [x] **R** Adding a problem that also gets an event touches nine places
   (the `What`, the judge, a `MonitorEvent` variant, a translator, `level()`,
-  `episode()`, the TS union, three `Events.tsx` switches, `problemText`).
+  `episode()`, the TS union, three `Events.tsx` switches, `problemText`). **Done: a new problem is its `What`, its judge and its `problemText` (and the TS union, checked by `the_event_and_problem_kinds_in_protocol_ts_are_the_recorders`); its events, level, episode and rendering come with it.**
 
 **One mechanism:** a trouble event is an edge of the problems list, carrying
 the `Problem` (its `About`, `What`, SDK `Level`). The episode key is
@@ -180,8 +180,8 @@ up/down). The legacy kinds stay only as far as Trunk Monitor reads them. L.
 - [x] **R** SDK `Alert` (#383) names its system by `short_name` only
   (SDK `protocol.rs:1581-1588`) and is copied field by field into
   `MonitorEvent::Alert` (`stats/events.rs:155-175`). **Done: `Alert.system_id` replaces `short_name`, the SDK type is camelCase and flattened into `MonitorEvent::Alert { plugin, system, alert }`; the host resolves the id (`Shared::alert`), one the run lacks read as none and the alert kept.**
-- [ ] **V** Control events and their episodes go by short name and site name
-  (3.1); renaming a site mid-episode splits it.
+- [x] **V** Control events and their episodes go by short name and site name
+  (3.1); renaming a site mid-episode splits it. **Done: a site's control trouble is its `controlLost` problem about `About::Site(id)`; the episode is by that id (3.1).**
 - [x] **R** Tones ▶ finds "the call it was heard on" in the browser by
   matching display text over the last 10 calls
   (`web/src/dash/Tones.tsx:40-46`). The recorder knows the call when it tells

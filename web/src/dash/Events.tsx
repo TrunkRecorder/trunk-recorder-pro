@@ -1,21 +1,36 @@
 // What happened lately: the recorder's events (crates/trunk-app/src/stats/events.rs) as rows, a
-// trouble's start and its end one row. The Overview's Lately, a system's on its Radio system page,
-// and the Events page: every event kept, filtered, and saved as CSV.
+// problem's start and its end one row, in its words (problemText). What's going on now is the
+// recorder's problems list, not the feed. The Overview's Lately, a system's on its Radio system
+// page, and the Events page: every event kept, filtered, and saved as CSV.
 
 import { useState } from "react";
-import { formatMhz } from "../config.ts";
-import { downloadText, setView, snapshot, useApp, VIEW_LABEL, type View } from "../controller.ts";
+import { downloadText, problemEvent, setView, snapshot, useApp, VIEW_LABEL, type AppState, type View } from "../controller.ts";
 import { Card, Choice, Figs, Light } from "../charts.tsx";
 import { ago, clockAt, csvLine, dur, ms } from "../fmt.ts";
-import type { MonitorEvent } from "../protocol.ts";
-import { FOLDER_LABEL, dashSystems, gainFix, problemText, spoolRemovedFix, type Place } from "./data.ts";
+import type { Config, MonitorEvent, Problem, ProblemEvent } from "../protocol.ts";
+import { dashSystems, folderFailing, folderWhy, OUT_OF_BAND, PROBLEM_LIGHT, problems, problemText, sameProblem, systemOfAbout, type Place } from "./data.ts";
 import { TableWrap } from "../scrollRow.tsx";
 
 // ── an event in words ────────────────────────────────────────────────────────
 
+/** What a problem's event is about, as the feed names it before the problem's words ("dcfd site south: ", "Source 2 (roof): "): what it was called then, as the event has it; none for the computer's own, whose words say. */
+function aboutName(e: ProblemEvent): string {
+  const a = e.problem.about;
+  switch (a.of) {
+    case "source":
+      return `${e.title ?? `Source ${a.id}`}: `;
+    case "site":
+      return `${e.system ?? "A site"}${e.site ? ` site ${e.site}` : ""}: `;
+    case "system":
+      return `${e.system ?? "A system"}: `;
+    case "plugin":
+      return `${snapshot().plugins?.plugins.find((x) => x.id === a.id)?.manifest?.name ?? a.id}: `;
+    default:
+      return "";
+  }
+}
+
 export function eventText(e: MonitorEvent): string {
-  // A source by what it was called then ("Source 2 (roof)"), its radio on hover (eventTip).
-  const source = () => e.title ?? `Source ${e.source}`;
   switch (e.kind) {
     case "tgFirstSeen":
       return `${e.system}: new talkgroup ${e.alphaTag || e.talkgroup}`;
@@ -23,75 +38,34 @@ export function eventText(e: MonitorEvent): string {
       return `${e.system}: new radio ${e.alias || e.unit}`;
     case "tonePattern":
       return `${e.system}: ${e.signals?.length ? `${e.signals.join(", ")} (${e.text})` : e.text} on talkgroup ${e.alphaTag || e.talkgroup}`;
-    case "controlLost":
-      return `${e.system}${e.site ? ` site ${e.site}` : ""}: control channel lost${e.freqHz ? ` · ${formatMhz(e.freqHz)} MHz` : ""}`;
-    case "controlRegained":
-      return `${e.system}${e.site ? ` site ${e.site}` : ""}: control channel back`;
-    case "sourceDrops":
-      return `${source()}: dropping samples`;
-    case "sourceClipping":
-      return `${source()}: gain too high · ${e.pct}% clipping`;
-    case "sourceQuiet":
-      return `${source()}: gain may be low · peaks ${e.peakDb} dBFS`;
-    case "sourceRecovered":
-      return `${source()}: clean again`;
-    case "pluginHealth":
-      return `${e.plugin}: ${e.state}${e.message ? ` — ${e.message}` : ""}`;
-    case "linkDown":
-      return `${e.target}: not answering`;
-    case "linkUp":
-      return `${e.target}: back · down ${e.downS ? `${Math.round(e.downS)} s` : "briefly"}`;
-    case "diskLow":
-      return `Disk ${e.path}: ${e.freePct}% free`;
-    case "folderUnwritable":
-      return `Can't write to ${FOLDER_LABEL[e.folder ?? ""] ?? e.folder}: ${e.why}`;
-    case "folderWritable":
-      return `Can write to ${FOLDER_LABEL[e.folder ?? ""] ?? e.folder} again${e.lost ? ` · ${e.lost} files not saved` : ""}`;
-    case "spoolLow":
-      return `RAM spool ${e.freePct}% free — ${e.critical ? "calls soon go to disk" : "uploads behind"}`;
+    case "problem":
+      return `${aboutName(e)}${problemText(snapshot(), e.problem)}`;
+    case "problemGone":
+      return `${aboutName(e)}Cleared · ${problemText(snapshot(), e.problem)}`;
     case "spoolFull":
       return `RAM spool full: ${e.calls} call${e.calls === 1 ? "" : "s"} to the recordings folder`;
-    case "spoolRecovered":
-      return `RAM spool OK · ${e.freePct}% free`;
-    case "spoolRemoved":
-      return `RAM spool deleted${e.remade ? " · made again" : " — calls go to the recordings folder"}`;
-    case "clockOff":
-      return e.why ?? "The clock is off";
-    case "clockOk":
-      return "Clock right again";
     case "clockStep":
-      return (e.byMs ?? 0) > 0 ? `Clock jumped ${ms(e.byMs)} forward` : `Clock set back ${ms(e.byMs)}`;
-    case "problem":
-      return e.problem ? problemText(snapshot(), e.problem) : e.kind;
-    case "problemGone":
-      return e.problem ? `Cleared · ${problemText(snapshot(), e.problem)}` : e.kind;
+      return e.byMs > 0 ? `Clock jumped ${ms(e.byMs)} forward` : `Clock set back ${ms(e.byMs)}`;
     case "alert":
       return `${e.title}${e.text ? ` · ${e.text}` : ""}`;
     default:
-      return `${e.kind}${e.system ? ` (${e.system})` : ""}`;
+      return `${e.kind} (${e.system})`;
   }
 }
 
 /** The longer why behind an event, if any: its row's tooltip. */
 function eventTip(e: MonitorEvent): string | undefined {
-  // A source event's radio, as it's called now (its label), else what it was called then.
-  const radio = () => snapshot().sources.find((x) => x.id === e.source)?.label ?? e.title;
   switch (e.kind) {
-    case "spoolRemoved":
-      return spoolRemovedFix(e.spool);
-    case "folderUnwritable":
-      return [e.detail, e.fix].filter(Boolean).join(". ");
-    case "folderWritable":
-      return e.path;
+    case "problem":
+    case "problemGone": {
+      const a = e.problem.about;
+      // A source's radio, as it's called now (its label), else what it was called then; a folder still failing, what the system said and the fix.
+      if (a.of === "source") return snapshot().sources.find((x) => x.id === a.id)?.label ?? e.title;
+      const f = a.of === "folder" ? folderFailing(snapshot(), a.id) : undefined;
+      return f && folderWhy(f);
+    }
     case "clockStep":
-      return (e.byMs ?? 0) > 0 ? "Its time service set it, or the computer slept" : undefined;
-    case "sourceClipping":
-      return `${radio()}: samples at full scale${gainFix(snapshot(), "high", " on its RF card")}`;
-    case "sourceQuiet":
-      return `${radio()}: samples a few ADC steps tall for a minute${gainFix(snapshot(), "low", " on its RF card")}`;
-    case "sourceDrops":
-    case "sourceRecovered":
-      return radio();
+      return e.byMs > 0 ? "Its time service set it, or the computer slept" : undefined;
     case "alert":
       return [e.plugin, e.rule].filter(Boolean).join(" · ");
     default:
@@ -99,30 +73,48 @@ function eventTip(e: MonitorEvent): string | undefined {
   }
 }
 
+/** Where a problem is shown: a source's on RF, a site's and a system's left-off channels on Decode, a system's calls on its Radio system page (those out of band at their list), a plugin's on Plugins, the rest on Platform. */
+export function problemAt(c: Config | null, p: Problem): Place {
+  const a = p.about;
+  const sys = systemOfAbout(c, a) ?? "";
+  switch (a.of) {
+    case "source":
+      return ["rf"];
+    case "site":
+      return ["decode", sys];
+    case "system":
+      return p.what.kind === "decoderStopped" ? ["decode", sys] : p.what.kind === "outOfBand" ? ["radio", sys, OUT_OF_BAND] : ["radio", sys];
+    case "plugin":
+      return ["plugins"];
+    default:
+      return ["platform"];
+  }
+}
+
 /** Where an event's thing is shown: its row opens it, and the Events page filters by its page. */
 export function eventAt(e: MonitorEvent): Place {
   switch (e.kind) {
     case "tgFirstSeen":
-      return ["radio", e.system ?? "", "tg", e.talkgroup ?? 0];
+      return ["radio", e.system, "tg", e.talkgroup];
     case "unitFirstSeen":
-      return ["radio", e.system ?? "", "unit", e.unit ?? 0];
+      return ["radio", e.system, "unit", e.unit];
     case "tonePattern":
-      return ["radio", e.system ?? ""];
-    case "controlLost":
-    case "controlRegained":
-      return ["decode", e.system ?? ""];
-    case "sourceDrops":
-    case "sourceClipping":
-    case "sourceQuiet":
-    case "sourceRecovered":
-      return ["rf"];
-    case "pluginHealth":
-      return ["plugins"];
+      return ["radio", e.system];
+    case "problem":
+    case "problemGone":
+      return problemAt(snapshot().config, e.problem);
     case "alert":
       return e.system && e.talkgroup !== undefined ? ["radio", e.system, "tg", e.talkgroup] : e.system ? ["radio", e.system] : ["plugins"];
     default:
       return ["platform"];
   }
+}
+
+/** The system (short name, as the config has it now) an event is of: a problem's by what it's about, by id; a one-off's as it names it. */
+function eventSystem(c: Config | null, e: MonitorEvent): string | undefined {
+  const p = problemEvent(e);
+  if (p) return systemOfAbout(c, p.problem.about);
+  return "system" in e ? e.system : undefined;
 }
 
 const open = (e: MonitorEvent) => () => setView(...eventAt(e));
@@ -138,55 +130,72 @@ export interface EventRow {
 
 /** `events` as rows, the latest first: an episode's start and end one row (an end whose start is gone, a row of its own). */
 export function eventRows(events: MonitorEvent[]): EventRow[] {
-  const started = new Map<number, EventRow>();
+  const starts = new Map<number, EventRow>();
   const rows: EventRow[] = [];
   for (const e of events) {
-    const r = e.episode !== undefined ? started.get(e.episode) : undefined;
-    if (r && e.ends) {
+    const p = problemEvent(e);
+    const r = p?.episode !== undefined ? starts.get(p.episode) : undefined;
+    if (r && p?.ends) {
       r.end = e;
       r.at = Math.max(r.at, e.t);
       continue;
     }
     const row: EventRow = { e, at: e.t };
-    if (e.episode !== undefined && !e.ends) started.set(e.episode, row);
+    if (p?.episode !== undefined && !p.ends) starts.set(p.episode, row);
     rows.push(row);
   }
   return rows.sort((a, b) => b.at - a.at);
 }
 
+/** A row's problem's start (none: a one-off, or an end whose start is gone), and its end. */
+const started = (r: EventRow) => (r.e.kind === "problem" ? r.e : undefined);
+const ended = (r: EventRow) => (r.end && problemEvent(r.end)) || (r.e.kind === "problemGone" ? r.e : undefined);
 /** When a row's trouble first started. */
-const since = (r: EventRow) => r.e.sinceS ?? r.end?.sinceS ?? r.e.t;
+const since = (r: EventRow) => started(r)?.sinceS ?? ended(r)?.sinceS ?? r.e.t;
 /** How many times it started. */
-const times = (r: EventRow) => r.end?.times ?? r.e.times ?? 1;
-/** A trouble going on: started, not ended (none for a one-off). */
-const going = (r: EventRow) => r.e.episode !== undefined && !r.e.ends && !r.end;
+const times = (r: EventRow) => ended(r)?.times ?? started(r)?.times ?? 1;
+
+/** Whether a row's problem is going on: started, not ended, and on the recorder's list now (`s`); the feed is history, the list says what's going on. */
+export function going(s: AppState, r: EventRow): boolean {
+  const p = started(r);
+  return !!p && p.episode !== undefined && !r.end && problems(s).some((x) => sameProblem(x, p.problem));
+}
 
 /** How long a row's trouble lasted and how often it came: "3 m", "×12 over 4 h", "going on"; none: a one-off. */
-export function lasted(r: EventRow): string | null {
-  if (r.e.episode === undefined || r.e.ends) return null;
+export function lasted(s: AppState, r: EventRow): string | null {
+  const p = started(r);
+  if (p?.episode === undefined) return null;
   const n = times(r);
-  if (!r.end) return n > 1 ? `×${n} · going on` : "going on";
+  if (!r.end) return going(s, r) ? (n > 1 ? `×${n} · going on` : "going on") : null;
   const d = dur(r.end.t - since(r));
   return n > 1 ? `×${n} over ${d}` : d;
 }
 
-const lightOf = (e: MonitorEvent) => (e.level === "info" ? "idle" : e.level);
+/** A row's light: its level's, as a problem's is (PROBLEM_LIGHT); an end of its own, clear. */
+const lightOf = (e: MonitorEvent) => (e.kind === "problemGone" ? "ok" : PROBLEM_LIGHT[e.level]);
+
+/** The problems going on now that count as trouble (warnings and errors), for "Going on". */
+const troubles = (s: AppState) => problems(s).filter((p) => p.level !== "info");
 
 /** A row's words in full: the event's, with when it ended. */
 const rowTip = (r: EventRow) => [eventTip(r.e), r.end ? `Ended ${clockAt(r.end.t, true)}${times(r) > 1 ? `, started ${times(r)} times since ${clockAt(since(r))}` : ""}` : undefined].filter(Boolean).join(" · ") || undefined;
 
+/** A row's key: its episode, when, and kind. */
+const rowKey = (r: EventRow) => `${problemEvent(r.e)?.episode ?? ""}-${r.e.t}-${r.e.kind}`;
+
 function Feed({ rows, empty }: { rows: EventRow[]; empty: string }) {
+  const s = useApp();
   if (!rows.length) return <p className="empty">{empty}</p>;
   return (
     <ul className="feed">
       {rows.map((r) => {
-        const l = lasted(r);
+        const l = lasted(s, r);
         return (
-          <li key={`${r.e.episode ?? ""}-${r.e.t}-${r.e.kind}`}>
+          <li key={rowKey(r)}>
             <button className="linkish feed-item" onClick={open(r.e)} title={rowTip(r)}>
               <Light level={lightOf(r.e)} />
               <span className="feed-text">{eventText(r.e)}</span>
-              <span className={`small ${going(r) ? "" : "muted"}`}>{l ?? ""}</span>
+              <span className={`small ${going(s, r) ? "" : "muted"}`}>{l ?? ""}</span>
               <span className="muted small">{ago(r.at)}</span>
             </button>
           </li>
@@ -198,10 +207,10 @@ function Feed({ rows, empty }: { rows: EventRow[]; empty: string }) {
 
 // ── cards ────────────────────────────────────────────────────────────────────
 
-/** The Overview's: the latest few, the rest on the Events page. */
+/** The Overview's: the latest few, the rest on the Events page; "Going on", the problems the recorder has now. */
 export function EventFeed({ events, limit = 12 }: { events: MonitorEvent[]; limit?: number }) {
   const rows = eventRows(events);
-  const on = rows.filter((r) => going(r) && (r.e.level === "warn" || r.e.level === "bad")).length;
+  const on = troubles(useApp()).length;
   return (
     <Card
       title="Lately"
@@ -214,9 +223,10 @@ export function EventFeed({ events, limit = 12 }: { events: MonitorEvent[]; limi
   );
 }
 
-/** A system's (its control channels, new talkgroups and radios, signals): on its Radio system page. */
+/** A system's (its problems and its sites', by id; new talkgroups and radios, signals): on its Radio system page (`system`, its short name). */
 export function SystemEvents({ events, system, limit = 8 }: { events: MonitorEvent[]; system: string; limit?: number }) {
-  const rows = eventRows(events.filter((e) => e.system === system));
+  const c = useApp().config;
+  const rows = eventRows(events.filter((e) => eventSystem(c, e) === system));
   return (
     <Card title={`Events${rows.length ? ` (${rows.length})` : ""}`} onTitle={() => setView("events", system)}>
       <Feed rows={rows.slice(0, limit)} empty="Nothing notable yet." />
@@ -234,8 +244,9 @@ const iso = (t: number) => new Date(t * 1000).toISOString();
 
 /** The rows as CSV: one line each, its start, end, level, page, system, words, seconds it lasted and times it started. */
 export function eventsCsv(rows: EventRow[]): string {
+  const c = snapshot().config;
   const head = csvLine(["start", "end", "level", "page", "system", "event", "lasted_s", "times"]);
-  const lines = rows.map((r) => csvLine([iso(since(r)), r.end ? iso(r.end.t) : "", r.e.level, VIEW_LABEL[eventAt(r.e)[0]], r.e.system ?? "", eventText(r.e), r.end ? Math.round(r.end.t - since(r)) : "", r.e.episode !== undefined ? times(r) : ""]));
+  const lines = rows.map((r) => csvLine([iso(since(r)), r.end ? iso(r.end.t) : "", r.e.level, VIEW_LABEL[eventAt(r.e)[0]], eventSystem(c, r.e) ?? "", eventText(r.e), r.end ? Math.round(r.end.t - since(r)) : "", started(r)?.episode !== undefined ? times(r) : ""]));
   return [head, ...lines].join("\n") + "\n";
 }
 
@@ -251,13 +262,14 @@ export function EventsPage() {
   const words = q.trim().toLowerCase();
   const rows = all.filter(
     (r) =>
-      (show === "all" || r.e.level === "warn" || r.e.level === "bad") &&
+      (show === "all" || r.e.level !== "info") &&
       (page === "all" || eventAt(r.e)[0] === page) &&
-      (!system || r.e.system === system) &&
+      (!system || eventSystem(s.config, r.e) === system) &&
       (!words || eventText(r.e).toLowerCase().includes(words)),
   );
   const oldest = s.events.reduce((a, e) => Math.min(a, e.t), Infinity);
-  const on = rows.filter((r) => going(r) && (r.e.level === "warn" || r.e.level === "bad")).length;
+  // (Going on: the recorder's problems now, of the page and system shown.)
+  const on = troubles(s).filter((p) => (page === "all" || problemAt(s.config, p)[0] === page) && (!system || systemOfAbout(s.config, p.about) === system)).length;
   return (
     <div className="page">
       <div className="row">
@@ -298,13 +310,13 @@ export function EventsPage() {
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={`${r.e.episode ?? ""}-${r.e.t}-${r.e.kind}`} onClick={open(r.e)} title={rowTip(r)}>
+                  <tr key={rowKey(r)} onClick={open(r.e)} title={rowTip(r)}>
                     <td className="mono nowrap">{clockAt(since(r), true)}</td>
                     <td>
                       <Light level={lightOf(r.e)} />
                     </td>
                     <td>{eventText(r.e)}</td>
-                    <td className={`nowrap ${going(r) ? "" : "muted"}`}>{lasted(r) ?? ""}</td>
+                    <td className={`nowrap ${going(s, r) ? "" : "muted"}`}>{lasted(s, r) ?? ""}</td>
                   </tr>
                 ))}
               </tbody>

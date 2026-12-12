@@ -11,7 +11,7 @@ import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
 import { CODECS, SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
-import type { FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
+import type { Config, FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
 
@@ -283,6 +283,18 @@ export function problemsOf(s: AppState, of: ProblemAbout["of"], id?: number | st
   return problems(s).filter((p) => p.about.of === of && ("id" in p.about ? p.about.id === id : id === undefined)).sort((a, b) => rank[a.level] - rank[b.level]);
 }
 
+/** Whether two problems are the same one: about the same thing, of the same kind (their figures may differ). */
+export function sameProblem(a: Problem, b: Problem): boolean {
+  return a.what.kind === b.what.kind && a.about.of === b.about.of && ("id" in a.about ? "id" in b.about && a.about.id === b.about.id : true);
+}
+
+/** The system (its short name, as the config has it now) a problem's thing is of: a system by its `id`, a site by its `id`; none for the rest, or one since removed. */
+export function systemOfAbout(c: Config | null | undefined, a: ProblemAbout): string | undefined {
+  if (a.of === "system") return [...(c?.systems ?? []), ...(c?.conventional ?? [])].find((x) => x.id === a.id)?.shortName;
+  if (a.of === "site") return c?.systems.find((x) => x.sites.some((y) => y.id === a.id))?.shortName;
+  return undefined;
+}
+
 /** A meter's zones (used, %) at the recorder's lines for the computer's figures (problems.gen.ts). */
 export const METER_ZONES = {
   cpu: [THRESHOLDS.cpuPct, 100],
@@ -322,7 +334,7 @@ export function problemText(s: AppState, p: Problem): string {
     case "controlElsewhere":
       return `Its control channel, ${formatMhz(w.hz, 4)} MHz, isn't received: no calls on this carrier — is it in a source's band?`;
     case "controlLost":
-      return "Control channel lost, hunting — check antenna, gain, frequency";
+      return `Control channel lost, hunting${w.hz ? ` · ${formatMhz(w.hz)} MHz` : ""} — check antenna, gain, frequency`;
     case "controlPoor":
       return `${num(w.lostPct, 0)}% control lost — ${p.level === "error" ? "weak or distorted signal" : "multipath or marginal signal"}`;
     case "underUsual":
@@ -331,6 +343,10 @@ export function problemText(s: AppState, p: Problem): string {
       return "Missing calls: no free recorder — add recorders";
     case "outOfBand":
       return "Missing calls: outside every source's band";
+    case "noCodec":
+      return "Speech codec not set up: calls are followed, not recorded — see Setup";
+    case "decoderStopped":
+      return `${w.hz.length ? `${w.hz.map((f) => formatMhz(f)).join(", ")} MHz: decoding` : "Control channel decoding"} panicked 3 times: left off until recording starts again`;
     case "unwritable": {
       const name = "id" in p.about ? String(p.about.id) : "";
       return `Can't write to ${FOLDER_LABEL[name] ?? name}: ${w.why}${w.lost ? ` · ${num(w.lost, 0)} files not saved` : ""}`;
@@ -352,7 +368,7 @@ export function problemText(s: AppState, p: Problem): string {
     case "hot":
       return `Running hot: ${num(w.celsius, 0)} °C`;
     case "hostsDown":
-      return w.upPct === 0 ? "No host checked answers (monitor.checkHosts)" : "Some hosts checked don't answer (monitor.checkHosts)";
+      return `${w.upPct === 0 ? "No host checked answers" : "Some hosts checked don't answer"}${w.down.length ? `: ${w.down.join(", ")}` : " (monitor.checkHosts)"}`;
     case "clockOff":
       return w.why;
     case "noEncoder":

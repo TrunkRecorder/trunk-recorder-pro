@@ -277,7 +277,7 @@ More in [Conventional](guides/conventional.md).
 
 The source's light goes red with `Dropping samples — CPU or USB can't keep up; calls lose audio`,
 the RF page shows **Dropped** above zero, and the event feed says
-`<source>: dropping samples`. `trunk-pro capture` prints how many it dropped too.
+`<source>: Dropping samples …`. `trunk-pro capture` prints how many it dropped too.
 
 The radio delivers samples at a fixed rate and the driver has only a small buffer: if the app
 doesn't collect them in time, they're lost.
@@ -395,7 +395,7 @@ themselves. Other USRP messages: `USRP can't run at … MSPS (it offers …); se
 ## Clipping or "Peaks at full scale"
 
 The source's light says `Gain too high · N% clipping` or `Gain too high · peaks at full scale`
-(and the event feed `Samples at full scale`). For the opposite the card suggests `Gain may be low · peaks … dBFS`
+(and the event feed the same, after the source's name). For the opposite the card suggests `Gain may be low · peaks … dBFS`
 without changing its light, and not on a source that carried a call in the last day.
 For the first two, the gain is too high, or there's a strong transmitter nearby. Lower the gain a few dB. On the RF
 page, **Headroom** should stay a few dB above zero. More gain isn't better: past a point it

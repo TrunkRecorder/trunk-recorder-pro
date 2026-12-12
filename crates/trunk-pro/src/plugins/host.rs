@@ -1383,7 +1383,7 @@ mod tests {
         // (Of a system the run doesn't have, to no one.)
         host.event(&HostMessage::CallStart(trunk_recorder_plugin::CallInfo { system: 0, system_id: 9, talkgroup: 5, ..Default::default() }));
         let scope = |index: u16| trunk_recorder_plugin::SiteScope { index, system_id: index as u32 + 1, ..Default::default() };
-        let problem = |about| trunk_recorder_plugin::Problem { about, level: trunk_recorder_plugin::Level::Error, what: trunk_recorder_plugin::What::ControlLost, since: 0.0 };
+        let problem = |about| trunk_recorder_plugin::Problem { about, level: trunk_recorder_plugin::Level::Error, what: trunk_recorder_plugin::What::ControlLost { hz: None }, since: 0.0 };
         // (Site 7 and system 3 aren't the run's: their problems go to no one, as their messages.)
         let problems = [3, 1, 2, 5, 6, 7, 0].map(|i| match i {
             0 => trunk_recorder_plugin::About::Computer,

@@ -743,8 +743,8 @@ channel, its source, head, clock and AutoTune state) or `Watching(Vec<Carrier>)`
    problem and the usual it compares with (`problems::Usual`: the same local quarter hour on
    earlier days, up to a week, started from the dashboard's `History` once it's read, via
    `stats::Shared::history`; none in the browser build; judged once on the air `problems::RATE_AIR_MIN_S`,
-   5 s), so a quiet site isn't decoding badly. `Trunk::locked` (the `cc/locked` gauge,
-   `controlLost`) also holds such a site locked while it's quiet, under its `quiet_s`, once it has
+   5 s), so a quiet site isn't decoding badly. `Trunk::locked` (the `cc/locked` gauge, the
+   `controlLost` problem) also holds such a site locked while it's quiet, under its `quiet_s`, once it has
    decoded. DMR's `good` and `bad` are every slot's blocks on every carrier, an embedded link
    control counted as one either way.
 
@@ -1263,8 +1263,8 @@ Each is also checked with a file of its own (`probe`: written, synced, deleted) 
 its path changes (`apply_config`, on a thread of its own, since a network share can hang); after
 that the calls' own writes are the check, and the first one that works says it's back. Checks and
 writes report to the same state, so the first failure is logged once with why (a `files::Problem`,
-or a drive not mounted) and becomes a `folderUnwritable` event; the files not written are counted (logged at most
-once a minute); and `folderWritable` is sent when it takes files again. The folder is made only
+or a drive not mounted) and becomes the folder's `unwritable` problem; the files not written are counted (logged at most
+once a minute); and the problem goes when it takes files again. The folder is made only
 when it's never been there at that path: a drive that goes isn't replaced by a folder on the disk
 beneath. A call the spool can't take goes to the recordings folder. `host.platform.folders`
 carries the state (the dashboard's light, Setup's field).
@@ -1276,10 +1276,10 @@ done (and the .m4a made only for them) are written to a RAM disk instead, to sav
 macOS one the app makes with `hdiutil` (mounted `nobrowse` at `<data>/spool`, kept across restarts
 so queued retries still find their files), on Linux a folder in /dev/shm. Kept files go to the
 recordings folder directly. `Archive` moves a failed upload's files there; the monitor moves
-anything older than 2 h there too, and reports the spool's room (a `spool` disk row, `spoolLow` /
-`spoolFull` / `spoolRecovered` events). With no room, calls go to the recordings folder. Gone
+anything older than 2 h there too, and reports the spool's room (a `spool` disk row, its `spoolFilling` problem,
+a `spoolFull` event). With no room, calls go to the recordings folder. Gone
 while running (Linux: systemd's `RemoveIPC` at logout) it's made again (`Spool::revive`), with a
-`spoolRemoved` event and the row's `removed` / `missing`. Turned off, the spool is emptied into
+`spoolRemoved` problem and the row's `removed` / `missing`. Turned off, the spool is emptied into
 the recordings folder and removed.
 
 ### 8.7 Store
@@ -1905,8 +1905,9 @@ order `Config::engine_config` lists them in for the engine. Plugins' `SystemInfo
 Outside the engine a site is named one way, by its `SiteKey { system, site }`
 (`SystemConfig::site_key`): `own_name` (its name when it isn't its system's), `stats_key`
 (`sys/<system>` or `sys/<system>/site/<site>`), `file_stem` (`<system>` or `<system>.<site>`) and
-`Display` (`<system>` or `<system>/<site>`, for log lines). Events about a site, such as
-`controlLost`, carry the system's short name and the site's own name apart.
+`Display` (`<system>` or `<system>/<site>`, for log lines). A problem names a site by its id
+(`About::Site`); its events also carry the system's short name and the site's own name, apart, as
+they were then (`stats::Named`).
 
 Other conventions:
 
@@ -1933,6 +1934,7 @@ asks.
 | `Rollup` | `History` (in memory: a week with no store, or a day with one) and the store | `statsQuery` → `statsResult` |
 | Session events → `Stats::observe` | `Registry` | `radioQuery` → `radioResult` (`Shared::radio_query`, names from the `NameBook`); the registry's changes go to the store every 15 min and at stop |
 | Session events → `Stats::observe` | `Monitor` | watchers (the hook for alert rules; none yet) and `monitorEvent` |
+| `Stats::judge` (sources, sites, systems), the monitor thread (the computer, the plugins) | `problems::List::set` | the list (`stats.problems`, `host.problems`) and its edges, one place per list: a problem's start once it has lasted `NEWS_S` (10 s), its end if its start was told, its start again when its level rises → `monitorEvent` `problem` / `problemGone`; `Monitor` makes episodes by (`About`, kind). `Stats::stop` (recording stops) ends those told |
 | monitor thread (desktop, every 2 s): the computer and the plugins | its own aggregator | `host` message every 2 s; rollups into the same history |
 | `VoiceDecoder::quality()`, `ControlChannel::quality()` (`ChannelQuality`: eye opening, CQPSK phase error) | `Engine::channels()` | `rfDetail` / `decodeDetail`, only for subscribers |
 
@@ -1967,11 +1969,12 @@ asks.
   recorded or not and whichever copy is saved. A radio's affiliation keeps the site that told it
   (`Unit::aff_site`). `Session::sited` is the one rule for both: only a system of several sites keeps them. `radioQuery` `sites` (and `/api/v1/talkgroups/{system}/{talkgroup}/sites`) answers from them;
   the talkgroups list says each one's most active site.
-- **`Monitor`**: notable events (talkgroup or unit first seen, talkgroup active, call volume,
-  control channel lost / regained (`MonitorEvent::ControlLost { system, site, … }`: the system's
-  short name and the site's own name), source drops, clipping, disk and spool space). A
-  trouble's start and end are one episode (`MonitorEvent::episode`): back within `REOPEN_S` the same
-  way, it goes on, counted, so one coming and going all day is one start and one end in the feed.
+- **`Monitor`**: notable events: a problem's start and end (`MonitorEvent::Problem` /
+  `ProblemGone`, the SDK `Problem` and `Named`, what it's about called then), and the one-offs
+  (talkgroup or unit first seen, talkgroup active, call volume, a tone pattern, the spool full, the
+  clock set, a plugin's alert). A problem's start and end are one episode, keyed by its `About` and
+  its `What`'s kind (`MonitorEvent::episode`): back within `REOPEN_S` at the same level, it goes on,
+  counted, so one coming and going all day is one start and one end in the feed.
   The last 1000 (and 500 of what's heard — new talkgroups and radios, signals — kept apart) are sent when a connection is
   greeted (`monitorEvent` for each).
 - **`NameBook`**: each system's talkgroups (as `engine_config` makes them) and talker aliases,

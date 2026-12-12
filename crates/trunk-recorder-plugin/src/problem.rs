@@ -92,8 +92,9 @@ pub enum What {
     /// A TETRA carrier of a site whose control channel, on this frequency (Hz), no source receives:
     /// no calls on it can be followed.
     ControlElsewhere { hz: f64 },
-    /// Its control channel stopped decoding: hunting.
-    ControlLost,
+    /// Its control channel stopped decoding: hunting. `hz`: the control channel it's on, Hz (as it
+    /// hunts, the one it tries; none: none yet).
+    ControlLost { hz: Option<f64> },
     /// Control messages lost, %.
     ControlPoor { lost_pct: f64 },
     /// Messages a second, against its usual.
@@ -103,6 +104,14 @@ pub enum What {
     NoRecorder,
     /// Calls lost lately outside every source's band.
     OutOfBand,
+    /// Its voice needs a codec that doesn't come with the app and isn't set up (TETRA's tables):
+    /// its calls are followed, not recorded.
+    NoCodec,
+    // ── a site or a system ──
+    /// Its decoding panicked, was reset, and after the last reset the recorder allows (three) was
+    /// left off until recording starts again: a site's control channel (`hz` empty), or a conventional
+    /// system's channels on these frequencies, Hz.
+    DecoderStopped { hz: Vec<f64> },
     // ── the computer ──
     /// A folder calls are written to takes no files: why, in a few words, and the files not written since.
     Unwritable { why: String, lost: u64 },
@@ -120,8 +129,9 @@ pub enum What {
     /// A Raspberry Pi throttled (under-voltage or heat).
     Throttled,
     Hot { celsius: f64 },
-    /// Of the hosts checked (`monitor.checkHosts`), the share answering, %.
-    HostsDown { up_pct: f64 },
+    /// Of the hosts checked (`monitor.checkHosts`), the share answering, %, and those that don't
+    /// (`host:port`, as checked).
+    HostsDown { up_pct: f64, down: Vec<String> },
     /// The clock is off or not synchronized: the clock's verdict, in its words.
     ClockOff { why: String },
     /// Calls are to be kept as M4A (`archiveM4a`, or a plugin that's on takes it) and can't be:

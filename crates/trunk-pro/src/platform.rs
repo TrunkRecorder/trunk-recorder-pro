@@ -144,23 +144,21 @@ pub struct Answers {
 }
 
 impl Answers {
-    /// It answered (`ok`, in `rtt_ms`) or not at `now` (Unix s): the change,
-    /// if it's one — (up, how long it was down, s).
-    pub fn note(&mut self, ok: bool, rtt_ms: Option<f64>, now: f64) -> Option<(bool, f64)> {
+    /// It answered (`ok`, in `rtt_ms`) or not at `now` (Unix s). (Whether hosts are down is the
+    /// computer's problem, `hostsDown`, judged from the rows: its events are that list's.)
+    pub fn note(&mut self, ok: bool, rtt_ms: Option<f64>, now: f64) {
         self.tries += 1;
         let was = self.ok.replace(ok);
         self.rtt_ms = rtt_ms;
         if ok {
             self.last_ok = Some(now);
-            let down = self.down_since.take().map_or(0.0, |s| now - s);
-            (was == Some(false)).then_some((true, down))
+            self.down_since = None;
         } else {
             self.fails += 1;
             self.last_fail = Some(now);
             if was != Some(false) {
                 self.down_since = Some(now);
             }
-            (was == Some(true)).then_some((false, 0.0))
         }
     }
 
@@ -181,14 +179,11 @@ pub struct Probes {
     dns_ms: Mutex<Option<f64>>,
 }
 
-pub type Transition = (String, bool, f64);
-
 impl Probes {
     /// Probe the targets `plan()` names now (`host:port`), as often as it
-    /// says, on a thread of their own; `changed(target, up, down_for_s)`
-    /// hears each up/down change. A target taken off the list (all of them,
-    /// with the checks off) is forgotten; one added is tried at once.
-    pub fn start(plan: impl Fn() -> (Vec<String>, Duration) + Send + 'static, changed: impl Fn(Transition) + Send + 'static) -> Arc<Probes> {
+    /// says, on a thread of their own. A target taken off the list (all of
+    /// them, with the checks off) is forgotten; one added is tried at once.
+    pub fn start(plan: impl Fn() -> (Vec<String>, Duration) + Send + 'static) -> Arc<Probes> {
         let p = Arc::new(Probes::default());
         let p2 = p.clone();
         let _ = std::thread::Builder::new().name("net-probe".into()).spawn(move || {
@@ -204,9 +199,8 @@ impl Probes {
                         if let Some(d) = dns {
                             *p2.dns_ms.lock().unwrap() = Some(d);
                         }
-                        let change = p2.probes.lock().unwrap().iter_mut().find(|(x, _)| x == t).and_then(|(_, a)| a.note(ok, rtt, crate::clock::unix_s()));
-                        if let Some((up, down)) = change {
-                            changed((t.clone(), up, down));
+                        if let Some((_, a)) = p2.probes.lock().unwrap().iter_mut().find(|(x, _)| x == t) {
+                            a.note(ok, rtt, crate::clock::unix_s());
                         }
                     }
                     next = Instant::now() + every;
@@ -485,14 +479,15 @@ fn hottest<'a>(readings: impl IntoIterator<Item = (&'a str, f32)>) -> Option<f64
 mod tests {
     use super::*;
 
-    /// Up and down as they change, not every answer.
+    /// Its row says when it went down (the first failure in a row), and when it came back.
     #[test]
     fn answers_say_when_it_goes_down_and_comes_back() {
         let mut a = Answers::default();
-        assert_eq!(a.note(true, Some(20.0), 100.0), None, "the first answer is no change");
-        assert_eq!(a.note(false, None, 115.0), Some((false, 0.0)));
-        assert_eq!(a.note(false, None, 130.0), None);
-        assert_eq!(a.note(true, Some(25.0), 160.0), Some((true, 45.0)), "back, down 45 s");
+        a.note(true, Some(20.0), 100.0);
+        a.note(false, None, 115.0);
+        a.note(false, None, 130.0);
+        assert_eq!((a.ok, a.down_since), (Some(false), Some(115.0)), "down since its first failure");
+        a.note(true, Some(25.0), 160.0);
         assert_eq!((a.tries, a.fails, a.last_ok, a.last_fail, a.down_since), (4, 2, Some(160.0), Some(130.0), None));
         assert_eq!(a.row("pool.ntp.org")["rttMs"], 25.0);
     }

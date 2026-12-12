@@ -116,7 +116,8 @@ import { BiasT, CopyButton, DraftInput, Field, FileInput, NumberInput, ReleaseSl
 import { asTyped, cleanShortName, lcnTable, mhz, mhzList, msps } from "./fieldText.ts";
 import { SourceSuggestion, SourcesAdvice, useSourceAdvice } from "./sourceAdvice.tsx";
 import { ScrollRow, scrollBehavior, TableWrap } from "./scrollRow.tsx";
-import { openTodos, waiting, type Waiting } from "./todo.ts";
+import { codecTarget, openTodos, waiting, type Waiting } from "./todo.ts";
+import { problemsOf } from "./dash/data.ts";
 import { allModes, modeInfo } from "./modes.ts";
 import { folderProblem, parseAccess, sameAccess, sameChannel, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
 import { PrivacyCode, ToneName } from "./ToneName.tsx";
@@ -2951,14 +2952,15 @@ function checkSites(sys: System): void {
 /** Where ETSI's EN 300 395-2 archive is published. */
 const ETSI_CODEC_URL = "https://www.etsi.org/deliver/etsi_en/300300_300399/30039502/";
 
-/** A TETRA system's speech codec: found, or what to do (calls are followed either way). */
-function TetraCodec() {
+/** A TETRA system's speech codec: found, or (while the recorder has its `noCodec` problem) what to do; calls are followed either way. */
+function TetraCodec({ sys }: { sys: System }) {
   const codec = useSelect((x) => x.host?.platform.tetraCodec ?? null, (a, b) => a?.found === b?.found && a?.folder === b?.folder && a?.problem === b?.problem);
-  if (!codec) return null;
+  const missing = useSelect((x) => problemsOf(x, "system", sys.id).some((p) => p.what.kind === "noCodec"));
+  if (!codec || (!codec.found && !missing)) return null;
   return (
-    <div className="field wide" id="need-tetra-codec">
+    <div className="field wide" id={`need-${codecTarget(sys.shortName)}`}>
       <span className="field-label">Speech codec</span>
-      {codec.found ? (
+      {!missing ? (
         <span className="tone-ok small">Found: ETSI's tables, in {codec.folder}</span>
       ) : (
         <>
@@ -3134,7 +3136,7 @@ export function SystemCard(props: { c: Config; i: number }) {
             ))}
           </select>
         </Field>
-        {sys.type === "tetra" && <TetraCodec />}
+        {sys.type === "tetra" && <TetraCodec sys={sys} />}
         {sys.type === "smartnet" && (
           <Field label="Default voice" hint="Unknown talkgroups, until granted">
             <select value={sys.defaultMode ?? "digital"} onChange={(e) => edit((x) => void (e.target.value === "analog" ? (x.defaultMode = "analog") : delete x.defaultMode))}>

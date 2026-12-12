@@ -9,12 +9,14 @@ import { blank, copyOf, copyOverride, copyOwn, copyPerSite, pluginCopies } from 
 import { renameSystemRefs } from "./pluginSettings.ts";
 import { configReplaced } from "./rules.ts";
 import { countTotals, runCounted } from "./dash/counts.ts";
+import { EVENTS_KEPT, HEARD_KINDS } from "./events.gen.ts";
 import type {
   ApiAccess,
   OwnPasskey,
   SignedInApp,
   Session,
   MonitorEvent,
+  ProblemEvent,
   PlatformInfo,
   Problem,
   Reach,
@@ -467,14 +469,29 @@ transport.onMessage = (m: FromRecorder) => {
 /** Lines kept of each system's control channel log. */
 export const LOG_KEPT = 2000;
 
-/** Events kept: as many as the recorder keeps (stats/events.rs RECENT + RECENT_AIR). */
-export const EVENTS_KEPT = 1500;
+/** A problem's event (its start or end, `problem` / `problemGone`): none for a one-off. */
+export function problemEvent(e: MonitorEvent): ProblemEvent | undefined {
+  return e.kind === "problem" || e.kind === "problemGone" ? e : undefined;
+}
 
-/** `events` with `e` added: a start of an episode replaces its events, an end its end (stats/events.rs Monitor::emit). */
-export function withEvent(events: MonitorEvent[], e: MonitorEvent, kept = EVENTS_KEPT): MonitorEvent[] {
-  const ep = e.episode;
-  const rest = ep === undefined ? events : events.filter((x) => x.episode !== ep || (e.ends ? !x.ends : false));
-  return [...rest, e].slice(-kept);
+/** What's heard (a talkgroup or radio new, a signal): kept apart, as the recorder keeps it (events.gen.ts). */
+const heardEvent = (e: MonitorEvent) => HEARD_KINDS.includes(e.kind);
+
+/**
+ * `events` with `e` added: a start of an episode replaces its events, an end its end; then each of the recorder's two rings
+ * its newest, what's heard apart from the rest (stats/events.rs Monitor::emit), so a burst of new radios can't push out a
+ * trouble the recorder still keeps.
+ */
+export function withEvent(events: MonitorEvent[], e: MonitorEvent, kept: { heard: number; rest: number } = EVENTS_KEPT): MonitorEvent[] {
+  const p = problemEvent(e);
+  const ep = p?.episode;
+  const others = ep === undefined ? events : events.filter((x) => problemEvent(x)?.episode !== ep || (p?.ends ? !problemEvent(x)?.ends : false));
+  const all = [...others, e];
+  // (How many over each ring holds: the oldest that many go.)
+  const n = all.filter(heardEvent).length;
+  let [heard, rest] = [n - kept.heard, all.length - n - kept.rest];
+  if (heard <= 0 && rest <= 0) return all;
+  return all.filter((x) => (heardEvent(x) ? heard-- <= 0 : rest-- <= 0));
 }
 
 /** `log` with `lines` added: each system's own, the newest LOG_KEPT, so one system's never push out another's.
