@@ -18,6 +18,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   half their amplitude, so its peak showed about 6 dB under the ADC's and clipping (full scale) never
   registered. It reads the real samples now: the source's peak is about 6 dB higher than before at the
   same gain, a clipping ADC is warned of, and the gain tuner refuses a gain that clips it.
+- **A talkgroup moved to a new channel stays one call (P25 Phase 2).** When a site grants a call
+  and then, mid-transmission, moves it to another frequency or the TDMA carrier's other slot — a
+  simulcast does this at call setup — the recording now follows the move instead of a new call
+  starting and the first being left behind as a 1–2 voice-frame fragment. Those fragments were
+  being uploaded and, sharing the real call's talkgroup and start second, could crowd it out at
+  Broadcastify. A call that goes quiet and reappears on a new channel is still its next
+  transmission, a call of its own, unchanged. A moved call's `freqList` names each channel it was
+  on, with where in its audio and its errors there, and `source_num` is the radio it ended on. If
+  the control channel moves a call back to the channel it just left (within 2 s), a warning says
+  so, once a talkgroup: each move reopens the channel, so its audio may break up.
 - **16-bit samples stay 16-bit until the channelizer takes them.** A bladeRF's sc16 and sc12, a USRP's, a
   SoapySDR device's that sends 16-bit samples (a bladeRF through SoapyBladeRF), a SpyServer's 16-bit stream
   (its digital gain still divided out) and cs16 captures were made

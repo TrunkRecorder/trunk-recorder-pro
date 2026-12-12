@@ -69,10 +69,23 @@ impl FrameErrors {
         self.intervals.iter().map(|i| i.errors).sum()
     }
 
+    /// Seconds of the call's audio each interval is.
+    fn interval_s(&self) -> f64 {
+        self.interval_frames() as f64 * self.frame_samples() as f64 / SAMPLE_RATE as f64
+    }
+
+    /// The errors of the intervals centred in `from_s..to_s` of the call's audio
+    /// (each interval is [`ERROR_INTERVAL_S`]: one goes wholly to the stretch with most of it).
+    pub fn errors_in(&self, from_s: f64, to_s: f64) -> u64 {
+        let (s, frame_s) = (self.interval_s(), self.frame_samples() as f64 / SAMPLE_RATE as f64);
+        let mid = |k: usize, i: &ErrorInterval| k as f64 * s + i.frames as f64 * frame_s / 2.0;
+        self.intervals.iter().enumerate().filter(|&(k, i)| (from_s..to_s).contains(&mid(k, i))).map(|(_, i)| i.errors).sum()
+    }
+
     /// The call record's `errorList`: `pos` / `len` in seconds of the call's audio.
     pub fn intervals(&self) -> Vec<super::record::ErrorInterval> {
         let frame = self.frame_samples() as f64;
-        let interval_s = self.interval_frames() as f64 * frame / SAMPLE_RATE as f64;
+        let interval_s = self.interval_s();
         self.intervals
             .iter()
             .enumerate()
