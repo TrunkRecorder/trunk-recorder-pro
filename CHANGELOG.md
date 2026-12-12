@@ -11,6 +11,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   flipped between its two halves ("TALION CHIEF 1"). The four are now one alias, told once it has
   ended (its padding, its fourth block, or a block repeating an earlier one, as on systems that
   send the first two again). Blocks heard with another talker aren't joined to this one's.
+- **The dashboard's 30-day, 90-day and 1-year charts show more than the week (#389).** A chart fits its time to
+  the history there is, so on a recorder with a week of it, 30 and 90 days drew the same week again, and a year
+  in week-long steps came to a point or two drawn as a few minutes. Those spans are now offered once the history
+  reaches past the shorter one (`statsResult.since`: how far back it goes), and a point of the history spans its
+  whole step on the axis, a day's a day and a week's a week. The unused `Radio` import in `soapy.rs` is gone.
 - **An Airspy's or RFOne's real samples are made I/Q by the channelizer's FFT.** Their real samples went
   through `real_iq` (an fs/4 shift, a 79-tap half-band filter, decimation by 2) on the decoding thread
   before the channelizer; the channelizer now takes them as they are, each pair in one I/Q slot, and its
