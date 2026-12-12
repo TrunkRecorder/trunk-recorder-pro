@@ -238,6 +238,13 @@ impl Store {
         self.read(|x| Ok(x.query("select s from stats_minutes where t >= $1 order by t, id", vals![since])?.iter().map(|r| r.text(0)).collect()))
     }
 
+    /// The first hour the dashboard's history keeps, of any series (Unix s; none: no hours yet).
+    /// (Each series' first by its key, `(series_id, t)`: one seek a series, not a scan.)
+    pub fn stats_first(&self) -> Result<Option<i64>, String> {
+        let sql = "select min((select min(h.t) from stats_hours h where h.series_id = s.id)) from series s";
+        self.read(|x| Ok(x.query_opt(sql, &[])?.and_then(|r| r.opt_int(0))))
+    }
+
     /// The dashboard's hours, added up by bucket ([`HoursQuery`]): (series,
     /// bucket, what its hours add up to).
     pub fn stats_hours(&self, q: &HoursQuery) -> Result<Vec<(String, i64, Bucket)>, String> {

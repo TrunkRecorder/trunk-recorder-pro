@@ -20,7 +20,7 @@ use trunk_app::config::{soapy_driver_is, soapy_pairs};
 use trunk_app::gain::{Reported, ReportedStage};
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
-use crate::sdr::{pump, Block, Control, Gain, Pooled, Radio, Regained, Retuned, Silence, Sink, Stamps, Tunable};
+use crate::sdr::{pump, Block, Control, Gain, Pooled, Regained, Retuned, Silence, Sink, Stamps, Tunable};
 
 type Dev = *mut c_void;
 type Stream = *mut c_void;
@@ -873,6 +873,7 @@ fn stream_blocks<T: Tunable, S: Sample>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sdr::Radio;
 
     /// A device sending 16-bit samples is streamed so, at its full scale's bits; anything else as float.
     #[test]
