@@ -63,12 +63,11 @@ use std::sync::Arc;
 
 use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallIds, CallManager, CallSource, CarriesOn, Flags, Policy, Voice};
 use super::engine::{Event, LiveAudio, Pins, SourceConfig, SystemConfig, Tuning};
-use super::inband::InBandSpec;
 use super::record::RecordedOn;
 use super::recorded::Recorded;
 use super::tally::{CopyTally, FrameCount};
 use super::tape::{Tapes, VoiceTape};
-use super::taps::{OnAir, Streams, TapSet};
+use super::taps::{OnAir, Streams};
 use super::voice::CipherId;
 use super::talkgroups::{Talkgroup, Talkgroups};
 use super::voice::TrackerOut;
@@ -748,6 +747,8 @@ struct Open {
     refused: [bool; 2],
     /// Its signal taps' streams.
     streams: Streams,
+    /// What it is decoded with: its calls' in-band detectors are of it ([`Decoding::inband`]).
+    decoding: Decoding,
 }
 
 impl Open {
@@ -950,17 +951,13 @@ struct CallRules<'a> {
     /// What its calls are recorded by ([`CallConfig::gate`]): the system's, as its trunked calls'
     /// ([`SystemConfig::policy`]).
     policy: Policy<'a>,
-    /// Its encryption keys.
-    keys: Option<&'a Arc<Keyring>>,
-    /// Its signal taps.
-    taps: TapSet,
-    /// How much its tones may vary and still be one, dB ([`SystemConfig::tone_steady_db`]).
-    tone_steady_db: f32,
+    /// The system: what its channels are decoded with ([`SystemConfig::decoding`]) and tapped by.
+    sys: &'a SystemConfig,
 }
 
 impl<'a> CallRules<'a> {
     fn of(sys: &'a SystemConfig) -> Self {
-        CallRules { calls: &sys.calls, policy: sys.policy(), keys: sys.keys.as_ref(), taps: sys.taps, tone_steady_db: sys.tone_steady_db }
+        CallRules { calls: &sys.calls, policy: sys.policy(), sys }
     }
 }
 
@@ -1336,7 +1333,7 @@ impl Conventional {
         // (On the engine's clock: `now_s` is this source's, offset included.)
         let t0 = start_sample as f64 / fs + (now_s - front.sample_position() as f64 / fs);
         // (No conventional mode's codec needs tables of its own.)
-        let decoding = Decoding { vocoder, bank: bank_cfg, analog: ch.analog, keys: rules.keys.cloned(), taps: rules.taps, tone_steady_db: rules.tone_steady_db, codecs: Default::default() };
+        let decoding = rules.sys.decoding(vocoder, bank_cfg, ch.analog, Default::default());
         // (FM: its squelch set on every run, from the noise floor.)
         let spec = VoiceSpec {
             // For the tone detector.
@@ -1349,7 +1346,7 @@ impl Conventional {
         // (A tape is of the air: a stream's audio is kept as its calls are.)
         let tape = (tapes && head.is_some()).then(|| VoiceTape::new(spec, ch.freq_hz, None));
         let meter = (!ch.mode().analog()).then(|| ChannelFilter::new(rate));
-        ch.open = Some(Open { tape, head, voice, meter, opened_s: now_s, carrier_seen: false, last_carrier_s: now_s, peak_db: f64::NEG_INFINITY, judged: [0, 0], live: [None, None], held_until_s: 0.0, tx: None, cipher_ahead: [None; 2], refused: [false; 2], streams: Streams::new(rules.taps, ch.system as u16, ch.freq_hz, rate) });
+        ch.open = Some(Open { tape, head, voice, meter, opened_s: now_s, carrier_seen: false, last_carrier_s: now_s, peak_db: f64::NEG_INFINITY, judged: [0, 0], live: [None, None], held_until_s: 0.0, tx: None, cipher_ahead: [None; 2], refused: [false; 2], streams: Streams::new(rules.sys.taps, ch.system as u16, ch.freq_hz, rate), decoding });
         Self::run(ch, &pre, now_s, meter_thr, num, ids, rules, out);
     }
 
@@ -1605,9 +1602,9 @@ impl Conventional {
         let mode = ch.mode();
         // (An auto decoder puts nothing out before it settles, so what was heard is a settled mode's.)
         let Some(voice) = mode.voice(slot as u8, h.color_code) else { return };
-        let fm = (mode == ConvMode::Fm).then_some(ch.analog.deemph_tau_s);
-        let spec = InBandSpec { units: fm, subaudible: fm.is_some(), steady_db: rules.tone_steady_db };
+        let fm = mode == ConvMode::Fm;
         let o = ch.open.as_mut().unwrap();
+        let spec = o.decoding.inband(fm, fm);
         // The talkgroup: the row's, else the air's, else the row's default.
         let r = h.row.unwrap_or(0);
         let row = &ch.rows[r];

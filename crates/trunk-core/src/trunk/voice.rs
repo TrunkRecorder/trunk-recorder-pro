@@ -23,6 +23,7 @@ use num_complex::Complex32;
 
 use super::calls::Flags;
 use super::frames::{Codec, VoiceFrame};
+use super::inband::InBandSpec;
 use super::taps::{Tap, TapData, TapPiece, TapSet, DISCRIMINATOR_RATE};
 use super::tdma::TdmaTracker;
 use super::tracker::VoiceTracker;
@@ -515,6 +516,13 @@ impl Decoding {
     /// Whether voice in `codec` (none: analog) can be made audio: ACELP (TETRA) only with its tables.
     pub fn decodes(&self, codec: Option<Codec>) -> bool {
         codec != Some(Codec::Acelp) || self.codecs.acelp().is_some()
+    }
+
+    /// What a call's voice on the channel is searched for besides its tones: `analog`, the unit IDs
+    /// it sends (from audio de-emphasised as the channel's is); `subaudible`, its CTCSS tone or DCS
+    /// code (a conventional FM channel's: a trunked one's connect tone would read as one).
+    pub fn inband(&self, analog: bool, subaudible: bool) -> InBandSpec {
+        InBandSpec { units: analog.then_some(self.analog.deemph_tau_s), subaudible, steady_db: self.tone_steady_db }
     }
 }
 
@@ -1309,6 +1317,23 @@ impl Unclaimed {
         let n = outs.iter().rev().take_while(|(_, g, _)| g.is_none() || *g == tg).count();
         let skip = outs.len() - n;
         outs.into_iter().skip(skip).map(|(_, _, o)| o)
+    }
+}
+
+#[cfg(test)]
+mod decoding_tests {
+    use super::*;
+    use crate::trunk::engine::SystemConfig;
+
+    /// A call's in-band detectors are its channel's decoding's: the system's tone steadiness, and
+    /// analog, unit IDs de-emphasised as the channel's audio is.
+    #[test]
+    fn a_calls_inband_spec_is_its_channels_decoding() {
+        let sys = SystemConfig { tone_steady_db: 7.0, ..SystemConfig::conventional("feed") };
+        let analog = AnalogTuning { deemph_tau_s: 530e-6, ..Default::default() };
+        let d = sys.decoding(mbe::Profile::Enhanced, BankConfig::default(), analog, CodecTables::default());
+        assert_eq!(d.inband(true, true), InBandSpec { units: Some(530e-6), subaudible: true, steady_db: 7.0 });
+        assert_eq!(d.inband(false, false), InBandSpec { units: None, subaudible: false, steady_db: 7.0 });
     }
 }
 

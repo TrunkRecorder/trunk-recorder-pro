@@ -38,7 +38,6 @@ use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
 use trunk_recorder_plugin::{CallCopy, CopyFate};
 use super::record::{save_call, RecordedOn, SaveContext};
 use super::recorded::{Recorded, Seam};
-use super::inband::InBandSpec;
 use super::record::{Concluded, SaveRules};
 use super::tally::{self, FrameCount};
 use super::talkgroups::Talkgroups;
@@ -273,6 +272,12 @@ impl SystemConfig {
     /// What its call managers go by while recording (both can change then).
     pub fn policy(&self) -> Policy<'_> {
         Policy { talkgroups: &self.talkgroups, picked: &self.picked, can_decrypt: self.keys.as_ref().is_some_and(|k| !k.is_empty()) }
+    }
+
+    /// What its voice channels are decoded with, trunked or conventional: its keys, taps and tone
+    /// steadiness, with the receivers, vocoder, analog tuning and codec tables of the channel's radio.
+    pub fn decoding(&self, vocoder: mbe::Profile, bank: BankConfig, analog: crate::dsp::AnalogTuning, codecs: CodecTables) -> Decoding {
+        Decoding { vocoder, bank, analog, keys: self.keys.clone(), taps: self.taps, tone_steady_db: self.tone_steady_db, codecs }
     }
 
     /// How its site `site` is named outside the engine.
@@ -1377,9 +1382,8 @@ impl SysHost<'_> {
         r.recordings.insert(
             call.id,
             Recording {
-                // Analog: who is talking, by the unit IDs it sends (no sub-audible tone: a SmartNet
-                // channel's connect tone would read as one).
-                rec: Recorded::new(InBandSpec { units: call.voice.analog().then_some(self.decoding.analog.deemph_tau_s), subaudible: false, steady_db: self.decoding.tone_steady_db }),
+                // Analog: who is talking, by the unit IDs it sends.
+                rec: Recorded::new(self.decoding.inband(call.voice.analog(), false)),
                 on: RecordedOn { recorder: recorder_num, source: src },
                 decrypted: false,
             },
@@ -1570,7 +1574,7 @@ struct Trunk {
 
 impl Trunk {
     fn host<'a>(&self, radio: &'a mut Radio, sys: &SystemConfig) -> SysHost<'a> {
-        let decoding = Decoding { vocoder: radio.vocoder, bank: self.cfg.bank, analog: self.cc().analog(), keys: sys.keys.clone(), taps: sys.taps, tone_steady_db: sys.tone_steady_db, codecs: radio.codecs.clone() };
+        let decoding = sys.decoding(radio.vocoder, self.cfg.bank, self.cc().analog(), radio.codecs.clone());
         SysHost { radio, site: self.site, decoding }
     }
 
@@ -5141,6 +5145,7 @@ mod tests {
     /// the events, and the copies the first saved record tells.
     fn held_by_another_call(dedupe: bool) -> (Vec<Event>, Vec<CallCopy>) {
         use super::super::frames::{Codec, VoiceFrame};
+        use super::super::inband::InBandSpec;
         let (mut e, _) = two_sites_core(80, "", dedupe, 100, 0.0, "");
         e.drain_events();
         let copy = |id: CallId, site: u16, start_s: f64, until_s: f64, good: usize| {
