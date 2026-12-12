@@ -108,6 +108,13 @@ removed, signed out everywhere, or what they allowed it with gone. Behind
 a proxy's sign-in the proxy's user allows it the same way; the app's
 requests need the proxy's own headers for programs (Cloudflare Access: a
 service token's).
+A pairing link (a QR code shown with a new View token in Setup → Access):
+trp://pair?url=<origin>&token=<trp_ secret>&name=<user>, each value
+percent-encoded; ignore other parameters. Accept it only when the scheme is
+trp, the host pair, url http(s) and token ^trp_[0-9a-f]{64}$; check it with
+GET <url>/api/session (Authorization: Bearer <token>), keep the token in the
+platform's secret store. It's the user's own View token, no expiry; 401 once
+the user is removed or the token made again.
 POST /api/logout {"all": true} (built-in port): every browser session of the
 user ends (another user's with "user": name, control only); tokens don't.
 Without access: 401 (a browser page: the sign-in page). Access is the lower

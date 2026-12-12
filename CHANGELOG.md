@@ -5,10 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- **Pair TRP Companion with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with
-  TRP Companion**, a QR code of `trp://pair?url=…&token=…&name=…`: the page's address, the token's secret and the
-  user's name. It is shown only for View tokens and only while the secret is on screen. The code is drawn in
-  the page, by a small encoder of our own (`web/src/qr.ts`, after Nayuki's MIT-licensed generator).
+- **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
+  app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
+  from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the
+  format and how to read it are in the API docs (Pairing with a QR code). It is shown only for View tokens and
+  only while the secret is on screen. The code is drawn in the page, by a small encoder of our own
+  (`web/src/qr.ts`, after Nayuki's MIT-licensed generator).
 - **An Airspy's or RFOne's real samples are made I/Q by the channelizer's FFT.** Their real samples went
   through `real_iq` (an fs/4 shift, a 79-tap half-band filter, decimation by 2) on the decoding thread
   before the channelizer; the channelizer now takes them as they are, each pair in one I/Q slot, and its

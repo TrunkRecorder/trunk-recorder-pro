@@ -654,6 +654,105 @@ them; Cloudflare Access wants a service token's `CF-Access-Client-Id` and
 `CF-Access-Client-Secret` headers, which let a program through and sign
 nobody in.
 
+### Pairing with a QR code
+
+A phone or tablet app can be set up without typing anything: when the
+owner makes a **View** token in Setup → **Access**, the banner that shows
+its secret also shows a QR code, **Scan with an app**. The code is a
+**pairing link**: the recorder's address, the token and the user's name.
+Any app may read it. Nothing is registered, and the recorder makes and
+stores nothing new for it: it's the token the banner shows once anyway.
+
+```
+trp://pair?url=<address>&token=<secret>&name=<user name>
+```
+
+| Field | |
+|---|---|
+| `url` | The built-in interface's origin, `http://192.168.1.20:8080` or `https://radio.example.com`: scheme, host, port if not the scheme's own, no path. The page offers each address other devices reach (Setup's **Reachable at**), the page's own first unless it's this computer's (`localhost`); the owner picks the one the phone will use |
+| `token` | The user's access token, `trp_` and 64 hex digits |
+| `name` | The user's name on the recorder (`Joe's iPhone`), to show; the token says who, not this |
+
+Each value is percent-encoded (`encodeURIComponent`), so a URL parser
+gets them back exactly. **Ignore any other parameter**: fields may be added
+later, and a link with them still pairs.
+
+**Reading it.** Scan with the platform's own reader (AVFoundation's
+`AVMetadataObjectTypeQRCode` or VisionKit's `DataScannerViewController` on
+iOS, ML Kit or ZXing on Android, `BarcodeDetector` or jsQR in a browser);
+the code is byte mode, UTF-8. Then:
+
+1. Parse the text as a URL. It's one when the scheme is `trp` and the host
+   is `pair`; anything else isn't a pairing link.
+2. Take `url`, `token` and `name` from the query. `url` must parse, with
+   scheme `http` or `https`; `token` must match `^trp_[0-9a-f]{64}$`.
+3. Ask `GET <url>/api/session` with `Authorization: Bearer <token>`.
+   `access` is `"listen"` and `user` the name: it works from here. A 401
+   is a token that's been removed or made again. A request that never
+   arrives is an address this device can't reach (`localhost`, another
+   network): say so, and let the user type another.
+4. Keep the token where the platform keeps secrets (the Keychain, Android's
+   Keystore), never in plain settings, and send it as any token goes
+   (`Authorization: Bearer`, `?token=` on a WebSocket where a header
+   can't go; see above).
+
+```js
+// A pairing link → { url, token, name }, or null when it isn't one.
+function readPairingLink(text) {
+  let u;
+  try { u = new URL(text); } catch { return null; }
+  if (u.protocol !== "trp:" || u.host !== "pair") return null;
+  const q = u.searchParams;
+  const url = q.get("url") ?? "", token = q.get("token") ?? "", name = q.get("name") ?? "";
+  try { if (!/^https?:$/.test(new URL(url).protocol)) return null; } catch { return null; }
+  if (!/^trp_[0-9a-f]{64}$/.test(token)) return null;
+  return { url, token, name };
+}
+
+const p = readPairingLink(scanned);
+const session = await fetch(`${p.url}/api/session`, { headers: { Authorization: `Bearer ${p.token}` } });
+// 200 { access: "listen", user: "Joe's iPhone", … }: then new TrunkClient({ server: p.url, token: p.token })
+```
+
+```swift
+// Swift: the same, from the scanned string.
+func readPairingLink(_ text: String) -> (url: URL, token: String, name: String)? {
+    guard let c = URLComponents(string: text), c.scheme == "trp", c.host == "pair" else { return nil }
+    let q = Dictionary((c.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+    guard let s = q["url"], let url = URL(string: s), ["http", "https"].contains(url.scheme ?? ""),
+          let token = q["token"], token.range(of: "^trp_[0-9a-f]{64}$", options: .regularExpression) != nil
+    else { return nil }
+    return (url, token, q["name"] ?? "")
+}
+```
+
+**Opened by the camera.** An app may register the `trp` scheme, so the
+system camera opens the link in it; but any app can claim `trp`, and on
+iOS which one opens it is undefined when two do. Scan inside the app; treat
+a link that arrives from elsewhere like one scanned, and ask before
+adding it ("Add radio.example.com as Joe's iPhone?").
+
+**What it gives, and how it ends.** A user's own token: View, and no
+expiry. That's the difference from [Apps](#apps), which signs an app in
+through the browser and gives it a token of its own for 30 days (and can
+ask for Admin). Pair a phone that's only to look and listen; use the
+app sign-in where the person should sign in themselves, or the app needs
+more. The token stops working when the owner removes the user or makes
+their token again; then requests answer 401, and the app should say so
+and offer to scan again.
+
+**The code is the secret.** A photo of it is the token: the page shows it
+only for View, and only while the secret itself is on screen (**Done**,
+removing the user or leaving the page takes it away; an Admin token never
+gets one). Over plain HTTP the token crosses the network in the clear, as
+[above](#signing-in); give the phone an HTTPS or VPN address where there
+is one.
+
+**Making one yourself**, for a token you already have (a headless
+recorder, a kiosk set up by script): the same link, percent-encoded, as
+a QR code by any tool, e.g.
+`qrencode -t ansiutf8 "trp://pair?url=http%3A%2F%2F192.168.1.20%3A8080&token=trp_…&name=kiosk"`.
+
 ### curl
 
 ```sh

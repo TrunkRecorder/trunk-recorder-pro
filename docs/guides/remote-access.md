@@ -140,12 +140,14 @@ user signs out everyone signed in as them (from Setup at once; with `trunk-pro a
 the restart). Programs and scripts sign in with a token too; see
 [Signing in](../api/README.md#signing-in) in the API docs.
 
-**Pairing TRP Companion.** A **View** token's banner also shows a QR code, **Scan with TRP Companion**: in the
-iPhone app, tap **Scan QR code** (where you add a recorder) and point it at the code, and the app gets this page's address, the token and the user's name in
-one go, with nothing to type. The code is `trp://pair?url=<address>&token=<secret>&name=<name>`, each part
-percent-encoded; `url` is the address this page was opened at, so open Setup at the address the phone can reach
-(not `localhost`). It is on screen only as long as the secret is: **Done**, or leaving the page, removes it, and
-an Admin token never gets one. Anyone who photographs the code has the token, so show it as you would the secret.
+**Pairing a phone with a QR code.** A new **View** token's banner also shows a QR code, **Scan with an app**:
+an app that pairs this way (TRP Companion on iPhone is one) scans it and gets the recorder's address, the
+token and the user's name, with nothing to type. Pick the **Address** the phone will use: the code offers
+each one other devices reach (**Reachable at**), never `localhost`; when there's none, turn on **Other devices
+too** under Direct connections, or reach it over Tailscale or a tunnel. The code is on screen only as long as
+the secret is (**Done**, or leaving the page, removes it), and an Admin token never gets one. Anyone who
+photographs it has the token, so show it as you would the secret. App builders: the format and how to read it
+are in [Pairing with a QR code](../api/README.md#pairing-with-a-qr-code).
 
 **Without a token.** **None** (the default): everything but the sign-in page needs a token.
 **View** (`anonymous: "listen"`): anyone who reaches the port can look and listen, and needs a
