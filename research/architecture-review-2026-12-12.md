@@ -1,0 +1,392 @@
+# Architecture review, 2026-12-12
+
+Reviewed at main `45fb95e4`, 73 merges and about 27,000 added lines after the
+last review's fixes landed (`c8a59536`, PR #318; tracker
+`architecture-review-2026-11-29.md`). About 30 of the merges were contributor
+PRs. The question: did the range bring architectural regressions or
+duplication, looked at as a whole and not PR by PR.
+
+Nine read-only reviewers: radio drivers, TETRA and the other protocols, the
+engine's call lifecycle, tones, the app layer (session, config, stats,
+problems, events), plugins and SDK, server and access, the web, and one
+tracing six concepts end to end. Nothing was built, run or changed.
+
+How to read the marks:
+
+- **V**: I read the cited code myself and the claim holds (by reading; no
+  failing run backs any of these).
+- **R**: a reviewer reported it; not re-checked. Confirm before fixing.
+- Open items of the November 29 tracker are repeated only where the range
+  built more on them.
+
+## Verdict
+
+The mechanisms held. Every driver still reads through `sdr::pump` with the
+`Silence` classes and `Source::gain()`. `CallManager::heard` is still the one
+voice-to-call rule and `Session::lost` the one exit for a lost call. Every new
+config edit goes through `accept` and `commit_config`. `About::of` and
+`may_take` still gate what a plugin is sent. `trunk_app::problems` is still
+the one judge of health. New commands, fields and routes take their audience
+from `Command::needs`, `audience` and the `access::view` macros. The fate
+vocabulary stayed one SDK table (`CopyFate` joined it), `recordTalkgroups` is
+the SDK `Talkgroups`, 16-bit samples are one `I16Scale`, and TETRA took one
+row in the kind table and the shared Viterbi and CRC. No back-compat shim or
+migration was added.
+
+The new duplication sits at the edges of those mechanisms, in eight themes,
+most costly first:
+
+1. **The event feed is a second model of the same troubles.** The Events page
+   (#340) built episodes, levels and identity on `MonitorEvent`, beside the
+   problems list, and "going on" is now answered twice.
+2. **Identity by run index or by name came back in the new features**: a
+   stored call copy's radio, the Record switch, plugin alerts, control events,
+   the tones ▶ button.
+3. **TETRA is clean in the middle and bolted on at the edges**: its own call
+   hold timer, two answers to what identifies a site, a missing codec told
+   outside the problems list, and about twenty hand-kept sites beyond the
+   kind table.
+4. **Tone thresholds are answered at two layers.** Five PRs each added a rule
+   where they touched; "same tone", "bridge a gap" and "too short to be a
+   tone" each have two or three definitions with different numbers.
+5. **Multi-site saving predicts its own verdict three ways**, and panic
+   recovery has five reset sites with four behaviours.
+6. **Radio edges**: the 16-bit clipping rule and SoapyRemote's `remote=` are
+   each written twice with different results; `Takes` is used by one driver;
+   sample formats cost a method per consumer.
+7. **"Which talkgroups" still has a second shape** in delay rules.
+8. **Hand-kept TypeScript copies with no test**, and the browser judging
+   health in three new places.
+
+Two access leaks and eight bugs were found on the way (sections 1 and 2).
+
+## 1. Privacy and access
+
+- [ ] **V** SoapyRemote servers found on the LAN go to View and anonymous
+  connections. #352 adds `j["servers"]` (each server's host name and
+  `ip:port`) to the SoapySDR listing (`trunk-pro/src/radio/soapy.rs:424`);
+  `ToClient::Radios` is audience Everyone
+  (`trunk-app/src/protocol.rs:699-704`). The last review withheld the
+  recorder's own LAN URLs from View; other machines' now go out. Fix:
+  `Radios` as `Out::Split` with an `access::view::listen_radios` (no
+  `servers`, device `args`, `searchPaths`), or Control only. S.
+- [ ] **V** Events still name machine paths to View. `listen_host` strips a
+  folder's `path`, `detail`, `fix` and a disk's `path`, `mount`
+  (`trunk-pro/src/access/view.rs:61-63`), but `FolderUnwritable`,
+  `FolderWritable` and `DiskLow` carry the same facts to everyone
+  (`trunk-app/src/stats/events.rs:111-125`), and the greeting replays recent
+  events. Older than the range; the Events page shows them. Fix: one
+  allow-list for `host` and events (`listen_event`). S.
+
+## 2. Bugs found on the way
+
+- [ ] **V** A stored call copy names its radio by this run's index.
+  `CallCopy.source: usize` (SDK `protocol.rs:361-362`, filled at
+  `trunk-core/src/trunk/multisite.rs:264`) is kept in the call's record, and
+  the dashboard resolves it against today's sources
+  (`web/src/dash/CallQuality.tsx:16-21`, `x.index === index`). After Setup's
+  list is reordered, older calls show the wrong radio. `DroppedCall.source`,
+  beside it, is a `SourceId`. #341. Fix: `source_id`, filled by the session.
+- [ ] **V** No clipping is shown for a 16-bit SpyServer stream with digital
+  gain over 1. The meter counts `m / full >= 0.99` with `full` scaled by the
+  gain (`trunk-app/src/stats/meter.rs:92`, `iq16.rs:42`), which an i16 can
+  never reach; the survey counts at the rail (`trunk-core/src/survey.rs:1819`).
+  #388. Fix: one `I16Scale::clips`.
+- [ ] **V** `Problem.level` is read strictly (SDK `problem.rs:169`), not by
+  `Level::told`. A level a newer recorder adds makes an older plugin skip the
+  whole `status` message: the case SDK 0.20.0 was for.
+- [ ] **V** A signal with tones at 100–300 Hz or 3500–4000 Hz is accepted
+  (`trunk-app/src/config.rs:1196`) but the audio detector only hears
+  300–3500 Hz (`trunk-core/src/dsp/inband/audio.rs:35`), so it can match only
+  from Phase 2 tone frames, or never.
+- [ ] **V** Plugins get a control channel's decode rate per clock second
+  (`trunk-app/src/session.rs:1969`), the measure #345 replaced everywhere
+  else because a quiet Capacity Plus or LTR site reads near zero.
+- [ ] **V** A conventional system records by `can_decrypt: keys.is_some()`
+  (`conventional.rs:972`), a trunked one by `keys` non-empty
+  (`engine.rs:273`): with an empty keyring they differ. Older; #400 added a
+  field to both builders by hand.
+- [ ] **R** "Going on" sticks. A site switched off is skipped
+  (`stats/mod.rs:744`) and Stop drops the session's `Stats`, so an open
+  `ControlLost` or source episode is never ended in the feed.
+- [ ] **R** With `dropDuplicateCalls` off, a later copy that an earlier saved
+  one fully holds is still marked `Duplicate` and not saved: `save_copies`
+  asks `self.recent.holding` unconditionally (`engine.rs:3002`). Older.
+- [ ] **R** A panic while opening a pre-roll channel leaves the call
+  "recording" with no channel (`engine.rs:1339-1342`), is not counted against
+  `RESETS`, and can repeat on every grant.
+- [ ] **R** A TETRA neighbour added from the survey takes a Network lock the
+  engine enforces and Setup cannot show or clear (theme 3).
+- [ ] **R** The browser keeps one 1500-event list where the recorder keeps
+  two rings (500 heard, 1000 other): a burst of heard events pushes out
+  troubles the recorder still has (`web/src/controller.ts` `EVENTS_KEPT`).
+- [ ] **R** Small: `hello.computer` runs `scutil` on every WebSocket greeting
+  (`server.rs:1347`); `storage.siteActivity` is read from the run's config
+  but counted live, so no restart banner; `Rf.tsx:552` warns at 1 ppm where
+  the recorder's line is 2; a one-radio IQ capture keeps `receiveOn` naming
+  sources the capture's config no longer has
+  (`trunk-pro/src/iq_capture.rs:597-613`; keeping what the radio reaches is
+  by design).
+
+## 3. Themes
+
+### 3.1 Events are a second model of the same troubles
+
+- [ ] **V** `MonitorEvent` has its own kinds, its own level scale
+  (`"info" | "warn" | "bad" | "ok"`, `stats/events.rs:199`) and, new in #340,
+  its own identity: `episode()` builds strings by hand
+  (`events.rs:228-249`): `control/{system}/{site}` from names,
+  `source/{id}`, `plugin/{id}`, `folder/{name}`, `"spool"`, `"clock"`,
+  `problem/{about json}/{kind}`. The last arm is the SDK `About` restated.
+- [ ] **V** Problem edges are translated into separate event kinds in two
+  places (`stats/mod.rs:739-780`: `ControlLost` about `Site(id)` becomes
+  `ControlLost { system: short_name, site: site_name }`;
+  `trunk-pro/src/monitor.rs:306-321`), and five emitters keep their own edge
+  state for troubles that are also problems (**R**: `folder.rs:249,260`,
+  `clock.rs:320-322`, `monitor.rs:64,249`, `plugins/manage.rs:677-684`).
+- [ ] **V** The Events page filters a system's events by
+  `e.system === shortName` (`web/src/dash/Events.tsx:219,256`); problem
+  events carry no `system`, so a system's own problems are not on its page.
+- [ ] **R** The session's own problem kinds (`ppmOff`, `rateOff`,
+  `fullScale`, `controlPoor`, `underUsual`) raise no events, so "Going on N"
+  misses them while the lights show them.
+- [ ] **V** Two lasting conditions are told outside the list. TETRA's missing
+  speech codec is a log line and a `platform.tetraCodec` field that Setup
+  alone reads (`runtime.rs:767-770`, `monitor.rs:135-142`,
+  `web/src/Setup.tsx:2955-2965`); `problems.rs` has no codec problem, the
+  pattern the last review removed for M4A (`NoEncoder`). **R**: a channel or
+  site left off after three panic resets is only `Event::Reset`, a log line
+  (`session.rs:2131-2135`).
+- [ ] **R** Adding a problem that also gets an event touches nine places
+  (the `What`, the judge, a `MonitorEvent` variant, a translator, `level()`,
+  `episode()`, the TS union, three `Events.tsx` switches, `problemText`).
+
+**One mechanism:** a trouble event is an edge of the problems list, carrying
+the `Problem` (its `About`, `What`, SDK `Level`). The episode key is
+`(About, kind)`. "Going on" is the list; the feed is history. One-offs keep
+their own kinds (`tgFirstSeen`, `alert`, `clockStep`, `spoolFull`, link
+up/down). The legacy kinds stay only as far as Trunk Monitor reads them. L.
+
+### 3.2 Identity by index or name came back
+
+- [ ] **V** `CallCopy.source` is the run's index (bug above).
+- [ ] **V** `Command::SetSystemEnabled { system: String }`
+  (`trunk-app/src/protocol.rs:851`), matched by short name in its own loop
+  (`trunk-pro/src/server.rs:1834-1850`), while `ReleaseRadio` beside it takes
+  a `SourceId` and the session takes a `SystemId`. #305. **R**: "a system is
+  off" is also held three ways (`System.enabled`, `Conventional.disabled`,
+  `Listening::Off`), and `Ctx::live_systems` patches the run's config beside
+  `Config::live_parts` (`runtime.rs:499-524`).
+- [ ] **R** SDK `Alert` (#383) names its system by `short_name` only
+  (SDK `protocol.rs:1581-1588`) and is copied field by field into
+  `MonitorEvent::Alert` (`stats/events.rs:155-175`).
+- [ ] **V** Control events and their episodes go by short name and site name
+  (3.1); renaming a site mid-episode splits it.
+- [ ] **R** Tones ▶ finds "the call it was heard on" in the browser by
+  matching display text over the last 10 calls
+  (`web/src/dash/Tones.tsx:40-46`). The recorder knows the call when it tells
+  the pattern (`TonePatternEvent.call_num`) but `PatternSeen` keeps only
+  `{t, tg, pattern}` (`trunk-app/src/stats/radio.rs:389-395`). #381.
+- [ ] **R** Browser `SiteStatus` has no id or key, so `dashSystems` matches
+  status to config by name and rebuilds series keys in JS
+  (`web/src/dash/data.ts:18-22,112-127`). Mostly older; touched in range.
+- [ ] **V** A second gate predicate: `may_know` for problems
+  (`trunk-pro/src/plugins/host.rs:761-774`) passes a problem about a site the
+  run doesn't have, where `known` sends nothing. Two types are named `About`
+  (SDK `problem.rs:18`, `plugins/delay.rs:51`). Fix: an `About::problem`
+  constructor, then `known` and `may_take`. S.
+
+**One mechanism:** ids on every new wire field (`source_id`, `system_id`,
+`site_id`), `SetSystemEnabled { system: SystemId }`, the call's path on the
+tones row. Possibly the id newtypes in the SDK (`serde(transparent)`), so the
+wire types stop carrying bare `u32`. S each; M for the newtypes.
+
+### 3.3 TETRA: clean in the middle, bolted on at the edges
+
+Held: `ControlChannel` with `CarrierPlan::Hunt` (one main carrier, so
+`Watched` rightly doesn't apply), `VoiceSpec::for_channel`, `Voice::Tetra`
+into `CallManager`, `KindInfo`, `bits::viterbi` and `bits::crc` shared with
+NXDN, the survey probe reusing `cell::Carrier` and `site_identity()`.
+
+- [ ] **V** Its own call hold and refresh: `HOLD_S = 8.0`, and `follow` makes
+  up an `Update` message a second for each call
+  (`trunk-core/src/tetra/site.rs:20-22,268-272`), beside the general
+  `repeats_grants` / `hold_repeats` that DMR Tier III and LTR use (**R**:
+  `control.rs:209-214`, `calls.rs:725-790`). The made-up messages reach the
+  log and plugins. Fix: `repeats_grants() = true`. M.
+- [ ] **V** What identifies a TETRA site is answered twice:
+  `site_fields(Tetra) = [Site]` (`identity.rs:105`, which feeds `KindInfo`,
+  `systemKinds.gen.ts` and Setup's lock) and
+  `identity_fields = [Network, ColorCode, Site]` (`control.rs:581`, which the
+  lock check uses). Every other kind returns `site_fields` or a subset. S.
+- [ ] **V** The web maps a neighbour's P25-shaped address for TETRA by kind
+  string: `if (type === "tetra") return { network: a.sysId, site: a.site }`
+  (`web/src/config.ts:637`). Fix: the recorder sends a neighbour's address as
+  an `Identity`, as it does a site's own. M.
+- [ ] **V** The missing codec is outside the problems list (3.1).
+- [ ] **R** Private copies: the ETSI fixed-point operators
+  (`tetra/acelp.rs:85-130` vs `mbe/fixed.rs:49-190`); the convolutional
+  encode loop four times and "re-encode and count" twice
+  (`nxdn/fec.rs:76-84,113-115`, `tetra/fec.rs:105-111`,
+  `tetra/speech.rs:105-107,133-138`); a private CRC (`tetra/speech.rs:41`).
+- [ ] **R** About twenty sites beyond the kind table: survey `Kind` and
+  `Receivers` (`survey.rs:221-237,577-603`), sitecheck
+  (`sitecheck.rs:115,153,158,168`), a Voice-to-label table
+  (`session.rs:2245-2254`), `VoiceReport.acelp` as a field per codec, five
+  hand TS unions (`protocol.ts:325,1348,1350,1611`, `data.ts:86`),
+  `CODECS` (`data.ts:32`), a third per-kind "Add" block
+  (`web/src/Survey.tsx:189-221`). The survey and site-check words were a
+  "left" item on 11-29; TETRA paid for it.
+- [ ] **R** Also in protocols: LTR's new carrier-key detector repeats EDACS's
+  (`ltr/mod.rs:300-370` vs `edacs/site.rs:150-160`); LTR's `locked_s`
+  overlaps `quiet_s` (`control.rs:198,206,993,997`); Harris Phase 1 has its
+  own repeat suppression (`p25/alias.rs:110,150,170`) beside
+  `UnitAliases::learn`; the tool raster loop is copied a third time
+  (`tetratool.rs:67-70`).
+
+### 3.4 Tone thresholds at two layers
+
+Held: one front end (`AudioTones` → `ToneSeg` → `pattern::patterns`), Morse
+on the same segments, one matcher (`Signal::matches_heard`), one player,
+labels through wasm.
+
+- [ ] **R** "Same tone" is 1 % (an unnamed literal, `audio.rs:178`), 0.6 %
+  with 10 % strays (`audio.rs:50,54`) and 2 % (`pattern.rs:117`). "Bridge a
+  gap" is one level-gated block in the detector (`audio.rs:182-205`, #375),
+  then any gap up to 21 ms or 100 ms with no level test in `singles`
+  (`pattern.rs:283`), which re-merges what the detector split. "Too short" is
+  60 ms and a spectral test under 0.3 s in the detector
+  (`audio.rs:46,64-70`), then 0.15 s and 0.1 s by length in the pattern layer
+  (`pattern.rs:141-142`).
+- [ ] **V** Pitch bounds three ways (bug above); **R** a frame tone's
+  tolerance two ways (`tables.rs:84-86` vs `:92-94`), retyped as prose in
+  three places.
+- [ ] **R** `InBandSpec` is built by hand at `engine.rs:1368` and
+  `conventional.rs:1609`, and `tone_steady_db` is carried twice in
+  conventional. The same shape as the `VoiceSpec::for_channel` fix. S.
+- [ ] **R** Pattern kind is hand-encoded in about eight places, Rust to web
+  (older). A `KindInfo`-style table would close it. M.
+
+**One mechanism:** the detector owns bridging and sameness for audio tones
+through named tolerances in `dsp::inband`; the pattern layer bridges only
+frame tones. One `TONE_HZ` that the config check reads. M.
+
+### 3.5 Multi-site saving and panic recovery
+
+Held: `CopyFate` decided once in `multisite::pick`; `Core::save` one path for
+trunked and conventional; `Unclaimed` one implementation; moved-call rules
+composed once in `CallManager::grant`.
+
+- [ ] **R** "May this copy hold that one" is `Kept::holds`
+  (`multisite.rs:143-155`) and three predictors with their own windows:
+  `waits_for` (`:325-328`), `may_hold` (`:335-342`, #401), `behind`
+  (`:552-558`, #353), plus `Recent`'s `2 * TWIN_WINDOW_S` (`:171`). Fix: one
+  span-level `could_hold` beside `holds`. M.
+- [ ] **R** Start order is enforced in `MultiSite::ready` and again by
+  `Core::oldest_first` re-sorting (`engine.rs:2970-2980`). S–M.
+- [ ] **R** Panic recovery has one outer seam (`Engine::guarded`) but five
+  inner reset sites with four outcomes and four `resets` counters
+  (`engine.rs:1062-1080,1331-1342,2633-2651`, `conventional.rs:1197-1311`,
+  `inband.rs:124-128`). Fix: `panics::Resets`. S–M.
+- [ ] **R** `CallEnd` is stretched: a moved call with no source for its new
+  channel ends `Reassigned` (`calls.rs:1182`), panic resets end `Stopped`,
+  the same as a user's Stop. S.
+- [ ] **V** `DropStage` is dead code that came back through a rebase
+  (`trunk-app/src/protocol.rs:177-185`, no users; b7c7a6ca). Delete.
+- [ ] **R** Corpus replay re-implements slot routing around `Unclaimed`
+  (`trunk-pro/src/tape_file.rs:117-169`). M.
+- [ ] **R** A control channel's decode rate is computed four ways
+  (`session.rs:90-102`, `stats/mod.rs:319-329`, `session.rs:1916,1969`).
+
+### 3.6 Radio edges
+
+- [ ] **V** 16-bit clipping rule twice (bug above).
+- [ ] **V** SoapyRemote's `remote=` is parsed twice: `soapy_remote()` strips
+  the scheme and a trailing `/`, adds the port and lowercases
+  (`trunk-app/src/config.rs:367-371`, #352); `network_address()` strips the
+  scheme only (`:905-907`). One server spelled two ways gets two device keys.
+  S.
+- [ ] **R** `Takes` (#337) is computed for every source and used by the RTL
+  driver alone (`runtime.rs:1019-1050`); two Airspy, HackRF or bladeRF
+  sources on "first available" still open the same radio, and each driver
+  words its own "(first)". M.
+- [ ] **R** Sample formats cost a `push_*` method in five consumers and a
+  dispatch in four callers; `Session` and `Feeder` hold identical copies
+  (`session.rs:755-797` vs `:1238-1279`). #388 added to each. Fix: one
+  `IqSlice` and one `push`. M.
+- [ ] **R** Open 11-29 items extended, not closed: found radios as per-kind
+  JSON (three more shapes: `bladerf.rs:396`, `soapyremote.rs:124`,
+  `airspy.rs:153`) and five `Caps` key formats. `RADIO_KEYS` is a hand list
+  every new driver option must join (`iq_capture.rs:796`).
+- [ ] **R** Two rules for "an address another device could use":
+  `reach::usable` (`reach.rs:137-145`) and SoapyRemote's, which also skips
+  docker and veth interfaces (`soapyremote.rs:51,130-134`).
+
+### 3.7 "Which talkgroups" has a second shape
+
+- [ ] **R** `DelayRule { talkgroups, except_talkgroups }`
+  (`trunk-app/src/config.rs:2531-2550`) has its own matcher
+  (`plugins/delay.rs:98-140`) and its own picker
+  (`web/src/Delays.tsx:100-146`), converting to the SDK shape and back. "Only
+  these" with an empty list means every talkgroup there and is an error in
+  `Talkgroups`. Fix: the rule holds a `Talkgroups` and renders
+  `TalkgroupPicker`. M.
+
+### 3.8 The web: untested copies, and judging again
+
+- [ ] **V** The browser judges in three new places: clean share at 70 and 90
+  (`web/src/dash/CallQuality.tsx:13`, #341; the recorder has no such rule),
+  a source's rate off (`data.ts:554`, the same predicate as
+  `What::RateOff`), and `bySite` (**R**, `data.ts:130`, re-deriving
+  `StorageSettings::keeps_sites`).
+- [ ] **R** `CopyFateKey`, `LossKind` and the problem kinds are hand unions
+  that `the_fates_protocol_ts_names_are_the_recorders` does not check
+  (`trunk-pro/src/protocol_tests.rs:761-776`). The browser decides "kept" by
+  `c.fate !== "duplicate"` (**V**, `CallQuality.tsx:28`). S.
+- [ ] **R** Kind-name string tests rose from 198 to 210. `byPlace` was added
+  to `sourceKinds.gen.ts` and is read once, while `=== "rtlsdr"` is tested
+  six times around it (`Setup.tsx:711,715,751,756`, `config.ts:208,218`);
+  bladeRF and USRP wire formats and the oversample rate swap are in Setup and
+  `config.ts` only. S.
+- [ ] **R** Span tables three times (`protocol.rs:965-977`,
+  `controller.ts:760`, `data.ts:168-175`); the recorder-name fallback twice
+  (`advertise.rs:158`, `controller.ts:421`); two pagers and two row renderers
+  for a unit's calls (`Radio.tsx:693-733`, `listen.ts:387-411`,
+  `Listen.tsx:383-401`); four new formatters outside `fmt.ts`, one bypassing
+  `formatMhz` (`data.ts:323`).
+- [ ] **R** Plugin docs are stale for #341: `docs/developer/plugins/events.md`
+  still shows and describes `sites` (removed in SDK 0.22.0), does not
+  describe `copies`, and lacks `notPicked`.
+
+## 4. Held up (checked by the reviewers)
+
+`sdr::pump`, `Silence`, `radio::open`, `Source::gain()` in every driver;
+`Block::I16 { scale }` and `WireFormat` shared; `Delivery::of(Source)` keyed
+on the source, not the kind; one mDNS daemon for advertise and SoapyRemote
+discovery; `CallManager::heard`, `admit`/`gate`, `Session::lost`,
+`Core::save`; `fate.rs` as the one table, labels through wasm;
+`CallRecord.sites` replaced by `copies`, not kept beside it; `accept` and
+`commit_config` for the Record switch, plugin settings, tuner and Bonjour;
+`migrate.rs` unchanged; `Problem`, `About`, `What` defined in the SDK and
+re-exported; `SourceScope` one builder; `About::of` the only gate builder for
+messages; `access::identify` the one identity decision (the 401);
+`access::view` macros forced a decision on every new config field; one
+`StoredCall` builder; the Overview feed and Events page one renderer;
+`CallQuality` one component; `systemNamed` and `SignalChips` in Tones;
+`addFoundSite` one function; no `window.confirm`.
+
+## 5. Suggested order
+
+1. Access and bugs: `radios` and event paths to View; `CallCopy.source_id`;
+   `Problem.level`; the clipping rule; the pitch bounds; plugins' decode
+   rate; delete `DropStage`. All S.
+2. Events as edges of the problems list (3.1), with the TETRA codec and the
+   panic "left off" state as problems. L, and it removes the name keys of
+   3.2 on the way.
+3. Ids on the remaining new wire fields (3.2) and `may_know` into the gate.
+4. TETRA's edges (3.3): `repeats_grants`, one `site_fields`, neighbour
+   identity from the recorder.
+5. Tone tolerances (3.4), then multi-site `could_hold` and `panics::Resets`
+   (3.5).
+6. `Talkgroups` in delay rules (3.7); `IqSlice` and `Takes` for every driver
+   (3.6); the TS union test and the kind-table flags (3.8).
