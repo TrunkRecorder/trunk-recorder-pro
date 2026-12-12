@@ -207,7 +207,7 @@ mod tests {
             (r.site, r.site_id) = ("north".into(), 7);
             r.copies = vec![
                 CallCopy { site_id: 7, site: "north".into(), fate: Some(CopyFate::MostAudio), audio_ms: 4300, clean_ms: 4100, frames: 215, bad_frames: 10, error_count: 12, signal: Some(-62.5), snr: Some(21.0), ..Default::default() },
-                CallCopy { site_id: 8, site: "south".into(), source: 1, fate: Some(CopyFate::Duplicate), preferred: true, audio_ms: 4300, clean_ms: 2700, ..Default::default() },
+                CallCopy { site_id: 8, site: "south".into(), source_id: 3, fate: Some(CopyFate::Duplicate), preferred: true, audio_ms: 4300, clean_ms: 2700, ..Default::default() },
             ];
             r.extra.insert("newField".into(), serde_json::json!({ "a": [1, 2] }));
             db.send(Change::Call { row: call_row("ohmarcs/x", &r, true, false, None, 0), live: true });

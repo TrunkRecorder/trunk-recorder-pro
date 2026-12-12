@@ -791,7 +791,7 @@ impl Source {
     }
     /// The engine's settings for it, tuned to `center_hz`.
     fn engine(&self, center_hz: f64) -> SourceConfig {
-        SourceConfig { center_hz, rate_hz: self.rate(), auto_tune: self.auto_tune && !self.audio(), guard_hz: self.guard_hz, audio: self.audio() }
+        SourceConfig { id: self.id, center_hz, rate_hz: self.rate(), auto_tune: self.auto_tune && !self.audio(), guard_hz: self.guard_hz, audio: self.audio() }
     }
     /// What advice may change about it ([`place::advise`]): a centre typed
     /// in, and the rates it may run at (`found`: what its radio said). A

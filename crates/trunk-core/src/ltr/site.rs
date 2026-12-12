@@ -522,7 +522,7 @@ mod tests {
         let site = SiteConfig { control_channels: vec![r1, r2], protocol: crate::trunk::Protocol::Ltr(LtrConfig::default()), ..Default::default() };
         let ecfg = EngineConfig {
             systems: vec![SystemConfig::trunked("ltr", vec![site])],
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             ..Default::default()
         };
         let e = Engine::new(ecfg).unwrap();
@@ -570,7 +570,7 @@ mod tests {
         let site = SiteConfig { control_channels: vec![hz], protocol: crate::trunk::Protocol::Ltr(LtrConfig::default()), ..Default::default() };
         let ecfg = EngineConfig {
             systems: vec![SystemConfig::trunked("ltr", vec![site])],
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             ..Default::default()
         };
         let e = Engine::new(ecfg).unwrap();

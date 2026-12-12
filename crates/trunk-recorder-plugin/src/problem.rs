@@ -6,7 +6,7 @@
 //!
 //! In JSON: `{"about": {"of": "site", "id": 2}, "level": "error", "what": {"kind": "controlPoor",
 //! "lostPct": 34.0}, "since": 1790771560.0}`. A kind or a thing a newer recorder adds reads as
-//! [`What::Other`] or [`About::Other`].
+//! [`What::Other`] or [`About::Other`], and a level as `info`.
 
 use serde::{Deserialize, Serialize};
 
@@ -166,6 +166,8 @@ impl What {
 #[serde(rename_all = "camelCase")]
 pub struct Problem {
     pub about: About,
+    /// How serious (a level this build has no name for: `info`, [`Level::told`]).
+    #[serde(deserialize_with = "Level::told")]
     pub level: Level,
     pub what: What,
     /// Since when, Unix s (when it was first judged so).
@@ -194,5 +196,15 @@ mod tests {
         assert_eq!((computer.about, computer.what.kind()), (About::Computer, "cpuBusy".to_string()));
         let newer: Problem = serde_json::from_str(r#"{"about":{"of":"antenna","id":1},"level":"warning","what":{"kind":"iced","mm":3},"since":1}"#).unwrap();
         assert_eq!((newer.about, newer.what), (About::Other, What::Other));
+    }
+
+    /// A level a newer recorder adds reads as `info`: the `status` message carrying it is still read.
+    #[test]
+    fn a_newer_level_doesnt_lose_the_status() {
+        let p: Problem = serde_json::from_str(r#"{"about":{"of":"computer"},"level":"dire","what":{"kind":"cpuBusy","pct":95},"since":1}"#).unwrap();
+        assert_eq!((p.level, p.what.kind()), (Level::Info, "cpuBusy".to_string()));
+        let status = serde_json::json!({ "type": "status", "problems": [{ "about": { "of": "site", "id": 2 }, "level": "dire", "what": { "kind": "controlPoor", "lostPct": 34.0 }, "since": 5.0 }] });
+        let Ok(crate::HostMessage::Status(s)) = serde_json::from_value::<crate::HostMessage>(status) else { panic!("status not read") };
+        assert_eq!((s.problems.len(), s.problems[0].about.clone()), (1, About::Site(2)));
     }
 }

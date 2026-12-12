@@ -80,28 +80,28 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
 
 ## 2. Bugs found on the way
 
-- [ ] **V** A stored call copy names its radio by this run's index.
+- [x] **V** A stored call copy names its radio by this run's index.
   `CallCopy.source: usize` (SDK `protocol.rs:361-362`, filled at
   `trunk-core/src/trunk/multisite.rs:264`) is kept in the call's record, and
   the dashboard resolves it against today's sources
   (`web/src/dash/CallQuality.tsx:16-21`, `x.index === index`). After Setup's
   list is reordered, older calls show the wrong radio. `DroppedCall.source`,
-  beside it, is a `SourceId`. #341. Fix: `source_id`, filled by the session.
+  beside it, is a `SourceId`. #341. Fix: `source_id`, filled by the session. **Done: `CallCopy.source_id` (SDK 0.23.0) filled by the engine from `SourceConfig::id` (the engine now carries each source's id, so no index→id step is needed later); `CallQuality.tsx` resolves by id, else "A radio not in Setup now"; old rows read 0.**
 - [ ] **V** No clipping is shown for a 16-bit SpyServer stream with digital
   gain over 1. The meter counts `m / full >= 0.99` with `full` scaled by the
   gain (`trunk-app/src/stats/meter.rs:92`, `iq16.rs:42`), which an i16 can
   never reach; the survey counts at the rail (`trunk-core/src/survey.rs:1819`).
   #388. Fix: one `I16Scale::clips`.
-- [ ] **V** `Problem.level` is read strictly (SDK `problem.rs:169`), not by
+- [x] **V** `Problem.level` is read strictly (SDK `problem.rs:169`), not by
   `Level::told`. A level a newer recorder adds makes an older plugin skip the
-  whole `status` message: the case SDK 0.20.0 was for.
+  whole `status` message: the case SDK 0.20.0 was for. **Done: `#[serde(deserialize_with = "Level::told")]`; a `status` with an unknown level reads (test).**
 - [ ] **V** A signal with tones at 100–300 Hz or 3500–4000 Hz is accepted
   (`trunk-app/src/config.rs:1196`) but the audio detector only hears
   300–3500 Hz (`trunk-core/src/dsp/inband/audio.rs:35`), so it can match only
   from Phase 2 tone frames, or never.
-- [ ] **V** Plugins get a control channel's decode rate per clock second
+- [x] **V** Plugins get a control channel's decode rate per clock second
   (`trunk-app/src/session.rs:1969`), the measure #345 replaced everywhere
-  else because a quiet Capacity Plus or LTR site reads near zero.
+  else because a quiet Capacity Plus or LTR site reads near zero. **Done: plugins get the session's last `decode_rate` judgement (over the air); one `problems::on_air_rate` for all four sites.**
 - [ ] **V** A conventional system records by `can_decrypt: keys.is_some()`
   (`conventional.rs:972`), a trunked one by `keys` non-empty
   (`engine.rs:273`): with an empty keyring they differ. Older; #400 added a
@@ -109,9 +109,9 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
 - [ ] **R** "Going on" sticks. A site switched off is skipped
   (`stats/mod.rs:744`) and Stop drops the session's `Stats`, so an open
   `ControlLost` or source episode is never ended in the feed.
-- [ ] **R** With `dropDuplicateCalls` off, a later copy that an earlier saved
+- [x] **R** With `dropDuplicateCalls` off, a later copy that an earlier saved
   one fully holds is still marked `Duplicate` and not saved: `save_copies`
-  asks `self.recent.holding` unconditionally (`engine.rs:3002`). Older.
+  asks `self.recent.holding` unconditionally (`engine.rs:3002`). Older. **Done: confirmed; `save_copies` asks `Recent` only with duplicates dropped; test `duplicates_kept_save_a_copy_another_call_holds`.**
 - [ ] **R** A panic while opening a pre-roll channel leaves the call
   "recording" with no channel (`engine.rs:1339-1342`), is not counted against
   `RESETS`, and can repeat on every grant.
@@ -169,7 +169,7 @@ up/down). The legacy kinds stay only as far as Trunk Monitor reads them. L.
 
 ### 3.2 Identity by index or name came back
 
-- [ ] **V** `CallCopy.source` is the run's index (bug above).
+- [x] **V** `CallCopy.source` is the run's index (bug above). **Done: `source_id` (section 2).**
 - [ ] **V** `Command::SetSystemEnabled { system: String }`
   (`trunk-app/src/protocol.rs:851`), matched by short name in its own loop
   (`trunk-pro/src/server.rs:1834-1850`), while `ReleaseRadio` beside it takes
@@ -295,8 +295,8 @@ composed once in `CallManager::grant`.
   (`trunk-app/src/protocol.rs:177-185`, no users; b7c7a6ca). Delete.
 - [ ] **R** Corpus replay re-implements slot routing around `Unclaimed`
   (`trunk-pro/src/tape_file.rs:117-169`). M.
-- [ ] **R** A control channel's decode rate is computed four ways
-  (`session.rs:90-102`, `stats/mod.rs:319-329`, `session.rs:1916,1969`).
+- [x] **R** A control channel's decode rate is computed four ways
+  (`session.rs:90-102`, `stats/mod.rs:319-329`, `session.rs:1916,1969`). **Done: `problems::on_air_rate`, used by `stats` (minute, window, average), `session::decode_rate` (log check), and through its result the status summary and plugins.**
 
 ### 3.6 Radio edges
 
@@ -354,9 +354,9 @@ composed once in `CallManager::grant`.
   for a unit's calls (`Radio.tsx:693-733`, `listen.ts:387-411`,
   `Listen.tsx:383-401`); four new formatters outside `fmt.ts`, one bypassing
   `formatMhz` (`data.ts:323`).
-- [ ] **R** Plugin docs are stale for #341: `docs/developer/plugins/events.md`
+- [x] **R** Plugin docs are stale for #341: `docs/developer/plugins/events.md`
   still shows and describes `sites` (removed in SDK 0.22.0), does not
-  describe `copies`, and lacks `notPicked`.
+  describe `copies`, and lacks `notPicked`. **Done: `events.md` shows and describes `copies` (`CopyFate`, `source_id`), no `sites`, and `notPicked` among `reason`s; `writing-plugins.md`'s `testing::call` note says `call.copies`.**
 
 ## 4. Held up (checked by the reviewers)
 

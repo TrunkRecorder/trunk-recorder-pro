@@ -308,18 +308,12 @@ impl SiteWatch {
 /// A control channel's minute, toward its usual: messages decoded a second on the air, from the
 /// minute's averages of `cc/good` and `cc/onAirMs` (none: nothing decoded, or hardly on the air).
 fn minute_rate(good: Option<f32>, on_air_ms: Option<f32>) -> Option<f64> {
-    on_air_rate(f64::from(good?) * 60.0, air_share(on_air_ms.map(f64::from)) * 60.0)
+    problems::on_air_rate(f64::from(good?) * 60.0, air_share(on_air_ms.map(f64::from)) * 60.0)
 }
 
 /// A ring's average (none: empty).
 fn avg(r: &Ring<f64>) -> Option<f64> {
     (!r.is_empty()).then(|| r.iter().sum::<f64>() / r.len() as f64)
-}
-
-/// Messages decoded a second on the air: `good`, so many (a second's average), over `air_s`
-/// seconds on the air (none: under [`problems::RATE_AIR_MIN_S`]).
-fn on_air_rate(good: f64, air_s: f64) -> Option<f64> {
-    (air_s >= problems::RATE_AIR_MIN_S).then(|| good / air_s)
 }
 
 /// A control channel's share of a second (or a minute's average second) on the air, from
@@ -723,7 +717,7 @@ impl Stats {
                 mismatch: y.and_then(|y| y.mismatch.clone()),
                 control_elsewhere_hz: y.and_then(|y| y.control_elsewhere_hz),
                 locked: get("locked").map(|l| l > 0.5),
-                rate: on_air_rate(w.rate.iter().sum(), w.air.iter().sum()),
+                rate: problems::on_air_rate(w.rate.iter().sum(), w.air.iter().sum()),
                 good: avg(&w.good).unwrap_or(0.0),
                 bad: avg(&w.bad).unwrap_or(0.0),
                 usual: w.usual.rate(local_s),
@@ -925,7 +919,7 @@ mod tests {
     /// one hardly on the air isn't judged; one that sends all the time, as ever.
     #[test]
     fn the_rate_is_a_second_on_the_air() {
-        let rate = |secs: &[(f64, Option<f64>)]| on_air_rate(secs.iter().map(|s| s.0).sum(), secs.iter().map(|s| air_share(s.1)).sum());
+        let rate = |secs: &[(f64, Option<f64>)]| problems::on_air_rate(secs.iter().map(|s| s.0).sum(), secs.iter().map(|s| air_share(s.1)).sum());
         let keyed: Vec<_> = (0..30).map(|i| if i < 10 { (20.0, Some(1000.0)) } else { (0.0, Some(0.0)) }).collect();
         assert_eq!(rate(&keyed), Some(20.0));
         assert_eq!(rate(&[(20.0, Some(1000.0)), (0.0, Some(0.0))]), None, "1 s on the air: not judged");

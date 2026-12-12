@@ -93,11 +93,12 @@ fn decode_rate(at: &mut (f64, f64, u64), y: &trunk_core::trunk::SiteStatus) -> O
         *at = (y.now_s, y.air_s, y.good);
         return None;
     }
-    if y.now_s - t0 < RATE_EVERY_S || y.air_s - a0 < crate::problems::RATE_AIR_MIN_S {
+    if y.now_s - t0 < RATE_EVERY_S {
         return None;
     }
+    let per_s = crate::problems::on_air_rate((y.good - n0) as f64, y.air_s - a0)?;
     *at = (y.now_s, y.air_s, y.good);
-    Some(((y.good - n0) as f64 / (y.air_s - a0), y.good - n0))
+    Some((per_s, y.good - n0))
 }
 
 /// Trunk Recorder's status summary comes this often (engine time), s.
@@ -1017,7 +1018,6 @@ pub struct Session {
     /// The wall clock's correction last applied, ms ([`Session::correct_wall_clock`]).
     wall_correction_ms: f64,
     last_plugin_status_ms: f64,
-    plugin_good: Vec<u64>,
     last_plugin_totals_ms: f64,
     /// The codes conventional frequencies carried ([`crate::heard`]).
     heard: HeardCodes,
@@ -1028,6 +1028,9 @@ pub struct Session {
     saving: crate::saving::Clock,
     /// Each system's control messages counted at (its time, its air time, the count), for the decode rate.
     rate_at: Vec<(f64, f64, u64)>,
+    /// Each site's control channel decode rate as last judged ([`decode_rate`]): what the status
+    /// summary and plugins are told (none: not judged yet).
+    decode_rates: Vec<Option<f64>>,
     next_status_s: f64,
     /// The call sign each frequency of each system (by number) was last heard to say.
     call_signs: std::collections::BTreeMap<(u16, u64), String>,
@@ -1110,13 +1113,13 @@ impl Session {
             epoch_ms,
             wall_correction_ms: 0.0,
             last_plugin_status_ms: 0.0,
-            plugin_good: Vec::new(),
             last_plugin_totals_ms: 0.0,
             heard: HeardCodes::default(),
             tune: Default::default(),
             tune_saved: String::new(),
             saving: Default::default(),
             rate_at: Vec::new(),
+            decode_rates: Vec::new(),
             next_status_s: STATUS_EVERY_S,
             call_signs: Default::default(),
             share: Default::default(),
@@ -1513,9 +1516,8 @@ impl Session {
                 out.push(Output::Message(ToClient::Heard { heard: self.heard.json() }));
             }
             if self.plugin_topics.status && now_ms - self.last_plugin_status_ms >= 5000.0 {
-                let dt = if self.last_plugin_status_ms == 0.0 { 0.0 } else { (now_ms - self.last_plugin_status_ms) / 1000.0 };
                 self.last_plugin_status_ms = now_ms;
-                out.push(Output::Plugin(HostMessage::Status(self.plugin_status(dt))));
+                out.push(Output::Plugin(HostMessage::Status(self.plugin_status())));
             }
             if self.plugin_topics.totals && now_ms - self.last_plugin_totals_ms >= TOTALS_EVERY_MS {
                 self.last_plugin_totals_ms = now_ms;
@@ -1892,8 +1894,10 @@ impl Session {
         let st = self.engine.status();
         let warn = self.cfg.log.control_warn_rate_per_s;
         self.rate_at.resize(self.sites.len(), (f64::NAN, 0.0, 0));
+        self.decode_rates.resize(self.sites.len(), None);
         for y in &st.sites {
             let Some((per_s, count)) = decode_rate(&mut self.rate_at[y.site as usize], y) else { continue };
+            self.decode_rates[y.site as usize] = Some(per_s);
             let level = if per_s < warn { Level::Error } else if warn == -1.0 { Level::Info } else { continue };
             let body = Body::DecodeRate { freq_hz: y.control_channel_hz.map(|f| f as f64), per_s, count };
             self.records.push(Record { level, system: Some(self.log_system(y.system, Some(y.site))), call: None, body });
@@ -1913,7 +1917,7 @@ impl Session {
         self.records.push(Record::text(Level::Info, None, "Control Channel Decode Rates:"));
         for y in &st.sites {
             let freq = y.control_channel_hz.map_or("-".to_string(), |f| self.cfg.log.format().freq(f as f64));
-            let rate = if y.air_s > 0.0 { y.good as f64 / y.air_s } else { 0.0 };
+            let rate = self.decode_rate_of(y.site);
             self.records.push(Record::text(Level::Info, Some(self.log_system(y.system, Some(y.site))), format!("{freq}\t{rate:.1} msg/sec")));
         }
     }
@@ -1957,22 +1961,20 @@ impl Session {
         }
     }
 
-    /// `dt`: seconds since the last one (0: the first).
-    fn plugin_status(&mut self, dt: f64) -> trunk_recorder_plugin::Status {
+    fn plugin_status(&self) -> trunk_recorder_plugin::Status {
         let st = self.engine.status();
-        self.plugin_good.resize(self.sites.len(), 0);
         let systems = st
             .sites
             .iter()
-            .map(|y| {
-                let i = y.site as usize;
-                let rate = if dt > 0.0 { y.good.saturating_sub(self.plugin_good[i]) as f64 / dt } else { 0.0 };
-                self.plugin_good[i] = y.good;
-                PluginSystemStatus { scope: Self::site_scope(y), decode_rate: (rate * 10.0).round() / 10.0, active_calls: y.active_calls as u32, recording: y.recording as u32 }
-            })
+            .map(|y| PluginSystemStatus { scope: Self::site_scope(y), decode_rate: (self.decode_rate_of(y.site) * 10.0).round() / 10.0, active_calls: y.active_calls as u32, recording: y.recording as u32 })
             .collect();
         // (Its problems are the app's to add: it has the computer's beside the recording's.)
         trunk_recorder_plugin::Status { time: self.wall(st.now_s), systems, problems: Vec::new() }
+    }
+
+    /// Site `site`'s control channel decode rate as last judged, messages a second on the air (0: not yet).
+    fn decode_rate_of(&self, site: u16) -> f64 {
+        self.decode_rates.get(site as usize).copied().flatten().unwrap_or(0.0)
     }
 
     /// Which site `y` is, as plugins are told ([`trunk_recorder_plugin::SiteScope`]).
@@ -2981,6 +2983,21 @@ mod loss_tests {
         // Its counts start again (another control channel): afresh.
         assert_eq!(decode_rate(&mut at, &y(190.0, 28.0, 10)), None);
         assert_eq!(at, (190.0, 28.0, 10));
+    }
+
+    /// Plugins are told the decode rate as it was last judged over the air, the figure the log
+    /// and the dashboard have: not messages per second of the clock, which a quiet site reads as 0.
+    #[test]
+    fn plugins_get_the_decode_rate_judged_over_the_air() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 858000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [{ "shortName": "dcfd", "type": "p25", "sites": [{ "name": "north", "controlChannelsHz": [857_987_500.0] }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), EPOCH, &|_| None, |_| 0).unwrap();
+        assert_eq!(s.plugin_status().systems[0].decode_rate, 0.0, "not judged yet");
+        s.decode_rates = vec![Some(22.53)];
+        assert_eq!(s.plugin_status().systems[0].decode_rate, 22.5);
     }
 
     fn records(out: &[Output], level: Level) -> Vec<String> {

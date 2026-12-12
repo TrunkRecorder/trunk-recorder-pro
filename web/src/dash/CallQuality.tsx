@@ -3,6 +3,7 @@
 import { Fig, Figs, Meter } from "../charts.tsx";
 import { useSelect } from "../controller.ts";
 import type { CallCopy, CallEntry } from "../protocol.ts";
+import { sourceIndex, sourceTitle } from "../config.ts";
 import { fateLabel } from "../rules.ts";
 import { sourceName } from "./data.ts";
 import { TableWrap } from "../scrollRow.tsx";
@@ -12,12 +13,17 @@ const db = (v: number | null | undefined) => (v == null ? "—" : v.toFixed(0));
 /** A share of clean audio, as levels: under 90 % a warning, under 70 % bad. */
 const cleanLevel = (pct: number | null | undefined) => (pct == null ? undefined : pct < 70 ? "bad" : pct < 90 ? "warn" : undefined);
 
-/** The radio a copy was recorded on, as the dashboard calls it (its number, once it's no longer running). */
-function useRadio(): (index: number) => string {
+/** What a copy says of a radio not in Setup now (removed since, or a call saved before copies named it by id). */
+export const RADIO_GONE = "A radio not in Setup now";
+
+/** The radio a copy was recorded on, by its id, as the dashboard calls it (as Setup does, while it isn't running). */
+function useRadio(): (id: number | undefined) => string {
   const s = useSelect((x) => ({ sources: x.sources, config: x.config }));
-  return (index) => {
-    const src = s.sources?.find((x) => x.index === index);
-    return src ? sourceName(s, src) : `Radio ${index + 1}`;
+  return (id) => {
+    const src = id ? s.sources?.find((x) => x.id === id) : undefined;
+    if (src) return sourceName(s, src);
+    const k = id && s.config ? sourceIndex(s.config, id) : -1;
+    return k >= 0 ? sourceTitle(s.config!, k) : RADIO_GONE;
   };
 }
 
@@ -52,7 +58,7 @@ function Copies({ copies }: { copies: CallCopy[] }) {
               <td>
                 {c.site || "—"}
                 {c.preferred && <span className="badge-kind">Preferred</span>}
-                <div className="muted small">{radio(c.source)}</div>
+                <div className="muted small">{radio(c.source_id)}</div>
               </td>
               <td className="copy-clean" title={`${secs(c.clean_ms)} of ${secs(c.audio_ms)} s clean`}>
                 <Meter value={c.clean_ms} max={longest} zones={[longest * 0.9, longest * 0.7]} invert label="Clean audio" />
@@ -101,7 +107,7 @@ export function CallQuality({ call }: { call: CallEntry }) {
           { k: "Signal", v: db(r.signal), u: "dB" },
           { k: "SNR", v: db(r.snr), u: "dB" },
           !!r.end_reason && { k: "Ended", v: fateLabel("callEnd", r.end_reason) },
-          { k: "Radio", v: radio(kept?.source ?? r.source_num) },
+          { k: "Radio", v: radio(kept?.source_id) },
         ]}
       />
       {copies.length > 1 && <Copies copies={copies} />}

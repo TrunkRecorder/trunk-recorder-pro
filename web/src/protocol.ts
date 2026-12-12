@@ -1401,8 +1401,8 @@ export interface CallCopy {
   /** Its site (absent: a conventional channel's). */
   site_id?: number;
   site?: string;
-  /** The radio it was recorded on (`status.sources[].index`). */
-  source: number;
+  /** The radio it was recorded on, by its id (`status.sources[].id`, a config source's `id`); absent: not known (a call saved before copies named it by id). */
+  source_id?: number;
   fate?: CopyFateKey;
   /** Kept, then not saved (too short, say): its call is told by another copy. */
   not_saved?: NotSavedWhy;

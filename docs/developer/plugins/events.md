@@ -62,12 +62,13 @@ archivers.
   "system": 0,
   "call": {
     "call_num": 412, "short_name": "county", "system_id": 1, "site": "county", "site_id": 1,
-    "sites": [{ "id": 1, "name": "county" }], "talkgroup": 101,
+    "talkgroup": 101,
     "talkgroup_tag": "Fire Dispatch", "talkgroup_description": "", "talkgroup_group": "Fire", "talkgroup_group_tag": "Fire Dispatch",
     "freq": 857587500, "start_time": 1790771550, "stop_time": 1790771554, "call_length": 4, "call_length_ms": 4180,
     "emergency": 0, "encrypted": 0, "priority": 0, "phase2_tdma": 0, "tdma_slot": 0, "audio_type": "digital",
     "freqList": [{ "freq": 857587500, "time": 1790771550, "pos": 0, "len": 4, "error_count": 0, "spike_count": 0 }],
-    "srcList": [{ "src": 1116707, "time": 1790771550, "pos": 0, "emergency": 0, "signal_system": "", "tag": "", "tag_ota": "E14" }]
+    "srcList": [{ "src": 1116707, "time": 1790771550, "pos": 0, "emergency": 0, "signal_system": "", "tag": "", "tag_ota": "E14" }],
+    "copies": [{ "site_id": 1, "site": "county", "source_id": 2, "fate": "only", "audio_ms": 4180, "clean_ms": 4100, "frames": 209, "bad_frames": 1, "error_count": 4, "signal": -61.5, "snr": 22.0 }]
   },
   "files": {
     "json": "/home/me/TrunkRecorderPro/county/2026/9/30/101-1790771550_857587500.json",
@@ -100,11 +101,19 @@ Fields worth knowing:
   the call: every talkgroup in the patch, its own included, ascending (empty when absent). A
   patched call is usually recorded on the patch's supergroup, which is often not in the talkgroup
   list, so this is how to tell what it carried.
-- **`site`** is the site the call was kept from, and **`sites`** every site of its system it was
-  recorded on (`id` and `name`), the kept copy's first. A copy the saved one doesn't hold all of
+- **`site`** is the site the call was kept from, and **`copies`** every copy of the call
+  (`CallCopy`), the best first: one per site of its system that recorded it (a conventional call:
+  its one). Each has `site_id` and `site` (absent on a conventional call), `source_id` (the radio
+  it was recorded on, by its id, `SourceScope::id`; absent when not known), `fate` (`CopyFate`:
+  `only`; the kept copy's why, `preferred`, `mostAudio`, `fewestErrors` or `earliest`; `ownAudio`,
+  kept too for audio no kept copy had; or `duplicate`; none for a name newer than the plugin's
+  SDK), `not_saved` (kept, then not saved: `short`, say), `preferred` (its site is the one
+  preferred), `audio_ms` and `clean_ms` (copies are ranked by the clean audio), `frames`,
+  `bad_frames`, `error_count`, `signal` and `snr` (dB). A copy the saved one doesn't hold all of
   is saved too (better a duplicate than a transmission lost), and copies of one transmission share
-  **`transmission_id`**. A system with `conversationMode` off makes each transmission a call of its
-  own.
+  **`transmission_id`**; every saved copy of a call has the same `copies`. A system with
+  `conversationMode` off makes each transmission a call of its own. (`copies` since SDK 0.22.0,
+  replacing `sites`; `source_id` since SDK 0.23.0.)
 - **`end_reason`** says why it ended: `terminator` (its voice channel's, with conversations off),
   `squelch` (analog, with conversations off), `nextTransmission`, `timeout`, `tooLong`,
   `reassigned`, `released` (the control channel said it's over: TETRA; since SDK 0.21.0) or `stopped`; absent when
@@ -154,7 +163,7 @@ ends; its files, if it was recorded, come later in `call.concluded`.
 | `decrypted` | Some of its voice was decrypted with the system's keys |
 | `duplex`, `packet`, `priority` | The grant's service options. Priority 1 is lowest, 4 the default, 7 highest; 0 not given |
 | `recording` | Whether it's recorded |
-| `reason` | Why not: `encrypted`, `unknownTg` (not in the talkgroup list, and unknown talkgroups aren't recorded), `noRecorder` (all in use), `noSource` (no radio covers its frequency). More may be added |
+| `reason` | Why not (`NotRecorded`): `ignored` (marked Ignore in the talkgroup file), `notPicked` (not among the talkgroups its system records), `unknownTg` (not in the talkgroup list, and unknown talkgroups aren't recorded), `encrypted`, `noRecorder` (all in use), `noSource` (no radio covers its frequency), `noDecoder` (the codec its voice needs isn't set up). More may be added: a name newer than the plugin's SDK reads as none |
 | `start_time` | Unix s |
 | `units` | Radios heard on the call so far. At `call.end`, all of them |
 | `sources` | The same radios, in order, each with its name (`tag`, as the call JSON's `srcList` will have it), when it was first heard (`time`), and what its own transmission said of itself: `emergency`, `encrypted`, `duplex`, `packet`, `priority` |
@@ -430,10 +439,10 @@ And what's wrong now (`problems`), as the recorder judges it.
 | `protocol` | Its system's `kind`: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr` or `tetra` |
 | `control_channel_hz` | The control channel being decoded; `null` while it searches |
 | `source` | The radio it's heard on (`SourceScope::index`) |
-| `voice_sources` | The radios its calls' copies have been recorded on since recording started (`SourceScope::index`; each call's `copies[].source`): a site whose voice channels are beyond its control channel's radio is heard on these too. Left out until its first recorded call ends |
+| `voice_sources` | The radios its calls' copies have been recorded on since recording started (`SourceScope::index`; a saved call's `copies[].source_id` names the radio by its `id`): a site whose voice channels are beyond its control channel's radio is heard on these too. Left out until its first recorded call ends |
 | `symbol_rate` | The control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`) |
 | `identity` | What the site's control channel says it is, each field once it has: P25 `nac`, `wacn`, `sysId`, `rfss`, `site`; SmartNet `sysId` and `site` (when OBT sends it); DMR `colorCode`, Tier III also `network` and `site`; NXDN `ran`, Type-C also `sysId` and `site` |
-| `decode_rate` | Control channel messages decoded per second. A healthy P25 control channel gives about 40 |
+| `decode_rate` | Control channel messages decoded a second it was on the air, as the recorder last judged it (over 10 s or more, once it was on the air 5 s of them, so a quiet Capacity Plus or LTR site isn't read as decoding nothing; 0 until judged). The same figure as the dashboard's and the log's. A healthy P25 control channel gives about 40 |
 | `active_calls`, `recording` | Calls going on, and those being recorded |
 
 `problems` is the list the dashboard shows and `GET /api/v1/problems` answers
@@ -495,7 +504,7 @@ its sites' and channels'.
 | `<site>/cc/{good,bad,airSym,syncLossSym}` | Control channel blocks decoded and lost; the symbols of air the good ones account for, and of time without frame sync (P25; `SiteScope::symbol_rate`) |
 | `<site>/cc/onAirMs` | Milliseconds the control channel was on the air: all of them for one that always sends; for a Capacity Plus or XPT rest channel or an LTR repeater, those it sent blocks in (and a second after). `good` over it is the rate a second on the air |
 | `<site>/cc/{locked,snr,phaseErr,signal,noise}` | Gauges: decoding (1/0; a Capacity Plus, XPT or LTR site that has decoded is 1 while it's quiet), its level over the floor beside it, its symbols' phase error |
-| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder` |
+| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `notPicked`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder` |
 | `<site>/notSaved`, `<site>/notSaved/why/<why>` | Calls recorded there and not kept, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`. Counted once, where the call was heard: a system's is their sum |
 | `<site>/voice/<imbe\|ambe\|acelp>/{frames,bad,errors}` | The vocoder frames of every copy recorded (saved or not), by codec |
 | `<channel>/{calls,voice}/…` | As for a site, with `calls/skipped`: transmissions no row took |
