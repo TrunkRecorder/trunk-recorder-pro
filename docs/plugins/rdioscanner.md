@@ -30,7 +30,7 @@ plugin does.
    open Rdio Scanner with in a browser, like `http://192.168.1.20:3000`.
 3. On the card of each system you upload, under **Plugins** > **Rdio Scanner**, fill in the
    **API key** and the system's **System ID** in Rdio Scanner.
-4. Optionally limit the talkgroups: under **Talkgroups**, choose **Only some** or **All but some**,
+4. Optionally limit the talkgroups: under **Talkgroups**, choose **Only these** or **All but these**,
    and list them (see [Choosing talkgroups](../configuration/plugins.md#choosing-talkgroups)).
 5. Start recording, or if you're recording already, the plugin restarts with the new settings. Its
    log lists what it uploads (`uploading dcfd as system 1`), and **Plugins** > **Health** shows the
