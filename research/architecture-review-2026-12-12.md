@@ -102,10 +102,10 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
 - [x] **V** Plugins get a control channel's decode rate per clock second
   (`trunk-app/src/session.rs:1969`), the measure #345 replaced everywhere
   else because a quiet Capacity Plus or LTR site reads near zero. **Done: plugins get the session's last `decode_rate` judgement (over the air); one `problems::on_air_rate` for all four sites.**
-- [ ] **V** A conventional system records by `can_decrypt: keys.is_some()`
+- [x] **V** A conventional system records by `can_decrypt: keys.is_some()`
   (`conventional.rs:972`), a trunked one by `keys` non-empty
   (`engine.rs:273`): with an empty keyring they differ. Older; #400 added a
-  field to both builders by hand.
+  field to both builders by hand. **Done: `CallRules` holds `SystemConfig::policy()` (non-empty keyring is the rule); empty-keyring test.**
 - [ ] **R** "Going on" sticks. A site switched off is skipped
   (`stats/mod.rs:744`) and Stop drops the session's `Stats`, so an open
   `ControlLost` or source episode is never ended in the feed.
@@ -114,19 +114,19 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
   asks `self.recent.holding` unconditionally (`engine.rs:3002`). Older. **Done: confirmed; `save_copies` asks `Recent` only with duplicates dropped; test `duplicates_kept_save_a_copy_another_call_holds`.**
 - [ ] **R** A panic while opening a pre-roll channel leaves the call
   "recording" with no channel (`engine.rs:1339-1342`), is not counted against
-  `RESETS`, and can repeat on every grant.
+  `RESETS`, and can repeat on every grant. **Not done: confirmed (`take_recorder` keeps the `Recording` and returns `Ok` after `open_channel`'s caught panic, and the new `Channel`'s `resets` starts at 0 each grant), but a local fix needs a `NotRecorded` reason for "its channel's decoder failed" (an SDK named-set decision; `NoDecoder` means a codec not set up) and a reset count kept across grants, which is `panics::Resets` (step 5).**
 - [ ] **R** A TETRA neighbour added from the survey takes a Network lock the
   engine enforces and Setup cannot show or clear (theme 3).
 - [ ] **R** The browser keeps one 1500-event list where the recorder keeps
   two rings (500 heard, 1000 other): a burst of heard events pushes out
   troubles the recorder still has (`web/src/controller.ts` `EVENTS_KEPT`).
-- [ ] **R** Small: `hello.computer` runs `scutil` on every WebSocket greeting
+- [x] **R** Small: `hello.computer` runs `scutil` on every WebSocket greeting
   (`server.rs:1347`); `storage.siteActivity` is read from the run's config
   but counted live, so no restart banner; `Rf.tsx:552` warns at 1 ppm where
   the recorder's line is 2; a one-radio IQ capture keeps `receiveOn` naming
   sources the capture's config no longer has
   (`trunk-pro/src/iq_capture.rs:597-613`; keeping what the radio reaches is
-  by design).
+  by design). **Done: `computer_name` asked once (`OnceLock`); `siteActivity` kept from the run in `live_parts` (restart banner, test); `Rf.tsx` reads `THRESHOLDS.ppmOff` (2, generated); `one_radio` pins what it keeps to the captured radio only (test).**
 
 ## 3. Themes
 
@@ -291,8 +291,8 @@ composed once in `CallManager::grant`.
 - [ ] **R** `CallEnd` is stretched: a moved call with no source for its new
   channel ends `Reassigned` (`calls.rs:1182`), panic resets end `Stopped`,
   the same as a user's Stop. S.
-- [ ] **V** `DropStage` is dead code that came back through a rebase
-  (`trunk-app/src/protocol.rs:177-185`, no users; b7c7a6ca). Delete.
+- [x] **V** `DropStage` is dead code that came back through a rebase
+  (`trunk-app/src/protocol.rs:177-185`, no users; b7c7a6ca). Delete. **Done: deleted.**
 - [ ] **R** Corpus replay re-implements slot routing around `Unclaimed`
   (`trunk-pro/src/tape_file.rs:117-169`). M.
 - [x] **R** A control channel's decode rate is computed four ways

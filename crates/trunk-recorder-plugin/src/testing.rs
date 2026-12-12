@@ -69,7 +69,7 @@ impl Output {
             })
             .collect()
     }
-    /// Every metrics report, in order.
+    /// Every alert, in order.
     pub fn alerts(&self) -> Vec<crate::Alert> {
         self.messages
             .iter()
@@ -79,7 +79,7 @@ impl Output {
             })
             .collect()
     }
-
+    /// Every metrics report, in order.
     pub fn metrics(&self) -> Vec<Metrics> {
         self.messages
             .iter()

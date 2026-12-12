@@ -86,6 +86,7 @@ pub const THRESHOLDS: &[(&str, f64)] = &[
     ("memShortPct", MEM_SHORT_PCT),
     ("cpuPct", CPU_PCT),
     ("rateOffPct", RATE_OFF * 100.0),
+    ("ppmOff", PPM_OFF),
 ];
 
 /// What a problem is about, its kind and the problem: the SDK's, as plugins are told them.

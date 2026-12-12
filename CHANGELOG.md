@@ -45,9 +45,21 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   (messages a second on the air, judged over 10 s or more once the channel was on the air 5 s of them), and the
   status summary no longer averages the whole run. One function (`problems::on_air_rate`) computes it for the
   dashboard, the judge, the log and plugins.
+- **A conventional system with an empty keyring records encrypted calls as a trunked one does.** A conventional
+  system recorded encrypted calls to decrypt them when it had a keyring at all, a trunked one only when the keyring
+  held a key. Both now take their rules from one builder (`SystemConfig::policy`): an empty keyring decrypts nothing.
 - **With `dropDuplicateCalls` off, every copy is saved.** A later call that an earlier saved call held all the audio
   of was still marked a duplicate and not saved, as with duplicates dropped. With the switch off, no call is held by
   another's.
+- **Switching Activity by site while recording waits for the next Start, and says so.** `storage.siteActivity` was
+  read when recording started but treated as applying at once, so no restart banner came and nothing changed until
+  a Start.
+- **A capture of one radio names no other.** Its config kept the systems and channels the radio reaches, pinned to
+  another radio or not (by design), and with that their `receiveOn` naming sources the capture doesn't have; a
+  replay then received nothing of them. They are now pinned to no radio but the captured one.
+- **Small:** the computer's name in `hello` is asked once a run, not with a process (`scutil` on macOS) at every
+  connection; the RF page's "All carriers off" note uses the recorder's line (`ppmOff`, 2 ppm, in
+  `problems.gen.ts`) where it had 1 ppm of its own; an unused `DropStage` type is gone.
 - **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
   app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
   from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the

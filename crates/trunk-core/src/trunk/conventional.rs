@@ -61,7 +61,7 @@
 use std::sync::Arc;
 
 
-use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallIds, CallManager, CallSource, CarriesOn, Flags, Policy, TalkgroupFilter, Voice};
+use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallIds, CallManager, CallSource, CarriesOn, Flags, Policy, Voice};
 use super::engine::{Event, LiveAudio, Pins, SourceConfig, SystemConfig, Tuning};
 use super::inband::InBandSpec;
 use super::record::RecordedOn;
@@ -949,10 +949,9 @@ struct CallRules<'a> {
     /// When a call is over, split, a transmission of its own, and recorded
     /// at all: the system's, as its trunked calls' ([`CallConfig::quiet`], [`CallConfig::gate`]).
     calls: &'a CallConfig,
-    /// The system's talkgroup names.
-    talkgroups: &'a Talkgroups,
-    /// The talkgroups it records ([`Policy::picked`]).
-    picked: &'a TalkgroupFilter,
+    /// What its calls are recorded by ([`CallConfig::gate`]): the system's, as its trunked calls'
+    /// ([`SystemConfig::policy`]).
+    policy: Policy<'a>,
     /// Its encryption keys.
     keys: Option<&'a Arc<Keyring>>,
     /// Its signal taps.
@@ -963,12 +962,7 @@ struct CallRules<'a> {
 
 impl<'a> CallRules<'a> {
     fn of(sys: &'a SystemConfig) -> Self {
-        CallRules { calls: &sys.calls, talkgroups: &sys.talkgroups, picked: &sys.picked, keys: sys.keys.as_ref(), taps: sys.taps, tone_steady_db: sys.tone_steady_db }
-    }
-
-    /// What its calls are recorded by ([`CallConfig::gate`]).
-    fn policy(&self) -> Policy<'a> {
-        Policy { talkgroups: self.talkgroups, picked: self.picked, can_decrypt: self.keys.is_some() }
+        CallRules { calls: &sys.calls, policy: sys.policy(), keys: sys.keys.as_ref(), taps: sys.taps, tone_steady_db: sys.tone_steady_db }
     }
 }
 
@@ -1650,7 +1644,7 @@ impl Conventional {
                     o.live[slot] = Some(n);
                 }
             } else if air_tg.is_some() && ota.is_none() {
-                let info = Self::names(row, tg, rules.talkgroups);
+                let info = Self::names(row, tg, rules.policy.talkgroups);
                 l.call.talkgroup_ota = air_tg;
                 if l.call.talkgroup != tg {
                     l.call.talkgroup = tg;
@@ -1659,13 +1653,13 @@ impl Conventional {
                     // Gated again as the talkgroup it turned out to be (as a trunked call
                     // is when a patch names it): an ignored one stops being recorded, and
                     // one skipped as unknown is recorded from here.
-                    CallManager::admit(&mut l.call, rules.calls, rules.policy(), &mut Channel);
+                    CallManager::admit(&mut l.call, rules.calls, rules.policy, &mut Channel);
                 }
                 out.push(ConvOut::Call(CallEvent::Update(l.call.clone())));
             }
         }
         if o.live[slot].is_none() {
-            let talkgroup_info = Self::names(row, tg, rules.talkgroups);
+            let talkgroup_info = Self::names(row, tg, rules.policy.talkgroups);
             let mut call = Call {
                 talkgroup_ota: air_tg,
                 last_update_s: now_s,
@@ -1679,7 +1673,7 @@ impl Conventional {
                 ..Call::begin(ids.next(), ch.system as u16, None, tg, talkgroup_info, ch.freq_hz.round() as u64, voice, from_s, now_s)
             };
             // Recorded as a trunked call is: not an ignored talkgroup, nor (asked so) an unknown or encrypted one.
-            CallManager::admit(&mut call, rules.calls, rules.policy(), &mut Channel);
+            CallManager::admit(&mut call, rules.calls, rules.policy, &mut Channel);
             out.push(ConvOut::Call(CallEvent::Start(call.clone())));
             o.live[slot] = Some(Live { call, rec: Recorded::new(spec), row: r });
         }
@@ -2007,6 +2001,20 @@ mod tests {
         assert_eq!((c.talkgroup, c.talkgroup_ota), (716, Some(716)));
         assert!(c.encrypted && c.decrypted);
         assert_eq!(c.cipher, Some(CipherId { algid: ALGID_AES_256, keyid: 0x4319 }));
+    }
+
+    /// A conventional system records encrypted calls to decrypt them by the trunked rule: only
+    /// with a key in its keyring, not with an empty one.
+    #[test]
+    fn an_empty_keyring_decrypts_nothing() {
+        use crate::p25::crypt::{Keyring, ALGID_AES_256};
+        let mut one = Keyring::default();
+        one.add(ALGID_AES_256, Some(0x4319), vec![0x5a; 32], vec![]).unwrap();
+        for (keys, can) in [(None, false), (Some(Keyring::default()), false), (Some(one), true)] {
+            let sys = SystemConfig { keys: keys.map(Arc::new), ..conv_system("conv") };
+            let rules = CallRules::of(&sys);
+            assert_eq!((rules.policy.can_decrypt, sys.policy().can_decrypt), (can, can), "{:?}", sys.keys.as_ref().map(|k| k.is_empty()));
+        }
     }
 
     /// Plain P25 voice on a channel given as `mode`: its calls.

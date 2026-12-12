@@ -549,7 +549,7 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
               </tbody>
             </table>
           </TableWrap>
-          {meanOffset !== null && Math.abs(meanOffset * 1e6) > 1 && (
+          {meanOffset !== null && Math.abs(meanOffset * 1e6) > THRESHOLDS.ppmOff && (
             <p className="why why-warn">
               All carriers <Fig v={signed(meanOffset * 1e6, 1)} u="ppm" level="warn" /> off — set ppm or turn on AutoTune
             </p>

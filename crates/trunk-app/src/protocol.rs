@@ -174,16 +174,6 @@ impl LossKind {
     }
 }
 
-/// Where a [`DroppedCall`] was lost.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum DropStage {
-    /// Recorded, then not kept.
-    NotSaved,
-    /// Never recorded.
-    NotRecorded,
-}
-
 impl DroppedCall {
     /// A call lost (`lost`), from its record: what it was when it was recorded, or (never
     /// recorded) the stub the session makes of it. `source`: the source it was recorded on (the session

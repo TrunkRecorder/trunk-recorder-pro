@@ -4000,12 +4000,15 @@ impl Config {
     /// recorder learns them as it hears them), a channel file's status, a source's name,
     /// and every other part of the config. What's left of the run's is what it reads only
     /// when it starts: its sources as the radios take them ([`Source::radio`]), the
-    /// systems and conventional systems, and the recording rules. The one answer to what
+    /// systems and conventional systems, the recording rules, and whether the registry keeps
+    /// where things are heard (`storage.siteActivity`). The one answer to what
     /// of an edit applies live: [`Config::needs_restart`] is when it isn't this config
     /// itself, and the restart banner's Undo takes it as the config.
     pub fn live_parts(&self, run: &Config) -> Config {
         let mut c = self.clone();
         c.recording = run.recording.clone();
+        // (Whether the registry keeps where things are heard: the session reads it when it starts.)
+        c.storage.site_activity = run.storage.site_activity;
         c.sources = run.sources.iter().map(|s| Source { name: self.source_at(s.id).map_or_else(|| s.name.clone(), |j| self.sources[j].name.clone()), ..s.clone() }).collect();
         // (A system by its number; one not numbered yet by its short name.)
         let same = |a: SystemId, b: SystemId, an: &str, bn: &str| if a.0 != 0 { a == b } else { an == bn };
@@ -5597,6 +5600,7 @@ mod tests {
         assert!(edit(&|c| c.sources[0].center_hz = 852e6), "a retune");
         assert!(edit(&|c| c.systems[0].sites[0].control_channels_hz.push(851_212_500.0)));
         assert!(edit(&|c| c.recording.min_call_s = 9.0));
+        assert!(edit(&|c| c.storage.site_activity = false), "the session counts sites as it started");
         // A gain waits for the next Start, unless the run took it live (it then has it too).
         assert!(edit(&|c| if let SourceKind::Rtlsdr { gain_db, .. } = &mut c.sources[0].kind { *gain_db = 20.0 }));
     }
