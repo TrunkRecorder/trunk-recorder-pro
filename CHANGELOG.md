@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A talkgroup's next transmission on a new channel is a call of its own again (#402).** The
+  moved-call rule (a call following the site to a new channel) also caught the next transmission
+  when it was granted on another channel right after the last ended there. That folded a reply, or
+  a SmartNet site's next PTT, into the call before it, and moved a channel kept after a terminator
+  so that its call began at its audio instead of its grant. A call now follows a move only while
+  it's being set up: up to half a second of audio on its channel, no other talker named, and not
+  after its terminator.
 - **The dashboard's 30-day, 90-day and 1-year charts show more than the week (#389).** A chart fits its time to
   the history there is, so on a recorder with a week of it, 30 and 90 days drew the same week again, and a year
   in week-long steps came to a point or two drawn as a few minutes. Those spans are now offered once the history
