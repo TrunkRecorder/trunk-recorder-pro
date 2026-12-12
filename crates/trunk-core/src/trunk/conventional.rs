@@ -1342,6 +1342,7 @@ impl Conventional {
             // For the tone detector.
             subaudible: ch.mode().has_fm(),
             audio: ch.pick.is_some(),
+            conventional: true,
             ignore_hz: ch.ignored.clone(),
             ..VoiceSpec::for_channel(kind, rate, t0, ch.freq_hz, meter_thr, &decoding)
         };
