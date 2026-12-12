@@ -104,10 +104,11 @@ test("added: the sites chosen, its licenses and link, and its talkgroups as its 
   assert.equal(s.sites[0].directoryId, "site_13");
   assert.deepEqual(s.directory, { id: "sys_dcfd" }, "the link only: the version is sharing's (sharing.json)");
   assert.equal(s.fcc?.["857987500"].callSign, "WPXT459");
-  const tg = sent.find((m) => m.type === "setTalkgroups");
-  assert.ok(tg && tg.type === "setTalkgroups" && tg.system === "dcfd" && tg.talkgroups.some((t) => t.alphaTag === "Engine 16 Tac"));
   await sent300();
-  assert.ok(sent.some((m) => m.type === "setConfig"), "saved");
+  const tg = sent.findIndex((m) => m.type === "setTalkgroups");
+  const m = sent[tg];
+  assert.ok(m && m.type === "setTalkgroups" && m.system === "dcfd" && m.talkgroups.some((t) => t.alphaTag === "Engine 16 Tac"));
+  assert.ok(sent.findIndex((x) => x.type === "setConfig") < tg, "the system is saved, then its talkgroups (#328: the recorder refuses names of a system it hasn't)");
 });
 
 test("updated: the link, a site it has gets its directory ID and channels, the other is added; nothing of the user's replaced", async () => {
