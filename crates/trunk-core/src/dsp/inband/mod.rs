@@ -76,6 +76,38 @@ pub const DTMF_HZ: ([f32; 4], [f32; 4]) = ([697.0, 770.0, 852.0, 941.0], [1209.0
 pub const KNOX_HZ: ([f32; 4], [f32; 4]) = ([606.0, 672.0, 743.0, 820.0], [1052.0, 1162.0, 1279.0, 1430.0]);
 pub const KEYS: [[char; 4]; 4] = [['1', '2', '3', 'A'], ['4', '5', '6', 'B'], ['7', '8', '9', 'C'], ['*', '0', '#', 'D']];
 
+/// The tones the audio detector hears, Hz (lowest, highest).
+pub const AUDIO_TONE_HZ: (f32, f32) = (300.0, 3500.0);
+/// The tones a P25 Phase 2 tone frame can name, Hz: IDs 5–122, 31.25 Hz apart
+/// ([`ToneKind::from_tone_id`]).
+pub const FRAME_TONE_HZ: (f32, f32) = (31.25 * 5.0, 31.25 * 122.0);
+
+/// Where a signal's tone can be heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToneReach {
+    /// In the audio (and in tone frames, where it's within their range).
+    Audio,
+    /// Outside the audio band, within a tone frame's: only a P25 Phase 2 tone frame can carry it.
+    FramesOnly,
+    /// Neither: no source can ever match it.
+    Nowhere,
+}
+
+impl ToneReach {
+    /// Where a tone of `hz` can be heard: a tone heard within its tolerance
+    /// ([`tables::tolerance`]) falls in the audio band, or a tone frame's range.
+    pub fn of(hz: f32) -> ToneReach {
+        let within = |(lo, hi): (f32, f32), tol: f32| hz > 0.0 && hz + tol >= lo && hz - tol <= hi;
+        if within(AUDIO_TONE_HZ, tables::tolerance(hz, false)) {
+            ToneReach::Audio
+        } else if within(FRAME_TONE_HZ, tables::tolerance(hz, true)) {
+            ToneReach::FramesOnly
+        } else {
+            ToneReach::Nowhere
+        }
+    }
+}
+
 /// A key's two tones on `grid` (DTMF_HZ or KNOX_HZ), Hz, low first.
 pub fn key_hz(grid: &([f32; 4], [f32; 4]), key: char) -> Option<(f32, f32)> {
     (0..4).flat_map(|r| (0..4).map(move |c| (r, c))).find(|&(r, c)| KEYS[r][c] == key).map(|(r, c)| (grid.0[r], grid.1[c]))

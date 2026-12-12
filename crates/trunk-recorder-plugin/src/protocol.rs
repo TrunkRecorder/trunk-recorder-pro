@@ -358,8 +358,10 @@ pub struct CallCopy {
     /// Its site's name; empty: a conventional channel's.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub site: String,
-    /// The radio it was recorded on ([`SourceScope::index`]; a saved copy's `source_num`).
-    pub source: usize,
+    /// The radio it was recorded on, by its id ([`SourceScope::id`]: the same across runs and
+    /// moves in Setup's list); 0: not known (a source with no id, a call saved before SDK 0.23.0).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub source_id: u32,
     /// What became of it, and for the best copy why it was the best (none: a fate this version
     /// doesn't name).
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
@@ -1274,7 +1276,9 @@ pub struct SystemStatus {
     /// Which site (one entry per site).
     #[serde(flatten)]
     pub scope: SiteScope,
-    /// Control channel messages decoded per second.
+    /// Control channel messages decoded a second it was on the air (over the last 10 s or more,
+    /// once on the air 5 s of them: a quiet Capacity Plus or LTR site isn't read as decoding
+    /// nothing), as the recorder last judged it; 0 until it has.
     pub decode_rate: f64,
     pub active_calls: u32,
     pub recording: u32,
@@ -1331,8 +1335,9 @@ pub struct SiteScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<usize>,
     /// The radios its calls' voice has been heard on since recording started ([`SourceScope::index`],
-    /// in order): a site whose voice channels are beyond its control channel's radio is heard on
-    /// these too. Empty from a recorder older than SDK 0.21.2, or before its first call.
+    /// in order; a saved call's [`CallCopy::source_id`] names one by its id): a site whose voice
+    /// channels are beyond its control channel's radio is heard on these too. Empty from a
+    /// recorder older than SDK 0.22.0, or before its first call.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub voice_sources: Vec<usize>,
     /// Its control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`).
@@ -2003,6 +2008,18 @@ mod tests {
         assert!(back.ends_with("\"rec_state_type\":\"STOPPED\"}"), "{back}");
         // Read and written again, it's the same.
         assert_eq!(serde_json::from_str::<CallRecord>(&back).unwrap().to_json(), back);
+    }
+
+    /// A copy names its radio by the source's id; one saved before it did (the run's place in the
+    /// list, `source`) reads as not known, not as another radio.
+    #[test]
+    fn a_copy_names_its_radio_by_id() {
+        let copy = CallCopy { site_id: 1, source_id: 3, fate: Some(crate::CopyFate::Only), ..Default::default() };
+        let v = serde_json::to_value(&copy).unwrap();
+        assert_eq!((&v["source_id"], v.get("source")), (&serde_json::json!(3), None));
+        let old: CallCopy = serde_json::from_value(serde_json::json!({ "site_id": 1, "source": 2, "fate": "only", "audio_ms": 1000 })).unwrap();
+        assert_eq!((old.source_id, old.audio_ms), (0, 1000));
+        assert!(serde_json::to_value(&old).unwrap().get("source_id").is_none(), "not known: left out");
     }
 
     /// A call's audio: exact from `call_length_ms`; a record without it, whole seconds.

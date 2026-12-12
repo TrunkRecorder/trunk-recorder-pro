@@ -102,6 +102,11 @@ pub fn tolerance_note(kind: PatternKind, hz: &[f32], knox: bool, extra_pct: f32)
     if !in_frames.is_empty() {
         out += &format!(" From Phase 2 tone frames it can't be told from {}.", in_frames.join(", "));
     }
+    let frames_only: Vec<String> = hz.iter().filter(|&&f| super::ToneReach::of(f) == super::ToneReach::FramesOnly).map(|&f| format!("{} Hz", r1(f))).collect();
+    if !frames_only.is_empty() {
+        let (lo, hi) = super::AUDIO_TONE_HZ;
+        out += &format!(" {} {} outside the audio heard for tones ({lo}–{hi} Hz): only a P25 Phase 2 tone frame can carry {}.", frames_only.join(", "), if frames_only.len() == 1 { "is" } else { "are" }, if frames_only.len() == 1 { "it" } else { "them" });
+    }
     out + " Lengths aren't matched (pagers vary them): they're what ▶ plays."
 }
 

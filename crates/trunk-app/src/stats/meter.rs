@@ -79,7 +79,8 @@ impl SampleMeter {
         self.looked += looked;
     }
 
-    /// 16-bit IQ, interleaved, read as `scale` says: as [`Self::iq`] at its full scale.
+    /// 16-bit IQ, interleaved, read as `scale` says: its peak as [`Self::iq`]'s at its full scale,
+    /// clipping at the rails of the bits held ([`I16Scale::clips`]).
     pub fn i16(&mut self, v: &[i16], scale: I16Scale) {
         self.samples += v.len() as u64 / 2;
         let full = scale.full();
@@ -89,7 +90,7 @@ impl SampleMeter {
         for iq in v.chunks_exact(2).step_by(EVERY) {
             let m = iq[0].unsigned_abs().max(iq[1].unsigned_abs());
             peak = peak.max(m);
-            clipped += (m as f32 / full >= 0.99) as u64;
+            clipped += (scale.clips(iq[0]) || scale.clips(iq[1])) as u64;
             looked += 1;
         }
         self.peak = self.peak.max(peak as f32 / full);
@@ -257,12 +258,19 @@ mod tests {
             ["peak", "clipPct", "samples"].map(|k| g.0.iter().find(|(n, _)| n == k).unwrap().1)
         };
         for (scale, full) in [(I16Scale::BITS12, 2048.0f32), (I16Scale::BITS16, 32768.0)] {
-            let v: Vec<i16> = (0..4096).map(|i| [(full * 0.1) as i16, -(full * 0.995) as i16][(i / 32) % 2]).collect();
+            let v: Vec<i16> = (0..4096).map(|i| [(full * 0.1) as i16, -full as i16][(i / 32) % 2]).collect();
             let iq: Vec<Complex32> = v.chunks_exact(2).map(|p| Complex32::new(p[0] as f32 / full, p[1] as f32 / full)).collect();
             let (a, b) = (report(&|m| m.i16(&v, scale)), report(&|m| m.iq(&iq)));
             assert!((a[0] - b[0]).abs() < 1e-9 && a[1..] == b[1..], "{scale:?}: {a:?} {b:?}");
-            assert!(a[1] > 0.0, "{scale:?}: the −0.995 samples clip");
+            assert!(a[1] > 0.0, "{scale:?}: the samples at the rail clip");
+            // Short of the rail, no clipping: the bits held say, not a share of full scale.
+            let short: Vec<i16> = v.iter().map(|&x| if x == -full as i16 { x + 2 } else { x }).collect();
+            assert_eq!(report(&|m| m.i16(&short, scale))[1], 0.0, "{scale:?}");
         }
+        // A SpyServer's stream with its digital gain over 1: full scale is past what an i16 holds,
+        // and samples at the rail still clip.
+        let v = vec![i16::MIN, 100, 32767, -100];
+        assert!(report(&|m| m.i16(&v, I16Scale::BITS16.with_gain(3.98)))[1] > 0.0, "clipping at the rail, whatever the gain");
     }
 
     #[test]

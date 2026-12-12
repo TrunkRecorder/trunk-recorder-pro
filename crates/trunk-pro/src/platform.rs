@@ -47,8 +47,14 @@ fn container_from_cgroup(cg: &str) -> Option<&'static str> {
 }
 
 /// This computer's name as its owner sees it: macOS's Computer Name ("Luke's Mac mini"), Linux's
-/// pretty host name (`hostnamectl --pretty`), else the host name's first label.
+/// pretty host name (`hostnamectl --pretty`), else the host name's first label. Asked once a run
+/// (every connection's `hello` has it; asking macOS is a process each time).
 pub fn computer_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(ask_computer_name).clone()
+}
+
+fn ask_computer_name() -> String {
     let named = if cfg!(target_os = "macos") {
         std::process::Command::new("scutil").args(["--get", "ComputerName"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
     } else {

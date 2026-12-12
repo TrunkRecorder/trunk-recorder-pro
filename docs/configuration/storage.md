@@ -141,7 +141,7 @@ affiliated through: a talkgroup's **Sites** card and the Talkgroups list's most 
 writes a little more each time a talkgroup is heard (on a busy simulated system, a call a second,
 about a sixth more registry writes with two sites, a third more with four). `siteActivity: false`
 (Setup → Data → **Activity by site**) turns it off, and `lowWrite` does too; what was kept goes
-within a week. A system of one site keeps nothing more either way.
+within a week. Switched while recording, it applies from the next Start (the restart banner says so). A system of one site keeps nothing more either way.
 
 ### Commits
 

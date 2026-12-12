@@ -5,6 +5,62 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **SDK 0.23.0: what a plugin changes** (`trunk-recorder-plugin`, breaking). A call's `copies[]` name the radio each
+  copy was recorded on by its id: `CallCopy.source` (the run's place in Setup's list, a `usize`) is now
+  `source_id: u32`, the source's `SourceScope::id`, and absent (0) when not known. A plugin that read `source` reads
+  `source_id` and finds the radio among `hello`'s `sources` by `id`. `Problem.level` is read as `Level::told` reads a
+  log line's: a level a newer recorder adds is `info`, and the `status` message carrying it is still read (it was
+  skipped whole). `SystemStatus.decode_rate` is messages a second on the air, as the recorder last judged it (see
+  below), and 0 once the site's radio has sent nothing for 10 s (unplugged or hung), so a plugin still sees its
+  control channel lost. A plugin built on 0.22 still reads this recorder's calls, with `source` 0 for every copy; rebuild on 0.23.0
+  for the radio's id.
+- **View is no longer sent other machines' addresses or the computer's folders.** The radios found (`radios`) went
+  to every connection, View and anonymous ones too: since SoapyRemote discovery (#352) that is the SoapyRemote
+  servers on the network (their host names and `ip:port`), with each device's arguments and where drivers are
+  looked for. No View page reads it, so it is now control access's alone, as `devices` is. And the event feed named
+  a recordings folder's path, what the system said of it and the fix (`folderUnwritable`, `folderWritable`) to
+  everyone, live and in the greeting's replay, though `host` withheld the same facts from View: a listen-only
+  connection's events now leave out the same keys `host` does (one list for both). **What changes:** a View or
+  `listen` connection gets no `radios` message, and its `folderUnwritable` / `folderWritable` events have no `path`,
+  `detail` or `fix`.
+- **A saved call names the radio each copy came in on by the source's id** (SDK 0.23.0, breaking). A copy stored the
+  run's place of its radio in Setup's list, and the call's Sites panel looked that up among today's sources: after
+  the list was reordered (or a source removed), older calls named the wrong radio. A copy now carries the source's
+  `id`, filled by the engine from the source it was recorded on; the panel finds the radio by it, and a radio no
+  longer in Setup (or a call saved before this version, which has none) reads "Radio not known". **What
+  changes:** `copies[].source` → `copies[].source_id` in the call JSON, `concluded`, `history` and the call store's
+  rows (old rows read with none; nothing is migrated).
+- **A 16-bit radio's clipping is counted at its rails, whatever its digital gain.** The sample meter counted a 16-bit
+  sample as clipped at 99 % of full scale, and a SpyServer's full scale is multiplied by its digital gain: over a
+  gain of 1 an `i16` could never reach it, so a SpyServer stream with digital gain never showed clipping. The survey
+  counted at the rails of the bits held. Both now ask one rule (`I16Scale::clips`): a value at a rail of the bits the
+  radio holds clips.
+- **A signal's tones are checked against what a source can hear.** Setup accepted any tone from 100 to 4000 Hz, but
+  tones are heard in the audio from 300 to 3500 Hz and in a P25 Phase 2 tone frame from 156.25 to 3812.5 Hz (its
+  31.25 Hz grid). A tone only a tone frame can carry (a Reach 3824 Hz page, say) is taken, and the signal's note now
+  says so; one no source can ever match (100 Hz, 3900 Hz) is refused, saying where tones are heard. Both ranges are
+  named once in the recorder (`dsp::inband`), which the audio detector and the check read.
+- **Plugins are told a control channel's decode rate over the air** (SDK 0.23.0). A plugin's `status` gave messages
+  per second of the clock over its last 5 s, the measure #345 replaced everywhere else, so a quiet Capacity Plus or
+  LTR site read near zero to Broadcastify's node health. It now gets the rate the log's check and status summary use
+  (messages a second on the air, judged over 10 s or more once the channel was on the air 5 s of them), and the
+  status summary no longer averages the whole run. One function (`problems::on_air_rate`) computes it for the
+  dashboard, the judge, the log and plugins.
+- **A conventional system with an empty keyring records encrypted calls as a trunked one does.** A conventional
+  system recorded encrypted calls to decrypt them when it had a keyring at all, a trunked one only when the keyring
+  held a key. Both now take their rules from one builder (`SystemConfig::policy`): an empty keyring decrypts nothing.
+- **With `dropDuplicateCalls` off, every copy is saved.** A later call that an earlier saved call held all the audio
+  of was still marked a duplicate and not saved, as with duplicates dropped. With the switch off, no call is held by
+  another's.
+- **Switching Activity by site while recording waits for the next Start, and says so.** `storage.siteActivity` was
+  read when recording started but treated as applying at once, so no restart banner came and nothing changed until
+  a Start.
+- **A capture of one radio names no other.** Its config kept the systems and channels the radio reaches, pinned to
+  another radio or not (by design), and with that their `receiveOn` naming sources the capture doesn't have; a
+  replay then received nothing of them. They are now pinned to no radio but the captured one.
+- **Small:** the computer's name in `hello` is asked once a run, not with a process (`scutil` on macOS) at every
+  connection; the RF page's "All carriers off" note uses the recorder's line (`ppmOff`, 2 ppm, in
+  `problems.gen.ts`) where it had 1 ppm of its own; an unused `DropStage` type is gone.
 - **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
   app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
   from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the

@@ -35,6 +35,13 @@ pub const RATE_S: usize = 30;
 /// ([`trunk_core::trunk::SiteStatus::air_s`]), judged only once it was on the air this long, s: a
 /// quiet Capacity Plus site isn't decoding nothing.
 pub const RATE_AIR_MIN_S: f64 = 5.0;
+
+/// A control channel's decode rate: `good` messages over `air_s` seconds on the air (none: under
+/// [`RATE_AIR_MIN_S`]). The one rule for it: the dashboard's series and the judge, the log's
+/// rate check and status summary, and plugins' `status`.
+pub fn on_air_rate(good: f64, air_s: f64) -> Option<f64> {
+    (air_s >= RATE_AIR_MIN_S).then(|| good / air_s)
+}
 pub const CONTROL_S: usize = 60;
 /// A control channel losing more than this share of its messages, %: a warning, then an error.
 pub const CONTROL_POOR_PCT: f64 = 10.0;
@@ -79,6 +86,7 @@ pub const THRESHOLDS: &[(&str, f64)] = &[
     ("memShortPct", MEM_SHORT_PCT),
     ("cpuPct", CPU_PCT),
     ("rateOffPct", RATE_OFF * 100.0),
+    ("ppmOff", PPM_OFF),
 ];
 
 /// What a problem is about, its kind and the problem: the SDK's, as plugins are told them.

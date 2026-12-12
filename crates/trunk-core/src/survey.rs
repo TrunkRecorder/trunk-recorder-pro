@@ -1810,14 +1810,13 @@ impl Survey {
         self.iq = iq;
     }
 
-    /// 16-bit interleaved IQ read as `scale` says; clipping counted as for 8-bit, at its rails.
+    /// 16-bit interleaved IQ read as `scale` says; clipping counted at its rails ([`I16Scale::clips`](crate::dsp::iq16::I16Scale::clips)).
     pub fn push_i16(&mut self, v: &[i16], scale: crate::dsp::iq16::I16Scale) {
         let mut iq = std::mem::take(&mut self.iq);
         iq.clear();
         iq.resize(v.len() / 2, Complex32::default());
         crate::dsp::iq16::to_iq(v, scale, &mut iq);
-        let rail = scale.rail();
-        self.clip.0 += v.chunks_exact(2).filter(|p| p.iter().any(|&x| x as i32 >= rail || (x as i32) < -rail)).count() as u64;
+        self.clip.0 += v.chunks_exact(2).filter(|p| p.iter().any(|&x| scale.clips(x))).count() as u64;
         self.clip.1 += iq.len() as u64;
         self.push_iq(&iq);
         self.iq = iq;

@@ -100,6 +100,8 @@ const AIR_HOLD_S: f64 = 1.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct SourceConfig {
+    /// Its id: what a call's copy names the radio it was recorded on by ([`CallCopy::source_id`]).
+    pub id: SourceId,
     pub center_hz: f64,
     pub rate_hz: f64,
     /// Correct channels for the frequency error measured on its control
@@ -2998,12 +3000,15 @@ impl Core {
         let (mut told, mut saved) = (Vec::new(), Vec::new());
         for (i, h) in copies.into_iter().enumerate() {
             let site = h.call.site.and_then(|s| self.trunks.get(s as usize)).map_or((SiteId::default(), ""), |t| (t.cfg.id, t.cfg.name.as_str()));
+            let source = self.radio.cfgs.get(h.on.source).map_or_else(SourceId::default, |c| c.id);
             let ours = kept.iter().find(|k| k.holds(&h)).map(|k| (k.call.clone(), None));
-            let dup = ours.or_else(|| self.recent.holding(&h).map(|k| (k.call.clone(), Some(k.call_num))));
+            // (Duplicates kept, [`EngineConfig::drop_duplicates`] off: no copy is held by another call's.)
+            let lately = if self.drop_duplicates { self.recent.holding(&h).map(|k| (k.call.clone(), Some(k.call_num))) } else { None };
+            let dup = ours.or(lately);
             match dup {
                 Some((kept, of)) => {
                     held_elsewhere = true;
-                    let copy = h.copy(site.0, site.1, CopyFate::Duplicate, None);
+                    let copy = h.copy(site.0, site.1, source, CopyFate::Duplicate, None);
                     // (Held by another call's copy: told on that call, while its record is still to be sent.)
                     if !of.is_some_and(|n| self.tell_on_saved(n, &copy)) {
                         told.push(copy);
@@ -3012,7 +3017,7 @@ impl Core {
                 }
                 None => {
                     let k = Kept::saved_for(&h, call_num);
-                    let mut copy = h.copy(site.0, site.1, if i == 0 { why } else { CopyFate::OwnAudio }, None);
+                    let mut copy = h.copy(site.0, site.1, source, if i == 0 { why } else { CopyFate::OwnAudio }, None);
                     match self.write_call(h, Some(first_s), Some(call_num), first_talker) {
                         Ok(c) => {
                             kept.push(k);
@@ -3802,7 +3807,7 @@ mod tests {
     /// A row with no frequency and no stream to be heard on is refused; a stream reaches no frequency.
     #[test]
     fn a_stream_is_only_its_rows() {
-        let e = Engine::new(EngineConfig { systems: vec![SystemConfig::conventional("feed")], sources: vec![SourceConfig { center_hz: 155e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }], conventional: vec![stream_row(7)], ..Default::default() });
+        let e = Engine::new(EngineConfig { systems: vec![SystemConfig::conventional("feed")], sources: vec![SourceConfig { center_hz: 155e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], conventional: vec![stream_row(7)], ..Default::default() });
         assert!(e.err().is_some_and(|m| m.contains("no stream source")), "no stream");
         let e = Engine::new(EngineConfig { systems: vec![SystemConfig::conventional("feed")], sources: vec![SourceConfig { rate_hz: 8000.0, audio: true, ..Default::default() }], conventional: vec![ConvChannel::new(155.1e6, ConvMode::Fm)], ..Default::default() });
         assert!(e.err().is_some_and(|m| m.contains("outside every source")), "a frequency on a stream");
@@ -3823,7 +3828,7 @@ mod tests {
     }
 
     fn tuned_source(auto_tune: bool) -> Source {
-        let cfg = SourceConfig { center_hz: 770e6, rate_hz: 2.4e6, auto_tune, guard_hz: DEFAULT_GUARD_HZ, audio: false };
+        let cfg = SourceConfig { center_hz: 770e6, rate_hz: 2.4e6, auto_tune, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() };
         Source::new(&Arc::from(vec![cfg]), 0, 0.1)
     }
 
@@ -3868,7 +3873,7 @@ mod tests {
     #[test]
     fn autotune_starts_from_a_saved_score() {
         let sys = SystemConfig::trunked("s", vec![SiteConfig { control_channels: vec![770.5e6], ..Default::default() }]);
-        let e = Engine::new(EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 770e6, rate_hz: 2.4e6, auto_tune: true, guard_hz: DEFAULT_GUARD_HZ, audio: false }], ..Default::default() }).unwrap();
+        let e = Engine::new(EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 770e6, rate_hz: 2.4e6, auto_tune: true, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() }).unwrap();
         e.seed_tune(0, 2.5);
         let t = e.status().sources[0];
         assert_eq!((t.applied_ppm, t.error_ppm, t.seeded), (2.5, None, true));
@@ -3888,7 +3893,7 @@ mod tests {
         let pw = ConvChannel { talkgroup: Some(4), info: named("Town PW"), ..ConvChannel::new(155.4e6, ConvMode::Fm) };
         let e = Engine::new(EngineConfig {
             systems: vec![SystemConfig::conventional("town")],
-            sources: vec![SourceConfig { center_hz: 155e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: 155e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }],
             conventional: vec![pd, pd2, pw],
             ..Default::default()
         })
@@ -3905,7 +3910,7 @@ mod tests {
     fn plain_engine() -> Engine {
         use super::super::conventional::{ConvChannel, ConvMode};
         let ch = ConvChannel { talkgroup: Some(1), ..ConvChannel::new(155.2e6, ConvMode::Fm) };
-        Engine::new(EngineConfig { sources: vec![SourceConfig { center_hz: 155e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }], conventional: vec![ch], ..Default::default() }).unwrap()
+        Engine::new(EngineConfig { sources: vec![SourceConfig { center_hz: 155e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], conventional: vec![ch], ..Default::default() }).unwrap()
     }
 
     /// u8 IQ in buffers of odd length: the same as in even ones (no I/Q swap).
@@ -4088,7 +4093,7 @@ mod tests {
     fn one_site(short_name: &str, f: impl FnOnce(&mut SystemConfig)) -> EngineConfig {
         let mut sys = SystemConfig::trunked(short_name, vec![SiteConfig { control_channels: vec![851.0125e6], ..Default::default() }]);
         f(&mut sys);
-        EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }], ..Default::default() }
+        EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() }
     }
 
     /// A quiet Capacity Plus site is locked once it has decoded, for as long as it's quiet; not
@@ -4239,7 +4244,7 @@ mod tests {
 
     #[test]
     fn sites_need_their_own_names_and_share_call_ids() {
-        let src = vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }];
+        let src = vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }];
         let site = |s: &str| SiteConfig { name: s.into(), control_channels: vec![851.0125e6], ..Default::default() };
         let cfg = EngineConfig { systems: vec![SystemConfig::trunked("a", vec![site(""), site("a")])], sources: src.clone(), ..Default::default() };
         assert!(Engine::new(cfg).err().unwrap().contains("Two sites of a are named \"a\""));
@@ -4257,7 +4262,7 @@ mod tests {
 
     /// Two systems, each on a source of its own: "a" on 851 MHz (source 0), "b" on 770 MHz (source 1).
     fn two_systems() -> Core {
-        let src = |hz: f64| SourceConfig { center_hz: hz, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false };
+        let src = |hz: f64| SourceConfig { center_hz: hz, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() };
         let site = |cc: f64| SiteConfig { control_channels: vec![cc], ..Default::default() };
         let cfg = EngineConfig {
             systems: vec![SystemConfig::trunked("a", vec![site(851.0125e6)]), SystemConfig::trunked("b", vec![site(770.0125e6)])],
@@ -4324,7 +4329,7 @@ mod tests {
         let sys = |name: &str, sites| SystemConfig { talkgroups: tgs.clone(), save, preferred_site: system_prefers.into(), ..SystemConfig::trunked(name, sites) };
         let cfg = EngineConfig {
             systems: vec![sys("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]), sys("md", vec![site("far", 851.4125e6)])],
-            sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { id: SourceId(4), center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }],
             drop_duplicates: dedupe,
             ..Default::default()
         };
@@ -4465,7 +4470,7 @@ mod tests {
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
         let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = false;
-        let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }], ..Default::default() };
+        let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         let mut e = Core::new(cfg).unwrap();
         let grant = |e: &mut Core, i: usize, t: f64, f: u64, src: i64| handle(e, i, &[Message { kind: MessageType::Grant, time_s: t, talkgroup: 101, freq_hz: f, source: src, ..Default::default() }]);
         // Voice on site `i`'s call on `f`, at `t`.
@@ -4519,7 +4524,7 @@ mod tests {
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
         let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = false;
-        let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }], ..Default::default() };
+        let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         let mut e = Core::new(cfg).unwrap();
         let grant = |e: &mut Core, i: usize, t: f64, f: u64, src: i64| handle(e, i, &[Message { kind: MessageType::Grant, time_s: t, talkgroup: 101, freq_hz: f, source: src, ..Default::default() }]);
         // Voice on site `i`'s call on `f`, at `t`.
@@ -4562,7 +4567,7 @@ mod tests {
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
         let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = conversation;
-        let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }], ..Default::default() };
+        let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         Core::new(cfg).unwrap()
     }
 
@@ -4771,7 +4776,7 @@ mod tests {
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
         let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6), site("south", 851.4125e6)]) };
         sys.calls.conversation = conversation;
-        let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }], ..Default::default() };
+        let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         Core::new(cfg).unwrap()
     }
 
@@ -4956,7 +4961,7 @@ mod tests {
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
         let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = false;
-        let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }], ..Default::default() };
+        let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         let mut e = Core::new(cfg).unwrap();
         let grant = |e: &mut Core, i: usize, t: f64, f: u64, src: i64| handle(e, i, &[Message { kind: MessageType::Grant, time_s: t, talkgroup: 101, freq_hz: f, source: src, ..Default::default() }]);
         let (east, west) = (851_500_000, 851_600_000);
@@ -5007,7 +5012,7 @@ mod tests {
         let calls = CallConfig { max_call_s: 5.0, ..Default::default() };
         let cfg = EngineConfig {
             systems: vec![SystemConfig { calls, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) }],
-            sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }],
             ..Default::default()
         };
         let mut e = Core::new(cfg).unwrap();
@@ -5082,8 +5087,29 @@ mod tests {
     /// step, is told on that call's record: every site that heard it (#394).
     #[test]
     fn a_copy_held_by_another_call_is_told_on_it() {
+        let (ev, all) = held_by_another_call(true);
+        assert_eq!(saved(&ev), [50]);
+        assert!(ev.iter().any(|x| matches!(x, Event::Duplicate { call, kept } if call.id == 51 && kept.id == 50)));
+        let sites: Vec<(String, CopyFate)> = all.iter().map(|c| (c.site.clone(), c.fate.unwrap())).collect();
+        assert_eq!(sites, [("east".into(), CopyFate::Only), ("west".into(), CopyFate::Duplicate)], "{all:?}");
+        assert!(all.iter().all(|c| c.source_id == 4), "each copy names its radio by the source's id: {all:?}");
+        assert!(!ev.iter().any(|x| matches!(x, Event::NotSaved(_))), "not lost");
+    }
+
+    /// With duplicates kept (`dropDuplicateCalls` off), a later copy an earlier saved one holds
+    /// all of is saved too, a call of its own.
+    #[test]
+    fn duplicates_kept_save_a_copy_another_call_holds() {
+        let (ev, _) = held_by_another_call(false);
+        assert_eq!(saved(&ev), [50, 51]);
+        assert!(!ev.iter().any(|x| matches!(x, Event::Duplicate { .. })));
+    }
+
+    /// East's copy saved for call 50, then west's (a call of its own, 51), which east's holds all of:
+    /// the events, and the copies the first saved record tells.
+    fn held_by_another_call(dedupe: bool) -> (Vec<Event>, Vec<CallCopy>) {
         use super::super::frames::{Codec, VoiceFrame};
-        let (mut e, _) = two_sites_core(80, "", true, 100, 0.0, "");
+        let (mut e, _) = two_sites_core(80, "", dedupe, 100, 0.0, "");
         e.drain_events();
         let copy = |id: CallId, site: u16, start_s: f64, until_s: f64, good: usize| {
             let mut rec = Recorded::new(InBandSpec::default());
@@ -5097,12 +5123,8 @@ mod tests {
         e.save_copies(Saving { call: 50, copies: vec![copy(50, 0, 23.15, 28.85, 280)], why: CopyFate::Only });
         e.save_copies(Saving { call: 51, copies: vec![copy(51, 1, 27.46, 28.75, 60)], why: CopyFate::Only });
         let ev = e.drain_events();
-        assert_eq!(saved(&ev), [50]);
-        assert!(ev.iter().any(|x| matches!(x, Event::Duplicate { call, kept } if call.id == 51 && kept.id == 50)));
         let all = ev.iter().find_map(|x| match x { Event::Concluded(k) => Some(k.record.copies.clone()), _ => None }).unwrap();
-        let sites: Vec<(String, CopyFate)> = all.iter().map(|c| (c.site.clone(), c.fate.unwrap())).collect();
-        assert_eq!(sites, [("east".into(), CopyFate::Only), ("west".into(), CopyFate::Duplicate)], "{all:?}");
-        assert!(!ev.iter().any(|x| matches!(x, Event::NotSaved(_))), "not lost");
+        (ev, all)
     }
 
     /// A call heard on two sites, every copy too short to keep: lost once, as its best copy was, and
@@ -5161,7 +5183,7 @@ mod threads {
     }
 
     fn engine() -> Engine {
-        let sources = [450e6, 460e6].map(|c| SourceConfig { center_hz: c, rate_hz: FS, auto_tune: false, guard_hz: 10_000.0, audio: false }).to_vec();
+        let sources = [450e6, 460e6].map(|c| SourceConfig { center_hz: c, rate_hz: FS, auto_tune: false, guard_hz: 10_000.0, ..Default::default() }).to_vec();
         let conventional = [450.05e6, 460.05e6].map(|f| ConvChannel::new(f, ConvMode::Nxdn(Rate::N48))).to_vec();
         Engine::new(EngineConfig { sources, conventional, ..Default::default() }).unwrap()
     }

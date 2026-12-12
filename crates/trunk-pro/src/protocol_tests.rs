@@ -613,6 +613,8 @@ fn the_servers_messages() {
     ctx.series.lock().unwrap().insert(&trunk_app::stats::Rollup { t: now / 60 * 60, values: [("sys/p25/cc/good".to_string(), [30.0, 28.0, 33.0])].into() });
     ctx.event(trunk_app::stats::MonitorEvent::ControlLost { system: "p25".into(), site: Some("south".into()), freq_hz: Some(851_012_500) });
     ctx.event(trunk_app::stats::MonitorEvent::PluginHealth { plugin: "openmhz".into(), state: trunk_recorder_plugin::State::Warning, message: "3 uploads waiting".into() });
+    let folder = dir.join("recordings").display().to_string();
+    ctx.event(trunk_app::stats::MonitorEvent::FolderUnwritable { folder: "recordings".into(), path: folder.clone(), why: "Disk full".into(), detail: format!("Writing {folder}/a.wav: no space left"), fix: Some(format!("Free space on {folder}")) });
     let mut agg = trunk_app::stats::Aggregator::default();
     let mut platform = crate::platform::Platform::new(vec![crate::platform::Watched { name: "data", path: dir.clone() }], Arc::new(crate::platform::Probes::default()), Default::default());
     agg.begin(now as f64);
@@ -639,11 +641,13 @@ fn the_servers_messages() {
     let kinds = |g: &[Value]| g.iter().map(|m| m["type"].as_str().unwrap().to_string()).collect::<Vec<String>>();
     let (all, some) = (kinds(&greeting), kinds(&listening));
     assert_eq!(all.last().map(String::as_str), Some("hello"));
-    assert_eq!(all.iter().filter(|k| *k == "monitorEvent").count(), 2);
+    assert_eq!(all.iter().filter(|k| *k == "monitorEvent").count(), 3);
     for k in ["state", "config", "talkgroups", "heard", "history", "radios", "survey", "host", "reach", "devices", "keys", "plugins", "interfaces"] {
         assert!(all.iter().any(|a| a == k), "the greeting has no {k}: {all:?}");
     }
-    for k in ["devices", "keys", "plugins", "interfaces", "reach"] {
+    // (`radios`: SoapyRemote servers found on the network, device arguments, driver search paths;
+    // no View page reads them.)
+    for k in ["devices", "radios", "keys", "plugins", "interfaces", "reach"] {
         assert!(!some.iter().any(|a| a == k), "a listen-only greeting has {k}");
     }
     // `host` is every connection's heartbeat (transport.ts's frozen and behind checks): it goes to
@@ -653,6 +657,12 @@ fn the_servers_messages() {
     assert!(matches!(crate::runtime::Out::of(&host), crate::runtime::Out::Split { .. }), "host is sent to every connection, as each may have it");
     assert!(!listening.iter().find(|m| m["type"] == "host").unwrap().to_string().contains(&dir.display().to_string()), "a listen-only connection is told no folder of the computer");
     assert!(listening.iter().find(|m| m["type"] == "host").unwrap()["t"].is_number());
+    // The events replayed name no folder of the computer to it either (the same keys `host`'s rows leave out).
+    let folder_event = |g: &[Value]| g.iter().find(|m| m["kind"] == "folderUnwritable").unwrap().clone();
+    assert_eq!(folder_event(&greeting)["path"], json!(folder), "control access is told where");
+    let told = folder_event(&listening);
+    assert_eq!((&told["folder"], &told["why"]), (&json!("recordings"), &json!("Disk full")), "{told}");
+    assert!(!told.to_string().contains(&folder) && ["path", "detail", "fix"].iter().all(|k| told.get(*k).is_none()), "a listen-only connection is told no folder of the computer in an event: {told}");
     let host_problems = |g: &[Value]| g.iter().find(|m| m["type"] == "host").unwrap()["problems"].as_array().map_or(0, Vec::len);
     assert_eq!((host_problems(&greeting), host_problems(&listening)), (3, 2), "a listen-only connection isn't told the plugins'");
     assert!(!listening.iter().any(|m| m.to_string().contains("192.168.1.5")) && !listening.iter().find(|m| m["type"] == "host").unwrap()["platform"].as_object().unwrap().contains_key("reach"), "a listen-only connection is told no address of the recorder");

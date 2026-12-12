@@ -263,9 +263,9 @@
         "site": {
           "type": "string"
         },
-        "source": {
+        "source_id": {
           "type": "number",
-          "description": "The radio it was recorded on (`status.sources[].index`)."
+          "description": "The radio it was recorded on, by its id (`status.sources[].id`, a config source's `id`); absent: not known (a call saved before copies named it by id)."
         },
         "fate": {
           "$ref": "#/definitions/CopyFateKey"
@@ -310,7 +310,6 @@
         }
       },
       "required": [
-        "source",
         "audio_ms",
         "clean_ms",
         "frames",
@@ -4701,11 +4700,11 @@
             },
             "folder": {
               "type": "string",
-              "description": "folderUnwritable, folderWritable: which folder (\"recordings\", \"spool\"); with `why`, `path`."
+              "description": "folderUnwritable, folderWritable: which folder (\"recordings\", \"spool\"); with `why`, `path` (control access only)."
             },
             "detail": {
               "type": "string",
-              "description": "folderUnwritable: what the system said, and what to do."
+              "description": "folderUnwritable: what the system said, and what to do (control access only)."
             },
             "fix": {
               "type": "string"

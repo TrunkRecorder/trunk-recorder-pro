@@ -46,26 +46,44 @@ pub fn listen_config(c: &Config) -> Config {
     c
 }
 
+/// What a listen-only page isn't told of a disk (where it's mounted) and of a folder calls are
+/// written to (where it is, what the system said of it, which names it): the `host` message's rows
+/// and the folder events alike.
+const DISK_WITHHELD: &[&str] = &["path", "mount"];
+const FOLDER_WITHHELD: &[&str] = &["path", "detail", "fix"];
+
+/// `v` (an object) without `keys`.
+fn without(v: &mut serde_json::Value, keys: &[&str]) {
+    if let Some(o) = v.as_object_mut() {
+        keys.iter().for_each(|k| drop(o.remove(*k)));
+    }
+}
+
 /// The `host` message as a listen-only page is sent it: the computer's figures, without where on it
 /// things are kept (the disks' and folders' paths and mount points, what the system said of a
 /// folder, which names it, and Spotlight's note on the recordings folder), and its problems without
 /// the plugins' (whose messages are control access's).
 pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
     use serde_json::Value;
-    fn without(v: &mut Value, keys: &[&str]) {
-        if let Some(o) = v.as_object_mut() {
-            keys.iter().for_each(|k| drop(o.remove(*k)));
-        }
-    }
     let mut b = b.clone();
     if let Some(p) = b.get_mut("platform") {
-        for (rows, keys) in [("disks", &["path", "mount"][..]), ("folders", &["path", "detail", "fix"][..])] {
+        for (rows, keys) in [("disks", DISK_WITHHELD), ("folders", FOLDER_WITHHELD)] {
             p.get_mut(rows).and_then(Value::as_array_mut).into_iter().flatten().for_each(|r| without(r, keys));
         }
         without(p, &["spotlight"]);
     }
     if let Some(ps) = b.get_mut("problems").and_then(Value::as_array_mut) {
         listen_problems(ps);
+    }
+    b
+}
+
+/// A `monitorEvent` as a listen-only page is sent it, live and in the greeting's replay: a folder's
+/// (`folderUnwritable`, `folderWritable`) without what [`listen_host`] withholds of a folder.
+pub fn listen_event(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
+    let mut b = b.clone();
+    if matches!(b.get("kind").and_then(serde_json::Value::as_str), Some("folderUnwritable" | "folderWritable")) {
+        FOLDER_WITHHELD.iter().for_each(|k| drop(b.remove(*k)));
     }
     b
 }

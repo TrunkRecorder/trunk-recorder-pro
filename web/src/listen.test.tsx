@@ -4,8 +4,9 @@ import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
-import { defaultConfig, newSystem } from "./config.ts";
+import { defaultConfig, newSystem, sourceTitle } from "./config.ts";
 import { snapshot, transport } from "./controller.ts";
+import { RADIO_GONE } from "./dash/CallQuality.tsx";
 import { callMatches, ListenPage, Talkgroups } from "./dash/Listen.tsx";
 import { avoid, clearFound, loadRadios, playNow, readSelection, setAll, setFeed, setTalkgroupsOn, useListen, wanted } from "./listen.ts";
 import type { CallEntry, EngineStatus, FromRecorder, SiteIdentity, SiteStatus, ToRecorder } from "./protocol.ts";
@@ -116,6 +117,9 @@ test("Listen: a data call is listed for what was decoded from it, as it comes", 
 test("Listen: a call heard on two sites shows each site's copy, and why the one kept was kept", () => {
   twoSites();
   setAll(true, ["dcfd"], ["dcfd:100", "dcfd:200", "dcfd:300"]);
+  // Each copy names its radio by id: one in Setup, one removed since.
+  const cfg = snapshot().config!;
+  const radio = cfg.sources[0].id;
   const c = call("dcfd", 300, "Fire Ops", 11);
   c.record = {
     ...c.record,
@@ -124,8 +128,8 @@ test("Listen: a call heard on two sites shows each site's copy, and why the one 
     snr: 21,
     end_reason: "terminator",
     copies: [
-      { site_id: 1, site: "dcfd", source: 0, fate: "mostAudio", audio_ms: 4300, clean_ms: 4100, frames: 215, bad_frames: 10, error_count: 12, signal: -62.4, snr: 21 },
-      { site_id: 2, site: "south", source: 1, fate: "duplicate", preferred: true, audio_ms: 4300, clean_ms: 2700, frames: 215, bad_frames: 80, error_count: 300, signal: -79, snr: 6 },
+      { site_id: 1, site: "dcfd", source_id: radio, fate: "mostAudio", audio_ms: 4300, clean_ms: 4100, frames: 215, bad_frames: 10, error_count: 12, signal: -62.4, snr: 21 },
+      { site_id: 2, site: "south", source_id: 99, fate: "duplicate", preferred: true, audio_ms: 4300, clean_ms: 2700, frames: 215, bad_frames: 80, error_count: 300, signal: -79, snr: 6 },
     ],
   };
   concluded(c);
@@ -133,8 +137,9 @@ test("Listen: a call heard on two sites shows each site's copy, and why the one 
   assert.match(page, /Fire Ops .*95 % clean 2 sites Kept · Most clean audio/);
   assert.match(page, /Signal -62 dB SNR 21 dB Ended Terminator/);
   assert.match(page, /dcfd .*4\.1 s 12 -62 21 Kept · Most clean audio south Preferred .*2\.7 s 300 -79 6 Duplicate/);
+  assert.ok(page.includes(`dcfd ${sourceTitle(cfg, 0)} `) && page.includes(`south Preferred ${RADIO_GONE} `), "each copy's radio by its id, a radio no longer in Setup said so");
   // One site: how clean, and no table of sites.
-  concluded({ ...call("dcfd", 300, "Fire Ops 2", 12), record: { ...call("dcfd", 300, "Fire Ops 2", 12).record, clean_voice_pct: 60, copies: [{ site: "dcfd", source: 0, fate: "only", audio_ms: 1000, clean_ms: 600, frames: 50, bad_frames: 20, error_count: 9, signal: null, snr: null }] } });
+  concluded({ ...call("dcfd", 300, "Fire Ops 2", 12), record: { ...call("dcfd", 300, "Fire Ops 2", 12).record, clean_voice_pct: 60, copies: [{ site: "dcfd", fate: "only", audio_ms: 1000, clean_ms: 600, frames: 50, bad_frames: 20, error_count: 9, signal: null, snr: null }] } });
   assert.match(showing(), /Fire Ops 2 .*60 % clean Signal/);
 });
 

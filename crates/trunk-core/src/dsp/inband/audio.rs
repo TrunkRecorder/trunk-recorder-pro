@@ -32,7 +32,7 @@ pub const BLOCK: usize = 160;
 const WINDOW: usize = 320;
 const N: usize = 512;
 const HZ_PER_BIN: f32 = 8000.0 / N as f32;
-const BAND: (f32, f32) = (300.0, 3500.0);
+const BAND: (f32, f32) = super::AUDIO_TONE_HZ;
 /// A peak's share is of everything from here up: a voice's harmonic just
 /// above the band stands alone in it, not beside the voice's lower ones.
 const FLOOR_HZ: f32 = 100.0;

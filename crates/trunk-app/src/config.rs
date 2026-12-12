@@ -791,7 +791,7 @@ impl Source {
     }
     /// The engine's settings for it, tuned to `center_hz`.
     fn engine(&self, center_hz: f64) -> SourceConfig {
-        SourceConfig { center_hz, rate_hz: self.rate(), auto_tune: self.auto_tune && !self.audio(), guard_hz: self.guard_hz, audio: self.audio() }
+        SourceConfig { id: self.id, center_hz, rate_hz: self.rate(), auto_tune: self.auto_tune && !self.audio(), guard_hz: self.guard_hz, audio: self.audio() }
     }
     /// What advice may change about it ([`place::advise`]): a centre typed
     /// in, and the rates it may run at (`found`: what its radio said). A
@@ -1177,8 +1177,10 @@ impl SignalDef {
         id.trim_end_matches('_').chars().take(40).collect()
     }
 
-    /// What's wrong with it, as Setup and Start say it.
+    /// What's wrong with it, as Setup and Start say it. (A tone only a tone frame can carry is
+    /// taken: [`trunk_core::dsp::inband::signal::tolerance_note`] says so.)
     pub fn problem(&self) -> Option<String> {
+        use trunk_core::dsp::inband::{ToneReach, AUDIO_TONE_HZ, FRAME_TONE_HZ};
         let id = self.id.trim();
         let name = if id.is_empty() { "A signal" } else { id };
         if id.is_empty() {
@@ -1190,10 +1192,16 @@ impl SignalDef {
         let Some(kind) = PatternKind::from_name(&self.pattern) else {
             return Some(format!("Signal {name}: no such pattern as \"{}\".", self.pattern));
         };
+        // (A tone no source can ever match.)
+        let never = self.tones_hz.iter().find(|&&f| ToneReach::of(f as f32) == ToneReach::Nowhere);
         match kind {
             PatternKind::Digits | PatternKind::Morse if self.digits.trim().is_empty() => Some(format!("Signal {name}: which {} does it send?", if kind == PatternKind::Morse { "text" } else { "digits" })),
             PatternKind::Digits | PatternKind::Morse => None,
-            _ if self.tones_hz.is_empty() || self.tones_hz.iter().any(|&f| !(100.0..=4000.0).contains(&f)) => Some(format!("Signal {name}: its tones, Hz (100–4000).")),
+            _ if self.tones_hz.is_empty() => Some(format!("Signal {name}: its tones, Hz.")),
+            _ if let Some(f) = never => {
+                let ((a0, a1), (f0, f1)) = (AUDIO_TONE_HZ, FRAME_TONE_HZ);
+                Some(format!("Signal {name}: {f} Hz is never heard: tones are heard from {a0} to {a1} Hz in the audio, and from {f0} to {f1} Hz in P25 Phase 2 tone frames."))
+            }
             PatternKind::TwoTone | PatternKind::HiLow if self.tones_hz.len() != 2 => Some(format!("Signal {name}: a {} has two tones.", if kind == PatternKind::TwoTone { "two-tone page" } else { "hi-low warble" })),
             _ => None,
         }
@@ -3992,12 +4000,15 @@ impl Config {
     /// recorder learns them as it hears them), a channel file's status, a source's name,
     /// and every other part of the config. What's left of the run's is what it reads only
     /// when it starts: its sources as the radios take them ([`Source::radio`]), the
-    /// systems and conventional systems, and the recording rules. The one answer to what
+    /// systems and conventional systems, the recording rules, and whether the registry keeps
+    /// where things are heard (`storage.siteActivity`). The one answer to what
     /// of an edit applies live: [`Config::needs_restart`] is when it isn't this config
     /// itself, and the restart banner's Undo takes it as the config.
     pub fn live_parts(&self, run: &Config) -> Config {
         let mut c = self.clone();
         c.recording = run.recording.clone();
+        // (Whether the registry keeps where things are heard: the session reads it when it starts.)
+        c.storage.site_activity = run.storage.site_activity;
         c.sources = run.sources.iter().map(|s| Source { name: self.source_at(s.id).map_or_else(|| s.name.clone(), |j| self.sources[j].name.clone()), ..s.clone() }).collect();
         // (A system by its number; one not numbered yet by its short name.)
         let same = |a: SystemId, b: SystemId, an: &str, bn: &str| if a.0 != 0 { a == b } else { an == bn };
@@ -4829,6 +4840,18 @@ mod tests {
         assert!(def(serde_json::json!({ "id": "A B", "pattern": "long", "tonesHz": [400.0] })).problem().unwrap().contains("letters, digits"));
         assert!(def(serde_json::json!({ "id": "A", "pattern": "two_tone", "tonesHz": [400.0] })).problem().unwrap().contains("two tones"));
         assert!(def(serde_json::json!({ "id": "A", "pattern": "digits" })).problem().unwrap().contains("which digits"));
+        // Tones a source can hear: in the audio (300–3500 Hz), or only in a Phase 2 tone frame
+        // (taken, and its note says so); one neither can carry is refused.
+        for hz in [296.5, 3824.0, 200.0] {
+            let d = def(serde_json::json!({ "id": "A", "pattern": "long", "tonesHz": [hz] }));
+            assert_eq!(d.problem(), None, "{hz} Hz");
+            let note = trunk_core::dsp::inband::signal::tolerance_note(PatternKind::Long, &[hz as f32], false, 0.0);
+            assert_eq!(note.contains("only a P25 Phase 2 tone frame can carry it"), hz != 296.5, "{hz} Hz: {note}");
+        }
+        for hz in [100.0, 3900.0, 0.0] {
+            let p = def(serde_json::json!({ "id": "A", "pattern": "long", "tonesHz": [hz] })).problem().unwrap_or_default();
+            assert!(p.contains("is never heard") && p.contains("300 to 3500 Hz in the audio"), "{hz} Hz: {p}");
+        }
         let two = [def(serde_json::json!({ "id": "A", "pattern": "morse", "digits": "W1AW" })), def(serde_json::json!({ "id": "A", "pattern": "long", "tonesHz": [1000.0] }))];
         assert!(signals_problem("x", &two).unwrap().contains("two signals are called A"));
     }
@@ -5577,6 +5600,7 @@ mod tests {
         assert!(edit(&|c| c.sources[0].center_hz = 852e6), "a retune");
         assert!(edit(&|c| c.systems[0].sites[0].control_channels_hz.push(851_212_500.0)));
         assert!(edit(&|c| c.recording.min_call_s = 9.0));
+        assert!(edit(&|c| c.storage.site_activity = false), "the session counts sites as it started");
         // A gain waits for the next Start, unless the run took it live (it then has it too).
         assert!(edit(&|c| if let SourceKind::Rtlsdr { gain_db, .. } = &mut c.sources[0].kind { *gain_db = 20.0 }));
     }

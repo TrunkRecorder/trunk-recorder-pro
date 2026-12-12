@@ -254,14 +254,14 @@ impl Held {
     }
 
     /// As its call's record tells of it ([`CallCopy`]), from site `site_id` named `site` (0, "": a
-    /// conventional channel), with what became of it.
-    pub fn copy(&self, site_id: super::SiteId, site: &str, fate: CopyFate, not_saved: Option<NotSaved>) -> CallCopy {
+    /// conventional channel), recorded on source `source` (its id), with what became of it.
+    pub fn copy(&self, site_id: super::SiteId, site: &str, source: super::SourceId, fate: CopyFate, not_saved: Option<NotSaved>) -> CallCopy {
         let n = FrameCount::of(&self.rec.frames.errors);
         let ms = |s: f64| (s * 1000.0).round() as i64;
         CallCopy {
             site_id: site_id.0,
             site: site.to_string(),
-            source: self.on.source,
+            source_id: source.0,
             fate: Some(fate),
             not_saved,
             preferred: self.preferred,

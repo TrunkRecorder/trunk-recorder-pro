@@ -1401,8 +1401,8 @@ export interface CallCopy {
   /** Its site (absent: a conventional channel's). */
   site_id?: number;
   site?: string;
-  /** The radio it was recorded on (`status.sources[].index`). */
-  source: number;
+  /** The radio it was recorded on, by its id (`status.sources[].id`, a config source's `id`); absent: not known (a call saved before copies named it by id). */
+  source_id?: number;
   fate?: CopyFateKey;
   /** Kept, then not saved (too short, say): its call is told by another copy. */
   not_saved?: NotSavedWhy;
@@ -2315,9 +2315,9 @@ export interface MonitorEventBody {
   byMs?: number;
   /** problem, problemGone: one of the computer's problems with no event of its own (memory, CPU, heat, a Pi throttled, the call store), appeared or worse, and gone. */
   problem?: Problem;
-  /** folderUnwritable, folderWritable: which folder ("recordings", "spool"); with `why`, `path`. */
+  /** folderUnwritable, folderWritable: which folder ("recordings", "spool"); with `why`, `path` (control access only). */
   folder?: string;
-  /** folderUnwritable: what the system said, and what to do. */
+  /** folderUnwritable: what the system said, and what to do (control access only). */
   detail?: string;
   fix?: string;
   /** folderWritable: files not written meanwhile. */

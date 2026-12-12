@@ -30,6 +30,10 @@ test("a signal's problems and note are the recorder's", () => {
   assert.match(signalProblem({ id: "X", pattern: "digits" }) ?? "", /digits/);
   assert.equal(signalProblem({ id: "X", pattern: "beep", tonesHz: [1000] }), null);
   assert.ok(signalNote({ id: "X", pattern: "two_tone", tonesHz: [313.0, 1642.0] }).length > 0);
+  // A tone only a Phase 2 tone frame can carry is taken, and said; one nothing can is refused.
+  assert.equal(signalProblem({ id: "X", pattern: "long", tonesHz: [200] }), null);
+  assert.match(signalNote({ id: "X", pattern: "long", tonesHz: [200] }), /only a P25 Phase 2 tone frame can carry it/);
+  assert.match(signalProblem({ id: "X", pattern: "long", tonesHz: [100] }) ?? "", /100 Hz is never heard/);
   assert.equal(signalId("Norwalk EMS 1 page"), "NORWALK_EMS_1_PAGE");
 });
 
