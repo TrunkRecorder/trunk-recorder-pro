@@ -186,7 +186,7 @@ What a page may do depends on the port it came from:
 
 A listen-only connection may send `subscribe`, `statsQuery`, `radioQuery`,
 `callsQuery` and `listen`; anything else is answered with an `error`. Its
-`hello` has no `configPath`, and it isn't sent `devices`, `plugins`,
+`hello` has no `configPath`, and it isn't sent `radios`, `plugins`,
 `pluginRuntime`, `interfaces`, `store`, `installProgress` or `keys`. An interface that needs more says
 `"access": "control"` in its `interface.json`; the store shows that before
 it's installed, and the user can change it either way at any time.
@@ -864,7 +864,7 @@ with signing in off too. Removing a user is a `setConfig` without them in
    `config`, `talkgroups` and `unitNames` (one for each system), `units` and
    `mdcUnits` (each system with some), `heard`, `history` (the last 300
    recorded calls), `survey`, `monitorEvent` (each recent event), `host`;
-   with control access also `devices`, `radios`, `tune` (the last gain
+   with control access also `radios`, `tune` (the last gain
    tuning, if any), `keys`, `plugins`, `interfaces` and `reach`. **`hello`** comes
    last. It means you're caught up: draw the first screen then, and don't
    treat something missing as missing before it (a system with no
@@ -891,7 +891,7 @@ with signing in off too. Removing a user is a `setConfig` without them in
    `product` message). With nobody subscribed the recorder doesn't compute
    them.
 5. **Send commands** as JSON text whenever you like. Answers to your own
-   commands (`error`, `notice`, `dir`, `trConfig`, `devices`, `radios`,
+   commands (`error`, `notice`, `dir`, `trConfig`, `radios`,
    `store`, `configSaved`, `subscribed`, `statsResult`, `radioResult`, `callsResult`,
    `licenseResult`, `callSignResult`, `pluginActionResult`, and `plugins` when you sent
    `plugins`) come to your connection only. A command the recorder can't
@@ -1009,8 +1009,7 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `config` | On connecting; the config changed (anyone's `setConfig`, a plugin added…) | `config`, `version` (what an edit is sent with) |
 | `configSaved` | Answers `setConfig`, to its sender | `version` (the config's now), `error` when the edit wasn't taken (the config changed elsewhere meanwhile, or it's bad) or couldn't be saved |
 | `tokenCreated` | Answers `createToken`, to its sender | `id`, `name`, `secret` (the new user's access token's, shown this once: the config keeps its hash) or `error` (a bad or taken name) |
-| `devices` | On connecting (control access); answers `devices` | `devices`: RTL-SDR dongles plugged in (`busy` when another program has one) |
-| `radios` | On connecting (control access); answers `findRadios`; again when a saved config names a radio on the network anew | `radios`: the drivers beyond RTL-SDR (USRP, Airspy, bladeRF, SoapySDR…; the Airspy and HydraSDR ones are built in, the rest optional) and their devices, and `network`: the radios on the network the sources name (an RTL-SDR's `rtl_tcp` server, a SpyServer), each `kind`, `address`, and what it said (`model`, `rates`, `gains`) or `error` |
+| `radios` | On connecting (control access); answers `listRadios` and `findRadios`; again when a saved config names a radio on the network anew | `radios[]`: every radio found, one record for every kind (`FoundRadio`), each driver's in its order (an RTL-SDR's place among the RTL-SDRs is its index): `kind` (a source's `type`), `by` (`serial`, `args` or `address`: what names it) and `id` (that name, as a source gives it), `label`; `bus` (an RTL-SDR's USB bus), `driver` (a SoapySDR device's), `caps` (what it said it is when last opened or asked: `model`, `rates` or `rateRange`, `oversampleRange`, `gains`), `error` (a radio on the network that didn't answer), `taken` and `openBy` (see below). A radio on the network is one a source names (an RTL-SDR's `rtl_tcp` server, a SpyServer), `by: "address"`. `drivers`: each driver's `available`, `detail` (its library and version, or why it isn't there) and `searched` (its radios were looked for: a USRP's and SoapySDR's wait for `findRadios`), SoapySDR's with its `modules`, `searchPaths` and SoapyRemote `servers`; `null` in the browser build. **`taken`** `{ at, why }`: the last time this recorder tried to open the radio, another program had it (`at`, Unix seconds; `why`, the driver's words). It is a past observation, said with its age, and may no longer hold: don't refuse the radio for it. It's cleared when an open succeeds, when the radio is tried again, and when it's no longer found. Only drivers that can tell "in use" from other failures set it (RTL-SDR, Airspy, HydraSDR, HackRF, SpyServer; bladeRF from libbladeRF's "no device" just after listing it); listing never opens a radio. **`openBy`**: the `id` of the source of this recorder's that has it open now (recording, a survey, a roll-off measurement), there for as long as it does |
 | `dir` | Answers `listDir` | a folder: `path`, `parent`, `dirs`, `files` (.json), `home`, `sep`, `error` |
 | `trConfig` | Answers `readTrConfig` | a Trunk Recorder config.json's `text`, the `files` it names, or `error` |
 | `survey` | The survey's progress | `stage` (`idle` / `scanning` / `monitoring` / `done`), candidates, the channel monitored, the suggested system |
@@ -1050,8 +1049,8 @@ too.
 | `setUnitName` | `system`, `unit` (number), `name` | Name one radio: its own row, before the patterns so it wins (`""` takes its own row out, so a pattern may name it). Its origin is `edited`. Everyone gets it as `unitNameEdited`; a recording takes it at once. |
 | `setTalkgroup` | `system`, `talkgroup`, `edit`: any of `alphaTag`, `description`, `tag`, `category` (text), `ignore` (true/false) | Change one talkgroup's row: only the cells given (a row added when there's none and something is set). An edit that changes its names makes `edited` its origin. Everyone gets it as `talkgroupEdited`; a recording takes it at once. For an Ignore button or a name edit, rather than sending them all. |
 | `channelFile` | `index`, `path` | Link conventional system `index`'s channels to a CSV, reload it (same path), or unlink (`""`). |
-| `devices` | — | List RTL-SDR dongles (→ `devices`). |
-| `findRadios` | — | Look for USRP / Airspy / SoapySDR devices, and ask the radios on the network the sources name (→ `radios`; takes a few seconds). |
+| `listRadios` | — | List the radios plugged in (→ `radios`): quick, without the USRP and SoapySDR searches or asking radios on the network. |
+| `findRadios` | — | List them with the USRP and SoapySDR searches too, and ask the radios on the network the sources name (→ `radios`; takes a few seconds). |
 | `listDir` | `path` (`""` = home) | List a folder on the recorder's computer (→ `dir`). |
 | `readTrConfig` | `path` | Read a Trunk Recorder config.json and its files, to import (→ `trConfig`). |
 | `surveyStart` | `source`, `radio` (optional: a spare radio no source uses, to survey beside the recording), `bands` (ids from `hello.surveyBands`), `ranges` (optional: ranges of one's own, `[{ loHz, hiHz }]`, Hz; neither: the bands on by default), `findGain`, `lookFor` (optional: just its sites' frequencies, `freqsHz`, `sites[]`, `type?`, `listenS?`, the sites judged) | Scan for systems with radio `source` (or `radio`), or look for one (not while recording, unless on a spare `radio`). |

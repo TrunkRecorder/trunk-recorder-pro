@@ -1,7 +1,7 @@
 // Config helpers for the setup form (the recorder validates again).
 
-import { formatMhz } from "./fmt.ts";
-import type { Channel, Config, Conventional, Device, DirectoryLink, FccLicense, FccLicenses, FoundRadio, LogSettings, NetworkRadio, Radios, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
+import { ago, formatMhz } from "./fmt.ts";
+import type { Channel, Config, Conventional, DirectoryLink, Drivers, FccLicense, FccLicenses, FoundRadio, LogSettings, RadioCaps, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
 import { readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
 import { SYSTEM_KINDS, type SystemKind } from "./systemKinds.gen.ts";
 import { SOURCE_INFO, type SourceType } from "./sourceKinds.gen.ts";
@@ -185,8 +185,8 @@ const SOURCE_COPY: Record<Source["type"], SourceCopy> = {
 
 export const SOURCE_KINDS = Object.fromEntries((Object.keys(SOURCE_INFO_BY_TYPE) as Source["type"][]).map((k) => [k, { ...SOURCE_INFO_BY_TYPE[k], ...SOURCE_COPY[k] }])) as Record<Source["type"], SourceKind>;
 
-/** The kinds of source with a driver (installed, or built in) and so the desktop app: the recorder reports each in `radios`. */
-export type DriverKind = Exclude<keyof Radios, "network">;
+/** The kinds of source with a driver (installed, or built in) and so the desktop app: the recorder reports each's state in `radios`' `drivers`. */
+export type DriverKind = keyof Drivers;
 /** A kind of source whose radios a driver of the desktop app opens: a library loaded at run time, or one of its own. */
 export const kindNeedsDriver = (k: Source["type"]): k is DriverKind => !SOURCE_KINDS[k].network && (SOURCE_KINDS[k].library || SOURCE_KINDS[k].native);
 export const DRIVER_KINDS = (Object.keys(SOURCE_KINDS) as Source["type"][]).filter(kindNeedsDriver);
@@ -214,9 +214,9 @@ export function deviceId(x: Source): string {
  * Set a USB RTL-SDR source to found dongle `d` as its pick says to name it (Config::radio_picks: by its index, `at`,
  * else by its serial), or with none to First available.
  */
-export function nameDongle(x: Source, d?: Device, pick?: RadioPick): void {
+export function nameDongle(x: Source, d?: FoundRadio, pick?: RadioPick): void {
   if (x.type !== "rtlsdr") return;
-  x.serial = d && pick?.at == null ? d.serial : "";
+  x.serial = d && pick?.at == null ? d.id : "";
   if (d && pick?.at != null) x.deviceIndex = pick.at;
   else delete x.deviceIndex;
 }
@@ -225,54 +225,70 @@ export function nameDongle(x: Source, d?: Device, pick?: RadioPick): void {
 export const deviceKey = (type: Source["type"], id: string) => `${type}:${id}`;
 export const sourceKey = (x: Source) => deviceKey(x.type, deviceId(x));
 
-/** A new source of `type` for device `id` (`found`: as its driver listed it — it starts at a rate the radio runs at). */
-export function sourceFor(type: Source["type"], id: string, found?: FoundRadio): Source {
+/** A new source of `type` for device `id` (`caps`: what the radio said it is — it starts at a rate the radio runs at). */
+export function sourceFor(type: Source["type"], id: string, caps?: RadioCaps): Source {
   const k = SOURCE_KINDS[type];
   const s = (k.device ? { ...k.fresh(), [k.device]: id } : k.fresh()) as Source;
-  s.rateHz = rateFor(s.rateHz, found);
+  s.rateHz = rateFor(s.rateHz, caps);
   return s;
 }
 
-/**
- * The radio a source names ("" = the first found), as its driver listed it; undefined when
- * it isn't listed (not attached, not searched for, or not a driver's).
- */
-export function foundRadio(radios: Radios | null | undefined, x: Source): FoundRadio | undefined {
-  const net = networkAddress(x);
-  if (net !== undefined) return networkRadio(radios, x);
-  if (!needsDriver(x) || !radios) return undefined;
-  const devices: FoundRadio[] = radios[x.type]?.devices ?? [];
-  const id = deviceId(x).trim();
-  // (A bladeRF may be named by the start of its serial.)
-  const found = id ? devices.find((d) => (x.type === "bladerf" ? !!d.serial?.toLowerCase().startsWith(id.toLowerCase()) : (d.serial ?? d.args) === id)) : devices[0];
-  // An oversampling bladeRF runs at its oversampling rates.
-  return x.type === "bladerf" && x.oversample && found?.oversampleRange ? { ...found, rateRange: found.oversampleRange } : found;
+/** The radios of kind `kind` its driver found (not those on the network), in its order: an RTL-SDR's place among them is its index. */
+export function radiosOf(found: FoundRadio[], kind: Source["type"]): FoundRadio[] {
+  return found.filter((f) => f.kind === kind && f.by !== "address");
 }
 
-
-/** The radio on the network a source names, as the recorder last heard from it (or why it couldn't: `error`). */
-export function networkRadio(radios: Radios | null | undefined, x: Source): NetworkRadio | undefined {
+/**
+ * The radio a source names, as found: its driver's ("" = the first found; an RTL-SDR by its index), or the one on the
+ * network at its address; undefined when it isn't found (not plugged in, not searched for, a capture file).
+ */
+export function foundRadio(found: FoundRadio[], x: Source): FoundRadio | undefined {
   const net = networkAddress(x);
-  return net === undefined ? undefined : radios?.network?.devices.find((d) => d.kind === x.type && d.address === net);
+  if (net !== undefined) return found.find((f) => f.by === "address" && f.kind === x.type && f.id === net);
+  const mine = radiosOf(found, x.type);
+  if (x.type === "rtlsdr" && x.deviceIndex != null) return mine[x.deviceIndex];
+  if (!SOURCE_KINDS[x.type].device) return undefined;
+  const id = deviceId(x).trim();
+  // (A bladeRF may be named by the start of its serial.)
+  return id ? mine.find((d) => (x.type === "bladerf" ? d.id.toLowerCase().startsWith(id.toLowerCase()) : d.id === id)) : mine[0];
+}
+
+/** What the radio a source names said it is (the rates it runs at, for the source's): an oversampling bladeRF's rates are its oversampling ones. */
+export function sourceCaps(found: FoundRadio[], x: Source): RadioCaps | undefined {
+  const caps = foundRadio(found, x)?.caps;
+  return x.type === "bladerf" && x.oversample && caps?.oversampleRange ? { ...caps, rateRange: caps.oversampleRange } : caps;
+}
+
+/**
+ * Whether a found radio is in use, in a few words: open in a source of this recorder's (`openBy`: so while it is), or
+ * something else had it when the recorder last tried to open it (`taken`: a past observation, said with its age, which
+ * may no longer hold); null when neither. Said, never a reason not to pick it.
+ */
+export function radioInUse(c: Config | null | undefined, f: FoundRadio | undefined, now = Date.now() / 1000): string | null {
+  if (f?.openBy != null) {
+    const i = c ? sourceIndex(c, f.openBy) : -1;
+    return `open in ${c && i >= 0 ? sourceTitle(c, i) : "this recorder"}`;
+  }
+  return f?.taken ? `in use by another program, as of ${ago(f.taken.at, now)}` : null;
 }
 
 /** The highest rate a radio said it runs at (a SpyServer's), Hz; undefined when it listed none. */
-export function highestRate(found: FoundRadio | undefined): number | undefined {
-  return found?.rates?.length ? Math.max(...found.rates) : undefined;
+export function highestRate(caps: RadioCaps | undefined): number | undefined {
+  return caps?.rates?.length ? Math.max(...caps.rates) : undefined;
 }
 
 /** What the radio runs at, MSPS ("10 or 2.5", "0.521–61.44"; to the kHz, as the recorder says it), when it said; null when not. */
-export function ratesText(found: FoundRadio | undefined): string | null {
+export function ratesText(caps: RadioCaps | undefined): string | null {
   const m = (hz: number) => Math.round(hz / 1e3) / 1e3;
-  if (found?.rates?.length) return found.rates.map(m).join(" or ");
-  if (found?.rateRange) return `${m(found.rateRange[0])}–${m(found.rateRange[1])}`;
+  if (caps?.rates?.length) return caps.rates.map(m).join(" or ");
+  if (caps?.rateRange) return `${m(caps.rateRange[0])}–${m(caps.rateRange[1])}`;
   return null;
 }
 
-/** "Airspy R2", "bladeRF 2.0": the kind with the model its driver found, if it said. */
-export function radioName(type: Source["type"], found: FoundRadio | undefined): string {
+/** "Airspy R2", "bladeRF 2.0": the kind with the model the radio said, if it did. */
+export function radioName(type: Source["type"], caps: RadioCaps | undefined): string {
   const kind = SOURCE_KINDS[type].label;
-  const model = found?.model;
+  const model = caps?.model;
   return !model ? kind : model.toLowerCase().startsWith(kind.toLowerCase()) ? model : `${kind} ${model}`;
 }
 
@@ -282,57 +298,45 @@ export interface Detected {
   name: string;
   detail: string;
   source: Source;
-  /** Why it can't be used now (another program has it), or null. */
-  busy: string | null;
-  /** Its place among foundRadios' (its pick's, in pickable). */
+  /** Why it can't be a source's: it can't be told apart from one before it (Config::radio_picks); null when it can. */
+  cant: string | null;
+  /** Whether it's in use (radioInUse): said, not a reason it can't be picked. */
+  inUse: string | null;
+  /** Its place among the radios found (its pick's, in pickable). */
   at: number;
-}
-
-/** A radio the recorder can see, as a source names it (`id`: its serial or device arguments), with its driver's entry for it. */
-export type Found = { kind: "rtlsdr"; id: string; device: Device } | { kind: Exclude<Source["type"], "rtlsdr">; id: string; device: FoundRadio & { driver?: string } };
-
-/** Every radio the recorder can see: its RTL-SDRs, then what each driver found, SoapySDR's among them (all: some are another driver's too). */
-export function foundRadios(devices: Device[], r: Radios | null): Found[] {
-  const out: Found[] = devices.map((d) => ({ kind: "rtlsdr", id: d.serial, device: d }));
-  for (const kind of DRIVER_KINDS) {
-    const k = SOURCE_KINDS[kind];
-    // (A recorder that predates a kind doesn't report it.)
-    for (const d of (r?.[kind]?.devices ?? []) as FoundRadio[]) out.push({ kind, id: (k.device === "serial" ? d.serial : d.args) ?? "", device: d });
-  }
-  return out;
 }
 
 /**
  * The radios found, as source `i` (null: a new one, or one to scan with) may be set to them
- * (Config::radio_picks, through radioPicks): `of(kind)` a kind's, in its driver's order; `at(n)`
- * foundRadios' `n`th; `own`: the one source `i` opens (none plugged in, or its driver picks).
+ * (Config::radio_picks, through radioPicks): `of(kind)` a kind's its driver found, in its order; `at(n)`
+ * the `n`th found's; `own`: the one source `i` opens (none plugged in, or its driver picks).
  */
-export function pickable(c: Config, i: number | null, devices: Device[], r: Radios | null): { of: (kind: Source["type"]) => RadioPick[]; at: (n: number) => RadioPick; freeSerial?: string; own?: Found } {
-  const found = foundRadios(devices, r);
-  const picks = radioPicks(c, i, found.map((f) => ({ kind: f.kind, id: f.id })));
-  return { of: (kind) => picks.radios.filter((_, n) => found[n].kind === kind), at: (n) => picks.radios[n] ?? {}, freeSerial: picks.freeSerial, own: picks.own == null ? undefined : found[picks.own] };
+export function pickable(c: Config, i: number | null, found: FoundRadio[]): { of: (kind: Source["type"]) => RadioPick[]; at: (n: number) => RadioPick; freeSerial?: string; own?: FoundRadio } {
+  const picks = radioPicks(c, i, found);
+  return { of: (kind) => picks.radios.filter((_, n) => found[n].kind === kind && found[n].by !== "address"), at: (n) => picks.radios[n] ?? {}, freeSerial: picks.freeSerial, own: picks.own == null ? undefined : found[picks.own] };
 }
 
 /**
- * Every radio the recorder can see (its RTL-SDRs, what the drivers found), as a source each; `picks` (pickable's):
- * a dongle that can't be told apart by its serial is named by its index.
+ * Every radio a driver found (not those on the network), as a source each; `picks` (pickable's): a dongle that can't
+ * be told apart by its serial is named by its index. `c`: the config, for which source has one open.
  */
-export function detectRadios(devices: Device[], r: Radios | null, picks?: ReturnType<typeof pickable>): Detected[] {
-  const found = foundRadios(devices, r);
+export function detectRadios(found: FoundRadio[], c: Config | null, picks?: ReturnType<typeof pickable>): Detected[] {
   // SoapySDR also lists radios with a driver of their own here; those are shown once, natively.
-  const native = new Set(found.map((f) => (f.kind === "rtlsdr" ? "rtlsdr" : f.kind === "soapy" ? undefined : SOURCE_KINDS[f.kind].soapyDriver)));
+  const native = new Set(found.map((f) => (f.kind === "soapy" ? undefined : SOURCE_KINDS[f.kind].soapyDriver)));
   return found.flatMap((f, at): Detected[] => {
+    if (f.by === "address") return [];
+    const pick = picks?.at(at);
+    const u = pick?.unpickable;
+    const cant = u && u.why !== "source" && u.twin != null ? `can't be told apart from another: ${u.why === "noSerial" ? "no serial" : "the same serial"}` : null;
+    const inUse = radioInUse(c, f);
     if (f.kind === "rtlsdr") {
-      const d = f.device;
-      const pick = picks?.at(at);
       const source = newDongle();
-      nameDongle(source, d, pick);
-      const detail = pick?.at != null ? `Index ${pick.at}${d.serial ? ` · serial ${d.serial}, as another's` : " · no serial"}` : d.serial ? `Serial ${d.serial}` : "RTL-SDR";
-      return [{ key: sourceKey(source), kind: "rtlsdr", name: d.product || "RTL-SDR", detail, source, busy: d.busy ?? null, at }];
+      nameDongle(source, f, pick);
+      const detail = pick?.at != null ? `Index ${pick.at} · ${f.label}${f.id ? ", its serial another's" : ""}` : f.label;
+      return [{ key: sourceKey(source), kind: "rtlsdr", name: SOURCE_KINDS.rtlsdr.label, detail, source, cant, inUse, at }];
     }
-    const d = f.device;
-    if (f.kind === "soapy") return native.has(d.driver) ? [] : [{ key: deviceKey("soapy", f.id), kind: "soapy", name: d.label || d.driver || "SoapySDR", detail: `SoapySDR · ${d.driver}`, source: sourceFor("soapy", f.id), busy: null, at }];
-    return [{ key: deviceKey(f.kind, f.id), kind: f.kind, name: SOURCE_KINDS[f.kind].label, detail: d.label, source: sourceFor(f.kind, f.id, d), busy: null, at }];
+    if (f.kind === "soapy") return f.driver && native.has(f.driver) ? [] : [{ key: deviceKey("soapy", f.id), kind: "soapy", name: f.label || f.driver || "SoapySDR", detail: `SoapySDR · ${f.driver ?? ""}`, source: sourceFor("soapy", f.id), cant, inUse, at }];
+    return [{ key: deviceKey(f.kind, f.id), kind: f.kind, name: SOURCE_KINDS[f.kind].label, detail: f.label, source: sourceFor(f.kind, f.id, f.caps), cant, inUse, at }];
   });
 }
 

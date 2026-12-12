@@ -2207,40 +2207,6 @@
       "additionalProperties": false,
       "description": "How a conventional system's analog channels are demodulated; each left out is the default."
     },
-    "Device": {
-      "type": "object",
-      "properties": {
-        "index": {
-          "type": "number"
-        },
-        "serial": {
-          "type": "string"
-        },
-        "product": {
-          "type": "string"
-        },
-        "busy": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Why it can't be opened now (another program has it); absent / null = free."
-        },
-        "bus": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "The USB bus (host controller) it's plugged into, desktop app; dongles on one share its bandwidth."
-        }
-      },
-      "required": [
-        "index",
-        "serial",
-        "product"
-      ],
-      "additionalProperties": false
-    },
     "Diagnostics": {
       "type": "object",
       "properties": {
@@ -2291,6 +2257,40 @@
       "additionalProperties": false,
       "description": "A system's record in the community directory: its ID. (Its version and when it was last shared are kept beside the config, not in it.)"
     },
+    "Drivers": {
+      "type": "object",
+      "properties": {
+        "usrp": {
+          "$ref": "#/definitions/DriverState"
+        },
+        "hackrf": {
+          "$ref": "#/definitions/DriverState",
+          "description": "Built in: always available."
+        },
+        "airspy": {
+          "$ref": "#/definitions/DriverState"
+        },
+        "hydrasdr": {
+          "$ref": "#/definitions/DriverState"
+        },
+        "bladerf": {
+          "$ref": "#/definitions/DriverState"
+        },
+        "soapy": {
+          "$ref": "#/definitions/SoapyState"
+        }
+      },
+      "required": [
+        "usrp",
+        "hackrf",
+        "airspy",
+        "hydrasdr",
+        "bladerf",
+        "soapy"
+      ],
+      "additionalProperties": false,
+      "description": "Each driver's state, by the kind of source it opens: not radios (those are the `radios` list)."
+    },
     "DriverState": {
       "type": "object",
       "properties": {
@@ -2300,27 +2300,17 @@
         "detail": {
           "type": "string"
         },
-        "devices": {
-          "anyOf": [
-            {
-              "type": "array",
-              "items": {
-                "$ref": "#/definitions/FoundRadio"
-              }
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "searched": {
+          "type": "boolean"
         }
       },
       "required": [
         "available",
         "detail",
-        "devices"
+        "searched"
       ],
       "additionalProperties": false,
-      "description": "An optional driver (desktop app) and what it found; `devices` null = not searched."
+      "description": "A driver of the desktop app: whether it's there (a library loaded at run time, or built in) and its library and version or why not; `searched`: its radios were looked for (a USRP's or SoapySDR's search waits for findRadios)."
     },
     "DroppedCall": {
       "type": "object",
@@ -2536,54 +2526,66 @@
     "FoundRadio": {
       "type": "object",
       "properties": {
-        "args": {
-          "type": "string"
+        "kind": {
+          "type": "string",
+          "enum": [
+            "rtlsdr",
+            "usrp",
+            "airspy",
+            "hydrasdr",
+            "bladerf",
+            "hackrf",
+            "spyserver",
+            "soapy",
+            "file",
+            "stream"
+          ],
+          "description": "Its kind: a source's `type`."
         },
-        "serial": {
+        "by": {
+          "$ref": "#/definitions/RadioBy",
+          "description": "What names it; `id`: that name as a source gives it, \"\" when it has none (a source opens it as the first found). A radio on the network's is the address its source gives."
+        },
+        "id": {
           "type": "string"
         },
         "label": {
-          "type": "string"
+          "type": "string",
+          "description": "What it's called in a list (\"Airspy R2 · SN 735863DC2F650AE3\")."
         },
-        "model": {
-          "type": "string"
+        "bus": {
+          "type": "string",
+          "description": "The USB bus (host controller) it's plugged into: dongles on one share its bandwidth (RTL-SDR)."
         },
-        "rates": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          }
+        "driver": {
+          "type": "string",
+          "description": "The SoapySDR driver that found it (\"airspy\"): a SoapySDR device's."
         },
-        "rateRange": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "minItems": 2,
-          "maxItems": 2
+        "caps": {
+          "$ref": "#/definitions/RadioCaps",
+          "description": "What it said it is; absent: not opened or asked yet in this run."
         },
-        "oversampleRange": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "minItems": 2,
-          "maxItems": 2,
-          "description": "What it runs at oversampling, Hz, when it can (a bladeRF 2.0's)."
+        "error": {
+          "type": "string",
+          "description": "Why asking it failed (a radio on the network that didn't answer)."
         },
-        "gains": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "description": "The gains it can be set to, where they aren't its kind's own (an RTL-SDR's tuner behind `rtl_tcp`; a SpyServer's steps, 0 up)."
+        "taken": {
+          "$ref": "#/definitions/Taken",
+          "description": "Something else had it the last time this recorder tried to open it."
+        },
+        "openBy": {
+          "type": "number",
+          "description": "The source (its `id`) of this recorder's that has it open now: recording, a survey, a roll-off measurement."
         }
       },
       "required": [
+        "kind",
+        "by",
+        "id",
         "label"
       ],
       "additionalProperties": false,
-      "description": "A radio its driver found. Once it has been opened in this run (by a source, or to ask it — an Airspy or a HydraSDR is), it also says its `model` (\"R2\", \"Mini\", \"RFOne\", \"bladeRF 2.0\") and the sample rates it runs at, Hz: only those (`rates`, an Airspy's) or any in a span (`rateRange`)."
+      "description": "A radio found: by its driver (an RTL-SDR on USB, an Airspy, a SoapySDR device…), or on the network where a source names it (an `rtl_tcp` server, a SpyServer). One record for every kind, in the `radios` message, in each driver's order (an RTL-SDR's place among the RTL-SDRs on USB is its index)."
     },
     "FreqRow": {
       "type": "object",
@@ -2842,12 +2844,26 @@
               "const": "radios"
             },
             "radios": {
-              "$ref": "#/definitions/Radios"
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FoundRadio"
+              }
+            },
+            "drivers": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/Drivers"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
             "type",
-            "radios"
+            "radios",
+            "drivers"
           ],
           "additionalProperties": false
         },
@@ -4012,26 +4028,6 @@
             "suggestedGuardHz",
             "type"
           ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "devices"
-            },
-            "devices": {
-              "type": "array",
-              "items": {
-                "$ref": "#/definitions/Device"
-              }
-            }
-          },
-          "required": [
-            "type",
-            "devices"
-          ],
-          "additionalProperties": false
         },
         {
           "type": "object",
@@ -6071,74 +6067,6 @@
         "checkUpdates"
       ],
       "additionalProperties": false
-    },
-    "NetworkRadio": {
-      "type": "object",
-      "properties": {
-        "args": {
-          "type": "string"
-        },
-        "serial": {
-          "type": "string"
-        },
-        "label": {
-          "type": "string"
-        },
-        "model": {
-          "type": "string"
-        },
-        "rates": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          }
-        },
-        "rateRange": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "minItems": 2,
-          "maxItems": 2
-        },
-        "oversampleRange": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "minItems": 2,
-          "maxItems": 2,
-          "description": "What it runs at oversampling, Hz, when it can (a bladeRF 2.0's)."
-        },
-        "gains": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "description": "The gains it can be set to, where they aren't its kind's own (an RTL-SDR's tuner behind `rtl_tcp`; a SpyServer's steps, 0 up)."
-        },
-        "kind": {
-          "type": "string",
-          "enum": [
-            "rtlsdr",
-            "spyserver"
-          ]
-        },
-        "address": {
-          "type": "string",
-          "description": "As the source gives it."
-        },
-        "error": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "address",
-        "kind",
-        "label"
-      ],
-      "additionalProperties": false,
-      "description": "A radio on the network a source names (an RTL-SDR's `rtl_tcp` server, a SpyServer): what it said when it was last opened, or when asked (a search, or its address entered); `error` when it couldn't be; neither: not asked yet."
     },
     "NotRecordedWhy": {
       "type": "string",
@@ -8676,61 +8604,54 @@
       ],
       "description": "Something a plugin made of a call (the plugin protocol's `call.product`, as trunk-recorder-plugin's `Product`): its `kind` says what `data` is. A kind without a type here is shown by its `data.text`."
     },
-    "Radios": {
+    "RadioBy": {
+      "type": "string",
+      "enum": [
+        "serial",
+        "args",
+        "address"
+      ],
+      "description": "What names a radio: its serial, device arguments (USRP, SoapySDR), or a server's address (a radio on the network). The recorder's `Device`."
+    },
+    "RadioCaps": {
       "type": "object",
       "properties": {
-        "usrp": {
-          "$ref": "#/definitions/DriverState"
+        "model": {
+          "type": "string"
         },
-        "hackrf": {
-          "$ref": "#/definitions/DriverState",
-          "description": "Built in: always available."
+        "rates": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
         },
-        "airspy": {
-          "$ref": "#/definitions/DriverState"
-        },
-        "hydrasdr": {
-          "$ref": "#/definitions/DriverState"
-        },
-        "bladerf": {
-          "$ref": "#/definitions/DriverState"
-        },
-        "soapy": {
-          "$ref": "#/definitions/SoapyState"
-        },
-        "network": {
-          "type": "object",
-          "properties": {
-            "available": {
-              "type": "boolean"
-            },
-            "detail": {
-              "type": "string"
-            },
-            "devices": {
-              "type": "array",
-              "items": {
-                "$ref": "#/definitions/NetworkRadio"
-              }
-            }
+        "rateRange": {
+          "type": "array",
+          "items": {
+            "type": "number"
           },
-          "required": [
-            "available",
-            "detail",
-            "devices"
-          ],
-          "additionalProperties": false,
-          "description": "The radios on the network the sources name: built in, always available."
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "oversampleRange": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "What it runs at oversampling, Hz, when it can (a bladeRF 2.0's)."
+        },
+        "gains": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "The gains it can be set to, where they aren't its kind's own (an RTL-SDR's tuner behind `rtl_tcp`; a SpyServer's steps, 0 up)."
         }
       },
-      "required": [
-        "usrp",
-        "hackrf",
-        "airspy",
-        "hydrasdr",
-        "bladerf"
-      ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "What a radio said it is when it was last opened in this run (by a source, or to ask it: an Airspy or a HydraSDR is, a radio on the network when its address is entered): its `model` (\"R2\", \"Mini\", \"RFOne\", \"bladeRF 2.0\") and the sample rates it runs at, Hz: only those (`rates`) or any in a span (`rateRange`)."
     },
     "RadioSummary": {
       "type": "object",
@@ -9733,71 +9654,8 @@
         "detail": {
           "type": "string"
         },
-        "devices": {
-          "anyOf": [
-            {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "args": {
-                    "type": "string"
-                  },
-                  "driver": {
-                    "type": "string"
-                  },
-                  "serial": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  },
-                  "model": {
-                    "type": "string"
-                  },
-                  "rates": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    }
-                  },
-                  "rateRange": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    },
-                    "minItems": 2,
-                    "maxItems": 2
-                  },
-                  "oversampleRange": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    },
-                    "minItems": 2,
-                    "maxItems": 2,
-                    "description": "What it runs at oversampling, Hz, when it can (a bladeRF 2.0's)."
-                  },
-                  "gains": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    },
-                    "description": "The gains it can be set to, where they aren't its kind's own (an RTL-SDR's tuner behind `rtl_tcp`; a SpyServer's steps, 0 up)."
-                  }
-                },
-                "required": [
-                  "args",
-                  "driver",
-                  "label"
-                ]
-              }
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "searched": {
+          "type": "boolean"
         },
         "modules": {
           "anyOf": [
@@ -9828,10 +9686,13 @@
       "required": [
         "available",
         "detail",
-        "devices"
+        "modules",
+        "searchPaths",
+        "searched",
+        "servers"
       ],
       "additionalProperties": false,
-      "description": "SoapySDR and its modules; `modules` null = this SoapySDR (0.7) can't list them. `devices`: null until searched, unless the SoapyRemote `servers` found on the network offer radios."
+      "description": "SoapySDR, its modules (null: this SoapySDR, 0.7, can't list them, or it isn't there), where it looks for them, and the SoapyRemote `servers` found on the network."
     },
     "Source": {
       "anyOf": [
@@ -11885,6 +11746,23 @@
       "additionalProperties": false,
       "description": "One system being recorded: trunked (with a site running) or conventional. `index` is what calls and audio carry as `system`."
     },
+    "Taken": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "number"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "why"
+      ],
+      "additionalProperties": false,
+      "description": "The last time this recorder tried to open a radio, something else had it (another program, another recorder): a past observation, not a live state, so it says when (`at`, Unix s) and what the driver said. Forgotten when the radio is tried again and when it's no longer found; never found out by opening it to list it."
+    },
     "Talkgroup": {
       "type": "object",
       "properties": {
@@ -12616,7 +12494,7 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "devices"
+              "const": "listRadios"
             }
           },
           "required": [

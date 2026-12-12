@@ -661,12 +661,12 @@ fn the_servers_messages() {
     let (all, some) = (kinds(&greeting), kinds(&listening));
     assert_eq!(all.last().map(String::as_str), Some("hello"));
     assert_eq!(all.iter().filter(|k| *k == "monitorEvent").count(), 3);
-    for k in ["state", "config", "talkgroups", "heard", "history", "radios", "survey", "host", "reach", "devices", "keys", "plugins", "interfaces"] {
+    for k in ["state", "config", "talkgroups", "heard", "history", "radios", "survey", "host", "reach", "keys", "plugins", "interfaces"] {
         assert!(all.iter().any(|a| a == k), "the greeting has no {k}: {all:?}");
     }
     // (`radios`: SoapyRemote servers found on the network, device arguments, driver search paths;
     // no View page reads them.)
-    for k in ["devices", "radios", "keys", "plugins", "interfaces", "reach"] {
+    for k in ["radios", "keys", "plugins", "interfaces", "reach"] {
         assert!(!some.iter().any(|a| a == k), "a listen-only greeting has {k}");
     }
     // `host` is every connection's heartbeat (transport.ts's frozen and behind checks): it goes to
@@ -733,17 +733,33 @@ fn the_servers_messages() {
         ToClient::ConfigSaved { version: 3, error: Some("changed elsewhere".into()) },
         crate::runtime::PhaseInfo { phase: trunk_app::protocol::Phase::Running, error: Some("x".into()), ended: false, restart_needed: true, ..Default::default() }.message(),
         crate::runtime::PhaseInfo { app_restart: vec![trunk_app::config::StoreSetting::LowWrite, trunk_app::config::StoreSetting::StatsDays], ..Default::default() }.message(),
-        crate::server::devices(),
-        ToClient::Radios { radios: crate::radio::radios_json(false, &[], false) },
-        // bladeRFs as they're found (the list above has only those plugged in here): one not opened yet, one that has been.
+        // Every kind's found radios, as their drivers make them: one an open found taken (with when), one a source
+        // has open; and the radios on the network: one that said what it is when opened, one that can't be asked.
         {
-            crate::radio::remember("bladerf", "0123456789abcdef0123456789abcdef", crate::radio::Caps { model: "bladeRF 2.0".into(), rates: Some(crate::radio::Rates::Range { min: 520_834.0, max: 61_440_000.0 }), ..Default::default() });
-            let mut radios = crate::radio::radios_json(false, &[], false);
-            radios["bladerf"]["devices"] = json!([crate::radio::bladerf::found_radio("f2da893abbe57870603b8df72b72f75f", ""), crate::radio::bladerf::found_radio("0123456789abcdef0123456789abcdef", "bladeRF 2.0")]);
-            ToClient::Radios { radios }
+            use trunk_app::protocol::FoundRadio;
+            crate::radio::remember("bladerf", "0123456789abcdef0123456789abcdef", crate::radio::Caps { model: "bladeRF 2.0".into(), rates: Some(crate::radio::Rates::Range { min: 520_834.0, max: 61_440_000.0 }), oversample_rates: Some(crate::radio::Rates::Range { min: 6_250_000.0, max: 122_880_000.0 }), ..Default::default() });
+            crate::radio::noted("hackrf", "0000000000000000a06063c8234e7a5f", Some("open HackRF (first): claim_interface: could not open interface for exclusive access"));
+            let _held = crate::radio::hold("airspy", "735863DC2F650AE3", trunk_app::config::SourceId(2));
+            let found = vec![
+                FoundRadio { kind: "rtlsdr".into(), id: "00000201".into(), label: "Blog V4 · SN 00000201".into(), bus: Some("2".into()), ..Default::default() },
+                FoundRadio { kind: "rtlsdr".into(), label: "RTL2838UHIDIR".into(), bus: Some("2".into()), ..Default::default() },
+                FoundRadio { kind: "hackrf".into(), id: "0000000000000000a06063c8234e7a5f".into(), label: "HackRF One (serial 0000000000000000a06063c8234e7a5f)".into(), ..Default::default() },
+                crate::radio::airspy::found_radio(crate::radio::airspy::Lib::Airspy, "735863DC2F650AE3".into(), Some(crate::radio::Caps { model: "R2".into(), rates: Some(crate::radio::Rates::List(vec![10_000_000, 2_500_000])), ..Default::default() })),
+                crate::radio::airspy::found_radio(crate::radio::airspy::Lib::Hydrasdr, "1A2B3C4D5E6F7081".into(), None),
+                crate::radio::bladerf::found_radio("f2da893abbe57870603b8df72b72f75f", ""),
+                crate::radio::bladerf::found_radio("0123456789abcdef0123456789abcdef", "bladeRF 2.0"),
+                crate::radio::usrp_found("type=b200,name=,serial=3070E68,product=B200"),
+                FoundRadio { kind: "soapy".into(), by: trunk_app::config::Device::Args, id: "driver=sdrplay,serial=2305076A3C".into(), label: "SDRplay Dev0 RSPdx 2305076A3C".into(), driver: Some("sdrplay".into()), ..Default::default() },
+            ];
+            let m = crate::radio::told_of(found, &network_sources());
+            let v = m.to_value();
+            let of = |id: &str| v["radios"].as_array().unwrap().iter().find(|r| r["id"] == id).cloned().unwrap_or_default();
+            assert!(of("0000000000000000a06063c8234e7a5f")["taken"]["at"].as_u64().is_some_and(|t| t > 1_700_000_000), "taken, with when: {v}");
+            assert_eq!((of("735863DC2F650AE3")["openBy"].as_u64(), of("735863DC2F650AE3").get("taken")), (Some(2), None), "open, not taken");
+            assert_eq!(of("spy.test")["caps"]["rates"], json!([2_500_000, 1_250_000]));
+            assert!(of("127.0.0.1:1")["error"].is_string() && of("127.0.0.1:1")["by"] == "address", "{v}");
+            m
         },
-        // Radios on the network: one that said what it is when opened, one not asked yet, one that can't be.
-        ToClient::Radios { radios: crate::radio::radios_json(false, &network_sources(), true) },
         ctx.plugins.list(&cfg),
         crate::plugins::manage::store_message(&crate::plugins::store::built_in()),
         ctx.interfaces.list(&cfg, &ctx.config_path),
@@ -815,6 +831,15 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     assert_eq!(keys("SystemKindName"), trunk_recorder_plugin::SystemKind::ALL.map(|k| k.name().to_string()));
     assert_eq!(keys("VoiceModeName"), trunk_recorder_plugin::VoiceMode::ALL.map(|m| m.name().to_string()));
     assert_eq!(keys("CodecName"), trunk_recorder_plugin::Codec::ALL.map(|c| c.key().to_string()));
+    // (And what names a found radio, and the fields every one has: the rest are left out when they say nothing.)
+    use trunk_app::config::Device;
+    assert_eq!(keys("RadioBy"), [Device::Serial, Device::Args, Device::Address].map(|d| d.key().to_string()));
+    assert_eq!(keys("RadioBy"), [Device::Serial, Device::Args, Device::Address].map(|d| serde_json::to_value(d).unwrap().as_str().unwrap().to_string()), "as it's sent");
+    let required = |ty: &str| schema()["definitions"][ty]["required"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect::<BTreeSet<_>>();
+    let bare = serde_json::to_value(trunk_app::protocol::FoundRadio::default()).unwrap();
+    assert_eq!(required("FoundRadio"), bare.as_object().unwrap().keys().cloned().collect(), "a found radio with nothing to say sends what protocol.ts requires");
+    let taken = serde_json::to_value(trunk_app::protocol::Taken::default()).unwrap();
+    assert_eq!(required("Taken"), taken.as_object().unwrap().keys().cloned().collect());
     let mut survey = keys("SurveyKind");
     survey.sort();
     let mut kinds = trunk_core::survey::Kind::ALL.map(|k| k.as_str().to_string());
@@ -904,6 +929,8 @@ fn messages_to_the_recorder() {
         json!({ "type": "createToken", "id": 6, "name": "kiosk", "access": "listen" }),
         json!({ "type": "setSystemEnabled", "system": 2, "enabled": false }),
         json!({ "type": "releaseRadio", "source": 3 }),
+        json!({ "type": "listRadios" }),
+        json!({ "type": "findRadios" }),
     ];
     check_all("ToRecorder", &msgs);
     // And the recorder reads each as the docs give it.
@@ -970,7 +997,7 @@ fn live_voice_is_the_plugin_topics_chunk() {
 
 /// Sources on the network for a list of radios: a SpyServer remembered as opened, an `rtl_tcp` nothing answers at.
 fn network_sources() -> Vec<trunk_app::config::Source> {
-    crate::radio::remember("spyserver", "spy.test", crate::radio::Caps { model: "Airspy R2 / Mini".into(), rates: Some(crate::radio::Rates::List(vec![2_500_000, 1_250_000])), gains: trunk_app::gain::Reported { steps: (0..=21).map(f64::from).collect(), ..Default::default() }, ..Default::default() });
+    crate::radio::remember("spyserver", "spy.test:5555", crate::radio::Caps { model: "Airspy R2 / Mini".into(), rates: Some(crate::radio::Rates::List(vec![2_500_000, 1_250_000])), gains: trunk_app::gain::Reported { steps: (0..=21).map(f64::from).collect(), ..Default::default() }, ..Default::default() });
     let src = |kind: serde_json::Value| -> trunk_app::config::Source { serde_json::from_value(kind).unwrap() };
     vec![
         src(json!({ "type": "spyserver", "address": "spy.test", "centerHz": 0, "rateHz": 2500000 })),

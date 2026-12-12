@@ -19,7 +19,8 @@ use num_complex::Complex32;
 use trunk_app::config::{soapy_driver_is, soapy_pairs};
 use trunk_app::gain::{Reported, ReportedStage};
 
-use super::{cstr, ppm_corrected, Caps, Deadline, DriverInfo, Handed, Rates};
+use super::{cstr, ppm_corrected, Caps, Deadline, DriverState, FoundRadio, Handed, Rates};
+use trunk_app::protocol::SoapyState;
 use crate::sdr::{pump, Block, Control, Gain, Pooled, Regained, Retuned, Silence, Sink, Stamps, Tunable};
 
 type Dev = *mut c_void;
@@ -199,14 +200,14 @@ fn abi_at_least_08(abi: &str) -> bool {
     major > 0 || minor >= 8
 }
 
-pub fn info() -> DriverInfo {
+pub fn info() -> DriverState {
     match api() {
         Ok(a) => {
             // SAFETY: static strings.
             let (v, abi) = unsafe { (cstr((a.lib_version)()), cstr((a.abi_version)())) };
-            DriverInfo { loaded: true, detail: format!("SoapySDR {v} (ABI {abi})") }
+            DriverState { available: true, detail: format!("SoapySDR {v} (ABI {abi})"), searched: false }
         }
-        Err(e) => DriverInfo { loaded: false, detail: format!("SoapySDR {e}") },
+        Err(e) => DriverState { available: false, detail: format!("SoapySDR {e}"), searched: false },
     }
 }
 
@@ -252,23 +253,7 @@ fn check(a: &Api, what: &str, r: c_int) -> Result<(), String> {
 }
 
 /// An installed module (one per device family) and what it registered.
-#[derive(Clone, Debug)]
-pub struct Module {
-    /// "rtlsdr" from ".../librtlsdrSupport.so".
-    pub name: String,
-    pub path: String,
-    pub version: String,
-    /// Drivers it registered ("driver=…" in device arguments).
-    pub drivers: Vec<String>,
-    /// Why it didn't load (missing vendor library, built for another ABI …).
-    pub error: String,
-}
-
-impl Module {
-    fn json(&self) -> serde_json::Value {
-        serde_json::json!({ "name": self.name, "path": self.path, "version": self.version, "drivers": self.drivers, "error": self.error })
-    }
-}
+pub use trunk_app::protocol::SoapyModule as Module;
 
 fn module_name(path: &str) -> String {
     let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
@@ -327,16 +312,16 @@ pub fn search_paths() -> Vec<String> {
     a.list_search_paths.map(|f| unsafe { strings(a, f) }).unwrap_or_default()
 }
 
-/// Devices the loaded modules can see: [{args, label, driver}]. A real
+/// Devices the loaded modules can see, by the device arguments that open them again. A real
 /// search (USB, network): some modules take seconds, so it runs only when asked.
 /// With SoapyRemote's module, that's every SoapyRemote server it finds too.
-pub fn find() -> Result<Vec<serde_json::Value>, String> {
+pub fn find() -> Result<Vec<FoundRadio>, String> {
     enumerate("")
 }
 
 /// The radios a SoapyRemote server (`host:port`) offers, asked now ([`super::soapyremote`]); why
 /// they can't be listed, SoapyRemote's client module missing here among them.
-pub fn find_remote(server: &str) -> Result<Vec<serde_json::Value>, String> {
+pub fn find_remote(server: &str) -> Result<Vec<FoundRadio>, String> {
     if modules().is_some_and(|m| !m.iter().any(|m| m.error.is_empty() && m.drivers.iter().any(|d| d == "remote"))) {
         return Err(format!("SoapyRemote's client module isn't installed here ({REMOTE_MODULE})"));
     }
@@ -347,7 +332,7 @@ pub fn find_remote(server: &str) -> Result<Vec<serde_json::Value>, String> {
 pub const REMOTE_MODULE: &str = "Debian and Ubuntu: soapysdr0.8-module-remote; macOS: brew install soapyremote";
 
 /// The devices SoapySDR finds for `args` ("" any), each with the arguments that open it again.
-fn enumerate(args: &str) -> Result<Vec<serde_json::Value>, String> {
+fn enumerate(args: &str) -> Result<Vec<FoundRadio>, String> {
     let a = api()?;
     modules();
     let args = CString::new(args).map_err(|e| e.to_string())?;
@@ -368,11 +353,7 @@ fn enumerate(args: &str) -> Result<Vec<serde_json::Value>, String> {
         // SAFETY: n kwargs.
         let kv = unsafe { kwargs(&*list.add(i)) };
         let (args, label, driver) = found_args(&kv);
-        let mut j = serde_json::json!({ "args": args, "label": label, "driver": driver });
-        if let Some(c) = super::known("soapy", &args) {
-            c.add_to(&mut j);
-        }
-        out.push(j);
+        out.push(FoundRadio { kind: "soapy".into(), by: trunk_app::config::Device::Args, caps: super::known("soapy", &args), id: args, label, driver: Some(driver), ..Default::default() });
     }
     // SAFETY: the list enumerate returned.
     unsafe { (a.kwargs_list_clear)(list, n) };
@@ -410,26 +391,20 @@ fn found_args(kv: &[(String, String)]) -> (String, String, String) {
     (args, label, driver)
 }
 
-/// For the interface: `{available, detail, modules, searchPaths, devices, servers}`
-/// (`devices` null until searched, unless SoapyRemote servers found on the network offer some:
-/// [`super::soapyremote`]).
-pub fn json(search: bool) -> serde_json::Value {
-    let i = info();
-    let mut j = i.json();
-    j["servers"] = serde_json::json!(super::soapyremote::servers());
-    if !i.loaded {
-        j["devices"] = serde_json::Value::Null;
-        return j;
+/// SoapySDR's state, and the devices found: searched for with `search` (else none), and those the
+/// SoapyRemote servers found on the network offer ([`super::soapyremote`]), each once.
+pub fn found(search: bool) -> (Vec<FoundRadio>, SoapyState) {
+    let mut state = SoapyState { driver: info(), servers: super::soapyremote::servers(), ..Default::default() };
+    if !state.driver.available {
+        return (vec![], state);
     }
-    match modules() {
-        Some(m) => j["modules"] = m.iter().map(Module::json).collect(),
-        None => j["modules"] = serde_json::Value::Null,
-    }
-    j["searchPaths"] = serde_json::json!(search_paths());
-    let announced = super::soapyremote::devices();
+    state.driver.searched = search;
+    state.modules = modules();
+    state.search_paths = search_paths();
+    let announced = super::soapyremote::found();
     let found = if search {
         find().unwrap_or_else(|e| {
-            j["detail"] = serde_json::json!(e);
+            state.driver.detail = e;
             vec![]
         })
     } else {
@@ -437,9 +412,7 @@ pub fn json(search: bool) -> serde_json::Value {
     };
     // (A server SoapyRemote's search finds is often one found announced as well: once.)
     let mut seen = std::collections::HashSet::new();
-    let devices: Vec<_> = found.into_iter().chain(announced).filter(|d| seen.insert(d["args"].as_str().unwrap_or("").to_lowercase())).collect();
-    j["devices"] = if search || !devices.is_empty() { serde_json::Value::Array(devices) } else { serde_json::Value::Null };
-    j
+    (found.into_iter().chain(announced).filter(|d| seen.insert(d.id.to_lowercase())).collect(), state)
 }
 
 #[derive(Clone, Debug)]
@@ -684,6 +657,8 @@ fn stream_once(cfg: &SoapyConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Optio
     d.ppm = cfg.ppm;
     let (serial, model) = d.identity(&cfg.args);
     sink.opened(serial, model);
+    // (By its arguments, as what it said is remembered: as a list names it when picked from there.)
+    sink.holds("soapy", &cfg.args);
     // SAFETY: SoapySDR C API calls on the device and stream `d` owns.
     unsafe {
         // What it runs at, for the list of radios and the refusal; its gain elements, for the gain tuner.
@@ -960,7 +935,7 @@ mod tests {
         let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let radio = Remote { opens: opens.clone(), empty: 500 };
         let s = stop.clone();
-        let t = std::thread::spawn(move || crate::sdr::run_with(0, radio, None, tx, s, None));
+        let t = std::thread::spawn(move || crate::sdr::run_with(0, Default::default(), radio, None, tx, s, None));
         let first = loop {
             match rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(SourceMsg::Samples { block, .. }) => break Ok(block.len()),

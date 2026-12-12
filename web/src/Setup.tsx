@@ -43,7 +43,9 @@ import {
   kindDesktopOnly,
   hasBiasT,
   airspyGains,
-  networkRadio,
+  radioInUse,
+  radiosOf,
+  sourceCaps,
   pickedBySerial,
   type RadioPick,
   type SerialKind,
@@ -76,7 +78,7 @@ import {
   renameSystem,
   newSiteOf,
   openGuide,
-  refreshDevices,
+  listRadios,
   setChannelFile,
   setNotice,
   setSetupTab,
@@ -97,7 +99,7 @@ import { TalkgroupPicker } from "./TalkgroupPick.tsx";
 import { SignalTaps } from "./Taps.tsx";
 import { SystemSignals } from "./Signals.tsx";
 import { IconAntenna, IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
-import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyServer, SoapyState, Source, SampleFormat, Stereo, StorageSettings, StoreSetting, System, WireFormat } from "./protocol.ts";
+import type { AirspyGainMode, Channel, Config, Conventional, Demod, FccLicenses, FoundRadio, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, SampleFormat, Site, SiteIdentity, SoapyServer, SoapyState, Source, Stereo, StorageSettings, StoreSetting, System, WireFormat } from "./protocol.ts";
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
 import { SurveyPanel } from "./Survey.tsx";
@@ -684,11 +686,15 @@ function DriverMissing(props: { kind: Source["type"]; detail: string; platform: 
 }
 const OS_LABEL: Record<string, string> = { macos: "macOS", linux: "Debian / Ubuntu", windows: "Windows" };
 
-/** A found radio's note in a picker's list: why it can't be picked, or that it's picked by its index, shown before it ("", neither). */
-const pickNote = (p: RadioPick | undefined) => {
+/**
+ * A found radio's note in a picker's list ("", none): why it can't be picked, or that it's picked by its index; and
+ * whether it's in use (radioInUse: open in a source, or another program had it, as of when), said, not refused.
+ */
+const pickNote = (c: Config, f: FoundRadio, p: RadioPick | undefined) => {
   const u = p?.unpickable;
-  if (u) return u.why === "source" ? ` (${u.title}'s)` : u.why === "noSerial" ? " (no serial)" : " (same serial as another)";
-  return p?.at != null ? " (by index)" : "";
+  const why = u ? (u.why === "source" ? ` (${u.title}'s)` : u.why === "noSerial" ? " (no serial)" : " (same serial as another)") : p?.at != null ? " (by index)" : "";
+  const use = radioInUse(c, f);
+  return `${why}${use ? ` · ${use}` : ""}`;
 };
 
 /** A found radio that can't be told apart from another of its family by its serial (an RTL-SDR's is picked by its index instead). */
@@ -740,7 +746,7 @@ function PickHint(props: { kind: Source["type"]; picks: RadioPick[]; freeSerial?
  * so: one not plugged in, or a serial several share (each of those is offered by its index), so the list never shows
  * another pick than what's saved.
  */
-function DongleSelect(props: { src: Source; devices: Device[]; picks: RadioPick[]; onPick: (d?: Device, pick?: RadioPick) => void }) {
+function DongleSelect(props: { c: Config; src: Source; devices: FoundRadio[]; picks: RadioPick[]; onPick: (d?: FoundRadio, pick?: RadioPick) => void }) {
   const { src, devices, picks } = props;
   const mine = deviceId(src);
   // The one an option would name it, as the source is saved.
@@ -749,7 +755,7 @@ function DongleSelect(props: { src: Source; devices: Device[]; picks: RadioPick[
     nameDongle(x, d, picks[n]);
     return deviceId(x) === mine;
   });
-  const sharing = src.type === "rtlsdr" && src.deviceIndex == null && src.serial ? devices.filter((d) => d.serial === src.serial).length : 0;
+  const sharing = src.type === "rtlsdr" && src.deviceIndex == null && src.serial ? devices.filter((d) => d.id === src.serial).length : 0;
   const kept = !!mine && as < 0;
   return (
     <select value={!mine ? "" : kept ? "kept" : String(as)} onChange={(e) => e.target.value !== "kept" && props.onPick(devices[Number(e.target.value)], picks[Number(e.target.value)])}>
@@ -761,10 +767,9 @@ function DongleSelect(props: { src: Source; devices: Device[]; picks: RadioPick[
         </option>
       )}
       {devices.map((d, n) => (
-        <option key={d.index} value={String(n)} disabled={!!picks[n]?.unpickable}>
-          Index {d.index} · {d.product}
-          {d.serial ? ` · SN ${d.serial}` : ""}
-          {pickNote(picks[n])}
+        <option key={n} value={String(n)} disabled={!!picks[n]?.unpickable}>
+          Index {n} · {d.label}
+          {pickNote(props.c, d, picks[n])}
         </option>
       ))}
     </select>
@@ -772,23 +777,23 @@ function DongleSelect(props: { src: Source; devices: Device[]; picks: RadioPick[
 }
 
 /** A radio picked by serial from those its driver found (Airspy, HydraSDR, bladeRF, HackRF), as this source may pick them (`picks`, in its driver's order). */
-function SerialPicker(props: { kind: SerialKind; serial: string; picks: RadioPick[]; freeSerial?: string; onChange: (serial: string) => void }) {
+function SerialPicker(props: { c: Config; kind: SerialKind; serial: string; picks: RadioPick[]; freeSerial?: string; onChange: (serial: string) => void }) {
   const s = useApp();
   const { kind, serial } = props;
   const k = SOURCE_KINDS[kind];
-  const state = s.radios?.[kind];
-  const devices = state?.devices ?? [];
+  const state = s.drivers?.[kind];
+  const devices = radiosOf(s.radios, kind);
   const hint = !devices.length ? <span className="warn-text">None found</span> : pickSays(props.picks) ? <PickHint kind={kind} picks={props.picks} freeSerial={props.freeSerial} /> : state?.detail;
   return (
     <Field label={k.label} hint={hint} info={devices.length ? undefined : `${state?.detail ?? k.driver?.name}. Plug one in, then Refresh.`}>
       <div className="row">
         <select value={serial} onChange={(e) => props.onChange(e.target.value)}>
           <option value="">First available</option>
-          {serial && !devices.some((d) => d.serial === serial) && <option value={serial}>SN {serial} (not connected)</option>}
+          {serial && !devices.some((d) => d.id === serial) && <option value={serial}>SN {serial} (not connected)</option>}
           {devices.map((d, n) => (
-            <option key={n} value={d.serial} disabled={!!props.picks[n]?.unpickable}>
+            <option key={n} value={d.id} disabled={!!props.picks[n]?.unpickable}>
               {d.label}
-              {pickNote(props.picks[n])}
+              {pickNote(props.c, d, props.picks[n])}
             </option>
           ))}
         </select>
@@ -1159,10 +1164,10 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
   const center = resolvedCenters(c)[i];
   const auto = src.centerHz ? null : center;
   // The radio picked, as its driver found it: an Airspy R2 runs at 10 / 2.5 MSPS, a Mini at 6 / 3.
-  const found = foundRadio(s.radios, src);
+  const found = sourceCaps(s.radios, src);
   const foundRates = ratesText(found);
   // A radio on the network, as it last answered: the recorder asks it when its address is saved.
-  const netError = networkRadio(s.radios, src)?.error;
+  const netError = foundRadio(s.radios, src)?.error;
   const edit = (fn: (x: Source) => void) => updateConfig((x) => fn(x.sources[i]));
   // The first time a SpyServer answers for an address entered here, the rate starts at its highest (not for one
   // already in the config when Setup opened: that rate was chosen).
@@ -1181,10 +1186,10 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
   const setKind = (kind: Source["type"]) => updateConfig((x) => setSourceKind(x, i, kind));
   const fileRef = useRef<HTMLInputElement>(null);
   // The radios found, as this source may pick them: none another source names, none that can't be told apart.
-  const picks = pickable(c, i, s.devices, s.radios);
-  const radios = s.radios;
+  const picks = pickable(c, i, s.radios);
+  const drivers = s.drivers;
   // Its driver isn't installed (desktop app).
-  const driverState = needsDriver(src) ? radios?.[src.type] : undefined;
+  const driverState = needsDriver(src) ? drivers?.[src.type] : undefined;
   const missing = !!driverState && !driverState.available;
   const needs = useNeed()(`src-${i}`);
 
@@ -1265,7 +1270,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           <Field
             label="Dongle"
             hint={
-              !s.devices.length ? (
+              !radiosOf(s.radios, "rtlsdr").length ? (
                 <span className="warn-text">{web ? "None connected" : "None found"}</span>
               ) : (
                 <PickHint kind="rtlsdr" picks={picks.of("rtlsdr")} freeSerial={picks.freeSerial} />
@@ -1273,13 +1278,13 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
             }
           >
             <div className="row">
-              <DongleSelect src={src} devices={s.devices} picks={picks.of("rtlsdr")} onPick={(d, pick) => edit((x) => nameDongle(x, d, pick))} />
+              <DongleSelect c={c} src={src} devices={radiosOf(s.radios, "rtlsdr")} picks={picks.of("rtlsdr")} onPick={(d, pick) => edit((x) => nameDongle(x, d, pick))} />
               {web ? (
                 <button className="btn ghost small" onClick={() => void connectDongle()}>
                   Connect…
                 </button>
               ) : (
-                <button className="btn ghost small" onClick={refreshDevices}>
+                <button className="btn ghost small" onClick={listRadios}>
                   Refresh
                 </button>
               )}
@@ -1316,10 +1321,10 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
             <Field
               label="USRP"
               hint={
-                radios?.usrp.devices === null
-                  ? radios?.usrp.detail ?? "UHD"
-                  : radios?.usrp.devices?.length
-                    ? radios.usrp.detail
+                !drivers?.usrp.searched
+                  ? drivers?.usrp.detail ?? "UHD"
+                  : radiosOf(s.radios, "usrp").length
+                    ? drivers.usrp.detail
                     : <span className="warn-text">None found</span>
               }
             >
@@ -1332,10 +1337,10 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
                   onChange={(v) => edit((x) => x.type === "usrp" && void (x.args = v))}
                 />
                 <datalist id={`usrp-${i}`}>
-                  {(radios?.usrp.devices ?? []).map((d, n) => (
-                    <option key={n} value={d.args} disabled={!!picks.of("usrp")[n]?.unpickable}>
+                  {radiosOf(s.radios, "usrp").map((d, n) => (
+                    <option key={n} value={d.id} disabled={!!picks.of("usrp")[n]?.unpickable}>
                       {d.label}
-                      {pickNote(picks.of("usrp")[n])}
+                      {pickNote(c, d, picks.of("usrp")[n])}
                     </option>
                   ))}
                 </datalist>
@@ -1385,6 +1390,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
         )}
         {pickedBySerial(src) && !missing && (
           <SerialPicker
+            c={c}
             kind={src.type}
             serial={src.serial}
             picks={picks.of(src.type)}
@@ -1394,7 +1400,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
                 if (!pickedBySerial(x)) return;
                 x.serial = v;
                 // Radios of one kind can run at different rates (an Airspy R2 and a Mini): start at one the picked radio does.
-                x.rateHz = rateFor(x.rateHz, foundRadio(s.radios, x));
+                x.rateHz = rateFor(x.rateHz, sourceCaps(s.radios, x));
               })
             }
           />
@@ -1426,10 +1432,10 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
               <Field
                 label="Device"
                 hint={
-                  !radios?.soapy || radios.soapy.devices === null
-                    ? radios?.soapy?.detail ?? "SoapySDR"
-                    : radios.soapy.devices.length
-                      ? radios.soapy.detail
+                  !drivers?.soapy.searched && !radiosOf(s.radios, "soapy").length
+                    ? drivers?.soapy.detail ?? "SoapySDR"
+                    : radiosOf(s.radios, "soapy").length
+                      ? drivers?.soapy.detail
                       : <span className="warn-text">None found</span>
                 }
               >
@@ -1442,10 +1448,10 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
                     onChange={(v) => edit((x) => x.type === "soapy" && void (x.args = v))}
                   />
                   <datalist id={`soapy-${i}`}>
-                    {(radios?.soapy?.devices ?? []).map((d, n) => (
-                      <option key={n} value={d.args} disabled={!!picks.of("soapy")[n]?.unpickable}>
+                    {radiosOf(s.radios, "soapy").map((d, n) => (
+                      <option key={n} value={d.id} disabled={!!picks.of("soapy")[n]?.unpickable}>
                         {d.label}
-                        {pickNote(picks.of("soapy")[n])}
+                        {pickNote(c, d, picks.of("soapy")[n])}
                       </option>
                     ))}
                   </datalist>
@@ -1460,8 +1466,8 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
               <Field label="Device settings" info="key=value pairs; SoapySDRUtil --probe lists them." wide>
                 <TextInput className="mono" value={src.settings} placeholder="e.g. biastee=true" onChange={(v) => edit((x) => x.type === "soapy" && void (x.settings = v))} />
               </Field>
-              {!!radios?.soapy?.servers?.length && <SoapyServers servers={radios.soapy.servers} />}
-              {radios?.soapy && <SoapyModules soapy={radios.soapy} />}
+              {!!drivers?.soapy.servers.length && <SoapyServers servers={drivers.soapy.servers} />}
+              {drivers?.soapy.available && <SoapyModules soapy={drivers.soapy} />}
             </>
           ))}
         {src.type === "file" &&

@@ -136,7 +136,78 @@ were a hand list of keys; now they are the source as the config writes it with w
 `centerHz`, and the settings the list had missed (a bladeRF's bandwidth, an RFOne's input, a SpyServer's format
 and gain). A reader that listed the keys it expects should take any it finds.
 
-**14. `state` says which storage settings wait for the app's next start.** New: `appRestart`, the keys under
+**14. The radios found are one list, one record per radio, in one `radios` message.** The `devices` message (RTL-SDR
+dongles) and command are gone, and so are `radios`' per-driver `devices` arrays and its `network` entry: every
+radio found, of any kind, is a `FoundRadio` in `radios.radios`, and the drivers' state is `radios.drivers`. Both go
+to control access only. `{ "type": "devices" }` becomes `{ "type": "listRadios" }` (quick: no USRP or SoapySDR
+search, nothing on the network asked); `findRadios` stays (those too, a few seconds). Both are answered with
+`radios`.
+
+Before:
+
+```json
+{ "type": "devices", "devices": [ { "index": 0, "serial": "00000001", "product": "RTL2838UHIDIR",
+    "busy": "in use by another program", "bus": "1" } ] }
+{ "type": "radios", "radios": {
+    "airspy": { "available": true, "detail": "built in",
+                "devices": [ { "serial": "735863dc2f650ae3", "label": "Airspy R2 · SN 735863DC2F650AE3",
+                               "model": "R2", "rates": [10000000, 2500000] } ] },
+    "usrp": { "available": true, "detail": "UHD 4.6.0", "devices": null },
+    "network": { "available": true, "detail": "built in",
+                 "devices": [ { "kind": "spyserver", "address": "pi:5555", "label": "Airspy R2 / Mini at pi:5555",
+                                "model": "Airspy R2 / Mini", "rates": [2500000, 1250000], "gains": [0, 1, 2] } ] },
+    … } }
+```
+
+Now:
+
+```json
+{ "type": "radios",
+  "radios": [
+    { "kind": "rtlsdr", "by": "serial", "id": "00000001", "label": "RTL2838UHIDIR · SN 00000001", "bus": "1" },
+    { "kind": "rtlsdr", "by": "serial", "id": "00000002", "label": "RTL2838UHIDIR · SN 00000002", "bus": "1",
+      "openBy": 2 },
+    { "kind": "airspy", "by": "serial", "id": "735863dc2f650ae3", "label": "Airspy R2 · SN 735863DC2F650AE3",
+      "caps": { "model": "R2", "rates": [10000000, 2500000] },
+      "taken": { "at": 1765540000, "why": "Airspy 735863dc2f650ae3 is in use by another program" } },
+    { "kind": "usrp", "by": "args", "id": "serial=31AB2C4", "label": "B200 · SN 31AB2C4" },
+    { "kind": "soapy", "by": "args", "id": "driver=airspy,serial=a7", "label": "AirSpy One [a7]", "driver": "airspy" },
+    { "kind": "spyserver", "by": "address", "id": "pi:5555", "label": "Airspy R2 / Mini at pi:5555",
+      "caps": { "model": "Airspy R2 / Mini", "rates": [2500000, 1250000], "gains": [0, 1, 2] } }
+  ],
+  "drivers": {
+    "usrp": { "available": true, "detail": "UHD 4.6.0", "searched": true },
+    "hackrf": { "available": true, "detail": "built in", "searched": false },
+    "airspy": { "available": true, "detail": "built in", "searched": false },
+    "hydrasdr": { "available": true, "detail": "built in", "searched": false },
+    "bladerf": { "available": false, "detail": "libbladeRF isn't installed", "searched": false },
+    "soapy": { "available": true, "detail": "SoapySDR 0.8.1", "searched": true,
+               "modules": [], "searchPaths": [], "servers": [] } } }
+```
+
+What to do:
+
+- Read the list, not the drivers: `kind` is a source's `type`, and `by` + `id` are what a source names it by
+  (`serial`: its `serial`; `args`: a USRP's or SoapySDR device's `args`; `address`: an `rtl_tcp` server's or a
+  SpyServer's `address`). An RTL-SDR's index is its place among the RTL-SDRs (`by` not `address`) in the list; the
+  `index` and `product` fields are gone (`label` says the product and serial). What a radio said it is (`model`,
+  `rates`, `rateRange`, `oversampleRange`, `gains`) is under `caps`.
+- **`taken` is a past observation with a time, not a state.** It means: the last time this recorder tried to open
+  the radio, another program had it (`at`, Unix seconds; `why`, the driver's words). It is never set from listing
+  (an RTL-SDR's old `busy` was a USB claim made while listing, which could be wrong both ways), it's cleared when
+  the radio is tried again, opens, or is no longer found, and it may no longer hold. Say it with its age ("in use by
+  another program, as of 5 m ago"); don't grey the radio out or refuse it for it. Drivers that can't tell "in use"
+  from another failure (USRP, SoapySDR, `rtl_tcp`) never set it.
+- **`openBy`** is separate: the `id` of the source of this recorder's that has the radio open now, for as long as
+  it does. Use it for "open in Source 2", and to leave the radio out of spares.
+- `drivers` is `null` in the browser build (WebUSB dongles only). `searched` says whether a USRP's or SoapySDR's
+  radios were looked for (they wait for `findRadios`); the old `devices: null` meant that.
+- **Trunk Monitor:** drop its `devices` handling and the per-driver `devices`/`network` reading of `radios`; read
+  `radios.radios` as above, send `listRadios` where it sent `devices`, show `taken` as "in use by another program,
+  as of <age>" from `taken.at` (not as a current busy flag), and show `openBy` by the source's title. A View
+  connection gets no `radios` at all.
+
+**15. `state` says which storage settings wait for the app's next start.** New: `appRestart`, the keys under
 `storage` saved since Trunk Recorder Pro started that its store reads only then (`backend`, `url`, `lowWrite`,
 `radioIndex`, `talkgroupIndex`, `commitSeconds`, `retentionDays`, `statsDays`); left out when none. It is apart
 from `restartNeeded` (the next recording Start): only starting the app again takes these. `GET /api/v1/storage`'s

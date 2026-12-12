@@ -142,7 +142,7 @@ export class WorkerTransport implements Transport {
       if (e instanceof DOMException && e.name === "NotFoundError") return false; // chooser cancelled
       throw e;
     }
-    this.post({ type: "devices" });
+    this.post({ type: "listRadios" });
     return true;
   }
 }

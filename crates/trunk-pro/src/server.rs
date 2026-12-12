@@ -1244,10 +1244,6 @@ async fn ws(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, u
     up.on_upgrade(move |socket| session(ctx, socket, caller))
 }
 
-pub(crate) fn devices() -> ToClient {
-    ToClient::Devices { devices: json!(crate::radio::rtl::devices()) }
-}
-
 /// The `dir` message, for the interface's folder picker: a folder on this
 /// computer, its subfolders and its .json files (a Trunk Recorder config to
 /// import); "" = the home folder. A path that doesn't exist yet lists the
@@ -1337,18 +1333,18 @@ pub(crate) fn tr_config(path: &str) -> ToClient {
 /// What a connection is told first, as ordinary messages: how the recorder
 /// is now, then `hello` (it's caught up), with its `access` and `user` (who
 /// it signed in as). Control access gets what only it does
-/// (devices, key containers, plugins, interfaces); a listen-only connection
+/// (the radios found, key containers, plugins, interfaces); a listen-only connection
 /// gets the config without secrets ([`Out::of`]).
 pub(crate) async fn greeting(ctx: &Arc<Ctx>, access: ApiAccess, user: Option<String>) -> Vec<ToClient> {
     let control = access == ApiAccess::Control;
     let ctx2 = ctx.clone();
     let found = tokio::task::spawn_blocking(move || {
         let sources = ctx2.config.lock().unwrap().sources.clone();
-        (control.then(|| json!(crate::radio::rtl::devices())), crate::radio::radios_json(false, &sources, false), runtime::history(&ctx2), kept_now(&ctx2), crate::platform::computer_name())
+        (control.then(|| crate::radio::radios(false, &sources, false)), runtime::history(&ctx2), kept_now(&ctx2), crate::platform::computer_name())
     })
     .await;
-    let (devices, radios, history, kept, computer) = found.unwrap_or((None, Value::Null, ToClient::History { entries: Vec::new(), next: None, dropped: Vec::new() }, Vec::new(), String::new()));
-    let mut m = greeting_now(ctx, devices, radios, history, kept);
+    let (radios, history, kept, computer) = found.unwrap_or((None, ToClient::History { entries: Vec::new(), next: None, dropped: Vec::new() }, Vec::new(), String::new()));
+    let mut m = greeting_now(ctx, radios, history, kept);
     if control {
         m.push(plugins_list(ctx).await);
         let cfg = ctx.config.lock().unwrap().clone();
@@ -1404,9 +1400,9 @@ fn set_list<R: runtime::NameList>(ctx: &Ctx, system: &str, rows: Vec<R>, from: O
     }
 }
 
-/// The greeting's messages that need nothing found or listed: `devices` for
-/// control access only; `kept` from [`kept_now`].
-pub(crate) fn greeting_now(ctx: &Ctx, devices: Option<Value>, radios: Value, history: ToClient, kept: Vec<ToClient>) -> Vec<ToClient> {
+/// The greeting's messages that need nothing found or listed: `radios` (the radios found) for
+/// control access only, and with it the key containers; `kept` from [`kept_now`].
+pub(crate) fn greeting_now(ctx: &Ctx, radios: Option<ToClient>, history: ToClient, kept: Vec<ToClient>) -> Vec<ToClient> {
     let config = ctx.config.lock().unwrap().clone();
     let mut m = vec![ctx.phase.lock().unwrap().message(), ToClient::Config { config: Box::new(config.clone()), version: ctx.config_version.load(Ordering::SeqCst) }];
     for (id, n) in ctx.names.lock().unwrap().iter() {
@@ -1430,16 +1426,16 @@ pub(crate) fn greeting_now(ctx: &Ctx, devices: Option<Value>, radios: Value, his
     }
     m.extend(ctx.heard_last.lock().unwrap().clone().or_else(|| heard.into_iter().next()));
     m.push(history);
-    m.push(ToClient::Radios { radios });
+    let control = radios.is_some();
+    m.extend(radios);
     m.push(ctx.survey_last.lock().unwrap().clone().unwrap_or_else(crate::survey::idle));
     m.extend(ctx.tune.last());
     // The dashboard: recent notable events (oldest first), the computer as last sampled.
     m.extend(ctx.shared.recent_events().into_iter().map(|e| ToClient::MonitorEvent(body(e))));
     m.extend(ctx.host_last.lock().unwrap().clone());
     m.extend(ctx.reach_last.lock().unwrap().clone());
-    if let Some(devices) = devices {
-        m.push(ToClient::Devices { devices });
-        // Key containers waiting for a password, and which are unlocked.
+    // Key containers waiting for a password, and which are unlocked.
+    if control {
         m.push(crate::unlock::status(ctx));
     }
     m
@@ -1790,7 +1786,7 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     let network = |c: &crate::config::Config| c.sources.iter().filter_map(crate::radio::on_network).map(|n| (n.kind, n.server.to_lowercase())).collect::<Vec<_>>();
     if network(old) != network(new) {
         let (hub, sources) = (ctx.hub.clone(), new.sources.clone());
-        std::thread::spawn(move || crate::runtime::publish(&hub, ToClient::Radios { radios: crate::radio::radios_json(false, &sources, true) }));
+        std::thread::spawn(move || crate::runtime::publish(&hub, crate::radio::radios(false, &sources, true)));
     }
     // Their delays apply at once, to what's waiting too (no restart).
     ctx.plugins.set_delays(new);
@@ -2037,11 +2033,10 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let _ = tokio::task::spawn_blocking(move || ctx2.stop_recording()).await;
             None
         }
-        Command::Devices => tokio::task::spawn_blocking(devices).await.ok(),
-        Command::FindRadios => {
+        c @ (Command::ListRadios | Command::FindRadios) => {
             let sources = ctx.config.lock().unwrap().sources.clone();
-            let radios = tokio::task::spawn_blocking(move || crate::radio::radios_json(true, &sources, true)).await.unwrap_or(Value::Null);
-            Some(ToClient::Radios { radios })
+            let search = matches!(c, Command::FindRadios);
+            tokio::task::spawn_blocking(move || crate::radio::radios(search, &sources, search)).await.ok()
         }
         Command::Quit => {
             let ctx2 = ctx.clone();
@@ -3719,7 +3714,7 @@ mod tests {
             (r#"{"type":"undoRestart"}"#, C),
             (r#"{"type":"start"}"#, C),
             (r#"{"type":"stop"}"#, C),
-            (r#"{"type":"devices"}"#, C),
+            (r#"{"type":"listRadios"}"#, C),
             (r#"{"type":"findRadios"}"#, C),
             (r#"{"type":"listDir"}"#, C),
             (r#"{"type":"readTrConfig","path":"/"}"#, C),

@@ -5,7 +5,7 @@
 // leaving part way keeps what was done. Experienced users skip it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, networkRadio, onNetwork, desktopOnly } from "./config.ts";
+import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, foundRadio, onNetwork, desktopOnly, radioInUse, radiosOf } from "./config.ts";
 import {
   can,
   applySurvey,
@@ -19,7 +19,7 @@ import {
   listDir,
   renameSystem,
   readTrConfig,
-  refreshDevices,
+  listRadios,
   setTalkgroups,
   setUnitNames,
   setTodo,
@@ -289,22 +289,19 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
   const { s } = props;
   // Each radio found, a source each; one that can't be told apart from one before it isn't (Config::radio_picks).
   const detected = useMemo(() => {
-    const picks = pickable({ ...props.c, sources: [] }, null, s.devices, s.radios);
-    return detectRadios(s.devices, s.radios, picks).map((d) => {
-      const u = picks.at(d.at).unpickable;
-      return u && u.why !== "source" && u.twin != null ? { ...d, busy: `can't be told apart from another: ${u.why === "noSerial" ? "no serial" : "the same serial"}` } : d;
-    });
-  }, [s.devices, s.radios, props.c]);
+    return detectRadios(s.radios, props.c, pickable({ ...props.c, sources: [] }, null, s.radios));
+  }, [s.radios, props.c]);
   const [picked, setPicked] = useState<Set<string> | null>(null);
   // Which radios power an LNA through their bias-T: as saved, until changed here.
   const [biasT, setBiasT] = useState<Set<string> | null>(null);
   const [helping, setHelping] = useState(false);
-  const free = detected.filter((d) => !d.busy);
+  // (One in use is offered too, said so: what's known of another program having it may be old.)
+  const free = detected.filter((d) => !d.cant);
   const chosen = picked ?? new Set(free.map((d) => d.key));
   const selected = free.filter((d) => chosen.has(d.key));
   const powered = biasT ?? new Set(props.c.sources.filter((o) => hasBiasT(o) && o.biasTee).map(sourceKey));
   const look = () => {
-    refreshDevices();
+    listRadios();
     if (can("drivers")) findRadios();
   };
   useEffect(look, []);
@@ -340,12 +337,12 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
     <section className="ob-step">
       <Head
         art={detected.length ? <ArtDongle /> : <ArtSearch />}
-        title={!detected.length ? "Let's connect your radio" : free.length ? "Which radios should record?" : "Your radios are busy"}
+        title={!detected.length ? "Let's connect your radio" : free.length ? "Which radios should record?" : "These radios can't be told apart"}
         lead={
           !detected.length
             ? "Plug in an SDR: RTL-SDR, Airspy, HackRF…"
             : !free.length
-              ? "Another program is using them."
+              ? "Each needs a serial of its own."
               : free.length > 1
                 ? "More radios, more of the system heard."
                 : undefined
@@ -353,12 +350,12 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
       />
       {detected.length > 0 && (
         <div className="ob-cards" role="group" aria-label="Radios">
-          {[...free, ...detected.filter((d) => d.busy)].map((d) => {
-            const on = !d.busy && chosen.has(d.key);
+          {[...free, ...detected.filter((d) => d.cant)].map((d) => {
+            const on = !d.cant && chosen.has(d.key);
             return (
               <div key={`${d.key}#${d.at}`} className="ob-pick">
-                <button className={`ob-card pick${on ? " on" : ""}${d.busy ? " busy" : ""}`} role="checkbox" aria-checked={on} disabled={!!d.busy} onClick={() => toggle(d.key)}>
-                  {!d.busy && (
+                <button className={`ob-card pick${on ? " on" : ""}${d.cant ? " busy" : ""}`} role="checkbox" aria-checked={on} disabled={!!d.cant} onClick={() => toggle(d.key)}>
+                  {!d.cant && (
                     <span className="ob-check" aria-hidden="true">
                       {on ? "✓" : ""}
                     </span>
@@ -366,7 +363,7 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
                   <span className="ob-card-art">{d.kind === "usrp" || d.kind === "soapy" ? <IconBox /> : <IconDongle />}</span>
                   <span className="ob-card-title">{d.name}</span>
                   <span className="ob-card-sub">{d.detail}</span>
-                  {d.busy && <span className="ob-busy">{d.busy.replace(/^./, (ch) => ch.toUpperCase())}</span>}
+                  {(d.cant ?? d.inUse) && <span className="ob-busy">{(d.cant ?? d.inUse ?? "").replace(/^./, (ch) => ch.toUpperCase())}</span>}
                 </button>
                 {on && <BiasT src={d.source} checked={powered.has(d.key)} onChange={(v) => power(d.key, v)} />}
               </div>
@@ -524,8 +521,8 @@ function tipsFor(os: Os, s: AppState): Tip[] {
       ),
     });
   }
-  if (can("drivers") && s.radios) {
-    const r = s.radios;
+  if (can("drivers") && s.drivers) {
+    const r = s.drivers;
     const state = (kind: DriverKind) => r[kind];
     const known = DRIVER_KINDS.filter((kind) => state(kind));
     const missing = known.filter((kind) => !state(kind)?.available);
@@ -1796,20 +1793,21 @@ function sourceState(c: Config, i: number, s: AppState): { tone: "ok" | "warn" |
   const src = c.sources[i];
   // A radio on the network: as it last answered (asked when its address was entered, or a search).
   if (onNetwork(src)) {
-    if (!s.radios) return { tone: "bad", text: "Needs the desktop app" };
-    const n = networkRadio(s.radios, src);
-    return n?.error ? { tone: "warn", text: "Not answering" } : n?.model ? { tone: "ok", text: `${n.model}, answering` } : { tone: "ok", text: "On the network" };
+    if (!s.drivers) return { tone: "bad", text: "Needs the desktop app" };
+    const n = foundRadio(s.radios, src);
+    return n?.error ? { tone: "warn", text: "Not answering" } : n?.caps?.model ? { tone: "ok", text: `${n.caps.model}, answering` } : { tone: "ok", text: "On the network" };
   }
   if (src.type === "rtlsdr") {
     // The dongle it opens (Config::takes): on First available, the first no other source names.
-    const own = pickable(c, i, s.devices, s.radios).own;
-    const d = own?.kind === "rtlsdr" ? own.device : undefined;
+    const own = pickable(c, i, s.radios).own;
+    const d = own?.kind === "rtlsdr" ? own : undefined;
+    const use = radioInUse(c, d);
     if (!deviceId(src)) return d ? { tone: "ok", text: "The first free dongle" } : { tone: "warn", text: "No free dongle plugged in" };
-    return !d ? { tone: "warn", text: "Not plugged in" } : d.busy ? { tone: "warn", text: d.busy.replace(/^./, (ch) => ch.toUpperCase()) } : { tone: "ok", text: "Plugged in and free" };
+    return !d ? { tone: "warn", text: "Not plugged in" } : use ? { tone: "warn", text: use.replace(/^./, (ch) => ch.toUpperCase()) } : { tone: "ok", text: "Plugged in" };
   }
   if (src.type === "file") return { tone: "ok", text: "Capture file" };
-  if (!s.radios) return { tone: "bad", text: "Needs the desktop app" };
-  const d = needsDriver(src) ? s.radios[src.type] : undefined;
+  if (!s.drivers) return { tone: "bad", text: "Needs the desktop app" };
+  const d = needsDriver(src) ? s.drivers[src.type] : undefined;
   return d?.available ? { tone: "ok", text: "Driver installed" } : { tone: "bad", text: `Needs ${SOURCE_KINDS[src.type].driver?.name} installed` };
 }
 
@@ -1912,9 +1910,9 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
           {cfg.sources.map((src, i) => {
             if (!bringsSource(i)) return null;
             const st = sourceState(cfg, i, s);
-            const picks = pickable(cfg, i, s.devices, s.radios).of("rtlsdr");
+            const picks = pickable(cfg, i, s.radios).of("rtlsdr");
             // (By serial: one that can only be told apart by its index is set in Setup.)
-            const free = s.devices.filter((d, n) => !d.busy && !picks[n]?.unpickable && picks[n]?.at == null);
+            const free = radiosOf(s.radios, "rtlsdr").filter((d, n) => d.openBy == null && !picks[n]?.unpickable && picks[n]?.at == null);
             const orig = result.config.sources[i];
             return (
               <li key={i} className={st.tone}>
@@ -1939,8 +1937,9 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
                   >
                     <option value="">{orig.serial ? `Keep serial ${orig.serial}` : "Keep: first free"}</option>
                     {free.map((d) => (
-                      <option key={d.serial} value={d.serial}>
-                        Use serial {d.serial}
+                      <option key={d.id} value={d.id}>
+                        Use serial {d.id}
+                        {d.taken ? ` (${radioInUse(cfg, d)})` : ""}
                       </option>
                     ))}
                   </select>

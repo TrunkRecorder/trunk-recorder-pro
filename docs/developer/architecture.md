@@ -188,7 +188,13 @@ Stages in order. Thread in brackets.
    deadline, f)` runs every open and driver search on a thread of its own under `opening()`
    and gives up at the deadline (5 s RTL-SDR, HackRF, Airspy; 15 s bladeRF, SoapySDR; 30 s USRP),
    with "isn't answering" and the device refused until the stuck open ends, so one wedged radio
-   doesn't hold up the others. `radio/priority.rs` makes the source thread and the threads its
+   doesn't hold up the others. The radios found are one record for every kind, `trunk_app::protocol::FoundRadio`
+   (`kind`, `by`, `id`, `label`, `caps`…), which each driver's `found()` builds and `radio::radios` gathers into the
+   one `radios` message (control access) with the drivers' `DriverState`; listing never opens a radio. Two facts
+   about use are kept apart in `radio/mod.rs`: `open_taken` notes a radio as `taken` (`Taken { at, why }`) only when
+   an open failed because something else has it (the driver's `Refused::Taken`; `Passed` and `Failed` note
+   nothing), and clears it when the radio is tried again, opens, or is no longer found; and `Sink::holds` marks the
+   one a source has open (`openBy`, its `SourceId`) until the stream ends (`Held` drops). `radio/priority.rs` makes the source thread and the threads its
    driver starts real time (Mach time-constraint on macOS, `SCHED_RR` on Linux, needing
    `CAP_SYS_NICE`; a refusal is logged once with the `setcap` fix). `StreamCheck` watches raw-byte
    radios (RTL-SDR, HackRF) for a stuck stream, the same bytes repeating or a rate over 1.5× the

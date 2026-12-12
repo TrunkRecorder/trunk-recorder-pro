@@ -120,8 +120,8 @@ Check what the app can see:
 trunk-pro devices
 ```
 
-Setup → Radios lists your dongles too, and says when one is `in use by another program` or the app
-has `no permission to open it`. **Dongle not showing up?** on that tab has the short version of
+Setup → Radios lists your dongles too, and says when one was `in use by another program` the last time the
+app tried to open it, and how long ago (close the other program and press **Start**: trying again clears it). **Dongle not showing up?** on that tab has the short version of
 what follows.
 
 - **Plug it straight into the computer.** Skip hubs and extension cables; if one port fails, try

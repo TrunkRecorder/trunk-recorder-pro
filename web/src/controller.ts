@@ -31,7 +31,6 @@ import type {
   CaptureWhat,
   Config,
   Conventional,
-  Device,
   DirListing,
   EngineStatus,
   DataKind,
@@ -52,7 +51,8 @@ import type {
   UnitName,
   PluginValues,
   LockableKeys,
-  Radios,
+  Drivers,
+  FoundRadio,
   SourceStatus,
   StatsRange,
   SiteIdentity,
@@ -126,9 +126,10 @@ export interface AppState {
   talkgroups: Record<string, Talkgroup[]>;
   /** Each system's own names for its radios, by short name (none: absent), in their order: kept beside the config, as its talkgroups. */
   unitNames: Record<string, UnitName[]>;
-  devices: Device[];
-  /** Optional drivers (desktop app); null in the web build. */
-  radios: Radios | null;
+  /** Every radio found, of every kind (the `radios` message's; the browser build's: the dongles granted to it). */
+  radios: FoundRadio[];
+  /** Each driver's state (desktop app); null in the browser build. */
+  drivers: Drivers | null;
   /** Key containers waiting for a password, and which are unlocked. */
   lockable: LockableKeys[];
   /** A USRP search is running. */
@@ -286,8 +287,8 @@ let state: AppState = {
   config: null,
   talkgroups: {},
   unitNames: {},
-  devices: [],
-  radios: null,
+  radios: [],
+  drivers: null,
   lockable: [],
   findingRadios: false,
   status: null,
@@ -613,11 +614,8 @@ function take(m: FromRecorder): void {
       set({ profile, profiling: null });
       break;
     }
-    case "devices":
-      set({ devices: m.devices });
-      break;
     case "radios":
-      set({ radios: m.radios, findingRadios: false });
+      set({ radios: m.radios, drivers: m.drivers, findingRadios: false });
       break;
     case "keys":
       set({ lockable: m.sources });
@@ -1755,8 +1753,9 @@ export function setNotice(notice: string | null): void {
 export function forgetHistory(): void {
   set({ history: [] });
 }
-export function refreshDevices(): void {
-  transport.send({ type: "devices" });
+/** List the radios found again (quick: no USRP or SoapySDR search); answered with `radios`. */
+export function listRadios(): void {
+  transport.send({ type: "listRadios" });
 }
 /** Search for USRPs and SoapySDR devices (and re-list Airspys and SoapySDR modules); a search can take seconds. */
 export function findRadios(): void {
@@ -1874,17 +1873,16 @@ export function startSurvey(radio: number | Source, scan: SurveyScan, findGain: 
 }
 
 /**
- * The radios the recorder sees that no source uses (and no other program
- * has): spare ones, to scan with while recording. The desktop app's only (the
- * browser version opens its sources' dongles).
+ * The radios the recorder sees that no source uses: spare ones, to scan with while recording, those another program
+ * had when last tried after the rest (it may have let go since). The desktop app's only (the browser version opens its
+ * sources' dongles).
  */
-export function spareRadios(s: Pick<AppState, "devices" | "radios" | "config">): Source[] {
+export function spareRadios(s: Pick<AppState, "radios" | "config">): Source[] {
   if (!can("drivers")) return [];
-  // (None a source names or may open as "the first found", and none that can't be told apart: Config::radio_picks.)
-  const picks = s.config ? pickable(s.config, null, s.devices, s.radios) : null;
-  return detectRadios(s.devices, s.radios, picks ?? undefined)
-    .filter((d) => !d.busy && !picks?.at(d.at).unpickable && !picks?.at(d.at).first)
-    .map((d) => d.source);
+  // (None a source names, has open or may open as "the first found", and none that can't be told apart: Config::radio_picks.)
+  const picks = s.config ? pickable(s.config, null, s.radios) : null;
+  const spare = detectRadios(s.radios, s.config, picks ?? undefined).filter((d) => s.radios[d.at].openBy == null && !picks?.at(d.at).unpickable && !picks?.at(d.at).first);
+  return [...spare.filter((d) => !s.radios[d.at].taken), ...spare.filter((d) => s.radios[d.at].taken)].map((d) => d.source);
 }
 /** The survey's bands that hold any of these frequencies (none: the usual ones). */
 export function bandsHolding(freqs: number[], bands: SurveyBand[]): string[] {

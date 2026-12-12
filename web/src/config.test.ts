@@ -2,10 +2,11 @@
 // systems set up apart that are one on the air. `npm test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, numberSource, onNetwork, detectRadios, pickable, foundRadio, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
-import type { Config, FoundRadio, Radios, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
+import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, numberSource, radioInUse, radiosOf, sourceCaps, onNetwork, detectRadios, pickable, foundRadio, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
+import type { Config, FoundRadio, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
 import { parseFormat, pieceProblem } from "./filenameFormat.ts";
 import { filenameTokens } from "./rules.ts";
+import { dongle, radio } from "./testRadios.ts";
 
 test("normalizeSystem: an older config's system gets its site; a system with sites keeps them", () => {
   const old = normalizeSystem({ shortName: "a", type: "dmr", controlChannelsHz: [452175000], colorCode: 3, modulation: "qpsk", enabled: false, future: 1 } as never);
@@ -127,7 +128,6 @@ test("SOURCE_KINDS: each kind's new source is that kind, and names its device wh
   assert.equal(sourceKey(sourceFor("bladerf", "f12ce103")), "bladerf:f12ce103");
 });
 
-const none = () => ({ available: true, detail: "", devices: [] });
 
 test("rtl_tcp and SpyServer: radios on the network, found by their address, in the desktop app only", () => {
   // An RTL-SDR on the network is an RTL-SDR with an address: the same kind, gain and bias-T as on USB.
@@ -145,32 +145,22 @@ test("rtl_tcp and SpyServer: radios on the network, found by their address, in t
   assert.deepEqual([sourceKey(net), sourceKey(dongle)], ["rtlsdr:Pi.local", "rtlsdr:"], "by its address, not a serial");
   // What a radio on the network said is in the recorder's list of radios (`network`), by its address as given.
   const sp = { ...SOURCE_KINDS.spyserver.fresh(), address: " pi:5555 " } as Config["sources"][number];
-  assert.equal(foundRadio(null, sp), undefined, "not listed yet");
-  const radios: Radios = {
-    usrp: none(),
-    hackrf: none(),
-    airspy: none(),
-    hydrasdr: none(),
-    bladerf: none(),
-    network: {
-      available: true,
-      detail: "built in",
-      devices: [
-        { kind: "spyserver", address: "pi:5555", label: "Airspy R2 / Mini at pi:5555", model: "Airspy R2 / Mini", rates: [2_500_000, 1_250_000], gains: [0, 1, 2] },
-        { kind: "spyserver", address: "gone:5555", label: "gone:5555", error: "can't connect" },
-        { kind: "rtlsdr", address: "Pi.local", label: "R820T at Pi.local", model: "R820T", rates: [2_400_000] },
-      ],
-    },
-  };
-  assert.deepEqual(foundRadio(radios, sp)?.rates, [2_500_000, 1_250_000]);
-  assert.equal(foundRadio(radios, net)?.model, "R820T", "an RTL-SDR on the network, by its address");
+  assert.equal(foundRadio([], sp), undefined, "not listed yet");
+  const radios: FoundRadio[] = [
+    { kind: "spyserver", by: "address", id: "pi:5555", label: "Airspy R2 / Mini at pi:5555", caps: { model: "Airspy R2 / Mini", rates: [2_500_000, 1_250_000], gains: [0, 1, 2] } },
+    { kind: "spyserver", by: "address", id: "gone:5555", label: "gone:5555", error: "can't connect" },
+    { kind: "rtlsdr", by: "address", id: "Pi.local", label: "R820T at Pi.local", caps: { model: "R820T", rates: [2_400_000] } },
+  ];
+  assert.deepEqual(sourceCaps(radios, sp)?.rates, [2_500_000, 1_250_000]);
+  assert.equal(sourceCaps(radios, net)?.model, "R820T", "an RTL-SDR on the network, by its address");
   assert.equal(foundRadio(radios, { ...net, type: "rtlsdr", address: "" } as Config["sources"][number]), undefined, "one on USB isn't a network radio");
-  assert.equal(networkRadio(radios, { ...sp, address: "gone:5555" } as Config["sources"][number])?.error, "can't connect");
-  assert.equal(highestRate(foundRadio(radios, sp)), 2_500_000, "the rate a source starts at once its server has said");
-  assert.equal(highestRate({ label: "", rates: [1_250_000, 10_000_000, 2_500_000] }), 10_000_000);
+  assert.deepEqual(radiosOf(radios, "rtlsdr"), [], "nor is a network radio one of its driver's");
+  assert.equal(foundRadio(radios, { ...sp, address: "gone:5555" } as Config["sources"][number])?.error, "can't connect");
+  assert.equal(highestRate(sourceCaps(radios, sp)), 2_500_000, "the rate a source starts at once its server has said");
+  assert.equal(highestRate({ rates: [1_250_000, 10_000_000, 2_500_000] }), 10_000_000);
   assert.equal(highestRate(undefined), undefined);
-  assert.equal(ratesText(foundRadio(radios, sp)), "2.5 or 1.25");
-  assert.equal(ratesText({ label: "", rates: [2_048_000, 625_000, 312_500] }), "2.048 or 0.625 or 0.313", "to the kHz, the zeros that mean nothing left off");
+  assert.equal(ratesText(sourceCaps(radios, sp)), "2.5 or 1.25");
+  assert.equal(ratesText({ rates: [2_048_000, 625_000, 312_500] }), "2.048 or 0.625 or 0.313", "to the kHz, the zeros that mean nothing left off");
   assert.ok(hasBiasT(net) && hasBiasT(dongle) && !hasBiasT(SOURCE_KINDS.spyserver.fresh()), "a dongle's bias-T, on USB or the network; not a server's");
 });
 
@@ -180,21 +170,18 @@ test("a new HackRF source: the driver's gain defaults, a native kind with a devi
   assert.equal(SOURCE_KINDS.hackrf.label, "HackRF");
   assert.equal(SOURCE_KINDS.hackrf.driver, undefined, "nothing to install");
   assert.equal(sourceKey(sourceFor("hackrf", "0000a1")), "hackrf:0000a1");
-  const none = { available: true, detail: "", devices: [] };
-  const radios: Radios = { usrp: none, hackrf: { available: true, detail: "built in", devices: [{ serial: "0000a1", label: "HackRF One · SN 0000a1" }] }, airspy: none, hydrasdr: none, bladerf: none };
-  assert.equal(foundRadio(radios, h)?.serial, "0000a1", "the first, when none is named");
-  assert.equal(detectRadios([], radios)[0].kind, "hackrf");
+  const radios = [radio("hackrf", "0000a1", { label: "HackRF One · SN 0000a1" })];
+  assert.equal(foundRadio(radios, h)?.id, "0000a1", "the first, when none is named");
+  assert.equal(detectRadios(radios, null)[0].kind, "hackrf");
 });
 
 test("a HydraSDR: found by its driver, started at a rate it runs at, its gain as an Airspy's; imported from gr-osmosdr's hydrasdr", () => {
-  const none = { available: true, detail: "", devices: [] };
-  const rfone = { serial: "1A2B3C4D5E6F7081", label: "HydraSDR RFOne · SN 1A2B3C4D5E6F7081", model: "RFOne", rates: [10_000_000, 5_000_000, 2_500_000] };
-  const radios: Radios = { usrp: none, hackrf: none, airspy: none, hydrasdr: { available: true, detail: "built in", devices: [rfone] }, bladerf: none };
-  const [found] = detectRadios([], radios);
+  const rfone = radio("hydrasdr", "1A2B3C4D5E6F7081", { label: "HydraSDR RFOne · SN 1A2B3C4D5E6F7081", caps: { model: "RFOne", rates: [10_000_000, 5_000_000, 2_500_000] } });
+  const [found] = detectRadios([rfone], null);
   assert.equal(found.kind, "hydrasdr");
   assert.equal(found.key, "hydrasdr:1A2B3C4D5E6F7081");
   assert.deepEqual(found.source, { ...newHydrasdr(), serial: "1A2B3C4D5E6F7081" });
-  assert.equal(radioName("hydrasdr", rfone), "HydraSDR RFOne");
+  assert.equal(radioName("hydrasdr", rfone.caps), "HydraSDR RFOne");
   const tr = JSON.stringify({ sources: [{ center: 857e6, rate: 2.5e6, device: "hydrasdr=0,bias=1", lnaGain: 12, mixGain: 8, ifGain: 9 }], systems: [] });
   const s = importTrunkRecorderConfig(tr, defaultConfig()).config.sources.find((x) => x.type === "hydrasdr");
   assert.ok(s && airspyGains(s));
@@ -209,18 +196,18 @@ test("importing a bladeRF already set up keeps one source", () => {
 });
 
 test("foundRadio: what the picked radio runs at, once its driver has asked it; a new source starts at one of them", () => {
-  const r2 = { serial: "735863DC2F650AE3", label: "Airspy R2 · SN 735863DC2F650AE3", model: "R2", rates: [10_000_000, 2_500_000] };
-  const mini = { serial: "B", label: "Airspy Mini · SN B", model: "Mini", rates: [6_000_000, 3_000_000] };
-  const busy = { serial: "C", label: "Airspy · SN C" };
-  const blade = { serial: "f12ce1037830a1b27f3ceeba1f521413", label: "bladeRF 2.0 · SN f12ce1037830…", model: "bladeRF 2.0", rateRange: [520_834, 61_440_000] as [number, number] };
-  const driver = (devices: FoundRadio[] | null) => ({ available: true, detail: "", devices });
-  const radios: Radios = { usrp: driver(null), hackrf: driver([]), airspy: driver([r2, mini, busy]), hydrasdr: driver([]), bladerf: driver([blade]) };
+  const r2f = radio("airspy", "735863DC2F650AE3", { caps: { model: "R2", rates: [10_000_000, 2_500_000] } });
+  const minif = radio("airspy", "B", { caps: { model: "Mini", rates: [6_000_000, 3_000_000] } });
+  const busyf = radio("airspy", "C", { taken: { at: 1_700_000_000, why: "busy" } });
+  const bladef = radio("bladerf", "f12ce1037830a1b27f3ceeba1f521413", { caps: { model: "bladeRF 2.0", rateRange: [520_834, 61_440_000] } });
+  const [r2, mini, busy, blade] = [r2f.caps, minif.caps, busyf.caps, bladef.caps];
+  const radios = [r2f, minif, busyf, bladef];
   const airspy = (serial: string) => ({ ...(SOURCE_KINDS.airspy.fresh() as Extract<Source, { type: "airspy" }>), serial });
-  assert.equal(foundRadio(radios, airspy(r2.serial)), r2);
-  assert.equal(foundRadio(radios, airspy("")), r2, "the first found");
+  assert.equal(foundRadio(radios, airspy(r2f.id)), r2f);
+  assert.equal(foundRadio(radios, airspy("")), r2f, "the first found");
   assert.equal(foundRadio(radios, airspy("Z")), undefined, "one not connected");
-  assert.equal(foundRadio(undefined, airspy(r2.serial)), undefined);
-  assert.equal(foundRadio(radios, { ...(SOURCE_KINDS.bladerf.fresh() as Extract<Source, { type: "bladerf" }>), serial: "F12CE103" }), blade, "a bladeRF by the start of its serial");
+  assert.equal(foundRadio([], airspy(r2f.id)), undefined);
+  assert.equal(foundRadio(radios, { ...(SOURCE_KINDS.bladerf.fresh() as Extract<Source, { type: "bladerf" }>), serial: "F12CE103" }), bladef, "a bladeRF by the start of its serial");
   assert.equal(foundRadio(radios, SOURCE_KINDS.rtlsdr.fresh()), undefined, "no driver's");
 
   assert.ok(!rateOk(6_000_000, r2) && rateOk(2_500_000, r2) && rateOk(6_000_000, busy), "unknown: fine");
@@ -235,20 +222,20 @@ test("foundRadio: what the picked radio runs at, once its driver has asked it; a
   assert.equal(radioName("bladerf", blade), "bladeRF 2.0");
   assert.equal(radioName("airspy", busy), "Airspy");
 
-  assert.equal(sourceFor("airspy", r2.serial, r2).rateHz, 10_000_000);
-  assert.equal(sourceFor("airspy", mini.serial, mini).rateHz, 6_000_000);
+  assert.equal(sourceFor("airspy", r2f.id, r2).rateHz, 10_000_000);
+  assert.equal(sourceFor("airspy", minif.id, mini).rateHz, 6_000_000);
   assert.equal(sourceFor("airspy", "C", busy).rateHz, 6_000_000, "not asked: the default");
-  assert.equal(sourceFor("bladerf", blade.serial, blade).rateHz, 10_000_000, "in its range: the default");
+  assert.equal(sourceFor("bladerf", bladef.id, blade).rateHz, 10_000_000, "in its range: the default");
 
   // An oversampling bladeRF 2.0 runs at its oversampling range.
-  const blade2 = { ...blade, oversampleRange: [6_250_000, 122_880_000] as [number, number] };
+  const blade2 = { ...bladef, caps: { ...blade, oversampleRange: [6_250_000, 122_880_000] as [number, number] } };
   const bladeSource = (oversample: boolean) => ({ ...(SOURCE_KINDS.bladerf.fresh() as Extract<Source, { type: "bladerf" }>), oversample });
-  const over = foundRadio({ ...radios, bladerf: driver([blade2]) }, bladeSource(true));
+  const over = sourceCaps([blade2], bladeSource(true));
   assert.deepEqual(over?.rateRange, [6_250_000, 122_880_000]);
   assert.ok(rateOk(122_880_000, over) && !rateOk(2_400_000, over));
   assert.equal(ratesText(over), "6.25–122.88");
-  assert.deepEqual(foundRadio({ ...radios, bladerf: driver([blade2]) }, bladeSource(false))?.rateRange, [520_834, 61_440_000]);
-  assert.equal(foundRadio(radios, bladeSource(true)), blade, "not asked yet: as found");
+  assert.deepEqual(sourceCaps([blade2], bladeSource(false))?.rateRange, [520_834, 61_440_000]);
+  assert.equal(sourceCaps(radios, bladeSource(true)), blade, "not asked yet: as found");
 });
 
 test("importing a bladeRF's oversampling and sample format from its osmosdr device string", () => {
@@ -297,17 +284,17 @@ test("importing a Trunk Recorder source on rtl_tcp: an RTL-SDR with its server's
 test("an RTL-SDR by its index: Setup's pick writes it, the dongle it opens is found by it, and Trunk Recorder's rtl=N comes over as it", () => {
   const c = defaultConfig();
   const x = c.sources[0];
-  const devices = [{ index: 0, serial: "", product: "a" }, { index: 1, serial: "", product: "b" }];
+  const devices = [dongle("", "a"), dongle("", "b")];
   const opens = (c: Config, i: number) => {
-    const own = pickable(c, i, devices, null).own;
-    return own?.kind === "rtlsdr" ? own.device.index : undefined;
+    const own = pickable(c, i, devices).own;
+    return own ? devices.indexOf(own) : undefined;
   };
   nameDongle(x, devices[1], { at: 1 });
   assert.ok(x.type === "rtlsdr" && x.deviceIndex === 1 && x.serial === "" && deviceId(x) === "#1");
   assert.equal(opens(c, 0), 1);
-  nameDongle(x, { index: 0, serial: "00000007", product: "c" });
+  nameDongle(x, dongle("00000007", "c"));
   assert.ok(x.type === "rtlsdr" && !("deviceIndex" in x) && deviceId(x) === "00000007");
-  assert.equal(pickable(c, 0, devices, null).own, undefined, "not plugged in");
+  assert.equal(pickable(c, 0, devices).own, undefined, "not plugged in");
   nameDongle(x);
   assert.equal(opens(c, 0), 0, "First available: the first no other source names");
   const tr = JSON.stringify({ sources: [{ center: 851e6, rate: 2.4e6, device: "rtl=1" }, { center: 853e6, rate: 2.4e6, device: "rtl=00000002" }, { center: 855e6, rate: 2.4e6, device: "rtl=0" }], systems: [] });
@@ -316,24 +303,22 @@ test("an RTL-SDR by its index: Setup's pick writes it, the dongle it opens is fo
 });
 
 test("found radios as a source picks them, every kind alike (Config::radio_picks): by its driver's list, twins kept and marked, not dropped", () => {
-  const d = (index: number, serial: string) => ({ index, serial, product: "RTL2838UHIDIR" });
-  const radios = { usrp: { available: false, detail: "" }, hackrf: { available: true, detail: "built in", devices: [{ serial: "0000a1", label: "HackRF One" }, { serial: "0000A1", label: "HackRF One" }] }, airspy: { available: false, detail: "" }, hydrasdr: { available: false, detail: "" }, bladerf: { available: false, detail: "" } } as unknown as Radios;
   const c = defaultConfig();
   c.sources = [{ ...SOURCE_KINDS.rtlsdr.fresh(), serial: "00000001" } as Config["sources"][number], SOURCE_KINDS.rtlsdr.fresh()];
-  const devices = [d(0, "00000001"), d(1, ""), d(2, "")];
-  assert.equal(detectRadios(devices, radios).length, 5, "two dongles with no serial: both listed");
-  const p = pickable(c, 1, devices, radios);
+  const devices = [dongle("00000001"), dongle(""), dongle(""), radio("hackrf", "0000a1"), radio("hackrf", "0000A1")];
+  assert.equal(detectRadios(devices, null).length, 5, "two dongles with no serial: both listed");
+  const p = pickable(c, 1, devices);
   assert.deepEqual(p.of("rtlsdr").map((x) => x.unpickable), [{ why: "source", index: 0, title: "Source 1" }, undefined, undefined]);
   assert.deepEqual(p.of("rtlsdr").map((x) => x.at), [undefined, 1, 2], "dongles with no serial: picked by their index");
   // Found, as a source each: those by their index.
-  const found = detectRadios(devices, radios, p).filter((x) => x.kind === "rtlsdr");
+  const found = detectRadios(devices, null, p).filter((x) => x.kind === "rtlsdr");
   assert.deepEqual(found.map((x) => [x.key, deviceId(x.source)]), [["rtlsdr:00000001", "00000001"], ["rtlsdr:#1", "#1"], ["rtlsdr:#2", "#2"]]);
   assert.ok(found[1].source.type === "rtlsdr" && found[1].source.deviceIndex === 1 && found[1].source.serial === "");
   assert.deepEqual(p.of("hackrf").map((x) => x.unpickable?.why), ["sameSerial", "sameSerial"], "a hex serial in any case is one serial");
   assert.equal(p.freeSerial, "00000002");
   // Source 1's picks: Source 2, on First available, takes the first dongle Source 1 doesn't name (Config::takes).
-  assert.deepEqual(pickable(c, 0, devices, radios).of("rtlsdr").map((x) => x.first?.title), [undefined, "Source 2", undefined]);
-  assert.deepEqual(pickable(c, 0, [d(0, "")], null).of("rtlsdr"), [{ at: 0, first: { index: 1, title: "Source 2" } }], "a lone dongle with no serial: by its index, as \"\" would be the first found");
+  assert.deepEqual(pickable(c, 0, devices).of("rtlsdr").map((x) => x.first?.title), [undefined, "Source 2", undefined]);
+  assert.deepEqual(pickable(c, 0, [dongle("")]).of("rtlsdr"), [{ at: 0, first: { index: 1, title: "Source 2" } }], "a lone dongle with no serial: by its index, as \"\" would be the first found");
 });
 
 test("a source added in Setup is numbered as the recorder numbers one; a removed one's number isn't given again; a running source is found by its id", () => {
@@ -375,10 +360,20 @@ test("a filename format is judged by the recorder's rules, as strict in Setup as
 test("each source opens a dongle of its own (Config::takes): on First available, the first no other source names", () => {
   const c = defaultConfig();
   c.sources = [SOURCE_KINDS.rtlsdr.fresh(), { ...SOURCE_KINDS.rtlsdr.fresh(), serial: "00000001" } as Config["sources"][number], SOURCE_KINDS.rtlsdr.fresh()];
-  const devices = [{ index: 0, serial: "00000001", product: "a" }, { index: 1, serial: "", product: "b" }];
+  const devices = [dongle("00000001", "a"), dongle("", "b")];
   const opens = (i: number) => {
-    const own = pickable(c, i, devices, null).own;
-    return own?.kind === "rtlsdr" ? own.device.index : undefined;
+    const own = pickable(c, i, devices).own;
+    return own ? devices.indexOf(own) : undefined;
   };
   assert.deepEqual([0, 1, 2].map(opens), [1, 0, undefined], "dongle 0 is Source 2's: Source 1 takes 1, none is left for Source 3");
+});
+
+test("a radio in use is said so, never refused: open in a source of this recorder's, or taken by another program as of when the recorder found it so", () => {
+  const c = defaultConfig();
+  const now = 1_700_000_000;
+  assert.equal(radioInUse(c, radio("airspy", "A"), now), null, "found and free: nothing to say");
+  assert.equal(radioInUse(c, radio("airspy", "A", { openBy: c.sources[0].id }), now), "open in Source 1");
+  assert.equal(radioInUse(c, radio("airspy", "A", { taken: { at: now - 300, why: "busy" } }), now), "in use by another program, as of 5 m ago");
+  assert.equal(radioInUse(c, dongle("00000001"), now), null, "a dongle listed is not busy for being listed");
+  assert.equal(radioInUse(c, undefined, now), null);
 });

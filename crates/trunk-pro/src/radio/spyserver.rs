@@ -481,6 +481,8 @@ pub fn ask(server: &str) -> Result<Caps, String> {
 /// Connect, introduce, and settle what the stream will be (the stage, the format, where the window can sit).
 fn connect(cfg: &SpyserverConfig) -> Result<(Client, Vec<u8>), String> {
     let name = cfg.name();
+    // (Tried again: what was noted of another client having it is forgotten until it's found so again.)
+    super::noted("spyserver", &cfg.server, None);
     let (sock, info, sync, pending) = hello(&name, &cfg.server)?;
     let rates = info.rates();
     let Some(&(stage, rate)) = rates.iter().find(|&&(_, r)| (r - cfg.rate_hz).abs() < 1.0) else {
@@ -513,12 +515,15 @@ fn connect(cfg: &SpyserverConfig) -> Result<(Client, Vec<u8>), String> {
         client.gain_index = sync.gain;
         let slack = info.slack_hz(rate);
         if (cfg.center_hz - client.device_center).abs() > slack + 1000.0 {
-            return Err(format!(
+            let e = format!(
                 "{name}: another client has the receiver, on {:.3} MHz, and a second can only move its window within ±{:.0} kHz of that: {:.3} MHz is out of reach until that client lets go",
                 client.device_center / 1e6,
                 slack / 1e3,
                 cfg.center_hz / 1e6
-            ));
+            );
+            // (Something else has it: noted, as a radio on USB another program has.)
+            super::noted("spyserver", &cfg.server, Some(&e));
+            return Err(e);
         }
     }
     Ok((client, pending))
@@ -578,6 +583,7 @@ fn stream_once(cfg: &SpyserverConfig, sink: &mut Sink, stop: &AtomicBool, ctl: O
         super::open(&name, Deadline::Loads, false, move || connect(&cfg))?
     };
     sink.opened(format!("{:08X}", client.info.serial), client.info.model());
+    sink.holds("spyserver", &cfg.server);
     let result = start(&mut client, cfg).and_then(|()| {
         // (The step it ended up at: clamped to the server's highest, or another client's.)
         sink.gained(Some(Gain::Step(client.gain_index)));

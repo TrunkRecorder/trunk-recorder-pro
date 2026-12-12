@@ -119,21 +119,15 @@ export interface AirspyGains {
   vgaStep: number;
   agc: boolean;
 }
-/** An optional driver (desktop app) and what it found; `devices` null = not searched. */
-export interface DriverState {
-  available: boolean;
-  detail: string;
-  devices: FoundRadio[] | null;
-}
+/** What names a radio: its serial, device arguments (USRP, SoapySDR), or a server's address (a radio on the network). The recorder's `Device`. */
+export type RadioBy = "serial" | "args" | "address";
+
 /**
- * A radio its driver found. Once it has been opened in this run (by a source, or to ask
- * it — an Airspy or a HydraSDR is), it also says its `model` ("R2", "Mini", "RFOne", "bladeRF 2.0")
- * and the sample rates it runs at, Hz: only those (`rates`, an Airspy's) or any in a span (`rateRange`).
+ * What a radio said it is when it was last opened in this run (by a source, or to ask it: an Airspy or a HydraSDR is,
+ * a radio on the network when its address is entered): its `model` ("R2", "Mini", "RFOne", "bladeRF 2.0") and the
+ * sample rates it runs at, Hz: only those (`rates`) or any in a span (`rateRange`).
  */
-export interface FoundRadio {
-  args?: string;
-  serial?: string;
-  label: string;
+export interface RadioCaps {
   model?: string;
   rates?: number[];
   rateRange?: [number, number];
@@ -142,15 +136,49 @@ export interface FoundRadio {
   /** The gains it can be set to, where they aren't its kind's own (an RTL-SDR's tuner behind `rtl_tcp`; a SpyServer's steps, 0 up). */
   gains?: number[];
 }
+
 /**
- * A radio on the network a source names (an RTL-SDR's `rtl_tcp` server, a SpyServer): what it said when it was last
- * opened, or when asked (a search, or its address entered); `error` when it couldn't be; neither: not asked yet.
+ * The last time this recorder tried to open a radio, something else had it (another program, another recorder): a
+ * past observation, not a live state, so it says when (`at`, Unix s) and what the driver said. Forgotten when the
+ * radio is tried again and when it's no longer found; never found out by opening it to list it.
  */
-export interface NetworkRadio extends FoundRadio {
-  kind: "rtlsdr" | "spyserver";
-  /** As the source gives it. */
-  address: string;
+export interface Taken {
+  at: number;
+  why: string;
+}
+
+/**
+ * A radio found: by its driver (an RTL-SDR on USB, an Airspy, a SoapySDR device…), or on the network where a source
+ * names it (an `rtl_tcp` server, a SpyServer). One record for every kind, in the `radios` message, in each driver's
+ * order (an RTL-SDR's place among the RTL-SDRs on USB is its index).
+ */
+export interface FoundRadio {
+  /** Its kind: a source's `type`. */
+  kind: Source["type"];
+  /** What names it; `id`: that name as a source gives it, "" when it has none (a source opens it as the first found). A radio on the network's is the address its source gives. */
+  by: RadioBy;
+  id: string;
+  /** What it's called in a list ("Airspy R2 · SN 735863DC2F650AE3"). */
+  label: string;
+  /** The USB bus (host controller) it's plugged into: dongles on one share its bandwidth (RTL-SDR). */
+  bus?: string;
+  /** The SoapySDR driver that found it ("airspy"): a SoapySDR device's. */
+  driver?: string;
+  /** What it said it is; absent: not opened or asked yet in this run. */
+  caps?: RadioCaps;
+  /** Why asking it failed (a radio on the network that didn't answer). */
   error?: string;
+  /** Something else had it the last time this recorder tried to open it. */
+  taken?: Taken;
+  /** The source (its `id`) of this recorder's that has it open now: recording, a survey, a roll-off measurement. */
+  openBy?: number;
+}
+
+/** A driver of the desktop app: whether it's there (a library loaded at run time, or built in) and its library and version or why not; `searched`: its radios were looked for (a USRP's or SoapySDR's search waits for findRadios). */
+export interface DriverState {
+  available: boolean;
+  detail: string;
+  searched: boolean;
 }
 /** A SoapySDR module (one per device family): the drivers it registered, or why it didn't load. */
 export interface SoapyModule {
@@ -171,26 +199,21 @@ export interface SoapyServer {
   /** Why they couldn't be listed (SoapyRemote's client module missing here, among others). */
   error?: string;
 }
-/**
- * SoapySDR and its modules; `modules` null = this SoapySDR (0.7) can't list them. `devices`: null until
- * searched, unless the SoapyRemote `servers` found on the network offer radios.
- */
+/** SoapySDR, its modules (null: this SoapySDR, 0.7, can't list them, or it isn't there), where it looks for them, and the SoapyRemote `servers` found on the network. */
 export interface SoapyState extends DriverState {
-  modules?: SoapyModule[] | null;
-  searchPaths?: string[];
-  devices: (FoundRadio & { args: string; driver: string })[] | null;
-  servers?: SoapyServer[];
+  modules: SoapyModule[] | null;
+  searchPaths: string[];
+  servers: SoapyServer[];
 }
-export interface Radios {
+/** Each driver's state, by the kind of source it opens: not radios (those are the `radios` list). */
+export interface Drivers {
   usrp: DriverState;
   /** Built in: always available. */
   hackrf: DriverState;
   airspy: DriverState;
   hydrasdr: DriverState;
   bladerf: DriverState;
-  soapy?: SoapyState;
-  /** The radios on the network the sources name: built in, always available. */
-  network?: { available: boolean; detail: string; devices: NetworkRadio[] };
+  soapy: SoapyState;
 }
 
 /**
@@ -966,16 +989,6 @@ export interface SourceDevice {
   kind: Source["type"];
   serial?: string;
   address?: string;
-}
-
-export interface Device {
-  index: number;
-  serial: string;
-  product: string;
-  /** Why it can't be opened now (another program has it); absent / null = free. */
-  busy?: string | null;
-  /** The USB bus (host controller) it's plugged into, desktop app; dongles on one share its bandwidth. */
-  bus?: string | null;
 }
 
 export type Phase = "idle" | "starting" | "running" | "stopping";
@@ -2988,7 +3001,8 @@ export type FromRecorder =
   | { type: "mdcUnits"; system: string; units: number[] }
   /** Which key containers are unlocked, after an unlock, a lock or a config change. */
   | { type: "keys"; sources: LockableKeys[] }
-  | { type: "radios"; radios: Radios }
+  /** Every radio found, of every kind (to control connections), and each driver's state (null: the browser build, which has no drivers). Answers listRadios and findRadios; sent again when the radios on the network change. */
+  | { type: "radios"; radios: FoundRadio[]; drivers: Drivers | null }
   | ({ type: "state" } & PhaseState)
   /** The config, and its version: what an edit of it (setConfig) is sent with. */
   | { type: "config"; config: Config; version: number }
@@ -3028,7 +3042,6 @@ export type FromRecorder =
   /** Answers callSignQuery: each active call sign's holder (unknown or lapsed ones left out), or why there are none. */
   | { type: "callSignResult"; id: number; results: CallSignHolder[]; error: string | null }
   | ({ type: "sourceProfile" } & SourceProfile)
-  | { type: "devices"; devices: Device[] }
   /** A folder on the recorder's computer (answers listDir). */
   | ({ type: "dir" } & DirListing)
   /** A Trunk Recorder config.json and the talkgroup / channel files it names, by the name it gives (answers readTrConfig). */
@@ -3101,7 +3114,9 @@ export type ToRecorder =
   | { type: "undoRestart" }
   | { type: "start" }
   | { type: "stop" }
-  | { type: "devices" }
+  /** List the radios found (no USRP or SoapySDR search, no radio on the network asked): answered with `radios`. */
+  | { type: "listRadios" }
+  /** Search for radios, USRPs and SoapySDR devices too, and ask the radios on the network the sources name: answered with `radios` (a search can take seconds). */
   | { type: "findRadios" }
   /** A folder's subfolders, for the folder picker ("" = the home folder). */
   | { type: "listDir"; path: string }
