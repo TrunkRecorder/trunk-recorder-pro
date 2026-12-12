@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **P25: a site's expected NAC of `$F7E` or `$F7F` means any NAC.** The standard reserves both for receivers that
+  take any NAC; no radio sends them (TIA-102.BAAD-B §2.5). Typed into a trunked site's lock, its control channel
+  was taken for another system's ("is not this system") and its grants weren't followed. Conventional channels
+  already took them as any.
 - **DMR: a Unified Single Block Data block's CRC is checked.** It was taken on its BPTC alone, so a damaged one
   could still teach a slot its color code. Its CRC-CCITT is now checked under its own mask (ETSI TS 102 361-1
   Table B.21), and, like a packet header's, it doesn't count toward deciding a system keys its CRCs.
