@@ -5,6 +5,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **An Airspy's or RFOne's real samples are made I/Q by the channelizer's FFT.** Their real samples went
+  through `real_iq` (an fs/4 shift, a 79-tap half-band filter, decimation by 2) on the decoding thread
+  before the channelizer; the channelizer now takes them as they are, each pair in one I/Q slot, and its
+  forward FFT with a split step is the real FFT that makes them I/Q. An RFOne at 10 MSPS on three P25
+  control channels took 0.335 of a core instead of 0.381 (12 % less, an M4 Pro, five 2-minute runs of
+  each), decoding the same; `channelizer::speed` has it at 4.0 ns an I/Q sample instead of 6.6. The image
+  is at the samples' own floor instead of 80 dB down, and the response is flat to the band edge. The
+  survey, the profiler and IQ captures still make them I/Q with `real_iq` (a capture on its writer
+  thread, only while it writes).
 - **16-bit samples stay 16-bit until the channelizer takes them.** A bladeRF's sc16 and sc12, a USRP's, a
   SoapySDR device's that sends 16-bit samples (a bladeRF through SoapyBladeRF), a SpyServer's 16-bit stream
   (its digital gain still divided out) and cs16 captures were made

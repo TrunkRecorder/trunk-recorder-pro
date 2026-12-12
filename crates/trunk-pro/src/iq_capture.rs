@@ -57,6 +57,8 @@ enum Chunk {
     /// 16-bit I/Q, read as its scale says ([`Block::I16`]).
     I16(Vec<i16>, I16Scale),
     Iq(Vec<Complex32>),
+    /// Real samples at twice the I/Q rate ([`Block::Real16`]), made I/Q by the writer.
+    Real16(Vec<i16>),
     /// Samples lost here.
     Gap(u64),
 }
@@ -156,6 +158,7 @@ impl Chunk {
             Chunk::Bytes(b) => b.len() as u64 / 2,
             Chunk::I16(v, _) => v.len() as u64 / 2,
             Chunk::Iq(v) => v.len() as u64,
+            Chunk::Real16(v) => v.len() as u64 / 2,
             _ => 0,
         }
     }
@@ -165,7 +168,7 @@ impl Chunk {
             Block::U8(b) => Chunk::Bytes(b[..keep * 2].to_vec()),
             Block::I16 { iq, scale } => Chunk::I16(iq[..keep * 2].to_vec(), *scale),
             Block::Iq(b) => Chunk::Iq(b[..keep].to_vec()),
-            Block::Real16(_) => unreachable!("the inbox makes them I/Q"),
+            Block::Real16(v) => Chunk::Real16(v[..keep * 2].to_vec()),
             Block::Audio { .. } => unreachable!("a stream's audio isn't captured: Tap::samples"),
         }
     }
@@ -698,6 +701,9 @@ fn write_samples(rx: mpsc::Receiver<Chunk>, path: &Path, activity: &Activity) ->
     let mut hash = Sha512::new();
     let mut w = Written::default();
     let mut out = Vec::new();
+    // (An Airspy's real samples, made I/Q here: only while a capture writes them.)
+    let mut real: Option<trunk_core::dsp::real_iq::RealToIq> = None;
+    let mut iq_of_real = Vec::new();
     loop {
         let next = rx.recv_timeout(STALL);
         if next.is_ok() {
@@ -725,6 +731,19 @@ fn write_samples(rx: mpsc::Receiver<Chunk>, path: &Path, activity: &Activity) ->
                 out.reserve(v.len() * 2);
                 for x in &v {
                     out.extend_from_slice(&scale.to_cs16(*x).to_le_bytes());
+                }
+                &out
+            }
+            Ok(Chunk::Real16(v)) => {
+                iq_of_real.clear();
+                real.get_or_insert_with(trunk_core::dsp::real_iq::RealToIq::new).push(&v, &mut iq_of_real);
+                w.format = Some(SampleFormat::Cs16);
+                w.samples += iq_of_real.len() as u64;
+                out.clear();
+                out.reserve(iq_of_real.len() * 4);
+                for v in &iq_of_real {
+                    out.extend_from_slice(&full_scale(v.re).to_le_bytes());
+                    out.extend_from_slice(&full_scale(v.im).to_le_bytes());
                 }
                 &out
             }

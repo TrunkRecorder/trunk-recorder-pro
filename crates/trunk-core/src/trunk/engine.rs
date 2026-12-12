@@ -776,6 +776,8 @@ struct Source {
     in_gap: bool,
     /// u8 IQ: an I byte whose Q comes in the next buffer.
     half: Option<u8>,
+    /// Real samples: the first of a pair whose second comes in the next buffer.
+    half_real: Option<i16>,
     /// Added to its sample clock to give the engine's clock
     /// ([`Engine::set_clock_offset`]), s.
     clock_offset_s: f64,
@@ -785,7 +787,7 @@ impl Source {
     fn new(cfgs: &Arc<[SourceConfig]>, index: usize, history_s: f64) -> Source {
         let c = &cfgs[index];
         let front = if c.audio { Front::Audio(AudioIn::new(history_s)) } else { Front::Air(Channelizer::new(c.rate_hz, MIN_CHANNEL_RATE, history_s)) };
-        Source { cfgs: cfgs.clone(), index, front, errors: VecDeque::new(), seed: None, tune_ppm: 0.0, voice_channels: 0, in_gap: false, half: None, clock_offset_s: 0.0 }
+        Source { cfgs: cfgs.clone(), index, front, errors: VecDeque::new(), seed: None, tune_ppm: 0.0, voice_channels: 0, in_gap: false, half: None, half_real: None, clock_offset_s: 0.0 }
     }
     /// Its settings.
     fn cfg(&self) -> &SourceConfig {
@@ -3497,6 +3499,32 @@ impl Engine {
         self.feed(source, data.len(), |r, off| Some(r.src.chz_mut().feed_i16(&data[off..], scale)));
     }
 
+    /// Feed a source's real samples (an Airspy's or RFOne's: [`Channelizer::feed_real16`]), any
+    /// length.
+    pub fn push_real16(&self, source: usize, data: &[i16]) {
+        let rx = &self.shared.rx[source];
+        // (A sample left from the last buffer pairs with this one's first.)
+        let mut data = data;
+        let first = {
+            let mut r = rx.held();
+            let mut block = None;
+            if let (Some(a), Some(&b)) = (r.src.half_real, data.first()) {
+                r.src.half_real = None;
+                block = self.guarded(|| r.src.chz_mut().feed_real16(&[a, b]).1.then(|| r.decode_block())).flatten();
+                data = &data[1..];
+            }
+            if data.len() % 2 == 1 {
+                r.src.half_real = data.last().copied();
+                data = &data[..data.len() - 1];
+            }
+            block
+        };
+        if let Some(b) = first {
+            self.follow_block(source, b);
+        }
+        self.feed(source, data.len(), |r, off| Some(r.src.chz_mut().feed_real16(&data[off..])));
+    }
+
     /// Feed a source's float IQ.
     pub fn push_iq(&self, source: usize, iq: &[Complex32]) {
         self.feed(source, iq.len(), |r, off| Some(r.src.chz_mut().feed(&iq[off..])));
@@ -3541,8 +3569,21 @@ impl Engine {
             x ^= x << 17;
             (x >> 40) as f32 / (1u64 << 24) as f32 - 0.5
         };
-        let quiet: Vec<Complex32> = (0..n.min(CHUNK)).map(|_| Complex32::new(rnd(), rnd()) * 2e-4).collect();
+        let real = self.shared.rx[source].held().src.front.air().is_some_and(Channelizer::is_real);
         self.shared.rx[source].held().src.in_gap = true;
+        if real {
+            // (Real samples, twice as many: the same faint noise in the heads.)
+            let quiet: Vec<i16> = (0..2 * n.min(CHUNK)).map(|_| (rnd() * 2e-4 * 2.0 * 32768.0).round() as i16).collect();
+            let mut left = n;
+            while left > 0 {
+                let k = left.min(CHUNK) as usize;
+                self.push_real16(source, &quiet[..2 * k]);
+                left -= k as u64;
+            }
+            self.shared.rx[source].held().src.in_gap = false;
+            return;
+        }
+        let quiet: Vec<Complex32> = (0..n.min(CHUNK)).map(|_| Complex32::new(rnd(), rnd()) * 2e-4).collect();
         let mut left = n;
         while left > 0 {
             let k = left.min(CHUNK) as usize;
