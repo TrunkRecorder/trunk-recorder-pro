@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Airspy Stop and Start.** Wait for the receiver-off command to return before
+  cancelling outstanding sample reads. This prevents the reopen failure seen
+  on Airspy Minis when Stop cancelled reads while receiver-off was still pending.
 - **A wrong access token is refused.** A token sent that isn't one of the recorder's (removed, made again,
   mistyped) now gets 401, on every route and the WebSocket, even with anonymous View on: before, it was taken as
   no token at all and quietly got View, so an app couldn't tell "your token was refused". No token is unchanged.
