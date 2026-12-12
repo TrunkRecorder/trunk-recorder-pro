@@ -330,6 +330,8 @@ export interface System {
   enabled: boolean;
   /** Its own recording rules; each left out is the Recording tab's. */
   recording?: RecordingOverride;
+  /** Which of its talkgroups it records (left out: every one). Those left out aren't recorded (`notPicked`), unless patched with one that is. */
+  recordTalkgroups?: TalkgroupPick;
   /** Names for its radios (Trunk Recorder's unitTagsFile and unitTagsMode). */
   unitNames?: UnitNames;
   /** Desktop: the P25 encryption keys it decrypts with, a key source's name (Config's `keys`). */
@@ -1383,7 +1385,7 @@ export interface CallRecord {
 }
 
 /** Why a call wasn't recorded (`calls/why/<key>`, a call's `reason`): the recorder's `NotRecorded`, labels from `callFates()`. */
-export type NotRecordedWhy = "ignored" | "unknownTg" | "encrypted" | "noSource" | "noRecorder" | "noFrequency" | "noDecoder";
+export type NotRecordedWhy = "ignored" | "notPicked" | "unknownTg" | "encrypted" | "noSource" | "noRecorder" | "noFrequency" | "noDecoder";
 
 /** Why a recorded call wasn't kept (`notSaved/why/<key>`): the recorder's `NotSaved`. */
 export type NotSavedWhy = "silent" | "short" | "encrypted" | "writeFailed" | "noData" | "noise";
@@ -2071,7 +2073,7 @@ export interface DirListing {
 //   <source>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune,lateMs}   (<source>: SourceStatus.key, src/<kind>-<serial or address> or src/<id>; lateMs: over the network)
 //   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>
 //   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,coverage,syncLossSym,phaseErr}
-//   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|unknownTg|encrypted|noSource|noRecorder|noFrequency|noDecoder>
+//   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|notPicked|unknownTg|encrypted|noSource|noRecorder|noFrequency|noDecoder>
 //                      voice/<imbe|ambe|acelp>/{frames,bad,errors}   (each copy of a call, where it was heard)
 //                      notSaved, notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>  (a system's: the sum of its sites' and channels')
 //   <channel>/{open,signal,closed,noise,snr}
@@ -2756,6 +2758,19 @@ export interface TuneRequest {
  * columns), as the recorder keeps it. CSV is only for a file loaded or
  * downloaded.
  */
+/**
+ * Which talkgroups: every one, only some (less any excepted), or all but some. Entries are numbers, ranges
+ * (`1000-1099`) or patterns (`2????`: `*` any digits, `?` one). The plugin SDK's `Talkgroups`: a system's
+ * `recordTalkgroups`, and a plugin's system settings (flattened among them). A list its mode doesn't use is kept.
+ */
+export interface TalkgroupPick {
+  talkgroupMode?: TalkgroupMode;
+  talkgroupAllow?: string[];
+  talkgroupDeny?: string[];
+}
+
+export type TalkgroupMode = "all" | "only" | "allBut";
+
 export interface Talkgroup {
   number: number;
   /** "D", "A", "E", "T", "DE", "TE"… (Trunk Recorder's Mode). */

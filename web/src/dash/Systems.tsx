@@ -8,6 +8,7 @@ import { num } from "../fmt.ts";
 import type { AdjacentSite, Config, CarrierCall, Patch, SiteIdentity, TalkgroupName, WatchedDetail } from "../protocol.ts";
 import type { CcMark } from "../Waterfall.tsx";
 import { K, recentAvg, runningSites, siteHealth, val, type DashSystem, type DetailedSite, type RunningSite } from "./data.ts";
+import { TableWrap } from "../scrollRow.tsx";
 
 export const hex = (v: number | null | undefined) => (v === null || v === undefined ? "—" : v.toString(16).toUpperCase());
 
@@ -191,7 +192,7 @@ export function WatchedSites(props: { title: string; sites: DetailedSite[] }) {
               <span>{w.kind ?? "Not heard yet"}</span>
               <span className="mono">{factsText(w)}</span>
             </div>
-            <div className="table-wrap">
+            <TableWrap>
               <table className="calls">
                 <thead>
                   <tr>
@@ -218,7 +219,7 @@ export function WatchedSites(props: { title: string; sites: DetailedSite[] }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableWrap>
             {offTable.length > 0 && (
               <div className="row small">
                 <span className="muted">Also in the table:</span>

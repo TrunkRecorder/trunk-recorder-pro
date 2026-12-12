@@ -24,6 +24,27 @@ pub fn call_fates() -> String {
     serde_json::json!(trunk_core::trunk::calls::fates()).to_string()
 }
 
+/// What's wrong with a talkgroup list (numbers, ranges, patterns; JSON strings), as the SDK reads
+/// one ([`trunk_recorder_plugin::filter::talkgroup_list`]): "" nothing. Every talkgroup field's check.
+#[wasm_bindgen(js_name = talkgroupListProblem)]
+pub fn talkgroup_list_problem(json: &str) -> String {
+    let list: Vec<String> = serde_json::from_str(json).unwrap_or_default();
+    trunk_recorder_plugin::filter::talkgroup_list(&list).err().unwrap_or_default()
+}
+
+/// Which of `numbers` a pick of talkgroups (JSON, the SDK's [`trunk_recorder_plugin::Talkgroups`]: a
+/// system's `recordTalkgroups`, a plugin's) takes, as the recorder and plugins match them: JSON
+/// `{ "picked": [bool], "problem": string | null }`; with a problem, none is told.
+#[wasm_bindgen(js_name = talkgroupsPicked)]
+pub fn talkgroups_picked(pick_json: &str, numbers: &[u32]) -> String {
+    let pick: trunk_recorder_plugin::Talkgroups = serde_json::from_str(pick_json).unwrap_or_default();
+    match pick.filter() {
+        Ok(f) => serde_json::json!({ "picked": numbers.iter().map(|&n| f.passes(n)).collect::<Vec<_>>(), "problem": null }),
+        Err(e) => serde_json::json!({ "picked": [], "problem": e }),
+    }
+    .to_string()
+}
+
 /// A filename format as the recorder reads it ([`trunk_app::filename::parse`]): JSON `{ pieces, problems }`.
 #[wasm_bindgen(js_name = filenameFormat)]
 pub fn filename_format(format: &str) -> String {

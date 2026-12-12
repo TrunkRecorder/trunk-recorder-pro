@@ -31,11 +31,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use num_complex::Complex32;
 
-use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost};
+use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost, TalkgroupFilter};
 use super::conventional::{ConvChannel, ConvConfig, ConvMode, ConvOut, Conventional};
 use super::message::{AdjacentSite, Message, MessageType, Neighbours};
 use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
-use trunk_recorder_plugin::CopyFate;
+use trunk_recorder_plugin::{CallCopy, CopyFate};
 use super::record::{save_call, RecordedOn, SaveContext};
 use super::recorded::{Recorded, Seam};
 use super::inband::InBandSpec;
@@ -219,6 +219,8 @@ pub struct SystemConfig {
     /// [`crate::dsp::inband::audio::TONE_STEADY_DB`]). Its trunked and conventional calls alike.
     pub tone_steady_db: f32,
     pub talkgroups: Talkgroups,
+    /// The talkgroups it records ([`Policy::picked`]); empty: every one.
+    pub picked: TalkgroupFilter,
     /// Its own names for its radios (the unit names file).
     pub unit_tags: UnitTags,
     /// Its encryption keys (P25): voice it has the key for is decrypted.
@@ -251,6 +253,7 @@ impl SystemConfig {
             save: SaveRules::default(),
             tone_steady_db: crate::dsp::inband::audio::TONE_STEADY_DB,
             talkgroups: Talkgroups::default(),
+            picked: TalkgroupFilter::default(),
             unit_tags: UnitTags::default(),
             keys: None,
             taps: TapSet::NONE,
@@ -267,7 +270,7 @@ impl SystemConfig {
 
     /// What its call managers go by while recording (both can change then).
     pub fn policy(&self) -> Policy<'_> {
-        Policy { talkgroups: &self.talkgroups, can_decrypt: self.keys.as_ref().is_some_and(|k| !k.is_empty()) }
+        Policy { talkgroups: &self.talkgroups, picked: &self.picked, can_decrypt: self.keys.as_ref().is_some_and(|k| !k.is_empty()) }
     }
 
     /// How its site `site` is named outside the engine.
@@ -2995,15 +2998,20 @@ impl Core {
         let (mut told, mut saved) = (Vec::new(), Vec::new());
         for (i, h) in copies.into_iter().enumerate() {
             let site = h.call.site.and_then(|s| self.trunks.get(s as usize)).map_or((SiteId::default(), ""), |t| (t.cfg.id, t.cfg.name.as_str()));
-            let dup = kept.iter().find(|k| k.holds(&h)).or_else(|| self.recent.holding(&h)).map(|k| k.call.clone());
+            let ours = kept.iter().find(|k| k.holds(&h)).map(|k| (k.call.clone(), None));
+            let dup = ours.or_else(|| self.recent.holding(&h).map(|k| (k.call.clone(), Some(k.call_num))));
             match dup {
-                Some(kept) => {
+                Some((kept, of)) => {
                     held_elsewhere = true;
-                    told.push(h.copy(site.0, site.1, CopyFate::Duplicate, None));
+                    let copy = h.copy(site.0, site.1, CopyFate::Duplicate, None);
+                    // (Held by another call's copy: told on that call, while its record is still to be sent.)
+                    if !of.is_some_and(|n| self.tell_on_saved(n, &copy)) {
+                        told.push(copy);
+                    }
                     self.events.push(Event::Duplicate { call: h.call, kept })
                 }
                 None => {
-                    let k = Kept::of(&h);
+                    let k = Kept::saved_for(&h, call_num);
                     let mut copy = h.copy(site.0, site.1, if i == 0 { why } else { CopyFate::OwnAudio }, None);
                     match self.write_call(h, Some(first_s), Some(call_num), first_talker) {
                         Ok(c) => {
@@ -3029,6 +3037,21 @@ impl Core {
         for k in kept {
             self.recent.push(k);
         }
+    }
+
+    /// Copy `copy`, a duplicate of a copy saved for call `call_num`, added to that call's records not yet
+    /// taken (saved in the same step: [`MultiSite::conclude`] holds them together). Whether any took it.
+    fn tell_on_saved(&mut self, call_num: CallId, copy: &CallCopy) -> bool {
+        let mut told = false;
+        for e in &mut self.events {
+            if let Event::Concluded(k) = e
+                && k.record.call_num == call_num as u64
+            {
+                k.record.copies.push(copy.clone());
+                told = true;
+            }
+        }
+        told
     }
 
     /// A finished call's record and audio, to be told ([`Core::concluded`]) once its copies are
@@ -5053,6 +5076,33 @@ mod tests {
         assert_eq!(fates(&all), [("east".into(), CopyFate::Earliest), ("west".into(), CopyFate::OwnAudio)]);
         assert_eq!((all[0].not_saved, all[1].not_saved), (Some(NotSaved::Short), None), "the best, too short to keep");
         let _ = east;
+    }
+
+    /// A copy held by another call's copy (sites whose calls begin out of step), saved in the same
+    /// step, is told on that call's record: every site that heard it (#394).
+    #[test]
+    fn a_copy_held_by_another_call_is_told_on_it() {
+        use super::super::frames::{Codec, VoiceFrame};
+        let (mut e, _) = two_sites_core(80, "", true, 100, 0.0, "");
+        e.drain_events();
+        let copy = |id: CallId, site: u16, start_s: f64, until_s: f64, good: usize| {
+            let mut rec = Recorded::new(InBandSpec::default());
+            for _ in 0..good {
+                rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None });
+                rec.audio.extend_from_slice(&[0.1; mbe::FRAME_SAMPLES]);
+            }
+            let call = Call { id, site: Some(site), talkgroup: 61033, start_s, last_audio_s: until_s, last_update_s: until_s, ..Default::default() };
+            Held::new(call, rec, Default::default())
+        };
+        e.save_copies(Saving { call: 50, copies: vec![copy(50, 0, 23.15, 28.85, 280)], why: CopyFate::Only });
+        e.save_copies(Saving { call: 51, copies: vec![copy(51, 1, 27.46, 28.75, 60)], why: CopyFate::Only });
+        let ev = e.drain_events();
+        assert_eq!(saved(&ev), [50]);
+        assert!(ev.iter().any(|x| matches!(x, Event::Duplicate { call, kept } if call.id == 51 && kept.id == 50)));
+        let all = ev.iter().find_map(|x| match x { Event::Concluded(k) => Some(k.record.copies.clone()), _ => None }).unwrap();
+        let sites: Vec<(String, CopyFate)> = all.iter().map(|c| (c.site.clone(), c.fate.unwrap())).collect();
+        assert_eq!(sites, [("east".into(), CopyFate::Only), ("west".into(), CopyFate::Duplicate)], "{all:?}");
+        assert!(!ev.iter().any(|x| matches!(x, Event::NotSaved(_))), "not lost");
     }
 
     /// A call heard on two sites, every copy too short to keep: lost once, as its best copy was, and

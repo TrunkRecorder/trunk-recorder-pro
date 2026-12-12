@@ -9,8 +9,10 @@ import { Fig, Figs, Info } from "./charts.tsx";
 import { editList, systemAt, useApp, type SystemRef } from "./controller.ts";
 import { useState } from "react";
 import { minutes, talkgroupList } from "./fieldText.ts";
+import { pickMode, TALKGROUP_MODES, type TalkgroupMode } from "./TalkgroupPick.tsx";
 import { DraftInput, Field, TalkgroupHint } from "./inputs.tsx";
 import type { Config, DelayRule, PluginInfo } from "./protocol.ts";
+import { TableWrap } from "./scrollRow.tsx";
 
 /** Where a list of rules is: every system's (the top of the config), or one system's. */
 type Scope = "every" | SystemRef;
@@ -96,9 +98,7 @@ const nameOf = (list: PluginInfo[], id: string) => list.find((p) => p.id === id.
 
 // ── inputs ───────────────────────────────────────────────────────────────────
 
-/** Which talkgroups a rule is for, as a plugin's settings pick them: every one, only some (less any excepted), or all but some. */
-type TalkgroupMode = "all" | "only" | "allBut";
-
+/** Which talkgroups a rule is for, as a plugin's settings pick them ([`TalkgroupMode`]): its lists say which. */
 const modeOf = (r: DelayRule): TalkgroupMode => (r.talkgroups?.length ? "only" : r.exceptTalkgroups?.length ? "allBut" : "all");
 
 /** A rule's talkgroups: the menu, and the lists it asks for. */
@@ -110,20 +110,21 @@ function TalkgroupsCell(props: { r: DelayRule; edit: (fn: (r: DelayRule) => void
   const mode = listed === "all" ? chosen : listed;
   const choose = (m: TalkgroupMode) => {
     setChosen(m);
-    // What was typed carries over: only 1001 becomes all but 1001, and back.
-    const [only, except] = [r.talkgroups ?? [], r.exceptTalkgroups ?? []];
-    const [a, b] = m === "all" ? [[], []] : m === "only" ? (mode === "allBut" ? [except, []] : [only, except]) : mode === "only" ? [[], only] : [[], except];
+    // (A rule keeps no list its choice doesn't use: its lists are its choice.)
+    const next = pickMode({ talkgroupMode: mode, talkgroupAllow: r.talkgroups, talkgroupDeny: r.exceptTalkgroups }, m);
     edit((x) => {
-      x.talkgroups = a;
-      x.exceptTalkgroups = b;
+      x.talkgroups = m === "only" ? (next.talkgroupAllow ?? []) : [];
+      x.exceptTalkgroups = m === "all" ? [] : (next.talkgroupDeny ?? []);
     });
   };
   return (
     <div className="delay-tgs">
       <select aria-label="Talkgroups" value={mode} onChange={(e) => choose(e.target.value as TalkgroupMode)}>
-        <option value="all">Every talkgroup</option>
-        <option value="only">Only</option>
-        <option value="allBut">All but</option>
+        {TALKGROUP_MODES.map((o) => (
+          <option key={o.mode} value={o.mode}>
+            {o.label}
+          </option>
+        ))}
       </select>
       {mode === "only" && (
         <DraftInput className="mono" aria-label="Only these talkgroups" placeholder="1001, 1000-1099" codec={talkgroupList} value={r.talkgroups ?? []} onChange={(v) => edit((x) => void (x.talkgroups = v))} />
@@ -163,7 +164,7 @@ function RuleTable(props: { at: Scope; rules: DelayRule[]; plugins: PluginInfo[]
   return (
     <>
       {rules.length > 0 && (
-        <div className="table-wrap channels-wrap">
+        <TableWrap className="channels-wrap">
           <table className="calls channels delays">
             <thead>
               <tr>
@@ -210,7 +211,7 @@ function RuleTable(props: { at: Scope; rules: DelayRule[]; plugins: PluginInfo[]
               })}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       )}
       <div className="row">
         <button type="button" className="btn ghost small" onClick={() => editRules(at, (rs) => [...rs, { delayS: 600 }])}>

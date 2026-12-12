@@ -11,6 +11,7 @@ import { hzOf } from "./rules.ts";
 import { editFcc, findPlaces, identifySurvey, lookupCallSigns, lookupLicenses, lookupLicensesByFreq, mergeLookup, nameCallSigns, useApp, type FccTarget, type LicenseLookup, type Place } from "./controller.ts";
 import { LocationMap } from "./LocationMap.tsx";
 import type { FccLicense, FccLicenses, LicenseResultRow, SurveyLicense } from "./protocol.ts";
+import { TableWrap } from "./scrollRow.tsx";
 
 const LOCATION_KEY = "trp.surveyLocation";
 const RADIUS_KEY = "trp.surveyRadiusKm";
@@ -327,7 +328,7 @@ export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefine
   return (
     <div className="stack">
       {rows.length > 0 && (
-        <div className="table-wrap">
+        <TableWrap>
           <table className="calls fcc-table">
             <thead>
               <tr>
@@ -358,7 +359,7 @@ export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefine
               ))}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       )}
       <div className="row">
         <input className="mono" value={mhz} placeholder="MHz" aria-label="Frequency, MHz" onChange={(e) => setMhz(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />

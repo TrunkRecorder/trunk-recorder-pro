@@ -20,6 +20,7 @@ import { CallQuality } from "./CallQuality.tsx";
 import { SystemEvents } from "./Events.tsx";
 import { Products } from "./Products.tsx";
 import { coverage, dashSystems, goTo, K, KIND_LABEL, OUT_OF_BAND, running, scoped, sourceHover, sourceName, systemRadioHealth, total, useHistory, type DashSystem, type Health } from "./data.ts";
+import { TableWrap } from "../scrollRow.tsx";
 
 type Hours = "24" | "168";
 const HOURS: { v: Hours; label: string }[] = [
@@ -33,6 +34,7 @@ const REASONS: { k: string; color: string; hint: string; at?: string }[] = [
   { k: "recorded", color: "var(--series-1)", hint: "" },
   { k: "monitored", color: "var(--series-3)", hint: "Followed, not recorded" },
   { k: "ignored", color: "var(--muted-mark)", hint: "Set to Ignore in the talkgroup file" },
+  { k: "notPicked", color: "var(--muted-mark)", hint: "Left out by the system's Talkgroups recorded (Setup)" },
   { k: "encrypted", color: "var(--series-6)", hint: "Encrypted calls are off" },
   { k: "unknownTg", color: "var(--series-4)", hint: "Unknown talkgroups are off" },
   { k: "noRecorder", color: "var(--critical)", hint: "All recorders busy" },
@@ -187,7 +189,7 @@ function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
   if (rows.length === 0) return null;
   return (
     <Card title={`Lost calls ${rows.length}`}>
-      <div className="table-wrap tall">
+      <TableWrap className="tall">
         <table className="calls">
           <thead>
             <tr>
@@ -211,7 +213,7 @@ function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
             ))}
           </tbody>
         </table>
-      </div>
+      </TableWrap>
       {rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}
     </Card>
   );
@@ -269,7 +271,7 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
           ]}
         />
       </div>
-      <div className="table-wrap tall">
+      <TableWrap className="tall">
         <table className="calls clickable-rows">
           <thead>
             <tr>
@@ -316,7 +318,7 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
             ))}
           </tbody>
         </table>
-      </div>
+      </TableWrap>
       {shown.length > 300 && <p className="muted small">300 of {shown.length} shown.</p>}
     </Card>
   );
@@ -328,7 +330,7 @@ function Units({ s, sys, rows, total: n }: { s: AppState; sys: DashSystem; rows:
   const shown = rows.filter((r) => !f || unitIdMatches(s.mdcUnits[sys.name], r.unit, f) || (aliasOf(s, sys.name, r.unit) ?? r.alias).toLowerCase().includes(f));
   return (
     <Card title={`Radios (${compact(n)})`} actions={<input className="search" placeholder="Find a radio…" value={q} onChange={(e) => setQ(e.target.value)} />}>
-      <div className="table-wrap tall">
+      <TableWrap className="tall">
         <table className="calls clickable-rows">
           <thead>
             <tr>
@@ -359,7 +361,7 @@ function Units({ s, sys, rows, total: n }: { s: AppState; sys: DashSystem; rows:
             })}
           </tbody>
         </table>
-      </div>
+      </TableWrap>
     </Card>
   );
 }
@@ -426,7 +428,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
           <p className="empty">None in the last {hours === 24 ? "24 h" : "7 days"}: every grant was in band</p>
         ) : (
           <>
-            <div className="table-wrap tall">
+            <TableWrap className="tall">
               <table className="calls">
                 <thead>
                   <tr>
@@ -456,7 +458,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
                   })}
                 </tbody>
               </table>
-            </div>
+            </TableWrap>
           </>
         )}
       </Card>
@@ -645,7 +647,7 @@ export function SitesTable({ rows }: { rows: TgSiteRow[] }) {
   if (rows.length === 0) return <p className="empty">Not heard on any site in this range.</p>;
   const heard = rows.some((x) => x.calls > 0);
   return (
-    <div className="table-wrap">
+    <TableWrap>
       <table className="calls">
         <thead>
           <tr>
@@ -676,7 +678,7 @@ export function SitesTable({ rows }: { rows: TgSiteRow[] }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </TableWrap>
   );
 }
 
@@ -750,7 +752,7 @@ const cipherText = (c: CipherSeen) => `${c.name} key ${hex(c.keyId, 4)}`;
 function Ciphers({ ciphers }: { ciphers: CipherSeen[] }) {
   return (
     <Card title="Encryption heard">
-      <div className="table-wrap tall">
+      <TableWrap className="tall">
         <table className="calls">
           <thead>
             <tr>
@@ -773,7 +775,7 @@ function Ciphers({ ciphers }: { ciphers: CipherSeen[] }) {
             ))}
           </tbody>
         </table>
-      </div>
+      </TableWrap>
     </Card>
   );
 }

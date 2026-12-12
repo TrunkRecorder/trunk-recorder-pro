@@ -1,0 +1,46 @@
+// Which talkgroups (TalkgroupPick.tsx): a system's recorded talkgroups (#350) and a delay
+// rule's, one control, matched by the recorder's own rules. `npm test`.
+import "./testEnv.ts";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { renderToString } from "react-dom/server";
+import { pickMode, savedPick, TalkgroupPicker } from "./TalkgroupPick.tsx";
+import { talkgroupsPicked } from "./rules.ts";
+import { talkgroupProblem } from "./fieldText.ts";
+import type { Talkgroup } from "./protocol.ts";
+
+const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ");
+
+const row = (number: number, alphaTag: string, ignore = false): Talkgroup => ({ number, mode: "D", alphaTag, description: "", tag: "", category: "", priority: 1, preferredNac: 0, preferredSite: "", ignore });
+
+test("Switching what's typed carries over: only 1001 is all but 1001, and back; unused lists are kept", () => {
+  assert.deepEqual(pickMode({ talkgroupMode: "only", talkgroupAllow: ["1001"] }, "allBut"), { talkgroupMode: "allBut", talkgroupDeny: ["1001"] });
+  assert.deepEqual(pickMode({ talkgroupMode: "allBut", talkgroupDeny: ["2????"] }, "only"), { talkgroupMode: "only", talkgroupAllow: ["2????"] });
+  assert.deepEqual(pickMode({ talkgroupMode: "allBut", talkgroupDeny: ["9"] }, "all"), { talkgroupMode: "all", talkgroupDeny: ["9"] }, "kept, unused, as the SDK keeps it");
+  assert.equal(savedPick({ talkgroupMode: "all", talkgroupAllow: [] }), undefined, "every talkgroup and nothing kept: nothing saved");
+});
+
+test("The recorder's own match and check: numbers, ranges, patterns", () => {
+  const { picked, problem } = talkgroupsPicked({ talkgroupMode: "allBut", talkgroupDeny: ["2????", "1500-1599"] }, [101, 20002, 1550, 30000]);
+  assert.equal(problem, null);
+  assert.deepEqual(picked, [true, false, false, true]);
+  assert.match(talkgroupsPicked({ talkgroupMode: "only" }, [1]).problem ?? "", /Only some/);
+  assert.match(talkgroupProblem(["101", "2x??"]) ?? "", /"2x\?\?" isn't a talkgroup/);
+  assert.equal(talkgroupProblem(["101", " 1000 - 1099", "507*"]), null);
+});
+
+test("#350: all but the dynamic talkgroups, with the file's names and what's left out", () => {
+  const names = [row(101, "FD Dispatch"), row(102, "PD Main"), row(20002, ""), row(20004, ""), row(999, "Junk", true)];
+  const html = renderToString(<TalkgroupPicker label="Talkgroups recorded" value={{ talkgroupMode: "allBut", talkgroupDeny: ["2????", "102"] }} names={names} onChange={() => {}} />);
+  const t = text(html);
+  assert.match(html, /role="radio" aria-checked="true" class="on">All but these</);
+  assert.match(t, /2\?\?\?\? 2 in the file/, "a pattern says how many of the file's it takes");
+  assert.match(t, /102 PD Main/, "a number, its name");
+  assert.match(t, /1 of the file's 4 talkgroups; 3 left out/, "Ignore rows aren't counted: they're never recorded");
+  assert.match(html, /aria-label="Add to All but these"/);
+  assert.doesNotMatch(html, /aria-label="Add to Only these"/, "no allow list for all but");
+  const every = text(renderToString(<TalkgroupPicker label="Talkgroups recorded" value={undefined} names={[]} onChange={() => {}} />));
+  assert.match(every, /Every talkgroup it hears/);
+  const empty = text(renderToString(<TalkgroupPicker label="Talkgroups recorded" value={{ talkgroupMode: "only" }} names={names} onChange={() => {}} />));
+  assert.match(empty, /list the talkgroups for "Only some"/, "the recorder's own words for what Start would refuse");
+});

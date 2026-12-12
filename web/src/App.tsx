@@ -11,6 +11,7 @@ import { InterfacesPage } from "./Interfaces.tsx";
 import { PluginPage, PluginsPage, usePluginPages } from "./Plugins.tsx";
 import { Setup, WaitingPill } from "./Setup.tsx";
 import { SignedInAs } from "./Passkeys.tsx";
+import { ScrollRow } from "./scrollRow.tsx";
 import { Light } from "./charts.tsx";
 import { ListenPage } from "./dash/Listen.tsx";
 import { pageHealth, type Health } from "./dash/data.ts";
@@ -165,7 +166,7 @@ export function App() {
     <div className="shell">
       {edit && s.guide && <SetupGuide key={s.guide} mode={s.guide} onClose={closeGuide} />}
       {edit && <DirectoryImport />}
-      <aside className="rail">
+      <ScrollRow as="aside" className="rail">
         <div className="brand">
           <span className="logo" aria-hidden="true" />
           <div className="brand-text">
@@ -186,7 +187,7 @@ export function App() {
           </div>
         </div>
         <Nav view={s.view} health={health} />
-      </aside>
+      </ScrollRow>
       <div className="main">
         <header className="topbar">
           <div>

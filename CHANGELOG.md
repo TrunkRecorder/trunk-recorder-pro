@@ -11,6 +11,25 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   format and how to read it are in the API docs (Pairing with a QR code). It is shown only for View tokens and
   only while the secret is on screen. The code is drawn in the page, by a small encoder of our own
   (`web/src/qr.ts`, after Nayuki's MIT-licensed generator).
+- **A talkgroup's next transmission on a new channel is a call of its own again (#402).** The
+  moved-call rule (a call following the site to a new channel) also caught the next transmission
+  when it was granted on another channel right after the last ended there. That folded a reply, or
+  a SmartNet site's next PTT, into the call before it, and moved a channel kept after a terminator
+  so that its call began at its audio instead of its grant. A call now follows a move only while
+  it's being set up: up to half a second of audio on its channel, no other talker named, and not
+  after its terminator.
+- **Every site that heard a multi-site call is listed on it (#394).** When a site's copy of a
+  transmission began a few seconds after the others, it was correctly held as a duplicate, but it
+  was missing from the saved call's `copies` (the call's Sites panel), so the call looked as if
+  fewer sites had heard it. A saved call now waits while another site's copy that may be a
+  duplicate of it is still going (no longer than its audio can overlap), and that copy is listed
+  on the call that holds it.
+- **Harris Phase 1 talker aliases up to 28 characters.** Harris sends a Phase 1 alias in four link
+  control blocks (LCO 0x32–0x35), 7 characters each, as SDRTrunk and dsd-fme read them. They were
+  read as two 14-character aliases, so a long one was cut ("STATION 12 BAT") and the radio's name
+  flipped between its two halves ("TALION CHIEF 1"). The four are now one alias, told once it has
+  ended (its padding, its fourth block, or a block repeating an earlier one, as on systems that
+  send the first two again). Blocks heard with another talker aren't joined to this one's.
 - **The dashboard's 30-day, 90-day and 1-year charts show more than the week (#389).** A chart fits its time to
   the history there is, so on a recorder with a week of it, 30 and 90 days drew the same week again, and a year
   in week-long steps came to a point or two drawn as a few minutes. Those spans are now offered once the history
@@ -113,6 +132,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   counted as **Unreported** (above). A minute in which a radio's samples came 250 ms
   late or more is told in the log's summary of the minute, as information ("its samples came up to 640 ms late,
   the network or its server holding them up").
+- **On a phone, the menu, Setup's tabs and wide tables show there's more.** A row too wide for the screen has an
+  arrow at each end with more past it; swipe, or tap the arrow. A table wider than its box fades out at each end with
+  more past it. And turning **Sign-in** on in Setup (Access) goes to the form it
+  needs filled in first, which was off the screen: the switch seemed to do nothing.
 
 ## [0.6.6] — 2026-12-09
 

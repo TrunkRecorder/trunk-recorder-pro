@@ -15,6 +15,7 @@ import { SignalButtons } from "./Plugins.tsx";
 import type { Config, SignalDef } from "./protocol.ts";
 import { signalId, signalNote, signalProblem, signalText } from "./rules.ts";
 import type { ToneSpec } from "./tonePlayer.ts";
+import { TableWrap } from "./scrollRow.tsx";
 
 /** What ▶ plays for a signal. */
 export const defSpec = (d: SignalDef): ToneSpec => ({ pattern: d.pattern, tones: d.tonesHz ?? [], lengths: d.lengthsS ?? [], digits: d.digits, knox: d.knox });
@@ -238,7 +239,7 @@ export function SystemSignals(props: { system: SystemRef }) {
         Tones its calls and plugins name <Info>{WHAT}</Info>
       </p>
       {(defs.length > 0 || draft) && (
-        <div className="table-wrap channels-wrap">
+        <TableWrap className="channels-wrap">
           <table className="calls channels">
             <thead>
               <tr>
@@ -303,7 +304,7 @@ export function SystemSignals(props: { system: SystemRef }) {
               )}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       )}
       {!draft && (
         <div className="row">

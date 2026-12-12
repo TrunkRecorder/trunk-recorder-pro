@@ -55,7 +55,7 @@ On **Plugins** > **Install & settings**, find **OpenMHz** under **Find plugins**
    there) and, under **Plugins** > **OpenMHz**, paste the **API key**.
 3. If the system's short name in the recorder isn't the same as its Short Name on OpenMHz, put the
    OpenMHz one in **Name on OpenMHz**. (Or rename the system here to match.)
-4. To upload only some of the system's talkgroups, choose **Only some** or **All but some** under
+4. To upload only some of the system's talkgroups, choose **Only these** or **All but these** under
    **Talkgroups** and list them (see [Choosing talkgroups](../configuration/plugins.md#choosing-talkgroups)).
    (Plugin 0.1.7 and later. OpenMHz's own **Ignore Unknown Talkgroups** drops the rest on its side.)
 5. Repeat for any other system you upload. Systems without an API key aren't uploaded.

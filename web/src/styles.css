@@ -163,6 +163,13 @@ main { display: flex; flex-direction: column; gap: 16px; }
 .wf-axis-mid { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .table-wrap { overflow-x: auto; }
+/* A table wider than its box fades out at each end with more past it (TableWrap, scrollRow.tsx). */
+.scroll-fades { position: relative; min-width: 0; }
+.scroll-fades::before, .scroll-fades::after { content: ""; position: absolute; top: 0; bottom: 0; z-index: 2; width: 28px; pointer-events: none; opacity: 0; transition: opacity 0.15s; }
+.scroll-fades::before { left: 0; background: linear-gradient(to right, var(--row-bg, var(--panel)), transparent); }
+.scroll-fades::after { right: 0; background: linear-gradient(to left, var(--row-bg, var(--panel)), transparent); }
+.scroll-fades.more-left::before, .scroll-fades.more-right::after { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .scroll-fades::before, .scroll-fades::after { transition: none; } }
 .table-wrap.channels-wrap { max-height: 420px; overflow-y: auto; }
 table.channels input:not([type="checkbox"]), table.channels select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; min-width: 0; width: 100%; }
 table.channels input.narrow { width: 7em; }
@@ -717,6 +724,15 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .tab-todo { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--warn); color: #1a1205; }
 @media (max-width: 900px) { .setup-tabs { position: static; } }
 
+/* A row that scrolls sideways: an arrow over each end with more past it (ScrollRow, scrollRow.tsx), taking no room in the row. */
+.scroll-arrow { --w: 44px; position: sticky; z-index: 1; display: grid; place-items: center; flex: none; align-self: stretch; width: var(--w); color: var(--text); cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; }
+.scroll-arrow.left { left: 0; margin-right: calc(-1 * var(--w) - var(--row-gap)); background: linear-gradient(to left, transparent, var(--row-bg) 45%); justify-items: start; }
+.scroll-arrow.right { right: 0; margin-left: calc(-1 * var(--w) - var(--row-gap)); background: linear-gradient(to right, transparent, var(--row-bg) 45%); justify-items: end; }
+.scroll-arrow svg { width: 20px; height: 20px; }
+.setup-tabs { --row-bg: var(--bg); --row-gap: 2px; }
+.rail { --row-bg: var(--panel); --row-gap: 10px; }
+@media (min-width: 901px) { .rail > .scroll-arrow { display: none; } }
+
 /* A section: its heading, what it is for and its actions, over its cards. */
 .set-section { display: flex; flex-direction: column; gap: 16px; }
 .set-section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; }
@@ -861,7 +877,7 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .help.override { margin-top: 10px; }
 .help.override > .grid3 { margin-top: 8px; }
 /* Plugin delays (Delays.tsx): rules as a small table, then what they come to. */
-.help.override > .table-wrap { margin: 8px 0; }
+.help.override > .scroll-fades { margin: 8px 0; }
 .setup table.channels.delays td:first-child input { min-width: 150px; }
 .delay-tgs { display: flex; flex-direction: column; gap: 4px; }
 .delay-tgs .field-hint:empty { display: none; }
@@ -929,9 +945,10 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .banners { margin-bottom: 12px; }
 @media (max-width: 900px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
-  .rail { position: sticky; top: 0; z-index: 6; height: auto; flex-direction: row; align-items: center; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; gap: 10px; }
+  .rail { position: sticky; top: 0; z-index: 6; height: auto; flex-direction: row; align-items: center; padding: 8px 0; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; gap: 10px; }
+  .rail .brand { margin-left: 12px; }
   .rail .brand-text { display: none; }
-  .rail-nav { flex-direction: row; }
+  .rail-nav { flex-direction: row; margin-right: 12px; }
   .rail-nav button { padding: 6px 10px; white-space: nowrap; }
   .rail-nav button.on { box-shadow: inset 0 -2px 0 var(--accent); }
   .nav-icon { display: none; }
@@ -1623,3 +1640,13 @@ table.taps tr.auto td { color: var(--muted); }
 .fate-dup { color: var(--muted); }
 .fate-lost { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
 .products .product-text { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* Which talkgroups (TalkgroupPick.tsx): the choice, then each list as chips with an add box. */
+.tg-pick { display: flex; flex-direction: column; gap: 10px; }
+.tg-pick .seg { margin-bottom: 0; align-self: flex-start; }
+.tg-pick-list { display: flex; flex-direction: column; gap: 4px; }
+.tg-pick-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); min-height: 36px; }
+.tg-pick-chips:focus-within { border-color: var(--accent); }
+.tg-pick-chip { gap: 6px; color: var(--text); }
+.tg-pick-chip button { padding: 0 2px; color: var(--muted); }
+.tg-pick-add { flex: 1; min-width: 140px; border: 0; background: transparent; padding: 2px 4px; outline: none; }

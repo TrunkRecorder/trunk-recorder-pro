@@ -32,8 +32,8 @@ your recorder records to it. It does what Trunk Recorder's built-in Broadcastify
    unless Broadcastify tells you otherwise.
 3. On the card of each system you upload, under **Plugins** > **Broadcastify Calls**, fill in the
    **API key** and the **System ID** Broadcastify gave you.
-4. If Broadcastify should only get some talkgroups, choose **Only some** under **Talkgroups** and
-   list them, or **All but some** and list the ones to leave out (see
+4. If Broadcastify should only get some talkgroups, choose **Only these** under **Talkgroups** and
+   list them, or **All but these** and list the ones to leave out (see
    [Choosing talkgroups](../configuration/plugins.md#choosing-talkgroups)).
 5. Start recording, or if you're recording already, the plugin restarts with the new settings. Its
    log says what it uploads:

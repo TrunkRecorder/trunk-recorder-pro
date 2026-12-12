@@ -20,6 +20,7 @@ import { systemChoices } from "./Calls.tsx";
 import { channelWhat, quality } from "./Decode.tsx";
 import { IqCaptureCard } from "./IqCapture.tsx";
 import { sinceLabel, sourceCounts } from "./counts.ts";
+import { TableWrap } from "../scrollRow.tsx";
 
 /** A radio's gain as Setup has it, and what the radio is set to when that differs (`set`). */
 export function gainLine(c: Source | undefined, set?: string | null): string {
@@ -513,7 +514,7 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
       </Card>
       {d && d.channels.length > 0 && (
         <Card title="Channels on this source">
-          <div className="table-wrap">
+          <TableWrap>
             <table className="calls">
               <thead>
                 <tr>
@@ -547,7 +548,7 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
           {meanOffset !== null && Math.abs(meanOffset * 1e6) > 1 && (
             <p className="why why-warn">
               All carriers <Fig v={signed(meanOffset * 1e6, 1)} u="ppm" level="warn" /> off — set ppm or turn on AutoTune

@@ -16,6 +16,7 @@ import { showTodo } from "../Setup.tsx";
 import { draftSignal, SignalChips } from "../Signals.tsx";
 import { unitIdText } from "../units.ts";
 import { running, type DashSystem } from "./data.ts";
+import { TableWrap } from "../scrollRow.tsx";
 
 const rowKey = (r: ToneRow) => `${r.tg}|${r.pattern}|${r.knox}|${r.digits}|${r.tones.join(",")}`;
 
@@ -50,7 +51,7 @@ type Show = "heard" | "all" | "named";
 export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: string; at: SystemRef | null }) {
   const mdc = useSelect((x) => x.mdcUnits[system]);
   return (
-    <div className="table-wrap tall">
+    <TableWrap className="tall">
       <table className="calls">
         <thead>
           <tr>
@@ -111,7 +112,7 @@ export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: strin
           ))}
         </tbody>
       </table>
-    </div>
+    </TableWrap>
   );
 }
 
