@@ -1,12 +1,13 @@
 // An edit of the config is sent as editing the version it was made over, so
 // one made over a config another browser has since changed is refused rather
 // than saved over it; a system's talkgroups follow its name only once the
-// edit is saved, and not onto a name another system has. `npm test`.
+// edit is saved, and not onto a name another system has; a new system's
+// talkgroups are sent once the recorder has the system. `npm test`.
 import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { defaultConfig, newSystem } from "./config.ts";
-import { nameUnit, renameSystem, setTalkgroupIgnore, setTalkgroups, snapshot, transport, updateConfig } from "./controller.ts";
+import { nameUnit, renameSystem, setTalkgroupIgnore, setTalkgroups, setUnitNames, snapshot, transport, updateConfig } from "./controller.ts";
 import { talkgroup } from "./talkgroups.ts";
 import type { FromRecorder, ToRecorder } from "./protocol.ts";
 
@@ -190,4 +191,33 @@ test("A list loaded says where it came from; its rows show that at once, the row
   const out = await sent(() => setTalkgroups("alpha", [talkgroup(1, { alphaTag: "a", ignore: true }), talkgroup(3, { alphaTag: "c" })], { kind: "file", name: "alpha.csv" }));
   assert.deepEqual(out.map((m) => m.type === "setTalkgroups" && m.from), [{ kind: "file", name: "alpha.csv" }], "the recorder gives it the time");
   assert.deepEqual(snapshot().talkgroups.alpha.map((t) => t.origin?.kind), [undefined, "file"], "1 unchanged: as it was (not known)");
+});
+
+test("a system just added gets its talkgroups once the recorder has it (#328), and loses them if the edit is refused", async () => {
+  connect();
+  const G = [talkgroup(9, { alphaTag: "g" })];
+  // As a Trunk Recorder import does: the systems, then their names at once.
+  const before = await sent(() => {
+    updateConfig((x) => void x.systems.push(newSystem(x, { shortName: "gamma" })));
+    setTalkgroups("gamma", G);
+    setUnitNames("gamma", U);
+  });
+  assert.deepEqual(before.map((m) => m.type), ["setConfig"], "the config first: names for a system it hasn't would be refused");
+  assert.deepEqual(snapshot().talkgroups.gamma, G, "shown meanwhile");
+  assert.equal(snapshot().saveStatus, "saving");
+  const after = await sent(() => transport.onMessage({ type: "configSaved", version: 2 }));
+  assert.deepEqual(after, [{ type: "setTalkgroups", system: "gamma", talkgroups: G, from: undefined }, { type: "setUnitNames", system: "gamma", unitNames: U, from: undefined }]);
+  transport.onMessage({ type: "talkgroups", system: "gamma", talkgroups: G });
+  transport.onMessage({ type: "unitNames", system: "gamma", unitNames: U });
+  assert.equal(snapshot().saveStatus, "saved");
+
+  // Refused: the recorder hasn't the system, so its names aren't sent; another system's are.
+  await sent(() => {
+    updateConfig((x) => void x.systems.push(newSystem(x, { shortName: "delta" })));
+    setTalkgroups("delta", G);
+    setTalkgroups("alpha", G);
+  });
+  const refused = await sent(() => transport.onMessage({ type: "configSaved", version: 2, error: "no" }));
+  assert.deepEqual(refused, [{ type: "setTalkgroups", system: "alpha", talkgroups: G, from: undefined }]);
+  transport.onMessage({ type: "talkgroups", system: "alpha", talkgroups: G });
 });

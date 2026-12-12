@@ -1297,9 +1297,10 @@ pub(crate) fn dir(path: &str) -> ToClient {
 }
 
 /// The `trConfig` message: a Trunk Recorder config.json (the file, or a folder
-/// holding one) with the talkgroup and channel files it names, read here so
-/// the browser imports them in one go. A name resolves beside the config (as
-/// Trunk Recorder run from its folder does), else by its file name there.
+/// holding one) with every file its systems name (each `…File` key: talkgroups,
+/// unit tags, channels), read here so the browser imports them in one go. A
+/// name resolves beside the config (as Trunk Recorder run from its folder
+/// does), else by its file name there.
 pub(crate) fn tr_config(path: &str) -> ToClient {
     let p = PathBuf::from(path.trim());
     let file = if p.is_dir() { p.join("config.json") } else { p };
@@ -1319,8 +1320,8 @@ pub(crate) fn tr_config(path: &str) -> ToClient {
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut files = serde_json::Map::new();
     for sys in j["systems"].as_array().into_iter().flatten() {
-        for key in ["talkgroupsFile", "channelFile"] {
-            let Some(name) = sys[key].as_str().filter(|n| !n.is_empty()) else { continue };
+        for (key, value) in sys.as_object().into_iter().flatten() {
+            let Some(name) = value.as_str().filter(|n| key.ends_with("File") && !n.is_empty()) else { continue };
             let named = Path::new(name);
             let tries = [if named.is_absolute() { named.to_path_buf() } else { dir.join(named) }, dir.join(named.file_name().unwrap_or_default())];
             // A talkgroup file is small; anything huge is not one.
@@ -4094,6 +4095,30 @@ mod tests {
         // No folder: says so.
         assert!(get(&base.join("gone"), "", "/").await.2.contains("isn't there"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Issue #328: every file a Trunk Recorder system names comes with its
+    /// config, beside it or (a path from where Trunk Recorder ran) by its name.
+    #[test]
+    fn a_trunk_recorder_config_brings_every_file_its_systems_name() {
+        let dir = std::env::temp_dir().join(format!("trunk-pro-trconfig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{ "systems": [
+                 { "shortName": "a", "type": "p25", "talkgroupsFile": "tg.csv", "unitTagsFile": "/home/radio/trunk-build/units.csv" },
+                 { "shortName": "b", "type": "conventional", "channelFile": "channels.csv", "talkgroupsFile": "missing.csv" } ] }"#,
+        )
+        .unwrap();
+        for f in ["tg.csv", "units.csv", "channels.csv"] {
+            std::fs::write(dir.join(f), f).unwrap();
+        }
+        let trunk_app::protocol::ToClient::TrConfig(b) = super::tr_config(&dir.display().to_string()) else { panic!() };
+        let v = serde_json::to_value(&b).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(v["error"].is_null(), "{v}");
+        assert_eq!(v["files"], serde_json::json!({ "tg.csv": "tg.csv", "/home/radio/trunk-build/units.csv": "units.csv", "channels.csv": "channels.csv" }));
     }
 
     #[test]
