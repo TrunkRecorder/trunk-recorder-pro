@@ -662,6 +662,23 @@ mod tests {
         assert_eq!(o.first(), Some(&TrackerOut::Talkgroup(100)), "{o:?}");
     }
 
+    /// Motorola's LC_MOT_BSI on a voice channel: its call sign, once heard; an empty one is none.
+    #[test]
+    fn a_voice_channel_says_its_call_sign() {
+        let mut t = tracker(None);
+        t.start(0.0, None);
+        // "KNJU834": K=$20 N=$23 J=$1F U=$2A 8=$0D 3=$08 4=$09, none.
+        let v = [0x20u64, 0x23, 0x1f, 0x2a, 0x0d, 0x08, 0x09, 0x00].iter().fold(0u64, |v, &c| v << 6 | c);
+        let mut w = [0x05, 0x90, 0, 0, 0, 0, 0, 0, 0];
+        w[2..8].copy_from_slice(&v.to_be_bytes()[2..]);
+        let mut out = Vec::new();
+        t.link_control(lc::parse(&w), 0.0, &mut out);
+        assert!(out.contains(&TrackerOut::BaseStationId("KNJU834".into())), "{out:?}");
+        let mut out = Vec::new();
+        t.link_control(lc::parse(&[0x05, 0x90, 0, 0, 0, 0, 0, 0, 0]), 0.0, &mut out);
+        assert!(!out.iter().any(|o| matches!(o, TrackerOut::BaseStationId(_))));
+    }
+
     /// The last talker stays named after the terminator (a Harris alias in the
     /// TDULCs is its), and through repeats of the same grant; once the channel
     /// is granted to another call it names nobody until that call's link
@@ -688,22 +705,5 @@ mod tests {
         t.link_control(lc::parse(&[0x00, 0x00, 0x00, 0x00, 0x01, 0x91, 0x0a, 0x0b, 0x0c]), 1.0, &mut out);
         t.set_granted(Some(100));
         assert_eq!(t.talker, Some(0x0a0b0c));
-    }
-
-    /// Motorola's LC_MOT_BSI on a voice channel: its call sign, once heard; an empty one is none.
-    #[test]
-    fn a_voice_channel_says_its_call_sign() {
-        let mut t = tracker(None);
-        t.start(0.0, None);
-        // "KNJU834": K=$20 N=$23 J=$1F U=$2A 8=$0D 3=$08 4=$09, none.
-        let v = [0x20u64, 0x23, 0x1f, 0x2a, 0x0d, 0x08, 0x09, 0x00].iter().fold(0u64, |v, &c| v << 6 | c);
-        let mut w = [0x05, 0x90, 0, 0, 0, 0, 0, 0, 0];
-        w[2..8].copy_from_slice(&v.to_be_bytes()[2..]);
-        let mut out = Vec::new();
-        t.link_control(lc::parse(&w), 0.0, &mut out);
-        assert!(out.contains(&TrackerOut::BaseStationId("KNJU834".into())), "{out:?}");
-        let mut out = Vec::new();
-        t.link_control(lc::parse(&[0x05, 0x90, 0, 0, 0, 0, 0, 0, 0]), 0.0, &mut out);
-        assert!(!out.iter().any(|o| matches!(o, TrackerOut::BaseStationId(_))));
     }
 }
