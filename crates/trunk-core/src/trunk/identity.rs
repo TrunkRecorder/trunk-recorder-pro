@@ -173,11 +173,10 @@ impl Identity {
         }
     }
 
-    /// The fields `s` names. A NAC of $F7E or $F7F names none: receivers set to
-    /// them take any NAC, and no radio sends them (TIA-102.BAAD-B §2.5).
+    /// The fields `s` names. A NAC that means any names none ([`crate::p25::nac_named`]).
     pub fn of_site(s: &SiteIdentity) -> Identity {
         let mut id = Identity::default();
-        id.set_opt(IdField::Nac, s.nac.filter(|&n| n != 0xf7e && n != 0xf7f).map(u32::from));
+        id.set_opt(IdField::Nac, s.nac.and_then(crate::p25::nac_named).map(u32::from));
         id.set_opt(IdField::Wacn, s.wacn);
         id.set_opt(IdField::SysId, s.sys_id);
         id.set_opt(IdField::Rfss, s.rfss);
