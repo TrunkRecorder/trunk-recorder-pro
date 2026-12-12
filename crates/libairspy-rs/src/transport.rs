@@ -311,18 +311,18 @@ fn run_bulk_stream_impl(
         log::info!("airspy: stream tolerated {} transient transfer errors", run.total);
     }
 
-    // Teardown: cancel outstanding transfers and drain their completions
+    // After receiver-off: cancel outstanding transfers and drain completions
     // so the endpoint and its buffers release cleanly before the
     // Endpoint drops. Cancelled completions in this drain phase are
     // expected and deliberately NOT counted as transient errors.
-    ep.cancel_all();
-    while ep.pending() > 0 {
-        if ep.wait_next_complete(EVENT_TIMEOUT).is_none() {
-            break;
+    shared.finish_reading(|| {
+        ep.cancel_all();
+        while ep.pending() > 0 {
+            if ep.wait_next_complete(EVENT_TIMEOUT).is_none() {
+                break;
+            }
         }
-    }
-    shared.streaming.store(false, Ordering::SeqCst);
-    shared.queue.shutdown();
+    });
 }
 
 /// Handle one completed bulk transfer: hand a full `buffer_size` buffer to
@@ -392,7 +392,6 @@ pub(crate) mod mock {
     use nusb::transfer::TransferError;
     use std::collections::VecDeque;
     use std::sync::Mutex;
-    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     /// C-defined wire expectations for boundary tests — transcribed
@@ -670,8 +669,7 @@ pub(crate) mod mock {
             if run.total > 0 {
                 log::info!("airspy: stream tolerated {} transient transfer errors", run.total);
             }
-            shared.streaming.store(false, Ordering::SeqCst);
-            shared.queue.shutdown();
+            shared.finish_reading(|| {});
         }
 
         fn release_interface(&self, _iface: u8) -> Result<()> {

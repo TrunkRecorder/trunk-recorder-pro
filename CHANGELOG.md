@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Airspy Stop and Start.** Wait for the receiver-off command to return before
+  cancelling outstanding sample reads. This prevents the reopen failure seen
+  on Airspy Minis when Stop cancelled reads while receiver-off was still pending.
 - **A talkgroup moved to a new channel stays one call (P25 Phase 2).** When a site grants a call
   and then, mid-transmission, moves it to another frequency or the TDMA carrier's other slot — a
   simulcast does this at call setup — the recording now follows the move instead of a new call
