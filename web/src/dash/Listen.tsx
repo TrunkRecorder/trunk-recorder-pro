@@ -16,7 +16,6 @@ import {
   letGo,
   loadOlder,
   loadRadios,
-  merge,
   playable,
   playNow,
   replay,
@@ -34,6 +33,7 @@ import {
   selected,
   type Selection,
 } from "../listen.ts";
+import { merge } from "../callPages.ts";
 import type { CallEntry, Config, RecordingOverride } from "../protocol.ts";
 import { radioKey, radiosNamed, unitIdMatches, type RadioRef } from "../units.ts";
 import { BrowserStorage } from "../web/BrowserStorage.tsx";

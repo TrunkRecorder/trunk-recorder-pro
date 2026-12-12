@@ -16,6 +16,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   recording doesn't take the others; quitting and starting the app does. **What changes:** the `state` message
   has `appRestart`, the keys under `storage` waiting for the app's next start (left out when none);
   `GET /api/v1/storage`'s `retentionDays` and `commitSeconds` are the ones the store opened with.
+- **A talkgroup's or a radio's calls are paged one way.** The Radio page's Calls card and Listen's search by
+  radio each kept their own cursor, "older" and store error over the same `callsQuery`; both now page through
+  one helper (`web/src/callPages.ts`), each keeping its own rows. Nothing a user sees changes.
 - **Every radio found by serial takes its own on First available: Airspy, HydraSDR, HackRF and bladeRF as an
   RTL-SDR does.** Which found radio a source opens (`Takes`, #337) was worked out for every source but used by the
   RTL-SDR driver alone; the others opened "the first", so a source on **First available** that started first could

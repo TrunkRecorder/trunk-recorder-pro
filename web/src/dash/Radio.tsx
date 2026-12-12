@@ -5,15 +5,16 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatMhz, placeText, siteLabel, systemColor } from "../config.ts";
-import { callsQuery, editTalkgroup, mayEdit, nameUnit, radioQuery, setTalkgroupIgnore, setView, usePolled, useApp, type AppState } from "../controller.ts";
+import { editTalkgroup, mayEdit, nameUnit, radioQuery, setTalkgroupIgnore, setView, usePolled, useApp, type AppState } from "../controller.ts";
 import { NameFields, ranked, Suggestions, TALKGROUP_NAME_FIELDS, type NameFieldDef } from "../NameFields.tsx";
 import { originText } from "../origins.ts";
 import { isPattern, ownUnitName, unitIdMatches } from "../units.ts";
 import { BackBar, Bipartite, Card, Choice, Clip, Fig, Figs, Heatmap, HeatStrip, Histogram, Info, Light, Meter, RadialEgo, Stat, SystemTag, type Node } from "../charts.tsx";
 import { ago, clockAt, compact, dur, hmm, num } from "../fmt.ts";
 import { callFates, fateLabel } from "../rules.ts";
-import type { CallEntry, CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
+import type { CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
+import { hasMore, nextPages, NO_PAGES, withPages, type CallsFilter, type Cursors, type Pages } from "../callPages.ts";
 import { ActiveCalls, aliasOf, Log, unitIdOf } from "./Calls.tsx";
 import { Tones } from "./Tones.tsx";
 import { CallQuality } from "./CallQuality.tsx";
@@ -688,24 +689,33 @@ const CALLS_PAGE = 25;
 
 /**
  * A talkgroup's or a radio's recorded calls, newest first, a page at a time
- * (`callsQuery`: the call store on the desktop app, as far back as it keeps
- * them; the browser build, its own list). Each plays from here.
+ * (`callsQuery`, paged as every list of calls is: [`nextPages`]; the call store
+ * on the desktop app, as far back as it keeps them; the browser build, its own
+ * list). Each plays from here.
  */
 function CallsCard({ sys, talkgroup, unit }: { sys: DashSystem; talkgroup?: number; unit?: number }) {
-  const [page, setPage] = useState<{ entries: CallEntry[]; next?: string; error?: string } | null>(null);
-  const ask = (cursor?: string) => callsQuery({ system: sys.name, talkgroup, unit, ...(cursor ? { cursor } : {}), limit: CALLS_PAGE });
+  const [page, setPage] = useState<Pages | null>(null);
+  const filter = { system: sys.name, talkgroup, unit };
   useEffect(() => {
     let live = true;
     setPage(null);
-    void ask().then((r) => live && setPage({ entries: r.entries ?? [], next: r.next, error: r.error }));
+    void callsPage(filter, NO_PAGES.cursors)?.then((got) => live && setPage(withPages(NO_PAGES, got)));
     return () => {
       live = false;
     };
   }, [sys.name, talkgroup, unit]);
-  const older = () => {
-    if (!page?.next) return;
-    void ask(page.next).then((r) => setPage((p) => p && { entries: [...p.entries, ...(r.entries ?? [])], next: r.next, error: r.error }));
-  };
+  const older = () => void (page && callsPage(filter, page.cursors)?.then((got) => setPage((was) => was && withPages(was, got))));
+  return <CallsList sys={sys} unit={unit} page={page} older={older} />;
+}
+
+/**
+ * The Calls card's next page of its one list (`cursors` empty: the first): a list of its own, so
+ * the recent calls the store answers with when it can't look it up are shown and paged as its.
+ */
+export const callsPage = (filter: CallsFilter, cursors: Cursors) => nextPages({ calls: filter }, cursors, { older: "calls" in cursors, limit: CALLS_PAGE, recent: true });
+
+/** The Calls card as paged so far (null: the first page not in yet); `older` asks for the next. */
+export function CallsList({ sys, unit, page, older }: { sys: DashSystem; unit?: number; page: Pages | null; older: () => void }) {
   return (
     <Card title="Calls">
       {!page ? (
@@ -737,7 +747,7 @@ function CallsCard({ sys, talkgroup, unit }: { sys: DashSystem; talkgroup?: numb
         </ul>
       )}
       {page?.error && <p className="small muted">{page.error}</p>}
-      {page?.next && (
+      {page && hasMore(page.cursors, "calls") && (
         <button className="btn ghost small" onClick={older}>
           Load older
         </button>

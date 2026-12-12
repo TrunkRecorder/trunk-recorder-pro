@@ -9,12 +9,13 @@ import { setSystemEnabled, setView, snapshot, transport, withEvent } from "../co
 import { EVENTS_KEPT, HEARD_KINDS } from "../events.gen.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, highest, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
-import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemEvent, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
+import type { AdjacentSite, CallEntry, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemEvent, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
 import { Overview } from "./Overview.tsx";
 import { EventFeed, EventsPage, eventAt, eventRows, eventsCsv, eventText, lasted } from "./Events.tsx";
-import { OriginNote, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
+import { CallsList, callsPage, OriginNote, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
+import { NO_PAGES, withPages, type Pages } from "../callPages.ts";
 import { ToneTable } from "./Tones.tsx";
 import { RfPage } from "./Rf.tsx";
 import { PlatformPage } from "./Platform.tsx";
@@ -413,6 +414,43 @@ test("Radio: a system of several sites says where each talkgroup is most active 
   assert.match(sites, /East\s*0\s*0 s\s*0%\s*2\s*—/, "radios there, none heard talking");
   assert.doesNotMatch(sites.split("East")[1], /MOST ACTIVE/);
   assert.match(text(renderToString(<SitesTable rows={[]} />)), /Not heard on any site in this range/);
+});
+
+test("Radio: a radio's Calls card pages back through the store, says its error, and asks no more at the end", async () => {
+  twoSites();
+  const sys = dashSystems(snapshot()).find((x) => x.name === "dcfd")!;
+  const sent: ToRecorder[] = [];
+  const send = transport.send;
+  transport.send = (m) => void sent.push(m);
+  const entry = (at: number) => ({ path: `dcfd/7-${at}`, record: { short_name: "dcfd", talkgroup: 7, talkgroup_tag: "Fire Disp", start_time_ms: at, call_length: 4, encrypted: 0 } }) as unknown as CallEntry;
+  /** The recorder answers the last `callsQuery` asked. */
+  const answer = async (asked: Promise<Pages> | null, entries: CallEntry[], more: { next?: string; error?: string } = {}) => {
+    const q = sent.at(-1) as Extract<ToRecorder, { type: "callsQuery" }>;
+    transport.onMessage({ type: "callsResult", id: q.id, entries, ...more });
+    return (await asked)!;
+  };
+  const card = (page: Pages | null) => text(renderToString(<CallsList sys={sys} unit={4242} page={page} older={() => {}} />));
+  try {
+    const filter = { system: "dcfd", unit: 4242 };
+    assert.match(card(null), /Loading…/);
+    let page = withPages(NO_PAGES, await answer(callsPage(filter, NO_PAGES.cursors), [entry(2000), entry(1000)], { next: "c1" }));
+    assert.deepEqual(sent.map((m) => m.type === "callsQuery" && [m.system, m.unit, m.cursor, m.limit]), [["dcfd", 4242, undefined, 25]]);
+    assert.equal((card(page).match(/Fire Disp/g) ?? []).length, 2);
+    assert.match(card(page), /Load older/);
+    // Load older: on from where it left off, the older calls after the first page's.
+    page = withPages(page, await answer(callsPage(filter, page.cursors), [entry(500)]));
+    assert.equal((sent.at(-1) as Extract<ToRecorder, { type: "callsQuery" }>).cursor, "c1");
+    assert.deepEqual(page.entries.map((c) => c.path), ["dcfd/7-2000", "dcfd/7-1000", "dcfd/7-500"]);
+    assert.doesNotMatch(card(page), /Load older/, "no more: nothing offered");
+    assert.equal(callsPage(filter, page.cursors), null, "and nothing asked");
+    // A store that doesn't index calls by radio says so; its recent calls are the card's, shown with why.
+    const why = "the store doesn't index calls by radio (Setup → Data): only the recent calls";
+    const recent = withPages(NO_PAGES, await answer(callsPage(filter, {}), [entry(3000)], { error: why }));
+    assert.match(card(recent), /index calls by radio/);
+    assert.match(card(recent), /Fire Disp/);
+  } finally {
+    transport.send = send;
+  }
 });
 
 test("Radio: each system's card opens its system from anywhere on it, without an Open link", () => {
