@@ -1059,6 +1059,13 @@ pub struct System {
     /// Its own recording rules; what's left out is as in [`Config::recording`].
     #[serde(skip_serializing_if = "RecordingOverride::is_empty")]
     pub recording: RecordingOverride,
+    /// Which of its talkgroups it records: every one (the default), only some, or all but
+    /// some: numbers, ranges (`1000-1099`) and patterns (`2????`), as plugins pick theirs
+    /// (the SDK's [`trunk_recorder_plugin::Talkgroups`]). One left out isn't recorded
+    /// (`notPicked`) unless it's patched with one that isn't; the talkgroup file's Ignore
+    /// rows are ignored whatever this says.
+    #[serde(skip_serializing_if = "is_default")]
+    pub record_talkgroups: trunk_recorder_plugin::Talkgroups,
     /// SmartNet: voice mode of a talkgroup never heard granted.
     #[serde(skip_serializing_if = "is_default")]
     pub default_mode: SmartnetMode,
@@ -1868,6 +1875,7 @@ impl Default for System {
             enabled: true,
             unit_names: UnitNames::default(),
             recording: RecordingOverride::default(),
+            record_talkgroups: Default::default(),
             default_mode: SmartnetMode::default(),
             nxdn_type: NxdnType::default(),
             plugins: BTreeMap::new(),
@@ -4335,6 +4343,10 @@ impl Config {
         if let Some((v, e)) = self.conventional.iter().filter(|v| v.enabled).find_map(|v| v.demod.problem().map(|e| (v, e))) {
             return Some(format!("{}: {e}", v.short_name));
         }
+        // Which talkgroups each system records: lists that are talkgroups, and some for "Only some".
+        if let Some(e) = self.active_systems().find_map(|s| s.record_talkgroups.filter_for(&s.short_name).err()) {
+            return Some(format!("{e}."));
+        }
         // File name formats: the config's, and each system's own.
         if let Some(e) = crate::filename::problem(&self.recording.filename_format) {
             return Some(format!("File name format: {e}"));
@@ -4393,6 +4405,8 @@ impl Config {
                     save: rules.save_rules(),
                     tone_steady_db: rules.tone_steady_db(),
                     talkgroups: tg(sys.id),
+                    // (One that isn't a talkgroup list stops Start: [`Config::problem`].)
+                    picked: sys.record_talkgroups.filter().unwrap_or_default(),
                     unit_tags: units(sys.id, &sys.unit_names),
                     signals: engine_signals(&sys.signals),
                     pins: self.pins(&sys.receive_on),
@@ -5740,6 +5754,19 @@ mod tests {
         assert!(saved.contains(r#""recording":{"recordUnknown":false,"minCallS":2.0}"#), "{saved}");
         assert!(!serde_json::to_string(&c.systems[0]).unwrap().contains("recording"));
         assert!(e.drop_duplicates);
+        assert!(e.systems.iter().all(|s| s.picked.is_empty()), "every talkgroup, unless a system picks");
+        // #350: west records all but its dynamic talkgroups; the setting is the SDK's, saved as it reads.
+        c.systems[1].record_talkgroups = serde_json::from_value(serde_json::json!({ "talkgroupMode": "allBut", "talkgroupDeny": ["2????"] })).unwrap();
+        assert_eq!(c.problem(), None);
+        let e = c.engine_config(0.0, &Default::default());
+        assert!(e.systems[0].picked.is_empty() && !e.systems[1].picked.passes(20002) && e.systems[1].picked.passes(101));
+        assert!(serde_json::to_string(&c.systems[1]).unwrap().contains(r#""recordTalkgroups":{"talkgroupMode":"allBut","talkgroupDeny":["2????"]}"#));
+        c.systems[1].record_talkgroups.talkgroup_deny = vec!["2xxxx".into()];
+        assert!(c.problem().unwrap().starts_with("west's talkgroups: \"2xxxx\" isn't a talkgroup"), "{:?}", c.problem());
+        c.systems[1].record_talkgroups.talkgroup_mode = trunk_recorder_plugin::filter::TalkgroupMode::Only;
+        c.systems[1].record_talkgroups.talkgroup_deny.clear();
+        assert!(c.problem().unwrap().contains("\"Only some\""), "{:?}", c.problem());
+        c.systems[1].record_talkgroups = Default::default();
         // A second site of east: its own control channel, east's rules; site names its own.
         c.systems[0].sites.push(Site { name: "east-2".into(), control_channels_hz: vec![851_212_500.0], ..Default::default() });
         let e = c.engine_config(0.0, &Default::default());

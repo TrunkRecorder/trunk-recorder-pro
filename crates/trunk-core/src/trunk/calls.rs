@@ -168,6 +168,7 @@ impl CallIds {
 }
 
 pub use trunk_recorder_plugin::{fates, CallEnd, CallLoss, NotRecorded, NotSaved};
+pub use trunk_recorder_plugin::TalkgroupFilter;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallSource {
@@ -569,11 +570,16 @@ impl CallConfig {
 
     /// Why call `c` isn't recorded (Trunk Recorder's start_recorder() gates,
     /// in its order), or None: record it. A talkgroup not in the file is
-    /// recorded while it's patched with one that is.
+    /// recorded while it's patched with one that is; so is one not picked
+    /// ([`Policy::picked`]) while it's patched with one that is. Unit-to-unit
+    /// calls name no talkgroup to pick by.
     pub fn gate(&self, c: &Call, p: Policy) -> Option<NotRecorded> {
         let known = c.talkgroup_info.is_some() || c.patched_talkgroups.iter().any(|g| p.talkgroups.contains_key(g));
+        let picked = c.unit_to_unit || p.picked.passes(c.talkgroup) || c.patched_talkgroups.iter().any(|&g| p.picked.passes(g));
         if c.talkgroup_info.as_ref().is_some_and(|t| t.ignore) {
             Some(NotRecorded::Ignored)
+        } else if !picked {
+            Some(NotRecorded::NotPicked)
         } else if !known && !self.record_unknown && !p.talkgroups.is_empty() {
             Some(NotRecorded::UnknownTg)
         } else if c.encrypted && !self.record_encrypted && !(p.can_decrypt && c.voice.decryptable()) {
@@ -666,6 +672,9 @@ impl std::fmt::Display for Bounce {
 #[derive(Clone, Copy, Debug)]
 pub struct Policy<'a> {
     pub talkgroups: &'a Talkgroups,
+    /// The talkgroups the system records (numbers, ranges, patterns): the
+    /// rest aren't ([`NotRecorded::NotPicked`]). Empty: every one.
+    pub picked: &'a TalkgroupFilter,
     /// The system has encryption keys: encrypted calls it may be able to
     /// decrypt are recorded, to find out (the key ID comes with the voice).
     pub can_decrypt: bool,
@@ -1261,11 +1270,12 @@ mod tests {
     struct Sys {
         m: CallManager,
         tgs: Talkgroups,
+        picked: TalkgroupFilter,
         can_decrypt: bool,
     }
     impl Sys {
         fn new(cfg: CallConfig, tgs: Talkgroups) -> Self {
-            Sys { m: CallManager::new(cfg), tgs, can_decrypt: false }
+            Sys { m: CallManager::new(cfg), tgs, picked: TalkgroupFilter::default(), can_decrypt: false }
         }
         /// `msgs`, taken in as they were on the air (no control channel delay).
         fn handle(&mut self, msgs: &[Message], host: &mut Host, ev: &mut Vec<CallEvent>) {
@@ -1273,7 +1283,7 @@ mod tests {
             self.handle_at(msgs, now_s, host, ev);
         }
         fn handle_at(&mut self, msgs: &[Message], now_s: f64, host: &mut Host, ev: &mut Vec<CallEvent>) {
-            self.m.handle(msgs, now_s, Policy { talkgroups: &self.tgs, can_decrypt: self.can_decrypt }, host, ev);
+            self.m.handle(msgs, now_s, Policy { talkgroups: &self.tgs, picked: &self.picked, can_decrypt: self.can_decrypt }, host, ev);
         }
     }
     impl std::ops::Deref for Sys {
@@ -1482,6 +1492,21 @@ mod tests {
         assert!(m.calls[1].recording, "talkgroups not in the file are as before");
     }
 
+    /// #350: a system that records all but its dynamic talkgroups (20000 up, `2????`).
+    #[test]
+    fn talkgroups_not_picked_are_not_recorded() {
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        m.picked = TalkgroupFilter::parse(&[], &["2????".into()]).unwrap();
+        let mut ev = Vec::new();
+        let at = |tg: u32, n: u64| Message { freq_hz: 851_000_000 + n * 12_500, ..msg(MessageType::Grant, 0.0, tg) };
+        m.handle(&[at(20002, 0), at(101, 1)], &mut Host, &mut ev);
+        assert_eq!((m.calls[0].recording, m.calls[0].reason), (false, Some(NotRecorded::NotPicked)));
+        assert!(m.calls[1].recording, "the rest are as before");
+        // Patched with one that's picked: recorded, as an unlisted talkgroup patched with a listed one is.
+        m.handle(&[patch(1.0, 20004, [101, 0, 0]), Message { time_s: 1.5, ..at(20004, 2) }], &mut Host, &mut ev);
+        assert!(m.calls.iter().any(|c| c.talkgroup == 20004 && c.recording));
+    }
+
     #[test]
     fn the_call_json_lists_the_patch() {
         let mut m = manager();
@@ -1604,7 +1629,8 @@ mod tests {
     fn without_relocation_a_moved_call_ends_and_a_new_one_starts() {
         let g = |t, freq| Message { voice: Voice::P25Tdma { slot: 0 }, freq_hz: freq, ..msg(MessageType::Grant, t, 3017) };
         let tgs = Talkgroups::default();
-        let pol = || Policy { talkgroups: &tgs, can_decrypt: false };
+        let none = TalkgroupFilter::default();
+        let pol = || Policy { talkgroups: &tgs, picked: &none, can_decrypt: false };
         let mut m = CallManager::new(CallConfig::default());
         let mut ev = Vec::new();
         m.handle(&[g(0.0, 771_506_250)], 0.0, pol(), &mut NoRelocate, &mut ev);

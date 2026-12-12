@@ -241,8 +241,8 @@ clicking a system's card goes to it. A system's own page has a **Span** of 24 ho
 | **Not in file** | Talkgroups heard in 24 hours but not in the talkgroup file |
 
 **Call outcomes** splits the calls by what became of them: **Recorded**, **Followed
-only**, **Ignored**, **Encrypted**, **Not in file**, **No recorder**, **Out of band** and **No
-channel table** (granted on a channel that was never turned into a frequency). **No recorder**
+only**, **Ignored**, **Not picked** (left out by the system's **Talkgroups recorded**),
+**Encrypted**, **Not in file**, **No recorder**, **Out of band** and **No channel table** (granted on a channel that was never turned into a frequency). **No recorder**
 and **Out of band** are calls you missed; see the reasons table under
 [Active calls](#active-calls). Under the bar, **Not kept** counts the recorded calls that weren't
 saved, by why: **Silent**, **Short**, **Encrypted**, **Write failed**, **No data** or **Noise**.

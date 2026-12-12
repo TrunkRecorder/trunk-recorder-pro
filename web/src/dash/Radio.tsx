@@ -33,6 +33,7 @@ const REASONS: { k: string; color: string; hint: string; at?: string }[] = [
   { k: "recorded", color: "var(--series-1)", hint: "" },
   { k: "monitored", color: "var(--series-3)", hint: "Followed, not recorded" },
   { k: "ignored", color: "var(--muted-mark)", hint: "Set to Ignore in the talkgroup file" },
+  { k: "notPicked", color: "var(--muted-mark)", hint: "Left out by the system's Talkgroups recorded (Setup)" },
   { k: "encrypted", color: "var(--series-6)", hint: "Encrypted calls are off" },
   { k: "unknownTg", color: "var(--series-4)", hint: "Unknown talkgroups are off" },
   { k: "noRecorder", color: "var(--critical)", hint: "All recorders busy" },

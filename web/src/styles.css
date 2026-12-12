@@ -1618,3 +1618,13 @@ table.taps tr.auto td { color: var(--muted); }
 .fate-dup { color: var(--muted); }
 .fate-lost { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
 .products .product-text { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* Which talkgroups (TalkgroupPick.tsx): the choice, then each list as chips with an add box. */
+.tg-pick { display: flex; flex-direction: column; gap: 10px; }
+.tg-pick .seg { margin-bottom: 0; align-self: flex-start; }
+.tg-pick-list { display: flex; flex-direction: column; gap: 4px; }
+.tg-pick-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); min-height: 36px; }
+.tg-pick-chips:focus-within { border-color: var(--accent); }
+.tg-pick-chip { gap: 6px; color: var(--text); }
+.tg-pick-chip button { padding: 0 2px; color: var(--muted); }
+.tg-pick-add { flex: 1; min-width: 140px; border: 0; background: transparent; padding: 2px 4px; outline: none; }

@@ -61,7 +61,7 @@
 use std::sync::Arc;
 
 
-use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallIds, CallManager, CallSource, CarriesOn, Flags, Policy, Voice};
+use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallIds, CallManager, CallSource, CarriesOn, Flags, Policy, TalkgroupFilter, Voice};
 use super::engine::{Event, LiveAudio, Pins, SourceConfig, SystemConfig, Tuning};
 use super::inband::InBandSpec;
 use super::record::RecordedOn;
@@ -951,6 +951,8 @@ struct CallRules<'a> {
     calls: &'a CallConfig,
     /// The system's talkgroup names.
     talkgroups: &'a Talkgroups,
+    /// The talkgroups it records ([`Policy::picked`]).
+    picked: &'a TalkgroupFilter,
     /// Its encryption keys.
     keys: Option<&'a Arc<Keyring>>,
     /// Its signal taps.
@@ -961,12 +963,12 @@ struct CallRules<'a> {
 
 impl<'a> CallRules<'a> {
     fn of(sys: &'a SystemConfig) -> Self {
-        CallRules { calls: &sys.calls, talkgroups: &sys.talkgroups, keys: sys.keys.as_ref(), taps: sys.taps, tone_steady_db: sys.tone_steady_db }
+        CallRules { calls: &sys.calls, talkgroups: &sys.talkgroups, picked: &sys.picked, keys: sys.keys.as_ref(), taps: sys.taps, tone_steady_db: sys.tone_steady_db }
     }
 
     /// What its calls are recorded by ([`CallConfig::gate`]).
     fn policy(&self) -> Policy<'a> {
-        Policy { talkgroups: self.talkgroups, can_decrypt: self.keys.is_some() }
+        Policy { talkgroups: self.talkgroups, picked: self.picked, can_decrypt: self.keys.is_some() }
     }
 }
 
