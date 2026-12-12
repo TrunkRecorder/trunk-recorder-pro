@@ -402,6 +402,9 @@ test("Radio: a system of several sites says where each talkgroup is most active 
   assert.match(text(dcfd), /Newest\s*Site/, "sortable by site");
   assert.doesNotMatch(text(renderToString(<Talkgroups sys={systems.find((x) => x.name === "other")!} rows={rows} hours={24} />)), /Most active site/);
   assert.doesNotMatch(text(renderToString(<Talkgroups sys={{ ...systems.find((x) => x.name === "dcfd")!, bySite: false }} rows={rows} hours={24} />)), /Most active site/, "Activity by site off");
+  const lowWrite = { ...snapshot(), config: { ...snapshot().config!, storage: { ...snapshot().config!.storage!, lowWrite: true } } };
+  assert.equal(dashSystems(snapshot()).find((x) => x.name === "dcfd")!.bySite, true);
+  assert.equal(dashSystems(lowWrite).find((x) => x.name === "dcfd")!.bySite, false, "low write keeps no sites, as the recorder's StorageSettings::keeps_sites says");
   const sites = text(renderToString(<SitesTable rows={[
     { site: "West", siteId: 1, calls: 412, secs: 6720, share: 85.2, last: Math.floor(Date.now() / 1000) - 120, affiliated: 14, top: true },
     { site: "East", siteId: 2, calls: 0, secs: 0, share: 0, last: 0, affiliated: 2, top: false },
@@ -860,6 +863,21 @@ test("RF: a HackRF's stages, and the sample clock's error once measured", () => 
   status(1.234);
   assert.match(text(renderToString(<RfPage />)), /Clock vs PC \+1\.23 ppm/);
   assert.match(text(renderToString(<RfPage />)), /LNA 24 · VGA 30 · amp/);
+});
+
+test("RF: a source's rate is marked off when the recorder says so, not by the page's own sum", () => {
+  const c = defaultConfig();
+  c.sources = [{ id: 1, type: "hackrf", serial: "", centerHz: 851_000_000, rateHz: 8_000_000, lnaDb: 24, vgaDb: 30, amp: false, biasTee: false, ppm: 0 }];
+  running(c, []);
+  const src: SourceStatus = { index: 0, id: 1, label: "HackRF", centerHz: 851_000_000, rateHz: 8_000_000, rateMeasured: 7_000_000, dropped: 0, errors: 0, lastError: null, ended: false, clockPpm: null, settings: c.sources[0] };
+  transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [src], load: 0, calls: [] });
+  setView("rf");
+  const rate = () => renderToString(<RfPage />).match(/<dt>Rate<\/dt><dd><span class="([^"]*)"/)?.[1];
+  problems();
+  assert.equal(rate(), "fig", "an eighth short, and no problem told: not marked");
+  problems(problem("source", 1, "warning", { kind: "rateOff", measuredHz: 7_000_000, rateHz: 8_000_000 }));
+  assert.equal(rate(), "fig fig-warn");
+  assert.match(text(renderToString(<RfPage />)), /Delivering 7\.000 of 8\.000 MS\/s/, "the problem's words on the card");
 });
 
 test("RF: where a radio's samples were lost, and how its decoding keeps up", () => {

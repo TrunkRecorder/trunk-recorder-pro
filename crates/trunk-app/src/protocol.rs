@@ -939,6 +939,26 @@ impl Command {
     }
 }
 
+/// The spans a `statsQuery`'s `range` names: its key, what a page calls it, and how far back it
+/// reaches, s. The one table: the page's (`web/src/spans.gen.ts`) is written from it.
+pub const SPANS: [(&str, &str, i64); 8] = [
+    ("10m", "10 min", 600),
+    ("1h", "1 h", 3600),
+    ("6h", "6 h", 6 * 3600),
+    ("24h", "24 h", 86400),
+    ("7d", "7 days", 7 * 86400),
+    ("30d", "30 days", 30 * 86400),
+    ("90d", "90 days", 90 * 86400),
+    ("1y", "1 year", 365 * 86400),
+];
+
+/// The page's table of spans (`web/src/spans.gen.ts`), from [`SPANS`].
+#[cfg(test)]
+fn spans_ts() -> String {
+    let rows: String = SPANS.iter().map(|(k, label, s)| format!("  \"{k}\": {{ label: \"{label}\", s: {s} }},\n")).collect();
+    format!("// Written from the recorder's table (trunk-app protocol.rs, SPANS): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_spans_are_these` writes it again.\n\nimport type {{ StatsRange }} from \"./protocol.ts\";\n\n/** Each span a chart may show (`statsQuery`'s `range`): what it is called, and how far back it reaches, s. */\nexport const SPANS: Record<StatsRange, {{ label: string; s: number }}> = {{\n{rows}}};\n")
+}
+
 /// `statsQuery`: the history of `series` (names, or prefixes ending in `*`)
 /// over `range` back from now, or `from`–`to` (Unix s), in about `points` points.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -955,16 +975,8 @@ pub struct StatsQuery {
 impl StatsQuery {
     /// Its span, (from, to) Unix s, at `now`.
     pub fn span(&self, now: i64) -> (i64, i64) {
-        let back = match self.range.as_deref().unwrap_or("1h") {
-            "10m" => 600,
-            "6h" => 6 * 3600,
-            "24h" => 86400,
-            "7d" => 7 * 86400,
-            "30d" => 30 * 86400,
-            "90d" => 90 * 86400,
-            "1y" => 365 * 86400,
-            _ => 3600,
-        };
+        // (A span not in the table: an hour.)
+        let back = SPANS.iter().find(|x| Some(x.0) == self.range.as_deref()).map_or(3600, |x| x.2);
         let to = self.to.unwrap_or(now);
         (self.from.unwrap_or(to - back), to)
     }
@@ -1035,6 +1047,20 @@ mod tests {
             _ => panic!(),
         };
         assert_eq!(q.span(1000), (400, 1000));
+    }
+
+    /// The page's spans are the recorder's (`TRP_WRITE=1` writes them), and a span it doesn't name is an hour.
+    #[test]
+    fn the_webs_spans_are_these() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/spans.gen.ts");
+        let ts = spans_ts();
+        if std::env::var_os("TRP_WRITE").is_some() {
+            std::fs::write(&path, &ts).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), ts, "web/src/spans.gen.ts is out of date: TRP_WRITE=1 cargo test -p trunk-app the_webs_spans_are_these");
+        let q = |range: Option<&str>| StatsQuery { range: range.map(String::from), ..Default::default() };
+        assert_eq!(q(Some("7d")).span(1_000_000), (1_000_000 - 7 * 86400, 1_000_000));
+        assert_eq!((q(None).span(10_000), q(Some("2w")).span(10_000)), ((6400, 10_000), (6400, 10_000)));
     }
 
     #[test]

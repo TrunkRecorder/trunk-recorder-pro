@@ -792,6 +792,12 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     assert_eq!(keys("NotRecordedWhy"), NotRecorded::ALL.map(|f| f.key().to_string()));
     assert_eq!(keys("NotSavedWhy"), NotSaved::ALL.map(|f| f.key().to_string()));
     assert_eq!(keys("CallEndWhy"), CallEnd::ALL.map(|f| f.key().to_string()));
+    assert_eq!(keys("CopyFateKey"), trunk_recorder_plugin::CopyFate::ALL.map(|f| f.key().to_string()));
+    // (And where a source's samples are lost: `Lost`'s fields, the schema's spelling of `Record<LossKind, number>`.)
+    let lost: Vec<String> = schema()["definitions"]["Lost"]["required"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect();
+    assert_eq!(lost, trunk_app::protocol::LossKind::ALL.map(|k| k.key().to_string()));
+    // (And the spans of history a chart asks for.)
+    assert_eq!(keys("StatsRange"), trunk_app::protocol::SPANS.map(|s| s.0.to_string()));
     assert_eq!(keys("LogLevel"), trunk_recorder_plugin::Level::ALL.map(|l| l.name().to_string()));
     // (And what a call's tones make up.)
     assert_eq!(keys("TonePatternKind"), trunk_recorder_plugin::PatternKind::ALL.map(|k| k.name().to_string()));

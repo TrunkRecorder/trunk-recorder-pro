@@ -10706,6 +10706,20 @@
       "additionalProperties": false,
       "description": "The RAM spool had no room: calls that went to the recordings folder."
     },
+    "StatsRange": {
+      "type": "string",
+      "enum": [
+        "10m",
+        "1h",
+        "6h",
+        "24h",
+        "7d",
+        "30d",
+        "90d",
+        "1y"
+      ],
+      "description": "A span of history back from now (`statsQuery`'s `range`): the recorder's `SPANS` (labels and lengths in spans.gen.ts)."
+    },
     "Stereo": {
       "type": "string",
       "enum": [
@@ -13245,17 +13259,7 @@
               }
             },
             "range": {
-              "type": "string",
-              "enum": [
-                "10m",
-                "1h",
-                "6h",
-                "24h",
-                "7d",
-                "30d",
-                "90d",
-                "1y"
-              ]
+              "$ref": "#/definitions/StatsRange"
             },
             "from": {
               "type": "number"

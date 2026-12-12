@@ -138,6 +138,7 @@ Rebuild on 0.23.0. A plugin built on 0.22 keeps running against the new recorder
 | `VoiceMode` | | `label()`: its name as the call log says it | Use it in place of a table of your own |
 | `calls.query` | | takes `path`: that one call | Use it to fetch the call an alert or a `call.concluded` names |
 | A tone pattern's kind | `TonePattern.pattern: String` | `TonePattern.pattern: PatternKind` (`two_tone`… as before on the wire; a newer kind reads as `Other`) | Match `PatternKind::TwoTone` etc. instead of the string |
+| What became of a copy | kept unless `CopyFate::Duplicate`, by hand | `CopyFate::kept()`; `fates().copy` is `Vec<CopyFateInfo>` (`info`: key and label, `kept`) | Ask `fate.kept()` in place of comparing with `Duplicate` |
 
 Plugins are not sent the event feed: a plugin reads troubles from `status.problems`
 ([Plugin events](plugins/events.md#status)), which was and is the whole list each time. Nothing there changed

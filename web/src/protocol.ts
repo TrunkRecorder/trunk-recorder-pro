@@ -1477,7 +1477,8 @@ export interface CallFates {
   notRecorded: { key: NotRecordedWhy; label: string }[];
   notSaved: { key: NotSavedWhy; label: string }[];
   callEnd: { key: CallEndWhy; label: string }[];
-  copy: { key: CopyFateKey; label: string }[];
+  /** `kept`: the copy was kept (every fate but `duplicate`: the SDK's `CopyFate::kept`). */
+  copy: { key: CopyFateKey; label: string; kept: boolean }[];
 }
 
 /** A recorded call: `path` (no extension) under the capture folder. */
@@ -3074,6 +3075,9 @@ export type FromRecorder =
   | { type: "tokenCreated"; id: number; name: string; secret?: string; error?: string }
   | { type: "quit" };
 
+/** A span of history back from now (`statsQuery`'s `range`): the recorder's `SPANS` (labels and lengths in spans.gen.ts). */
+export type StatsRange = "10m" | "1h" | "6h" | "24h" | "7d" | "30d" | "90d" | "1y";
+
 export type ToRecorder =
   /** The whole config, edited from `version` (the last `config` message's): refused when the config has changed since. */
   | { type: "setConfig"; config: Config; version: number }
@@ -3148,7 +3152,7 @@ export type ToRecorder =
   /** What this connection watches (replaces the last): costly messages only go to those that ask. */
   | { type: "subscribe"; topics: Topic[] }
   /** The history of series (names, or prefixes ending in `*`) over `range` back from now, or `from`–`to` (Unix s), in about `points` points. */
-  | { type: "statsQuery"; id: number; series: string[]; range?: "10m" | "1h" | "6h" | "24h" | "7d" | "30d" | "90d" | "1y"; from?: number; to?: number; points?: number }
+  | { type: "statsQuery"; id: number; series: string[]; range?: StatsRange; from?: number; to?: number; points?: number }
   /** Recorded calls from the call store, newest first (by start, then path): by system (its short name), talkgroup and radio (a system's own: without one, each system's), and start time (Unix ms, `from` inclusive to `to` exclusive); `cursor`: the last page's `next`; `limit` 1..500 (100). */
   | { type: "callsQuery"; id: number; system?: string; talkgroup?: number; unit?: number; from?: number; to?: number; cursor?: string; limit?: number; path?: string }
   /** Press plugin `plugin`'s button `action` on `value` (the settings object it's on, as edited). */
