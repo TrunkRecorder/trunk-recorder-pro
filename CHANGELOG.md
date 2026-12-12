@@ -11,7 +11,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   `source_id` and finds the radio among `hello`'s `sources` by `id`. `Problem.level` is read as `Level::told` reads a
   log line's: a level a newer recorder adds is `info`, and the `status` message carrying it is still read (it was
   skipped whole). `SystemStatus.decode_rate` is messages a second on the air, as the recorder last judged it (see
-  below). An `alert` names its system by id: `Alert.short_name` is now `system_id` (`hello`'s `systems[].id`, every
+  below), and 0 once the site's radio has sent nothing for 10 s (unplugged or hung), so a plugin still sees its
+  control channel lost. An `alert` names its system by id: `Alert.short_name` is now `system_id` (`hello`'s `systems[].id`, every
   event's `system_id`), and the alert's fields are camelCase on the wire, as the recorder's event feed has them
   (`systemId`, `transmissionId`, `callId`; the feed's `alert` is the plugin's alert as sent, with the plugin's id
   and the system's short name beside it). A system the recorder doesn't have is read as none and the alert is still
@@ -54,7 +55,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   run's place of its radio in Setup's list, and the call's Sites panel looked that up among today's sources: after
   the list was reordered (or a source removed), older calls named the wrong radio. A copy now carries the source's
   `id`, filled by the engine from the source it was recorded on; the panel finds the radio by it, and a radio no
-  longer in Setup (or a call saved before this version, which has none) reads "A radio not in Setup now". **What
+  longer in Setup (or a call saved before this version, which has none) reads "Radio not known". **What
   changes:** `copies[].source` → `copies[].source_id` in the call JSON, `concluded`, `history` and the call store's
   rows (old rows read with none; nothing is migrated).
 - **A 16-bit radio's clipping is counted at its rails, whatever its digital gain.** The sample meter counted a 16-bit
