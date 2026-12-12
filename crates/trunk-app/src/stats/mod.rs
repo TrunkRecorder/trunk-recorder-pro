@@ -713,10 +713,12 @@ impl Stats {
             let f = SiteFacts {
                 id: cfg.id,
                 running: y.is_some(),
+                left_off: status.left_off.contains(&trunk_core::trunk::LeftOff::Site(cfg.id)),
                 off: off.contains(&cfg.id),
                 mismatch: y.and_then(|y| y.mismatch.clone()),
                 control_elsewhere_hz: y.and_then(|y| y.control_elsewhere_hz),
                 locked: get("locked").map(|l| l > 0.5),
+                control_hz: y.and_then(|y| y.control_channel_hz),
                 rate: problems::on_air_rate(w.rate.iter().sum(), w.air.iter().sum()),
                 good: avg(&w.good).unwrap_or(0.0),
                 bad: avg(&w.bad).unwrap_or(0.0),
@@ -724,9 +726,13 @@ impl Stats {
             };
             list.extend(problems::site(&f));
         }
-        for s in systems.iter() {
+        for (i, s) in systems.iter().enumerate() {
             let [no_recorder, no_source] = self.missed.get(&s.id).copied().unwrap_or_default();
-            list.extend(problems::system(s.id, no_recorder, no_source, self.now));
+            let stopped_hz = status.left_off.iter().filter_map(|l| match l {
+                trunk_core::trunk::LeftOff::Channel { system, freq_hz } if usize::from(*system) == i => Some(*freq_hz),
+                _ => None,
+            });
+            list.extend(problems::system(s.id, stopped_hz.collect(), no_recorder, no_source, self.now));
         }
         self.problems.set(list, self.now);
         let ps = self.problems.problems();
@@ -741,7 +747,7 @@ impl Stats {
             if self.agg.get(&format!("{}/cc/locked", y.key)).is_none() {
                 continue;
             }
-            let now = on(&About::Site(y.site_id.0), |w| matches!(w, What::ControlLost).then_some(0.0)).is_none();
+            let now = on(&About::Site(y.site_id.0), |w| matches!(w, What::ControlLost { .. }).then_some(0.0)).is_none();
             let (system, site, freq_hz) = (y.short_name.clone(), Some(y.site_name.clone()).filter(|n| !n.is_empty() && *n != y.short_name), y.control_channel_hz);
             match (self.locked.insert(y.site_id, now), now) {
                 (Some(true), false) => events.push(MonitorEvent::ControlLost { system, site, freq_hz }),

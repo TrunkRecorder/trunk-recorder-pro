@@ -213,14 +213,18 @@ pub struct SiteFacts {
     pub id: SiteId,
     /// Its control channel is open (it's among the running sites).
     pub running: bool,
+    /// Its control channel decoding panicked too often and is left off until recording starts again
+    /// ([`trunk_core::trunk::Status::left_off`]).
+    pub left_off: bool,
     /// Nothing it should be doing, as asked while recording: the radio its control channel is on
     /// released, or its system switched off. Losing its control channel then is no problem.
     pub off: bool,
     pub mismatch: Option<String>,
     /// A TETRA carrier: its site's control channel is on this frequency, Hz, which no source receives.
     pub control_elsewhere_hz: Option<u64>,
-    /// Decoding this second (none: not said yet).
+    /// Decoding this second (none: not said yet), and the control channel it's on, Hz.
     pub locked: Option<bool>,
+    pub control_hz: Option<u64>,
     /// Messages a second: decoded, a second on the air over [`RATE_S`] (none: on the air under
     /// [`RATE_AIR_MIN_S`] of them); decoded and lost, over [`CONTROL_S`].
     pub rate: Option<f64>,
@@ -236,14 +240,16 @@ pub fn site(f: &SiteFacts) -> Option<Problem> {
     if f.off {
         return None;
     }
-    let w = if !f.running {
+    let w = if f.left_off {
+        (Level::Error, What::DecoderStopped { hz: Vec::new() })
+    } else if !f.running {
         (Level::Error, What::NoControlChannel)
     } else if let Some(why) = &f.mismatch {
         (Level::Error, What::OtherSystem { why: why.clone() })
     } else if let Some(hz) = f.control_elsewhere_hz {
         (Level::Warning, What::ControlElsewhere { hz: hz as f64 })
     } else if f.locked == Some(false) {
-        (Level::Error, What::ControlLost)
+        (Level::Error, What::ControlLost { hz: f.control_hz.map(|hz| hz as f64) })
     } else {
         let rate = f.rate?;
         let lost = if f.good + f.bad > 0.0 { 100.0 * f.bad / (f.good + f.bad) } else { 0.0 };
@@ -257,12 +263,16 @@ pub fn site(f: &SiteFacts) -> Option<Problem> {
     Some(problem(&About::Site(f.id.0), w))
 }
 
-/// A system's problems: calls lost for want of a recorder, or outside every band, within [`MISSED_S`]
-/// (`no_recorder`, `no_source`: when the last was, Unix s) of `now`.
-pub fn system(id: SystemId, no_recorder: Option<f64>, no_source: Option<f64>, now: f64) -> Vec<Problem> {
+/// A system's problems: its conventional channels left off after their decoding panicked (`stopped_hz`,
+/// their frequencies, Hz), and calls lost for want of a recorder, or outside every band, within
+/// [`MISSED_S`] (`no_recorder`, `no_source`: when the last was, Unix s) of `now`.
+pub fn system(id: SystemId, stopped_hz: Vec<f64>, no_recorder: Option<f64>, no_source: Option<f64>, now: f64) -> Vec<Problem> {
     let lately = |at: Option<f64>| at.is_some_and(|t| now - t < MISSED_S);
     let about = About::System(id.0);
     let mut out = Vec::new();
+    if !stopped_hz.is_empty() {
+        out.push(problem(&about, (Level::Error, What::DecoderStopped { hz: stopped_hz })));
+    }
     if lately(no_recorder) {
         out.push(problem(&about, (Level::Warning, What::NoRecorder)));
     }
@@ -306,12 +316,17 @@ pub struct HostFacts {
     pub cpu_pct: Option<f64>,
     pub temp_c: Option<f64>,
     pub throttled: bool,
-    /// The share of the hosts checked answering, 0–1 (none: none checked).
+    /// The share of the hosts checked answering, 0–1 (none: none checked), and those that don't.
     pub hosts_up: Option<f64>,
+    pub hosts_down: Vec<String>,
     /// The clock's verdict: badly off, and why.
     pub clock: Option<(bool, String)>,
     /// M4A is wanted and can't be made: encoding off (`true`), or no encoder found.
     pub no_encoder: Option<bool>,
+    /// The active systems whose voice needs a codec that doesn't come with the app (TETRA's), and
+    /// whether its tables were found.
+    pub needs_codec: Vec<SystemId>,
+    pub codec_found: bool,
     pub store: StoreFacts,
 }
 
@@ -373,7 +388,7 @@ pub fn host(f: &HostFacts) -> Vec<Problem> {
         add(About::Computer, Level::Warning, What::Throttled);
     }
     if let Some(up) = f.hosts_up.filter(|u| *u < 1.0) {
-        add(About::Computer, if up == 0.0 { Level::Error } else { Level::Warning }, What::HostsDown { up_pct: (up * 100.0).round() });
+        add(About::Computer, if up == 0.0 { Level::Error } else { Level::Warning }, What::HostsDown { up_pct: (up * 100.0).round(), down: f.hosts_down.clone() });
     }
     if let Some(c) = f.temp_c.filter(|c| *c > HOT_C) {
         add(About::Computer, Level::Warning, What::Hot { celsius: c.round() });
@@ -383,6 +398,9 @@ pub fn host(f: &HostFacts) -> Vec<Problem> {
     }
     if let Some(off) = f.no_encoder {
         add(About::Computer, Level::Warning, What::NoEncoder { off });
+    }
+    for id in f.needs_codec.iter().filter(|_| !f.codec_found) {
+        add(About::System(id.0), Level::Warning, What::NoCodec);
     }
     let st = &f.store;
     if let Some(error) = &st.off {
@@ -529,6 +547,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&p).unwrap(), serde_json::json!({ "about": { "of": "source", "id": 3 }, "level": "warning", "what": { "kind": "clipping", "pct": 2.5 }, "since": 100.0 }));
         let p = Problem { about: About::Site(2), level: Level::Error, what: What::NoControlChannel, since: 1.0 };
         assert_eq!(serde_json::to_value(&p).unwrap()["what"], serde_json::json!({ "kind": "noControlChannel" }));
+        assert_eq!(serde_json::to_value(What::ControlLost { hz: None }).unwrap(), serde_json::json!({ "kind": "controlLost", "hz": null }));
         assert_eq!(What::PpmOff { ppm: 1.0, apply: None }.kind(), "ppmOff");
     }
 
@@ -560,11 +579,13 @@ mod tests {
         assert_eq!(site(&f), None);
         let k = |f: SiteFacts| site(&f).map(|p| format!("{}:{}", p.what.kind(), p.level.name()));
         assert_eq!(k(SiteFacts { running: false, ..f.clone() }).as_deref(), Some("noControlChannel:error"));
+        assert_eq!(k(SiteFacts { running: false, left_off: true, ..f.clone() }).as_deref(), Some("decoderStopped:error"), "left off after its panics: not a control channel missing");
         assert_eq!(k(SiteFacts { off: true, locked: Some(false), ..f.clone() }), None, "its radio released: not a red light");
         assert_eq!(k(SiteFacts { off: true, running: false, ..f.clone() }), None, "its system switched off: its control channel closed, as asked");
         assert_eq!(k(SiteFacts { mismatch: Some("NAC 293".into()), ..f.clone() }).as_deref(), Some("otherSystem:error"));
         assert_eq!(k(SiteFacts { control_elsewhere_hz: Some(400_012_500), ..f.clone() }).as_deref(), Some("controlElsewhere:warning"));
         assert_eq!(k(SiteFacts { locked: Some(false), bad: 95.0, ..f.clone() }).as_deref(), Some("controlLost:error"), "lost, not also poor");
+        assert_eq!(site(&SiteFacts { locked: Some(false), control_hz: Some(851_012_500), ..f.clone() }).unwrap().what, What::ControlLost { hz: Some(851_012_500.0) }, "on the frequency it's on");
         assert_eq!(k(SiteFacts { rate: None, ..f.clone() }), None, "starting");
         assert_eq!(k(SiteFacts { good: 85.0, bad: 15.0, ..f.clone() }).as_deref(), Some("controlPoor:warning"));
         assert_eq!(k(SiteFacts { good: 60.0, bad: 40.0, ..f.clone() }).as_deref(), Some("controlPoor:error"));
@@ -575,14 +596,15 @@ mod tests {
 
     #[test]
     fn a_system_missing_calls() {
-        let k = |r, s| kinds(&system(SystemId(1), r, s, 1000.0));
+        let k = |r, s| kinds(&system(SystemId(1), Vec::new(), r, s, 1000.0));
         assert_eq!(k(Some(900.0), None), ["noRecorder:warning"]);
         assert_eq!(k(Some(600.0), Some(999.0)), ["outOfBand:warning"], "five minutes on, no longer");
+        assert_eq!(kinds(&system(SystemId(1), vec![155_000_000.0], None, None, 1000.0)), ["decoderStopped:error"], "a conventional channel left off after its panics");
     }
 
     /// The computer: a folder, a disk 10% and 5% from full, the spool (gone, deleted lately, 25% and
     /// 10% from full), memory by its share or the OS's word, CPU, a Pi throttled, the hosts checked,
-    /// heat, the clock's verdict, M4A that can't be made; and the call store.
+    /// heat, the clock's verdict, M4A that can't be made, a codec not set up; and the call store.
     #[test]
     fn the_computers_problems() {
         let disk = |name: &str, free: f64| DiskFacts { name: name.into(), total: 100.0, free };
@@ -602,8 +624,12 @@ mod tests {
         assert_eq!(k(HostFacts { cpu_pct: Some(95.0), throttled: true, temp_c: Some(85.0), ..f.clone() }), ["cpuBusy:warning", "throttled:warning", "hot:warning"]);
         assert_eq!(k(HostFacts { hosts_up: Some(0.5), ..f.clone() }), ["hostsDown:warning"]);
         assert_eq!(k(HostFacts { hosts_up: Some(0.0), ..f.clone() }), ["hostsDown:error"]);
+        assert_eq!(host(&HostFacts { hosts_up: Some(0.5), hosts_down: vec!["openmhz.com:443".into()], ..f.clone() })[0].what, What::HostsDown { up_pct: 50.0, down: vec!["openmhz.com:443".into()] }, "which don't answer");
         assert_eq!(k(HostFacts { clock: Some((true, "badly off".into())), ..f.clone() }), ["clockOff:error"]);
         assert_eq!(k(HostFacts { no_encoder: Some(false), ..f.clone() }), ["noEncoder:warning"]);
+        let tetra = HostFacts { needs_codec: vec![SystemId(3)], ..f.clone() };
+        assert_eq!(host(&tetra).iter().map(|p| (p.about.clone(), p.what.kind())).collect::<Vec<_>>(), [(About::System(3), "noCodec".to_string())], "about the system whose calls it can't record");
+        assert!(host(&HostFacts { codec_found: true, ..tetra }).is_empty());
         let store = |st: StoreFacts| k(HostFacts { store: st, ..f.clone() });
         assert_eq!(store(StoreFacts { off: Some("locked".into()), writer_stopped: true, ..Default::default() }), ["storeOff:error"], "off: no writer to stop");
         assert_eq!(store(StoreFacts { writer_stopped: true, batch: Some("disk I/O error".into()), backup: Some("no room".into()), retention: Some("busy".into()), ..Default::default() }), ["writerStopped:error", "writeFailed:error", "backupFailed:warning", "retentionFailed:warning"]);

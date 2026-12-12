@@ -20,6 +20,7 @@ use trunk_app::problems::{self, DiskFacts, Edge, HostFacts, Level, Problem, Spoo
 use trunk_app::stats::ring::Ring;
 use trunk_app::stats::{Aggregator, MonitorEvent};
 use trunk_core::metrics::Sink;
+use trunk_core::trunk::SystemId;
 
 use crate::platform::{Platform, Probes, Watched};
 use crate::runtime::{publish, Ctx};
@@ -132,9 +133,11 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
             *update.lock().unwrap() = None;
         }
         p["update"] = update.lock().unwrap().clone().unwrap_or(Value::Null);
-        // TETRA's speech codec: whether its tables are where the recorder looks (Setup says so on a TETRA system).
-        // (Looking again is what puts tables that appear in the recording's hands.)
-        if !ctx.config.lock().unwrap().active_systems().any(|s| s.is_tetra()) {
+        // TETRA's speech codec: whether its tables are where the recorder looks (each active TETRA
+        // system's problem while they aren't; Setup says where). (Looking again is what puts tables
+        // that appear in the recording's hands.)
+        let tetra: Vec<SystemId> = ctx.config.lock().unwrap().active_systems().filter(|s| s.is_tetra()).map(|s| s.id).collect();
+        if tetra.is_empty() {
             codec = (None, Value::Null);
         } else if codec.0.is_none_or(|at| at.elapsed() >= CODEC_EVERY) {
             codec = (Some(Instant::now()), json!(ctx.tetra_codec.look()));
@@ -201,6 +204,7 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         }
         let mut facts = host_facts(&p, &agg, spool.removed_at.map(|at| at.elapsed().as_secs_f64()), ctx.clock.verdict());
         (facts.no_encoder, facts.store) = (encoder.and_then(|(_, e)| e), ctx.db.facts());
+        (facts.needs_codec, facts.codec_found) = (tetra, codec.1["found"] == true);
         (facts.cpu_pct, facts.temp_c) = (averaged(&mut cpu, facts.cpu_pct), averaged(&mut temp, facts.temp_c));
         let mut list = problems::host(&facts);
         list.extend(ctx.plugins.problems(&ctx.config.lock().unwrap()));
@@ -294,6 +298,7 @@ fn host_facts(p: &Value, agg: &Aggregator, spool_removed_ago: Option<f64>, clock
         temp_c: get("plat/temp"),
         throttled: get("plat/piThrottled").is_some_and(|v| v > 0.0),
         hosts_up: get("net/up"),
+        hosts_down: rows("probes").iter().filter(|r| r["ok"] == false).filter_map(|r| r["target"].as_str().map(str::to_string)).collect(),
         clock: clock.map(|c| (c.bad, c.why)),
         ..Default::default()
     }

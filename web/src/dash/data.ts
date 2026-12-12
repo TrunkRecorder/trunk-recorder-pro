@@ -5,7 +5,7 @@
 
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
 import { isRecording, can, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type StatsRange, type View } from "../controller.ts";
-import { dur, keyPart, num, pct, signed } from "../fmt.ts";
+import { dur, formatMhz, keyPart, num, pct, signed } from "../fmt.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
@@ -322,7 +322,7 @@ export function problemText(s: AppState, p: Problem): string {
     case "controlElsewhere":
       return `Its control channel, ${(w.hz / 1e6).toFixed(4)} MHz, isn't received: no calls on this carrier — is it in a source's band?`;
     case "controlLost":
-      return "Control channel lost, hunting — check antenna, gain, frequency";
+      return `Control channel lost, hunting${w.hz ? ` · ${formatMhz(w.hz)} MHz` : ""} — check antenna, gain, frequency`;
     case "controlPoor":
       return `${num(w.lostPct, 0)}% control lost — ${p.level === "error" ? "weak or distorted signal" : "multipath or marginal signal"}`;
     case "underUsual":
@@ -331,6 +331,10 @@ export function problemText(s: AppState, p: Problem): string {
       return "Missing calls: no free recorder — add recorders";
     case "outOfBand":
       return "Missing calls: outside every source's band";
+    case "noCodec":
+      return "Speech codec not set up: calls are followed, not recorded — see Setup";
+    case "decoderStopped":
+      return `${w.hz.length ? `${w.hz.map((f) => formatMhz(f)).join(", ")} MHz: decoding` : "Control channel decoding"} panicked 3 times: left off until recording starts again`;
     case "unwritable": {
       const name = "id" in p.about ? String(p.about.id) : "";
       return `Can't write to ${FOLDER_LABEL[name] ?? name}: ${w.why}${w.lost ? ` · ${num(w.lost, 0)} files not saved` : ""}`;
@@ -352,7 +356,7 @@ export function problemText(s: AppState, p: Problem): string {
     case "hot":
       return `Running hot: ${num(w.celsius, 0)} °C`;
     case "hostsDown":
-      return w.upPct === 0 ? "No host checked answers (monitor.checkHosts)" : "Some hosts checked don't answer (monitor.checkHosts)";
+      return `${w.upPct === 0 ? "No host checked answers" : "Some hosts checked don't answer"}${w.down.length ? `: ${w.down.join(", ")}` : " (monitor.checkHosts)"}`;
     case "clockOff":
       return w.why;
     case "noEncoder":

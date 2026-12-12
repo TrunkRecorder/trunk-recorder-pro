@@ -1363,11 +1363,13 @@ suggestion), `warning` or `error`, `what` is its `kind` with its figures, and
 | source | `gainLow` `peakDb` (info) | `<source>/quiet` (below), unless **Tune gain** found no better gain for it and it wasn't changed since |
 | source | `ppmOff` `ppm`, `apply` (warning) | AutoTune off and its error over 2 ppm from what's applied; `apply`: the ppm that removes it |
 | source | `rateOff` `measuredHz`, `rateHz` (warning) | Delivering its samples over 5% off its rate (measured over 5 s; a stream's over 30 s) |
+| site | `decoderStopped` `hz` (`[]`) (error) | Its control channel decoding panicked, was reset three times and is left off until recording starts again |
 | site | `noControlChannel` (error) | No control channel in any source's band |
-| site | `otherSystem` `why`, `controlLost` (error) | The control channel heard is another's; or it stopped decoding (hunting). A Capacity Plus or XPT site that has decoded isn't lost while it's quiet (an LTR site, for 30 s), only when it keys up and nothing decodes |
+| site | `otherSystem` `why`, `controlLost` `hz` (error) | The control channel heard is another's; or it stopped decoding (hunting; `hz`: the control channel it's on, as it hunts the one it tries, or `null`). A Capacity Plus or XPT site that has decoded isn't lost while it's quiet (an LTR site, for 30 s), only when it keys up and nothing decodes |
 | site | `underUsual` `rate`, `usual` (warning) | Decoding under 60% of its usual (the same quarter hour of the day on earlier days, from the dashboard's history: with the call store its last day, earlier runs' included; without, this run's, up to a week; over 5 msg/s), over the last 30 s; both a second on the air (`cc/onAirMs`), so a quiet Capacity Plus, XPT or LTR site isn't under it, and one on the air under 5 s of them isn't judged |
 | site | `controlPoor` `lostPct` (warning over 10%, error over 30%) | Control messages lost over the last minute |
 | system | `noRecorder`, `outOfBand` (warning) | A call lost in the last 5 minutes for want of a free recorder, or outside every source's band |
+| system | `decoderStopped` `hz` (error) | Its conventional channels on these frequencies, Hz, panicked, were reset three times and are left off until recording starts again |
 
 A site has its worst problem only; a source or a system can have several. A
 released radio and its sites have none.
@@ -1382,9 +1384,10 @@ each `host` (a plugin has its worst only):
 | disk `spool` | `spoolGone` (error); `spoolRemoved` `times` (warning); `spoolFilling` `usedPct` | Gone and not made again; deleted while running, the last time within a day; under 25% free (warning: uploads aren't keeping up), under 10% (error) |
 | computer | `memoryShort` `usedPct` | Over 90% used, the OS's pressure stall over 10% or its word low (warning); over 97% or its word critical (error) |
 | computer | `cpuBusy` `pct`, `throttled`, `hot` `celsius` (warning) | CPU over 90%, averaged over a minute; a Raspberry Pi throttled; over 80 °C, averaged over a minute |
-| computer | `hostsDown` `upPct` | Some of the hosts checked (`monitor.checkHosts`) don't answer (warning), none do (error) |
+| computer | `hostsDown` `upPct`, `down` | Some of the hosts checked (`monitor.checkHosts`) don't answer (warning), none do (error); `down`: those that don't (`host:port`) |
 | clock | `clockOff` `why` | The clock's verdict (`host.platform.clock.problem`): warning, or error when badly off |
 | computer | `noEncoder` `off` (warning) | Calls are to be kept as M4A (`archiveM4a`, or a plugin that's on takes it) and can't be: encoding off (`m4a.encoder` `none`), or no encoder found; they're kept as WAV |
+| system | `noCodec` (warning) | A system that's on whose voice needs a codec that doesn't come with the app (TETRA's tables, `host.platform.tetraCodec`) and isn't set up: its calls are followed, not recorded |
 | store | `storeOff` `error`; `writerStopped` (error) | The call store couldn't be opened (nothing is kept until it opens); its writer stopped |
 | store | `writeFailed` `error` (error); `backupFailed` `error`, `retentionFailed` `error` (warning) | Its last batch of writes, its daily backup, or cutting calls past `retentionDays` failed, until the next succeeds |
 | plugin | `pluginProblem` `why` (error) | One that's on can't be run |

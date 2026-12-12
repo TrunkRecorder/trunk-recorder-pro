@@ -586,6 +586,18 @@ pub struct Status {
     pub systems: Vec<SystemStatus>,
     /// Each source's frequency error, as measured and as corrected, and its voice channels.
     pub sources: Vec<SourceReport>,
+    /// What's left off after its decoding panicked [`crate::panics::RESETS`] times, until recording
+    /// starts again.
+    pub left_off: Vec<LeftOff>,
+}
+
+/// A part of the run left off after its decoding panicked [`crate::panics::RESETS`] times ([`Status::left_off`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LeftOff {
+    /// A site: its control channel.
+    Site(SiteId),
+    /// A conventional channel: its system's number and its frequency, Hz.
+    Channel { system: u16, freq_hz: f64 },
 }
 
 /// A system being recorded, trunked or conventional, as [`Engine::status`] reports it.
@@ -2512,6 +2524,7 @@ impl Core {
             sites,
             // ([`Engine::status`] fills these in, from the sources.)
             sources: Vec::new(),
+            left_off: self.trunks.iter().filter(|t| t.resets >= crate::panics::RESETS).map(|t| LeftOff::Site(t.cfg.id)).chain(self.conv.left_off().map(|(system, freq_hz)| LeftOff::Channel { system: system as u16, freq_hz })).collect(),
         }
     }
 
@@ -4059,6 +4072,24 @@ mod tests {
         assert_eq!((r.len(), r[0].site), (1, Some(0)), "{r:?}");
         assert!(r[0].text.contains("a control bug"), "{}", r[0].text);
         assert_eq!(e.broken(), None);
+        assert!(e.status().left_off.is_empty(), "started afresh");
+    }
+
+    /// Past its last reset a site is left off until recording starts again, and its status says so.
+    #[test]
+    fn a_site_left_off_after_its_panics_is_in_the_status() {
+        let e = Engine::new(one_site("s", |_| ())).unwrap();
+        let id = {
+            let mut core = e.core();
+            core.trunks[0].resets = crate::panics::RESETS - 1;
+            let plan = core.trunks[0].cc().plan();
+            *core.trunks[0].cc() = Box::new(PanicsControl(plan));
+            core.trunks[0].cfg.id
+        };
+        e.push_iq(0, &vec![Complex32::new(1e-4, 0.0); 240_000]);
+        let st = e.status();
+        assert_eq!(st.left_off, [LeftOff::Site(id)]);
+        assert!(st.sites.is_empty(), "not running");
     }
 
     /// A conventional channel's receiver panics: the channel closes, its call ended and saved,
@@ -4076,6 +4107,7 @@ mod tests {
         assert_eq!(resets(&ev).len(), 1, "{:?}", resets(&ev));
         assert_eq!(concluded(&ev).iter().map(|c| c.call.end).collect::<Vec<_>>(), [Some(CallEnd::Stopped)]);
         assert_eq!(e.broken(), None);
+        assert!(e.status().left_off.is_empty(), "opens afresh: not left off");
     }
 
     /// A panic outside the parts reset in place breaks the engine: it follows nothing more (no

@@ -767,11 +767,10 @@ pub fn start(ctx: Arc<Ctx>, mut cfg: Config) -> Result<Runner, String> {
         }
     }
     // TETRA's speech codec: its tables (its owner's copy: none come with the app), as looked for
-    // now and again while it runs ([`crate::monitor`]): calls are recorded once they're found.
+    // now and again while it runs ([`crate::monitor`]): calls are recorded once they're found, and
+    // till then each TETRA system has a problem saying so (`noCodec`).
     if cfg.active_systems().any(|s| s.is_tetra()) {
-        if let Some(e) = ctx.tetra_codec.look().problem {
-            log::warn!("TETRA calls are followed, not recorded, until the speech codec's tables are set up ({e})");
-        }
+        ctx.tetra_codec.look();
     }
     session.share_codecs(ctx.tetra_codec.tables());
     session.load_units(&|id| kept::read_units(&ctx.db, id));

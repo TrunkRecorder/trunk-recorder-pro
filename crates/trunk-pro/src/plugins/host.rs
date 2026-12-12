@@ -1381,7 +1381,7 @@ mod tests {
         // (Of a system the run doesn't have, to no one.)
         host.event(&HostMessage::CallStart(trunk_recorder_plugin::CallInfo { system: 0, system_id: 9, talkgroup: 5, ..Default::default() }));
         let scope = |index: u16| trunk_recorder_plugin::SiteScope { index, system_id: index as u32 + 1, ..Default::default() };
-        let problem = |about| trunk_recorder_plugin::Problem { about, level: trunk_recorder_plugin::Level::Error, what: trunk_recorder_plugin::What::ControlLost, since: 0.0 };
+        let problem = |about| trunk_recorder_plugin::Problem { about, level: trunk_recorder_plugin::Level::Error, what: trunk_recorder_plugin::What::ControlLost { hz: None }, since: 0.0 };
         let problems = [trunk_recorder_plugin::About::System(1), trunk_recorder_plugin::About::System(2), trunk_recorder_plugin::About::Site(5), trunk_recorder_plugin::About::Site(6), trunk_recorder_plugin::About::Computer].map(problem).to_vec();
         host.event(&HostMessage::Status(Status { time: 1.0, systems: vec![trunk_recorder_plugin::SystemStatus { scope: scope(0), ..Default::default() }, trunk_recorder_plugin::SystemStatus { scope: scope(1), ..Default::default() }], problems }));
         let (to_all, to_some) = (got(&all_rx), got(&some_rx));

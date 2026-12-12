@@ -6631,7 +6631,7 @@
               "type": "null"
             }
           ],
-          "description": "With a TETRA system set up: where the recorder looks for its speech codec's tables (ETSI's EN 300 395-2 archive) and whether they're there (looked for every 30 s); null without one."
+          "description": "With a TETRA system set up: where the recorder looks for its speech codec's tables (ETSI's EN 300 395-2 archive) and whether they're there (looked for every 30 s; while they aren't, each such system has a `noCodec` problem); null without one. Not sent to listen-only connections."
         },
         "probes": {
           "type": "array",
@@ -8047,10 +8047,17 @@
             "kind": {
               "type": "string",
               "const": "controlLost"
+            },
+            "hz": {
+              "type": [
+                "number",
+                "null"
+              ]
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "hz"
           ],
           "additionalProperties": false
         },
@@ -8115,6 +8122,39 @@
           },
           "required": [
             "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "noCodec"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "decoderStopped"
+            },
+            "hz": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "hz"
           ],
           "additionalProperties": false
         },
@@ -8279,11 +8319,18 @@
             },
             "upPct": {
               "type": "number"
+            },
+            "down": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [
             "kind",
-            "upPct"
+            "upPct",
+            "down"
           ],
           "additionalProperties": false
         },

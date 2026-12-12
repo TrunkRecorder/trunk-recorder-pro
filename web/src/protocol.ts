@@ -2160,8 +2160,8 @@ export type ProblemWhat =
   | { kind: "otherSystem"; why: string }
   /** A TETRA carrier whose site's control channel, on this frequency (Hz), no source receives: no calls on it can be followed. */
   | { kind: "controlElsewhere"; hz: number }
-  /** Its control channel stopped decoding: hunting. */
-  | { kind: "controlLost" }
+  /** Its control channel stopped decoding: hunting; `hz`, the control channel it's on (as it hunts, the one it tries; null: none yet). */
+  | { kind: "controlLost"; hz: number | null }
   /** Control messages lost, %. */
   | { kind: "controlPoor"; lostPct: number }
   /** Messages a second decoded, against its usual (the same quarter hour on earlier days, from the dashboard's history). */
@@ -2170,6 +2170,10 @@ export type ProblemWhat =
   | { kind: "noRecorder" }
   /** A system that lost calls in the last 5 minutes outside every source's band. */
   | { kind: "outOfBand" }
+  /** A system whose voice needs a codec that doesn't come with the app and isn't set up (TETRA's tables; `host.platform.tetraCodec` says where they go): its calls are followed, not recorded. */
+  | { kind: "noCodec" }
+  /** A site's control channel decoding (`hz` empty), or a conventional system's channels on these frequencies (Hz), panicked, were reset three times and are left off until recording starts again. */
+  | { kind: "decoderStopped"; hz: number[] }
   /** A folder calls are written to takes no files: why, in a few words (`host.platform.folders` has the detail and fix), and the files not written since. */
   | { kind: "unwritable"; why: string; lost: number }
   /** A disk under 10% free (warning), under 5% (error): its share used, %. */
@@ -2188,8 +2192,8 @@ export type ProblemWhat =
   | { kind: "throttled" }
   /** Hotter than 80 °C. */
   | { kind: "hot"; celsius: number }
-  /** Of the hosts checked (`monitor.checkHosts`), the share answering, % (none: error). */
-  | { kind: "hostsDown"; upPct: number }
+  /** Of the hosts checked (`monitor.checkHosts`), the share answering, % (none: error), and those that don't (`host:port`). */
+  | { kind: "hostsDown"; upPct: number; down: string[] }
   /** The clock's verdict (`host.platform.clock.problem`), in its words. */
   | { kind: "clockOff"; why: string }
   /** Calls are to be kept as M4A (`archiveM4a`, or a plugin that's on takes it) and can't be: encoding is off (`m4a.encoder` none), or no encoder was found. They're kept as WAV. */
@@ -2387,7 +2391,7 @@ export interface PlatformInfo {
   spotlight?: { path: string; state: "indexed" | "excluded" | "unknown"; why: string } | null;
   /** A newer release on GitHub than the one running (checked once a day); null when up to date, not checked yet, or `monitor.checkUpdates` is off. */
   update?: { version: string; url: string } | null;
-  /** With a TETRA system set up: where the recorder looks for its speech codec's tables (ETSI's EN 300 395-2 archive) and whether they're there (looked for every 30 s); null without one. */
+  /** With a TETRA system set up: where the recorder looks for its speech codec's tables (ETSI's EN 300 395-2 archive) and whether they're there (looked for every 30 s; while they aren't, each such system has a `noCodec` problem); null without one. Not sent to listen-only connections. */
   tetraCodec?: { folder: string; found: boolean; problem: string | null } | null;
   probes: ProbeRow[];
   clock: ClockInfo;
