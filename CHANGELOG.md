@@ -8,6 +8,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Airspy Stop and Start.** Wait for the receiver-off command to return before
   cancelling outstanding sample reads. This prevents the reopen failure seen
   on Airspy Minis when Stop cancelled reads while receiver-off was still pending.
+- **A talkgroup moved to a new channel stays one call (P25 Phase 2).** When a site grants a call
+  and then, mid-transmission, moves it to another frequency or the TDMA carrier's other slot — a
+  simulcast does this at call setup — the recording now follows the move instead of a new call
+  starting and the first being left behind as a 1–2 voice-frame fragment. Those fragments were
+  being uploaded and, sharing the real call's talkgroup and start second, could crowd it out at
+  Broadcastify. A call that goes quiet and reappears on a new channel is still its next
+  transmission, a call of its own, unchanged. A moved call's `freqList` names each channel it was
+  on, with where in its audio and its errors there, and `source_num` is the radio it ended on. If
+  the control channel moves a call back to the channel it just left (within 2 s), a warning says
+  so, once a talkgroup: each move reopens the channel, so its audio may break up.
 - **16-bit samples stay 16-bit until the channelizer takes them.** A bladeRF's sc16 and sc12, a USRP's, a
   SoapySDR device's that sends 16-bit samples (a bladeRF through SoapyBladeRF), a SpyServer's 16-bit stream
   (its digital gain still divided out) and cs16 captures were made

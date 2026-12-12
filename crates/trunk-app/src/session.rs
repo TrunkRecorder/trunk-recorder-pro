@@ -2343,6 +2343,7 @@ impl Session {
             first_s: None,
             call_num: None,
             first_talker: None,
+            seams: &[],
         };
         let mut r = trunk_core::trunk::record::call_record(c, &info).0;
         (r.source_num, r.recorder_num) = (-1, -1);

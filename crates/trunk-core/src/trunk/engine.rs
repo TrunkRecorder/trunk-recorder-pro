@@ -37,7 +37,7 @@ use super::message::{AdjacentSite, Message, MessageType, Neighbours};
 use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
 use trunk_recorder_plugin::CopyFate;
 use super::record::{save_call, RecordedOn, SaveContext};
-use super::recorded::Recorded;
+use super::recorded::{Recorded, Seam};
 use super::inband::InBandSpec;
 use super::record::{Concluded, SaveRules};
 use super::tally::{self, FrameCount};
@@ -1336,15 +1336,19 @@ impl SysHost<'_> {
         }
     }
 
-    /// Record `call`: a recorder of the pool, its voice channel opened.
-    fn take_recorder(&mut self, call: &Call) -> Result<(), NotRecorded> {
+    /// The source a recording of `call` takes its voice channel from: one
+    /// that covers its frequency, its voice one we decode.
+    fn source_to_record(&self, call: &Call) -> Result<usize, NotRecorded> {
         if !self.decoding.decodes(call.voice.codec()) {
             return Err(NotRecorded::NoDecoder);
         }
+        self.radio.source_for(call.system as usize, call.freq_hz as f64).ok_or(NotRecorded::NoSource)
+    }
+
+    /// Record `call`: a recorder of the pool, its voice channel opened.
+    fn take_recorder(&mut self, call: &Call) -> Result<(), NotRecorded> {
+        let src = self.source_to_record(call)?;
         let r = &mut *self.radio;
-        let Some(src) = r.source_for(call.system as usize, call.freq_hz as f64) else {
-            return Err(NotRecorded::NoSource);
-        };
         let recorder_num = r.free_nums.pop().unwrap_or_else(|| {
             r.next_num += 1;
             r.next_num - 1
@@ -1376,6 +1380,22 @@ impl RecorderHost for SysHost<'_> {
         self.take_recorder(new)
     }
 
+    fn relocate(&mut self, was: &Call, moved: &Call) -> Result<(), NotRecorded> {
+        // A recording lives under its call id, not its channel, so a call the
+        // site moved keeps its recorder and its audio so far: give up the old
+        // channel, open the new one. (Neither step touches the recording or its
+        // recorder number; `was` is recording, so `release` clears its slot.)
+        // The new channel can be another radio's: its recording says so, and
+        // where its audio went on there (its call record's `freqList`).
+        let src = self.source_to_record(moved)?;
+        self.release(was);
+        if let Some(r) = self.radio.recordings.get_mut(&moved.id) {
+            r.on.source = src;
+            r.rec.seams.push(Seam { left_hz: was.freq_hz, at_sample: r.rec.audio.len(), at_s: moved.last_update_s });
+        }
+        self.open_channel(moved, src);
+        Ok(())
+    }
 
     fn follow(&mut self, call: &Call) -> bool {
         // Only with a recorder's worth of room to spare, and only where its voice channel says who talks.
@@ -1883,6 +1903,10 @@ impl Trunk {
             }
             let mut host = self.host(radio, sys);
             self.calls.handle(&st.msgs, self.now_s, sys.policy(), &mut host, call_events);
+            // A call the site moved back to a channel it had just left.
+            for b in std::mem::take(&mut self.calls.bounced) {
+                events.push(self.note(NoteLevel::Warning, b.to_string()));
+            }
         }
         self.count_air(cc.quiet_s == 0.0, cc.counts != (self.good, self.bad));
         (self.good, self.bad) = cc.counts;
