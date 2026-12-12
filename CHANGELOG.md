@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Every site that heard a multi-site call is listed on it (#394).** When a site's copy of a
+  transmission began a few seconds after the others, it was correctly held as a duplicate, but it
+  was missing from the saved call's `copies` (the call's Sites panel), so the call looked as if
+  fewer sites had heard it. A saved call now waits while another site's copy that may be a
+  duplicate of it is still going (no longer than its audio can overlap), and that copy is listed
+  on the call that holds it.
 - **Harris Phase 1 talker aliases up to 28 characters.** Harris sends a Phase 1 alias in four link
   control blocks (LCO 0x32–0x35), 7 characters each, as SDRTrunk and dsd-fme read them. They were
   read as two 14-character aliases, so a long one was cut ("STATION 12 BAT") and the radio's name
