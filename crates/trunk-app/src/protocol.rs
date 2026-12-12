@@ -292,8 +292,17 @@ pub enum ToClient {
     /// access: other machines' addresses, device arguments and where drivers are looked for).
     Radios { radios: Value },
     /// The recording's phase; `restart_needed`: the config was edited, since
-    /// Start, in what a run reads only when it starts ([`crate::config::Config::needs_restart`]).
-    State { phase: Phase, error: Option<String>, ended: bool, restart_needed: bool },
+    /// Start, in what a run reads only when it starts ([`crate::config::Config::needs_restart`]);
+    /// `app_restart`: the storage settings saved since the app started that it reads only then
+    /// ([`crate::config::StorageSettings::waits_for_app_start`]; left out when none).
+    State {
+        phase: Phase,
+        error: Option<String>,
+        ended: bool,
+        restart_needed: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        app_restart: Vec<crate::config::StoreSetting>,
+    },
     /// The config, and its version: the number an edit of it is sent with.
     Config { config: Box<Config>, version: u64 },
     /// Answers setConfig: the config's version now; `error` when the edit

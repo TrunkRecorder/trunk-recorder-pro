@@ -136,6 +136,13 @@ were a hand list of keys; now they are the source as the config writes it with w
 `centerHz`, and the settings the list had missed (a bladeRF's bandwidth, an RFOne's input, a SpyServer's format
 and gain). A reader that listed the keys it expects should take any it finds.
 
+**14. `state` says which storage settings wait for the app's next start.** New: `appRestart`, the keys under
+`storage` saved since Trunk Recorder Pro started that its store reads only then (`backend`, `url`, `lowWrite`,
+`radioIndex`, `talkgroupIndex`, `commitSeconds`, `retentionDays`, `statsDays`); left out when none. It is apart
+from `restartNeeded` (the next recording Start): only starting the app again takes these. `GET /api/v1/storage`'s
+`retentionDays` and `commitSeconds` are now the ones the store opened with, not the config's. An app that edits
+storage settings can show `appRestart`; one that doesn't can ignore it.
+
 ### Plugins (`trunk-recorder-plugin` 0.23.0)
 
 Rebuild on 0.23.0. A plugin built on 0.22 keeps running against the new recorder with these gaps: every copy's

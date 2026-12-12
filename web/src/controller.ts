@@ -57,6 +57,7 @@ import type {
   StatsRange,
   SiteIdentity,
   SourceProfile,
+  StoreSetting,
   TuneReport,
   Spectrum,
   SurveyBand,
@@ -186,6 +187,8 @@ export interface AppState {
   tune: TuneReport | null;
   /** Settings changed since this run started that only apply after a restart: the recorder's verdict (Config::needs_restart), with its phase. */
   restartNeeded: boolean;
+  /** Storage settings saved since the app started that wait for its next start: the recorder's verdict (`state.appRestart`). */
+  appRestart: StoreSetting[];
   /** Plugin settings changes held until Apply, in the order made ([`holdChange`]). */
   held: HeldChange[];
   /** This browser's changes: being saved, all saved, or the last one wasn't (`saveError`: why); idle before any. */
@@ -319,6 +322,7 @@ let state: AppState = {
   profiling: null,
   tune: null,
   restartNeeded: false,
+  appRestart: [],
   held: [],
   saveStatus: "idle",
   saveError: null,
@@ -520,7 +524,7 @@ function take(m: FromRecorder): void {
       if (!pendingConfig) sendListsAfterSave(server.config);
       break;
     case "state":
-      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], dropped: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
+      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, appRestart: m.appRestart ?? [], ...(m.phase === "starting" ? { calls: [], dropped: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
       // A new run counts from nothing: what it counts is all since the reset.
       if (m.phase === "starting") keepCountsReset((k) => !runCounted(k));
       if (m.phase === "idle") set({ nowPlaying: null, stats: null });

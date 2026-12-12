@@ -176,6 +176,7 @@ card last:
   - Keep **Write every, s** (`storage.commitSeconds`) at its 300 or raise it: more often writes
     more ([Commits](../configuration/storage.md#commits)).
 
+  Each takes effect when Trunk Recorder Pro next starts (Setup marks it **Next app start** until then).
   These are bytes written; how long a given card lasts wasn't measured.
 
 ## Where things are kept

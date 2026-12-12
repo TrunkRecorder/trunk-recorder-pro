@@ -148,10 +148,8 @@ async fn storage(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Calle
     if let Some(r) = refused(&ctx, &caller) {
         return r;
     }
-    let (retention_days, commit_seconds) = {
-        let cfg = ctx.config.lock().unwrap();
-        (cfg.storage.retention_days, cfg.storage.commit_seconds)
-    };
+    // (What the store goes by: the settings it opened with, Ctx::opened_storage.)
+    let (retention_days, commit_seconds) = (ctx.opened_storage.retention_days, ctx.opened_storage.commit_seconds);
     match read(&ctx, |db| db.info()).await {
         Ok(i) => {
             let mut v = json!({

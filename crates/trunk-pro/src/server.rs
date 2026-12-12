@@ -2508,6 +2508,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A storage setting the store reads only when the app starts, saved, is told as waiting
+    /// for that (recording or not), and no longer once it's put back as the store opened with it.
+    #[test]
+    fn a_store_setting_saved_waits_for_the_next_start_of_the_app() {
+        use trunk_app::config::StoreSetting;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-app-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        super::edit_config(&ctx, |c| (c.storage.low_write, c.storage.registry_days) = (true, 30)).unwrap();
+        let p = ctx.phase.lock().unwrap().clone();
+        assert_eq!((p.app_restart, p.restart_needed), (vec![StoreSetting::LowWrite], false), "the registry's limit applies at once");
+        super::edit_config(&ctx, |c| c.storage.low_write = false).unwrap();
+        assert!(ctx.phase.lock().unwrap().app_restart.is_empty(), "as the store opened");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A system added to a config restored from before another was removed
     /// isn't given the removed one's id, which the call store still keeps its
     /// calls, names and history under: it's numbered above every stored one.

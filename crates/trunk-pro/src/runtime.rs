@@ -99,11 +99,13 @@ pub struct PhaseInfo {
     pub ended: bool,
     /// The config waits for the next Start ([`Ctx::restart_check`]).
     pub restart_needed: bool,
+    /// The storage settings that wait for the app's next start ([`Ctx::restart_check`]).
+    pub app_restart: Vec<trunk_app::config::StoreSetting>,
 }
 
 impl PhaseInfo {
     pub fn message(&self) -> ToClient {
-        ToClient::State { phase: self.phase, error: self.error.clone(), ended: self.ended, restart_needed: self.restart_needed }
+        ToClient::State { phase: self.phase, error: self.error.clone(), ended: self.ended, restart_needed: self.restart_needed, app_restart: self.app_restart.clone() }
     }
 }
 
@@ -135,6 +137,9 @@ pub struct Ctx {
     pub dropped: Mutex<VecDeque<DroppedCall>>,
     /// The call store: every finished call, indexed (off when it can't be opened).
     pub db: crate::db::Db,
+    /// The storage settings the store and the dashboard's history opened with, when the
+    /// app started: what they go by until the next ([`trunk_app::config::StorageSettings::waits_for_app_start`]).
+    pub opened_storage: trunk_app::config::StorageSettings,
     /// Signalled by a browser's `quit`.
     pub quit: tokio::sync::Notify,
     /// The interfaces the config serves changed: the server serves them so ([`crate::interfaces::serve::reconcile`]).
@@ -327,13 +332,15 @@ impl Ctx {
         version
     }
 
-    /// Whether the config as it is now (`now`) waits for the next Start:
-    /// told the browsers, with the phase, when that changes.
+    /// Whether the config as it is now (`now`) waits for the next Start, and which of its
+    /// storage settings for the app's next start: told the browsers, with the phase, when
+    /// that changes.
     pub fn restart_check(&self, now: &Config) {
         let need = self.run.lock().unwrap().as_ref().is_some_and(|run| now.needs_restart(run));
+        let app = now.storage.waits_for_app_start(&self.opened_storage);
         let mut p = self.phase.lock().unwrap();
-        if p.restart_needed != need {
-            p.restart_needed = need;
+        if p.restart_needed != need || p.app_restart != app {
+            (p.restart_needed, p.app_restart) = (need, app);
             publish(&self.hub, p.message());
         }
     }
@@ -350,7 +357,7 @@ impl Ctx {
         let mut p = self.phase.lock().unwrap();
         // (Starting: the config is the run's.)
         let restart_needed = p.restart_needed && !matches!(phase, Phase::Idle | Phase::Starting);
-        *p = PhaseInfo { phase, error, ended, restart_needed };
+        *p = PhaseInfo { phase, error, ended, restart_needed, app_restart: std::mem::take(&mut p.app_restart) };
         publish(&self.hub, p.message());
     }
 

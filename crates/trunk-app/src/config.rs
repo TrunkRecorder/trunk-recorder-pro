@@ -3386,6 +3386,43 @@ impl StorageSettings {
 
     /// What `commitSeconds` may be.
     pub const COMMIT_SECONDS: std::ops::RangeInclusive<u32> = 10..=3600;
+
+    /// Which of these settings, saved since the store opened with `opened` (at the
+    /// app's start), wait for the app's next start: the store and the dashboard's
+    /// history read them only when it starts. The registry's limits apply at once
+    /// (the registry takes them with each config), and `siteActivity` at the next
+    /// recording Start ([`Config::live_parts`]). The URL counts only for PostgreSQL.
+    pub fn waits_for_app_start(&self, opened: &StorageSettings) -> Vec<StoreSetting> {
+        let url = self.backend == StorageBackend::Postgres && self.url != opened.url;
+        [
+            (StoreSetting::Backend, self.backend != opened.backend),
+            (StoreSetting::Url, url),
+            (StoreSetting::LowWrite, self.low_write != opened.low_write),
+            (StoreSetting::RadioIndex, self.radio_index != opened.radio_index),
+            (StoreSetting::TalkgroupIndex, self.talkgroup_index != opened.talkgroup_index),
+            (StoreSetting::CommitSeconds, self.commit_seconds != opened.commit_seconds),
+            (StoreSetting::RetentionDays, self.retention_days != opened.retention_days),
+            (StoreSetting::StatsDays, self.stats_days != opened.stats_days),
+        ]
+        .into_iter()
+        .filter_map(|(s, changed)| changed.then_some(s))
+        .collect()
+    }
+}
+
+/// A storage setting read only when the app starts, by its config key
+/// ([`StorageSettings::waits_for_app_start`]).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum StoreSetting {
+    Backend,
+    Url,
+    LowWrite,
+    RadioIndex,
+    TalkgroupIndex,
+    CommitSeconds,
+    RetentionDays,
+    StatsDays,
 }
 
 impl Default for StorageSettings {
@@ -5754,6 +5791,26 @@ mod tests {
         assert!(edit(&|c| c.storage.site_activity = false), "the session counts sites as it started");
         // A gain waits for the next Start, unless the run took it live (it then has it too).
         assert!(edit(&|c| if let SourceKind::Rtlsdr { gain_db, .. } = &mut c.sources[0].kind { *gain_db = 20.0 }));
+        assert!(!edit(&|c| c.storage.low_write = true), "the store's settings wait for the app, not the recording");
+    }
+
+    /// The store's settings wait for the app's next start, each by its key; the registry's
+    /// limits and Activity by site don't, nor a PostgreSQL URL while the store is SQLite.
+    #[test]
+    fn store_settings_wait_for_the_next_start_of_the_app() {
+        let opened = StorageSettings::default();
+        let waits = |f: &dyn Fn(&mut StorageSettings)| {
+            let mut s = opened.clone();
+            f(&mut s);
+            s.waits_for_app_start(&opened)
+        };
+        assert!(waits(&|_| {}).is_empty());
+        assert_eq!(waits(&|s| s.low_write = true), [StoreSetting::LowWrite]);
+        assert_eq!(waits(&|s| (s.radio_index, s.retention_days, s.stats_days, s.commit_seconds) = (false, 30, 30, 600)), [StoreSetting::RadioIndex, StoreSetting::CommitSeconds, StoreSetting::RetentionDays, StoreSetting::StatsDays]);
+        assert!(waits(&|s| (s.registry_radios, s.registry_days, s.site_activity) = (0, 0, false)).is_empty(), "the registry takes its limits live; sites wait for Start");
+        assert!(waits(&|s| s.url = "postgres://db/trp".into()).is_empty(), "no URL is read for SQLite");
+        assert_eq!(waits(&|s| (s.backend, s.url) = (StorageBackend::Postgres, "postgres://db/trp".into())), [StoreSetting::Backend, StoreSetting::Url]);
+        assert_eq!(serde_json::to_value(StoreSetting::LowWrite).unwrap(), "lowWrite", "named by its config key");
     }
 
     /// Undo puts back what waits for the next Start, as the run has it, and keeps every

@@ -1691,7 +1691,10 @@ when it starts — the sources as their radios take them (without a `name`), the
 conventional systems without what applies live (plugins and delays, sharing and its link, FCC
 call signs, a channel file's status), the recording rules — and the `state` message carries the
 verdict as `restartNeeded`, with the phase (`idle`, `starting`, `running`, `stopping`). The
-interface shows it; it doesn't work it out.
+store's settings wait longer, for the app's next start: `Ctx::opened_storage` keeps those the store
+and the dashboard's history opened with, `StorageSettings::waits_for_app_start` says which of the
+config's differ, and the same message carries them as `appRestart`. The interface shows both; it
+doesn't work either out.
 
 **Tuning a gain while recording** (`tuneGain`; `trunk-app/src/gain.rs`, `trunk-app/src/tune.rs`,
 `trunk-pro/src/tune.rs`). `GainPlan::of` is each radio kind's gain as something to search: its

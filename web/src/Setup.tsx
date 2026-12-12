@@ -97,7 +97,7 @@ import { TalkgroupPicker } from "./TalkgroupPick.tsx";
 import { SignalTaps } from "./Taps.tsx";
 import { SystemSignals } from "./Signals.tsx";
 import { IconAntenna, IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
-import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyServer, SoapyState, Source, SampleFormat, Stereo, StorageSettings, System, WireFormat } from "./protocol.ts";
+import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyServer, SoapyState, Source, SampleFormat, Stereo, StorageSettings, StoreSetting, System, WireFormat } from "./protocol.ts";
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
 import { SurveyPanel } from "./Survey.tsx";
@@ -3594,11 +3594,20 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
 /**
  * Setup → Data (desktop app): where the recorder keeps what it keeps (the
  * call index, talkgroups, aliases, the radio registry, the dashboard's
- * history) and how much it writes. Each takes effect from the next start.
+ * history) and how much it writes. The store reads most of these only when
+ * the app starts: each one saved since says so (the recorder's `appRestart`).
  * What's in it and how big: the dashboard's Platform → Storage.
  */
 function DataTab(props: { c: Config }) {
   const st = props.c.storage;
+  const waiting = useApp().appRestart;
+  // (A setting saved that the store takes only when the app next starts: a chip beside it.)
+  const nextStart = (...keys: StoreSetting[]) =>
+    keys.some((k) => waiting.includes(k)) && (
+      <span className="chip warn" title="Saved · the store takes it when Trunk Recorder Pro next starts">
+        Next app start
+      </span>
+    );
   const set = (patch: Partial<StorageSettings>) => updateConfig((x) => void (x.storage = { backend: "sqlite", url: "", retentionDays: 120, commitSeconds: 300, ...x.storage, ...patch }));
   const low = !!st?.lowWrite;
   const registryRadios = st?.registryRadios ?? 20000;
@@ -3608,7 +3617,7 @@ function DataTab(props: { c: Config }) {
     { key: "radioIndex", label: "Radio call history", use: INDEX_USES.transmissions_radio, on: st?.radioIndex !== false, cost: "High", level: "warn" },
   ] as const;
   return (
-    <Section title="Data" hint="Changes apply from the next start">
+    <Section title="Data" hint="Kept between runs">
       <section className="set-card">
         <Group
           title="Store"
@@ -3619,14 +3628,22 @@ function DataTab(props: { c: Config }) {
             </>
           }
         >
-          <Field label="Kept in">
+          <Field label="Kept in" hint={nextStart("backend")}>
             <select value={st?.backend ?? "sqlite"} onChange={(e) => set({ backend: e.target.value as "sqlite" | "postgres" })}>
               <option value="sqlite">This computer (SQLite)</option>
               <option value="postgres">A PostgreSQL server</option>
             </select>
           </Field>
           {st?.backend === "postgres" && (
-            <Field label="PostgreSQL connection" hint="One recorder per database or schema" wide>
+            <Field
+              label="PostgreSQL connection"
+              hint={
+                <>
+                  {nextStart("url")} One recorder per database or schema
+                </>
+              }
+              wide
+            >
               <TextInput className="mono" value={st.url ?? ""} placeholder="postgres://user:password@host/database" onChange={(v) => set({ url: v })} />
             </Field>
           )}
@@ -3650,10 +3667,13 @@ function DataTab(props: { c: Config }) {
                 Low-write
               </button>
             </div>
+            {nextStart("lowWrite")}
             {low && (
               <Figs
                 inline
                 items={[
+                  // (Saved and not yet in force: said first, so the figures read as what's to come.)
+                  waiting.includes("lowWrite") && { k: "From", v: "Next app start", level: "warn" },
                   { k: "Call lists", v: "Recent calls only", title: "No call index" },
                   { k: "Dashboard history", v: "Hourly" },
                   { k: "Commit", v: "Hourly" },
@@ -3669,6 +3689,7 @@ function DataTab(props: { c: Config }) {
                   <Info label={x.label}>
                     Finds {x.use.finds}. Used by {x.use.used}. On a busy system the radio index is most of what the store writes, the talkgroup index about a third as much.
                   </Info>
+                  {nextStart(x.key)}
                 </div>
                 <Figs
                   inline
@@ -3679,7 +3700,15 @@ function DataTab(props: { c: Config }) {
                 />
               </div>
             ))}
-          <Field label="Write every, s" hint="Longer: fewer writes" info="Calls show at once either way.">
+          <Field
+            label="Write every, s"
+            hint={
+              <>
+                {nextStart("commitSeconds")} Longer: fewer writes
+              </>
+            }
+            info="Calls show at once either way."
+          >
             <NumberInput label="Write every, s" value={st?.commitSeconds ?? 300} onChange={(v) => set({ commitSeconds: Math.max(10, Math.min(3600, Math.round(v ?? 300))) })} />
           </Field>
         </Group>
@@ -3724,10 +3753,24 @@ function DataTab(props: { c: Config }) {
           )}
         </Group>
         <Group title="How long">
-          <Field label="Call history, days" hint="0: forever · files untouched" info="How long calls stay findable by talkgroup and radio. Their files aren't touched.">
+          <Field
+            label="Call history, days"
+            hint={
+              <>
+                {nextStart("retentionDays")} 0: forever · files untouched
+              </>
+            }
+            info="How long calls stay findable by talkgroup and radio. Their files aren't touched.">
             <NumberInput label="Call history, days" value={st?.retentionDays ?? 120} onChange={(v) => set({ retentionDays: Math.max(0, Math.round(v ?? 120)) })} />
           </Field>
-          <Field label="Dashboard history, days" hint="Hourly · 0: forever" info="How far back the dashboard's charts go, kept by the hour.">
+          <Field
+            label="Dashboard history, days"
+            hint={
+              <>
+                {nextStart("statsDays")} Hourly · 0: forever
+              </>
+            }
+            info="How far back the dashboard's charts go, kept by the hour.">
             <NumberInput label="Dashboard history, days" value={st?.statsDays ?? 365} onChange={(v) => set({ statsDays: Math.max(0, Math.round(v ?? 365)) })} />
           </Field>
         </Group>

@@ -986,7 +986,12 @@ export interface PhaseState {
   ended: boolean;
   /** The config was edited, since Start, in what a run reads only when it starts (the recorder's Config::needs_restart): Stop, then Start, to take it. */
   restartNeeded: boolean;
+  /** The storage settings saved since the app started that its store reads only then (the recorder's StorageSettings::waits_for_app_start): they take effect when Trunk Recorder Pro next starts. Absent: none. */
+  appRestart?: StoreSetting[];
 }
+
+/** A storage setting read only when the app starts, by its key in `StorageSettings`. */
+export type StoreSetting = "backend" | "url" | "lowWrite" | "radioIndex" | "talkgroupIndex" | "commitSeconds" | "retentionDays" | "statsDays";
 
 /** One system being recorded: trunked (with a site running) or conventional. `index` is what calls and audio carry as `system`. */
 export interface SystemStatus {

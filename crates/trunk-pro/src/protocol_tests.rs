@@ -483,6 +483,7 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
     db.set_systems(&cfg);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(crate::statstore::memory_minutes(&db))));
     let _ = shared.history.set(series.clone());
+    let opened_storage = cfg.storage.clone();
     let ctx = Arc::new(crate::runtime::Ctx {
         config_path: dir.join("config.json"),
         config: Mutex::new(cfg),
@@ -495,6 +496,7 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         recent: Mutex::new(Default::default()),
         dropped: Mutex::new(Default::default()),
         db,
+        opened_storage,
         quit: tokio::sync::Notify::new(),
         interfaces_due: tokio::sync::Notify::new(),
         survey_last: Mutex::new(None),
@@ -729,7 +731,8 @@ fn the_servers_messages() {
         ToClient::Config { config: Box::default(), version: 1 },
         ToClient::ConfigSaved { version: 3, error: None },
         ToClient::ConfigSaved { version: 3, error: Some("changed elsewhere".into()) },
-        crate::runtime::PhaseInfo { phase: trunk_app::protocol::Phase::Running, error: Some("x".into()), ended: false, restart_needed: true }.message(),
+        crate::runtime::PhaseInfo { phase: trunk_app::protocol::Phase::Running, error: Some("x".into()), ended: false, restart_needed: true, ..Default::default() }.message(),
+        crate::runtime::PhaseInfo { app_restart: vec![trunk_app::config::StoreSetting::LowWrite, trunk_app::config::StoreSetting::StatsDays], ..Default::default() }.message(),
         crate::server::devices(),
         ToClient::Radios { radios: crate::radio::radios_json(false, &[], false) },
         // bladeRFs as they're found (the list above has only those plugged in here): one not opened yet, one that has been.

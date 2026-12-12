@@ -127,6 +127,16 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
   sources the capture's config no longer has
   (`trunk-pro/src/iq_capture.rs:597-613`; keeping what the radio reaches is
   by design). **Done: `computer_name` asked once (`OnceLock`); `siteActivity` kept from the run in `live_parts` (restart banner, test); `Rf.tsx` reads `THRESHOLDS.ppmOff` (2, generated); `one_radio` pins what it keeps to the captured radio only (test).**
+- [x] **V** (Found after the review.) `storage.lowWrite` and most other storage settings are read once, when
+  the app starts (`Db::from_settings`, `statstore::Store::start`, the store's writer for `retentionDays`), but
+  Setup → Data showed a change as if in force and nothing said it waited. **Done: decided to say it, not apply
+  it live. `Ctx::opened_storage` keeps the settings the store opened with; `StorageSettings::waits_for_app_start`
+  is the one rule for which of the config's differ (`backend`, `url` for PostgreSQL, `lowWrite`, `radioIndex`,
+  `talkgroupIndex`, `commitSeconds`, `retentionDays`, `statsDays`; the registry's limits are live and
+  `siteActivity` waits for the next recording Start); `Ctx::restart_check` sends them in `state.appRestart`
+  beside `restartNeeded`, and the Data tab marks each **Next app start** (Low-write's figures headed "From: Next
+  app start"). `/api/v1/storage` and the backfill read the opened settings. Tests: config, server, web
+  `dataRestart.test.tsx`.**
 
 ## 3. Themes
 

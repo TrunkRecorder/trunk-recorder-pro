@@ -2871,6 +2871,13 @@
               "type": "boolean",
               "description": "The config was edited, since Start, in what a run reads only when it starts (the recorder's Config::needs_restart): Stop, then Start, to take it."
             },
+            "appRestart": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/StoreSetting"
+              },
+              "description": "The storage settings saved since the app started that its store reads only then (the recorder's StorageSettings::waits_for_app_start): they take effect when Trunk Recorder Pro next starts. Absent: none."
+            },
             "type": {
               "type": "string",
               "const": "state"
@@ -10798,6 +10805,20 @@
         "interface"
       ],
       "description": "Which store: the plugins' (the registry) or the interfaces'."
+    },
+    "StoreSetting": {
+      "type": "string",
+      "enum": [
+        "backend",
+        "url",
+        "lowWrite",
+        "radioIndex",
+        "talkgroupIndex",
+        "commitSeconds",
+        "retentionDays",
+        "statsDays"
+      ],
+      "description": "A storage setting read only when the app starts, by its key in `StorageSettings`."
     },
     "StoreSizes": {
       "type": "object",

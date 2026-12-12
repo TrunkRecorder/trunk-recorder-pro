@@ -88,8 +88,8 @@ paths:
                   calls: { type: integer, format: int64 }
                   oldestMs: { type: integer, format: int64, nullable: true, description: Start time of the oldest call; null when empty. }
                   newestMs: { type: integer, format: int64, nullable: true, description: Start time of the newest call; null when empty. }
-                  retentionDays: { type: integer, description: "`storage.retentionDays`; 0 keeps every call. The calls' files on disk aren't touched." }
-                  commitSeconds: { type: integer, description: "`storage.commitSeconds`: the least time between two commits under load." }
+                  retentionDays: { type: integer, description: "`storage.retentionDays` as the store opened with it (a change waits for the next start); 0 keeps every call. The calls' files on disk aren't touched." }
+                  commitSeconds: { type: integer, description: "`storage.commitSeconds` as the store opened with it: the least time between two commits under load." }
         "404": { description: The door is off. }
         "500": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }

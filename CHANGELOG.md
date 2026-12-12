@@ -5,6 +5,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Setup → Data says which storage settings wait for Trunk Recorder Pro's next start.** The store and the
+  dashboard's history read most of their settings once, when the app starts: switching **Writes** to Low-write
+  saved the config and the page showed the Low-write figures at once, but nothing changed until the app was
+  started again, and nothing said so (the same for the store's backend and URL, both call indexes, **Write
+  every**, **Call history** and **Dashboard history** days). The recorder now keeps the settings its store opened
+  with and says which saved ones differ (one rule, `StorageSettings::waits_for_app_start`); the Data tab marks
+  each **Next app start**, and Low-write's figures are headed "From: Next app start" until then. The registry's
+  limits apply at once, as before, and **Activity by site** at the next recording Start. Stopping and starting
+  recording doesn't take the others; quitting and starting the app does. **What changes:** the `state` message
+  has `appRestart`, the keys under `storage` waiting for the app's next start (left out when none);
+  `GET /api/v1/storage`'s `retentionDays` and `commitSeconds` are the ones the store opened with.
 - **Every radio found by serial takes its own on First available: Airspy, HydraSDR, HackRF and bladeRF as an
   RTL-SDR does.** Which found radio a source opens (`Takes`, #337) was worked out for every source but used by the
   RTL-SDR driver alone; the others opened "the first", so a source on **First available** that started first could

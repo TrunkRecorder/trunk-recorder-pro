@@ -1043,7 +1043,9 @@ fn serve(a: &Args) {
     let tls = cfg.server.tls.as_ref().map(|t| tls::Tls::new(t, &config_path).unwrap_or_else(|e| fatal(&format!("{}: HTTPS (server.tls): {e}", config_path.display()))));
     // The call store, and the config as it comes in like any other ([`server::accept`]: new systems
     // numbered above every one the store keeps anything for, and what's wrong with it said).
-    let db = db::Db::from_settings(&cfg.storage, &paths::data_dir());
+    // (Read once: what the store and the dashboard's history go by until the next start, Ctx::opened_storage.)
+    let opened_storage = cfg.storage.clone();
+    let db = db::Db::from_settings(&opened_storage, &paths::data_dir());
     for why in server::accept(&mut cfg, None, &config_path, db.first_free_system_id()) {
         log::warn!("{}: {why}", config_path.display());
     }
@@ -1112,7 +1114,7 @@ fn serve(a: &Args) {
     db.set_systems(&cfg);
     kept::load_registry(&db, &shared);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(statstore::memory_minutes(&db))));
-    let store = statstore::Store::start(series.clone(), db.clone(), cfg.storage.stats_days, cfg.storage.low_write);
+    let store = statstore::Store::start(series.clone(), db.clone(), opened_storage.stats_days, opened_storage.low_write);
     // (Each control channel's usual rate starts from it.)
     let _ = shared.history.set(series.clone());
     {
@@ -1154,6 +1156,7 @@ fn serve(a: &Args) {
         recent: Mutex::new(std::collections::VecDeque::new()),
         dropped: Mutex::new(std::collections::VecDeque::new()),
         db,
+        opened_storage,
         quit: tokio::sync::Notify::new(),
         interfaces_due: tokio::sync::Notify::new(),
         survey_last: Mutex::new(None),
