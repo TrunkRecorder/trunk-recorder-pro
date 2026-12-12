@@ -9,6 +9,7 @@ import { Card, Choice, Figs, Light } from "../charts.tsx";
 import { ago, clockAt, csvLine, dur, ms } from "../fmt.ts";
 import type { MonitorEvent } from "../protocol.ts";
 import { FOLDER_LABEL, dashSystems, gainFix, problemText, spoolRemovedFix, type Place } from "./data.ts";
+import { TableWrap } from "../scrollRow.tsx";
 
 // ── an event in words ────────────────────────────────────────────────────────
 
@@ -285,7 +286,7 @@ export function EventsPage() {
         {rows.length === 0 ? (
           <p className="empty">{all.length ? "None like that." : "Nothing notable yet."}</p>
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="calls clickable-rows events-table">
               <thead>
                 <tr>
@@ -308,7 +309,7 @@ export function EventsPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
     </div>

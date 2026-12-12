@@ -126,6 +126,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   counted as **Unreported** (above). A minute in which a radio's samples came 250 ms
   late or more is told in the log's summary of the minute, as information ("its samples came up to 640 ms late,
   the network or its server holding them up").
+- **On a phone, the menu, Setup's tabs and wide tables show there's more.** A row too wide for the screen has an
+  arrow at each end with more past it; swipe, or tap the arrow. A table wider than its box fades out at each end with
+  more past it. And turning **Sign-in** on in Setup (Access) goes to the form it
+  needs filled in first, which was off the screen: the switch seemed to do nothing.
 
 ## [0.6.6] — 2026-12-09
 

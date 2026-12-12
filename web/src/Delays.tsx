@@ -11,6 +11,7 @@ import { useState } from "react";
 import { minutes, talkgroupList } from "./fieldText.ts";
 import { DraftInput, Field, TalkgroupHint } from "./inputs.tsx";
 import type { Config, DelayRule, PluginInfo } from "./protocol.ts";
+import { TableWrap } from "./scrollRow.tsx";
 
 /** Where a list of rules is: every system's (the top of the config), or one system's. */
 type Scope = "every" | SystemRef;
@@ -163,7 +164,7 @@ function RuleTable(props: { at: Scope; rules: DelayRule[]; plugins: PluginInfo[]
   return (
     <>
       {rules.length > 0 && (
-        <div className="table-wrap channels-wrap">
+        <TableWrap className="channels-wrap">
           <table className="calls channels delays">
             <thead>
               <tr>
@@ -210,7 +211,7 @@ function RuleTable(props: { at: Scope; rules: DelayRule[]; plugins: PluginInfo[]
               })}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       )}
       <div className="row">
         <button type="button" className="btn ghost small" onClick={() => editRules(at, (rs) => [...rs, { delayS: 600 }])}>

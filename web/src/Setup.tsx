@@ -114,6 +114,7 @@ import { AccessSection } from "./Access.tsx";
 import { BiasT, CopyButton, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
 import { asTyped, cleanShortName, lcnTable, mhz, mhzList, msps } from "./fieldText.ts";
 import { SourceSuggestion, SourcesAdvice, useSourceAdvice } from "./sourceAdvice.tsx";
+import { ScrollRow, scrollBehavior, TableWrap } from "./scrollRow.tsx";
 import { openTodos, waiting, type Waiting } from "./todo.ts";
 import { allModes, modeInfo } from "./modes.ts";
 import { folderProblem, parseAccess, sameAccess, sameChannel, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
@@ -134,33 +135,36 @@ function useTodosAt(kinds: string[], name: string): number {
 function tabOf(target: string): SetupTab {
   if (target.startsWith("plugin")) return "plugins";
   if (target.startsWith("src-")) return "radios";
+  if (target.startsWith("access-")) return "access";
   return /^(channels|squelch|convplug|convunits|convsignals|conv)-/.test(target) ? "conventional" : "systems";
 }
 
-/** Show a setup field (`need-<target>`): switch to its page and tab, scroll to it and flash it. */
-export function showTodo(target: string, tries = 0): void {
+/** Show a setup field (`need-<target>`): switch to its page and tab, scroll to it and flash it
+ * (and with `focus`, ready to type in: it, or the first field in it). */
+export function showTodo(target: string, tries = 0, focus = false): void {
   if (currentView() !== "setup") {
     setView("setup");
-    return void setTimeout(() => showTodo(target, tries), 60);
+    return void setTimeout(() => showTodo(target, tries, focus), 60);
   }
   if (currentTab() !== tabOf(target)) {
     setSetupTab(tabOf(target));
-    return void setTimeout(() => showTodo(target, tries), 60);
+    return void setTimeout(() => showTodo(target, tries, focus), 60);
   }
   const el = document.getElementById(`need-${target}`);
   // Not drawn yet (a plugin just installed, say): a moment more.
-  if (!el && tries < 30) return void setTimeout(() => showTodo(target, tries + 1), 100);
+  if (!el && tries < 30) return void setTimeout(() => showTodo(target, tries + 1, focus), 100);
   // In a folded card (a site's, in its system's): open them, then look again.
   const folded: HTMLElement[] = [];
   for (let card = el?.closest<HTMLElement>("[data-card]"); card; card = card.parentElement?.closest<HTMLElement>("[data-card]")) if (card.dataset.collapsed) folded.push(card);
   if (folded.length) {
     for (const card of folded) setCardOpen(card.dataset.card!, true);
-    return void setTimeout(() => showTodo(target, tries), 60);
+    return void setTimeout(() => showTodo(target, tries, focus), 60);
   }
   if (el instanceof HTMLDetailsElement) el.open = true;
   // (Or in a folded section of one: a site's plugin settings, say.)
   for (let d = el?.parentElement?.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
-  el?.scrollIntoView({ behavior: "smooth", block: "center" });
+  if (focus) (el?.matches("input, select, textarea") ? el : el?.querySelector<HTMLElement>("input, select, textarea"))?.focus({ preventScroll: true });
+  el?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
   el?.classList.remove("flash");
   void el?.offsetWidth;
   el?.classList.add("flash");
@@ -174,7 +178,7 @@ export function showWaiting(w: Waiting): void {
     setView("setup");
     return void setTimeout(() => showWaiting(w), 60);
   }
-  document.getElementById("waiting")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  document.getElementById("waiting")?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
 }
 
 /** What's waiting on you (todo.ts `waiting`): each with where it is, and what to do about it here. */
@@ -2012,7 +2016,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
             {(["tag", "group"] as const).map((f) => (
               <Suggestions key={f} id={lists[f]} values={suggest[f]} />
             ))}
-            <div className="table-wrap channels-wrap">
+            <TableWrap className="channels-wrap">
               <table className="calls channels">
                 <thead>
                   <tr>
@@ -2217,7 +2221,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableWrap>
             {!linked && (
               <div className="row">
                 <span className="spacer" />
@@ -3737,7 +3741,7 @@ function SetupTabs(props: { c: Config; tab: SetupTab }) {
     plugins: s.plugins ? s.plugins.plugins.length : null,
   };
   return (
-    <nav className="setup-tabs" role="tablist" aria-label="Setup">
+    <ScrollRow as="nav" className="setup-tabs" role="tablist" aria-label="Setup">
       {TABS.filter((t) => (t.id !== "plugins" || can("plugins")) && (t.id !== "access" || can("service")) && (t.id !== "data" || !web)).map((t) => {
         const todo = todos.filter((x) => x.target && tabOf(x.target) === t.id).length;
         return (
@@ -3754,7 +3758,7 @@ function SetupTabs(props: { c: Config; tab: SetupTab }) {
         );
       })}
       <SaveStatus />
-    </nav>
+    </ScrollRow>
   );
 }
 
