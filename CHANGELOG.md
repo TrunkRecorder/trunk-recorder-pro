@@ -12,6 +12,18 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   so that its call began at its audio instead of its grant. A call now follows a move only while
   it's being set up: up to half a second of audio on its channel, no other talker named, and not
   after its terminator.
+- **Every site that heard a multi-site call is listed on it (#394).** When a site's copy of a
+  transmission began a few seconds after the others, it was correctly held as a duplicate, but it
+  was missing from the saved call's `copies` (the call's Sites panel), so the call looked as if
+  fewer sites had heard it. A saved call now waits while another site's copy that may be a
+  duplicate of it is still going (no longer than its audio can overlap), and that copy is listed
+  on the call that holds it.
+- **Harris Phase 1 talker aliases up to 28 characters.** Harris sends a Phase 1 alias in four link
+  control blocks (LCO 0x32–0x35), 7 characters each, as SDRTrunk and dsd-fme read them. They were
+  read as two 14-character aliases, so a long one was cut ("STATION 12 BAT") and the radio's name
+  flipped between its two halves ("TALION CHIEF 1"). The four are now one alias, told once it has
+  ended (its padding, its fourth block, or a block repeating an earlier one, as on systems that
+  send the first two again). Blocks heard with another talker aren't joined to this one's.
 - **The dashboard's 30-day, 90-day and 1-year charts show more than the week (#389).** A chart fits its time to
   the history there is, so on a recorder with a week of it, 30 and 90 days drew the same week again, and a year
   in week-long steps came to a point or two drawn as a few minutes. Those spans are now offered once the history
