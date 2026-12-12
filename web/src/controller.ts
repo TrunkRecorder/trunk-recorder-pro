@@ -497,6 +497,8 @@ function take(m: FromRecorder): void {
       sendTopics(true);
       // Edits not answered before the connection dropped: sent again (shown meanwhile).
       for (const u of unanswered) sendNameEdit(u);
+      // Lists that waited for an edit of the config the drop left unanswered: after the one still to send, else now (the greeting's config says which systems it has).
+      if (!pendingConfig) sendListsAfterSave(server.config);
       break;
     case "state":
       set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], dropped: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
@@ -1144,7 +1146,27 @@ function setNames<L extends NameList>(list: L, system: string, rows: NameRows[L]
   const had = state[list][system] ?? [];
   const shown = list === "talkgroups" ? talkgroupsReplace(had as Talkgroup[], rows as Talkgroup[], fromNow(from)) : unitNamesReplace(had as UnitName[], rows as UnitName[], fromNow(from));
   set({ [list]: withList<unknown>(state[list], system, shown), saveStatus: "saving", saveError: null } as Partial<AppState>);
-  transport.send(list === "talkgroups" ? { type: "setTalkgroups", system, talkgroups: rows as Talkgroup[], from } : { type: "setUnitNames", system, unitNames: rows as UnitName[], from });
+  const send = () => transport.send(list === "talkgroups" ? { type: "setTalkgroups", system, talkgroups: rows as Talkgroup[], from } : { type: "setUnitNames", system, unitNames: rows as UnitName[], from });
+  // After an edit of the config made before it (the recorder takes a system's names once it has the system: one just imported or added).
+  if (!pendingConfig && !saving && !queued) send();
+  else {
+    listsAfterSave.push({ key: k, system, send });
+    flushConfig();
+  }
+}
+
+/** Whole lists set while an edit of the config waited to be saved: sent, in order, once it is. */
+let listsAfterSave: { key: string; system: string; send: () => void }[] = [];
+
+/** The config edits before them are answered: the lists waiting go; after one refused or lost (`has`: the recorder's config), only those of a system it has. */
+function sendListsAfterSave(has?: Config | null): void {
+  const waiting = listsAfterSave;
+  listsAfterSave = [];
+  for (const w of waiting) {
+    if (has === undefined || systemNamed(has, w.system)) w.send();
+    else if (wholeSent.get(w.key)) wholeSent.set(w.key, wholeSent.get(w.key)! - 1);
+  }
+  saveSettled();
 }
 
 /**
@@ -1323,6 +1345,7 @@ function configSaved(version: number, error: string | undefined): void {
     if (server.config) set({ config: keepCards(server.config, state.config) });
     basedOn = server.version;
     set({ error });
+    sendListsAfterSave(server.config);
     return;
   }
   basedOn = version;
@@ -1330,7 +1353,7 @@ function configSaved(version: number, error: string | undefined): void {
   if (queued) {
     queued = false;
     sendConfig();
-  }
+  } else sendListsAfterSave();
   saveSettled();
 }
 
