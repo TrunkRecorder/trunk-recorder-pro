@@ -1297,9 +1297,10 @@ pub(crate) fn dir(path: &str) -> ToClient {
 }
 
 /// The `trConfig` message: a Trunk Recorder config.json (the file, or a folder
-/// holding one) with the talkgroup and channel files it names, read here so
-/// the browser imports them in one go. A name resolves beside the config (as
-/// Trunk Recorder run from its folder does), else by its file name there.
+/// holding one) with every file its systems name (each `…File` key: talkgroups,
+/// unit tags, channels), read here so the browser imports them in one go. A
+/// name resolves beside the config (as Trunk Recorder run from its folder
+/// does), else by its file name there.
 pub(crate) fn tr_config(path: &str) -> ToClient {
     let p = PathBuf::from(path.trim());
     let file = if p.is_dir() { p.join("config.json") } else { p };
@@ -1319,8 +1320,8 @@ pub(crate) fn tr_config(path: &str) -> ToClient {
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut files = serde_json::Map::new();
     for sys in j["systems"].as_array().into_iter().flatten() {
-        for key in ["talkgroupsFile", "channelFile"] {
-            let Some(name) = sys[key].as_str().filter(|n| !n.is_empty()) else { continue };
+        for (key, value) in sys.as_object().into_iter().flatten() {
+            let Some(name) = value.as_str().filter(|n| key.ends_with("File") && !n.is_empty()) else { continue };
             let named = Path::new(name);
             let tries = [if named.is_absolute() { named.to_path_buf() } else { dir.join(named) }, dir.join(named.file_name().unwrap_or_default())];
             // A talkgroup file is small; anything huge is not one.
@@ -1494,10 +1495,16 @@ pub(crate) fn stats_query(ctx: &Ctx, q: &StatsQuery) -> ToClient {
     use trunk_app::stats::{Bucket, Buckets, Span};
     let now = crate::clock::unix_s() as i64;
     let (from, to) = q.span(now);
+    // How far back the history goes: the store's first hour, else memory's first minute.
+    let stored = if ctx.db.is_disabled() { None } else { ctx.db.stats_first().unwrap_or_else(|e| {
+        log::warn!("Call store: the dashboard's history not read ({e})");
+        None
+    }) };
     let h = ctx.series.lock().unwrap();
+    let since = stored.into_iter().chain(h.first()).min();
     let kept = h.cap_minutes() as i64 * 60;
     if ctx.db.is_disabled() || from >= now - kept + 60 {
-        return q.answer(&h, now, h.loading);
+        return q.answer(&h, now, h.loading, since);
     }
     let (patterns, loading) = (q.patterns(), h.loading);
     let span = Span::of(from, to, q.points, 60);
@@ -1517,7 +1524,7 @@ pub(crate) fn stats_query(ctx: &Ctx, q: &StatsQuery) -> ToClient {
         }
         Err(e) => log::warn!("Call store: the dashboard's history not read ({e})"),
     }
-    q.result(from, to, loading, span.answer(b))
+    q.result(from, to, loading, since, span.answer(b))
 }
 
 /// `radioQuery`: the registry, with talkgroup names from the config and radio names as saved.
@@ -2407,12 +2414,14 @@ mod tests {
             }
         };
         let r = ask("90d");
+        assert_eq!(r["since"], old, "how far back it goes: the stored hour");
         let a = &r["series"]["a"];
         assert_eq!(a["stepS"], 24 * 3600, "90 days in about 90 points: a day each");
         let n: Vec<u64> = a["n"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
         assert_eq!((n.iter().sum::<u64>(), n.iter().filter(|v| **v > 0).count()), (61, 2), "the stored hour and the minute in memory");
         assert_eq!(a["hi"].as_array().unwrap().iter().filter_map(|v| v.as_f64()).fold(0.0, f64::max), 20.0);
         let day = ask("24h");
+        assert_eq!(day["since"], old, "from memory too, the store's first hour");
         assert_eq!(day["series"]["a"]["n"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).sum::<u64>(), 1, "a day: memory's");
         assert_eq!(day["series"]["a"]["stepS"], 17 * 60, "by the minute: memory's grid (a day in 90 points)");
         assert_eq!(ctx.series.lock().unwrap().cap_minutes(), crate::statstore::STORE_MEMORY_MINUTES, "a day and a bit in memory");
@@ -4086,6 +4095,30 @@ mod tests {
         // No folder: says so.
         assert!(get(&base.join("gone"), "", "/").await.2.contains("isn't there"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Issue #328: every file a Trunk Recorder system names comes with its
+    /// config, beside it or (a path from where Trunk Recorder ran) by its name.
+    #[test]
+    fn a_trunk_recorder_config_brings_every_file_its_systems_name() {
+        let dir = std::env::temp_dir().join(format!("trunk-pro-trconfig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{ "systems": [
+                 { "shortName": "a", "type": "p25", "talkgroupsFile": "tg.csv", "unitTagsFile": "/home/radio/trunk-build/units.csv" },
+                 { "shortName": "b", "type": "conventional", "channelFile": "channels.csv", "talkgroupsFile": "missing.csv" } ] }"#,
+        )
+        .unwrap();
+        for f in ["tg.csv", "units.csv", "channels.csv"] {
+            std::fs::write(dir.join(f), f).unwrap();
+        }
+        let trunk_app::protocol::ToClient::TrConfig(b) = super::tr_config(&dir.display().to_string()) else { panic!() };
+        let v = serde_json::to_value(&b).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(v["error"].is_null(), "{v}");
+        assert_eq!(v["files"], serde_json::json!({ "tg.csv": "tg.csv", "/home/radio/trunk-build/units.csv": "units.csv", "channels.csv": "channels.csv" }));
     }
 
     #[test]

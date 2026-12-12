@@ -792,6 +792,14 @@ test("A chart of one line says what it is and in what unit, as one of several do
   assert.match(text(html), /This computer(?:'|&#x27;)s clock against pool\.ntp\.org, ms \(\+: behind\)/);
 });
 
+test("A chart of one week-long step spans the week, not a few minutes (#389)", () => {
+  const week = 7 * 86400;
+  const data = { t0: Math.floor(Date.now() / 1000 / week) * week - week, stepS: week, v: [5], lo: [null], hi: [null], n: [60] };
+  const html = renderToString(<TimeSeries lines={[{ label: "Calls a minute", color: "red", data }]} />);
+  const days = new Set(text(html).match(/\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b/g) ?? []);
+  assert.ok(days.size >= 3, `its axis reads across the week's days: ${[...days].join(" ")}`);
+});
+
 test("A y axis never has two ticks that read the same", () => {
   const whole = (v: number) => v.toFixed(0);
   // The clock chart's: 36.2 to 36.9 ms under a whole-ms format (it read 37, 37, 36, 36).
@@ -1124,4 +1132,12 @@ test("History spans: a week from memory or files; further as the store keeps the
   assert.equal(spans(store), "1h 24h 7d 30d 90d 1y", "a year by default");
   assert.equal(spans({ ...store, backend: "postgres", statsDays: 90 }), "1h 24h 7d 30d 90d");
   assert.equal(spans({ ...store, statsDays: 0 }), "1h 24h 7d 30d 90d 1y", "0: all of it");
+  // Past a week, only the spans the history reaches into: each shows more than the one before (#389).
+  const now = 1_800_000_000;
+  const kept = (days: number) => rangesFor(store, true, now - days * 86400, now).map((r) => r.v).join(" ");
+  assert.equal(kept(2), "1h 24h 7d", "two days of history: a week's chart shows all of it");
+  assert.equal(kept(9), "1h 24h 7d 30d", "nine days: 30 days shows the nine");
+  assert.equal(kept(40), "1h 24h 7d 30d 90d");
+  assert.equal(kept(120), "1h 24h 7d 30d 90d 1y");
+  assert.equal(rangesFor(store, true, null, now).map((r) => r.v).join(" "), "1h 24h 7d 30d 90d 1y", "not known yet: all");
 });

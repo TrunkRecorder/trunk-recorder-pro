@@ -418,6 +418,11 @@ impl Db {
     }
 
     /// The dashboard's hours, added up by bucket.
+    /// The first hour the dashboard's history keeps ([`store::Store::stats_first`]).
+    pub fn stats_first(&self) -> Result<Option<i64>, String> {
+        self.store()?.stats_first()
+    }
+
     pub fn stats_hours(&self, q: &store::HoursQuery) -> Result<Vec<(String, i64, trunk_app::stats::Bucket)>, String> {
         self.store()?.stats_hours(q)
     }
@@ -673,6 +678,7 @@ mod tests {
     fn stats_minutes_and_hours_come_back() {
         use trunk_app::stats::{HourRow, Span};
         for db in Db::for_each_backend("stats", std::time::Duration::from_millis(10)) {
+            assert_eq!(db.stats_first().unwrap(), None, "no hours yet: {}", db.kind());
             for t in [60, 120, 7200] {
                 db.send(Change::StatsMinute { t, json: format!("{{\"t\":{t}}}") });
             }
@@ -696,6 +702,8 @@ mod tests {
             db.flush().unwrap();
             assert_eq!(db.stats_minutes(0).unwrap().len(), 1);
             assert_eq!(db.count("select count(*) from stats_hours"), 2, "{}", db.kind());
+            // How far back it goes: the first hour left, of any series.
+            assert_eq!(db.stats_first().unwrap(), Some(3600), "{}", db.kind());
         }
     }
 

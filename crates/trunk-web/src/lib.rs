@@ -155,7 +155,7 @@ impl WebSession {
     /// A `statsQuery` (JSON) → its `statsResult` (JSON), from this session's minutes.
     pub fn stats_query(&self, query_json: &str) -> String {
         let q: trunk_app::protocol::StatsQuery = serde_json::from_str(query_json).unwrap_or_default();
-        q.answer(&self.history, (js_sys::Date::now() / 1000.0) as i64, false).to_json()
+        q.answer(&self.history, (js_sys::Date::now() / 1000.0) as i64, false, self.history.first()).to_json()
     }
     /// A `radioQuery` (JSON) → its `radioResult` (JSON).
     pub fn radio_query(&self, query_json: &str) -> String {
