@@ -296,6 +296,9 @@ pub struct Call {
     /// `last_update_s` would end every call that much early.
     pub heard_s: f64,
     pub last_audio_s: f64,
+    /// When it came onto its channel: its grant, or the site moving it there
+    /// (a call follows a move only as it's set up: [`MOVE_SETUP_S`]).
+    pub channel_s: f64,
     pub sources: Vec<CallSource>,
     pub talkgroup_info: Option<Talkgroup>,
     /// Every talkgroup patched with this one while the call lasted, its own
@@ -348,6 +351,7 @@ impl Call {
             last_update_s: start_s,
             heard_s: now_s,
             last_audio_s: start_s,
+            channel_s: start_s,
             sources: Vec::new(),
             talkgroup_info,
             patched_talkgroups: Vec::new(),
@@ -387,6 +391,7 @@ impl Call {
             last_update_s,
             heard_s: _,
             last_audio_s: _,
+            channel_s: _,
             sources: _,
             talkgroup_info,
             patched_talkgroups,
@@ -420,6 +425,7 @@ impl Call {
             last_update_s: last_update_s.max(now_s),
             heard_s: now_s,
             last_audio_s: now_s,
+            channel_s: now_s,
             sources,
             talkgroup_info,
             patched_talkgroups,
@@ -629,6 +635,12 @@ pub enum CallEvent {
 /// A call moved back to a channel it left this soon after leaving it has
 /// bounced ([`Bounce`]).
 pub const BOUNCE_S: f64 = 2.0;
+
+/// A site moves a call to another channel as it sets it up, after a voice
+/// frame or two on the first (P25 Phase 2 simulcast): a grant on a new channel
+/// for a call with more audio than this on its own is the talkgroup's next
+/// transmission, a call of its own (a reply, a SmartNet channel per PTT).
+pub const MOVE_SETUP_S: f64 = 0.5;
 
 /// A call the site moved back to a channel it had left within [`BOUNCE_S`]:
 /// the control channel named both (a stale update for the old channel, say).
@@ -1132,15 +1144,21 @@ impl CallManager {
         // without this the stray one or two voice frames upload and, sharing
         // the real call's dedup key, push the real call out.) A call that has
         // gone quiet for a gap and reappears on a new channel is its next
-        // transmission, a call of its own as before — not a move. Only a
+        // transmission, a call of its own as before — not a move. So is one
+        // granted again after a transmission's worth of audio on its channel
+        // ([`MOVE_SETUP_S`]: the next transmission, begun right after the last
+        // on a new channel), for another talker than the call's, or after its
+        // terminator (a channel kept for what comes next, [`Call::untold`]). Only a
         // recording call moves: a followed or skipped one uploads nothing, and
         // a host that can't move a recorder ([`RecorderHost::relocate`]) ends
         // it and starts anew too.
         if let Some(i) = self.calls.iter().position(|c| {
-            c.talkgroup == m.talkgroup && c.unit_to_unit == unit_to_unit && c.recording && now_s - c.last_audio_s <= super::record::TRANSMISSION_GAP_S
+            let setting_up = c.last_audio_s - c.channel_s <= MOVE_SETUP_S;
+            let talker = m.source == 0 || c.sources.last().is_none_or(|s| s.src == m.source as u32);
+            c.talkgroup == m.talkgroup && c.unit_to_unit == unit_to_unit && c.recording && !c.untold && now_s - c.last_audio_s <= super::record::TRANSMISSION_GAP_S && setting_up && talker
         }) {
             let was = self.calls[i].clone();
-            let mut moved = Call { freq_hz: m.freq_hz, voice, ..was.clone() };
+            let mut moved = Call { freq_hz: m.freq_hz, voice, channel_s: now_s, ..was.clone() };
             Self::refresh(&mut moved, m, now_s, &self.patches);
             Self::granted(&mut moved, m);
             match host.relocate(&was, &moved) {
@@ -1564,6 +1582,73 @@ mod tests {
         let id = m.calls[0].id;
         m.handle(&[on(MessageType::Update, 771_831_250)], &mut Host, &mut ev);
         assert_eq!((m.calls.len(), m.calls[0].id, m.calls[0].freq_hz), (1, id, 771_831_250));
+    }
+
+    /// Only a call being set up moves. The talkgroup's next transmission,
+    /// granted on a new channel right after the last ended there (a reply; a
+    /// SmartNet site gives each PTT a channel of its own), is a call of its
+    /// own: after a transmission's worth of audio ([`MOVE_SETUP_S`]), or for
+    /// another talker. (Corpus smartnet, s-5f5542aeecae82ae: replies 0.1–0.3 s
+    /// apart were folded into one call.) A frame or two, the same talker: a move.
+    #[test]
+    fn the_next_transmission_on_a_new_channel_is_a_call_of_its_own() {
+        let grant = |t, freq, source| Message { freq_hz: freq, source, ..msg(MessageType::Grant, t, 1680) };
+        // (Audio until `until_s` on the first channel, then the grant on another.)
+        let next = |until_s: f64, t: f64, source: i64| {
+            let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+            let mut ev = Vec::new();
+            m.handle(&[grant(0.0, 496_487_500, 7)], &mut Host, &mut ev);
+            m.calls[0].note_audio(until_s);
+            let id = m.calls[0].id;
+            m.handle(&[grant(t, 490_962_500, source)], &mut Host, &mut ev);
+            (m.calls.iter().map(|c| (c.id == id, c.freq_hz)).collect::<Vec<_>>(), id)
+        };
+        let (calls, _) = next(2.81, 3.1, 7);
+        assert_eq!(calls, [(true, 496_487_500), (false, 490_962_500)], "2.8 s of audio, then the next PTT: two calls");
+        let (calls, _) = next(0.1, 0.2, 8);
+        assert_eq!(calls, [(true, 496_487_500), (false, 490_962_500)], "another talker: two calls");
+        let (calls, _) = next(0.1, 0.2, 7);
+        assert_eq!(calls, [(true, 490_962_500)], "a frame or two, the same talker: moved");
+        let (calls, _) = next(0.1, 0.2, 0);
+        assert_eq!(calls, [(true, 490_962_500)], "no talker named: moved");
+    }
+
+    /// A channel kept after a transmission's terminator (conversation mode
+    /// off, [`Call::untold`]) doesn't move: its transmission is over, and the
+    /// next, granted on another channel, is a call of its own begun at its
+    /// grant. (Corpus s-fe3823612d1c2389: the kept channel followed the next
+    /// grant and its call began only at its audio, 0.8 s late.)
+    #[test]
+    fn a_channel_kept_after_its_terminator_doesnt_move() {
+        let grant = |t, freq| Message { freq_hz: freq, ..msg(MessageType::Grant, t, 10253) };
+        let mut m = Sys::new(CallConfig { conversation: false, ..Default::default() }, Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[grant(0.0, 852_387_500)], &mut Host, &mut ev);
+        let id = m.calls[0].id;
+        m.calls[0].note_audio(0.1);
+        let kept = m.m.terminated(id, 0.2, &mut Host, &mut ev).unwrap();
+        m.handle(&[grant(0.4, 852_662_500)], &mut Host, &mut ev);
+        let on: Vec<(CallId, u64, f64)> = m.calls.iter().map(|c| (c.id, c.freq_hz, c.start_s)).collect();
+        assert_eq!(on.len(), 2, "{on:?}");
+        assert_eq!((on[0].0, on[0].1), (kept, 852_387_500), "the kept channel stays");
+        assert_eq!((on[1].1, on[1].2), (852_662_500, 0.4), "the next transmission, begun at its grant");
+    }
+
+    /// A call moved twice as it's set up (the carrier, then its other slot) follows both: its
+    /// time on a channel counts from the move there.
+    #[test]
+    fn a_call_moved_as_its_set_up_follows_each_move() {
+        let g = |t, freq, s| Message { voice: Voice::P25Tdma { slot: s }, freq_hz: freq, ..msg(MessageType::Grant, t, 3017) };
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[g(0.0, 771_506_250, 0)], &mut Host, &mut ev);
+        let id = m.calls[0].id;
+        m.calls[0].note_audio(0.4);
+        m.handle(&[g(0.6, 771_831_250, 0)], &mut Host, &mut ev);
+        assert_eq!(m.calls[0].channel_s, 0.6);
+        m.calls[0].note_audio(0.9);
+        m.handle(&[g(1.0, 771_831_250, 1)], &mut Host, &mut ev);
+        assert_eq!((m.calls.len(), m.calls[0].id, m.calls[0].voice), (1, id, Voice::P25Tdma { slot: 1 }));
     }
 
     /// A call moved back to the channel it just left (a stale update naming

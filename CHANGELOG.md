@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A talkgroup's next transmission on a new channel is a call of its own again (#402).** The
+  moved-call rule (a call following the site to a new channel) also caught the next transmission
+  when it was granted on another channel right after the last ended there. That folded a reply, or
+  a SmartNet site's next PTT, into the call before it, and moved a channel kept after a terminator
+  so that its call began at its audio instead of its grant. A call now follows a move only while
+  it's being set up: up to half a second of audio on its channel, no other talker named, and not
+  after its terminator.
 - **Every site that heard a multi-site call is listed on it (#394).** When a site's copy of a
   transmission began a few seconds after the others, it was correctly held as a duplicate, but it
   was missing from the saved call's `copies` (the call's Sites panel), so the call looked as if
