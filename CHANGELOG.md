@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Harris Phase 1 talker aliases up to 28 characters.** Harris sends a Phase 1 alias in four link
+  control blocks (LCO 0x32–0x35), 7 characters each, as SDRTrunk and dsd-fme read them. They were
+  read as two 14-character aliases, so a long one was cut ("STATION 12 BAT") and the radio's name
+  flipped between its two halves ("TALION CHIEF 1"). The four are now one alias, told once it has
+  ended (its padding, its fourth block, or a block repeating an earlier one, as on systems that
+  send the first two again). Blocks heard with another talker aren't joined to this one's.
 - **Airspy Stop and Start.** Wait for the receiver-off command to return before
   cancelling outstanding sample reads. This prevents the reopen failure seen
   on Airspy Minis when Stop cancelled reads while receiver-off was still pending.
