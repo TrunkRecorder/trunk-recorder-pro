@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A tone pattern's kind is one named set, from the SDK to the web** (SDK 0.23.0, breaking). `TonePattern.pattern`
+  was a `String`, and the recorder, the config's signals, the tones log, the wasm bridge and Setup each matched the
+  eight names by hand. It is now the SDK's `PatternKind` (`TwoTone`, `Long`, `HiLow`, `Pulsed`, `Digits`, `Morse`,
+  `Sequence`, `Beep`; one a newer recorder has reads as `Other`, and the message still reads), which the recorder
+  re-exports; the usual lengths ▶ plays (and Setup's "if empty") are one table, `pattern::info`, written to
+  `web/src/patternKinds.gen.ts`. **What changes:** the JSON is as it was. A plugin that compared
+  `pattern.pattern == "two_tone"` matches `PatternKind::TwoTone`. A signal in the config with a pattern this version
+  doesn't know is still refused, now as "its pattern isn't one this version knows", and isn't kept as written.
 - **A tone heard in the audio is bridged once, by the detector, at its level.** The detector bridged a one-block
   dropout only when the tone came back at its level (#375), then the pattern step joined any two tones of a pitch
   up to 100 ms apart with no level test, undoing that split, and "the same tone", "bridge a gap" and "too short"

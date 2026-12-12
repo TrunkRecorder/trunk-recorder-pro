@@ -476,8 +476,10 @@ pub fn signal_problem(json: &str) -> Option<String> {
 pub fn signal_note(json: &str) -> String {
     use trunk_core::dsp::inband::{pattern::PatternKind, signal::tolerance_note};
     let Ok(d) = serde_json::from_str::<trunk_app::config::SignalDef>(json) else { return String::new() };
-    let Some(kind) = PatternKind::from_name(&d.pattern) else { return String::new() };
-    tolerance_note(kind, &d.tones_hz.iter().map(|&f| f as f32).collect::<Vec<_>>(), d.knox, d.extra_tolerance_pct as f32)
+    if d.pattern == PatternKind::Other {
+        return String::new();
+    }
+    tolerance_note(d.pattern, &d.tones_hz.iter().map(|&f| f as f32).collect::<Vec<_>>(), d.knox, d.extra_tolerance_pct as f32)
 }
 
 /// A signal (JSON) in words, as the recorder logs a pattern heard: "two-tone
@@ -487,7 +489,10 @@ pub fn signal_note(json: &str) -> String {
 pub fn signal_text(json: &str, kind: bool) -> String {
     use trunk_core::dsp::inband::pattern::{describe, describe_detail, PatternKind};
     let Ok(d) = serde_json::from_str::<trunk_app::config::SignalDef>(json) else { return String::new() };
-    let Some(k) = PatternKind::from_name(&d.pattern) else { return String::new() };
+    let k = d.pattern;
+    if k == PatternKind::Other {
+        return String::new();
+    }
     let f32s = |v: &[f64]| v.iter().map(|&x| x as f32).collect::<Vec<_>>();
     let (hz, lengths) = (f32s(&d.tones_hz), f32s(&d.lengths_s));
     if kind { describe(k, &hz, &lengths, &d.digits, d.knox, 0, None) } else { describe_detail(k, &hz, &lengths, &d.digits, 0, None) }
@@ -504,19 +509,9 @@ pub fn signal_id(text: &str) -> String {
 /// it), step by step: JSON `[{ hz: [..], s }]`.
 #[wasm_bindgen(js_name = toneSteps)]
 pub fn tone_steps(json: &str) -> String {
-    use trunk_core::dsp::inband::pattern::{steps, PatternKind};
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
-    struct Spec {
-        pattern: String,
-        tones: Vec<f32>,
-        lengths: Vec<f32>,
-        digits: String,
-        knox: bool,
-        cycles: u32,
-    }
-    let Ok(p) = serde_json::from_str::<Spec>(json) else { return "[]".into() };
-    let Some(kind) = PatternKind::from_name(&p.pattern) else { return "[]".into() };
-    let out: Vec<serde_json::Value> = steps(kind, &p.tones, &p.lengths, &p.digits, p.knox, p.cycles).into_iter().map(|s| serde_json::json!({ "hz": s.hz, "s": s.s })).collect();
+    use trunk_core::dsp::inband::pattern::steps;
+    let Ok(p) = serde_json::from_str::<trunk_recorder_plugin::TonePattern>(json) else { return "[]".into() };
+    let f32s = |v: &[f64]| v.iter().map(|&x| x as f32).collect::<Vec<_>>();
+    let out: Vec<serde_json::Value> = steps(p.pattern, &f32s(&p.tones), &f32s(&p.lengths), &p.digits, p.knox, p.cycles).into_iter().map(|s| serde_json::json!({ "hz": s.hz, "s": s.s })).collect();
     serde_json::Value::from(out).to_string()
 }

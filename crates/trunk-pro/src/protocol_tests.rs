@@ -793,6 +793,8 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     assert_eq!(keys("NotSavedWhy"), NotSaved::ALL.map(|f| f.key().to_string()));
     assert_eq!(keys("CallEndWhy"), CallEnd::ALL.map(|f| f.key().to_string()));
     assert_eq!(keys("LogLevel"), trunk_recorder_plugin::Level::ALL.map(|l| l.name().to_string()));
+    // (And what a call's tones make up.)
+    assert_eq!(keys("TonePatternKind"), trunk_recorder_plugin::PatternKind::ALL.map(|k| k.name().to_string()));
     // (And what a radio did, as a unit event says it.)
     assert_eq!(keys("UnitKind"), trunk_recorder_plugin::UnitWhat::ALL.map(|w| w.key.to_string()));
     // (And a plugin's states, and what became of a call at one.)

@@ -1126,9 +1126,8 @@ pub struct SignalDef {
     /// What people call it (empty: its id).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
-    /// The call JSON's `pattern`: `two_tone`, `long`, `hi_low`, `pulsed`,
-    /// `digits`, `morse`, `sequence` or `beep`.
-    pub pattern: String,
+    /// The call JSON's `pattern` (one this version doesn't know: `Other`, a problem).
+    pub pattern: PatternKind,
     /// Its tones, Hz, in order (as the call JSON's `tones`; digits: none).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tones_hz: Vec<f64>,
@@ -1165,7 +1164,7 @@ impl SignalDef {
         }
         Some(trunk_core::dsp::inband::signal::Signal {
             id: self.id.trim().to_string(),
-            pattern: PatternKind::from_name(&self.pattern)?,
+            pattern: self.pattern,
             hz: self.tones_hz.iter().map(|&f| f as f32).collect(),
             digits: self.digits.trim().to_string(),
             knox: self.knox,
@@ -1200,9 +1199,10 @@ impl SignalDef {
         if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
             return Some(format!("Signal {id}: an id is letters, digits, _ and - (it is written SYSTEM:{id} where the system isn't said)."));
         }
-        let Some(kind) = PatternKind::from_name(&self.pattern) else {
-            return Some(format!("Signal {name}: no such pattern as \"{}\".", self.pattern));
-        };
+        let kind = self.pattern;
+        if kind == PatternKind::Other {
+            return Some(format!("Signal {name}: its pattern isn't one this version knows."));
+        }
         // (A tone no source can ever match.)
         let never = self.tones_hz.iter().find(|&&f| ToneReach::of(f as f32) == ToneReach::Nowhere);
         match kind {
@@ -4651,6 +4651,20 @@ pub fn talkgroups_path(dir: &Path, short_name: &str) -> PathBuf {
     dir.join(format!("{short_name}.talkgroups.csv"))
 }
 
+/// The interface's table of tone pattern kinds (`web/src/patternKinds.gen.ts`), from
+/// [`trunk_core::dsp::inband::pattern::info`] (its labels reach the web in the wasm's words).
+#[cfg(test)]
+fn pattern_kinds_ts() -> String {
+    use trunk_core::dsp::inband::pattern::info;
+    let mut ts = String::from("// Written from the recorder's table (trunk-core dsp/inband/pattern.rs, pattern::info): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_pattern_kinds_are_these` writes it again.\n\n/** Each kind of tone pattern: the lengths ▶ plays where a signal gives none, s (each tone in turn, the last for any after). */\nexport const PATTERN_KINDS = {\n");
+    for k in PatternKind::ALL {
+        let i = info(k);
+        ts += &format!("  {}: {{ usualS: [{}] }},\n", k.name(), i.usual_s.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(", "));
+    }
+    ts += "} as const;\n";
+    ts
+}
+
 /// The interface's table of system kinds (`web/src/systemKinds.gen.ts`), from [`SystemKind::info`].
 #[cfg(test)]
 fn system_kinds_ts() -> String {
@@ -4758,6 +4772,16 @@ mod tests {
             std::fs::write(&path, &ts).unwrap();
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), ts, "web/src/sourceKinds.gen.ts is out of date: TRP_WRITE=1 cargo test -p trunk-app the_webs_source_kinds_are_these");
+    }
+
+    #[test]
+    fn the_webs_pattern_kinds_are_these() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/patternKinds.gen.ts");
+        let ts = pattern_kinds_ts();
+        if std::env::var_os("TRP_WRITE").is_some() {
+            std::fs::write(&path, &ts).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), ts, "web/src/patternKinds.gen.ts is out of date: TRP_WRITE=1 cargo test -p trunk-app the_webs_pattern_kinds_are_these");
     }
 
     #[test]
@@ -4871,9 +4895,10 @@ mod tests {
         let back = serde_json::to_value(&sys).unwrap();
         assert_eq!(back["signals"][0], page);
         assert_eq!(back["signals"][1], serde_json::json!({ "id": "SIREN_SIGNAL_1", "pattern": "digits", "digits": "091363" }), "defaults left out");
-        // A pattern this version doesn't know is a problem, which Start says; the engine leaves it out.
+        // A pattern this version doesn't know reads as Other, a problem, which Start says; the engine leaves it out.
+        assert_eq!(sys.signals[2].pattern, PatternKind::Other);
         assert_eq!(engine_signals(&sys.signals).iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["NORWALK_EMS", "SIREN_SIGNAL_1"]);
-        assert_eq!(signals_problem("x", &sys.signals).unwrap(), "x: Signal NEWER: no such pattern as \"chirp\".");
+        assert_eq!(signals_problem("x", &sys.signals).unwrap(), "x: Signal NEWER: its pattern isn't one this version knows.");
     }
 
     #[test]

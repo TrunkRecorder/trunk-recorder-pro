@@ -553,7 +553,8 @@ beside the call's.
 | `text` | The pattern for a person |
 | `signals` | The ids of the system's signals it is |
 
-The SDK has the pattern's fields in `TonePatternEvent::pattern`.
+The SDK has the pattern's fields in `TonePatternEvent::pattern`; its kind is `PatternKind` (since SDK 0.23.0), and
+one a newer recorder has reads as `PatternKind::Other`.
 
 ## `log`
 

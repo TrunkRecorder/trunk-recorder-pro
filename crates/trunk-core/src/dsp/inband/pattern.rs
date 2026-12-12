@@ -12,35 +12,33 @@
 use super::{audio_same, bridges, Origin, ToneKind, ToneSeg, LONE_BEEP_S, LONE_KEY_S, MIN_TONE_S};
 use crate::mbe::SAMPLE_RATE;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PatternKind {
-    TwoTone,
-    Long,
-    HiLow,
-    Pulsed,
-    Digits,
-    Morse,
-    Sequence,
-    Beep,
+/// The kinds of pattern: the SDK's (the call JSON's `pattern`, a signal's).
+pub use trunk_recorder_plugin::PatternKind;
+
+/// What a kind of pattern is, beside its name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatternInfo {
+    /// As a person says it, before the rest ([`describe`]): "two-tone", "DTMF" (KNOX's said so).
+    pub label: &'static str,
+    /// The lengths it's played at where its own aren't known, s ([`steps`], and Setup's "if empty"):
+    /// each of its tones in turn (pulsed: on, then off), the last for any after.
+    pub usual_s: &'static [f32],
 }
 
-impl PatternKind {
-    /// The call JSON's `pattern`.
-    pub fn name(self) -> &'static str {
-        match self {
-            PatternKind::TwoTone => "two_tone",
-            PatternKind::Long => "long",
-            PatternKind::HiLow => "hi_low",
-            PatternKind::Pulsed => "pulsed",
-            PatternKind::Digits => "digits",
-            PatternKind::Morse => "morse",
-            PatternKind::Sequence => "sequence",
-            PatternKind::Beep => "beep",
-        }
-    }
-
-    pub fn from_name(s: &str) -> Option<PatternKind> {
-        [PatternKind::TwoTone, PatternKind::Long, PatternKind::HiLow, PatternKind::Pulsed, PatternKind::Digits, PatternKind::Morse, PatternKind::Sequence, PatternKind::Beep].into_iter().find(|k| k.name() == s)
+/// [`PatternInfo`] of `kind`: the table the recorder and the web (`patternKinds.gen.ts`) read.
+pub fn info(kind: PatternKind) -> PatternInfo {
+    let i = |label, usual_s| PatternInfo { label, usual_s };
+    match kind {
+        PatternKind::TwoTone => i("two-tone", &[1.0, 3.0]),
+        PatternKind::Long => i("long tone", &[3.0]),
+        PatternKind::HiLow => i("hi-low", &[0.25]),
+        PatternKind::Pulsed => i("pulsed", &[0.3, 0.2]),
+        PatternKind::Digits => i("DTMF", &[0.1]),
+        // (A dot.)
+        PatternKind::Morse => i("Morse", &[0.06]),
+        PatternKind::Sequence => i("sequence", &[0.07]),
+        PatternKind::Beep => i("beep", &[0.2]),
+        PatternKind::Other => i("pattern", &[]),
     }
 }
 
@@ -219,16 +217,7 @@ impl Pattern {
 /// signal: lengths, cycles and format left out when it has none): its kind
 /// ("two-tone", "KNOX") and the rest ([`describe_detail`]).
 pub fn describe(kind: PatternKind, hz: &[f32], lengths: &[f32], digits: &str, knox: bool, cycles: u32, format: Option<&str>) -> String {
-    let label = match kind {
-        PatternKind::Digits => if knox { "KNOX" } else { "DTMF" },
-        PatternKind::Morse => "Morse",
-        PatternKind::TwoTone => "two-tone",
-        PatternKind::HiLow => "hi-low",
-        PatternKind::Pulsed => "pulsed",
-        PatternKind::Sequence => "sequence",
-        PatternKind::Long => "long tone",
-        PatternKind::Beep => "beep",
-    };
+    let label = if kind == PatternKind::Digits && knox { "KNOX" } else { info(kind).label };
     format!("{label} {}", describe_detail(kind, hz, lengths, digits, cycles, format))
 }
 
@@ -246,6 +235,7 @@ pub fn describe_detail(kind: PatternKind, hz: &[f32], lengths: &[f32], digits: &
         PatternKind::Pulsed => format!("{} Hz{}", tones(""), if cycles > 0 { format!(" ×{cycles}") } else { String::new() }),
         PatternKind::Sequence => format!("{} Hz", tones(" · ")),
         PatternKind::Long | PatternKind::Beep => format!("{} Hz{}", tones(""), secs(&lengths[..lengths.len().min(1)])),
+        PatternKind::Other => format!("{} Hz", tones(" · ")),
     }
 }
 
@@ -379,27 +369,29 @@ pub struct Step {
 const MAX_PLAY_S: f32 = 4.0;
 
 /// What a pattern sounds like, step by step: its tones at their lengths, s
-/// (one not known: the usual, a 1 s + 3 s page, 0.1 s digits); `digits` a
+/// (one not known: its kind's usual, [`PatternInfo::usual_s`]); `digits` a
 /// digit string's keys (on KNOX's pad when `knox`) or Morse's text.
 pub fn steps(kind: PatternKind, hz: &[f32], lengths: &[f32], digits: &str, knox: bool, cycles: u32) -> Vec<Step> {
-    let len = |k: usize, usual: f32| lengths.get(k).copied().filter(|&l| l > 0.0).unwrap_or(usual).min(MAX_PLAY_S);
+    let usual = info(kind).usual_s;
+    let len = |k: usize| lengths.get(k).copied().filter(|&l| l > 0.0).or(usual.get(k).or(usual.last()).copied()).unwrap_or(0.0).min(MAX_PLAY_S);
     let tone = |f: f32, s: f32| Step { hz: vec![f], s };
     let quiet = |s: f32| Step { hz: Vec::new(), s };
     let (a, b) = (hz.first().copied().unwrap_or(0.0), hz.get(1).copied().unwrap_or(0.0));
     let times = |usual: u32, most: u32| if cycles > 0 { cycles } else { usual }.min(most);
     match kind {
-        PatternKind::TwoTone => vec![tone(a, len(0, 1.0)), tone(b, len(1, 3.0))],
-        PatternKind::Long => vec![tone(a, len(0, 3.0))],
-        PatternKind::Beep => vec![tone(a, len(0, 0.2))],
-        PatternKind::HiLow => (0..times(12, 24)).map(|i| if i % 2 == 0 { tone(a, len(0, 0.25)) } else { tone(b, len(1, 0.25)) }).collect(),
-        PatternKind::Pulsed => (0..times(6, 12)).flat_map(|_| [tone(a, len(0, 0.3)), quiet(len(1, 0.2))]).collect(),
-        PatternKind::Sequence => hz.iter().enumerate().map(|(i, &f)| tone(f, len(i, 0.07))).collect(),
-        PatternKind::Morse => morse_steps(digits, if a > 0.0 { a } else { 1000.0 }, len(0, 0.06)),
+        PatternKind::TwoTone => vec![tone(a, len(0)), tone(b, len(1))],
+        PatternKind::Long | PatternKind::Beep => vec![tone(a, len(0))],
+        PatternKind::HiLow => (0..times(12, 24)).map(|i| if i % 2 == 0 { tone(a, len(0)) } else { tone(b, len(1)) }).collect(),
+        PatternKind::Pulsed => (0..times(6, 12)).flat_map(|_| [tone(a, len(0)), quiet(len(1))]).collect(),
+        PatternKind::Sequence => hz.iter().enumerate().map(|(i, &f)| tone(f, len(i))).collect(),
+        PatternKind::Morse => morse_steps(digits, if a > 0.0 { a } else { 1000.0 }, len(0)),
         PatternKind::Digits => {
             let grid = if knox { &super::KNOX_HZ } else { &super::DTMF_HZ };
             let key = |c: char| super::key_hz(grid, c).map_or_else(Vec::new, |(lo, hi)| vec![lo, hi]);
-            digits.chars().enumerate().flat_map(|(i, c)| [Step { hz: key(c), s: len(i, 0.1) }, quiet(0.1)]).collect()
+            // (A key's gap as long as a key usually is.)
+            digits.chars().enumerate().flat_map(|(i, c)| [Step { hz: key(c), s: len(i) }, quiet(usual[0])]).collect()
         }
+        PatternKind::Other => Vec::new(),
     }
 }
 

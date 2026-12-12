@@ -892,15 +892,58 @@ pub struct ToneEntry {
     pub extra: Map<String, Value>,
 }
 
+/// What a call's tones make up ([`TonePattern::pattern`], a system's signal's `pattern`). In JSON
+/// its snake_case name; one a newer recorder has and this build doesn't is `Other`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatternKind {
+    /// A page: tone A, then B.
+    TwoTone,
+    /// One tone, a second or more.
+    Long,
+    /// A warble: two tones in turn.
+    HiLow,
+    /// One tone, on and off.
+    Pulsed,
+    /// DTMF or KNOX keys.
+    Digits,
+    /// A CW ID.
+    Morse,
+    /// A run of short tones: selective calling, a chirp.
+    Sequence,
+    /// One short tone.
+    Beep,
+    /// A kind a newer recorder has.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+impl PatternKind {
+    /// Every kind this build knows.
+    pub const ALL: [PatternKind; 8] = [PatternKind::TwoTone, PatternKind::Long, PatternKind::HiLow, PatternKind::Pulsed, PatternKind::Digits, PatternKind::Morse, PatternKind::Sequence, PatternKind::Beep];
+
+    /// Its JSON spelling (`two_tone`, `long`, `hi_low`, `pulsed`, `digits`, `morse`, `sequence`, `beep`; `other`).
+    pub fn name(self) -> &'static str {
+        match self {
+            PatternKind::TwoTone => "two_tone",
+            PatternKind::Long => "long",
+            PatternKind::HiLow => "hi_low",
+            PatternKind::Pulsed => "pulsed",
+            PatternKind::Digits => "digits",
+            PatternKind::Morse => "morse",
+            PatternKind::Sequence => "sequence",
+            PatternKind::Beep => "beep",
+            PatternKind::Other => "other",
+        }
+    }
+}
+
 /// A signal the call's tones make up.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TonePattern {
-    /// `two_tone` (a page: tone A then B), `long` (one tone, a second or
-    /// more), `hi_low` (a warble), `pulsed`, `digits` (DTMF / KNOX), `morse`
-    /// (a CW ID), `sequence` (a run of short tones: selective calling, a
-    /// chirp) or `beep`.
-    pub pattern: String,
+    pub pattern: PatternKind,
     /// Its tones, Hz: two-tone A then B; hi-low its two, lower first; a
     /// sequence each in turn; otherwise its one.
     pub tones: Vec<f64>,
@@ -1921,6 +1964,17 @@ pub mod base64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tone pattern's kind is one named set, spelled as the call JSON always had it; a kind a newer
+    /// recorder has reads as `Other`, and the event with it still reads.
+    #[test]
+    fn a_tone_patterns_kind_is_a_named_set() {
+        for k in PatternKind::ALL {
+            assert_eq!((serde_json::to_value(k).unwrap(), serde_json::from_value::<PatternKind>(serde_json::json!(k.name())).unwrap()), (k.name().into(), k));
+        }
+        let t: TonePatternEvent = serde_json::from_value(serde_json::json!({ "short_name": "x", "pattern": "chirp", "tones": [1000.0] })).unwrap();
+        assert_eq!((t.pattern.pattern, t.pattern.tones), (PatternKind::Other, vec![1000.0]));
+    }
 
     /// A system's kind and a log line's level are one type each, spelled as they always were; a
     /// level is read as a person writes it, and a settings file's must be one there is.

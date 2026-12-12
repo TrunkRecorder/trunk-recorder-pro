@@ -112,6 +112,7 @@ Rebuild on 0.23.0. A plugin built on 0.22 keeps running against the new recorder
 | `SystemStatus.decode_rate` | messages decoded a second | messages a second on the air, 0 once the radio has sent nothing for 10 s | A plugin that reports "control channel lost" from it now sees a stopped radio |
 | `status.problems` | every problem to every plugin not off for it | one about a system or site the run doesn't have goes to no one | Nothing |
 | `calls.query` | | takes `path`: that one call | Use it to fetch the call an alert or a `call.concluded` names |
+| A tone pattern's kind | `TonePattern.pattern: String` | `TonePattern.pattern: PatternKind` (`two_tone`… as before on the wire; a newer kind reads as `Other`) | Match `PatternKind::TwoTone` etc. instead of the string |
 
 Plugins are not sent the event feed: a plugin reads troubles from `status.problems`
 ([Plugin events](plugins/events.md#status)), which was and is the whole list each time. Nothing there changed

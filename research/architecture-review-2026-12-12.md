@@ -264,8 +264,8 @@ labels through wasm.
 - [x] **R** `InBandSpec` is built by hand at `engine.rs:1368` and
   `conventional.rs:1609`, and `tone_steady_db` is carried twice in
   conventional. The same shape as the `VoiceSpec::for_channel` fix. S. **Done: confirmed; `SystemConfig::decoding` is the one `Decoding` builder (trunked `Trunk::host`, conventional `open`), `Decoding::inband(analog, subaudible)` the one `InBandSpec` builder (trunked `take_recorder`, conventional `slot_heard` from the open channel's kept `Decoding`); `CallRules` holds the system instead of copies of its keys, taps and steadiness (test `a_calls_inband_spec_is_its_channels_decoding`).**
-- [ ] **R** Pattern kind is hand-encoded in about eight places, Rust to web
-  (older). A `KindInfo`-style table would close it. M.
+- [x] **R** Pattern kind is hand-encoded in about eight places, Rust to web
+  (older). A `KindInfo`-style table would close it. M. **Done: confirmed; `PatternKind` is the SDK's (0.23.0, `Other` for a newer name), re-exported by `dsp::inband::pattern`; `TonePattern.pattern`, `SignalDef.pattern`, the tones log (`stats/radio.rs`) and the wasm bridge (`toneSteps` reads the SDK `TonePattern`, no private `Spec`) take it typed, no `from_name`. `pattern::info` is the table (label, usual lengths): `describe` and `steps` read it, and `web/src/patternKinds.gen.ts` (test `the_webs_pattern_kinds_are_these`) gives Setup's "if empty" lengths; protocol.ts's `TonePatternKind` is checked against `PatternKind::ALL` (`the_fates_protocol_ts_names_are_the_recorders`). Setup's kind menu (DTMF and KNOX apart, its own words) stays the form's.**
 
 **One mechanism:** the detector owns bridging and sameness for audio tones
 through named tolerances in `dsp::inband`; the pattern layer bridges only

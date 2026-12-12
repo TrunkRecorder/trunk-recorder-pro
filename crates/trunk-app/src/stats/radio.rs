@@ -1289,7 +1289,7 @@ fn tones(system: SystemId, s: &SystemRadio, now: i64, hours: i64, limit: usize, 
         a.tg == b.tg
             && pa.pattern == pb.pattern
             && (pa.digits.as_str(), pa.knox) == (pb.digits.as_str(), pb.knox)
-            && if pa.pattern == "sequence" {
+            && if pa.pattern == PatternKind::Sequence {
                 // A chirp or a selective call heard with a tone more or less at
                 // either end (the vocoder drops some): the same sweep.
                 let ((alo, ahi), (blo, bhi)) = (span(&ta), span(&tb));
@@ -1336,13 +1336,13 @@ fn tones(system: SystemId, s: &SystemRadio, now: i64, hours: i64, limit: usize, 
             // one is an alert tone, a beep speech misread or a tone in the background.
             let tones = h.tones();
             let frame = g.iter().all(|x| x.frame());
-            let mut ids: Vec<String> = match (p.pattern.as_str(), tones.as_slice()) {
-                ("two_tone", &[a, b]) => identify_pair(a, b, frame, format_plan(format)),
-                ("long", &[f]) if lengths[0] >= 6.0 => identify_one(f, frame),
+            let mut ids: Vec<String> = match (p.pattern, tones.as_slice()) {
+                (PatternKind::TwoTone, &[a, b]) => identify_pair(a, b, frame, format_plan(format)),
+                (PatternKind::Long, &[f]) if lengths[0] >= 6.0 => identify_one(f, frame),
                 _ => Vec::new(),
             };
             ids.truncate(4);
-            let heard = PatternKind::from_name(&p.pattern).map(|kind| Heard { kind, hz: &tones, digits: &p.digits, knox: p.knox, frame });
+            let heard = Heard { kind: p.pattern, hz: &tones, digits: &p.digits, knox: p.knox, frame };
             let info = (names.tg)(system, h.tg);
             json!({
                 "tg": h.tg,
@@ -1361,7 +1361,7 @@ fn tones(system: SystemId, s: &SystemRadio, now: i64, hours: i64, limit: usize, 
                 "radios": radios.iter().take(3).map(|&(u, n)| json!({ "unit": u, "name": (names.unit)(system, u), "n": n })).collect::<Vec<Value>>(),
                 "frame": frame,
                 "ids": ids,
-                "signals": heard.map_or_else(Vec::new, |h| (names.signals)(system, &h, g[0].tg)),
+                "signals": (names.signals)(system, &heard, g[0].tg),
                 // The newest call it was heard on that was kept (▶ plays it).
                 "callPath": g.iter().map(|x| x.path.as_str()).find(|p| !p.is_empty()),
             })
@@ -1695,7 +1695,7 @@ mod tests {
     #[test]
     fn tones_log_groups_alike_pages() {
         use trunk_recorder_plugin::TonePattern;
-        let page = |tones: [f64; 2], src| TonePattern { pattern: "two_tone".into(), tones: tones.to_vec(), lengths: vec![0.98, 2.98], format: "Quick Call II".into(), src, origin: "frame".into(), ..Default::default() };
+        let page = |tones: [f64; 2], src| TonePattern { pattern: trunk_recorder_plugin::PatternKind::TwoTone, tones: tones.to_vec(), lengths: vec![0.98, 2.98], format: "Quick Call II".into(), src, origin: "frame".into(), ..Default::default() };
         let mut r = Registry::default();
         r.tone_pattern(sid("x"), 100, 1, &page([781.25, 875.0], 7), 1000);
         r.tone_pattern(sid("x"), 100, 2, &page([781.25, 875.0], 7), 2000);
