@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **P25 voice: a little more link control and encryption sync from weak signals.** The soft Reed–Solomon decoder
+  now keeps two parity symbols spare on a try with erasures, not four (HDU stays at six): about 1.4 % more LCs and
+  ESs decoded from 3 to 10 dB, for about one more wrong one per 34 gained. A wrong ES can mark a weak clear call
+  encrypted: in one corpus capture (`s-36193eaa6f4e6ee2`) a call at 2.3 dB SNR is, while another gains 2.7 s of
+  voice.
 - **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
   app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
   from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the

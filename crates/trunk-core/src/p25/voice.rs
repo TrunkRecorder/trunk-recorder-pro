@@ -239,9 +239,12 @@ pub(crate) fn bytes_to_hexbits(bytes: &[u8]) -> Vec<u8> {
 /// Parity symbols the soft RS decoders keep spare on a try with erasures
 /// (see [`rs_decode_gmd`]), so a word too damaged to decode is refused
 /// rather than rewritten to the nearest codeword. LC has no other check
-/// behind it.
-const LC_SPARE: usize = 4;
-const ES_SPARE: usize = 4;
+/// behind it. A try erases an even number and these codes' parity is even,
+/// so 1 would act as 2. With noise added to the corpus's P25 voice
+/// channels, 0 passed about as many wrong LCs and ESs as it recovered, and
+/// 4 refused 170 right ones that 2 takes, to catch 5 wrong.
+const LC_SPARE: usize = 2;
+const ES_SPARE: usize = 2;
 const HDU_SPARE: usize = 6;
 
 /// A small code's word read from frame-body bits `at` (MSB first) and,
@@ -380,6 +383,32 @@ pub fn decode_tdulc(f: &Frame, soft: bool) -> Option<LinkControl> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::p25::fec::rs_encode;
+
+    /// GMD's spare ([`rs_decode_gmd`]): a word whose errors are its least reliable hexbits, one
+    /// more than spare 4 lets it erase, decodes at the LC's and ES's spare, as sent.
+    #[test]
+    fn gmd_spends_all_but_two_parity_symbols() {
+        for (nroots, spare, errors) in [(12, LC_SPARE, 9), (8, ES_SPARE, 5)] {
+            let mut sent = [0u8; 63];
+            for (i, c) in sent[39..63 - nroots].iter_mut().enumerate() {
+                *c = (i as u8 * 11 + 5) & 63;
+            }
+            rs_encode(&mut sent, nroots);
+            let (mut heard, mut rel) = (sent, [1.0f32; 63]);
+            // The errors, least reliable; one right hexbit next least.
+            for k in 0..errors {
+                heard[40 + 2 * k] ^= 0x15;
+                rel[40 + 2 * k] = 0.1 + 0.01 * k as f32;
+            }
+            rel[41] = 0.5;
+            let mut d = heard;
+            assert!(rs(&mut d, nroots, &[], 39, Some(rel), spare), "RS(24,{})", 24 - nroots);
+            assert_eq!(d, sent);
+            let mut d = heard;
+            assert!(!rs(&mut d, nroots, &[], 39, Some(rel), 4), "spare 4 refuses it");
+        }
+    }
 
     /// AAAD-B Table 5-1, §5.2, BAAC-C §2.6: clear's MI is null; encrypted's never is, and ends in $00.
     #[test]
