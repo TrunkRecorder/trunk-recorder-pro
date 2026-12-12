@@ -1868,7 +1868,8 @@
         "recording",
         "server"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "The config. Its numbers' ranges are the recorder's (crates/trunk-app/src/limits.rs): the schema states them as `minimum` / `maximum`, and the recorder holds a config that comes in to them."
     },
     "Conventional": {
       "type": "object",
@@ -8933,7 +8934,7 @@
           "type": "number",
           "description": "Calls recorded at once, across all trunked systems.",
           "minimum": 1,
-          "maximum": 64
+          "maximum": 256
         },
         "taps": {
           "type": "array",
@@ -8964,6 +8965,7 @@
             },
             "bitrateKbps": {
               "type": "number",
+              "description": "Its bitrate, kbps.",
               "minimum": 8,
               "maximum": 320
             }

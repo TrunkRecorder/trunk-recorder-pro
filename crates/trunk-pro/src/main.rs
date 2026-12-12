@@ -485,6 +485,10 @@ fn replay(a: &Args) {
         }
         None => replay_config(a, sources),
     };
+    // (Held to the ranges as a config that comes into the recorder is: --timeout 60 runs as 30.)
+    for line in cfg.hold_to_limits() {
+        eprintln!("{line}");
+    }
     // (A command line's folder is the shell's: the config's is a full path.)
     cfg.recording.capture_dir = std::path::absolute(&out_dir).map_or(out_dir.clone(), |p| p.display().to_string());
     // --taps fm.discriminator,voice.air: those signal taps saved, of every system.
@@ -1040,7 +1044,10 @@ fn serve(a: &Args) {
     // (Asked for and not possible: not served over plain HTTP instead.)
     let tls = cfg.server.tls.as_ref().map(|t| tls::Tls::new(t, &config_path).unwrap_or_else(|e| fatal(&format!("{}: HTTPS (server.tls): {e}", config_path.display()))));
     // The call store, and the config as it comes in like any other ([`server::accept`]: new systems
-    // numbered above every one the store keeps anything for, and what's wrong with it said).
+    // numbered above every one the store keeps anything for, and what's wrong with it said). Its
+    // numbers are held to their ranges first, as accept holds them (which then finds nothing more
+    // to say): the store opens with its commit interval.
+    server::hold_to_limits(&mut cfg, &config_path);
     let db = db::Db::from_settings(&cfg.storage, &paths::data_dir());
     for why in server::accept(&mut cfg, None, &config_path, db.first_free_system_id()) {
         log::warn!("{}: {why}", config_path.display());

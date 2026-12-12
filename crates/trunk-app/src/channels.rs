@@ -276,10 +276,10 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
         out.notes.push(format!("Row(s) {}: TG Number isn't a positive whole number — using the default.", rows_list(&bad_tg)));
     }
     if !bad_sq.is_empty() {
-        out.notes.push(format!("Row(s) {}: Squelch dB must be 3–40 (dB above the noise) — using the default.", rows_list(&bad_sq)));
+        out.notes.push(format!("Row(s) {}: Squelch dB must be {} (dB above the noise) — using the default.", rows_list(&bad_sq), crate::limits::CHANNEL_SQUELCH_DB));
     }
     if !bad_bw.is_empty() {
-        out.notes.push(format!("Row(s) {}: Bandwidth kHz must be 4–20, on an fm or am channel — using the default.", rows_list(&bad_bw)));
+        out.notes.push(format!("Row(s) {}: Bandwidth kHz must be {}, on an fm or am channel — using the default.", rows_list(&bad_bw), crate::limits::BANDWIDTH_KHZ));
     }
     if !bad_tone.is_empty() {
         out.notes.push(format!("Code, Slot or Match TG not read (the row records any): {}.", bad_tone.join("; ")));

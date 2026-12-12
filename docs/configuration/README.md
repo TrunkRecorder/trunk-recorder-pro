@@ -199,11 +199,12 @@ a banner with **Open setup**. Every message, and what to do about it, is in
 [Troubleshooting](../troubleshooting.md#start-is-greyed-out-or-not-started).
 
 A number with a range (the recording rules, `maxRecorders`, the RAM spool's size, the M4A bitrate, a
-conventional squelch, `storage.commitSeconds`) is held to it as it's typed in the interface. One outside
-it in the file (written by hand, or by a client of the API) isn't refused: the recorder uses the nearest
-end of the range, and the log says so once ("recording.maxRecorders 100 is outside 1–64: 64 is used").
-The demod settings and a channel's bandwidth are refused instead. Every range is in the interface
-protocol's schema (`GET /api/schema`, [docs/api](../api/README.md)).
+conventional squelch, a channel's squelch and bandwidth, the demod settings, `storage.commitSeconds`) is
+held to it as it's typed in the interface. One outside it in the file (written by hand, or by a client
+of the API) isn't refused: when the config is read or changed the recorder uses the nearest end of the
+range, and the log says so ("recording.maxRecorders 300 is outside 1–256: 256 is used"). That is what
+runs and what the interface shows; the file keeps the old value until the config is next saved. Every
+range is in the interface protocol's schema (`GET /api/schema`, [docs/api](../api/README.md)).
 
 "Usable bandwidth" is the source's sample rate less its guard band at each edge: see
 [sources.md](sources.md#guard-band-and-usable-bandwidth).

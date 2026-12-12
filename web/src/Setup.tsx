@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { INDEX_USES } from "./storeIndexes.ts";
-import { within, type Limited } from "./limits.ts";
+import { rangeText, within, type Limited } from "./limits.ts";
 import { Clip, Fig, Figs, Info, shorten, SystemDot, SystemTag } from "./charts.tsx";
 import {
   activeSites,
@@ -404,8 +404,8 @@ const CSV_COLUMNS: [string, React.ReactNode, string][] = [
   ["TG Number", <>The number its calls are filed under (the archive folder, OpenMHz, the Listen page)</>, "p25 / dmr / nxdn: the air's; else the frequency in kHz (more rows on it: 1543251, 1543252 …)"],
   ["Alpha Tag", "Its name", "the talkgroup file's, by TG"],
   ["Description, Tag, Category", "As in a talkgroup file", "—"],
-  ["Squelch dB", "Open threshold, dB above the noise floor, 3–40", "the system's"],
-  ["Bandwidth kHz", "fm and am: the channel filter's width, 4–20", "the mode's"],
+  ["Squelch dB", `Open threshold, dB above the noise floor, ${rangeText("Channel.squelchDb")}`, "the system's"],
+  ["Bandwidth kHz", `fm and am: the channel filter's width, ${rangeText("Channel.bandwidthKhz")}`, "the mode's"],
   ["Enable", <><code>false</code>, <code>no</code>, <code>0</code> or <code>off</code> keeps the row without recording it</>, "on"],
   ["AutoTune", <>p25, dmr, nxdn: <code>true</code> lets its calls correct the source's frequency error (a repeater output to trust)</>, "off"],
 ];
@@ -1877,7 +1877,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
         <Field label="Name">
           <TextInput value={conv.name ?? ""} placeholder="County Fire" onChange={(v) => edit((x) => void (v ? (x.name = v) : delete x.name))} />
         </Field>
-        <Field needs={need(`squelch-${name}`)} anchor={`squelch-${name}`} label="Squelch, dB" hint={<>Channels' default <Info>dB above the noise floor, 3–40. A channel's own Squelch wins.</Info></>}>
+        <Field needs={need(`squelch-${name}`)} anchor={`squelch-${name}`} label="Squelch, dB" hint={<>Channels' default <Info>dB above the noise floor, {rangeText("Conventional.squelchDb")}. A channel's own Squelch wins.</Info></>}>
           <NumberInput label="Squelch, dB above noise" value={conv.squelchDb} onChange={(v) => edit((x) => void (x.squelchDb = within("Conventional.squelchDb", v ?? 8)))} />
         </Field>
         <Toggle

@@ -213,17 +213,9 @@ export interface Channel {
   description?: string;
   tag?: string;
   group?: string;
-  /**
-   * Its own open threshold, dB above the noise floor (as its system's `squelchDb`).
-   * @minimum 3
-   * @maximum 40
-   */
+  /** Its own open threshold, dB above the noise floor (as its system's `squelchDb`). */
   squelchDb?: number;
-  /**
-   * FM / AM: the channel filter's width, kHz; absent = the mode's (FM 11, AM 11 or 16 from 225 MHz).
-   * @minimum 4
-   * @maximum 20
-   */
+  /** FM / AM: the channel filter's width, kHz; absent = the mode's (FM 11, AM 11 or 16 from 225 MHz). */
   bandwidthKhz?: number;
   enabled: boolean;
   /** The sources it may be received on, by their `id` (wherever they are in `sources`, whatever they are set to); absent: any that reaches it. Rows sharing a frequency share them. */
@@ -243,23 +235,11 @@ export interface Demod {
   fmDeemphasis?: boolean;
   /** AM: how fast the level follows the carrier (default fast: 50 ms; slow: 0.5 s). */
   amLevel?: "fast" | "slow";
-  /**
-   * AM: audio high-pass corner, Hz (default 200; 0 = none).
-   * @minimum 0
-   * @maximum 600
-   */
+  /** AM: audio high-pass corner, Hz (default 200; 0 = none). */
   amLowCutHz?: number;
-  /**
-   * Carrier held this long before the audio opens, ms (default 30).
-   * @minimum 0
-   * @maximum 500
-   */
+  /** Carrier held this long before the audio opens, ms (default 30). */
   squelchOpenMs?: number;
-  /**
-   * Audio kept open this long after the carrier goes, ms (default 2).
-   * @minimum 0
-   * @maximum 1000
-   */
+  /** Audio kept open this long after the carrier goes, ms (default 2). */
   squelchHangMs?: number;
 }
 
@@ -472,11 +452,7 @@ export interface PluginSetup {
 
 /** The settings each system can set again for itself (crates/trunk-app/src/config.rs RecordingOverride). */
 export interface RecordingRules {
-  /**
-   * A call ends this long after its last grant or audio, s.
-   * @minimum 1
-   * @maximum 30
-   */
+  /** A call ends this long after its last grant or audio, s. */
   callTimeoutS: number;
   /** A call is the talkgroup's conversation, until it's quiet for `callTimeoutS`. Off: each transmission is a call of its own (trunked systems; for several sites, the best copy of each is kept). */
   conversationMode: boolean;
@@ -488,43 +464,19 @@ export interface RecordingRules {
   keepSilentCalls: boolean;
   /** Keep an analog conventional call that held one steady sound throughout (hiss, a whistle), not speech; off, it isn't saved (`noise`). */
   keepNoiseCalls: boolean;
-  /**
-   * Drop calls with less audio than this, s; 0 = keep all (Trunk Recorder's minDuration).
-   * @minimum 0
-   * @maximum 60
-   */
+  /** Drop calls with less audio than this, s; 0 = keep all (Trunk Recorder's minDuration). */
   minCallS: number;
-  /**
-   * Save a call this long and carry on in a new one, s; 0 = no limit (maxDuration).
-   * @minimum 0
-   * @maximum 3600
-   */
+  /** Save a call this long and carry on in a new one, s; 0 = no limit (maxDuration). */
   maxCallS: number;
-  /**
-   * Leave out transmissions shorter than this, s; 0 = keep all (minTransmissionDuration).
-   * @minimum 0
-   * @maximum 10
-   */
+  /** Leave out transmissions shorter than this, s; 0 = keep all (minTransmissionDuration). */
   minTransmissionS: number;
   /** Bring every call's speech to the same loudness. */
   normalizeAudio: boolean;
-  /**
-   * Then raise or lower digital calls, dB (digitalLevels).
-   * @minimum -20
-   * @maximum 20
-   */
+  /** Then raise or lower digital calls, dB (digitalLevels). */
   digitalLevelDb: number;
-  /**
-   * Then raise or lower analog calls, dB (analogLevels).
-   * @minimum -20
-   * @maximum 20
-   */
+  /** Then raise or lower analog calls, dB (analogLevels). */
   analogLevelDb: number;
-  /**
-   * How much a tone's level may vary, dB, and still count as one. Raise it for a patched analog feed's fading tones.
-   * @minimum 6
-   * @maximum 20
-   */
+  /** How much a tone's level may vary, dB, and still count as one. Raise it for a patched analog feed's fading tones. */
   toneSteadyDb: number;
   /** Desktop: keep each call's .wav once every upload plugin has handled it (with archiveM4a, Trunk Recorder's audioArchive). */
   archiveWav: boolean;
@@ -621,17 +573,9 @@ export interface TapRoute {
 
 export interface Recording extends RecordingRules {
   captureDir: string;
-  /**
-   * Air from before each grant added to the start of a trunked call, s.
-   * @minimum 0
-   * @maximum 3
-   */
+  /** Air from before each grant added to the start of a trunked call, s. */
   prerollS: number;
-  /**
-   * Calls recorded at once, across all trunked systems.
-   * @minimum 1
-   * @maximum 64
-   */
+  /** Calls recorded at once, across all trunked systems. */
   maxRecorders: number;
   /** Desktop: the signal taps saved to files (Setup → Recording → Advanced). */
   taps?: TapRoute[];
@@ -643,10 +587,7 @@ export interface Recording extends RecordingRules {
   m4a?: {
     /** The encoder: "auto" (the first found), one by name, or "none" (no M4A). */
     encoder: M4aEncoder;
-    /**
-     * @minimum 8
-     * @maximum 320
-     */
+    /** Its bitrate, kbps. */
     bitrateKbps: number;
   };
   /**
@@ -656,11 +597,7 @@ export interface Recording extends RecordingRules {
    */
   ramSpool?: {
     enabled: boolean;
-    /**
-     * Its size, MB (Linux: the most it may hold).
-     * @minimum 16
-     * @maximum 8192
-     */
+    /** Its size, MB (Linux: the most it may hold). */
     sizeMb: number;
     dir?: string;
   };
@@ -685,11 +622,7 @@ export interface Conventional {
   /** Its channels' FCC licenses by frequency (they can be different licensees'): see FccLicenses. */
   fcc?: FccLicenses;
   enabled: boolean;
-  /**
-   * Open threshold above the noise floor, dB (each channel may have its own).
-   * @minimum 3
-   * @maximum 40
-   */
+  /** Open threshold above the noise floor, dB (each channel may have its own). */
   squelchDb: number;
   /** Each channel learns its open threshold from what its openings carry (hiss and whistles, undecodable carriers, or traffic), `squelchDb` the lowest it goes. */
   autoSquelch: boolean;
@@ -728,6 +661,7 @@ export interface KeySource {
   passwordFile?: string;
 }
 
+/** The config. Its numbers' ranges are the recorder's (crates/trunk-app/src/limits.rs): the schema states them as `minimum` / `maximum`, and the recorder holds a config that comes in to them. */
 export interface Config {
   sources: Source[];
   systems: System[];
@@ -787,11 +721,7 @@ export interface StorageSettings {
   url?: string;
   /** Days of calls the call store indexes (default 120); 0 keeps them all. The calls' files on disk aren't touched. */
   retentionDays: number;
-  /**
-   * Seconds between the call store's commits under load (default 300). Each commit writes whole pages, so longer is gentler on flash.
-   * @minimum 10
-   * @maximum 3600
-   */
+  /** Seconds between the call store's commits under load (default 300). Each commit writes whole pages, so longer is gentler on flash. */
   commitSeconds: number;
   /** Days of the dashboard's history kept, as hours (default 365); 0 keeps it all. */
   statsDays?: number;

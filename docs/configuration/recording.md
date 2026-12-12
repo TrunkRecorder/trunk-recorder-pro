@@ -20,7 +20,7 @@ in the **Recording** group of its card: call rules under **Recording**, and file
 what's kept under **Archive** (**Keep .wav**, **Keep .m4a**, **Keep call JSON**, **Keep when a
 plugin fails**).
 
-A number outside its range is used as the nearest end of it (the log says so once): see
+A number outside its range is used as the nearest end of it (the log says so): see
 [Validation](README.md#validation).
 
 ## Recording keys
@@ -29,7 +29,7 @@ A number outside its range is used as the nearest end of it (the log says so onc
 |---|:---:|---|---|---|
 | `captureDir` | | `~/TrunkRecorderPro` | string | The recordings folder: a full path (`/data/recordings`, `C:\Recordings`), or `~/…` for the home folder. A relative path (`recordings`) won't start: it would mean a different folder to the recorder and to each plugin |
 | `prerollS` | | `1` | number | Seconds of air from before each grant added to the start of a trunked call, 0–3. Each radio keeps this much of its samples in memory, 0.3 s at least (what conventional calls start with), whatever it records: at 2.4 MS/s, 0.3 s used about 17 MiB less than 1 s per radio, measured on a Pi 4 and a PC. Less keeps less of the air before a grant |
-| `maxRecorders` | | `32` | integer | Calls recorded at once, across all trunked systems, 1–64 |
+| `maxRecorders` | | `32` | integer | Calls recorded at once, across all trunked systems, 1–256 |
 | `callTimeoutS` | | `3` | number | Per system. A call ends this long after its last grant or update came in (or its last audio), s. Trunk Recorder checks once a second, so the same value there ends calls up to 2 s later. 1–30 |
 | `conversationMode` | | `true` | bool | Per system (trunked and conventional). **Conversations**: a call holds a talkgroup's transmissions until it's quiet for `callTimeoutS`. `false`: each transmission is a call of its own, ended by its voice channel's terminator (P25, DMR, NXDN; EDACS ProVoice, which sends none: its frames stopped for 0.5 s; analog: its squelch shut for 0.5 s), the next transmission's audio on its channel, or else `callTimeoutS`; so on a system with several sites the best copy of each transmission is kept. Setup suggests `false` for a system with several sites. See [multi-site](../guides/multi-site.md#calls-heard-on-several-sites) |
 | `recordUnknown` | | `true` | bool | Per system. Record talkgroups that aren't in the talkgroup file. Only matters when there is a talkgroup file; a talkgroup patched with a listed one is recorded anyway, and a conventional row with a name of its own counts as listed |

@@ -43,7 +43,7 @@ import {
   type HeldForm,
 } from "./controller.ts";
 import { activeSystems, siteNameOf } from "./config.ts";
-import { within } from "./limits.ts";
+import { range, within } from "./limits.ts";
 import { EveryDelays, PluginDelay } from "./Delays.tsx";
 import { IconPuzzle, IconUpload, IconWave } from "./Onboarding.tsx";
 import { showTodo } from "./Setup.tsx";
@@ -1167,8 +1167,8 @@ export function M4aSettings() {
             id="m4a-kbps"
             className="mono"
             type="number"
-            min={8}
-            max={320}
+            min={range("Recording.m4a.bitrateKbps")[0]}
+            max={range("Recording.m4a.bitrateKbps")[1]}
             value={kbps}
             onChange={(e) => setKbps(e.target.value)}
             onBlur={() => {

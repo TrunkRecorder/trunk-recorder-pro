@@ -1747,7 +1747,7 @@ pub(crate) fn commit_config(ctx: &Ctx, expect: Option<u64>, edit: impl FnOnce(&m
 /// systems numbered above every one the call store keeps anything for (one restored from before
 /// a system was removed would give that system's id, and its calls, again; `floor`), a conventional
 /// system's linked channel file read again (a spreadsheet may have changed it), interfaces without
-/// a port given one. What's wrong with it then, that
+/// a port given one, each number held to its range. What's wrong with it then, that
 /// `cur` (the config it changes) hadn't (all of it: None, at startup, where it can only be said): its recording rules,
 /// how people sign in, its HTTPS files, its systems' names. Whoever changes it refuses what this says.
 pub(crate) fn accept(new: &mut Config, cur: Option<&Config>, config_path: &Path, floor: u32) -> Vec<String> {
@@ -1757,15 +1757,19 @@ pub(crate) fn accept(new: &mut Config, cur: Option<&Config>, config_path: &Path,
     }
     new.load_channel_files(config_path);
     new.server.assign_ports();
-    // Values outside their ranges are used clamped: each said once, when it first appears.
-    let outside = cur.map(Config::outside_limits).unwrap_or_default();
-    for o in new.outside_limits().into_iter().filter(|o| !outside.contains(o)) {
-        log::warn!("{}: {o}", config_path.display());
-    }
+    hold_to_limits(new, config_path);
     let had = cur.map(|c| problems(c, config_path)).unwrap_or_default();
     let mut found = problems(new, config_path);
     found.retain(|p| !had.contains(p));
     found
+}
+
+/// `cfg`'s numbers held to their ranges ([`Config::hold_to_limits`]), each one held said in the log. The
+/// config an edit changes was held when it came in, so an edit says only what it brings.
+pub(crate) fn hold_to_limits(cfg: &mut Config, config_path: &Path) {
+    for line in cfg.hold_to_limits() {
+        log::warn!("{}: {line}", config_path.display());
+    }
 }
 
 /// What's wrong with `cfg` that a recording can't make up for ([`accept`]), in the order it's said.
@@ -2557,6 +2561,32 @@ mod tests {
         let id = |name: &str| c.conventional.iter().find(|s| s.short_name == name).map(|s| s.id.0);
         assert_eq!((id("conv"), id("new"), c.next_system_id), (Some(1), Some(3), 4));
         drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A config that comes in with a number outside its range (a client of the API, a hand edit) is held
+    /// to it: what runs and what's saved is the nearest end of the range, and it isn't refused.
+    #[tokio::test]
+    async fn a_config_coming_in_is_held_to_its_ranges() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        let dir = std::env::temp_dir().join(format!("trunk-pro-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        let mut edited = serde_json::to_value(crate::protocol_tests::conventional_config()).unwrap();
+        edited["recording"]["maxRecorders"] = 500.into();
+        edited["conventional"][0]["demod"] = serde_json::json!({ "squelchHangMs": 5000 });
+        match command(&ctx, Command::SetConfig { config: edited, version: 1 }, &mut listen, &mut subs).await {
+            Some(ToClient::ConfigSaved { error: None, .. }) => {}
+            r => panic!("not saved: {:?}", r.map(|m| m.to_value())),
+        }
+        let held = |c: &trunk_app::Config| (c.recording.max_recorders, c.conventional[0].demod.squelch_hang_ms);
+        assert_eq!(held(&ctx.config.lock().unwrap()), (256, Some(1000.0)), "runs held");
+        assert_eq!(held(&trunk_app::Config::from_json(&std::fs::read_to_string(&ctx.config_path).unwrap()).unwrap()), (256, Some(1000.0)), "saved held");
+        let mut cfg = trunk_app::Config::from_json(r#"{"storage":{"commitSeconds":1}}"#).unwrap();
+        assert!(super::accept(&mut cfg, None, &ctx.config_path, 1).is_empty(), "held, not refused");
+        assert_eq!(cfg.storage.commit_seconds, 10, "at startup too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
