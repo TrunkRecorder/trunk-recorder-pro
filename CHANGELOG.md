@@ -5,6 +5,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A SoapyRemote server is one radio however `remote=` spells it, and the routes to the recorder leave out
+  container and virtual machine networks.** A source's address (its series, events and the radio it's known by)
+  read `remote=` with the scheme taken off and nothing else, while the found server list and Setup's labels read
+  it in lower case with its usual port and no trailing `/`: `tcp://RadioPi.local/` and `radiopi.local:55132` were
+  two radios with two series. Both now go by one reading (`soapy_remote`), which also drops a login. Setup's
+  **Reachable at** listed a Docker bridge's address (`docker0`, `br-…`) as a **Network** route on a computer
+  running Docker, which no other device reaches; SoapyRemote's server address already passed those over. One rule
+  for an address another device could use (`reach::usable`, `reach::on_virtual`) now serves both. **What
+  changes:** a SoapyRemote source's series key (`src/soapy-<host>:<port>`) is lower case and has the port
+  `55132` when the config leaves it off, so one whose config spelled it otherwise starts a new series.
 - **A trouble's events are its problem's start and end** (breaking, `monitorEvent`). A lasting trouble was judged
   twice: once into the problems list (the lights) and again, by other lines, into a dozen event kinds of its own, so
   the feed and the lights could disagree. A row could stay **going on** for ever (a site switched off, a radio

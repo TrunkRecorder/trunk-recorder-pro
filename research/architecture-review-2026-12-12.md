@@ -321,11 +321,11 @@ composed once in `CallManager::grant`.
 ### 3.6 Radio edges
 
 - [x] **V** 16-bit clipping rule twice (bug above). **Done: `I16Scale::clips` (section 2).**
-- [ ] **V** SoapyRemote's `remote=` is parsed twice: `soapy_remote()` strips
+- [x] **V** SoapyRemote's `remote=` is parsed twice: `soapy_remote()` strips
   the scheme and a trailing `/`, adds the port and lowercases
   (`trunk-app/src/config.rs:367-371`, #352); `network_address()` strips the
   scheme only (`:905-907`). One server spelled two ways gets two device keys.
-  S.
+  S. **Done: `Source::network_address` reads `remote=` through `soapy_remote`, which also drops a login; a test spells one server three ways.**
 - [ ] **R** `Takes` (#337) is computed for every source and used by the RTL
   driver alone (`runtime.rs:1019-1050`); two Airspy, HackRF or bladeRF
   sources on "first available" still open the same radio, and each driver
@@ -338,9 +338,9 @@ composed once in `CallManager::grant`.
   JSON (three more shapes: `bladerf.rs:396`, `soapyremote.rs:124`,
   `airspy.rs:153`) and five `Caps` key formats. `RADIO_KEYS` is a hand list
   every new driver option must join (`iq_capture.rs:796`).
-- [ ] **R** Two rules for "an address another device could use":
+- [x] **R** Two rules for "an address another device could use":
   `reach::usable` (`reach.rs:137-145`) and SoapyRemote's, which also skips
-  docker and veth interfaces (`soapyremote.rs:51,130-134`).
+  docker and veth interfaces (`soapyremote.rs:51,130-134`). **Done: `reach::usable` (the address) and `reach::on_virtual` (the interface, the list moved from SoapyRemote) serve both; the routes no longer list a Docker bridge's address (a bug: a Pi running Docker offered `172.17.0.1`).**
 
 ### 3.7 "Which talkgroups" has a second shape
 

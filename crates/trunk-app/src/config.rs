@@ -362,11 +362,13 @@ pub fn soapy_driver_is(args: &str, driver: &str, remote: bool) -> bool {
 /// SoapyRemote's server port, when `remote=` leaves it off.
 pub const SOAPY_REMOTE_PORT: u16 = 55132;
 
-/// The SoapyRemote server SoapySDR device arguments `args` open a radio on, `host:port`
-/// (`remote=tcp://host:port`; scheme and port may be left off), if they name one.
+/// The SoapyRemote server SoapySDR device arguments `args` open a radio on, `host:port` in lower
+/// case without a login (`remote=tcp://host:port`; scheme, port and a trailing `/` may be left off),
+/// if they name one. The one reading of `remote=`: a source's address ([`Source::network_address`]),
+/// a found server's sources and a found radio's label all go by it.
 pub fn soapy_remote(args: &str) -> Option<String> {
     let url = soapy_pairs(args).into_iter().find(|(k, _)| k.eq_ignore_ascii_case("remote"))?.1;
-    let at = url.split_once("://").map_or(url.as_str(), |(_, a)| a).trim_end_matches('/');
+    let at = without_login(url.split_once("://").map_or(url.as_str(), |(_, a)| a).trim_end_matches('/'));
     (!at.is_empty()).then(|| endpoint(at, SOAPY_REMOTE_PORT).to_lowercase())
 }
 
@@ -896,16 +898,13 @@ impl Source {
     }
 
     /// Where its samples come from over the network, without a login, when that's known: a radio's
-    /// server ([`Source::server`]), a SoapyRemote one (`remote=`), a stream's host and path (its series'
+    /// server ([`Source::server`]), a SoapyRemote one ([`soapy_remote`]), a stream's host and path (its series'
     /// key). None: from this computer, or from a SoapyRemote server it finds itself ([`Source::on_network`]).
     pub fn network_address(&self) -> Option<String> {
         let address = match &self.kind {
             _ if let Some(server) = self.server() => server,
             SourceKind::Stream { url } => stream_address(url),
-            SourceKind::Soapy { args, .. } => {
-                let (_, remote) = soapy_pairs(args).into_iter().find(|(k, v)| k.eq_ignore_ascii_case("remote") && !v.is_empty())?;
-                remote.split_once("://").map_or(remote.as_str(), |(_, a)| a).to_string()
-            }
+            SourceKind::Soapy { args, .. } => soapy_remote(args)?,
             _ => return None,
         };
         Some(without_login(&address).to_string())
@@ -5536,6 +5535,11 @@ mod tests {
         assert_eq!(soapy_remote("driver=remote,remote=tcp://RadioPi.local:55132/,remote:driver=airspy").as_deref(), Some("radiopi.local:55132"));
         assert_eq!(soapy_remote("driver=remote, remote = 192.168.1.20").as_deref(), Some("192.168.1.20:55132"));
         assert_eq!(soapy_remote("driver=airspy"), None);
+        // One server, however `remote=` spells it: one address, so one radio's series and events.
+        let soapy = |args: &str| -> Source { serde_json::from_value(serde_json::json!({ "type": "soapy", "args": args, "centerHz": 0, "rateHz": 2500000 })).unwrap() };
+        let spellings = ["driver=remote,remote=tcp://RadioPi.local/", "driver=remote,remote=radiopi.local:55132", "driver=remote,remote=tcp://me@RADIOPI.local:55132"];
+        assert_eq!(spellings.map(|a| soapy(a).network_address()), spellings.map(|_| Some("radiopi.local:55132".to_string())));
+        assert_eq!(spellings.map(soapy_remote), spellings.map(|_| Some("radiopi.local:55132".to_string())));
         // One address, one radio: with or without its usual port, in any case; another kind's isn't it.
         let rtl = |address: &str| -> Source { serde_json::from_value(serde_json::json!({ "type": "rtlsdr", "address": address, "centerHz": 0, "rateHz": 2400000 })).unwrap() };
         let spy = |address: &str| -> Source { serde_json::from_value(serde_json::json!({ "type": "spyserver", "address": address, "centerHz": 0, "rateHz": 2500000 })).unwrap() };

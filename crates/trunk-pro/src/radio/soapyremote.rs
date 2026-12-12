@@ -46,9 +46,6 @@ static SERVERS: Mutex<BTreeMap<String, Server>> = Mutex::new(BTreeMap::new());
 /// How long a server's resolutions are gathered before it's asked: one comes from each of this
 /// computer's network interfaces it's heard on, each with the addresses there.
 const GATHER: Duration = Duration::from_secs(1);
-/// Network interfaces of containers and virtual machines on this computer (Docker's bridges and their
-/// veths, libvirt's, VirtualBox's, LXD's): an address on one is reached from this computer alone.
-const VIRTUAL: &[&str] = &["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "lxcbr", "lxdbr", "cni", "podman"];
 
 /// A server being heard, before it's asked: its host, port and addresses (each with the interfaces it came on).
 struct Heard {
@@ -125,11 +122,12 @@ pub fn devices() -> Vec<serde_json::Value> {
     SERVERS.lock().unwrap().values().flat_map(|s| s.devices.clone()).collect()
 }
 
-/// The address a server is reached at: an IPv4 one (SoapyRemote's own search uses those), not link-local,
-/// on a network interface that isn't a container's or a virtual machine's if it has one; the lowest.
+/// The address a server is reached at: an IPv4 one (SoapyRemote's own search uses those) another device
+/// could use ([`crate::reach::usable`]), heard on a network interface that isn't a container's or a virtual
+/// machine's ([`crate::reach::on_virtual`]) if it has one; the lowest.
 fn address(addrs: &BTreeMap<Ipv4Addr, Vec<String>>) -> Option<Ipv4Addr> {
-    let usable = addrs.iter().filter(|(ip, _)| !ip.is_link_local() && !ip.is_loopback());
-    let real = |ifaces: &Vec<String>| ifaces.is_empty() || ifaces.iter().any(|i| !VIRTUAL.iter().any(|v| i.starts_with(v)));
+    let usable = addrs.iter().filter(|(ip, _)| crate::reach::usable((**ip).into()));
+    let real = |ifaces: &Vec<String>| ifaces.is_empty() || ifaces.iter().any(|i| !crate::reach::on_virtual(i));
     usable.clone().find(|(_, i)| real(i)).or_else(|| usable.clone().next()).map(|(ip, _)| *ip)
 }
 

@@ -109,6 +109,12 @@ with `identity` a `SiteIdentity` holding the fields of the announcing system's k
 data)"): show it in place of a table of your own. The log's "Recording Analog" is now "Recording FM" or
 "Recording AM", if you match on log text.
 
+**10. A SoapyRemote source's series key is its server's address in lower case, with its port.** `status`'s and
+`hello`'s `key` and `statsQuery`'s series for a source on `driver=remote,remote=…` read `src/soapy-<host>:<port>`
+the way the found servers list does: the host in lower case, `55132` when the config leaves the port off, no
+login. One whose config spelled it `tcp://RadioPi.local/` was `src/soapy-RadioPi.local_`; ask for the new key
+(`hello` says it) rather than building it.
+
 ### Plugins (`trunk-recorder-plugin` 0.23.0)
 
 Rebuild on 0.23.0. A plugin built on 0.22 keeps running against the new recorder with these gaps: every copy's
