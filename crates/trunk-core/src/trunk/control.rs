@@ -141,7 +141,8 @@ impl Step {
     }
 }
 
-/// A control channel is locked with something good from it this recently, s ([`ControlChannel::locked_s`]).
+/// A control channel is locked with something good from it this recently, s; one that falls
+/// silent between calls also while it is quiet ([`ControlChannel::quiet_s`]).
 pub const LOCKED_S: f64 = 2.0;
 
 /// One trunking protocol's control channel(s): IQ in, [`Step`]s out.
@@ -198,13 +199,8 @@ pub trait ControlChannel: Send {
     fn patch_hold_s(&self) -> f64 {
         patches::P25_HOLD_S
     }
-    /// It is locked (the dashboard's light, the lost and regained alerts, the gain tuner)
-    /// with something good from it this recently, s: a control channel that never stops
-    /// sending, 2 s; a site that sends only now and then, as long as it may go quiet.
-    fn locked_s(&self) -> f64 {
-        LOCKED_S
-    }
-    /// How long it may be off the air and still be locked, s. 0: it sends all the time, so
+    /// How long it may be off the air and still be locked (past [`LOCKED_S`] since its last
+    /// good block), s; the one knob for a site that goes quiet. 0: it sends all the time, so
     /// its every second is air its blocks should fill. One that falls silent between calls
     /// (Capacity Plus, XPT: for ever; LTR: [`ltr::QUIET_S`]) is on the air only while its
     /// blocks come: its decode rate is judged over that ([`super::engine::SiteStatus::air_s`]),
@@ -606,7 +602,7 @@ impl ControlChannel for Tetra {
         VoiceParams { tetra: self.site.cell_time(), ..Default::default() }
     }
     fn modulation(&self) -> &'static str {
-        "π/4-DQPSK"
+        tetra::MODULATION
     }
     fn control_hz(&self) -> Option<u64> {
         Some(self.site.carrier()?.cell.sysinfo()?.main_hz()?.round() as u64)
@@ -654,9 +650,6 @@ trait WatchedSite: Send {
     }
     fn patch_hold_s(&self) -> f64 {
         patches::P25_HOLD_S
-    }
-    fn locked_s(&self) -> f64 {
-        LOCKED_S
     }
     fn quiet_s(&self) -> f64 {
         0.0
@@ -719,9 +712,6 @@ impl<S: WatchedSite> ControlChannel for Watched<S> {
     }
     fn patch_hold_s(&self) -> f64 {
         self.site.patch_hold_s()
-    }
-    fn locked_s(&self) -> f64 {
-        self.site.locked_s()
     }
     fn quiet_s(&self) -> f64 {
         self.site.quiet_s()
@@ -1011,11 +1001,7 @@ impl WatchedSite for ltr::Site {
     fn status(&self) -> ProtocolStatus {
         ProtocolStatus::Ltr(ltr::Site::status(self))
     }
-    /// Between calls a site is heard only in its idle bursts.
-    fn locked_s(&self) -> f64 {
-        ltr::QUIET_S
-    }
-    /// Its idle bursts come at least this often.
+    /// Between calls a site is heard only in its idle bursts, which come at least this often.
     fn quiet_s(&self) -> f64 {
         ltr::QUIET_S
     }

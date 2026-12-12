@@ -799,10 +799,9 @@ impl Probe {
             }
             Kind::Tetra => {
                 let t = tetra.unwrap();
-                let n = t.cell.counts;
-                let (good, bad) = (n.bsch + n.blocks, n.bsch_bad + n.blocks_bad);
+                let (good, bad) = t.cell.counts.blocks();
                 let found = TetraFound { main_hz: t.cell.sysinfo().and_then(|s| s.main_hz()) };
-                Candidate { freq_hz: base.freq_hz + t.offset_hz().unwrap_or(0.0) as f64, frames: (good + bad) as u32, good: good as u32, bad: bad as u32, modulation: "π/4-DQPSK", identity: t.cell.site_identity(), tetra: Some(found), ..base }
+                Candidate { freq_hz: base.freq_hz + t.offset_hz().unwrap_or(0.0) as f64, frames: (good + bad) as u32, good: good as u32, bad: bad as u32, modulation: crate::tetra::MODULATION, identity: t.cell.site_identity(), tetra: Some(found), ..base }
             }
             // The midpoint of the two tones.
             Kind::SmartNet => Candidate {

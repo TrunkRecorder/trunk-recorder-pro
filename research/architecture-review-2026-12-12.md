@@ -245,12 +245,24 @@ NXDN, the survey probe reusing `cell::Carrier` and `site_identity()`.
   per-kind judgement, not a name), DMR's control/conventional split in
   `decodes_as`, and `VoiceReport.acelp` (a map would break the SDK rule that an
   unknown codec key still reads).**
-- [ ] **R** Also in protocols: LTR's new carrier-key detector repeats EDACS's
+- [x] **R** Also in protocols: LTR's new carrier-key detector repeats EDACS's
   (`ltr/mod.rs:300-370` vs `edacs/site.rs:150-160`); LTR's `locked_s`
   overlaps `quiet_s` (`control.rs:198,206,993,997`); Harris Phase 1 has its
   own repeat suppression (`p25/alias.rs:110,150,170`) beside
   `UnitAliases::learn`; the tool raster loop is copied a third time
   (`tetratool.rs:67-70`).
+  **Done: `locked_s` folded into `quiet_s` (LTR's lock was already kept by
+  its `quiet_s`, so the trait method and its 30 s override are gone; a site
+  that never decoded is now lost after 2 s, as any quiet kind); Harris
+  `harris_told` removed (the engine's `UnitAliases::learn` already says only
+  what's new); `toolkit::Capture::raster` for dmrscan / nxdnscan / tetrascan;
+  `paths::tetra_codec` the one way a command finds the codec tables (serve,
+  replay, the vocoder tool); `tetra::cell::Counts::blocks` the one good/bad
+  (site counts and survey); `tetra::MODULATION` for the "π/4-DQPSK" literal.
+  Not done: the LTR and EDACS carrier detectors are different operations
+  (EDACS: per-block mean power, a floor creeping up ×1.0005 a block, KEY/UNKEY
+  hysteresis on a level; LTR: a 5 ms meter per sample, a floor rising 1 dB/s
+  after a settle, one threshold, run history for bursts), so no shared helper.**
 
 ### 3.4 Tone thresholds at two layers
 

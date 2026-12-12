@@ -518,8 +518,9 @@ fn replay(a: &Args) {
             session.set_keys(id, Some(ring.clone()));
         }
     }
-    if let Some(p) = a.get("tetra-codec") {
-        let codec = trunk_app::tetra_codec::TetraCodec::new(p.into());
+    // (Only when asked for: a replay records no TETRA call without them.)
+    if a.get("tetra-codec").is_some() {
+        let codec = paths::tetra_codec(a);
         if let Some(e) = codec.look().problem {
             die(&e);
         }
@@ -1182,10 +1183,7 @@ fn serve(a: &Args) {
         cloudflare: Default::default(),
         tls: tls.map(std::sync::OnceLock::from).unwrap_or_default(),
         advertiser: Default::default(),
-        tetra_codec: match a.get("tetra-codec") {
-            Some(p) => trunk_app::tetra_codec::TetraCodec::new(p.into()),
-            None => trunk_app::tetra_codec::TetraCodec::beside(&config_path),
-        },
+        tetra_codec: paths::tetra_codec(a),
     });
     // A folder failing, and taking files again, is an event too ([`folder`]).
     let weak = Arc::downgrade(&ctx);

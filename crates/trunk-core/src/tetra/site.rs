@@ -132,8 +132,8 @@ impl Site {
 
     /// Blocks decoded and lost.
     pub fn counts(&self) -> (u64, u64) {
-        let n = self.carrier.as_ref().map(|c| c.cell.counts).unwrap_or_default();
-        (self.good + n.bsch + n.blocks, self.bad + n.bsch_bad + n.blocks_bad)
+        let (good, bad) = self.carrier.as_ref().map(|c| c.cell.counts.blocks()).unwrap_or_default();
+        (self.good + good, self.bad + bad)
     }
 
     /// Symbols of the main carrier's air its decoded parts account for ([`super::cell::Counts::air_sym`]).

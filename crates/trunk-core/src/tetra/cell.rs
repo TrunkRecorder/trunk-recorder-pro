@@ -45,6 +45,14 @@ pub struct Counts {
     pub air_sym: u64,
 }
 
+impl Counts {
+    /// What a cell's blocks count, decoded and lost: its BSCH and signalling blocks (a site's
+    /// `counts`, a survey's good and bad).
+    pub fn blocks(&self) -> (u64, u64) {
+        (self.bsch + self.blocks, self.bsch_bad + self.blocks_bad)
+    }
+}
+
 /// A burst's share of the air decoded ([`Counts::air_sym`]): of `parts` read, `ok`.
 fn air(ok: u32, parts: u32) -> u64 {
     if parts == 0 {

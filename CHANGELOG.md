@@ -24,6 +24,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   `SiteIdentity` has `mcc`, a TETRA cell's country code, beside its MNC in `network` (a struct literal without
   `..Default::default()` needs it).
   `VoiceMode::label` writes a mode as people do ("P25 Phase 2", "NXDN48", "FM").
+- **An LTR site is locked by the one rule for sites that go quiet.** It had two: its own 30 s lock time, and the
+  quiet time every site that falls silent between calls has. What was wrong: two knobs said the same, and an LTR site
+  that had decoded nothing yet was shown locked for its first 30 s. **What changes:** an LTR site is locked while
+  it is quiet under 30 s once it has decoded, as Capacity Plus is; before its first word it shows lost after 2 s.
+  Also tidied with no change on the air: a Harris Phase 1 alias is no longer held back by the voice channel (the
+  recorder's alias list already tells only what's new), `tool dmrscan` / `nxdnscan` / `tetrascan` choose their
+  channels one way (`tetrascan` takes `--guard`), and `--tetra-codec` is read one way by `serve`, `replay` and
+  `tool revoice`.
 - **The survey, the site check and the call log name a kind from the recorder's one table.** The survey's kinds were
   mapped to system kinds, labels and receivers in four places (the dashboard kept its own label list, and its own
   Add block per kind), and the call log had its own voice names. What was wrong: a kind added in one place was

@@ -1922,22 +1922,18 @@ impl Trunk {
         (self.good, self.bad) = cc.counts;
     }
 
-    /// It is locked ([`ControlChannel::locked_s`]: the dashboard's light, the lost and regained
-    /// problems, the gain tuner): never on another system's control channel; with something good
-    /// from it within `locked_s`; or, one that falls silent between calls, off the air (no block,
+    /// It is locked (the dashboard's light, the lost and regained problems, the gain tuner):
+    /// never on another system's control channel; with something good from it within
+    /// [`control::LOCKED_S`]; or, one that falls silent between calls, off the air (no block,
     /// good or lost, for [`AIR_HOLD_S`]) under its `quiet_s` once it has decoded. A quiet
     /// Capacity Plus site isn't lost; one that never decoded, or keys up and doesn't decode, is.
     fn locked(&self) -> bool {
-        let (locked_s, quiet_s) = {
-            let c = self.cc();
-            (c.locked_s(), c.quiet_s())
-        };
-        self.locked_by(locked_s, quiet_s)
+        self.locked_by(self.cc().quiet_s())
     }
-    fn locked_by(&self, locked_s: f64, quiet_s: f64) -> bool {
+    fn locked_by(&self, quiet_s: f64) -> bool {
         let off_air_s = self.now_s - self.heard_s;
         let quiet = quiet_s > 0.0 && self.good > 0 && off_air_s >= AIR_HOLD_S && off_air_s < quiet_s + AIR_HOLD_S;
-        self.mismatch.is_none() && (self.now_s - self.last_good_s < locked_s || quiet)
+        self.mismatch.is_none() && (self.now_s - self.last_good_s < control::LOCKED_S || quiet)
     }
 
     /// Its control channel's air time ([`SiteStatus::air_s`]), on to now: all of it for one
@@ -4108,7 +4104,7 @@ mod tests {
         // Its clock at 100 s; when it last heard a block, last decoded one, and its good count.
         let mut at = |heard_s: f64, last_good_s: f64, good: u64, quiet_s: f64| {
             (t.now_s, t.heard_s, t.last_good_s, t.good) = (100.0, heard_s, last_good_s, good);
-            t.locked_by(control::LOCKED_S, quiet_s)
+            t.locked_by(quiet_s)
         };
         assert!(at(99.5, 99.5, 50, 0.0), "decoding");
         assert!(!at(90.0, 90.0, 50, 0.0), "always sending, nothing for 10 s: lost");
@@ -4118,7 +4114,7 @@ mod tests {
         assert!(at(80.0, 80.0, 50, 30.0), "LTR, quiet 20 s: locked");
         assert!(!at(60.0, 60.0, 50, 30.0), "LTR, quiet 40 s: lost");
         e.trunks[0].mismatch = Some("another".into());
-        assert!(!e.trunks[0].locked_by(control::LOCKED_S, f64::INFINITY), "another system's: never");
+        assert!(!e.trunks[0].locked_by(f64::INFINITY), "another system's: never");
     }
 
     /// A control channel's air time (the decode rate's): every second of one that sends all the
