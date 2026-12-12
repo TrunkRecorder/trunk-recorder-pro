@@ -378,7 +378,8 @@ fn devices(a: &Args) {
     println!("HackRF (built in):");
     shown(radio::hackrf::found());
     for lib in radio::airspy::Lib::ALL {
-        println!("{} (built in):", lib.brand());
+        // (As the docs and the image's smoke test have it: "Airspy: built in".)
+        println!("{}: built in", lib.brand());
         shown(radio::airspy::found(lib));
     }
     let bi = radio::bladerf::info();
