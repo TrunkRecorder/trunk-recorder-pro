@@ -15,6 +15,7 @@
 //! division that would abort() clamps instead.
 
 use super::fixed_tables::*;
+use crate::basicop::*;
 
 pub const FRAME: usize = 160;
 const NUM_HARMS_MAX: usize = 56;
@@ -42,171 +43,6 @@ const CNST_1_0_Q1_15: u16 = 0x7FFF;
 const CNST_0_5_Q5_11: i16 = 0x0400;
 const ONE_Q15: i16 = 32767;
 const X05_Q15: i16 = 16384;
-const MAX_32: i32 = 0x7fff_ffff;
-
-// ---------------------------------------------------------------- ETSI basic operators
-
-fn saturate(l: i32) -> i16 {
-    l.clamp(i16::MIN as i32, i16::MAX as i32) as i16
-}
-fn add(a: i16, b: i16) -> i16 {
-    saturate(a as i32 + b as i32)
-}
-fn sub(a: i16, b: i16) -> i16 {
-    saturate(a as i32 - b as i32)
-}
-fn negate(a: i16) -> i16 {
-    if a == i16::MIN { i16::MAX } else { -a }
-}
-fn shl(a: i16, n: i16) -> i16 {
-    if n < 0 {
-        return shr(a, -(n.max(-16)));
-    }
-    let r = (a as i32).wrapping_mul(1i32.wrapping_shl(n as u32));
-    if (n > 15 && a != 0) || r != r as i16 as i32 { if a > 0 { i16::MAX } else { i16::MIN } } else { r as i16 }
-}
-fn shr(a: i16, n: i16) -> i16 {
-    if n < 0 {
-        return shl(a, -(n.max(-16)));
-    }
-    if n >= 15 { if a < 0 { -1 } else { 0 } } else { a >> n }
-}
-fn mult(a: i16, b: i16) -> i16 {
-    let mut p = (a as i32 * b as i32) & (0xffff_8000u32 as i32);
-    p >>= 15;
-    if p & 0x0001_0000 != 0 {
-        p |= 0xffff_0000u32 as i32;
-    }
-    saturate(p)
-}
-fn mult_r(a: i16, b: i16) -> i16 {
-    let mut p = a as i32 * b as i32 + 0x4000;
-    p &= 0xffff_8000u32 as i32;
-    p >>= 15;
-    if p & 0x0001_0000 != 0 {
-        p |= 0xffff_0000u32 as i32;
-    }
-    saturate(p)
-}
-fn l_mult(a: i16, b: i16) -> i32 {
-    let p = a as i32 * b as i32;
-    if p != 0x4000_0000 { p * 2 } else { MAX_32 }
-}
-fn l_add(a: i32, b: i32) -> i32 {
-    a.saturating_add(b)
-}
-fn l_sub(a: i32, b: i32) -> i32 {
-    a.saturating_sub(b)
-}
-fn l_mac(acc: i32, a: i16, b: i16) -> i32 {
-    l_add(acc, l_mult(a, b))
-}
-fn l_msu(acc: i32, a: i16, b: i16) -> i32 {
-    l_sub(acc, l_mult(a, b))
-}
-fn l_shl(mut a: i32, n: i16) -> i32 {
-    if n <= 0 {
-        return l_shr(a, -(n.max(-32)));
-    }
-    let mut o = 0;
-    for _ in 0..n {
-        if a > 0x3fff_ffff {
-            return MAX_32;
-        }
-        if a < (0xc000_0000u32 as i32) {
-            return i32::MIN;
-        }
-        a *= 2;
-        o = a;
-    }
-    o
-}
-fn l_shr(a: i32, n: i16) -> i32 {
-    if n < 0 {
-        return l_shl(a, -(n.max(-32)));
-    }
-    if n >= 31 { if a < 0 { -1 } else { 0 } } else { a >> n }
-}
-fn l_shr_r(a: i32, n: i16) -> i32 {
-    if n > 31 {
-        return 0;
-    }
-    let mut o = l_shr(a, n);
-    if n > 0 && a & (1i32 << (n - 1)) != 0 {
-        o = o.wrapping_add(1);
-    }
-    o
-}
-fn l_abs(a: i32) -> i32 {
-    if a == i32::MIN { MAX_32 } else { a.abs() }
-}
-fn extract_h(a: i32) -> i16 {
-    (a >> 16) as i16
-}
-fn extract_l(a: i32) -> i16 {
-    a as i16
-}
-fn l_deposit_h(a: i16) -> i32 {
-    (a as i32) << 16
-}
-fn l_deposit_l(a: i16) -> i32 {
-    a as i32
-}
-fn round(a: i32) -> i16 {
-    extract_h(l_add(a, 0x8000))
-}
-fn norm_s(a: i16) -> i16 {
-    if a == 0 {
-        return 0;
-    }
-    if a == -1 {
-        return 15;
-    }
-    let mut v = if a < 0 { !a } else { a };
-    let mut n = 0;
-    while v < 0x4000 {
-        v <<= 1;
-        n += 1;
-    }
-    n
-}
-fn norm_l(a: i32) -> i16 {
-    if a == 0 {
-        return 0;
-    }
-    if a == -1 {
-        return 31;
-    }
-    let mut v = if a < 0 { !a } else { a };
-    let mut n = 0;
-    while v < 0x4000_0000 {
-        v <<= 1;
-        n += 1;
-    }
-    n
-}
-/// var1 / var2 in Q15 for 0 ≤ var1 ≤ var2; the C aborts outside that, here it clamps.
-fn div_s(a: i16, b: i16) -> i16 {
-    if b <= 0 || a < 0 {
-        return 0;
-    }
-    if a >= b {
-        return i16::MAX;
-    }
-    if a == 0 {
-        return 0;
-    }
-    let (mut num, den, mut out) = (a as i32, b as i32, 0i16);
-    for _ in 0..15 {
-        out <<= 1;
-        num <<= 1;
-        if num >= den {
-            num = l_sub(num, den);
-            out = add(out, 1);
-        }
-    }
-    out
-}
 
 // ---------------------------------------------------------------- math_sub
 
@@ -1114,19 +950,6 @@ fn sa_enh(p: &mut Param) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn basic_operators_saturate_like_etsi() {
-        assert_eq!(add(32767, 1), 32767);
-        assert_eq!(sub(-32768, 1), -32768);
-        assert_eq!(l_mult(-32768, -32768), MAX_32);
-        assert_eq!(shl(0x4000, 1), 32767);
-        assert_eq!(shr(-1, 3), -1);
-        assert_eq!(norm_s(1), 14);
-        assert_eq!(norm_l(1), 30);
-        assert_eq!(div_s(1, 2), 16384);
-        assert_eq!(mult_r(16384, 16384), 8192);
-    }
 
     #[test]
     fn cos_and_pow2_tables() {

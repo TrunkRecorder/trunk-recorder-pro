@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use super::speech::{Frame, FRAME_BITS};
+use crate::basicop::{extract_h, l_add, l_mac, l_msu, l_mult, l_shl, l_shr_r, l_sub, norm_l, round, sat32, saturate};
 use crate::trunk::frames::VoiceFrame;
 
 /// Samples in a frame, at 8 kHz.
@@ -81,52 +82,6 @@ fn array(text: &str, name: &str, count: usize) -> Result<Vec<i16>, String> {
     Ok(v)
 }
 
-// The standard's fixed-point operators (saturating).
-fn sat16(x: i64) -> i16 {
-    x.clamp(i16::MIN as i64, i16::MAX as i64) as i16
-}
-fn sat32(x: i64) -> i32 {
-    x.clamp(i32::MIN as i64, i32::MAX as i64) as i32
-}
-fn l_mult(a: i16, b: i16) -> i32 {
-    sat32(a as i64 * b as i64 * 2)
-}
-fn l_add(a: i32, b: i32) -> i32 {
-    a.saturating_add(b)
-}
-fn l_sub(a: i32, b: i32) -> i32 {
-    a.saturating_sub(b)
-}
-fn l_mac(acc: i32, a: i16, b: i16) -> i32 {
-    l_add(acc, l_mult(a, b))
-}
-fn l_msu(acc: i32, a: i16, b: i16) -> i32 {
-    l_sub(acc, l_mult(a, b))
-}
-fn l_shl(a: i32, n: u32) -> i32 {
-    sat32((a as i64) << n.min(32))
-}
-/// Right by `n`, rounding; left when `n` is negative.
-fn l_shr_r(a: i32, n: i32) -> i32 {
-    match n {
-        32.. => 0,
-        1..=31 => ((a as i64 + (1i64 << (n - 1))) >> n) as i32,
-        _ => l_shl(a, n.unsigned_abs()),
-    }
-}
-fn high(a: i32) -> i16 {
-    (a >> 16) as i16
-}
-fn round(a: i32) -> i16 {
-    high(l_add(a, 0x8000))
-}
-fn norm_l(a: i32) -> u32 {
-    match a {
-        0 => 0,
-        a => (a ^ (a >> 31)).leading_zeros() - 1,
-    }
-}
-
 /// round(32767 · log2(1 + i/32)).
 const LOG2: [i16; 33] = [
     0, 1455, 2866, 4236, 5568, 6863, 8124, 9352, 10549, 11716, 12855, 13967, 15054, 16117, 17156, 18172, 19167, 20142, 21097, 22033, 22951, 23852, 24735, 25603, 26455, 27291, 28113, 28922, 29716, 30497,
@@ -190,7 +145,7 @@ fn widen(lsp: &mut Lsp, i: usize, gap: i32) {
     let d = lsp[i] as i32 - lsp[i + 1] as i32;
     if d < gap {
         let t = ((gap - d) >> 1) as i64;
-        (lsp[i], lsp[i + 1]) = (sat16(lsp[i] as i64 + t), sat16(lsp[i + 1] as i64 - t));
+        (lsp[i], lsp[i + 1]) = (saturate(lsp[i] as i64 + t), saturate(lsp[i + 1] as i64 - t));
     }
 }
 
@@ -207,7 +162,7 @@ fn lsps(t: &Tables, at: [usize; 3]) -> Option<Lsp> {
 
 /// (a, split in halves) · q: the low half's top bit's product kept exactly.
 fn lsp_mpy(a: i32, q: i16) -> i32 {
-    let hi = high(a);
+    let hi = extract_h(a);
     let lo = l_msu(a >> 1, hi, 16384) as i16;
     let (top, low, q) = ((lo as i64 >> 14) & 1, lo as i64 & 0x3fff, q as i64);
     sat32(hi as i64 * q * 2 + top * q + 2 * ((low * q) >> 15))
@@ -264,7 +219,7 @@ fn codevector(a: &Lpc, t0: usize, sp: &Sub) -> [i16; SUB] {
     x[..=M].copy_from_slice(&weigh(&GAMMA1));
     let mut f = synthesize(&weigh(&GAMMA2), &x, &mut [0; M]);
     for n in t0..SUB {
-        f[n] = sat16(f[n] as i64 + ((f[n - t0] as i64 * 26216) >> 15));
+        f[n] = saturate(f[n] as i64 + ((f[n - t0] as i64 * 26216) >> 15));
     }
     // (A pulse past the subframe isn't there. The sum keeps its low 16 bits, as the reference's does.)
     let at = |n: usize, k: usize| n.checked_sub(sp.pulses[k]).map_or(0, |i| f[i] as i64);
@@ -304,7 +259,7 @@ fn log2(x: i32) -> i32 {
     let i = (x >> 25 & 0x1f) as usize;
     let a = (x >> 10 & 0x7fff) as i16;
     let y = l_msu((LOG2[i] as i32) << 16, LOG2[i] - LOG2[i + 1], a);
-    (30 - e as i32) * 32768 + high(y) as i32
+    (30 - e as i32) * 32768 + extract_h(y) as i32
 }
 
 /// A gain, Q12, from a quantized energy (Q8) and an energy product's log2 (Q15).
@@ -313,7 +268,8 @@ fn gain(energy: i16, log: i32) -> i32 {
     let (e, frac) = (z >> 9, (z & 0x1ff) << 6);
     let i = (frac >> 10) as usize;
     let x = l_msu((POW2[i] as i32) << 16, POW2[i] - POW2[i + 1], ((frac & 0x3ff) << 5) as i16);
-    l_shr_r(x, 30 - e)
+    // (Past 32 either way, all shifted out or saturated.)
+    l_shr_r(x, (30 - e).clamp(-32, 32) as i16)
 }
 
 /// One voice's decoder.
@@ -365,7 +321,7 @@ impl Decoder {
                 t1 = t0;
             }
             let old_weight = [24576i16, 16384, 8192, 0][k];
-            let lsp: Lsp = if k == 3 { new } else { std::array::from_fn(|i| high(l_mac(l_mult(self.lsp[i], old_weight), new[i], (32768 - old_weight as i32) as i16))) };
+            let lsp: Lsp = if k == 3 { new } else { std::array::from_fn(|i| extract_h(l_mac(l_mult(self.lsp[i], old_weight), new[i], (32768 - old_weight as i32) as i16))) };
             let s = self.subframe(&lpc(&lsp), &sp, t0, frac, params.is_none());
             for (o, v) in pcm[k * SUB..].iter_mut().zip(s) {
                 *o = v.saturating_add(v);
@@ -407,16 +363,16 @@ impl Decoder {
             let g = self.tables.gain[sp.gain];
             (predicted(p, c) + g[0] as i32, predicted(c, p) + g[1] as i32)
         };
-        self.energy_p = sat16(ep.min(ENERGY_MAX_P) as i64);
-        self.energy_c = sat16(ec.min(ENERGY_MAX_C) as i64);
+        self.energy_p = saturate(ep.min(ENERGY_MAX_P) as i64);
+        self.energy_c = saturate(ec.min(ENERGY_MAX_C) as i64);
         // The gains they and the two vectors' own energies come to, through the filter's (31 to 39).
         let mut impulse = [0i16; SUB];
         impulse[0] = 1024;
         let pg = energy(&synthesize(a, &impulse, &mut [0; M]), 0);
-        let mantissa = |x: i32| (high(l_shl(x, norm_l(x))) as i32, norm_l(x) as i32);
+        let mantissa = |x: i32| (extract_h(l_shl(x, norm_l(x))) as i32, norm_l(x) as i32);
         let (mpg, npg) = mantissa(pg);
         let (mv, nv) = mantissa(energy(&self.exc[HIST..], 1));
-        let mc = high(energy(&code, 0)) as i32;
+        let mc = extract_h(energy(&code, 0)) as i32;
         let gp = gain(self.energy_p, log2(mv * mpg) - ((nv + npg) << 15)).min(GAIN_P_MAX) as i64;
         let gc = gain(self.energy_c, log2(mc * mpg) - (npg << 15)) as i16 as i64;
         for (v, c) in self.exc[HIST..].iter_mut().zip(code) {
@@ -470,9 +426,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn operators() {
-        assert_eq!([norm_l(1), norm_l(0x4000_0000), norm_l(-1), norm_l(0), norm_l(-5)], [30, 0, 31, 0, 28]);
-        assert_eq!((l_shr_r(3, 1), l_shr_r(-3, 1), l_shr_r(1, 40), l_shr_r(1, -3), l_shl(1 << 30, 2)), (2, -1, 0, 8, i32::MAX));
+    fn log2_of_powers() {
         assert_eq!((log2(1), log2(1 << 20), log2(0)), (0, 20 << 15, 0));
     }
 }

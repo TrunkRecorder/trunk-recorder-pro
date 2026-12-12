@@ -28,6 +28,7 @@ macro_rules! serde_by_name {
 
 pub mod alias;
 pub mod ambe;
+pub mod basicop;
 pub mod bits;
 pub mod dmr;
 pub mod dsp;
