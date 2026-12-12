@@ -3779,6 +3779,7 @@ dependencies = [
  "serde_json",
  "trunk-app",
  "trunk-core",
+ "trunk-recorder-plugin",
  "wasm-bindgen",
  "wasm-bindgen-futures",
 ]

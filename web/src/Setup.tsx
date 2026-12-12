@@ -93,6 +93,7 @@ import { setChannelMode, setRtlLink, setSourceKind } from "./setAside.ts";
 import { M4aSettings, PluginSetupPanel, SystemPluginSettings, useM4aPlugins } from "./Plugins.tsx";
 import { joinPluginSettings, renameSystemRefs } from "./pluginSettings.ts";
 import { SystemDelays } from "./Delays.tsx";
+import { TalkgroupPicker } from "./TalkgroupPick.tsx";
 import { SignalTaps } from "./Taps.tsx";
 import { SystemSignals } from "./Signals.tsx";
 import { IconAntenna, IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
@@ -2686,6 +2687,7 @@ function SmartnetFields(props: { site: Site; edit: (fn: (x: Site) => void) => vo
 const SYSTEM_OWN: [keyof System, string][] = [
   ["unitNames", "unit names"],
   ["recording", "recording rules"],
+  ["recordTalkgroups", "talkgroups recorded"],
   ["pluginDelays", "plugin delays"],
   ["signals", "signals"],
   ["keys", "keys"],
@@ -3196,6 +3198,26 @@ export function SystemCard(props: { c: Config; i: number }) {
               else delete x.unitNames;
             })
           }
+        />
+      </Group>
+      <Group
+        title="Talkgroups recorded"
+        hint={
+          <>
+            Every one, only some, or all but some{" "}
+            <Info>
+              Left out: not recorded, shown as Not picked. Patched with one that&apos;s recorded: recorded. The file&apos;s Ignore rows stay ignored, and Unlisted talkgroups (Recording) still
+              decides talkgroups not in the file. Saved as <code>recordTalkgroups</code>, from the next start.
+            </Info>
+          </>
+        }
+        cols={1}
+      >
+        <TalkgroupPicker
+          label="Talkgroups recorded"
+          value={sys.recordTalkgroups}
+          names={app.talkgroups[sys.shortName] ?? []}
+          onChange={(v) => edit((x) => void (v ? (x.recordTalkgroups = v) : delete x.recordTalkgroups))}
         />
       </Group>
       <Group title="Plugins" hint="Default: the Plugins tab's" cols={1}>

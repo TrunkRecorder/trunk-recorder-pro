@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use num_complex::Complex32;
 
-use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost};
+use super::calls::{Call, CallConfig, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost, TalkgroupFilter};
 use super::conventional::{ConvChannel, ConvConfig, ConvMode, ConvOut, Conventional};
 use super::message::{AdjacentSite, Message, MessageType, Neighbours};
 use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
@@ -219,6 +219,8 @@ pub struct SystemConfig {
     /// [`crate::dsp::inband::audio::TONE_STEADY_DB`]). Its trunked and conventional calls alike.
     pub tone_steady_db: f32,
     pub talkgroups: Talkgroups,
+    /// The talkgroups it records ([`Policy::picked`]); empty: every one.
+    pub picked: TalkgroupFilter,
     /// Its own names for its radios (the unit names file).
     pub unit_tags: UnitTags,
     /// Its encryption keys (P25): voice it has the key for is decrypted.
@@ -251,6 +253,7 @@ impl SystemConfig {
             save: SaveRules::default(),
             tone_steady_db: crate::dsp::inband::audio::TONE_STEADY_DB,
             talkgroups: Talkgroups::default(),
+            picked: TalkgroupFilter::default(),
             unit_tags: UnitTags::default(),
             keys: None,
             taps: TapSet::NONE,
@@ -267,7 +270,7 @@ impl SystemConfig {
 
     /// What its call managers go by while recording (both can change then).
     pub fn policy(&self) -> Policy<'_> {
-        Policy { talkgroups: &self.talkgroups, can_decrypt: self.keys.as_ref().is_some_and(|k| !k.is_empty()) }
+        Policy { talkgroups: &self.talkgroups, picked: &self.picked, can_decrypt: self.keys.as_ref().is_some_and(|k| !k.is_empty()) }
     }
 
     /// How its site `site` is named outside the engine.

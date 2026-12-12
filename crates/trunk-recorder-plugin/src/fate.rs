@@ -60,6 +60,9 @@ fates! {
     NotRecorded {
         /// Marked Ignore in the talkgroup file.
         Ignored = ("ignored", "Ignored"),
+        /// Its talkgroup isn't among those its system records (the system's Talkgroups:
+        /// only some, or all but some).
+        NotPicked = ("notPicked", "Not picked"),
         /// Its talkgroup isn't in the file, and the system records only those that are.
         UnknownTg = ("unknownTg", "Not in file"),
         /// Granted encrypted, and its system doesn't record encrypted calls.

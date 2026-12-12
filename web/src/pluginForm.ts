@@ -3,7 +3,7 @@
 // and the items a plugin's buttons elsewhere add (`contribute`).
 
 import { fieldsOf } from "./pluginSettings.ts";
-import type { PluginSchema, PluginValues, SignalDef } from "./protocol.ts";
+import type { PluginSchema, PluginValues, SignalDef, TalkgroupMode, TalkgroupPick } from "./protocol.ts";
 import { signalText } from "./rules.ts";
 
 /** How other settings name an item of a list: its `id`, else its `name`. */
@@ -96,6 +96,29 @@ export function mentions(v: unknown, s: string): boolean {
   if (v === s) return true;
   if (Array.isArray(v)) return v.some((x) => mentions(x, s));
   return !!v && typeof v === "object" && Object.values(v).some((x) => mentions(x, s));
+}
+
+/** The plugin SDK's `Talkgroups` (Rust `trunk_recorder_plugin::filter::Talkgroups`), flattened among a form's fields: drawn as one picker. */
+export const PICK_KEYS = ["talkgroupMode", "talkgroupAllow", "talkgroupDeny"] as const;
+
+/** Whether a form's fields include the SDK's `Talkgroups`. */
+export const picksTalkgroups = (schema: PluginSchema | undefined) => PICK_KEYS.every((k) => !!schema?.properties?.[k]);
+
+/** The pick a form's values hold, if they hold any of it (lists' numbers as text: the SDK takes both). */
+export function pickOf(values: PluginValues | undefined): TalkgroupPick | undefined {
+  if (!values || PICK_KEYS.every((k) => values[k] === undefined)) return undefined;
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : v === undefined || v === null ? undefined : [String(v)]);
+  return { talkgroupMode: values.talkgroupMode as TalkgroupMode | undefined, talkgroupAllow: list(values.talkgroupAllow), talkgroupDeny: list(values.talkgroupDeny) };
+}
+
+/** `values` with `pick` in place of whatever pick they held. */
+export function withPick(values: PluginValues, pick: TalkgroupPick | undefined): PluginValues {
+  const next = { ...values };
+  for (const k of PICK_KEYS) {
+    if (pick?.[k] === undefined) delete next[k];
+    else next[k] = pick[k];
+  }
+  return next;
 }
 
 /** Whether field `f` applies, given its object's `values` (`x-when`: {field: value or [values]}; `schema`: the object's). */
