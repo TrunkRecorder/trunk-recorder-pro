@@ -978,6 +978,9 @@ export interface PhaseState {
 /** One system being recorded: trunked (with a site running) or conventional. `index` is what calls and audio carry as `system`. */
 export interface SystemStatus {
   index: number;
+  /** Its id (the config's) and its series' key (`sys/<short name>`). */
+  id: number;
+  key: string;
   shortName: string;
   activeCalls: number;
   recording: number;
@@ -1001,6 +1004,9 @@ export interface Patch {
 /** One running site, as its control channel describes it. `index` is what calls carry as `site`. */
 export interface SiteStatus {
   index: number;
+  /** Its id (the config's) and its series' key (`sys/<system>`, or `sys/<system>/site/<site>`: the recorder's SiteKey::stats_key; its control channel's series are under `<key>/cc/…`). */
+  siteId: number;
+  key: string;
   /** Its name (a system of one site: the system's short name). */
   name: string;
   nowS: number;
@@ -2264,8 +2270,10 @@ export interface MonitorEventBody {
     | "problem"
     | "problemGone"
     | "alert";
-  /** A system's short name (talkgroup, radio, call volume, control channel events). */
+  /** A system's short name (talkgroup, radio, call volume, control channel events, alert). */
   system?: string;
+  /** alert: the system's id, as the plugin named it (absent: none, or one the recorder doesn't have). */
+  systemId?: number;
   /** Control channel events: the site's own name, when it has one other than its system's. */
   site?: string;
   talkgroup?: number;
@@ -2291,7 +2299,7 @@ export interface MonitorEventBody {
   peakDb?: number;
   /** pluginHealth, alert: the plugin's id. */
   plugin?: string;
-  /** alert: what in the plugin raised it (a rule's name); the call it's about, concluded (`transmissionId`, filed at `path`) or still running (`callId`). With `system`, `talkgroup`, `unit`, `text`. */
+  /** alert: what in the plugin raised it (a rule's name); the call it's about, concluded (`transmissionId`, filed at `path`) or still running (`callId`). With `system` (and `systemId`), `talkgroup`, `unit`, `text`: the SDK's `Alert` as the plugin sent it. */
   rule?: string;
   transmissionId?: string;
   callId?: number;
@@ -2492,6 +2500,8 @@ export interface ToneRow {
   ids: string[];
   /** The system's signals it is (their ids), as the system's signals are now. */
   signals: string[];
+  /** Where the newest call it was heard on that was kept is filed (its `path`: `callsQuery`'s `path`, `/api/v1/calls/{path}`); absent: none was. */
+  callPath?: string;
 }
 
 /** A talkgroup as heard (radioQuery talkgroups / tg). */
@@ -3098,8 +3108,8 @@ export type ToRecorder =
   | { type: "tuneStop" }
   /** While recording: close radio `source` (its `id`, as `status.sources[].id`) so it can be swapped or looked at, the others recording on. Not saved: Stop or the next Start takes it back. Radios only: not a capture file or a stream. */
   | { type: "releaseRadio"; source: number }
-  /** System `system` (its short name, trunked or conventional) switched on or off, as Setup's Record switch: saved, and while recording it acts at once, the others recording on. Off: its calls end and are saved and its channels close; its radios stay open (`releaseRadio` lets one go). On: it starts again when it's part of the recording (else at the next Start: the restart banner says so). */
-  | { type: "setSystemEnabled"; system: string; enabled: boolean }
+  /** System `system` (its id, trunked or conventional) switched on or off, as Setup's Record switch: saved, and while recording it acts at once, the others recording on. Off: its calls end and are saved and its channels close; its radios stay open (`releaseRadio` lets one go). On: it starts again when it's part of the recording (else at the next Start: the restart banner says so). */
+  | { type: "setSystemEnabled"; system: number; enabled: boolean }
   /** Open released radio `source` again, at the centre and gain it had. */
   | { type: "resumeRadio"; source: number }
   /** Who is licensed on these frequencies within `radiusM` of (lat, lon): sent to trunkrecorder.pro; answered with licenseResult. */
@@ -3130,7 +3140,7 @@ export type ToRecorder =
   /** The history of series (names, or prefixes ending in `*`) over `range` back from now, or `from`–`to` (Unix s), in about `points` points. */
   | { type: "statsQuery"; id: number; series: string[]; range?: "10m" | "1h" | "6h" | "24h" | "7d" | "30d" | "90d" | "1y"; from?: number; to?: number; points?: number }
   /** Recorded calls from the call store, newest first (by start, then path): by system (its short name), talkgroup and radio (a system's own: without one, each system's), and start time (Unix ms, `from` inclusive to `to` exclusive); `cursor`: the last page's `next`; `limit` 1..500 (100). */
-  | { type: "callsQuery"; id: number; system?: string; talkgroup?: number; unit?: number; from?: number; to?: number; cursor?: string; limit?: number }
+  | { type: "callsQuery"; id: number; system?: string; talkgroup?: number; unit?: number; from?: number; to?: number; cursor?: string; limit?: number; path?: string }
   /** Press plugin `plugin`'s button `action` on `value` (the settings object it's on, as edited). */
   | { type: "pluginAction"; id: number; plugin: string; action: string; value: unknown }
   /** The radio registry: talkgroups, radios, frequencies heard. `key`: the talkgroup or radio for "tg" / "unit"; `limit`: rows at most (default 500, up to the registry's cap: the summary's `caps`). */

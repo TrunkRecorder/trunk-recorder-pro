@@ -12,8 +12,36 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   log line's: a level a newer recorder adds is `info`, and the `status` message carrying it is still read (it was
   skipped whole). `SystemStatus.decode_rate` is messages a second on the air, as the recorder last judged it (see
   below), and 0 once the site's radio has sent nothing for 10 s (unplugged or hung), so a plugin still sees its
-  control channel lost. A plugin built on 0.22 still reads this recorder's calls, with `source` 0 for every copy; rebuild on 0.23.0
-  for the radio's id.
+  control channel lost. An `alert` names its system by id: `Alert.short_name` is now `system_id` (`hello`'s `systems[].id`, every
+  event's `system_id`), and the alert's fields are camelCase on the wire, as the recorder's event feed has them
+  (`systemId`, `transmissionId`, `callId`; the feed's `alert` is the plugin's alert as sent, with the plugin's id
+  and the system's short name beside it). A system the recorder doesn't have is read as none and the alert is still
+  shown. A problem in `status` about a system or a site the run doesn't have is sent to no plugin (it went to every
+  plugin not off for it). `calls.query` takes a `path`: the call filed there alone (a `call.concluded`'s, an alert's),
+  as `GET /api/v1/calls/<path>` answers. A plugin built on 0.22 still reads this recorder's calls, with `source` 0 for every copy;
+  rebuild on 0.23.0 for the radio's id. One built on 0.22 that sends alerts has its `short_name`, `transmission_id`
+  and `call_id` dropped (title, text, rule, talkgroup, unit and path still read): rebuild it on 0.23.0.
+- **The dashboard finds a running system and site by id, and reads their series by the recorder's keys.** It matched
+  the status to Setup's systems and sites by name, and built each series key (`sys/<name>/site/<site>`, a channel's
+  `…/ch/<Hz>`) in the browser by a copy of the recorder's rule: a site renamed in Setup while recording lost its
+  status and its figures until the next Start. The status now carries each system's `id` and `key` and each site's
+  `siteId` and `key`; the dashboard matches by id and reads the sent keys, and when there is no status, the
+  recorder's own keys for the config (`Config::series_keys`, through wasm). **What changes:** `status`'s `systems[]`
+  have `id` and `key`, their `sites[]` `siteId` and `key`.
+- **A tones row's ▶ plays the call the recorder heard it on.** The browser looked for that call itself, among the
+  talkgroup's last 10 calls, by matching the pattern's description text: a busy talkgroup, or a description worded
+  again, found an older call or none. The recorder now files each pattern it hears with its call once that call is
+  saved (by the call's path, what the call store knows it by, kept across restarts), the tones log's row carries the
+  newest such call (`callPath`), and ▶ fetches that one call (`callsQuery`'s new `path`). A row with no call kept
+  plays its tones, as before. **What changes:** `callsQuery`, `calls.query` and `GET /api/v1/calls` take `path`
+  (one call); a `tones` row has `callPath`.
+- **The dashboard's Stop / Start for a system names it by id.** `setSystemEnabled` named the system by its short
+  name and the recorder looked for it by name in both lists, while `releaseRadio` beside it takes the source's id and
+  the recording takes the system's id. It now takes the system's `id`, and the recorder finds and sets a system's
+  switch one way (`Config::system_enabled`), for the command, for a switch flipped in Setup while recording, and for
+  the run. A conventional system's channels now read the engine's own switch for the system instead of a second
+  list of systems switched off. **What changes:** `setSystemEnabled`'s `system` is the system's `id` (a number), not
+  its short name.
 - **View is no longer sent other machines' addresses or the computer's folders.** The radios found (`radios`) went
   to every connection, View and anonymous ones too: since SoapyRemote discovery (#352) that is the SoapyRemote
   servers on the network (their host names and `ip:port`), with each device's arguments and where drivers are

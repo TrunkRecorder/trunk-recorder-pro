@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::Level;
 
 use super::archive::{Archive, Ticket};
-use super::delay::{About, Delays};
+use super::delay::{Subject, Delays};
 use super::host::{Note, Notes};
 
 /// What happened to something offered to a plugin.
@@ -42,7 +42,7 @@ pub enum Offer {
 /// Where held things go when they're due: the running plugins.
 pub trait Outlet: Send + Sync {
     /// Give plugin `label` the line `line`, which is `about` that (Gone: it may not have it).
-    fn offer(&self, label: &str, line: &Arc<str>, about: &About) -> Offer;
+    fn offer(&self, label: &str, line: &Arc<str>, about: &Subject) -> Offer;
 }
 
 /// Live things held, at most; beyond this they're dropped (counted as the plugin's queue's are).
@@ -82,7 +82,7 @@ impl<'a> Filed<'a> {
 struct Item {
     /// Its plugin's label (`openmhz`, `openmhz#2`).
     plugin: String,
-    about: About,
+    about: Subject,
     /// When it came, Unix ms (its delay counts from then).
     at_ms: u64,
     /// The message, as the plugin is to read it (a JSON line).
@@ -222,7 +222,7 @@ impl Hold {
     }
 
     /// How long plugin `label` waits for something about `about`.
-    pub fn delay(&self, label: &str, about: &About) -> Duration {
+    pub fn delay(&self, label: &str, about: &Subject) -> Duration {
         self.state.lock().unwrap().delays.delay(label, about)
     }
 
@@ -252,7 +252,7 @@ impl Hold {
 
     /// Hold `line` for plugin `label` (`filed`: it's of that finished call).
     /// False: too much is held already, and it's dropped.
-    pub fn push(self: &Arc<Self>, label: &str, about: &About, line: &Arc<str>, filed: Option<Filed>) -> bool {
+    pub fn push(self: &Arc<Self>, label: &str, about: &Subject, line: &Arc<str>, filed: Option<Filed>) -> bool {
         if filed.is_none() && self.state.lock().unwrap().live >= LIVE_MAX {
             return false;
         }
@@ -261,7 +261,7 @@ impl Hold {
     }
 
     /// As [`push`](Self::push), but never refused: a call's start or end.
-    pub fn keep(self: &Arc<Self>, label: &str, about: &About, line: &Arc<str>, filed: Option<Filed>) {
+    pub fn keep(self: &Arc<Self>, label: &str, about: &Subject, line: &Arc<str>, filed: Option<Filed>) {
         let mut item = Item { plugin: label.to_string(), about: about.clone(), at_ms: crate::clock::unix_ms(), line: line.clone(), call: filed.map(|f| f.rel.to_string()), kind: filed.map_or(Kind::Call, |f| f.kind), ticket: None, file: None };
         if let Some(f) = filed {
             if f.kind == Kind::Call {
@@ -419,7 +419,7 @@ mod tests {
         full: Mutex<bool>,
     }
     impl Outlet for Plugins {
-        fn offer(&self, label: &str, line: &Arc<str>, about: &About) -> Offer {
+        fn offer(&self, label: &str, line: &Arc<str>, about: &Subject) -> Offer {
             if label == "gone" || (about.decrypted && label != "trusted") {
                 return Offer::Gone;
             }
@@ -434,8 +434,8 @@ mod tests {
     fn delays(v: serde_json::Value) -> Delays {
         Delays::of(&serde_json::from_value(v).unwrap())
     }
-    fn about(tg: u32) -> About {
-        About { system: trunk_app::config::SystemId(1), talkgroup: Some(tg), ..Default::default() }
+    fn about(tg: u32) -> Subject {
+        Subject { system: trunk_app::config::SystemId(1), talkgroup: Some(tg), ..Default::default() }
     }
     fn wait_for(f: impl Fn() -> bool) -> bool {
         let t0 = Instant::now();
@@ -479,7 +479,7 @@ mod tests {
         hold.attach(Some(out.clone()));
         hold.push("openmhz", &about(1), &"a\n".into(), Some(Filed::call("dcfd/a")));
         hold.push("gone", &about(1), &"b\n".into(), Some(Filed::call("dcfd/b")));
-        hold.push("openmhz", &About { decrypted: true, ..about(1) }, &"c\n".into(), Some(Filed::call("dcfd/c")));
+        hold.push("openmhz", &Subject { decrypted: true, ..about(1) }, &"c\n".into(), Some(Filed::call("dcfd/c")));
         assert!(wait_for(|| !hold.calls().contains_key("gone") && hold.calls().get("openmhz") == Some(&1)), "the one not there, and the decrypted one, dropped");
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(hold.calls().get("openmhz"), Some(&1), "the full one waits");

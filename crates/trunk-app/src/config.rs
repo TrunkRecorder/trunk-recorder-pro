@@ -969,6 +969,17 @@ fn stream_url_problem(url: &str) -> Option<String> {
     stream_address(rest).split('/').next().filter(|h| !h.is_empty()).is_none().then(|| "its address has no host.".into())
 }
 
+/// Where a system's series go ([`Config::series_keys`]): its own (`sys/<short name>`), each
+/// site's by its id ([`trunk_core::trunk::SiteKey::stats_key`]), and (conventional) each channel
+/// it records ([`metrics::channel_key`]), in order.
+#[derive(Clone, Debug, Serialize)]
+pub struct SeriesKeys {
+    pub id: SystemId,
+    pub key: String,
+    pub sites: Vec<(SiteId, String)>,
+    pub channels: Vec<String>,
+}
+
 /// What a config sets to receive on a source that isn't one, left out of a run (the rest records):
 /// each system or conventional channel by its name, with the source id it names; and the sources'
 /// titles there are, said once however many were (#216).
@@ -3642,6 +3653,37 @@ impl Config {
         self.systems.iter().map(|s| (s.id, s.short_name.as_str())).chain(self.conventional.iter().map(|c| (c.id, c.short_name.as_str())))
     }
 
+    /// Where each system's series go, recording or not: the one answer the dashboard reads them
+    /// by (the browser through wasm; while recording, the status sends each running site's `key`
+    /// too). Trunked, then conventional.
+    pub fn series_keys(&self) -> Vec<SeriesKeys> {
+        let trunked = self.systems.iter().map(|s| SeriesKeys {
+            id: s.id,
+            key: metrics::system_key(&s.short_name),
+            sites: s.sites.iter().map(|y| (y.id, trunk_core::trunk::SiteKey { system: &s.short_name, site: s.site_name(y) }.stats_key())).collect(),
+            channels: Vec::new(),
+        });
+        let conventional = self.conventional.iter().map(|c| {
+            let mut seen = BTreeSet::new();
+            let channels: Vec<String> = c.channels.iter().filter(|x| x.enabled).map(|x| metrics::channel_key(&c.short_name, x.freq_hz)).filter(|k| seen.insert(k.clone())).collect();
+            SeriesKeys { id: c.id, key: metrics::system_key(&c.short_name), sites: Vec::new(), channels }
+        });
+        trunked.chain(conventional).collect()
+    }
+
+    /// System `id`'s switch (`enabled`, Setup's **Record**), trunked or conventional; None: no such system.
+    pub fn system_enabled(&self, id: SystemId) -> Option<bool> {
+        self.systems.iter().find(|s| s.id == id).map(|s| s.enabled).or_else(|| self.conventional.iter().find(|c| c.id == id).map(|c| c.enabled))
+    }
+
+    /// System `id`'s switch to set ([`Config::system_enabled`]); None: no such system.
+    pub fn system_enabled_mut(&mut self, id: SystemId) -> Option<&mut bool> {
+        match self.systems.iter_mut().find(|s| s.id == id) {
+            Some(s) => Some(&mut s.enabled),
+            None => self.conventional.iter_mut().find(|c| c.id == id).map(|c| &mut c.enabled),
+        }
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), crate::files::Problem> {
         crate::files::make_parent(path)?;
         let mut c = self.clone();
@@ -4001,7 +4043,10 @@ impl Config {
     /// and every other part of the config. What's left of the run's is what it reads only
     /// when it starts: its sources as the radios take them ([`Source::radio`]), the
     /// systems and conventional systems, the recording rules, and whether the registry keeps
-    /// where things are heard (`storage.siteActivity`). The one answer to what
+    /// where things are heard (`storage.siteActivity`). A system's switch (`enabled`) is the
+    /// run's too, not copied here: it is live only where the engine took it (a system off at
+    /// Start can't start until the next), so the recorder sets it on the run when the engine
+    /// answers (trunk-pro's `Ctx::live_systems`, by [`Config::system_enabled_mut`]). The one answer to what
     /// of an edit applies live: [`Config::needs_restart`] is when it isn't this config
     /// itself, and the restart banner's Undo takes it as the config.
     pub fn live_parts(&self, run: &Config) -> Config {
@@ -6322,4 +6367,20 @@ mod tests {
         assert!(p.contains("No control channel of far falls inside the bandwidth of the sources it receives on"), "{p}");
     }
 
+    /// Each system's series keys, by its id and its sites' ids: the system's own, a site named as
+    /// its system under it, a site with a name of its own under `site/`, a conventional system's
+    /// channels it records, each once.
+    #[test]
+    fn series_keys_are_the_recorders_by_id() {
+        let c = Config::from_value(serde_json::json!({
+            "systems": [{ "id": 1, "shortName": "dc/fd", "sites": [{ "id": 4, "controlChannelsHz": [851e6] }, { "id": 5, "name": "south", "controlChannelsHz": [852e6] }] }],
+            "conventional": [{ "id": 2, "shortName": "fire", "channels": [{ "freqHz": 154.1e6, "enabled": true }, { "freqHz": 154.1e6, "enabled": true, "talkgroup": 2 }, { "freqHz": 155e6, "enabled": false }] }],
+        }))
+        .unwrap();
+        let k = serde_json::to_value(c.series_keys()).unwrap();
+        assert_eq!(k, serde_json::json!([
+            { "id": 1, "key": "sys/dc_fd", "sites": [[4, "sys/dc_fd"], [5, "sys/dc_fd/site/south"]], "channels": [] },
+            { "id": 2, "key": "sys/fire", "sites": [], "channels": ["sys/fire/ch/154100000"] },
+        ]));
+    }
 }

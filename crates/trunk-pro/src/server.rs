@@ -1831,24 +1831,6 @@ fn void<T>(_: T) {}
 
 /// System `system` (by short name, trunked or conventional) switched on or off, as Setup's switch
 /// does: saved, and while recording, stopped or started at once ([`apply_config`]).
-async fn set_system_enabled(ctx: &Arc<Ctx>, system: String, on: bool) -> Result<(), String> {
-    let ctx2 = ctx.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut found = false;
-        edit_config(&ctx2, |c| {
-            for s in c.systems.iter_mut().filter(|s| s.short_name == system) {
-                (s.enabled, found) = (on, true);
-            }
-            for v in c.conventional.iter_mut().filter(|v| v.short_name == system) {
-                (v.enabled, found) = (on, true);
-            }
-        })?;
-        if found { Ok(()) } else { Err(format!("no system is named {system:?}")) }
-    })
-    .await
-    .unwrap_or_else(|e| Err(e.to_string()))
-}
-
 /// The `plugins` message (asking plugins who they are can take a moment).
 async fn plugins_list(ctx: &Arc<Ctx>) -> ToClient {
     let ctx2 = ctx.clone();
@@ -2125,7 +2107,10 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
         }
         // A system's switch, from the dashboard or another interface: while recording it stops or
         // starts at once, the others recording on ([`Ctx::live_systems`], by way of the config edit).
-        Command::SetSystemEnabled { system, enabled } => failed(set_system_enabled(ctx, system, enabled).await),
+        Command::SetSystemEnabled { system, enabled } => {
+            let ctx = ctx.clone();
+            failed(tokio::task::spawn_blocking(move || ctx.switch_system(system, enabled)).await.unwrap_or_else(|e| Err(e.to_string())))
+        }
         Command::ReleaseRadio { source } => failed(ctx.release_radio(source, true)),
         Command::ResumeRadio { source } => failed(ctx.release_radio(source, false)),
         Command::SurveyStop => {
@@ -3734,7 +3719,7 @@ mod tests {
             (r#"{"type":"tuneStop"}"#, C),
             (r#"{"type":"releaseRadio","source":1}"#, C),
             (r#"{"type":"resumeRadio","source":1}"#, C),
-            (r#"{"type":"setSystemEnabled","system":"x","enabled":false}"#, C),
+            (r#"{"type":"setSystemEnabled","system":1,"enabled":false}"#, C),
             (r#"{"type":"licenseQuery","id":1,"lat":0,"lon":0,"radiusM":1,"signals":[]}"#, C),
             (r#"{"type":"callSignQuery","id":1,"callSigns":[]}"#, C),
             (r#"{"type":"profileSource"}"#, C),

@@ -13,7 +13,7 @@ import type { CallEntry, Conventional, SignalDef, System, ToneRow } from "../pro
 import { PlayButton } from "../PlayButton.tsx";
 import { signalId } from "../rules.ts";
 import { showTodo } from "../Setup.tsx";
-import { draftSignal, SignalChips } from "../Signals.tsx";
+import { draftSignal, SignalChips, signalsAnchor } from "../Signals.tsx";
 import { unitIdText } from "../units.ts";
 import { running, type DashSystem } from "./data.ts";
 import { TableWrap } from "../scrollRow.tsx";
@@ -31,19 +31,11 @@ export const rowSignal = (r: ToneRow): SignalDef => ({
   talkgroups: [String(r.tg)],
 });
 
-/**
- * The saved call a tones row was last heard on: the newest call on its
- * talkgroup that started by then (heard as it's sent, so after its call
- * started) carrying the same pattern, which the recorder describes as it did
- * the row's (one description for both). None: that call wasn't kept.
- */
-export async function recordedToneCall(system: string, r: ToneRow): Promise<CallEntry | null> {
-  const page = await callsQuery({ system, talkgroup: r.tg, to: (r.last + 1) * 1000, limit: 10 });
-  return (page.entries ?? []).find((c) => heardOn(r, c)) ?? null;
+/** The saved call filed at `path` (a tones row's `callPath`: the newest kept call it was heard on, as the recorder kept it). None: it's gone since. */
+export async function recordedToneCall(path: string): Promise<CallEntry | null> {
+  const page = await callsQuery({ path, limit: 1 });
+  return page.entries?.[0] ?? null;
 }
-
-/** Whether call `c` carries row `r`'s pattern, as its newest hearing. */
-export const heardOn = (r: ToneRow, c: CallEntry): boolean => !!c.record.tone_patterns?.some((p) => p.pattern === r.pattern && p.text === r.text);
 
 type Show = "heard" | "all" | "named";
 
@@ -92,7 +84,8 @@ export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: strin
               <td className="small">{ago(x.last)}</td>
               <td className="small">{x.radios.map((u) => u.name || unitIdText(mdc, u.unit)).join(", ") || "—"}</td>
               <td className="nowrap">
-                <PlayButton spec={x} recorded={() => recordedToneCall(system, x)} />
+                {/* (No call it was heard on was kept: its tones.) */}
+                <PlayButton spec={x} recorded={x.callPath ? () => recordedToneCall(x.callPath!) : undefined} />
                 {x.signals.length ? (
                   <SignalChips system={system} ids={x.signals} />
                 ) : at !== null ? (
@@ -101,7 +94,7 @@ export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: strin
                     title="Make it a signal of this system, on this talkgroup: opened in Setup to look over first"
                     onClick={() => {
                       draftSignal(at, rowSignal(x));
-                      showTodo(typeof at === "number" ? `signals-${system}` : `convsignals-${system}`);
+                      showTodo(signalsAnchor(at, system));
                     }}
                   >
                     Add
@@ -147,7 +140,7 @@ export function Tones({ s, sys, hours }: { s: AppState; sys: DashSystem; hours: 
           )}
           <span className="spacer" />
           {mayEdit() && (
-            <button className="btn ghost small" onClick={() => showTodo(typeof own.at === "number" ? `signals-${sys.name}` : `convsignals-${sys.name}`)}>
+            <button className="btn ghost small" onClick={() => showTodo(signalsAnchor(own.at, sys.name))}>
               Signals in Setup
             </button>
           )}

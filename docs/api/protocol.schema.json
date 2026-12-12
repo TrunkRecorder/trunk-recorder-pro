@@ -4570,7 +4570,11 @@
             },
             "system": {
               "type": "string",
-              "description": "A system's short name (talkgroup, radio, call volume, control channel events)."
+              "description": "A system's short name (talkgroup, radio, call volume, control channel events, alert)."
+            },
+            "systemId": {
+              "type": "number",
+              "description": "alert: the system's id, as the plugin named it (absent: none, or one the recorder doesn't have)."
             },
             "site": {
               "type": "string",
@@ -4642,7 +4646,7 @@
             },
             "rule": {
               "type": "string",
-              "description": "alert: what in the plugin raised it (a rule's name); the call it's about, concluded (`transmissionId`, filed at `path`) or still running (`callId`). With `system`, `talkgroup`, `unit`, `text`."
+              "description": "alert: what in the plugin raised it (a rule's name); the call it's about, concluded (`transmissionId`, filed at `path`) or still running (`callId`). With `system` (and `systemId`), `talkgroup`, `unit`, `text`: the SDK's `Alert` as the plugin sent it."
             },
             "transmissionId": {
               "type": "string"
@@ -9476,6 +9480,13 @@
         "index": {
           "type": "number"
         },
+        "siteId": {
+          "type": "number",
+          "description": "Its id (the config's) and its series' key (`sys/<system>`, or `sys/<system>/site/<site>`: the recorder's SiteKey::stats_key; its control channel's series are under `<key>/cc/…`)."
+        },
+        "key": {
+          "type": "string"
+        },
         "name": {
           "type": "string",
           "description": "Its name (a system of one site: the system's short name)."
@@ -9595,6 +9606,8 @@
       },
       "required": [
         "index",
+        "siteId",
+        "key",
         "name",
         "nowS",
         "controlChannelHz",
@@ -11713,6 +11726,13 @@
         "index": {
           "type": "number"
         },
+        "id": {
+          "type": "number",
+          "description": "Its id (the config's) and its series' key (`sys/<short name>`)."
+        },
+        "key": {
+          "type": "string"
+        },
         "shortName": {
           "type": "string"
         },
@@ -11754,6 +11774,8 @@
       },
       "required": [
         "index",
+        "id",
+        "key",
         "shortName",
         "activeCalls",
         "recording",
@@ -12194,6 +12216,10 @@
             "type": "string"
           },
           "description": "The system's signals it is (their ids), as the system's signals are now."
+        },
+        "callPath": {
+          "type": "string",
+          "description": "Where the newest call it was heard on that was kept is filed (its `path`: `callsQuery`'s `path`, `/api/v1/calls/{path}`); absent: none was."
         }
       },
       "required": [
@@ -12741,7 +12767,7 @@
               "const": "setSystemEnabled"
             },
             "system": {
-              "type": "string"
+              "type": "number"
             },
             "enabled": {
               "type": "boolean"
@@ -13119,6 +13145,9 @@
             },
             "limit": {
               "type": "number"
+            },
+            "path": {
+              "type": "string"
             }
           },
           "required": [

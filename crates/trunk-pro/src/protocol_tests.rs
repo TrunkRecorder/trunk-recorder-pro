@@ -822,6 +822,8 @@ fn messages_to_the_recorder() {
         json!({ "type": "setTalkgroup", "system": "dcfd", "talkgroup": 101, "edit": { "ignore": true } }),
         json!({ "type": "setTalkgroup", "system": "dcfd", "talkgroup": 102, "edit": { "alphaTag": "FIRE4A", "description": "", "tag": "Fire Tac", "category": "Fire" } }),
         json!({ "type": "createToken", "id": 6, "name": "kiosk", "access": "listen" }),
+        json!({ "type": "setSystemEnabled", "system": 2, "enabled": false }),
+        json!({ "type": "releaseRadio", "source": 3 }),
     ];
     check_all("ToRecorder", &msgs);
     // And the recorder reads each as the docs give it.

@@ -335,6 +335,8 @@ struct Changed {
     affiliations: usize,
     lengths: usize,
     tones: usize,
+    /// Tones heard on calls saved since ([`Registry::call_saved`]): (when, talkgroup, the call's path).
+    tone_paths: Vec<(i64, u32, String)>,
 }
 
 impl Changed {
@@ -380,16 +382,27 @@ pub struct RegistryChanges {
     pub affiliations: Vec<(i64, u32, u32)>,
     pub lengths: Vec<(i64, u32, f32)>,
     pub tones: Vec<PatternSeen>,
+    /// The paths of calls saved since, for tones heard on them before (by when and talkgroup:
+    /// [`PatternSeen::path`] of those with none yet).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tone_paths: Vec<(i64, u32, String)>,
 }
 
-/// A tone pattern heard on a call: when, on which talkgroup, and the pattern
-/// as the call JSON and plugins have it.
+/// A tone pattern heard on a call: when, on which talkgroup, the pattern as the call JSON and
+/// plugins have it, and the call once it's saved.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PatternSeen {
     /// Unix s.
     pub t: i64,
     pub tg: u32,
+    /// Where the call it was heard on is filed, once it's saved: what the call store,
+    /// `callsQuery`'s `path` and `/api/v1/calls/{path}` know it by. "": not saved (yet, or at all).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// The call it was heard on, this run (its `call_num`), until it's saved: not kept.
+    #[serde(skip)]
+    pub call: u64,
     #[serde(flatten)]
     pub pattern: trunk_recorder_plugin::TonePattern,
 }
@@ -565,6 +578,7 @@ impl SystemRadio {
             affiliations: self.affiliations.iter().copied().collect(),
             lengths: self.lengths.iter().copied().collect(),
             tones: self.tones.iter().cloned().collect(),
+            tone_paths: Vec::new(),
         }
     }
 
@@ -578,7 +592,7 @@ impl SystemRadio {
     /// What changed since the last call, as rows (none: nothing did).
     fn take_changes(&mut self) -> Option<RegistryChanges> {
         let c = std::mem::take(&mut self.changed);
-        let nothing = c.tgs.is_empty() && c.units.is_empty() && c.pairs.is_empty() && c.freqs.is_empty() && c.gone == Gone::default() && c.affiliations + c.lengths + c.tones == 0;
+        let nothing = c.tgs.is_empty() && c.units.is_empty() && c.pairs.is_empty() && c.freqs.is_empty() && c.gone == Gone::default() && c.affiliations + c.lengths + c.tones == 0 && c.tone_paths.is_empty();
         if nothing {
             return None;
         }
@@ -592,6 +606,7 @@ impl SystemRadio {
             affiliations: newest(&self.affiliations, c.affiliations),
             lengths: newest(&self.lengths, c.lengths),
             tones: newest(&self.tones, c.tones),
+            tone_paths: c.tone_paths,
         })
     }
 
@@ -618,6 +633,9 @@ impl SystemRadio {
         append(&mut self.affiliations, &c.affiliations, MAX_AFFILIATIONS);
         append(&mut self.lengths, &c.lengths, MAX_LENGTHS);
         append(&mut self.tones, &c.tones, MAX_TONES);
+        for (t, tg, path) in &c.tone_paths {
+            self.tones.iter_mut().rev().filter(|h| h.t == *t && h.tg == *tg && h.path.is_empty()).for_each(|h| h.path = path.clone());
+        }
     }
 }
 
@@ -889,11 +907,22 @@ impl Registry {
         s.evict();
     }
 
-    /// A tone pattern heard on talkgroup `tg` of `system` at `t` (Unix s), as it was told.
-    pub fn tone_pattern(&mut self, system: SystemId, tg: u32, pattern: &trunk_recorder_plugin::TonePattern, t: i64) {
+    /// A tone pattern heard on talkgroup `tg` of `system` at `t` (Unix s), as it was told, on the
+    /// call numbered `call` this run ([`Registry::call_saved`] files it with that call).
+    pub fn tone_pattern(&mut self, system: SystemId, tg: u32, call: u64, pattern: &trunk_recorder_plugin::TonePattern, t: i64) {
         let s = self.sys(system, t);
-        append(&mut s.tones, &[PatternSeen { t, tg, pattern: pattern.clone() }], MAX_TONES);
+        append(&mut s.tones, &[PatternSeen { t, tg, path: String::new(), call, pattern: pattern.clone() }], MAX_TONES);
         s.changed.tones += 1;
+    }
+
+    /// Call `call` (its `call_num`, this run) of `system` is saved, filed at `path`: the tones heard
+    /// on it are filed with it (what the tones log's ▶ plays).
+    pub fn call_saved(&mut self, system: SystemId, call: u64, path: &str) {
+        let Some(s) = self.systems.get_mut(&system) else { return };
+        for h in s.tones.iter_mut().rev().filter(|h| h.call == call && h.path.is_empty()) {
+            h.path = path.to_string();
+            s.changed.tone_paths.push((h.t, h.tg, h.path.clone()));
+        }
     }
 
     /// Let go of what each system hasn't heard for its caps' days (`now`:
@@ -1333,6 +1362,8 @@ fn tones(system: SystemId, s: &SystemRadio, now: i64, hours: i64, limit: usize, 
                 "frame": frame,
                 "ids": ids,
                 "signals": heard.map_or_else(Vec::new, |h| (names.signals)(system, &h, g[0].tg)),
+                // The newest call it was heard on that was kept (▶ plays it).
+                "callPath": g.iter().map(|x| x.path.as_str()).find(|p| !p.is_empty()),
             })
         })
         .collect();
@@ -1666,10 +1697,12 @@ mod tests {
         use trunk_recorder_plugin::TonePattern;
         let page = |tones: [f64; 2], src| TonePattern { pattern: "two_tone".into(), tones: tones.to_vec(), lengths: vec![0.98, 2.98], format: "Quick Call II".into(), src, origin: "frame".into(), ..Default::default() };
         let mut r = Registry::default();
-        r.tone_pattern(sid("x"), 100, &page([781.25, 875.0], 7), 1000);
-        r.tone_pattern(sid("x"), 100, &page([781.25, 875.0], 7), 2000);
-        r.tone_pattern(sid("x"), 100, &page([1593.75, 1468.75], 8), 3000);
-        r.tone_pattern(sid("x"), 200, &page([781.25, 875.0], 9), 4000);
+        r.tone_pattern(sid("x"), 100, 1, &page([781.25, 875.0], 7), 1000);
+        r.tone_pattern(sid("x"), 100, 2, &page([781.25, 875.0], 7), 2000);
+        r.tone_pattern(sid("x"), 100, 3, &page([1593.75, 1468.75], 8), 3000);
+        r.tone_pattern(sid("x"), 200, 4, &page([781.25, 875.0], 9), 4000);
+        // Call 1 was kept, call 2 (the newer hearing of the same page) not.
+        r.call_saved(sid("x"), 1, "x/2026/12/12/100-1000_851012500");
         let (tg, unit) = names();
         // Named by the system's signals as they are now.
         let signals = |_: SystemId, h: &Heard, tg: u32| if tg == 100 && h.hz.first().is_some_and(|&a| (a - 781.25).abs() < 1.0) { vec!["NORWALK_EMS".to_string()] } else { Vec::new() };
@@ -1686,6 +1719,8 @@ mod tests {
         assert_eq!(norwalk["signals"][0], "NORWALK_EMS");
         assert_eq!(rows[1]["ids"][0], "QC2 173/170");
         assert_eq!(rows[0]["signals"].as_array().map(Vec::len), Some(0), "another talkgroup");
+        assert_eq!(norwalk["callPath"], "x/2026/12/12/100-1000_851012500", "the newest call it was heard on that was kept");
+        assert!(rows[0]["callPath"].is_null(), "none kept");
     }
 
     #[test]
@@ -1737,7 +1772,7 @@ mod tests {
         // Radio 1 went, and is heard again.
         r.call_end(sid("x"), &call(100, &[(1, 0.0)], 0.0, 2.0), 100_000);
         r.unit(sid("x"), &UnitEvent { unit: 1, talkgroup: Some(300), what: UnitWhat::Affiliation, ..Default::default() }, None, 100_001);
-        r.tone_pattern(sid("x"), 100, &trunk_recorder_plugin::TonePattern { origin: "frame".into(), ..Default::default() }, 100_002);
+        r.tone_pattern(sid("x"), 100, 77, &trunk_recorder_plugin::TonePattern { origin: "frame".into(), ..Default::default() }, 100_002);
         r.concluded(sid("x"), &trunk_recorder_plugin::CallRecord { freq: 851_000_000, ..Default::default() }, 100_003);
         let changes = r.take_changes();
         let (_, c) = &changes[0];
@@ -1752,6 +1787,13 @@ mod tests {
         // As a log's line, and back.
         let line = serde_json::to_string(c).unwrap();
         assert_eq!(serde_json::from_str::<RegistryChanges>(&line).unwrap().units.len(), c.units.len());
+        // Its call saved later: the path is a change of its own, which makes the tone's again.
+        r.call_saved(sid("x"), 77, "x/a");
+        let changes = r.take_changes();
+        assert_eq!(changes[0].1.tone_paths, [(100_002, 100, "x/a".to_string())]);
+        let back: RegistryChanges = serde_json::from_str(&serde_json::to_string(&changes[0].1).unwrap()).unwrap();
+        kept.apply(&back);
+        assert_eq!(kept.tones.back().map(|h| h.path.as_str()), Some("x/a"), "kept across a restart");
     }
 
     /// The caps the storage settings make: the defaults as ever, a number

@@ -6,6 +6,7 @@
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
 import { isRecording, can, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type StatsRange, type View } from "../controller.ts";
 import { dur, keyPart, num, pct, signed } from "../fmt.ts";
+import { seriesKeys } from "../rules.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
@@ -15,11 +16,10 @@ import type { FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDeta
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
 
 export const K = {
-  sys: (short: string, k: string) => `sys/${keyPart(short)}/${k}`,
-  /** A site's control channel series (the recorder's SiteConfig::stats_key). */
+  /** A system's series, by the key the recorder gives it (DashSystem.key). */
+  sys: (x: { key: string }, k: string) => `${x.key}/${k}`,
+  /** A site's control channel series, by its key (the recorder's SiteKey::stats_key). */
   cc: (site: DashSite, k: string) => `${site.key}/cc/${k}`,
-  /** A conventional frequency's series key (the recorder's metrics::channel_key). */
-  ch: (short: string, hz: number) => `sys/${keyPart(short)}/ch/${Math.round(hz)}`,
   /** A source's series, by the key the recorder gave it (SourceStatus.key; none until its radio opens: ""). */
   src: (src: SourceStatus, k: string) => (src.key ? `${src.key}/${k}` : ""),
   plg: (id: string, k: string) => `plg/${keyPart(id)}/${k}`,
@@ -80,9 +80,11 @@ export function recentAvg(key: string, sinceS: number): number | null {
 // ── systems and sources ──────────────────────────────────────────────────────
 
 export interface DashSystem {
-  /** Its id (the config's): what the recorder's problems name it by. */
+  /** Its id (the config's): what the recorder's problems and status name it by. */
   id?: number;
   name: string;
+  /** Where its series are (`sys/<short name>`, the recorder's): see [`K.sys`]. */
+  key: string;
   kind: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional";
   /** The running system's status (trunked, once a control channel is open). */
   status: SystemStatus | null;
@@ -108,34 +110,35 @@ export interface DashSite {
   status: SiteStatus | null;
 }
 
-/** A site's series key (the recorder's SiteKey::stats_key): a site named as its system is under the system's. */
-export const siteKey = (system: string, site: string) => (site === system ? `sys/${keyPart(system)}` : `sys/${keyPart(system)}/site/${keyPart(site)}`);
-
-/** Every system set up (trunked, then conventional with channels), with its sites and its status while running. */
+/** Every system set up (trunked, then conventional with channels), with its sites and its status while running: each
+ *  matched to its status by id, and its series by the keys the recorder gives them (the running site's own, else the
+ *  config's, Config::series_keys). */
 export function dashSystems(s: AppState): DashSystem[] {
   if (!s.config) return [];
-  const statusOf = (name: string) => s.status?.systems.find((y) => y.shortName === name) ?? null;
+  const keys = new Map(seriesKeys(s.config).map((k) => [k.id, k]));
+  const statusOf = (id: number | undefined) => s.status?.systems.find((y) => y.id === id) ?? null;
   // Switched off, but part of this recording: its card stays, not recording (the switch just turned, or the status says so).
-  const offNow = (name: string) => running(s) && !!statusOf(name);
+  const offNow = (id: number | undefined) => running(s) && !!statusOf(id);
   const active = new Set(activeSystems(s.config));
   const out: DashSystem[] = s.config.systems
-    .filter((x) => active.has(x) || offNow(x.shortName))
+    .filter((x) => active.has(x) || offNow(x.id))
     .map((x) => {
-      const status = statusOf(x.shortName);
+      const status = statusOf(x.id);
+      const own = keys.get(x.id ?? 0);
       const sites = x.sites.filter(siteActive).map((site) => {
-        const name = siteNameOf(x, site);
-        return { id: site.id, name, key: siteKey(x.shortName, name), status: status?.sites.find((y) => y.name === name) ?? null };
+        const st = status?.sites.find((y) => y.siteId === site.id) ?? null;
+        return { id: site.id, name: siteNameOf(x, site), key: st?.key ?? own?.sites.find(([id]) => id === site.id)?.[1] ?? "", status: st };
       });
       const enabled = active.has(x) && status?.enabled !== false;
       const bySite = sites.length > 1 && s.config!.storage?.siteActivity !== false && !s.config!.storage?.lowWrite;
-      return { id: x.id, name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled, bySite };
+      return { id: x.id, name: x.shortName, key: status?.key ?? own?.key ?? "", kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled, bySite };
     });
   for (const c of s.config.conventional) {
     if (!c.channels.some((ch) => ch.enabled)) continue;
-    if (c.enabled === false && !offNow(c.shortName)) continue;
-    const status = statusOf(c.shortName);
-    const scopes = [...new Set(c.channels.filter((ch) => ch.enabled).map((ch) => K.ch(c.shortName, ch.freqHz)))];
-    out.push({ id: c.id, name: c.shortName, kind: "conventional", status, sites: [], scopes, enabled: c.enabled !== false && status?.enabled !== false });
+    if (c.enabled === false && !offNow(c.id)) continue;
+    const status = statusOf(c.id);
+    const own = keys.get(c.id ?? 0);
+    out.push({ id: c.id, name: c.shortName, key: status?.key ?? own?.key ?? "", kind: "conventional", status, sites: [], scopes: own?.channels ?? [], enabled: c.enabled !== false && status?.enabled !== false });
   }
   return out;
 }

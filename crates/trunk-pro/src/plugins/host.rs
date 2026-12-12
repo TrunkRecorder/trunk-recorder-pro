@@ -27,7 +27,7 @@ use trunk_recorder_plugin::{
 };
 use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
 
-use super::delay::About;
+use super::delay::Subject;
 use super::launch::{unset_required, Launch};
 use super::hold::{Filed, Hold, Offer, Outlet};
 use super::{describe, executable, Encoder, RunSystem};
@@ -43,8 +43,9 @@ pub enum Note {
     Result { plugin: String, path: String, outcome: Outcome, message: String, url: String, took_ms: Option<u64> },
     /// Its figures (queue, timing, the services it talks to).
     Metrics { plugin: String, metrics: Metrics },
-    /// Something it tells the people watching, for the event feed.
-    Alert { plugin: String, alert: Alert },
+    /// Something it tells the people watching, for the event feed; `system` the short name of the
+    /// system it names by id, as the run has it ("": none).
+    Alert { plugin: String, system: String, alert: Alert },
 }
 
 /// A plugin's process as the host sees it.
@@ -453,7 +454,7 @@ impl PluginHost {
                 for p in sh.plugins.iter().filter(|p| p.manifest.subscribes(&Topic::Status)) {
                     let sc = p.scope();
                     let on = |x: &&trunk_recorder_plugin::SystemStatus| !sc.off(SystemId(x.scope.system_id), SiteId(x.scope.site_id));
-                    let told = |q: &&trunk_recorder_plugin::Problem| sh.may_know(&sc, &q.about);
+                    let told = |q: &&trunk_recorder_plugin::Problem| sh.known(Subject::problem(&q.about, &sh.systems)).is_some_and(|a| sh.may_take_scoped(&sc, &a));
                     let l = if st.systems.iter().all(|x| on(&x)) && st.problems.iter().all(|q| told(&q)) {
                         all.clone()
                     } else {
@@ -461,7 +462,7 @@ impl PluginHost {
                         let problems = st.problems.iter().filter(told).cloned().collect();
                         line(&HostMessage::Status(Status { systems, problems, ..st.clone() }))
                     };
-                    sh.offer(p, &Topic::Status, &l, &About::default(), None, None);
+                    sh.offer(p, &Topic::Status, &l, &Subject::default(), None, None);
                 }
                 return;
             }
@@ -476,7 +477,7 @@ impl PluginHost {
                         None => all.clone(),
                         Some(t) => line(&HostMessage::Totals(t)),
                     };
-                    sh.offer(p, &Topic::Totals, &l, &About::default(), None, None);
+                    sh.offer(p, &Topic::Totals, &l, &Subject::default(), None, None);
                 }
                 return;
             }
@@ -592,7 +593,7 @@ impl PluginHost {
     /// What a plugin made of a call (`about`: the call; `rel`: where it's filed), to the plugins
     /// subscribed to its kind (`product.<kind>`, or `product` for all): by the rules of the call
     /// itself (its system, a plugin's delays, `shareDecrypted`). Not back to the plugin it's by.
-    pub fn product(&self, about: &About, rel: &str, product: &Product) {
+    pub fn product(&self, about: &Subject, rel: &str, product: &Product) {
         let sh = &self.shared;
         let t = product.data.topic();
         let mut l = None;
@@ -611,7 +612,7 @@ impl PluginHost {
     /// a call decrypted with our keys, one without `shareDecrypted`.
     pub fn plugin_audio(&self, record: &CallRecord) -> super::archive::PluginAudio {
         let sh = &self.shared;
-        let about = sh.known(About::record(record));
+        let about = sh.known(Subject::record(record));
         let takers: Vec<&Plugin> = sh
             .plugins
             .iter()
@@ -755,24 +756,6 @@ fn line(m: &HostMessage) -> Arc<str> {
 }
 
 impl Shared {
-    /// Whether a plugin of scope `sc` is told a problem about `about`: not one of a system or a
-    /// site it's off for ([`Scope::off`]; a site's system is the run's that has it). The rest
-    /// (radios, the computer, the store, the plugins) are every plugin's.
-    fn may_know(&self, sc: &Scope, about: &trunk_recorder_plugin::About) -> bool {
-        use trunk_recorder_plugin::About;
-        match *about {
-            About::System(id) => !sc.off(SystemId(id), SiteId(0)),
-            About::Site(id) => {
-                let system = self.systems.iter().find(|s| s.info.sites.iter().any(|y| y.id == id)).map(|s| s.id);
-                match system {
-                    Some(sys) => !sc.off(sys, SiteId(id)),
-                    None => !sc.sites_off.contains(&SiteId(id)),
-                }
-            }
-            _ => true,
-        }
-    }
-
     /// Plugin `i` was renewed ([`PluginHost::renew`]): once it's told to stop, it has
     /// [`RENEW_GRACE`] to exit, or is stopped.
     fn renew_watch(&self, i: usize) {
@@ -815,20 +798,33 @@ impl Shared {
         }
     }
 
-    /// Whether `id` is one of the run's systems.
-    fn knows(&self, id: SystemId) -> bool {
-        self.systems.iter().any(|y| y.id == id)
-    }
-
-    /// What `m` is about ([`About::of`]), unless it's of a system the run doesn't have: a message
+    /// What `m` is about ([`Subject::of`]), unless it's of a system the run doesn't have: a message
     /// of one is sent to no plugin.
-    fn about(&self, m: &HostMessage) -> Option<About> {
-        self.known(About::of(m))
+    fn about(&self, m: &HostMessage) -> Option<Subject> {
+        self.known(Subject::of(m))
     }
 
-    /// `about`, if its system is one of the run's (or none).
-    fn known(&self, about: About) -> Option<About> {
-        (about.system == SystemId::default() || self.knows(about.system)).then_some(about)
+    /// Plugin `plugin`'s alert, for the feed, with its system (by id) as the run has it. One the
+    /// run doesn't have is none, its id cleared, and the alert still shown: it is the plugin's own
+    /// news, maybe an emergency, and tells the plugin nothing of the run.
+    fn alert(&self, plugin: &str, mut alert: Alert) -> Note {
+        let system = self.systems.iter().find(|s| alert.system_id != 0 && s.id.0 == alert.system_id).map(|s| s.info.short_name.clone());
+        if system.is_none() {
+            alert.system_id = 0;
+        }
+        Note::Alert { plugin: plugin.to_string(), system: system.unwrap_or_default(), alert }
+    }
+
+    /// `about`, if its system is one of the run's (or none) and its site one of that system's (or none).
+    fn known(&self, about: Subject) -> Option<Subject> {
+        let system = (about.system != SystemId::default()).then(|| self.systems.iter().find(|y| y.id == about.system));
+        let site_ok = |y: &RunSystem| y.info.sites.iter().any(|x| x.id == about.site.0);
+        let ok = match system {
+            None => about.site.0 == 0 || self.systems.iter().any(site_ok),
+            Some(None) => false,
+            Some(Some(y)) => about.site.0 == 0 || site_ok(y),
+        };
+        ok.then_some(about)
     }
 
     /// Message `m` (of topic `t`) to the plugins, by what it's about.
@@ -848,7 +844,7 @@ impl Shared {
     /// a call decrypted with our keys (or its live media) goes only to plugins with
     /// `shareDecrypted`; `filed`: it's of that finished call; `life`: it's a
     /// call's start or end, which a plugin is never left without.
-    fn dispatch(&self, t: &Topic, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) {
+    fn dispatch(&self, t: &Topic, l: &Arc<str>, about: &Subject, filed: Option<Filed>, life: Option<Life>) {
         for p in self.plugins.iter().filter(|p| p.manifest.subscribes(t)) {
             self.offer(p, t, l, about, filed, life);
         }
@@ -856,7 +852,7 @@ impl Shared {
 
     /// [`Self::dispatch`]'s rules for one plugin: the one way anything about a
     /// system reaches a plugin. False: it may not have it.
-    fn offer(&self, p: &Plugin, t: &Topic, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) -> bool {
+    fn offer(&self, p: &Plugin, t: &Topic, l: &Arc<str>, about: &Subject, filed: Option<Filed>, life: Option<Life>) -> bool {
         if !self.may_take(p, about) {
             let withheld = about.decrypted && {
                 let sc = p.scope();
@@ -972,8 +968,12 @@ impl Shared {
     /// off for, and a decrypted call (or its media) only with `shareDecrypted`.
     /// The one rule for what's sent ([`Self::offer`]), held ([`Outlet::offer`]),
     /// queried ([`Self::may_have`]) and waited on ([`PluginHost::call_takers`]).
-    fn may_take(&self, p: &Plugin, about: &About) -> bool {
-        let sc = p.scope();
+    fn may_take(&self, p: &Plugin, about: &Subject) -> bool {
+        self.may_take_scoped(&p.scope(), about)
+    }
+
+    /// [`Self::may_take`] for a plugin of scope `sc` (its lock already held).
+    fn may_take_scoped(&self, sc: &Scope, about: &Subject) -> bool {
         (!about.decrypted || sc.share_decrypted) && !sc.off(about.system, about.site)
     }
 
@@ -982,7 +982,7 @@ impl Shared {
     /// the call ended has passed.
     fn may_have(&self, p: &Plugin, c: &trunk_recorder_plugin::StoredCall, now_s: i64) -> bool {
         let r = &c.record;
-        let Some(about) = self.known(About::record(r)) else { return false };
+        let Some(about) = self.known(Subject::record(r)) else { return false };
         if !self.may_take(p, &about) {
             return false;
         }
@@ -1014,7 +1014,7 @@ impl Shared {
 }
 
 impl Outlet for Shared {
-    fn offer(&self, label: &str, line: &Arc<str>, about: &About) -> Offer {
+    fn offer(&self, label: &str, line: &Arc<str>, about: &Subject) -> Offer {
         match self.plugins.iter().find(|p| p.id == label) {
             Some(p) if self.may_take(p, about) => self.give(p, line),
             _ => Offer::Gone,
@@ -1180,7 +1180,7 @@ fn run_once(sh: &Shared, p: &Plugin, rx: Receiver<Arc<str>>) -> (Result<Ended, S
             Ok(PluginMessage::Notice { key, state, message }) => Note::Notice { plugin: p.id.clone(), key: Some(key), state, message },
             Ok(PluginMessage::CallResult { path, outcome, message, url, took_ms }) => Note::Result { plugin: p.id.clone(), path, outcome, message, url, took_ms },
             Ok(PluginMessage::Metrics(metrics)) => Note::Metrics { plugin: p.id.clone(), metrics },
-            Ok(PluginMessage::Alert(alert)) => Note::Alert { plugin: p.id.clone(), alert },
+            Ok(PluginMessage::Alert(alert)) => sh.alert(&p.id, alert),
             // (To the button that was pressed, waiting in `action`.)
             Ok(PluginMessage::ActionResult { request, ok, message }) => {
                 if let Some(tx) = sh.answers.lock().unwrap().remove(&request) {
@@ -1333,7 +1333,7 @@ mod tests {
             products: None,
         };
         let msg: Arc<str> = "x\n".into();
-        let (clear, decrypted) = (About { system: SystemId(1), ..Default::default() }, About { system: SystemId(1), decrypted: true, ..Default::default() });
+        let (clear, decrypted) = (Subject { system: SystemId(1), ..Default::default() }, Subject { system: SystemId(1), decrypted: true, ..Default::default() });
         sh.dispatch(&Topic::CallConcluded, &msg, &clear, None, None);
         assert!(local_rx.try_recv().is_ok() && public_rx.try_recv().is_ok(), "a clear call goes to both");
         sh.dispatch(&Topic::CallConcluded, &msg, &decrypted, None, None);
@@ -1358,7 +1358,9 @@ mod tests {
         }
         some.scope.get_mut().unwrap().off.insert(SystemId(2));
         some.scope.get_mut().unwrap().sites_off.insert(SiteId(5));
-        let systems: Vec<RunSystem> = ["a", "b"].iter().enumerate().map(|(i, n)| RunSystem { id: SystemId(i as u32 + 1), info: SystemInfo { index: i as u16, short_name: n.to_string(), ..Default::default() } }).collect();
+        // (a has sites 5 and 6; b, one of its own, 9.)
+        let sites = |ids: &[u32]| ids.iter().map(|&id| trunk_recorder_plugin::SiteInfo { id, ..Default::default() }).collect();
+        let systems: Vec<RunSystem> = [("a", &[5, 6][..]), ("b", &[9][..])].iter().enumerate().map(|(i, (n, s))| RunSystem { id: SystemId(i as u32 + 1), info: SystemInfo { index: i as u16, short_name: n.to_string(), sites: sites(s), ..Default::default() } }).collect();
         let sh = Shared {
             plugins: vec![all, some],
             systems,
@@ -1382,7 +1384,13 @@ mod tests {
         host.event(&HostMessage::CallStart(trunk_recorder_plugin::CallInfo { system: 0, system_id: 9, talkgroup: 5, ..Default::default() }));
         let scope = |index: u16| trunk_recorder_plugin::SiteScope { index, system_id: index as u32 + 1, ..Default::default() };
         let problem = |about| trunk_recorder_plugin::Problem { about, level: trunk_recorder_plugin::Level::Error, what: trunk_recorder_plugin::What::ControlLost, since: 0.0 };
-        let problems = [trunk_recorder_plugin::About::System(1), trunk_recorder_plugin::About::System(2), trunk_recorder_plugin::About::Site(5), trunk_recorder_plugin::About::Site(6), trunk_recorder_plugin::About::Computer].map(problem).to_vec();
+        // (Site 7 and system 3 aren't the run's: their problems go to no one, as their messages.)
+        let problems = [3, 1, 2, 5, 6, 7, 0].map(|i| match i {
+            0 => trunk_recorder_plugin::About::Computer,
+            1..=3 => trunk_recorder_plugin::About::System(i),
+            _ => trunk_recorder_plugin::About::Site(i),
+        });
+        let problems = problems.map(problem).to_vec();
         host.event(&HostMessage::Status(Status { time: 1.0, systems: vec![trunk_recorder_plugin::SystemStatus { scope: scope(0), ..Default::default() }, trunk_recorder_plugin::SystemStatus { scope: scope(1), ..Default::default() }], problems }));
         let (to_all, to_some) = (got(&all_rx), got(&some_rx));
         assert_eq!(to_all.iter().map(|m| m["type"].as_str().unwrap()).collect::<Vec<_>>(), ["call.start", "call.start", "status"]);
@@ -1392,7 +1400,7 @@ mod tests {
         assert_eq!(to_some[1]["systems"].as_array().unwrap().iter().map(|x| x["index"].as_u64().unwrap()).collect::<Vec<_>>(), [0], "only the systems it's on for");
         // Its problems: all of them to one on for everything; not the system's or the site's it's off for.
         let about = |m: &serde_json::Value| m["problems"].as_array().unwrap().iter().map(|q| q["about"].clone()).collect::<Vec<_>>();
-        assert_eq!(about(&to_all[2]).len(), 5);
+        assert_eq!(about(&to_all[2]).len(), 5, "not of a system or site the run doesn't have");
         assert_eq!(about(&to_some[1]), [serde_json::json!({ "of": "system", "id": 1 }), serde_json::json!({ "of": "site", "id": 6 }), serde_json::json!({ "of": "computer" })]);
         // Its calls aren't waited on, or encoded, for it.
         let rec = |system_id| CallRecord { system_id, ..Default::default() };
@@ -1424,8 +1432,12 @@ mod tests {
         assert_eq!(to_some[0]["sites"].as_array().unwrap().iter().map(|x| x["key"].as_str().unwrap()).collect::<Vec<_>>(), ["sys/a/site/south"]);
         assert!(to_some[0]["channels"].as_array().unwrap().is_empty());
         // Held, then off for its system: not given.
-        let off = About { system: SystemId(2), ..Default::default() };
+        let off = Subject { system: SystemId(2), ..Default::default() };
         assert_eq!(Outlet::offer(&*host.shared, "notify", &"x\n".into(), &off), Offer::Gone);
+        // An alert names its system by id, as the run has it; one the run doesn't have, none.
+        let alert = |system_id| host.shared.alert("notify", Alert { title: "Emergency".into(), system_id, ..Default::default() });
+        assert!(matches!(alert(2), Note::Alert { system, alert, .. } if system == "b" && alert.system_id == 2));
+        assert!(matches!(alert(3), Note::Alert { system, alert, .. } if system.is_empty() && alert.system_id == 0 && alert.title == "Emergency"));
         assert_eq!(Outlet::offer(&*host.shared, "mqtt", &"x\n".into(), &off), Offer::Sent);
     }
 
@@ -1736,8 +1748,9 @@ mod tests {
         let hold = Hold::new(Arc::default());
         let cfg = serde_json::json!({ "systems": [{ "shortName": "held", "pluginDelays": [{ "delayS": 3600 }] }] });
         hold.set_delays(super::super::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
-        let system = |id, index, name: &str| RunSystem { id: SystemId(id), info: SystemInfo { index, short_name: name.into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } };
-        let held = [system(1, 0, "held"), system(2, 1, "gone"), system(3, 2, "open")];
+        let sites = |ids: &[u32]| ids.iter().map(|&id| trunk_recorder_plugin::SiteInfo { id, ..Default::default() }).collect();
+        let system = |id, index, name: &str, s: &[u32]| RunSystem { id: SystemId(id), info: SystemInfo { index, short_name: name.into(), kind: trunk_recorder_plugin::SystemKind::P25, sites: sites(s), ..Default::default() } };
+        let held = [system(1, 0, "held", &[9]), system(2, 1, "gone", &[5]), system(3, 2, "open", &[7, 8])];
         let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &held, &[], &dir, super::super::notes_to_log(), Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
         hold.attach(Some(host.outlet()));
         crate::logging::text(trunk_app::log::Level::Warning, "info", "log-topic-test: TRP said");
@@ -1750,6 +1763,7 @@ mod tests {
         about(2, 5, "gone/north", "log-topic-test: of a site of a system it is off for");
         about(3, 7, "open/east", "log-topic-test: of a site it is off for");
         about(99, 0, "nowhere", "log-topic-test: of a system the run doesn't have");
+        about(3, 6, "open/old", "log-topic-test: of a site the run doesn't have");
         crate::logging::plugin_note("logger", trunk_app::log::Level::Info, "log-topic-test: its own");
         about(3, 8, "open/west", "log-topic-test: of a site it is on for");
         let t0 = Instant::now();

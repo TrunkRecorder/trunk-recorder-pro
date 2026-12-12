@@ -908,8 +908,6 @@ pub struct Conventional {
     bank_cfg: BankConfig,
     chans: Vec<Chan>,
     floors: Vec<Floor>,
-    /// The systems switched off while the run goes on ([`Conventional::set_enabled`]): their channels don't open.
-    disabled: std::collections::BTreeSet<usize>,
 }
 
 /// A channel's widths, from its mode (and an analog one's bandwidth), worked out once.
@@ -1023,7 +1021,7 @@ impl Conventional {
                 Floor { slices: vec![0.0; n], scratch: vec![0.0; n], next_s: 0.0, primed: false }
             })
             .collect();
-        Ok(Conventional { cfg, bank_cfg, chans, floors, tape_sink: Tapes::default(), disabled: Default::default() })
+        Ok(Conventional { cfg, bank_cfg, chans, floors, tape_sink: Tapes::default() })
     }
 
     /// Whether `channels` can run together: rows on one frequency have one
@@ -1152,13 +1150,14 @@ impl Conventional {
     }
 
     /// After a block ran on `source` (whose clock reads `now_s`).
-    /// `ids`: the engine's call ids. `systems`: the engine's (a channel's `system` indexes them).
+    /// `ids`: the engine's call ids. `system`: the engine's systems (a channel's `system` indexes
+    /// them), None for one switched off while the run goes on (its channels don't open).
     /// `gap`: the block is silence standing in for samples that never came
     /// ([`super::Engine::push_gap`]): calls open run on, nothing new opens,
     /// and the noise floor is left as it was. `tuning`: where the source
     /// puts channels now, which a channel takes up between calls.
     #[allow(clippy::too_many_arguments)]
-    pub fn on_block<'s>(&mut self, source: usize, front: &mut Front, now_s: f64, gap: bool, tuning: Tuning, ids: &CallIds, system: &dyn Fn(usize) -> &'s SystemConfig, out: &mut Vec<ConvOut>) {
+    pub fn on_block<'s>(&mut self, source: usize, front: &mut Front, now_s: f64, gap: bool, tuning: Tuning, ids: &CallIds, system: &dyn Fn(usize) -> Option<&'s SystemConfig>, out: &mut Vec<ConvOut>) {
         if !self.chans.iter().any(|c| c.source == source) {
             return;
         }
@@ -1185,11 +1184,12 @@ impl Conventional {
         let dflt = self.cfg.squelch_db;
         let mut bins = Vec::new();
         for (idx, ch) in self.chans.iter_mut().enumerate() {
-            if ch.source != source || self.disabled.contains(&ch.system) || ch.resets >= crate::panics::RESETS {
+            if ch.source != source || ch.resets >= crate::panics::RESETS {
                 continue;
             }
+            let Some(sys) = system(ch.system) else { continue };
             let ran = crate::panics::caught(|| {
-                let rules = &CallRules::of(system(ch.system));
+                let rules = &CallRules::of(sys);
                 let floor = self.floors[source].slices[ch.slice].max(1e-30);
                 // (A stream's channel: its audio's power.)
                 let Some(bp) = front.power(ch.offset_hz, ch.shape.detect_half_bw, ch.pick) else { return };
@@ -1776,15 +1776,10 @@ impl Conventional {
         speech
     }
 
-    /// System `system`'s channels switched on or off (`on`) while the rest go on. Off: an open
-    /// one closes as at the end of input ([`Conventional::close`]) and none opens until it's on
-    /// again. The heads to take off their sources, as (source, head).
-    pub fn set_enabled<'s>(&mut self, system: usize, on: bool, now_s: f64, ids: &CallIds, systems: &dyn Fn(usize) -> &'s SystemConfig, out: &mut Vec<ConvOut>) -> Vec<(usize, HeadId)> {
-        if on {
-            self.disabled.remove(&system);
-            return Vec::new();
-        }
-        self.disabled.insert(system);
+    /// System `system` switched off while the rest go on: its open channels close as at the end of
+    /// input ([`Conventional::close`]); none opens while the engine has it off (its switch is the
+    /// engine's, read by [`Conventional::on_block`]). The heads to take off their sources, as (source, head).
+    pub fn switch_off<'s>(&mut self, system: usize, now_s: f64, ids: &CallIds, systems: &dyn Fn(usize) -> &'s SystemConfig, out: &mut Vec<ConvOut>) -> Vec<(usize, HeadId)> {
         self.close(|c| c.system == system, now_s, ids, systems, out)
     }
 

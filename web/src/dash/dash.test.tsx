@@ -22,15 +22,26 @@ import { PluginHealthPage } from "./PluginHealth.tsx";
 import { StorageView, tablesOf } from "./Storage.tsx";
 import { axisTicks, TimeSeries } from "../charts.tsx";
 
+// (Ids as the recorder numbers a config's systems and sites: from 1, in order (running() numbers the config's so).
+// Keys as it gives them: a system's own; a site named as its system under it, another under `site/`.)
 const site = (index: number, name: string, identity: Partial<SiteIdentity>, adjacent: AdjacentSite[] = []): SiteStatus => ({
-  index, name, nowS: 10, controlChannelHz: 851_000_000 + index * 500_000, source: 0,
+  index, siteId: index + 1, key: "", name, nowS: 10, controlChannelHz: 851_000_000 + index * 500_000, source: 0,
   identity: { nac: 0x1f1, wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: null, ...identity },
   good: 100, bad: 0, modulation: null, activeCalls: 0, recording: 0, callsConcluded: 0, mismatch: null, adjacent,
 });
-const system = (index: number, shortName: string, sites: SiteStatus[]): SystemStatus => ({ index, shortName, activeCalls: 0, recording: 0, conventionalOpen: 0, callsConcluded: 0, sites });
+const system = (index: number, shortName: string, sites: SiteStatus[]): SystemStatus => ({
+  index, id: index + 1, key: `sys/${shortName}`, shortName, activeCalls: 0, recording: 0, conventionalOpen: 0, callsConcluded: 0,
+  sites: sites.map((x) => ({ ...x, key: x.name === shortName ? `sys/${shortName}` : `sys/${shortName}/site/${x.name}` })),
+});
 
 /** The recorder says hello with `c` and is running these systems, these calls on the air. */
 function running(c: Config, systems: SystemStatus[], calls: Partial<CallView>[] = []): void {
+  let n = 0;
+  c.systems.forEach((x, i) => {
+    x.id ??= i + 1;
+    for (const y of x.sites) y.id ??= ++n;
+  });
+  c.conventional.forEach((x, i) => void (x.id ??= c.systems.length + i + 1));
   // The greeting: how things are, then hello.
   const greeting: FromRecorder[] = [
     { type: "state", phase: "running", error: null, ended: false, restartNeeded: false },
@@ -89,9 +100,26 @@ test("Overview: Recorders says the most recording at once in the last 24 h, unde
   assert.equal(highest(undefined), null);
 });
 
+test("Overview: a system's sites are matched to their status by id and read by the keys the recorder gives", () => {
+  twoSites();
+  const [dcfd] = dashSystems(snapshot());
+  assert.deepEqual(dcfd.sites.map((x) => [x.id, x.key, x.status?.name]), [[1, "sys/dcfd", "dcfd"], [2, "sys/dcfd/site/south", "south"]]);
+  assert.equal(dcfd.key, "sys/dcfd");
+  // Renamed in Setup since Start: still its status, by id, and its series as the recorder keeps them.
+  const c = structuredClone(snapshot().config!);
+  c.systems[0].sites[1].name = "southside";
+  transport.onMessage({ type: "config", config: c, version: 2 });
+  const [again] = dashSystems(snapshot());
+  assert.deepEqual([again.sites[1].name, again.sites[1].key, again.sites[1].status?.name], ["southside", "sys/dcfd/site/south", "south"]);
+  // With no status of it: the keys are the config's, as the recorder gives them (Config::series_keys).
+  transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [], load: 0, calls: [] });
+  assert.deepEqual(dashSystems(snapshot())[0].sites.map((x) => x.key), ["sys/dcfd", "sys/dcfd/site/southside"]);
+});
+
 test("Overview: a system switched off while recording keeps its card, Not recording, with a Start that switches it on", () => {
   const c = defaultConfig();
   c.systems.push(newSystem(c, { shortName: "dcfd", controlChannelsHz: [851_000_000] }), newSystem(c, { shortName: "other", controlChannelsHz: [852_000_000] }));
+  [c.systems[0].id, c.systems[1].id] = [1, 2];
   // Its switch turned off in Setup (or by its Stop): the run still has it, off.
   c.systems[1].enabled = false;
   running(c, [system(0, "dcfd", [site(0, "dcfd", { site: 1 })]), { ...system(1, "other", []), enabled: false }]);
@@ -102,13 +130,13 @@ test("Overview: a system switched off while recording keeps its card, Not record
   const page = text(renderToString(<Overview />));
   assert.match(page, /dcfd P25 Stop /);
   assert.match(page, /other P25 Start Not recording — The other systems record on\. Its radios stay open/);
-  // Its Start: the recorder switches it on (setSystemEnabled), as Setup's Record would.
+  // Its Start: the recorder switches it on (setSystemEnabled, by its id), as Setup's Record would.
   const sent: ToRecorder[] = [];
   const send = transport.send.bind(transport);
   transport.send = (m) => void sent.push(m);
-  setSystemEnabled("other", true);
+  setSystemEnabled(xs[1].id!, true);
   transport.send = send;
-  assert.deepEqual(sent, [{ type: "setSystemEnabled", system: "other", enabled: true }]);
+  assert.deepEqual(sent, [{ type: "setSystemEnabled", system: 2, enabled: true }]);
   // Not recording: a system switched off has no card.
   transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
   assert.deepEqual(dashSystems(snapshot()).map((x) => x.name), ["dcfd"]);
@@ -271,7 +299,7 @@ test("Decode: a conventional system's page has its calls, and each channel's mod
   running(c, []);
   transport.onMessage({
     type: "status",
-    status: { systems: [{ index: 0, shortName: "town", activeCalls: 1, recording: 0, conventionalOpen: 1, callsConcluded: 7, sites: [] }], recording: 0 } as unknown as EngineStatus,
+    status: { systems: [{ index: 0, id: 1, key: "sys/town", shortName: "town", activeCalls: 1, recording: 0, conventionalOpen: 1, callsConcluded: 7, sites: [] }], recording: 0 } as unknown as EngineStatus,
     sources: [], load: 0, calls: [],
   });
   setView("decode");
@@ -431,11 +459,15 @@ test("Radio: a system's Tones card names its signals and goes to them in Setup; 
     tg: 20341, alphaTag: "Norwalk EMS 1", pattern: "two_tone", tones: [781.25, 875], lengths: [0.98, 2.98], digits: "", knox: false, cycles: 0, format: "Quick Call II",
     text: "two-tone 781.25 → 875 Hz, 0.98 + 2.98 s (Quick Call II)", count: 3, first: 0, last: 0, radios: [{ unit: 7, name: "E7", n: 3 }], frame: true, ids: ["QC2 126/128"], signals: ["NORWALK_EMS"], ...r,
   });
-  const rows = [row({}), row({ tg: 20342, alphaTag: "", pattern: "digits", tones: [], digits: "12#", text: "DTMF 12#", ids: [], signals: [] })];
+  const rows = [row({ callPath: "dcfd/2026/12/12/20341-1765500000_851012500" }), row({ tg: 20342, alphaTag: "", pattern: "digits", tones: [], digits: "12#", text: "DTMF 12#", ids: [], signals: [] })];
   const html = renderToString(<ToneTable rows={rows} system="dcfd" at={0} />);
-  const lines = [...html.matchAll(/<tr>(.*?)<\/tr>/g)].slice(1).map((m) => text(m[1]).trim());
+  const trs = [...html.matchAll(/<tr>(.*?)<\/tr>/g)].slice(1).map((m) => m[1]);
+  const lines = trs.map((x) => text(x).trim());
   assert.match(lines[0], /^Norwalk EMS 1 20341 two-tone 781\.25 → 875 Hz, 0\.98 \+ 2\.98 s \(Quick Call II\) QC2 126\/128 3 .* E7 ▶ NORWALK_EMS$/, "the recorder's text and its signal");
   assert.match(lines[1], /^20342 DTMF 12# — 3 .* ▶ Add$/, "not a signal yet: Add");
+  // ▶ plays the call the recorder kept it heard on, when one was kept; else its tones.
+  assert.match(trs[0], /title="Play the newest call it was heard on/);
+  assert.match(trs[1], /title="Play it here"/);
   assert.equal(eventText({ type: "monitorEvent", t: 0, level: "info", kind: "tonePattern", system: "dcfd", talkgroup: 20341, text: "two-tone 781.25 → 875 Hz", signals: ["NORWALK_EMS"] }), "dcfd: NORWALK_EMS (two-tone 781.25 → 875 Hz) on talkgroup 20341");
   assert.equal(eventText({ type: "monitorEvent", t: 0, level: "info", kind: "tonePattern", system: "wood", talkgroup: 1, alphaTag: "Fire Dispatch", text: "two-tone 470.5 → 1034.7 Hz", signals: [] }), "wood: two-tone 470.5 → 1034.7 Hz on talkgroup Fire Dispatch", "by its call's name");
   // A plugin's alert: its headline and text; its row opens the talkgroup it's about, else its system, else the plugins.
