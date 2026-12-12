@@ -5,6 +5,42 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A trouble's events are its problem's start and end** (breaking, `monitorEvent`). A lasting trouble was judged
+  twice: once into the problems list (the lights) and again, by other lines, into a dozen event kinds of its own, so
+  the feed and the lights could disagree. A row could stay **going on** for ever (a site switched off, a radio
+  released or recording stopped never sent its end), and new radios on a busy system pushed troubles out of the
+  browser's feed. Now each problems list (sources, sites and systems while recording; the computer and the plugins)
+  makes its own events where it changes (`problems::List::set`): `problem` when one has lasted 10 s, `problemGone`
+  when it goes (only if its start was sent), its start again if its level rises. A site switched off, a radio
+  released and recording stopped end theirs. An episode is the same thing (`about`) and the same `what.kind`, so a
+  renamed site's trouble goes on. **Going on** is the problems list now, not the feed; the Events page and a system's
+  page find a problem's system by its id; the browser keeps 500 heard and 1000 other events as the recorder does
+  (`events.gen.ts`). Two lasting troubles that were only in the log are problems: a TETRA system whose codec isn't
+  set up (`noCodec`) and a part left off after three panics (`decoderStopped`). **What changes:** every event's
+  `level` is a problem's (`info`, `warning`, `error`; no `ok`, `warn`, `bad`). These kinds are gone, each now a
+  `problem` / `problemGone` event with `problem.about` and `problem.what.kind`:
+
+  | Old kind | `about` | `what.kind` |
+  |---|---|---|
+  | `controlLost` / `controlRegained` | site | `controlLost` (`hz`) |
+  | `sourceDrops` | source | `dropping` |
+  | `sourceClipping` | source | `clipping`, `fullScale` |
+  | `sourceQuiet` | source | `gainLow` |
+  | `sourceRecovered` | source | the `problemGone` of the one that ended |
+  | `pluginHealth` | plugin | `pluginState` (also `serviceDown`, `pluginProblem`, `callsFailing`) |
+  | `linkDown` / `linkUp` | computer | `hostsDown` (`down`: the hosts) |
+  | `diskLow` | disk | `diskFull` |
+  | `folderUnwritable` / `folderWritable` | folder | `unwritable` (no path: `host.platform.folders` has it) |
+  | `spoolLow` / `spoolRecovered` | disk `spool` | `spoolFilling` |
+  | `spoolRemoved` | disk `spool` | `spoolRemoved`, `spoolGone` |
+  | `clockOff` / `clockOk` | clock | `clockOff` |
+
+  A problem event carries what it's about as it was called then: `system`, `site`, `title`, `device` (a source's
+  `source` field is gone: `problem.about.id`). `tgFirstSeen`, `unitFirstSeen`, `tonePattern`, `alert`, `clockStep`
+  and `spoolFull` are as they were. A plugin's problem events go to control access only, as its problems do; View
+  is no longer sent `host.platform.tetraCodec` (where the codec was looked for). The capture rules' names
+  (`control.lost`, `source.clipping`…) are as they were. In the SDK (0.23.0): `What::ControlLost` has `hz`,
+  `What::HostsDown` has `down`, and `What::NoCodec` and `What::DecoderStopped { hz }` are new.
 - **SDK 0.23.0: what a plugin changes** (`trunk-recorder-plugin`, breaking). A call's `copies[]` name the radio each
   copy was recorded on by its id: `CallCopy.source` (the run's place in Setup's list, a `usize`) is now
   `source_id: u32`, the source's `SourceScope::id`, and absent (0) when not known. A plugin that read `source` reads
@@ -12,7 +48,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   log line's: a level a newer recorder adds is `info`, and the `status` message carrying it is still read (it was
   skipped whole). `SystemStatus.decode_rate` is messages a second on the air, as the recorder last judged it (see
   below), and 0 once the site's radio has sent nothing for 10 s (unplugged or hung), so a plugin still sees its
-  control channel lost. A plugin built on 0.22 still reads this recorder's calls, with `source` 0 for every copy; rebuild on 0.23.0
+  control channel lost. `What` gains `NoCodec` and `DecoderStopped { hz }`, `ControlLost` its `hz` and `HostsDown` its
+  `down` (a 0.22 plugin reads the new ones as `Other`). A plugin built on 0.22 still reads this recorder's calls, with `source` 0 for every copy; rebuild on 0.23.0
   for the radio's id.
 - **View is no longer sent other machines' addresses or the computer's folders.** The radios found (`radios`) went
   to every connection, View and anonymous ones too: since SoapyRemote discovery (#352) that is the SoapyRemote
@@ -21,8 +58,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   a recordings folder's path, what the system said of it and the fix (`folderUnwritable`, `folderWritable`) to
   everyone, live and in the greeting's replay, though `host` withheld the same facts from View: a listen-only
   connection's events now leave out the same keys `host` does (one list for both). **What changes:** a View or
-  `listen` connection gets no `radios` message, and its `folderUnwritable` / `folderWritable` events have no `path`,
-  `detail` or `fix`.
+  `listen` connection gets no `radios` message, and a folder's events have no `path`, `detail` or `fix` (they are
+  its `unwritable` problem now, which carries none).
 - **A saved call names the radio each copy came in on by the source's id** (SDK 0.23.0, breaking). A copy stored the
   run's place of its radio in Setup's list, and the call's Sites panel looked that up among today's sources: after
   the list was reordered (or a source removed), older calls named the wrong radio. A copy now carries the source's

@@ -79,20 +79,22 @@ pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
     b
 }
 
-/// A `monitorEvent` as a listen-only page is sent it, live and in the greeting's replay: a folder's
-/// (`folderUnwritable`, `folderWritable`) without what [`listen_host`] withholds of a folder.
-pub fn listen_event(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
-    let mut b = b.clone();
-    if matches!(b.get("kind").and_then(serde_json::Value::as_str), Some("folderUnwritable" | "folderWritable")) {
-        FOLDER_WITHHELD.iter().for_each(|k| drop(b.remove(*k)));
-    }
-    b
+/// Whether a listen-only page or caller is told problem `p` (as JSON): not a plugin's (whose
+/// messages, like the plugins list, are control access's). A problem names no place on the
+/// computer (a folder's detail and fix are its `host` row's, [`FOLDER_WITHHELD`]).
+fn listen_told(p: &serde_json::Value) -> bool {
+    p["about"]["of"] != "plugin"
 }
 
-/// Problems (as JSON) as a listen-only page or caller is told them: without the plugins' (whose
-/// messages, like the plugins list, are control access's).
+/// A `monitorEvent` as a listen-only page is sent it, live and in the greeting's replay: a
+/// problem's events as its problems are told ([`listen_told`]); none: not sent to it.
+pub fn listen_event(b: &trunk_app::protocol::Body) -> Option<trunk_app::protocol::Body> {
+    b.get("problem").is_none_or(listen_told).then(|| b.clone())
+}
+
+/// Problems (as JSON) as a listen-only page or caller is told them ([`listen_told`]).
 pub fn listen_problems(ps: &mut Vec<serde_json::Value>) {
-    ps.retain(|p| p["about"]["of"] != "plugin");
+    ps.retain(listen_told);
 }
 
 /// A stream's address can hold its login: withheld (its label, which the pages show, has none).

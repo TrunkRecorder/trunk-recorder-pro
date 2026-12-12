@@ -1187,13 +1187,6 @@ fn serve(a: &Args) {
             None => trunk_app::tetra_codec::TetraCodec::beside(&config_path),
         },
     });
-    // A folder failing, and taking files again, is an event too ([`folder`]).
-    let weak = Arc::downgrade(&ctx);
-    ctx.folders.on_event(Box::new(move |e| {
-        if let Some(ctx) = weak.upgrade() {
-            ctx.event(e);
-        }
-    }));
     ctx.plugins.archive.writes_to(ctx.folders.recordings.clone());
     iq_send::resume(&ctx, &iq_capture::root(&ctx.config.lock().unwrap()));
     // What each call kept once its plugins are done, for the history list.

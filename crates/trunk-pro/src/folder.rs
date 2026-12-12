@@ -12,13 +12,12 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 pub use trunk_app::files::Problem;
 use trunk_app::files::{self, Doing};
-use trunk_app::stats::MonitorEvent;
 
 /// Files not written, said at most this often while a folder fails.
 const LOG_EVERY: Duration = Duration::from_secs(60);
@@ -95,8 +94,6 @@ struct State {
     failing: Option<Failing>,
 }
 
-type Tell = OnceLock<Box<dyn Fn(MonitorEvent) + Send + Sync>>;
-
 /// A folder the app writes calls to ([`Folders`]): every write into it goes
 /// through here, and how they go is kept, said and reported.
 pub struct Folder {
@@ -108,12 +105,11 @@ pub struct Folder {
     /// need one); else a folder with none is off (the spool).
     needed: bool,
     state: Mutex<State>,
-    tell: Arc<Tell>,
 }
 
 impl Folder {
-    fn new(name: &'static str, what: &'static str, needed: bool, tell: Arc<Tell>) -> Folder {
-        Folder { name, what, needed, state: Default::default(), tell }
+    fn new(name: &'static str, what: &'static str, needed: bool) -> Folder {
+        Folder { name, what, needed, state: Default::default() }
     }
 
     pub fn path(&self) -> PathBuf {
@@ -229,40 +225,33 @@ impl Folder {
     }
 
     /// How a write (`file`: of a call's file; else a check) went: the edges
-    /// logged and told as events, the failures between counted.
+    /// logged, the failures between counted (its row of [`Folders::report`],
+    /// whence the computer's `unwritable` problem and its events).
     fn note(&self, r: &Result<(), Problem>, file: bool) {
         let mut s = self.state.lock().unwrap();
         s.seen |= r.is_ok();
         let path = s.path.display().to_string();
-        let event = match (r, s.failing.as_mut()) {
-            (Ok(()), None) => None,
+        match (r, s.failing.as_mut()) {
+            (Ok(()), None) => {}
             (Ok(()), Some(_)) => {
                 let f = s.failing.take().unwrap();
                 let lost = if f.lost > 0 { format!(" ({} not written meanwhile)", files(f.lost)) } else { String::new() };
                 log::info!("The {} takes files again: {path}{lost}", self.what);
-                Some(MonitorEvent::FolderWritable { folder: self.name.into(), path, lost: f.lost })
             }
             (Err(p), None) => {
                 log::error!("Can't write to the {} {path}: {p}", self.what);
                 let lost = file as u64;
                 s.failing = Some(Failing { problem: p.clone(), since: crate::clock::unix_s(), lost, unlogged: 0, logged: Instant::now() });
-                Some(MonitorEvent::FolderUnwritable { folder: self.name.into(), path, why: p.why.clone(), detail: p.detail.clone(), fix: p.fix.clone() })
             }
             (Err(p), Some(f)) => {
                 f.lost += file as u64;
                 f.unlogged += file as u64;
                 // (Another reason now: its own line at once.)
-                let changed = f.problem.why != p.why;
-                if changed || (f.unlogged > 0 && f.logged.elapsed() >= LOG_EVERY) {
+                if f.problem.why != p.why || (f.unlogged > 0 && f.logged.elapsed() >= LOG_EVERY) {
                     log::error!("Can't write to the {} {path}: {p} ({} not written since {})", self.what, files(f.lost), since(f.since));
                     (f.unlogged, f.logged, f.problem) = (0, Instant::now(), p.clone());
                 }
-                changed.then(|| MonitorEvent::FolderUnwritable { folder: self.name.into(), path, why: p.why.clone(), detail: p.detail.clone(), fix: p.fix.clone() })
             }
-        };
-        drop(s);
-        if let (Some(e), Some(tell)) = (event, self.tell.get()) {
-            tell(e);
         }
     }
 
@@ -300,22 +289,15 @@ pub struct Folders {
     pub recordings: Arc<Folder>,
     /// The RAM spool's, while it's on.
     pub spool: Arc<Folder>,
-    tell: Arc<Tell>,
 }
 
 impl Default for Folders {
     fn default() -> Self {
-        let tell: Arc<Tell> = Default::default();
-        Folders { recordings: Arc::new(Folder::new("recordings", "recordings folder", true, tell.clone())), spool: Arc::new(Folder::new("spool", "RAM spool", false, tell.clone())), tell }
+        Folders { recordings: Arc::new(Folder::new("recordings", "recordings folder", true)), spool: Arc::new(Folder::new("spool", "RAM spool", false)) }
     }
 }
 
 impl Folders {
-    /// Who hears of a folder failing and taking files again (the event feed).
-    pub fn on_event(&self, f: Box<dyn Fn(MonitorEvent) + Send + Sync>) {
-        let _ = self.tell.set(f);
-    }
-
     /// Each tick of the monitor: the recordings folder where the config has
     /// it now (checked, should that be new).
     pub fn tick(&self, capture_dir: &Path) {
@@ -340,13 +322,6 @@ mod tests {
         d
     }
 
-    fn events(f: &Folders) -> Arc<Mutex<Vec<MonitorEvent>>> {
-        let seen: Arc<Mutex<Vec<MonitorEvent>>> = Default::default();
-        let s = seen.clone();
-        f.on_event(Box::new(move |e| s.lock().unwrap().push(e)));
-        seen
-    }
-
     /// A folder that isn't there is made at the first check, and nothing of the check is left in it.
     #[test]
     fn a_new_folder_is_made_and_checked() {
@@ -361,8 +336,8 @@ mod tests {
         let _ = fs::remove_dir_all(d.parent().unwrap());
     }
 
-    /// A file where the folder should be: said once (logged, an event, the
-    /// report), its writes counted, and the folder taking files again said once.
+    /// A file where the folder should be: said (logged, the report), its writes
+    /// counted, and the folder taking files again said.
     #[test]
     fn failing_and_back_are_said_once_and_the_files_between_counted() {
         let root = dir("blocked");
@@ -370,7 +345,6 @@ mod tests {
         let d = root.join("calls");
         fs::write(&d, b"in the way").unwrap();
         let f = Folders::default();
-        let seen = events(&f);
         f.recordings.set_path(&d);
         assert!(f.recordings.check().is_err());
         let r = f.report();
@@ -379,13 +353,10 @@ mod tests {
             assert!(f.recordings.write(&d.join("2026/11/22/1-2.wav"), b"RIFF").is_err());
         }
         assert_eq!(f.report()[0]["lost"], 3);
-        assert_eq!(seen.lock().unwrap().len(), 1, "the edge, not every write");
         fs::remove_file(&d).unwrap();
         fs::create_dir(&d).unwrap();
         f.recordings.write(&d.join("2026/11/22/1-3.wav"), b"RIFF").unwrap();
         assert_eq!(f.report()[0]["ok"], true);
-        let seen = seen.lock().unwrap();
-        assert!(matches!(&seen[1], MonitorEvent::FolderWritable { lost: 3, .. }), "{:?}", seen[1]);
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -86,6 +86,70 @@
         "manual"
       ]
     },
+    "AlertEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "monitorEvent"
+        },
+        "t": {
+          "type": "number"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "alert"
+        },
+        "plugin": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "string"
+        },
+        "system": {
+          "type": "string"
+        },
+        "talkgroup": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "number"
+        },
+        "transmissionId": {
+          "type": "string"
+        },
+        "callId": {
+          "type": "number"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "level",
+        "plugin",
+        "t",
+        "title",
+        "type"
+      ],
+      "additionalProperties": false,
+      "description": "A plugin's alert: its headline and text, what in the plugin raised it (a rule's name), and what it's about: a system by short name, a talkgroup, a radio, a call concluded (`transmissionId`, filed at `path`) or still running (`callId`)."
+    },
     "ApiAccess": {
       "type": "string",
       "enum": [
@@ -1720,6 +1784,42 @@
       ],
       "additionalProperties": false,
       "description": "The computer's clock: what the operating system says of it, and what the time server (monitor.timeServer) measured. Read only: the OS's time service keeps the clock."
+    },
+    "ClockStepEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "monitorEvent"
+        },
+        "t": {
+          "type": "number"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "clockStep"
+        },
+        "byMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "byMs",
+        "kind",
+        "level",
+        "t",
+        "type"
+      ],
+      "additionalProperties": false,
+      "description": "The wall clock jumped, ms (positive: forward): its time service set it, or the computer slept."
     },
     "Config": {
       "type": "object",
@@ -4505,225 +4605,7 @@
           "additionalProperties": false
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "t": {
-              "type": "number",
-              "description": "Unix seconds."
-            },
-            "level": {
-              "type": "string",
-              "enum": [
-                "info",
-                "ok",
-                "warn",
-                "bad"
-              ]
-            },
-            "episode": {
-              "type": "number",
-              "description": "A trouble's start or end (control lost and regained, a plugin's warning and ok…): its episode's id, when it first started, Unix s, and how many times it started (more than once). A start replaces its episode's events; an end (`ends`), its end."
-            },
-            "sinceS": {
-              "type": "number"
-            },
-            "times": {
-              "type": "number"
-            },
-            "ends": {
-              "type": "boolean"
-            },
-            "kind": {
-              "type": "string",
-              "enum": [
-                "tgFirstSeen",
-                "unitFirstSeen",
-                "tgActive",
-                "unitActive",
-                "unitAffiliated",
-                "callVolume",
-                "tonePattern",
-                "controlLost",
-                "controlRegained",
-                "sourceDrops",
-                "sourceClipping",
-                "sourceQuiet",
-                "sourceRecovered",
-                "pluginHealth",
-                "linkDown",
-                "linkUp",
-                "diskLow",
-                "folderUnwritable",
-                "folderWritable",
-                "spoolLow",
-                "spoolFull",
-                "spoolRecovered",
-                "spoolRemoved",
-                "clockOff",
-                "clockOk",
-                "clockStep",
-                "problem",
-                "problemGone",
-                "alert"
-              ]
-            },
-            "system": {
-              "type": "string",
-              "description": "A system's short name (talkgroup, radio, call volume, control channel events)."
-            },
-            "site": {
-              "type": "string",
-              "description": "Control channel events: the site's own name, when it has one other than its system's."
-            },
-            "talkgroup": {
-              "type": "number"
-            },
-            "alphaTag": {
-              "type": "string",
-              "description": "Its talkgroup's name, as its call has it (tgFirstSeen, tonePattern; \"\": none)."
-            },
-            "unit": {
-              "type": "number"
-            },
-            "alias": {
-              "type": "string"
-            },
-            "units": {
-              "type": "array",
-              "items": {
-                "type": "number"
-              }
-            },
-            "perMin": {
-              "type": "number"
-            },
-            "text": {
-              "type": "string",
-              "description": "tonePattern: what was heard (\"two-tone 781.25 → 875 Hz, 0.98 + 2.98 s (Quick Call II)\"), and the system's signals it is (their ids)."
-            },
-            "signals": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "freqHz": {
-              "type": [
-                "number",
-                "null"
-              ]
-            },
-            "source": {
-              "type": "number",
-              "description": "A source's number (its `id`)."
-            },
-            "device": {
-              "$ref": "#/definitions/SourceDevice",
-              "description": "Source events: its radio, when known (what its series go by: SourceStatus.key)."
-            },
-            "title": {
-              "type": "string",
-              "description": "Source events: what the source was called then (\"Source 2 (roof)\", Source::title). alert: its headline (\"Emergency\")."
-            },
-            "perS": {
-              "type": "number"
-            },
-            "pct": {
-              "type": "number"
-            },
-            "peakDb": {
-              "type": "number",
-              "description": "sourceQuiet: its peaks over the last minute, averaged, dBFS (gain may be low: no call on it for a day)."
-            },
-            "plugin": {
-              "type": "string",
-              "description": "pluginHealth, alert: the plugin's id."
-            },
-            "rule": {
-              "type": "string",
-              "description": "alert: what in the plugin raised it (a rule's name); the call it's about, concluded (`transmissionId`, filed at `path`) or still running (`callId`). With `system`, `talkgroup`, `unit`, `text`."
-            },
-            "transmissionId": {
-              "type": "string"
-            },
-            "callId": {
-              "type": "number"
-            },
-            "state": {
-              "$ref": "#/definitions/PluginState"
-            },
-            "message": {
-              "type": "string"
-            },
-            "target": {
-              "type": "string"
-            },
-            "downS": {
-              "type": "number"
-            },
-            "path": {
-              "type": "string"
-            },
-            "freePct": {
-              "type": "number"
-            },
-            "critical": {
-              "type": "boolean",
-              "description": "spoolLow: nearly full."
-            },
-            "calls": {
-              "type": "number",
-              "description": "spoolFull: calls that went to the recordings folder for want of room."
-            },
-            "spool": {
-              "type": "string",
-              "description": "spoolRemoved: the spool's kind (\"tmpfs\", \"service\", \"RAM disk\", \"folder\"), and whether it was made again."
-            },
-            "remade": {
-              "type": "boolean"
-            },
-            "why": {
-              "type": "string",
-              "description": "clockOff: what's wrong, and whether it's badly off."
-            },
-            "bad": {
-              "type": "boolean"
-            },
-            "byMs": {
-              "type": "number",
-              "description": "clockStep: how far the wall clock jumped, ms (positive: forward)."
-            },
-            "problem": {
-              "$ref": "#/definitions/Problem",
-              "description": "problem, problemGone: one of the computer's problems with no event of its own (memory, CPU, heat, a Pi throttled, the call store), appeared or worse, and gone."
-            },
-            "folder": {
-              "type": "string",
-              "description": "folderUnwritable, folderWritable: which folder (\"recordings\", \"spool\"); with `why`, `path` (control access only)."
-            },
-            "detail": {
-              "type": "string",
-              "description": "folderUnwritable: what the system said, and what to do (control access only)."
-            },
-            "fix": {
-              "type": "string"
-            },
-            "lost": {
-              "type": "number",
-              "description": "folderWritable: files not written meanwhile."
-            },
-            "type": {
-              "type": "string",
-              "const": "monitorEvent"
-            }
-          },
-          "required": [
-            "kind",
-            "level",
-            "t",
-            "type"
-          ]
+          "$ref": "#/definitions/MonitorEvent"
         },
         {
           "type": "object",
@@ -6140,6 +6022,35 @@
       ],
       "additionalProperties": false,
       "description": "A source's samples lost, by where: reported by its driver, dropped for want of room in the queue to its decoder, and reported by nobody (found as its sample clock fell behind the computer's)."
+    },
+    "MonitorEvent": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/TgFirstSeenEvent"
+        },
+        {
+          "$ref": "#/definitions/UnitFirstSeenEvent"
+        },
+        {
+          "$ref": "#/definitions/WatchersEvent"
+        },
+        {
+          "$ref": "#/definitions/TonePatternEvent"
+        },
+        {
+          "$ref": "#/definitions/ProblemEvent"
+        },
+        {
+          "$ref": "#/definitions/SpoolFullEvent"
+        },
+        {
+          "$ref": "#/definitions/AlertEvent"
+        },
+        {
+          "$ref": "#/definitions/ClockStepEvent"
+        }
+      ],
+      "description": "Something notable (crates/trunk-app/src/stats/events.rs `MonitorEvent`), by `kind`: a trouble's events are its problem's (`problem`, `problemGone`); the rest are one-offs."
     },
     "MonitorSettings": {
       "type": "object",
@@ -7861,6 +7772,69 @@
         }
       ],
       "description": "What a problem is about, by id (crates/trunk-app/src/problems.rs `About`): a source (`settings.id`), a site or a system (the config's `id`); a plugin (its id), a folder calls are written to or a disk watched (as `host.platform` names them: `recordings`, `spool`, `data`); the computer; the clock; the call store. Its name is the page's to show."
+    },
+    "ProblemEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "monitorEvent"
+        },
+        "t": {
+          "type": "number"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "problem",
+            "problemGone"
+          ]
+        },
+        "problem": {
+          "$ref": "#/definitions/Problem"
+        },
+        "system": {
+          "type": "string"
+        },
+        "site": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "device": {
+          "$ref": "#/definitions/SourceDevice"
+        },
+        "episode": {
+          "type": "number"
+        },
+        "sinceS": {
+          "type": "number"
+        },
+        "times": {
+          "type": "number"
+        },
+        "ends": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "level",
+        "problem",
+        "t",
+        "type"
+      ],
+      "additionalProperties": false,
+      "description": "A problem appeared, or got more serious (`problem`; once it has lasted 10 s), or went (`problemGone`, as it last was): an edge of the recorder's problems list, the only events troubles have. `problem.about` is what it's about, by id; `system`, `site`, `title` and `device` are what that was called then (a site's or system's system by short name, a site's own name, a source's title and radio), for the feed to say after the config changed. A problem's events are its episode: its id, when it first started, Unix s, and how many times it started (more than once); a start replaces its episode's events, an end (`ends`) its end."
     },
     "ProblemWhat": {
       "anyOf": [
@@ -10711,6 +10685,42 @@
       ],
       "additionalProperties": false
     },
+    "SpoolFullEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "monitorEvent"
+        },
+        "t": {
+          "type": "number"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "spoolFull"
+        },
+        "calls": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "calls",
+        "kind",
+        "level",
+        "t",
+        "type"
+      ],
+      "additionalProperties": false,
+      "description": "The RAM spool had no room: calls that went to the recordings folder."
+    },
     "Stereo": {
       "type": "string",
       "enum": [
@@ -11974,6 +11984,50 @@
       "additionalProperties": false,
       "description": "A signal tap saved to files beside the calls (a plugin takes one by subscribing to `tap.<id>`: no row)."
     },
+    "TgFirstSeenEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "monitorEvent"
+        },
+        "t": {
+          "type": "number"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "tgFirstSeen"
+        },
+        "system": {
+          "type": "string"
+        },
+        "talkgroup": {
+          "type": "number"
+        },
+        "alphaTag": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "alphaTag",
+        "kind",
+        "level",
+        "system",
+        "t",
+        "talkgroup",
+        "type"
+      ],
+      "additionalProperties": false,
+      "description": "A talkgroup heard for the first time (its name as its call has it; \"\": none)."
+    },
     "TgRow": {
       "type": "object",
       "properties": {
@@ -12126,6 +12180,60 @@
       ],
       "additionalProperties": false,
       "description": "HTTPS: PEM files on the recorder's computer, each absolute, `~/…` or relative to the config file's folder. `cert`: the certificate, its chain after it (Let's Encrypt's fullchain.pem); `key`: its private key. A config whose pair can't be read, or whose key isn't the certificate's, isn't saved."
+    },
+    "TonePatternEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "monitorEvent"
+        },
+        "t": {
+          "type": "number"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "tonePattern"
+        },
+        "system": {
+          "type": "string"
+        },
+        "talkgroup": {
+          "type": "number"
+        },
+        "alphaTag": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "signals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "level",
+        "signals",
+        "system",
+        "t",
+        "talkgroup",
+        "text",
+        "type"
+      ],
+      "additionalProperties": false,
+      "description": "A call's tones made one of the system's signals: what was heard (\"two-tone 781.25 → 875 Hz, 0.98 + 2.98 s (Quick Call II)\"), and the signals it is (their ids)."
     },
     "TonePatternKind": {
       "type": "string",
@@ -13737,6 +13845,50 @@
       "additionalProperties": false,
       "description": "Something a radio did, on the control channel or a call: the `unit` plugin topic's event, as it is (topic `unit`)."
     },
+    "UnitFirstSeenEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "monitorEvent"
+        },
+        "t": {
+          "type": "number"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "unitFirstSeen"
+        },
+        "system": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "number"
+        },
+        "alias": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "alias",
+        "kind",
+        "level",
+        "system",
+        "t",
+        "type",
+        "unit"
+      ],
+      "additionalProperties": false,
+      "description": "A radio heard for the first time (once the registry has a baseline)."
+    },
     "UnitKind": {
       "type": "string",
       "enum": [
@@ -14180,6 +14332,62 @@
       ],
       "additionalProperties": false,
       "description": "A watched site's detail, one shape whatever its protocol (the recorder's WatchedDetail)."
+    },
+    "WatchersEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "monitorEvent"
+        },
+        "t": {
+          "type": "number"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "tgActive",
+            "unitActive",
+            "unitAffiliated",
+            "callVolume"
+          ]
+        },
+        "system": {
+          "type": "string"
+        },
+        "talkgroup": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "number"
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "perMin": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "level",
+        "system",
+        "t",
+        "type"
+      ],
+      "additionalProperties": false,
+      "description": "Made for the recorder's own watchers, never sent: a call began, a radio transmitted or affiliated, a minute's calls."
     },
     "WireFormat": {
       "type": "string",

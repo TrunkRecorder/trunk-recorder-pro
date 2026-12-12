@@ -10,7 +10,7 @@ import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
 import { SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
-import type { FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
+import type { Config, FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
 
@@ -281,6 +281,18 @@ export function problems(s: AppState): Problem[] {
 export function problemsOf(s: AppState, of: ProblemAbout["of"], id?: number | string): Problem[] {
   const rank = { error: 0, warning: 1, info: 2 } as const;
   return problems(s).filter((p) => p.about.of === of && ("id" in p.about ? p.about.id === id : id === undefined)).sort((a, b) => rank[a.level] - rank[b.level]);
+}
+
+/** Whether two problems are the same one: about the same thing, of the same kind (their figures may differ). */
+export function sameProblem(a: Problem, b: Problem): boolean {
+  return a.what.kind === b.what.kind && a.about.of === b.about.of && ("id" in a.about ? "id" in b.about && a.about.id === b.about.id : true);
+}
+
+/** The system (its short name, as the config has it now) a problem's thing is of: a system by its `id`, a site by its `id`; none for the rest, or one since removed. */
+export function systemOfAbout(c: Config | null | undefined, a: ProblemAbout): string | undefined {
+  if (a.of === "system") return [...(c?.systems ?? []), ...(c?.conventional ?? [])].find((x) => x.id === a.id)?.shortName;
+  if (a.of === "site") return c?.systems.find((x) => x.sites.some((y) => y.id === a.id))?.shortName;
+  return undefined;
 }
 
 /** A meter's zones (used, %) at the recorder's lines for the computer's figures (problems.gen.ts). */

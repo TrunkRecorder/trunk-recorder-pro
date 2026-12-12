@@ -1536,12 +1536,13 @@ impl Session {
         }
     }
 
-    /// End of recording: release held frames, end every call.
+    /// End of recording: release held frames, end every call; its problems end.
     pub fn finish(&mut self, out: &mut Vec<Output>) {
         self.engine.finish();
         for ev in self.engine.drain_events() {
             self.handle(ev, out);
         }
+        self.meas.stop(&self.engine, out);
         self.flush(out);
     }
 
@@ -3834,8 +3835,8 @@ mod tone_tests {
     }
 
     /// An RTL-SDR whose samples hardly move (the corpus capture at 25 dB:
-    /// ±3 counts) is a `sourceQuiet` event once, after a minute; turned up,
-    /// `sourceRecovered`. Clipping is still its own. A gain the tuner vouches for is neither.
+    /// ±3 counts) has its `gainLow` problem after a minute, an event once it's news; turned up, it
+    /// goes. Clipping is still its own. A gain the tuner vouches for is neither.
     #[test]
     fn a_source_too_quiet_for_a_minute_is_an_event() {
         let cfg: Config = serde_json::from_value(json!({
@@ -3858,22 +3859,26 @@ mod tone_tests {
                 let mut out = Vec::new();
                 let facts = source_facts(&s.cfg, &s.engine, &s.stats, t / 1000.0);
                 s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &|| facts.clone(), &mut out);
-                kinds.extend(out.iter().filter_map(|o| match o { Output::Message(ToClient::MonitorEvent(b)) => Some((b["kind"].as_str().unwrap_or("").to_string(), b.get("peakDb").cloned())), _ => None }));
+                kinds.extend(out.iter().filter_map(|o| match o {
+                    Output::Message(ToClient::MonitorEvent(b)) => Some((format!("{}:{}", b["kind"].as_str().unwrap_or(""), b["problem"]["what"]["kind"].as_str().unwrap_or("")), b["problem"]["what"].get("peakDb").cloned())),
+                    _ => None,
+                }));
             }
             kinds
         };
-        assert_eq!(seconds(&mut s, &iq(3), 70), [("sourceQuiet".to_string(), Some(json!(-31.0)))]);
+        let quiet = |kind: &str| (format!("{kind}:gainLow"), Some(json!(-31.0)));
+        assert_eq!(seconds(&mut s, &iq(3), 75), [quiet("problem")]);
         let recent = s.meas.shared().monitor.lock().unwrap().recent();
-        assert_eq!((&recent[0]["source"], &recent[0]["device"]), (&json!(s.cfg.sources[0].id), &json!({ "kind": "rtlsdr", "serial": "00000201" })), "by its number and its radio");
-        assert_eq!(seconds(&mut s, &iq(20), 60), [("sourceRecovered".to_string(), None)]);
+        assert_eq!((&recent[0]["problem"]["about"], &recent[0]["title"], &recent[0]["device"]), (&json!({ "of": "source", "id": s.cfg.sources[0].id }), &json!("Source 1"), &json!({ "kind": "rtlsdr", "serial": "00000201" })), "by its number, named as it was, and its radio");
+        assert_eq!(seconds(&mut s, &iq(20), 60).into_iter().map(|k| k.0).collect::<Vec<_>>(), ["problemGone:gainLow"], "gone, as it last was");
         let rails: Vec<u8> = (0..4096).map(|i| if i % 2 == 0 { 255 } else { 0 }).collect();
-        assert_eq!(seconds(&mut s, &rails, 3).first().map(|k| k.0.as_str()), Some("sourceClipping"));
+        assert_eq!(seconds(&mut s, &rails, 12).first().map(|k| k.0.as_str()), Some("problem:clipping"));
         // The gain tuner found none better: as quiet again, its gain isn't low (on the dashboard either).
         s.gain_tuned(Some(s.cfg.sources[0].id));
-        assert!(seconds(&mut s, &iq(3), 70).iter().all(|k| k.0 != "sourceQuiet"));
+        assert!(seconds(&mut s, &iq(3), 75).iter().all(|k| !k.0.ends_with("gainLow")));
         assert!(s.meas.problems().is_empty(), "{:?}", s.meas.problems());
         s.gain_tuned(None);
-        assert_eq!(seconds(&mut s, &iq(3), 1), [("sourceQuiet".to_string(), Some(json!(-31.0)))]);
+        assert_eq!(seconds(&mut s, &iq(3), 11), [quiet("problem")]);
     }
 
     /// Live voice's frames are built only while plugins take topic `voice` or

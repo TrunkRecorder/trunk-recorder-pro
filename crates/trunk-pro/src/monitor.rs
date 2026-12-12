@@ -4,7 +4,7 @@
 //! the browsers: `{type:"host", t, values, platform, problems}`, the problems
 //! the computer, its disks, folders and clock and the plugins have
 //! ([`trunk_app::problems::host`], [`trunk_app::problems::plugin`]), whose
-//! edges are events.
+//! edges are their events (made here, and nowhere else).
 //!
 //! The RAM spool is watched here too (a disk row, `plat/disk/spool/*`), and
 //! what's left in it too long moved out; and on macOS, whether Spotlight
@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use trunk_app::problems::{self, DiskFacts, Edge, HostFacts, Level, Problem, SpoolFacts, What};
+use trunk_app::problems::{self, DiskFacts, HostFacts, Problem, SpoolFacts};
 use trunk_app::stats::ring::Ring;
-use trunk_app::stats::{Aggregator, MonitorEvent};
+use trunk_app::stats::{Aggregator, MonitorEvent, Named};
 use trunk_core::metrics::Sink;
 use trunk_core::trunk::SystemId;
 
@@ -60,10 +60,8 @@ fn run(ctx: Arc<Ctx>) {
     // Both read the settings as they are now: an edit applies at once.
     let c = ctx.clone();
     ctx.clock.start(move || c.config.lock().unwrap().monitor.time_server());
-    let (c, c2) = (ctx.clone(), ctx.clone());
-    let probes = Probes::start(move || c.config.lock().unwrap().monitor.checks(), move |(target, up, down_s)| {
-        c2.event(if up { MonitorEvent::LinkUp { target, down_s: down_s.round() } } else { MonitorEvent::LinkDown { target } });
-    });
+    let c = ctx.clone();
+    let probes = Probes::start(move || c.config.lock().unwrap().monitor.checks());
     let watched = vec![Watched { name: "recordings", path: capture.into() }, Watched { name: "data", path: crate::paths::data_dir() }];
     let clock = ctx.clock.clone();
     run_with(ctx, Platform::new(watched, probes, clock));
@@ -92,10 +90,10 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
     let mut looked: Option<Instant> = None;
     loop {
         let t = crate::clock::unix_s();
-        // The clock judged once a tick: the dashboard, the events and the calls go by it.
+        // The clock judged once a tick: the dashboard, its problem and the calls go by it.
         let warn_ms = ctx.config.lock().unwrap().monitor.clock_warn_ms;
-        for e in ctx.clock.look(warn_ms) {
-            ctx.event(e);
+        if let Some(step) = ctx.clock.look(warn_ms) {
+            ctx.event(step);
         }
         if let Some(r) = agg.begin(t) {
             ctx.store.add(r);
@@ -208,11 +206,8 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         (facts.cpu_pct, facts.temp_c) = (averaged(&mut cpu, facts.cpu_pct), averaged(&mut temp, facts.temp_c));
         let mut list = problems::host(&facts);
         list.extend(ctx.plugins.problems(&ctx.config.lock().unwrap()));
-        let spool_free = facts.spool.as_ref().map(|s| 100.0 * s.disk.free / s.disk.total.max(1.0));
         for e in problems.set(list, t) {
-            if let Some(e) = event(&e, spool_free) {
-                ctx.event(e);
-            }
+            ctx.event(MonitorEvent::edge(e, Named::default()));
         }
         ctx.problems.lock().unwrap().host = problems.problems().to_vec();
         let msg = message(t, &agg, p, problems.problems());
@@ -235,7 +230,8 @@ struct SpoolWatch {
 }
 
 impl SpoolWatch {
-    /// Its disk row (into the platform's `disks`) and figures; events as it goes and overflows.
+    /// Its disk row (into the platform's `disks`) and figures (its problems: [`host_facts`]); an
+    /// event as it overflows.
     fn watch(&mut self, ctx: &Ctx, s: &crate::spool::Spool, sink: &mut dyn Sink, p: &mut Value) {
         if self.swept.is_none_or(|t| t.elapsed() >= SWEEP_EVERY) {
             self.swept = Some(Instant::now());
@@ -246,11 +242,10 @@ impl SpoolWatch {
                 log::warn!("{n} file(s) left in the RAM spool by calls no plugin finished: moved to {}", to.path().display());
             }
         }
-        // Gone (deleted, unmounted): made again, and said, with how to stop it.
+        // Gone (deleted, unmounted): made again (its problem for a day: `spoolRemoved`, with how to stop it).
         let here = s.revive();
         let removed = s.removed();
         if removed > self.removed {
-            ctx.event(MonitorEvent::SpoolRemoved { spool: s.kind.to_string(), remade: here });
             (self.removed, self.removed_at) = (removed, Some(Instant::now()));
         }
         let n = s.overflowed();
@@ -301,29 +296,6 @@ fn host_facts(p: &Value, agg: &Aggregator, spool_removed_ago: Option<f64>, clock
         hosts_down: rows("probes").iter().filter(|r| r["ok"] == false).filter_map(|r| r["target"].as_str().map(str::to_string)).collect(),
         clock: clock.map(|c| (c.bad, c.why)),
         ..Default::default()
-    }
-}
-
-/// The event an edge of the computer's problems is, where it isn't told where it's found (a
-/// folder's, the spool's going or overflowing, the clock's, a host's, a plugin's): a disk filling,
-/// the spool filling and recovering (`spool_free`: its share free now, %), and for memory, CPU,
-/// heat, a Pi throttled, M4A that can't be made and the call store, the problem itself.
-fn event(e: &Edge, spool_free: Option<f64>) -> Option<MonitorEvent> {
-    let free = |used: f64| ((100.0 - used) * 10.0).round() / 10.0;
-    match e {
-        Edge::Raised(p) => match (&p.what, &p.about) {
-            (What::DiskFull { used_pct }, problems::About::Disk(name)) => Some(MonitorEvent::DiskLow { path: name.clone(), free_pct: free(*used_pct) }),
-            (What::SpoolFilling { used_pct }, _) => Some(MonitorEvent::SpoolLow { free_pct: free(*used_pct), critical: p.level == Level::Error }),
-            (What::MemoryShort { .. } | What::CpuBusy { .. } | What::Hot { .. } | What::Throttled | What::NoEncoder { .. }, _) => Some(MonitorEvent::Problem { problem: p.clone() }),
-            (_, problems::About::Store) => Some(MonitorEvent::Problem { problem: p.clone() }),
-            _ => None,
-        },
-        Edge::Gone(p) => match &p.what {
-            What::SpoolFilling { .. } => spool_free.map(|f| MonitorEvent::SpoolRecovered { free_pct: (f * 10.0).round() / 10.0 }),
-            What::MemoryShort { .. } | What::CpuBusy { .. } | What::Hot { .. } | What::Throttled | What::NoEncoder { .. } => Some(MonitorEvent::ProblemGone { problem: p.clone() }),
-            _ if p.about == problems::About::Store => Some(MonitorEvent::ProblemGone { problem: p.clone() }),
-            _ => None,
-        },
     }
 }
 

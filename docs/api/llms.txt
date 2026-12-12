@@ -374,10 +374,11 @@ From the recorder:
                frames: [{ codec "imbe"|"ambe"|"acelp", bits (hex), e0, errs, erased, kind, tone? }] }
   log          { lines }: topic log (warnings and errors always); { timeS, kind, text, time?, level?, system?, site? }
   callsResult  { id, entries, next?, error? }: answers callsQuery; next is there only when more remain: send it back as cursor
-  monitorEvent { t, level ("info" | "ok" | "warn" | "bad"), kind, … }: something notable (a control
-               channel lost / regained, a talkgroup or radio first seen, a radio dropping samples, a disk or
-               the RAM spool filling, a tone pattern heard, the clock off…): the kinds are MonitorEvent in
-               protocol.ts
+  monitorEvent { t, level ("info" | "warning" | "error"), kind, … }: something notable. A problem's
+               start or end, once it has lasted 10 s: kind "problem" | "problemGone" with problem { about,
+               level, what, since } (as the problems list has it), the names then (system?, site?, title?,
+               device?), episode, sinceS, times?, ends?; else a one-off: tgFirstSeen, unitFirstSeen,
+               tonePattern, spoolFull, clockStep, alert, watchers. The kinds are MonitorEvent in protocol.ts
   host         every 2 s (desktop app): { t, values (series → value now), platform (os, cores, disks[],
                probes[], clock, …) }
   keys         { sources: [{ name, systems, unlocked }] }: key containers waiting for a password (control access)

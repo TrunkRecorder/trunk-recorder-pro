@@ -17,7 +17,7 @@ test("TETRA: Setup says the codec's tables are missing, with ETSI's link and the
   const c = defaultConfig();
   c.systems = [normalizeSystem({ shortName: "metro", type: "tetra", controlChannelsHz: [390_012_500] } as never)];
   transport.onMessage({ type: "config", config: c, version: 1 } as never);
-  const id = snapshot().config!.systems[0].id;
+  const id = snapshot().config!.systems[0].id!;
   const noCodec = [{ about: { of: "system" as const, id }, level: "warning" as const, what: { kind: "noCodec" as const }, since: 1 }];
   const host = (tetraCodec: unknown, problems: typeof noCodec = []) => transport.onMessage({ type: "host", t: 1, values: {}, platform: { tetraCodec } as unknown as PlatformInfo, problems });
   host(null);

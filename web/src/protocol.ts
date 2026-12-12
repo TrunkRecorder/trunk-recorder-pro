@@ -2226,107 +2226,99 @@ export interface Problem {
   since: number;
 }
 
-/** Something notable (crates/trunk-app/src/stats/events.rs). Which fields come depends on `kind`. */
-export type MonitorEvent = { type: "monitorEvent" } & MonitorEventBody;
-
-export interface MonitorEventBody {
-  /** Unix seconds. */
+/** What every event has (crates/trunk-app/src/stats/events.rs `MonitorEvent`): when, Unix seconds, and how serious (a problem's own level; of the one-offs, `spoolFull` an error, `clockStep` a warning, the rest `info`). */
+interface EventBase {
+  type: "monitorEvent";
   t: number;
-  level: "info" | "ok" | "warn" | "bad";
-  /** A trouble's start or end (control lost and regained, a plugin's warning and ok…): its episode's id, when it first started, Unix s, and how many times it started (more than once). A start replaces its episode's events; an end (`ends`), its end. */
+  level: Problem["level"];
+}
+
+/** A talkgroup heard for the first time (its name as its call has it; "": none). */
+export interface TgFirstSeenEvent extends EventBase {
+  kind: "tgFirstSeen";
+  system: string;
+  talkgroup: number;
+  alphaTag: string;
+}
+
+/** A radio heard for the first time (once the registry has a baseline). */
+export interface UnitFirstSeenEvent extends EventBase {
+  kind: "unitFirstSeen";
+  system: string;
+  unit: number;
+  alias: string;
+}
+
+/** Made for the recorder's own watchers, never sent: a call began, a radio transmitted or affiliated, a minute's calls. */
+export interface WatchersEvent extends EventBase {
+  kind: "tgActive" | "unitActive" | "unitAffiliated" | "callVolume";
+  system: string;
+  talkgroup?: number;
+  unit?: number;
+  units?: number[];
+  perMin?: number;
+}
+
+/** A call's tones made one of the system's signals: what was heard ("two-tone 781.25 → 875 Hz, 0.98 + 2.98 s (Quick Call II)"), and the signals it is (their ids). */
+export interface TonePatternEvent extends EventBase {
+  kind: "tonePattern";
+  system: string;
+  talkgroup: number;
+  alphaTag?: string;
+  text: string;
+  signals: string[];
+}
+
+/**
+ * A problem appeared, or got more serious (`problem`; once it has lasted 10 s), or went (`problemGone`, as it last was): an
+ * edge of the recorder's problems list, the only events troubles have. `problem.about` is what it's about, by id; `system`,
+ * `site`, `title` and `device` are what that was called then (a site's or system's system by short name, a site's own name,
+ * a source's title and radio), for the feed to say after the config changed. A problem's events are its episode: its id,
+ * when it first started, Unix s, and how many times it started (more than once); a start replaces its episode's events, an
+ * end (`ends`) its end.
+ */
+export interface ProblemEvent extends EventBase {
+  kind: "problem" | "problemGone";
+  problem: Problem;
+  system?: string;
+  site?: string;
+  title?: string;
+  device?: SourceDevice;
   episode?: number;
   sinceS?: number;
   times?: number;
   ends?: boolean;
-  kind:
-    | "tgFirstSeen"
-    | "unitFirstSeen"
-    | "tgActive"
-    | "unitActive"
-    | "unitAffiliated"
-    | "callVolume"
-    | "tonePattern"
-    | "controlLost"
-    | "controlRegained"
-    | "sourceDrops"
-    | "sourceClipping"
-    | "sourceQuiet"
-    | "sourceRecovered"
-    | "pluginHealth"
-    | "linkDown"
-    | "linkUp"
-    | "diskLow"
-    | "folderUnwritable"
-    | "folderWritable"
-    | "spoolLow"
-    | "spoolFull"
-    | "spoolRecovered"
-    | "spoolRemoved"
-    | "clockOff"
-    | "clockOk"
-    | "clockStep"
-    | "problem"
-    | "problemGone"
-    | "alert";
-  /** A system's short name (talkgroup, radio, call volume, control channel events). */
-  system?: string;
-  /** Control channel events: the site's own name, when it has one other than its system's. */
-  site?: string;
-  talkgroup?: number;
-  /** Its talkgroup's name, as its call has it (tgFirstSeen, tonePattern; "": none). */
-  alphaTag?: string;
-  unit?: number;
-  alias?: string;
-  units?: number[];
-  perMin?: number;
-  /** tonePattern: what was heard ("two-tone 781.25 → 875 Hz, 0.98 + 2.98 s (Quick Call II)"), and the system's signals it is (their ids). */
+}
+
+/** The RAM spool had no room: calls that went to the recordings folder. */
+export interface SpoolFullEvent extends EventBase {
+  kind: "spoolFull";
+  calls: number;
+}
+
+/** A plugin's alert: its headline and text, what in the plugin raised it (a rule's name), and what it's about: a system by short name, a talkgroup, a radio, a call concluded (`transmissionId`, filed at `path`) or still running (`callId`). */
+export interface AlertEvent extends EventBase {
+  kind: "alert";
+  plugin: string;
+  title: string;
   text?: string;
-  signals?: string[];
-  freqHz?: number | null;
-  /** A source's number (its `id`). */
-  source?: number;
-  /** Source events: its radio, when known (what its series go by: SourceStatus.key). */
-  device?: SourceDevice;
-  /** Source events: what the source was called then ("Source 2 (roof)", Source::title). alert: its headline ("Emergency"). */
-  title?: string;
-  perS?: number;
-  pct?: number;
-  /** sourceQuiet: its peaks over the last minute, averaged, dBFS (gain may be low: no call on it for a day). */
-  peakDb?: number;
-  /** pluginHealth, alert: the plugin's id. */
-  plugin?: string;
-  /** alert: what in the plugin raised it (a rule's name); the call it's about, concluded (`transmissionId`, filed at `path`) or still running (`callId`). With `system`, `talkgroup`, `unit`, `text`. */
   rule?: string;
+  system?: string;
+  talkgroup?: number;
+  unit?: number;
   transmissionId?: string;
   callId?: number;
-  state?: PluginState;
-  message?: string;
-  target?: string;
-  downS?: number;
   path?: string;
-  freePct?: number;
-  /** spoolLow: nearly full. */
-  critical?: boolean;
-  /** spoolFull: calls that went to the recordings folder for want of room. */
-  calls?: number;
-  /** spoolRemoved: the spool's kind ("tmpfs", "service", "RAM disk", "folder"), and whether it was made again. */
-  spool?: string;
-  remade?: boolean;
-  /** clockOff: what's wrong, and whether it's badly off. */
-  why?: string;
-  bad?: boolean;
-  /** clockStep: how far the wall clock jumped, ms (positive: forward). */
-  byMs?: number;
-  /** problem, problemGone: one of the computer's problems with no event of its own (memory, CPU, heat, a Pi throttled, the call store), appeared or worse, and gone. */
-  problem?: Problem;
-  /** folderUnwritable, folderWritable: which folder ("recordings", "spool"); with `why`, `path` (control access only). */
-  folder?: string;
-  /** folderUnwritable: what the system said, and what to do (control access only). */
-  detail?: string;
-  fix?: string;
-  /** folderWritable: files not written meanwhile. */
-  lost?: number;
 }
+
+/** The wall clock jumped, ms (positive: forward): its time service set it, or the computer slept. */
+export interface ClockStepEvent extends EventBase {
+  kind: "clockStep";
+  byMs: number;
+}
+
+/** Something notable (crates/trunk-app/src/stats/events.rs `MonitorEvent`), by `kind`: a trouble's events are its problem's (`problem`, `problemGone`); the rest are one-offs. */
+export type MonitorEvent = TgFirstSeenEvent | UnitFirstSeenEvent | WatchersEvent | TonePatternEvent | ProblemEvent | SpoolFullEvent | AlertEvent | ClockStepEvent;
 
 /** A folder calls are written to, and whether it takes them: checked at startup and when it changes, then told by every write. */
 export interface FolderRow {
@@ -3034,7 +3026,7 @@ export type FromRecorder =
   | { type: "rfDetail"; source: number; profile: number[]; channels: ChannelSnapshot[] }
   /** Topic decode:<shortName>, every second: a system's decoding, for those watching its `decode:<short name>` topic: its channels, each running site's detail, the patches standing now (each once, however many sites hear it). */
   | { type: "decodeDetail"; system: string; channels: ChannelSnapshot[]; sites: SiteDetail[]; patches: Patch[] }
-  | ({ type: "monitorEvent" } & MonitorEventBody)
+  | MonitorEvent
   /** Answers subscribe: what this connection now watches. */
   | { type: "subscribed"; topics: Topic[] }
   /** Answers statsQuery: `loading` while the history files are still being read; `since`: how far back the history goes (Unix s, any series; null: nothing yet). */

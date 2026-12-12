@@ -10,7 +10,8 @@
 //! [`system`]) into each `stats` message; the desktop app judges the computer,
 //! its disks, folders and clock, the call store ([`host`]) and the plugins
 //! ([`plugin`]) into each `host` message. Events are the list's edges ([`List::set`]): what
-//! appeared or got worse, and what went.
+//! appeared (once it lasted [`NEWS_S`]) or got worse, and what went; each list's judge makes them
+//! (`crate::stats::Stats`, the desktop app's monitor), and nothing else tells a trouble.
 
 use trunk_core::trunk::{SiteId, SourceId, SystemId};
 pub use trunk_recorder_plugin::Level;
@@ -75,6 +76,11 @@ pub const HOT_C: f64 = 80.0;
 pub const PLUGIN_FAILED: f64 = 0.05;
 pub const PLUGIN_TRIES: u64 = 10;
 
+/// A problem is news (an event, [`List::set`]) once it has lasted this long, s: one that comes and
+/// goes sooner (a control channel locking as recording starts, a peak at full scale for a second) is
+/// on the lights alone.
+pub const NEWS_S: f64 = 10.0;
+
 /// The thresholds the page draws by (a meter's zones, a figure's colour), as `web/src/problems.gen.ts` has them.
 pub const THRESHOLDS: &[(&str, f64)] = &[
     ("fullScaleDb", FULL_SCALE_DB),
@@ -102,40 +108,51 @@ fn r1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
-/// A change in the list: a problem that appeared or got worse, or one gone.
+/// A change in the list, as news: a problem that appeared or got worse, or one gone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edge {
     Raised(Problem),
     Gone(Problem),
 }
 
-/// The list as last judged, each problem's `since` kept.
+impl Edge {
+    pub fn problem(&self) -> &Problem {
+        match self {
+            Edge::Raised(p) | Edge::Gone(p) => p,
+        }
+    }
+}
+
+/// The list as last judged, each problem's `since` kept, and whether it was told (raised as news).
 #[derive(Clone, Debug, Default)]
 pub struct List {
     now: Vec<Problem>,
+    told: Vec<bool>,
 }
 
 impl List {
     /// The list is now `next` (judged at `t`, Unix s): each problem that was there keeps its
-    /// `since`. Its edges: each new one or one more serious than it was, then each gone.
+    /// `since`. Its edges: each that has now lasted [`NEWS_S`], or was told and got more serious;
+    /// then each told one gone. (Emptied, as recording stops: each told one gone.)
     pub fn set(&mut self, mut next: Vec<Problem>, t: f64) -> Vec<Edge> {
         let mut edges = Vec::new();
+        let mut told = Vec::with_capacity(next.len());
         for p in &mut next {
-            match self.now.iter().find(|q| q.same(p)) {
-                Some(q) => {
-                    p.since = q.since;
-                    if p.level > q.level {
-                        edges.push(Edge::Raised(p.clone()));
-                    }
-                }
-                None => {
-                    p.since = t;
-                    edges.push(Edge::Raised(p.clone()));
-                }
+            let was = self.now.iter().position(|q| q.same(p));
+            let (since, before) = was.map_or((t, None), |i| (self.now[i].since, Some((self.now[i].level, self.told[i]))));
+            p.since = since;
+            let tell = match before {
+                Some((level, true)) => p.level > level,
+                _ => t - since >= NEWS_S,
+            };
+            if tell {
+                edges.push(Edge::Raised(p.clone()));
             }
+            told.push(tell || before.is_some_and(|(_, t)| t));
         }
-        edges.extend(self.now.drain(..).filter(|q| !next.iter().any(|p| p.same(q))).map(Edge::Gone));
-        self.now = next;
+        let gone = self.now.drain(..).zip(self.told.drain(..)).filter(|(q, told)| *told && !next.iter().any(|p| p.same(q)));
+        edges.extend(gone.map(|(q, _)| Edge::Gone(q)));
+        (self.now, self.told) = (next, told);
         edges
     }
 
@@ -685,19 +702,32 @@ mod tests {
         assert_eq!(u.rate(8 * DAY + quiet), Some((10.0 + 6.0 * 20.0) / 7.0));
     }
 
-    /// The list keeps each problem's since; its edges are what appeared or got worse, and what went.
+    /// The list keeps each problem's since; its edges are what has lasted [`NEWS_S`] or got worse
+    /// once told, and what went of those told: one that came and went sooner is no news.
     #[test]
     fn the_lists_edges() {
         let p = |what: What, level| Problem { about: About::Source(1), level, what, since: 0.0 };
+        let clip = |pct, level| p(What::Clipping { pct }, level);
+        let drops = || p(What::Dropping { per_s: 5.0 }, Level::Error);
         let mut l = List::default();
-        let e = l.set(vec![p(What::Clipping { pct: 1.0 }, Level::Warning)], 10.0);
-        assert!(matches!(&e[..], [Edge::Raised(x)] if x.since == 10.0));
-        assert!(l.set(vec![p(What::Clipping { pct: 3.0 }, Level::Warning)], 11.0).is_empty(), "its figures changed: no news");
+        assert!(l.set(vec![clip(1.0, Level::Warning)], 10.0).is_empty(), "new: not news yet");
+        assert_eq!(l.problems().len(), 1, "on the list at once");
+        assert!(l.set(vec![clip(3.0, Level::Error)], 15.0).is_empty(), "worse before told: still not");
+        let e = l.set(vec![clip(3.0, Level::Error)], 10.0 + NEWS_S);
+        assert!(matches!(&e[..], [Edge::Raised(x)] if x.since == 10.0 && x.level == Level::Error), "{e:?}");
+        assert!(l.set(vec![clip(4.0, Level::Error)], 21.0).is_empty(), "told once; its figures changed: no news");
         assert_eq!(l.problems()[0].since, 10.0);
-        let e = l.set(vec![p(What::Clipping { pct: 3.0 }, Level::Error), p(What::Dropping { per_s: 5.0 }, Level::Error)], 12.0);
-        assert_eq!(e.len(), 2, "worse, and new");
-        let e = l.set(vec![p(What::Dropping { per_s: 5.0 }, Level::Error)], 13.0);
+        let e = l.set(vec![clip(4.0, Level::Error), drops()], 22.0);
+        assert!(e.is_empty(), "new");
+        let e = l.set(vec![drops()], 23.0);
         assert!(matches!(&e[..], [Edge::Gone(x)] if x.what.kind() == "clipping"));
-        assert!(l.has(&About::Source(1), |w| matches!(w, What::Dropping { .. })));
+        assert!(l.set(vec![], 24.0).is_empty(), "drops came and went in two seconds: never news");
+        l.set(vec![p(What::Clipping { pct: 1.0 }, Level::Warning)], 30.0);
+        let e = l.set(vec![p(What::Clipping { pct: 1.0 }, Level::Error)], 40.0);
+        assert!(matches!(&e[..], [Edge::Raised(x)] if x.level == Level::Error));
+        let e = l.set(vec![p(What::Clipping { pct: 1.0 }, Level::Error)], 41.0);
+        assert!(e.is_empty());
+        assert!(l.has(&About::Source(1), |w| matches!(w, What::Clipping { .. })));
+        assert!(matches!(&l.set(vec![], 42.0)[..], [Edge::Gone(_)]), "emptied as recording stops: what was told ends");
     }
 }
