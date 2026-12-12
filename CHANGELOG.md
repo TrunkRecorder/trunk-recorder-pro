@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **DMR: a Unified Single Block Data block's CRC is checked.** It was taken on its BPTC alone, so a damaged one
+  could still teach a slot its color code. Its CRC-CCITT is now checked under its own mask (ETSI TS 102 361-1
+  Table B.21), and, like a packet header's, it doesn't count toward deciding a system keys its CRCs.
 - **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
   app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
   from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the
