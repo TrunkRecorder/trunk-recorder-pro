@@ -8,6 +8,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Airspy Stop and Start.** Wait for the receiver-off command to return before
   cancelling outstanding sample reads. This prevents the reopen failure seen
   on Airspy Minis when Stop cancelled reads while receiver-off was still pending.
+- **16-bit samples stay 16-bit until the channelizer takes them.** A bladeRF's sc16 and sc12, a USRP's, a
+  SoapySDR device's that sends 16-bit samples (a bladeRF through SoapyBladeRF), a SpyServer's 16-bit stream
+  (its digital gain still divided out) and cs16 captures were made
+  float I/Q on the radio's thread, which then went through the queue and the decoding thread at twice their
+  bytes; they're now made float only as the channelizer copies them in, as 8-bit samples are. Replaying a
+  16-bit capture takes 11 % less CPU: on a Ryzen AI 9 HX 370, one core keeps up with 124 MSPS instead of 111
+  on its Zen 5 cores, 90 instead of 80 on its Zen 5c cores (`tools/format-cost`). A bladeRF oversampling at
+  122.88 MSPS with sc12 and one FM channel took about a third less CPU on its radio thread and about 5 points
+  of a core less on its decoding thread, and kept up in every run; before, the decoding thread sometimes
+  reached a whole core and the queue dropped samples (3 runs in 9). A USRP B200mini at 61.44 MSPS: its
+  decoding thread took 34–36 % of a core instead of 40–44 %, its radio thread about half its own time.
 - **A wrong access token is refused.** A token sent that isn't one of the recorder's (removed, made again,
   mistyped) now gets 401, on every route and the WebSocket, even with anonymous View on: before, it was taken as
   no token at all and quietly got View, so an app couldn't tell "your token was refused". No token is unchanged.

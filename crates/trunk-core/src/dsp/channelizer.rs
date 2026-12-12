@@ -308,6 +308,20 @@ impl Channelizer {
         (2 * take, ran)
     }
 
+    /// 16-bit interleaved IQ read as `scale` says ([`super::iq16`]); as [`Channelizer::feed_u8`],
+    /// counting values.
+    pub fn feed_i16(&mut self, v: &[i16], scale: super::iq16::I16Scale) -> (usize, bool) {
+        let take = (self.l - self.fill).min(v.len() / 2);
+        let base = self.p - 1 + self.fill;
+        super::iq16::to_iq(&v[..2 * take], scale, &mut self.x[base..base + take]);
+        self.fill += take;
+        let ran = self.fill == self.l;
+        if ran {
+            self.run_block();
+        }
+        (2 * take, ran)
+    }
+
     /// Float IQ; as [`Channelizer::feed_u8`] but counting complex samples.
     pub fn feed(&mut self, iq: &[Complex32]) -> (usize, bool) {
         let take = (self.l - self.fill).min(iq.len());

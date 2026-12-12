@@ -13,9 +13,10 @@ use sdr_core::clock::{ClockConfig, ClockEvent, SampleClock};
 use crate::log::{Body, CallState, CallTag, Level, LogSystem, Record};
 use crate::heard::HeardCodes;
 use crate::saving::Saved;
+use trunk_core::dsp::iq16::I16Scale;
 use trunk_core::Complex32;
 
-use crate::config::{Config, SourceKind};
+use crate::config::{Config, SampleFormat, SourceKind};
 use crate::stats::{NameBook, Rollup, SampleMeter, Shared, Stats, Topics};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::collections::VecDeque;
@@ -731,40 +732,67 @@ impl Feeder {
         self.busy.clone()
     }
 
+    /// A block of `n` samples (a stream's: frames) after the `dropped` lost before it: those
+    /// counted, `feed` run (the engine, the meter), then the clock fed. Every push, of every
+    /// format, comes through here.
+    fn take(&self, n: u64, dropped: u64, at_ms: f64, feed: impl FnOnce()) {
+        self.gap(dropped);
+        feed();
+        self.fed(n, at_ms);
+    }
+
+    /// [`Feeder::take`], its time counted as this thread's decoding; a radio's block (`radio`)
+    /// after [`Feeder::resume`].
+    fn timed(&self, n: u64, dropped: u64, at_ms: f64, radio: bool, feed: impl FnOnce()) {
+        self.busy.begin();
+        if radio {
+            self.resume(n, at_ms);
+        }
+        self.take(n, dropped, at_ms, feed);
+        self.busy.end();
+    }
+
     /// Raw u8 IQ; as [`Session::push`].
     pub fn push(&self, bytes: &[u8], dropped: u64, at_ms: f64) {
-        self.busy.begin();
-        self.resume(bytes.len() as u64 / 2, at_ms);
-        self.gap(dropped);
-        self.engine.push_u8(self.source, bytes);
-        self.meter.lock().unwrap().u8(bytes);
-        self.fed(bytes.len() as u64 / 2, at_ms);
-        self.busy.end();
+        self.timed(bytes.len() as u64 / 2, dropped, at_ms, true, || {
+            self.engine.push_u8(self.source, bytes);
+            self.meter.lock().unwrap().u8(bytes);
+        });
+    }
+
+    /// 16-bit IQ read as `scale` says; as [`Session::push_i16`].
+    pub fn push_i16(&self, v: &[i16], scale: I16Scale, dropped: u64, at_ms: f64) {
+        self.timed(v.len() as u64 / 2, dropped, at_ms, true, || {
+            self.engine.push_i16(self.source, v, scale);
+            self.meter.lock().unwrap().i16(v, scale);
+        });
+    }
+
+    /// A capture's bytes in its `format`, as that format's push takes them.
+    pub fn push_bytes(&self, format: SampleFormat, bytes: &[u8], dropped: u64, at_ms: f64) {
+        match format {
+            SampleFormat::Cu8 => self.push(bytes, dropped, at_ms),
+            SampleFormat::Cs16 => self.push_i16(&crate::samples::i16s(bytes).collect::<Vec<_>>(), I16Scale::BITS16, dropped, at_ms),
+            SampleFormat::Cf32 => self.push_iq(&crate::samples::to_iq(format, bytes), dropped, at_ms),
+        }
     }
 
     /// Float IQ; as [`Session::push_iq`].
     pub fn push_iq(&self, iq: &[Complex32], dropped: u64, at_ms: f64) {
-        self.busy.begin();
-        self.resume(iq.len() as u64, at_ms);
-        self.gap(dropped);
-        self.engine.push_iq(self.source, iq);
-        self.meter.lock().unwrap().iq(iq);
-        self.fed(iq.len() as u64, at_ms);
-        self.busy.end();
+        self.timed(iq.len() as u64, dropped, at_ms, true, || {
+            self.engine.push_iq(self.source, iq);
+            self.meter.lock().unwrap().iq(iq);
+        });
     }
 
     /// A stream's audio ([`Source::audio`]), `channels` interleaved; as [`Feeder::push_iq`]. (A
     /// stream has no sample meter: that is of a radio's IQ.)
     pub fn push_audio(&self, audio: &[f32], channels: usize, dropped: u64, at_ms: f64) {
         let n = (audio.len() / channels.max(1)) as u64;
-        self.busy.begin();
         // (No [`Feeder::resume`]: a stream's server sends what it has kept of the last seconds as
         // it's connected to again, which is what it missed; silence before it would put that time
         // in twice and run its clock ahead.)
-        self.gap(dropped);
-        self.engine.push_audio(self.source, audio, channels);
-        self.fed(n, at_ms);
-        self.busy.end();
+        self.timed(n, dropped, at_ms, false, || self.engine.push_audio(self.source, audio, channels));
     }
 
     /// Of the samples lost before the next block (its `dropped`), `n` the queue to this thread
@@ -1202,19 +1230,38 @@ impl Session {
     /// driver handed them over, on `poll`'s clock.
     pub fn push(&mut self, source: usize, bytes: &[u8], dropped: u64, at_ms: f64) {
         let f = self.feed_of(source);
-        f.gap(dropped);
-        f.engine.push_u8(source, bytes);
-        f.meter.lock().unwrap().u8(bytes);
-        f.fed(bytes.len() as u64 / 2, at_ms);
+        f.take(bytes.len() as u64 / 2, dropped, at_ms, || {
+            f.engine.push_u8(source, bytes);
+            f.meter.lock().unwrap().u8(bytes);
+        });
+    }
+
+    /// 16-bit IQ from `source`, interleaved, read as `scale` says (a bladeRF's 12 bits, a 16-bit
+    /// capture's 16); as [`push`](Self::push).
+    pub fn push_i16(&mut self, source: usize, v: &[i16], scale: I16Scale, dropped: u64, at_ms: f64) {
+        let f = self.feed_of(source);
+        f.take(v.len() as u64 / 2, dropped, at_ms, || {
+            f.engine.push_i16(source, v, scale);
+            f.meter.lock().unwrap().i16(v, scale);
+        });
+    }
+
+    /// A capture's bytes from `source` in its `format`; as [`Feeder::push_bytes`].
+    pub fn push_bytes(&mut self, source: usize, format: SampleFormat, bytes: &[u8], dropped: u64, at_ms: f64) {
+        match format {
+            SampleFormat::Cu8 => self.push(source, bytes, dropped, at_ms),
+            SampleFormat::Cs16 => self.push_i16(source, &crate::samples::i16s(bytes).collect::<Vec<_>>(), I16Scale::BITS16, dropped, at_ms),
+            SampleFormat::Cf32 => self.push_iq(source, &crate::samples::to_iq(format, bytes), dropped, at_ms),
+        }
     }
 
     /// Float IQ from `source` (USRP, Airspy, float captures); as [`push`](Self::push).
     pub fn push_iq(&mut self, source: usize, iq: &[Complex32], dropped: u64, at_ms: f64) {
         let f = self.feed_of(source);
-        f.gap(dropped);
-        f.engine.push_iq(source, iq);
-        f.meter.lock().unwrap().iq(iq);
-        f.fed(iq.len() as u64, at_ms);
+        f.take(iq.len() as u64, dropped, at_ms, || {
+            f.engine.push_iq(source, iq);
+            f.meter.lock().unwrap().iq(iq);
+        });
     }
 
     fn feed_of(&self, source: usize) -> Feeder {

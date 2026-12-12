@@ -7,6 +7,7 @@
 //! sink never holds a live radio up: a full queue costs that block, counted,
 //! not the driver's own buffer (which an RTL-SDR would overflow unseen).
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -53,6 +54,10 @@ pub enum SourceMsg {
 pub enum Block {
     /// 8-bit offset I/Q (RTL-SDR; a HackRF's signed bytes, offset as sent).
     U8(Pooled<u8>),
+    /// 16-bit I/Q, read as `scale` says (the bits its values hold, a gain to divide out:
+    /// [`trunk_core::dsp::iq16::I16Scale`]), made float as the channelizer takes them, as 8-bit
+    /// samples are: a quarter of the bytes of float I/Q through the queue and the decoding thread.
+    I16 { iq: Pooled<i16>, scale: I16Scale },
     /// Float I/Q.
     Iq(Pooled<Complex32>),
     /// Real samples at twice the I/Q rate (an Airspy's or RFOne's ADC, libairspy's
@@ -89,6 +94,7 @@ impl Block {
     pub fn len(&self) -> usize {
         match self {
             Block::U8(b) => b.len() / 2,
+            Block::I16 { iq, .. } => iq.len() / 2,
             Block::Iq(b) => b.len(),
             Block::Real16(b) => b.len() / 2,
             Block::Audio { samples, channels } => samples.len() / channels.max(&1),
@@ -187,7 +193,7 @@ pub struct Sink {
     pub asked: Option<Gain>,
     bytes: Pool<u8>,
     iq: Pool<Complex32>,
-    real: Pool<i16>,
+    shorts: Pool<i16>,
     audio: Pool<f32>,
     /// Bytes per 8-bit message, and the one being gathered (its dropped, when the last part came).
     gather: usize,
@@ -206,7 +212,7 @@ impl Sink {
     /// For source `source` at `rate_hz`; `live`: a radio (see [`Sink::live`]).
     pub fn new(source: usize, tx: SyncSender<SourceMsg>, rate_hz: f64, live: bool) -> Sink {
         let gather = ((rate_hz * 2.0 * GATHER.as_secs_f64()) as usize).clamp(16 << 10, 1 << 20);
-        Sink { source, tx, live, lost: 0, queue_lost: 0, queued: Arc::default(), closed: false, asked: None, bytes: Pool::default(), iq: Pool::default(), real: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None, heard: false, may_reset: true, reset: None }
+        Sink { source, tx, live, lost: 0, queue_lost: 0, queued: Arc::default(), closed: false, asked: None, bytes: Pool::default(), iq: Pool::default(), shorts: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None, heard: false, may_reset: true, reset: None }
     }
 
     /// Whether the driver may reset the radio's USB device now that its stream has stalled: a
@@ -226,9 +232,14 @@ impl Sink {
         self.iq.take(n)
     }
 
+    /// An empty buffer for `n` 16-bit values, to fill and [`Sink::send`] ([`Block::I16`]).
+    pub fn i16_buffer(&self, n: usize) -> Pooled<i16> {
+        self.shorts.take(n)
+    }
+
     /// Real samples, copied ([`Block::Real16`]).
     pub fn real16(&mut self, s: &[i16], dropped: u64, at: Instant) -> bool {
-        let b = Block::Real16(self.real.copy(s));
+        let b = Block::Real16(self.shorts.copy(s));
         self.send(b, dropped, at)
     }
 
