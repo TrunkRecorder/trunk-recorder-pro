@@ -150,6 +150,11 @@ docker compose down                 # stop and remove the container (./data is k
 docker compose exec trunk-pro trunk-pro devices # list the dongles the container sees
 ```
 
+The log Docker keeps is capped at 250 MB (five files of 50 MB, the oldest dropped: `logging` in
+`docker-compose.yml`). Without a cap Docker keeps everything, and a recorder of several busy
+systems can fill the disk in weeks. A container made before the cap was added gets it when it's
+made again: `docker compose up -d`.
+
 When the container stops, Docker sends it SIGTERM and Trunk Recorder Pro saves the calls in
 progress before it exits.
 
@@ -164,6 +169,7 @@ docker run -d --name trunk-pro --restart unless-stopped \
   -v /dev/bus/usb:/dev/bus/usb \
   -v /etc/localtime:/etc/localtime:ro \
   --device-cgroup-rule 'c 189:* rmw' \
+  --log-opt max-size=50m --log-opt max-file=5 \
   robotastic/trunk-recorder-pro:latest
 ```
 
