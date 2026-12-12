@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **P25: a site's expected NAC of `$F7E` or `$F7F` means any NAC.** The standard reserves both for receivers that
+  take any NAC; no radio sends them (TIA-102.BAAD-B §2.5). Typed into a trunked site's lock, its control channel
+  was taken for another system's ("is not this system") and its grants weren't followed. Conventional channels
+  already took them as any.
 - **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
   app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
   from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the
