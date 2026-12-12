@@ -768,6 +768,18 @@ impl Feeder {
         });
     }
 
+    /// Real samples at twice the I/Q rate (an Airspy's or RFOne's), made I/Q by the channelizer's
+    /// FFT ([`trunk_core::trunk::Engine::push_real16`]); as [`Feeder::push`].
+    pub fn push_real16(&self, v: &[i16], dropped: u64, at_ms: f64) {
+        // (Before the gap it may carry is filled: with real samples, as the channelizer takes.)
+        self.engine.real_samples(self.source);
+        self.timed(v.len() as u64 / 2, dropped, at_ms, true, || {
+            self.engine.push_real16(self.source, v);
+            // (The ADC's own peak and clipping: two real samples read as an I/Q pair would be.)
+            self.meter.lock().unwrap().i16(v, I16Scale::BITS16);
+        });
+    }
+
     /// A capture's bytes in its `format`, as that format's push takes them.
     pub fn push_bytes(&self, format: SampleFormat, bytes: &[u8], dropped: u64, at_ms: f64) {
         match format {
