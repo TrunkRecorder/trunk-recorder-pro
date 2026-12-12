@@ -821,8 +821,10 @@ channel and still mid-transmission (last audio within `TRANSMISSION_GAP_S`), tha
 the move** (`RecorderHost::relocate`: give up the old channel, open the new one, keeping the id,
 recorder and audio) rather than a new one starting with the old left behind as a fragment — a P25
 Phase 2 simulcast grants a call then moves it, often to another frequency or the carrier's other
-slot, at setup. A call that has gone quiet for a gap and reappears on a new channel is its next
-transmission, not a move. Otherwise a new `Call` gets the next id from the shared `CallIds`
+slot, at setup. The recording notes each move (`Recorded::seams`: one `freqList` entry a channel)
+and the radio it is now on. A move back to the channel a call left within `BOUNCE_S` is a
+`Bounce`, warned of once a talkgroup. A call that has gone quiet for a gap and reappears on a new
+channel is its next transmission, not a move. Otherwise a new `Call` gets the next id from the shared `CallIds`
 counter (one sequence for every system and conventional channel) and is admitted. A talkgroup of
 mode `A` turns a Phase 1 grant into `Voice::Fm` (a two-slot grant keeps its slot); one of an
 encrypted mode (E, TE, DE) marks the call encrypted.

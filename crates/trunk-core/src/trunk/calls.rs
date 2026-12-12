@@ -626,6 +626,41 @@ pub enum CallEvent {
     Discard(Call),
 }
 
+/// A call moved back to a channel it left this soon after leaving it has
+/// bounced ([`Bounce`]).
+pub const BOUNCE_S: f64 = 2.0;
+
+/// A call the site moved back to a channel it had left within [`BOUNCE_S`]:
+/// the control channel named both (a stale update for the old channel, say).
+/// Each move reopens the voice channel, so the call's audio may break up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bounce {
+    pub talkgroup: u32,
+    /// The channel it moved off, and the one it went back to.
+    pub from_hz: u64,
+    pub to_hz: u64,
+    pub to: Voice,
+    /// How long after leaving it the call went back.
+    pub after_s: f64,
+    /// What named the channel again: a grant or an update.
+    pub kind: MessageType,
+}
+
+impl std::fmt::Display for Bounce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let slot = self.to.slot().map_or(String::new(), |s| format!(" slot {s}"));
+        let by = if matches!(self.kind, MessageType::Update | MessageType::UuVUpdate | MessageType::PhoneUpdate) { "an update" } else { "a grant" };
+        write!(
+            f,
+            "Talkgroup {} moved back to {:.5} MHz{slot} {:.1} s after leaving it for {:.5} MHz, by {by}: the control channel named both. Each move reopens the channel, so the call's audio may break up.",
+            self.talkgroup,
+            self.to_hz as f64 / 1e6,
+            self.after_s,
+            self.from_hz as f64 / 1e6
+        )
+    }
+}
+
 /// What a system decides about its calls that can change while recording,
 /// as its sites' call managers see it when the control channel speaks.
 #[derive(Clone, Copy, Debug)]
@@ -680,6 +715,12 @@ pub struct CallManager {
     /// frequency, slot) and when they were last heard of: an update for one
     /// says how often the site repeats too, longer than it was held.
     gone: Vec<(u32, u64, Voice, f64)>,
+    /// Channels calls moved off lately (call, frequency, slot, when), to
+    /// tell a call moved back ([`BOUNCE_S`]).
+    left: Vec<(CallId, u64, Voice, f64)>,
+    /// Calls that bounced, for the owner to warn of: each talkgroup's first only.
+    pub bounced: Vec<Bounce>,
+    bounce_told: std::collections::BTreeSet<(u32, bool)>,
 }
 
 /// Repeats this close are one grant heard twice (a burst), and this far apart
@@ -688,7 +729,7 @@ const REPEAT_S: std::ops::Range<f64> = 1.0..10.0;
 
 impl CallManager {
     pub fn new(cfg: CallConfig) -> Self {
-        CallManager { calls: Vec::new(), cfg, site: 0, system: 0, ids: CallIds::default(), patches: Patches::default(), tally: Default::default(), unresolved: Vec::new(), first_grant_s: None, hold_repeats: false, repeat_s: None, gone: Vec::new() }
+        CallManager { calls: Vec::new(), cfg, site: 0, system: 0, ids: CallIds::default(), patches: Patches::default(), tally: Default::default(), unresolved: Vec::new(), first_grant_s: None, hold_repeats: false, repeat_s: None, gone: Vec::new(), left: Vec::new(), bounced: Vec::new(), bounce_told: Default::default() }
     }
 
     /// How long a call is held for the control channel ([`CallConfig::quiet_held`]):
@@ -1101,12 +1142,10 @@ impl CallManager {
             let was = self.calls[i].clone();
             let mut moved = Call { freq_hz: m.freq_hz, voice, ..was.clone() };
             Self::refresh(&mut moved, m, now_s, &self.patches);
-            moved.encrypted |= m.encrypted;
-            if moved.voice.decryptable() && m.nac != 0 {
-                moved.nac = Some(m.nac);
-            }
+            Self::granted(&mut moved, m);
             match host.relocate(&was, &moved) {
                 Ok(()) => {
+                    self.moved(&was, &moved, m.kind, now_s);
                     self.calls[i] = moved.clone();
                     ev.push(CallEvent::Update(moved));
                     return;
@@ -1127,14 +1166,33 @@ impl CallManager {
             ran: m.ran,
             ..Call::begin(self.ids.next(), self.system, Some(self.site), m.talkgroup, tg, m.freq_hz, voice, m.time_s, now_s)
         };
-        c.encrypted |= m.encrypted;
-        // P25 voice: the site's NAC (its voice channels carry the control channel's).
-        if c.voice.decryptable() && m.nac != 0 {
-            c.nac = Some(m.nac);
-        }
+        Self::granted(&mut c, m);
         Self::admit(&mut c, &self.cfg, p, host);
         ev.push(CallEvent::Start(c.clone()));
         self.calls.push(c);
+    }
+
+    /// Call `was` followed the site to a new channel (`moved`'s), named by a
+    /// message of `kind`: if that's one it left within [`BOUNCE_S`], it
+    /// bounced, told once a talkgroup ([`CallManager::bounced`]).
+    fn moved(&mut self, was: &Call, moved: &Call, kind: MessageType, now_s: f64) {
+        self.left.retain(|l| now_s - l.3 <= BOUNCE_S);
+        let back = self.left.iter().find(|l| l.0 == was.id && l.1 == moved.freq_hz && l.2.same_place(moved.voice));
+        if let Some(&(_, _, _, at_s)) = back {
+            if self.bounce_told.insert((was.talkgroup, was.unit_to_unit)) {
+                self.bounced.push(Bounce { talkgroup: was.talkgroup, from_hz: was.freq_hz, to_hz: moved.freq_hz, to: moved.voice, after_s: now_s - at_s, kind });
+            }
+        }
+        self.left.push((was.id, was.freq_hz, was.voice, now_s));
+    }
+
+    /// What grant `m` says of call `c` on its channel: encrypted, and (P25
+    /// voice) the site's NAC, which its voice channels carry.
+    fn granted(c: &mut Call, m: &Message) {
+        c.encrypted |= m.encrypted;
+        if c.voice.decryptable() && m.nac != 0 {
+            c.nac = Some(m.nac);
+        }
     }
 
     /// Call `id`'s voice channel named another talkgroup (Phase 2 MAC_PTT):
@@ -1430,7 +1488,7 @@ mod tests {
         let mut ev = Vec::new();
         m.handle(&[patch(0.0, 65001, [101, 0, 0]), msg(MessageType::Grant, 0.5, 65001), Message { freq_hz: 851_012_500, ..msg(MessageType::Grant, 0.5, 303) }], &mut Host, &mut ev);
         let errors = Default::default();
-        let info = ConcludeInfo { short_name: "s", system_type: trunk_recorder_plugin::SystemKind::P25, system_id: Default::default(), site: "", site_id: Default::default(), epoch_ms_at_zero: 0.0, audio_seconds: 1.0, errors: &errors, tones: &[], patterns: &[], signals: &[], on: Default::default(), end_s: 1.0, units: None, unit_tags: None, freq_error_hz: 0, reception: Default::default(), first_s: None, call_num: None, first_talker: None };
+        let info = ConcludeInfo { short_name: "s", system_type: trunk_recorder_plugin::SystemKind::P25, system_id: Default::default(), site: "", site_id: Default::default(), epoch_ms_at_zero: 0.0, audio_seconds: 1.0, errors: &errors, tones: &[], patterns: &[], signals: &[], on: Default::default(), end_s: 1.0, units: None, unit_tags: None, freq_error_hz: 0, reception: Default::default(), first_s: None, call_num: None, first_talker: None, seams: &[] };
         assert!(call_record(&m.calls[0], &info).0.to_json().contains("\"short_name\":\"s\",\"patched_talkgroups\":[101,65001],\"freqList\""));
         assert!(!call_record(&m.calls[1], &info).0.to_json().contains("patched"));
     }
@@ -1506,6 +1564,26 @@ mod tests {
         let id = m.calls[0].id;
         m.handle(&[on(MessageType::Update, 771_831_250)], &mut Host, &mut ev);
         assert_eq!((m.calls.len(), m.calls[0].id, m.calls[0].freq_hz), (1, id, 771_831_250));
+    }
+
+    /// A call moved back to the channel it just left (a stale update naming
+    /// it) bounced: told once for its talkgroup, however often it does.
+    #[test]
+    fn a_call_moved_back_to_the_channel_it_left_is_a_bounce() {
+        let on = |kind, t, freq| Message { voice: Voice::P25Tdma { slot: 0 }, freq_hz: freq, ..msg(kind, t, 3017) };
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[on(MessageType::Grant, 0.0, 771_506_250)], &mut Host, &mut ev);
+        m.handle(&[on(MessageType::Grant, 0.1, 771_831_250)], &mut Host, &mut ev);
+        assert!(m.bounced.is_empty(), "a move isn't a bounce");
+        m.handle(&[on(MessageType::Update, 0.3, 771_506_250)], &mut Host, &mut ev);
+        let b = std::mem::take(&mut m.bounced);
+        assert_eq!(b.len(), 1);
+        assert_eq!((b[0].talkgroup, b[0].from_hz, b[0].to_hz, b[0].kind), (3017, 771_831_250, 771_506_250, MessageType::Update));
+        assert!(b[0].to_string().starts_with("Talkgroup 3017 moved back to 771.50625 MHz slot 0 0.2 s after leaving it for 771.83125 MHz, by an update"), "{}", b[0]);
+        m.handle(&[on(MessageType::Update, 0.4, 771_831_250)], &mut Host, &mut ev);
+        assert!(m.bounced.is_empty(), "told once a talkgroup");
+        assert_eq!(m.calls.len(), 1, "still one call");
     }
 
     /// Two talkgroups sharing a Phase 2 carrier (its two slots) are two calls:

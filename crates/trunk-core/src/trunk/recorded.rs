@@ -27,11 +27,23 @@ pub struct Recorded {
     /// How far off its channel the voice came in, Hz from the nominal
     /// frequency: the sum of the measurements and their number.
     freq_error: (f64, u32),
+    /// Where the site moved it to another channel, in order ([`Seam`]).
+    pub seams: Vec<Seam>,
+}
+
+/// Where a call's recording went on on another channel, the site having moved
+/// the call ([`super::calls::RecorderHost::relocate`]): the channel it left,
+/// how far its audio had come (samples) and when (sample-clock seconds).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seam {
+    pub left_hz: u64,
+    pub at_sample: usize,
+    pub at_s: f64,
 }
 
 impl Recorded {
     pub fn new(inband: InBandSpec) -> Self {
-        Recorded { audio: Vec::new(), frames: CallFrames::default(), tx: Transmissions::default(), inband: InBand::new(inband), reception: Reception::default(), steady: None, freq_error: (0.0, 0) }
+        Recorded { audio: Vec::new(), frames: CallFrames::default(), tx: Transmissions::default(), inband: InBand::new(inband), reception: Reception::default(), steady: None, freq_error: (0.0, 0), seams: Vec::new() }
     }
 
     /// Voice heard by air time `now_s`: `samples`, and (digital) the frames

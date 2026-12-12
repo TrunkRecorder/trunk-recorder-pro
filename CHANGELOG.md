@@ -11,7 +11,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   starting and the first being left behind as a 1–2 voice-frame fragment. Those fragments were
   being uploaded and, sharing the real call's talkgroup and start second, could crowd it out at
   Broadcastify. A call that goes quiet and reappears on a new channel is still its next
-  transmission, a call of its own, unchanged.
+  transmission, a call of its own, unchanged. A moved call's `freqList` names each channel it was
+  on, with where in its audio and its errors there, and `source_num` is the radio it ended on. If
+  the control channel moves a call back to the channel it just left (within 2 s), a warning says
+  so, once a talkgroup: each move reopens the channel, so its audio may break up.
 - **16-bit samples stay 16-bit until the channelizer takes them.** A bladeRF's sc16 and sc12, a USRP's, a
   SoapySDR device's that sends 16-bit samples (a bladeRF through SoapyBladeRF), a SpyServer's 16-bit stream
   (its digital gain still divided out) and cs16 captures were made
