@@ -88,6 +88,49 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   as `GET /api/v1/calls/<path>` answers. A plugin built on 0.22 still reads this recorder's calls, with `source` 0 for every copy;
   rebuild on 0.23.0 for the radio's id. One built on 0.22 that sends alerts has its `short_name`, `transmission_id`
   and `call_id` dropped (title, text, rule, talkgroup, unit and path still read): rebuild it on 0.23.0.
+  `SiteIdentity` has `mcc`, a TETRA cell's country code, beside its MNC in `network` (a struct literal without
+  `..Default::default()` needs it).
+  `VoiceMode::label` writes a mode as people do ("P25 Phase 2", "NXDN48", "FM").
+- **An LTR site is locked by the one rule for sites that go quiet.** It had two: its own 30 s lock time, and the
+  quiet time every site that falls silent between calls has. What was wrong: two knobs said the same, and an LTR site
+  that had decoded nothing yet was shown locked for its first 30 s. **What changes:** an LTR site is locked while
+  it is quiet under 30 s once it has decoded, as Capacity Plus is; before its first word it shows lost after 2 s.
+  Also tidied with no change on the air: a Harris Phase 1 alias is no longer held back by the voice channel (the
+  recorder's alias list already tells only what's new), `tool dmrscan` / `nxdnscan` / `tetrascan` choose their
+  channels one way (`tetrascan` takes `--guard`), and `--tetra-codec` is read one way by `serve`, `replay` and
+  `tool revoice`.
+- **The survey, the site check and the call log name a kind from the recorder's one table.** The survey's kinds were
+  mapped to system kinds, labels and receivers in four places (the dashboard kept its own label list, and its own
+  Add block per kind), and the call log had its own voice names. What was wrong: a kind added in one place was
+  missing from the others, and an FM or AM call was logged as "Recording Analog".
+  **What changes:** a survey candidate carries `label` ("P25 control channel", "TETRA") beside `kind`, and the
+  dashboard shows it; Survey's Add offers whatever system kind the candidate maps to, by one rule. The site check
+  says "P25 (voice / data)", "DMR (conventional / data)", "NXDN (conventional / voice)". The call log says
+  "Recording FM" / "Recording AM". `protocol.ts` names `SystemKindName`, `VoiceModeName`, `CodecName` and
+  `SurveyKind`, checked against the recorder's lists, and the codec list (`CODECS`) is generated from the recorder.
+- **TETRA calls are held by the engine's rule for sites that repeat a grant, and nothing is told that the air didn't
+  say.** The TETRA site kept its own call timer (8 s) and made up an update for each call every second, which reached
+  the control channel log and plugins. Now each late entry (the cell sending a call's D-SETUP again, about every 5 s)
+  is told as an update, as DMR Tier III's and LTR's repeats are, and the engine holds the call a repeat and a quarter
+  (6.75 s until it has heard the cell's own interval). A PDU naming the call by its identifier, or its slot's usage
+  marker on the main carrier, holds it without a message. A call whose release is missed still ends. **What
+  changes:** the `control` log and plugins' control messages no longer have a TETRA "Update" line a second per call.
+- **A TETRA site's lock is what the recorder enforces, and Setup shows and clears all of it.** Two answers said what
+  identifies a TETRA site: the kind table gave the location area alone (what Setup's site lock, the dashboard and the
+  site check offered), while the control channel locked on network, colour code and location area. A neighbour added
+  from the survey or the dashboard was locked to its network, which Setup neither showed nor could clear. And the
+  network was the MNC alone, so two networks with the same MNC in different countries were one. Now one list
+  (`site_fields`) says it for both: the cell's MCC and MNC (`mcc`, `network`), colour code and location area
+  (`site`); Setup's lock offers MCC, Network and Site. **What changes:** a TETRA site's `identity` and `expect` have
+  `mcc`.
+- **A neighbouring site is sent by its own kind's address, built by the recorder.** A neighbour was P25-shaped
+  (`wacn`, `sysId`, `rfss`, `site`): NXDN filled WACN and RFSS with 0 and TETRA put its MNC in `sysId`, and the
+  browser re-mapped it by the system's kind, where it knew it (the survey didn't, so it showed and added any
+  neighbour as P25's). Each protocol now says a neighbour's address in its own fields, as it says its site's, and the
+  browser shows it from the kind table's fields ("WACN BEE00 · SysID 954 · RFSS 1 · Site 7", "MCC 310 · Network 42
+  · Site 402") and adds it as a site of the announcing system's kind. **What changes:** `status` and the survey
+  monitor's `adjacent[]` are `{ identity, freqHz }` (`identity` a `SiteIdentity`); the survey monitor has `kind`. The
+  directory's observation keeps its neighbours' shape (an NXDN neighbour no longer sends `wacn: 0` and `rfss: 0`).
 - **The dashboard finds a running system and site by id, and reads their series by the recorder's keys.** It matched
   the status to Setup's systems and sites by name, and built each series key (`sys/<name>/site/<site>`, a channel's
   `…/ch/<Hz>`) in the browser by a copy of the recorder's rule: a site renamed in Setup while recording lost its

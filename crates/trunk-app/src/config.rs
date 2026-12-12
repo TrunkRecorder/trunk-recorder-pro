@@ -4669,7 +4669,7 @@ fn pattern_kinds_ts() -> String {
 /// The interface's table of system kinds (`web/src/systemKinds.gen.ts`), from [`SystemKind::info`].
 #[cfg(test)]
 fn system_kinds_ts() -> String {
-    let mut ts = String::from("// Written from the recorder's table (trunk-app config.rs, SystemKind::info): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_system_kinds_are_these` writes it again.\n\n/** What each kind of system is, beside its name. */\nexport const SYSTEM_KINDS = {\n");
+    let mut ts = String::from("// Written from the recorder's tables (trunk-app config.rs, SystemKind::info, Codec::ALL): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_system_kinds_are_these` writes it again.\n\n/** What each kind of system is, beside its name. */\nexport const SYSTEM_KINDS = {\n");
     // A field as the page writes and labels it ("SysID", "Site").
     let field = |f: IdField| {
         let l = f.label();
@@ -4685,6 +4685,9 @@ fn system_kinds_ts() -> String {
         );
     }
     ts += "} as const;\n\nexport type SystemKind = keyof typeof SYSTEM_KINDS;\n";
+    // (And the vocoders a system's frames are counted by: `voice/<codec>/…` series.)
+    let codecs: Vec<String> = trunk_recorder_plugin::Codec::ALL.iter().map(|c| format!("\"{}\"", c.key())).collect();
+    ts += &format!("\n/** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`), the recorder's `Codec::ALL`. */\nexport const CODECS = [{}] as const;\n", codecs.join(", "));
     ts
 }
 

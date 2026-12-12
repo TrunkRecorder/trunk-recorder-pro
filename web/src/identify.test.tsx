@@ -34,8 +34,8 @@ function surveyed(): ToRecorder[] {
     {
       type: "survey", stage: "done", source: 0, message: "", error: null, progress: null, monitor: null, suggest: null,
       candidates: [
-        { freqHz: 857_987_000, correctedHz: 857_987_500, band: { id: "800", loHz: 851e6, hiHz: 869e6 }, snrDb: 25, widthHz: 12_500, kind: "control", frames: 10, good: 10, bad: 0, modulation: "", identity: { nac: 0x443 } },
-        { freqHz: 858_100_000, correctedHz: null, band: { id: "800", loHz: 851e6, hiHz: 869e6 }, snrDb: 7, widthHz: 30_000, kind: "other", frames: 0, good: 0, bad: 0, modulation: "", identity: {} },
+        { freqHz: 857_987_000, correctedHz: 857_987_500, band: { id: "800", loHz: 851e6, hiHz: 869e6 }, snrDb: 25, widthHz: 12_500, kind: "control", label: "P25 control channel", frames: 10, good: 10, bad: 0, modulation: "", identity: { nac: 0x443 } },
+        { freqHz: 858_100_000, correctedHz: null, band: { id: "800", loHz: 851e6, hiHz: 869e6 }, snrDb: 7, widthHz: 30_000, kind: "other", label: "Other", frames: 0, good: 0, bad: 0, modulation: "", identity: {} },
       ],
     },
   ];

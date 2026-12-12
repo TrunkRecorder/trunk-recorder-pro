@@ -35,8 +35,8 @@ import {
   systemColor,
   usableHalfWidth,
   siteLockFields,
+  siteAddress,
   SYSTEM_KINDS,
-  siteText,
   systemType,
   pickable,
   needsDriver,
@@ -2790,7 +2790,7 @@ function SiteCard(props: { c: Config; i: number; k: number; onRemoveSystem: () =
             <h3>{name}</h3>
             <span className="set-card-sub mono">
               {site.controlChannelsHz.length ? `${site.controlChannelsHz.map((f) => formatMhz(f)).join(", ")} MHz` : "no control channel"}
-              {locked ? ` · ${siteText(lockedTo)}` : ""}
+              {locked ? ` · ${siteAddress(lockedTo, sys.type)}` : ""}
             </span>
           </div>
           <div className="row set-card-chips">
@@ -2883,7 +2883,7 @@ function SiteCard(props: { c: Config; i: number; k: number; onRemoveSystem: () =
         {lockFields.length > 0 && (
           <details className={`help wide${need(`site-${at}`) ? " needs" : ""}`} id={`need-site-${at}`} open={need(`site-${at}`) ? true : undefined}>
             <summary>
-              Site lock {locked ? <span className="chip ok">{siteText(lockedTo)}</span> : <span className="muted">off</span>}
+              Site lock {locked ? <span className="chip ok">{siteAddress(lockedTo, sys.type)}</span> : <span className="muted">off</span>}
             </summary>
             <p className="muted small">
               {need(`site-${at}`) && (

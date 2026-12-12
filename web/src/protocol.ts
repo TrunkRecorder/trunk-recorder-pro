@@ -263,12 +263,26 @@ export interface ShareStatus {
   error: string | null;
 }
 
+/** A kind of system, as the recorder names it (`SystemKind`; the server's tests check the list). */
+export type SystemKindName = "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional";
+
+/** What a channel's voice is, as the recorder names it (`VoiceMode`; the server's tests check the list). */
+export type VoiceModeName = "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96" | "provoice" | "tetra" | "fm" | "am";
+
+/** A vocoder's frames, as the recorder names it (`Codec`; the server's tests check the list). */
+export type CodecName = "imbe" | "ambe" | "acelp";
+
+/** What a signal the survey found is, as the recorder names it (`survey::Kind`; the server's tests check the list). */
+export type SurveyKind = "control" | "smartnet" | "edacs" | "tetra" | "p25" | "dmrControl" | "dmr" | "nxdnControl" | "nxdn" | "other";
+
 /**
  * A site's identity (NAC, WACN, System ID are hex on the air): what a site in
  * the config expects (absent: any), and what a control channel said of itself
  * in status and the survey (absent: not heard yet). Compare with `!= null`.
  * P25 states nac…site; SmartNet sysId, site; DMR colorCode (Tier III also
- * network, site, as sent); NXDN ran (Type-C also sysId, its system, and site).
+ * network, site, as sent); NXDN ran (Type-C also sysId, its system, and site);
+ * TETRA mcc, network (its MNC), colorCode and site (its location area). A
+ * neighbour's address (`AdjacentSite`) is written the same way.
  */
 export interface SiteIdentity {
   nac?: number | null;
@@ -277,6 +291,7 @@ export interface SiteIdentity {
   rfss?: number | null;
   site?: number | null;
   colorCode?: number | null;
+  mcc?: number | null;
   network?: number | null;
   ran?: number | null;
 }
@@ -322,7 +337,7 @@ export interface System {
    *  "ltr": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a
    *  control channel is watched; `lcnTableHz` names their LCNs (else learned from the air).
    *  "tetra": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed. */
-  type: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra";
+  type: Exclude<SystemKindName, "conventional">;
   /** NXDN: "typeC" (a control channel; the default) or "typeD" (IDAS distributed: list every repeater). */
   nxdnType?: "typeC" | "typeD";
   /** SmartNet: the voice of a talkgroup never heard granted. */
@@ -1031,16 +1046,13 @@ export interface SiteStatus {
 }
 
 /**
- * A neighbouring site a control channel announces, by its address: P25's
- * WACN, System ID, RFSS and site (another system's, for a neighbouring
- * system: another System ID or WACN); NXDN's System ID and site (WACN and
- * RFSS 0); TETRA's network (as its System ID) and location area, alike. See `adjacentIdentity`.
+ * A neighbouring site a control channel announces: its address, in the
+ * fields its kind's sites state (`SiteIdentity`, as the recorder builds it:
+ * P25 wacn, sysId, rfss, site, another system's for a neighbouring system;
+ * NXDN sysId, site; LTR-Net site; TETRA mcc, network, site), and its control channel.
  */
 export interface AdjacentSite {
-  wacn: number;
-  sysId: number;
-  rfss: number;
-  site: number;
+  identity: SiteIdentity;
   freqHz: number;
 }
 
@@ -1210,7 +1222,7 @@ export interface LogLine {
 export interface VoiceFrame {
   /** "imbe": P25 Phase 1, ProVoice (88 bits); "ambe": AMBE+2 half rate, P25 Phase 2, DMR, NXDN (49 bits);
    *  "acelp": TETRA (137 bits, 30 ms; the others 20 ms). */
-  codec: "imbe" | "ambe" | "acelp";
+  codec: CodecName;
   /** Information bits after FEC, as hex: MSB first, the last byte zero-padded. */
   bits: string;
   /** IMBE: bit errors corrected in u0. AMBE: 0. */
@@ -1349,9 +1361,9 @@ export interface CallRecord {
   ran?: number;
   audio_type: "analog" | "digital" | "digital tdma";
   /** The kind of system it came on (absent in calls saved before). */
-  system_type?: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional";
+  system_type?: SystemKindName;
   /** What its voice was: a conventional row's mode, or a trunked grant's (absent in calls saved before). */
-  voice_mode?: "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96" | "provoice" | "tetra" | "fm" | "am";
+  voice_mode?: VoiceModeName;
   /** Conventional analog: the tone it was matched on ("ctcss" / "dcs"), "search" (identified, not required), else "off". */
   tone_mode: "ctcss" | "dcs" | "search" | "off";
   /** The tone heard ("151.4 Hz", "D023N"), or "". */
@@ -1612,7 +1624,9 @@ export interface SurveyCandidate {
   band: ScanRange | null;
   snrDb: number;
   widthHz: number;
-  kind: "control" | "smartnet" | "edacs" | "tetra" | "p25" | "dmrControl" | "dmr" | "nxdnControl" | "nxdn" | "other";
+  kind: SurveyKind;
+  /** What it is, as a person reads it ("P25 control channel"). */
+  label: string;
   frames: number;
   good: number;
   bad: number;
@@ -1654,6 +1668,8 @@ export interface SurveyLookFor {
 
 export interface SurveyMonitor {
   freqHz: number | null;
+  /** The kind of system the control channel is: its neighbours' and the sites added from it. */
+  kind: "p25" | "smartnet";
   heardHz: number;
   identity: SiteIdentity;
   /** The frequency the control channel announces for itself. */

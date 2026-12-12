@@ -1928,6 +1928,7 @@ impl Trunk {
             }
             let mut host = self.host(radio, sys);
             self.calls.handle(&st.msgs, self.now_s, sys.policy(), &mut host, call_events);
+            self.calls.heard_of(&st.heard, self.now_s);
             // A call the site moved back to a channel it had just left.
             for b in std::mem::take(&mut self.calls.bounced) {
                 events.push(self.note(NoteLevel::Warning, b.to_string()));
@@ -1937,22 +1938,18 @@ impl Trunk {
         (self.good, self.bad) = cc.counts;
     }
 
-    /// It is locked ([`ControlChannel::locked_s`]: the dashboard's light, the lost and regained
-    /// problems, the gain tuner): never on another system's control channel; with something good
-    /// from it within `locked_s`; or, one that falls silent between calls, off the air (no block,
+    /// It is locked (the dashboard's light, the lost and regained problems, the gain tuner):
+    /// never on another system's control channel; with something good from it within
+    /// [`control::LOCKED_S`]; or, one that falls silent between calls, off the air (no block,
     /// good or lost, for [`AIR_HOLD_S`]) under its `quiet_s` once it has decoded. A quiet
     /// Capacity Plus site isn't lost; one that never decoded, or keys up and doesn't decode, is.
     fn locked(&self) -> bool {
-        let (locked_s, quiet_s) = {
-            let c = self.cc();
-            (c.locked_s(), c.quiet_s())
-        };
-        self.locked_by(locked_s, quiet_s)
+        self.locked_by(self.cc().quiet_s())
     }
-    fn locked_by(&self, locked_s: f64, quiet_s: f64) -> bool {
+    fn locked_by(&self, quiet_s: f64) -> bool {
         let off_air_s = self.now_s - self.heard_s;
         let quiet = quiet_s > 0.0 && self.good > 0 && off_air_s >= AIR_HOLD_S && off_air_s < quiet_s + AIR_HOLD_S;
-        self.mismatch.is_none() && (self.now_s - self.last_good_s < locked_s || quiet)
+        self.mismatch.is_none() && (self.now_s - self.last_good_s < control::LOCKED_S || quiet)
     }
 
     /// Its control channel's air time ([`SiteStatus::air_s`]), on to now: all of it for one
@@ -2196,11 +2193,12 @@ impl Core {
                 resets: 0,
                 cfg: sc.clone(),
             };
-            let (hold_s, repeats, id_fields, reopens) = {
+            let (hold_s, repeats, repeat_s, id_fields, reopens) = {
                 let c = t.cc();
-                (c.patch_hold_s(), c.repeats_grants(), c.identity_fields(), c.reopens())
+                (c.patch_hold_s(), c.repeats_grants(), c.repeat_s(), c.identity_fields(), c.reopens())
             };
-            (t.calls.patches.hold_s, t.calls.hold_repeats, t.id_fields, t.reopens) = (hold_s, repeats, id_fields, reopens);
+            (t.calls.patches.hold_s, t.id_fields, t.reopens) = (hold_s, id_fields, reopens);
+            t.calls.holds_repeats(repeats, repeat_s);
             t.start(&mut radio, sys, &mut events)?;
             trunks.push(t);
         }
@@ -3951,7 +3949,7 @@ mod tests {
         let Core { trunks, radio, events, call_events, systems, .. } = e;
         let t = &mut trunks[i];
         t.now_s = now_s;
-        let step = Step { good: true, msgs: msgs.to_vec(), identity: t.identity.clone() };
+        let step = Step { good: true, msgs: msgs.to_vec(), identity: t.identity.clone(), heard: Vec::new() };
         let cc = CcResult { site: t.site, failed: None, head: None, steps: vec![step], params: vec![VoiceParams::default()], samples: 0, notes: Vec::new(), control_hz: None, counts: (t.good, t.bad), quiet_s: 0.0, offset_hz: None, id_fields: t.id_fields };
         t.follow(radio, &systems[t.system as usize].cfg, cc, events, call_events);
     }
@@ -4142,7 +4140,7 @@ mod tests {
         // Its clock at 100 s; when it last heard a block, last decoded one, and its good count.
         let mut at = |heard_s: f64, last_good_s: f64, good: u64, quiet_s: f64| {
             (t.now_s, t.heard_s, t.last_good_s, t.good) = (100.0, heard_s, last_good_s, good);
-            t.locked_by(control::LOCKED_S, quiet_s)
+            t.locked_by(quiet_s)
         };
         assert!(at(99.5, 99.5, 50, 0.0), "decoding");
         assert!(!at(90.0, 90.0, 50, 0.0), "always sending, nothing for 10 s: lost");
@@ -4152,7 +4150,7 @@ mod tests {
         assert!(at(80.0, 80.0, 50, 30.0), "LTR, quiet 20 s: locked");
         assert!(!at(60.0, 60.0, 50, 30.0), "LTR, quiet 40 s: lost");
         e.trunks[0].mismatch = Some("another".into());
-        assert!(!e.trunks[0].locked_by(control::LOCKED_S, f64::INFINITY), "another system's: never");
+        assert!(!e.trunks[0].locked_by(f64::INFINITY), "another system's: never");
     }
 
     /// A control channel's air time (the decode rate's): every second of one that sends all the

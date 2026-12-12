@@ -545,7 +545,7 @@ codes and what they carry. `dmr` prints one channel's messages; `--bursts` print
 ### tool tetrascan and tetra
 
 ```bash
-trunk-pro tool tetrascan <capture.cu8> --center Hz [--rate Hz] [--seconds N] [--step 12500]
+trunk-pro tool tetrascan <capture.cu8> --center Hz [--rate Hz] [--seconds N] [--step 12500] [--guard 75000]
 trunk-pro tool tetra <capture.cu8> --center Hz --freq Hz [--rate Hz] [--messages] [--speech prefix]
 ```
 

@@ -115,8 +115,8 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
 - [ ] **R** A panic while opening a pre-roll channel leaves the call
   "recording" with no channel (`engine.rs:1339-1342`), is not counted against
   `RESETS`, and can repeat on every grant. **Not done: confirmed (`take_recorder` keeps the `Recording` and returns `Ok` after `open_channel`'s caught panic, and the new `Channel`'s `resets` starts at 0 each grant), but a local fix needs a `NotRecorded` reason for "its channel's decoder failed" (an SDK named-set decision; `NoDecoder` means a codec not set up) and a reset count kept across grants, which is `panics::Resets` (step 5).**
-- [ ] **R** A TETRA neighbour added from the survey takes a Network lock the
-  engine enforces and Setup cannot show or clear (theme 3).
+- [x] **R** A TETRA neighbour added from the survey takes a Network lock the
+  engine enforces and Setup cannot show or clear (theme 3). **Done: confirmed; one `site_fields(Tetra)` (MCC, network, colour code, location area) feeds both the kind table and the lock check, so Setup's lock offers MCC, Network and Site (web test `siteLock.test.tsx`).**
 - [x] **R** The browser keeps one 1500-event list where the recorder keeps
   two rings (500 heard, 1000 other): a burst of heard events pushes out
   troubles the recorder still has (`web/src/controller.ts` `EVENTS_KEPT`). **Done: two rings from a generated constant: `stats/events.rs` writes `web/src/events.gen.ts` (`EVENTS_KEPT { heard: 500, rest: 1000 }`, `HEARD_KINDS`), and `withEvent` (`controller.ts:484`) keeps each; test that heard events do not push out the rest (web and `new_radios_dont_push_out_troubles`).**
@@ -208,28 +208,28 @@ Held: `ControlChannel` with `CarrierPlan::Hunt` (one main carrier, so
 into `CallManager`, `KindInfo`, `bits::viterbi` and `bits::crc` shared with
 NXDN, the survey probe reusing `cell::Carrier` and `site_identity()`.
 
-- [ ] **V** Its own call hold and refresh: `HOLD_S = 8.0`, and `follow` makes
+- [x] **V** Its own call hold and refresh: `HOLD_S = 8.0`, and `follow` makes
   up an `Update` message a second for each call
   (`trunk-core/src/tetra/site.rs:20-22,268-272`), beside the general
   `repeats_grants` / `hold_repeats` that DMR Tier III and LTR use (**R**:
   `control.rs:209-214`, `calls.rs:725-790`). The made-up messages reach the
-  log and plugins. Fix: `repeats_grants() = true`. M.
-- [ ] **V** What identifies a TETRA site is answered twice:
+  log and plugins. Fix: `repeats_grants() = true`. M. **Done: TETRA `repeats_grants() = true` with `repeat_s() = 5 s` (new trait method seeding `CallManager::held_s`); late entry told as an update; the AACH marker and PDUs by identifier reach the engine as `Step::heard` → `CallManager::heard_of` (general, no message); `HOLD_S`/`REFRESH_S` gone (the site forgets an identifier after 60 s).**
+- [x] **V** What identifies a TETRA site is answered twice:
   `site_fields(Tetra) = [Site]` (`identity.rs:105`, which feeds `KindInfo`,
   `systemKinds.gen.ts` and Setup's lock) and
   `identity_fields = [Network, ColorCode, Site]` (`control.rs:581`, which the
-  lock check uses). Every other kind returns `site_fields` or a subset. S.
-- [ ] **V** The web maps a neighbour's P25-shaped address for TETRA by kind
+  lock check uses). Every other kind returns `site_fields` or a subset. S. **Done: `site_fields(Tetra) = [Mcc, Network, ColorCode, Site]` (new `IdField::Mcc`, SDK `SiteIdentity.mcc`, so two networks with one MNC in different countries differ) and `Tetra::identity_fields` returns it.**
+- [x] **V** The web maps a neighbour's P25-shaped address for TETRA by kind
   string: `if (type === "tetra") return { network: a.sysId, site: a.site }`
   (`web/src/config.ts:637`). Fix: the recorder sends a neighbour's address as
-  an `Identity`, as it does a site's own. M.
+  an `Identity`, as it does a site's own. M. **Done: each protocol puts a neighbour's address on its message (`Message::neighbour`, an `Identity`); `AdjacentSite` is `{ identity, freqHz }`; the web shows it by `siteAddress(id, type)` from the kind table and adds it with the announcing system's kind (`adjacentIdentity` and `siteText` gone); the survey monitor says its `kind`.**
 - [ ] **V** The missing codec is outside the problems list (3.1).
-- [ ] **R** Private copies: the ETSI fixed-point operators
+- [x] **R** Private copies: the ETSI fixed-point operators
   (`tetra/acelp.rs:85-130` vs `mbe/fixed.rs:49-190`); the convolutional
   encode loop four times and "re-encode and count" twice
   (`nxdn/fec.rs:76-84,113-115`, `tetra/fec.rs:105-111`,
-  `tetra/speech.rs:105-107,133-138`); a private CRC (`tetra/speech.rs:41`).
-- [ ] **R** About twenty sites beyond the kind table: survey `Kind` and
+  `tetra/speech.rs:105-107,133-138`); a private CRC (`tetra/speech.rs:41`). **Done: confirmed; `crate::basicop` (both vocoders, bit-identical on 20,000 random frames each), `bits::conv_encode` and `bits::corrected` beside `bits::viterbi` (NXDN and TETRA decoders identical on 3,000 noisy blocks each), and TETRA speech's CRC is `bits::crc` of the bits last first.**
+- [x] **R** About twenty sites beyond the kind table: survey `Kind` and
   `Receivers` (`survey.rs:221-237,577-603`), sitecheck
   (`sitecheck.rs:115,153,158,168`), a Voice-to-label table
   (`session.rs:2245-2254`), `VoiceReport.acelp` as a field per codec, five
@@ -237,12 +237,32 @@ NXDN, the survey probe reusing `cell::Carrier` and `site_identity()`.
   `CODECS` (`data.ts:32`), a third per-kind "Add" block
   (`web/src/Survey.tsx:189-221`). The survey and site-check words were a
   "left" item on 11-29; TETRA paid for it.
-- [ ] **R** Also in protocols: LTR's new carrier-key detector repeats EDACS's
+  **Done: survey `Kind::system()` maps a kind to its `SystemKind` (used by
+  `Receivers::of`, the site check, Survey's one Add block), `Kind::label()` is
+  sent as the candidate's `label`; `VoiceMode::label` replaces the call log's
+  table; the TS unions are named types checked against Rust, `CODECS` is
+  generated; `formatMhz` in data.ts. Left: sitecheck `quality`'s list (a
+  per-kind judgement, not a name), DMR's control/conventional split in
+  `decodes_as`, and `VoiceReport.acelp` (a map would break the SDK rule that an
+  unknown codec key still reads).**
+- [x] **R** Also in protocols: LTR's new carrier-key detector repeats EDACS's
   (`ltr/mod.rs:300-370` vs `edacs/site.rs:150-160`); LTR's `locked_s`
   overlaps `quiet_s` (`control.rs:198,206,993,997`); Harris Phase 1 has its
   own repeat suppression (`p25/alias.rs:110,150,170`) beside
   `UnitAliases::learn`; the tool raster loop is copied a third time
   (`tetratool.rs:67-70`).
+  **Done: `locked_s` folded into `quiet_s` (LTR's lock was already kept by
+  its `quiet_s`, so the trait method and its 30 s override are gone; a site
+  that never decoded is now lost after 2 s, as any quiet kind); Harris
+  `harris_told` removed (the engine's `UnitAliases::learn` already says only
+  what's new); `toolkit::Capture::raster` for dmrscan / nxdnscan / tetrascan;
+  `paths::tetra_codec` the one way a command finds the codec tables (serve,
+  replay, the vocoder tool); `tetra::cell::Counts::blocks` the one good/bad
+  (site counts and survey); `tetra::MODULATION` for the "π/4-DQPSK" literal.
+  Not done: the LTR and EDACS carrier detectors are different operations
+  (EDACS: per-block mean power, a floor creeping up ×1.0005 a block, KEY/UNKEY
+  hysteresis on a level; LTR: a 5 ms meter per sample, a floor rising 1 dB/s
+  after a settle, one threshold, run history for bursts), so no shared helper.**
 
 ### 3.4 Tone thresholds at two layers
 

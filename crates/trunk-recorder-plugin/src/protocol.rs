@@ -1330,8 +1330,9 @@ pub struct SystemStatus {
 /// What a site says it is, as far as its control channel has stated it (a field not stated
 /// left out): P25 its NAC, WACN, System ID, RFSS and site; SmartNet its System ID and site
 /// (when OBT sends it); DMR its colour code, Tier III also its network and site (its System
-/// Identity Code's, as sent); NXDN its RAN, Type-C also its system (`sys_id`) and site. The
-/// recorder's config writes a site lock the same way (`expect`).
+/// Identity Code's, as sent); NXDN its RAN, Type-C also its system (`sys_id`) and site; TETRA
+/// its network (`mcc` and its MNC as `network`), colour code and location area (`site`). The
+/// recorder's config writes a site lock the same way (`expect`), and a neighbour's address.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SiteIdentity {
@@ -1347,6 +1348,8 @@ pub struct SiteIdentity {
     pub site: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_code: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcc: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

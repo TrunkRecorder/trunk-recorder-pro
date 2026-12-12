@@ -37,6 +37,14 @@ impl Capture {
         cap
     }
 
+    /// The channel centres a scan tries: every `step` Hz across what the radio passes
+    /// (`--guard` Hz kept clear at each edge, the recorder's default otherwise).
+    pub fn raster(&self, a: &Args, step: f64) -> impl Iterator<Item = f64> + use<> {
+        let span = trunk_core::trunk::usable_half_width(self.fs, a.num("guard", trunk_core::trunk::DEFAULT_GUARD_HZ));
+        let (first, last) = (((self.center - span) / step).ceil() as i64, ((self.center + span) / step).floor() as i64);
+        (first..=last).map(move |k| k as f64 * step)
+    }
+
     /// Seconds of air in the capture.
     pub fn air(&self) -> f64 {
         self.iq.len() as f64 / 2.0 / self.fs

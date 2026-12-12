@@ -12,8 +12,8 @@ the [trunked systems reference](../configuration/systems.md#tetra).
 - The control channel: the cell's identity (country and network codes, colour code, location
   area), registrations, the group each radio selects (as its affiliation; not the groups it only
   scans), and calls: talkgroup, radio, priority, emergency and end-to-end encryption.
-- The neighbouring sites it announces, each with its location area and main carrier, to add in one
-  click ([Multi-site](multi-site.md)).
+- The neighbouring sites it announces, each with its network (MCC and MNC), location area and main
+  carrier, to add in one click ([Multi-site](multi-site.md)).
 - In the [control channel log](dashboard.md#control-channel-log): why calls ended, status messages by
   their number, and short data by kind and size (its contents aren't read).
 - A site tuned to one of its other carriers: the cell says where its control channel is, and the
@@ -39,7 +39,9 @@ carriers and adds them.
   "sites": [{ "controlChannelsHz": [858562500] }] }
 ```
 
-The site lock's **Site** is the cell's location area.
+The site lock's **MCC** and **Network** are the cell's country and network codes (MCC, MNC), and its
+**Site** the cell's location area. A neighbour added from the dashboard or the survey is locked to its
+address; Setup shows the lock and clears it.
 
 ## Recording voice: the codec's tables
 

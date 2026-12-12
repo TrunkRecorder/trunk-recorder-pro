@@ -1,7 +1,7 @@
 // Config helpers for the setup form (the recorder validates again).
 
 import { formatMhz } from "./fmt.ts";
-import type { AdjacentSite, Channel, Config, Conventional, Device, DirectoryLink, FccLicense, FccLicenses, FoundRadio, LogSettings, NetworkRadio, Radios, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
+import type { Channel, Config, Conventional, Device, DirectoryLink, FccLicense, FccLicenses, FoundRadio, LogSettings, NetworkRadio, Radios, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
 import { readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
 import { SYSTEM_KINDS, type SystemKind } from "./systemKinds.gen.ts";
 import { SOURCE_INFO, type SourceType } from "./sourceKinds.gen.ts";
@@ -625,34 +625,32 @@ export function sameSystem(a: SiteIdentity, b: SiteIdentity): boolean {
   return a.wacn != null && a.sysId != null && a.wacn === b.wacn && a.sysId === b.sysId;
 }
 
-/** One site: the same System ID (TETRA: network) and site, and no WACN or RFSS that both state and disagree on. */
+/** One site: the same System ID (TETRA: network) and site, and no WACN, RFSS or MCC that both state and disagree on. */
 export function sameSite(a: SiteIdentity, b: SiteIdentity): boolean {
   const agree = (x: number | null | undefined, y: number | null | undefined) => x == null || y == null || x === y;
   const of = (x: SiteIdentity) => (x.sysId != null ? `system ${x.sysId}` : x.network != null ? `network ${x.network}` : null);
-  return of(a) !== null && a.site != null && of(a) === of(b) && a.site === b.site && agree(a.wacn, b.wacn) && agree(a.rfss, b.rfss);
+  return of(a) !== null && a.site != null && of(a) === of(b) && a.site === b.site && agree(a.wacn, b.wacn) && agree(a.rfss, b.rfss) && agree(a.mcc, b.mcc);
 }
 
-/** A neighbouring site's identity, in the fields a site of `type` states: P25 all four, NXDN its System ID and site, TETRA its network and location area. */
-export function adjacentIdentity(a: AdjacentSite, type: System["type"] = "p25"): SiteIdentity {
-  if (type === "tetra") return { network: a.sysId, site: a.site };
-  return type === "p25" ? { wacn: a.wacn, sysId: a.sysId, rfss: a.rfss, site: a.site } : { sysId: a.sysId, site: a.site };
-}
-
-/** A site by its address: P25's WACN:System:RFSS-site (WACN and System ID in hex, as on the air); TETRA's network and location area; else its System ID and site. */
-export function siteAddress(id: SiteIdentity): string {
-  if (id.sysId == null && id.network != null) return `net ${id.network} · site ${id.site ?? "?"}`;
-  const h = (v: number | null | undefined, n: number) => (v ?? 0).toString(16).toUpperCase().padStart(n, "0");
-  return id.wacn != null ? `${h(id.wacn, 5)}:${h(id.sysId, 3)}:${id.rfss ?? 0}-${id.site ?? "?"}` : `SysID ${h(id.sysId, 1)} · site ${id.site ?? "?"}`;
+/** A site by its address: each field a site of `type` states that `id` has, as the recorder's table names it ("WACN BEE00 · SysID 954 · RFSS 1 · Site 7"). */
+export function siteAddress(id: SiteIdentity, type: SystemKind): string {
+  const shown = SYSTEM_KINDS[type].siteFields.flatMap((f) => {
+    const v = id[f.key];
+    return v == null ? [] : [`${f.label} ${f.hex ? v.toString(16).toUpperCase() : v}`];
+  });
+  return shown.length ? shown.join(" · ") : "?";
 }
 
 /**
  * What a radio of `from` crosses to reach site `to`, in TIA-102's roaming
  * terms: another site or RFSS of its own system (intra-system), another
- * system of its WACN (inter-system), or another WACN (inter-WACN).
+ * system of its WACN (inter-system), or another WACN (inter-WACN). A TETRA
+ * or DMR site of another network (MCC or network) is another system.
  */
 export function roaming(from: SiteIdentity, to: SiteIdentity): "intra-system" | "inter-system" | "inter-WACN" {
   if (from.wacn != null && to.wacn != null && from.wacn !== to.wacn) return "inter-WACN";
-  return from.sysId !== to.sysId || (to.network != null && from.network !== to.network) ? "inter-system" : "intra-system";
+  const differs = (x: number | null | undefined, y: number | null | undefined) => y != null && x !== y;
+  return from.sysId !== to.sysId || differs(from.network, to.network) || differs(from.mcc, to.mcc) ? "inter-system" : "intra-system";
 }
 
 /**
@@ -675,8 +673,6 @@ export function sameOnTheAir(c: Config, live: SystemStatus[]): [System, System][
   return out;
 }
 
-const hexText = (v: number | null | undefined) => (v === null || v === undefined ? "?" : v.toString(16).toUpperCase());
-
 /** A site's number as its protocol states it: P25's RFSS-site ("1-3"), else the site alone; null: not known. */
 export function siteNumber(id: SiteIdentity): string | null {
   if (id.site == null) return null;
@@ -688,18 +684,6 @@ export function siteLabel(id: SiteIdentity): string | null {
   const n = siteNumber(id);
   if (n === null) return null;
   return id.network != null && id.rfss == null ? `net ${id.network} · site ${n}` : `site ${n}`;
-}
-
-/** "WACN BEE00 · SysID 445 · site 1-3" from what is known. */
-export function siteText(id: SiteIdentity): string {
-  const parts: string[] = [];
-  if (id.wacn != null) parts.push(`WACN ${hexText(id.wacn)}`);
-  if (id.sysId != null) parts.push(`SysID ${hexText(id.sysId)}`);
-  if (id.nac != null) parts.push(`NAC ${hexText(id.nac)}`);
-  const site = siteLabel(id);
-  if (site !== null) parts.push(site);
-  else if (id.rfss != null) parts.push(`RFSS ${id.rfss}`);
-  return parts.join(" · ");
 }
 
 /** The system (and its site) a control channel is already configured on, if any. */

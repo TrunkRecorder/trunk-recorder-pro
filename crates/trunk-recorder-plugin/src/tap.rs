@@ -430,6 +430,21 @@ impl VoiceMode {
         }
     }
 
+    /// As people write it ("P25 Phase 2", "NXDN48", "FM").
+    pub fn label(self) -> &'static str {
+        match self {
+            VoiceMode::P25 => "P25",
+            VoiceMode::P25Phase2 => "P25 Phase 2",
+            VoiceMode::Dmr => "DMR",
+            VoiceMode::Nxdn48 => "NXDN48",
+            VoiceMode::Nxdn96 => "NXDN96",
+            VoiceMode::Provoice => "ProVoice",
+            VoiceMode::Tetra => "TETRA",
+            VoiceMode::Fm => "FM",
+            VoiceMode::Am => "AM",
+        }
+    }
+
     /// The mode `name` names.
     pub fn from_name(name: &str) -> Option<VoiceMode> {
         Self::ALL.into_iter().find(|m| m.name() == name)

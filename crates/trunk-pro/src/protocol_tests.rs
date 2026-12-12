@@ -801,6 +801,15 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     assert_eq!(keys("PluginState"), trunk_recorder_plugin::State::ALL.map(|s| s.key().to_string()));
     use trunk_recorder_plugin::Outcome;
     assert_eq!(keys("PluginOutcome"), [Outcome::Ok, Outcome::Skipped, Outcome::Declined, Outcome::Failed].map(|o| serde_json::to_value(o).unwrap().as_str().unwrap().to_string()), "the SDK's Outcome");
+    // (And the kinds of system, voice modes, vocoders and survey signals the interface names.)
+    assert_eq!(keys("SystemKindName"), trunk_recorder_plugin::SystemKind::ALL.map(|k| k.name().to_string()));
+    assert_eq!(keys("VoiceModeName"), trunk_recorder_plugin::VoiceMode::ALL.map(|m| m.name().to_string()));
+    assert_eq!(keys("CodecName"), trunk_recorder_plugin::Codec::ALL.map(|c| c.key().to_string()));
+    let mut survey = keys("SurveyKind");
+    survey.sort();
+    let mut kinds = trunk_core::survey::Kind::ALL.map(|k| k.as_str().to_string());
+    kinds.sort();
+    assert_eq!(survey, kinds);
 }
 
 /// The event feed's kinds and a problem's kinds, as protocol.ts unions them, are the recorder's:

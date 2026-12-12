@@ -10,7 +10,7 @@ import type { FromRecorder, SurveyMonitor } from "./protocol.ts";
 import { ScanStep } from "./Onboarding.tsx";
 
 const monitor: SurveyMonitor = {
-  freqHz: 857_987_500, heardHz: 857_987_500, identity: { sysId: 0x3cf, wacn: 0xbee00, rfss: 1, site: 4 }, advertisedHz: 857_987_500, secondary: [], adjacent: [],
+  freqHz: 857_987_500, kind: "p25", heardHz: 857_987_500, identity: { sysId: 0x3cf, wacn: 0xbee00, rfss: 1, site: 4 }, advertisedHz: 857_987_500, secondary: [], adjacent: [],
   voice: [{ freqHz: 858_987_500, grants: 3, tdma: false }, { freqHz: 859_987_500, grants: 1, tdma: false }], idens: 1,
   good: 86, bad: 14, modulation: "c4fm", snrDb: 20, offsetHz: 0, ppm: 1.24, gain: { state: "off", steps: [], bestDb: null }, elapsedS: 12, ready: false, smartnet: null,
 };

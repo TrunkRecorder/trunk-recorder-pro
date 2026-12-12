@@ -94,7 +94,22 @@ What to do:
 goes to control access only, as do a plugin's problem events; View isn't sent `host.platform.tetraCodec` or any
 folder's path.
 
-**8. A plugin delay's talkgroups are picked as `recordTalkgroups` is.** In the config (`pluginDelays`, the
+**8. A neighbouring site is `{ identity, freqHz }`.** In `status` and the survey monitor, each of `adjacent[]`
+was P25-shaped (`wacn`, `sysId`, `rfss`, `site`, `freqHz`, whatever the system's kind). It is now
+
+```json
+{ "identity": { "mcc": 310, "network": 42, "site": 402 }, "freqHz": 422512500 }
+```
+
+with `identity` a `SiteIdentity` holding the fields of the announcing system's kind (P25 `wacn`, `sysId`, `rfss`,
+`site`; NXDN `sysId`, `site`; LTR `site`; TETRA `mcc`, `network`, `site`). Read `adjacent[].identity.*`. A
+`SiteIdentity` (a site's own too) may now carry `mcc`. The survey monitor says its `kind` (`p25`, `smartnet`).
+
+**9. A survey candidate has `label`**, the recorder's name for its kind ("P25 (voice / data)", "DMR (conventional /
+data)"): show it in place of a table of your own. The log's "Recording Analog" is now "Recording FM" or
+"Recording AM", if you match on log text.
+
+**10. A plugin delay's talkgroups are picked as `recordTalkgroups` is.** In the config (`pluginDelays`, the
 recorder's and each system's), a rule's `talkgroups` list and `exceptTalkgroups` are one object, `talkgroups`:
 `{ "talkgroupMode": "only", "talkgroupAllow": [...], "talkgroupDeny": [...] }` (`all`, `only`, `allBut`; protocol.ts
 `TalkgroupPick`). `"talkgroups": ["1001"]` becomes `{ "talkgroupMode": "only", "talkgroupAllow": ["1001"] }`, and
@@ -119,6 +134,8 @@ Rebuild on 0.23.0. A plugin built on 0.22 keeps running against the new recorder
 | `Problem.level` | failed the message on an unknown level | an unknown level reads as `info` | Nothing |
 | `SystemStatus.decode_rate` | messages decoded a second | messages a second on the air, 0 once the radio has sent nothing for 10 s | A plugin that reports "control channel lost" from it now sees a stopped radio |
 | `status.problems` | every problem to every plugin not off for it | one about a system or site the run doesn't have goes to no one | Nothing |
+| `SiteIdentity` | | gains `mcc: Option<u16>` (TETRA) | A struct literal needs `mcc` or `..Default::default()` |
+| `VoiceMode` | | `label()`: its name as the call log says it | Use it in place of a table of your own |
 | `calls.query` | | takes `path`: that one call | Use it to fetch the call an alert or a `call.concluded` names |
 | A tone pattern's kind | `TonePattern.pattern: String` | `TonePattern.pattern: PatternKind` (`two_tone`… as before on the wire; a newer kind reads as `Other`) | Match `PatternKind::TwoTone` etc. instead of the string |
 
