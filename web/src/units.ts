@@ -44,6 +44,9 @@ export interface RadioRef {
   unit: number;
 }
 
+/** A radio's key among others ("dcfd:1234"; on any system ":1234"). */
+export const radioKey = (r: RadioRef) => `${r.system ?? ""}:${r.unit}`;
+
 /** Radios a name may stand for that are looked up at once at most (more: type more of it). */
 export const RADIOS_NAMED_MAX = 8;
 
@@ -55,7 +58,7 @@ export const RADIOS_NAMED_MAX = 8;
  */
 export function radiosNamed(f: string, names: Record<string, UnitName[]>, aliases: Record<string, UnitAliases>, mdc: MdcUnits, max = RADIOS_NAMED_MAX): { radios: RadioRef[]; over: number } {
   const out = new Map<string, RadioRef>();
-  const add = (r: RadioRef) => out.set(`${r.system ?? ""}:${r.unit}`, r);
+  const add = (r: RadioRef) => out.set(radioKey(r), r);
   if (/^\d+$/.test(f)) add({ unit: Number(f) });
   const hex = /^(0x)?([0-9a-f]+)$/.exec(f);
   if (hex) for (const [system, heard] of Object.entries(mdc)) if (heard[parseInt(hex[2], 16)]) add({ system, unit: parseInt(hex[2], 16) });

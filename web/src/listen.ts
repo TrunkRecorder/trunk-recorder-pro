@@ -11,7 +11,7 @@ import { callsQuery, onRecorderMessage, setListen, shallowEqual, snapshot, subsc
 import { migrateSelection } from "./migrate.ts";
 import { withProduct } from "./products.ts";
 import { systemOf, type CallEntry } from "./protocol.ts";
-import type { RadioRef } from "./units.ts";
+import { radioKey, type RadioRef } from "./units.ts";
 
 /** What to hear, kept in this browser. Talkgroups are `<system>:<talkgroup>`. */
 export interface Selection {
@@ -377,8 +377,6 @@ export function loadOlder(): void {
     set({ calls: merge(state.calls, m.entries ?? []), loadingOlder: false, moreOlder: !!m.next, olderCursor: m.next ?? null });
   });
 }
-
-export const radioKey = (r: RadioRef) => `${r.system ?? ""}:${r.unit}`;
 
 /**
  * Radios `radios`' calls from the call store (`callsQuery` by unit, as a radio's page asks), into `found`: the first

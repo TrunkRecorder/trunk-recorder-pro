@@ -203,6 +203,9 @@ const WHAT =
   "The tones this system sends that you want named: a page's two tones, an alert, a DTMF or KNOX string, a Morse ID. Calls carrying one list its id (the call JSON's signals), plugins hear it named, and the dashboard's Tones card marks it; Add there makes one from tones heard.";
 
 /** A system's signals (its card's Plugins group): a row each, opened to edit; a new one is added once it's complete. */
+/** The anchor of system `shortName`'s signals in Setup (at `at`: trunked or conventional), what [`showTodo`] goes to. */
+export const signalsAnchor = (at: SystemRef, shortName: string) => (typeof at === "number" ? `signals-${shortName}` : `convsignals-${shortName}`);
+
 export function SystemSignals(props: { system: SystemRef }) {
   const c = useApp().config;
   const [editing, setEditing] = useState<number | null>(null);
@@ -229,7 +232,7 @@ export function SystemSignals(props: { system: SystemRef }) {
     edit((all) => [...all, draft]);
     setDraft(null);
   };
-  const anchor = typeof props.system === "number" ? `signals-${sys.shortName}` : `convsignals-${sys.shortName}`;
+  const anchor = signalsAnchor(props.system, sys.shortName);
   return (
     <details className="help override" id={`need-${anchor}`}>
       <summary>

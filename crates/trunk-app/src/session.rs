@@ -2323,13 +2323,14 @@ impl Session {
         self.lost(l, out);
     }
 
-    /// A call's audio is on disk (`bytes`, as a WAV): what a saved call counts, now it is one.
-    pub fn saved(&mut self, call: &Call, bytes: u64) {
+    /// A call's audio is on disk (`bytes`, as a WAV), filed at `path` with its record's `call_num`
+    /// `call_num`: what a saved call counts, now it is one.
+    pub fn saved(&mut self, call: &Call, call_num: u64, path: &str, bytes: u64) {
         if let Some(code) = heard_code(call) {
             self.heard.note(call.freq_hz, &code, true, self.wall_of(call.start_s, call.start_s) * 1000.0);
         }
         let name = self.system_name(call.system).to_string();
-        self.meas.call_saved(&name, bytes);
+        self.meas.call_saved(&name, self.system_id(call.system), call_num, path, bytes);
     }
 
     /// The record a call never recorded has, as far as it goes: what it is, where and when, and no
@@ -2420,7 +2421,7 @@ impl Session {
         // Each running site, as its control channel describes it.
         let site_json = |y: &trunk_core::trunk::SiteStatus| {
             json!({
-                "index": y.site, "name": y.site_name, "nowS": y.now_s, "controlChannelHz": y.control_channel_hz, "source": y.source,
+                "index": y.site, "siteId": y.site_id.0, "key": y.key, "name": y.site_name, "nowS": y.now_s, "controlChannelHz": y.control_channel_hz, "source": y.source,
                 "identity": identity_json(&y.identity),
                 "good": y.good, "bad": y.bad, "modulation": if y.modulation.is_empty() { None } else { Some(y.modulation) },
                 "activeCalls": y.active_calls, "recording": y.recording, "callsConcluded": y.calls_concluded,
@@ -2437,7 +2438,7 @@ impl Session {
             .iter()
             .map(|v| {
                 json!({
-                    "index": v.system, "shortName": v.short_name, "share": self.share.status_json(&v.short_name), "enabled": self.engine.system_enabled(v.system),
+                    "index": v.system, "id": self.system_id(v.system).0, "key": metrics::system_key(&v.short_name), "shortName": v.short_name, "share": self.share.status_json(&v.short_name), "enabled": self.engine.system_enabled(v.system),
                     "activeCalls": v.active_calls, "recording": v.recording, "conventionalOpen": v.conventional_open, "callsConcluded": v.calls_concluded,
                     "sites": st.sites.iter().filter(|y| y.system == v.system).map(site_json).collect::<Vec<_>>(),
                 })

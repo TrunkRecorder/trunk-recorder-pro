@@ -31,13 +31,15 @@ pub struct Where {
     unit: Option<i64>,
     from: Option<i64>,
     to: Option<i64>,
+    /// One call, by its path (the unique `path` index).
+    path: Option<String>,
     after: Option<Cursor>,
 }
 
 impl Where {
     /// `q` over `systems` (its system's id, or each system's; none: any).
     pub fn of(q: &CallsQuery, systems: &[i64]) -> Where {
-        Where { systems: systems.to_vec(), talkgroup: q.talkgroup, unit: q.unit, from: q.from, to: q.to, after: q.cursor.as_deref().and_then(Cursor::decode) }
+        Where { systems: systems.to_vec(), talkgroup: q.talkgroup, unit: q.unit, from: q.from, to: q.to, path: q.path.clone(), after: q.cursor.as_deref().and_then(Cursor::decode) }
     }
 
     /// One system's (or, with `system` none, every system's) part: the
@@ -63,6 +65,9 @@ impl Where {
         }
         if let Some(t) = self.to {
             w.push(format!("{start} < {}", ps.add(t)));
+        }
+        if let Some(p) = &self.path {
+            w.push(format!("c.path = {}", ps.add(p.clone())));
         }
         if let Some(a) = &self.after {
             // (The index's range first, then the path within the millisecond.)

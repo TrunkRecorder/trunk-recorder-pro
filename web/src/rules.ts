@@ -208,6 +208,15 @@ export const nameProblem = perConfig((j) => rules().configNameProblem(j) ?? null
 /** Each source's label (Source::label, "RTL-SDR SN 200": the radio it opens) and title ("Source 2 (Whip)", Source::title: what every message and page calls it), for showing. A source is told from another by its `id`, not these. */
 export const sourceNames = perConfig((j) => JSON.parse(rules().configSources(j)) as { label: string; title: string }[]);
 
+/** Where each system's series go, recording or not (Config::series_keys): by its id, its own key (`sys/<short name>`), each site's by its id, and (conventional) each channel's it records. */
+export interface SeriesKeys {
+  id: number;
+  key: string;
+  sites: [number, string][];
+  channels: string[];
+}
+export const seriesKeys = perConfig((j) => JSON.parse(rules().configSeriesKeys(j)) as SeriesKeys[]);
+
 /** The id a source added to `c` now is given: above every one it has and its `nextSourceId` (Config::free_source_id), as the recorder numbers one. */
 export const freeSourceId = perConfig((j) => rules().configFreeSourceId(j));
 

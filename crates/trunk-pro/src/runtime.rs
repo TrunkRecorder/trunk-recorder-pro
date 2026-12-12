@@ -237,8 +237,8 @@ pub enum EngineCmd {
     /// A call the engine saved wasn't kept after all (its files couldn't be written; a data-only
     /// one nothing was decoded from): lost as any call is ([`Session::lost_by_platform`]).
     Lost(Box<trunk_app::session::LostCall>),
-    /// A call's audio (`bytes`, as a WAV) is on disk: counted as saved ([`Session::saved`]).
-    Saved { call: Box<trunk_core::trunk::Call>, bytes: u64 },
+    /// A call's audio (`bytes`, as a WAV) is on disk, filed at `path` (its record's `call_num`): counted as saved ([`Session::saved`]).
+    Saved { call: Box<trunk_core::trunk::Call>, call_num: u64, path: String, bytes: u64 },
     /// Forget system `system`'s (none: every system's) talker aliases and
     /// radio registry, as `units` and `registry` say (deleted in Setup →
     /// Data): here, so nothing the session holds of them is saved after.
@@ -501,29 +501,39 @@ impl Ctx {
     /// then has it so (no restart waits for it). One turned on that isn't part of it (off at
     /// Start) waits for the next Start, and the restart banner says so.
     pub fn live_systems(&self, old: &Config, now: &Config) {
-        let was = |id: SystemId| old.systems.iter().find(|s| s.id == id).map(|s| s.enabled).or_else(|| old.conventional.iter().find(|c| c.id == id).map(|c| c.enabled));
         let flips: Vec<(SystemId, String, bool)> = now
-            .systems
-            .iter()
-            .map(|s| (s.id, &s.short_name, s.enabled))
-            .chain(now.conventional.iter().map(|c| (c.id, &c.short_name, c.enabled)))
-            .filter(|&(id, _, on)| was(id) == Some(!on))
-            .map(|(id, name, on)| (id, name.clone(), on))
+            .system_ids()
+            .filter_map(|(id, name)| Some((id, name, now.system_enabled(id)?)))
+            .filter(|&(id, _, on)| old.system_enabled(id) == Some(!on))
+            .map(|(id, name, on)| (id, name.to_string(), on))
             .collect();
         // (Nothing switched: no lock taken. The engine thread edits the config too, a call sign heard.)
         for (id, name, on) in flips {
             match self.set_system_enabled(id, on) {
                 Ok(true) => {
                     log::info!("{name}: {} while recording goes on", if on { "recording again" } else { "not recording" });
-                    if let Some(run) = self.run.lock().unwrap().as_mut() {
-                        run.systems.iter_mut().filter(|s| s.id == id).for_each(|s| s.enabled = on);
-                        run.conventional.iter_mut().filter(|c| c.id == id).for_each(|c| c.enabled = on);
+                    // (The one field of a system the run takes live, and only when the engine did: see [`Config::live_parts`].)
+                    if let Some(sw) = self.run.lock().unwrap().as_mut().and_then(|run| run.system_enabled_mut(id)) {
+                        *sw = on;
                     }
                 }
                 Ok(false) => {}
                 Err(e) => log::info!("{name}: {e}"),
             }
         }
+    }
+
+    /// The `setSystemEnabled` command: system `id`'s switch (`enabled`, Setup's **Record**) set
+    /// to `on` and saved, as a config edit ([`edit_config`]); while recording it acts at once
+    /// ([`Ctx::live_systems`]). Err: no such system. Blocks (a config edit): not from async code.
+    pub fn switch_system(&self, id: SystemId, on: bool) -> Result<(), String> {
+        let mut found = false;
+        crate::server::edit_config(self, |c| {
+            if let Some(sw) = c.system_enabled_mut(id) {
+                (*sw, found) = (on, true);
+            }
+        })?;
+        if found { Ok(()) } else { Err(format!("no system has id {}", id.0)) }
     }
 
     /// End a running survey (frees its radio) and tell the browsers.
@@ -1473,7 +1483,7 @@ fn command(ctx: &Ctx, session: &mut Session, c: EngineCmd, now_ms: f64, out: &mu
         EngineCmd::Shared { short_name, result } => session.share_done(&short_name, now_ms, result),
         EngineCmd::GainTuned(source) => session.gain_tuned(source),
         EngineCmd::Lost(l) => session.lost_by_platform(*l, out),
-        EngineCmd::Saved { call, bytes } => session.saved(&call, bytes),
+        EngineCmd::Saved { call, call_num, path, bytes } => session.saved(&call, call_num, &path, bytes),
         EngineCmd::Forget { system, units, registry, done } => {
             if units {
                 session.forget_units(system);
@@ -1709,7 +1719,7 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     // (After the call is listed: what was made of it while it ran goes on its entry.)
     ctx.products.concluded(ctx, f.system_id.unwrap_or(SystemId(f.record.system_id)), &f.rel, &f.record, keep_json);
     ctx.iq.fact(crate::iq_rules::Fact { on: "call.end", facts: crate::iq_rules::call_facts(&f.record) });
-    let _ = told.send(EngineCmd::Saved { call: Box::new(f.call.clone()), bytes });
+    let _ = told.send(EngineCmd::Saved { call: Box::new(f.call.clone()), call_num: f.record.call_num, path: call.path.clone(), bytes });
     ctx.plugins.archive.expect(&f.rel, &to_plugins.takers, r, &base, spooled.as_deref(), Some(wav_written), Some(f.record.stop_time_ms.max(0) as u64));
     if let Some(h) = host {
         // (A plugin that can't be given it after all, its scope having changed since, has skipped it.)
@@ -2129,6 +2139,10 @@ mod live_tests {
         // Not recording: nothing is told.
         ctx.lifecycle.lock().unwrap().recording = None;
         assert_eq!(ctx.set_system_enabled(a, false), Ok(false));
+        // The command: a system by its id, saved; an id no system has, refused.
+        ctx.switch_system(b, true).unwrap();
+        assert_eq!(ctx.config.lock().unwrap().system_enabled(b), Some(true));
+        assert!(ctx.switch_system(SystemId(99), true).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

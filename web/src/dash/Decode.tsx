@@ -99,8 +99,8 @@ function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; 
   const h = site ? siteHealth(s, site) : systemHealth(s, x);
   // (How much control is lost, coloured as the recorder judges it.)
   const poor = site ? problemsOf(s, "site", site.id).find((p) => p.what.kind === "controlPoor") : undefined;
-  const k = (n: string) => K.sys(x.name, n);
-  const cc = (n: string) => (site ? K.cc(site, n) : K.sys(x.name, `cc/${n}`));
+  const k = (n: string) => K.sys(x, n);
+  const cc = (n: string) => (site ? K.cc(site, n) : K.sys(x, `cc/${n}`));
   const good = recentAvg(cc("good"), 60) ?? 0;
   const bad = recentAvg(cc("bad"), 60) ?? 0;
   const lost = good + bad > 0 ? (100 * bad) / (good + bad) : null;
@@ -234,7 +234,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
   useTopic(`decode:${name}`);
   // The site shown (a system of several: chosen; else its only one).
   const site = x?.sites.find((y) => y.name === siteName) ?? x?.sites[0];
-  const k = (n: string) => K.sys(name, n);
+  const k = (n: string) => K.sys(x ?? { key: "" }, n);
   const cc = (n: string) => (site ? K.cc(site, n) : k(`cc/${n}`));
   // Voice: the site's own copies (a conventional system: all its channels').
   const scopes = site ? [site.key] : x?.scopes ?? [];

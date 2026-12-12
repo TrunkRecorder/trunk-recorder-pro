@@ -684,8 +684,8 @@ impl Plugins {
                 }
             };
             // An alert is the feed's, by its plugin (a copy's too), not the plugin's card's.
-            if let Note::Alert { alert, .. } = &n {
-                let e = trunk_app::stats::MonitorEvent::alert(&id, alert.clone());
+            if let Note::Alert { system, alert, .. } = &n {
+                let e = trunk_app::stats::MonitorEvent::Alert { plugin: id.clone(), system: system.clone(), alert: alert.clone() };
                 if let Some(v) = monitor.emit(crate::clock::unix_s(), e) {
                     publish(&hub, ToClient::MonitorEvent(body(v)));
                 }

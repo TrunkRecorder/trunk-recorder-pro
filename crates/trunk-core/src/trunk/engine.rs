@@ -2044,7 +2044,8 @@ struct System {
     aliases: UnitAliases,
     concluded: u64,
     /// Its switch (`enabled`, [`Engine::set_system_enabled`]): off while the run goes on, its sites
-    /// listen to nothing and its calls have ended.
+    /// listen to nothing, its conventional channels don't open (the one switch they read too) and
+    /// its calls have ended.
     enabled: bool,
 }
 
@@ -2218,10 +2219,7 @@ impl Core {
             return Ok(());
         }
         s.enabled = on;
-        let mut out = std::mem::take(&mut self.conv_out);
-        let heads = self.conv.set_enabled(system as usize, on, self.now_s, &self.call_ids, &|i| &self.systems[i].cfg, &mut out);
         if on {
-            self.conv_out = out;
             let mut result = Ok(());
             for t in self.trunks.iter_mut().filter(|t| t.system == system) {
                 t.now_s = t.now_s.max(self.now_s);
@@ -2235,6 +2233,8 @@ impl Core {
             }
             return result;
         }
+        let mut out = std::mem::take(&mut self.conv_out);
+        let heads = self.conv.switch_off(system as usize, self.now_s, &self.call_ids, &|i| &self.systems[i].cfg, &mut out);
         for (src, head) in heads {
             if let Some(chz) = self.radio.rx(src).src.front.air_mut() {
                 chz.remove_head(head);
@@ -2661,7 +2661,7 @@ impl Core {
             {
                 let mut rx = self.radio.rx[source].held();
                 let tuning = rx.src.tuning();
-                self.conv.on_block(source, &mut rx.src.front, dsp.time, dsp.in_gap, tuning, &self.call_ids, &|i| &self.systems[i].cfg, &mut out);
+                self.conv.on_block(source, &mut rx.src.front, dsp.time, dsp.in_gap, tuning, &self.call_ids, &|i| Some(&self.systems[i]).filter(|s| s.enabled).map(|s| &s.cfg), &mut out);
             }
             self.emit_conv(out);
         }

@@ -613,6 +613,37 @@ mod tests {
         assert_eq!(said, ["sys1 https://a 3", "sys2 https://b 3"]);
     }
 
+    /// Alerts on every call, naming its system by the call's `system_id`.
+    struct Alerter(Host);
+
+    impl Plugin for Alerter {
+        type Config = NoConfig;
+        type SystemConfig = NoConfig;
+        fn manifest() -> Manifest {
+            Manifest { id: "alerter".into(), ..Default::default() }
+        }
+        fn start(host: Host, _setup: Setup<NoConfig, NoConfig>) -> Result<Self, String> {
+            Ok(Alerter(host))
+        }
+        fn call_concluded(&mut self, c: ConcludedCall) {
+            let a = crate::Alert { title: "Heard".into(), system_id: c.call.system_id, talkgroup: Some(c.call.talkgroup), transmission_id: "t1".into(), path: c.path, ..Default::default() };
+            self.0.alert(a);
+        }
+    }
+
+    /// An alert names its system by id (the testing hello's "sys1" is 1, as its calls say), in
+    /// camelCase as the recorder's feed has it.
+    #[test]
+    fn an_alert_names_its_system_by_id() {
+        let dir = testing::temp_dir("sdk-alert");
+        let call = testing::call(&dir, "sys1", 101);
+        let out = testing::run::<Alerter>([HostMessage::Hello(testing::hello(&dir, json!({}))), HostMessage::CallConcluded(call)]);
+        let a = out.alerts();
+        assert_eq!((a.len(), a[0].system_id, a[0].talkgroup), (1, 1, Some(101)));
+        let line = serde_json::to_value(PluginMessage::Alert(a[0].clone())).unwrap();
+        assert_eq!((&line["systemId"], &line["transmissionId"]), (&json!(1), &json!("t1")), "{line}");
+    }
+
     /// Asks for a talkgroup's calls as it starts, and says what came back.
     struct Asker(Host);
 

@@ -170,31 +170,31 @@ up/down). The legacy kinds stay only as far as Trunk Monitor reads them. L.
 ### 3.2 Identity by index or name came back
 
 - [x] **V** `CallCopy.source` is the run's index (bug above). **Done: `source_id` (section 2).**
-- [ ] **V** `Command::SetSystemEnabled { system: String }`
+- [x] **V** `Command::SetSystemEnabled { system: String }`
   (`trunk-app/src/protocol.rs:851`), matched by short name in its own loop
   (`trunk-pro/src/server.rs:1834-1850`), while `ReleaseRadio` beside it takes
   a `SourceId` and the session takes a `SystemId`. #305. **R**: "a system is
   off" is also held three ways (`System.enabled`, `Conventional.disabled`,
   `Listening::Off`), and `Ctx::live_systems` patches the run's config beside
-  `Config::live_parts` (`runtime.rs:499-524`).
-- [ ] **R** SDK `Alert` (#383) names its system by `short_name` only
+  `Config::live_parts` (`runtime.rs:499-524`). **Done: `SetSystemEnabled { system: SystemId }`, handled by `Ctx::switch_system` beside `live_systems`, both on `Config::system_enabled` / `system_enabled_mut`; conventional reads the engine's `System.enabled` (its `disabled` set is gone); `Listening::Off` is a site's control channel stopped, not a switch, so it stays; `enabled` stays out of `live_parts` (live only where the engine took it), said in its comment.**
+- [x] **R** SDK `Alert` (#383) names its system by `short_name` only
   (SDK `protocol.rs:1581-1588`) and is copied field by field into
-  `MonitorEvent::Alert` (`stats/events.rs:155-175`).
+  `MonitorEvent::Alert` (`stats/events.rs:155-175`). **Done: `Alert.system_id` replaces `short_name`, the SDK type is camelCase and flattened into `MonitorEvent::Alert { plugin, system, alert }`; the host resolves the id (`Shared::alert`), one the run lacks read as none and the alert kept.**
 - [ ] **V** Control events and their episodes go by short name and site name
   (3.1); renaming a site mid-episode splits it.
-- [ ] **R** Tones ▶ finds "the call it was heard on" in the browser by
+- [x] **R** Tones ▶ finds "the call it was heard on" in the browser by
   matching display text over the last 10 calls
   (`web/src/dash/Tones.tsx:40-46`). The recorder knows the call when it tells
   the pattern (`TonePatternEvent.call_num`) but `PatternSeen` keeps only
-  `{t, tg, pattern}` (`trunk-app/src/stats/radio.rs:389-395`). #381.
-- [ ] **R** Browser `SiteStatus` has no id or key, so `dashSystems` matches
+  `{t, tg, pattern}` (`trunk-app/src/stats/radio.rs:389-395`). #381. **Done: `PatternSeen.path` filled when its call is saved (`Registry::call_saved`, kept across restarts as `tone_paths` changes), the row's `callPath`, and ▶ fetches it by `CallsQuery.path`; `heardOn` deleted.**
+- [x] **R** Browser `SiteStatus` has no id or key, so `dashSystems` matches
   status to config by name and rebuilds series keys in JS
-  (`web/src/dash/data.ts:18-22,112-127`). Mostly older; touched in range.
-- [ ] **V** A second gate predicate: `may_know` for problems
+  (`web/src/dash/data.ts:18-22,112-127`). Mostly older; touched in range. **Done: status systems carry `id`, `key`, sites `siteId`, `key`; `dashSystems` matches by id and reads sent keys, else `Config::series_keys` through wasm; `siteKey` and `K.ch` deleted (not one type with `SiteScope`: the browser's status is camelCase and live, the SDK's snake_case); `keyPart` stays for plugin series (`K.plg`).**
+- [x] **V** A second gate predicate: `may_know` for problems
   (`trunk-pro/src/plugins/host.rs:761-774`) passes a problem about a site the
   run doesn't have, where `known` sends nothing. Two types are named `About`
   (SDK `problem.rs:18`, `plugins/delay.rs:51`). Fix: an `About::problem`
-  constructor, then `known` and `may_take`. S.
+  constructor, then `known` and `may_take`. S. **Done: the gate's type is `Subject` (`Subject::problem`), `known` also refuses a site the run doesn't have, `may_know` deleted.**
 
 **One mechanism:** ids on every new wire field (`source_id`, `system_id`,
 `site_id`), `SetSystemEnabled { system: SystemId }`, the call's path on the

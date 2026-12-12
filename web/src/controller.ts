@@ -2342,10 +2342,10 @@ export function stop(): void {
   transport.send({ type: "stop" });
 }
 
-/** System `shortName` (trunked or conventional) switched on or off, as Setup's Record switch (the recorder saves it): while recording, it stops or starts at once and the others record on (a system off at Start waits for the next one). Its radios stay open. After this browser's edit not sent yet. */
-export function setSystemEnabled(shortName: string, enabled: boolean): void {
+/** System `id` (trunked or conventional: its config id) switched on or off, as Setup's Record switch (the recorder saves it): while recording, it stops or starts at once and the others record on (a system off at Start waits for the next one). Its radios stay open. After this browser's edit not sent yet. */
+export function setSystemEnabled(id: number, enabled: boolean): void {
   flushConfig();
-  transport.send({ type: "setSystemEnabled", system: shortName, enabled });
+  transport.send({ type: "setSystemEnabled", system: id, enabled });
 }
 
 /** Release the run's radio `source` (its id) while recording (closed, to swap or look at it; the others record on), or resume it. Not saved. */

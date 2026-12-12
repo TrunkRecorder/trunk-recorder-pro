@@ -465,9 +465,12 @@ impl Stats {
         }
     }
 
-    /// A call of system `name` (its short name) is saved: its audio (`bytes`, as a WAV) is on disk.
-    /// (Calls not kept are counted by the engine, by site and why: [`trunk_core::trunk::tally`].)
-    pub fn call_saved(&mut self, name: &str, bytes: u64) {
+    /// Call `call` (its `call_num`) of system `name` (its short name; `id`) is saved, filed at
+    /// `path`: its audio (`bytes`, as a WAV) is on disk, and the tones heard on it are filed with
+    /// it ([`radio::Registry::call_saved`]). (Calls not kept are counted by the engine, by site
+    /// and why: [`trunk_core::trunk::tally`].)
+    pub fn call_saved(&mut self, name: &str, id: SystemId, call: u64, path: &str, bytes: u64) {
+        self.shared.radio.lock().unwrap().call_saved(id, call, path);
         self.tally.add(format!("{}/audioBytes", system_key(name)), bytes);
         self.tally.add("all/audioBytes".into(), bytes);
         self.roll_day();
@@ -544,7 +547,7 @@ impl Stats {
             }
             Event::TonePattern(h) => {
                 let p = trunk_core::trunk::record::tone_pattern(&h.pattern, h.src, h.signals.clone());
-                self.shared.radio.lock().unwrap().tone_pattern(id, h.talkgroup, &p, t);
+                self.shared.radio.lock().unwrap().tone_pattern(id, h.talkgroup, h.call_id as u64, &p, t);
                 // One of the system's signals always; any other pattern only when a watcher wants it.
                 if !h.signals.is_empty() || self.shared.monitor.lock().unwrap().wants_frequent() {
                     self.emit(MonitorEvent::TonePattern { system: name.to_string(), talkgroup: h.talkgroup, alpha_tag: h.alpha_tag.clone(), text: p.text, signals: h.signals.clone() }, out);
