@@ -10,6 +10,7 @@ import { fateLabel, unitNameOf } from "../rules.ts";
 import { ToneName } from "../ToneName.tsx";
 import { unitIdText } from "../units.ts";
 import { tgText } from "./Systems.tsx";
+import { TableWrap } from "../scrollRow.tsx";
 
 /** An analog call on one of its conventional system's AM channels (calls say only analog). */
 function isAm(s: AppState, c: CallView): boolean {
@@ -152,7 +153,7 @@ export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
         {calls.length === 0 ? (
           <p className="empty">{all.length ? "None recording right now." : "No calls right now."}</p>
         ) : (
-          <div className="table-wrap tall">
+          <TableWrap className="tall">
             <table className="calls">
               <thead>
                 <tr>
@@ -216,7 +217,7 @@ export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
                 })}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </div>
     </section>

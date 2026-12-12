@@ -47,6 +47,7 @@ import { IdentifyBar, LicenseCell, licensesOn } from "./Identify.tsx";
 import { BiasT } from "./inputs.tsx";
 import { Fig, Figs, Info } from "./charts.tsx";
 import { Waterfall } from "./Waterfall.tsx";
+import { TableWrap } from "./scrollRow.tsx";
 
 const hex = (v: number | null | undefined) => (v === null || v === undefined ? "?" : v.toString(16).toUpperCase());
 
@@ -145,7 +146,7 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
   return (
     <div className="stack">
       {rows.length ? (
-        <div className="table-wrap">
+        <TableWrap>
           <table className="calls">
             <thead>
               <tr>
@@ -242,7 +243,7 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
               ))}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       ) : (
         <p className="empty small">Nothing found yet.</p>
       )}
@@ -844,7 +845,7 @@ export function SiteChecks(props: { l: LookingFor; sites: SurveySite[]; done: bo
   const plural = (n: number) => `${n} site${n === 1 ? "" : "s"}`;
   return (
     <div className="stack">
-      <div className="table-wrap">
+      <TableWrap>
         <table className="calls site-checks">
           <thead>
             <tr>
@@ -872,7 +873,7 @@ export function SiteChecks(props: { l: LookingFor; sites: SurveySite[]; done: bo
             })}
           </tbody>
         </table>
-      </div>
+      </TableWrap>
       {props.done && (
         <div className="row">
           <Figs

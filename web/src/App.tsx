@@ -11,7 +11,7 @@ import { InterfacesPage } from "./Interfaces.tsx";
 import { PluginPage, PluginsPage, usePluginPages } from "./Plugins.tsx";
 import { Setup, WaitingPill } from "./Setup.tsx";
 import { SignedInAs } from "./Passkeys.tsx";
-import { ScrollArrows } from "./ScrollArrows.tsx";
+import { ScrollRow } from "./scrollRow.tsx";
 import { Light } from "./charts.tsx";
 import { ListenPage } from "./dash/Listen.tsx";
 import { pageHealth, type Health } from "./dash/data.ts";
@@ -141,7 +141,6 @@ export function App() {
   }, [s.name]);
   const problem = s.config ? startProblem(s.config) : "Connecting to the recorder…";
   const liveDongle = s.config?.sources.some((x) => x.type !== "file") ?? false;
-  const rail = useRef<HTMLElement>(null);
   // The setup guide: offered once, when the recorder first reports an empty config.
   const offered = useRef(false);
   useEffect(() => {
@@ -167,30 +166,28 @@ export function App() {
     <div className="shell">
       {edit && s.guide && <SetupGuide key={s.guide} mode={s.guide} onClose={closeGuide} />}
       {edit && <DirectoryImport />}
-      <aside className="rail" ref={rail}>
-        <ScrollArrows row={rail}>
-          <div className="brand">
-            <span className="logo" aria-hidden="true" />
-            <div className="brand-text">
-              <b>Trunk Recorder Pro</b>
-              {s.name && (
-                <span className="brand-name" title={s.name}>
-                  {s.name}
-                </span>
-              )}
-              <span className="muted small">
-                {s.version ? `v${s.version}` : ""}
-                {update && (
-                  <a className="badge update" href={update.url} target="_blank" rel="noreferrer" title="A newer release, on GitHub">
-                    v{update.version} available
-                  </a>
-                )}
+      <ScrollRow as="aside" className="rail">
+        <div className="brand">
+          <span className="logo" aria-hidden="true" />
+          <div className="brand-text">
+            <b>Trunk Recorder Pro</b>
+            {s.name && (
+              <span className="brand-name" title={s.name}>
+                {s.name}
               </span>
-            </div>
+            )}
+            <span className="muted small">
+              {s.version ? `v${s.version}` : ""}
+              {update && (
+                <a className="badge update" href={update.url} target="_blank" rel="noreferrer" title="A newer release, on GitHub">
+                  v{update.version} available
+                </a>
+              )}
+            </span>
           </div>
-          <Nav view={s.view} health={health} />
-        </ScrollArrows>
-      </aside>
+        </div>
+        <Nav view={s.view} health={health} />
+      </ScrollRow>
       <div className="main">
         <header className="topbar">
           <div>

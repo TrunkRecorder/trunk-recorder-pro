@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { moreEachWay } from "./ScrollArrows.tsx";
+import { moreEachWay } from "./scrollRow.tsx";
 
 test("a sideways row's arrows: none when it fits, else at each end with more past it", () => {
   const at = (scrollLeft: number, scrollWidth = 900) => moreEachWay({ scrollLeft, clientWidth: 390, scrollWidth });

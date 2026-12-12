@@ -12,7 +12,7 @@
 // header, or Cloudflare Access's team and Audience tag, and what others get;
 // its names mapped to users are a hand edit.
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { createToken, passkeySignIn, signIn, signOut, signOutEverywhere, snapshot, subscribe, updateConfig, useSelect, type SignedIn } from "./controller.ts";
 import { Info } from "./charts.tsx";
 import { textList } from "./fieldText.ts";
@@ -22,6 +22,8 @@ import { AddPasskey, AppChip, day, PasskeyChip } from "./Passkeys.tsx";
 import { Connections, onThisComputer } from "./Reach.tsx";
 import type { ApiAccess, AuthProxy, AuthSetup, AuthUser, Config } from "./protocol.ts";
 import { confirmed } from "./asking.ts";
+import { showTodo } from "./Setup.tsx";
+import { TableWrap } from "./scrollRow.tsx";
 
 /** The roles, as the interface calls them. */
 export const ROLE: Record<ApiAccess, string> = { listen: "View", control: "Admin" };
@@ -255,14 +257,6 @@ export function AccessSection(props: { c: Config; made?: Made }) {
   // Turning on: an Admin user to make first, or the token secret of one made before (another browser, the command line).
   const [step, setStep] = useState<"admin" | "paste" | null>(null);
   const [paste, setPaste] = useState("");
-  // Sign-in turned on and something to fill in first: what, shown and ready to type in (it may be off the screen).
-  const asked = useRef<HTMLInputElement>(null);
-  const [asks, setAsks] = useState(0);
-  useEffect(() => {
-    if (!asks) return;
-    asked.current?.focus({ preventScroll: true });
-    asked.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [asks]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [enabling, setEnabling] = useState(false);
@@ -286,10 +280,14 @@ export function AccessSection(props: { c: Config; made?: Made }) {
       return updateConfig((x) => void (authOf(x).enabled = false));
     }
     if (made?.access === "control" && users[made.name]) return void finish(made.secret);
-    setAsks((n) => n + 1);
-    if (admins) return setStep("paste");
+    // Something to fill in first: shown and ready to type in (it may be off the screen).
+    if (admins) {
+      setStep("paste");
+      return showTodo("access-paste", 0, true);
+    }
     setStep("admin");
     setAdding({ name: adding?.name ?? "", access: "control" });
+    showTodo("access-admin", 0, true);
   };
 
   const create = async () => {
@@ -360,7 +358,7 @@ export function AccessSection(props: { c: Config; made?: Made }) {
               }}
             >
               <Field label="Secret">
-                <input ref={asked} type="password" className="mono" autoComplete="off" aria-label="Admin token secret" value={paste} onChange={(e) => setPaste(e.target.value)} />
+                <input id="need-access-paste" type="password" className="mono" autoComplete="off" aria-label="Admin token secret" value={paste} onChange={(e) => setPaste(e.target.value)} />
               </Field>
               <button className="btn primary" type="submit" disabled={busy || !paste.trim()}>
                 Sign in and turn on
@@ -376,7 +374,7 @@ export function AccessSection(props: { c: Config; made?: Made }) {
                 onClick={() => {
                   setStep("admin");
                   setAdding({ name: "", access: "control" });
-                  setAsks((n) => n + 1);
+                  showTodo("access-admin", 0, true);
                 }}
               >
                 New Admin token
@@ -446,7 +444,7 @@ export function AccessSection(props: { c: Config; made?: Made }) {
               }}
             >
               <Field label="Name">
-                <input ref={step === "admin" ? asked : undefined} autoComplete="off" maxLength={64} value={adding.name} placeholder="kitchen-tablet" onChange={(e) => setAdding({ ...adding, name: e.target.value })} />
+                <input id={step === "admin" ? "need-access-admin" : undefined} autoComplete="off" maxLength={64} value={adding.name} placeholder="kitchen-tablet" onChange={(e) => setAdding({ ...adding, name: e.target.value })} />
               </Field>
               <Field label="Role">
                 <select value={adding.access} disabled={step === "admin"} onChange={(e) => setAdding({ ...adding, access: e.target.value as ApiAccess })}>
@@ -470,7 +468,7 @@ export function AccessSection(props: { c: Config; made?: Made }) {
             </form>
           )}
           {rows.length ? (
-            <div className="table-wrap wide">
+            <TableWrap outerClassName="wide">
               <table className="calls channels users">
                 <thead>
                   <tr>
@@ -549,7 +547,7 @@ export function AccessSection(props: { c: Config; made?: Made }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableWrap>
           ) : (
             !adding && <p className="set-empty">No users</p>
           )}

@@ -163,6 +163,13 @@ main { display: flex; flex-direction: column; gap: 16px; }
 .wf-axis-mid { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .table-wrap { overflow-x: auto; }
+/* A table wider than its box fades out at each end with more past it (TableWrap, scrollRow.tsx). */
+.scroll-fades { position: relative; min-width: 0; }
+.scroll-fades::before, .scroll-fades::after { content: ""; position: absolute; top: 0; bottom: 0; z-index: 2; width: 28px; pointer-events: none; opacity: 0; transition: opacity 0.15s; }
+.scroll-fades::before { left: 0; background: linear-gradient(to right, var(--row-bg, var(--panel)), transparent); }
+.scroll-fades::after { right: 0; background: linear-gradient(to left, var(--row-bg, var(--panel)), transparent); }
+.scroll-fades.more-left::before, .scroll-fades.more-right::after { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .scroll-fades::before, .scroll-fades::after { transition: none; } }
 .table-wrap.channels-wrap { max-height: 420px; overflow-y: auto; }
 table.channels input:not([type="checkbox"]), table.channels select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; min-width: 0; width: 100%; }
 table.channels input.narrow { width: 7em; }
@@ -712,7 +719,7 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .tab-todo { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--warn); color: #1a1205; }
 @media (max-width: 900px) { .setup-tabs { position: static; } }
 
-/* A row that scrolls sideways: an arrow over each end with more past it (ScrollArrows.tsx), taking no room in the row. */
+/* A row that scrolls sideways: an arrow over each end with more past it (ScrollRow, scrollRow.tsx), taking no room in the row. */
 .scroll-arrow { --w: 44px; position: sticky; z-index: 1; display: grid; place-items: center; flex: none; align-self: stretch; width: var(--w); color: var(--text); cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; }
 .scroll-arrow.left { left: 0; margin-right: calc(-1 * var(--w) - var(--row-gap)); background: linear-gradient(to left, transparent, var(--row-bg) 45%); justify-items: start; }
 .scroll-arrow.right { right: 0; margin-left: calc(-1 * var(--w) - var(--row-gap)); background: linear-gradient(to right, transparent, var(--row-bg) 45%); justify-items: end; }
@@ -865,7 +872,7 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .help.override { margin-top: 10px; }
 .help.override > .grid3 { margin-top: 8px; }
 /* Plugin delays (Delays.tsx): rules as a small table, then what they come to. */
-.help.override > .table-wrap { margin: 8px 0; }
+.help.override > .scroll-fades { margin: 8px 0; }
 .setup table.channels.delays td:first-child input { min-width: 150px; }
 .delay-tgs { display: flex; flex-direction: column; gap: 4px; }
 .delay-tgs .field-hint:empty { display: none; }

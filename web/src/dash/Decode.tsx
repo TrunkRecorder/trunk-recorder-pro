@@ -13,6 +13,7 @@ import { modeInfo } from "../modes.ts";
 import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, type DashSite, type DashSystem, type Usual } from "./data.ts";
 import { hex, Neighbours, Patches, WatchedSites } from "./Systems.tsx";
 import { callsCounted, sinceLabel } from "./counts.ts";
+import { TableWrap } from "../scrollRow.tsx";
 
 /** `a / b` step by step (errors per frame from the two rates). */
 function ratio(a: SeriesData | undefined, b: SeriesData | undefined, mul = 1): SeriesData | null {
@@ -270,7 +271,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
         const squelch = live.channels.some((c) => c.squelchDb !== undefined);
         return (
         <Card title="Channels now">
-          <div className="table-wrap">
+          <TableWrap>
             <table className="calls">
               <thead>
                 <tr>
@@ -304,7 +305,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         </Card>
         );
       })()}
@@ -375,7 +376,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
         {rows.length === 0 ? (
           <p className="empty">No recorded calls yet.</p>
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="calls">
               <thead>
                 <tr>
@@ -413,7 +414,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
                 })}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
       {st && <Neighbours s={s} sites={shown} />}

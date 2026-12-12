@@ -310,7 +310,7 @@ test("Radio: active calls keep their places, newest first, whether recording or 
   const html = renderToString(<RadioPage />);
   assert.match(text(html), /Active calls 3 Recording only/);
   assert.match(text(html), /TG2 .* TG3 .* TG1/, "by start, not by state: a call changing state doesn't jump");
-  assert.match(html, /class="table-wrap tall"><table class="calls"><thead><tr><th>Talkgroup/, "a box that scrolls past its cap");
+  assert.match(html, /class="scroll-fades"><div class="table-wrap tall"><table class="calls"><thead><tr><th>Talkgroup/, "a box that scrolls past its cap, fading at an end with more past it");
 });
 
 test("Radio: a system's page names why a call on the air isn't recorded, and lists its lost calls, by the recorder's own words", () => {
