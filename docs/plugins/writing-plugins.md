@@ -351,7 +351,7 @@ serde_json = "1"
 Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.23.0 when
 this was written). The recorder's
 [CHANGELOG](https://github.com/TrunkRecorder/trunk-recorder-pro/blob/main/CHANGELOG.md) notes each SDK release beside
-the recorder's, and says what a plugin must change. Both sides ignore what they don't know, so a
+the recorder's, and [Updating a plugin or an app](../developer/updating.md) is the checklist of what a plugin must change for each. Both sides ignore what they don't know, so a
 plugin built on an older SDK keeps running on a newer recorder while `API_VERSION` stays 1; rebuild
 for the newer topics and fields. From 0.20.0 that holds for names as well: a kind, reason or mode a
 newer recorder adds reads as `Other` (or none), and the message it came in is still delivered. A plugin built on an SDK older than 0.5.0 must be rebuilt (systems

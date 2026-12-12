@@ -1412,7 +1412,8 @@ types stay true to the recorder you're running.
 
 The protocol can grow: new message types, new fields. Write clients that
 ignore what they don't know. Fields may be removed or renamed between
-versions; the changes are noted in CHANGELOG.md. `hello.version` (or
+versions; the changes are noted in CHANGELOG.md, and
+[Updating a plugin or an app](../developer/updating.md) says what a client changes for each. `hello.version` (or
 `GET /api/version`) says which version you're talking to, and `hello.api`
 (`/api/version`'s `api`) the interface API version an `interface.json`'s
 `api` is checked against: an interface that needs a newer one isn't
