@@ -16,11 +16,12 @@ import { useState } from "react";
 import { createToken, passkeySignIn, signIn, signOut, signOutEverywhere, snapshot, subscribe, updateConfig, useSelect, type SignedIn } from "./controller.ts";
 import { Info } from "./charts.tsx";
 import { textList } from "./fieldText.ts";
+import { QrSvg } from "./QrSvg.tsx";
 import { CopyButton, DraftInput, Field, TextInput } from "./inputs.tsx";
 import { Group, Section, Switch } from "./SetupLayout.tsx";
 import { AddPasskey, AppChip, day, PasskeyChip } from "./Passkeys.tsx";
-import { Connections, onThisComputer } from "./Reach.tsx";
-import type { ApiAccess, AuthProxy, AuthSetup, AuthUser, Config } from "./protocol.ts";
+import { Connections, onThisComputer, otherDevicesRoutes, useReach } from "./Reach.tsx";
+import type { ApiAccess, AuthProxy, AuthSetup, AuthUser, Config, Reach } from "./protocol.ts";
 import { confirmed } from "./asking.ts";
 import { showTodo } from "./Setup.tsx";
 import { TableWrap } from "./scrollRow.tsx";
@@ -69,6 +70,49 @@ export async function enableWith(secret: string, passkey = false): Promise<strin
   if (!(await untilConfig((x) => x.server.auth?.users?.[who.user]?.access === "control"))) return "Token not saved yet";
   updateConfig((x) => void (authOf(x).enabled = true));
   return null;
+}
+
+/** A pairing link (docs/api/README.md, "Pairing with a QR code"): what any app scans to add this recorder, its
+ *  address, the token's secret and the user's name. Each is percent-encoded, so none can end or start a field. */
+export function pairingLink(origin: string, secret: string, name: string): string {
+  return `trp://pair?url=${encodeURIComponent(origin)}&token=${encodeURIComponent(secret)}&name=${encodeURIComponent(name)}`;
+}
+
+/** Where an app on another device can be told the recorder is: this page's address (not when it's this
+ *  computer's own), then each way to it the recorder found. */
+export function pairAddresses(page: Pick<Location, "origin" | "hostname">, reach: Reach | null | undefined): string[] {
+  return [...new Set([...(onThisComputer(page.hostname) ? [] : [page.origin]), ...otherDevicesRoutes(reach).map((r) => r.url)])];
+}
+
+/** A new View token's QR code, a pairing link at the address picked; none while no other device can reach the recorder. */
+function PairQr(props: { made: Made }) {
+  const addresses = pairAddresses(location, useReach());
+  const [picked, setPicked] = useState<string | null>(null);
+  const url = picked && addresses.includes(picked) ? picked : addresses[0];
+  return (
+    <div className="pair-qr" role="group" aria-label="Scan with an app">
+      {url ? <QrSvg text={pairingLink(url, props.made.secret, props.made.name)} label="QR code: this recorder's address and the token" /> : null}
+      <div>
+        <b>Scan with an app</b>
+        <Info>A pairing link (trp://pair): the address, this token and its name, for a phone or tablet app to sign in with. See Pairing with a QR code in the API docs. Gone with the token (Done).</Info>
+        {!url ? (
+          <p className="small warn-text">No other device reaches this recorder (Connections)</p>
+        ) : addresses.length > 1 ? (
+          <Field label="Address">
+            <select value={url} onChange={(e) => setPicked(e.target.value)}>
+              {addresses.map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : (
+          <p className="small muted mono">{url}</p>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** A user just made: their token's secret, shown this once. */
@@ -435,6 +479,7 @@ export function AccessSection(props: { c: Config; made?: Made }) {
               </button>
             </div>
           )}
+          {made?.access === "listen" && <PairQr made={made} />}
           {adding && (
             <form
               className="row wide"

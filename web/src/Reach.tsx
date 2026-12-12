@@ -42,6 +42,9 @@ const VIA_INFO: Record<Route["via"], string> = {
   hostname: "server.hostname (Interfaces → Ports): nothing found here leads to it, so it's reached however that name is (a proxy, a tunnel elsewhere).",
 };
 
+/** The ways to the built-in interface another device can use this run (every one but this computer's). */
+export const otherDevicesRoutes = (reach: Reach | null | undefined): Route[] => reach?.routes.filter((r) => r.via !== "local") ?? [];
+
 /** The recorder's last word on where it can be reached (none: an older recorder, or not yet sampled). */
 export const useReach = () => useSelect((x) => x.reach, (a, b) => JSON.stringify(a) === JSON.stringify(b));
 
@@ -173,7 +176,7 @@ const hostOf = (url: string) => {
 export function ReachList(props: { reach: Reach; c: Config; signIn: boolean; container: boolean }) {
   const { reach } = props;
   const cfAccess = !!props.c.server.auth?.proxy?.cloudflare;
-  const open = reach.routes.filter((r) => r.via !== "local");
+  const open = otherDevicesRoutes(reach);
   const internet = open.some((r) => r.public && !(r.via === "cloudflare" && cfAccess));
   return (
     <Group title="Reachable at" hint={`This run, listening on ${reach.now.address}`} cols={1}>

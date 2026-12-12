@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
+  app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
+  from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the
+  format and how to read it are in the API docs (Pairing with a QR code). It is shown only for View tokens and
+  only while the secret is on screen. The code is drawn in the page, by a small encoder of our own
+  (`web/src/qr.ts`, after Nayuki's MIT-licensed generator).
 - **A talkgroup's next transmission on a new channel is a call of its own again (#402).** The
   moved-call rule (a call following the site to a new channel) also caught the next transmission
   when it was granted on another channel right after the last ended there. That folded a reply, or

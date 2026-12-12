@@ -9,7 +9,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { App } from "./App.tsx";
-import { AccessSection, enableWith, unencrypted } from "./Access.tsx";
+import { AccessSection, enableWith, pairAddresses, pairingLink, unencrypted } from "./Access.tsx";
+import { QrCode } from "./qr.ts";
 import { defaultConfig, newSystem } from "./config.ts";
 import { mayEdit, passkeyName, passkeysHere, type OwnPasskey, type SignedInApp, setSetupTab, setView, snapshot, transport, type View } from "./controller.ts";
 import { IgnoreToggle, NameButton } from "./dash/Radio.tsx";
@@ -320,6 +321,41 @@ test("Access: a user just made shows their token's secret once, to copy", () => 
   const page = text(renderToString(<AccessSection c={full()} made={{ name: made.name, access: "listen", secret: made.secret }} />));
   assert.match(page, /wall View trp_0123abcd Copy Shown once/);
   assert.doesNotMatch(text(renderToString(<AccessSection c={full()} />)), /trp_/, "nowhere else");
+});
+
+test("Access: a View token's banner has a QR code any app pairs with, at an address other devices reach; an Admin's has none", () => {
+  const secret = "trp_" + "0123abcd".repeat(8);
+  const made = { name: "Joe's iPhone", access: "listen" as const, secret };
+  // Setup opened on the recorder's own computer, which listens there only: no address a phone could use.
+  const route = (via: Reach["routes"][number]["via"], url: string) => ({ via, url, public: false, direct: via === "network" });
+  const bind = { address: "0.0.0.0", listen: "every" as const };
+  hosted({ now: bind, saved: bind, flag: false, routes: [route("local", "http://localhost:8080")] });
+  const none = text(renderToString(<AccessSection c={full()} made={made} />));
+  assert.match(none, /Scan with an app/);
+  assert.match(none, /No other device reaches this recorder/);
+  assert.doesNotMatch(renderToString(<AccessSection c={full()} made={made} />), /class="qr"/, "no code for an address only this computer has");
+  // Reached on the LAN and over Tailscale Serve: the first is the code's, the other offered.
+  hosted({ now: bind, saved: bind, flag: false, routes: [route("local", "http://localhost:8080"), route("network", "http://192.168.1.20:8080"), route("tailscaleServe", "https://radio.tail1.ts.net")] });
+  assert.deepEqual(pairAddresses({ origin: "http://localhost:8080", hostname: "localhost" }, snapshot().reach), ["http://192.168.1.20:8080", "https://radio.tail1.ts.net"]);
+  assert.deepEqual(pairAddresses({ origin: "https://radio.tail1.ts.net", hostname: "radio.tail1.ts.net" }, snapshot().reach), ["https://radio.tail1.ts.net", "http://192.168.1.20:8080"], "the page's own address first, once");
+  const html = renderToString(<AccessSection c={full()} made={made} />);
+  assert.match(html, /<svg class="qr"[^>]*aria-label="QR code: this recorder&#x27;s address and the token"/);
+  assert.match(html, /<option value="https:\/\/radio.tail1.ts.net">/);
+  // The payload: the address, the secret and the name, each percent-encoded (docs/api/README.md, Pairing with a QR code).
+  const link = pairingLink("http://192.168.1.20:8080", secret, "Joe's iPhone");
+  assert.equal(link, `trp://pair?url=http%3A%2F%2F192.168.1.20%3A8080&token=${secret}&name=Joe's%20iPhone`);
+  const url = new URL(link);
+  assert.equal(url.protocol, "trp:");
+  assert.equal(url.host, "pair");
+  assert.equal(url.searchParams.get("url"), "http://192.168.1.20:8080");
+  assert.equal(url.searchParams.get("token"), secret);
+  assert.equal(url.searchParams.get("name"), "Joe's iPhone");
+  assert.equal(pairingLink("https://t.example:8443", "trp_x", "a&b=c#d").split("&").length, 3, "no name can add a field");
+  // The code on screen is that link: the size the link needs.
+  const qr = QrCode.encodeText(link)!;
+  assert.match(html, new RegExp(`viewBox="0 0 ${qr.size + 8} ${qr.size + 8}"`));
+  assert.equal(text(renderToString(<AccessSection c={full()} made={{ name: "luke", access: "control", secret }} />)).includes("Scan with"), false);
+  assert.doesNotMatch(renderToString(<AccessSection c={full()} />), /class="qr"/, "only while the secret is on screen");
 });
 
 test("Access: signing in turns on only after this browser signed in as an Admin", async () => {
