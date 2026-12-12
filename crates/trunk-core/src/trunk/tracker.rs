@@ -121,13 +121,7 @@ impl VoiceTracker {
 
     /// The talkgroup the channel was granted for (None: not a trunked call).
     pub fn set_granted(&mut self, tg: Option<u32>) {
-        if self.granted != tg {
-            self.granted = tg;
-            // Between transmissions: the last talker isn't the next call's
-            // (a Harris alias names whoever talked last).
-            if !self.active {
-                self.talker = None;
-            }
+        if super::voice::regranted(&mut self.granted, tg, self.active, &mut self.talker) {
             let es = self.crypt.es;
             self.set_es(es);
         }
