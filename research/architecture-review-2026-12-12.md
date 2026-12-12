@@ -224,11 +224,11 @@ NXDN, the survey probe reusing `cell::Carrier` and `site_identity()`.
   (`web/src/config.ts:637`). Fix: the recorder sends a neighbour's address as
   an `Identity`, as it does a site's own. M. **Done: each protocol puts a neighbour's address on its message (`Message::neighbour`, an `Identity`); `AdjacentSite` is `{ identity, freqHz }`; the web shows it by `siteAddress(id, type)` from the kind table and adds it with the announcing system's kind (`adjacentIdentity` and `siteText` gone); the survey monitor says its `kind`.**
 - [ ] **V** The missing codec is outside the problems list (3.1).
-- [ ] **R** Private copies: the ETSI fixed-point operators
+- [x] **R** Private copies: the ETSI fixed-point operators
   (`tetra/acelp.rs:85-130` vs `mbe/fixed.rs:49-190`); the convolutional
   encode loop four times and "re-encode and count" twice
   (`nxdn/fec.rs:76-84,113-115`, `tetra/fec.rs:105-111`,
-  `tetra/speech.rs:105-107,133-138`); a private CRC (`tetra/speech.rs:41`).
+  `tetra/speech.rs:105-107,133-138`); a private CRC (`tetra/speech.rs:41`). **Done: confirmed; `crate::basicop` (both vocoders, bit-identical on 20,000 random frames each), `bits::conv_encode` and `bits::corrected` beside `bits::viterbi` (NXDN and TETRA decoders identical on 3,000 noisy blocks each), and TETRA speech's CRC is `bits::crc` of the bits last first.**
 - [ ] **R** About twenty sites beyond the kind table: survey `Kind` and
   `Receivers` (`survey.rs:221-237,577-603`), sitecheck
   (`sitecheck.rs:115,153,158,168`), a Voice-to-label table
