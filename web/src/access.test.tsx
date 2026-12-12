@@ -460,10 +460,11 @@ test("Access: Direct connections, this computer only or other devices too (serve
   hosted({ ...every, advertised: "Luke's Mac mini (2)" });
   const announced = renderToString(<AccessSection c={{ ...lan, server: { ...lan.server, name: "Shack" } }} />);
   assert.match(text(announced), /Apps list it as “Luke's Mac mini \(2\)”/, "the name in use, renamed when another recorder has it");
-  assert.match(announced, /aria-label="Network name" [^>]*value="Shack"/);
+  assert.match(announced, /aria-label="Recorder name" [^>]*value="Shack"/);
+  assert.match(text(announced), /Tabs say “Shack · Trunk Recorder Pro”/, "the name is the tab title's too (#382)");
   const quiet = text(renderToString(<AccessSection c={{ ...lan, server: { ...lan.server, advertise: false } }} />));
   assert.match(quiet, /Off: apps list it only by an address typed in/);
-  assert.doesNotMatch(quiet, /Empty: this computer's name/);
+  assert.match(quiet, /Name .*Browser tabs and apps on the network\. Empty: this computer's name/, "named whether announced or not: the tab title");
   const on = { ...lan, server: { ...lan.server, auth: full().server.auth } };
   assert.doesNotMatch(text(renderToString(<AccessSection c={on} />)), /Sign-in is off/, "not with sign-in on");
 
