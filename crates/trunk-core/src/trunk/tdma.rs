@@ -273,12 +273,7 @@ impl TdmaTracker {
     /// The talkgroup each slot's call was granted for (None: no call there).
     pub fn listen(&mut self, slots: [Option<u32>; 2]) {
         for (s, tg) in self.slots.iter_mut().zip(slots) {
-            if s.granted != tg {
-                s.granted = tg;
-                // Between transmissions: the last talker isn't the next call's.
-                if !s.active {
-                    s.talker = None;
-                }
+            if super::voice::regranted(&mut s.granted, tg, s.active, &mut s.talker) {
                 let es = s.crypt.es.take();
                 s.set_es(es, &self.keys);
             }
