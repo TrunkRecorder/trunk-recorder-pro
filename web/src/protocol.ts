@@ -2925,6 +2925,8 @@ export type FromRecorder =
       type: "hello";
       version: string;
       platform: string;
+      /** This computer's name: what the recorder is called (tab title, rail) when `server.name` is empty. */
+      computer?: string;
       /** The interface API this recorder speaks (docs/interfaces). */
       api: number;
       /** The config file (control access only). */

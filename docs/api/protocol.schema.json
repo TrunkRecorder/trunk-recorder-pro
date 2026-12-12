@@ -2623,6 +2623,10 @@
             "platform": {
               "type": "string"
             },
+            "computer": {
+              "type": "string",
+              "description": "This computer's name: what the recorder is called (tab title, rail) when `server.name` is empty."
+            },
             "api": {
               "type": "number",
               "description": "The interface API this recorder speaks (docs/interfaces)."

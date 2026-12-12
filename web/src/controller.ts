@@ -107,6 +107,8 @@ export interface AppState {
   quit: boolean;
   version: string;
   platform: string;
+  /** This computer's name (hello): see [`recorderName`]. */
+  computer: string;
   configPath: string;
   phase: Phase;
   error: string | null;
@@ -267,6 +269,7 @@ let state: AppState = {
   quit: false,
   version: "",
   platform: "",
+  computer: "",
   configPath: "",
   phase: "idle",
   error: null,
@@ -411,6 +414,15 @@ export function can(c: Capability): boolean {
 }
 
 /**
+ * What this recorder is called: `server.name` (Interfaces → Direct connections), else this
+ * computer's name; "" when neither is known (the browser build). The tab title and the rail
+ * show it, so several recorders' tabs tell apart; apps on the network list it by the same.
+ */
+export function recorderName(s: Pick<AppState, "config" | "computer">): string {
+  return s.config?.server.name?.trim() || s.computer;
+}
+
+/**
  * Whether this connection may change the recorder (hello.access is control):
  * what to show. A view-only one sees no setup, no Start and no editors.
  */
@@ -478,7 +490,7 @@ function take(m: FromRecorder): void {
   switch (m.type) {
     // The greeting's end: everything before it said how things are now.
     case "hello":
-      set({ version: m.version, platform: m.platform, configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
+      set({ version: m.version, platform: m.platform, computer: m.computer ?? "", configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
       void refreshSession();
       if (state.listen) transport.send({ type: "listen", on: true, system: state.listenSystem, talkgroup: state.listenTalkgroup });
       // (A new connection: it watches nothing until told.)
