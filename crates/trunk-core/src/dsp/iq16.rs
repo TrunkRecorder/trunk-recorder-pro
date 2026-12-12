@@ -47,6 +47,14 @@ impl I16Scale {
         (1i32 << (self.bits - 1)) - 1
     }
 
+    /// Whether value `x` is clipped: at either rail of the bits held (`rail`, `-rail - 1`), whatever
+    /// gain was applied before them (a SpyServer's digital gain clips at the same rails), as an
+    /// 8-bit value is at 0 and 255. The one rule the radio meter and the survey count clipping by.
+    pub fn clips(self, x: i16) -> bool {
+        let (x, rail) = (i32::from(x), self.rail());
+        x >= rail || x < -rail
+    }
+
     /// A value as a cs16 file holds it: full scale 32768.
     pub fn to_cs16(self, x: i16) -> i16 {
         if self.gain == 1.0 {
@@ -118,5 +126,10 @@ mod tests {
         assert_eq!([-2048, 2047, 1].map(|x| I16Scale::BITS12.to_cs16(x)), [-32768, 32752, 16]);
         assert_eq!([100, -100].map(|x| I16Scale::BITS16.to_cs16(x)), [100, -100]);
         assert_eq!([20000, -32768].map(|x| I16Scale::BITS16.with_gain(2.0).to_cs16(x)), [10000, -16384]);
+        // Clipped at the rails of the bits held, a gain applied before them or not.
+        assert_eq!([-2048, -2047, 2047, 2046, 0].map(|x| I16Scale::BITS12.clips(x)), [true, false, true, false, false]);
+        for scale in [I16Scale::BITS16, I16Scale::BITS16.with_gain(3.98)] {
+            assert_eq!([i16::MIN, i16::MAX, 32766, -32767].map(|x| scale.clips(x)), [true, true, false, false], "{scale:?}");
+        }
     }
 }

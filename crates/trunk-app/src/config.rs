@@ -1177,8 +1177,10 @@ impl SignalDef {
         id.trim_end_matches('_').chars().take(40).collect()
     }
 
-    /// What's wrong with it, as Setup and Start say it.
+    /// What's wrong with it, as Setup and Start say it. (A tone only a tone frame can carry is
+    /// taken: [`trunk_core::dsp::inband::signal::tolerance_note`] says so.)
     pub fn problem(&self) -> Option<String> {
+        use trunk_core::dsp::inband::{ToneReach, AUDIO_TONE_HZ, FRAME_TONE_HZ};
         let id = self.id.trim();
         let name = if id.is_empty() { "A signal" } else { id };
         if id.is_empty() {
@@ -1190,10 +1192,16 @@ impl SignalDef {
         let Some(kind) = PatternKind::from_name(&self.pattern) else {
             return Some(format!("Signal {name}: no such pattern as \"{}\".", self.pattern));
         };
+        // (A tone no source can ever match.)
+        let never = self.tones_hz.iter().find(|&&f| ToneReach::of(f as f32) == ToneReach::Nowhere);
         match kind {
             PatternKind::Digits | PatternKind::Morse if self.digits.trim().is_empty() => Some(format!("Signal {name}: which {} does it send?", if kind == PatternKind::Morse { "text" } else { "digits" })),
             PatternKind::Digits | PatternKind::Morse => None,
-            _ if self.tones_hz.is_empty() || self.tones_hz.iter().any(|&f| !(100.0..=4000.0).contains(&f)) => Some(format!("Signal {name}: its tones, Hz (100–4000).")),
+            _ if self.tones_hz.is_empty() => Some(format!("Signal {name}: its tones, Hz.")),
+            _ if let Some(f) = never => {
+                let ((a0, a1), (f0, f1)) = (AUDIO_TONE_HZ, FRAME_TONE_HZ);
+                Some(format!("Signal {name}: {f} Hz is never heard: tones are heard from {a0} to {a1} Hz in the audio, and from {f0} to {f1} Hz in P25 Phase 2 tone frames."))
+            }
             PatternKind::TwoTone | PatternKind::HiLow if self.tones_hz.len() != 2 => Some(format!("Signal {name}: a {} has two tones.", if kind == PatternKind::TwoTone { "two-tone page" } else { "hi-low warble" })),
             _ => None,
         }
@@ -4829,6 +4837,18 @@ mod tests {
         assert!(def(serde_json::json!({ "id": "A B", "pattern": "long", "tonesHz": [400.0] })).problem().unwrap().contains("letters, digits"));
         assert!(def(serde_json::json!({ "id": "A", "pattern": "two_tone", "tonesHz": [400.0] })).problem().unwrap().contains("two tones"));
         assert!(def(serde_json::json!({ "id": "A", "pattern": "digits" })).problem().unwrap().contains("which digits"));
+        // Tones a source can hear: in the audio (300–3500 Hz), or only in a Phase 2 tone frame
+        // (taken, and its note says so); one neither can carry is refused.
+        for hz in [296.5, 3824.0, 200.0] {
+            let d = def(serde_json::json!({ "id": "A", "pattern": "long", "tonesHz": [hz] }));
+            assert_eq!(d.problem(), None, "{hz} Hz");
+            let note = trunk_core::dsp::inband::signal::tolerance_note(PatternKind::Long, &[hz as f32], false, 0.0);
+            assert_eq!(note.contains("only a P25 Phase 2 tone frame can carry it"), hz != 296.5, "{hz} Hz: {note}");
+        }
+        for hz in [100.0, 3900.0, 0.0] {
+            let p = def(serde_json::json!({ "id": "A", "pattern": "long", "tonesHz": [hz] })).problem().unwrap_or_default();
+            assert!(p.contains("is never heard") && p.contains("300 to 3500 Hz in the audio"), "{hz} Hz: {p}");
+        }
         let two = [def(serde_json::json!({ "id": "A", "pattern": "morse", "digits": "W1AW" })), def(serde_json::json!({ "id": "A", "pattern": "long", "tonesHz": [1000.0] }))];
         assert!(signals_problem("x", &two).unwrap().contains("two signals are called A"));
     }

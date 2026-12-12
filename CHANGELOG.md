@@ -29,6 +29,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   longer in Setup (or a call saved before this version, which has none) reads "A radio not in Setup now". **What
   changes:** `copies[].source` → `copies[].source_id` in the call JSON, `concluded`, `history` and the call store's
   rows (old rows read with none; nothing is migrated).
+- **A 16-bit radio's clipping is counted at its rails, whatever its digital gain.** The sample meter counted a 16-bit
+  sample as clipped at 99 % of full scale, and a SpyServer's full scale is multiplied by its digital gain: over a
+  gain of 1 an `i16` could never reach it, so a SpyServer stream with digital gain never showed clipping. The survey
+  counted at the rails of the bits held. Both now ask one rule (`I16Scale::clips`): a value at a rail of the bits the
+  radio holds clips.
+- **A signal's tones are checked against what a source can hear.** Setup accepted any tone from 100 to 4000 Hz, but
+  tones are heard in the audio from 300 to 3500 Hz and in a P25 Phase 2 tone frame from 156.25 to 3812.5 Hz (its
+  31.25 Hz grid). A tone only a tone frame can carry (a Reach 3824 Hz page, say) is taken, and the signal's note now
+  says so; one no source can ever match (100 Hz, 3900 Hz) is refused, saying where tones are heard. Both ranges are
+  named once in the recorder (`dsp::inband`), which the audio detector and the check read.
 - **Plugins are told a control channel's decode rate over the air** (SDK 0.23.0). A plugin's `status` gave messages
   per second of the clock over its last 5 s, the measure #345 replaced everywhere else, so a quiet Capacity Plus or
   LTR site read near zero to Broadcastify's node health. It now gets the rate the log's check and status summary use

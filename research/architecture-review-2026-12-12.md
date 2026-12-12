@@ -87,18 +87,18 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
   (`web/src/dash/CallQuality.tsx:16-21`, `x.index === index`). After Setup's
   list is reordered, older calls show the wrong radio. `DroppedCall.source`,
   beside it, is a `SourceId`. #341. Fix: `source_id`, filled by the session. **Done: `CallCopy.source_id` (SDK 0.23.0) filled by the engine from `SourceConfig::id` (the engine now carries each source's id, so no index→id step is needed later); `CallQuality.tsx` resolves by id, else "A radio not in Setup now"; old rows read 0.**
-- [ ] **V** No clipping is shown for a 16-bit SpyServer stream with digital
+- [x] **V** No clipping is shown for a 16-bit SpyServer stream with digital
   gain over 1. The meter counts `m / full >= 0.99` with `full` scaled by the
   gain (`trunk-app/src/stats/meter.rs:92`, `iq16.rs:42`), which an i16 can
   never reach; the survey counts at the rail (`trunk-core/src/survey.rs:1819`).
-  #388. Fix: one `I16Scale::clips`.
+  #388. Fix: one `I16Scale::clips`. **Done: `I16Scale::clips` (at either rail of the held bits, as 8-bit at 0 and 255; gain ignored) used by the meter and the survey; tested with a SpyServer gain of 3.98.**
 - [x] **V** `Problem.level` is read strictly (SDK `problem.rs:169`), not by
   `Level::told`. A level a newer recorder adds makes an older plugin skip the
   whole `status` message: the case SDK 0.20.0 was for. **Done: `#[serde(deserialize_with = "Level::told")]`; a `status` with an unknown level reads (test).**
-- [ ] **V** A signal with tones at 100–300 Hz or 3500–4000 Hz is accepted
+- [x] **V** A signal with tones at 100–300 Hz or 3500–4000 Hz is accepted
   (`trunk-app/src/config.rs:1196`) but the audio detector only hears
   300–3500 Hz (`trunk-core/src/dsp/inband/audio.rs:35`), so it can match only
-  from Phase 2 tone frames, or never.
+  from Phase 2 tone frames, or never. **Done: `dsp::inband::{AUDIO_TONE_HZ, FRAME_TONE_HZ, ToneReach}`; the audio detector's band and `SignalDef::problem` read them; frame-only tones are taken and `tolerance_note` (wasm `signalNote`) says so; tones nothing can hear are refused.**
 - [x] **V** Plugins get a control channel's decode rate per clock second
   (`trunk-app/src/session.rs:1969`), the measure #345 replaced everywhere
   else because a quiet Capacity Plus or LTR site reads near zero. **Done: plugins get the session's last `decode_rate` judgement (over the air); one `problems::on_air_rate` for all four sites.**
@@ -260,7 +260,7 @@ labels through wasm.
   (`pattern.rs:141-142`).
 - [ ] **V** Pitch bounds three ways (bug above); **R** a frame tone's
   tolerance two ways (`tables.rs:84-86` vs `:92-94`), retyped as prose in
-  three places.
+  three places. **Not done: the pitch bounds are one named pair now (section 2); a frame tone's tolerance two ways (`tolerance` vs `fits`) is left to the tone step.**
 - [ ] **R** `InBandSpec` is built by hand at `engine.rs:1368` and
   `conventional.rs:1609`, and `tone_steady_db` is carried twice in
   conventional. The same shape as the `VoiceSpec::for_channel` fix. S.
@@ -300,7 +300,7 @@ composed once in `CallManager::grant`.
 
 ### 3.6 Radio edges
 
-- [ ] **V** 16-bit clipping rule twice (bug above).
+- [x] **V** 16-bit clipping rule twice (bug above). **Done: `I16Scale::clips` (section 2).**
 - [ ] **V** SoapyRemote's `remote=` is parsed twice: `soapy_remote()` strips
   the scheme and a trailing `/`, adds the port and lowercases
   (`trunk-app/src/config.rs:367-371`, #352); `network_address()` strips the
