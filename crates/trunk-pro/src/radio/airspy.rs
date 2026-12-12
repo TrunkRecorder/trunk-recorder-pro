@@ -82,19 +82,34 @@ fn open(lib: Lib, serial: &str) -> Result<Device, String> {
 
 /// What an open radio says it is: its model and the IQ rates it lists (ask as opened, for IQ
 /// samples: for real samples the rates are listed doubled), remembered by its serial for the
-/// list of radios; and its firmware string ("" when it didn't say).
+/// list of radios when it said both; and its firmware string ("" when it didn't say).
 fn identify(lib: Lib, d: &Device) -> (Caps, String) {
-    let rates = d.samplerates();
-    let version = d.version_string().unwrap_or_default();
-    let model = match lib {
-        Lib::Airspy => model_of(&version, &rates),
-        Lib::Hydrasdr => "RFOne",
-    };
-    let caps = Caps { model: model.to_string(), rates: Some(Rates::List(rates)), gains: Default::default() };
-    if let Ok(id) = d.partid_serialno() {
-        super::remember(&key(lib, serial_of(&id.serial_no)), caps.clone());
+    // (Asked twice, as the driver asks for the rates: a radio just plugged in can miss the first.)
+    let version = d.ask_twice(|d| d.version_string().ok().filter(|v| !v.trim().is_empty()).ok_or(Error::Other)).ok();
+    let (caps, said_all) = caps_of(lib, version.as_deref(), d.samplerates(), d.samplerates_listed());
+    if said_all {
+        if let Ok(id) = d.partid_serialno() {
+            super::remember(&key(lib, serial_of(&id.serial_no)), caps.clone());
+        }
     }
-    (caps, version)
+    (caps, version.unwrap_or_default())
+}
+
+/// A radio's [`Caps`] from its firmware string (None when it couldn't be read) and its rates
+/// (`listed`: by its firmware, else the driver's fallback), and whether it said both: when it
+/// didn't, they are a guess not to be remembered, so the next list of radios asks it again. An
+/// Airspy whose firmware didn't list its rates has none (the fallback is the R2's pair, a
+/// Mini's or not), unless its firmware string says it's an R2; an RFOne's fallback is its own.
+fn caps_of(lib: Lib, version: Option<&str>, rates: Vec<u32>, listed: bool) -> (Caps, bool) {
+    let said_all = version.is_some() && listed;
+    let (model, rates) = match lib {
+        Lib::Airspy => {
+            let model = model_of(version.unwrap_or(""), if listed { &rates } else { &[] });
+            (model, (listed || model == "R2").then_some(rates))
+        }
+        Lib::Hydrasdr => ("RFOne", Some(rates)),
+    };
+    (Caps { model: model.to_string(), rates: rates.map(Rates::List), ..Default::default() }, said_all)
 }
 
 /// The 64-bit serial a radio is opened by (as airspy_info prints it), from the four words it reads out.
@@ -108,16 +123,19 @@ fn key(lib: Lib, serial: u64) -> String {
 }
 
 /// An Airspy's model: "R2" or "Mini", from the firmware string (its board id can't tell them
-/// apart, both say "AIRSPY"), else from the rates (an R2 does 2.5 MSPS, a Mini 6); "" when
-/// neither says.
+/// apart, both say "AIRSPY"), else from the rates its firmware listed (a Mini does 6 MSPS, an
+/// R2 doesn't; a Mini's newer firmware adds 10, so 6 is asked first, then the R2's 2.5); ""
+/// when neither says.
 fn model_of(version: &str, rates_iq: &[u32]) -> &'static str {
     let v = version.to_ascii_uppercase();
     if v.contains("MINI") {
         "Mini"
-    } else if v.contains("NOS") || rates_iq.contains(&2_500_000) {
+    } else if v.contains("NOS") {
         "R2"
     } else if rates_iq.contains(&6_000_000) {
         "Mini"
+    } else if rates_iq.contains(&2_500_000) {
+        "R2"
     } else {
         ""
     }
@@ -304,6 +322,11 @@ fn settings(g: Gain) -> Vec<(Setting, u8)> {
     }
 }
 
+/// A source's refusal of a radio that didn't say which rates it runs at.
+fn unlisted(what: &str, want_hz: f64) -> String {
+    format!("this {what} didn't say which sample rates it runs at, so {} MSPS can't be set: unplug it and plug it back in", want_hz / 1e6)
+}
+
 /// One run of a source's radio, from opening it to its stopping.
 fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
     let lib = cfg.lib;
@@ -312,8 +335,11 @@ fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl:
     let what = name(lib, &caps.model);
     // (Its serial as Setup lists and a source names it.)
     sink.opened(d.partid_serialno().map(|id| format!("{:016X}", serial_of(&id.serial_no))).unwrap_or_default(), &what);
-    if let Some(rates) = caps.rates.as_ref().filter(|r| !r.allows(cfg.rate_hz)) {
-        return Err(super::rate_refusal(&what, rates, cfg.rate_hz));
+    match &caps.rates {
+        Some(rates) if !rates.allows(cfg.rate_hz) => return Err(super::rate_refusal(&what, rates, cfg.rate_hz)),
+        Some(_) => {}
+        // (Set by the driver's fallback, the R2's, a Mini would run at the wrong rate and not say.)
+        None => return Err(unlisted(&what, cfg.rate_hz)),
     }
     let said = |what: &str, e: &Error| said(lib, what, e);
     let serial = if cfg.serial.is_empty() { "(first)" } else { &cfg.serial };
@@ -376,20 +402,47 @@ mod tests {
         // Firmware that doesn't say: the rates tell them apart.
         assert_eq!(model_of("", &[10_000_000, 2_500_000]), "R2");
         assert_eq!(model_of("", &[6_000_000, 3_000_000, 10_000_000]), "Mini");
+        // A Mini's firmware listing 2.5 as well is still a Mini.
+        assert_eq!(model_of("", &[10_000_000, 6_000_000, 3_000_000, 2_500_000]), "Mini");
         assert_eq!(model_of("", &[]), "");
         assert_eq!(name(Lib::Airspy, "R2"), "Airspy R2");
         assert_eq!(name(Lib::Hydrasdr, "RFOne"), "HydraSDR RFOne");
     }
 
     #[test]
+    fn a_guess_is_not_remembered() {
+        let mini = "AirSpy MINI v1.0.0-rc10-6-g4008185 2020-05-08";
+        let (caps, said_all) = caps_of(Lib::Airspy, Some(mini), vec![6_000_000, 3_000_000], true);
+        assert_eq!((caps.model.as_str(), caps.rates, said_all), ("Mini", Some(Rates::List(vec![6_000_000, 3_000_000])), true));
+        // The rates weren't listed: the driver's fallback (the R2's 10 / 2.5) isn't taken for the
+        // radio's, nor for an R2; the firmware string still names it, but it is asked again.
+        let fallback = vec![10_000_000, 2_500_000];
+        let (caps, said_all) = caps_of(Lib::Airspy, Some(mini), fallback.clone(), false);
+        assert_eq!((caps.model.as_str(), caps.rates, said_all), ("Mini", None, false));
+        let (caps, said_all) = caps_of(Lib::Airspy, None, fallback, false);
+        assert_eq!((caps.model.as_str(), caps.rates, said_all), ("", None, false), "a Mini whose reads both failed isn't an R2");
+        assert_eq!(unlisted("Airspy", 3e6), "this Airspy didn't say which sample rates it runs at, so 3 MSPS can't be set: unplug it and plug it back in");
+        // An R2 by its firmware string: the fallback is its own pair (firmware too old to list them).
+        let r2 = "AirSpy NOS v1.0.0-rc4 2015-01-01";
+        let (caps, said_all) = caps_of(Lib::Airspy, Some(r2), vec![10_000_000, 2_500_000], false);
+        assert_eq!((caps.model.as_str(), caps.rates, said_all), ("R2", Some(Rates::List(vec![10_000_000, 2_500_000])), false));
+        // Firmware that doesn't name it and rates listed: from the rates, but asked again.
+        let (caps, said_all) = caps_of(Lib::Airspy, None, vec![6_000_000, 3_000_000], true);
+        assert_eq!((caps.model.as_str(), said_all), ("Mini", false));
+        // An RFOne's fallback rates are its own.
+        let (caps, said_all) = caps_of(Lib::Hydrasdr, Some("HydraSDR RFOne v1.0.2"), vec![10_000_000, 5_000_000, 2_500_000], false);
+        assert_eq!((caps.model.as_str(), caps.rates, said_all), ("RFOne", Some(Rates::List(vec![10_000_000, 5_000_000, 2_500_000])), false));
+    }
+
+    #[test]
     fn device_json_carries_model_and_rates() {
-        let r2 = Caps { model: "R2".into(), rates: Some(Rates::List(vec![10_000_000, 2_500_000])), gains: Default::default() };
+        let r2 = Caps { model: "R2".into(), rates: Some(Rates::List(vec![10_000_000, 2_500_000])), ..Default::default() };
         let d = describe(Lib::Airspy, 0x735863DC2F650AE3, Some(&r2));
         assert_eq!(d["serial"], "735863DC2F650AE3");
         assert_eq!(d["label"], "Airspy R2 · SN 735863DC2F650AE3");
         assert_eq!(d["model"], "R2");
         assert_eq!(d["rates"], serde_json::json!([10_000_000, 2_500_000]));
-        let rfone = Caps { model: "RFOne".into(), rates: Some(Rates::List(vec![10_000_000, 5_000_000, 2_500_000])), gains: Default::default() };
+        let rfone = Caps { model: "RFOne".into(), rates: Some(Rates::List(vec![10_000_000, 5_000_000, 2_500_000])), ..Default::default() };
         assert_eq!(describe(Lib::Hydrasdr, 0x1A2B3C4D5E6F7081, Some(&rfone))["label"], "HydraSDR RFOne · SN 1A2B3C4D5E6F7081");
         // One not asked yet that couldn't be opened (another program has it): by serial only.
         let d = describe(Lib::Airspy, 1, None);

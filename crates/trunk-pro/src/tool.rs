@@ -95,7 +95,9 @@ fn run_p25(a: &Args, mode: &str) {
 
     let mut chz = Channelizer::new(fs, 24_000.0, 1.0);
     let rate = chz.output_rate();
-    let (head, _, _) = chz.add_head(freq - center, 7000.0, 0.0);
+    // (The engine's width: a control channel's, else a Phase 1 voice channel's.)
+    let cutoff = if mode == "cc" { trunk_core::trunk::control::P25_CUTOFF_HZ } else { trunk_core::trunk::voice::VoiceKind::Fdma.width().cutoff_hz };
+    let (head, _, _) = chz.add_head(freq - center, a.num("cutoff", cutoff), 0.0);
     let mut bank = Bank::new(rate, cfg);
     let mut iq_out = AudioOut::open(a, "iq");
     let mut audio_out = AudioOut::open(a, "audio");
@@ -482,7 +484,7 @@ fn run_p2(a: &Args) {
     let want_slot = a.num("slot", 0.0) as usize;
     let mut chz = Channelizer::new(fs, 24_000.0, 1.0);
     let rate = chz.output_rate();
-    let (head, _, _) = chz.add_head(freq - center, 7000.0, 0.0);
+    let (head, _, _) = chz.add_head(freq - center, a.num("cutoff", trunk_core::trunk::voice::VoiceKind::Tdma.width().cutoff_hz), 0.0);
     let mut rx = Cqpsk::new(rate, cqpsk::Options { baud: phase2::SYMBOL_RATE, eq_taps: a.num("eq", 0.0) as usize, ..Default::default() });
     let mut framer = phase2::Framer::new();
     let mut vocoder = mbe::Decoder::new(mbe::lcg(1), mbe::Profile::Enhanced);

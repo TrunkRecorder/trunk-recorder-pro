@@ -4,6 +4,7 @@
 //! low), plus the counts the session already keeps. Looks at one sample in
 //! [`EVERY`], so it costs next to nothing on the sample path.
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::collections::VecDeque;
 
 use trunk_core::metrics::Sink;
@@ -45,9 +46,17 @@ pub struct SampleMeter {
     /// The last [`QUIET_S`] reports' peaks, dBFS, and whether it's quiet now.
     peaks: VecDeque<f64>,
     quiet: bool,
+    /// Since the last report, the latest its samples came against its sample clock, ms ([`Self::late`]).
+    late_ms: Option<f64>,
 }
 
 impl SampleMeter {
+    /// Samples that came `ms` later than its sample clock expects them, from the link's best
+    /// (a source over the network: the session's `ClockFit`).
+    pub fn late(&mut self, ms: f64) {
+        self.late_ms = Some(self.late_ms.map_or(ms, |m| m.max(ms)));
+    }
+
     /// RTL-SDR u8 IQ (127.5 is zero; 0 and 255 are the rails).
     pub fn u8(&mut self, bytes: &[u8]) {
         self.samples += bytes.len() as u64 / 2;
@@ -66,6 +75,24 @@ impl SampleMeter {
             looked += 1;
         }
         self.peak = self.peak.max((peak as f32 + 0.5) / 127.5);
+        self.clipped += clipped;
+        self.looked += looked;
+    }
+
+    /// 16-bit IQ, interleaved, read as `scale` says: as [`Self::iq`] at its full scale.
+    pub fn i16(&mut self, v: &[i16], scale: I16Scale) {
+        self.samples += v.len() as u64 / 2;
+        let full = scale.full();
+        let mut peak = 0u16;
+        let mut clipped = 0u64;
+        let mut looked = 0u64;
+        for iq in v.chunks_exact(2).step_by(EVERY) {
+            let m = iq[0].unsigned_abs().max(iq[1].unsigned_abs());
+            peak = peak.max(m);
+            clipped += (m as f32 / full >= 0.99) as u64;
+            looked += 1;
+        }
+        self.peak = self.peak.max(peak as f32 / full);
         self.clipped += clipped;
         self.looked += looked;
     }
@@ -89,7 +116,8 @@ impl SampleMeter {
 
     /// Report under the source's scope and start the next window: `peak`
     /// (dBFS), `clipPct` (% of samples at the rails), `quiet` (1 while it is,
-    /// [`Self::quiet`]), and the totals `samples` (→ the measured rate),
+    /// [`Self::quiet`]), `lateMs` (the latest its samples came, a source over the network:
+    /// [`Self::late`]; absent when none came), and the totals `samples` (→ the measured rate),
     /// `dropped` (and by where, `dropped/driver`, `dropped/queue`, `dropped/unreported`), `errors`. `voiced`: it carried a call within
     /// [`VOICE_VOUCHES_S`], so it isn't quiet.
     pub fn report(&mut self, sink: &mut dyn Sink, voiced: bool) {
@@ -115,6 +143,9 @@ impl SampleMeter {
         self.quiet = !voiced && self.peaks.len() == QUIET_S && self.peak_avg() < line + if self.quiet { QUIET_HYST_DB } else { 0.0 };
         if self.quiet {
             sink.gauge("quiet", 1.0);
+        }
+        if let Some(ms) = self.late_ms.take() {
+            sink.gauge("lateMs", ms.round());
         }
         self.peak = 0.0;
         self.looked = 0;
@@ -165,6 +196,23 @@ mod tests {
         assert_eq!(g.0.iter().find(|(n, _)| n == "samples").unwrap().1, 4096.0);
     }
 
+    /// How late a network source's samples came: the latest in each second, absent in a second
+    /// that said nothing of it (a radio on USB, or nothing came).
+    #[test]
+    fn the_latest_samples_of_a_second() {
+        let mut m = SampleMeter::default();
+        let late = |m: &mut SampleMeter| {
+            let mut g = G::default();
+            m.report(&mut g, false);
+            g.0.iter().find(|(n, _)| n == "lateMs").map(|g| g.1)
+        };
+        for ms in [3.2, 140.6, 12.0] {
+            m.late(ms);
+        }
+        assert_eq!(late(&mut m), Some(141.0));
+        assert_eq!(late(&mut m), None);
+    }
+
     /// `seconds` of RTL samples ±`counts` from the middle, reported each second; whether it's quiet after.
     fn rtl(m: &mut SampleMeter, counts: u8, seconds: usize) -> Option<f64> {
         let iq: Vec<u8> = (0..4096).map(|i| if i % 2 == 0 { 128 + counts } else { 127 - counts }).collect();
@@ -196,6 +244,25 @@ mod tests {
         assert!(m.quiet().is_some());
         m.report(&mut G::default(), false);
         assert_eq!(m.quiet(), None, "stopped");
+    }
+
+    /// 16-bit samples read as the float ones they stand for, at 12 bits and at 16.
+    #[test]
+    fn sixteen_bit_as_float() {
+        let report = |feed: &dyn Fn(&mut SampleMeter)| {
+            let mut m = SampleMeter::default();
+            feed(&mut m);
+            let mut g = G::default();
+            m.report(&mut g, false);
+            ["peak", "clipPct", "samples"].map(|k| g.0.iter().find(|(n, _)| n == k).unwrap().1)
+        };
+        for (scale, full) in [(I16Scale::BITS12, 2048.0f32), (I16Scale::BITS16, 32768.0)] {
+            let v: Vec<i16> = (0..4096).map(|i| [(full * 0.1) as i16, -(full * 0.995) as i16][(i / 32) % 2]).collect();
+            let iq: Vec<Complex32> = v.chunks_exact(2).map(|p| Complex32::new(p[0] as f32 / full, p[1] as f32 / full)).collect();
+            let (a, b) = (report(&|m| m.i16(&v, scale)), report(&|m| m.iq(&iq)));
+            assert!((a[0] - b[0]).abs() < 1e-9 && a[1..] == b[1..], "{scale:?}: {a:?} {b:?}");
+            assert!(a[1] > 0.0, "{scale:?}: the −0.995 samples clip");
+        }
     }
 
     #[test]

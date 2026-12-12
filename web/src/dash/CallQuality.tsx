@@ -5,6 +5,7 @@ import { useSelect } from "../controller.ts";
 import type { CallCopy, CallEntry } from "../protocol.ts";
 import { fateLabel } from "../rules.ts";
 import { sourceName } from "./data.ts";
+import { TableWrap } from "../scrollRow.tsx";
 
 const secs = (ms: number) => (ms / 1000).toFixed(1);
 const db = (v: number | null | undefined) => (v == null ? "—" : v.toFixed(0));
@@ -33,7 +34,7 @@ function Copies({ copies }: { copies: CallCopy[] }) {
   const radio = useRadio();
   const longest = Math.max(1, ...copies.map((c) => c.audio_ms));
   return (
-    <div className="table-wrap">
+    <TableWrap>
       <table className="calls call-copies">
         <thead>
           <tr>
@@ -69,7 +70,7 @@ function Copies({ copies }: { copies: CallCopy[] }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </TableWrap>
   );
 }
 

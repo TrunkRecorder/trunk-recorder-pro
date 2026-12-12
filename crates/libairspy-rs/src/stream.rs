@@ -272,6 +272,8 @@ pub(crate) struct StreamShared {
     pub(crate) streaming: AtomicBool,
     /// `device->stop_requested`.
     pub(crate) stop_requested: AtomicBool,
+    /// Keep the reader's bulk endpoint alive while an explicit stop sends receiver-off.
+    receiver_off: Mutex<()>,
     pub(crate) queue: SampleQueue,
 }
 
@@ -282,6 +284,7 @@ impl StreamShared {
         Self {
             streaming: AtomicBool::new(false),
             stop_requested: AtomicBool::new(false),
+            receiver_off: Mutex::new(()),
             queue,
         }
     }
@@ -290,6 +293,21 @@ impl StreamShared {
     /// stop requested (`airspy_is_streaming`).
     pub(crate) fn running(&self) -> bool {
         self.streaming.load(Ordering::SeqCst) && !self.stop_requested.load(Ordering::SeqCst)
+    }
+
+    fn stop_with_receiver_off(&self, receiver_off: impl FnOnce() -> Result<()>) -> Result<()> {
+        let _off = self.receiver_off.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.stop_requested.store(true, Ordering::SeqCst);
+        receiver_off()
+    }
+
+    /// Stop was published with the receiver-off lock held. Wait for the
+    /// control transfer to return before touching the outstanding reads.
+    pub(crate) fn finish_reading(&self, cancel_and_drain: impl FnOnce()) {
+        drop(self.receiver_off.lock());
+        cancel_and_drain();
+        self.streaming.store(false, Ordering::SeqCst);
+        self.queue.shutdown();
     }
 }
 
@@ -351,7 +369,7 @@ struct Polled {
 impl Device {
     /// `airspy_set_receiver_mode`: `AIRSPY_RECEIVER_MODE` with the
     /// mode in wValue.
-    fn set_receiver_mode(&self, mode: ReceiverMode) -> Result<()> {
+    pub(crate) fn set_receiver_mode(&self, mode: ReceiverMode) -> Result<()> {
         // airspy_set_receiver_mode sends no payload (NULL, 0).
         let payload: [u8; 0] = [];
         let n = self.vendor_out(Command::ReceiverMode, mode as u16, NO_WINDEX, &payload)?;
@@ -582,8 +600,8 @@ impl Device {
         let Some(mut workers) = self.take_stream_workers() else {
             return self.set_receiver_mode(ReceiverMode::Off);
         };
-        workers.shared.stop_requested.store(true, Ordering::SeqCst);
-        let mode_result = self.set_receiver_mode(ReceiverMode::Off);
+        let mode_result =
+            workers.shared.stop_with_receiver_off(|| self.set_receiver_mode(ReceiverMode::Off));
 
         // kill_io_threads: clear flags, wake the consumer, join both.
         workers.shared.streaming.store(false, Ordering::SeqCst);
@@ -628,6 +646,53 @@ mod tests {
 
     fn make_queue() -> SampleQueue {
         SampleQueue::with_pool(3, 4, BUFFER_SIZE) // 3 slots, 4-buffer pool, tiny for tests
+    }
+
+    fn assert_reader_waits_for_receiver_off(result: Result<()>) {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+
+        let shared = StreamShared::new(make_queue());
+        shared.streaming.store(true, Ordering::SeqCst);
+        let expected_error = result.as_ref().err().map(ToString::to_string);
+        let deadline = Duration::from_secs(5);
+        let (off_started, off_entered) = channel();
+        let (release_off, finish_off) = channel();
+        let (reader_stopping, reader_ready) = channel();
+        let (bulk_cancelled, bulk_cancel) = channel();
+        std::thread::scope(|scope| {
+            let shared = &shared;
+            let stop = scope.spawn(move || {
+                shared.stop_with_receiver_off(|| {
+                    off_started.send(()).expect("signal receiver-off");
+                    finish_off.recv_timeout(deadline).expect("release receiver-off");
+                    result
+                })
+            });
+            off_entered.recv_timeout(deadline).expect("receiver-off started");
+            assert!(!shared.running(), "sample delivery stopped before receiver-off");
+            let reader = scope.spawn(move || {
+                reader_stopping.send(()).expect("signal reader teardown");
+                shared.finish_reading(|| bulk_cancelled.send(()).expect("signal bulk cancellation"));
+            });
+            reader_ready.recv_timeout(deadline).expect("reader reached teardown");
+            let while_pending = bulk_cancel.recv_timeout(Duration::from_millis(100));
+            release_off.send(()).expect("finish receiver-off");
+            let actual_error = stop.join().expect("stop thread").err().map(|error| error.to_string());
+            assert_eq!(actual_error, expected_error);
+            assert_eq!(while_pending, Err(RecvTimeoutError::Timeout));
+            bulk_cancel.recv_timeout(deadline).expect("bulk cancelled after receiver-off");
+            reader.join().expect("reader thread");
+        });
+    }
+
+    #[test]
+    fn bulk_cancellation_waits_for_receiver_off_success() {
+        assert_reader_waits_for_receiver_off(Ok(()));
+    }
+
+    #[test]
+    fn bulk_cancellation_runs_after_receiver_off_times_out() {
+        assert_reader_waits_for_receiver_off(Err(nusb::transfer::TransferError::Cancelled.into()));
     }
 
     /// Phase 1: the production queue must size its pool from the
@@ -823,6 +888,7 @@ mod tests {
             BulkRead::Fill(0xEF),
         ]);
         let mut device = Device::from_transport(Arc::clone(&transport) as Arc<_>);
+        transport.take_recorded();
         device.set_sample_type(SampleType::Raw).expect("set type");
 
         let (tx, rx) = mpsc::channel();
@@ -1036,6 +1102,7 @@ mod tests {
         let transport = Arc::new(MockTransport::default());
         transport.script_bulk(vec![BulkRead::Fill(0x11)]);
         let mut device = Device::from_transport(Arc::clone(&transport) as Arc<_>);
+        transport.take_recorded();
         device.set_sample_type(SampleType::Raw).expect("set type");
         device.start_rx(|_| true).expect("start_rx");
         device.stop_rx().expect("stop");
@@ -1068,6 +1135,7 @@ mod tests {
         let transport = Arc::new(MockTransport::default());
         transport.script_bulk(vec![BulkRead::Fill(0x11)]);
         let mut device = Device::from_transport_as(Family::Rfone, Arc::clone(&transport) as Arc<_>);
+        transport.take_recorded();
         device.set_sample_type(SampleType::Raw).expect("set type");
         device.start_rx(|_| true).expect("start_rx");
         device.stop_rx().expect("stop");

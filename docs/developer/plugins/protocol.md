@@ -234,6 +234,28 @@ under the status. A later `status` doesn't hide it, and the plugin's health is t
 status and its notices. A notice with the same `key` replaces it; one with no `state` takes it
 away; all go when the plugin stops or restarts. (Since SDK 0.16.0.)
 
+### `alert`
+
+```json
+{ "type": "alert", "title": "Emergency", "text": "TG 1541 Prisons PICC", "rule": "Emergencies",
+  "short_name": "phila", "talkgroup": 1541, "call_id": 4182 }
+```
+
+Something for the people watching the recorder to know now: an emergency, a talkgroup heard for
+the first time, a page a rule matched. The recorder puts it on its event feed (the dashboard's
+Lately and Events pages, and every connection's [`monitorEvent`](../../api/README.md) of kind
+`alert`, View connections too) and keeps it with the recent events, so an app that connects later
+still gets it. It isn't for the plugin's own health (`status`, `notice`), nor for every call.
+
+| Field | |
+|---|---|
+| `title` | The headline: `Emergency`, a rule's own title |
+| `text` | Optional: for a person to read |
+| `rule` | Optional: what in the plugin raised it (a rule's name) |
+| `short_name`, `talkgroup`, `unit` | Optional: the system, talkgroup and radio it's about. With a system and talkgroup, its row opens that talkgroup |
+| `transmission_id`, `path` | Optional: the concluded call it's about, and where it's filed (the `call.concluded`'s `path`): what an app plays |
+| `call_id` | Optional: instead, the call still running (a `call.start`'s `id`, a tap chunk's `call_id`) |
+
 ### `call.result`
 
 ```json

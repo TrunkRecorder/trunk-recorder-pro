@@ -96,7 +96,9 @@ struct Slot {
     held: Vec<(Option<usize>, [u8; 49], u32)>,
     end_s: f64,
     /// Who is talking (MAC_PTT, voice channel user messages), and what its
-    /// messages said of the transmission, until it ends.
+    /// messages said of the transmission. Named until the next transmission
+    /// starts (or the slot's next call): a Harris talker alias or position
+    /// often follows MAC_END_PTT.
     talker: Option<u32>,
     flags: Flags,
     /// The group the MAC_PTT named, and the one the slot was granted for: a
@@ -222,7 +224,8 @@ impl Slot {
     }
 
     /// The transmission is over (MAC_END_PTT, hangtime, idle): voice still
-    /// waiting for a sync that won't come goes out (or is dropped).
+    /// waiting for a sync that won't come goes out (or is dropped). (Its
+    /// talker stays named, for what comes after: [`Slot::start`] forgets it.)
     fn end(&mut self, c: usize, keys: &Option<Arc<Keyring>>, out: &mut Vec<(usize, TrackerOut)>) -> u64 {
         let bad = self.release_held(c, out);
         if self.active {
@@ -231,7 +234,6 @@ impl Slot {
         self.active = false;
         self.set_es(None, keys);
         self.last_vb = None;
-        self.talker = None;
         bad
     }
 }
@@ -273,6 +275,10 @@ impl TdmaTracker {
         for (s, tg) in self.slots.iter_mut().zip(slots) {
             if s.granted != tg {
                 s.granted = tg;
+                // Between transmissions: the last talker isn't the next call's.
+                if !s.active {
+                    s.talker = None;
+                }
                 let es = s.crypt.es.take();
                 s.set_es(es, &self.keys);
             }
@@ -784,6 +790,44 @@ mod tests {
         assert_eq!(ended(&outs(&mut t, &[(tx.mac_packet(0, BURST_FACCH_U, &end(SEED.0 as u16), None), 0.4)])), 1);
         assert!(!t.slots[0].active);
         assert_eq!(ended(&outs(&mut t, &[(tx.mac_packet(0, BURST_FACCH_U, &end(SEED.0 as u16), None), 0.5)])), 0, "repeated: nothing more");
+    }
+
+    /// A Harris talker alias (MAC message 0xA8, MFID 0xA4) often comes after
+    /// the transmission's MAC_END_PTT, in the hangtime that follows: it names
+    /// the radio that just talked, until the next transmission names another.
+    #[test]
+    fn a_harris_alias_after_end_ptt_names_the_last_talker() {
+        let tx = tx(None, 1);
+        let cc = SEED.0 as u16;
+        let ptt = |src: u32| pdu(MAC_PTT, 1, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, (src >> 16) as u8, (src >> 8) as u8, src as u8, 0x08, 0x9f]);
+        let end = pdu(MAC_END_PTT, 7, &[(cc >> 8) as u8, cc as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x08, 0x9f]);
+        let alias = pdu(MAC_HANGTIME, 7, &[0xa8, 0xa4, 11, b'M', b'E', b'D', b'I', b'C', b' ', b'4', b'1']);
+        let aliases = |o: Vec<TrackerOut>| o.into_iter().filter_map(|o| if let TrackerOut::Alias(a) = o { Some((a.unit, a.alias)) } else { None }).collect::<Vec<_>>();
+        let mut t = tracker();
+        let o = outs(&mut t, &[
+            (tx.mac_packet(11, BURST_SACCH_S, &ptt(0x123456), Some(0)), 0.0),
+            (tx.mac_packet(0, BURST_FACCH_U, &end, None), 0.4),
+        ]);
+        assert!(o.iter().any(|o| matches!(o, TrackerOut::Ended)) && !t.slots[0].active);
+        // Twice: hangtime after hangtime still names it.
+        for at in [0.45, 0.5] {
+            let o = outs(&mut t, &[(tx.mac_packet(0, BURST_FACCH_S, &alias, Some(0)), at)]);
+            assert_eq!(aliases(o), [(0x123456, "MEDIC 41".to_string())], "at {at}");
+        }
+        // Its position (MAC message 0xAA, SDRTrunk's L3Harris sample) too.
+        let gps = pdu(MAC_HANGTIME, 7, &[0xaa, 0xa4, 0x11, 0x06, 0xcc, 0x03, 0x1e, 0x15, 0x0e, 0x8a, 0x53, 0xc0, 0xe6, 0x92, 0x00, 0x06, 0x1c]);
+        let o = outs(&mut t, &[(tx.mac_packet(0, BURST_FACCH_S, &gps, Some(0)), 0.55)]);
+        assert_eq!(o.iter().filter_map(|o| if let TrackerOut::Position(p) = o { Some(p.unit) } else { None }).collect::<Vec<_>>(), [0x123456]);
+        // The slot granted to another call: the last talker isn't its.
+        t.listen([Some(401), None]);
+        let o = outs(&mut t, &[(tx.mac_packet(0, BURST_FACCH_S, &alias, Some(0)), 0.6)]);
+        assert_eq!(aliases(o), []);
+        // The next transmission's talker is another radio: the alias is its.
+        let o = outs(&mut t, &[
+            (tx.mac_packet(11, BURST_SACCH_S, &ptt(0x0a0b0c), Some(1)), 1.0),
+            (tx.mac_packet(0, BURST_FACCH_S, &alias, Some(1)), 1.1),
+        ]);
+        assert_eq!(aliases(o), [(0x0a0b0c, "MEDIC 41".to_string())]);
     }
 
     /// A protected MAC PDU (BBAD-A §4.3) is discarded: its contents,

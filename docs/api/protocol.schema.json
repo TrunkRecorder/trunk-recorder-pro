@@ -1210,6 +1210,9 @@
             "kind": {
               "type": "string",
               "const": "radios"
+            },
+            "source": {
+              "type": "number"
             }
           },
           "required": [
@@ -1255,7 +1258,7 @@
           "additionalProperties": false
         }
       ],
-      "description": "What a capture asked for by hand records: every radio, one site's control channel (its `index`), or the next call on a system (on one of its talkgroups)."
+      "description": "What a capture asked for by hand records: every radio (or one: its `id` in `status.sources`), one site's control channel (its `index`), or the next call on a system (on one of its talkgroups)."
     },
     "CarrierCall": {
       "type": "object",
@@ -2488,6 +2491,15 @@
           "minItems": 2,
           "maxItems": 2
         },
+        "oversampleRange": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "What it runs at oversampling, Hz, when it can (a bladeRF 2.0's)."
+        },
         "gains": {
           "type": "array",
           "items": {
@@ -2610,6 +2622,10 @@
             },
             "platform": {
               "type": "string"
+            },
+            "computer": {
+              "type": "string",
+              "description": "This computer's name: what the recorder is called (tab title, rail) when `server.name` is empty."
             },
             "api": {
               "type": "number",
@@ -4549,7 +4565,8 @@
                 "clockOk",
                 "clockStep",
                 "problem",
-                "problemGone"
+                "problemGone",
+                "alert"
               ]
             },
             "system": {
@@ -4608,7 +4625,7 @@
             },
             "title": {
               "type": "string",
-              "description": "Source events: what the source was called then (\"Source 2 (roof)\", Source::title)."
+              "description": "Source events: what the source was called then (\"Source 2 (roof)\", Source::title). alert: its headline (\"Emergency\")."
             },
             "perS": {
               "type": "number"
@@ -4621,7 +4638,18 @@
               "description": "sourceQuiet: its peaks over the last minute, averaged, dBFS (gain may be low: no call on it for a day)."
             },
             "plugin": {
+              "type": "string",
+              "description": "pluginHealth, alert: the plugin's id."
+            },
+            "rule": {
+              "type": "string",
+              "description": "alert: what in the plugin raised it (a rule's name); the call it's about, concluded (`transmissionId`, filed at `path`) or still running (`callId`). With `system`, `talkgroup`, `unit`, `text`."
+            },
+            "transmissionId": {
               "type": "string"
+            },
+            "callId": {
+              "type": "number"
             },
             "state": {
               "$ref": "#/definitions/PluginState"
@@ -4737,6 +4765,12 @@
             "loading": {
               "type": "boolean"
             },
+            "since": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "series": {
               "type": "object",
               "additionalProperties": {
@@ -4768,6 +4802,7 @@
                 "talkgroups",
                 "units",
                 "tg",
+                "sites",
                 "unit",
                 "freqs",
                 "lengths",
@@ -4925,6 +4960,20 @@
             },
             "lengths": {
               "$ref": "#/definitions/LengthHistogram"
+            },
+            "sites": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/TgSiteRow"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "sites: where the talkgroup (tg) is heard (null: it never was; empty: a system of one site)."
             },
             "recent": {
               "type": "array",
@@ -5759,6 +5808,10 @@
         "name": {
           "type": "string"
         },
+        "text": {
+          "type": "string",
+          "description": "What it's of, in words (\"Every radio\", \"Source 2 (north)\")."
+        },
         "seconds": {
           "type": "number"
         },
@@ -5768,6 +5821,7 @@
       },
       "required": [
         "name",
+        "text",
         "seconds",
         "elapsedS"
       ],
@@ -6158,6 +6212,15 @@
           "minItems": 2,
           "maxItems": 2
         },
+        "oversampleRange": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "What it runs at oversampling, Hz, when it can (a bladeRF 2.0's)."
+        },
         "gains": {
           "type": "array",
           "items": {
@@ -6192,6 +6255,7 @@
       "type": "string",
       "enum": [
         "ignored",
+        "notPicked",
         "unknownTg",
         "encrypted",
         "noSource",
@@ -9691,6 +9755,15 @@
                     "minItems": 2,
                     "maxItems": 2
                   },
+                  "oversampleRange": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "description": "What it runs at oversampling, Hz, when it can (a bladeRF 2.0's)."
+                  },
                   "gains": {
                     "type": "array",
                     "items": {
@@ -9862,7 +9935,7 @@
               "type": "string"
             },
             "wireFormat": {
-              "type": "string"
+              "$ref": "#/definitions/WireFormat"
             }
           },
           "required": [
@@ -10084,6 +10157,12 @@
             },
             "biasTee": {
               "type": "boolean"
+            },
+            "oversample": {
+              "type": "boolean"
+            },
+            "wireFormat": {
+              "$ref": "#/definitions/WireFormat"
             }
           },
           "required": [
@@ -10560,7 +10639,7 @@
             "number",
             "null"
           ],
-          "description": "The radio's crystal error, measured from its sample clock against this computer's clock, ppm (+: fast); null until measured (about 10 s)."
+          "description": "The radio's crystal error, measured from its sample clock against this computer's clock, ppm (+: fast); null until measured (about 10 s), and for a radio over the network whose rate is past any crystal's (±1000 ppm: samples missing, counted as `lost.unreported`)."
         },
         "tunePpm": {
           "type": "number",
@@ -10641,6 +10720,10 @@
         "talkgroupIndex": {
           "type": "boolean",
           "description": "Index calls by their talkgroups (default true), so a talkgroup's calls page back as far as the store keeps them; off, a talkgroup's list is its recent calls."
+        },
+        "siteActivity": {
+          "type": "boolean",
+          "description": "Keep where each talkgroup and radio is heard, for a system of several sites (default true): a talkgroup's Sites card and most active site. Off under `lowWrite`."
         }
       },
       "required": [
@@ -11557,6 +11640,10 @@
           "$ref": "#/definitions/RecordingOverride",
           "description": "Its own recording rules; each left out is the Recording tab's."
         },
+        "recordTalkgroups": {
+          "$ref": "#/definitions/TalkgroupPick",
+          "description": "Which of its talkgroups it records (left out: every one). Those left out aren't recorded (`notPicked`), unless patched with one that is."
+        },
         "unitNames": {
           "$ref": "#/definitions/UnitNames",
           "description": "Names for its radios (Trunk Recorder's unitTagsFile and unitTagsMode)."
@@ -11749,8 +11836,7 @@
         "preferredSite",
         "ignore"
       ],
-      "additionalProperties": false,
-      "description": "A system's talkgroup: one row of its talkgroup file (Trunk Recorder's columns), as the recorder keeps it. CSV is only for a file loaded or downloaded."
+      "additionalProperties": false
     },
     "TalkgroupEdit": {
       "type": "object",
@@ -11775,6 +11861,14 @@
       "additionalProperties": false,
       "description": "What an edit of one talkgroup sets; what's left out stays as it is."
     },
+    "TalkgroupMode": {
+      "type": "string",
+      "enum": [
+        "all",
+        "only",
+        "allBut"
+      ]
+    },
     "TalkgroupName": {
       "type": "object",
       "properties": {
@@ -11791,6 +11885,28 @@
       ],
       "additionalProperties": false,
       "description": "A talkgroup and its alpha tag from the system's talkgroup file (\"\" when not in it)."
+    },
+    "TalkgroupPick": {
+      "type": "object",
+      "properties": {
+        "talkgroupMode": {
+          "$ref": "#/definitions/TalkgroupMode"
+        },
+        "talkgroupAllow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "talkgroupDeny": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "description": "Which talkgroups: every one, only some (less any excepted), or all but some. Entries are numbers, ranges (`1000-1099`) or patterns (`2????`: `*` any digits, `?` one). The plugin SDK's `Talkgroups`: a system's `recordTalkgroups`, and a plugin's system settings (flattened among them). A list its mode doesn't use is kept."
     },
     "TapRoute": {
       "type": "object",
@@ -11865,6 +11981,16 @@
             "type": "number"
           },
           "description": "Calls per hour, oldest first."
+        },
+        "site": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A system of several sites: the site it was most active on in the query's hours (by airtime; none when two are level to the tenth of a second), and how many it was heard on."
+        },
+        "siteCount": {
+          "type": "number"
         }
       },
       "required": [
@@ -11884,6 +12010,55 @@
       ],
       "additionalProperties": false,
       "description": "A talkgroup as heard (radioQuery talkgroups / tg)."
+    },
+    "TgSiteRow": {
+      "type": "object",
+      "properties": {
+        "site": {
+          "type": "string",
+          "description": "Its name now."
+        },
+        "siteId": {
+          "type": "number",
+          "description": "Its id (a rename keeps it)."
+        },
+        "calls": {
+          "type": "number",
+          "description": "Grants of the talkgroup on that site in the query's hours, recorded or not, whichever site's copy was kept."
+        },
+        "secs": {
+          "type": "number",
+          "description": "The air they held."
+        },
+        "share": {
+          "type": "number",
+          "description": "Its percentage of the sites' airtime together."
+        },
+        "last": {
+          "type": "number",
+          "description": "When it was last heard on that site, ever (Unix s; 0: never, radios only)."
+        },
+        "affiliated": {
+          "type": "number",
+          "description": "Radios affiliated with the talkgroup at that site now."
+        },
+        "top": {
+          "type": "boolean",
+          "description": "The most active site."
+        }
+      },
+      "required": [
+        "site",
+        "siteId",
+        "calls",
+        "secs",
+        "share",
+        "last",
+        "affiliated",
+        "top"
+      ],
+      "additionalProperties": false,
+      "description": "One site's part of a talkgroup (radioQuery sites), the most active first."
     },
     "TlsSetup": {
       "type": "object",
@@ -12997,6 +13172,7 @@
                 "talkgroups",
                 "units",
                 "tg",
+                "sites",
                 "unit",
                 "freqs",
                 "lengths",
@@ -13958,6 +14134,15 @@
       ],
       "additionalProperties": false,
       "description": "A watched site's detail, one shape whatever its protocol (the recorder's WatchedDetail)."
+    },
+    "WireFormat": {
+      "type": "string",
+      "enum": [
+        "sc16",
+        "sc12",
+        "sc8"
+      ],
+      "description": "Samples on a radio's link (a USRP's or bladeRF's `wireFormat`): 16-bit, 12-bit packed, or 8-bit IQ; absent, the driver chooses."
     }
   }
 }

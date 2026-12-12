@@ -107,6 +107,8 @@ export interface AppState {
   quit: boolean;
   version: string;
   platform: string;
+  /** This computer's name (hello): see [`recorderName`]. */
+  computer: string;
   configPath: string;
   phase: Phase;
   error: string | null;
@@ -267,6 +269,7 @@ let state: AppState = {
   quit: false,
   version: "",
   platform: "",
+  computer: "",
   configPath: "",
   phase: "idle",
   error: null,
@@ -411,6 +414,15 @@ export function can(c: Capability): boolean {
 }
 
 /**
+ * What this recorder is called: `server.name` (Interfaces → Direct connections), else this
+ * computer's name; "" when neither is known (the browser build). The tab title and the rail
+ * show it, so several recorders' tabs tell apart; apps on the network list it by the same.
+ */
+export function recorderName(s: Pick<AppState, "config" | "computer">): string {
+  return s.config?.server.name?.trim() || s.computer;
+}
+
+/**
  * Whether this connection may change the recorder (hello.access is control):
  * what to show. A view-only one sees no setup, no Start and no editors.
  */
@@ -478,13 +490,15 @@ function take(m: FromRecorder): void {
   switch (m.type) {
     // The greeting's end: everything before it said how things are now.
     case "hello":
-      set({ version: m.version, platform: m.platform, configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
+      set({ version: m.version, platform: m.platform, computer: m.computer ?? "", configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
       void refreshSession();
       if (state.listen) transport.send({ type: "listen", on: true, system: state.listenSystem, talkgroup: state.listenTalkgroup });
       // (A new connection: it watches nothing until told.)
       sendTopics(true);
       // Edits not answered before the connection dropped: sent again (shown meanwhile).
       for (const u of unanswered) sendNameEdit(u);
+      // Lists that waited for an edit of the config the drop left unanswered: after the one still to send, else now (the greeting's config says which systems it has).
+      if (!pendingConfig) sendListsAfterSave(server.config);
       break;
     case "state":
       set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], dropped: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
@@ -747,12 +761,36 @@ export type StatsRange = "10m" | "1h" | "6h" | "24h" | "7d" | "30d" | "90d" | "1
 
 /** The history of `series` (names or `prefix*`) over `range`. */
 export function statsQuery(series: string[], range: StatsRange, points?: number): Promise<StatsResult> {
-  return ask<StatsResult>({ type: "statsQuery", id: nextId++, series, range, ...(points ? { points } : {}) });
+  return ask<StatsResult>({ type: "statsQuery", id: nextId++, series, range, ...(points ? { points } : {}) }).then(noteSince);
+}
+
+/** How far back the history goes (Unix s; null: not known yet), as the latest `statsResult` said. */
+let historySince: number | null = null;
+const sinceListeners = new Set<() => void>();
+
+function noteSince(r: StatsResult): StatsResult {
+  if (r.type === "statsResult" && r.since !== undefined && r.since !== historySince) {
+    historySince = r.since;
+    for (const f of sinceListeners) f();
+  }
+  return r;
+}
+
+/** How far back the history goes ([`noteSince`]), kept up as answers come. */
+export function useHistorySince(): number | null {
+  return useSyncExternalStore(
+    (f) => {
+      sinceListeners.add(f);
+      return () => sinceListeners.delete(f);
+    },
+    () => historySince,
+    () => historySince,
+  );
 }
 
 /** The history of `series` from `from` (Unix s) to now. */
 export function statsSince(series: string[], from: number, points?: number): Promise<StatsResult> {
-  return ask<StatsResult>({ type: "statsQuery", id: nextId++, series, from, to: Math.floor(Date.now() / 1000), ...(points ? { points } : {}) });
+  return ask<StatsResult>({ type: "statsQuery", id: nextId++, series, from, to: Math.floor(Date.now() / 1000), ...(points ? { points } : {}) }).then(noteSince);
 }
 
 export type RadioQuery = Omit<Extract<ToRecorder, { type: "radioQuery" }>, "type" | "id">;
@@ -1132,7 +1170,27 @@ function setNames<L extends NameList>(list: L, system: string, rows: NameRows[L]
   const had = state[list][system] ?? [];
   const shown = list === "talkgroups" ? talkgroupsReplace(had as Talkgroup[], rows as Talkgroup[], fromNow(from)) : unitNamesReplace(had as UnitName[], rows as UnitName[], fromNow(from));
   set({ [list]: withList<unknown>(state[list], system, shown), saveStatus: "saving", saveError: null } as Partial<AppState>);
-  transport.send(list === "talkgroups" ? { type: "setTalkgroups", system, talkgroups: rows as Talkgroup[], from } : { type: "setUnitNames", system, unitNames: rows as UnitName[], from });
+  const send = () => transport.send(list === "talkgroups" ? { type: "setTalkgroups", system, talkgroups: rows as Talkgroup[], from } : { type: "setUnitNames", system, unitNames: rows as UnitName[], from });
+  // After an edit of the config made before it (the recorder takes a system's names once it has the system: one just imported or added).
+  if (!pendingConfig && !saving && !queued) send();
+  else {
+    listsAfterSave.push({ key: k, system, send });
+    flushConfig();
+  }
+}
+
+/** Whole lists set while an edit of the config waited to be saved: sent, in order, once it is. */
+let listsAfterSave: { key: string; system: string; send: () => void }[] = [];
+
+/** The config edits before them are answered: the lists waiting go; after one refused or lost (`has`: the recorder's config), only those of a system it has. */
+function sendListsAfterSave(has?: Config | null): void {
+  const waiting = listsAfterSave;
+  listsAfterSave = [];
+  for (const w of waiting) {
+    if (has === undefined || systemNamed(has, w.system)) w.send();
+    else if (wholeSent.get(w.key)) wholeSent.set(w.key, wholeSent.get(w.key)! - 1);
+  }
+  saveSettled();
 }
 
 /**
@@ -1311,6 +1369,7 @@ function configSaved(version: number, error: string | undefined): void {
     if (server.config) set({ config: keepCards(server.config, state.config) });
     basedOn = server.version;
     set({ error });
+    sendListsAfterSave(server.config);
     return;
   }
   basedOn = version;
@@ -1318,7 +1377,7 @@ function configSaved(version: number, error: string | undefined): void {
   if (queued) {
     queued = false;
     sendConfig();
-  }
+  } else sendListsAfterSave();
   saveSettled();
 }
 

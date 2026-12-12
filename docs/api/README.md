@@ -421,8 +421,15 @@ recorder makes the secret and shows it once; the config keeps only its
 SHA-256. Ask the recorder's owner for one, `listen` unless your program
 changes things.
 
-Without a token that gives it access, a request gets `anonymous`'s access
-(none unless set to `listen`). With none:
+Without a token, a request gets `anonymous`'s access (none unless set to
+`listen`). A token sent (`Authorization: Bearer` or `?token=`) that isn't
+one of the recorder's (removed, made again, mistyped) is refused with
+**401** and `WWW-Authenticate: Bearer error="invalid_token"`, whatever
+`anonymous` allows, so a program finds out rather than quietly getting
+`listen`; a WebSocket is refused before it opens. (A browser's session or
+a sign-in proxy in front still says who: a proxy may send a bearer token
+of its own.) (The routes open to
+anyone, below, still answer.) With no access:
 
 - a browser asking for a page gets the recorder's sign-in page in its place,
   at the same URL (`GET /signin` is the same page on purpose: a visitor
@@ -646,6 +653,105 @@ requests still have to get through the proxy: `tailscale serve` passes
 them; Cloudflare Access wants a service token's `CF-Access-Client-Id` and
 `CF-Access-Client-Secret` headers, which let a program through and sign
 nobody in.
+
+### Pairing with a QR code
+
+A phone or tablet app can be set up without typing anything: when the
+owner makes a **View** token in Setup → **Access**, the banner that shows
+its secret also shows a QR code, **Scan with an app**. The code is a
+**pairing link**: the recorder's address, the token and the user's name.
+Any app may read it. Nothing is registered, and the recorder makes and
+stores nothing new for it: it's the token the banner shows once anyway.
+
+```
+trp://pair?url=<address>&token=<secret>&name=<user name>
+```
+
+| Field | |
+|---|---|
+| `url` | The built-in interface's origin, `http://192.168.1.20:8080` or `https://radio.example.com`: scheme, host, port if not the scheme's own, no path. The page offers each address other devices reach (Setup's **Reachable at**), the page's own first unless it's this computer's (`localhost`); the owner picks the one the phone will use |
+| `token` | The user's access token, `trp_` and 64 hex digits |
+| `name` | The user's name on the recorder (`Joe's iPhone`), to show; the token says who, not this |
+
+Each value is percent-encoded (`encodeURIComponent`), so a URL parser
+gets them back exactly. **Ignore any other parameter**: fields may be added
+later, and a link with them still pairs.
+
+**Reading it.** Scan with the platform's own reader (AVFoundation's
+`AVMetadataObjectTypeQRCode` or VisionKit's `DataScannerViewController` on
+iOS, ML Kit or ZXing on Android, `BarcodeDetector` or jsQR in a browser);
+the code is byte mode, UTF-8. Then:
+
+1. Parse the text as a URL. It's one when the scheme is `trp` and the host
+   is `pair`; anything else isn't a pairing link.
+2. Take `url`, `token` and `name` from the query. `url` must parse, with
+   scheme `http` or `https`; `token` must match `^trp_[0-9a-f]{64}$`.
+3. Ask `GET <url>/api/session` with `Authorization: Bearer <token>`.
+   `access` is `"listen"` and `user` the name: it works from here. A 401
+   is a token that's been removed or made again. A request that never
+   arrives is an address this device can't reach (`localhost`, another
+   network): say so, and let the user type another.
+4. Keep the token where the platform keeps secrets (the Keychain, Android's
+   Keystore), never in plain settings, and send it as any token goes
+   (`Authorization: Bearer`, `?token=` on a WebSocket where a header
+   can't go; see above).
+
+```js
+// A pairing link → { url, token, name }, or null when it isn't one.
+function readPairingLink(text) {
+  let u;
+  try { u = new URL(text); } catch { return null; }
+  if (u.protocol !== "trp:" || u.host !== "pair") return null;
+  const q = u.searchParams;
+  const url = q.get("url") ?? "", token = q.get("token") ?? "", name = q.get("name") ?? "";
+  try { if (!/^https?:$/.test(new URL(url).protocol)) return null; } catch { return null; }
+  if (!/^trp_[0-9a-f]{64}$/.test(token)) return null;
+  return { url, token, name };
+}
+
+const p = readPairingLink(scanned);
+const session = await fetch(`${p.url}/api/session`, { headers: { Authorization: `Bearer ${p.token}` } });
+// 200 { access: "listen", user: "Joe's iPhone", … }: then new TrunkClient({ server: p.url, token: p.token })
+```
+
+```swift
+// Swift: the same, from the scanned string.
+func readPairingLink(_ text: String) -> (url: URL, token: String, name: String)? {
+    guard let c = URLComponents(string: text), c.scheme == "trp", c.host == "pair" else { return nil }
+    let q = Dictionary((c.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+    guard let s = q["url"], let url = URL(string: s), ["http", "https"].contains(url.scheme ?? ""),
+          let token = q["token"], token.range(of: "^trp_[0-9a-f]{64}$", options: .regularExpression) != nil
+    else { return nil }
+    return (url, token, q["name"] ?? "")
+}
+```
+
+**Opened by the camera.** An app may register the `trp` scheme, so the
+system camera opens the link in it; but any app can claim `trp`, and on
+iOS which one opens it is undefined when two do. Scan inside the app; treat
+a link that arrives from elsewhere like one scanned, and ask before
+adding it ("Add radio.example.com as Joe's iPhone?").
+
+**What it gives, and how it ends.** A user's own token: View, and no
+expiry. That's the difference from [Apps](#apps), which signs an app in
+through the browser and gives it a token of its own for 30 days (and can
+ask for Admin). Pair a phone that's only to look and listen; use the
+app sign-in where the person should sign in themselves, or the app needs
+more. The token stops working when the owner removes the user or makes
+their token again; then requests answer 401, and the app should say so
+and offer to scan again.
+
+**The code is the secret.** A photo of it is the token: the page shows it
+only for View, and only while the secret itself is on screen (**Done**,
+removing the user or leaving the page takes it away; an Admin token never
+gets one). Over plain HTTP the token crosses the network in the clear, as
+[above](#signing-in); give the phone an HTTPS or VPN address where there
+is one.
+
+**Making one yourself**, for a token you already have (a headless
+recorder, a kiosk set up by script): the same link, percent-encoded, as
+a QR code by any tool, e.g.
+`qrencode -t ansiutf8 "trp://pair?url=http%3A%2F%2F192.168.1.20%3A8080&token=trp_…&name=kiosk"`.
 
 ### curl
 
@@ -884,12 +990,12 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `reach` | Every 2 s (desktop app); control access only | where the built-in interface can be reached this run: `now`, the address listened on, and `saved`, `server.bind` as saved, each `{ address, listen }` with `listen` `"thisComputer"`, `"every"` or `"one"`; `flag`: `now` is `--bind`'s; `routes[]`, `{ via, url, iface?, public, direct }`, `via` `"local"`, `"network"`, `"tailnet"`, `"tailscaleServe"`, `"funnel"`, `"cloudflare"` or `"hostname"`, `public` from anywhere on the internet, `direct` gone when it listens on this computer only |
 | `rfDetail` | Topic `rf:<source>`: 1/s | `source`, `profile` (the noise floor in 64 slices across the band, dBFS per FFT bin), `channels` (each channel on it: power, floor, SNR, carrier offset, the receiver's eye opening or CQPSK phase error) |
 | `decodeDetail` | Topic `decode:<shortName>`: 1/s | `system`, `channels` (the system's channels as received now, each with its `site`), `sites` (each running site's `index`, `name`, and a watched site's (DMR, NXDN, LTR) `watched`: its `kind`, `facts`, `carriers` (each's `role`, `number`, `other` code and `calls`), `channels` and `unknown` numbers, one shape for every protocol), `patches` (the patches standing now, each once: `supergroup` and `members`) |
-| `monitorEvent` | Something notable happened | `t`, `level` (`info`, `ok`, `warn`, `bad`), `kind` and its fields: control channels (`controlLost`, `controlRegained`; `system`, `site`), talkgroups and radios (`tgFirstSeen`, `tgActive`, `unitFirstSeen`, `unitActive`, `unitAffiliated`, `callVolume`), tones (`tonePattern`: `talkgroup`, `alphaTag` (its name, as its call has it), `text`, `signals`), radios (`sourceDrops`, `sourceClipping`, `sourceQuiet` with `peakDb` (gain may be low; `info`), `sourceRecovered`; each names its source by `source`, its `id`, by `title`, what it was called then, and by `device`, its radio once known: `kind` (its `type`) and `serial`, or `address` for a radio on the network), plugins (`pluginHealth`), the computer (`linkDown`, `linkUp`, `diskLow` with `path` (the disk's name) and `freePct`: `warn` under 10% free, `bad` under 5%; `problem` and `problemGone` with `problem`, one of the [problems](#problems) with no event of its own: memory, CPU, heat, a Pi throttled, M4A that can't be made, the call store), the folders calls are written to (`folderUnwritable` with `folder`, `path`, `why`, `detail` and `fix`; `folderWritable` with `lost`), the RAM spool (`spoolLow` with `critical`, `spoolFull` with `calls`, `spoolRecovered`, `spoolRemoved` with `spool` (its kind) and `remade`), the clock (`clockOff` with `why` and `bad`, `clockOk`, `clockStep` with `byMs`). A trouble's start and its end (lost and regained, a problem and gone, a plugin's warning and ok…) are one episode: both carry `episode` (its id) and `sinceS` (when it first started), the end `ends: true`, and `times` once it has started more than once — a trouble back within 15 min the same way goes on, its start sent again counted. Keep at most one start and one end of an episode: a start replaces the episode's events, an end its end. The event feed's kinds are listed in protocol.ts (`MonitorEvent`) |
+| `monitorEvent` | Something notable happened | `t`, `level` (`info`, `ok`, `warn`, `bad`), `kind` and its fields: control channels (`controlLost`, `controlRegained`; `system`, `site`), talkgroups and radios (`tgFirstSeen`, `tgActive`, `unitFirstSeen`, `unitActive`, `unitAffiliated`, `callVolume`), tones (`tonePattern`: `talkgroup`, `alphaTag` (its name, as its call has it), `text`, `signals`), radios (`sourceDrops`, `sourceClipping`, `sourceQuiet` with `peakDb` (gain may be low; `info`), `sourceRecovered`; each names its source by `source`, its `id`, by `title`, what it was called then, and by `device`, its radio once known: `kind` (its `type`) and `serial`, or `address` for a radio on the network), plugins (`pluginHealth`), the computer (`linkDown`, `linkUp`, `diskLow` with `path` (the disk's name) and `freePct`: `warn` under 10% free, `bad` under 5%; `problem` and `problemGone` with `problem`, one of the [problems](#problems) with no event of its own: memory, CPU, heat, a Pi throttled, M4A that can't be made, the call store), the folders calls are written to (`folderUnwritable` with `folder`, `path`, `why`, `detail` and `fix`; `folderWritable` with `lost`), the RAM spool (`spoolLow` with `critical`, `spoolFull` with `calls`, `spoolRecovered`, `spoolRemoved` with `spool` (its kind) and `remade`), the clock (`clockOff` with `why` and `bad`, `clockOk`, `clockStep` with `byMs`), and a plugin's alerts (`alert`: `plugin`, `title`, and when it says them `text`, `rule`, `system`, `talkgroup`, `unit`, the call by `transmissionId` and `path` or, still running, `callId`; [the plugin's `alert`](../developer/plugins/protocol.md#alert)). A trouble's start and its end (lost and regained, a problem and gone, a plugin's warning and ok…) are one episode: both carry `episode` (its id) and `sinceS` (when it first started), the end `ends: true`, and `times` once it has started more than once — a trouble back within 15 min the same way goes on, its start sent again counted. Keep at most one start and one end of an episode: a start replaces the episode's events, an end its end. The event feed's kinds are listed in protocol.ts (`MonitorEvent`) |
 | `unitEvent` | Topic `unit`: as it happens | `event`: what a radio did, on the control channel or a call, as the `unit` plugin topic has it ([`UnitEvent`](../developer/plugins/events.md#unit)): `system`, `system_id`, `short_name`, `site`, `site_id`, `kind` (`registration`, `deregistration`, `affiliation`, `acknowledge`, `location`, `data_grant`, `answer_request`, `private_call`, `call_alert`, `emergency_alarm`, `position` with `lat` and `lon`, `alias` with `text`), `unit` and its `tag`, `talkgroup` and its `alpha_tag`, `emergency`, `time` (Unix s). Calls (grants) come as `status` and `concluded` |
 | `subscribed` | Answers `subscribe` | `topics` |
 | `callsResult` | Answers `callsQuery` | `id` (as asked), `entries` (`CallEntry[]`, newest first, ordered by start time then path), `next?` (present only when more calls remain: send it back as `cursor` for the next page), `error?` (the call store is off or failed: the page is the recent calls alone) |
 | `keys` | On connecting, and after an unlock, a lock or a config change (control access) | `sources[]`: `{ name, systems, unlocked }`, each key container that waits for a password |
-| `statsResult` | Answers `statsQuery` | `id`, `from`, `to`, `loading` (the history files are still being read), `series`: name → `{ t0, stepS, v, lo, hi, n }` |
+| `statsResult` | Answers `statsQuery` | `id`, `from`, `to`, `loading` (the history files are still being read), `since` (how far back the history goes, Unix s, any series; null: nothing yet: a span longer than a week is worth offering only once the history reaches past the shorter one), `series`: name → `{ t0, stepS, v, lo, hi, n }` |
 | `radioResult` | Answers `radioQuery` | `id`, `what`, and by `what`: `rows` (talkgroups / radios / frequencies / tone patterns heard), `outOfBand` (freqs), `row` and its detail, `systems` (summary), `histogram` |
 | `pluginActionResult` | Answers `pluginAction`, to its sender | `id`, `ok`, `message`: what the plugin said of it (or why there's no answer: it isn't running, or didn't answer within 15 s) |
 | `concluded` | A call was recorded | `entry`: `{ path, record, audio, json, products? }`; `audio` / `json`: whether they stay in the recordings folder once the plugins are done (`audio`: some audio, .wav or .m4a, stays: **Keep .wav** / **Keep .m4a**; `json`: **Keep call JSON**; false: deleted then); `products`: what plugins made of it so far (a `product` each, without its `call`) |
@@ -968,7 +1074,7 @@ too.
 | `removeInterface` | `id` | Stop serving it and forget it; an installed copy is deleted. |
 | `subscribe` | `topics` | What this connection watches (replaces the last): `spectrum:<source>`, `log`, `log:<shortName>`, `rf:<source>`, `decode:<shortName>`, `platform`, `unit` (→ `subscribed`). |
 | `statsQuery` | `id`, `series` (names, or prefixes ending in `*`), `range` (`10m` / `1h` / `6h` / `24h` / `7d` / `30d` / `90d` / `1y`) or `from` / `to` (Unix s), `points?` | The history of series, averaged down to about `points` steps (→ `statsResult`). Up to a day (a week without a store) is answered from memory by the minute; further back (`7d` with a store, `30d`, `90d`, `1y`, or an older `from`) is the store's hours, needs `history` in `hello.capabilities`, and its steps are whole hours or days, as far back as `storage.statsDays` keeps. |
-| `radioQuery` | `id`, `what`, `system?`, `key?`, `hours?`, `limit?` | The radio registry: `summary`, `talkgroups`, `units`, `tg` (`key`: the talkgroup), `unit` (`key`: the radio), `freqs`, `lengths`, `tones` (→ `radioResult`). `hours` (default 24) is how far back a row must have been heard; `limit` (default 500) is the most rows returned, up to the registry's cap (`summary` answers it as `caps`: `storage.registryRadios`, 20,000 by default; null for none, with `days`, `storage.registryDays`), so a `limit` of `caps.radios` is every radio heard. |
+| `radioQuery` | `id`, `what`, `system?`, `key?`, `hours?`, `limit?` | The radio registry: `summary`, `talkgroups`, `units`, `tg` (`key`: the talkgroup), `sites` (`key`: the talkgroup; where it is heard, by site: `sites`, as `GET /api/v1/talkgroups/{system}/{talkgroup}/sites`; null if never heard), `unit` (`key`: the radio), `freqs`, `lengths`, `tones` (→ `radioResult`). `hours` (default 24) is how far back a row must have been heard; `limit` (default 500) is the most rows returned, up to the registry's cap (`summary` answers it as `caps`: `storage.registryRadios`, 20,000 by default; null for none, with `days`, `storage.registryDays`), so a `limit` of `caps.radios` is every radio heard. |
 | `pluginAction` | `id`, `plugin`, `action`, `value` | Press one of a plugin's buttons (its settings schema's `x-actions`) on `value`, the settings object it's on as edited (→ `pluginActionResult`, once the plugin answers). Control access; plugins run only while recording. |
 | `callsQuery` | `id`, `system?` (short name), `talkgroup?`, `unit?` (a radio), `from?` / `to?` (start time, Unix ms: `from` inclusive, `to` exclusive), `cursor?` (the previous page's `next`), `limit?` (1 to 500, default 100) | Recorded calls, newest first (→ `callsResult`). Talkgroup and radio numbers are a system's own: asked without `system`, each configured system's calls are searched. The desktop app answers from its call store with the latest calls included; the browser build from its own list. Listen-only connections may send it. |
 | `unlockKeys` | `source`, `password` | Open a key container that has no password file; the password is kept in memory only. `keys` follows. |
@@ -1097,6 +1203,7 @@ over their own channel instead: `calls.query`, in the plugin SDK.)
 | `GET /api/v1/calls/<path>` | One `CallEntry`: `{ path, record, audio, json, products? }`, for the `path` its entry has (slashes stay slashes); 404 `{"error": "no such call"}` when there is none. With the call store off it answers a recent call if it has it, else 404. |
 | `GET /api/v1/storage` | `{ backend, path, schemaVersion, calls, oldestMs, newestMs, retentionDays, commitSeconds }`: which backend (`sqlite`, `postgres`) and, to a caller with control access (`path` is left out for the rest), where the store is (a PostgreSQL database without its password), how many calls it holds and the start times of the oldest and newest committed (`null` when empty), and the settings `storage.retentionDays` and `storage.commitSeconds`. |
 | `GET /api/v1/problems` | `{ problems }`: what's wrong now, the list the dashboard shows ([Problems](#problems)): the recording's sources, sites and systems (none while it isn't recording), then the computer's, the call store's and the plugins'. A caller with listen access isn't told the plugins'. For a status board or an alert that goes by the recorder's judgement, not lines of its own. A plugin has the same list on its `status` topic, with no token. |
+| `GET /api/v1/talkgroups/{system}/{talkgroup}/sites` | `{ system, talkgroup, hours, sites }`: where the talkgroup is heard on system `system` (its short name), the most active first: `[{ site, siteId, calls, secs, share, last, affiliated, top }]` (`site` its name now, `siteId` its id, which a rename keeps). `calls` and `secs` are the site's grants of it in the last `hours` (1 to 168, default 24; past 24, counted by day, so up to a day more at the far end), whether or not recorded and whichever site's copy was kept, so over its sites they can exceed the talkgroup's calls; `share` is its percentage of the sites' airtime together; `last` when it was last heard there (Unix s, ever); `affiliated` the radios affiliated with it at that site now; `top` the most active. `sites` is empty for a system of one site; 404 for a talkgroup never heard on that system, 400 for a bad number. The same as `radioQuery` `sites`. |
 | `GET /api/v1/export/{table}` | A table as a CSV file (Setup → Data's Export), control access only: `calls`, `transmissions`, `talkgroups`, `unit-names`, `talker-aliases`, `radios`, `heard-talkgroups` or `dashboard-history`; `?system=<id>` (the config's system `id`) for one system's. Times are local; it's named `<system or all>-<table>-<date>-<time>.csv`. `dataSummary` says what each system has, `deleteData` deletes it. |
 
 The routes are described in
@@ -1209,6 +1316,7 @@ default). The live values come in `stats` (and `host`); the history answers
 | `<source>/noise`, `peak`, `clipPct`, `quiet` | A radio's noise floor (dBFS per FFT bin), its peaks (dBFS), the share of samples at full scale, and 1 while its samples are too small (gain may be low: the last minute's peaks under −30 dBFS on an 8-bit radio, −50 dBFS on others, and no call on it in the last day; absent otherwise) |
 | `<source>/samples`, `dropped`, `errors` | Samples a second, samples lost a second, driver errors |
 | `<source>/ppm`, `tune` | Its frequency error as measured on the control channels, and the correction applied (ppm) |
+| `<source>/lateMs` | A radio over the network (`rtl_tcp`, SpyServer, SoapyRemote; not a stream): how late its samples came in the second, ms, against its sample clock, which follows the link at its best. Late is not lost: a delay that lasts fades from it as the clock follows it (over 30 s to 10 min), or the clock re-anchors to it (over 1 s). Absent for a radio on this computer |
 | `sys/<short>/cc/good`, `bad` | Control messages decoded / lost a second |
 | `sys/<short>/cc/locked`, `snr`, `signal`, `noise`, `offset`, `sep`, `phaseErr` | Decoding (1/0), the channel's SNR and levels, its carrier offset (Hz), the C4FM receiver's eye opening, the CQPSK receiver's phase error (RMS degrees: under 10 clean, ~25 noise) |
 | `sys/<short>/cc/syncs`, `nidFails`, `flywheels`, `eqResets` | P25 framing: syncs found, headers failed, frames carried over a missed sync, equaliser resets (a second) |

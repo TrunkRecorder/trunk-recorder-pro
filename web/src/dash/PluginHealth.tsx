@@ -9,7 +9,7 @@ import { Card, Choice, Fig, Figs, LiveSpark, Light, Stat, StackedBars, TimeSerie
 import { ago, bytes, compact, dur, ms, num, pct } from "../fmt.ts";
 import type { PluginInfo, SeriesData } from "../protocol.ts";
 import { pluginCounted, reasonText, sinceLabel } from "./counts.ts";
-import { ENDPOINT_LEVEL, K, perIn, perLive, pluginHealth, recentAvg, total, useHistory } from "./data.ts";
+import { ENDPOINT_LEVEL, highest, K, perIn, perLive, pluginHealth, recentAvg, total, useHistory } from "./data.ts";
 
 /** "packetsSent" → "Packets sent", "bytes_out" → "Bytes out". */
 function humanize(key: string): string {
@@ -30,12 +30,6 @@ function extraValue(v: unknown): string {
   if (typeof v === "string") return v;
   if (typeof v === "boolean") return v ? "yes" : "no";
   return JSON.stringify(v);
-}
-
-/** The highest a series reached (a gauge's per-step highs). */
-function highest(d: SeriesData | undefined): number | null {
-  const v = (d?.hi ?? d?.v ?? []).filter((x): x is number => x !== null);
-  return v.length ? Math.max(...v) : null;
 }
 
 /**

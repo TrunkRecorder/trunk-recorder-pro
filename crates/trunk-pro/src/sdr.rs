@@ -7,6 +7,7 @@
 //! sink never holds a live radio up: a full queue costs that block, counted,
 //! not the driver's own buffer (which an RTL-SDR would overflow unseen).
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -40,6 +41,10 @@ pub enum SourceMsg {
     Opened { source: usize, radio: OpenedRadio },
     /// A finite source (a capture file) has no more data.
     End { source: usize },
+    /// The source's radio is being opened again ([`run_with`]: after an error, a server reconnected
+    /// to, a release): after the samples before it, so its decoding thread fills in what it missed
+    /// before the next ([`trunk_app::Feeder::reopened`]).
+    Reopened,
     /// Source `source`'s radio was let go of ([`Control::hold`]: closed, nothing opens it) or,
     /// `released` false, taken back (opened again as after an error).
     Released { source: usize, released: bool },
@@ -49,11 +54,15 @@ pub enum SourceMsg {
 pub enum Block {
     /// 8-bit offset I/Q (RTL-SDR; a HackRF's signed bytes, offset as sent).
     U8(Pooled<u8>),
+    /// 16-bit I/Q, read as `scale` says (the bits its values hold, a gain to divide out:
+    /// [`trunk_core::dsp::iq16::I16Scale`]), made float as the channelizer takes them, as 8-bit
+    /// samples are: a quarter of the bytes of float I/Q through the queue and the decoding thread.
+    I16 { iq: Pooled<i16>, scale: I16Scale },
     /// Float I/Q.
     Iq(Pooled<Complex32>),
     /// Real samples at twice the I/Q rate (an Airspy's or RFOne's ADC, libairspy's
-    /// INT16_REAL): turned into I/Q by the [`Inbox`], on the thread that takes
-    /// them, not the driver's.
+    /// INT16_REAL), on the thread that takes them, not the driver's: the channelizer's FFT
+    /// makes them I/Q while recording ([`Inbox::keep_real`]); elsewhere the [`Inbox`] does.
     Real16(Pooled<i16>),
     /// A stream's audio ([`crate::radio::stream`]): 8 kHz, `channels` interleaved.
     Audio { samples: Pooled<f32>, channels: usize },
@@ -85,6 +94,7 @@ impl Block {
     pub fn len(&self) -> usize {
         match self {
             Block::U8(b) => b.len() / 2,
+            Block::I16 { iq, .. } => iq.len() / 2,
             Block::Iq(b) => b.len(),
             Block::Real16(b) => b.len() / 2,
             Block::Audio { samples, channels } => samples.len() / channels.max(&1),
@@ -183,20 +193,38 @@ pub struct Sink {
     pub asked: Option<Gain>,
     bytes: Pool<u8>,
     iq: Pool<Complex32>,
-    real: Pool<i16>,
+    shorts: Pool<i16>,
     audio: Pool<f32>,
     /// Bytes per 8-bit message, and the one being gathered (its dropped, when the last part came).
     gather: usize,
     pending: Option<(Pooled<u8>, u64, Instant)>,
     /// The threads before the radio opened: its driver's are raised on the first samples.
     raise: Option<priority::Before>,
+    /// Whether any samples came this time it was open.
+    heard: bool,
+    /// Whether a reset of the radio's USB device was allowed when it opened ([`run_with`]), and
+    /// what the driver reset ([`Sink::reset`]).
+    may_reset: bool,
+    reset: Option<String>,
 }
 
 impl Sink {
     /// For source `source` at `rate_hz`; `live`: a radio (see [`Sink::live`]).
     pub fn new(source: usize, tx: SyncSender<SourceMsg>, rate_hz: f64, live: bool) -> Sink {
         let gather = ((rate_hz * 2.0 * GATHER.as_secs_f64()) as usize).clamp(16 << 10, 1 << 20);
-        Sink { source, tx, live, lost: 0, queue_lost: 0, queued: Arc::default(), closed: false, asked: None, bytes: Pool::default(), iq: Pool::default(), real: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None }
+        Sink { source, tx, live, lost: 0, queue_lost: 0, queued: Arc::default(), closed: false, asked: None, bytes: Pool::default(), iq: Pool::default(), shorts: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None, heard: false, may_reset: true, reset: None }
+    }
+
+    /// Whether the driver may reset the radio's USB device now that its stream has stalled: a
+    /// wedged radio often comes back from a reset as from being unplugged. Once per stall: not
+    /// again until a stream has brought samples since the last reset ([`run_with`]).
+    pub fn may_reset(&self) -> bool {
+        self.may_reset || self.heard
+    }
+
+    /// The driver reset the radio's USB device (`what`, for the log).
+    pub fn reset(&mut self, what: impl Into<String>) {
+        self.reset = Some(what.into());
     }
 
     /// An empty buffer for `n` I/Q samples, to fill and [`Sink::send`].
@@ -204,9 +232,14 @@ impl Sink {
         self.iq.take(n)
     }
 
+    /// An empty buffer for `n` 16-bit values, to fill and [`Sink::send`] ([`Block::I16`]).
+    pub fn i16_buffer(&self, n: usize) -> Pooled<i16> {
+        self.shorts.take(n)
+    }
+
     /// Real samples, copied ([`Block::Real16`]).
     pub fn real16(&mut self, s: &[i16], dropped: u64, at: Instant) -> bool {
-        let b = Block::Real16(self.real.copy(s));
+        let b = Block::Real16(self.shorts.copy(s));
         self.send(b, dropped, at)
     }
 
@@ -225,6 +258,7 @@ impl Sink {
     /// 8-bit I/Q straight from the radio, gathered into messages of about
     /// [`GATHER`]; `dropped` samples were lost just before `raw`.
     pub fn bytes(&mut self, wire: Wire, raw: &[u8], dropped: u64, at: Instant) -> bool {
+        self.heard |= !raw.is_empty();
         if dropped > 0 {
             // (The gap starts a message: it comes before these samples.)
             self.flush();
@@ -255,6 +289,7 @@ impl Sink {
     }
 
     fn put(&mut self, block: Block, dropped: u64, at: Instant) -> bool {
+        self.heard = true;
         if let Some(b) = self.raise.take() {
             // The driver's threads are all running by now.
             priority::raise_new(&b);
@@ -322,6 +357,8 @@ impl Drop for Sink {
 pub struct Inbox {
     rx: Receiver<SourceMsg>,
     real: Option<trunk_core::dsp::real_iq::RealToIq>,
+    /// Real samples handed on as they came ([`Inbox::keep_real`]).
+    keep_real: bool,
     iq: Pool<Complex32>,
     /// Its thread's time spent decoding, when it's counted ([`Inbox::timed`]).
     busy: Option<Arc<trunk_app::session::Busy>>,
@@ -330,13 +367,19 @@ pub struct Inbox {
 impl Inbox {
     /// One source's queue.
     pub fn new(rx: Receiver<SourceMsg>) -> Inbox {
-        Inbox { rx, real: None, iq: Pool::default(), busy: None }
+        Inbox { rx, real: None, keep_real: false, iq: Pool::default(), busy: None }
     }
 
     /// Turning real samples into I/Q counts in `busy`, its thread's time spent decoding
     /// ([`trunk_app::Feeder::busy`]).
     pub fn timed(&mut self, busy: Arc<trunk_app::session::Busy>) {
         self.busy = Some(busy);
+    }
+
+    /// Real samples handed on as [`Block::Real16`], for a consumer that takes them (the
+    /// channelizer does the real-to-I/Q in its FFT: [`trunk_app::Feeder::push_real16`]).
+    pub fn keep_real(&mut self) {
+        self.keep_real = true;
     }
 
     pub fn recv_timeout(&mut self, d: Duration) -> Result<SourceMsg, RecvTimeoutError> {
@@ -348,6 +391,9 @@ impl Inbox {
     }
 
     fn iq_of(&mut self, m: SourceMsg) -> SourceMsg {
+        if self.keep_real {
+            return m;
+        }
         let SourceMsg::Samples { source, block: Block::Real16(s), dropped, queue_lost, queued, mut slot, at } = m else { return m };
         // (Out of the queue before it's made I/Q: taken.)
         slot.taken();
@@ -498,6 +544,8 @@ pub fn run_with<R: Radio>(source: usize, mut radio: R, asked: Option<Gain>, tx: 
     priority::raise_self();
     let held = || ctl.as_ref().is_some_and(|c| c.held());
     let mut released = false;
+    let mut may_reset = true;
+    let mut opened = false;
     while !stop.load(Ordering::Relaxed) {
         if held() {
             if !released {
@@ -519,10 +567,25 @@ pub fn run_with<R: Radio>(source: usize, mut radio: R, asked: Option<Gain>, tx: 
         if let Some(g) = now {
             radio.gain_to(g);
         }
+        // (Waits for room if it must: it marks where the gap is, as a retune's does.)
+        if std::mem::replace(&mut opened, true) && tx.send(SourceMsg::Reopened).is_err() {
+            return;
+        }
         let mut sink = Sink::new(source, tx.clone(), radio.rate_hz(), true);
         sink.asked = now.or(asked);
         sink.raise = Some(priority::before());
+        sink.may_reset = may_reset;
         let r = radio.stream_once(&mut sink, &stop, ctl.as_deref());
+        // A reset that brought no samples isn't tried again; one is allowed again once samples come.
+        may_reset = sink.reset.is_none() && sink.may_reset();
+        if let Some(what) = sink.reset.take() {
+            log::warn!("{what}");
+        }
+        // Nobody takes its samples any more (its decoding thread is gone): opened again, it would
+        // close at its first block, again and again (#358: an Airspy reopened every 50 ms).
+        if sink.closed {
+            return;
+        }
         drop(sink);
         // (Closing a radio being released can fail on the way out: not news.)
         if let Err(e) = r
@@ -1188,19 +1251,100 @@ mod tests {
             let (fail, ctl, stop) = (fail.clone(), ctl.clone(), stop.clone());
             std::thread::spawn(move || run_with(0, Says(fail), Some(Gain::Db(33.8)), tx, stop, Some(ctl)))
         };
-        let gain = |rx: &Receiver<SourceMsg>| loop {
-            match rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(SourceMsg::Gain { asked, set, .. }) => return (asked, set),
-                Ok(_) => {}
-                Err(e) => panic!("nothing said: {e}"),
+        // The gain it opened at, and whether it was said to be opened again first (its decoding fills in the gap).
+        let gain = |rx: &Receiver<SourceMsg>| {
+            let mut reopened = false;
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(SourceMsg::Gain { asked, set, .. }) => return (asked, set, reopened),
+                    Ok(SourceMsg::Reopened) => reopened = true,
+                    Ok(_) => {}
+                    Err(e) => panic!("nothing said: {e}"),
+                }
             }
         };
-        assert_eq!(gain(&rx), (Gain::Db(33.8), Gain::Db(33.0)), "the source's, as the radio set it");
+        assert_eq!(gain(&rx), (Gain::Db(33.8), Gain::Db(33.0), false), "the source's, as the radio set it; opened the first time");
         *ctl.current_gain.lock().unwrap() = Some(Gain::Db(20.0));
         fail.store(true, Ordering::Relaxed);
-        assert_eq!(gain(&rx), (Gain::Db(20.0), Gain::Db(21.0)), "reopened: the last it was set to");
+        assert_eq!(gain(&rx), (Gain::Db(20.0), Gain::Db(21.0), true), "reopened, and said so: the last it was set to");
         stop.store(true, Ordering::Relaxed);
         t.join().unwrap();
+    }
+
+    /// Its samples' taker gone (the decoding thread ended): the radio closes and its thread ends,
+    /// not opened again and again.
+    #[test]
+    fn a_radio_nobody_takes_from_is_not_opened_again() {
+        struct Opens(Arc<AtomicUsize>);
+        impl Radio for Opens {
+            const BACKOFF: Duration = Duration::from_millis(1);
+            fn rate_hz(&self) -> f64 {
+                1e6
+            }
+            fn retune_to(&mut self, _: f64) {}
+            fn gain_to(&mut self, _: Gain) {}
+            fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, _: Option<&Control>) -> Result<(), String> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                while !stop.load(Ordering::Relaxed) && sink.iq(&[Complex32::default(); 16], 0, Instant::now()) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(())
+            }
+        }
+        let (opens, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let (tx, rx) = std::sync::mpsc::sync_channel(64);
+        drop(rx);
+        let t = {
+            let (opens, stop) = (opens.clone(), stop.clone());
+            std::thread::spawn(move || run_with(0, Opens(opens), None, tx, stop, None))
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while !t.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(t.is_finished(), "still opening it: {} times", opens.load(Ordering::Relaxed));
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+    }
+
+    /// A radio that stalls is reset at its first stall, and again only after a stream that
+    /// brought samples: a reset that didn't bring it back isn't tried at every reopen.
+    #[test]
+    fn a_stalled_radio_is_reset_once_until_samples_come_again() {
+        /// Each open: whether samples come before it stalls; and whether it was reset then.
+        struct Stalls(Mutex<Vec<bool>>, Mutex<Vec<bool>>);
+        impl Radio for Arc<Stalls> {
+            const BACKOFF: Duration = Duration::from_millis(1);
+            fn rate_hz(&self) -> f64 {
+                1e6
+            }
+            fn retune_to(&mut self, _: f64) {}
+            fn gain_to(&mut self, _: Gain) {}
+            fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, _: Option<&Control>) -> Result<(), String> {
+                let mut script = self.0.lock().unwrap();
+                if script.is_empty() {
+                    stop.store(true, Ordering::Relaxed);
+                    return Ok(());
+                }
+                if script.remove(0) {
+                    sink.bytes(Wire::Offset, &[0x80; 512], 0, Instant::now());
+                }
+                let reset = sink.may_reset();
+                if reset {
+                    sink.reset("reset");
+                }
+                self.1.lock().unwrap().push(reset);
+                Err("stalled".into())
+            }
+        }
+        let resets = |script: &[bool]| {
+            let radio = Arc::new(Stalls(Mutex::new(script.to_vec()), Mutex::new(Vec::new())));
+            let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+            run_with(0, radio.clone(), None, tx, Arc::new(AtomicBool::new(false)), None);
+            let r = radio.1.lock().unwrap().clone();
+            r
+        };
+        assert_eq!(resets(&[true, false, false, true, true]), [true, false, false, true, true], "samples, then a stall: reset each time");
+        assert_eq!(resets(&[false, false, false, true, false]), [true, false, false, true, false], "silent from the start: reset once, then not until samples came");
     }
 
     /// Released while recording: the radio closes at its next block and isn't opened again (said

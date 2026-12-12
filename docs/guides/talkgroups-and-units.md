@@ -145,11 +145,23 @@ would refuse the extra columns); **Setup** → **Data** exports it with the talk
   **Recording** on its card. This only has an effect once the system has a talkgroup file; with none,
   everything is recorded. A talkgroup that isn't in the file is still recorded while it's patched
   with one that is (a patch's supergroup usually isn't in anyone's file).
+- **Every talkgroup, only some, or all but some, by number, range or pattern.** On a system's card,
+  **Talkgroups recorded** picks them without a row for each: **All but these** `2????` skips every
+  five-digit talkgroup from 20000 to 29999 (dynamic talkgroups that change daily), and keeps
+  recording the rest, unlisted ones included. Type numbers (`101`), ranges (`1000-1099`) or patterns
+  (`?` is one digit, `*` any number of digits), or pick from the system's talkgroups by number or
+  name. Each entry shows its talkgroup's name, or how many of the file's talkgroups a range or
+  pattern takes, and the line under it says how many of the file's are recorded. It's the same
+  rule, and the same entries, as a plugin's **Talkgroups** setting, which picks what that plugin
+  uploads. A talkgroup left out isn't recorded (**Not picked**), unless it's patched with one that
+  is. The file's **Ignore** rows stay ignored, and **Unlisted talkgroups** still decides the
+  talkgroups that aren't in the file. Saved as `recordTalkgroups`
+  ([Systems](../configuration/systems.md#talkgroups-recorded-recordtalkgroups)), from the next start.
 - **Encrypted talkgroups** aren't recorded; see the protocol pages ([P25](p25.md#encrypted-calls)).
 
 The **Radio system** page's **Call outcomes** shows how each call went: **Recorded**,
-**Followed only**, **Ignored**, **Encrypted**, **Not in file**, **No recorder** or **Out of
-band**.
+**Followed only**, **Ignored**, **Not picked**, **Encrypted**, **Not in file**, **No recorder** or
+**Out of band**.
 
 ## Pasting from RadioReference
 
@@ -234,8 +246,8 @@ Conventional systems take a unit names file too, on their own card.
 
 ## Talker aliases
 
-Many P25 radios send their programmed name ("E12 CAPT") along with their unit ID while they talk:
-a *talker alias*. Trunk Recorder Pro reads them on P25 voice channels, Phase 1 and Phase 2, in
+Many P25 radios send their programmed name ("E12 CAPT") along with their unit ID while they talk, or just
+after: a *talker alias*. Trunk Recorder Pro reads them on P25 voice channels, Phase 1 and Phase 2, in
 Motorola's and Harris's formats, on NXDN voice channels in Kenwood's format (see
 [NXDN](nxdn.md#talker-aliases)), and on DMR channels (see [DMR](dmr.md#over-the-air-radio-names)),
 and learns them as it goes. There is nothing to turn on.

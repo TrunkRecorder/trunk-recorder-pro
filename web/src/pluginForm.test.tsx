@@ -9,7 +9,7 @@ import { renderToString } from "react-dom/server";
 import { SchemaFields } from "./Plugins.tsx";
 import type { PluginSchema } from "./protocol.ts";
 
-const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 
 test("plugin form: a slider in its steps, and read-only fields the plugin fills in", () => {
   const schema: PluginSchema = {
@@ -111,4 +111,31 @@ test("plugin form: a list that isn't read-only still has its buttons", () => {
   const html = renderToString(<SchemaFields schema={channels(false)} values={{ channels: [{ name: "Alpha" }] }} onChange={() => {}} id="p" />);
   assert.match(text(html), /Alpha Edit/, "an item to open and edit");
   assert.match(text(html), /Add channel/);
+});
+
+// The SDK's Talkgroups flattened among a plugin's system settings (filter.rs `talkgroups_in_a_form`): one
+// picker, the same as a system's Talkgroups recorded, with the system's talkgroup names.
+test("plugin form: the SDK's Talkgroups is one talkgroup picker", () => {
+  const schema: PluginSchema = {
+    type: "object",
+    properties: {
+      apiKey: { type: "string", title: "API key" },
+      talkgroupMode: { type: "string", title: "Talkgroups", enum: ["all", "only", "allBut"], "x-enum-labels": ["Every talkgroup", "Only some", "All but some"] },
+      talkgroupAllow: { type: "array", title: "Only these", items: { type: "string" }, "x-talkgroups": true, "x-when": { talkgroupMode: "only" } },
+      talkgroupDeny: { type: "array", title: "Except these", items: { type: "string" }, "x-talkgroups": true, "x-when": { talkgroupMode: ["only", "allBut"] } },
+    },
+    "x-order": ["apiKey", "talkgroupMode", "talkgroupAllow", "talkgroupDeny"],
+  };
+  const names = [101, 20002].map((number) => ({ number, mode: "D", alphaTag: number === 101 ? "FD Dispatch" : "", description: "", tag: "", category: "", priority: 1, preferredNac: 0, preferredSite: "", ignore: false }));
+  // (A Trunk Recorder config's numbers, as the SDK reads them.)
+  const html = renderToString(<SchemaFields schema={schema} values={{ talkgroupMode: "only", talkgroupAllow: [101, "2????"] }} talkgroups={names} onChange={() => {}} id="p" />);
+  const t = text(html);
+  assert.match(t, /API key .*Talkgroups Every talkgroup Only these All but these/, "in the menu's place, after the fields before it");
+  assert.match(t, /101 FD Dispatch .*2\?\?\?\? 1 in the file/);
+  assert.match(t, /2 of the file's 2 talkgroups/);
+  assert.equal((html.match(/aria-label="Add to Only these"/g) ?? []).length, 1, "the lists only in the picker");
+  assert.doesNotMatch(html, /<select[^>]*>[^]*Only some/, "no menu of its own");
+  // Inherited (a copy's settings left to the system's): shown until it's given its own.
+  const inherited = text(renderToString(<SchemaFields schema={schema} values={{}} inherited={{ talkgroupMode: "allBut", talkgroupDeny: ["2????"] }} talkgroups={names} onChange={() => {}} id="p" />));
+  assert.match(inherited, /2\?\?\?\? 1 in the file .*1 of the file's 2 talkgroups; 1 left out/);
 });

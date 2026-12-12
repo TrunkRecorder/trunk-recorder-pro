@@ -15,6 +15,7 @@ import type { Origin, OriginFrom, System, UnitNames } from "./protocol.ts";
 import type { TalkgroupFileReport, UnitNamesFileReport } from "./rules.ts";
 import { isEncryptedMode, parseRadioReferencePaste, readTalkgroupFile, talkgroupFileText, type Talkgroup } from "./talkgroups.ts";
 import { isPattern, readUnitNamesFile, unitNamesFileText } from "./units.ts";
+import { TableWrap } from "./scrollRow.tsx";
 
 /** A system with a talkgroup file: trunked (its first site's identity helps find it on RadioReference), or conventional. */
 type TalkgroupsOf = Pick<System, "shortName"> & Partial<Pick<System, "sites">>;
@@ -230,7 +231,7 @@ function RadioReferencePaste(props: { sys: TalkgroupsOf; replacing: number; onUs
       {text.trim() && !parsed.length && <span className="field-needs">No talkgroups found.</span>}
       {parsed.length > 0 && (
         <>
-          <div className="table-wrap">
+          <TableWrap>
             <table className="tg-preview">
               <thead>
                 <tr>
@@ -257,7 +258,7 @@ function RadioReferencePaste(props: { sys: TalkgroupsOf; replacing: number; onUs
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
           <Figs inline items={summary(parsed, shown)} />
         </>
       )}

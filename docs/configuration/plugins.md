@@ -125,10 +125,15 @@ card:
 | Choice | `talkgroupMode` | Uploads |
 |---|---|---|
 | **Every talkgroup** | `"all"` | Every talkgroup |
-| **Only some** | `"only"` | The talkgroups in **Only these** (`talkgroupAllow`), less any in **Except these** (`talkgroupDeny`) |
-| **All but some** | `"allBut"` | Every talkgroup but those in **Except these** (`talkgroupDeny`) |
+| **Only these** | `"only"` | The talkgroups in its list (`talkgroupAllow`), less any in **Except these** (`talkgroupDeny`) |
+| **All but these** | `"allBut"` | Every talkgroup but those in its list (`talkgroupDeny`) |
 
-**Only some** needs at least one entry in **Only these**: with none, the plugin won't start. A list
+It's the same picker as a system's **Talkgroups recorded**
+([Talkgroups and units](../guides/talkgroups-and-units.md#choosing-what-to-record)): each entry is a
+chip with its talkgroup's name, or how many of the system's talkgroups a range or pattern takes,
+and the system's talkgroups are suggested by number and name as you type.
+
+**Only these** needs at least one entry: with none, the plugin won't start. A list
 the choice doesn't use is kept, hidden, for when it's chosen again. With no
 `talkgroupMode`, the plugin takes every talkgroup, whatever the lists say.
 
@@ -181,9 +186,9 @@ dcfd's talkgroups 1000–1099 after 30 minutes and dcfd's other calls at once (i
 the top-level 2 minutes), and other systems' calls after 2 minutes. Rdio Scanner gets everything at
 once. Every other plugin gets 1000–1099 after 30 minutes.
 
-In the app, each delay's **Talkgroups** is a menu: **Every talkgroup**, **Only** (with a list,
-and another of those to leave out) or **All but** (with the list to leave out). To delay
-everything on dcfd for 30 minutes but its talkgroup 1001, add one delay of 30 for **All but**
+In the app, each delay's **Talkgroups** is a menu: **Every talkgroup**, **Only these** (with a list,
+and another of those to leave out) or **All but these** (with the list to leave out). To delay
+everything on dcfd for 30 minutes but its talkgroup 1001, add one delay of 30 for **All but these**
 `1001`:
 
 ```json

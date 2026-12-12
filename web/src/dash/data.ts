@@ -4,7 +4,7 @@
 // a hint (what it means, what to try).
 
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
-import { isRecording, can, setView, snapshot, statsQuery, useApp, usePolled, type AppState, type StatsRange, type View } from "../controller.ts";
+import { isRecording, can, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type StatsRange, type View } from "../controller.ts";
 import { dur, keyPart, num, pct, signed } from "../fmt.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
@@ -93,6 +93,8 @@ export interface DashSystem {
   scopes: string[];
   /** Its switch: off while recording goes on without it, nothing of it runs (its radios stay open). */
   enabled: boolean;
+  /** Where its talkgroups and radios are heard is kept, by site: several sites, and the storage settings keep it (the recorder's `StorageSettings::keeps_sites`). */
+  bySite?: boolean;
 }
 
 /** One site of a dashboard system. */
@@ -125,7 +127,8 @@ export function dashSystems(s: AppState): DashSystem[] {
         return { id: site.id, name, key: siteKey(x.shortName, name), status: status?.sites.find((y) => y.name === name) ?? null };
       });
       const enabled = active.has(x) && status?.enabled !== false;
-      return { id: x.id, name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled };
+      const bySite = sites.length > 1 && s.config!.storage?.siteActivity !== false && !s.config!.storage?.lowWrite;
+      return { id: x.id, name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled, bySite };
     });
   for (const c of s.config.conventional) {
     if (!c.channels.some((ch) => ch.enabled)) continue;
@@ -172,15 +175,20 @@ const RANGE_DAYS: { v: StatsRange; label: string; days: number }[] = [
   { v: "1y", label: "1 year", days: 365 },
 ];
 
-/** The spans a chart can show: a week from memory; with a store (`history`), as far as it keeps (`storage.statsDays`; 0: all). */
-export function rangesFor(storage: StorageSettings | undefined, history: boolean): { v: StatsRange; label: string }[] {
+/**
+ * The spans a chart can show: a week from memory; with a store (`history`), as far as it keeps
+ * (`storage.statsDays`; 0: all). Past a week, only those the history reaches into (`since`, Unix s;
+ * null: not known yet): a span offered shows more than the one before it, not the same days again (#389).
+ */
+export function rangesFor(storage: StorageSettings | undefined, history: boolean, since: number | null = null, now = Date.now() / 1000): { v: StatsRange; label: string }[] {
   const kept = !history ? 7 : (storage?.statsDays ?? 365) || Infinity;
-  return RANGE_DAYS.filter((r) => r.days <= Math.max(7, kept)).map(({ v, label }) => ({ v, label }));
+  const reach = since === null ? Infinity : (now - since) / 86400;
+  return RANGE_DAYS.filter((r, i) => r.days <= Math.max(7, kept) && (r.days <= 7 || reach > RANGE_DAYS[i - 1].days)).map(({ v, label }) => ({ v, label }));
 }
 
-/** `rangesFor` the recorder's settings. */
+/** `rangesFor` the recorder's settings and how far back its history goes. */
 export function useRanges(): { v: StatsRange; label: string }[] {
-  return rangesFor(useApp().config?.storage, can("history"));
+  return rangesFor(useApp().config?.storage, can("history"), useHistorySince());
 }
 
 /** The usual of each series: its average (and lowest and highest step) over the last day. */
@@ -222,6 +230,12 @@ export function total(d: SeriesData | undefined): number | null {
 }
 
 /** A series' rate per second over a span of history (the minutes measured only); null with under 3 minutes. */
+/** The highest a series reached (a gauge's per-step highs). */
+export function highest(d: SeriesData | undefined): number | null {
+  const v = (d?.hi ?? d?.v ?? []).filter((x): x is number => x !== null);
+  return v.length ? Math.max(...v) : null;
+}
+
 export function rateOver(d: SeriesData | undefined): number | null {
   const mins = d?.n?.reduce((a, b) => a + b, 0) ?? 0;
   const t = total(d);

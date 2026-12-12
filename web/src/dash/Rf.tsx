@@ -20,6 +20,7 @@ import { systemChoices } from "./Calls.tsx";
 import { channelWhat, quality } from "./Decode.tsx";
 import { IqCaptureCard } from "./IqCapture.tsx";
 import { sinceLabel, sourceCounts } from "./counts.ts";
+import { TableWrap } from "../scrollRow.tsx";
 
 /** A radio's gain as Setup has it, and what the radio is set to when that differs (`set`). */
 export function gainLine(c: Source | undefined, set?: string | null): string {
@@ -62,6 +63,8 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
   const peak = val(s, K.src(src, "peak"));
   const clip = val(s, K.src(src, "clipPct"));
   const drops = recentAvg(K.src(src, "dropped"), 60) ?? 0;
+  // A radio over the network: how late its samples came in the last second, against the link at its best.
+  const late = val(s, K.src(src, "lateMs"));
   // Its totals since start, or since this browser's Reset counts.
   const n = sourceCounts(s, src);
   // A stream: audio, demodulated already — no band, gain, crystal or ADC to show.
@@ -126,10 +129,11 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
                 { k: sinceLabel(s), v: compact(n.dropped), level: n.dropped > 0 ? "warn" : undefined },
                 // Where they went, once any did: each kind as the log says it (the recorder's LossKind).
                 ...lossKinds().map(({ kind, label, cause }) => n.lost[kind] > 0 && { k: label, v: compact(n.lost[kind]), title: cause[0].toUpperCase() + cause.slice(1) }),
+                late !== null && { k: "Link delay", v: num(late, 0), u: "ms", title: "How late its samples came in the last second, against the network link at its best: late, not lost" },
               ]}
             />
           }
-          hint="Samples lost; calls lose audio. Under it, where they were counted: reported by the driver, dropped because the decoder fell behind (Queue full), or reported by nobody and found against the clock (Unreported: often USB or a busy computer)."
+          hint="Samples lost; calls lose audio. Under it, where they were counted: reported by the driver, dropped because the decoder fell behind (Queue full), or reported by nobody and found against the clock (Unreported: often USB or a busy computer). Over the network, Link delay: how late its samples came, against the link at its best."
         />
       </div>
       {src.released && (
@@ -491,7 +495,9 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
   const ranges = useRanges();
   useTopic(`rf:${i}`);
   const k = (x: string) => K.src(src, x);
-  const hist = useHistory([k("noise"), k("peak"), k("ppm"), k("tune"), k("dropped"), k("clipPct")].filter(Boolean), range, 360);
+  const hist = useHistory([k("noise"), k("peak"), k("ppm"), k("tune"), k("dropped"), k("clipPct"), k("lateMs")].filter(Boolean), range, 360);
+  // Over the network, its link's delay too: the recorder keeps it for no other source.
+  const network = !!hist?.[k("lateMs")]?.v.some((v) => v !== null) || val(s, k("lateMs")) !== null;
   const d = s.rfDetail[i];
   const color = (sys: string) => systemColor(s.config, sys);
   const line = (key: string, label: string, c: string, extra: Partial<Line> = {}): Line => ({ label, color: c, data: hist?.[key] ?? null, ...extra });
@@ -508,7 +514,7 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
       </Card>
       {d && d.channels.length > 0 && (
         <Card title="Channels on this source">
-          <div className="table-wrap">
+          <TableWrap>
             <table className="calls">
               <thead>
                 <tr>
@@ -542,7 +548,7 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
           {meanOffset !== null && Math.abs(meanOffset * 1e6) > 1 && (
             <p className="why why-warn">
               All carriers <Fig v={signed(meanOffset * 1e6, 1)} u="ppm" level="warn" /> off — set ppm or turn on AutoTune
@@ -569,6 +575,12 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
         <Card title="Clipping">
           <TimeSeries lines={[line(k("clipPct"), "Samples at full scale, %", "var(--serious)", { band: true })]} zero fmt={(v) => v.toFixed(2)} empty="No clipping recorded." />
         </Card>
+        {network && (
+          <Card title="Link delay, ms">
+            {/* (A delay comes in bursts: a band shows a step's worst, which its average hides.) */}
+            <TimeSeries lines={[line(k("lateMs"), "Later than the link at its best", "var(--series-3)", { band: true })]} zero fmt={(v) => v.toFixed(0)} empty="No delay recorded." />
+          </Card>
+        )}
       </div>
     </div>
   );

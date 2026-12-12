@@ -10,7 +10,7 @@ use crate::dsp::inband::{self, ToneSeg};
 use crate::dsp::inband::subaudible::Tone;
 use super::frames::FrameErrors;
 use super::multisite::Held;
-use super::recorded::Recorded;
+use super::recorded::{Recorded, Seam};
 use super::units::{UnitAliases, UnitTags};
 use crate::{loudness, mbe};
 
@@ -51,6 +51,8 @@ pub struct ConcludeInfo<'a> {
     /// The talker its `transmission_id` names, the same for each of its
     /// copies: its call's best copy's first (multi-site; None: its own first).
     pub first_talker: Option<u32>,
+    /// Where the site moved it to another channel ([`Recorded::seams`]): its `freqList` names each.
+    pub seams: &'a [Seam],
 }
 
 /// How strong a call came in: its channel's power while it carried the call,
@@ -147,16 +149,30 @@ impl Transmissions {
     /// When its audio was appended, each stretch with no gap over
     /// [`TRANSMISSION_GAP_S`]: (start, end), s, in order.
     pub fn stretches(&self) -> Vec<(f64, f64)> {
+        self.stretches_where(|_| true)
+    }
+
+    /// [`Transmissions::stretches`] of only the audio in `ranges` (sample
+    /// ranges, as [`Transmissions::kept`] gives them): when what the saved
+    /// call will have was heard.
+    pub fn stretches_in(&self, ranges: &[std::ops::Range<usize>]) -> Vec<(f64, f64)> {
+        self.stretches_where(|at| ranges.iter().any(|r| r.contains(&at)))
+    }
+
+    /// The stretches of the pieces appended at a sample index `keep` takes.
+    fn stretches_where(&self, keep: impl Fn(usize) -> bool) -> Vec<(f64, f64)> {
         let mut out: Vec<(f64, f64)> = Vec::new();
-        for &(t, _) in &self.marks {
+        for &(t, _) in self.marks.iter().filter(|&&(_, at)| keep(at)) {
             match out.last_mut() {
                 Some(r) if t - r.1 <= TRANSMISSION_GAP_S => r.1 = t,
                 _ => out.push((t, t)),
             }
         }
-        // (The last piece's time: appended at an index already marked, it's no mark of its own.)
-        if let (Some(r), Some(l)) = (out.last_mut(), self.last_s) {
-            r.1 = r.1.max(l);
+        // (The last piece's time, when it's taken: appended at an index already marked, it's no mark of its own.)
+        if let (Some(&(_, at)), Some(r), Some(l)) = (self.marks.last(), out.last_mut(), self.last_s) {
+            if keep(at) {
+                r.1 = r.1.max(l);
+            }
         }
         out
     }
@@ -219,6 +235,38 @@ impl Transmissions {
 
 /// A call's record (Trunk Recorder's call JSON, [`CallRecord`]), and its
 /// base name `<talkgroup>-<start epoch>_<freq>[.slot]`.
+/// Its `freqList`: an entry for each channel it was recorded on, in order (more than one when the site
+/// moved it: [`ConcludeInfo::seams`]), each with when it began there, where in its audio and for how
+/// long, and the frame errors in that stretch.
+fn freq_list(call: &Call, info: &ConcludeInfo, ms: impl Fn(f64) -> i64) -> Vec<FreqEntry> {
+    let secs = info.audio_seconds;
+    let round = |s: f64| (s * 100.0).round() / 100.0;
+    let pos_of = |s: &Seam| (s.at_sample as f64 / crate::mbe::SAMPLE_RATE as f64).min(secs);
+    let seams = info.seams;
+    (0..=seams.len())
+        .map(|k| {
+            // (The last stretch's errors run to the end, past `secs` if they were counted there.)
+            let (freq, end, errors_to) = match seams.get(k) {
+                Some(s) => (s.left_hz, pos_of(s), pos_of(s)),
+                None => (call.freq_hz, secs, f64::INFINITY),
+            };
+            let (pos, at_s) = match k.checked_sub(1).map(|j| &seams[j]) {
+                Some(s) => (pos_of(s), s.at_s),
+                None => (0.0, call.start_s),
+            };
+            FreqEntry {
+                freq,
+                time: ms(at_s).div_euclid(1000),
+                pos: round(pos),
+                len: round((end - pos).max(0.0)),
+                error_count: info.errors.errors_in(pos, errors_to),
+                spike_count: 0,
+                extra: Default::default(),
+            }
+        })
+        .collect()
+}
+
 pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
     let ms = |s: f64| (info.epoch_ms_at_zero + s * 1000.0).round() as i64;
     let (start_ms, stop_ms) = (ms(call.start_s), ms(info.end_s));
@@ -286,15 +334,7 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
         copies: Vec::new(),
         // Only when patched with another, as Trunk Recorder writes it.
         patched_talkgroups: if super::patches::patched(call.patched_talkgroups.len()) { call.patched_talkgroups.clone() } else { Vec::new() },
-        freq_list: vec![FreqEntry {
-            freq: call.freq_hz,
-            time: start_ms.div_euclid(1000),
-            pos: 0.0,
-            len: (secs * 100.0).round() / 100.0,
-            error_count: info.errors.total_errors(),
-            spike_count: 0,
-            extra: Default::default(),
-        }],
+        freq_list: freq_list(call, info, ms),
         error_list: info.errors.intervals(),
         src_list: call
             .sources
@@ -404,7 +444,7 @@ mod tests {
         use crate::dsp::inband::{Origin, ToneKind};
         let src = |src, audio_pos| CallSource { src, time_s: 0.0, audio_pos, ..Default::default() };
         let sources = [src(7, Some(0)), src(9, Some(16000)), src(11, None)];
-        let t = ToneSeg { kind: ToneKind::Dtmf('#'), start: 20000, len: 800, level: Some(127), origin: Origin::Frame };
+        let t = ToneSeg { kind: ToneKind::Dtmf('#'), start: 20000, len: 800, level: Some(127), origin: Origin::Frame, doubtful: false };
         let e = tone_entry(&t, &sources);
         assert_eq!((e.kind.as_str(), e.value.as_str(), e.pos, e.len, e.src, e.origin.as_str()), ("dtmf", "#", 2.5, 0.1, 9, "frame"));
         let r = CallRecord { tones: vec![e], ..Default::default() };
@@ -412,7 +452,7 @@ mod tests {
         assert!(json.contains(r##""tones":[{"type":"dtmf","value":"#","pos":2.5,"len":0.1,"src":9,"origin":"frame","level":3.2}]"##), "{json}");
         assert!(!CallRecord::default().to_json().contains("tones"), "none: no field");
         // Its pattern: a page, written with its format.
-        let page = [ToneSeg { kind: ToneKind::Single(781.25), start: 16000, len: 7840, level: None, origin: Origin::Frame }, ToneSeg { kind: ToneKind::Single(875.0), start: 24000, len: 23840, level: None, origin: Origin::Frame }];
+        let page = [ToneSeg { kind: ToneKind::Single(781.25), start: 16000, len: 7840, level: None, origin: Origin::Frame, doubtful: false }, ToneSeg { kind: ToneKind::Single(875.0), start: 24000, len: 23840, level: None, origin: Origin::Frame, doubtful: false }];
         let p: Vec<TonePattern> = inband::pattern::patterns(&page).iter().map(|p| tone_pattern(p, talking_at(&sources, p.start), vec!["NORWALK_EMS".into()])).collect();
         let r = CallRecord { tone_patterns: p, ..Default::default() };
         let json = r.to_json();
@@ -452,6 +492,47 @@ mod tests {
         assert!(!tx.current_dropped());
     }
 
+    /// A call the site moved has a `freqList` entry for each channel: when it
+    /// began there, where in its audio and how long, and that stretch's errors.
+    #[test]
+    fn a_moved_call_lists_each_channel() {
+        use super::super::frames::ErrorInterval as Interval;
+        let call = Call { talkgroup: 3017, freq_hz: 771_831_250, start_s: 100.0, ..Default::default() };
+        let mut errors = FrameErrors::default();
+        // 12 s of IMBE frames: 10 s, then 2 s.
+        errors.intervals = vec![Interval { frames: 500, errors: 7, ..Default::default() }, Interval { frames: 100, errors: 3, ..Default::default() }];
+        let seams = [Seam { left_hz: 771_506_250, at_sample: 8000, at_s: 101.0 }];
+        let info = ConcludeInfo {
+            short_name: "s",
+            system_type: SystemKind::P25,
+            system_id: Default::default(),
+            site: "",
+            site_id: Default::default(),
+            epoch_ms_at_zero: 1_700_000_000_000.0,
+            audio_seconds: 12.0,
+            errors: &errors,
+            tones: &[],
+            patterns: &[],
+            signals: &[],
+            on: RecordedOn::default(),
+            end_s: 112.0,
+            units: None,
+            unit_tags: None,
+            freq_error_hz: 0,
+            reception: Reception::default(),
+            first_s: None,
+            call_num: None,
+            first_talker: None,
+            seams: &seams,
+        };
+        let f = call_record(&call, &info).0.freq_list;
+        let got: Vec<_> = f.iter().map(|e| (e.freq, e.time, e.pos, e.len, e.error_count)).collect();
+        assert_eq!(got, [(771_506_250, 1_700_000_100, 0.0, 1.0, 0), (771_831_250, 1_700_000_101, 1.0, 11.0, 10)]);
+        // Not moved: one entry, the whole call, every error.
+        let f = call_record(&call, &ConcludeInfo { seams: &[], ..info }).0.freq_list;
+        assert_eq!(f.iter().map(|e| (e.freq, e.pos, e.len, e.error_count)).collect::<Vec<_>>(), [(771_831_250, 0.0, 12.0, 10)]);
+    }
+
     #[test]
     fn a_sources_position_is_in_the_call_json() {
         use crate::position::Position;
@@ -485,6 +566,7 @@ mod tests {
             first_s: None,
             call_num: None,
             first_talker: None,
+            seams: &[],
         };
         let json = call_record(&call, &info).0.to_json();
         assert!(json.contains("\"src\":7,") && json.matches("\"lat\"").count() == 1, "{json}");
@@ -623,7 +705,7 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let rules = &cx.rules;
     let freq_error_hz = h.rec.freq_error_hz();
     let Held { call, rec, on, .. } = h;
-    let Recorded { mut audio, frames, inband, reception, steady, .. } = rec;
+    let Recorded { mut audio, frames, inband, reception, steady, seams, .. } = rec;
     let record_of = |call: &Call, audio_seconds: f64| {
         call_record(
             call,
@@ -648,6 +730,7 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
                 first_s: cx.first_s,
                 call_num: cx.call_num,
                 first_talker: cx.first_talker,
+                seams: &seams,
             },
         )
     };

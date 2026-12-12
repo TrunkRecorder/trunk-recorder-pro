@@ -6,9 +6,10 @@
 // tailnet's, Tailscale Serve or Funnel, a Cloudflare Tunnel, server.hostname.
 // A tunnel or proxy on this computer reaches it whatever it listens on. While
 // other devices can connect, it's announced on the local network
-// (server.advertise, by server.name), and the name apps list it by is shown.
+// (server.advertise), and the name apps list it by is shown. Its name
+// (server.name, else this computer's) is the tab title's too.
 
-import { updateConfig, useSelect } from "./controller.ts";
+import { recorderName, updateConfig, useSelect } from "./controller.ts";
 import { Info } from "./charts.tsx";
 import { CopyButton, Field, TextInput, Toggle } from "./inputs.tsx";
 import { Group } from "./SetupLayout.tsx";
@@ -40,6 +41,9 @@ const VIA_INFO: Record<Route["via"], string> = {
   cloudflare: "Anyone on the internet who gets past Cloudflare: cloudflared passes them to this port. Cloudflare Access, set up in front, decides who.",
   hostname: "server.hostname (Interfaces → Ports): nothing found here leads to it, so it's reached however that name is (a proxy, a tunnel elsewhere).",
 };
+
+/** The ways to the built-in interface another device can use this run (every one but this computer's). */
+export const otherDevicesRoutes = (reach: Reach | null | undefined): Route[] => reach?.routes.filter((r) => r.via !== "local") ?? [];
 
 /** The recorder's last word on where it can be reached (none: an older recorder, or not yet sampled). */
 export const useReach = () => useSelect((x) => x.reach, (a, b) => JSON.stringify(a) === JSON.stringify(b));
@@ -118,6 +122,7 @@ export function Connections(props: { c: Config; signIn: boolean }) {
           </span>
         </div>
         {listen !== "thisComputer" && <Announce c={props.c} reach={reach} container={!!container} />}
+        <RecorderName c={props.c} listed={reach?.advertised} />
       </Group>
       {reach && <ReachList reach={reach} c={props.c} signIn={props.signIn} container={!!container} />}
     </>
@@ -143,12 +148,18 @@ function Announce(props: { c: Config; reach: Reach | null; container: boolean })
           </>
         }
       />
-      {on && !props.container && (
-        <Field label="Name" hint="Empty: this computer's name">
-          <TextInput aria-label="Network name" value={props.c.server.name ?? ""} placeholder={listed ?? "This computer's name"} maxLength={63} onChange={(v) => updateConfig((x) => void (x.server.name = v || undefined))} />
-        </Field>
-      )}
     </>
+  );
+}
+
+/** What this recorder is called (server.name): the tab title, the rail, and what apps on the network list it as. */
+function RecorderName(props: { c: Config; listed: string | null | undefined }) {
+  const computer = useSelect((x) => x.computer);
+  const shown = recorderName({ config: props.c, computer });
+  return (
+    <Field label="Name" hint={shown ? `Tabs say “${shown} · Trunk Recorder Pro”` : "Browser tabs and apps on the network. Empty: this computer's name"}>
+      <TextInput aria-label="Recorder name" value={props.c.server.name ?? ""} placeholder={props.listed ?? (computer || "This computer's name")} maxLength={63} onChange={(v) => updateConfig((x) => void (x.server.name = v || undefined))} />
+    </Field>
   );
 }
 
@@ -165,7 +176,7 @@ const hostOf = (url: string) => {
 export function ReachList(props: { reach: Reach; c: Config; signIn: boolean; container: boolean }) {
   const { reach } = props;
   const cfAccess = !!props.c.server.auth?.proxy?.cloudflare;
-  const open = reach.routes.filter((r) => r.via !== "local");
+  const open = otherDevicesRoutes(reach);
   const internet = open.some((r) => r.public && !(r.via === "cloudflare" && cfAccess));
   return (
     <Group title="Reachable at" hint={`This run, listening on ${reach.now.address}`} cols={1}>

@@ -117,12 +117,13 @@ back to WinUSB. `trunk-pro devices` shows `Airspy: built in`. If an Airspy misbe
 [tell us](https://github.com/TrunkRecorder/trunk-recorder-pro/issues).
 
 - **Airspy**: pick it from the list (blank is the first one found). Each is listed with its model
-  ("Airspy R2 · SN …"), asked once per run. One another program has open is listed too, without
-  its model.
+  ("Airspy R2 · SN …"), asked once per run (again next time if it didn't answer in full). One
+  another program has open is listed too, without its model.
 - **Sample rate**: 10 or 2.5 MSPS on the R2, 6 or 3 MSPS on the Mini. The list offers what the
   Airspy picked runs at, and moves to one of its rates when you pick a different Airspy. A rate it
   can't do is flagged here, and the source won't start at it ("this Airspy R2 runs at 10 / 2.5
-  MSPS, not 6" in the log).
+  MSPS, not 6" in the log). Nor will it start on an Airspy that didn't say which rates it runs at
+  ("didn't say which sample rates it runs at"): unplug it and plug it back in.
 - **Gain**: **Linearity** (best near transmitters) or **Sensitivity** (best for weak signals),
   each a single step from 0 to 21, or **Each stage** to set the LNA (0–14), mixer (0–15) and VGA
   (0–15) yourself. With **Each stage**, **AGC** hands the LNA and mixer to the Airspy's AGC.
@@ -150,6 +151,14 @@ A **HydraSDR** source is driven directly over USB too, by the same built-in driv
 - **Sample rate**: any rate from 0.52 to 61.44 MSPS on a bladeRF 2.0, up to 40 on the original.
   Over about 40 MSPS needs USB 3 and a fast CPU. Once a source has opened the board, Setup shows
   its range and flags a rate outside it.
+- **Oversample** (bladeRF 2.0): runs the AD9361 at twice its rate, 6.25 to 122.88 MSPS, with sc8 or
+  sc12 samples. It sets the filter bandwidth itself. It needs firmware 2.5.0, FPGA image 0.16.0 and
+  libbladeRF 2.6.0 or later; a source asking for it without them says what to update.
+- **Wire format**: the samples on the USB. **sc16** (the default); **sc12** packs the same 12 bits
+  into three quarters of the bytes but has no timestamps, so samples the board drops aren't counted;
+  **sc8** takes half the bytes, at some cost in range (the default oversampling). sc12 and sc8 need
+  a bladeRF 2.0 and a recent libbladeRF and FPGA image
+  ([the versions](../configuration/sources.md#type-bladerf)); a source that can't have them says why.
 - **Gain, dB**: one overall RX gain (bladeRF 2.0: about −15 to 60), or **AGC** for the board's own.
 - **Bandwidth**: the analog low-pass filter; blank follows the sample rate.
 - **Bias-T**: powers an LNA through the antenna cable (bladeRF 2.0 only).

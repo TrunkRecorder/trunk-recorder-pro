@@ -9,9 +9,11 @@
 //!   DTMF/KNOX: (looked for first) the two strongest hold ≥ 80 %, on the grid within
 //!              1.5 %, the high tone at most 12 dB under the low (FM's
 //!              de-emphasis takes 3–7) and not a harmonic of it (speech)
-//! → runs of blocks alike (one tone within 1 %, or one key) → a tone when
-//!   long enough: a key 40 ms; one tone 60 ms, steady in level and frequency
-//!   (a vowel holds its pitch harmonic only roughly)
+//! → runs of blocks alike (one tone within 1 %, or one key; one block of a
+//!   tone that hears nothing is bridged) → a tone when long enough: a key
+//!   40 ms; one tone 60 ms, steady in level and frequency (a vowel holds its
+//!   pitch harmonic only roughly). One shorter, or speech's, as steady: a
+//!   doubtful one ([`ToneSeg::doubtful`]), which only Morse reads.
 //! ```
 //!
 //! A frequency is the median of its blocks' (each interpolated between
@@ -97,13 +99,21 @@ pub struct AudioTones {
     at: usize,
     /// The run of alike blocks: its first block's sample, and each block's.
     run: Vec<(usize, Heard)>,
+    /// A tone's run has just had one block that heard nothing: bridged if the tone goes on in the
+    /// next, at its level, and holds a tone's length ([`MIN_TONE_BLOCKS`]) after it. (A Morse
+    /// dash's on an FM channel dipped under [`PURE`] for one block mid-tone, and was read as two
+    /// dots; a gap between its elements, 50 ms at 20 WPM, is two blocks or more. A faint whine
+    /// near the floor, every other block impure, is not made a tone of.)
+    hole: bool,
+    /// Where in `run` the blocks after its last bridged one start.
+    bridged: Option<usize>,
     /// The most a tone's level may vary, dB, and still be one ([`TONE_STEADY_DB`] unless set).
     steady_db: f32,
 }
 
 impl Default for AudioTones {
     fn default() -> Self {
-        AudioTones { buf: vec![Complex32::default(); N], hist: [0.0; WINDOW], head: 0, filled: 0, part: 0, at: 0, run: Vec::new(), steady_db: TONE_STEADY_DB }
+        AudioTones { buf: vec![Complex32::default(); N], hist: [0.0; WINDOW], head: 0, filled: 0, part: 0, at: 0, run: Vec::new(), hole: false, bridged: None, steady_db: TONE_STEADY_DB }
     }
 }
 
@@ -118,16 +128,12 @@ impl AudioTones {
 impl Detector for AudioTones {
     /// Tones that ended go to `out`; blocks the tone frames named are left alone.
     fn push(&mut self, c: &Chunk, out: &mut Vec<Found>) {
-        let mut segs = Vec::new();
-        self.feed(c.audio, c.at, |p| c.named.iter().any(|r| r.contains(&p)), &mut segs);
-        out.extend(segs.into_iter().map(Found::Tone));
+        self.feed(c.audio, c.at, |p| c.named.iter().any(|r| r.contains(&p)), out);
     }
 
     /// The tone running at the end of the call, if it is one.
     fn finish(&mut self, out: &mut Vec<Found>) {
-        let mut segs = Vec::new();
-        self.close(&mut segs);
-        out.extend(segs.into_iter().map(Found::Tone));
+        self.close(out);
     }
 
     /// Where the tone being heard now began.
@@ -139,7 +145,7 @@ impl Detector for AudioTones {
 impl AudioTones {
     /// `samples` of the call's audio, starting at its sample `at`; `skip(p)`:
     /// the block at sample `p` is accounted for (a tone frame named it).
-    fn feed(&mut self, samples: &[f32], at: usize, skip: impl Fn(usize) -> bool, out: &mut Vec<ToneSeg>) {
+    fn feed(&mut self, samples: &[f32], at: usize, skip: impl Fn(usize) -> bool, out: &mut Vec<Found>) {
         if at != self.at {
             // A gap in the audio (or a call's first): start afresh.
             self.close(out);
@@ -158,36 +164,69 @@ impl AudioTones {
             }
             self.part = 0;
             let block = self.at - BLOCK;
-            let heard = if self.filled < WINDOW || skip(block) { None } else { self.look() };
+            if self.filled < WINDOW || skip(block) {
+                self.close(out);
+                continue;
+            }
+            let heard = self.look();
             self.add(block, heard, out);
         }
     }
 
-    fn add(&mut self, block: usize, heard: Option<Heard>, out: &mut Vec<ToneSeg>) {
+    fn add(&mut self, block: usize, heard: Option<Heard>, out: &mut Vec<Found>) {
         let alike = |a: &Heard, b: &Heard| match (a, b) {
             (Heard::Tone { hz: x, .. }, Heard::Tone { hz: y, .. }) => (x - y).abs() <= 0.01 * x.max(*y),
             (Heard::Key(x), Heard::Key(y)) => x == y,
             _ => false,
         };
+        // Across a block that heard nothing, only at the tone's level: a 1010 Hz alert's quieter
+        // tail after a dropout is a tone of its own, not one too unsteady to be any (#375).
+        let level = |h: &Heard| if let Heard::Tone { db, .. } = h { *db } else { 0.0 };
+        let steady = |h: &Heard| self.run.iter().all(|r| (level(&r.1) - level(h)).abs() <= self.steady_db);
         match heard {
-            Some(h) if self.run.first().is_some_and(|r| alike(&r.1, &h)) => self.run.push((block, h)),
+            Some(h) if self.run.first().is_some_and(|r| alike(&r.1, &h)) && (!self.hole || steady(&h)) => {
+                if std::mem::take(&mut self.hole) {
+                    self.bridged = Some(self.run.len());
+                }
+                self.run.push((block, h));
+            }
             Some(h) => {
                 self.close(out);
                 self.run.push((block, h));
             }
+            None if !self.hole && matches!(self.run.first(), Some((_, Heard::Tone { .. }))) && self.held() => self.hole = true,
             None => self.close(out),
         }
     }
 
-    fn close(&mut self, out: &mut Vec<ToneSeg>) {
+    /// The run held a tone's length since its last bridged block (if it has one).
+    fn held(&self) -> bool {
+        self.bridged.is_none_or(|i| self.run.len() - i >= MIN_TONE_BLOCKS)
+    }
+
+    /// The run is over: its tone, or its two either side of a block bridged too soon before its end.
+    fn close(&mut self, out: &mut Vec<Found>) {
+        let held = self.held();
+        self.hole = false;
         let run = std::mem::take(&mut self.run);
+        match std::mem::take(&mut self.bridged) {
+            Some(i) if !held => {
+                self.judge(&run[..i], out);
+                self.judge(&run[i..], out);
+            }
+            _ => self.judge(&run, out),
+        }
+    }
+
+    fn judge(&self, run: &[(usize, Heard)], out: &mut Vec<Found>) {
         let Some(&(start, first)) = run.first() else { return };
-        let len = run.len() * BLOCK;
+        // (From its first block to its last: a bridged block counts.)
+        let len = run[run.len() - 1].0 + BLOCK - start;
         match first {
-            Heard::Key(kind) if run.len() >= MIN_KEY_BLOCKS => out.push(ToneSeg { kind, start, len, level: None, origin: Origin::Audio }),
-            Heard::Tone { .. } if run.len() >= MIN_TONE_BLOCKS => {
+            Heard::Key(kind) if run.len() >= MIN_KEY_BLOCKS => out.push(Found::Tone(ToneSeg { kind, start, len, level: None, origin: Origin::Audio, doubtful: false })),
+            Heard::Tone { .. } => {
                 let (mut hz, mut db, mut under) = (Vec::new(), Vec::new(), Vec::new());
-                for r in &run {
+                for r in run {
                     if let Heard::Tone { hz: h, db: d, under: u } = r.1 {
                         hz.push(h);
                         db.push(d);
@@ -203,9 +242,12 @@ impl AudioTones {
                 let (lo, hi) = db.iter().fold((f32::MAX, f32::MIN), |(l, h), &d| (l.min(d), h.max(d)));
                 let strays = hz.iter().filter(|&&x| (x - f).abs() > STEADY_HZ * f).count();
                 // (The allowance from the whole run: leaving the edges out takes none of it.)
-                let steady = strays <= (STRAY * run.len() as f32) as usize && hi - lo <= self.steady_db && !speech;
+                let steady = strays <= (STRAY * run.len() as f32) as usize && hi - lo <= self.steady_db;
                 if steady {
-                    out.push(ToneSeg { kind: ToneKind::Single(f), start, len, level: None, origin: Origin::Audio });
+                    // A short one, or speech's, only Morse reads: a CW ID's dot in hiss 10 dB down
+                    // had −19 dB at ½ its pitch, a dash a burst there in two of its four blocks.
+                    let doubtful = run.len() < MIN_TONE_BLOCKS || speech;
+                    out.push(Found::Tone(ToneSeg { kind: ToneKind::Single(f), start, len, level: None, origin: Origin::Audio, doubtful }));
                 }
             }
             _ => {}
@@ -229,21 +271,28 @@ impl AudioTones {
         fft.process(&mut self.buf);
         let (k0, k1) = ((BAND.0 / HZ_PER_BIN) as usize, (BAND.1 / HZ_PER_BIN) as usize);
         let p: Vec<f32> = self.buf[..N / 2].iter().map(|c| c.norm_sqr()).collect();
-        let total: f32 = p[(FLOOR_HZ / HZ_PER_BIN) as usize..=k1].iter().sum::<f32>().max(1e-20);
+        // (To the spectrum's end, not the band's: a tone just past the band is not its skirt's
+        // share of what little the band holds.)
+        let total: f32 = p[(FLOOR_HZ / HZ_PER_BIN) as usize..].iter().sum::<f32>().max(1e-20);
         let peak = |skip: Option<usize>| (k0..=k1).filter(|&k| skip.is_none_or(|s| k.abs_diff(s) > 6)).max_by(|&a, &b| p[a].total_cmp(&p[b])).unwrap();
         // A Hann window's main lobe spans ±3 of these bins.
         let share = |k: usize| p[k.saturating_sub(3)..=(k + 3).min(N / 2 - 1)].iter().sum::<f32>() / total;
+        // (Asked only of a peak, [`peaked`]: there within half a bin of `k`.)
         let hz = |k: usize| {
             let (a, b, c) = (p[k - 1].max(1e-30).ln(), p[k].max(1e-30).ln(), p[k + 1].max(1e-30).ln());
             let d = a - 2.0 * b + c;
             (k as f32 + if d.abs() > 1e-12 { 0.5 * (a - c) / d } else { 0.0 }) * HZ_PER_BIN
         };
+        // The strongest bin in the band is a tone's only where the spectrum peaks: under energy
+        // just past the band's edge it is that energy's skirt, where `hz` lands anywhere (a
+        // 3607 Hz tone read 16 kHz, and its pitch was looked for past the spectrum's end, #358).
+        let peaked = |k: usize| p[k] >= p[k - 1] && p[k] >= p[k + 1];
         // A key first: its low tone alone, the high one well down (FM's
         // de-emphasis), would pass for one tone.
         let k = peak(None);
         let j = peak(Some(k));
         let (s1, s2) = (share(k), share(j));
-        if s1 + s2 >= PURE && s1.min(s2) >= 0.02 {
+        if s1 + s2 >= PURE && s1.min(s2) >= 0.02 && peaked(k) && peaked(j) {
             let ((lo, plo), (hi, phi)) = if hz(k) < hz(j) { ((hz(k), p[k]), (hz(j), p[j])) } else { ((hz(j), p[j]), (hz(k), p[k])) };
             let twist = 10.0 * (phi / plo.max(1e-30)).log10();
             let ratio = hi / lo;
@@ -257,7 +306,7 @@ impl AudioTones {
                 }
             }
         }
-        (s1 >= PURE).then(|| {
+        (s1 >= PURE && peaked(k)).then(|| {
             let f = hz(k);
             // The voice's pitch, if it is a harmonic: ½, ⅓ or ¼ its frequency (±4 %, a bin at
             // least), a peak over the hiss ([`PITCH_OVER_FLOOR_DB`]), else none.
@@ -295,8 +344,9 @@ mod tests {
         out.extend(std::iter::repeat_n(0.0, (secs * SR) as usize));
     }
 
+    /// The tones found (the short ones left out).
     fn segs(found: Vec<Found>) -> Vec<ToneSeg> {
-        found.into_iter().map(|f| if let Found::Tone(t) = f { t } else { unreachable!() }).collect()
+        found.into_iter().filter_map(|f| if let Found::Tone(t) = f { (!t.doubtful).then_some(t) } else { None }).collect()
     }
 
     fn run(audio: &[f32], chunk: usize) -> Vec<ToneSeg> {
@@ -307,6 +357,39 @@ mod tests {
         }
         d.finish(&mut out);
         segs(out)
+    }
+
+    /// A tone just over the band (3500 Hz) is none: the band's strongest bin is its skirt, not a
+    /// peak. (3607.5 Hz read 16 kHz and stopped the DSP thread, #358.) One inside it still is.
+    #[test]
+    fn a_tone_past_the_band_is_none() {
+        for amp in [0.02, 0.4, 0.9] {
+            let mut f = 3520.0;
+            while f < 4000.0 {
+                let mut a = Vec::new();
+                quiet(&mut a, 0.1);
+                tone(&mut a, &[f], &[amp], 0.5);
+                quiet(&mut a, 0.1);
+                let segs = run(&a, 333);
+                assert!(segs.is_empty(), "{f} Hz at {amp}: {segs:?}");
+                f += 2.5;
+            }
+        }
+        let mut a = Vec::new();
+        quiet(&mut a, 0.1);
+        tone(&mut a, &[3450.0], &[0.4], 0.5);
+        quiet(&mut a, 0.1);
+        let segs = run(&a, 333);
+        assert!(matches!(segs[..], [ToneSeg { kind: ToneKind::Single(f), .. }] if (f - 3450.0).abs() < 3.0), "{segs:?}");
+        // Under the band's low edge: never read below its first bin's half.
+        let edge = (BAND.0 / HZ_PER_BIN).floor() * HZ_PER_BIN - 0.51 * HZ_PER_BIN;
+        for f in (0..400).map(|i| 280.0 + 0.1 * i as f32) {
+            let mut a = Vec::new();
+            tone(&mut a, &[f], &[0.4], 0.2);
+            for s in run(&a, 160) {
+                assert!(!matches!(s.kind, ToneKind::Single(hz) if hz < edge), "{f} Hz read as {:?}", s.kind);
+            }
+        }
     }
 
     #[test]
@@ -461,6 +544,66 @@ mod tests {
         let out = segs(out);
         assert_eq!(out.len(), 1);
         assert!(out[0].len <= 4000);
+    }
+
+    /// A CW ID heard on 461.825 MHz FM, 2026-12-07: "WQCVA8" at 800 Hz, 20 WPM (50 ms dots,
+    /// 150 ms dashes), in hiss about 10 dB down. Its 12 dashes are read whole: none of them two,
+    /// split where one block dipped under [`PURE`] (at 0.96 s and 3.08 s). Its dots, one or two
+    /// blocks, are doubtful, and so is V's dash, a burst at ½ its pitch in two of its four blocks
+    /// (Morse reads them all: `trunk::inband`'s `a_cw_id_reads`).
+    #[test]
+    fn a_cw_ids_dashes_and_dots() {
+        let (rate, a) = crate::wav::decode(include_bytes!("testdata/cw-id-800hz.wav")).unwrap();
+        assert_eq!(rate, 8000);
+        let mut d = AudioTones::default();
+        let mut found = Vec::new();
+        for (i, c) in a.chunks(160).enumerate() {
+            d.push(&Chunk { audio: c, at: i * 160, named: &[] }, &mut found);
+        }
+        d.finish(&mut found);
+        let all: Vec<ToneSeg> = found.iter().map(|f| if let Found::Tone(t) = f { *t } else { unreachable!() }).collect();
+        assert!(all.iter().all(|s| matches!(s.kind, ToneKind::Single(f) if (f - 800.0).abs() < 4.0)), "{all:?}");
+        let (dashes, dots): (Vec<ToneSeg>, Vec<ToneSeg>) = all.iter().partition(|s| s.len > 2 * BLOCK);
+        assert!(dashes.iter().all(|s| (0.12..=0.18).contains(&(s.len as f32 / SR))), "{dashes:?}");
+        assert_eq!(dashes.len(), 12, "{dashes:?}");
+        assert_eq!(dashes.iter().filter(|s| s.doubtful).map(|s| s.start / 80).collect::<Vec<_>>(), [306], "V's, at 3.06 s");
+        // Its 10 dots (W's, Q's, C's two, V's three, A's, 8's two).
+        assert_eq!(dots.len(), 10, "{dots:?}");
+        assert!(dots.iter().all(|s| s.doubtful), "{dots:?}");
+    }
+
+    /// A tone that drops out for one block goes on across it at its level, and is two tones
+    /// when it comes back 14 dB down (an alert's tail, DC Fire's 1010 Hz): the first kept, not
+    /// one lost for its level varying too much.
+    #[test]
+    fn a_dropout_is_bridged_at_the_tones_level() {
+        let tone = |db| Some(Heard::Tone { hz: 1010.0, db, under: f32::NEG_INFINITY });
+        for (tail_db, want) in [(-12.0, vec![10 * BLOCK]), (-26.0, vec![6 * BLOCK, 3 * BLOCK])] {
+            let mut d = AudioTones::default();
+            let mut out = Vec::new();
+            for k in 0..10 {
+                d.add(k * BLOCK, if k == 6 { None } else if k < 6 { tone(-12.0) } else { tone(tail_db) }, &mut out);
+            }
+            d.close(&mut out);
+            assert_eq!(segs(out).iter().map(|s| s.len).collect::<Vec<_>>(), want, "tail at {tail_db} dB");
+        }
+    }
+
+    /// A block bridged only when the tone holds a tone's length after it: a faint whine whose
+    /// every other block is impure (a P25 call's near 3 kHz, at −38 dBFS) is no tone, but one
+    /// block of it before the dropout is enough.
+    #[test]
+    fn a_dropout_is_bridged_when_the_tone_holds_after_it() {
+        let t = Some(Heard::Tone { hz: 3050.0, db: -38.0, under: f32::NEG_INFINITY });
+        for (blocks, want) in [("TT.T..", vec![]), ("TT.TT..", vec![]), ("T.TTT..", vec![5 * BLOCK]), ("TTT.TTT.T..", vec![7 * BLOCK])] {
+            let mut d = AudioTones::default();
+            let mut out = Vec::new();
+            for (k, c) in blocks.chars().enumerate() {
+                d.add(k * BLOCK, if c == 'T' { t } else { None }, &mut out);
+            }
+            d.close(&mut out);
+            assert_eq!(segs(out).iter().map(|s| s.len).collect::<Vec<_>>(), want, "{blocks}");
+        }
     }
 
     /// A page's A tone as a patched analog feed sent it: held, then faded 10 dB over 0.3 s. Its

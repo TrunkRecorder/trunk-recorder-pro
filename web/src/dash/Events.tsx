@@ -9,6 +9,7 @@ import { Card, Choice, Figs, Light } from "../charts.tsx";
 import { ago, clockAt, csvLine, dur, ms } from "../fmt.ts";
 import type { MonitorEvent } from "../protocol.ts";
 import { FOLDER_LABEL, dashSystems, gainFix, problemText, spoolRemovedFix, type Place } from "./data.ts";
+import { TableWrap } from "../scrollRow.tsx";
 
 // ── an event in words ────────────────────────────────────────────────────────
 
@@ -64,6 +65,8 @@ export function eventText(e: MonitorEvent): string {
       return e.problem ? problemText(snapshot(), e.problem) : e.kind;
     case "problemGone":
       return e.problem ? `Cleared · ${problemText(snapshot(), e.problem)}` : e.kind;
+    case "alert":
+      return `${e.title}${e.text ? ` · ${e.text}` : ""}`;
     default:
       return `${e.kind}${e.system ? ` (${e.system})` : ""}`;
   }
@@ -89,6 +92,8 @@ function eventTip(e: MonitorEvent): string | undefined {
     case "sourceDrops":
     case "sourceRecovered":
       return radio();
+    case "alert":
+      return [e.plugin, e.rule].filter(Boolean).join(" · ");
     default:
       return undefined;
   }
@@ -113,6 +118,8 @@ export function eventAt(e: MonitorEvent): Place {
       return ["rf"];
     case "pluginHealth":
       return ["plugins"];
+    case "alert":
+      return e.system && e.talkgroup !== undefined ? ["radio", e.system, "tg", e.talkgroup] : e.system ? ["radio", e.system] : ["plugins"];
     default:
       return ["platform"];
   }
@@ -279,7 +286,7 @@ export function EventsPage() {
         {rows.length === 0 ? (
           <p className="empty">{all.length ? "None like that." : "Nothing notable yet."}</p>
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="calls clickable-rows events-table">
               <thead>
                 <tr>
@@ -302,7 +309,7 @@ export function EventsPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
     </div>

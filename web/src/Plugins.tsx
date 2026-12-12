@@ -54,9 +54,10 @@ import { ToneList } from "./ToneList.tsx";
 import { heldPlace, openTodos } from "./todo.ts";
 import { copyOwn, copyPerSite, pluginCopies } from "./protocol.ts";
 import { fieldsOf, ignoredOf, offFor, offForSite, overridable, overridableSchema, overrideOf, siteOverridable, siteSchema } from "./pluginSettings.ts";
-import { applies, fillTemplate, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
+import { applies, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
 import { signalChoices, signalRef } from "./Signals.tsx";
-import type { Config, System, InstallProgress, PluginContribution, PluginInfo, PluginListing, PluginManifest, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
+import { TalkgroupPicker } from "./TalkgroupPick.tsx";
+import type { Config, System, Talkgroup, InstallProgress, PluginContribution, PluginInfo, PluginListing, PluginManifest, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
 import { Author, InstallStage, newer, STAGES, StoreCard, StorePanel, TierChip, webUrl, type StoreWords } from "./StoreParts.tsx";
 import { confirmed } from "./asking.ts";
 
@@ -542,13 +543,23 @@ export function SchemaFields(props: {
   grid?: boolean;
   /** Fields drawn elsewhere (an item's switch). */
   omit?: string[];
+  /** The system's talkgroups (a system's settings): named in a talkgroup picker. */
+  talkgroups?: Talkgroup[];
 }) {
   const required = props.required ?? requiredOf(props.schema);
-  const fields = fieldsOf(props.schema).filter(([k, f]) => !props.omit?.includes(k) && applies(props.schema, props.values, f));
+  // The SDK's Talkgroups: one picker where its menu is, its lists in it ([`PICK_KEYS`]).
+  const picks = picksTalkgroups(props.schema);
+  const picker = (k: string) => picks && k === "talkgroupMode";
+  const fields = fieldsOf(props.schema).filter(([k, f]) => !props.omit?.includes(k) && (picker(k) || (picks && PICK_KEYS.some((x) => x === k)) ? picker(k) : applies(props.schema, props.values, f)));
   return (
     <div className={props.grid ? "plugin-grid" : "stack plugin-fields"}>
       {fields.map(([k, f]) => {
-        const field = (
+        const field = picker(k) ? (
+          <div key={k} className="field">
+            <span className="field-label">{f.title ?? spell(k)}</span>
+            <TalkgroupPicker label={f.title ?? spell(k)} value={pickOf(props.values) ?? pickOf(props.inherited)} names={props.talkgroups ?? []} onChange={(v) => props.onChange(withPick(props.values, v))} />
+          </div>
+        ) : (
           <SchemaField
             key={k}
             name={k}
@@ -566,7 +577,7 @@ export function SchemaFields(props: {
           />
         );
         return props.grid ? (
-          <div key={k} className={wide(f) ? "wide" : ""}>
+          <div key={k} className={wide(f) || picker(k) ? "wide" : ""}>
             {field}
           </div>
         ) : (
@@ -631,7 +642,7 @@ export function SystemPluginSettings(props: { system: SystemRef }) {
                 <>
                   {!copySetUp(m, values, every) && <p className="field-hint warn-text">Not set up for {sys.shortName} yet.</p>}
                   <Held form={{ kind: "copy", plugin: p.id, system: props.system, copy: i }} name={m.name} saved={copyOwn(values)} restarts>
-                    {(own, change) => <SchemaFields schema={m.system_config} values={own} inherited={every} onChange={change} id={idOf(i)} />}
+                    {(own, change) => <SchemaFields schema={m.system_config} values={own} inherited={every} onChange={change} id={idOf(i)} talkgroups={s.talkgroups[sys.shortName]} />}
                   </Held>
                 </>
               )}
@@ -671,7 +682,7 @@ export function SystemPluginSettings(props: { system: SystemRef }) {
                           <span className="muted"> · {set.length ? set.map(([k]) => labelOf(m.system_config, k)).join(", ") : `as ${sys.shortName}`}</span>
                         </summary>
                         <Held form={{ kind: "site", plugin: p.id, system: props.system, copy: i, site: site.id! }} name={m.name} saved={own} restarts>
-                          {(o, change) => <SchemaFields schema={siteSchema(m)} values={o} inherited={copyOwn(values)} onChange={change} id={`${idOf(i)}-site${site.id}`} />}
+                          {(o, change) => <SchemaFields schema={siteSchema(m)} values={o} inherited={copyOwn(values)} onChange={change} id={`${idOf(i)}-site${site.id}`} talkgroups={s.talkgroups[sys.shortName]} />}
                         </Held>
                       </details>
                     );

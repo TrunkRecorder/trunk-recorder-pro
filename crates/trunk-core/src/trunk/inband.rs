@@ -22,6 +22,9 @@ const BRIDGE_CLEAN: u32 = 1;
 /// Tones followed by this much with none (1 s) make patterns nothing can
 /// add to: a page's B is over, a DTMF string or a Morse ID has ended.
 const SETTLE: usize = 8000;
+/// Doubtful tones ([`ToneSeg::doubtful`]) with no tone after them are kept this long (2 s), for a
+/// Morse ID's dots before its first dash; the rest are speech's, and go.
+const DOUBTFUL_KEPT: usize = 16_000;
 
 /// Which detectors a call has besides the tones every call is searched for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,6 +63,8 @@ pub struct InBand {
     /// The vocoder's tone being played: its ID, and the clean frames since.
     open: Option<(u8, u32)>,
     detectors: Vec<Box<dyn Detector>>,
+    /// How many times its detectors panicked and were made afresh ([`crate::panics::RESETS`]).
+    resets: u32,
     code: Option<ToneHeard>,
     /// Tones starting before this sample have been made into patterns.
     settled_to: usize,
@@ -94,10 +99,11 @@ impl InBand {
         if spec.subaudible {
             detectors.push(Box::<ToneDetector>::default());
         }
-        InBand { spec, segs: Vec::new(), patterns: Vec::new(), open: None, detectors, code: None, settled_to: 0, finished: false }
+        InBand { spec, segs: Vec::new(), patterns: Vec::new(), open: None, detectors, resets: 0, code: None, settled_to: 0, finished: false }
     }
 
-    /// Its tones so far, in the call's audio.
+    /// Its tones so far, in the call's audio (doubtful ones not yet settled among them: none once
+    /// finished).
     pub fn segs(&self) -> &[ToneSeg] {
         &self.segs
     }
@@ -112,22 +118,41 @@ impl InBand {
         self.code
     }
 
+    /// `f`, and if it panics (a detector's bug on some audio, #358) the detectors start afresh,
+    /// the tones found so far kept: the call records on.
+    fn safely<T: Default>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        crate::panics::caught(|| f(self)).unwrap_or_else(|why| {
+            crate::panics::reset(None, None, "A call's tone detectors", &why);
+            self.resets += 1;
+            // (Past RESETS times, none: the call records on without them.)
+            self.detectors = if self.resets < crate::panics::RESETS { InBand::new(self.spec).detectors } else { Vec::new() };
+            self.open = None;
+            T::default()
+        })
+    }
+
     /// The call's `k`th frame (its audio starts at sample `k`·its codec's samples a frame).
     pub fn frame(&mut self, f: &VoiceFrame, k: usize) {
+        self.safely(|t| t.framed(f, k))
+    }
+
+    fn framed(&mut self, f: &VoiceFrame, k: usize) {
         let n = f.codec.samples();
         let start = k * n;
         match (f.tone, self.open) {
             // The tone goes on (a damaged frame the vocoder repeated it through too).
+            // (Its seg the last from frames: the detectors' tones may have come after it.)
             (Some((id, level)), Some((open, _))) if id == open => {
-                let s = self.segs.last_mut().unwrap();
-                s.len = start + n - s.start;
-                s.level = s.level.max(Some(level));
-                self.open = Some((id, 0));
+                self.open = self.segs.iter_mut().rev().find(|s| s.origin == Origin::Frame).map(|s| {
+                    s.len = (start + n).saturating_sub(s.start);
+                    s.level = s.level.max(Some(level));
+                    (id, 0)
+                });
             }
             // Another tone, played from its own frame (ID 255, silence: none).
             (Some((id, level)), _) if f.kind == Kind::Tone => {
                 self.open = ToneKind::from_tone_id(id).map(|kind| {
-                    self.segs.push(ToneSeg { kind, start, len: n, level: Some(level), origin: Origin::Frame });
+                    self.segs.push(ToneSeg { kind, start, len: n, level: Some(level), origin: Origin::Frame, doubtful: false });
                     (id, 0)
                 });
             }
@@ -139,14 +164,16 @@ impl InBand {
     /// `samples` of the call's audio, from its sample `at` (after the frames
     /// they came from, if any).
     pub fn audio(&mut self, samples: &[f32], at: usize) -> News {
-        let mut news = self.detect(Tap::Voice, samples, at);
-        news.patterns = self.settle(at + samples.len());
-        news
+        self.safely(|t| {
+            let mut news = t.detect(Tap::Voice, samples, at);
+            news.patterns = t.settle(at + samples.len());
+            news
+        })
     }
 
     /// FM: the same audio before the voice high-pass.
     pub fn subaudible(&mut self, samples: &[f32], at: usize) -> News {
-        self.detect(Tap::Subaudible, samples, at)
+        self.safely(|t| t.detect(Tap::Subaudible, samples, at))
     }
 
     fn detect(&mut self, tap: Tap, samples: &[f32], at: usize) -> News {
@@ -179,6 +206,10 @@ impl InBand {
     /// The call's audio is all in: what its detectors were in the middle of,
     /// and the patterns its last tones made. (Once: again, nothing.)
     pub fn finish(&mut self) -> News {
+        self.safely(Self::finish_now)
+    }
+
+    fn finish_now(&mut self) -> News {
         if std::mem::replace(&mut self.finished, true) {
             return News::default();
         }
@@ -189,6 +220,7 @@ impl InBand {
         let mut news = self.take(found);
         self.segs.sort_by_key(|s| s.start);
         news.patterns = self.settle(usize::MAX);
+        self.settled(usize::MAX);
         news
     }
 
@@ -200,19 +232,36 @@ impl InBand {
         let barrier = self.detectors.iter().filter_map(|d| d.busy_since()).fold(now, usize::min);
         let mut v: Vec<ToneSeg> = self.segs.iter().filter(|s| s.start >= self.settled_to).copied().collect();
         v.sort_by_key(|s| s.start);
+        // (Doubtful tones don't hold a stretch open: speech has them all through.)
+        let tones: Vec<&ToneSeg> = v.iter().filter(|s| !s.doubtful).collect();
         let (mut end, mut cut) = (0, None);
-        for (i, s) in v.iter().enumerate() {
+        for (i, s) in tones.iter().enumerate() {
             end = end.max(s.start + s.len);
-            let next = v.get(i + 1).map_or(barrier, |n| n.start.min(barrier));
+            let next = tones.get(i + 1).map_or(barrier, |n| n.start.min(barrier));
             if end.saturating_add(SETTLE) <= next {
-                cut = Some((i, end));
+                cut = Some(end.saturating_add(SETTLE));
             }
         }
-        let Some((i, end)) = cut else { return Vec::new() };
-        self.settled_to = end;
-        let made = patterns(&v[..=i]);
+        let Some(to) = cut else {
+            if tones.is_empty() {
+                self.settled(barrier.saturating_sub(DOUBTFUL_KEPT).max(self.settled_to));
+            }
+            return Vec::new();
+        };
+        // Its tones and the doubtful ones among them, before and just after (a Morse ID's dots,
+        // those after its last dash too).
+        let stretch: Vec<ToneSeg> = v.into_iter().filter(|s| s.start < to).collect();
+        self.settled(to);
+        let made = patterns(&stretch);
         self.patterns.extend(made.iter().cloned());
         made
+    }
+
+    /// Tones starting before `to` have been made into patterns: the doubtful ones go (only Morse
+    /// read them).
+    fn settled(&mut self, to: usize) {
+        self.settled_to = to;
+        self.segs.retain(|s| !s.doubtful || s.start >= to);
     }
 
     /// Keep only what's in `ranges` of the call's audio, closed up as the
@@ -306,6 +355,51 @@ mod tests {
         assert_eq!(t.segs.len(), 2);
     }
 
+    /// A tone the audio's detectors found ends while the frames' tone goes on: the frames' is
+    /// the one that grows.
+    #[test]
+    fn a_tone_from_the_audio_between_frames_is_left_alone() {
+        let mut dec = Decoder::new(lcg(1), Profile::Enhanced);
+        let mut buf = [0f32; FRAME_SAMPLES];
+        let bits = tone_bits(133, 100);
+        let kind = dec.ambe(&bits, 0, &mut buf);
+        let f = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs: 0, erased: false, kind, tone: dec.tone_played(kind) };
+        let mut t = InBand::default();
+        t.frame(&f, 0);
+        let heard = ToneSeg { kind: ToneKind::Single(1000.0), start: 0, len: 80, level: None, origin: Origin::Audio, doubtful: false };
+        t.take(vec![Found::Tone(heard)]);
+        t.frame(&f, 1);
+        assert_eq!(t.segs.iter().map(|s| (s.origin, s.start, s.len)).collect::<Vec<_>>(), vec![(Origin::Frame, 0, 2 * 160), (Origin::Audio, 0, 80)]);
+    }
+
+    /// A detector that panics on audio: the call goes on, the detectors afresh, the reset told.
+    #[test]
+    fn a_detector_that_panics_is_reset() {
+        struct Panics;
+        impl Detector for Panics {
+            fn push(&mut self, c: &crate::dsp::inband::Chunk, _: &mut Vec<Found>) {
+                let _ = c.audio[c.audio.len() + 3];
+            }
+        }
+        let mut t = InBand::default();
+        t.segs.push(ToneSeg { kind: ToneKind::Single(1000.0), start: 0, len: 800, level: None, origin: Origin::Audio, doubtful: false });
+        t.detectors.push(Box::new(Panics));
+        crate::panics::take_resets();
+        assert_eq!(t.audio(&[0.0; FRAME_SAMPLES], 0), News::default());
+        let resets = crate::panics::take_resets();
+        assert_eq!(resets.len(), 1);
+        assert!(resets[0].text.contains("index out of bounds"), "{resets:?}");
+        assert_eq!((t.detectors.len(), t.segs.len()), (1, 1), "afresh, the tone found kept");
+        t.audio(&[0.0; FRAME_SAMPLES], FRAME_SAMPLES);
+        assert!(crate::panics::take_resets().is_empty());
+        // The third time, the call goes on with none.
+        for k in 2..4 {
+            t.detectors.push(Box::new(Panics));
+            t.audio(&[0.0; FRAME_SAMPLES], k * FRAME_SAMPLES);
+        }
+        assert_eq!((crate::panics::take_resets().len(), t.detectors.len()), (2, 0));
+    }
+
     #[test]
     fn imbe_frames_carry_no_tones() {
         let f = VoiceFrame { codec: Codec::Imbe, bits: vec![1; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None };
@@ -341,10 +435,70 @@ mod tests {
         assert_eq!(t.patterns().len(), 1, "kept for the call JSON");
     }
 
+    /// A CW ID in an FM call's audio (`dsp/inband/testdata/cw-id-800hz.wav`, 20 WPM): its dashes
+    /// are tones and its dots doubtful ones, which Morse reads with them. The call's tones are its
+    /// dashes alone, but V's (doubtful: a burst at ½ its pitch).
+    #[test]
+    fn a_cw_id_reads() {
+        let (_, a) = crate::wav::decode(include_bytes!("../dsp/inband/testdata/cw-id-800hz.wav")).unwrap();
+        let mut t = InBand::default();
+        let mut told = Vec::new();
+        for (i, c) in a.chunks(333).enumerate() {
+            told.extend(t.audio(c, i * 333).patterns);
+        }
+        told.extend(t.finish().patterns);
+        let read: Vec<_> = told.iter().map(|p| (p.kind.name(), p.digits.as_str())).collect();
+        assert_eq!(read, [("morse", "WQCVA8")], "{told:?}");
+        assert_eq!(t.patterns(), &told[..]);
+        assert_eq!(t.segs().len(), 11, "{:?}", t.segs());
+    }
+
+    /// A CW ID keyed 15–25 WPM, alone and in hiss 20 and 10 dB down: read alike. (The audio reads
+    /// its tones a block long in quiet and short in hiss, its gaps the other way.)
+    #[test]
+    fn cw_ids_read_at_speed_and_in_hiss() {
+        for wpm in [15.0f32, 20.0, 25.0] {
+            for hiss_db in [None, Some(20.0f32), Some(10.0)] {
+                let (dot, amp) = ((1.2 / wpm * 8000.0) as usize, 0.3f32);
+                // (Uniform noise, its RMS this far under the tone's.)
+                let k = hiss_db.map_or(0.0, |d| amp / 2f32.sqrt() * 10f32.powf(-d / 20.0) * 12f32.sqrt());
+                let mut rng = lcg(7);
+                let mut a: Vec<f32> = Vec::new();
+                let mut key = |on: bool, n: usize| {
+                    for _ in 0..n {
+                        let t = a.len() as f32 / 8000.0;
+                        let x = if on { amp * (2.0 * std::f32::consts::PI * 800.0 * t).sin() } else { 0.0 };
+                        a.push(x + k * (rng() as f32 - 0.5));
+                    }
+                };
+                key(false, 2400);
+                for c in ".-- --.- -.-. ...-   .- ---..".chars() {
+                    match c {
+                        '.' => key(true, dot),
+                        '-' => key(true, 3 * dot),
+                        _ => key(false, 2 * dot),
+                    }
+                    if c != ' ' {
+                        key(false, dot);
+                    }
+                }
+                key(false, 12_000);
+                let mut t = InBand::default();
+                let mut told = Vec::new();
+                for (i, c) in a.chunks(333).enumerate() {
+                    told.extend(t.audio(c, i * 333).patterns);
+                }
+                told.extend(t.finish().patterns);
+                let read: Vec<_> = told.iter().map(|p| (p.kind.name(), p.digits.as_str())).collect();
+                assert_eq!(read, [("morse", "WQCV A8")], "{wpm} WPM, hiss {hiss_db:?}: {told:?} from {:?}", t.segs());
+            }
+        }
+    }
+
     #[test]
     fn trimming_moves_tones_and_patterns_with_the_audio() {
         let mut t = InBand::default();
-        let seg = |start, len| ToneSeg { kind: ToneKind::Single(1000.0), start, len, level: None, origin: Origin::Frame };
+        let seg = |start, len| ToneSeg { kind: ToneKind::Single(1000.0), start, len, level: None, origin: Origin::Frame, doubtful: false };
         t.segs = vec![seg(1000, 500), seg(20_000, 9000), seg(40_000, 9000)];
         for k in 1..3 {
             t.patterns.extend(patterns(&t.segs[k..k + 1]));

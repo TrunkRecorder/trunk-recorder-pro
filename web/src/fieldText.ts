@@ -1,7 +1,7 @@
 // What a setup input shows for a value, and the value it reads back from
 // what was typed. Pure, so `npm test` covers them; DraftInput (inputs.tsx)
 // pairs one with an <input>.
-import { hzOf, rangesOf } from "./rules.ts";
+import { hzOf, rangesOf, talkgroupListProblem } from "./rules.ts";
 import type { HzRange } from "./protocol.ts";
 import { formatGain, formatMhz, mhzCell, parseFreqList } from "./config.ts";
 
@@ -152,17 +152,8 @@ export const talkgroupList: TextCodec<string[]> = {
   parse: (text) => items(text.replace(/\s*-\s*/g, "-"), /[\s,;]+/),
 };
 
-/** What's wrong with a talkgroup list, as the SDK's `check_talkgroup` has it: its first entry that isn't a talkgroup, a range or a pattern. null: nothing. */
-export function talkgroupProblem(list: readonly unknown[]): string | null {
-  const number = (s: string) => /^\d+$/.test(s) && Number(s) <= 0xffffffff;
-  const ok = (e: string) => {
-    const dash = e.indexOf("-");
-    if (dash >= 0) return number(e.slice(0, dash).trim()) && number(e.slice(dash + 1).trim());
-    return /[*?]/.test(e) ? /^[\d*?]+$/.test(e) : number(e);
-  };
-  const bad = list.map((x) => String(x).trim()).find((e) => e && !ok(e));
-  return bad === undefined ? null : `"${bad}" isn't a talkgroup: numbers, ranges like 1000-1099, or patterns like 507*`;
-}
+/** What's wrong with a talkgroup list: its first entry that isn't a talkgroup, a range or a pattern, as the SDK's `check_talkgroup` has it (the recorder's own check). null: nothing. */
+export const talkgroupProblem = talkgroupListProblem;
 
 /** A short name: it names a folder, so letters, digits, "_", "." and "-" only. */
 export function cleanShortName(text: string): string {

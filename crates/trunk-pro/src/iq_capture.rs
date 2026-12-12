@@ -12,6 +12,7 @@
 //! no capture is running. A capture's samples queue for a writer thread; a
 //! writer that falls behind ends the capture, it never holds up decoding.
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -28,7 +29,7 @@ use trunk_app::config::{Config, NameLists, SampleFormat, SourceKind, SystemNames
 use trunk_app::files::{self, Doing, Problem};
 use trunk_app::protocol::{CaptureWhat, IqCapture, IqCaptureActive, IqCaptureWaiting, IqWaterfall, ToClient};
 use trunk_core::trunk::tape::{ControlTape, VoiceTape};
-use trunk_core::trunk::{IdField, Status};
+use trunk_core::trunk::{IdField, SiteStatus, SourceId, Status};
 
 use crate::runtime::{Ctx, EngineCmd};
 use crate::sdr::Block;
@@ -53,7 +54,11 @@ enum Chunk {
     /// When the first sample was received, Unix ms.
     Begin(f64),
     Bytes(Vec<u8>),
+    /// 16-bit I/Q, read as its scale says ([`Block::I16`]).
+    I16(Vec<i16>, I16Scale),
     Iq(Vec<Complex32>),
+    /// Real samples at twice the I/Q rate ([`Block::Real16`]), made I/Q by the writer.
+    Real16(Vec<i16>),
     /// Samples lost here.
     Gap(u64),
 }
@@ -151,7 +156,9 @@ impl Chunk {
     fn samples(&self) -> u64 {
         match self {
             Chunk::Bytes(b) => b.len() as u64 / 2,
+            Chunk::I16(v, _) => v.len() as u64 / 2,
             Chunk::Iq(v) => v.len() as u64,
+            Chunk::Real16(v) => v.len() as u64 / 2,
             _ => 0,
         }
     }
@@ -159,8 +166,9 @@ impl Chunk {
     fn of(block: &Block, keep: usize) -> Chunk {
         match block {
             Block::U8(b) => Chunk::Bytes(b[..keep * 2].to_vec()),
+            Block::I16 { iq, scale } => Chunk::I16(iq[..keep * 2].to_vec(), *scale),
             Block::Iq(b) => Chunk::Iq(b[..keep].to_vec()),
-            Block::Real16(_) => unreachable!("the inbox makes them I/Q"),
+            Block::Real16(v) => Chunk::Real16(v[..keep * 2].to_vec()),
             Block::Audio { .. } => unreachable!("a stream's audio isn't captured: Tap::samples"),
         }
     }
@@ -295,6 +303,7 @@ fn job_done(slot: &Option<Job>) -> bool {
 
 struct Active {
     name: String,
+    text: String,
     seconds: u32,
     started: Instant,
 }
@@ -453,9 +462,11 @@ pub fn estimate(cfg: &Config, seconds: f64) -> u64 {
     cfg.sources.iter().map(|s| (s.rate_hz * seconds) as u64 * bytes_per_sample(&s.kind)).sum()
 }
 
-/// A capture of every radio.
+/// A capture of every radio, or of one.
 #[derive(Clone)]
 pub struct Request {
+    /// That radio alone; None: every radio.
+    pub source: Option<SourceId>,
     /// Seconds from now, and already received.
     pub after_s: f64,
     pub before_s: f64,
@@ -504,11 +515,11 @@ pub fn start(ctx: &Arc<Ctx>, what: CaptureWhat, seconds: u32, note: &str, proble
     let purpose = if problem { "bug" } else { "healthy" };
     let note = note.trim().to_string();
     let asked = match what {
-        CaptureWhat::Radios => {
+        CaptureWhat::Radios { source } => {
             if !(MIN_S..=MAX_S).contains(&seconds) {
                 return Err(format!("A capture is {MIN_S} to {MAX_S} seconds long."));
             }
-            return begin_capture(ctx, &Request { after_s: seconds as f64, before_s: 0.0, note, purpose, rule: None, trigger: None });
+            return begin_capture(ctx, &Request { source, after_s: seconds as f64, before_s: 0.0, note, purpose, rule: None, trigger: None });
         }
         CaptureWhat::Control { site } => {
             if !(MIN_S..=CONTROL_MAX_S).contains(&seconds) {
@@ -552,18 +563,25 @@ pub fn cancel(ctx: &Ctx, key: u64) {
     ctx.iq.take_waiting(key);
 }
 
-/// Capture every radio of the running session, in the background.
+/// Capture every radio of the running session (or the one `req` names), in the background.
 pub fn begin_capture(ctx: &Arc<Ctx>, req: &Request) -> Result<(), String> {
     let seconds = (req.after_s + req.before_s).ceil() as u32;
     let taps = ctx.iq.taps.lock().unwrap().clone();
     let cfg = ctx.run.lock().unwrap().clone().filter(|c| c.sources.len() == taps.len() && !taps.is_empty()).ok_or("Start recording first: a capture is of what the radios are receiving now.")?;
+    let (text, cfg, taps) = match req.source {
+        None => ("Every radio".to_string(), cfg, taps),
+        Some(id) => {
+            let i = cfg.source_at(id).ok_or("That radio isn't recording.")?;
+            (cfg.sources[i].title(i), one_radio(&cfg, i), vec![taps[i].clone()])
+        }
+    };
     let name = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
     {
         let mut active = ctx.iq.active.lock().unwrap();
         if active.is_some() {
             return Err("A capture is already running.".into());
         }
-        *active = Some(Active { name: name.clone(), seconds, started: Instant::now() });
+        *active = Some(Active { name: name.clone(), text, seconds, started: Instant::now() });
     }
     *ctx.iq.last_error.lock().unwrap() = None;
     let begun = begin(ctx, &cfg, taps, &name, req);
@@ -571,6 +589,32 @@ pub fn begin_capture(ctx: &Arc<Ctx>, req: &Request) -> Result<(), String> {
         *ctx.iq.active.lock().unwrap() = None;
     }
     begun
+}
+
+/// `cfg` as a capture of its radio `i` alone is made and replayed: that radio, at the centre it's
+/// tuned to now, and of the systems the sites and conventional channels it reaches (a site by any
+/// of its control, watched or voice channels). Its live figures are of those sites ([`of_capture`]).
+fn one_radio(cfg: &Config, i: usize) -> Config {
+    let mut s = cfg.sources[i].clone();
+    s.center_hz = cfg.resolved_centers()[i];
+    let reached = |hz: f64| s.reaches(s.center_hz, hz);
+    let mut systems = cfg.systems.clone();
+    for sys in &mut systems {
+        let all = sys.clone();
+        sys.sites.retain(|x| x.control_channels_hz.iter().copied().chain(x.watched_channels(&all)).chain(x.voice_hz(&all)).any(reached));
+    }
+    systems.retain(|sys| !sys.sites.is_empty());
+    let mut conventional = cfg.conventional.clone();
+    for v in &mut conventional {
+        v.channels.retain(|c| reached(c.freq_hz));
+    }
+    conventional.retain(|v| !v.channels.is_empty());
+    Config { sources: vec![s.clone()], systems, conventional, ..cfg.clone() }
+}
+
+/// Whether live site `y` is one of capture config `cfg`'s (all of them, of every radio).
+fn of_capture(cfg: &Config, y: &SiteStatus) -> bool {
+    cfg.systems.iter().any(|s| s.id == y.system_id && s.sites.iter().any(|x| x.id == y.site_id))
 }
 
 fn begin(ctx: &Arc<Ctx>, cfg: &Config, taps: Vec<Arc<Tap>>, name: &str, req: &Request) -> Result<(), String> {
@@ -651,12 +695,28 @@ impl Written {
     }
 }
 
+/// Float I/Q as the capture's cs16, into `out`, counted in `w`.
+fn cs16_of<'a>(iq: &[Complex32], w: &mut Written, out: &'a mut Vec<u8>) -> &'a [u8] {
+    w.format = Some(SampleFormat::Cs16);
+    w.samples += iq.len() as u64;
+    out.clear();
+    out.reserve(iq.len() * 4);
+    for v in iq {
+        out.extend_from_slice(&full_scale(v.re).to_le_bytes());
+        out.extend_from_slice(&full_scale(v.im).to_le_bytes());
+    }
+    out
+}
+
 fn write_samples(rx: mpsc::Receiver<Chunk>, path: &Path, activity: &Activity) -> Result<Written, String> {
     let fail = |e: std::io::Error| Problem::of(Doing::Write, path, &e).to_string();
     let mut file = BufWriter::with_capacity(1 << 20, files::create(path)?);
     let mut hash = Sha512::new();
     let mut w = Written::default();
     let mut out = Vec::new();
+    // (An Airspy's real samples, made I/Q here: only while a capture writes them.)
+    let mut real: Option<trunk_core::dsp::real_iq::RealToIq> = None;
+    let mut iq_of_real = Vec::new();
     loop {
         let next = rx.recv_timeout(STALL);
         if next.is_ok() {
@@ -677,17 +737,22 @@ fn write_samples(rx: mpsc::Receiver<Chunk>, path: &Path, activity: &Activity) ->
                 out = b;
                 &out
             }
-            Ok(Chunk::Iq(iq)) => {
+            Ok(Chunk::I16(v, scale)) => {
                 w.format = Some(SampleFormat::Cs16);
-                w.samples += iq.len() as u64;
+                w.samples += v.len() as u64 / 2;
                 out.clear();
-                out.reserve(iq.len() * 4);
-                for v in &iq {
-                    out.extend_from_slice(&full_scale(v.re).to_le_bytes());
-                    out.extend_from_slice(&full_scale(v.im).to_le_bytes());
+                out.reserve(v.len() * 2);
+                for x in &v {
+                    out.extend_from_slice(&scale.to_cs16(*x).to_le_bytes());
                 }
                 &out
             }
+            Ok(Chunk::Real16(v)) => {
+                iq_of_real.clear();
+                real.get_or_insert_with(trunk_core::dsp::real_iq::RealToIq::new).push(&v, &mut iq_of_real);
+                cs16_of(&iq_of_real, &mut w, &mut out)
+            }
+            Ok(Chunk::Iq(iq)) => cs16_of(&iq, &mut w, &mut out),
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => return Err("The radio stopped sending samples during the capture.".into()),
         };
@@ -728,7 +793,7 @@ const SYSTEM_KEYS: &[&str] = &["shortName", "type", "enabled", "defaultMode", "n
 const SITE_KEYS: &[&str] = &["name", "enabled", "controlChannelsHz", "modulation", "expect", "voiceChannelsHz", "bandplan", "bandplanBaseHz", "bandplanSpacingHz", "bandplanOffset", "bandplanHighHz", "lcnTableHz", "dmrChannelsHz", "colorCode", "nxdnRate", "nxdnChannelsHz", "ran", "esk"];
 const CONVENTIONAL_KEYS: &[&str] = &["shortName", "enabled", "squelchDb", "demod", "channels", "recording"];
 const CHANNEL_KEYS: &[&str] = &["freqHz", "mode", "talkgroup", "code", "slot", "matchTalkgroup", "squelchDb", "bandwidthKhz", "enabled", "receiveOn", "autoTune"];
-pub(crate) const RADIO_KEYS: &[&str] = &["type", "rateHz", "ppm", "autoTune", "guardHz", "gainDb", "agc", "antenna", "wireFormat", "gainMode", "gainStep", "lnaStep", "mixerStep", "vgaStep", "lnaDb", "vgaDb", "amp", "biasTee", "gains", "bufLen", "buffers", "packing"];
+pub(crate) const RADIO_KEYS: &[&str] = &["type", "rateHz", "ppm", "autoTune", "guardHz", "gainDb", "agc", "antenna", "wireFormat", "gainMode", "gainStep", "lnaStep", "mixerStep", "vgaStep", "lnaDb", "vgaDb", "amp", "biasTee", "gains", "bufLen", "buffers", "packing", "oversample"];
 
 /// The config's systems and how they're recorded, as a config for this
 /// capture's files: what decoding them takes, and nothing else.
@@ -797,10 +862,13 @@ fn seconds_from(start_ms: f64, ms: f64) -> f64 {
 /// How decoding went while the capture was made, from `from` to `after` (at
 /// `after_ms`): what a replay of the same part of it (`from_s` to `to_s`,
 /// seconds from `start_ms`, where replay starts) should come close to.
-fn live_summary(from: &Counts, after: &Status, after_ms: f64, start_ms: f64) -> Value {
+/// What live decoded over a capture; `one`: its config when it's of one radio, whose sites alone
+/// it counts, and their calls (a conventional channel's aren't counted by radio).
+fn live_summary(from: &Counts, after: &Status, after_ms: f64, start_ms: f64, one: Option<&Config>) -> Value {
     let sites: Vec<Value> = after
         .sites
         .iter()
+        .filter(|a| one.is_none_or(|c| of_capture(c, a)))
         .map(|a| {
             let b = from.sites.iter().find(|b| b.0 == a.site).map_or((0, 0, 0), |b| (b.1, b.2, b.3));
             json!({
@@ -819,7 +887,11 @@ fn live_summary(from: &Counts, after: &Status, after_ms: f64, start_ms: f64) -> 
             })
         })
         .collect();
-    json!({ "from_s": seconds_from(start_ms, from.at_ms), "to_s": seconds_from(start_ms, after_ms), "sites": sites, "calls": after.calls_concluded.saturating_sub(from.calls) })
+    let calls = match one {
+        None => after.calls_concluded.saturating_sub(from.calls),
+        Some(_) => sites.iter().filter_map(|y| y["calls"].as_u64()).sum(),
+    };
+    json!({ "from_s": seconds_from(start_ms, from.at_ms), "to_s": seconds_from(start_ms, after_ms), "sites": sites, "calls": calls })
 }
 
 /// What a capture keeps of the facts of the event that set its rule off
@@ -850,10 +922,12 @@ pub fn trigger(on: &str, facts: &Value, at_ms: f64) -> Value {
 /// What the recording was doing when the capture was asked for, that a replay
 /// can't tell: recorders in use, and each DMR / NXDN / LTR site's channel table and
 /// carriers as learned so far.
-fn engine_state(s: &Status, at_s: f64) -> Value {
+/// The engine's state as a capture began; `one`: as [`live_summary`]'s.
+fn engine_state(s: &Status, at_s: f64, one: Option<&Config>) -> Value {
     let sites: Vec<Value> = s
         .sites
         .iter()
+        .filter(|y| one.is_none_or(|c| of_capture(c, y)))
         .map(|y| {
             let mut v = json!({ "system": y.short_name, "site": y.site_name, "active_calls": y.active_calls, "recording": y.recording });
             if let Some(w) = trunk_app::session::WatchedDetail::of(&y.protocol, &|_| String::new()) {
@@ -875,6 +949,7 @@ fn save(ctx: &Ctx, cfg: &Config, dir: &Path, req: &Request, before: &(Live, f64)
     let start_ms = written.iter().map(|w| w.start_ms).fold(0.0, f64::max);
     let kept: Vec<Counts> = ctx.iq.counts.lock().unwrap().iter().cloned().collect();
     let from = window_start(&kept, Counts::of(&before.0.status, before.1), start_ms);
+    let one = req.source.map(|_| cfg);
     let trigger = req.trigger.clone().map(|mut t| {
         let at = t["at_unix_ms"].as_f64().unwrap_or(before.1);
         t["at_s"] = json!(seconds_from(start_ms, at));
@@ -884,8 +959,8 @@ fn save(ctx: &Ctx, cfg: &Config, dir: &Path, req: &Request, before: &(Live, f64)
         "trp:config": decode_config(cfg, &written),
         "trp:talkgroups": decode_talkgroups(&names, cfg),
         "trp:bandplans": after.bandplans,
-        "trp:live": live_summary(&from, &after.status, after_ms, start_ms),
-        "trp:state": engine_state(&before.0.status, seconds_from(start_ms, before.1)),
+        "trp:live": live_summary(&from, &after.status, after_ms, start_ms, one),
+        "trp:state": engine_state(&before.0.status, seconds_from(start_ms, before.1), one),
         "trp:purpose": req.purpose,
         "trp:rule": req.rule,
         "trp:trigger": trigger,
@@ -1033,7 +1108,7 @@ pub fn listing(ctx: &Ctx, id: u64, error: Option<String>) -> ToClient {
     let cfg = ctx.config.lock().unwrap().clone();
     let mut captures: Vec<IqCapture> = fs::read_dir(root(&cfg)).into_iter().flatten().flatten().filter_map(|e| describe(&e.path())).collect();
     captures.sort_by(|a, b| b.name.cmp(&a.name));
-    let active = ctx.iq.active.lock().unwrap().as_ref().map(|a| IqCaptureActive { name: a.name.clone(), seconds: a.seconds, elapsed_s: a.started.elapsed().as_secs_f64() });
+    let active = ctx.iq.active.lock().unwrap().as_ref().map(|a| IqCaptureActive { name: a.name.clone(), text: a.text.clone(), seconds: a.seconds, elapsed_s: a.started.elapsed().as_secs_f64() });
     let error = error.or_else(|| ctx.iq.last_error.lock().unwrap().clone());
     let waiting = ctx.iq.waiting.lock().unwrap().iter().map(|w| IqCaptureWaiting { key: w.key, text: w.text.clone(), seconds: match w.asked { Asked::Control { seconds, .. } => Some(seconds), Asked::Call { .. } => None }, elapsed_s: w.started.elapsed().as_secs_f64() }).collect();
     ToClient::IqCaptures { id, active, waiting, captures, root: root(&cfg).display().to_string(), recording: !ctx.iq.taps.lock().unwrap().is_empty(), presets: crate::iq_rules::presets(), can_send: crate::iq_send::available(), error }
@@ -1297,6 +1372,35 @@ mod tests {
         assert_eq!(b.conventional.len(), 1);
     }
 
+    /// A capture of one radio is of it alone, where it was tuned, and of what it reaches: a system
+    /// out of its band is left out of its config, pinned to another radio or not, and its live
+    /// figures are its sites' alone.
+    #[test]
+    fn one_radio_is_captured_where_it_is_tuned_with_what_it_reaches() {
+        let mut cfg = secret_config();
+        let second = serde_json::from_value(json!({ "id": 2, "type": "rtlsdr", "rateHz": 2400000, "centerHz": 155000000, "name": "north" })).unwrap();
+        cfg.sources.push(second);
+        // (None pinned: each on whichever radio reaches it.)
+        cfg.systems[0].receive_on.clear();
+        cfg.conventional[0].channels[0].receive_on.clear();
+        let centers = cfg.resolved_centers();
+        let north = one_radio(&cfg, 1);
+        assert_eq!((north.sources.len(), north.sources[0].id, north.resolved_centers()[0]), (1, cfg.sources[1].id, centers[1]), "its own radio, at the centre it's tuned to");
+        assert_eq!((north.systems.len(), north.conventional.len()), (0, 1), "the 858 MHz system is the other radio's, the 155 MHz channel its");
+        let back = Config::from_value(decode_config(&north, &[written(SampleFormat::Cu8)])).unwrap();
+        assert!(back.sources.len() == 1 && back.systems.is_empty() && back.unreceivable().is_empty(), "a replay of it opens one radio, and tries nothing it can't reach");
+        let first = one_radio(&cfg, 0);
+        assert_eq!((first.systems.len(), first.conventional.len()), (1, 0));
+
+        let mut after = Status { calls_concluded: 9, ..Default::default() };
+        after.sites.push(trunk_core::trunk::SiteStatus { system_id: cfg.systems[0].id, site_id: cfg.systems[0].sites[0].id, good: 10, calls_concluded: 4, ..Default::default() });
+        let live = |one| live_summary(&Counts::default(), &after, 1000.0, 0.0, one);
+        assert_eq!((live(Some(&north))["sites"].as_array().map(Vec::len), &live(Some(&north))["calls"]), (Some(0), &json!(0)), "the other radio's site isn't its");
+        assert_eq!((live(Some(&first))["sites"].as_array().map(Vec::len), &live(Some(&first))["calls"]), (Some(1), &json!(4)), "its site's calls, not every radio's");
+        assert_eq!(live(None)["calls"], json!(9));
+        assert_ne!(cfg.systems[0].sites[0].id.0, 0, "(sites matched by their ids)");
+    }
+
     #[test]
     fn talkgroups_keep_how_they_decode_and_no_names() {
         let mut names = NameLists::new();
@@ -1339,6 +1443,25 @@ mod tests {
         assert_eq!(w.start_ms, 5000.0 - 4.0, "its first block began before it arrived");
         assert_eq!(fs::metadata(&path).unwrap().len(), 14);
         assert!(failed.lock().unwrap().is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 16-bit samples are written as they came, a bladeRF's 12-bit values at the file's full scale; a
+    /// capture longer than wanted is cut at a whole sample.
+    #[test]
+    fn sixteen_bit_samples_are_written_at_full_scale() {
+        let (pool, tap) = (crate::sdr::Pool::<i16>::default(), Tap::default());
+        let (tx, rx) = mpsc::sync_channel(16);
+        let dir = temp("i16");
+        let path = dir.join("x");
+        let at = Instant::now();
+        tap.arm(Job { tx, left: 3, not_before: at, started: false, rate_hz: 1000.0, center_hz: 1e6, clock: (at, 0.0), failed: Arc::default(), activity: Arc::default() });
+        tap.samples(&Block::I16 { iq: pool.copy(&[-2048, 2047, 1, -1]), scale: I16Scale::BITS12 }, 0, at);
+        tap.samples(&Block::I16 { iq: pool.copy(&[100, -100, 5, 6]), scale: I16Scale::BITS16 }, 0, at);
+        let w = write_samples(rx, &path, &Activity::default()).unwrap();
+        assert_eq!((w.samples, w.format), (3, Some(SampleFormat::Cs16)));
+        let back: Vec<i16> = fs::read(&path).unwrap().as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect();
+        assert_eq!(back, [-32768, 32752, 16, -16, 100, -100]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1439,7 +1562,7 @@ mod tests {
 
         let mut after = Status { calls_concluded: 7, ..Default::default() };
         after.sites.push(trunk_core::trunk::SiteStatus { site: 0, short_name: "dcfd".into(), good: 455, bad: 4, calls_concluded: 5, ..Default::default() });
-        let v = live_summary(&kept[1], &after, 41_500.0, 1500.0);
+        let v = live_summary(&kept[1], &after, 41_500.0, 1500.0, None);
         assert_eq!((v["from_s"].as_f64(), v["to_s"].as_f64()), (Some(0.5), Some(40.0)), "seconds into the capture");
         assert_eq!((&v["sites"][0]["messages_good"], &v["sites"][0]["messages_bad"], &v["sites"][0]["calls"], &v["calls"]), (&json!(435), &json!(3), &json!(3), &json!(5)));
     }
@@ -1464,7 +1587,7 @@ mod tests {
         let mut s = Status { recording: 2, active_calls: 1, ..Default::default() };
         s.sites.push(trunk_core::trunk::SiteStatus { short_name: "capplus".into(), recording: 2, protocol: trunk_core::trunk::ProtocolStatus::Dmr(dmr), ..Default::default() });
         s.sites.push(trunk_core::trunk::SiteStatus { short_name: "dcfd".into(), ..Default::default() });
-        let v = engine_state(&s, -12.5);
+        let v = engine_state(&s, -12.5, None);
         assert_eq!((&v["at_s"], &v["recording"], &v["sites"][0]["recording"]), (&json!(-12.5), &json!(2), &json!(2)));
         assert_eq!(v["sites"][0]["watched"]["channels"][0], json!({ "number": 1, "freqHz": 463_375_000u64, "configured": false }));
         assert!(v["sites"][1].get("watched").is_none(), "a P25 site has none");

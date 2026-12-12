@@ -93,10 +93,11 @@ import { setChannelMode, setRtlLink, setSourceKind } from "./setAside.ts";
 import { M4aSettings, PluginSetupPanel, SystemPluginSettings, useM4aPlugins } from "./Plugins.tsx";
 import { joinPluginSettings, renameSystemRefs } from "./pluginSettings.ts";
 import { SystemDelays } from "./Delays.tsx";
+import { TalkgroupPicker } from "./TalkgroupPick.tsx";
 import { SignalTaps } from "./Taps.tsx";
 import { SystemSignals } from "./Signals.tsx";
 import { IconAntenna, IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
-import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyServer, SoapyState, Source, SampleFormat, Stereo, StorageSettings, System } from "./protocol.ts";
+import type { AirspyGainMode, Channel, Config, Conventional, Demod, Device, FccLicenses, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, Site, SiteIdentity, SoapyServer, SoapyState, Source, SampleFormat, Stereo, StorageSettings, System, WireFormat } from "./protocol.ts";
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
 import { SurveyPanel } from "./Survey.tsx";
@@ -114,6 +115,7 @@ import { AccessSection } from "./Access.tsx";
 import { BiasT, CopyButton, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
 import { asTyped, cleanShortName, lcnTable, mhz, mhzList, msps } from "./fieldText.ts";
 import { SourceSuggestion, SourcesAdvice, useSourceAdvice } from "./sourceAdvice.tsx";
+import { ScrollRow, scrollBehavior, TableWrap } from "./scrollRow.tsx";
 import { openTodos, waiting, type Waiting } from "./todo.ts";
 import { allModes, modeInfo } from "./modes.ts";
 import { folderProblem, parseAccess, sameAccess, sameChannel, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
@@ -134,33 +136,36 @@ function useTodosAt(kinds: string[], name: string): number {
 function tabOf(target: string): SetupTab {
   if (target.startsWith("plugin")) return "plugins";
   if (target.startsWith("src-")) return "radios";
+  if (target.startsWith("access-")) return "access";
   return /^(channels|squelch|convplug|convunits|convsignals|conv)-/.test(target) ? "conventional" : "systems";
 }
 
-/** Show a setup field (`need-<target>`): switch to its page and tab, scroll to it and flash it. */
-export function showTodo(target: string, tries = 0): void {
+/** Show a setup field (`need-<target>`): switch to its page and tab, scroll to it and flash it
+ * (and with `focus`, ready to type in: it, or the first field in it). */
+export function showTodo(target: string, tries = 0, focus = false): void {
   if (currentView() !== "setup") {
     setView("setup");
-    return void setTimeout(() => showTodo(target, tries), 60);
+    return void setTimeout(() => showTodo(target, tries, focus), 60);
   }
   if (currentTab() !== tabOf(target)) {
     setSetupTab(tabOf(target));
-    return void setTimeout(() => showTodo(target, tries), 60);
+    return void setTimeout(() => showTodo(target, tries, focus), 60);
   }
   const el = document.getElementById(`need-${target}`);
   // Not drawn yet (a plugin just installed, say): a moment more.
-  if (!el && tries < 30) return void setTimeout(() => showTodo(target, tries + 1), 100);
+  if (!el && tries < 30) return void setTimeout(() => showTodo(target, tries + 1, focus), 100);
   // In a folded card (a site's, in its system's): open them, then look again.
   const folded: HTMLElement[] = [];
   for (let card = el?.closest<HTMLElement>("[data-card]"); card; card = card.parentElement?.closest<HTMLElement>("[data-card]")) if (card.dataset.collapsed) folded.push(card);
   if (folded.length) {
     for (const card of folded) setCardOpen(card.dataset.card!, true);
-    return void setTimeout(() => showTodo(target, tries), 60);
+    return void setTimeout(() => showTodo(target, tries, focus), 60);
   }
   if (el instanceof HTMLDetailsElement) el.open = true;
   // (Or in a folded section of one: a site's plugin settings, say.)
   for (let d = el?.parentElement?.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
-  el?.scrollIntoView({ behavior: "smooth", block: "center" });
+  if (focus) (el?.matches("input, select, textarea") ? el : el?.querySelector<HTMLElement>("input, select, textarea"))?.focus({ preventScroll: true });
+  el?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
   el?.classList.remove("flash");
   void el?.offsetWidth;
   el?.classList.add("flash");
@@ -174,7 +179,7 @@ export function showWaiting(w: Waiting): void {
     setView("setup");
     return void setTimeout(() => showWaiting(w), 60);
   }
-  document.getElementById("waiting")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  document.getElementById("waiting")?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
 }
 
 /** What's waiting on you (todo.ts `waiting`): each with where it is, and what to do about it here. */
@@ -996,6 +1001,22 @@ function AirspyGainFields(props: { src: Extract<Source, { type: "airspy" | "hydr
   );
 }
 
+/** Samples on a radio's link (a USRP's or bladeRF's `wireFormat`): none chooses, as `auto` says. */
+function WireFormatField(props: { value: WireFormat | undefined; info: string; auto: string; options: [WireFormat, string][]; onChange: (v: WireFormat | undefined) => void }) {
+  return (
+    <Field label="Wire format" info={props.info}>
+      <select value={props.value ?? ""} aria-label="Wire format" onChange={(e) => props.onChange((e.target.value || undefined) as WireFormat | undefined)}>
+        <option value="">{props.auto}</option>
+        {props.options.map(([v, label]) => (
+          <option key={v} value={v}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
 /** A HackRF's gain stages: the IF LNA (8 dB steps), the baseband VGA (2 dB steps) and the +14 dB RF amp. */
 function HackrfGainFields(props: { src: Extract<Source, { type: "hackrf" }>; edit: EditSource }) {
   const { src, edit } = props;
@@ -1329,14 +1350,37 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           </Field>
         )}
         {src.type === "usrp" && (
-          <Field label="Wire format" info="Samples on the USB or network link: sc12 and sc8 take less of it, at some cost in range.">
-            <select value={src.wireFormat ?? ""} aria-label="Wire format" onChange={(e) => edit((x) => x.type === "usrp" && void (x.wireFormat = e.target.value || undefined))}>
-              <option value="">Auto — sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS</option>
-              <option value="sc16">sc16</option>
-              <option value="sc12">sc12 (B2xx)</option>
-              <option value="sc8">sc8</option>
-            </select>
-          </Field>
+          <WireFormatField
+            value={src.wireFormat}
+            info="Samples on the USB or network link: sc12 and sc8 take less of it, at some cost in range."
+            auto="Auto — sc16, or sc12 for a B2xx on USB 2.0 above 8 MSPS"
+            options={[["sc16", "sc16"], ["sc12", "sc12 (B2xx)"], ["sc8", "sc8"]]}
+            onChange={(v) => edit((x) => x.type === "usrp" && void (x.wireFormat = v))}
+          />
+        )}
+        {src.type === "bladerf" && (
+          <Toggle
+            label="Oversample"
+            hint="6.25–122.88 MSPS, sc8 or sc12 samples (bladeRF 2.0)"
+            checked={!!src.oversample}
+            onChange={(v) =>
+              edit((x) => {
+                if (x.type !== "bladerf") return;
+                x.oversample = v || undefined;
+                if (v) x.bandwidthHz = 0;
+                if (v && x.wireFormat === "sc16") x.wireFormat = undefined;
+              })
+            }
+          />
+        )}
+        {src.type === "bladerf" && (
+          <WireFormatField
+            value={src.wireFormat}
+            info="Samples on the USB: sc12 packs sc16's 12 bits into three quarters of the bytes but has no timestamps, so dropped samples aren't counted; sc8 takes half, at some cost in range. Both need a bladeRF 2.0."
+            auto={src.oversample ? "Auto — sc8" : "Auto — sc16"}
+            options={[...(src.oversample ? [] : [["sc16", "sc16"] as [WireFormat, string]]), ["sc12", "sc12 (packed)"], ["sc8", "sc8"]]}
+            onChange={(v) => edit((x) => x.type === "bladerf" && void (x.wireFormat = v))}
+          />
         )}
         {pickedBySerial(src) && !missing && (
           <SerialPicker
@@ -1508,8 +1552,8 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           />
         </Field>
         {src.type === "bladerf" && (
-          <Field label="Filter bandwidth, MHz" info="The analog low-pass filter. Blank: the sample rate.">
-            <DraftInput className="mono" codec={mhz} value={src.bandwidthHz} placeholder={formatMhz(src.rateHz, 2)} aria-label="Filter bandwidth, MHz" onChange={(hz) => edit((x) => x.type === "bladerf" && void (x.bandwidthHz = hz))} />
+          <Field label="Filter bandwidth, MHz" info="The analog low-pass filter. Blank: the sample rate. Oversampling sets it itself.">
+            <DraftInput className="mono" codec={mhz} value={src.bandwidthHz} placeholder={src.oversample ? "set by oversampling" : formatMhz(src.rateHz, 2)} disabled={!!src.oversample} aria-label="Filter bandwidth, MHz" onChange={(hz) => edit((x) => x.type === "bladerf" && void (x.bandwidthHz = hz))} />
           </Field>
         )}
         <div className="wide">
@@ -1973,7 +2017,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
             {(["tag", "group"] as const).map((f) => (
               <Suggestions key={f} id={lists[f]} values={suggest[f]} />
             ))}
-            <div className="table-wrap channels-wrap">
+            <TableWrap className="channels-wrap">
               <table className="calls channels">
                 <thead>
                   <tr>
@@ -2178,7 +2222,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableWrap>
             {!linked && (
               <div className="row">
                 <span className="spacer" />
@@ -2643,6 +2687,7 @@ function SmartnetFields(props: { site: Site; edit: (fn: (x: Site) => void) => vo
 const SYSTEM_OWN: [keyof System, string][] = [
   ["unitNames", "unit names"],
   ["recording", "recording rules"],
+  ["recordTalkgroups", "talkgroups recorded"],
   ["pluginDelays", "plugin delays"],
   ["signals", "signals"],
   ["keys", "keys"],
@@ -3155,6 +3200,26 @@ export function SystemCard(props: { c: Config; i: number }) {
           }
         />
       </Group>
+      <Group
+        title="Talkgroups recorded"
+        hint={
+          <>
+            Every one, only some, or all but some{" "}
+            <Info>
+              Left out: not recorded, shown as Not picked. Patched with one that&apos;s recorded: recorded. The file&apos;s Ignore rows stay ignored, and Unlisted talkgroups (Recording) still
+              decides talkgroups not in the file. Saved as <code>recordTalkgroups</code>, from the next start.
+            </Info>
+          </>
+        }
+        cols={1}
+      >
+        <TalkgroupPicker
+          label="Talkgroups recorded"
+          value={sys.recordTalkgroups}
+          names={app.talkgroups[sys.shortName] ?? []}
+          onChange={(v) => edit((x) => void (v ? (x.recordTalkgroups = v) : delete x.recordTalkgroups))}
+        />
+      </Group>
       <Group title="Plugins" hint="Default: the Plugins tab's" cols={1}>
         <SystemPluginSettings system={i} />
         <SystemDelays system={i} />
@@ -3638,6 +3703,23 @@ function DataTab(props: { c: Config }) {
           <Field label="Forget after, days unheard" hint="0: never" info="A talkgroup, radio or pair not heard for this long.">
             <NumberInput label="Forget after, days unheard" value={st?.registryDays ?? 365} onChange={(v) => set({ registryDays: Math.max(0, Math.round(v ?? 365)) })} />
           </Field>
+          {!low && (
+            <div className="field wide index-switch">
+              <div className="row">
+                <Switch label="Activity by site" checked={st?.siteActivity !== false} onChange={(v) => set({ siteActivity: v ? undefined : false })} />
+                <Info label="Activity by site">
+                  For a system of several sites: where each talkgroup is heard (its page's Sites card, the Talkgroups list's most active site) and where each radio last affiliated. A system of one site keeps nothing more either way.
+                </Info>
+              </div>
+              <Figs
+                inline
+                items={[
+                  { k: "Writes", v: "Low", title: "A little more of the registry written each time a talkgroup is heard: a day by hour, the week by day, per site" },
+                  { k: "Off", v: "No Sites card" },
+                ]}
+              />
+            </div>
+          )}
         </Group>
         <Group title="How long">
           <Field label="Call history, days" hint="0: forever · files untouched" info="How long calls stay findable by talkgroup and radio. Their files aren't touched.">
@@ -3681,7 +3763,7 @@ function SetupTabs(props: { c: Config; tab: SetupTab }) {
     plugins: s.plugins ? s.plugins.plugins.length : null,
   };
   return (
-    <nav className="setup-tabs" role="tablist" aria-label="Setup">
+    <ScrollRow as="nav" className="setup-tabs" role="tablist" aria-label="Setup">
       {TABS.filter((t) => (t.id !== "plugins" || can("plugins")) && (t.id !== "access" || can("service")) && (t.id !== "data" || !web)).map((t) => {
         const todo = todos.filter((x) => x.target && tabOf(x.target) === t.id).length;
         return (
@@ -3698,7 +3780,7 @@ function SetupTabs(props: { c: Config; tab: SetupTab }) {
         );
       })}
       <SaveStatus />
-    </nav>
+    </ScrollRow>
   );
 }
 

@@ -5,7 +5,7 @@
 // system's card. What's wrong with one, and what the recorder counts as it,
 // are the recorder's (rules.ts): Start refuses a config with one it can't use.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Fig, Info } from "./charts.tsx";
 import { editList, systemAt, systemNamed, useApp, useSelect, type SystemRef } from "./controller.ts";
 import { numberList, talkgroupList, type TextCodec } from "./fieldText.ts";
@@ -15,6 +15,7 @@ import { SignalButtons } from "./Plugins.tsx";
 import type { Config, SignalDef } from "./protocol.ts";
 import { signalId, signalNote, signalProblem, signalText } from "./rules.ts";
 import type { ToneSpec } from "./tonePlayer.ts";
+import { TableWrap } from "./scrollRow.tsx";
 
 /** What ▶ plays for a signal. */
 export const defSpec = (d: SignalDef): ToneSpec => ({ pattern: d.pattern, tones: d.tonesHz ?? [], lengths: d.lengthsS ?? [], digits: d.digits, knox: d.knox });
@@ -205,7 +206,14 @@ const WHAT =
 export function SystemSignals(props: { system: SystemRef }) {
   const c = useApp().config;
   const [editing, setEditing] = useState<number | null>(null);
-  const [draft, setDraft] = useState<SignalDef | null>(null);
+  // (A pattern the Tones card's Add sent here: the new signal, to look over before adding.)
+  const [draft, setDraft] = useState<SignalDef | null>(() => {
+    const d = heard && sameRef(heard.at, props.system) ? heard.d : null;
+    return d && { ...d, id: freeId((c && systemAt(c, props.system)?.signals) || [], d.id) };
+  });
+  useEffect(() => {
+    if (heard && sameRef(heard.at, props.system)) heard = null;
+  }, [props.system]);
   const sys = c && systemAt(c, props.system);
   if (!c || !sys?.shortName) return null;
   const defs = sys.signals ?? [];
@@ -231,7 +239,7 @@ export function SystemSignals(props: { system: SystemRef }) {
         Tones its calls and plugins name <Info>{WHAT}</Info>
       </p>
       {(defs.length > 0 || draft) && (
-        <div className="table-wrap channels-wrap">
+        <TableWrap className="channels-wrap">
           <table className="calls channels">
             <thead>
               <tr>
@@ -296,7 +304,7 @@ export function SystemSignals(props: { system: SystemRef }) {
               )}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       )}
       {!draft && (
         <div className="row">
@@ -309,16 +317,24 @@ export function SystemSignals(props: { system: SystemRef }) {
   );
 }
 
+/** A heard pattern waiting for its system's Signals to open it as a new signal: taken once they're drawn. */
+let heard: { at: SystemRef; d: SignalDef } | null = null;
+
+const sameRef = (a: SystemRef, b: SystemRef) => (typeof a === "number" ? a === b : typeof b !== "number" && a.conv === b.conv);
+
+/** `id`, or (taken among `all`) a second, third… one. */
+const freeId = (all: SignalDef[], id: string) => {
+  let free = id;
+  for (let n = 2; all.some((x) => x.id === free); n++) free = `${id}_${n}`;
+  return free;
+};
+
 /**
- * Add a signal to system `at` (the Tones card's Add: one heard, there): its
- * id made free among the system's, as a second, third… one.
+ * Have system `at`'s Signals open `d` (one heard: the Tones card's Add) as a
+ * new signal, to look over (its id made free) and add, when next drawn.
  */
-export function addSignal(at: SystemRef, d: SignalDef): void {
-  editList(at, "signals", (all) => {
-    let id = d.id;
-    for (let n = 2; all.some((x) => x.id === id); n++) id = `${d.id}_${n}`;
-    return [...all, { ...d, id }];
-  });
+export function draftSignal(at: SystemRef, d: SignalDef): void {
+  heard = { at, d };
 }
 
 /** System `system`'s signals `ids` (as the recorder named them on a call, or a tones row): each by its name, else its ID (and by its ID once the system no longer has it). */

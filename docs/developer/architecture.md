@@ -67,7 +67,7 @@ runs in a desktop process and in a Web Worker and gives bit-identical calls on t
 | `source-N` | one per source | Runs the radio (`sdr::run_with` over a `Radio`, or `runtime::run_file`) and sends `SourceMsg` blocks into its own queue. An Airspy's USB transfers are read on the driver's `airspy-reader` thread and taken here (an RFOne's the same way). |
 | `dsp-N` | one per source | The source's decoding thread (`runtime::feed_source`, a `Feeder`): pushes each block into the engine, which decodes it under the source's own lock and then follows it under the engine's. **The DSP runs here**, each source on a core of its own. |
 | `engine` | one | Owns the `Session`. Waits on its one `EngineCmd` channel (20 ms timeout), then `poll` → `deliver`; saves band plans, aliases, AutoTune scores and the radio registry from time to time. |
-| `finish-N` | 1–3 | The finish pool: writes every file of a call's plan (.json, .wav, .m4a, frames), sends `concluded`, hands calls to the plugin host and the Archive. |
+| `finish-N` | 1–3 | The finish pool: writes every file of a call's plan (.json, .wav, .m4a, frames), sends `concluded`, hands calls to the plugin host and the Archive. Each has its own queue, and a talkgroup's calls always go to the same one, so they're finished in the order they were saved. |
 | `plugin-<id>` + writer + stderr reader | per plugin process | Supervises one plugin child process, feeds its stdin, reads its stdout/stderr. `plugin-hold` keeps what plugin delays hold back. |
 | tokio runtime | pool | The axum web server; one task per WebSocket client, one listener per interface. |
 | `monitor`, `net-probe`, `spotlight`, `reach` | one each | Samples the computer and plugins every 2 s; TCP connectivity checks every 15 s; the Spotlight check of the recordings folder; once a minute, Tailscale and cloudflared asked what leads to the built-in interface ([`reach`](../../crates/trunk-pro/src/reach.rs)). |
@@ -117,6 +117,22 @@ delivers the last calls, joins the finish threads, gives each plugin 10 s from w
 scores and the radio registry. Ctrl-C, SIGTERM and the interface's **Quit** all go through this
 path.
 
+**A panic** (`trunk-core/src/panics.rs`). Live data reaches a decoder's bug sooner or later
+(#358: a tone detector's index out of bounds), and a panic under a lock poisons it, so one panic
+used to stop every source while the process stayed up. Now the parts that decode air are reset
+where they panic, inside the lock they run under (`panics::caught`), and told as `Event::Reset`
+(a warning in the log and the system's log): a trunked voice channel's receiver is made afresh from its
+`VoiceSpec` (`SourceRx::decode_channel_safely`), a site's control channel decoder too
+(`CcResult::failed`, in `Core::after_block`: the site stops and starts), a conventional channel
+closes (`Conventional::on_block`), a call's tone detectors start afresh (`InBand::safely`). Each
+part is reset `panics::RESETS` (3) times at most, then left off: a bug that every block sets off
+isn't told every block. A panic anywhere else in the engine breaks it (`Engine::broken`: it then
+follows nothing more, and its locks are taken whatever a panic left them as). The engine thread
+then stops the run as Stop does, and `Ctx::crashed` starts recording again on a thread of its own,
+at most 3 times in 10 minutes (then it stays idle, saying why). The same happens when a dsp thread
+or the engine thread itself panics. The panic hook in `main` logs every panic with its thread and
+where it was (`panics::note`), which the reset's message carries too.
+
 **Survey** (`trunk-pro/src/survey.rs`, `trunk-core/src/survey.rs`) has the same shape: one source
 thread (`runtime::spawn_source`) retuned on request, and one survey thread stepping through the
 bands.
@@ -131,7 +147,10 @@ Stages in order. Thread in brackets.
    `stream_once`), run by one loop, `sdr::run_with`, that reopens it after an error (RTL-SDR and
    HackRF 2 s, the others 3 s). `runtime::spawn_source` starts a source this way for recording, the survey and
    profiling. A driver's read loop is `sdr::pump` (until stop it applies the controls, a retune or gain change or
-   a release, then reads once; no samples for `Silence::BLOCKS`, `LINK` or `SLOW` is an error and a reopen), the
+   a release, then reads once; no samples for `Silence::BLOCKS`, `LINK` or `SLOW` is an error and a reopen; an
+   RTL-SDR that went silent, got stuck or kept stalling its endpoint is first reset over USB, at most once until a
+   stream brings samples again:
+   `Sink::may_reset`, `Sink::reset`, kept between opens by `run_with`), the
    timestamps' count of samples lost `sdr::Stamps`. Produces a block of IQ:
    - RTL-SDR (`radio/rtl.rs`, pure-Rust `rtlsdr-nusb`, our fork in `crates/rtlsdr-nusb` with
      settable transfers, `RxBuffers`): by default 16 KiB USB transfers (8,192 IQ samples, about
@@ -142,13 +161,15 @@ Stages in order. Thread in brackets.
      Sent as raw `u8` (`Block::U8`, in a reused `Pooled` buffer).
    - HackRF One (`radio/hackrf.rs`, pure Rust over `nusb`): raw bytes like an RTL-SDR, firmware
      2021.03 or newer.
-   - USRP (`radio/uhd.rs`, UHD loaded at run time): about 10 ms per block, float IQ
-     (`Block::Iq`). Adds `num_recv_frames=1024` to the device args; picks the wire format from the
+   - USRP (`radio/uhd.rs`, UHD loaded at run time): about 10 ms per block, 16-bit IQ as UHD hands it
+     over (`sc16` on the host, whatever the wire carries; `Block::I16`). Adds `num_recv_frames=1024` to the device args; picks the wire format from the
      USB link speed (`radio/usb_speed.rs`); doubles a B2xx's master clock when UHD would run it at the rate.
    - Airspy and HydraSDR RFOne (`radio/airspy.rs`, one driver built in: `crates/libairspy-rs`, pure Rust over
      USB; an RFOne is found by its own USB ids, serial and firmware, an Airspy by its own): a USB
-     transfer's worth of real samples (`Block::Real16`), turned into IQ by the `Inbox` on the thread
-     that takes them. The RFOne's `dropped_samples` is a running total; the driver passes on the
+     transfer's worth of real samples (`Block::Real16`). Recording hands them to the channelizer as
+     they are (`Inbox::keep_real`, `Feeder::push_real16`), whose forward FFT makes them IQ
+     (`Channelizer::feed_real16`); for the survey and other tools the `Inbox` turns them into IQ
+     (`dsp::real_iq`) on the thread that takes them. The RFOne's `dropped_samples` is a running total; the driver passes on the
      difference per buffer.
 
    What every radio shares lives in `sdr.rs` and `radio/mod.rs`. A radio sends through a `Sink`,
@@ -167,25 +188,35 @@ Stages in order. Thread in brackets.
    radios (RTL-SDR, HackRF) for a stuck stream, the same bytes repeating or a rate over 1.5× the
    nominal for 2 s, and reopens. A transfer refused for memory names Linux's `usbfs_memory_mb`.
    - bladeRF (`radio/bladerf.rs`, libbladeRF loaded at run time): samples come through the
-     synchronous interface with metadata, so overruns show as gaps in the sample timestamps and are
-     reported as dropped.
-   - SoapySDR (`radio/soapy.rs`): about 10 ms per block, float IQ.
-   - File (`runtime::run_file`): 32,768 samples per chunk, paced to real time or as fast as the
+     synchronous interface as sc16 or sc8 with metadata, so overruns show as gaps in the sample
+     timestamps and are reported as dropped, or as sc12 (packed), which has none. libbladeRF 2.6.0
+     renumbered its sample formats under the same soname, so the numbers are asked of the library
+     (`bladerf_format_to_string`) or told by its version. sc16 and sc12 are read straight into the
+     block sent, as 12-bit values (`Block::I16`); sc8 goes to the `Inbox` as 8-bit bytes, as a
+     HackRF's do. Oversampling (a bladeRF 2.0's AD9361 at twice its rate, to 122.88 MSPS)
+     is set before the rate.
+   - SoapySDR (`radio/soapy.rs`): about 10 ms per block, 16-bit IQ when the device sends that (its
+     native format CS16, at a full scale of 2^(bits−1): `Block::I16`), else float IQ.
+   - File (`runtime::run_file`): 32,768 samples per chunk (a cs16 capture's as `Block::I16`), paced to real time or as fast as the
      engine takes them. Captures played as fast as they go keep within 100 ms of air of each other
      (`runtime::Air`).
    Each block is stamped with `Instant::now()` (`at`) and carries the driver's `dropped` count.
 2. **Source queue** [between threads]. One `sync_channel::<SourceMsg>(256)` per source, from its
    `source-N` to its `dsp-N`. A live radio's `Sink` never blocks: when the queue is full the block is dropped and counted (see section 7). Errors and ends
    go on to the engine thread as `EngineCmd::Source`.
-3. **`Feeder::push` / `push_iq`** [`dsp-N`]. Records drops (`Feeder::gap` feeds them to
+3. **`Feeder::push` / `push_i16` / `push_real16` / `push_iq`** [`dsp-N`]. Records drops (`Feeder::gap` feeds them to
    `Engine::push_gap` as faint noise), feeds the wall-clock fit (`ClockFit`) and the sample meter,
-   then calls `Engine::push_u8` / `push_iq`. `Feeder::idle` fills in a source quiet for over 1 s (a stream's: 5 s; `Delivery`).
+   then calls `Engine::push_u8` / `push_i16` / `push_real16` / `push_iq`. 8-bit and 16-bit samples are made float
+   only as the channelizer copies them into its block (`Channelizer::feed_u8` / `feed_i16`; 16-bit
+   read as its `I16Scale` says, `dsp::iq16`, one rule for the survey, profiler, meter and IQ capture too): float
+   IQ is four times an 8-bit sample's bytes through the queue and this thread's cache, and at tens of
+   MSPS that costs more than the conversion does (`tools/format-cost`). `Feeder::idle` fills in a source quiet for over 1 s (a stream's: 5 s; `Delivery`).
    Each block carries how many blocks its queue held as it went in (`queued`, counted by the
    `Sink` and counted out by its `Slot` once taken). Before each block, `feed_source` tells the
    feeder that and how long since the driver handed the block over (`Feeder::took`), the queue's
    share of its drops (`Feeder::queue_lost`, counted with them by `push` under one lock: a
    source's `Lost`, by `LossKind`). `push`, and
-   the `Inbox` making real samples IQ, mark their work begun and ended in the thread's `Busy`
+   the `Inbox` making real samples IQ where it does, mark their work begun and ended in the thread's `Busy`
    (`Feeder::busy`), which can be read at any instant with the work under way included. That gives
    the share of the time each source's decoding thread is busy, between two reads (not per sample
    received: filling in for lost samples is work too; and time in decoding work, waits for a CPU
@@ -231,7 +262,7 @@ Stages in order. Thread in brackets.
    - `Message` → `publish` (the one way onto the hub: a tokio broadcast channel of 4096, sorted by
      who may hear it) → each WebSocket task; `Topic`, `Audio` → the hub too.
    - `Audio`, `Plugin` → `PluginHost` (per-plugin queues).
-   - `File` → the finish queue (1024), waiting up to 5 s when it's full.
+   - `File` → its talkgroup's finish thread (1,024 calls waiting between them), waiting up to 5 s when they're full.
    - `Log` → logging; `Rollup` → stats store.
 10. **Finish** [`finish-N`]. `plugins::plan` decides once which of the call's files are written
    and kept (its system's file rules and what the plugins take). The finisher writes them (to the
@@ -265,20 +296,20 @@ CyberEther's multi-head `filter_engine`. One forward FFT per block serves every 
 
 | Parameter | Value |
 |---|---|
-| FFT size N | 16,384 |
-| Filter taps P | 4,097 (Blackman windowed-sinc, unit DC gain) |
-| New samples per block L = N − P + 1 | 12,288 (5.12 ms at 2.4 MSPS) |
-| Decimation D | largest power of two with D ≤ N/64 (= 256) and fs/D ≥ 24 kHz |
+| FFT size N | 4 × (P − 1): 16,384 up to 2.56 MS/s |
+| Filter taps P | 4,097 up to 2.56 MS/s, twice as many for each doubling above (8,193 at 3–5 MS/s, 16,385 at 6–10): `filter_taps`, so the transition band (about 5.5 fs / P) stays under 3.5 kHz and a strong neighbour 12.5 kHz away is held off at any rate (#355). Blackman windowed-sinc, unit DC gain |
+| New samples per block L = N − P + 1 | 12,288 (5.12 ms at 2.4 MSPS); 49,152 (4.9 ms at 10 MSPS) |
+| Decimation D | largest power of two with D ≤ N/64 (256 at N 16,384) and fs/D ≥ 24 kHz |
 | Bins per head M = N/D | 256 at 2.4 MSPS |
 | Head output rate fs/D | 37.5 kHz at 2.4 MSPS |
-| Bin spacing fs/N | 146.5 Hz at 2.4 MSPS |
+| Bin spacing fs/N | 146.5 Hz at 2.4 MSPS; 90–160 Hz at any rate above 2.56 MSPS |
 
 Output rate by sample rate: 2.4 MSPS → D 64, 37.5 kHz; 3.2 MSPS → D 128, 25 kHz; 6 MSPS →
 D 128, 46.875 kHz; 8 MSPS → D 256, 31.25 kHz; 10 MSPS → D 256, 39.0625 kHz.
 
 **A head** is one channel being listened to. `add_head(offset, cutoff, preroll_s)`:
 - picks the nearest bin to the offset and a residual NCO for the remainder;
-- takes the filter for that cutoff (cached; a direct DFT of the 4,097-tap filter at only the M
+- takes the filter for that cutoff (cached; a direct DFT of the P-tap filter at only the M
   bins around DC);
 - per block: multiplies M bins of the shared spectrum by the filter, runs an M-point inverse FFT
   (this is the decimation), keeps the valid outputs, applies the overlap-save phase correction
@@ -286,11 +317,27 @@ D 128, 46.875 kHz; 8 MSPS → D 256, 31.25 kHz; 10 MSPS → D 256, 39.0625 kHz.
 
 So each extra channel costs an M-point inverse FFT, not another full-rate filter.
 
+**Real samples** (an Airspy's or RFOne's, `feed_real16`): the real IF at twice the IQ rate,
+centered at a quarter of it and inverted. Each pair of real samples fills one IQ slot of the block,
+the second negated (z[n] = x[2n] − j·x[2n+1]), so the block's N-point FFT, with a split step
+(`real_split`), is the 2N-point real FFT of the real samples; negating every other sample moves the
+spectrum by half the real rate, which puts the inverted IF upright with its center at bin N/2. The
+split step stores the spectrum in IQ order (bin 0 at the center), so heads, pre-roll and the
+spectrum readers are unchanged, and zeroes the band edge, where the real samples' DC (the ADC's
+offset) and half their rate land. A block starts at real sample 2·b·L, and L = 3(P − 1) is even, so
+the heads' phase correction is the same. A channelizer takes real samples or IQ, set before anything
+is fed (`Channelizer::take_real`): `Feeder::push_real16` says so first (`Engine::real_samples`), so a
+gap before the first block (samples lost before it) is filled with real samples too. This is the conversion `dsp::real_iq` does (an fs/4 shift,
+a half-band filter, decimation by 2) done by the FFT the channelizer runs anyway: the image is at
+the samples' own floor, the response flat to the band edge, and the channelizer costs about 0.8 ns
+an IQ sample more than for IQ instead of `real_iq`'s 3.4 (an M4 Pro, `channelizer::speed`).
+
 **Head cutoffs (one-sided):**
 
 | Channel | Cutoff |
 |---|---|
-| P25 control and voice (Phase 1 and 2), conventional P25 | 7,000 Hz |
+| P25 control channel | 6,000 Hz (`P25_CUTOFF_HZ`: a strong neighbour 12.5 kHz away starts 7.5 kHz out, #355) |
+| P25 voice (Phase 1 and 2), conventional P25 | 7,000 Hz |
 | DMR, trunked and conventional | 6,250 Hz |
 | NXDN48 | 3,400 Hz |
 | NXDN96 | 6,250 Hz |
@@ -785,11 +832,19 @@ carrier within 4 s. NXDN emits Grant/Update/UuV* from `VCallAssgn` and from hear
 keys) with each step, so a talkgroup file edited while recording reaches every site from one
 place. A call's identity is (talkgroup, frequency, its place on the channel: Phase 2 or not, the
 slot). `grant()` ignores `freq_hz == 0`; if a matching call exists it is refreshed
-(`last_update_s`, patches, encrypted/emergency latch, a new source unit); otherwise a new `Call`
-gets the next id from the shared `CallIds` counter (one sequence for every system and
-conventional channel) and is admitted. A talkgroup of mode `A` turns a Phase 1 grant into
-`Voice::Fm` (a two-slot grant keeps its slot); one of an encrypted mode (E, TE, DE) marks the call
-encrypted.
+(`last_update_s`, patches, encrypted/emergency latch, a new source unit). A talkgroup is only in
+one place at a time, so if it has no matching call but is already recording one on a different
+channel and still mid-transmission (last audio within `TRANSMISSION_GAP_S`), that call **follows
+the move** (`RecorderHost::relocate`: give up the old channel, open the new one, keeping the id,
+recorder and audio) rather than a new one starting with the old left behind as a fragment — a P25
+Phase 2 simulcast grants a call then moves it, often to another frequency or the carrier's other
+slot, at setup. The recording notes each move (`Recorded::seams`: one `freqList` entry a channel)
+and the radio it is now on. A move back to the channel a call left within `BOUNCE_S` is a
+`Bounce`, warned of once a talkgroup. A call that has gone quiet for a gap and reappears on a new
+channel is its next transmission, not a move. Otherwise a new `Call` gets the next id from the shared `CallIds`
+counter (one sequence for every system and conventional channel) and is admitted. A talkgroup of
+mode `A` turns a Phase 1 grant into `Voice::Fm` (a two-slot grant keeps its slot); one of an
+encrypted mode (E, TE, DE) marks the call encrypted.
 
 ### 5.5 Hunting
 
@@ -978,9 +1033,13 @@ if its clean voice is at least 90 % of the best, otherwise the most clean voice,
 errors, then earliest start. Each is saved unless one saved holds it, of this call or another saved lately (`Recent`: a site whose
 calls begin out of step can have a copy grouped with the wrong call) (`Kept::holds`: another site, the
 same talkgroup, its audio's whole `Span` give or take 0.5 s (`Held::heard`: first to last audio, not how
-long its control channel went on mentioning the channel), the same talkers in it where known
+long its control channel went on mentioning the channel; the audio it will be saved with, so not a transmission
+shorter than `minTransmissionS` that `Held::trim` leaves out), the same talkers in it where known
 (`Held::talkers`: those with half a second of its audio, not the next talker's grant nor a key-up), at
-least as much clean voice give or take 90 %); those become `Duplicate` events. A new copy joins the call
+least as much clean voice give or take 90 %); those become `Duplicate` events. Calls released together are
+weighed best first but written, and told to plugins, in the order they began (`Core::oldest_first`); and a call
+waits while one of its talkgroup begun before it is still going or waiting (one that ran on to its timeout, say),
+so a talkgroup's calls are released in that order too. A new copy joins the call
 begun nearest it. Every copy saved gets the same `transmission_id`, from the first copy's start
 (`SaveContext::first_s`) and the best copy's first talker (`SaveContext::first_talker`).
 
@@ -1055,7 +1114,7 @@ begun nearest it. Every copy saved gets the same `transmission_id`, from the fir
 |---|---|
 | A source's decoding (CPU can't keep up) | Its queue fills → its radio's sink drops blocks and counts them → `dropped` in status, gap filled, calls carry on with a hole; the busiest source's load is shown on the dashboard. Other sources decode on their own cores. |
 | One browser | Its WebSocket task falls behind the 4,096-message ring and skips messages. Recording and other browsers are unaffected. |
-| Disk / finish threads | Finish queue fills (1,024 calls) → the engine thread waits up to 5 s for a place, then writes the call itself (its whole plan, .m4a included). Its messages and plugin events wait meanwhile; decoding doesn't. |
+| Disk / finish threads | 1,024 calls wait for the finish threads → the engine thread waits up to 5 s for a place, then writes the call itself (its whole plan, .m4a included), unless calls of its talkgroup are waiting: it's queued after them all the same, so it isn't stored or sent before them (`FinishWaiting::admit`). Its messages and plugin events wait meanwhile; decoding doesn't. |
 | One plugin | Its 1,024-line queue fills → its events are dropped and counted. The engine and other plugins are unaffected. A call it never answered for counts as failed after 1 h. |
 | M4A encoder | Slows its finisher (1–3 run at once), as a slow disk does. An encode that fails leaves the call's WAV instead. |
 | A radio stalls | No data for 1 s → silence filled in by its feeder (`Feeder::idle`) so calls on that source time out; the driver reopens after 2–3 s. |
@@ -1279,10 +1338,11 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 
 | Variant | Fields |
 |---|---|
-| `Samples` | `source: usize`, `block: Block`, `dropped: u64`, `at: Instant`. `Block` is `U8` (offset 8-bit IQ), `Iq` (float) or `Real16` (an Airspy's real samples, made IQ by the `Inbox`), each in a reused `Pooled` buffer |
+| `Samples` | `source: usize`, `block: Block`, `dropped: u64`, `at: Instant`. `Block` is `U8` (offset 8-bit IQ), `I16` (16-bit IQ and how it's read, `dsp::iq16::I16Scale`: the bits its values hold and a gain to divide out, a SpyServer's), `Iq` (float) or `Real16` (an Airspy's real samples: made IQ by the channelizer while recording, by the `Inbox` elsewhere), each in a reused `Pooled` buffer |
 | `Error` | `source`, `error: String` (passed on to the engine thread) |
 | `End` | `source` (passed on to the engine thread) |
 | `Tuned` | `center_hz` (survey only) |
+| `Reopened` | none: `run_with` is opening its radio again (after an error, a server reconnected to, a release), in order with its samples; the feeder fills in what it missed before the next block |
 
 **`EngineCmd`** (`trunk-pro/src/runtime.rs`): what the engine thread is told, on its one channel:
 `Source(SourceMsg)` (an error or end), `Topics(Topics)`, `Talkgroups { system: SystemId, rows }`,
@@ -1766,12 +1826,24 @@ the radio's crystal error against the computer's clock.
 10. **Gaps** (`Feeder::gap`, `Feeder::idle`; `fill_quiet` in the browser): samples a driver reports
     dropped (up to 10 s, `MAX_GAP_S`), and silence for a running source quiet for over 1 s
     (`QUIET_MS`), are fed as faint noise (a stream's audio as silence) and counted as samples, so
-    sample time keeps pace with the air. Calls on a dead source still time out. Conventional channels don't learn their noise floor
-    from it or open on it. A source's `Delivery` says how its samples come: a radio's steadily
-    (`Steady`), a stream's in bursts, as its server sends them (`Bursty`: a 16 kb/s feed sends 0.7 s
-    of audio at a time, up to 1.6 s apart). A bursty source is filled in after 5 s of quiet, not 1,
-    its delivered rate is measured over 30 s, not 5 (in the same 5 s windows, its decoding's time
-    read over each), and its clock is fitted loosely, a step not counted as samples lost.
+    sample time keeps pace with the air. A radio opened again (`SourceMsg::Reopened`,
+    `Feeder::resume`) has what it missed filled in before its next block: the wall clock since its
+    last block, less what was filled in since, not counted as lost (a network radio's reconnect is
+    shorter than its 5 s quiet). Not a stream's: its server sends its last seconds as it's connected
+    to again, which is what it missed. Calls on a dead source still time out. Conventional channels don't learn their noise floor
+    from it or open on it. A source's `Delivery` says how its samples come: a radio's on this
+    computer steadily (`Steady`), a stream's in bursts as its server sends them (`Bursty`: a 16 kb/s
+    feed sends 0.7 s of audio at a time, up to 1.6 s apart), a radio's over the network
+    (`Source::on_network`: behind `rtl_tcp`, a SpyServer or SoapyRemote) as TCP lets them through
+    (`Link`: a retransmit or a queue on the way holds them up). `Link` is judged as `Bursty`: it is filled in after
+    5 s of quiet, not 1, its delivered rate is measured over 30 s, not 5 (in the same 5 s windows,
+    its decoding's time read over each), and its clock is fitted loosely, a step not counted as
+    samples lost: what a radio's server drops is its driver's to report (a SpyServer's skipped
+    messages, SoapyRemote's overflows; `rtl_tcp` says nothing). A loosely fitted clock takes a
+    steady shortfall for a slow crystal, so a `Link` source (not a stream) is also checked by
+    `Shortfall`: each 30 s span's least lag against the radio's own rate rising by more than a
+    crystal allows (`CRYSTAL_PPM`, 1000) three spans running is samples missing, counted as
+    unreported (a delay that lasts raises one span). Its `clockPpm` isn't given past that bound.
 
 A capture played as fast as it can be is not live: `ClockFit` ignores it and it keeps pure sample
 time.
@@ -1848,7 +1920,7 @@ asks.
 
 | Producer | Feeds | Output |
 |---|---|---|
-| `ControlChannel::report` (per protocol; default nothing), `Engine::report` (levels, ppm, calls), `SampleMeter` (headroom and clipping, 1 sample in 16), `Tally` (calls, airtime, reasons, voice errors, counted from events) | `Aggregator` | `stats` message every 1 s; a `Rollup` every minute |
+| `ControlChannel::report` (per protocol; default nothing), `Engine::report` (levels, ppm, calls), `SampleMeter` (headroom and clipping, 1 sample in 16; a network radio's link delay, `lateMs`, from `ClockFit`), `Tally` (calls, airtime, reasons, voice errors, counted from events) | `Aggregator` | `stats` message every 1 s; a `Rollup` every minute |
 | `Rollup` | `History` (in memory: a week with no store, or a day with one) and the store | `statsQuery` → `statsResult` |
 | Session events → `Stats::observe` | `Registry` | `radioQuery` → `radioResult` (`Shared::radio_query`, names from the `NameBook`); the registry's changes go to the store every 15 min and at stop |
 | Session events → `Stats::observe` | `Monitor` | watchers (the hook for alert rules; none yet) and `monitorEvent` |
@@ -1880,6 +1952,12 @@ asks.
   history is read back in the background at start (`statsResult.loading` meanwhile).
 - **`Registry`**: per system, bounded maps of talkgroups (5,000), units (20,000), unit pairs,
   frequencies and affiliations, with a week of hourly activity.
+  Where a talkgroup is heard (a system of several sites only): `Registry::copy_end`, from each site's own
+  `CopyEnd`, adds its grant and air to the talkgroup's `TgSite` for that site (its `SiteId`, last heard, a day by hour
+  and the week before by day: the row is rewritten whenever the talkgroup is heard, so it's kept small),
+  recorded or not and whichever copy is saved. A radio's affiliation keeps the site that told it
+  (`Unit::aff_site`). `Session::sited` is the one rule for both: only a system of several sites keeps them. `radioQuery` `sites` (and `/api/v1/talkgroups/{system}/{talkgroup}/sites`) answers from them;
+  the talkgroups list says each one's most active site.
 - **`Monitor`**: notable events (talkgroup or unit first seen, talkgroup active, call volume,
   control channel lost / regained (`MonitorEvent::ControlLost { system, site, … }`: the system's
   short name and the site's own name), source drops, clipping, disk and spool space). A

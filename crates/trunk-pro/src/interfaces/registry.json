@@ -2,6 +2,46 @@
   "format": 1,
   "interfaces": [
     {
+      "id": "trp-scannerpro",
+      "name": "TRP ScannerPro",
+      "description": "A handheld-scanner style player for phones: live feed, queue, hold, avoid, replay, talkgroup selection and search.",
+      "repository": "https://github.com/MoonFire711/TRP-ScannerPro",
+      "homepage": "https://github.com/MoonFire711/TRP-ScannerPro",
+      "license": "MIT",
+      "tier": "community",
+      "version": "0.7.2",
+      "api": 1,
+      "access": "listen",
+      "tag": "v0.7.2",
+      "commit": "e0aaa99f5c4714da9762b1c9da4020a9625d146f",
+      "asset": {
+        "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v0.7.2/trp-scannerpro-0.7.2.zip",
+        "sha256": "e3e7caa09e70d9d6283495baed610cfe450097365f81f100d0e1b1d1bc54ba87"
+      },
+      "screenshots": [
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v0.7.2/trp-scannerpro-0.7.2-main.png",
+          "sha256": "19cd73887a2b17977453fdd2bc47b4d782c46b41ef2fa74b3597a9d75679c8a0",
+          "caption": "Main screen with the glowing orange keys"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v0.7.2/trp-scannerpro-0.7.2-select.png",
+          "sha256": "b1e9eb3a2d29ccb696858b9a8159f18407d5cc121ece12f038af38537919a028",
+          "caption": "Select Talkgroups, with a key for each tag and group"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v0.7.2/trp-scannerpro-0.7.2-search.png",
+          "sha256": "a298d800d5d1fc94c1523e51cfa7561f24e940d2188886788d0d11ec4fcb4887",
+          "caption": "Search, filtered by several tags and a group"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v0.7.2/trp-scannerpro-0.7.2-classic-keys.png",
+          "sha256": "8c0fd0328b1865295edbe44222515d718f309a407b7b8e8998f9b273cb3178c4",
+          "caption": "Classic oval key style"
+        }
+      ]
+    },
+    {
       "id": "trunk-city-2000",
       "name": "Trunk City 2000",
       "description": "An isometric city for each radio system, built from its talkgroups. Every call sends someone out: fire trucks, ambulances, buses, plows. Now and then, a flying saucer comes for a cow.",

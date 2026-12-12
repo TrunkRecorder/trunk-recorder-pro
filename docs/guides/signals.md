@@ -15,7 +15,9 @@ by name the moment it's heard.
 
 Half-rate radios that don't send tone frames are measured like Phase 1. A tone found in the audio
 has to hold steady for a while before it counts (a tenth of a second for a key, more for a lone
-beep), so speech is rarely taken for one. The same detectors pick up an analog call's unit IDs
+beep), so speech is rarely taken for one. A Morse ID's dots are shorter than that: they're
+read only as part of a Morse ID, among at least two dashes at the same pitch, and are not listed
+as tones of their own (nor is an element that sounds like a voice's pitch). The same detectors pick up an analog call's unit IDs
 (MDC1200, FleetSync) and its CTCSS tone or DCS code: see [Tones and access codes](tones.md).
 
 ## What the tones make up
@@ -44,12 +46,13 @@ whose audio is played. The call's JSON has the same patterns once it's saved.
 
 At the bottom of each system's page on the **Radio system** tab, the **Tones** card lists every
 pattern heard in the span you've chosen: which talkgroup carried it, its tones and timing, the
-codes it may be, how often, when last, which radios sent it, and the signals it is. ▶ plays it in
-the browser. The columns are **Talkgroup**, **Heard**, **Likely**, **Times**, **Last** and **Sent
-by**. **Add** (for people who may edit) makes the pattern a signal of this system straight away: its
-id comes from the talkgroup's alpha tag (or the pattern's name), with `_2`, `_3` added if that id
-is taken, and it counts only on that talkgroup. There is no prompt; to change the id, name or
-anything else, use **Signals in Setup** on the card. Once a pattern is a signal, its name (or its id,
+codes it may be, how often, when last, which radios sent it, and the signals it is. ▶ plays the
+call it was last heard on, in the Listen player; when that call wasn't kept, it plays the tones in
+the browser instead. The columns are **Talkgroup**, **Heard**, **Likely**, **Times**, **Last** and
+**Sent by**. **Add** (for people who may edit) opens **Signals** on the system's card in Setup with
+the pattern filled in as a new signal: its id comes from the talkgroup's alpha tag (or the pattern's
+name), with `_2`, `_3` added if that id is taken, and it counts only on that talkgroup. Change
+anything you like, then press **Add** there to keep it. Once a pattern is a signal, its name (or its id,
 when it has none) shows as a chip in place of **Add**, as on the Listen page; hover it for the id.
 
 Above the table, the system's signals are listed as chips (or "No signals yet"). **Show** chooses

@@ -418,6 +418,11 @@ impl Db {
     }
 
     /// The dashboard's hours, added up by bucket.
+    /// The first hour the dashboard's history keeps ([`store::Store::stats_first`]).
+    pub fn stats_first(&self) -> Result<Option<i64>, String> {
+        self.store()?.stats_first()
+    }
+
     pub fn stats_hours(&self, q: &store::HoursQuery) -> Result<Vec<(String, i64, trunk_app::stats::Bucket)>, String> {
         self.store()?.stats_hours(q)
     }
@@ -673,6 +678,7 @@ mod tests {
     fn stats_minutes_and_hours_come_back() {
         use trunk_app::stats::{HourRow, Span};
         for db in Db::for_each_backend("stats", std::time::Duration::from_millis(10)) {
+            assert_eq!(db.stats_first().unwrap(), None, "no hours yet: {}", db.kind());
             for t in [60, 120, 7200] {
                 db.send(Change::StatsMinute { t, json: format!("{{\"t\":{t}}}") });
             }
@@ -696,6 +702,8 @@ mod tests {
             db.flush().unwrap();
             assert_eq!(db.stats_minutes(0).unwrap().len(), 1);
             assert_eq!(db.count("select count(*) from stats_hours"), 2, "{}", db.kind());
+            // How far back it goes: the first hour left, of any series.
+            assert_eq!(db.stats_first().unwrap(), Some(3600), "{}", db.kind());
         }
     }
 
@@ -804,7 +812,7 @@ mod tests {
             };
             let affiliate = |r: &mut Registry, from: usize, n: usize| {
                 for i in from..from + n {
-                    r.unit(x, &affiliation(1 + i as u32 % 50, 300 + i as u32 % 7), 1000 + i as i64);
+                    r.unit(x, &affiliation(1 + i as u32 % 50, 300 + i as u32 % 7), None, 1000 + i as i64);
                 }
             };
             affiliate(&mut r, 0, MAX_AFFILIATIONS - 5);
@@ -1247,7 +1255,7 @@ mod tests {
                 let sources = rec.src_list.iter().map(|x| CallSource { src: x.src as u32, time_s: x.pos, ..Default::default() }).collect();
                 r.call_end(oh, &Call { talkgroup: rec.talkgroup, start_s: 0.0, last_update_s: 4.0, sources, ..Default::default() }, t);
                 r.concluded(oh, &rec, t);
-                r.unit(oh, &affiliation(1_000_000 + next(10_000), 10_000 + next(2500)), t);
+                r.unit(oh, &affiliation(1_000_000 + next(10_000), 10_000 + next(2500)), None, t);
                 db.send(Change::Call { row: row::call_row(&format!("ohmarcs/{second}"), &rec, true, true, None, 0), live: true });
                 if (second + 1) % 60 == 0 && !low_write {
                     for roll in ["engine", "plat"].map(|p| Rollup { t, values: (0..68).map(|i| (format!("{p}/series{i}"), [1.234 * i as f32, 0.5, 9.87])).collect() }) {
@@ -1305,7 +1313,7 @@ mod tests {
             let sources = vec![CallSource { src: a, time_s: 0.0, ..Default::default() }, CallSource { src: b, time_s: 2.0, ..Default::default() }];
             r.call_end(big, &Call { talkgroup: tg, start_s: 0.0, last_update_s: 4.0, sources, ..Default::default() }, t);
             r.concluded(big, &trunk_recorder_plugin::CallRecord { freq: 851_000_000 + u64::from(next(20)) * 25_000, talkgroup: tg.into(), ..Default::default() }, t);
-            r.unit(big, &affiliation(1_000_000 + next(10_000), 10_000 + next(2500)), t);
+            r.unit(big, &affiliation(1_000_000 + next(10_000), 10_000 + next(2500)), None, t);
         };
         let mut r = Registry::default();
         for t in 0..6 * 3600 {

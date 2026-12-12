@@ -350,7 +350,8 @@ override them under **Recording** in the **Recording** group of its card; each o
 
 - **Unlisted talkgroups** (`recordUnknown`, on): applies only when a system has a
   talkgroup list. A talkgroup patched with a listed one is recorded anyway.
-- **Unit-to-unit calls** (`recordUnitToUnit`, on): private calls between two radios.
+- **Unit-to-unit calls** (`recordUnitToUnit`, on): private calls between two radios. With conversations on, the called radio
+  calling back on the same channel while the call is up is the same call, filed under the first one called.
 - **Call timeout, s** (`callTimeoutS`, 3): a call ends this long after its last grant or audio.
 - **Conversations** (`conversationMode`, on): a call is the talkgroup's whole conversation, until
   it has been quiet for the call timeout. Off, each transmission is a call of its own, ended by its

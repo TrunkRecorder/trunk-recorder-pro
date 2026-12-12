@@ -5,6 +5,269 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **P25 voice: a little more link control and encryption sync from weak signals.** The soft Reed–Solomon decoder
+  now keeps two parity symbols spare on a try with erasures, not four (HDU stays at six): about 1.4 % more LCs and
+  ESs decoded from 3 to 10 dB, for about one more wrong one per 34 gained.
+- **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
+  app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
+  from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the
+  format and how to read it are in the API docs (Pairing with a QR code). It is shown only for View tokens and
+  only while the secret is on screen. The code is drawn in the page, by a small encoder of our own
+  (`web/src/qr.ts`, after Nayuki's MIT-licensed generator).
+- **A talkgroup's next transmission on a new channel is a call of its own again (#402).** The
+  moved-call rule (a call following the site to a new channel) also caught the next transmission
+  when it was granted on another channel right after the last ended there. That folded a reply, or
+  a SmartNet site's next PTT, into the call before it, and moved a channel kept after a terminator
+  so that its call began at its audio instead of its grant. A call now follows a move only while
+  it's being set up: up to half a second of audio on its channel, no other talker named, and not
+  after its terminator.
+- **Every site that heard a multi-site call is listed on it (#394).** When a site's copy of a
+  transmission began a few seconds after the others, it was correctly held as a duplicate, but it
+  was missing from the saved call's `copies` (the call's Sites panel), so the call looked as if
+  fewer sites had heard it. A saved call now waits while another site's copy that may be a
+  duplicate of it is still going (no longer than its audio can overlap), and that copy is listed
+  on the call that holds it.
+- **Harris Phase 1 talker aliases up to 28 characters.** Harris sends a Phase 1 alias in four link
+  control blocks (LCO 0x32–0x35), 7 characters each, as SDRTrunk and dsd-fme read them. They were
+  read as two 14-character aliases, so a long one was cut ("STATION 12 BAT") and the radio's name
+  flipped between its two halves ("TALION CHIEF 1"). The four are now one alias, told once it has
+  ended (its padding, its fourth block, or a block repeating an earlier one, as on systems that
+  send the first two again). Blocks heard with another talker aren't joined to this one's.
+- **The dashboard's 30-day, 90-day and 1-year charts show more than the week (#389).** A chart fits its time to
+  the history there is, so on a recorder with a week of it, 30 and 90 days drew the same week again, and a year
+  in week-long steps came to a point or two drawn as a few minutes. Those spans are now offered once the history
+  reaches past the shorter one (`statsResult.since`: how far back it goes), and a point of the history spans its
+  whole step on the axis, a day's a day and a week's a week. The unused `Radio` import in `soapy.rs` is gone.
+- **An Airspy's or RFOne's real samples are made I/Q by the channelizer's FFT.** Their real samples went
+  through `real_iq` (an fs/4 shift, a 79-tap half-band filter, decimation by 2) on the decoding thread
+  before the channelizer; the channelizer now takes them as they are, each pair in one I/Q slot, and its
+  forward FFT with a split step is the real FFT that makes them I/Q. An RFOne at 10 MSPS on three P25
+  control channels took 0.335 of a core instead of 0.381 (12 % less, an M4 Pro, five 2-minute runs of
+  each), decoding the same; `channelizer::speed` has it at 4.0 ns an I/Q sample instead of 6.6. The image
+  is at the samples' own floor instead of 80 dB down, and the response is flat to the band edge. The
+  survey, the profiler and IQ captures still make them I/Q with `real_iq` (a capture on its writer
+  thread, only while it writes).
+- **An Airspy's or RFOne's level is its ADC's.** The sample meter read the I/Q made from its real samples,
+  half their amplitude, so its peak showed about 6 dB under the ADC's and clipping (full scale) never
+  registered. It reads the real samples now: the source's peak is about 6 dB higher than before at the
+  same gain, a clipping ADC is warned of, and the gain tuner refuses a gain that clips it.
+- **Airspy Stop and Start.** Wait for the receiver-off command to return before
+  cancelling outstanding sample reads. This prevents the reopen failure seen
+  on Airspy Minis when Stop cancelled reads while receiver-off was still pending.
+- **A talkgroup moved to a new channel stays one call (P25 Phase 2).** When a site grants a call
+  and then, mid-transmission, moves it to another frequency or the TDMA carrier's other slot — a
+  simulcast does this at call setup — the recording now follows the move instead of a new call
+  starting and the first being left behind as a 1–2 voice-frame fragment. Those fragments were
+  being uploaded and, sharing the real call's talkgroup and start second, could crowd it out at
+  Broadcastify. A call that goes quiet and reappears on a new channel is still its next
+  transmission, a call of its own, unchanged. A moved call's `freqList` names each channel it was
+  on, with where in its audio and its errors there, and `source_num` is the radio it ended on. If
+  the control channel moves a call back to the channel it just left (within 2 s), a warning says
+  so, once a talkgroup: each move reopens the channel, so its audio may break up.
+- **16-bit samples stay 16-bit until the channelizer takes them.** A bladeRF's sc16 and sc12, a USRP's, a
+  SoapySDR device's that sends 16-bit samples (a bladeRF through SoapyBladeRF), a SpyServer's 16-bit stream
+  (its digital gain still divided out) and cs16 captures were made
+  float I/Q on the radio's thread, which then went through the queue and the decoding thread at twice their
+  bytes; they're now made float only as the channelizer copies them in, as 8-bit samples are. Replaying a
+  16-bit capture takes 11 % less CPU: on a Ryzen AI 9 HX 370, one core keeps up with 124 MSPS instead of 111
+  on its Zen 5 cores, 90 instead of 80 on its Zen 5c cores (`tools/format-cost`). A bladeRF oversampling at
+  122.88 MSPS with sc12 and one FM channel took about a third less CPU on its radio thread and about 5 points
+  of a core less on its decoding thread, and kept up in every run; before, the decoding thread sometimes
+  reached a whole core and the queue dropped samples (3 runs in 9). A USRP B200mini at 61.44 MSPS: its
+  decoding thread took 34–36 % of a core instead of 40–44 %, its radio thread about half its own time.
+- **A wrong access token is refused.** A token sent that isn't one of the recorder's (removed, made again,
+  mistyped) now gets 401, on every route and the WebSocket, even with anonymous View on: before, it was taken as
+  no token at all and quietly got View, so an app couldn't tell "your token was refused". No token is unchanged.
+- **Plugins can raise alerts.** A plugin's `alert` (SDK `Host::alert`: a title, text, and the system, talkgroup and
+  call it's about) goes on the event feed: Lately and Events on the dashboard, and `monitorEvent` of kind `alert`
+  to every connection, View too, kept for an app that connects later. Apps no longer have to read alerts out of a
+  plugin's log lines.
+- **Copy works over plain HTTP.** The Copy buttons (an access token's, say) did nothing on a page served over
+  HTTP, where browsers offer no clipboard API; they now copy as a selection there.
+- **The Tones card plays the call a pattern was heard on.** On a radio system's **Tones** card, ▶ plays
+  the call the pattern was last heard on, in the Listen player (the tones themselves when that call wasn't
+  kept). **Add** now opens the system's **Signals** in Setup with the pattern filled in, to look over
+  before adding it, instead of adding it straight away.
+- **bladeRF: oversampling and the sample format on the USB, each set on its own.** A bladeRF 2.0 can
+  **oversample** (the AD9361 at twice its rate, 6.25 to 122.88 MSPS) and send **sc12** (sc16's 12 bits
+  packed into three quarters of the bytes) or **sc8** samples (half the bytes) instead of sc16: Setup
+  has an **Oversample** switch and a **Wire format** beside it, and the config `oversample` and
+  `wireFormat`. Oversampling takes sc8 (the default then) or sc12, and firmware 2.5.0, FPGA image
+  0.16.0 and libbladeRF 2.6.0 (older ones drop samples at its rates). A board, FPGA image or libbladeRF
+  that can't do what's asked isn't started, and the source says which and what version it needs.
+  sc12 has no timestamps, so samples the board drops aren't counted. A Trunk Recorder config's
+  `feature=oversample` and `sample_format=` are imported.
+- **bladeRF with libbladeRF 2.6.0 (release 2025.10): dropped samples weren't counted.** That
+  libbladeRF numbers its sample formats differently under the same library name, and the source asked
+  for the packed format, which has no timestamps, instead of sc16 with them. The numbers are now asked
+  of the library. `tools/bladerf-formats` records with each format and mode and says what came.
+- **An RTL-SDR that stops sending samples is reset over USB** before it's reopened (Linux and macOS), as
+  unplugging it and plugging it back in would. A wedged dongle (still plugged in, sending nothing) wasn't brought
+  back by reopening it: the source reopened it every 2 seconds for as long as it stayed wedged. The log says
+  `RTL-SDR … stalled: reset its USB device, as if unplugged and plugged back in`. A reset that didn't bring samples
+  back isn't tried again until the dongle has sent some. `tools/rtl-wedge` wedges a dongle to test this.
+- **Which site a talkgroup is heard on** (issue 338), for a system of several sites. A talkgroup's page has a
+  **Sites** card (24 hours or 7 days): each site's grants of it, airtime, share of the air, the radios
+  affiliated there now and when it was last heard, the most active marked. The Talkgroups table has a **Most
+  active site** column ("West +2", or "level" when sites tie) and sorts by site. Counted from each site's own grants (`CopyEnd`), so a call
+  dropped as another site's duplicate, or one nothing recorded, still counts where it was heard. The same from
+  `GET /api/v1/talkgroups/{system}/{talkgroup}/sites` and `radioQuery` `sites`. Kept by site id, so a renamed site
+  keeps its figures; by hour for a day and by day for the week, to keep the registry's writes small. A system of one
+  site stores nothing more. Setup → Data → **Activity by site** (`storage.siteActivity`) turns it off, and Low-write
+  does too.
+- **A radio on the network (`rtl_tcp`, SpyServer, SoapyRemote) no longer reports dropped samples when the network
+  only held them up.** Its samples were judged as a USB radio's: arriving 5 ms or more later than before for 3 s
+  (a TCP retransmit, a queue in a router or on either computer) was counted as samples lost, **Unreported**,
+  though the server had sent every one. They're now taken as an internet stream's are: late is only late. A
+  quiet spell is filled in after 5 s, not 1, the delivered rate is measured over 30 s, and the clock follows the
+  link loosely. What the server itself drops is still counted where it says so (a SpyServer's skipped messages,
+  SoapyRemote's overflows). Samples that never come, nobody saying so (an `rtl_tcp` server, or a SpyServer
+  dropping them without a gap in its numbering), are still counted as **Unreported** when they go on: the
+  samples coming slower than a crystal allows (0.1 % short) for 90 s running. A delay that lasts isn't. **Clock
+  vs PC** isn't shown for such a radio while they do: it ran tens of thousands of ppm slow, which is no crystal's.
+- A radio opened again while recording (a server connected to again, a radio reopened after an error, one taken
+  back after Release) has the time it missed filled in with silence as its samples come again, so they go on at
+  the time they were made. (Not a stream: its server sends its last seconds as it's connected to again.) Before, only what passed a quiet spell was filled in (1 s on USB, 5 s over the
+  network), and the rest left the source's clock behind the air until it re-anchored.
+- **Link delay** for a radio over the network (`rtl_tcp`, SpyServer, SoapyRemote): how late its
+  samples came each second, against the link at its best, under **Dropped** on the RF page, with its history on
+  the source's page (`<source>/lateMs` in the stats). Late isn't lost; samples that never come, steadily, are
+  counted as **Unreported** (above). A minute in which a radio's samples came 250 ms
+  late or more is told in the log's summary of the minute, as information ("its samples came up to 640 ms late,
+  the network or its server holding them up").
+- **On a phone, the menu, Setup's tabs and wide tables show there's more.** A row too wide for the screen has an
+  arrow at each end with more past it; swipe, or tap the arrow. A table wider than its box fades out at each end with
+  more past it. And turning **Sign-in** on in Setup (Access) goes to the form it
+  needs filled in first, which was off the screen: the switch seemed to do nothing.
+
+## [0.6.6] — 2026-12-09
+
+Harris Phase 2 talker aliases sent just after a transmission are kept, a unit-to-unit call answered on its channel
+stays one call, Morse IDs are read at 20–25 WPM, and an Airspy Mini is no longer taken for an R2. New: an RTL-SDR
+at 256 kS/s (chosen by hand) and an IQ capture of one radio. **Upgrade if you have an Airspy Mini.**
+
+- The plugin list offers **AIS** (ship reports from the two marine AIS channels, a vessel map and rescue-beacon
+  alerts) and **Notifications 0.4.0**, and the interface list **TRP ScannerPro** (a handheld-scanner style player
+  for phones).
+- **Phase 2: a Harris talker alias sent after the transmission was lost.** An L3Harris radio's alias (MAC
+  message 0xA8) names no radio: it is whoever talked. It often comes in the hangtime after MAC_END_PTT, and the
+  end of the transmission had already forgotten the talker, so the alias was dropped. Now a slot's last talker
+  stays named until the next transmission starts, and a Harris position sent then is kept too. (Phase 1 already
+  kept it over the terminators.)
+- **A unit-to-unit call answered is one call.** When the called radio called back on the same channel while the
+  call was up, the call ended (`reassigned`) and a second one started, filed under the first caller's ID. Now, with
+  conversations on, the reply goes on with the call, the answering radio a talker on it (TIA-102.AABD-B §3.5.1,
+  Table 3-1: either radio as source or target keeps both on the channel). A third radio given the channel still
+  ends it. Any system's unit-to-unit grants: P25, DMR, NXDN, EDACS, TETRA.
+- **RTL-SDR at 256 kS/s.** For a radio that only watches one channel, such as a control channel: a quarter of
+  the USB traffic and processing of 1.024 MS/s. Setup offers it, never as the default, and its suggestions never
+  pick it: it's chosen by hand. Lower the guard band to about 25 kHz (or profile the roll-off) to use about 200 kHz
+  of it; the default keeps the middle 128 kHz.
+- The **IQ capture** card can record one radio instead of every radio: pick it beside **Radios**. The capture is
+  that radio's alone, at the centre it was tuned to, and of the sites and conventional channels it reaches: its
+  replay tries nothing else, and what it says live decoded is those sites' alone.
+- Tones in a call's audio: a tone that drops out for a single 20 ms block and comes back at its level is read as
+  one tone, not two. A Morse ID's dashes on an FM channel came out as pairs of dots.
+- Morse IDs are read from a call's audio at the speeds they're sent (up to 25 WPM), in quiet or in hiss: a dot too
+  short to be a tone of its own (under 60 ms), or an element with a voice's pitch under it, counts as part of a
+  Morse ID among at least two dashes at its pitch that are tones of their own, but is not listed with the call's
+  tones. Dots, dashes and gaps are measured against the ID's own dashes, so how long the audio reads a tone in
+  hiss doesn't change the letters. Before, IDs faster than about 13 WPM came out as a pulsed tone, or as the wrong
+  letters.
+- `trunk-pro tool corpus run` replays a voice tape's slots as the recorder hears them: what a trunked slot decoded
+  before its call came on (its pre-roll) goes to the call, not nowhere. Voice tapes now say whether their channel
+  was conventional, and a trunked one's pre-roll; a conventional tape marks a slot off only while its rows refuse
+  the traffic there, and on from the block its call opens in. A decoder that puts voice out sooner no longer loses
+  it in the replay alone. Two captures' expected output gains frames from this (`s-a7cd272107437edf` 54,
+  `s-be8be73098169acd` 8).
+- **An Airspy Mini could be listed as an Airspy R2** in Setup → Radios and `trunk-pro devices`, and then offered
+  (and held to) the R2's 10 / 2.5 MSPS. When its firmware didn't list its sample rates as it was opened, the driver
+  assumed the R2's pair, as libairspy does, and the model was guessed from those; a failed read of its firmware
+  string, or firmware that doesn't name the board, left nothing else to go by. Now rates the firmware didn't list
+  are taken for none, a Mini's 6 MSPS is looked for before an R2's 2.5, and a radio that didn't answer in full is
+  asked again the next time the radios are listed instead of being remembered for the run. Both are asked twice as
+  it opens (one just plugged in can miss the first), the assumed pair stands only for a radio whose firmware says
+  it's an R2, and a source won't start on rates its radio didn't list (set by the R2's pair, a Mini at 2.5 MSPS ran
+  at 3): "didn't say which sample rates it runs at …: unplug it and plug it back in". An Airspy is now switched off
+  as it opens, before it's asked, and the second ask waits a moment: one left streaming by a program that was killed,
+  or reopened the moment a Restart closed it, could miss both asks and refuse to start. One that couldn't be switched
+  off as it closed is said in the log. Nothing needs installing for an Airspy: the driver is built in.
+
+## [0.6.5] — 2026-12-05
+
+Recording no longer stops for good when a decoder has a bug: the part that panicked is reset and the rest records on.
+In #358 a tone just above 3.5 kHz did that, and every source stopped recording while the web page looked fine;
+that bug is fixed too. **Upgrade if you run v0.6.3 or v0.6.4.**
+
+- **Recording stopped after a tone just above 3.5 kHz in a call's audio** (#358). The tone detector took the
+  band's strongest bin for a tone even when it was the skirt of energy past the band's edge (3500 Hz), read a
+  frequency far outside the spectrum from it, and looked for a voice's pitch past the spectrum's end (`index out of
+  bounds: the len is 256 but the index is 294`). The panic left the engine's lock poisoned: every source stopped
+  recording while the process (and systemd) said it was running. A 3607.5 Hz tone did it. Now a tone is only where
+  the spectrum peaks, and energy above the band counts against it (such a tone is none, not a 3,508 Hz tone).
+  Since v0.6.3.
+- **A panic is reset where it happened.** A trunked voice channel's receiver starts afresh (its calls go on), a
+  conventional channel closes and opens again on the next carrier, a call's tone detectors start afresh, and a
+  site's control channel decoder is made again (its calls end). Each is said in the log as
+  `… reset after a panic: …`; the third time, that part is left off until the next Start. A panic anywhere else
+  stops recording and starts it again by itself, at most 3 times in 10 minutes. Every panic is logged with its
+  thread and where it was. See [Troubleshooting](docs/troubleshooting.md#reset-after-a-panic).
+- **A radio reopened every 50 ms once its decoding stopped** (#358). With the decoding thread gone, a radio's
+  samples had nobody to take them: it closed at its first block and opened again at once, forever. On Linux each
+  reopen gave the device back to the kernel's `airspy` module (`Registered as swradio0` in the journal). The radio
+  now stays closed. And an Airspy no longer logs `stream tolerated 1 transient transfer errors` each time it's
+  closed: the transfer cut short by stopping isn't counted.
+- **Guards found looking for more of #358's kind.** P25 Phase 1: a symbol without soft bits (a NaN, as all-zero
+  samples give) inside a frame that has them took a TSBK's last block past the end of its soft bits, a panic; it
+  is now a 0 for that symbol. CQPSK: a NaN or infinite sample no longer stalls the symbol timing for good. MSD,
+  the level fit and the M4A tagger check their bounds; a tone carried in the voice frames no longer stretches a
+  tone the audio detector found after it. Decoding is unchanged on clean signals.
+- **Overview: the peak of recorders in use** (#351). The **Recorders** tile says, beside **Channels open**, the most
+  calls recorded at once in the last 24 hours (**Peak, 24 h**): each minute's highest of `eng/recording`, from the
+  history, so it spans restarts.
+
+## [0.6.4] — 2026-12-05
+
+A fix for P25 control channels next to a much stronger channel, which on fast radios (Airspy, SDRplay, HackRF at
+3–10 MS/s) could decode nothing at all; RTL-SDRs gain from it too.
+
+- **A weak control channel beside a strong one, on a fast radio** (#355). Every radio's channel filter had 4,097
+  taps, sharp at an RTL-SDR's rate but 13 kHz from pass to stop at 10 MS/s. A weak P25 control channel whose
+  neighbour 12.5 kHz away was 22–28 dB stronger got that neighbour 17 dB down, stronger than itself, and on an
+  Airspy R2 at 10 MS/s decoded nothing. The filter now has twice the taps for each doubling of the rate above
+  2.56 MS/s (16,385 at 10 MS/s), as sharp as at 2.4 MS/s; RTL-SDR rates are unchanged. And P25 control channels
+  are opened 6 kHz wide, not 7, which decoded more at every tuning error tried. On jlutz33's capture, through the
+  whole recorder: 0 messages from the weak site before, 2,183 good after, its calls followed, the other seven
+  sites as they were. Radios above 2.56 MS/s show noise floors and levels per
+  narrower FFT bin, so 3 dB (3–5 MS/s) or 6 dB (6–10 MS/s) lower than before; channel-to-floor figures, SNR and
+  squelch are unchanged. About 4 % more CPU on those radios. `tool cc` and `tool p2` take `--cutoff`.
+
+## [0.6.3] — 2026-12-04
+
+**Upgrading: update Broadcastify, OpenMHz and Rdio Scanner.** A multi-site call now tells plugins its sites as
+`copies` (SDK 0.22.0, below). With an uploader built on an earlier SDK, a call heard on several sites goes only to
+the settings of the site its copy was kept from, so a site with an account of its own misses calls. Broadcastify
+0.3.2, OpenMHz 0.2.2 and Rdio Scanner 0.1.14 are built for it: use **Update** on each plugin's card (Plugins
+page). Other plugins need nothing.
+
+New in this version: the recorder announces itself on the local network (Bonjour) and finds SoapyRemote radios
+there, an Events page, why each call's copy was kept, a talkgroup's calls saved in the order they were said,
+internet streams without false warnings or gaps, and P25 simulcast and voice-channel fixes.
+
+- **A copy cut short by the next transmission is found to be a duplicate again** (#231). A site's copy was weighed
+  against the saved one with every scrap of audio it heard, including the next talker's first frames as it ended on
+  the next transmission, which `minTransmissionS` then left out of its call. Its saved audio was all inside the saved
+  copy's, yet the scrap made it look like a transmission the other had missed, and both were saved. A copy is now
+  weighed by the audio it's saved with. On a 13-site ARMER system on 0.6.2: 3 duplicate pairs in 14,000 calls, 2
+  of them this.
+- **Calls saved together go out in the order they were said.** A busy talkgroup's calls, held while another
+  site's copies went on, were saved and sent to plugins best copy first, so Broadcastify Calls, which plays calls as
+  they come, played a page's answer before the page: five calls on a dispatch talkgroup came out 1st, 5th, 4th,
+  3rd, 2nd. They're still weighed best first, but now saved oldest first. The finish threads then kept them in that
+  order only by chance (a short call was stored and sent while a longer one before it was still encoding), so now a
+  talkgroup's calls are all finished by the same thread, and a call that ends before one begun ahead of it on its
+  talkgroup (one that missed its terminator and ran on to its timeout) waits for it. On the same system about 1 call in 100 had been saved before
+  an earlier call on its site and talkgroup.
 - **SoapyRemote radios found on the network.** SoapyRemote servers announce themselves (`_soapy._tcp`); the
   recorder finds them as they appear and lists their radios in a SoapySDR source's **Device** list without a
   search, with the arguments that open them (the server, its driver and serial, over TCP). A **SoapyRemote**
@@ -640,9 +903,6 @@ on the dashboard, one list of what's wrong (`GET /api/v1/problems`), and undo fo
   - Four slots a channel (`SLOTS`), and frames as long as the codec's (ACELP's are 30 ms).
   - A channel may be wider than its source's others (`Channelizer::add_wide_head`, `ChannelWidth`): they stay as they were.
   - Find my system's candidates carry `tetra: { mainHz }`; `tool revoice` plays TETRA's frames (`.jsonl`, or `.chd`).
-- **P25 voice: a little more link control and encryption sync from weak signals.** The soft Reed–Solomon decoder
-  now keeps two parity symbols spare on a try with erasures, not four (HDU stays at six): about 1.4 % more LCs and
-  ESs decoded from 3 to 10 dB, for about one more wrong one per 34 gained.
 
 ## [0.5.3] — 2026-11-28
 

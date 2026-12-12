@@ -169,7 +169,7 @@ impl LossKind {
         match self {
             LossKind::Driver => "its driver reported them: its buffers overflowed (the thread reading the radio ran late) or USB transfers failed",
             LossKind::Queue => "decoding fell behind: a lower sample rate, fewer channels on this radio or a faster computer",
-            LossKind::Unreported => "nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; a driver that undercounts its losses looks the same",
+            LossKind::Unreported => "nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; for a radio over the network, its server or the link dropping them; a driver that undercounts its losses looks the same",
         }
     }
 }
@@ -263,6 +263,9 @@ pub enum ToClient {
     Hello {
         version: String,
         platform: String,
+        /// This computer's name: what the recorder is called (tab title, rail) when `server.name` is empty.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        computer: String,
         /// The interface API version (trunk-pro's `interfaces::API_VERSION`).
         api: u32,
         /// The config file (control access only).
@@ -584,16 +587,21 @@ pub struct IqWaterfall {
 }
 
 /// What a capture asked for by hand records (`iqCaptureStart`).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum CaptureWhat {
-    /// Everything every radio receives.
-    #[default]
-    Radios,
+    /// Everything every radio receives; `source`: that radio alone (its `id` in the status).
+    Radios { #[serde(default)] source: Option<trunk_core::trunk::SourceId> },
     /// One site's control channel (its `index` in the status), from now on.
     Control { site: u16 },
     /// The voice channel of the next call on system `system` (a short name), or on its talkgroup `talkgroup`.
     Call { system: String, #[serde(default)] talkgroup: Option<u32> },
+}
+
+impl Default for CaptureWhat {
+    fn default() -> Self {
+        CaptureWhat::Radios { source: None }
+    }
 }
 
 /// A capture asked for by hand that's waiting on the air (`iqCaptures`): a
@@ -614,6 +622,8 @@ pub struct IqCaptureWaiting {
 #[serde(rename_all = "camelCase")]
 pub struct IqCaptureActive {
     pub name: String,
+    /// What it's of, in words ("Every radio", "Source 2 (north)").
+    pub text: String,
     pub seconds: u32,
     pub elapsed_s: f64,
 }
@@ -973,14 +983,15 @@ impl StatsQuery {
     }
 
     /// Its answer from `history` (`loading`: its files are still being read).
-    pub fn answer(&self, history: &crate::stats::History, now: i64, loading: bool) -> ToClient {
+    pub fn answer(&self, history: &crate::stats::History, now: i64, loading: bool, since: Option<i64>) -> ToClient {
         let (from, to) = self.span(now);
-        self.result(from, to, loading, history.query(&self.patterns(), from, to, self.points))
+        self.result(from, to, loading, since, history.query(&self.patterns(), from, to, self.points))
     }
 
-    /// Its answer: `series` ([`crate::stats::Span::answer`]) from `from` to `to`.
-    pub fn result(&self, from: i64, to: i64, loading: bool, series: serde_json::Map<String, Value>) -> ToClient {
-        ToClient::StatsResult(body(serde_json::json!({ "id": self.id, "from": from, "to": to, "loading": loading, "series": series })))
+    /// Its answer: `series` ([`crate::stats::Span::answer`]) from `from` to `to`; `since`: how far back
+    /// the history goes (Unix s, any series; none: nothing yet), which spans are worth offering.
+    pub fn result(&self, from: i64, to: i64, loading: bool, since: Option<i64>, series: serde_json::Map<String, Value>) -> ToClient {
+        ToClient::StatsResult(body(serde_json::json!({ "id": self.id, "from": from, "to": to, "loading": loading, "since": since, "series": series })))
     }
 }
 
@@ -1040,7 +1051,8 @@ mod tests {
             Command::IqCaptureStart { what, problem, .. } => (what, problem),
             _ => panic!(),
         };
-        assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":60}"#), (CaptureWhat::Radios, false), "every radio, as it always was");
+        assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":60}"#), (CaptureWhat::Radios { source: None }, false), "every radio, as it always was");
+        assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":60,"what":{"kind":"radios","source":1}}"#).0, CaptureWhat::Radios { source: Some(trunk_core::trunk::SourceId(1)) }, "one radio, by its id");
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":30,"problem":true,"what":{"kind":"control","site":2}}"#), (CaptureWhat::Control { site: 2 }, true));
         assert_eq!(what(r#"{"type":"iqCaptureStart","id":1,"seconds":0,"what":{"kind":"call","system":"dcfd","talkgroup":101}}"#).0, CaptureWhat::Call { system: "dcfd".into(), talkgroup: Some(101) });
         assert_eq!(Command::parse(r#"{"type":"iqCaptureCancel","id":1,"key":3}"#).unwrap().needs(), ApiAccess::Control);

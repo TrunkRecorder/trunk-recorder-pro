@@ -25,6 +25,10 @@ pub fn run(a: &Args) {
     // (A queue as deep as a radio's: drained after every block, so it never fills.)
     let (tx, rx) = mpsc::sync_channel(256);
     let mut inbox = Inbox::new(rx);
+    // (Recording hands an Airspy's real samples on as they are: the channelizer makes them I/Q.)
+    if stage == "airspy" {
+        inbox.keep_real();
+    }
     let mut drain = || while inbox.try_recv().is_ok() {};
     let t0 = Instant::now();
     // When block k came, at the radio's own rate.
@@ -57,7 +61,7 @@ pub fn run(a: &Args) {
             }
         }
         "airspy" => {
-            // libairspy's INT16_REAL transfers (65,536 12-bit samples), made I/Q in the inbox.
+            // libairspy's INT16_REAL transfers (65,536 12-bit samples), handed on as recording takes them.
             let real: Vec<i16> = data.iter().map(|&b| (b as i16 - 128) << 4).collect();
             for _ in 0..passes {
                 let mut sink = Sink::new(0, tx.clone(), rate, true);

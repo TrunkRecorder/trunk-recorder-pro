@@ -30,6 +30,14 @@ services:
     device_cgroup_rules:
       # USB character devices (major 189).
       - "c 189:* rmw"
+    # Docker keeps the container's output forever unless told otherwise: busy
+    # systems log enough to fill the disk. At most 5 files of 50 MB (250 MB);
+    # the oldest is dropped. Applies when the container is recreated (up -d).
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     # Start recording right away instead of waiting for the Start button
     # (or turn on "Start recording when the app starts" in the settings).
     # command: ["serve", "--no-open", "--bind", "0.0.0.0", "--start"]

@@ -4,13 +4,14 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { startProblem } from "./config.ts";
 import { ARRIVED_TO_IMPORT, DirectoryImport } from "./directoryImport.tsx";
-import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, useTopic, VIEW_LABEL, web, type View } from "./controller.ts";
+import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, recorderName, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, useTopic, VIEW_LABEL, web, type View } from "./controller.ts";
 import { clockAt } from "./fmt.ts";
 import { guideWanted, SetupGuide } from "./Onboarding.tsx";
 import { InterfacesPage } from "./Interfaces.tsx";
 import { PluginPage, PluginsPage, usePluginPages } from "./Plugins.tsx";
 import { Setup, WaitingPill } from "./Setup.tsx";
 import { SignedInAs } from "./Passkeys.tsx";
+import { ScrollRow } from "./scrollRow.tsx";
 import { Light } from "./charts.tsx";
 import { ListenPage } from "./dash/Listen.tsx";
 import { pageHealth, type Health } from "./dash/data.ts";
@@ -122,6 +123,7 @@ export function App() {
     user: x.user,
     signingIn: x.signingIn,
     countsReset: x.countsReset,
+    name: recorderName(x),
   }));
   const s = { ...s0, view: shownView(s0.view) };
   const edit = mayEdit();
@@ -133,6 +135,10 @@ export function App() {
   const running = isRecording(s.phase);
   // The browser build records in this tab: keep the screen (and so the tab) awake.
   useWakeLock(!!web && running);
+  // The tab says which recorder (#382): several open at once are told apart by name, not address.
+  useEffect(() => {
+    document.title = s.name ? `${s.name} · Trunk Recorder Pro` : "Trunk Recorder Pro";
+  }, [s.name]);
   const problem = s.config ? startProblem(s.config) : "Connecting to the recorder…";
   const liveDongle = s.config?.sources.some((x) => x.type !== "file") ?? false;
   // The setup guide: offered once, when the recorder first reports an empty config.
@@ -160,11 +166,16 @@ export function App() {
     <div className="shell">
       {edit && s.guide && <SetupGuide key={s.guide} mode={s.guide} onClose={closeGuide} />}
       {edit && <DirectoryImport />}
-      <aside className="rail">
+      <ScrollRow as="aside" className="rail">
         <div className="brand">
           <span className="logo" aria-hidden="true" />
           <div className="brand-text">
             <b>Trunk Recorder Pro</b>
+            {s.name && (
+              <span className="brand-name" title={s.name}>
+                {s.name}
+              </span>
+            )}
             <span className="muted small">
               {s.version ? `v${s.version}` : ""}
               {update && (
@@ -176,7 +187,7 @@ export function App() {
           </div>
         </div>
         <Nav view={s.view} health={health} />
-      </aside>
+      </ScrollRow>
       <div className="main">
         <header className="topbar">
           <div>

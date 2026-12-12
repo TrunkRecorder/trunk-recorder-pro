@@ -313,6 +313,10 @@ pub struct Choices {
     /// never goes past it (one set past it by hand stays).
     #[serde(default)]
     pub steady_max: Option<u32>,
+    /// The lowest advice goes to ([`crate::config::SourceInfo::advise_min`]): one below it is
+    /// chosen by hand (and stays).
+    #[serde(default)]
+    pub advise_min: Option<u32>,
 }
 
 /// How good a way of tuning the sources is, compared in this order: every
@@ -433,7 +437,8 @@ pub fn advise(sources: &[Placing], choices: &[Choices], t: &Targets, auto: &Targ
                 let c = choices.get(k);
                 for &r in c.map_or(&[][..], |c| &c.rates) {
                     let r = r as f64;
-                    if (r - rates[k]).abs() < 1.0 || c.and_then(|c| c.steady_max).is_some_and(|m| r > m as f64 + 1.0) {
+                    let outside = c.and_then(|c| c.steady_max).is_some_and(|m| r > m as f64 + 1.0) || c.and_then(|c| c.advise_min).is_some_and(|m| r < m as f64 - 1.0);
+                    if (r - rates[k]).abs() < 1.0 || outside {
                         continue;
                     }
                     let mut tried = rates.clone();
@@ -598,7 +603,8 @@ mod tests {
 
     /// An RTL-SDR's choices: a typed-in centre may move, and its kind's rates.
     fn rtl_choices() -> Choices {
-        Choices { movable: true, rates: crate::config::SourceInfo::RTLSDR.rates.to_vec(), steady_max: crate::config::SourceInfo::RTLSDR.steady_max }
+        let i = crate::config::SourceInfo::RTLSDR;
+        Choices { movable: true, rates: i.rates.to_vec(), steady_max: i.steady_max, advise_min: i.advise_min }
     }
     fn at(rate_hz: f64, center: Option<f64>) -> Placing {
         Placing { rate_hz, fixed_hz: center, ..RTL }
@@ -632,6 +638,18 @@ mod tests {
         assert!(a.after.rate_hz < a.before.rate_hz);
         // Already the lowest that covers it: nothing to say.
         assert_eq!(advise(&[at(s.rate_hz, s.center_hz)], &[Choices { movable: false, ..rtl_choices() }], &t, &t), None);
+    }
+
+    /// An RTL-SDR watching one channel comes down to 1.024 MSPS, not 256 kS/s, which reaches it
+    /// too: that one is chosen by hand ([`Choices::advise_min`]), and stays when it is.
+    #[test]
+    fn advice_never_goes_below_its_lowest_advised_rate() {
+        let t = one(chans(&[]), &[851_012_500.0]);
+        let a = advise(&[at(2_400_000.0, None)], &[rtl_choices()], &t, &t).expect("advice");
+        assert_eq!(a.sources[0].rate_hz, 1_024_000.0, "{a:?}");
+        let free = Choices { advise_min: None, ..rtl_choices() };
+        assert_eq!(advise(&[at(2_400_000.0, None)], &[free], &t, &t).expect("advice").sources[0].rate_hz, 256_000.0, "(without it)");
+        assert_eq!(advise(&[at(256_000.0, None)], &[rtl_choices()], &t, &t), None, "chosen by hand: kept");
     }
 
     /// Advice never runs an RTL-SDR past its dependable rate, not even to
@@ -676,7 +694,7 @@ mod tests {
     #[test]
     fn advice_leaves_a_capture_file_alone() {
         let t = one(chans(&[(851_200_000.0, 1.0), (853_900_000.0, 1.0)]), &[851_012_500.0]);
-        let file = Choices { movable: false, rates: vec![], steady_max: None };
+        let file = Choices { movable: false, rates: vec![], steady_max: None, advise_min: None };
         assert_eq!(advise(&[at(2_400_000.0, Some(850_000_000.0))], &[file], &t, &t), None);
     }
 }

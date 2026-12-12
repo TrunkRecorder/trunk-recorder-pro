@@ -58,7 +58,8 @@ A release is a commit that bumps the version, and a tag on it. With
 everything for the release already pushed to `main`:
 
 1. **`Cargo.toml`**: `[workspace.package] version` (`0.2.0` → `0.2.1`). If any corpus capture has a
-   `next.jsonl`, also run `trunk-pro tool corpus release <version>` ([corpus/README.md](../../corpus/README.md)).
+   `next.jsonl`, also run `trunk-pro tool corpus release <version>` ([corpus/README.md](../../corpus/README.md)):
+   the tag's build stops while any is left.
    `trunk-core`, `trunk-app`, `trunk-pro` and `trunk-web` take it from
    there; the plugin SDK (`trunk-recorder-plugin`) has its own version
    (below).
@@ -239,3 +240,10 @@ perf/gate.py --against /tmp/trunk-pro-before
 Hardware counts vary by about 0.2 % from run to run, so each is the median of three (`--runs`).
 `perf/gate.py count --to FILE --name NAME -- CMD…` counts any one command, for scripts that replay
 real captures.
+
+Instructions don't show what moving the samples costs: at high rates the bytes a format carries
+matter as much as the work of converting it, and float IQ, the most bytes, is the slowest to replay.
+[`tools/format-cost`](../../tools/format-cost/README.md) measures the CPU time a replay takes
+by the capture's sample format (cu8, cs16, cf32), against another build too;
+[`tools/bladerf-formats`](../../tools/bladerf-formats/README.md) `--threads` the time each thread
+takes live, with a bladeRF.

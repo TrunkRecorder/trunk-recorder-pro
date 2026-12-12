@@ -122,6 +122,15 @@ impl Profiler {
         }
     }
 
+    /// 16-bit interleaved IQ read as `scale` says.
+    pub fn push_i16(&mut self, v: &[i16], scale: super::iq16::I16Scale) {
+        let mut iq = vec![Complex32::default(); v.len() / 2];
+        super::iq16::to_iq(v, scale, &mut iq);
+        for c in iq {
+            self.push_one(c);
+        }
+    }
+
     pub fn push_iq(&mut self, iq: &[Complex32]) {
         for &s in iq {
             self.push_one(s);

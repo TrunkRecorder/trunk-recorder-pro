@@ -12,7 +12,9 @@ The recordings aren't in git. `tool corpus` keeps them in `captures/.corpus`, an
 doesn't have from `iq.trunkrecorder.pro`.
 
 `run` compares each capture with its expected output, prints what differs, and fails on a regression. It also writes
-`<out>.report.md`, which GitHub shows on the run's page, and `<out>.report.json`.
+`<out>.report.md`, which GitHub shows on the run's page, and `<out>.report.json`. CI keeps both as the run's
+`corpus-report-<n>` artifact for 90 days: the nightly run (06:23 UTC, every capture) and pull requests touching
+`trunk-core`, `trunk-app` or `corpus/` (the voice and control tiers).
 
 | Result | Meaning | Fails CI |
 |---|---|---|
@@ -31,7 +33,9 @@ both builds and compare.
 ## Expected output
 
 `expected/<id>/<version>.jsonl` is what TRP `<version>` decoded from capture `<id>`, as hashes and counts: one
-file for each version whose output changed. `next.jsonl` is what's unreleased.
+file for each version whose output changed. `next.jsonl` is what's unreleased; a release makes it its own with
+`tool corpus release <version>` (the release build stops while any is left), so `--against <version>` compares with
+what that release decoded.
 
 A change that moves results keeps them in the same pull request:
 
