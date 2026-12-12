@@ -339,9 +339,9 @@ From the recorder:
   On connecting you get how things are now as ordinary messages, then hello last
   ("caught up": draw the first screen then, and don't treat anything missing as
   missing before it):
-  state, config, talkgroups, unitNames, units, mdcUnits, heard, history, radios, survey, tune (the
+  state, config, talkgroups, unitNames, units, mdcUnits, heard, history, survey, tune (the
   last one, if any), monitorEvent, host
-  (with control access also devices, keys, plugins, interfaces), then
+  (with control access also radios, keys, plugins, interfaces), then
   hello        { version, platform, api, configPath?, surveyBands, capabilities, access, user? }
                access: "listen" | "control", what this connection may do; user: who signed in
                capabilities: what it can do beyond recording, of "service" (quit, files by path, log,
@@ -382,6 +382,11 @@ From the recorder:
   host         every 2 s (desktop app): { t, values (series → value now), platform (os, cores, disks[],
                probes[], clock, …) }
   keys         { sources: [{ name, systems, unlocked }] }: key containers waiting for a password (control access)
+  radios       { radios: FoundRadio[], drivers }: the radios found (control access). Each { kind, by ("serial" |
+               "args" | "address"), id, label, bus?, driver?, caps?, error?, taken?: { at, why }, openBy? }: taken is
+               a past observation (another program had it when this recorder last tried, at Unix seconds; say its
+               age, don't refuse the radio for it); openBy is the id of the source here that has it open now.
+               drivers: each driver's { available, detail, searched } (null in the browser build)
   unitAlias    { system (short name), unit, alias }
   error / notice  { message }: about your command
   quit         the recorder is exiting; keep reconnecting, slowly, in case it's restarted
@@ -403,7 +408,9 @@ To the recorder:
     recorder has heard (→ radioResult; listen may send it)
   { type: "subscribe", topics: ["log", "spectrum:0", "rf:0", "decode:<shortName>", "platform", "unit"] }
   A command it can't read (unknown type, a missing field) is answered with an error message.
-  (more in protocol.ts: devices, survey, plugins, …)
+  { type: "listRadios" } / { type: "findRadios" }   the radios found (→ radios, control access; findRadios also
+    searches USRP and SoapySDR and asks radios on the network: a few seconds)
+  (more in protocol.ts: survey, plugins, …)
 Listening is per connection. Send listen again after every hello (each reconnect).
 system is a system's short name; you get its audio from whichever of its sites carries the call.
 

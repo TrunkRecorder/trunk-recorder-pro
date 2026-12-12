@@ -6,6 +6,7 @@
 
 use trunk_app::config::usable_half_width;
 use trunk_app::place::{place_sources, Placing, Targets};
+use trunk_app::protocol::Caps;
 use trunk_app::Config;
 use trunk_core::dsp::inband::subaudible::{PrivacyCode, Tone};
 use trunk_core::trunk::{Access, ConvMode};
@@ -291,11 +292,11 @@ pub fn config_free_source_id(json: &str) -> u32 {
 }
 
 /// The radios found, as source `i` (-1: a new one, or one to scan with) may be set to them
-/// ([`Config::radio_picks`]): `found` JSON `[{ kind, id }]` (`id` the serial or device arguments
-/// a source names it by); out `{ radios: [{ unpickable?, first? }], freeSerial? }`.
+/// ([`Config::radio_picks`]): `found` JSON, the `radios` message's list ([`FoundRadio`]s: their
+/// `kind`, `by` and `id` are read); out `{ radios: [{ unpickable?, first?, at? }], freeSerial?, own? }`.
 #[wasm_bindgen(js_name = configRadioPicks)]
 pub fn config_radio_picks(json: &str, i: i32, found: &str) -> String {
-    let found: Vec<trunk_app::config::FoundRadio> = serde_json::from_str(found).unwrap_or_default();
+    let found: Vec<trunk_app::protocol::FoundRadio> = serde_json::from_str(found).unwrap_or_default();
     let c = read(json).unwrap_or_default();
     serde_json::json!(c.radio_picks(usize::try_from(i).ok(), &found)).to_string()
 }
@@ -324,23 +325,23 @@ pub fn place_sources_js(json: &str) -> String {
 }
 
 /// Better centres and rates for the sources than they have ([`trunk_app::config::Config::advice`]):
-/// `found` a JSON array, each source's found radio (`{ rates?, rateRange? }`, or null); `heard`
+/// `found` a JSON array, what each source's radio said it is (a found radio's `caps`, or null); `heard`
 /// JSON `{ <shortName>: [{ hz, weight }] }`, what each system was heard on (its calls). Out the
 /// advice's JSON, or `null` when there's none.
 #[wasm_bindgen(js_name = configAdvice)]
 pub fn config_advice(json: &str, found: &str, heard: &str) -> String {
-    let found: Vec<Option<trunk_app::rates::Rates>> = serde_json::from_str::<Vec<serde_json::Value>>(found).unwrap_or_default().iter().map(trunk_app::rates::Rates::from_found).collect();
+    let found: Vec<Option<trunk_app::rates::Rates>> = serde_json::from_str::<Vec<Option<Caps>>>(found).unwrap_or_default().into_iter().map(|c| c.and_then(|c| c.rates)).collect();
     let heard: trunk_app::config::Heard = serde_json::from_str(heard).unwrap_or_default();
     read(json).ok().and_then(|c| c.advice(&found, &heard)).map_or_else(|| "null".into(), |a| serde_json::json!(a).to_string())
 }
 
-/// What a found radio's JSON (`{ rates?, rateRange? }`; "" or `null`: not known) says it runs at.
-fn found_rates(found: &str) -> Option<trunk_app::rates::Rates> {
-    serde_json::from_str::<serde_json::Value>(found).ok().and_then(|v| trunk_app::rates::Rates::from_found(&v))
+/// What a radio said it runs at, from what it said it is (`caps`, a found radio's [`Caps`] JSON; "" or `null`: not known).
+fn found_rates(caps: &str) -> Option<trunk_app::rates::Rates> {
+    serde_json::from_str::<Option<Caps>>(caps).ok().flatten().and_then(|c| c.rates)
 }
 
 /// The rates a source of kind `kind` may run at ([`trunk_app::rates::offered`]): its radio's
-/// (`found`, its JSON), else its kind's, the usual first.
+/// (`found`, its [`Caps`] JSON), else its kind's, the usual first.
 #[wasm_bindgen(js_name = sourceRates)]
 pub fn source_rates(kind: &str, found: &str) -> Vec<u32> {
     trunk_app::config::SourceInfo::of(kind).map_or_else(Vec::new, |k| trunk_app::rates::offered(k, found_rates(found).as_ref()))
@@ -352,7 +353,7 @@ pub fn source_inputs(kind: &str) -> Vec<String> {
     if kind == "hydrasdr" { trunk_app::config::HYDRASDR_INPUTS.map(String::from).to_vec() } else { vec![] }
 }
 
-/// Whether the radio (`found`, its JSON) runs at `hz`: true when it didn't say.
+/// Whether the radio (`found`, its [`Caps`] JSON) runs at `hz`: true when it didn't say.
 #[wasm_bindgen(js_name = rateOk)]
 pub fn rate_ok(hz: f64, found: &str) -> bool {
     found_rates(found).is_none_or(|r| r.allows(hz))

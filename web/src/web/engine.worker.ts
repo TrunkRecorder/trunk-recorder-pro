@@ -7,7 +7,7 @@ import { withUnitName } from "../units.ts";
 import { editedNow, fromNow } from "../origins.ts";
 import { talkgroupsReplace, unitNamesReplace } from "../rules.ts";
 import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, learn_call_sign, link_shared, survey_bands, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
-import type { CallEntry, Config, FromRecorder, HeardCode, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
+import type { CallEntry, Config, FoundRadio, FromRecorder, HeardCode, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
 import { activeSystems, desktopOnlyWhy, resolvedCenters, sourceTitle, trpBase } from "../config.ts";
 import { listCalls, readText, saveCall, writeText } from "./opfs.ts";
 
@@ -89,13 +89,16 @@ function restartCheck(): void {
   }
 }
 
-async function devices() {
+/** The dongles the browser was given, as the recorder's `radios` message says them (no drivers here: WebUSB only). */
+async function radios(): Promise<FromRecorder> {
+  let found: FoundRadio[] = [];
   try {
     await ready;
-    return (await WebRtl.devices()) as { index: number; serial: string; product: string }[];
+    found = JSON.parse(await WebRtl.devices()) as FoundRadio[];
   } catch {
-    return [];
+    // none
   }
+  return { type: "radios", radios: found, drivers: null };
 }
 
 /** Hand the session's outputs to the page / storage. */
@@ -515,7 +518,7 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
       post({ type: "heard", heard: await savedHeard(m.config) });
       post({ type: "history", ...callsPage(await listCalls(Number.MAX_SAFE_INTEGER), { limit: 300 }), dropped: [] });
       post({ type: "survey", stage: "idle" });
-      post({ type: "devices", devices: await devices() });
+      post(await radios());
       post({
         type: "hello",
         version: __APP_VERSION__,
@@ -611,8 +614,9 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
     case "stop":
       await serialized(() => stop());
       break;
-    case "devices":
-      post({ type: "devices", devices: await devices() });
+    case "listRadios":
+    case "findRadios":
+      post(await radios());
       break;
     case "listen":
       listen = { on: m.on, system: m.system, talkgroup: m.talkgroup };

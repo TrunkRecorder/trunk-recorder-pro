@@ -5,6 +5,20 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A radio is "in use by another program" only when opening it found so, said with how long ago; one list of
+  radios for every kind.** An RTL-SDR dongle was marked busy while listing, by claiming its USB interface, which
+  could say a free dongle was busy and a taken one free; other kinds said nothing, or each in its own way. Now a
+  radio is noted as taken only when an open failed because something else has it (RTL-SDR, Airspy, HydraSDR,
+  HackRF and a SpyServer that another client has; a bladeRF libbladeRF can't open just after listing it), with when
+  that was. Trying it again, opening it, or its being unplugged clears it, and Setup, the setup guide and Find my
+  system say it as *in use by another program, as of 5 m ago* without greying it out or refusing it: the program
+  may have let go since. A radio a source of this recorder's has open says *open in Source 2*, and isn't offered
+  as a spare. USRP, SoapySDR and `rtl_tcp` can't tell "in use" from another failure, so they never say it. Behind
+  it, every driver builds one record for a radio found (`FoundRadio`) where there were seven hand-built shapes, and
+  the `devices` message and command are folded into `radios`. Not tried on hardware: the radios here are in use.
+  **What changes:** the `devices` message and command are gone; `radios` carries `radios` (one list, every kind,
+  `kind`/`by`/`id`/`label`/`caps`/`taken`/`openBy`) and `drivers`, to control access only; send `listRadios` for
+  a quick list, `findRadios` as before. Apps (Trunk Monitor) read the new shape; see the updating guide.
 - **Every radio found by serial takes its own on First available: Airspy, HydraSDR, HackRF and bladeRF as an
   RTL-SDR does.** Which found radio a source opens (`Takes`, #337) was worked out for every source but used by the
   RTL-SDR driver alone; the others opened "the first", so a source on **First available** that started first could

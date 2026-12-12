@@ -1032,35 +1032,35 @@ pub(crate) fn spawn_source(src: &Source, takes: Takes, i: usize, center: f64, tx
     std::thread::Builder::new().name(name.to_string()).spawn(move || {
         // (A radio on the network by its server, `host:port`: Source::server.)
         let server = src.server();
-        let Source { kind, rate_hz, ppm, .. } = src;
+        let Source { id, kind, rate_hz, ppm, .. } = src;
         match kind {
             SourceKind::Rtlsdr { gain_db, agc, bias_tee, buf_len, buffers, .. } => {
-                sdr::run_with(i, rtl::RtlConfig { takes, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, rtl::RtlConfig { takes, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, asked, tx, stop, ctl)
             }
             SourceKind::Usrp { args, gain_db, agc, antenna, wire_format } => {
-                sdr::run_with(i, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, asked, tx, stop, ctl)
             }
             SourceKind::Hackrf { lna_db, vga_db, amp, bias_tee, .. } => {
-                sdr::run_with(i, hackrf::HackrfConfig { takes, center_hz: center, rate_hz, gain: hackrf_stages(lna_db, vga_db, amp), bias_tee, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, hackrf::HackrfConfig { takes, center_hz: center, rate_hz, gain: hackrf_stages(lna_db, vga_db, amp), bias_tee, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Spyserver { iq_format, gain, digital_gain_db, .. } => {
-                sdr::run_with(i, spyserver::SpyserverConfig { server: server.clone().unwrap_or_default(), center_hz: center, rate_hz, format: iq_format, gain, digital_gain_db }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, spyserver::SpyserverConfig { server: server.clone().unwrap_or_default(), center_hz: center, rate_hz, format: iq_format, gain, digital_gain_db }, asked, tx, stop, ctl)
             }
             SourceKind::Airspy { gains, bias_tee, packing, .. } => {
-                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Airspy, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port: 0, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, airspy::AirspyConfig { lib: airspy::Lib::Airspy, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port: 0, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Hydrasdr { gains, bias_tee, packing, rf_port, .. } => {
-                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Bladerf { serial, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format } => {
-                sdr::run_with(i, bladerf::BladerfConfig { serial, takes, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, bladerf::BladerfConfig { serial, takes, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Soapy { args, agc, gain_db, gains, antenna, settings } => {
                 let gains = gains.into_iter().collect();
-                sdr::run_with(i, soapy::SoapyConfig { args, center_hz: center, rate_hz, agc, gain_db, gains, antenna, settings, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, soapy::SoapyConfig { args, center_hz: center, rate_hz, agc, gain_db, gains, antenna, settings, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::File { path, realtime, format } => run_file(i, &path, rate_hz, realtime, SampleFormat::of(format, &path), tx, stop),
-            SourceKind::Stream { url } => sdr::run_with(i, stream::StreamConfig { url }, asked, tx, stop, ctl),
+            SourceKind::Stream { url } => sdr::run_with(i, id, stream::StreamConfig { url }, asked, tx, stop, ctl),
         }
     })
 }

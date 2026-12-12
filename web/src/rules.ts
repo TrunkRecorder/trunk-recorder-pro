@@ -12,7 +12,7 @@
 // each time.
 
 import init, * as wasm from "./web/pkg/trunk_web.js";
-import type { CallFates, Channel, Config, TalkgroupPick, FoundRadio, HzRange, LossKind, Origin, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
+import type { CallFates, Channel, Config, TalkgroupPick, FoundRadio, RadioCaps, HzRange, LossKind, Origin, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
 
 let ready = false;
 
@@ -250,12 +250,12 @@ export interface RadioPick {
 }
 
 /**
- * The radios found (`{ kind, id }`, `id` the serial or device arguments a source names it by), as
- * source `i` (null: a new one, or one to scan with) may be set to them (Config::radio_picks); with,
- * when an RTL-SDR can't be told apart, a serial none has (`freeSerial`), for rtl_eeprom; and `own`, the place
- * in `found` of the one source `i` opens (Config::takes).
+ * The radios found (the `radios` message's: their kind, what names them and that name), as source `i` (null: a new
+ * one, or one to scan with) may be set to them (Config::radio_picks; one on the network isn't a driver's to pick, and
+ * says nothing); with, when an RTL-SDR can't be told apart, a serial none has (`freeSerial`), for rtl_eeprom; and
+ * `own`, the place in `found` of the one source `i` opens (Config::takes).
  */
-export function radioPicks(c: Config, i: number | null, found: { kind: string; id: string }[]): { radios: RadioPick[]; freeSerial?: string; own?: number } {
+export function radioPicks(c: Config, i: number | null, found: Pick<FoundRadio, "kind" | "by" | "id">[]): { radios: RadioPick[]; freeSerial?: string; own?: number } {
   return JSON.parse(rules().configRadioPicks(JSON.stringify(c), i ?? -1, JSON.stringify(found)));
 }
 
@@ -335,15 +335,15 @@ export type Heard = Record<string, { hz: number; weight: number }[]>;
 
 /**
  * Better centres and rates for `c`'s sources than they have, or null
- * (Config::advice): `found` is each source's found radio, `heard` what each
+ * (Config::advice): `found` is what each source's radio said it is (sourceCaps), `heard` what each
  * system was heard on.
  */
-export function sourceAdvice(c: Config, found: (FoundRadio | undefined)[], heard: Heard = {}): Advice | null {
+export function sourceAdvice(c: Config, found: (RadioCaps | undefined)[], heard: Heard = {}): Advice | null {
   return JSON.parse(rules().configAdvice(JSON.stringify(c), JSON.stringify(found.map((f) => f ?? null)), JSON.stringify(heard)));
 }
 
-/** A found radio, by what it says it runs at (`rates` or `rateRange`), as the rules read it. */
-type Found = FoundRadio | undefined;
+/** What a radio said it is (its `rates` or `rateRange`, as the rules read them); undefined: it hasn't said. */
+type Found = RadioCaps | undefined;
 
 /** The rates a source of kind `kind` may run at (rates::offered): its radio's (`found`), else its kind's, the usual first. */
 export function sourceRates(kind: string, found?: Found): number[] {

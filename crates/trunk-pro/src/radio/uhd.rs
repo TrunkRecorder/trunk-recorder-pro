@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use libloading::Library;
 use trunk_app::config::WireFormat;
 
-use super::{cstr, ppm_corrected, Deadline, DriverInfo, Handed};
+use super::{cstr, ppm_corrected, Deadline, DriverState, Handed};
 use crate::sdr::{pump, Block, Control, Gain, Regained, Retuned, Silence, Sink, Tunable};
 
 type Handle = *mut c_void;
@@ -172,7 +172,7 @@ fn api() -> Result<&'static Api, String> {
 }
 
 /// Whether UHD could be loaded, and which (for the interface).
-pub fn info() -> DriverInfo {
+pub fn info() -> DriverState {
     match api() {
         Ok(a) => {
             let mut buf = [0 as c_char; 128];
@@ -181,9 +181,9 @@ pub fn info() -> DriverInfo {
                 unsafe { f(buf.as_mut_ptr(), buf.len()) };
                 unsafe { cstr(buf.as_ptr()) }
             });
-            DriverInfo { loaded: true, detail: format!("UHD {}", v.unwrap_or_else(|| "(version unknown)".into())) }
+            DriverState { available: true, detail: format!("UHD {}", v.unwrap_or_else(|| "(version unknown)".into())), searched: false }
         }
-        Err(e) => DriverInfo { loaded: false, detail: format!("UHD {e}") },
+        Err(e) => DriverState { available: false, detail: format!("UHD {e}"), searched: false },
     }
 }
 
@@ -385,6 +385,8 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
     s.ppm = cfg.ppm;
     let (board, serial) = s.board();
     sink.opened(serial.as_str(), board.as_str());
+    // (As a search lists it, by the device arguments that open it: its serial's, else as the source gives them.)
+    sink.holds("usrp", &if serial.is_empty() { cfg.args.clone() } else { format!("serial={serial}") });
     let b2xx = board.starts_with("B2");
     // SAFETY: UHD C API calls on handles this session owns.
     unsafe {

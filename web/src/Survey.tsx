@@ -25,7 +25,7 @@ import {
   bandsHolding,
   licenseeName,
   lookFor,
-  refreshDevices,
+  listRadios,
   setNotice,
   spareRadios,
   startSurvey,
@@ -578,7 +578,7 @@ export function SurveyPanel(props: { c: Config }) {
   const shown = !active && (open || !!lookingFor);
   // The radios plugged in now: which are spare.
   useEffect(() => {
-    if (shown && can("drivers")) refreshDevices();
+    if (shown && can("drivers")) listRadios();
   }, [shown]);
   // Looking for a system and listening to another's control channel: once the radio's error is known (so the scan's
   // frequencies can be matched to its licenses), its own strongest control channel instead; once a scan.

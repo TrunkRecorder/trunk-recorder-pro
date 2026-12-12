@@ -441,18 +441,11 @@ fn err(e: impl std::fmt::Display) -> JsValue {
 
 #[wasm_bindgen]
 impl WebRtl {
-    /// Dongles this page has been granted: [{index, serial, product}].
-    pub async fn devices() -> Result<Array, JsValue> {
+    /// Dongles this page has been granted, in the driver's order: JSON, the `radios` message's list
+    /// ([`trunk_app::protocol::FoundRadio::rtl`]).
+    pub async fn devices() -> Result<String, JsValue> {
         let list = Device::list().await.map_err(err)?;
-        let a = Array::new();
-        for d in list {
-            let o = Object::new();
-            set(&o, "index", d.index as u32);
-            set(&o, "serial", d.serial.clone().unwrap_or_default());
-            set(&o, "product", d.product.clone().unwrap_or_else(|| "RTL-SDR".into()));
-            a.push(&o);
-        }
-        Ok(a)
+        serde_json::to_string(&list.into_iter().map(|d| trunk_app::protocol::FoundRadio::rtl(d.serial, d.product)).collect::<Vec<_>>()).map_err(err)
     }
 
     /// Open the dongle source `source` of `config` takes among those granted

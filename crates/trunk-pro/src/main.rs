@@ -370,28 +370,25 @@ fn main() {
 }
 
 fn devices(a: &Args) {
+    let shown = |found: Vec<radio::FoundRadio>| found.iter().for_each(|d| println!("  {}{}", d.label, radio::rates_shown(d)));
     println!("RTL-SDR (built in):");
-    for d in radio::rtl::devices() {
-        println!("  index {} · {} · SN {}", d["index"], d["product"].as_str().unwrap_or(""), d["serial"].as_str().unwrap_or(""));
+    for (index, d) in radio::rtl::found().iter().enumerate() {
+        println!("  index {index} · {}", d.label);
     }
     println!("HackRF (built in):");
-    for d in radio::hackrf::devices() {
-        println!("  {}", d["label"].as_str().unwrap_or(""));
-    }
+    shown(radio::hackrf::found());
     for lib in radio::airspy::Lib::ALL {
-        println!("{}: {}", lib.brand(), radio::airspy::info(lib).detail);
-        for d in radio::airspy::devices(lib) {
-            println!("  {}{}", d["label"].as_str().unwrap_or(""), radio::rates_shown(&d));
-        }
+        println!("{} (built in):", lib.brand());
+        shown(radio::airspy::found(lib));
     }
     let bi = radio::bladerf::info();
     println!("bladeRF: {}", bi.detail);
-    for d in radio::bladerf::devices() {
-        println!("  {} · serial {}{}", d["label"].as_str().unwrap_or(""), d["serial"].as_str().unwrap_or(""), radio::rates_shown(&d));
+    for d in radio::bladerf::found() {
+        println!("  {} · serial {}{}", d.label, d.id, radio::rates_shown(&d));
     }
     let ui = radio::uhd::info();
     println!("USRP: {}", ui.detail);
-    if ui.loaded {
+    if ui.available {
         match a.get("usrp") {
             None => println!("  (search with: trunk-pro devices --usrp)"),
             Some(args) => {
@@ -406,7 +403,7 @@ fn devices(a: &Args) {
     }
     let si = radio::soapy::info();
     println!("SoapySDR: {}", si.detail);
-    if si.loaded {
+    if si.available {
         match radio::soapy::modules() {
             None => println!("  modules: (this SoapySDR can't list them)"),
             Some(m) if m.is_empty() => println!("  no modules installed (looked in {})", radio::soapy::search_paths().join(", ")),
@@ -419,7 +416,7 @@ fn devices(a: &Args) {
         }
         match radio::soapy::find() {
             Ok(v) if v.is_empty() => println!("  no devices found"),
-            Ok(v) => v.iter().for_each(|d| println!("  {} · {}", d["label"].as_str().unwrap_or(""), d["args"].as_str().unwrap_or(""))),
+            Ok(v) => v.iter().for_each(|d| println!("  {} · {}", d.label, d.id)),
             Err(e) => println!("  {e}"),
         }
     }
@@ -991,7 +988,7 @@ fn capture(a: &Args) {
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
     let c2 = cfg.clone();
-    let th = std::thread::spawn(move || sdr::run_with(0, c2, None, tx, s2, None));
+    let th = std::thread::spawn(move || sdr::run_with(0, Default::default(), c2, None, tx, s2, None));
     let mut f = std::io::BufWriter::new(fs::File::create(out).unwrap_or_else(|e| die(&format!("{out}: {e}"))));
     let (mut got, mut dropped) = (0u64, 0u64);
     let t0 = Instant::now();
@@ -1234,7 +1231,7 @@ fn serve(a: &Args) {
     // SoapyRemote servers announced on the local network: their radios, in Setup's list as they're found.
     let sources = { let weak = Arc::downgrade(&ctx); move || weak.upgrade().map(|c| c.config.lock().unwrap().sources.clone()).unwrap_or_default() };
     let (hub, also) = (ctx.hub.clone(), sources.clone());
-    radio::soapyremote::watch(sources, move || runtime::publish(&hub, trunk_app::protocol::ToClient::Radios { radios: radio::radios_json(false, &also(), false) }));
+    radio::soapyremote::watch(sources, move || runtime::publish(&hub, radio::radios(false, &also(), false)));
     let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal(&e.to_string()));
     if let Err(e) = rt.block_on(server::serve(ctx.clone(), listener)) {
         fatal(&format!("web server on {addr}: {e}"));

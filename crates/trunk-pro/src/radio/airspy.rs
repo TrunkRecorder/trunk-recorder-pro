@@ -19,7 +19,7 @@ use libairspy_rs::{Device, Error, Family, Samples};
 
 use trunk_app::config::Takes;
 
-use super::{ppm_corrected, Caps, Deadline, DriverInfo, Rates, Refused};
+use super::{ppm_corrected, Caps, Deadline, FoundRadio, Rates, Refused};
 use crate::sdr::{pump, Control, Gain, Preset, Regained, Retuned, Silence, Sink, Stage, Stages, Tunable};
 
 /// The family a source's radio is of: which USB ids, serials and firmware are its.
@@ -53,11 +53,6 @@ impl Lib {
     }
 }
 
-/// The driver's state for the list of drivers: built in, so always there.
-pub fn info(_lib: Lib) -> DriverInfo {
-    DriverInfo { loaded: true, detail: "built in".into() }
-}
-
 fn said(lib: Lib, what: &str, e: &Error) -> String {
     format!("{} {what}: {e}", lib.brand())
 }
@@ -67,16 +62,31 @@ fn search(lib: Lib) -> Result<Vec<u64>, String> {
     super::open(&format!("{} search", lib.brand()), Deadline::Quick, true, move || libairspy_rs::list_family(lib.family()).map_err(|e| said(lib, "search", &e)))
 }
 
-/// Open the radio with serial `sn`, with a deadline, one radio at a time ([`super::open`]).
-fn open_serial(lib: Lib, sn: u64) -> Result<Device, String> {
-    super::open(&format!("{} {sn:016X}", lib.brand()), Deadline::Quick, true, move || Device::open_family(lib.family(), sn).map_err(|e| said(lib, "open", &e)))
+/// Open the radio with serial `sn`, with a deadline, one radio at a time ([`super::open`]): refused as
+/// [`Refused::Taken`] when something else has it (the driver's busy, or the USB interface's).
+fn open_serial(lib: Lib, sn: u64) -> Result<Device, Refused> {
+    match super::open(&format!("{} {sn:016X}", lib.brand()), Deadline::Quick, true, move || Ok(Device::open_family(lib.family(), sn))).map_err(Refused::Passed)? {
+        Ok(d) => Ok(d),
+        Err(e) if taken(&e) => Err(Refused::Taken(said(lib, "open", &e))),
+        Err(e) => Err(Refused::Passed(said(lib, "open", &e))),
+    }
 }
 
-/// Open the radio a source takes among its family's plugged in ([`super::open_taken`]).
-fn open(lib: Lib, takes: &Takes) -> Result<Device, String> {
+/// Whether an open failed because something else has the radio.
+fn taken(e: &Error) -> bool {
+    match e {
+        Error::Busy => true,
+        Error::Usb(u) => u.kind() == nusb::ErrorKind::Busy,
+        _ => false,
+    }
+}
+
+/// Open the radio a source takes among its family's plugged in ([`super::open_taken`]), and its serial.
+fn open(lib: Lib, takes: &Takes) -> Result<(Device, String), String> {
     let found = search(lib)?;
     let ids: Vec<String> = found.iter().map(|s| format!("{s:016X}")).collect();
-    super::open_taken(&format!("{} {}", lib.brand(), takes.said()), takes, &ids.iter().map(String::as_str).collect::<Vec<_>>(), |place| open_serial(lib, found[place]).map_err(Refused::Taken))
+    let d = super::open_taken(lib.id(), &format!("{} {}", lib.brand(), takes.said()), takes, &ids.iter().map(String::as_str).collect::<Vec<_>>(), |place| Ok((open_serial(lib, found[place])?, place)))?;
+    Ok((d.0, ids[d.1].clone()))
 }
 
 /// What an open radio says it is: its model and the IQ rates it lists (ask as opened, for IQ
@@ -143,32 +153,37 @@ fn name(lib: Lib, model: &str) -> String {
     }
 }
 
-/// A found radio for the interface: serial and label; model and rates once known.
-fn describe(lib: Lib, serial: u64, caps: Option<&Caps>) -> serde_json::Value {
-    let sn = format!("{serial:016X}");
-    let mut j = serde_json::json!({ "serial": sn, "label": format!("{} · SN {sn}", name(lib, caps.map_or("", |c| c.model.as_str()))) });
-    if let Some(c) = caps {
-        c.add_to(&mut j);
-    }
-    j
-}
-
-/// Attached radios: [{serial (hex), label, model ("R2" / "Mini" / "RFOne"), rates (IQ, Hz)}].
-/// Their serials are read from what the operating system knows of each, so one that's
-/// streaming is listed too (and isn't disturbed). One not opened yet in this run is opened for
-/// a moment to ask its model and rates (as airspy_info does), once; one streaming for a source
-/// is shown as it said when it opened.
-pub fn devices(lib: Lib) -> Vec<serde_json::Value> {
+/// Its family's radios plugged in, for a list of radios ([`super::radios`]): by serial (hex), with
+/// their model and rates once known. Their serials are read from what the operating system knows of
+/// each, so one that's streaming is listed too (and isn't disturbed). One not opened yet in this run
+/// (and no source's now) is opened for a moment to ask its model and rates (as airspy_info does),
+/// once: an open that finds something else has it says so ([`super::noted`]); one streaming for a
+/// source is shown as it said when it opened.
+pub fn found(lib: Lib) -> Vec<FoundRadio> {
     search(lib)
         .unwrap_or_default()
         .into_iter()
         .map(|s| {
+            let sn = format!("{s:016X}");
             // (Opened here and closed when dropped: nothing else uses the handle.)
-            let asked = || open_serial(lib, s).ok().map(|d| identify(lib, &d).0);
-            let caps = super::known(lib.id(), &format!("{s:016X}")).or_else(asked);
-            describe(lib, s, caps.as_ref())
+            let asked = || {
+                let d = open_serial(lib, s);
+                super::noted(lib.id(), &sn, match &d {
+                    Err(Refused::Taken(e)) => Some(e),
+                    _ => None,
+                });
+                d.ok().map(|d| identify(lib, &d).0)
+            };
+            let caps = super::known(lib.id(), &sn).or_else(|| super::held(lib.id(), &sn).is_none().then(asked).flatten());
+            found_radio(lib, sn, caps)
         })
         .collect()
+}
+
+/// One of [`found`]: by its serial (hex), labelled with its model once known.
+pub fn found_radio(lib: Lib, sn: String, caps: Option<Caps>) -> FoundRadio {
+    let label = format!("{} · SN {sn}", name(lib, caps.as_ref().map_or("", |c| c.model.as_str())));
+    FoundRadio { kind: lib.id().into(), id: sn, label, caps, ..Default::default() }
 }
 
 #[derive(Clone, Debug)]
@@ -324,11 +339,12 @@ fn unlisted(what: &str, want_hz: f64) -> String {
 /// One run of a source's radio, from opening it to its stopping.
 fn stream_once(cfg: &AirspyConfig, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
     let lib = cfg.lib;
-    let d = open(lib, &cfg.takes)?;
+    let (d, sn) = open(lib, &cfg.takes)?;
     let (caps, version) = identify(lib, &d);
     let what = name(lib, &caps.model);
     // (Its serial as Setup lists and a source names it.)
-    sink.opened(d.partid_serialno().map(|id| format!("{:016X}", serial_of(&id.serial_no))).unwrap_or_default(), &what);
+    sink.opened(&sn, &what);
+    sink.holds(lib.id(), &sn);
     match &caps.rates {
         Some(rates) if !rates.allows(cfg.rate_hz) => return Err(super::rate_refusal(&what, rates, cfg.rate_hz)),
         Some(_) => {}
@@ -429,20 +445,16 @@ mod tests {
     }
 
     #[test]
-    fn device_json_carries_model_and_rates() {
+    fn a_found_radio_carries_its_model_and_rates() {
         let r2 = Caps { model: "R2".into(), rates: Some(Rates::List(vec![10_000_000, 2_500_000])), ..Default::default() };
-        let d = describe(Lib::Airspy, 0x735863DC2F650AE3, Some(&r2));
-        assert_eq!(d["serial"], "735863DC2F650AE3");
-        assert_eq!(d["label"], "Airspy R2 · SN 735863DC2F650AE3");
-        assert_eq!(d["model"], "R2");
-        assert_eq!(d["rates"], serde_json::json!([10_000_000, 2_500_000]));
+        let d = serde_json::json!(found_radio(Lib::Airspy, format!("{:016X}", 0x735863DC2F650AE3u64), Some(r2)));
+        assert_eq!(d, serde_json::json!({ "kind": "airspy", "by": "serial", "id": "735863DC2F650AE3", "label": "Airspy R2 · SN 735863DC2F650AE3", "caps": { "model": "R2", "rates": [10_000_000, 2_500_000] } }));
         let rfone = Caps { model: "RFOne".into(), rates: Some(Rates::List(vec![10_000_000, 5_000_000, 2_500_000])), ..Default::default() };
-        assert_eq!(describe(Lib::Hydrasdr, 0x1A2B3C4D5E6F7081, Some(&rfone))["label"], "HydraSDR RFOne · SN 1A2B3C4D5E6F7081");
+        assert_eq!(found_radio(Lib::Hydrasdr, "1A2B3C4D5E6F7081".into(), Some(rfone)).label, "HydraSDR RFOne · SN 1A2B3C4D5E6F7081");
         // One not asked yet that couldn't be opened (another program has it): by serial only.
-        let d = describe(Lib::Airspy, 1, None);
-        assert_eq!(d["label"], "Airspy · SN 0000000000000001");
-        assert!(d.get("model").is_none() && d.get("rates").is_none());
-        assert_eq!(describe(Lib::Hydrasdr, 1, None)["label"], "HydraSDR · SN 0000000000000001");
+        let d = found_radio(Lib::Airspy, "0000000000000001".into(), None);
+        assert_eq!((d.label.as_str(), d.caps), ("Airspy · SN 0000000000000001", None));
+        assert_eq!(found_radio(Lib::Hydrasdr, "0000000000000001".into(), None).label, "HydraSDR · SN 0000000000000001");
     }
 
     #[test]
@@ -485,7 +497,7 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let t = std::thread::spawn({
                 let stop = stop.clone();
-                move || crate::sdr::run_with(0, cfg, None, tx, stop, None)
+                move || crate::sdr::run_with(0, Default::default(), cfg, None, tx, stop, None)
             });
             let (mut n, mut dropped, mut power, mut first, mut error) = (0u64, 0u64, 0f64, None, None);
             let until = Instant::now() + Duration::from_secs(3);

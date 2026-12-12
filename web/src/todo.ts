@@ -3,7 +3,7 @@
 // itself once its field is filled in), plugin changes held until Apply, and
 // changes that wait for a restart. Each says what it asks and where it is.
 
-import { formatMhz, receiverOf, siteNameOf, SOURCE_KINDS, sourceTitle, type ImportTodo } from "./config.ts";
+import { formatMhz, radioInUse, radiosOf, receiverOf, siteNameOf, SOURCE_KINDS, sourceTitle, type ImportTodo } from "./config.ts";
 import { isRecording, systemAt, type AppState, type HeldForm } from "./controller.ts";
 import { problemsOf } from "./dash/data.ts";
 
@@ -62,20 +62,20 @@ export function openTodos(s: AppState): OpenTodo[] {
       case "source": {
         const src = c.sources[item.index];
         if (!src || src.type !== "rtlsdr" || src.serial !== item.serial) break;
-        const dev = s.devices.find((d) => d.serial === item.serial);
-        if (dev && !dev.busy) break;
+        const dev = radiosOf(s.radios, "rtlsdr").find((d) => d.id === item.serial);
+        if (dev && !dev.taken) break;
         out.push({
           item,
           target: `src-${item.index}`,
           title: sourceTitle(c, item.index),
-          text: dev ? `Dongle ${item.serial} is ${dev.busy}.` : `Dongle ${item.serial} isn't plugged in. Plug it in, or choose another dongle.`,
+          text: dev ? `Dongle ${item.serial} was ${radioInUse(c, dev)}.` : `Dongle ${item.serial} isn't plugged in. Plug it in, or choose another dongle.`,
         });
         break;
       }
       case "driver": {
         const src = c.sources[item.index];
-        const d = s.radios?.[item.driver];
-        if (!src || src.type !== item.driver || !s.radios || d?.available) break;
+        const d = s.drivers?.[item.driver];
+        if (!src || src.type !== item.driver || !s.drivers || d?.available) break;
         out.push({ item, target: `src-${item.index}`, title: sourceTitle(c, item.index), text: `Needs ${SOURCE_KINDS[item.driver].driver?.name} installed on this computer, then a restart.` });
         break;
       }
