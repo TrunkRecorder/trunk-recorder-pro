@@ -94,6 +94,14 @@ What to do:
 goes to control access only, as do a plugin's problem events; View isn't sent `host.platform.tetraCodec` or any
 folder's path.
 
+**8. A plugin delay's talkgroups are picked as `recordTalkgroups` is.** In the config (`pluginDelays`, the
+recorder's and each system's), a rule's `talkgroups` list and `exceptTalkgroups` are one object, `talkgroups`:
+`{ "talkgroupMode": "only", "talkgroupAllow": [...], "talkgroupDeny": [...] }` (`all`, `only`, `allBut`; protocol.ts
+`TalkgroupPick`). `"talkgroups": ["1001"]` becomes `{ "talkgroupMode": "only", "talkgroupAllow": ["1001"] }`, and
+`"exceptTalkgroups": ["1001"]` alone becomes `{ "talkgroupMode": "allBut", "talkgroupDeny": ["1001"] }`. An app that
+shows or edits delays reads and writes that shape; `setConfig` refuses one whose lists aren't talkgroups, or
+`only` with none listed. A config file with the old lists doesn't load: re-enter those delays.
+
 ### Plugins (`trunk-recorder-plugin` 0.23.0)
 
 Rebuild on 0.23.0. A plugin built on 0.22 keeps running against the new recorder with these gaps: every copy's

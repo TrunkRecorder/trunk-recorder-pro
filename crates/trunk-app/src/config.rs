@@ -1147,7 +1147,7 @@ pub struct SignalDef {
     #[serde(skip_serializing_if = "is_default")]
     pub extra_tolerance_pct: f64,
     /// The talkgroups it's sent on: numbers, ranges (`1000-1099`) and
-    /// patterns (`507*`), as [`DelayRule::talkgroups`]. Empty: any.
+    /// patterns (`507*`), as [`trunk_recorder_plugin::filter::talkgroup_matches`] reads them. Empty: any.
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "trunk_recorder_plugin::filter::patterns")]
     pub talkgroups: Vec<String>,
     /// Keys this version doesn't know (a newer version's, a hand edit's):
@@ -2537,7 +2537,7 @@ pub struct PluginSetup {
 /// "pluginDelays": [{ "plugins": ["openmhz"], "delayS": 120 }],
 /// "systems": [{ "shortName": "dcfd", …, "pluginDelays": [
 ///     { "delayS": 600 },
-///     { "talkgroups": ["1000-1099", "2*"], "delayS": 1800 },
+///     { "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1000-1099", "2*"] }, "delayS": 1800 },
 ///     { "plugins": ["openmhz"], "delayS": 0 } ] }]
 /// ```
 ///
@@ -2551,15 +2551,10 @@ pub struct DelayRule {
     /// The plugins it's for, by id (one copy of one: `openmhz#2`). Empty: every plugin.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<String>,
-    /// The talkgroups it's for: numbers, ranges (`1000-1099`) and patterns
-    /// (`507*`, `12?45`). Empty: every talkgroup (and a system's events that have none).
-    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "trunk_recorder_plugin::filter::patterns")]
-    pub talkgroups: Vec<String>,
-    /// Talkgroups it isn't for, of those `talkgroups` picks (all of them, when
-    /// it's empty): the same kinds of entry. "All but 1001" is `talkgroups`
-    /// empty and this `["1001"]`.
-    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "trunk_recorder_plugin::filter::patterns")]
-    pub except_talkgroups: Vec<String>,
+    /// The talkgroups it's for, picked as a system's recorded ones are: every one (and a system's
+    /// events that have none), only some (less any excepted), or all but some.
+    #[serde(skip_serializing_if = "is_default")]
+    pub talkgroups: trunk_recorder_plugin::Talkgroups,
     /// How long, s (0: none, as for something it narrows).
     pub delay_s: f64,
     /// Keys this version doesn't know (a newer version's, a hand edit's):
@@ -4403,6 +4398,12 @@ impl Config {
         if let Some(e) = self.active_systems().find_map(|s| s.record_talkgroups.filter_for(&s.short_name).err()) {
             return Some(format!("{e}."));
         }
+        // And each plugin delay is for, the whole recorder's and each system's.
+        let systems = self.systems.iter().map(|s| (s.short_name.as_str(), &s.plugin_delays)).chain(self.conventional.iter().map(|c| (c.short_name.as_str(), &c.plugin_delays)));
+        let mut delays = std::iter::once(("Plugin delays", &self.plugin_delays)).chain(systems).flat_map(|(at, rules)| rules.iter().map(move |r| (at, r)));
+        if let Some((at, e)) = delays.find_map(|(at, r)| r.talkgroups.filter().err().map(|e| (at, e))) {
+            return Some(format!("{at}: a delay's talkgroups: {e}."));
+        }
         // File name formats: the config's, and each system's own.
         if let Some(e) = crate::filename::problem(&self.recording.filename_format) {
             return Some(format!("File name format: {e}"));
@@ -5861,6 +5862,13 @@ mod tests {
         c.systems[1].record_talkgroups.talkgroup_deny.clear();
         assert!(c.problem().unwrap().contains("\"Only some\""), "{:?}", c.problem());
         c.systems[1].record_talkgroups = Default::default();
+        // A plugin delay's talkgroups are the same type, checked the same way, saved as it reads.
+        c.systems[1].plugin_delays = serde_json::from_value(serde_json::json!([{ "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1001 x"] }, "delayS": 60 }])).unwrap();
+        assert!(c.problem().unwrap().starts_with("west: a delay's talkgroups: \"x\" isn't a talkgroup"), "{:?}", c.problem());
+        c.systems[1].plugin_delays[0].talkgroups.talkgroup_allow = vec!["1001".into()];
+        assert_eq!(c.problem(), None);
+        assert!(serde_json::to_string(&c.systems[1]).unwrap().contains(r#""pluginDelays":[{"talkgroups":{"talkgroupMode":"only","talkgroupAllow":["1001"]},"delayS":60.0}]"#));
+        c.systems[1].plugin_delays.clear();
         // A second site of east: its own control channel, east's rules; site names its own.
         c.systems[0].sites.push(Site { name: "east-2".into(), control_channels_hz: vec![851_212_500.0], ..Default::default() });
         let e = c.engine_config(0.0, &Default::default());

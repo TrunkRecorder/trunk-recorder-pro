@@ -878,9 +878,7 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .help.override > .grid3 { margin-top: 8px; }
 /* Plugin delays (Delays.tsx): rules as a small table, then what they come to. */
 .help.override > .scroll-fades { margin: 8px 0; }
-.setup table.channels.delays td:first-child input { min-width: 150px; }
-.delay-tgs { display: flex; flex-direction: column; gap: 4px; }
-.delay-tgs .field-hint:empty { display: none; }
+.setup table.channels.delays td:first-child { min-width: 260px; }
 .delay-effect { margin-top: 10px; }
 .delay-effect ul { margin: 4px 0 0; padding-left: 18px; color: var(--text); }
 .plugin-delay .field input { max-width: 8em; }

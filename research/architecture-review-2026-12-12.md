@@ -324,13 +324,13 @@ composed once in `CallManager::grant`.
 
 ### 3.7 "Which talkgroups" has a second shape
 
-- [ ] **R** `DelayRule { talkgroups, except_talkgroups }`
+- [x] **R** `DelayRule { talkgroups, except_talkgroups }`
   (`trunk-app/src/config.rs:2531-2550`) has its own matcher
   (`plugins/delay.rs:98-140`) and its own picker
   (`web/src/Delays.tsx:100-146`), converting to the SDK shape and back. "Only
   these" with an empty list means every talkgroup there and is an error in
   `Talkgroups`. Fix: the rule holds a `Talkgroups` and renders
-  `TalkgroupPicker`. M.
+  `TalkgroupPicker`. M. **Done: confirmed; `DelayRule.talkgroups` is the SDK `Talkgroups` (no `except_talkgroups`), and `Config::problem` refuses one `filter()` refuses, as it does `recordTalkgroups`; `plugins::delay::Rule` holds its `TalkgroupFilter` (`passes` the matcher; `within` reads its lists through the SDK's new `allow()`/`deny()`); `Delays.tsx` renders `TalkgroupPicker` per rule with the system's talkgroup names (`TalkgroupsCell`, `modeOf` and the `pickMode` round trip gone). `inEffect` still mirrors the narrowing rule in the browser (older; not a talkgroup matcher). Config wire change, no migration (production's config has no delay rules).**
 
 ### 3.8 The web: untested copies, and judging again
 

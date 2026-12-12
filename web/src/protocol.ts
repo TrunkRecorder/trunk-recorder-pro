@@ -426,10 +426,8 @@ export interface Site {
 export interface DelayRule {
   /** Plugin ids (one copy: "openmhz#2"). Absent: every plugin. */
   plugins?: string[];
-  /** Numbers, ranges ("1000-1099") and patterns ("507*"). Absent: every talkgroup. */
-  talkgroups?: string[];
-  /** Talkgroups it isn't for, of those `talkgroups` picks (every one, when absent): the same kinds of entry. All but 1001 is `["1001"]` here alone. */
-  exceptTalkgroups?: string[];
+  /** Which talkgroups, as `recordTalkgroups` picks them: every one (absent), only some (less any excepted), or all but some. */
+  talkgroups?: TalkgroupPick;
   /** Seconds (0: none, as for what it narrows). */
   delayS: number;
 }
@@ -2767,7 +2765,7 @@ export interface TuneRequest {
 /**
  * Which talkgroups: every one, only some (less any excepted), or all but some. Entries are numbers, ranges
  * (`1000-1099`) or patterns (`2????`: `*` any digits, `?` one). The plugin SDK's `Talkgroups`: a system's
- * `recordTalkgroups`, and a plugin's system settings (flattened among them). A list its mode doesn't use is kept.
+ * `recordTalkgroups`, a plugin delay rule's `talkgroups`, and a plugin's system settings (flattened among them). A list its mode doesn't use is kept.
  */
 export interface TalkgroupPick {
   talkgroupMode?: TalkgroupMode;

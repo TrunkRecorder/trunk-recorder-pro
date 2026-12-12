@@ -5,6 +5,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A plugin delay picks its talkgroups as a system's recorded talkgroups are** (breaking, config). A delay rule had
+  its own `talkgroups` and `exceptTalkgroups` lists, its own matcher and its own picker in Setup, converting to the
+  SDK's `Talkgroups` and back, and "only these" with nothing listed silently meant every talkgroup. Now a rule's
+  `talkgroups` is the SDK's `Talkgroups` (`talkgroupMode`, `talkgroupAllow`, `talkgroupDeny`), matched by its
+  `TalkgroupFilter` and picked with the same control as **Talkgroups recorded**, with the system's talkgroup names;
+  a list that isn't talkgroups, or **Only these** with none, is refused. **What changes:** `"talkgroups": ["1001"]`
+  is `"talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1001"] }`, and `"exceptTalkgroups": ["1001"]`
+  alone is `{ "talkgroupMode": "allBut", "talkgroupDeny": ["1001"] }`. A config with the old lists no longer loads:
+  re-enter those delays (no migration). The SDK's `TalkgroupFilter` gained `allow()`, `deny()` and `PartialEq`.
 - **A tone pattern's kind is one named set, from the SDK to the web** (SDK 0.23.0, breaking). `TonePattern.pattern`
   was a `String`, and the recorder, the config's signals, the tones log, the wasm bridge and Setup each matched the
   eight names by hand. It is now the SDK's `PatternKind` (`TwoTone`, `Long`, `HiLow`, `Pulsed`, `Digits`, `Morse`,
