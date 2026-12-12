@@ -9,7 +9,7 @@
 //! the air: Quick Call II's battery-save page is 2.7 s + 0.8 s, and some
 //! dispatch consoles send 1 s + 2 s.
 
-use super::{Origin, ToneKind, ToneSeg};
+use super::{audio_same, bridges, Origin, ToneKind, ToneSeg, LONE_BEEP_S, LONE_KEY_S, MIN_TONE_S};
 use crate::mbe::SAMPLE_RATE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,17 +104,13 @@ pub fn format_plan(name: &str) -> Option<&'static str> {
     FORMATS.iter().find(|f| f.name == name).and_then(|f| f.plan)
 }
 
-/// Tones this close are one, Hz: a Phase 2 tone frame's step is 31.25 Hz.
+/// From tone frames, tones this close are one, Hz: a Phase 2 tone frame's step is 31.25 Hz. (From
+/// the audio: [`super::AUDIO_APART`].)
 const SAME_HZ: f32 = 16.0;
 /// Two tones of a pattern this far apart at least: icad_tone_detection
 /// asks 40 Hz, but Quick Call II's low tones are 20–35 Hz apart, a step
 /// of a Phase 2 tone frame's grid (593.75 → 562.5 Hz is a page on the air).
 const MIN_SEP_HZ: f32 = 25.0;
-/// Both from the audio, measured to a few tenths of a percent (a short
-/// tone's less closely): two at least 2 % apart, one tone if nearer. Quick
-/// Call II's neighbours are 2.7 % apart, 321.7 → 339.6 Hz only 18 Hz
-/// (140/141, a page on the air).
-const MIN_SEP_PCT: f32 = 0.02;
 const MAX_AB_GAP_S: f32 = 0.35;
 const TWO_TONE_A_S: f32 = 0.3;
 const TWO_TONE_B_S: f32 = 0.2;
@@ -132,14 +128,6 @@ const PULSE_OFF_S: (f32, f32) = (0.025, 0.35);
 const SEQUENCE_STEP_S: f32 = 0.25;
 const SEQUENCE_GAP_S: f32 = 0.05;
 const DIGIT_GAP_S: f32 = 0.3;
-/// Shorter than this, alone: not a signal (a vocoder misreading speech).
-const MIN_S: f32 = 0.06;
-/// From the audio, alone, a beep and a key this long at least: speech
-/// holds a harmonic steady for 60–80 ms now and then (about one call in
-/// eight on CLMRN, 2026-10-21). Short tones still count inside a pattern
-/// (a Morse dot, a warble's step).
-const MIN_AUDIO_BEEP_S: f32 = 0.15;
-const MIN_AUDIO_KEY_S: f32 = 0.1;
 /// A tone this short between two others, touching both: the vocoder's frame
 /// between them, not a tone of its own.
 const BETWEEN_S: f32 = 0.045;
@@ -175,7 +163,7 @@ fn same(a: &ToneSeg, b: &ToneSeg) -> bool {
 /// Two tones of a pattern.
 fn apart(a: &ToneSeg, b: &ToneSeg) -> bool {
     let d = (hz(a) - hz(b)).abs();
-    if audio(a, b) { d >= MIN_SEP_PCT * hz(a).max(hz(b)) } else { d >= MIN_SEP_HZ }
+    if audio(a, b) { !audio_same(hz(a), hz(b)) } else { d >= MIN_SEP_HZ }
 }
 
 fn median(mut v: Vec<f32>) -> f32 {
@@ -209,7 +197,7 @@ pub fn patterns(segs: &[ToneSeg]) -> Vec<Pattern> {
             let kind = if l >= LONG_S { PatternKind::Long } else { PatternKind::Beep };
             (pattern(kind, vec![hz(s)], vec![l], &singles[i..=i]), 1)
         });
-        let min = if p.origin == Origin::Audio { MIN_AUDIO_BEEP_S } else { MIN_S };
+        let min = if p.origin == Origin::Audio { LONE_BEEP_S } else { MIN_TONE_S };
         if p.kind != PatternKind::Beep || secs(p.len) >= min {
             out.push(p);
         }
@@ -267,10 +255,9 @@ fn pattern(kind: PatternKind, hz: Vec<f32>, lengths: Vec<f32>, run: &[ToneSeg]) 
     Pattern { kind, hz, lengths, digits: String::new(), knox: false, cycles: 0, format: None, start, len: last - start, origin }
 }
 
-/// The single tones, the vocoder's frames between two tones left out and a
-/// tone broken by one frame made whole, or a long one (half a second or
-/// more) by up to 100 ms: pages heard on the air drop out that long. (A
-/// pulsed tone's gaps are longer than a frame, its pulses mostly shorter.)
+/// The single tones, the vocoder's frames between two tones left out and a tone frames' tone
+/// broken by a gap made whole ([`bridges`]). (The audio detector has bridged its own tones, at their
+/// level: one it left apart is two.)
 fn singles(segs: &[ToneSeg]) -> Vec<ToneSeg> {
     let all: Vec<ToneSeg> = segs.iter().filter(|s| matches!(s.kind, ToneKind::Single(_)) && !s.doubtful).copied().collect();
     let mut out: Vec<ToneSeg> = Vec::new();
@@ -280,7 +267,7 @@ fn singles(segs: &[ToneSeg]) -> Vec<ToneSeg> {
             continue;
         }
         match out.last_mut() {
-            Some(p) if same(p, s) && (gap(p, s) <= 0.021 || (gap(p, s) <= 0.1 && secs(p.len) >= 0.5)) => p.len = end(s) - p.start,
+            Some(p) if p.origin == Origin::Frame && s.origin == Origin::Frame && same(p, s) && bridges(secs(p.len), gap(p, s)) => p.len = end(s) - p.start,
             _ => out.push(*s),
         }
     }
@@ -311,7 +298,7 @@ fn digits(segs: &[ToneSeg]) -> Vec<Pattern> {
         last = Some(*s);
     }
     // One digit alone, shorter than a key press: speech misread.
-    out.retain(|p| p.digits.len() > 1 || p.lengths[0] >= if p.origin == Origin::Audio { MIN_AUDIO_KEY_S } else { MIN_S });
+    out.retain(|p| p.digits.len() > 1 || p.lengths[0] >= if p.origin == Origin::Audio { LONE_KEY_S } else { MIN_TONE_S });
     out
 }
 
@@ -572,13 +559,15 @@ mod tests {
     }
 
     /// From the audio, tones are one or two by how far apart they are as a share of their
-    /// frequency; from tone frames, by the frames' 31.25 Hz grid, nothing finer.
+    /// frequency; from tone frames, by the frames' 31.25 Hz grid, nothing finer. Tones from the
+    /// audio come bridged (the detector's, at their level): two of them are two.
     #[test]
     fn one_tone_or_two_by_origin() {
         let heard = |f, at, len| ToneSeg { origin: Origin::Audio, ..tone(f, at, len) };
-        // A long alert whose reading moves 1.8 % (18 Hz at 1 kHz, 32 Hz at 2.5 kHz) part way: one tone.
-        assert_eq!(kinds(&patterns(&[heard(1000.0, 0.5, 1.2), heard(1018.0, 1.7, 2.0)])), ["long"]);
-        assert_eq!(kinds(&patterns(&[heard(2468.0, 0.5, 1.2), heard(2500.0, 1.7, 2.0)])), ["long"]);
+        // Two tones 1.8 % apart, from the audio, are not a page: nor do patterns make them one.
+        assert_eq!(kinds(&patterns(&[heard(1000.0, 0.5, 1.2), heard(1018.0, 1.7, 2.0)])), ["long", "long"]);
+        // The same from tone frames after an 80 ms dropout: one.
+        assert_eq!(kinds(&patterns(&[tone(1000.0, 0.5, 1.2), tone(1000.0, 1.78, 2.0)])), ["long"]);
         // Quick Call II's closest neighbours, 2.7 % apart (group 3, 288.5 -> 296.5 Hz, 8 Hz): a page.
         let p = patterns(&[heard(288.5, 0.5, 1.0), heard(296.5, 1.5, 3.0)]);
         assert_eq!((kinds(&p), p[0].format), (vec!["two_tone"], Some("Quick Call II")));

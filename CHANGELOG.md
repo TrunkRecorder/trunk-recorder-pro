@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A tone heard in the audio is bridged once, by the detector, at its level.** The detector bridged a one-block
+  dropout only when the tone came back at its level (#375), then the pattern step joined any two tones of a pitch
+  up to 100 ms apart with no level test, undoing that split, and "the same tone", "bridge a gap" and "too short"
+  each had two or three figures (1 %, 0.6 % and 2 %; 21 ms and 100 ms; 60 ms twice). Now `dsp::inband` names them
+  once (`AUDIO_APART`, `bridges`, `MIN_TONE_S`, `LONE_BEEP_S`, `LONE_KEY_S`), the detector joins its own tones by
+  them, as steady in level as a tone may be (the system's `toneSteadyDb`), and the patterns bridge only tone
+  frames'. **What changes:** an alert's tail that comes back much quieter after a dropout is a tone of its own, as
+  #375 meant. On 3,599 saved DC Fire, departures and other calls (1,776 with tones) the patterns found were the same.
 - **A paging code is named from a tone frame within the tolerance a signal is matched by.** Which codes a page
   may be (the Tones page's **May be**) took a tone frame's tone within 18.6 Hz of a code's, while a signal matched
   within 15.7 Hz + 0.5 %, so the two could disagree about the same tone; `tables::tolerance` is now the one rule, and

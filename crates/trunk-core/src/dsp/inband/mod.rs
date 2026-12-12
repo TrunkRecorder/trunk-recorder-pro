@@ -82,6 +82,42 @@ pub const AUDIO_TONE_HZ: (f32, f32) = (300.0, 3500.0);
 /// ([`ToneKind::from_tone_id`]).
 pub const FRAME_TONE_HZ: (f32, f32) = (31.25 * 5.0, 31.25 * 122.0);
 
+/// Two tones from the audio this far apart at least, a share of the higher, are two; nearer, one
+/// ([`audio_same`]). The audio measures a tone to a few tenths of a percent (a short one less
+/// closely): Quick Call II's neighbours are 2.7 % apart, 321.7 → 339.6 Hz only 18 Hz (140/141, a
+/// page on the air), and a long alert's reading may move 1.8 % part way. (From tone frames, their
+/// 31.25 Hz steps say it: `pattern`'s.)
+pub const AUDIO_APART: f32 = 0.02;
+
+/// Whether two tones from the audio, `a` and `b` Hz, are one ([`AUDIO_APART`]).
+pub fn audio_same(a: f32, b: f32) -> bool {
+    (a - b).abs() < AUDIO_APART * a.max(b)
+}
+
+/// A tone broken by a gap this short, s, is one: a vocoder's frame, or a block of the audio (20 ms).
+pub const BRIDGE_S: f32 = 0.021;
+/// A tone held this long at least, s, broken by a gap this long at most, s, is one: pages heard on
+/// the air drop out that long. (A pulsed tone's gaps are longer than a frame, its pulses mostly shorter.)
+pub const LONG_BRIDGE_S: (f32, f32) = (0.5, 0.1);
+
+/// Whether a tone held `held_s`, a gap of `gap_s`, then the same tone again, is one tone: the one rule
+/// for bridging a gap, the audio detector's for its tones (at the tone's level) and `pattern`'s for
+/// tone frames'.
+pub fn bridges(held_s: f32, gap_s: f32) -> bool {
+    gap_s <= BRIDGE_S || (gap_s <= LONG_BRIDGE_S.1 && held_s >= LONG_BRIDGE_S.0)
+}
+
+/// A tone shorter than this, s, is no signal alone: from the audio, a Morse dot at 13 WPM or
+/// faster, as often a blip of speech (the detector's [`ToneSeg::doubtful`]); from tone frames, a
+/// frame or two of the vocoder misreading speech. (Inside a pattern it still counts: a Morse dot.)
+pub const MIN_TONE_S: f32 = 0.06;
+/// From the audio, a beep alone this long at least, s: speech holds a harmonic steady for 60–80 ms
+/// now and then (about one call in eight on CLMRN, 2026-10-21). Shorter ones still count inside a
+/// pattern (a Morse dot, a warble's step).
+pub const LONE_BEEP_S: f32 = 0.15;
+/// From the audio, a DTMF or KNOX key alone this long at least, s.
+pub const LONE_KEY_S: f32 = 0.1;
+
 /// Where a signal's tone can be heard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToneReach {

@@ -250,14 +250,14 @@ Held: one front end (`AudioTones` → `ToneSeg` → `pattern::patterns`), Morse
 on the same segments, one matcher (`Signal::matches_heard`), one player,
 labels through wasm.
 
-- [ ] **R** "Same tone" is 1 % (an unnamed literal, `audio.rs:178`), 0.6 %
+- [x] **R** "Same tone" is 1 % (an unnamed literal, `audio.rs:178`), 0.6 %
   with 10 % strays (`audio.rs:50,54`) and 2 % (`pattern.rs:117`). "Bridge a
   gap" is one level-gated block in the detector (`audio.rs:182-205`, #375),
   then any gap up to 21 ms or 100 ms with no level test in `singles`
   (`pattern.rs:283`), which re-merges what the detector split. "Too short" is
   60 ms and a spectral test under 0.3 s in the detector
   (`audio.rs:46,64-70`), then 0.15 s and 0.1 s by length in the pattern layer
-  (`pattern.rs:141-142`).
+  (`pattern.rs:141-142`). **Done: confirmed; `dsp::inband` names them once: `AUDIO_APART` / `audio_same` (the detector's block test is half of it, `BLOCK_ALIKE`), `bridges` (`BRIDGE_S`, `LONG_BRIDGE_S`), `MIN_TONE_S` (the detector's `MIN_TONE_BLOCKS` from it), `LONE_BEEP_S`, `LONE_KEY_S`. `AudioTones::tell` joins its own tones across what `bridges`, level-gated by the system's steadiness; `pattern::singles` bridges only frame tones. `STEADY_HZ`/`STRAY` stay the detector's own (how steady a run's readings are, not whether two tones are one), as does the 0.3 s speech test (`SHORT_BLOCKS`), which the pattern layer's lone-beep length does not repeat. Tests `a_tone_is_one_across_what_bridges`, `one_tone_or_two_by_origin`; `tool tones --patterns` over 3,599 saved calls (1,776 with tones): no pattern moved.**
 - [x] **V** Pitch bounds three ways (bug above); **R** a frame tone's
   tolerance two ways (`tables.rs:84-86` vs `:92-94`), retyped as prose in
   three places. **Done: the pitch bounds are one named pair now (section 2); `tables::tolerance` (`AUDIO_TOL`, `FRAME_TOL`) is the one tolerance and `fits` asks it, so code naming and signal matching agree; `tolerance_note` prints the figures from the constants and the config/protocol.ts comments point to it (the user docs keep the figures, as documentation).**

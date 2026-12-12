@@ -620,6 +620,12 @@ A half-rate (AMBE+2) radio sends a tone as tone frames instead. The vocoder play
 the frame carries the tone it played, repeats included (`VoiceFrame::tone`, from
 `Decoder::tone_played`); audio a tone frame named is left to it (`Chunk::named`).
 
+How alike, how near and how long tones are is said once, in `dsp::inband`: two audio tones are one
+within `AUDIO_APART` (`audio_same`), a gap is bridged by `bridges` (`BRIDGE_S`, `LONG_BRIDGE_S`),
+and a tone alone is too short under `MIN_TONE_S` (`LONE_BEEP_S`, `LONE_KEY_S` for a beep or a key
+from the audio). The audio detector bridges its own tones, at their level, and `pattern` takes
+them as they come; `pattern` bridges only tone frames' tones (their sameness is the 31.25 Hz step).
+
 `trunk::inband::InBand`, one per call (in its `Recorded`), owns its detectors and gathers what
 they find: the tones (`ToneSeg`s, a run of the vocoder's tone one segment, a clean frame missed in
 it bridged), the sub-audible reading (`Call::tone`), and the unit IDs, which become the call's
