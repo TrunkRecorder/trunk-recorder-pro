@@ -2315,9 +2315,9 @@ export interface MonitorEventBody {
   byMs?: number;
   /** problem, problemGone: one of the computer's problems with no event of its own (memory, CPU, heat, a Pi throttled, the call store), appeared or worse, and gone. */
   problem?: Problem;
-  /** folderUnwritable, folderWritable: which folder ("recordings", "spool"); with `why`, `path`. */
+  /** folderUnwritable, folderWritable: which folder ("recordings", "spool"); with `why`, `path` (control access only). */
   folder?: string;
-  /** folderUnwritable: what the system said, and what to do. */
+  /** folderUnwritable: what the system said, and what to do (control access only). */
   detail?: string;
   fix?: string;
   /** folderWritable: files not written meanwhile. */

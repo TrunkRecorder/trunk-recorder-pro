@@ -5,6 +5,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **View is no longer sent other machines' addresses or the computer's folders.** The radios found (`radios`) went
+  to every connection, View and anonymous ones too: since SoapyRemote discovery (#352) that is the SoapyRemote
+  servers on the network (their host names and `ip:port`), with each device's arguments and where drivers are
+  looked for. No View page reads it, so it is now control access's alone, as `devices` is. And the event feed named
+  a recordings folder's path, what the system said of it and the fix (`folderUnwritable`, `folderWritable`) to
+  everyone, live and in the greeting's replay, though `host` withheld the same facts from View: a listen-only
+  connection's events now leave out the same keys `host` does (one list for both). **What changes:** a View or
+  `listen` connection gets no `radios` message, and its `folderUnwritable` / `folderWritable` events have no `path`,
+  `detail` or `fix`.
 - **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
   app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
   from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the

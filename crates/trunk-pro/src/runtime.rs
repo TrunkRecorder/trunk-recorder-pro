@@ -69,6 +69,10 @@ impl Out {
                 let listen = ToClient::Host(crate::access::view::listen_host(body));
                 Out::Split { full: m.to_json(), listen: listen.to_json() }
             }
+            ToClient::MonitorEvent(body) => {
+                let listen = ToClient::MonitorEvent(crate::access::view::listen_event(body));
+                Out::Split { full: m.to_json(), listen: listen.to_json() }
+            }
             _ if m.audience() == Audience::Control => Out::Control(m.to_json()),
             _ => Out::Text(m.to_json()),
         }

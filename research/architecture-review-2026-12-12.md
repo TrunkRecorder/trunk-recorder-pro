@@ -62,21 +62,21 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
 
 ## 1. Privacy and access
 
-- [ ] **V** SoapyRemote servers found on the LAN go to View and anonymous
+- [x] **V** SoapyRemote servers found on the LAN go to View and anonymous
   connections. #352 adds `j["servers"]` (each server's host name and
   `ip:port`) to the SoapySDR listing (`trunk-pro/src/radio/soapy.rs:424`);
   `ToClient::Radios` is audience Everyone
   (`trunk-app/src/protocol.rs:699-704`). The last review withheld the
   recorder's own LAN URLs from View; other machines' now go out. Fix:
   `Radios` as `Out::Split` with an `access::view::listen_radios` (no
-  `servers`, device `args`, `searchPaths`), or Control only. S.
-- [ ] **V** Events still name machine paths to View. `listen_host` strips a
+  `servers`, device `args`, `searchPaths`), or Control only. S. **Done: `radios` is control access's alone (`ToClient::audience`), as no View page reads it (the web reads it only in Setup, Onboarding, the Survey and the Control-only advice note); the greeting test checks a listen-only greeting has none.**
+- [x] **V** Events still name machine paths to View. `listen_host` strips a
   folder's `path`, `detail`, `fix` and a disk's `path`, `mount`
   (`trunk-pro/src/access/view.rs:61-63`), but `FolderUnwritable`,
   `FolderWritable` and `DiskLow` carry the same facts to everyone
   (`trunk-app/src/stats/events.rs:111-125`), and the greeting replays recent
   events. Older than the range; the Events page shows them. Fix: one
-  allow-list for `host` and events (`listen_event`). S.
+  allow-list for `host` and events (`listen_event`). S. **Done: `MonitorEvent` is `Out::Split` with `access::view::listen_event`, which withholds a folder event's `path`, `detail`, `fix` by the same `FOLDER_WITHHELD` list `listen_host` uses, live and in the greeting's replay (tested); `DiskLow`'s `path` is the disk's name, which `host` already sends View, so it was no leak.**
 
 ## 2. Bugs found on the way
 
