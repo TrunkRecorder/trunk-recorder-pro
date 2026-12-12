@@ -10,6 +10,7 @@ import { Fig, Info } from "./charts.tsx";
 import { editList, systemAt, systemNamed, useApp, useSelect, type SystemRef } from "./controller.ts";
 import { numberList, talkgroupList, type TextCodec } from "./fieldText.ts";
 import { DraftInput, Field, NumberInput, TalkgroupHint, TextInput } from "./inputs.tsx";
+import { PATTERN_KINDS } from "./patternKinds.gen.ts";
 import { PlayButton } from "./PlayButton.tsx";
 import { SignalButtons } from "./Plugins.tsx";
 import type { Config, SignalDef } from "./protocol.ts";
@@ -99,8 +100,10 @@ export function SignalFields(props: { d: SignalDef; taken: (id: string) => boole
       <NumberInput label={label} narrow value={d.tonesHz?.[i] || undefined} onChange={(v) => set((x) => void (x.tonesHz![i] = v ?? 0))} />
     </Field>
   );
-  const length = (i: number, label: string, usual: number) => (
-    <Field label={label} hint={`For ▶ (${usual} s if empty)`}>
+  // (What ▶ plays when it's left empty: the recorder's usual for the kind.)
+  const usualS: readonly number[] = PATTERN_KINDS[d.pattern].usualS;
+  const length = (i: number, label: string) => (
+    <Field label={label} hint={`For ▶ (${usualS[i] ?? usualS[usualS.length - 1]} s if empty)`}>
       <NumberInput label={label} narrow value={d.lengthsS?.[i] || undefined} onChange={(v) => set((x) => void (x.lengthsS![i] = v ?? 0))} />
     </Field>
   );
@@ -143,28 +146,28 @@ export function SignalFields(props: { d: SignalDef; taken: (id: string) => boole
           <>
             {tone(0, "Tone A, Hz")}
             {tone(1, "Tone B, Hz")}
-            {length(0, "A lasts, s", 1)}
-            {length(1, "B lasts, s", 3)}
+            {length(0, "A lasts, s")}
+            {length(1, "B lasts, s")}
           </>
         )}
         {(k === "long" || k === "beep") && (
           <>
             {tone(0, "Tone, Hz")}
-            {length(0, "Lasts, s", k === "long" ? 3 : 0.2)}
+            {length(0, "Lasts, s")}
           </>
         )}
         {k === "hi_low" && (
           <>
             {tone(0, "Low tone, Hz")}
             {tone(1, "High tone, Hz")}
-            {length(0, "Each lasts, s", 0.25)}
+            {length(0, "Each lasts, s")}
           </>
         )}
         {k === "pulsed" && (
           <>
             {tone(0, "Tone, Hz")}
-            {length(0, "On, s", 0.3)}
-            {length(1, "Off, s", 0.2)}
+            {length(0, "On, s")}
+            {length(1, "Off, s")}
           </>
         )}
         {k === "sequence" && (

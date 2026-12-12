@@ -63,12 +63,11 @@ use std::sync::Arc;
 
 use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallIds, CallManager, CallSource, CarriesOn, Flags, Policy, Voice};
 use super::engine::{Event, LiveAudio, Pins, SourceConfig, SystemConfig, Tuning};
-use super::inband::InBandSpec;
 use super::record::RecordedOn;
 use super::recorded::Recorded;
 use super::tally::{CopyTally, FrameCount};
 use super::tape::{Tapes, VoiceTape};
-use super::taps::{OnAir, Streams, TapSet};
+use super::taps::{OnAir, Streams};
 use super::voice::CipherId;
 use super::talkgroups::{Talkgroup, Talkgroups};
 use super::voice::TrackerOut;
@@ -748,6 +747,8 @@ struct Open {
     refused: [bool; 2],
     /// Its signal taps' streams.
     streams: Streams,
+    /// What it is decoded with: its calls' in-band detectors are of it ([`Decoding::inband`]).
+    decoding: Decoding,
 }
 
 impl Open {
@@ -863,8 +864,8 @@ struct Chan {
     /// Its squelch, learned ([`ConvChannel::auto_squelch`]).
     auto: Option<AutoSquelch>,
     open: Option<Open>,
-    /// How many times it panicked and was closed ([`crate::panics::RESETS`]: then it stays closed).
-    resets: u32,
+    /// How many times it panicked and was closed (left off: it stays closed).
+    resets: crate::panics::Resets,
 }
 
 impl Chan {
@@ -950,17 +951,13 @@ struct CallRules<'a> {
     /// What its calls are recorded by ([`CallConfig::gate`]): the system's, as its trunked calls'
     /// ([`SystemConfig::policy`]).
     policy: Policy<'a>,
-    /// Its encryption keys.
-    keys: Option<&'a Arc<Keyring>>,
-    /// Its signal taps.
-    taps: TapSet,
-    /// How much its tones may vary and still be one, dB ([`SystemConfig::tone_steady_db`]).
-    tone_steady_db: f32,
+    /// The system: what its channels are decoded with ([`SystemConfig::decoding`]) and tapped by.
+    sys: &'a SystemConfig,
 }
 
 impl<'a> CallRules<'a> {
     fn of(sys: &'a SystemConfig) -> Self {
-        CallRules { calls: &sys.calls, policy: sys.policy(), keys: sys.keys.as_ref(), taps: sys.taps, tone_steady_db: sys.tone_steady_db }
+        CallRules { calls: &sys.calls, policy: sys.policy(), sys }
     }
 }
 
@@ -1006,7 +1003,7 @@ impl Conventional {
             let tune_ref = !mode.analog() && rows.iter().any(|r| r.tune_ref);
             let watch = (mode == ConvMode::Am && pick.is_none()).then(am::LineWatch::default);
             let auto = rows.iter().all(|r| r.auto_squelch).then(AutoSquelch::default);
-            chans.push(Chan { freq_hz, chosen: mode, system, analog, shape, squelch_db, rows, routed, skipped: [None, None], tally: CopyTally::default(), source: src, tuning, tune_ref, offset_hz, pick, slice, power: 0.0, watch, ignored: Vec::new(), bar_db: bar, raised: false, auto, open: None, resets: 0 });
+            chans.push(Chan { freq_hz, chosen: mode, system, analog, shape, squelch_db, rows, routed, skipped: [None, None], tally: CopyTally::default(), source: src, tuning, tune_ref, offset_hz, pick, slice, power: 0.0, watch, ignored: Vec::new(), bar_db: bar, raised: false, auto, open: None, resets: Default::default() });
         }
         if !outside.is_empty() {
             return Err(format!("Conventional channel(s) outside every source's bandwidth: {} MHz — move a center frequency or disable them.", outside.join(", ")));
@@ -1087,10 +1084,10 @@ impl Conventional {
         }
     }
 
-    /// The channels left off after their decoding panicked [`crate::panics::RESETS`] times (till
+    /// The channels left off after their decoding's panics ([`crate::panics::Resets`], till
     /// recording starts again): each one's system and frequency, Hz.
     pub fn left_off(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
-        self.chans.iter().filter(|c| c.resets >= crate::panics::RESETS).map(|c| (c.system, c.freq_hz))
+        self.chans.iter().filter(|c| c.resets.left_off()).map(|c| (c.system, c.freq_hz))
     }
 
     /// Heads open now.
@@ -1190,7 +1187,7 @@ impl Conventional {
         let dflt = self.cfg.squelch_db;
         let mut bins = Vec::new();
         for (idx, ch) in self.chans.iter_mut().enumerate() {
-            if ch.source != source || ch.resets >= crate::panics::RESETS {
+            if ch.source != source || ch.resets.left_off() {
                 continue;
             }
             let Some(sys) = system(ch.system) else { continue };
@@ -1302,12 +1299,10 @@ impl Conventional {
                     }
                     let (on, tune) = (ch.on(idx), ch.tune_ref);
                     for l in o.live.into_iter().flatten() {
-                        let _ = crate::panics::caught(|| Self::end(l, CallEnd::Stopped, on, tune, out));
+                        let _ = crate::panics::caught(|| Self::end(l, CallEnd::DecoderFailed, on, tune, out));
                     }
                 }
-                ch.resets += 1;
-                let closed = if ch.resets >= crate::panics::RESETS { " (closed till recording starts again)" } else { "" };
-                crate::panics::reset(Some(ch.system as u16), None, &format!("Channel {:.5} MHz{closed}", ch.freq_hz / 1e6), &why);
+                ch.resets.panicked(Some(ch.system as u16), None, &crate::panics::channel(ch.freq_hz), &why);
             }
         }
     }
@@ -1336,7 +1331,7 @@ impl Conventional {
         // (On the engine's clock: `now_s` is this source's, offset included.)
         let t0 = start_sample as f64 / fs + (now_s - front.sample_position() as f64 / fs);
         // (No conventional mode's codec needs tables of its own.)
-        let decoding = Decoding { vocoder, bank: bank_cfg, analog: ch.analog, keys: rules.keys.cloned(), taps: rules.taps, tone_steady_db: rules.tone_steady_db, codecs: Default::default() };
+        let decoding = rules.sys.decoding(vocoder, bank_cfg, ch.analog, Default::default());
         // (FM: its squelch set on every run, from the noise floor.)
         let spec = VoiceSpec {
             // For the tone detector.
@@ -1349,7 +1344,7 @@ impl Conventional {
         // (A tape is of the air: a stream's audio is kept as its calls are.)
         let tape = (tapes && head.is_some()).then(|| VoiceTape::new(spec, ch.freq_hz, None));
         let meter = (!ch.mode().analog()).then(|| ChannelFilter::new(rate));
-        ch.open = Some(Open { tape, head, voice, meter, opened_s: now_s, carrier_seen: false, last_carrier_s: now_s, peak_db: f64::NEG_INFINITY, judged: [0, 0], live: [None, None], held_until_s: 0.0, tx: None, cipher_ahead: [None; 2], refused: [false; 2], streams: Streams::new(rules.taps, ch.system as u16, ch.freq_hz, rate) });
+        ch.open = Some(Open { tape, head, voice, meter, opened_s: now_s, carrier_seen: false, last_carrier_s: now_s, peak_db: f64::NEG_INFINITY, judged: [0, 0], live: [None, None], held_until_s: 0.0, tx: None, cipher_ahead: [None; 2], refused: [false; 2], streams: Streams::new(rules.sys.taps, ch.system as u16, ch.freq_hz, rate), decoding });
         Self::run(ch, &pre, now_s, meter_thr, num, ids, rules, out);
     }
 
@@ -1605,9 +1600,9 @@ impl Conventional {
         let mode = ch.mode();
         // (An auto decoder puts nothing out before it settles, so what was heard is a settled mode's.)
         let Some(voice) = mode.voice(slot as u8, h.color_code) else { return };
-        let fm = (mode == ConvMode::Fm).then_some(ch.analog.deemph_tau_s);
-        let spec = InBandSpec { units: fm, subaudible: fm.is_some(), steady_db: rules.tone_steady_db };
+        let fm = mode == ConvMode::Fm;
         let o = ch.open.as_mut().unwrap();
+        let spec = o.decoding.inband(fm, fm);
         // The talkgroup: the row's, else the air's, else the row's default.
         let r = h.row.unwrap_or(0);
         let row = &ch.rows[r];

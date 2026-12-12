@@ -116,8 +116,10 @@ Fields worth knowing:
   replacing `sites`; `source_id` since SDK 0.23.0.)
 - **`end_reason`** says why it ended: `terminator` (its voice channel's, with conversations off),
   `squelch` (analog, with conversations off), `nextTransmission`, `timeout`, `tooLong`,
-  `reassigned`, `released` (the control channel said it's over: TETRA; since SDK 0.21.0) or `stopped`; absent when
-  not said (a recorder before it, or a name newer than the plugin's SDK). (Since SDK 0.16.1.)
+  `reassigned`, `moved` (the site moved it to a channel it couldn't follow; since SDK 0.23.0), `released` (the
+  control channel said it's over: TETRA; since SDK 0.21.0), `stopped` or `decoderFailed` (its decoding panicked and
+  was made afresh; since SDK 0.23.0); absent when not said (a recorder before it, or a name newer than the
+  plugin's SDK). (Since SDK 0.16.1.)
 
 Only recorded calls conclude. Calls the recorder didn't record (encrypted, no free recorder, an
 unknown talkgroup when those aren't recorded) have no files.
@@ -163,7 +165,7 @@ ends; its files, if it was recorded, come later in `call.concluded`.
 | `decrypted` | Some of its voice was decrypted with the system's keys |
 | `duplex`, `packet`, `priority` | The grant's service options. Priority 1 is lowest, 4 the default, 7 highest; 0 not given |
 | `recording` | Whether it's recorded |
-| `reason` | Why not (`NotRecorded`): `ignored` (marked Ignore in the talkgroup file), `notPicked` (not among the talkgroups its system records), `unknownTg` (not in the talkgroup list, and unknown talkgroups aren't recorded), `encrypted`, `noRecorder` (all in use), `noSource` (no radio covers its frequency), `noDecoder` (the codec its voice needs isn't set up). More may be added: a name newer than the plugin's SDK reads as none |
+| `reason` | Why not (`NotRecorded`): `ignored` (marked Ignore in the talkgroup file), `notPicked` (not among the talkgroups its system records), `unknownTg` (not in the talkgroup list, and unknown talkgroups aren't recorded), `encrypted`, `noRecorder` (all in use), `noSource` (no radio covers its frequency), `noDecoder` (the codec its voice needs isn't set up), `decoderFailed` (its channel's decoding panicked as it opened, or is left off after its panics; since SDK 0.23.0). More may be added: a name newer than the plugin's SDK reads as none |
 | `start_time` | Unix s |
 | `units` | Radios heard on the call so far. At `call.end`, all of them |
 | `sources` | The same radios, in order, each with its name (`tag`, as the call JSON's `srcList` will have it), when it was first heard (`time`), and what its own transmission said of itself: `emergency`, `encrypted`, `duplex`, `packet`, `priority` |
@@ -504,7 +506,7 @@ its sites' and channels'.
 | `<site>/cc/{good,bad,airSym,syncLossSym}` | Control channel blocks decoded and lost; the symbols of air the good ones account for, and of time without frame sync (P25; `SiteScope::symbol_rate`) |
 | `<site>/cc/onAirMs` | Milliseconds the control channel was on the air: all of them for one that always sends; for a Capacity Plus or XPT rest channel or an LTR repeater, those it sent blocks in (and a second after). `good` over it is the rate a second on the air |
 | `<site>/cc/{locked,snr,phaseErr,signal,noise}` | Gauges: decoding (1/0; a Capacity Plus, XPT or LTR site that has decoded is 1 while it's quiet), its level over the floor beside it, its symbols' phase error |
-| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `notPicked`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder` |
+| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `notPicked`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder`, `decoderFailed` |
 | `<site>/notSaved`, `<site>/notSaved/why/<why>` | Calls recorded there and not kept, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`. Counted once, where the call was heard: a system's is their sum |
 | `<site>/voice/<imbe\|ambe\|acelp>/{frames,bad,errors}` | The vocoder frames of every copy recorded (saved or not), by codec |
 | `<channel>/{calls,voice}/…` | As for a site, with `calls/skipped`: transmissions no row took |
@@ -553,7 +555,8 @@ beside the call's.
 | `text` | The pattern for a person |
 | `signals` | The ids of the system's signals it is |
 
-The SDK has the pattern's fields in `TonePatternEvent::pattern`.
+The SDK has the pattern's fields in `TonePatternEvent::pattern`; its kind is `PatternKind` (since SDK 0.23.0), and
+one a newer recorder has reads as `PatternKind::Other`.
 
 ## `log`
 

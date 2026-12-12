@@ -386,8 +386,10 @@
         "timeout",
         "tooLong",
         "reassigned",
+        "moved",
         "released",
-        "stopped"
+        "stopped",
+        "decoderFailed"
       ],
       "description": "How a call ended (`end_reason`): the recorder's `CallEnd`."
     },
@@ -2160,18 +2162,8 @@
           "description": "Plugin ids (one copy: \"openmhz#2\"). Absent: every plugin."
         },
         "talkgroups": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Numbers, ranges (\"1000-1099\") and patterns (\"507*\"). Absent: every talkgroup."
-        },
-        "exceptTalkgroups": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Talkgroups it isn't for, of those `talkgroups` picks (every one, when absent): the same kinds of entry. All but 1001 is `[\"1001\"]` here alone."
+          "$ref": "#/definitions/TalkgroupPick",
+          "description": "Which talkgroups, as `recordTalkgroups` picks them: every one (absent), only some (less any excepted), or all but some."
         },
         "delayS": {
           "type": "number",
@@ -6151,7 +6143,8 @@
         "noSource",
         "noRecorder",
         "noFrequency",
-        "noDecoder"
+        "noDecoder",
+        "decoderFailed"
       ],
       "description": "Why a call wasn't recorded (`calls/why/<key>`, a call's `reason`): the recorder's `NotRecorded`, labels from `callFates()`."
     },
@@ -9259,7 +9252,7 @@
         },
         "extraTolerancePct": {
           "type": "number",
-          "description": "How much further than usual (1.5 % in audio; 15.7 Hz + 0.5 % from Phase 2 tone frames) a heard tone may be, % of it."
+          "description": "How much further than the recorder allows by itself (which `signalNote` says in figures) a heard tone may be, % of it."
         },
         "talkgroups": {
           "type": "array",
@@ -10716,6 +10709,20 @@
       "additionalProperties": false,
       "description": "The RAM spool had no room: calls that went to the recordings folder."
     },
+    "StatsRange": {
+      "type": "string",
+      "enum": [
+        "10m",
+        "1h",
+        "6h",
+        "24h",
+        "7d",
+        "30d",
+        "90d",
+        "1y"
+      ],
+      "description": "A span of history back from now (`statsQuery`'s `range`): the recorder's `SPANS` (labels and lengths in spans.gen.ts)."
+    },
     "Stereo": {
       "type": "string",
       "enum": [
@@ -11998,7 +12005,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "Which talkgroups: every one, only some (less any excepted), or all but some. Entries are numbers, ranges (`1000-1099`) or patterns (`2????`: `*` any digits, `?` one). The plugin SDK's `Talkgroups`: a system's `recordTalkgroups`, and a plugin's system settings (flattened among them). A list its mode doesn't use is kept."
+      "description": "Which talkgroups: every one, only some (less any excepted), or all but some. Entries are numbers, ranges (`1000-1099`) or patterns (`2????`: `*` any digits, `?` one). The plugin SDK's `Talkgroups`: a system's `recordTalkgroups`, a plugin delay rule's `talkgroups`, and a plugin's system settings (flattened among them). A list its mode doesn't use is kept."
     },
     "TapRoute": {
       "type": "object",
@@ -13255,17 +13262,7 @@
               }
             },
             "range": {
-              "type": "string",
-              "enum": [
-                "10m",
-                "1h",
-                "6h",
-                "24h",
-                "7d",
-                "30d",
-                "90d",
-                "1y"
-              ]
+              "$ref": "#/definitions/StatsRange"
             },
             "from": {
               "type": "number"

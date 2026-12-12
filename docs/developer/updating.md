@@ -109,13 +109,28 @@ with `identity` a `SiteIdentity` holding the fields of the announcing system's k
 data)"): show it in place of a table of your own. The log's "Recording Analog" is now "Recording FM" or
 "Recording AM", if you match on log text.
 
-**10. A SoapyRemote source's series key is its server's address in lower case, with its port.** `status`'s and
+**10. A plugin delay's talkgroups are picked as `recordTalkgroups` is.** In the config (`pluginDelays`, the
+recorder's and each system's), a rule's `talkgroups` list and `exceptTalkgroups` are one object, `talkgroups`:
+`{ "talkgroupMode": "only", "talkgroupAllow": [...], "talkgroupDeny": [...] }` (`all`, `only`, `allBut`; protocol.ts
+`TalkgroupPick`). `"talkgroups": ["1001"]` becomes `{ "talkgroupMode": "only", "talkgroupAllow": ["1001"] }`, and
+`"exceptTalkgroups": ["1001"]` alone becomes `{ "talkgroupMode": "allBut", "talkgroupDeny": ["1001"] }`. An app that
+shows or edits delays reads and writes that shape; `setConfig` refuses one whose lists aren't talkgroups, or
+`only` with none listed. A config file with the old lists doesn't load: re-enter those delays.
+
+**11. New call fates.** A call's `reason` (and the series `calls/why/<reason>`) may be `decoderFailed`: its
+channel's decoding panicked as it opened, or that frequency is left off after its panics (also a `decoderStopped`
+problem about the system, `hz` now naming trunked voice channels too). A call's `end_reason` may be `moved` (the site
+moved it to a channel it couldn't follow; it was `reassigned`) or `decoderFailed` (its decoding panicked and was
+made afresh; it was `stopped`, the same as pressing Stop). `callFates()` labels them; treat an unknown one as
+plain text.
+
+**12. A SoapyRemote source's series key is its server's address in lower case, with its port.** `status`'s and
 `hello`'s `key` and `statsQuery`'s series for a source on `driver=remote,remote=…` read `src/soapy-<host>:<port>`
 the way the found servers list does: the host in lower case, `55132` when the config leaves the port off, no
 login. One whose config spelled it `tcp://RadioPi.local/` was `src/soapy-RadioPi.local_`; ask for the new key
 (`hello` says it) rather than building it.
 
-**11. A capture's `trp:source` and the diagnostics' `radios[]` carry every setting of the source's kind.** They
+**13. A capture's `trp:source` and the diagnostics' `radios[]` carry every setting of the source's kind.** They
 were a hand list of keys; now they are the source as the config writes it with what names the radio taken out
 (serial, index, address, device arguments, SoapySDR device settings, file path, stream URL, name). New: `id`,
 `centerHz`, and the settings the list had missed (a bladeRF's bandwidth, an RFOne's input, a SpyServer's format
@@ -141,6 +156,9 @@ Rebuild on 0.23.0. A plugin built on 0.22 keeps running against the new recorder
 | `SiteIdentity` | | gains `mcc: Option<u16>` (TETRA) | A struct literal needs `mcc` or `..Default::default()` |
 | `VoiceMode` | | `label()`: its name as the call log says it | Use it in place of a table of your own |
 | `calls.query` | | takes `path`: that one call | Use it to fetch the call an alert or a `call.concluded` names |
+| A tone pattern's kind | `TonePattern.pattern: String` | `TonePattern.pattern: PatternKind` (`two_tone`… as before on the wire; a newer kind reads as `Other`) | Match `PatternKind::TwoTone` etc. instead of the string |
+| Call fates | | `NotRecorded::DecoderFailed`; `CallEnd::Moved` (was `Reassigned`), `CallEnd::DecoderFailed` (was `Stopped`) | Add arms to an exhaustive `match`; a 0.22 plugin reads them as none |
+| What became of a copy | kept unless `CopyFate::Duplicate`, by hand | `CopyFate::kept()`; `fates().copy` is `Vec<CopyFateInfo>` (`info`: key and label, `kept`) | Ask `fate.kept()` in place of comparing with `Duplicate` |
 
 Plugins are not sent the event feed: a plugin reads troubles from `status.problems`
 ([Plugin events](plugins/events.md#status)), which was and is the whole list each time. Nothing there changed

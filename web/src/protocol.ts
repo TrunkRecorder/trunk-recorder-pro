@@ -384,7 +384,7 @@ export interface SignalDef {
   knox?: boolean;
   /** How long each tone is, s, as the call JSON's `lengths` (for playing it back; not matched on). */
   lengthsS?: number[];
-  /** How much further than usual (1.5 % in audio; 15.7 Hz + 0.5 % from Phase 2 tone frames) a heard tone may be, % of it. */
+  /** How much further than the recorder allows by itself (which `signalNote` says in figures) a heard tone may be, % of it. */
   extraTolerancePct?: number;
   /** The talkgroups it's sent on: numbers, ranges ("1000-1099") and patterns ("507*"); absent: any. */
   talkgroups?: string[];
@@ -441,10 +441,8 @@ export interface Site {
 export interface DelayRule {
   /** Plugin ids (one copy: "openmhz#2"). Absent: every plugin. */
   plugins?: string[];
-  /** Numbers, ranges ("1000-1099") and patterns ("507*"). Absent: every talkgroup. */
-  talkgroups?: string[];
-  /** Talkgroups it isn't for, of those `talkgroups` picks (every one, when absent): the same kinds of entry. All but 1001 is `["1001"]` here alone. */
-  exceptTalkgroups?: string[];
+  /** Which talkgroups, as `recordTalkgroups` picks them: every one (absent), only some (less any excepted), or all but some. */
+  talkgroups?: TalkgroupPick;
   /** Seconds (0: none, as for what it narrows). */
   delayS: number;
 }
@@ -1403,13 +1401,13 @@ export interface CallRecord {
 }
 
 /** Why a call wasn't recorded (`calls/why/<key>`, a call's `reason`): the recorder's `NotRecorded`, labels from `callFates()`. */
-export type NotRecordedWhy = "ignored" | "notPicked" | "unknownTg" | "encrypted" | "noSource" | "noRecorder" | "noFrequency" | "noDecoder";
+export type NotRecordedWhy = "ignored" | "notPicked" | "unknownTg" | "encrypted" | "noSource" | "noRecorder" | "noFrequency" | "noDecoder" | "decoderFailed";
 
 /** Why a recorded call wasn't kept (`notSaved/why/<key>`): the recorder's `NotSaved`. */
 export type NotSavedWhy = "silent" | "short" | "encrypted" | "writeFailed" | "noData" | "noise";
 
 /** How a call ended (`end_reason`): the recorder's `CallEnd`. */
-export type CallEndWhy = "terminator" | "squelch" | "nextTransmission" | "timeout" | "tooLong" | "reassigned" | "released" | "stopped";
+export type CallEndWhy = "terminator" | "squelch" | "nextTransmission" | "timeout" | "tooLong" | "reassigned" | "moved" | "released" | "stopped" | "decoderFailed";
 
 /** What became of a copy of a call (`copies[].fate`): the recorder's `CopyFate`. The best copy's says why it was the best. */
 export type CopyFateKey = "only" | "preferred" | "mostAudio" | "fewestErrors" | "earliest" | "ownAudio" | "duplicate";
@@ -1479,7 +1477,8 @@ export interface CallFates {
   notRecorded: { key: NotRecordedWhy; label: string }[];
   notSaved: { key: NotSavedWhy; label: string }[];
   callEnd: { key: CallEndWhy; label: string }[];
-  copy: { key: CopyFateKey; label: string }[];
+  /** `kept`: the copy was kept (every fate but `duplicate`: the SDK's `CopyFate::kept`). */
+  copy: { key: CopyFateKey; label: string; kept: boolean }[];
 }
 
 /** A recorded call: `path` (no extension) under the capture folder. */
@@ -2095,7 +2094,7 @@ export interface DirListing {
 //   <source>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune,lateMs}   (<source>: SourceStatus.key, src/<kind>-<serial or address> or src/<id>; lateMs: over the network)
 //   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>
 //   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,coverage,syncLossSym,phaseErr}
-//   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|notPicked|unknownTg|encrypted|noSource|noRecorder|noFrequency|noDecoder>
+//   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|notPicked|unknownTg|encrypted|noSource|noRecorder|noFrequency|noDecoder|decoderFailed>
 //                      voice/<imbe|ambe|acelp>/{frames,bad,errors}   (each copy of a call, where it was heard)
 //                      notSaved, notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>  (a system's: the sum of its sites' and channels')
 //   <channel>/{open,signal,closed,noise,snr}
@@ -2783,7 +2782,7 @@ export interface TuneRequest {
 /**
  * Which talkgroups: every one, only some (less any excepted), or all but some. Entries are numbers, ranges
  * (`1000-1099`) or patterns (`2????`: `*` any digits, `?` one). The plugin SDK's `Talkgroups`: a system's
- * `recordTalkgroups`, and a plugin's system settings (flattened among them). A list its mode doesn't use is kept.
+ * `recordTalkgroups`, a plugin delay rule's `talkgroups`, and a plugin's system settings (flattened among them). A list its mode doesn't use is kept.
  */
 export interface TalkgroupPick {
   talkgroupMode?: TalkgroupMode;
@@ -3076,6 +3075,9 @@ export type FromRecorder =
   | { type: "tokenCreated"; id: number; name: string; secret?: string; error?: string }
   | { type: "quit" };
 
+/** A span of history back from now (`statsQuery`'s `range`): the recorder's `SPANS` (labels and lengths in spans.gen.ts). */
+export type StatsRange = "10m" | "1h" | "6h" | "24h" | "7d" | "30d" | "90d" | "1y";
+
 export type ToRecorder =
   /** The whole config, edited from `version` (the last `config` message's): refused when the config has changed since. */
   | { type: "setConfig"; config: Config; version: number }
@@ -3150,7 +3152,7 @@ export type ToRecorder =
   /** What this connection watches (replaces the last): costly messages only go to those that ask. */
   | { type: "subscribe"; topics: Topic[] }
   /** The history of series (names, or prefixes ending in `*`) over `range` back from now, or `from`–`to` (Unix s), in about `points` points. */
-  | { type: "statsQuery"; id: number; series: string[]; range?: "10m" | "1h" | "6h" | "24h" | "7d" | "30d" | "90d" | "1y"; from?: number; to?: number; points?: number }
+  | { type: "statsQuery"; id: number; series: string[]; range?: StatsRange; from?: number; to?: number; points?: number }
   /** Recorded calls from the call store, newest first (by start, then path): by system (its short name), talkgroup and radio (a system's own: without one, each system's), and start time (Unix ms, `from` inclusive to `to` exclusive); `cursor`: the last page's `next`; `limit` 1..500 (100). */
   | { type: "callsQuery"; id: number; system?: string; talkgroup?: number; unit?: number; from?: number; to?: number; cursor?: string; limit?: number; path?: string }
   /** Press plugin `plugin`'s button `action` on `value` (the settings object it's on, as edited). */

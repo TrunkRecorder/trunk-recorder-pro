@@ -280,7 +280,7 @@ pub fn site(f: &SiteFacts) -> Option<Problem> {
     Some(problem(&About::Site(f.id.0), w))
 }
 
-/// A system's problems: its conventional channels left off after their decoding panicked (`stopped_hz`,
+/// A system's problems: its voice or conventional channels left off after their decoding panicked (`stopped_hz`,
 /// their frequencies, Hz), and calls lost for want of a recorder, or outside every band, within
 /// [`MISSED_S`] (`no_recorder`, `no_source`: when the last was, Unix s) of `now`.
 pub fn system(id: SystemId, stopped_hz: Vec<f64>, no_recorder: Option<f64>, no_source: Option<f64>, now: f64) -> Vec<Problem> {

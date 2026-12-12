@@ -63,8 +63,8 @@ pub struct InBand {
     /// The vocoder's tone being played: its ID, and the clean frames since.
     open: Option<(u8, u32)>,
     detectors: Vec<Box<dyn Detector>>,
-    /// How many times its detectors panicked and were made afresh ([`crate::panics::RESETS`]).
-    resets: u32,
+    /// How many times its detectors panicked and were made afresh.
+    resets: crate::panics::Resets,
     code: Option<ToneHeard>,
     /// Tones starting before this sample have been made into patterns.
     settled_to: usize,
@@ -99,7 +99,7 @@ impl InBand {
         if spec.subaudible {
             detectors.push(Box::<ToneDetector>::default());
         }
-        InBand { spec, segs: Vec::new(), patterns: Vec::new(), open: None, detectors, resets: 0, code: None, settled_to: 0, finished: false }
+        InBand { spec, segs: Vec::new(), patterns: Vec::new(), open: None, detectors, resets: Default::default(), code: None, settled_to: 0, finished: false }
     }
 
     /// Its tones so far, in the call's audio (doubtful ones not yet settled among them: none once
@@ -122,10 +122,8 @@ impl InBand {
     /// the tones found so far kept: the call records on.
     fn safely<T: Default>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         crate::panics::caught(|| f(self)).unwrap_or_else(|why| {
-            crate::panics::reset(None, None, "A call's tone detectors", &why);
-            self.resets += 1;
-            // (Past RESETS times, none: the call records on without them.)
-            self.detectors = if self.resets < crate::panics::RESETS { InBand::new(self.spec).detectors } else { Vec::new() };
+            // (Left off: none, the call records on without them.)
+            self.detectors = if self.resets.panicked(None, None, "A call's tone detectors", &why) { InBand::new(self.spec).detectors } else { Vec::new() };
             self.open = None;
             T::default()
         })

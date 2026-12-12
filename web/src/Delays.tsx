@@ -7,11 +7,10 @@
 
 import { Fig, Figs, Info } from "./charts.tsx";
 import { editList, systemAt, useApp, type SystemRef } from "./controller.ts";
-import { useState } from "react";
-import { minutes, talkgroupList } from "./fieldText.ts";
-import { pickMode, TALKGROUP_MODES, type TalkgroupMode } from "./TalkgroupPick.tsx";
-import { DraftInput, Field, TalkgroupHint } from "./inputs.tsx";
-import type { Config, DelayRule, PluginInfo } from "./protocol.ts";
+import { minutes } from "./fieldText.ts";
+import { TalkgroupPicker } from "./TalkgroupPick.tsx";
+import { DraftInput, Field } from "./inputs.tsx";
+import type { Config, DelayRule, PluginInfo, Talkgroup, TalkgroupPick } from "./protocol.ts";
 import { TableWrap } from "./scrollRow.tsx";
 
 /** Where a list of rules is: every system's (the top of the config), or one system's. */
@@ -44,13 +43,12 @@ interface Rule {
 }
 
 const clean = (v: string[] | undefined) => [...new Set((v ?? []).map((x) => x.trim()).filter(Boolean))].sort();
-const rule = (system: string | null, r: DelayRule): Rule => ({
-  system,
-  plugins: clean(r.plugins),
-  talkgroups: clean(r.talkgroups),
-  except: clean(r.exceptTalkgroups),
-  delayS: r.delayS > 0 ? r.delayS : 0,
-});
+/** The lists a pick goes by, as the SDK's `Talkgroups::filter` takes them: a list its mode doesn't use is left out. */
+const lists = (p: TalkgroupPick | undefined) => {
+  const mode = p?.talkgroupMode ?? "all";
+  return { talkgroups: clean(mode === "only" ? p?.talkgroupAllow : []), except: clean(mode === "all" ? [] : p?.talkgroupDeny) };
+};
+const rule = (system: string | null, r: DelayRule): Rule => ({ system, plugins: clean(r.plugins), ...lists(r.talkgroups), delayS: r.delayS > 0 ? r.delayS : 0 });
 
 function allRules(c: Config): Rule[] {
   return [
@@ -98,64 +96,16 @@ const nameOf = (list: PluginInfo[], id: string) => list.find((p) => p.id === id.
 
 // ── inputs ───────────────────────────────────────────────────────────────────
 
-/** Which talkgroups a rule is for, as a plugin's settings pick them ([`TalkgroupMode`]): its lists say which. */
-const modeOf = (r: DelayRule): TalkgroupMode => (r.talkgroups?.length ? "only" : r.exceptTalkgroups?.length ? "allBut" : "all");
-
-/** A rule's talkgroups: the menu, and the lists it asks for. */
-function TalkgroupsCell(props: { r: DelayRule; edit: (fn: (r: DelayRule) => void) => void }) {
-  const { r, edit } = props;
-  // A choice made before its list is typed in: the lists say which it is once they have something.
-  const [chosen, setChosen] = useState<TalkgroupMode>("all");
-  const listed = modeOf(r);
-  const mode = listed === "all" ? chosen : listed;
-  const choose = (m: TalkgroupMode) => {
-    setChosen(m);
-    // (A rule keeps no list its choice doesn't use: its lists are its choice.)
-    const next = pickMode({ talkgroupMode: mode, talkgroupAllow: r.talkgroups, talkgroupDeny: r.exceptTalkgroups }, m);
-    edit((x) => {
-      x.talkgroups = m === "only" ? (next.talkgroupAllow ?? []) : [];
-      x.exceptTalkgroups = m === "all" ? [] : (next.talkgroupDeny ?? []);
-    });
-  };
-  return (
-    <div className="delay-tgs">
-      <select aria-label="Talkgroups" value={mode} onChange={(e) => choose(e.target.value as TalkgroupMode)}>
-        {TALKGROUP_MODES.map((o) => (
-          <option key={o.mode} value={o.mode}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-      {mode === "only" && (
-        <DraftInput className="mono" aria-label="Only these talkgroups" placeholder="1001, 1000-1099" codec={talkgroupList} value={r.talkgroups ?? []} onChange={(v) => edit((x) => void (x.talkgroups = v))} />
-      )}
-      {mode !== "all" && (
-        <DraftInput
-          className="mono"
-          aria-label="Except these talkgroups"
-          placeholder={mode === "only" ? "except: none" : "1001, 507*"}
-          codec={talkgroupList}
-          value={r.exceptTalkgroups ?? []}
-          onChange={(v) => edit((x) => void (x.exceptTalkgroups = v))}
-        />
-      )}
-      <span className="field-hint">
-        <TalkgroupHint list={[...(r.talkgroups ?? []), ...(r.exceptTalkgroups ?? [])]} />
-      </span>
-    </div>
-  );
-}
-
-/** A list of rules: talkgroups, plugin and delay each. */
-function RuleTable(props: { at: Scope; rules: DelayRule[]; plugins: PluginInfo[] }) {
+/** A list of rules: talkgroups (picked as everywhere else: `TalkgroupPicker`), plugin and delay each. `names`: the
+ * system's talkgroup file, for the picker's names and counts (none for every system's rules). */
+export function RuleTable(props: { at: Scope; rules: DelayRule[]; plugins: PluginInfo[]; names: Talkgroup[] }) {
   const { at, rules, plugins } = props;
   const edit = (i: number, fn: (r: DelayRule) => void) =>
     editRules(at, (rs) => {
       const r = { ...rs[i] };
       fn(r);
       if (!r.plugins?.length) delete r.plugins;
-      if (!r.talkgroups?.length) delete r.talkgroups;
-      if (!r.exceptTalkgroups?.length) delete r.exceptTalkgroups;
+      if (!r.talkgroups) delete r.talkgroups;
       rs[i] = r;
       return rs;
     });
@@ -180,7 +130,7 @@ function RuleTable(props: { at: Scope; rules: DelayRule[]; plugins: PluginInfo[]
                 return (
                   <tr key={i}>
                     <td>
-                      <TalkgroupsCell r={r} edit={(fn) => edit(i, fn)} />
+                      <TalkgroupPicker label={`Delay ${i + 1}'s talkgroups`} value={r.talkgroups} names={props.names} onChange={(v) => edit(i, (x) => void (x.talkgroups = v))} />
                     </td>
                     <td>
                       <select
@@ -226,7 +176,7 @@ function RuleTable(props: { at: Scope; rules: DelayRule[]; plugins: PluginInfo[]
 function InEffect(props: { c: Config; system: string; plugins: PluginInfo[] }) {
   const { c, system, plugins } = props;
   // Each list of talkgroups a rule for this system (or every system) names, or excepts.
-  const lists = [
+  const named = [
     ...new Map(
       allRules(c)
         .filter((r) => r.system === null || r.system === system)
@@ -236,7 +186,7 @@ function InEffect(props: { c: Config; system: string; plugins: PluginInfo[] }) {
   ];
   const rows = plugins.map((p) => {
     const rest = inEffect(c, p.id, system, null);
-    const own = lists.map((tgs) => ({ tgs, s: inEffect(c, p.id, system, tgs) })).filter((x) => x.s !== rest);
+    const own = named.map((tgs) => ({ tgs, s: inEffect(c, p.id, system, tgs) })).filter((x) => x.s !== rest);
     return { p, rest, own };
   });
   if (rows.every((r) => !r.rest && !r.own.length)) return null;
@@ -279,7 +229,7 @@ export function SystemDelays(props: { system: SystemRef }) {
           {WHAT} {WINS} These come before the Plugins tab's.
         </Info>
       </p>
-      <RuleTable at={props.system} rules={rules} plugins={plugins} />
+      <RuleTable at={props.system} rules={rules} plugins={plugins} names={s.talkgroups[sys.shortName] ?? []} />
       <InEffect c={c} system={sys.shortName} plugins={plugins} />
     </details>
   );
@@ -289,7 +239,7 @@ export function SystemDelays(props: { system: SystemRef }) {
 export function PluginDelay(props: { p: PluginInfo; c: Config }) {
   const { p, c } = props;
   const rules = c.pluginDelays ?? [];
-  const mine = rules.findIndex((r) => r.plugins?.length === 1 && r.plugins[0] === p.id && !r.talkgroups?.length && !r.exceptTalkgroups?.length);
+  const mine = rules.findIndex((r) => r.plugins?.length === 1 && r.plugins[0] === p.id && (r.talkgroups?.talkgroupMode ?? "all") === "all");
   const s = mine < 0 ? 0 : rules[mine].delayS;
   const set = (v: number) =>
     editRules("every", (rs) => {
@@ -339,7 +289,7 @@ export function EveryDelays() {
           {WHAT} {WINS} A system's own, on its card, come first.
         </Info>
       </p>
-      <RuleTable at="every" rules={rules} plugins={plugins} />
+      <RuleTable at="every" rules={rules} plugins={plugins} names={[]} />
     </details>
   );
 }

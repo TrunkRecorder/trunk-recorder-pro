@@ -37,6 +37,70 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   for an address another device could use (`reach::usable`, `reach::on_virtual`) now serves both. **What
   changes:** a SoapyRemote source's series key (`src/soapy-<host>:<port>`) is lower case and has the port
   `55132` when the config leaves it off, so one whose config spelled it otherwise starts a new series.
+- **A panic while a voice channel opens leaves its call not recorded, and counts.** A panic decoding a channel's
+  pre-roll left the call "recording" with no channel and no recorder doing anything, was told but not counted, and
+  could repeat on every grant; a voice channel's count started again at 0 each time the frequency was granted, so
+  it was never left off; and each part that catches its panics (voice channel, conventional channel, control
+  channel, a call's tone detectors) counted and worded them its own way. Now one `panics::Resets` counts, tells and
+  leaves off every part, a trunked voice channel's count is its frequency's for the run, and a call whose channel's
+  decoding failed is not recorded, `decoderFailed`. A call ended because its decoding panicked ends
+  `decoderFailed`, not `stopped` (as if Stop was pressed), and one the site moved to a channel it couldn't follow
+  ends `moved`, not `reassigned` (SDK 0.23.0). **What changes:** new `reason` `decoderFailed` (series
+  `calls/why/decoderFailed`, the dashboard's not-recorded bars) and `end_reason` `moved` and `decoderFailed`; a
+  plugin built on 0.22 reads them as none. A voice frequency left off after three panics is in the system's
+  **Decoder stopped** problem (`decoderStopped` `hz`), as a conventional channel's was. The log line for the
+  third panic says "left off after 3 panics, till recording starts again" for every part, and a voice channel is
+  "Channel … MHz" as a conventional one is.
+- **Whether a call's copies wait for another call's is one prediction.** Three rules guessed, each with its own
+  window, whether a copy still going could turn out to hold one waiting to be saved, or the other way about
+  (#353, #394), beside the verdict itself (`Kept::holds`). Now `SoFar::could_hold` answers it from what each copy
+  has heard so far, with the verdict's slacks, and a talkgroup's calls are told in the order `MultiSite` saves them
+  (`Saving::began_s`), not re-sorted afterwards by their records' start times. A channel tape's replay routes a
+  decoder's outputs to its slots through the same `voice::Slots` the recorder does. **What changes:** calls released
+  together are told whole, in the order they began (a call's own copies, best first, stay together); a copy whose
+  holder has already ended no longer waits for it when it ran on past it. On the whole corpus (26 captures) no
+  result moved.
+- **The dashboard draws what the recorder judges, and no more** (SDK 0.23.0). A call's **% clean** was coloured
+  warning under 90 % and bad under 70 %, and each site's copy meter likewise, by figures the recorder has nowhere; a
+  source's **Rate** was marked off by the page's own sum beside the recorder's `rateOff` problem; a system's
+  activity by site was worked out again from `siteActivity` and `lowWrite`; and a copy was "kept" when its fate
+  wasn't `"duplicate"`, by hand. Now **% clean** and the copy meters are plain figures (the copy's fate chip says
+  which was kept and why), **Rate** is marked at the level of the recorder's `rateOff` problem when there is one,
+  by-site is `StorageSettings::keeps_sites` through the page's rules, and whether a copy was kept is the SDK's
+  `CopyFate::kept`. The spans a chart asks for (`statsQuery`'s `range`) are one table, `protocol::SPANS`,
+  written to `web/src/spans.gen.ts`, and protocol.ts's `CopyFateKey`, `LossKind` and `StatsRange` are tested
+  against the recorder's. **What changes:** no colour on **% clean**; nothing on the wire. A plugin reading
+  `fates().copy` gets `CopyFateInfo` (`info`, `kept`) in place of `FateInfo`.
+- **A plugin delay picks its talkgroups as a system's recorded talkgroups are** (breaking, config). A delay rule had
+  its own `talkgroups` and `exceptTalkgroups` lists, its own matcher and its own picker in Setup, converting to the
+  SDK's `Talkgroups` and back, and "only these" with nothing listed silently meant every talkgroup. Now a rule's
+  `talkgroups` is the SDK's `Talkgroups` (`talkgroupMode`, `talkgroupAllow`, `talkgroupDeny`), matched by its
+  `TalkgroupFilter` and picked with the same control as **Talkgroups recorded**, with the system's talkgroup names;
+  a list that isn't talkgroups, or **Only these** with none, is refused. **What changes:** `"talkgroups": ["1001"]`
+  is `"talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1001"] }`, and `"exceptTalkgroups": ["1001"]`
+  alone is `{ "talkgroupMode": "allBut", "talkgroupDeny": ["1001"] }`. A config with the old lists no longer loads:
+  re-enter those delays (no migration). The SDK's `TalkgroupFilter` gained `allow()`, `deny()` and `PartialEq`.
+- **A tone pattern's kind is one named set, from the SDK to the web** (SDK 0.23.0, breaking). `TonePattern.pattern`
+  was a `String`, and the recorder, the config's signals, the tones log, the wasm bridge and Setup each matched the
+  eight names by hand. It is now the SDK's `PatternKind` (`TwoTone`, `Long`, `HiLow`, `Pulsed`, `Digits`, `Morse`,
+  `Sequence`, `Beep`; one a newer recorder has reads as `Other`, and the message still reads), which the recorder
+  re-exports; the usual lengths ▶ plays (and Setup's "if empty") are one table, `pattern::info`, written to
+  `web/src/patternKinds.gen.ts`. **What changes:** the JSON is as it was. A plugin that compared
+  `pattern.pattern == "two_tone"` matches `PatternKind::TwoTone`. A signal in the config with a pattern this version
+  doesn't know is still refused, now as "its pattern isn't one this version knows", and isn't kept as written.
+- **A tone heard in the audio is bridged once, by the detector, at its level.** The detector bridged a one-block
+  dropout only when the tone came back at its level (#375), then the pattern step joined any two tones of a pitch
+  up to 100 ms apart with no level test, undoing that split, and "the same tone", "bridge a gap" and "too short"
+  each had two or three figures (1 %, 0.6 % and 2 %; 21 ms and 100 ms; 60 ms twice). Now `dsp::inband` names them
+  once (`AUDIO_APART`, `bridges`, `MIN_TONE_S`, `LONE_BEEP_S`, `LONE_KEY_S`), the detector joins its own tones by
+  them, as steady in level as a tone may be (the system's `toneSteadyDb`), and the patterns bridge only tone
+  frames'. **What changes:** an alert's tail that comes back much quieter after a dropout is a tone of its own, as
+  #375 meant. On 3,599 saved DC Fire, departures and other calls (1,776 with tones) the patterns found were the same.
+- **A paging code is named from a tone frame within the tolerance a signal is matched by.** Which codes a page
+  may be (the Tones page's **May be**) took a tone frame's tone within 18.6 Hz of a code's, while a signal matched
+  within 15.7 Hz + 0.5 %, so the two could disagree about the same tone; `tables::tolerance` is now the one rule, and
+  Setup's note on a signal prints its figures from it. **What changes:** above about 600 Hz a Phase 2 page may list
+  one or two more codes (Norwalk's 781.25 → 875 Hz: QC2 126/128, then 156/158); signal matching is unchanged.
 - **A trouble's events are its problem's start and end** (breaking, `monitorEvent`). A lasting trouble was judged
   twice: once into the problems list (the lights) and again, by other lines, into a dozen event kinds of its own, so
   the feed and the lights could disagree. A row could stay **going on** for ever (a site switched off, a radio

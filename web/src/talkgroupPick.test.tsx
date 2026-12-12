@@ -44,3 +44,18 @@ test("#350: all but the dynamic talkgroups, with the file's names and what's lef
   const empty = text(renderToString(<TalkgroupPicker label="Talkgroups recorded" value={{ talkgroupMode: "only" }} names={names} onChange={() => {}} />));
   assert.match(empty, /list the talkgroups for "Only some"/, "the recorder's own words for what Start would refuse");
 });
+
+test("A delay rule picks its talkgroups with the same control, and what's in effect reads its pick", async () => {
+  const { RuleTable, inEffect } = await import("./Delays.tsx");
+  const names = [row(1001, "FD Ops"), row(1002, "PD Main")];
+  const html = renderToString(<RuleTable at={0} rules={[{ talkgroups: { talkgroupMode: "allBut", talkgroupDeny: ["1001"] }, delayS: 1800 }]} plugins={[]} names={names} />);
+  assert.match(html, /role="radiogroup" aria-label="Delay 1&#x27;s talkgroups"/, "the shared picker, one per rule");
+  assert.match(html, /role="radio" aria-checked="true" class="on">All but these</);
+  assert.match(text(html), /1001 FD Ops/, "an entry with its name from the system's file");
+  const c = {
+    systems: [{ shortName: "dcfd", pluginDelays: [{ delayS: 600 }, { talkgroups: { talkgroupMode: "only", talkgroupAllow: ["1001"] }, delayS: 0 }, { talkgroups: { talkgroupMode: "all", talkgroupAllow: ["2000"] }, delayS: 60 }] }],
+    conventional: [],
+  } as unknown as Parameters<typeof inEffect>[0];
+  assert.equal(inEffect(c, "openmhz", "dcfd", ["1001"]), 0, "only 1001 narrows the system's 10 min");
+  assert.equal(inEffect(c, "openmhz", "dcfd", null), 600, "a list its mode doesn't use is left out: the third rule is every talkgroup's, and narrows nothing");
+});

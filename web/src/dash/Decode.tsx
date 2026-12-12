@@ -5,10 +5,10 @@
 
 import { Fragment, useState, type ReactNode } from "react";
 import { formatMhz, placeText, siteNumber, SYSTEM_KINDS } from "../config.ts";
-import { radioQuery, setView, usePolled, useApp, useTopic, type AppState, type StatsRange } from "../controller.ts";
+import { radioQuery, setView, usePolled, useApp, useTopic, type AppState } from "../controller.ts";
 import { BackBar, Card, Choice, Clip, Fig, Figs, HeatStrip, LiveSpark, Stat, SystemTag, TimeSeries, Trend, type Line } from "../charts.tsx";
 import { compact, num, signed } from "../fmt.ts";
-import type { ChannelSnapshot, FreqRow, SeriesData, SiteStatus, WatchedDetail } from "../protocol.ts";
+import type { ChannelSnapshot, FreqRow, SeriesData, SiteStatus, StatsRange, WatchedDetail } from "../protocol.ts";
 import { modeInfo } from "../modes.ts";
 import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, type DashSite, type DashSystem, type Usual } from "./data.ts";
 import { hex, Neighbours, Patches, WatchedSites } from "./Systems.tsx";

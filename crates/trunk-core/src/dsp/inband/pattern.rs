@@ -9,38 +9,36 @@
 //! the air: Quick Call II's battery-save page is 2.7 s + 0.8 s, and some
 //! dispatch consoles send 1 s + 2 s.
 
-use super::{Origin, ToneKind, ToneSeg};
+use super::{audio_same, bridges, Origin, ToneKind, ToneSeg, LONE_BEEP_S, LONE_KEY_S, MIN_TONE_S};
 use crate::mbe::SAMPLE_RATE;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PatternKind {
-    TwoTone,
-    Long,
-    HiLow,
-    Pulsed,
-    Digits,
-    Morse,
-    Sequence,
-    Beep,
+/// The kinds of pattern: the SDK's (the call JSON's `pattern`, a signal's).
+pub use trunk_recorder_plugin::PatternKind;
+
+/// What a kind of pattern is, beside its name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatternInfo {
+    /// As a person says it, before the rest ([`describe`]): "two-tone", "DTMF" (KNOX's said so).
+    pub label: &'static str,
+    /// The lengths it's played at where its own aren't known, s ([`steps`], and Setup's "if empty"):
+    /// each of its tones in turn (pulsed: on, then off), the last for any after.
+    pub usual_s: &'static [f32],
 }
 
-impl PatternKind {
-    /// The call JSON's `pattern`.
-    pub fn name(self) -> &'static str {
-        match self {
-            PatternKind::TwoTone => "two_tone",
-            PatternKind::Long => "long",
-            PatternKind::HiLow => "hi_low",
-            PatternKind::Pulsed => "pulsed",
-            PatternKind::Digits => "digits",
-            PatternKind::Morse => "morse",
-            PatternKind::Sequence => "sequence",
-            PatternKind::Beep => "beep",
-        }
-    }
-
-    pub fn from_name(s: &str) -> Option<PatternKind> {
-        [PatternKind::TwoTone, PatternKind::Long, PatternKind::HiLow, PatternKind::Pulsed, PatternKind::Digits, PatternKind::Morse, PatternKind::Sequence, PatternKind::Beep].into_iter().find(|k| k.name() == s)
+/// [`PatternInfo`] of `kind`: the table the recorder and the web (`patternKinds.gen.ts`) read.
+pub fn info(kind: PatternKind) -> PatternInfo {
+    let i = |label, usual_s| PatternInfo { label, usual_s };
+    match kind {
+        PatternKind::TwoTone => i("two-tone", &[1.0, 3.0]),
+        PatternKind::Long => i("long tone", &[3.0]),
+        PatternKind::HiLow => i("hi-low", &[0.25]),
+        PatternKind::Pulsed => i("pulsed", &[0.3, 0.2]),
+        PatternKind::Digits => i("DTMF", &[0.1]),
+        // (A dot.)
+        PatternKind::Morse => i("Morse", &[0.06]),
+        PatternKind::Sequence => i("sequence", &[0.07]),
+        PatternKind::Beep => i("beep", &[0.2]),
+        PatternKind::Other => i("pattern", &[]),
     }
 }
 
@@ -104,17 +102,13 @@ pub fn format_plan(name: &str) -> Option<&'static str> {
     FORMATS.iter().find(|f| f.name == name).and_then(|f| f.plan)
 }
 
-/// Tones this close are one, Hz: a Phase 2 tone frame's step is 31.25 Hz.
+/// From tone frames, tones this close are one, Hz: a Phase 2 tone frame's step is 31.25 Hz. (From
+/// the audio: [`super::AUDIO_APART`].)
 const SAME_HZ: f32 = 16.0;
 /// Two tones of a pattern this far apart at least: icad_tone_detection
 /// asks 40 Hz, but Quick Call II's low tones are 20–35 Hz apart, a step
 /// of a Phase 2 tone frame's grid (593.75 → 562.5 Hz is a page on the air).
 const MIN_SEP_HZ: f32 = 25.0;
-/// Both from the audio, measured to a few tenths of a percent (a short
-/// tone's less closely): two at least 2 % apart, one tone if nearer. Quick
-/// Call II's neighbours are 2.7 % apart, 321.7 → 339.6 Hz only 18 Hz
-/// (140/141, a page on the air).
-const MIN_SEP_PCT: f32 = 0.02;
 const MAX_AB_GAP_S: f32 = 0.35;
 const TWO_TONE_A_S: f32 = 0.3;
 const TWO_TONE_B_S: f32 = 0.2;
@@ -132,14 +126,6 @@ const PULSE_OFF_S: (f32, f32) = (0.025, 0.35);
 const SEQUENCE_STEP_S: f32 = 0.25;
 const SEQUENCE_GAP_S: f32 = 0.05;
 const DIGIT_GAP_S: f32 = 0.3;
-/// Shorter than this, alone: not a signal (a vocoder misreading speech).
-const MIN_S: f32 = 0.06;
-/// From the audio, alone, a beep and a key this long at least: speech
-/// holds a harmonic steady for 60–80 ms now and then (about one call in
-/// eight on CLMRN, 2026-10-21). Short tones still count inside a pattern
-/// (a Morse dot, a warble's step).
-const MIN_AUDIO_BEEP_S: f32 = 0.15;
-const MIN_AUDIO_KEY_S: f32 = 0.1;
 /// A tone this short between two others, touching both: the vocoder's frame
 /// between them, not a tone of its own.
 const BETWEEN_S: f32 = 0.045;
@@ -175,7 +161,7 @@ fn same(a: &ToneSeg, b: &ToneSeg) -> bool {
 /// Two tones of a pattern.
 fn apart(a: &ToneSeg, b: &ToneSeg) -> bool {
     let d = (hz(a) - hz(b)).abs();
-    if audio(a, b) { d >= MIN_SEP_PCT * hz(a).max(hz(b)) } else { d >= MIN_SEP_HZ }
+    if audio(a, b) { !audio_same(hz(a), hz(b)) } else { d >= MIN_SEP_HZ }
 }
 
 fn median(mut v: Vec<f32>) -> f32 {
@@ -209,7 +195,7 @@ pub fn patterns(segs: &[ToneSeg]) -> Vec<Pattern> {
             let kind = if l >= LONG_S { PatternKind::Long } else { PatternKind::Beep };
             (pattern(kind, vec![hz(s)], vec![l], &singles[i..=i]), 1)
         });
-        let min = if p.origin == Origin::Audio { MIN_AUDIO_BEEP_S } else { MIN_S };
+        let min = if p.origin == Origin::Audio { LONE_BEEP_S } else { MIN_TONE_S };
         if p.kind != PatternKind::Beep || secs(p.len) >= min {
             out.push(p);
         }
@@ -231,16 +217,7 @@ impl Pattern {
 /// signal: lengths, cycles and format left out when it has none): its kind
 /// ("two-tone", "KNOX") and the rest ([`describe_detail`]).
 pub fn describe(kind: PatternKind, hz: &[f32], lengths: &[f32], digits: &str, knox: bool, cycles: u32, format: Option<&str>) -> String {
-    let label = match kind {
-        PatternKind::Digits => if knox { "KNOX" } else { "DTMF" },
-        PatternKind::Morse => "Morse",
-        PatternKind::TwoTone => "two-tone",
-        PatternKind::HiLow => "hi-low",
-        PatternKind::Pulsed => "pulsed",
-        PatternKind::Sequence => "sequence",
-        PatternKind::Long => "long tone",
-        PatternKind::Beep => "beep",
-    };
+    let label = if kind == PatternKind::Digits && knox { "KNOX" } else { info(kind).label };
     format!("{label} {}", describe_detail(kind, hz, lengths, digits, cycles, format))
 }
 
@@ -258,6 +235,7 @@ pub fn describe_detail(kind: PatternKind, hz: &[f32], lengths: &[f32], digits: &
         PatternKind::Pulsed => format!("{} Hz{}", tones(""), if cycles > 0 { format!(" ×{cycles}") } else { String::new() }),
         PatternKind::Sequence => format!("{} Hz", tones(" · ")),
         PatternKind::Long | PatternKind::Beep => format!("{} Hz{}", tones(""), secs(&lengths[..lengths.len().min(1)])),
+        PatternKind::Other => format!("{} Hz", tones(" · ")),
     }
 }
 
@@ -267,10 +245,9 @@ fn pattern(kind: PatternKind, hz: Vec<f32>, lengths: Vec<f32>, run: &[ToneSeg]) 
     Pattern { kind, hz, lengths, digits: String::new(), knox: false, cycles: 0, format: None, start, len: last - start, origin }
 }
 
-/// The single tones, the vocoder's frames between two tones left out and a
-/// tone broken by one frame made whole, or a long one (half a second or
-/// more) by up to 100 ms: pages heard on the air drop out that long. (A
-/// pulsed tone's gaps are longer than a frame, its pulses mostly shorter.)
+/// The single tones, the vocoder's frames between two tones left out and a tone frames' tone
+/// broken by a gap made whole ([`bridges`]). (The audio detector has bridged its own tones, at their
+/// level: one it left apart is two.)
 fn singles(segs: &[ToneSeg]) -> Vec<ToneSeg> {
     let all: Vec<ToneSeg> = segs.iter().filter(|s| matches!(s.kind, ToneKind::Single(_)) && !s.doubtful).copied().collect();
     let mut out: Vec<ToneSeg> = Vec::new();
@@ -280,7 +257,7 @@ fn singles(segs: &[ToneSeg]) -> Vec<ToneSeg> {
             continue;
         }
         match out.last_mut() {
-            Some(p) if same(p, s) && (gap(p, s) <= 0.021 || (gap(p, s) <= 0.1 && secs(p.len) >= 0.5)) => p.len = end(s) - p.start,
+            Some(p) if p.origin == Origin::Frame && s.origin == Origin::Frame && same(p, s) && bridges(secs(p.len), gap(p, s)) => p.len = end(s) - p.start,
             _ => out.push(*s),
         }
     }
@@ -311,7 +288,7 @@ fn digits(segs: &[ToneSeg]) -> Vec<Pattern> {
         last = Some(*s);
     }
     // One digit alone, shorter than a key press: speech misread.
-    out.retain(|p| p.digits.len() > 1 || p.lengths[0] >= if p.origin == Origin::Audio { MIN_AUDIO_KEY_S } else { MIN_S });
+    out.retain(|p| p.digits.len() > 1 || p.lengths[0] >= if p.origin == Origin::Audio { LONE_KEY_S } else { MIN_TONE_S });
     out
 }
 
@@ -392,27 +369,29 @@ pub struct Step {
 const MAX_PLAY_S: f32 = 4.0;
 
 /// What a pattern sounds like, step by step: its tones at their lengths, s
-/// (one not known: the usual, a 1 s + 3 s page, 0.1 s digits); `digits` a
+/// (one not known: its kind's usual, [`PatternInfo::usual_s`]); `digits` a
 /// digit string's keys (on KNOX's pad when `knox`) or Morse's text.
 pub fn steps(kind: PatternKind, hz: &[f32], lengths: &[f32], digits: &str, knox: bool, cycles: u32) -> Vec<Step> {
-    let len = |k: usize, usual: f32| lengths.get(k).copied().filter(|&l| l > 0.0).unwrap_or(usual).min(MAX_PLAY_S);
+    let usual = info(kind).usual_s;
+    let len = |k: usize| lengths.get(k).copied().filter(|&l| l > 0.0).or(usual.get(k).or(usual.last()).copied()).unwrap_or(0.0).min(MAX_PLAY_S);
     let tone = |f: f32, s: f32| Step { hz: vec![f], s };
     let quiet = |s: f32| Step { hz: Vec::new(), s };
     let (a, b) = (hz.first().copied().unwrap_or(0.0), hz.get(1).copied().unwrap_or(0.0));
     let times = |usual: u32, most: u32| if cycles > 0 { cycles } else { usual }.min(most);
     match kind {
-        PatternKind::TwoTone => vec![tone(a, len(0, 1.0)), tone(b, len(1, 3.0))],
-        PatternKind::Long => vec![tone(a, len(0, 3.0))],
-        PatternKind::Beep => vec![tone(a, len(0, 0.2))],
-        PatternKind::HiLow => (0..times(12, 24)).map(|i| if i % 2 == 0 { tone(a, len(0, 0.25)) } else { tone(b, len(1, 0.25)) }).collect(),
-        PatternKind::Pulsed => (0..times(6, 12)).flat_map(|_| [tone(a, len(0, 0.3)), quiet(len(1, 0.2))]).collect(),
-        PatternKind::Sequence => hz.iter().enumerate().map(|(i, &f)| tone(f, len(i, 0.07))).collect(),
-        PatternKind::Morse => morse_steps(digits, if a > 0.0 { a } else { 1000.0 }, len(0, 0.06)),
+        PatternKind::TwoTone => vec![tone(a, len(0)), tone(b, len(1))],
+        PatternKind::Long | PatternKind::Beep => vec![tone(a, len(0))],
+        PatternKind::HiLow => (0..times(12, 24)).map(|i| if i % 2 == 0 { tone(a, len(0)) } else { tone(b, len(1)) }).collect(),
+        PatternKind::Pulsed => (0..times(6, 12)).flat_map(|_| [tone(a, len(0)), quiet(len(1))]).collect(),
+        PatternKind::Sequence => hz.iter().enumerate().map(|(i, &f)| tone(f, len(i))).collect(),
+        PatternKind::Morse => morse_steps(digits, if a > 0.0 { a } else { 1000.0 }, len(0)),
         PatternKind::Digits => {
             let grid = if knox { &super::KNOX_HZ } else { &super::DTMF_HZ };
             let key = |c: char| super::key_hz(grid, c).map_or_else(Vec::new, |(lo, hi)| vec![lo, hi]);
-            digits.chars().enumerate().flat_map(|(i, c)| [Step { hz: key(c), s: len(i, 0.1) }, quiet(0.1)]).collect()
+            // (A key's gap as long as a key usually is.)
+            digits.chars().enumerate().flat_map(|(i, c)| [Step { hz: key(c), s: len(i) }, quiet(usual[0])]).collect()
         }
+        PatternKind::Other => Vec::new(),
     }
 }
 
@@ -572,13 +551,15 @@ mod tests {
     }
 
     /// From the audio, tones are one or two by how far apart they are as a share of their
-    /// frequency; from tone frames, by the frames' 31.25 Hz grid, nothing finer.
+    /// frequency; from tone frames, by the frames' 31.25 Hz grid, nothing finer. Tones from the
+    /// audio come bridged (the detector's, at their level): two of them are two.
     #[test]
     fn one_tone_or_two_by_origin() {
         let heard = |f, at, len| ToneSeg { origin: Origin::Audio, ..tone(f, at, len) };
-        // A long alert whose reading moves 1.8 % (18 Hz at 1 kHz, 32 Hz at 2.5 kHz) part way: one tone.
-        assert_eq!(kinds(&patterns(&[heard(1000.0, 0.5, 1.2), heard(1018.0, 1.7, 2.0)])), ["long"]);
-        assert_eq!(kinds(&patterns(&[heard(2468.0, 0.5, 1.2), heard(2500.0, 1.7, 2.0)])), ["long"]);
+        // Two tones 1.8 % apart, from the audio, are not a page: nor do patterns make them one.
+        assert_eq!(kinds(&patterns(&[heard(1000.0, 0.5, 1.2), heard(1018.0, 1.7, 2.0)])), ["long", "long"]);
+        // The same from tone frames after an 80 ms dropout: one.
+        assert_eq!(kinds(&patterns(&[tone(1000.0, 0.5, 1.2), tone(1000.0, 1.78, 2.0)])), ["long"]);
         // Quick Call II's closest neighbours, 2.7 % apart (group 3, 288.5 -> 296.5 Hz, 8 Hz): a page.
         let p = patterns(&[heard(288.5, 0.5, 1.0), heard(296.5, 1.5, 3.0)]);
         assert_eq!((kinds(&p), p[0].format), (vec!["two_tone"], Some("Quick Call II")));

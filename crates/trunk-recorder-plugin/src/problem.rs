@@ -109,8 +109,8 @@ pub enum What {
     NoCodec,
     // ── a site or a system ──
     /// Its decoding panicked, was reset, and after the last reset the recorder allows (three) was
-    /// left off until recording starts again: a site's control channel (`hz` empty), or a conventional
-    /// system's channels on these frequencies, Hz.
+    /// left off until recording starts again: a site's control channel (`hz` empty), or a system's
+    /// voice or conventional channels on these frequencies, Hz (no call is recorded there).
     DecoderStopped { hz: Vec<f64> },
     // ── the computer ──
     /// A folder calls are written to takes no files: why, in a few words, and the files not written since.

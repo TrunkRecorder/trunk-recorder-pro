@@ -76,21 +76,23 @@ pub struct Candidate {
     pub off: f32,
 }
 
-/// How far a heard tone may be from a configured one, Hz: from a tone
-/// frame, half a 31.25 Hz step and the encoder's own error; from the audio,
-/// 1.5 %, what selective-calling decoders must accept (Midian's chart: ZVEI
-/// ±1.5 %, CCIR and EEA ±1 %; they must reject from ±3–4.5 %), under QC2's
-/// 2.75 % between neighbouring tones.
+/// From the audio, a heard tone is a code's or a signal's within this share of it: what
+/// selective-calling decoders must accept (Midian's chart: ZVEI ±1.5 %, CCIR and EEA ±1 %; they
+/// must reject from ±3–4.5 %), under QC2's 2.75 % between neighbouring tones.
+pub const AUDIO_TOL: f32 = 0.015;
+/// From a tone frame, within this many Hz (half a 31.25 Hz step: a frame names the step a tone
+/// fell in, nothing finer) and this share of it more (the encoder's own error).
+pub const FRAME_TOL: (f32, f32) = (15.7, 0.005);
+
+/// How far a tone heard may be from a code's or a signal's tone of `hz`, Hz ([`AUDIO_TOL`],
+/// [`FRAME_TOL`]): what [`fits`], a signal's match and the tones log's grouping all go by.
 pub fn tolerance(hz: f32, from_frame: bool) -> f32 {
-    if from_frame { 15.7 + 0.005 * hz } else { 0.015 * hz }
+    if from_frame { FRAME_TOL.0 + FRAME_TOL.1 * hz } else { AUDIO_TOL * hz }
 }
 
-/// Whether a code's tone, `code` Hz, could have been heard as `heard`. A
-/// tone frame names the 31.25 Hz step a tone fell in, nothing finer: any
-/// code in it fits as well as any other (3 Hz more for the encoder's
-/// error). In audio a tone is within 1.5 % (paging decoders' bandwidth).
+/// Whether a code's tone, `code` Hz, could have been heard as `heard` ([`tolerance`]).
 pub fn fits(code: f32, heard: f32, from_frame: bool) -> bool {
-    (code - heard).abs() <= if from_frame { 15.625 + 3.0 } else { 0.015 * code }
+    (code - heard).abs() <= tolerance(code, from_frame)
 }
 
 /// Each plan's codes within `tol` Hz of `hz`, nearest first.
@@ -172,8 +174,9 @@ mod tests {
     /// Pages heard on CLMRN's Phase 2 dispatch talkgroups (tone frames), 2026-10-21.
     #[test]
     fn pages_are_named_by_quick_call_first() {
-        // Norwalk: only group 2's tones 6 and 8 make a plan pair (GE Type 99 B2/B4 is closer, and not asked).
-        assert_eq!(identify_pair(781.25, 875.0, true, None), ["QC2 126/128 (268)", "QC2 156/128"]);
+        // Norwalk: group 2's tones 6 and 8 make a plan pair, and so, within a frame's tolerance, do group 5's
+        // (GE Type 99 B2/B4 is closer, and not asked).
+        assert_eq!(identify_pair(781.25, 875.0, true, None), ["QC2 126/128 (268)", "QC2 156/158 (568)", "QC2 126/158", "QC2 156/128"]);
         // Wilton: two plan pairs fit the steps; mixed groups after.
         assert_eq!(identify_pair(593.75, 562.5, true, None)[..2], ["QC2 121/120 (210)", "QC2 151/150 (510)"]);
         // Naugy: group 10, in no plan pair: one group's pair.

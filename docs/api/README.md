@@ -1178,7 +1178,7 @@ Recorder's files read it too. The fields you'll want most: `talkgroup`,
 names in `tag`), and the reception fields `signal` / `noise` / `snr` (dB).
 Beyond Trunk Recorder's: `transmission_id` (the same on every copy of one
 transmission saved, [above](#concepts)), `end_reason` (why it ended: `terminator`, `squelch`,
-`nextTransmission`, `timeout`, `tooLong`, `reassigned`, `released` or `stopped`), `site`, `system_id` and `site_id`
+`nextTransmission`, `timeout`, `tooLong`, `reassigned`, `moved`, `released`, `stopped` or `decoderFailed`), `site`, `system_id` and `site_id`
 (its system's and site's ids, the same across renames and runs), `sites` (every
 site it was recorded on, `{ id, name }` each, `site` first), `system_type` and
 `voice_mode`, `clean_voice_pct`, `nac` (hex), `color_code` / `ran`,
@@ -1324,7 +1324,7 @@ default). The live values come in `stats` (and `host`); the history answers
 | `sys/<short>/calls`, `airMs`, `audioBytes`, `active`, `recording`, `notSaved`, `dup` | Calls ending a second, airtime (ms a second, counted while the calls are on the air), audio written, calls on the air and being recorded now, calls not saved, duplicate copies dropped (a second) |
 | `sys/<short>/notSaved/why/<why>` | Calls not saved a second, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`; together, `notSaved` |
 | `<site>/calls/started`, `recorded`, `skipped` | Each copy of a call, where it was heard: started, recorded, skipped (a second) |
-| `<site>/calls/why/<reason>` | Calls not recorded a second, by why: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder` |
+| `<site>/calls/why/<reason>` | Calls not recorded a second, by why: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder`, `decoderFailed` |
 | `<site>/notSaved`, `<site>/notSaved/why/<why>` | Calls recorded there and not saved a second, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`: counted once, where the call was heard, and a system's figure is their sum |
 | `<site>/voice/<imbe\|ambe\|acelp>/frames`, `bad`, `errors` | Voice frames decoded, frames lost, bit errors corrected (a second) |
 | `all/…`, `day/…`, `eng/…` | Every system together; this run's totals today; the decoder's load and recorders |
@@ -1370,7 +1370,7 @@ suggestion), `warning` or `error`, `what` is its `kind` with its figures, and
 | site | `underUsual` `rate`, `usual` (warning) | Decoding under 60% of its usual (the same quarter hour of the day on earlier days, from the dashboard's history: with the call store its last day, earlier runs' included; without, this run's, up to a week; over 5 msg/s), over the last 30 s; both a second on the air (`cc/onAirMs`), so a quiet Capacity Plus, XPT or LTR site isn't under it, and one on the air under 5 s of them isn't judged |
 | site | `controlPoor` `lostPct` (warning over 10%, error over 30%) | Control messages lost over the last minute |
 | system | `noRecorder`, `outOfBand` (warning) | A call lost in the last 5 minutes for want of a free recorder, or outside every source's band |
-| system | `decoderStopped` `hz` (error) | Its conventional channels on these frequencies, Hz, panicked, were reset three times and are left off until recording starts again |
+| system | `decoderStopped` `hz` (error) | Its voice or conventional channels on these frequencies, Hz, panicked three times and are left off until recording starts again (no call recorded there) |
 
 A site has its worst problem only; a source or a system can have several. A
 released radio and its sites have none.

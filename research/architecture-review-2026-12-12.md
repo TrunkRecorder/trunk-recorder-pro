@@ -112,9 +112,9 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
 - [x] **R** With `dropDuplicateCalls` off, a later copy that an earlier saved
   one fully holds is still marked `Duplicate` and not saved: `save_copies`
   asks `self.recent.holding` unconditionally (`engine.rs:3002`). Older. **Done: confirmed; `save_copies` asks `Recent` only with duplicates dropped; test `duplicates_kept_save_a_copy_another_call_holds`.**
-- [ ] **R** A panic while opening a pre-roll channel leaves the call
+- [x] **R** A panic while opening a pre-roll channel leaves the call
   "recording" with no channel (`engine.rs:1339-1342`), is not counted against
-  `RESETS`, and can repeat on every grant. **Not done: confirmed (`take_recorder` keeps the `Recording` and returns `Ok` after `open_channel`'s caught panic, and the new `Channel`'s `resets` starts at 0 each grant), but a local fix needs a `NotRecorded` reason for "its channel's decoder failed" (an SDK named-set decision; `NoDecoder` means a codec not set up) and a reset count kept across grants, which is `panics::Resets` (step 5).**
+  `RESETS`, and can repeat on every grant. **Done: `open_channel` returns `Err(NotRecorded::DecoderFailed)` (SDK 0.23.0) after a pre-roll panic and `take_recorder` opens the channel before it takes a recorder, so the call is not recorded; the panic counts in the frequency's `panics::Resets` (`SourceRx::resets`, by site and frequency, kept across grants), and a frequency left off refuses later grants with the same reason and is in `Status::left_off` (test `a_panic_opening_a_voice_channel_leaves_its_call_unrecorded_and_counts`).**
 - [x] **R** A TETRA neighbour added from the survey takes a Network lock the
   engine enforces and Setup cannot show or clear (theme 3). **Done: confirmed; one `site_fields(Tetra)` (MCC, network, colour code, location area) feeds both the kind table and the lock check, so Setup's lock offers MCC, Network and Site (web test `siteLock.test.tsx`).**
 - [x] **R** The browser keeps one 1500-event list where the recorder keeps
@@ -270,22 +270,22 @@ Held: one front end (`AudioTones` → `ToneSeg` → `pattern::patterns`), Morse
 on the same segments, one matcher (`Signal::matches_heard`), one player,
 labels through wasm.
 
-- [ ] **R** "Same tone" is 1 % (an unnamed literal, `audio.rs:178`), 0.6 %
+- [x] **R** "Same tone" is 1 % (an unnamed literal, `audio.rs:178`), 0.6 %
   with 10 % strays (`audio.rs:50,54`) and 2 % (`pattern.rs:117`). "Bridge a
   gap" is one level-gated block in the detector (`audio.rs:182-205`, #375),
   then any gap up to 21 ms or 100 ms with no level test in `singles`
   (`pattern.rs:283`), which re-merges what the detector split. "Too short" is
   60 ms and a spectral test under 0.3 s in the detector
   (`audio.rs:46,64-70`), then 0.15 s and 0.1 s by length in the pattern layer
-  (`pattern.rs:141-142`).
-- [ ] **V** Pitch bounds three ways (bug above); **R** a frame tone's
+  (`pattern.rs:141-142`). **Done: confirmed; `dsp::inband` names them once: `AUDIO_APART` / `audio_same` (the detector's block test is half of it, `BLOCK_ALIKE`), `bridges` (`BRIDGE_S`, `LONG_BRIDGE_S`), `MIN_TONE_S` (the detector's `MIN_TONE_BLOCKS` from it), `LONE_BEEP_S`, `LONE_KEY_S`. `AudioTones::tell` joins its own tones across what `bridges`, level-gated by the system's steadiness; `pattern::singles` bridges only frame tones. `STEADY_HZ`/`STRAY` stay the detector's own (how steady a run's readings are, not whether two tones are one), as does the 0.3 s speech test (`SHORT_BLOCKS`), which the pattern layer's lone-beep length does not repeat. Tests `a_tone_is_one_across_what_bridges`, `one_tone_or_two_by_origin`; `tool tones --patterns` over 3,599 saved calls (1,776 with tones): no pattern moved.**
+- [x] **V** Pitch bounds three ways (bug above); **R** a frame tone's
   tolerance two ways (`tables.rs:84-86` vs `:92-94`), retyped as prose in
-  three places. **Not done: the pitch bounds are one named pair now (section 2); a frame tone's tolerance two ways (`tolerance` vs `fits`) is left to the tone step.**
-- [ ] **R** `InBandSpec` is built by hand at `engine.rs:1368` and
+  three places. **Done: the pitch bounds are one named pair now (section 2); `tables::tolerance` (`AUDIO_TOL`, `FRAME_TOL`) is the one tolerance and `fits` asks it, so code naming and signal matching agree; `tolerance_note` prints the figures from the constants and the config/protocol.ts comments point to it (the user docs keep the figures, as documentation).**
+- [x] **R** `InBandSpec` is built by hand at `engine.rs:1368` and
   `conventional.rs:1609`, and `tone_steady_db` is carried twice in
-  conventional. The same shape as the `VoiceSpec::for_channel` fix. S.
-- [ ] **R** Pattern kind is hand-encoded in about eight places, Rust to web
-  (older). A `KindInfo`-style table would close it. M.
+  conventional. The same shape as the `VoiceSpec::for_channel` fix. S. **Done: confirmed; `SystemConfig::decoding` is the one `Decoding` builder (trunked `Trunk::host`, conventional `open`), `Decoding::inband(analog, subaudible)` the one `InBandSpec` builder (trunked `take_recorder`, conventional `slot_heard` from the open channel's kept `Decoding`); `CallRules` holds the system instead of copies of its keys, taps and steadiness (test `a_calls_inband_spec_is_its_channels_decoding`).**
+- [x] **R** Pattern kind is hand-encoded in about eight places, Rust to web
+  (older). A `KindInfo`-style table would close it. M. **Done: confirmed; `PatternKind` is the SDK's (0.23.0, `Other` for a newer name), re-exported by `dsp::inband::pattern`; `TonePattern.pattern`, `SignalDef.pattern`, the tones log (`stats/radio.rs`) and the wasm bridge (`toneSteps` reads the SDK `TonePattern`, no private `Spec`) take it typed, no `from_name`. `pattern::info` is the table (label, usual lengths): `describe` and `steps` read it, and `web/src/patternKinds.gen.ts` (test `the_webs_pattern_kinds_are_these`) gives Setup's "if empty" lengths; protocol.ts's `TonePatternKind` is checked against `PatternKind::ALL` (`the_fates_protocol_ts_names_are_the_recorders`). Setup's kind menu (DTMF and KNOX apart, its own words) stays the form's.**
 
 **One mechanism:** the detector owns bridging and sameness for audio tones
 through named tolerances in `dsp::inband`; the pattern layer bridges only
@@ -297,24 +297,24 @@ Held: `CopyFate` decided once in `multisite::pick`; `Core::save` one path for
 trunked and conventional; `Unclaimed` one implementation; moved-call rules
 composed once in `CallManager::grant`.
 
-- [ ] **R** "May this copy hold that one" is `Kept::holds`
+- [x] **R** "May this copy hold that one" is `Kept::holds`
   (`multisite.rs:143-155`) and three predictors with their own windows:
   `waits_for` (`:325-328`), `may_hold` (`:335-342`, #401), `behind`
   (`:552-558`, #353), plus `Recent`'s `2 * TWIN_WINDOW_S` (`:171`). Fix: one
-  span-level `could_hold` beside `holds`. M.
-- [ ] **R** Start order is enforced in `MultiSite::ready` and again by
-  `Core::oldest_first` re-sorting (`engine.rs:2970-2980`). S–M.
-- [ ] **R** Panic recovery has one outer seam (`Engine::guarded`) but five
+  span-level `could_hold` beside `holds`. M. **Done: `SoFar::could_hold` (a copy ended or going, as far as heard, with `Kept::holds`' slacks) is the one prediction; `Waiting::waits_for` asks it both ways (`may_hold` deleted), for copies going and for copies of other waiting calls (now weighed by their final spans). `behind` is not a hold prediction but the start order (next item); `Recent`'s window is retention, now written as `could_hold`'s slack plus a twin window's margin (same figure).**
+- [x] **R** Start order is enforced in `MultiSite::ready` and again by
+  `Core::oldest_first` re-sorting (`engine.rs:2970-2980`). S–M. **Done: confirmed as two halves of one rule with two keys (`ready`: across releases, by the copies' first start; `oldest_first`: within one, by each record's start time). `Saving::began_s` is the one key: `ready` holds a call behind an earlier one of its talkgroup by it, and `Core::save` tells each released call's events whole in that order (weighed best first still, as `Recent` needs); `oldest_first` deleted.**
+- [x] **R** Panic recovery has one outer seam (`Engine::guarded`) but five
   inner reset sites with four outcomes and four `resets` counters
   (`engine.rs:1062-1080,1331-1342,2633-2651`, `conventional.rs:1197-1311`,
-  `inband.rs:124-128`). Fix: `panics::Resets`. S–M.
-- [ ] **R** `CallEnd` is stretched: a moved call with no source for its new
+  `inband.rs:124-128`). Fix: `panics::Resets`. S–M. **Done: `panics::Resets` (count, `panicked` tells each and answers "make afresh", `left_off`) is the only counter, `RESETS` private; all five sites use it, with `panics::channel` for the one channel label. The outcomes stay what each part can do (made afresh, closed, site restarted), but they now agree: calls a panic ends end `decoderFailed`, the third panic is told the same way everywhere (the control channel's extra warning note dropped), and every part left off is in `Status::left_off` (voice channels too).**
+- [x] **R** `CallEnd` is stretched: a moved call with no source for its new
   channel ends `Reassigned` (`calls.rs:1182`), panic resets end `Stopped`,
-  the same as a user's Stop. S.
+  the same as a user's Stop. S. **Done: `CallEnd::Moved` and `CallEnd::DecoderFailed` (SDK 0.23.0); `CallManager::end_all` and `Trunk::stop` take the reason.**
 - [x] **V** `DropStage` is dead code that came back through a rebase
   (`trunk-app/src/protocol.rs:177-185`, no users; b7c7a6ca). Delete. **Done: deleted.**
-- [ ] **R** Corpus replay re-implements slot routing around `Unclaimed`
-  (`trunk-pro/src/tape_file.rs:117-169`). M.
+- [x] **R** Corpus replay re-implements slot routing around `Unclaimed`
+  (`trunk-pro/src/tape_file.rs:117-169`). M. **Done: `voice::Slots<T>` (the call on each slot and what slots with none decoded; `put`, `sort`, `advance`) is the one routing, used by the engine's `Channel` (`Radio::route`, `open_channel`) and `tape_file::run_voice`; `Unclaimed` is private to it.**
 - [x] **R** A control channel's decode rate is computed four ways
   (`session.rs:90-102`, `stats/mod.rs:319-329`, `session.rs:1916,1969`). **Done: `problems::on_air_rate`, used by `stats` (minute, window, average), `session::decode_rate` (log check), and through its result the status summary and plugins.**
 
@@ -344,36 +344,36 @@ composed once in `CallManager::grant`.
 
 ### 3.7 "Which talkgroups" has a second shape
 
-- [ ] **R** `DelayRule { talkgroups, except_talkgroups }`
+- [x] **R** `DelayRule { talkgroups, except_talkgroups }`
   (`trunk-app/src/config.rs:2531-2550`) has its own matcher
   (`plugins/delay.rs:98-140`) and its own picker
   (`web/src/Delays.tsx:100-146`), converting to the SDK shape and back. "Only
   these" with an empty list means every talkgroup there and is an error in
   `Talkgroups`. Fix: the rule holds a `Talkgroups` and renders
-  `TalkgroupPicker`. M.
+  `TalkgroupPicker`. M. **Done: confirmed; `DelayRule.talkgroups` is the SDK `Talkgroups` (no `except_talkgroups`), and `Config::problem` refuses one `filter()` refuses, as it does `recordTalkgroups`; `plugins::delay::Rule` holds its `TalkgroupFilter` (`passes` the matcher; `within` reads its lists through the SDK's new `allow()`/`deny()`); `Delays.tsx` renders `TalkgroupPicker` per rule with the system's talkgroup names (`TalkgroupsCell`, `modeOf` and the `pickMode` round trip gone). `inEffect` still mirrors the narrowing rule in the browser (older; not a talkgroup matcher). Config wire change, no migration (production's config has no delay rules).**
 
 ### 3.8 The web: untested copies, and judging again
 
-- [ ] **V** The browser judges in three new places: clean share at 70 and 90
+- [x] **V** The browser judges in three new places: clean share at 70 and 90
   (`web/src/dash/CallQuality.tsx:13`, #341; the recorder has no such rule),
   a source's rate off (`data.ts:554`, the same predicate as
   `What::RateOff`), and `bySite` (**R**, `data.ts:130`, re-deriving
-  `StorageSettings::keeps_sites`).
+  `StorageSettings::keeps_sites`). **Done: confirmed all three; `cleanLevel` and the copy meter's 90/70 zones are gone (plain figures; the fate chip says which copy was kept), `deliveredRate` lost `off` and the RF card's **Rate** takes the level of the recorder's `rateOff` problem (`problemsOf`), and `bySite` is `keepsSites(config)` (wasm `configKeepsSites` → `StorageSettings::keeps_sites`). `THRESHOLDS.rateOffPct` is now unread but lives in `problems.rs` (another step's file). Older, not done: `Rf.tsx`'s "All carriers … ppm off" still compares with `THRESHOLDS.ppmOff` itself.**
 - [ ] **R** `CopyFateKey`, `LossKind` and the problem kinds are hand unions
   that `the_fates_protocol_ts_names_are_the_recorders` does not check
   (`trunk-pro/src/protocol_tests.rs:761-776`). The browser decides "kept" by
-  `c.fate !== "duplicate"` (**V**, `CallQuality.tsx:28`). S.
+  `c.fate !== "duplicate"` (**V**, `CallQuality.tsx:28`). S. **Done: problem kinds by an earlier step (`the_event_and_problem_kinds_in_protocol_ts_are_the_recorders`); the fates test now checks `CopyFateKey` (SDK `CopyFate::ALL`) and `LossKind`; "kept" is the SDK's `CopyFate::kept()`, carried in `fates().copy[].kept` (`CopyFateInfo`) and read by `copyKept()` in rules.ts.**
 - [ ] **R** Kind-name string tests rose from 198 to 210. `byPlace` was added
   to `sourceKinds.gen.ts` and is read once, while `=== "rtlsdr"` is tested
   six times around it (`Setup.tsx:711,715,751,756`, `config.ts:208,218`);
   bladeRF and USRP wire formats and the oversample rate swap are in Setup and
-  `config.ts` only. S.
+  `config.ts` only. S. **Not done: every site named is Setup's radio pickers and sample-format fields, which the radio-drivers step owns at the same time; `config.ts:208,218` read `deviceIndex`, a field only the RTL-SDR variant has, so there the test narrows the TypeScript type rather than judging a kind (would need `byPlace` sources typed by it).**
 - [ ] **R** Span tables three times (`protocol.rs:965-977`,
   `controller.ts:760`, `data.ts:168-175`); the recorder-name fallback twice
   (`advertise.rs:158`, `controller.ts:421`); two pagers and two row renderers
   for a unit's calls (`Radio.tsx:693-733`, `listen.ts:387-411`,
   `Listen.tsx:383-401`); four new formatters outside `fmt.ts`, one bypassing
-  `formatMhz` (`data.ts:323`).
+  `formatMhz` (`data.ts:323`). **Partly done: the spans are one table, `trunk_app::protocol::SPANS` (key, label, seconds), read by `StatsQuery::span`, written to `web/src/spans.gen.ts` (`the_webs_spans_are_these`), whose labels and days `rangesFor` reads; `StatsRange` is one type in protocol.ts (controller's copy gone, `statsQuery.range` uses it), checked against `SPANS` in the fates test. Formatters: `data.ts:323` used `formatMhz` already (earlier step); `CallQuality`'s `secs`/`db` and Listen's call length are `num`; `SitesTable`'s `{x.share}%` left (the recorder's rounded figure, `pct` would change "85.2%"/"0%"). Not done: the recorder-name fallback (Reach previews a draft config's name, so the browser needs the rule itself; a wasm call per render for `trim() || computer` didn't seem worth it, and the recorder adds "Trunk Recorder Pro"/"(2)"/63-byte cut the page never shows: maintainer's call); the two pagers and two row renderers for a unit's calls (an M redesign: which row look wins, and Listen's radio search pages several radios into one store).**
 - [x] **R** Plugin docs are stale for #341: `docs/developer/plugins/events.md`
   still shows and describes `sites` (removed in SDK 0.22.0), does not
   describe `copies`, and lacks `notPicked`. **Done: `events.md` shows and describes `copies` (`CopyFate`, `source_id`), no `sites`, and `notPicked` among `reason`s; `writing-plugins.md`'s `testing::call` note says `call.copies`.**

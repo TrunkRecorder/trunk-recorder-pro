@@ -1158,9 +1158,8 @@ pub struct SignalDef {
     /// What people call it (empty: its id).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
-    /// The call JSON's `pattern`: `two_tone`, `long`, `hi_low`, `pulsed`,
-    /// `digits`, `morse`, `sequence` or `beep`.
-    pub pattern: String,
+    /// The call JSON's `pattern` (one this version doesn't know: `Other`, a problem).
+    pub pattern: PatternKind,
     /// Its tones, Hz, in order (as the call JSON's `tones`; digits: none).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tones_hz: Vec<f64>,
@@ -1175,12 +1174,12 @@ pub struct SignalDef {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lengths_s: Vec<f64>,
     /// How much further a heard tone may be than the recorder allows by
-    /// itself, % of the tone (1.5 % in audio; 15.7 Hz + 0.5 % from P25 Phase
-    /// 2's tone frames). 0: no further.
+    /// itself ([`trunk_core::dsp::inband::tables::tolerance`], which the wasm
+    /// `signalNote` says in figures), % of the tone. 0: no further.
     #[serde(skip_serializing_if = "is_default")]
     pub extra_tolerance_pct: f64,
     /// The talkgroups it's sent on: numbers, ranges (`1000-1099`) and
-    /// patterns (`507*`), as [`DelayRule::talkgroups`]. Empty: any.
+    /// patterns (`507*`), as [`trunk_recorder_plugin::filter::talkgroup_matches`] reads them. Empty: any.
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "trunk_recorder_plugin::filter::patterns")]
     pub talkgroups: Vec<String>,
     /// Keys this version doesn't know (a newer version's, a hand edit's):
@@ -1197,7 +1196,7 @@ impl SignalDef {
         }
         Some(trunk_core::dsp::inband::signal::Signal {
             id: self.id.trim().to_string(),
-            pattern: PatternKind::from_name(&self.pattern)?,
+            pattern: self.pattern,
             hz: self.tones_hz.iter().map(|&f| f as f32).collect(),
             digits: self.digits.trim().to_string(),
             knox: self.knox,
@@ -1232,9 +1231,10 @@ impl SignalDef {
         if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
             return Some(format!("Signal {id}: an id is letters, digits, _ and - (it is written SYSTEM:{id} where the system isn't said)."));
         }
-        let Some(kind) = PatternKind::from_name(&self.pattern) else {
-            return Some(format!("Signal {name}: no such pattern as \"{}\".", self.pattern));
-        };
+        let kind = self.pattern;
+        if kind == PatternKind::Other {
+            return Some(format!("Signal {name}: its pattern isn't one this version knows."));
+        }
         // (A tone no source can ever match.)
         let never = self.tones_hz.iter().find(|&&f| ToneReach::of(f as f32) == ToneReach::Nowhere);
         match kind {
@@ -2570,7 +2570,7 @@ pub struct PluginSetup {
 /// "pluginDelays": [{ "plugins": ["openmhz"], "delayS": 120 }],
 /// "systems": [{ "shortName": "dcfd", …, "pluginDelays": [
 ///     { "delayS": 600 },
-///     { "talkgroups": ["1000-1099", "2*"], "delayS": 1800 },
+///     { "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1000-1099", "2*"] }, "delayS": 1800 },
 ///     { "plugins": ["openmhz"], "delayS": 0 } ] }]
 /// ```
 ///
@@ -2584,15 +2584,10 @@ pub struct DelayRule {
     /// The plugins it's for, by id (one copy of one: `openmhz#2`). Empty: every plugin.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<String>,
-    /// The talkgroups it's for: numbers, ranges (`1000-1099`) and patterns
-    /// (`507*`, `12?45`). Empty: every talkgroup (and a system's events that have none).
-    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "trunk_recorder_plugin::filter::patterns")]
-    pub talkgroups: Vec<String>,
-    /// Talkgroups it isn't for, of those `talkgroups` picks (all of them, when
-    /// it's empty): the same kinds of entry. "All but 1001" is `talkgroups`
-    /// empty and this `["1001"]`.
-    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "trunk_recorder_plugin::filter::patterns")]
-    pub except_talkgroups: Vec<String>,
+    /// The talkgroups it's for, picked as a system's recorded ones are: every one (and a system's
+    /// events that have none), only some (less any excepted), or all but some.
+    #[serde(skip_serializing_if = "is_default")]
+    pub talkgroups: trunk_recorder_plugin::Talkgroups,
     /// How long, s (0: none, as for something it narrows).
     pub delay_s: f64,
     /// Keys this version doesn't know (a newer version's, a hand edit's):
@@ -4437,6 +4432,12 @@ impl Config {
         if let Some(e) = self.active_systems().find_map(|s| s.record_talkgroups.filter_for(&s.short_name).err()) {
             return Some(format!("{e}."));
         }
+        // And each plugin delay is for, the whole recorder's and each system's.
+        let systems = self.systems.iter().map(|s| (s.short_name.as_str(), &s.plugin_delays)).chain(self.conventional.iter().map(|c| (c.short_name.as_str(), &c.plugin_delays)));
+        let mut delays = std::iter::once(("Plugin delays", &self.plugin_delays)).chain(systems).flat_map(|(at, rules)| rules.iter().map(move |r| (at, r)));
+        if let Some((at, e)) = delays.find_map(|(at, r)| r.talkgroups.filter().err().map(|e| (at, e))) {
+            return Some(format!("{at}: a delay's talkgroups: {e}."));
+        }
         // File name formats: the config's, and each system's own.
         if let Some(e) = crate::filename::problem(&self.recording.filename_format) {
             return Some(format!("File name format: {e}"));
@@ -4685,6 +4686,20 @@ pub fn talkgroups_path(dir: &Path, short_name: &str) -> PathBuf {
     dir.join(format!("{short_name}.talkgroups.csv"))
 }
 
+/// The interface's table of tone pattern kinds (`web/src/patternKinds.gen.ts`), from
+/// [`trunk_core::dsp::inband::pattern::info`] (its labels reach the web in the wasm's words).
+#[cfg(test)]
+fn pattern_kinds_ts() -> String {
+    use trunk_core::dsp::inband::pattern::info;
+    let mut ts = String::from("// Written from the recorder's table (trunk-core dsp/inband/pattern.rs, pattern::info): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_pattern_kinds_are_these` writes it again.\n\n/** Each kind of tone pattern: the lengths ▶ plays where a signal gives none, s (each tone in turn, the last for any after). */\nexport const PATTERN_KINDS = {\n");
+    for k in PatternKind::ALL {
+        let i = info(k);
+        ts += &format!("  {}: {{ usualS: [{}] }},\n", k.name(), i.usual_s.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(", "));
+    }
+    ts += "} as const;\n";
+    ts
+}
+
 /// The interface's table of system kinds (`web/src/systemKinds.gen.ts`), from [`SystemKind::info`].
 #[cfg(test)]
 fn system_kinds_ts() -> String {
@@ -4798,6 +4813,16 @@ mod tests {
     }
 
     #[test]
+    fn the_webs_pattern_kinds_are_these() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/patternKinds.gen.ts");
+        let ts = pattern_kinds_ts();
+        if std::env::var_os("TRP_WRITE").is_some() {
+            std::fs::write(&path, &ts).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), ts, "web/src/patternKinds.gen.ts is out of date: TRP_WRITE=1 cargo test -p trunk-app the_webs_pattern_kinds_are_these");
+    }
+
+    #[test]
     fn the_webs_system_kinds_are_these() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/systemKinds.gen.ts");
         let ts = system_kinds_ts();
@@ -4908,9 +4933,10 @@ mod tests {
         let back = serde_json::to_value(&sys).unwrap();
         assert_eq!(back["signals"][0], page);
         assert_eq!(back["signals"][1], serde_json::json!({ "id": "SIREN_SIGNAL_1", "pattern": "digits", "digits": "091363" }), "defaults left out");
-        // A pattern this version doesn't know is a problem, which Start says; the engine leaves it out.
+        // A pattern this version doesn't know reads as Other, a problem, which Start says; the engine leaves it out.
+        assert_eq!(sys.signals[2].pattern, PatternKind::Other);
         assert_eq!(engine_signals(&sys.signals).iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["NORWALK_EMS", "SIREN_SIGNAL_1"]);
-        assert_eq!(signals_problem("x", &sys.signals).unwrap(), "x: Signal NEWER: no such pattern as \"chirp\".");
+        assert_eq!(signals_problem("x", &sys.signals).unwrap(), "x: Signal NEWER: its pattern isn't one this version knows.");
     }
 
     #[test]
@@ -5916,6 +5942,13 @@ mod tests {
         c.systems[1].record_talkgroups.talkgroup_deny.clear();
         assert!(c.problem().unwrap().contains("\"Only some\""), "{:?}", c.problem());
         c.systems[1].record_talkgroups = Default::default();
+        // A plugin delay's talkgroups are the same type, checked the same way, saved as it reads.
+        c.systems[1].plugin_delays = serde_json::from_value(serde_json::json!([{ "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1001 x"] }, "delayS": 60 }])).unwrap();
+        assert!(c.problem().unwrap().starts_with("west: a delay's talkgroups: \"x\" isn't a talkgroup"), "{:?}", c.problem());
+        c.systems[1].plugin_delays[0].talkgroups.talkgroup_allow = vec!["1001".into()];
+        assert_eq!(c.problem(), None);
+        assert!(serde_json::to_string(&c.systems[1]).unwrap().contains(r#""pluginDelays":[{"talkgroups":{"talkgroupMode":"only","talkgroupAllow":["1001"]},"delayS":60.0}]"#));
+        c.systems[1].plugin_delays.clear();
         // A second site of east: its own control channel, east's rules; site names its own.
         c.systems[0].sites.push(Site { name: "east-2".into(), control_channels_hz: vec![851_212_500.0], ..Default::default() });
         let e = c.engine_config(0.0, &Default::default());
