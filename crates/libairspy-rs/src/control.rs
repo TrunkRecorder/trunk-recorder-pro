@@ -515,11 +515,13 @@ pub(crate) mod tests {
         let transport = Arc::new(MockTransport::default());
         let device = Device::from_transport(Arc::clone(&transport) as Arc<_>);
         let calls = transport.take_recorded();
-        // Then packing off, as airspy_open_init leaves every device.
-        assert_eq!(calls.len(), 3, "the count query twice, then packing off");
-        assert_eq!(calls[0].request, wire::GET_SAMPLERATES);
+        // The receiver off first, whatever it was left in; then packing
+        // off, as airspy_open_init leaves every device.
+        assert_eq!(calls.len(), 4, "receiver off, the count query twice, then packing off");
+        assert_eq!((calls[0].request, calls[0].value), (wire::RECEIVER_MODE, wire::RECEIVER_MODE_OFF));
         assert_eq!(calls[1].request, wire::GET_SAMPLERATES);
-        assert_in_setter(&calls[2], wire::SET_PACKING, 0);
+        assert_eq!(calls[2].request, wire::GET_SAMPLERATES);
+        assert_in_setter(&calls[3], wire::SET_PACKING, 0);
         // The C fallback pair, undoubled for the IQ default; asserted
         // against the independent wire transcription so production
         // drift is caught.

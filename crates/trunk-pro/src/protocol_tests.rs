@@ -607,7 +607,7 @@ fn the_servers_messages() {
         };
         r.call_start(p25, &c, now - 10);
         r.call_end(p25, &c, now - 6);
-        r.unit(p25, &trunk_recorder_plugin::UnitEvent { unit: 7, talkgroup: Some(101), what: trunk_recorder_plugin::UnitWhat::Affiliation, ..Default::default() }, now);
+        r.unit(p25, &trunk_recorder_plugin::UnitEvent { unit: 7, talkgroup: Some(101), what: trunk_recorder_plugin::UnitWhat::Affiliation, ..Default::default() }, None, now);
         r.concluded(p25, &serde_json::from_value(json!({ "freq": 851_012_500u64, "snr": 18.5, "errorList": [{ "frames": 50, "error_count": 2, "bad_frames": 0 }] })).unwrap(), now);
     }
     ctx.series.lock().unwrap().insert(&trunk_app::stats::Rollup { t: now / 60 * 60, values: [("sys/p25/cc/good".to_string(), [30.0, 28.0, 33.0])].into() });
@@ -704,6 +704,13 @@ fn the_servers_messages() {
         crate::runtime::PhaseInfo { phase: trunk_app::protocol::Phase::Running, error: Some("x".into()), ended: false, restart_needed: true }.message(),
         crate::server::devices(),
         ToClient::Radios { radios: crate::radio::radios_json(false, &[], false) },
+        // bladeRFs as they're found (the list above has only those plugged in here): one not opened yet, one that has been.
+        {
+            crate::radio::remember("bladerf:0123456789abcdef0123456789abcdef", crate::radio::Caps { model: "bladeRF 2.0".into(), rates: Some(crate::radio::Rates::Range { min: 520_834.0, max: 61_440_000.0 }), ..Default::default() });
+            let mut radios = crate::radio::radios_json(false, &[], false);
+            radios["bladerf"]["devices"] = json!([crate::radio::bladerf::found_radio("f2da893abbe57870603b8df72b72f75f", ""), crate::radio::bladerf::found_radio("0123456789abcdef0123456789abcdef", "bladeRF 2.0")]);
+            ToClient::Radios { radios }
+        },
         // Radios on the network: one that said what it is when opened, one not asked yet, one that can't be.
         ToClient::Radios { radios: crate::radio::radios_json(false, &network_sources(), true) },
         ctx.plugins.list(&cfg),
@@ -871,7 +878,7 @@ fn live_voice_is_the_plugin_topics_chunk() {
 
 /// Sources on the network for a list of radios: a SpyServer remembered as opened, an `rtl_tcp` nothing answers at.
 fn network_sources() -> Vec<trunk_app::config::Source> {
-    crate::radio::remember(&crate::radio::spyserver::key("spy.test"), crate::radio::Caps { model: "Airspy R2 / Mini".into(), rates: Some(crate::radio::Rates::List(vec![2_500_000, 1_250_000])), gains: trunk_app::gain::Reported { steps: (0..=21).map(f64::from).collect(), ..Default::default() } });
+    crate::radio::remember(&crate::radio::spyserver::key("spy.test"), crate::radio::Caps { model: "Airspy R2 / Mini".into(), rates: Some(crate::radio::Rates::List(vec![2_500_000, 1_250_000])), gains: trunk_app::gain::Reported { steps: (0..=21).map(f64::from).collect(), ..Default::default() }, ..Default::default() });
     let src = |kind: serde_json::Value| -> trunk_app::config::Source { serde_json::from_value(kind).unwrap() };
     vec![
         src(json!({ "type": "spyserver", "address": "spy.test", "centerHz": 0, "rateHz": 2500000 })),

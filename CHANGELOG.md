@@ -12,6 +12,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   being uploaded and, sharing the real call's talkgroup and start second, could crowd it out at
   Broadcastify. A call that goes quiet and reappears on a new channel is still its next
   transmission, a call of its own, unchanged.
+- **16-bit samples stay 16-bit until the channelizer takes them.** A bladeRF's sc16 and sc12, a USRP's, a
+  SoapySDR device's that sends 16-bit samples (a bladeRF through SoapyBladeRF), a SpyServer's 16-bit stream
+  (its digital gain still divided out) and cs16 captures were made
+  float I/Q on the radio's thread, which then went through the queue and the decoding thread at twice their
+  bytes; they're now made float only as the channelizer copies them in, as 8-bit samples are. Replaying a
+  16-bit capture takes 11 % less CPU: on a Ryzen AI 9 HX 370, one core keeps up with 124 MSPS instead of 111
+  on its Zen 5 cores, 90 instead of 80 on its Zen 5c cores (`tools/format-cost`). A bladeRF oversampling at
+  122.88 MSPS with sc12 and one FM channel took about a third less CPU on its radio thread and about 5 points
+  of a core less on its decoding thread, and kept up in every run; before, the decoding thread sometimes
+  reached a whole core and the queue dropped samples (3 runs in 9). A USRP B200mini at 61.44 MSPS: its
+  decoding thread took 34–36 % of a core instead of 40–44 %, its radio thread about half its own time.
 - **A wrong access token is refused.** A token sent that isn't one of the recorder's (removed, made again,
   mistyped) now gets 401, on every route and the WebSocket, even with anonymous View on: before, it was taken as
   no token at all and quietly got View, so an app couldn't tell "your token was refused". No token is unchanged.
@@ -25,11 +36,53 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   the call the pattern was last heard on, in the Listen player (the tones themselves when that call wasn't
   kept). **Add** now opens the system's **Signals** in Setup with the pattern filled in, to look over
   before adding it, instead of adding it straight away.
+- **bladeRF: oversampling and the sample format on the USB, each set on its own.** A bladeRF 2.0 can
+  **oversample** (the AD9361 at twice its rate, 6.25 to 122.88 MSPS) and send **sc12** (sc16's 12 bits
+  packed into three quarters of the bytes) or **sc8** samples (half the bytes) instead of sc16: Setup
+  has an **Oversample** switch and a **Wire format** beside it, and the config `oversample` and
+  `wireFormat`. Oversampling takes sc8 (the default then) or sc12, and firmware 2.5.0, FPGA image
+  0.16.0 and libbladeRF 2.6.0 (older ones drop samples at its rates). A board, FPGA image or libbladeRF
+  that can't do what's asked isn't started, and the source says which and what version it needs.
+  sc12 has no timestamps, so samples the board drops aren't counted. A Trunk Recorder config's
+  `feature=oversample` and `sample_format=` are imported.
+- **bladeRF with libbladeRF 2.6.0 (release 2025.10): dropped samples weren't counted.** That
+  libbladeRF numbers its sample formats differently under the same library name, and the source asked
+  for the packed format, which has no timestamps, instead of sc16 with them. The numbers are now asked
+  of the library. `tools/bladerf-formats` records with each format and mode and says what came.
 - **An RTL-SDR that stops sending samples is reset over USB** before it's reopened (Linux and macOS), as
   unplugging it and plugging it back in would. A wedged dongle (still plugged in, sending nothing) wasn't brought
   back by reopening it: the source reopened it every 2 seconds for as long as it stayed wedged. The log says
   `RTL-SDR … stalled: reset its USB device, as if unplugged and plugged back in`. A reset that didn't bring samples
   back isn't tried again until the dongle has sent some. `tools/rtl-wedge` wedges a dongle to test this.
+- **Which site a talkgroup is heard on** (issue 338), for a system of several sites. A talkgroup's page has a
+  **Sites** card (24 hours or 7 days): each site's grants of it, airtime, share of the air, the radios
+  affiliated there now and when it was last heard, the most active marked. The Talkgroups table has a **Most
+  active site** column ("West +2", or "level" when sites tie) and sorts by site. Counted from each site's own grants (`CopyEnd`), so a call
+  dropped as another site's duplicate, or one nothing recorded, still counts where it was heard. The same from
+  `GET /api/v1/talkgroups/{system}/{talkgroup}/sites` and `radioQuery` `sites`. Kept by site id, so a renamed site
+  keeps its figures; by hour for a day and by day for the week, to keep the registry's writes small. A system of one
+  site stores nothing more. Setup → Data → **Activity by site** (`storage.siteActivity`) turns it off, and Low-write
+  does too.
+- **A radio on the network (`rtl_tcp`, SpyServer, SoapyRemote) no longer reports dropped samples when the network
+  only held them up.** Its samples were judged as a USB radio's: arriving 5 ms or more later than before for 3 s
+  (a TCP retransmit, a queue in a router or on either computer) was counted as samples lost, **Unreported**,
+  though the server had sent every one. They're now taken as an internet stream's are: late is only late. A
+  quiet spell is filled in after 5 s, not 1, the delivered rate is measured over 30 s, and the clock follows the
+  link loosely. What the server itself drops is still counted where it says so (a SpyServer's skipped messages,
+  SoapyRemote's overflows). Samples that never come, nobody saying so (an `rtl_tcp` server, or a SpyServer
+  dropping them without a gap in its numbering), are still counted as **Unreported** when they go on: the
+  samples coming slower than a crystal allows (0.1 % short) for 90 s running. A delay that lasts isn't. **Clock
+  vs PC** isn't shown for such a radio while they do: it ran tens of thousands of ppm slow, which is no crystal's.
+- A radio opened again while recording (a server connected to again, a radio reopened after an error, one taken
+  back after Release) has the time it missed filled in with silence as its samples come again, so they go on at
+  the time they were made. (Not a stream: its server sends its last seconds as it's connected to again.) Before, only what passed a quiet spell was filled in (1 s on USB, 5 s over the
+  network), and the rest left the source's clock behind the air until it re-anchored.
+- **Link delay** for a radio over the network (`rtl_tcp`, SpyServer, SoapyRemote): how late its
+  samples came each second, against the link at its best, under **Dropped** on the RF page, with its history on
+  the source's page (`<source>/lateMs` in the stats). Late isn't lost; samples that never come, steadily, are
+  counted as **Unreported** (above). A minute in which a radio's samples came 250 ms
+  late or more is told in the log's summary of the minute, as information ("its samples came up to 640 ms late,
+  the network or its server holding them up").
 
 ## [0.6.6] — 2026-12-09
 
@@ -79,8 +132,10 @@ at 256 kS/s (chosen by hand) and an IQ capture of one radio. **Upgrade if you ha
   asked again the next time the radios are listed instead of being remembered for the run. Both are asked twice as
   it opens (one just plugged in can miss the first), the assumed pair stands only for a radio whose firmware says
   it's an R2, and a source won't start on rates its radio didn't list (set by the R2's pair, a Mini at 2.5 MSPS ran
-  at 3): "didn't say which sample rates it runs at …: unplug it and plug it back in". Nothing needs installing for an
-  Airspy: the driver is built in.
+  at 3): "didn't say which sample rates it runs at …: unplug it and plug it back in". An Airspy is now switched off
+  as it opens, before it's asked, and the second ask waits a moment: one left streaming by a program that was killed,
+  or reopened the moment a Restart closed it, could miss both asks and refuse to start. One that couldn't be switched
+  off as it closed is said in the log. Nothing needs installing for an Airspy: the driver is built in.
 
 ## [0.6.5] — 2026-12-05
 

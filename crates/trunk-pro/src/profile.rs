@@ -43,6 +43,7 @@ fn measure(cfg: &Config, req: &Request) -> Result<Value, String> {
             Ok(SourceMsg::Samples { block, .. }) => {
                 match &block {
                     crate::sdr::Block::U8(b) => p.push_u8(b),
+                    crate::sdr::Block::I16 { iq, scale } => p.push_i16(iq, *scale),
                     crate::sdr::Block::Iq(b) => p.push_iq(b),
                     crate::sdr::Block::Real16(_) | crate::sdr::Block::Audio { .. } => {}
                 }
@@ -53,7 +54,7 @@ fn measure(cfg: &Config, req: &Request) -> Result<Value, String> {
                 break;
             }
             Ok(SourceMsg::End { .. }) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(SourceMsg::Tuned { .. } | SourceMsg::Gain { .. } | SourceMsg::Opened { .. } | SourceMsg::Released { .. }) => {}
+            Ok(SourceMsg::Tuned { .. } | SourceMsg::Gain { .. } | SourceMsg::Opened { .. } | SourceMsg::Released { .. } | SourceMsg::Reopened) => {}
             Err(RecvTimeoutError::Timeout) if last.elapsed() > TIMEOUT => {
                 err = Some("the source sent nothing".into());
                 break;

@@ -7,6 +7,7 @@
 //! sink never holds a live radio up: a full queue costs that block, counted,
 //! not the driver's own buffer (which an RTL-SDR would overflow unseen).
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -40,6 +41,10 @@ pub enum SourceMsg {
     Opened { source: usize, radio: OpenedRadio },
     /// A finite source (a capture file) has no more data.
     End { source: usize },
+    /// The source's radio is being opened again ([`run_with`]: after an error, a server reconnected
+    /// to, a release): after the samples before it, so its decoding thread fills in what it missed
+    /// before the next ([`trunk_app::Feeder::reopened`]).
+    Reopened,
     /// Source `source`'s radio was let go of ([`Control::hold`]: closed, nothing opens it) or,
     /// `released` false, taken back (opened again as after an error).
     Released { source: usize, released: bool },
@@ -49,6 +54,10 @@ pub enum SourceMsg {
 pub enum Block {
     /// 8-bit offset I/Q (RTL-SDR; a HackRF's signed bytes, offset as sent).
     U8(Pooled<u8>),
+    /// 16-bit I/Q, read as `scale` says (the bits its values hold, a gain to divide out:
+    /// [`trunk_core::dsp::iq16::I16Scale`]), made float as the channelizer takes them, as 8-bit
+    /// samples are: a quarter of the bytes of float I/Q through the queue and the decoding thread.
+    I16 { iq: Pooled<i16>, scale: I16Scale },
     /// Float I/Q.
     Iq(Pooled<Complex32>),
     /// Real samples at twice the I/Q rate (an Airspy's or RFOne's ADC, libairspy's
@@ -85,6 +94,7 @@ impl Block {
     pub fn len(&self) -> usize {
         match self {
             Block::U8(b) => b.len() / 2,
+            Block::I16 { iq, .. } => iq.len() / 2,
             Block::Iq(b) => b.len(),
             Block::Real16(b) => b.len() / 2,
             Block::Audio { samples, channels } => samples.len() / channels.max(&1),
@@ -183,7 +193,7 @@ pub struct Sink {
     pub asked: Option<Gain>,
     bytes: Pool<u8>,
     iq: Pool<Complex32>,
-    real: Pool<i16>,
+    shorts: Pool<i16>,
     audio: Pool<f32>,
     /// Bytes per 8-bit message, and the one being gathered (its dropped, when the last part came).
     gather: usize,
@@ -202,7 +212,7 @@ impl Sink {
     /// For source `source` at `rate_hz`; `live`: a radio (see [`Sink::live`]).
     pub fn new(source: usize, tx: SyncSender<SourceMsg>, rate_hz: f64, live: bool) -> Sink {
         let gather = ((rate_hz * 2.0 * GATHER.as_secs_f64()) as usize).clamp(16 << 10, 1 << 20);
-        Sink { source, tx, live, lost: 0, queue_lost: 0, queued: Arc::default(), closed: false, asked: None, bytes: Pool::default(), iq: Pool::default(), real: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None, heard: false, may_reset: true, reset: None }
+        Sink { source, tx, live, lost: 0, queue_lost: 0, queued: Arc::default(), closed: false, asked: None, bytes: Pool::default(), iq: Pool::default(), shorts: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None, heard: false, may_reset: true, reset: None }
     }
 
     /// Whether the driver may reset the radio's USB device now that its stream has stalled: a
@@ -222,9 +232,14 @@ impl Sink {
         self.iq.take(n)
     }
 
+    /// An empty buffer for `n` 16-bit values, to fill and [`Sink::send`] ([`Block::I16`]).
+    pub fn i16_buffer(&self, n: usize) -> Pooled<i16> {
+        self.shorts.take(n)
+    }
+
     /// Real samples, copied ([`Block::Real16`]).
     pub fn real16(&mut self, s: &[i16], dropped: u64, at: Instant) -> bool {
-        let b = Block::Real16(self.real.copy(s));
+        let b = Block::Real16(self.shorts.copy(s));
         self.send(b, dropped, at)
     }
 
@@ -519,6 +534,7 @@ pub fn run_with<R: Radio>(source: usize, mut radio: R, asked: Option<Gain>, tx: 
     let held = || ctl.as_ref().is_some_and(|c| c.held());
     let mut released = false;
     let mut may_reset = true;
+    let mut opened = false;
     while !stop.load(Ordering::Relaxed) {
         if held() {
             if !released {
@@ -539,6 +555,10 @@ pub fn run_with<R: Radio>(source: usize, mut radio: R, asked: Option<Gain>, tx: 
         let now = ctl.as_ref().and_then(|c| *c.current_gain.lock().unwrap());
         if let Some(g) = now {
             radio.gain_to(g);
+        }
+        // (Waits for room if it must: it marks where the gap is, as a retune's does.)
+        if std::mem::replace(&mut opened, true) && tx.send(SourceMsg::Reopened).is_err() {
+            return;
         }
         let mut sink = Sink::new(source, tx.clone(), radio.rate_hz(), true);
         sink.asked = now.or(asked);
@@ -1220,17 +1240,22 @@ mod tests {
             let (fail, ctl, stop) = (fail.clone(), ctl.clone(), stop.clone());
             std::thread::spawn(move || run_with(0, Says(fail), Some(Gain::Db(33.8)), tx, stop, Some(ctl)))
         };
-        let gain = |rx: &Receiver<SourceMsg>| loop {
-            match rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(SourceMsg::Gain { asked, set, .. }) => return (asked, set),
-                Ok(_) => {}
-                Err(e) => panic!("nothing said: {e}"),
+        // The gain it opened at, and whether it was said to be opened again first (its decoding fills in the gap).
+        let gain = |rx: &Receiver<SourceMsg>| {
+            let mut reopened = false;
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(SourceMsg::Gain { asked, set, .. }) => return (asked, set, reopened),
+                    Ok(SourceMsg::Reopened) => reopened = true,
+                    Ok(_) => {}
+                    Err(e) => panic!("nothing said: {e}"),
+                }
             }
         };
-        assert_eq!(gain(&rx), (Gain::Db(33.8), Gain::Db(33.0)), "the source's, as the radio set it");
+        assert_eq!(gain(&rx), (Gain::Db(33.8), Gain::Db(33.0), false), "the source's, as the radio set it; opened the first time");
         *ctl.current_gain.lock().unwrap() = Some(Gain::Db(20.0));
         fail.store(true, Ordering::Relaxed);
-        assert_eq!(gain(&rx), (Gain::Db(20.0), Gain::Db(21.0)), "reopened: the last it was set to");
+        assert_eq!(gain(&rx), (Gain::Db(20.0), Gain::Db(21.0), true), "reopened, and said so: the last it was set to");
         stop.store(true, Ordering::Relaxed);
         t.join().unwrap();
     }

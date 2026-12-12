@@ -116,7 +116,7 @@ Each source then has a card:
 | **Noise floor**, dBFS | The median power across the band. It rises with gain, and with interference. A sudden rise with no gain change means something nearby started making noise. |
 | **Headroom**, dB | How far the strongest signals are below full scale (the point where the radio clips). Under the meter: the share of samples clipping, if any. |
 | **Frequency error**, ppm | How far off the radio's frequency is, measured against the control channels (the towers' frequencies are very accurate). With AutoTune on it's corrected as it's measured; otherwise it says **AutoTune** off. It needs a control channel to measure. Steady: set the source's ppm. Drifting: temperature. See [Radios](radios.md). |
-| **Dropped**, samples/s | Samples lost because the computer or the USB bus didn't keep up. Anything but zero is red: calls on that source lose audio. Under it, where they were counted: **Driver** (reported by the radio's driver), **Queue full** (decoding fell behind) and **Unreported** (reported by nobody, found against the clock). See [Dropped samples](../troubleshooting.md#dropped-samples). |
+| **Dropped**, samples/s | Samples lost because the computer or the USB bus didn't keep up. Anything but zero is red: calls on that source lose audio. Under it, where they were counted: **Driver** (reported by the radio's driver), **Queue full** (decoding fell behind) and **Unreported** (reported by nobody, found against the clock). For a radio over the network (`rtl_tcp`, SpyServer, SoapyRemote), **Link delay**: how late its samples came in the last second, against the link at its best. Late isn't lost; samples that never come, steadily, are counted as **Unreported**. See [Dropped samples](../troubleshooting.md#dropped-samples) and [A radio over the network](../troubleshooting.md#a-radio-over-the-network). |
 
 Under **Frequency error** is **Clock vs PC**, the radio's sample clock against this computer's,
 in ppm. A source that none of the systems or channels use shows an **Unused** chip with
@@ -179,7 +179,7 @@ Click a source's name for its own page, which adds:
   **Quality** (see [Decode](#decode)). If every carrier is off by about the same ppm, it says so:
   set the source's ppm or turn on AutoTune.
 - **Over time**: noise floor and peaks, frequency error (measured and corrected), dropped samples,
-  clipping.
+  clipping, and for a radio over the network its link delay.
 
 On the desktop app, editors also see an **IQ capture** card at the bottom of the page; see
 [Recordings](recordings.md).
@@ -259,18 +259,28 @@ latest **Events** (its title opens the [Events](interface.md#events) page for th
 **Control channel log**, and last the **Tones** card (see [Signals](signals.md#the-tones-card)).
 
 The **Talkgroups** table can show **All**, **New**, **Unknown**, **Ignored** or **Encrypted** (more
-than half their calls encrypted), sorted by **Airtime**, **Calls**, **Latest** or **Newest**. The
+than half their calls encrypted), sorted by **Airtime**, **Calls**, **Latest** or **Newest** (and, for a system of several sites, **Site**). In
+such a system the table has a **Most active site** column: where the talkgroup had the most airtime in the
+range, and "+2" for the other sites it was heard on; "level" when two sites had the same airtime, "—" when none was heard yet. The
 **Ignore** button (trunked systems only, for people who may edit) stops recording a talkgroup by
 marking it Ignore in the system's talkgroups; it takes effect at once, even while recording. Click
 it again (**Ignored ✕**) to record it again.
 
 Click a talkgroup or a radio anywhere for its own page. A talkgroup's page has **NOT IN FILE** and
 **IGNORED** badges, **Calls, 7 days**, **Airtime, 7 days**, **Encrypted** and **Affiliated now**,
-then **Last 7 days**, **Who talks here**, **Encryption heard** (cipher and key ID, when
+then **Last 7 days**, **Sites** (a system of several sites: see below), **Who talks here**, **Encryption heard** (cipher and key ID, when
 encrypted calls were heard), its **Calls** (with **Play** and **Load older**) and **Affiliated
 with it**. A radio's page has a **DEREGISTERED** badge when it deregistered, with who it talks
 with, its latest transmissions, calls and affiliations. Names are edited there; see
 [Editing a talkgroup](talkgroups-and-units.md#editing-a-talkgroup).
+
+A talkgroup's **Sites** card, for a system of several sites, has **24 h** and **7 days** (counted by
+day beyond the last 24 hours, so up to a day more at the far end). Each site's row has its **Calls** (grants on its control channel, whether or not the call was
+recorded, and whichever site's copy was kept), **Airtime**, **Share** of the sites' airtime together,
+**Radios** (affiliated with the talkgroup at that site now, as it last told) and **Last heard**, with the
+most active marked (none, on a tie). A call heard on two sites counts on both, so the calls here can add up to more than the
+talkgroup's. Only counts, never where a radio is. The figures start when this version first runs; earlier
+calls weren't counted by site.
 
 ### Active calls
 

@@ -104,10 +104,10 @@ pub enum SourceKind {
         agc: bool,
         #[serde(default)]
         antenna: String,
-        /// Samples on the wire: "sc16", "sc12" (B2xx), "sc8"; "" = sc16, or
-        /// sc12 for a B2xx on a USB 2.0 link above 8 MSPS.
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        wire_format: String,
+        /// Samples on the wire: sc12 for a B2xx only; Auto = sc16, or sc12
+        /// for a B2xx on a USB 2.0 link above 8 MSPS.
+        #[serde(default, skip_serializing_if = "WireFormat::is_auto")]
+        wire_format: WireFormat,
     },
     /// An Airspy R2 / Mini, by the driver built in. `serial` hex, "" = the first.
     #[serde(rename_all = "camelCase")]
@@ -146,7 +146,8 @@ pub enum SourceKind {
     /// libbladeRF 2.x (installed separately; loaded at run time). `serial`
     /// "" = the first. `bandwidth_hz`: the analog filter, 0 = the sample
     /// rate. `agc`: the board's AGC instead of `gain_db`. `bias_tee`: power
-    /// an LNA over the RX coax (bladeRF 2.0 only).
+    /// an LNA over the RX coax (bladeRF 2.0 only). `oversample`: the AD9361
+    /// at twice its rate, 6.25–122.88 MSPS (bladeRF 2.0 only).
     #[serde(rename_all = "camelCase")]
     Bladerf {
         #[serde(default)]
@@ -159,6 +160,12 @@ pub enum SourceKind {
         agc: bool,
         #[serde(default)]
         bias_tee: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        oversample: bool,
+        /// Samples on the USB: sc12 and sc8 a bladeRF 2.0 only; Auto = sc16,
+        /// or with `oversample` the best the board takes.
+        #[serde(default, skip_serializing_if = "WireFormat::is_auto")]
+        wire_format: WireFormat,
     },
     /// A HackRF One, natively (nothing to install). `serial` "" = the first.
     /// Gain by stage: the IF LNA 0–40 dB (8 dB steps), the baseband VGA 0–62
@@ -294,6 +301,37 @@ fn airspy_stage() -> u8 {
 fn bladerf_gain() -> f64 {
     30.0
 }
+/// Samples on a radio's link, a USRP's or bladeRF's `wireFormat`: 16-bit, 12-bit packed, or 8-bit
+/// IQ. `Auto` ("", or absent) leaves it to the driver.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WireFormat {
+    #[default]
+    #[serde(rename = "")]
+    Auto,
+    Sc16,
+    Sc12,
+    Sc8,
+}
+
+impl WireFormat {
+    pub fn is_auto(&self) -> bool {
+        *self == WireFormat::Auto
+    }
+
+    /// As the config, UHD and the log say it ("sc12"; "auto").
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WireFormat::Auto => "auto",
+            WireFormat::Sc16 => "sc16",
+            WireFormat::Sc12 => "sc12",
+            WireFormat::Sc8 => "sc8",
+        }
+    }
+}
+
+/// Why a bladeRF can't oversample with sc16 samples: the config check's, and the driver's.
+pub const OVERSAMPLE_NOT_SC16: &str = "an oversampling bladeRF sends sc12 (packed) or sc8 samples, not sc16: pick one of those, or leave the wire format on Auto";
 fn spyserver_gain() -> u32 {
     14
 }
@@ -840,22 +878,37 @@ impl Source {
     /// go by (a capture file, a radio that gives no serial). None: not known yet.
     pub fn device(&self, opened: Option<&str>) -> Option<Option<metrics::Device>> {
         let kind = self.kind.info().key.to_string();
-        let at = |address: &str| Some(Some(metrics::Device { kind: kind.clone(), id: DeviceId::Address(without_login(address).to_string()) }));
-        if let Some(server) = self.server() {
-            return at(&server);
+        if let Some(address) = self.network_address() {
+            return Some(Some(metrics::Device { kind, id: DeviceId::Address(address) }));
         }
-        match &self.kind {
-            SourceKind::Stream { url } => return at(&stream_address(url)),
-            SourceKind::Soapy { args, .. } => {
-                if let Some((_, remote)) = soapy_pairs(args).into_iter().find(|(k, v)| k.eq_ignore_ascii_case("remote") && !v.is_empty()) {
-                    return at(remote.split_once("://").map_or(remote.as_str(), |(_, a)| a));
-                }
-            }
-            SourceKind::File { .. } => return Some(None),
-            _ => {}
+        if matches!(self.kind, SourceKind::File { .. }) {
+            return Some(None);
         }
         let serial = opened?.trim();
         Some((!serial.is_empty()).then(|| metrics::Device { kind, id: DeviceId::Serial(serial.to_string()) }))
+    }
+
+    /// Whether its samples come over the network ([`Source::network_address`], or a SoapyRemote server
+    /// it finds itself: `driver=remote` without `remote=`). The one answer to it: what its samples are
+    /// judged by on arrival.
+    pub fn on_network(&self) -> bool {
+        self.network_address().is_some() || matches!(&self.kind, SourceKind::Soapy { args, .. } if soapy_driver_is(args, "remote", false))
+    }
+
+    /// Where its samples come from over the network, without a login, when that's known: a radio's
+    /// server ([`Source::server`]), a SoapyRemote one (`remote=`), a stream's host and path (its series'
+    /// key). None: from this computer, or from a SoapyRemote server it finds itself ([`Source::on_network`]).
+    pub fn network_address(&self) -> Option<String> {
+        let address = match &self.kind {
+            _ if let Some(server) = self.server() => server,
+            SourceKind::Stream { url } => stream_address(url),
+            SourceKind::Soapy { args, .. } => {
+                let (_, remote) = soapy_pairs(args).into_iter().find(|(k, v)| k.eq_ignore_ascii_case("remote") && !v.is_empty())?;
+                remote.split_once("://").map_or(remote.as_str(), |(_, a)| a).to_string()
+            }
+            _ => return None,
+        };
+        Some(without_login(&address).to_string())
     }
 }
 
@@ -3262,16 +3315,26 @@ pub struct StorageSettings {
     /// same, asking by `talkgroup`); off, a talkgroup's list is its recent
     /// calls. About a third as costly as the radio index.
     pub talkgroup_index: bool,
+    /// Keep where each talkgroup and radio is heard, for a system of several
+    /// sites (a talkgroup's Sites card, its most active site): a little more
+    /// of the registry written each time a talkgroup is heard. Off under
+    /// `low_write` ([`StorageSettings::keeps_sites`]).
+    pub site_activity: bool,
 }
 
 impl StorageSettings {
+    /// Whether the registry keeps where talkgroups and radios are heard (a system of several sites).
+    pub fn keeps_sites(&self) -> bool {
+        self.site_activity && !self.low_write
+    }
+
     /// What `commitSeconds` may be.
     pub const COMMIT_SECONDS: std::ops::RangeInclusive<u32> = 10..=3600;
 }
 
 impl Default for StorageSettings {
     fn default() -> Self {
-        StorageSettings { backend: StorageBackend::Sqlite, low_write: false, url: String::new(), retention_days: 120, commit_seconds: 300, stats_days: 365, radio_index: true, talkgroup_index: true, registry_radios: 20_000, registry_days: 365 }
+        StorageSettings { backend: StorageBackend::Sqlite, low_write: false, url: String::new(), retention_days: 120, commit_seconds: 300, stats_days: 365, radio_index: true, talkgroup_index: true, site_activity: true, registry_radios: 20_000, registry_days: 365 }
     }
 }
 
@@ -4181,8 +4244,13 @@ impl Config {
                         return Some(format!("{}: the HydraSDR's bias-T is on {} only, not {input}: turn the bias-T off, or use {0}.", s.title(i), HYDRASDR_INPUTS[0]));
                     }
                 }
-                SourceKind::Usrp { wire_format, .. } if !["", "sc16", "sc12", "sc8"].contains(&wire_format.trim()) => {
-                    return Some(format!("{}: the USRP's wire format is sc16, sc12 or sc8 (or empty, to choose).", s.title(i)));
+                SourceKind::Bladerf { wire_format, oversample, bandwidth_hz, .. } => {
+                    if *oversample && *wire_format == WireFormat::Sc16 {
+                        return Some(format!("{}: {OVERSAMPLE_NOT_SC16}.", s.title(i)));
+                    }
+                    if *oversample && *bandwidth_hz > 0.0 {
+                        return Some(format!("{}: a bladeRF's filter bandwidth can't be set while it oversamples (libbladeRF leaves the AD9361's filters as oversampling needs them): leave it blank.", s.title(i)));
+                    }
                 }
                 _ => {}
             }
@@ -5174,6 +5242,40 @@ mod tests {
         assert!(h.may_be(&other) && h.may_be(&h.clone()));
     }
 
+    /// A bladeRF's oversampling and wire format are set apart; a config without them reads and
+    /// saves as before; the ones it can't run with are refused before the radio opens.
+    #[test]
+    fn a_bladerf_s_oversampling_and_wire_format() {
+        let src = |v: serde_json::Value| -> Source { serde_json::from_value(v).unwrap() };
+        let plain = src(serde_json::json!({ "type": "bladerf", "centerHz": 154e6, "rateHz": 10e6 }));
+        assert!(matches!(&plain.kind, SourceKind::Bladerf { oversample: false, wire_format: WireFormat::Auto, .. }));
+        let j = serde_json::to_value(&plain).unwrap();
+        assert_eq!((j.get("oversample"), j.get("wireFormat")), (None, None), "unset, not written");
+        let problem = |extra: serde_json::Value| {
+            let mut c: Config = serde_json::from_str(r#"{ "sources": [], "conventional": [{ "channels": [{ "freqHz": 154430000, "mode": "fm" }] }] }"#).unwrap();
+            let mut s = serde_json::json!({ "type": "bladerf", "centerHz": 154e6, "rateHz": 10e6 });
+            s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            c.sources.push(src(s));
+            c.problem()
+        };
+        for ok in [
+            serde_json::json!({}),
+            serde_json::json!({ "wireFormat": "sc12" }),
+            serde_json::json!({ "wireFormat": "sc8" }),
+            serde_json::json!({ "wireFormat": "sc16" }),
+            serde_json::json!({ "oversample": true }),
+            serde_json::json!({ "oversample": true, "wireFormat": "sc12" }),
+            serde_json::json!({ "oversample": true, "wireFormat": "sc8", "rateHz": 122.88e6 }),
+        ] {
+            assert_eq!(problem(ok.clone()), None, "{ok}");
+        }
+        let j = serde_json::to_value(src(serde_json::json!({ "type": "bladerf", "centerHz": 154e6, "rateHz": 10e6, "wireFormat": "sc12" }))).unwrap();
+        assert_eq!(j["wireFormat"], "sc12");
+        assert!(serde_json::from_value::<Source>(serde_json::json!({ "type": "bladerf", "centerHz": 154e6, "rateHz": 10e6, "wireFormat": "sc4" })).is_err());
+        assert!(problem(serde_json::json!({ "oversample": true, "wireFormat": "sc16" })).unwrap().contains(OVERSAMPLE_NOT_SC16));
+        assert!(problem(serde_json::json!({ "oversample": true, "bandwidthHz": 20e6 })).unwrap().contains("bandwidth can't be set while it oversamples"));
+    }
+
     /// Found radios as a source picks them, every kind alike: one with no serial, or another's,
     /// can't be (with more than one of its family plugged in), except an RTL-SDR, which is picked
     /// by its index instead; one another source names (by serial or index) can't be; one may be
@@ -5296,6 +5398,17 @@ mod tests {
         let remote = src(serde_json::json!({ "type": "soapy", "args": "driver=remote,remote=tcp://me@server:55132,remote:driver=airspy", "centerHz": 0, "rateHz": 2500000 }));
         let stream = src(serde_json::json!({ "type": "stream", "url": "https://user:pw@feeds.example.com/123?key=abc" }));
         let file = src(serde_json::json!({ "type": "file", "path": "/tmp/a.cu8", "realtime": false, "centerHz": 0, "rateHz": 2400000 }));
+        // Over the network, by where, without a login: a radio's server, SoapyRemote's, a stream's host and path.
+        let local_soapy = src(serde_json::json!({ "type": "soapy", "args": "driver=airspy", "centerHz": 0, "rateHz": 2500000 }));
+        assert_eq!(
+            [&usb, &tcp, &spy, &remote, &stream, &file, &local_soapy].map(|s| s.network_address()),
+            [None, Some("Pi.local:1234".into()), Some("pi.local:6000".into()), Some("server:55132".into()), Some("feeds.example.com/123".into()), None, None]
+        );
+        // On the network all the same: a SoapyRemote server it finds itself (no address to go by), and the rest
+        // with one; not a radio or a file on this computer.
+        let found = src(serde_json::json!({ "type": "soapy", "args": "driver=remote,remote:driver=airspy", "centerHz": 0, "rateHz": 2500000 }));
+        assert_eq!((found.network_address(), found.on_network()), (None, true));
+        assert_eq!([&usb, &tcp, &spy, &remote, &stream, &file, &local_soapy].map(|s| s.on_network()), [false, true, true, true, true, false, false]);
         let json = |d: Option<Option<metrics::Device>>| serde_json::to_value(d.flatten()).unwrap();
         assert_eq!(usb.device(None), None, "not opened: not known yet");
         assert_eq!(usb.device(Some(" ")), Some(None), "opened, no serial");
@@ -5787,6 +5900,7 @@ mod tests {
             serde_json::json!({ "type": "usrp", "args": "serial=31A", "centerHz": 858e6, "rateHz": 8e6, "gainDb": 32, "antenna": "TX/RX", "ppm": -1.98, "wireFormat": "sc12" }),
             serde_json::json!({ "type": "airspy", "centerHz": 852e6, "rateHz": 6e6, "gainMode": "manual", "lnaStep": 12 }),
             serde_json::json!({ "type": "bladerf", "centerHz": 857e6, "rateHz": 8e6 }),
+            serde_json::json!({ "type": "bladerf", "centerHz": 857e6, "rateHz": 122.88e6, "oversample": true, "wireFormat": "sc12" }),
             serde_json::json!({ "type": "hackrf", "centerHz": 852e6, "rateHz": 8e6, "lnaDb": 24, "amp": true }),
             serde_json::json!({ "type": "soapy", "args": "driver=sdrplay", "centerHz": 852e6, "rateHz": 8e6 }),
             serde_json::json!({ "type": "file", "path": "a.cu8", "centerHz": 852e6, "rateHz": 2.4e6, "realtime": true }),
