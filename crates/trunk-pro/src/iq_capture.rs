@@ -695,6 +695,19 @@ impl Written {
     }
 }
 
+/// Float I/Q as the capture's cs16, into `out`, counted in `w`.
+fn cs16_of<'a>(iq: &[Complex32], w: &mut Written, out: &'a mut Vec<u8>) -> &'a [u8] {
+    w.format = Some(SampleFormat::Cs16);
+    w.samples += iq.len() as u64;
+    out.clear();
+    out.reserve(iq.len() * 4);
+    for v in iq {
+        out.extend_from_slice(&full_scale(v.re).to_le_bytes());
+        out.extend_from_slice(&full_scale(v.im).to_le_bytes());
+    }
+    out
+}
+
 fn write_samples(rx: mpsc::Receiver<Chunk>, path: &Path, activity: &Activity) -> Result<Written, String> {
     let fail = |e: std::io::Error| Problem::of(Doing::Write, path, &e).to_string();
     let mut file = BufWriter::with_capacity(1 << 20, files::create(path)?);
@@ -737,27 +750,9 @@ fn write_samples(rx: mpsc::Receiver<Chunk>, path: &Path, activity: &Activity) ->
             Ok(Chunk::Real16(v)) => {
                 iq_of_real.clear();
                 real.get_or_insert_with(trunk_core::dsp::real_iq::RealToIq::new).push(&v, &mut iq_of_real);
-                w.format = Some(SampleFormat::Cs16);
-                w.samples += iq_of_real.len() as u64;
-                out.clear();
-                out.reserve(iq_of_real.len() * 4);
-                for v in &iq_of_real {
-                    out.extend_from_slice(&full_scale(v.re).to_le_bytes());
-                    out.extend_from_slice(&full_scale(v.im).to_le_bytes());
-                }
-                &out
+                cs16_of(&iq_of_real, &mut w, &mut out)
             }
-            Ok(Chunk::Iq(iq)) => {
-                w.format = Some(SampleFormat::Cs16);
-                w.samples += iq.len() as u64;
-                out.clear();
-                out.reserve(iq.len() * 4);
-                for v in &iq {
-                    out.extend_from_slice(&full_scale(v.re).to_le_bytes());
-                    out.extend_from_slice(&full_scale(v.im).to_le_bytes());
-                }
-                &out
-            }
+            Ok(Chunk::Iq(iq)) => cs16_of(&iq, &mut w, &mut out),
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => return Err("The radio stopped sending samples during the capture.".into()),
         };

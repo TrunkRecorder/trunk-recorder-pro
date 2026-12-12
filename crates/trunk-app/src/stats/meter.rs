@@ -97,23 +97,6 @@ impl SampleMeter {
         self.looked += looked;
     }
 
-    /// Real samples at twice the I/Q rate, 16-bit full scale: the ADC's own peak and clipping.
-    pub fn real16(&mut self, v: &[i16]) {
-        self.samples += v.len() as u64 / 2;
-        let mut peak = 0u16;
-        let mut clipped = 0u64;
-        let mut looked = 0u64;
-        for x in v.chunks_exact(2).step_by(EVERY) {
-            let m = x[0].unsigned_abs().max(x[1].unsigned_abs());
-            peak = peak.max(m);
-            clipped += (m as f32 / 32768.0 >= 0.99) as u64;
-            looked += 1;
-        }
-        self.peak = self.peak.max(peak as f32 / 32768.0);
-        self.clipped += clipped;
-        self.looked += looked;
-    }
-
     /// Float IQ (full scale 1).
     pub fn iq(&mut self, iq: &[Complex32]) {
         self.samples += iq.len() as u64;

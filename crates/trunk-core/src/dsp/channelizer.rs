@@ -351,13 +351,7 @@ impl Channelizer {
     /// would be (bin 0 at the center), so heads, pre-roll and the spectrum read it the same.
     pub fn feed_real16(&mut self, x: &[i16]) -> (usize, bool) {
         assert!(x.len() % 2 == 0, "channelizer: an odd number of real samples");
-        if self.real.is_none() {
-            assert!(self.block == 0 && self.fill == 0, "channelizer: fed real samples after I/Q");
-            // (Block b starts at real sample 2·b·L: an even L keeps the heads' phase.)
-            assert!(self.l % 2 == 0, "channelizer: real samples need an even L");
-            let n = self.n;
-            self.real = Some((0..n / 2).map(|k| Complex32::from_polar(1.0, (-PI * k as f64 / n as f64) as f32)).collect());
-        }
+        self.take_real();
         let take = (self.l - self.fill).min(x.len() / 2);
         let base = self.p - 1 + self.fill;
         for (z, s) in self.x[base..base + take].iter_mut().zip(x.chunks_exact(2)) {
@@ -371,7 +365,20 @@ impl Channelizer {
         (2 * take, ran)
     }
 
-    /// Fed real samples ([`Channelizer::feed_real16`]).
+    /// It is fed real samples ([`Channelizer::feed_real16`]) from now on, before anything is fed:
+    /// what fills a gap is then real samples too. Said again, nothing changes.
+    pub fn take_real(&mut self) {
+        if self.real.is_some() {
+            return;
+        }
+        assert!(self.block == 0 && self.fill == 0, "channelizer: fed real samples after I/Q");
+        // (Block b starts at real sample 2·b·L: an even L keeps the heads' phase.)
+        assert!(self.l % 2 == 0, "channelizer: real samples need an even L");
+        let n = self.n;
+        self.real = Some((0..n / 2).map(|k| Complex32::from_polar(1.0, (-PI * k as f64 / n as f64) as f32)).collect());
+    }
+
+    /// Fed real samples ([`Channelizer::take_real`]).
     pub fn is_real(&self) -> bool {
         self.real.is_some()
     }

@@ -325,7 +325,9 @@ spectrum by half the real rate, which puts the inverted IF upright with its cent
 split step stores the spectrum in IQ order (bin 0 at the center), so heads, pre-roll and the
 spectrum readers are unchanged, and zeroes the band edge, where the real samples' DC (the ADC's
 offset) and half their rate land. A block starts at real sample 2·b·L, and L = 3(P − 1) is even, so
-the heads' phase correction is the same. This is the conversion `dsp::real_iq` does (an fs/4 shift,
+the heads' phase correction is the same. A channelizer takes real samples or IQ, set before anything
+is fed (`Channelizer::take_real`): `Feeder::push_real16` says so first (`Engine::real_samples`), so a
+gap before the first block (samples lost before it) is filled with real samples too. This is the conversion `dsp::real_iq` does (an fs/4 shift,
 a half-band filter, decimation by 2) done by the FFT the channelizer runs anyway: the image is at
 the samples' own floor, the response flat to the band edge, and the channelizer costs about 0.8 ns
 an IQ sample more than for IQ instead of `real_iq`'s 3.4 (an M4 Pro, `channelizer::speed`).

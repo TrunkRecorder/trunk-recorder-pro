@@ -14,6 +14,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   is at the samples' own floor instead of 80 dB down, and the response is flat to the band edge. The
   survey, the profiler and IQ captures still make them I/Q with `real_iq` (a capture on its writer
   thread, only while it writes).
+- **An Airspy's or RFOne's level is its ADC's.** The sample meter read the I/Q made from its real samples,
+  half their amplitude, so its peak showed about 6 dB under the ADC's and clipping (full scale) never
+  registered. It reads the real samples now: the source's peak is about 6 dB higher than before at the
+  same gain, a clipping ADC is warned of, and the gain tuner refuses a gain that clips it.
 - **16-bit samples stay 16-bit until the channelizer takes them.** A bladeRF's sc16 and sc12, a USRP's, a
   SoapySDR device's that sends 16-bit samples (a bladeRF through SoapyBladeRF), a SpyServer's 16-bit stream
   (its digital gain still divided out) and cs16 captures were made
