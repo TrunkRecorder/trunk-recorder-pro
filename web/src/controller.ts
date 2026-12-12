@@ -759,12 +759,36 @@ export type StatsRange = "10m" | "1h" | "6h" | "24h" | "7d" | "30d" | "90d" | "1
 
 /** The history of `series` (names or `prefix*`) over `range`. */
 export function statsQuery(series: string[], range: StatsRange, points?: number): Promise<StatsResult> {
-  return ask<StatsResult>({ type: "statsQuery", id: nextId++, series, range, ...(points ? { points } : {}) });
+  return ask<StatsResult>({ type: "statsQuery", id: nextId++, series, range, ...(points ? { points } : {}) }).then(noteSince);
+}
+
+/** How far back the history goes (Unix s; null: not known yet), as the latest `statsResult` said. */
+let historySince: number | null = null;
+const sinceListeners = new Set<() => void>();
+
+function noteSince(r: StatsResult): StatsResult {
+  if (r.type === "statsResult" && r.since !== undefined && r.since !== historySince) {
+    historySince = r.since;
+    for (const f of sinceListeners) f();
+  }
+  return r;
+}
+
+/** How far back the history goes ([`noteSince`]), kept up as answers come. */
+export function useHistorySince(): number | null {
+  return useSyncExternalStore(
+    (f) => {
+      sinceListeners.add(f);
+      return () => sinceListeners.delete(f);
+    },
+    () => historySince,
+    () => historySince,
+  );
 }
 
 /** The history of `series` from `from` (Unix s) to now. */
 export function statsSince(series: string[], from: number, points?: number): Promise<StatsResult> {
-  return ask<StatsResult>({ type: "statsQuery", id: nextId++, series, from, to: Math.floor(Date.now() / 1000), ...(points ? { points } : {}) });
+  return ask<StatsResult>({ type: "statsQuery", id: nextId++, series, from, to: Math.floor(Date.now() / 1000), ...(points ? { points } : {}) }).then(noteSince);
 }
 
 export type RadioQuery = Omit<Extract<ToRecorder, { type: "radioQuery" }>, "type" | "id">;

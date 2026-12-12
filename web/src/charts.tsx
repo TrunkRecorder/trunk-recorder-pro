@@ -294,10 +294,13 @@ export function TimeSeries(props: { lines: Line[]; height?: number; fmt?: (v: nu
   const { yt, lo, hi } = scale(all, true);
   const rightVs = twoScales ? valuesOf(true) : [];
   const rs = rightVs.length ? scale(rightVs, false) : { yt: [] as number[], lo, hi };
-  let t0 = Math.min(...ts);
-  let t1 = Math.max(...ts);
+  // A history point is its step's middle: the axis takes in the whole of the first and last
+  // steps, so one day's or one week's point reads as a day or a week, not as a few minutes (#389).
+  const half = Math.max(0, ...props.lines.map((l) => (l.data && "t0" in l.data ? l.data.stepS / 2 : 0)));
+  let t0 = Math.min(...ts) - half;
+  let t1 = Math.max(...ts) + half;
   if (t1 - t0 < 120) {
-    // One or two points: a few minutes either side, so they sit in the middle.
+    // One or two live points: a few minutes either side, so they sit in the middle.
     t0 -= 120;
     t1 += 120;
   }
