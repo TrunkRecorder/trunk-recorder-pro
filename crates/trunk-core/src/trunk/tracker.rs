@@ -123,6 +123,11 @@ impl VoiceTracker {
     pub fn set_granted(&mut self, tg: Option<u32>) {
         if self.granted != tg {
             self.granted = tg;
+            // Between transmissions: the last talker isn't the next call's
+            // (a Harris alias names whoever talked last).
+            if !self.active {
+                self.talker = None;
+            }
             let es = self.crypt.es;
             self.set_es(es);
         }
@@ -672,5 +677,33 @@ mod tests {
         let mut out = Vec::new();
         t.link_control(lc::parse(&[0x05, 0x90, 0, 0, 0, 0, 0, 0, 0]), 0.0, &mut out);
         assert!(!out.iter().any(|o| matches!(o, TrackerOut::BaseStationId(_))));
+    }
+
+    /// The last talker stays named after the terminator (a Harris alias in the
+    /// TDULCs is its), and through repeats of the same grant; once the channel
+    /// is granted to another call it names nobody until that call's link
+    /// control names its own, as Phase 2's slot does.
+    #[test]
+    fn a_regrant_forgets_the_last_talker() {
+        let mut t = tracker(None);
+        t.set_granted(Some(100));
+        t.start(0.0, None);
+        let mut out = Vec::new();
+        t.link_control(lc::parse(&[0x00, 0x00, 0x00, 0x00, 0x00, 100, 0x01, 0x02, 0x03]), 0.0, &mut out);
+        t.active = false;
+        t.set_granted(Some(100));
+        assert_eq!(t.talker, Some(0x010203), "the same grant");
+        t.set_granted(Some(401));
+        assert_eq!(t.talker, None, "another call's channel now");
+        // A Harris alias then names nobody.
+        let mut out = Vec::new();
+        t.other_lc(&lc::parse(&[0x32, 0xa4, b'M', b'E', b'D', b'I', b'C', b' ', b'4']), &mut out);
+        t.other_lc(&lc::parse(&[0x33, 0xa4, b'1', 0, 0, 0, 0, 0, 0]), &mut out);
+        assert!(!out.iter().any(|o| matches!(o, TrackerOut::Alias(_))), "{out:?}");
+        // Mid-transmission, a grant change doesn't drop the talker (its link control says what it is).
+        t.start(1.0, None);
+        t.link_control(lc::parse(&[0x00, 0x00, 0x00, 0x00, 0x01, 0x91, 0x0a, 0x0b, 0x0c]), 1.0, &mut out);
+        t.set_granted(Some(100));
+        assert_eq!(t.talker, Some(0x0a0b0c));
     }
 }

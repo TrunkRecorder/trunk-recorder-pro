@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **P25 Phase 1: a voice channel granted to another call forgets the last talker.** Between transmissions, a
+  Harris talker alias (which names no radio) could be credited to the previous call's radio if it came before the
+  new call's link control named its own. Phase 2 slots already did this.
 - **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
   app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
   from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the
