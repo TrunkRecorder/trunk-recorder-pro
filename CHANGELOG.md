@@ -11,6 +11,19 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   fewer sites had heard it. A saved call now waits while another site's copy that may be a
   duplicate of it is still going (no longer than its audio can overlap), and that copy is listed
   on the call that holds it.
+- **An Airspy's or RFOne's real samples are made I/Q by the channelizer's FFT.** Their real samples went
+  through `real_iq` (an fs/4 shift, a 79-tap half-band filter, decimation by 2) on the decoding thread
+  before the channelizer; the channelizer now takes them as they are, each pair in one I/Q slot, and its
+  forward FFT with a split step is the real FFT that makes them I/Q. An RFOne at 10 MSPS on three P25
+  control channels took 0.335 of a core instead of 0.381 (12 % less, an M4 Pro, five 2-minute runs of
+  each), decoding the same; `channelizer::speed` has it at 4.0 ns an I/Q sample instead of 6.6. The image
+  is at the samples' own floor instead of 80 dB down, and the response is flat to the band edge. The
+  survey, the profiler and IQ captures still make them I/Q with `real_iq` (a capture on its writer
+  thread, only while it writes).
+- **An Airspy's or RFOne's level is its ADC's.** The sample meter read the I/Q made from its real samples,
+  half their amplitude, so its peak showed about 6 dB under the ADC's and clipping (full scale) never
+  registered. It reads the real samples now: the source's peak is about 6 dB higher than before at the
+  same gain, a clipping ADC is warned of, and the gain tuner refuses a gain that clips it.
 - **Airspy Stop and Start.** Wait for the receiver-off command to return before
   cancelling outstanding sample reads. This prevents the reopen failure seen
   on Airspy Minis when Stop cancelled reads while receiver-off was still pending.

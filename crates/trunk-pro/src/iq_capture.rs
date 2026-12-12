@@ -57,6 +57,8 @@ enum Chunk {
     /// 16-bit I/Q, read as its scale says ([`Block::I16`]).
     I16(Vec<i16>, I16Scale),
     Iq(Vec<Complex32>),
+    /// Real samples at twice the I/Q rate ([`Block::Real16`]), made I/Q by the writer.
+    Real16(Vec<i16>),
     /// Samples lost here.
     Gap(u64),
 }
@@ -156,6 +158,7 @@ impl Chunk {
             Chunk::Bytes(b) => b.len() as u64 / 2,
             Chunk::I16(v, _) => v.len() as u64 / 2,
             Chunk::Iq(v) => v.len() as u64,
+            Chunk::Real16(v) => v.len() as u64 / 2,
             _ => 0,
         }
     }
@@ -165,7 +168,7 @@ impl Chunk {
             Block::U8(b) => Chunk::Bytes(b[..keep * 2].to_vec()),
             Block::I16 { iq, scale } => Chunk::I16(iq[..keep * 2].to_vec(), *scale),
             Block::Iq(b) => Chunk::Iq(b[..keep].to_vec()),
-            Block::Real16(_) => unreachable!("the inbox makes them I/Q"),
+            Block::Real16(v) => Chunk::Real16(v[..keep * 2].to_vec()),
             Block::Audio { .. } => unreachable!("a stream's audio isn't captured: Tap::samples"),
         }
     }
@@ -692,12 +695,28 @@ impl Written {
     }
 }
 
+/// Float I/Q as the capture's cs16, into `out`, counted in `w`.
+fn cs16_of<'a>(iq: &[Complex32], w: &mut Written, out: &'a mut Vec<u8>) -> &'a [u8] {
+    w.format = Some(SampleFormat::Cs16);
+    w.samples += iq.len() as u64;
+    out.clear();
+    out.reserve(iq.len() * 4);
+    for v in iq {
+        out.extend_from_slice(&full_scale(v.re).to_le_bytes());
+        out.extend_from_slice(&full_scale(v.im).to_le_bytes());
+    }
+    out
+}
+
 fn write_samples(rx: mpsc::Receiver<Chunk>, path: &Path, activity: &Activity) -> Result<Written, String> {
     let fail = |e: std::io::Error| Problem::of(Doing::Write, path, &e).to_string();
     let mut file = BufWriter::with_capacity(1 << 20, files::create(path)?);
     let mut hash = Sha512::new();
     let mut w = Written::default();
     let mut out = Vec::new();
+    // (An Airspy's real samples, made I/Q here: only while a capture writes them.)
+    let mut real: Option<trunk_core::dsp::real_iq::RealToIq> = None;
+    let mut iq_of_real = Vec::new();
     loop {
         let next = rx.recv_timeout(STALL);
         if next.is_ok() {
@@ -728,17 +747,12 @@ fn write_samples(rx: mpsc::Receiver<Chunk>, path: &Path, activity: &Activity) ->
                 }
                 &out
             }
-            Ok(Chunk::Iq(iq)) => {
-                w.format = Some(SampleFormat::Cs16);
-                w.samples += iq.len() as u64;
-                out.clear();
-                out.reserve(iq.len() * 4);
-                for v in &iq {
-                    out.extend_from_slice(&full_scale(v.re).to_le_bytes());
-                    out.extend_from_slice(&full_scale(v.im).to_le_bytes());
-                }
-                &out
+            Ok(Chunk::Real16(v)) => {
+                iq_of_real.clear();
+                real.get_or_insert_with(trunk_core::dsp::real_iq::RealToIq::new).push(&v, &mut iq_of_real);
+                cs16_of(&iq_of_real, &mut w, &mut out)
             }
+            Ok(Chunk::Iq(iq)) => cs16_of(&iq, &mut w, &mut out),
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => return Err("The radio stopped sending samples during the capture.".into()),
         };
