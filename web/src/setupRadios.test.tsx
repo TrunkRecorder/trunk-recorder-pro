@@ -102,6 +102,25 @@ test("Setup: a USRP's editor offers the wire format", () => {
   assert.match(text(sel), /Auto — sc16, or sc12 for a B2xx on USB 2\.0 above 8 MSPS sc16 sc12 \(B2xx\) sc8/);
 });
 
+test("Setup: a bladeRF's editor offers oversampling and the wire format, each on its own", () => {
+  const c = defaultConfig();
+  c.sources = [SOURCE_KINDS.bladerf.fresh()];
+  setup(c);
+  const wire = (html: string) => {
+    const sel = html.match(/<select[^>]*aria-label="Wire format"[^>]*>(.*?)<\/select>/)?.[1] ?? "";
+    return [...sel.matchAll(/value="([^"]*)"/g)].map((m) => m[1]);
+  };
+  const plain = renderToString(<SourceCard c={c} i={0} />);
+  assert.match(text(plain), /Oversample 6\.25–122\.88 MSPS, sc8 or sc12 samples \(bladeRF 2\.0\)/);
+  assert.deepEqual(wire(plain), ["", "sc16", "sc12", "sc8"]);
+  assert.doesNotMatch(plain, /aria-label="Filter bandwidth, MHz"[^>]*disabled/);
+  c.sources[0] = { ...c.sources[0], oversample: true } as Config["sources"][number];
+  const over = renderToString(<SourceCard c={c} i={0} />);
+  assert.deepEqual(wire(over), ["", "sc12", "sc8"], "oversampling: no sc16");
+  assert.match(text(over), /Auto — sc8/);
+  assert.match(over, /<input[^>]*disabled[^>]*aria-label="Filter bandwidth, MHz"|aria-label="Filter bandwidth, MHz"[^>]*disabled/, "the bandwidth is oversampling's");
+});
+
 test("Setup's AutoTune: the ppm to set is measured against the radio's as running, so setting it twice doesn't move it twice", () => {
   const rtl = (serial: string, ppm: number) => ({ ...SOURCE_KINDS.rtlsdr.fresh(), id: serial === "200" ? 1 : 2, serial, ppm, autoTune: true }) as Config["sources"][number];
   const c = defaultConfig();

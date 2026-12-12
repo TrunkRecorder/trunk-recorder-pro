@@ -85,8 +85,7 @@ fn open(lib: Lib, serial: &str) -> Result<Device, String> {
 /// list of radios when it said both; and its firmware string ("" when it didn't say).
 fn identify(lib: Lib, d: &Device) -> (Caps, String) {
     // (Asked twice, as the driver asks for the rates: a radio just plugged in can miss the first.)
-    let ask = || d.version_string().ok().filter(|v| !v.trim().is_empty());
-    let version = ask().or_else(ask);
+    let version = d.ask_twice(|d| d.version_string().ok().filter(|v| !v.trim().is_empty()).ok_or(Error::Other)).ok();
     let (caps, said_all) = caps_of(lib, version.as_deref(), d.samplerates(), d.samplerates_listed());
     if said_all {
         if let Ok(id) = d.partid_serialno() {
@@ -110,7 +109,7 @@ fn caps_of(lib: Lib, version: Option<&str>, rates: Vec<u32>, listed: bool) -> (C
         }
         Lib::Hydrasdr => ("RFOne", Some(rates)),
     };
-    (Caps { model: model.to_string(), rates: rates.map(Rates::List), gains: Default::default() }, said_all)
+    (Caps { model: model.to_string(), rates: rates.map(Rates::List), ..Default::default() }, said_all)
 }
 
 /// The 64-bit serial a radio is opened by (as airspy_info prints it), from the four words it reads out.
@@ -437,13 +436,13 @@ mod tests {
 
     #[test]
     fn device_json_carries_model_and_rates() {
-        let r2 = Caps { model: "R2".into(), rates: Some(Rates::List(vec![10_000_000, 2_500_000])), gains: Default::default() };
+        let r2 = Caps { model: "R2".into(), rates: Some(Rates::List(vec![10_000_000, 2_500_000])), ..Default::default() };
         let d = describe(Lib::Airspy, 0x735863DC2F650AE3, Some(&r2));
         assert_eq!(d["serial"], "735863DC2F650AE3");
         assert_eq!(d["label"], "Airspy R2 · SN 735863DC2F650AE3");
         assert_eq!(d["model"], "R2");
         assert_eq!(d["rates"], serde_json::json!([10_000_000, 2_500_000]));
-        let rfone = Caps { model: "RFOne".into(), rates: Some(Rates::List(vec![10_000_000, 5_000_000, 2_500_000])), gains: Default::default() };
+        let rfone = Caps { model: "RFOne".into(), rates: Some(Rates::List(vec![10_000_000, 5_000_000, 2_500_000])), ..Default::default() };
         assert_eq!(describe(Lib::Hydrasdr, 0x1A2B3C4D5E6F7081, Some(&rfone))["label"], "HydraSDR RFOne · SN 1A2B3C4D5E6F7081");
         // One not asked yet that couldn't be opened (another program has it): by serial only.
         let d = describe(Lib::Airspy, 1, None);

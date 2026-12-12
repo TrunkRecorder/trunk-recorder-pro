@@ -141,7 +141,7 @@ the restart). Programs and scripts sign in with a token too; see
 [Signing in](../api/README.md#signing-in) in the API docs.
 
 **Pairing TRP Companion.** A **View** token's banner also shows a QR code, **Scan with TRP Companion**: in the
-iPhone app, add a recorder and scan it, and the app gets this page's address, the token and the user's name in
+iPhone app, tap **Scan QR code** (where you add a recorder) and point it at the code, and the app gets this page's address, the token and the user's name in
 one go, with nothing to type. The code is `trp://pair?url=<address>&token=<secret>&name=<name>`, each part
 percent-encoded; `url` is the address this page was opened at, so open Setup at the address the phone can reach
 (not `localhost`). It is on screen only as long as the secret is: **Done**, or leaving the page, removes it, and

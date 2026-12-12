@@ -9,10 +9,10 @@ import { callsQuery, editTalkgroup, mayEdit, nameUnit, radioQuery, setTalkgroupI
 import { NameFields, ranked, Suggestions, TALKGROUP_NAME_FIELDS, type NameFieldDef } from "../NameFields.tsx";
 import { originText } from "../origins.ts";
 import { isPattern, ownUnitName, unitIdMatches } from "../units.ts";
-import { BackBar, Bipartite, Card, Choice, Clip, Fig, Figs, Heatmap, HeatStrip, Histogram, Info, Light, RadialEgo, Stat, SystemTag, type Node } from "../charts.tsx";
+import { BackBar, Bipartite, Card, Choice, Clip, Fig, Figs, Heatmap, HeatStrip, Histogram, Info, Light, Meter, RadialEgo, Stat, SystemTag, type Node } from "../charts.tsx";
 import { ago, clockAt, compact, dur, hmm, num } from "../fmt.ts";
 import { callFates, fateLabel } from "../rules.ts";
-import type { CallEntry, CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, UnitRow } from "../protocol.ts";
+import type { CallEntry, CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
 import { ActiveCalls, aliasOf, Log, unitIdOf } from "./Calls.tsx";
 import { Tones } from "./Tones.tsx";
@@ -219,16 +219,18 @@ function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
 
 type TgFilter = "all" | "new" | "unknown" | "ignored" | "encrypted";
 
-function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[]; hours: number }) {
+export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[]; hours: number }) {
   const [filter, setFilter] = useState<TgFilter>("all");
   const [q, setQ] = useState("");
-  const [sort, setSort] = useState<"secs" | "calls" | "last" | "first">("secs");
+  const [sort, setSort] = useState<"secs" | "calls" | "last" | "first" | "site">("secs");
+  // A system of several sites says where each talkgroup is most active (when that's kept).
+  const sited = !!sys.bySite;
   const shown = useMemo(() => {
     const f = q.trim().toLowerCase();
     return rows
       .filter((r) => (filter === "all" ? true : filter === "new" ? r.new : filter === "unknown" ? !r.known : filter === "ignored" ? r.ignore : r.encPct > 50))
       .filter((r) => !f || String(r.tg).includes(f) || r.alphaTag.toLowerCase().includes(f))
-      .sort((a, b) => (sort === "first" ? b.first - a.first : sort === "last" ? b.last - a.last : b[sort] - a[sort]));
+      .sort((a, b) => (sort === "first" ? b.first - a.first : sort === "last" ? b.last - a.last : sort === "site" ? (a.site ?? "\uffff").localeCompare(b.site ?? "\uffff") || b.secs - a.secs : b[sort] - a[sort]));
   }, [rows, filter, q, sort]);
   const n = (k: TgFilter) => rows.filter((r) => (k === "new" ? r.new : k === "unknown" ? !r.known : k === "ignored" ? r.ignore : r.encPct > 50)).length;
   return (
@@ -263,6 +265,7 @@ function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[]; hour
             { v: "calls", label: "Calls" },
             { v: "last", label: "Latest" },
             { v: "first", label: "Newest" },
+            ...(sited ? [{ v: "site" as const, label: "Site" }] : []),
           ]}
         />
       </div>
@@ -273,6 +276,7 @@ function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[]; hour
               <th>Talkgroup</th>
               <th>Calls</th>
               <th>Airtime</th>
+              {sited && <th title="Where it was most active in this range, and how many other sites heard it">Most active site</th>}
               <th>By hour</th>
               <th>Last heard</th>
               <th />
@@ -295,6 +299,12 @@ function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[]; hour
                 </td>
                 <td className="mono">{r.calls}</td>
                 <td className="mono">{dur(r.secs)}</td>
+                {sited && (
+                  <td className="small" title={r.siteCount ? `Heard on ${r.siteCount} site${r.siteCount === 1 ? "" : "s"} in this range` : undefined}>
+                    {r.site ?? ((r.siteCount ?? 0) > 1 ? <span className="muted">level</span> : "—")}
+                    {r.site && (r.siteCount ?? 0) > 1 && <span className="muted"> +{(r.siteCount ?? 1) - 1}</span>}
+                  </td>
+                )}
                 <td className="spark-cell">
                   <HeatStrip v={r.hourly} titles={r.hourly.map((v, i) => `${hourLabel(hours)(i)}: ${v} calls`)} />
                 </td>
@@ -590,6 +600,7 @@ function TgView({ s, sys, tg }: { s: AppState; sys: DashSystem; tg: number }) {
           )}
         </Card>
         <div className="stack">
+          {sys.bySite && <Sites sys={sys} tg={tg} running={running(s)} />}
           <Lengths h={r.lengths} />
           {row.ciphers.length > 0 && <Ciphers ciphers={row.ciphers} />}
           <CallsCard sys={sys} talkgroup={tg} />
@@ -608,6 +619,63 @@ function TgView({ s, sys, tg }: { s: AppState; sys: DashSystem; tg: number }) {
           </Card>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Where a talkgroup is heard, for a system of several sites: each site's grants of it, its airtime
+ * and share of the air, the radios affiliated there now, when it was last heard there, and the most
+ * active marked. Counted from each site's own grants, so a call heard on two sites counts on both
+ * (and the calls here can add up to more than the talkgroup's). Hidden for a system of one site.
+ */
+function Sites({ sys, tg, running: live }: { sys: DashSystem; tg: number; running: boolean }) {
+  const [hours, setHours] = useState<Hours>("24");
+  const r = usePolled(`tgsites:${sys.name}:${tg}:${hours}`, () => radioQuery({ what: "sites", system: sys.name, key: tg, hours: Number(hours) }), live ? 30_000 : 0);
+  const rows = (r?.sites ?? []) as TgSiteRow[];
+  return (
+    <Card title="Sites" actions={<Choice value={hours} options={HOURS} onChange={setHours} label="Span" />}>
+      <SitesTable rows={rows} />
+    </Card>
+  );
+}
+
+/** A talkgroup's sites as a table (see [`Sites`]); the most active marked once any heard it. */
+export function SitesTable({ rows }: { rows: TgSiteRow[] }) {
+  if (rows.length === 0) return <p className="empty">Not heard on any site in this range.</p>;
+  const heard = rows.some((x) => x.calls > 0);
+  return (
+    <div className="table-wrap">
+      <table className="calls">
+        <thead>
+          <tr>
+            <th>Site</th>
+            <th title="Grants on the site's control channel, recorded or not">Calls</th>
+            <th>Airtime</th>
+            <th>Share</th>
+            <th title="Radios affiliated with the talkgroup at that site now">Radios</th>
+            <th>Last heard</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((x) => (
+            <tr key={x.siteId}>
+              <td>
+                <b>{x.site}</b>
+                {x.top && heard && <span className="badge new">MOST ACTIVE</span>}
+              </td>
+              <td className="mono">{x.calls}</td>
+              <td className="mono">{dur(x.secs)}</td>
+              <td className="spark-cell">
+                <span className="mono small">{x.share}%</span>
+                <Meter value={x.share} max={100} label={`${x.site}: share of the airtime`} />
+              </td>
+              <td className="mono">{x.affiliated || "—"}</td>
+              <td className="small">{x.last ? ago(x.last) : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

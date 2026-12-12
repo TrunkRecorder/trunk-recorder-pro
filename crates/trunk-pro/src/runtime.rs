@@ -3,6 +3,7 @@
 //! (`<captureDir>/<shortName>/<YYYY>/<M>/<D>/<tg>-<epoch>_<freq>.wav|json`, a folder per system) and
 //! publishes what happens to the browser interface through the [`Hub`].
 
+use trunk_core::dsp::iq16::I16Scale;
 use crate::kept;
 use trunk_app::config::{edit_names, NameLists, SystemNames};
 use trunk_app::protocol::TalkgroupEdit;
@@ -1037,8 +1038,8 @@ pub(crate) fn spawn_source(src: &Source, takes: Takes, i: usize, center: f64, tx
             SourceKind::Hydrasdr { serial, gains, bias_tee, packing, rf_port } => {
                 sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, serial, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
             }
-            SourceKind::Bladerf { serial, bandwidth_hz, gain_db, agc, bias_tee } => {
-                sdr::run_with(i, bladerf::BladerfConfig { serial, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, ppm }, asked, tx, stop, ctl)
+            SourceKind::Bladerf { serial, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format } => {
+                sdr::run_with(i, bladerf::BladerfConfig { serial, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Soapy { args, agc, gain_db, gains, antenna, settings } => {
                 let gains = gains.into_iter().collect();
@@ -1076,7 +1077,12 @@ pub(crate) fn run_file(source: usize, path: &str, rate_hz: f64, realtime: bool, 
         sent += (buf.len() / bps) as u64;
         let open = match format {
             SampleFormat::Cu8 => sink.bytes(sdr::Wire::Offset, &buf, 0, Instant::now()),
-            _ => sink.iq(&trunk_app::samples::to_iq(format, &buf), 0, Instant::now()),
+            SampleFormat::Cs16 => {
+                let mut v = sink.i16_buffer(buf.len() / 2);
+                v.vec().extend(trunk_app::samples::i16s(&buf));
+                sink.send(sdr::Block::I16 { iq: v, scale: I16Scale::BITS16 }, 0, Instant::now())
+            }
+            SampleFormat::Cf32 => sink.iq(&trunk_app::samples::to_iq(format, &buf), 0, Instant::now()),
         };
         if !open {
             return;
@@ -1154,9 +1160,10 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
     let now_ms = || epoch.0 + epoch.1.elapsed().as_secs_f64() * 1000.0;
     // An instant on the same clock (when a driver handed samples over).
     let at_ms = |at: Instant| epoch.0 + at.saturating_duration_since(epoch.1).as_secs_f64() * 1000.0;
-    // (An Airspy's real samples become IQ here, on this thread: decoding time too.)
+    // (An Airspy's real samples go to the channelizer as they are: its FFT makes them I/Q.)
     let mut rx = Inbox::new(rx);
     rx.timed(feeder.busy());
+    rx.keep_real();
     let take = |m: SourceMsg| match m {
         SourceMsg::Samples { source, block, dropped, queue_lost, queued, mut slot, at } => {
             debug_assert_eq!(source, feeder.source());
@@ -1168,8 +1175,9 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
             tap.samples(&block, dropped, at);
             match &block {
                 Block::U8(b) => feeder.push(b, dropped, at_ms(at)),
+                Block::I16 { iq, scale } => feeder.push_i16(iq, *scale, dropped, at_ms(at)),
                 Block::Iq(b) => feeder.push_iq(b, dropped, at_ms(at)),
-                Block::Real16(_) => unreachable!("the inbox makes them I/Q"),
+                Block::Real16(b) => feeder.push_real16(b, dropped, at_ms(at)),
                 Block::Audio { samples, channels } => feeder.push_audio(samples, *channels, dropped, at_ms(at)),
             }
             air.fed(block.len() as u64 + dropped);
@@ -1179,6 +1187,7 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
             tap.tuned(center_hz, gap);
             feeder.quiet(gap);
         }
+        SourceMsg::Reopened => feeder.reopened(),
         m => {
             let _ = ctl.send(EngineCmd::Source(m));
         }
@@ -2743,5 +2752,36 @@ mod product_tests {
         assert_eq!(stored(&ctx, &rel), [was("page", "pager", "MEDIC 9")]);
         let listed = ctx.recent.lock().unwrap()[0].clone();
         assert_eq!((listed.audio, listed.products.len()), (false, 1));
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    /// A cs16 capture comes as 16-bit blocks, its values as they are in the file; a cf32 one as float.
+    #[test]
+    fn a_16_bit_capture_comes_as_16_bit_blocks() {
+        let dir = std::env::temp_dir().join(format!("trunk-pro-file-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let values: [i16; 6] = [-32768, 32767, 1, -1, 300, -300];
+        let cs16 = dir.join("x.cs16");
+        fs::write(&cs16, values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        let cf32 = dir.join("x.cf32");
+        fs::write(&cf32, [0.5f32, -0.25].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        let first = |path: &std::path::Path, format| {
+            let (tx, rx) = mpsc::sync_channel(8);
+            run_file(0, path.to_str().unwrap(), 1e6, false, format, tx, Arc::default());
+            rx.try_iter().find_map(|m| match m {
+                SourceMsg::Samples { block, .. } => Some(block),
+                _ => None,
+            })
+        };
+        match first(&cs16, SampleFormat::Cs16) {
+            Some(Block::I16 { iq, scale: I16Scale::BITS16 }) => assert_eq!(&iq[..], &values),
+            _ => panic!("cs16: not 16-bit"),
+        }
+        assert!(matches!(first(&cf32, SampleFormat::Cf32), Some(Block::Iq(iq)) if iq[..] == [trunk_core::Complex32::new(0.5, -0.25)]));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

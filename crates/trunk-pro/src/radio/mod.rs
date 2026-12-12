@@ -139,17 +139,19 @@ use trunk_app::gain::Reported;
 /// What a radio said it is when it was opened: its model ("R2", "bladeRF 2.0"), rates, and gains
 /// where they aren't its kind's own (an RTL-SDR's tuner behind `rtl_tcp`, a SpyServer's steps, a
 /// SoapySDR radio's gain elements).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Caps {
     pub model: String,
     /// What it runs at (none: it didn't say).
     pub rates: Option<Rates>,
+    /// What it runs at oversampling, when it can (a bladeRF 2.0's).
+    pub oversample_rates: Option<Rates>,
     /// The gains it can be set to ([`trunk_app::gain::GainPlan::of_with`]); empty: its kind's.
     pub gains: Reported,
 }
 
 impl Caps {
-    /// Its part of a found radio's JSON: `model`, and `rates` or `rateRange` (Hz).
+    /// Its part of a found radio's JSON: `model`, `rates` or `rateRange` (Hz), and `oversampleRange`.
     pub fn add_to(&self, j: &mut serde_json::Value) {
         if !self.model.is_empty() {
             j["model"] = self.model.clone().into();
@@ -158,6 +160,9 @@ impl Caps {
             Some(Rates::List(v)) => j["rates"] = serde_json::json!(v),
             Some(Rates::Range { min, max }) => j["rateRange"] = serde_json::json!([min, max]),
             None => {}
+        }
+        if let Some(Rates::Range { min, max }) = &self.oversample_rates {
+            j["oversampleRange"] = serde_json::json!([min, max]);
         }
         if !self.gains.steps.is_empty() {
             j["gains"] = serde_json::json!(self.gains.steps);
@@ -504,7 +509,7 @@ mod tests {
         assert!(blade.allows(10e6) && !blade.allows(0.5e6) && !blade.allows(80e6));
         assert_eq!(rate_refusal("bladeRF 2.0", &blade, 80e6), "this bladeRF 2.0 runs at 0.521–61.44 MSPS, not 80: pick one in that range in Setup → Radios");
         let mut j = serde_json::json!({ "serial": "1" });
-        Caps { model: "bladeRF 2.0".into(), rates: Some(blade), gains: Reported::default() }.add_to(&mut j);
+        Caps { model: "bladeRF 2.0".into(), rates: Some(blade), ..Default::default() }.add_to(&mut j);
         assert_eq!(j, serde_json::json!({ "serial": "1", "model": "bladeRF 2.0", "rateRange": [520_834.0, 61_440_000.0] }));
     }
 

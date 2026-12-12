@@ -609,10 +609,7 @@ fn replay(a: &Args) {
                             buf.resize(end - pos, 0);
                             file.read_exact(&mut buf).unwrap_or_else(|e| die(&format!("{}: {e}", files[i])));
                             let t = epoch_ms + ((pos - starts[i]) / bps) as f64 / rates[i] * 1000.0;
-                            match formats[i] {
-                                config::SampleFormat::Cu8 => feeder.push(&buf, 0, t),
-                                f => feeder.push_iq(&trunk_app::samples::to_iq(f, &buf), 0, t),
-                            }
+                            feeder.push_bytes(formats[i], &buf, 0, t);
                             pos = end;
                             k += 1;
                             done[i].store(k, SeqCst);
@@ -662,10 +659,7 @@ fn replay(a: &Args) {
                 if pos[i] < end {
                     buf.resize(end - pos[i], 0);
                     file.read_exact(&mut buf).unwrap_or_else(|e| die(&format!("{}: {e}", files[i])));
-                    match formats[i] {
-                        config::SampleFormat::Cu8 => session.push(i, &buf, lost, at(now_s)),
-                        f => session.push_iq(i, &trunk_app::samples::to_iq(f, &buf), lost, at(now_s)),
-                    }
+                    session.push_bytes(i, formats[i], &buf, lost, at(now_s));
                     fed0 += if i == 0 { (buf.len() / bps) as u64 } else { 0 };
                     pos[i] = end;
                     any = true;
@@ -1008,7 +1002,7 @@ fn capture(a: &Args) {
                 dropped += d;
             }
             Ok(sdr::SourceMsg::Error { error, .. }) => eprintln!("{error}"),
-            Ok(sdr::SourceMsg::Samples { .. } | sdr::SourceMsg::Tuned { .. } | sdr::SourceMsg::Gain { .. } | sdr::SourceMsg::Opened { .. } | sdr::SourceMsg::Released { .. }) => {}
+            Ok(sdr::SourceMsg::Samples { .. } | sdr::SourceMsg::Tuned { .. } | sdr::SourceMsg::Gain { .. } | sdr::SourceMsg::Opened { .. } | sdr::SourceMsg::Released { .. } | sdr::SourceMsg::Reopened) => {}
             Ok(sdr::SourceMsg::End { .. }) | Err(_) => break,
         }
     }

@@ -439,7 +439,7 @@ export function AccessSection(props: { c: Config; made?: Made }) {
               <QrSvg text={pairingLink(location.origin, made.secret, made.name)} label="QR code to pair TRP Companion" />
               <div>
                 <b>Scan with TRP Companion</b>
-                <p className="small muted">In the app: add a recorder, then scan. The code holds this token, so it goes away with it (Done).</p>
+                <p className="small muted">In the app, tap Scan QR code. The code holds this token, so it goes away with it (Done).</p>
               </div>
             </div>
           )}

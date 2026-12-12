@@ -169,7 +169,7 @@ impl LossKind {
         match self {
             LossKind::Driver => "its driver reported them: its buffers overflowed (the thread reading the radio ran late) or USB transfers failed",
             LossKind::Queue => "decoding fell behind: a lower sample rate, fewer channels on this radio or a faster computer",
-            LossKind::Unreported => "nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; a driver that undercounts its losses looks the same",
+            LossKind::Unreported => "nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; for a radio over the network, its server or the link dropping them; a driver that undercounts its losses looks the same",
         }
     }
 }
@@ -263,6 +263,9 @@ pub enum ToClient {
     Hello {
         version: String,
         platform: String,
+        /// This computer's name: what the recorder is called (tab title, rail) when `server.name` is empty.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        computer: String,
         /// The interface API version (trunk-pro's `interfaces::API_VERSION`).
         api: u32,
         /// The config file (control access only).

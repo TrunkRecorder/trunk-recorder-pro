@@ -59,6 +59,9 @@ pub struct Channelizer {
     scratch_inv: Vec<Complex32>,
     x: Vec<Complex32>,
     fft_out: Vec<Complex32>,
+    /// Fed real samples ([`Channelizer::feed_real16`]): `x` holds them in pairs, and a block's
+    /// N-point FFT is half of a 2N-point real FFT. Its twiddles, e^{−jπk/N} for k < N/2.
+    real: Option<Vec<Complex32>>,
     hist: Vec<Complex32>,
     spectra: Vec<Complex32>,
     hist_cap: usize,
@@ -176,6 +179,7 @@ impl Channelizer {
             wide_inv: Vec::new(),
             x: vec![Complex32::default(); n],
             fft_out: vec![Complex32::default(); n],
+            real: None,
             hist: vec![Complex32::default(); p - 1],
             spectra: vec![Complex32::default(); hist_cap * n],
             hist_cap,
@@ -308,6 +312,20 @@ impl Channelizer {
         (2 * take, ran)
     }
 
+    /// 16-bit interleaved IQ read as `scale` says ([`super::iq16`]); as [`Channelizer::feed_u8`],
+    /// counting values.
+    pub fn feed_i16(&mut self, v: &[i16], scale: super::iq16::I16Scale) -> (usize, bool) {
+        let take = (self.l - self.fill).min(v.len() / 2);
+        let base = self.p - 1 + self.fill;
+        super::iq16::to_iq(&v[..2 * take], scale, &mut self.x[base..base + take]);
+        self.fill += take;
+        let ran = self.fill == self.l;
+        if ran {
+            self.run_block();
+        }
+        (2 * take, ran)
+    }
+
     /// Float IQ; as [`Channelizer::feed_u8`] but counting complex samples.
     pub fn feed(&mut self, iq: &[Complex32]) -> (usize, bool) {
         let take = (self.l - self.fill).min(iq.len());
@@ -319,6 +337,50 @@ impl Channelizer {
             self.run_block();
         }
         (take, ran)
+    }
+
+    /// An Airspy's or HydraSDR's real samples (`Int16Real`: a real IF at twice the IQ rate,
+    /// centered at a quarter of it, inverted), turned into I/Q by this block's FFT; as
+    /// [`Channelizer::feed`] but counting real samples, an even number of them. A channelizer is
+    /// fed real samples or I/Q, not both.
+    ///
+    /// Each pair fills one I/Q slot, the second negated: z[n] = x[2n] − j·x[2n+1]. Negating every
+    /// other sample moves the spectrum by half the real rate, which puts the inverted IF into
+    /// upright, centered order; the block's FFT, with a split step, is then the 2N-point real FFT
+    /// of the real samples, its bin N/2 at the IF's center. The spectrum is kept as the I/Q one
+    /// would be (bin 0 at the center), so heads, pre-roll and the spectrum read it the same.
+    pub fn feed_real16(&mut self, x: &[i16]) -> (usize, bool) {
+        assert!(x.len() % 2 == 0, "channelizer: an odd number of real samples");
+        self.take_real();
+        let take = (self.l - self.fill).min(x.len() / 2);
+        let base = self.p - 1 + self.fill;
+        for (z, s) in self.x[base..base + take].iter_mut().zip(x.chunks_exact(2)) {
+            *z = Complex32::new(s[0] as f32 * REAL_SCALE, -(s[1] as f32) * REAL_SCALE);
+        }
+        self.fill += take;
+        let ran = self.fill == self.l;
+        if ran {
+            self.run_block();
+        }
+        (2 * take, ran)
+    }
+
+    /// It is fed real samples ([`Channelizer::feed_real16`]) from now on, before anything is fed:
+    /// what fills a gap is then real samples too. Said again, nothing changes.
+    pub fn take_real(&mut self) {
+        if self.real.is_some() {
+            return;
+        }
+        assert!(self.block == 0 && self.fill == 0, "channelizer: fed real samples after I/Q");
+        // (Block b starts at real sample 2·b·L: an even L keeps the heads' phase.)
+        assert!(self.l % 2 == 0, "channelizer: real samples need an even L");
+        let n = self.n;
+        self.real = Some((0..n / 2).map(|k| Complex32::from_polar(1.0, (-PI * k as f64 / n as f64) as f32)).collect());
+    }
+
+    /// Fed real samples ([`Channelizer::take_real`]).
+    pub fn is_real(&self) -> bool {
+        self.real.is_some()
     }
 
     /// Power spectrum of the latest block, fft-shifted (first bin = −fs/2),
@@ -481,7 +543,10 @@ impl Channelizer {
         // stay in cache, the ring (megabytes) is only streamed to.
         self.fwd.process_outofplace_with_scratch(&mut self.x, &mut self.fft_out, &mut self.scratch_fwd);
         let slot = (self.block as usize % self.hist_cap) * n;
-        self.spectra[slot..slot + n].copy_from_slice(&self.fft_out);
+        match &self.real {
+            None => self.spectra[slot..slot + n].copy_from_slice(&self.fft_out),
+            Some(w) => real_split(&self.fft_out, w, &mut self.spectra[slot..slot + n]),
+        }
         if self.history_count < self.hist_cap {
             self.history_count += 1;
         }
@@ -521,6 +586,33 @@ impl Channelizer {
             c *= rot;
         }
     }
+}
+
+/// [`Channelizer::feed_real16`]'s scale: a real tone of amplitude A (16-bit full scale) is
+/// A/2 in the heads, as in [`super::real_iq::RealToIq`]'s I/Q (and libairspy's).
+const REAL_SCALE: f32 = 0.5 / 32768.0;
+
+/// The 2N-point real FFT X of the real samples from the N-point FFT `z` of their pairs, into
+/// `out` as an I/Q spectrum: out[(k + N/2) mod N] = X[k]. X[0] and X[N] (the real samples' DC,
+/// where the ADC's offset is, and half their rate) are both the band edge, out[N/2]: zeroed.
+/// With Z[N] = Z[0], E = (Z[k] + Z*[N−k])/2 and O = −j(Z[k] − Z*[N−k])/2, X[k] = E + W^k·O and
+/// X[N−k] = (E − W^k·O)*, W = e^{−jπ/N}.
+fn real_split(z: &[Complex32], w: &[Complex32], out: &mut [Complex32]) {
+    let n = z.len();
+    let h = n / 2;
+    out[h] = Complex32::default();
+    for k in 1..h {
+        let a = z[k];
+        let b = z[n - k].conj();
+        let e = (a + b) * 0.5;
+        let d = (a - b) * 0.5;
+        let t = w[k] * Complex32::new(d.im, -d.re);
+        out[k + h] = e + t;
+        out[h - k] = (e - t).conj();
+    }
+    // k = N/2: W^k = −j, and Z[N−k] is Z[k].
+    let a = z[h];
+    out[0] = Complex32::new(a.re, -a.im);
 }
 
 /// RTL-SDR bytes (I, Q, I, Q…) into `x`, one sample per pair, centred and scaled
@@ -701,5 +793,168 @@ mod tests {
         // A 7 kHz-cutoff head passes about 14 kHz of noise.
         let expect = c.noise_in_band(floor, 14_000.0);
         assert!(db(head_p / expect).abs() < 0.7, "head noise vs expected: {:.2} dB", db(head_p / expect));
+    }
+
+    /// The split step gives the 2N-point real FFT, in I/Q order with the band edge zeroed.
+    #[test]
+    fn real_split_is_the_real_fft() {
+        let n = 32;
+        let mut s = 0x2545_f491_4f6c_dd1du64;
+        let mut r = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 40) as f64 / (1u64 << 24) as f64 - 0.5
+        };
+        let x: Vec<f64> = (0..2 * n).map(|_| r()).collect();
+        let mut z: Vec<Complex32> = x.chunks_exact(2).map(|p| Complex32::new(p[0] as f32, p[1] as f32)).collect();
+        FftPlanner::<f32>::new().plan_fft_forward(n).process(&mut z);
+        let w: Vec<Complex32> = (0..n / 2).map(|k| Complex32::from_polar(1.0, (-PI * k as f64 / n as f64) as f32)).collect();
+        let mut out = vec![Complex32::default(); n];
+        real_split(&z, &w, &mut out);
+        for k in 0..n {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (t, v) in x.iter().enumerate() {
+                let a = -2.0 * PI * (k * t) as f64 / (2 * n) as f64;
+                re += v * a.cos();
+                im += v * a.sin();
+            }
+            let want = if k == 0 { Complex32::default() } else { Complex32::new(re as f32, im as f32) };
+            let got = out[(k + n / 2) % n];
+            assert!((got - want).norm() < 1e-4, "bin {k}: {got} vs {want}");
+        }
+    }
+
+    /// Real samples as an Airspy's: a tone `f` above the IF's center at the real rate `fs_real`,
+    /// with a DC offset (to 16 bits: an image test needs the floor below a 12-bit ADC's).
+    fn real_tone(fs_real: f64, f: f64, amp: f64, dc: f64, n: usize) -> Vec<i16> {
+        (0..n).map(|k| (amp * (2.0 * PI * (fs_real / 4.0 + f) * k as f64 / fs_real).cos() + dc).round() as i16).collect()
+    }
+
+    /// Real samples fed straight in give the heads [`super::super::real_iq::RealToIq`]'s I/Q gives:
+    /// the same level, the same frequency and a continuous phase across blocks; and no image.
+    #[test]
+    fn real_samples_give_the_heads_iq_gives() {
+        use super::super::real_iq::RealToIq;
+        let fs = 2_500_000.0;
+        // (Inverted: a tone above the IF's center is below the I/Q's.)
+        let x = real_tone(2.0 * fs, -312_550.0, 30000.0, 300.0, 2 * 12288 * 24);
+        let mut iq = Vec::new();
+        RealToIq::new().push(&x, &mut iq);
+        let mut a = Channelizer::new(fs, 24_000.0, 0.0);
+        let mut b = Channelizer::new(fs, 24_000.0, 0.0);
+        let (ha, _, _) = a.add_head(312_500.0, 7000.0, 0.0);
+        let (hb, _, _) = b.add_head(312_500.0, 7000.0, 0.0);
+        let (image, _, _) = b.add_head(-312_500.0, 7000.0, 0.0);
+        let rate = b.output_rate();
+        let power = |v: &[Complex32]| v.iter().map(|s| s.norm_sqr() as f64).sum::<f64>();
+        let (mut pa, mut na) = (0.0, 0usize);
+        let mut i = 0;
+        while i < iq.len() {
+            let (used, ran) = a.feed(&iq[i..]);
+            i += used;
+            if ran && a.block > 4 {
+                pa += power(a.output(ha).unwrap());
+                na += a.output(ha).unwrap().len();
+            }
+        }
+        let (mut pb, mut nb, mut pi, mut last) = (0.0, 0usize, 0.0, None::<Complex32>);
+        let want = 2.0 * PI * 50.0 / rate;
+        let mut i = 0;
+        while i < x.len() {
+            let (used, ran) = b.feed_real16(&x[i..]);
+            i += used;
+            if ran && b.block > 4 {
+                let y = b.output(hb).unwrap();
+                pb += power(y);
+                nb += y.len();
+                pi += power(b.output(image).unwrap());
+                // Each step, the block's first included, turns by the 50 Hz offset.
+                for s in y {
+                    if let Some(p) = last {
+                        let step = (s * p.conj()).arg() as f64;
+                        assert!((step - want).abs() < 1e-3, "block {}: phase step {step}, want {want}", b.block);
+                    }
+                    last = Some(*s);
+                }
+            }
+        }
+        assert!(b.is_real() && !a.is_real());
+        // (RealToIq's I/Q is its filter's look-ahead behind: a block fewer.)
+        let level = 10.0 * ((pb / nb as f64) / (pa / na as f64)).log10();
+        assert!(level.abs() < 0.02, "real input {level:.3} dB from I/Q");
+        let amp = (pb / nb as f64).sqrt();
+        assert!((amp - 15000.0 / 32768.0).abs() < 0.002, "level {amp}");
+        let image_db = 10.0 * (pi / pb).log10();
+        assert!(image_db < -100.0, "image {image_db:.1} dB");
+    }
+
+    /// The ADC's DC offset is at the band edge, which is zeroed: no head near it hears it.
+    #[test]
+    fn real_samples_dc_offset_is_gone() {
+        let fs = 2_500_000.0;
+        let x = vec![1000i16; 2 * 12288 * 8];
+        let mut c = Channelizer::new(fs, 24_000.0, 0.0);
+        let (edge, _, _) = c.add_head(fs / 2.0 - 12_500.0, 7000.0, 0.0);
+        let mut i = 0;
+        let mut p = 0.0f64;
+        while i < x.len() {
+            let (used, ran) = c.feed_real16(&x[i..]);
+            i += used;
+            // (The first block starts from zeros: the samples are a constant from the second on.)
+            if ran && c.block > 2 {
+                p += c.output(edge).unwrap().iter().map(|s| s.norm_sqr() as f64).sum::<f64>();
+            }
+        }
+        assert!(p < 1e-12, "power {p} at the band edge");
+    }
+}
+
+#[cfg(test)]
+mod speed {
+    use super::*;
+
+    /// ns per I/Q sample, from an Airspy's real samples to `heads` channels at 10 MS/s: through
+    /// [`super::super::real_iq::RealToIq`] and [`Channelizer::feed`], and straight in through
+    /// [`Channelizer::feed_real16`]
+    /// (`cargo test --release -p trunk-core channelizer::speed -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn real_input_cost() {
+        let fs = 10_000_000.0;
+        let x: Vec<i16> = (0..131072).map(|i| ((i * 7919) % 4096 - 2048) as i16 * 16).collect();
+        for heads in [1usize, 3, 32] {
+            let setup = || {
+                let mut c = Channelizer::new(fs, 24_000.0, 0.0);
+                for h in 0..heads {
+                    c.add_head(-4_000_000.0 + h as f64 * 8_000_000.0 / heads as f64, 7000.0, 0.0);
+                }
+                c
+            };
+            let passes = 300;
+            let mut c = setup();
+            let mut conv = super::super::real_iq::RealToIq::new();
+            let mut iq = Vec::new();
+            let t = std::time::Instant::now();
+            for _ in 0..passes {
+                iq.clear();
+                conv.push(&x, &mut iq);
+                let mut i = 0;
+                while i < iq.len() {
+                    i += c.feed(&iq[i..]).0;
+                }
+            }
+            let via_iq = t.elapsed().as_nanos() as f64 / (passes * x.len() / 2) as f64;
+            let mut c = setup();
+            let t = std::time::Instant::now();
+            for _ in 0..passes {
+                let mut i = 0;
+                while i < x.len() {
+                    i += c.feed_real16(&x[i..]).0;
+                }
+            }
+            let real = t.elapsed().as_nanos() as f64 / (passes * x.len() / 2) as f64;
+            println!("{heads:>3} heads: RealToIq + feed {via_iq:.2} ns, feed_real16 {real:.2} ns per I/Q sample; saved {:.1} % of a core at 10 MS/s", (via_iq - real) * 1.0);
+        }
     }
 }

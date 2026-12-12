@@ -37,7 +37,7 @@ use super::message::{AdjacentSite, Message, MessageType, Neighbours};
 use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
 use trunk_recorder_plugin::CopyFate;
 use super::record::{save_call, RecordedOn, SaveContext};
-use super::recorded::Recorded;
+use super::recorded::{Recorded, Seam};
 use super::inband::InBandSpec;
 use super::record::{Concluded, SaveRules};
 use super::tally::{self, FrameCount};
@@ -79,6 +79,8 @@ const ANALOG_SQUELCH_DB: f64 = 6.0;
 
 /// Lowest per-channel rate the P25 receivers need.
 const MIN_CHANNEL_RATE: f64 = 24_000.0;
+/// Samples of filler [`Engine::push_gap`] pushes at a time.
+const GAP_CHUNK: u64 = 32768;
 /// Default guard band at each edge of a source, Hz: channels this close to
 /// the band's edge aren't used (the SDR's anti-alias roll-off is there).
 pub const DEFAULT_GUARD_HZ: f64 = 75_000.0;
@@ -776,6 +778,8 @@ struct Source {
     in_gap: bool,
     /// u8 IQ: an I byte whose Q comes in the next buffer.
     half: Option<u8>,
+    /// Real samples: the first of a pair whose second comes in the next buffer.
+    half_real: Option<i16>,
     /// Added to its sample clock to give the engine's clock
     /// ([`Engine::set_clock_offset`]), s.
     clock_offset_s: f64,
@@ -785,7 +789,7 @@ impl Source {
     fn new(cfgs: &Arc<[SourceConfig]>, index: usize, history_s: f64) -> Source {
         let c = &cfgs[index];
         let front = if c.audio { Front::Audio(AudioIn::new(history_s)) } else { Front::Air(Channelizer::new(c.rate_hz, MIN_CHANNEL_RATE, history_s)) };
-        Source { cfgs: cfgs.clone(), index, front, errors: VecDeque::new(), seed: None, tune_ppm: 0.0, voice_channels: 0, in_gap: false, half: None, clock_offset_s: 0.0 }
+        Source { cfgs: cfgs.clone(), index, front, errors: VecDeque::new(), seed: None, tune_ppm: 0.0, voice_channels: 0, in_gap: false, half: None, half_real: None, clock_offset_s: 0.0 }
     }
     /// Its settings.
     fn cfg(&self) -> &SourceConfig {
@@ -1336,15 +1340,19 @@ impl SysHost<'_> {
         }
     }
 
-    /// Record `call`: a recorder of the pool, its voice channel opened.
-    fn take_recorder(&mut self, call: &Call) -> Result<(), NotRecorded> {
+    /// The source a recording of `call` takes its voice channel from: one
+    /// that covers its frequency, its voice one we decode.
+    fn source_to_record(&self, call: &Call) -> Result<usize, NotRecorded> {
         if !self.decoding.decodes(call.voice.codec()) {
             return Err(NotRecorded::NoDecoder);
         }
+        self.radio.source_for(call.system as usize, call.freq_hz as f64).ok_or(NotRecorded::NoSource)
+    }
+
+    /// Record `call`: a recorder of the pool, its voice channel opened.
+    fn take_recorder(&mut self, call: &Call) -> Result<(), NotRecorded> {
+        let src = self.source_to_record(call)?;
         let r = &mut *self.radio;
-        let Some(src) = r.source_for(call.system as usize, call.freq_hz as f64) else {
-            return Err(NotRecorded::NoSource);
-        };
         let recorder_num = r.free_nums.pop().unwrap_or_else(|| {
             r.next_num += 1;
             r.next_num - 1
@@ -1376,6 +1384,22 @@ impl RecorderHost for SysHost<'_> {
         self.take_recorder(new)
     }
 
+    fn relocate(&mut self, was: &Call, moved: &Call) -> Result<(), NotRecorded> {
+        // A recording lives under its call id, not its channel, so a call the
+        // site moved keeps its recorder and its audio so far: give up the old
+        // channel, open the new one. (Neither step touches the recording or its
+        // recorder number; `was` is recording, so `release` clears its slot.)
+        // The new channel can be another radio's: its recording says so, and
+        // where its audio went on there (its call record's `freqList`).
+        let src = self.source_to_record(moved)?;
+        self.release(was);
+        if let Some(r) = self.radio.recordings.get_mut(&moved.id) {
+            r.on.source = src;
+            r.rec.seams.push(Seam { left_hz: was.freq_hz, at_sample: r.rec.audio.len(), at_s: moved.last_update_s });
+        }
+        self.open_channel(moved, src);
+        Ok(())
+    }
 
     fn follow(&mut self, call: &Call) -> bool {
         // Only with a recorder's worth of room to spare, and only where its voice channel says who talks.
@@ -1883,6 +1907,10 @@ impl Trunk {
             }
             let mut host = self.host(radio, sys);
             self.calls.handle(&st.msgs, self.now_s, sys.policy(), &mut host, call_events);
+            // A call the site moved back to a channel it had just left.
+            for b in std::mem::take(&mut self.calls.bounced) {
+                events.push(self.note(NoteLevel::Warning, b.to_string()));
+            }
         }
         self.count_air(cc.quiet_s == 0.0, cc.counts != (self.good, self.bad));
         (self.good, self.bad) = cc.counts;
@@ -3468,20 +3496,25 @@ impl Engine {
 
     /// Feed a source's RTL-SDR native u8 IQ (any length).
     pub fn push_u8(&self, source: usize, data: &[u8]) {
+        self.push_pairs(source, data, |s| &mut s.half, Channelizer::feed_u8);
+    }
+
+    /// Feed a source's samples that go in pairs (u8 I and Q, real samples two to an I/Q slot),
+    /// any length: one left from the last buffer (`half`) goes with this one's first, so a
+    /// buffer of odd length doesn't put every pair after it out of step.
+    fn push_pairs<T: Copy>(&self, source: usize, data: &[T], half: fn(&mut Source) -> &mut Option<T>, feed: fn(&mut Channelizer, &[T]) -> (usize, bool)) {
         let rx = &self.shared.rx[source];
-        // An I byte left from the last buffer goes with this one's first (a
-        // buffer of odd length must not swap I and Q from then on).
         let mut data = data;
         let first = {
             let mut r = rx.held();
             let mut block = None;
-            if let (Some(i), Some(&q)) = (r.src.half, data.first()) {
-                r.src.half = None;
-                block = self.guarded(|| r.src.chz_mut().feed_u8(&[i, q]).1.then(|| r.decode_block())).flatten();
+            if let (Some(a), Some(&b)) = (*half(&mut r.src), data.first()) {
+                *half(&mut r.src) = None;
+                block = self.guarded(|| feed(r.src.chz_mut(), &[a, b]).1.then(|| r.decode_block())).flatten();
                 data = &data[1..];
             }
             if data.len() % 2 == 1 {
-                r.src.half = data.last().copied();
+                *half(&mut r.src) = data.last().copied();
                 data = &data[..data.len() - 1];
             }
             block
@@ -3489,7 +3522,26 @@ impl Engine {
         if let Some(b) = first {
             self.follow_block(source, b);
         }
-        self.feed(source, data.len(), |r, off| Some(r.src.chz_mut().feed_u8(&data[off..])));
+        self.feed(source, data.len(), |r, off| Some(feed(r.src.chz_mut(), &data[off..])));
+    }
+
+    /// Feed a source's 16-bit IQ, interleaved, read as `scale` says (whole pairs).
+    pub fn push_i16(&self, source: usize, data: &[i16], scale: crate::dsp::iq16::I16Scale) {
+        self.feed(source, data.len(), |r, off| Some(r.src.chz_mut().feed_i16(&data[off..], scale)));
+    }
+
+    /// A source's samples are real ones from now on ([`Channelizer::take_real`]): said before
+    /// the first are fed, or any gap before them, which is then filled with real samples too.
+    pub fn real_samples(&self, source: usize) {
+        if let Some(c) = self.shared.rx[source].held().src.front.air_mut() {
+            self.guarded(|| c.take_real());
+        }
+    }
+
+    /// Feed a source's real samples (an Airspy's or RFOne's: [`Channelizer::feed_real16`]), any
+    /// length.
+    pub fn push_real16(&self, source: usize, data: &[i16]) {
+        self.push_pairs(source, data, |s| &mut s.half_real, Channelizer::feed_real16);
     }
 
     /// Feed a source's float IQ.
@@ -3514,18 +3566,9 @@ impl Engine {
     /// sources, in step with the air. Conventional channels neither learn
     /// their noise floor from the silence nor open on it. (A stream's: silence.)
     pub fn push_gap(&self, source: usize, n: u64) {
-        const CHUNK: u64 = 32768;
         if self.shared.sources[source].audio {
-            let quiet = vec![0.0f32; n.min(CHUNK) as usize];
-            self.shared.rx[source].held().src.in_gap = true;
-            let mut left = n;
-            while left > 0 {
-                let k = left.min(CHUNK) as usize;
-                self.push_audio(source, &quiet[..k], 1);
-                left -= k as u64;
-            }
-            self.shared.rx[source].held().src.in_gap = false;
-            return;
+            let quiet = vec![0.0f32; n.min(GAP_CHUNK) as usize];
+            return self.fill_gap(source, n, &quiet, 1, |q| self.push_audio(source, q, 1));
         }
         // Faint noise (about −80 dBFS) rather than zeros: receivers' gain
         // control and equalisers see a signal of the kind they always idle on.
@@ -3536,12 +3579,25 @@ impl Engine {
             x ^= x << 17;
             (x >> 40) as f32 / (1u64 << 24) as f32 - 0.5
         };
-        let quiet: Vec<Complex32> = (0..n.min(CHUNK)).map(|_| Complex32::new(rnd(), rnd()) * 2e-4).collect();
+        let real = self.shared.rx[source].held().src.front.air().is_some_and(Channelizer::is_real);
+        if real {
+            // (Real samples, two an I/Q sample: the same faint noise in the heads.)
+            let quiet: Vec<i16> = (0..2 * n.min(GAP_CHUNK)).map(|_| (rnd() * 2e-4 * 2.0 * 32768.0).round() as i16).collect();
+            self.fill_gap(source, n, &quiet, 2, |q| self.push_real16(source, q));
+        } else {
+            let quiet: Vec<Complex32> = (0..n.min(GAP_CHUNK)).map(|_| Complex32::new(rnd(), rnd()) * 2e-4).collect();
+            self.fill_gap(source, n, &quiet, 1, |q| self.push_iq(source, q));
+        }
+    }
+
+    /// [`Engine::push_gap`]: `n` samples of `quiet` (`per` values a sample, [`GAP_CHUNK`] samples
+    /// of them) pushed by `push`, the source marked in a gap meanwhile.
+    fn fill_gap<T>(&self, source: usize, n: u64, quiet: &[T], per: usize, push: impl Fn(&[T])) {
         self.shared.rx[source].held().src.in_gap = true;
         let mut left = n;
         while left > 0 {
-            let k = left.min(CHUNK) as usize;
-            self.push_iq(source, &quiet[..k]);
+            let k = left.min(GAP_CHUNK) as usize;
+            push(&quiet[..k * per]);
             left -= k as u64;
         }
         self.shared.rx[source].held().src.in_gap = false;
@@ -3767,6 +3823,22 @@ mod tests {
         let mut off = tuned_source(false);
         off.measured(2.0);
         assert_eq!((off.error_ppm(), off.tune_ppm), (Some(2.0), 0.0));
+    }
+
+    /// An Airspy's first block can come with samples lost before it: said to be real first
+    /// ([`Engine::real_samples`]), the gap is filled with real samples and the block goes on
+    /// after it, its odd sample kept for the next.
+    #[test]
+    fn a_gap_before_the_first_real_samples_is_real_too() {
+        let sys = SystemConfig::trunked("s", vec![SiteConfig { control_channels: vec![770.5e6], ..Default::default() }]);
+        let e = Engine::new(EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 770e6, rate_hz: 2.4e6, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() }).unwrap();
+        e.real_samples(0);
+        e.push_gap(0, 100_000);
+        e.push_real16(0, &[7; 65_537]);
+        e.push_real16(0, &[7; 65_535]);
+        assert!(e.broken().is_none(), "{:?}", e.broken());
+        let r = e.shared.rx[0].held();
+        assert!(r.src.front.air().is_some_and(Channelizer::is_real) && r.src.half_real.is_none());
     }
 
     /// An earlier run's score corrects until something is measured.
