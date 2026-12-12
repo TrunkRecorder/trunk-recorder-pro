@@ -276,6 +276,13 @@ pub fn config_sources(json: &str) -> String {
     read(json).map_or_else(|_| "[]".into(), |c| serde_json::json!(named(c)).to_string())
 }
 
+/// Whether config `json`'s storage keeps where talkgroups and radios are heard, by site
+/// ([`trunk_app::config::StorageSettings::keeps_sites`]).
+#[wasm_bindgen(js_name = configKeepsSites)]
+pub fn config_keeps_sites(json: &str) -> bool {
+    read(json).is_ok_and(|c| c.storage.keeps_sites())
+}
+
 /// The id a source added to config `json` now is given ([`Config::free_source_id`]).
 #[wasm_bindgen(js_name = configFreeSourceId)]
 pub fn config_free_source_id(json: &str) -> u32 {

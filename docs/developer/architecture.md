@@ -284,8 +284,9 @@ Stages in order. Thread in brackets.
    capture rules, one log line (`Body::Dropped`), one `callDropped` for interfaces, and one count
    by (site or channel, why) in the engine's `CopyTally`; a system's `notSaved` series are the
    sum of its sites'. The why is `NotSaved`, a call that was never recorded `NotRecorded`, how it
-   ended `CallEnd` (all in the plugin SDK, `fate.rs`, with one camelCase spelling and one label
-   each, which the dashboard reads through `callFates()`).
+   ended `CallEnd`, what became of one site's copy `CopyFate` (all in the plugin SDK, `fate.rs`,
+   with one camelCase spelling and one label each, and for a copy whether it was kept,
+   `CopyFate::kept`, which the dashboard reads through `callFates()` and `copyKept()`).
 11. **Plugins** [plugin processes]. Upload or stream the call, answer `call.result`. The Archive
    deletes files that are not to be kept once every taker has answered.
 
@@ -1966,7 +1967,8 @@ asks.
   and highest. A rollup line is `{"t": minute, "s": {key: [avg, min, max]}}`.
 - **`History`**: a minute grid per series in memory: a week with no store (the browser build);
   with one, 26 hours (`statstore::memory_minutes`). `statsQuery` takes names or
-  prefixes ending in `*`, a range (10m, 1h, 6h, 24h, 7d, 30d, 90d, 1y) or from/to, and is
+  prefixes ending in `*`, a range (10m, 1h, 6h, 24h, 7d, 30d, 90d, 1y: `protocol::SPANS`, written
+  into `web/src/spans.gen.ts` for the charts' pickers) or from/to, and is
   answered downsampled (360 points by default) into a `Span`'s buckets. Within what memory keeps,
   from memory alone. Further back (the store on: `hello.capabilities` has `history`),
   `server::stats_query` adds the store's hours before the last day to memory's minutes since, on

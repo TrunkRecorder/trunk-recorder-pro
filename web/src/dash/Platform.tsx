@@ -6,8 +6,8 @@
 // tell is listed, greyed, with why.
 
 import { useState } from "react";
-import type { ClockInfo, FolderRow, MonitorSettings, PlatformInfo, SeriesData } from "../protocol.ts";
-import { mayEdit, updateConfig, useApp, useTopic, type StatsRange } from "../controller.ts";
+import type { ClockInfo, FolderRow, MonitorSettings, PlatformInfo, SeriesData, StatsRange } from "../protocol.ts";
+import { mayEdit, updateConfig, useApp, useTopic } from "../controller.ts";
 import { Card, Choice, Fig, Figs, HeatStrip, Info, LiveSpark, Meter, Ribbon, Stat, TimeSeries, type Level } from "../charts.tsx";
 import { ago, bytes, clockAt, dur, ms, num, pct } from "../fmt.ts";
 import { FOLDER_LABEL, METER_ZONES, PROBLEM_LIGHT, connections, connectionsSummary, folderWhy, platformHealth, problemsOf, total, useHistory, useRanges } from "./data.ts";

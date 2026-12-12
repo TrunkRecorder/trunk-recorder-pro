@@ -28,6 +28,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   together are told whole, in the order they began (a call's own copies, best first, stay together); a copy whose
   holder has already ended no longer waits for it when it ran on past it. On the whole corpus (26 captures) no
   result moved.
+- **The dashboard draws what the recorder judges, and no more** (SDK 0.23.0). A call's **% clean** was coloured
+  warning under 90 % and bad under 70 %, and each site's copy meter likewise, by figures the recorder has nowhere; a
+  source's **Rate** was marked off by the page's own sum beside the recorder's `rateOff` problem; a system's
+  activity by site was worked out again from `siteActivity` and `lowWrite`; and a copy was "kept" when its fate
+  wasn't `"duplicate"`, by hand. Now **% clean** and the copy meters are plain figures (the copy's fate chip says
+  which was kept and why), **Rate** is marked at the level of the recorder's `rateOff` problem when there is one,
+  by-site is `StorageSettings::keeps_sites` through the page's rules, and whether a copy was kept is the SDK's
+  `CopyFate::kept`. The spans a chart asks for (`statsQuery`'s `range`) are one table, `protocol::SPANS`,
+  written to `web/src/spans.gen.ts`, and protocol.ts's `CopyFateKey`, `LossKind` and `StatsRange` are tested
+  against the recorder's. **What changes:** no colour on **% clean**; nothing on the wire. A plugin reading
+  `fates().copy` gets `CopyFateInfo` (`info`, `kept`) in place of `FateInfo`.
 - **A plugin delay picks its talkgroups as a system's recorded talkgroups are** (breaking, config). A delay rule had
   its own `talkgroups` and `exceptTalkgroups` lists, its own matcher and its own picker in Setup, converting to the
   SDK's `Talkgroups` and back, and "only these" with nothing listed silently meant every talkgroup. Now a rule's

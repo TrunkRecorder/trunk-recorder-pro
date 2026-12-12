@@ -170,6 +170,21 @@ fates! {
     }
 }
 
+impl CopyFate {
+    /// Whether the copy was kept: every fate but [`CopyFate::Duplicate`].
+    pub fn kept(self) -> bool {
+        self != CopyFate::Duplicate
+    }
+}
+
+/// A copy's fate as the interfaces list it: its key and label, and whether it was kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CopyFateInfo {
+    #[serde(flatten)]
+    pub info: FateInfo,
+    pub kept: bool,
+}
+
 /// A call lost, and where: recorded and then not kept, or followed and never recorded for want
 /// of a radio. As JSON, `{ "stage": "notSaved", "why": "silent" }`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,7 +217,7 @@ pub struct Fates {
     pub not_recorded: Vec<FateInfo>,
     pub not_saved: Vec<FateInfo>,
     pub call_end: Vec<FateInfo>,
-    pub copy: Vec<FateInfo>,
+    pub copy: Vec<CopyFateInfo>,
 }
 
 pub fn fates() -> Fates {
@@ -210,7 +225,7 @@ pub fn fates() -> Fates {
         not_recorded: NotRecorded::ALL.iter().map(|f| f.info()).collect(),
         not_saved: NotSaved::ALL.iter().map(|f| f.info()).collect(),
         call_end: CallEnd::ALL.iter().map(|f| f.info()).collect(),
-        copy: CopyFate::ALL.iter().map(|f| f.info()).collect(),
+        copy: CopyFate::ALL.iter().map(|&f| CopyFateInfo { info: f.info(), kept: f.kept() }).collect(),
     }
 }
 
@@ -235,6 +250,14 @@ mod tests {
         spelled(&CallEnd::ALL, CallEnd::info, CallEnd::from_key);
         spelled(&CopyFate::ALL, CopyFate::info, CopyFate::from_key);
         assert_eq!(NotSaved::from_key("short_"), None);
+    }
+
+    #[test]
+    fn every_copy_fate_but_duplicate_is_kept() {
+        let copy = serde_json::to_value(fates()).unwrap()["copy"].clone();
+        assert_eq!(copy[0], serde_json::json!({ "key": "only", "label": "Only copy", "kept": true }));
+        let left_out: Vec<&str> = fates().copy.iter().filter(|f| !f.kept).map(|f| f.info.key).collect();
+        assert_eq!(left_out, ["duplicate"]);
     }
 
     #[test]

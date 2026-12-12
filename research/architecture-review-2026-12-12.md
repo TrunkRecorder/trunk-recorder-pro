@@ -354,26 +354,26 @@ composed once in `CallManager::grant`.
 
 ### 3.8 The web: untested copies, and judging again
 
-- [ ] **V** The browser judges in three new places: clean share at 70 and 90
+- [x] **V** The browser judges in three new places: clean share at 70 and 90
   (`web/src/dash/CallQuality.tsx:13`, #341; the recorder has no such rule),
   a source's rate off (`data.ts:554`, the same predicate as
   `What::RateOff`), and `bySite` (**R**, `data.ts:130`, re-deriving
-  `StorageSettings::keeps_sites`).
+  `StorageSettings::keeps_sites`). **Done: confirmed all three; `cleanLevel` and the copy meter's 90/70 zones are gone (plain figures; the fate chip says which copy was kept), `deliveredRate` lost `off` and the RF card's **Rate** takes the level of the recorder's `rateOff` problem (`problemsOf`), and `bySite` is `keepsSites(config)` (wasm `configKeepsSites` → `StorageSettings::keeps_sites`). `THRESHOLDS.rateOffPct` is now unread but lives in `problems.rs` (another step's file). Older, not done: `Rf.tsx`'s "All carriers … ppm off" still compares with `THRESHOLDS.ppmOff` itself.**
 - [ ] **R** `CopyFateKey`, `LossKind` and the problem kinds are hand unions
   that `the_fates_protocol_ts_names_are_the_recorders` does not check
   (`trunk-pro/src/protocol_tests.rs:761-776`). The browser decides "kept" by
-  `c.fate !== "duplicate"` (**V**, `CallQuality.tsx:28`). S.
+  `c.fate !== "duplicate"` (**V**, `CallQuality.tsx:28`). S. **Done: problem kinds by an earlier step (`the_event_and_problem_kinds_in_protocol_ts_are_the_recorders`); the fates test now checks `CopyFateKey` (SDK `CopyFate::ALL`) and `LossKind`; "kept" is the SDK's `CopyFate::kept()`, carried in `fates().copy[].kept` (`CopyFateInfo`) and read by `copyKept()` in rules.ts.**
 - [ ] **R** Kind-name string tests rose from 198 to 210. `byPlace` was added
   to `sourceKinds.gen.ts` and is read once, while `=== "rtlsdr"` is tested
   six times around it (`Setup.tsx:711,715,751,756`, `config.ts:208,218`);
   bladeRF and USRP wire formats and the oversample rate swap are in Setup and
-  `config.ts` only. S.
+  `config.ts` only. S. **Not done: every site named is Setup's radio pickers and sample-format fields, which the radio-drivers step owns at the same time; `config.ts:208,218` read `deviceIndex`, a field only the RTL-SDR variant has, so there the test narrows the TypeScript type rather than judging a kind (would need `byPlace` sources typed by it).**
 - [ ] **R** Span tables three times (`protocol.rs:965-977`,
   `controller.ts:760`, `data.ts:168-175`); the recorder-name fallback twice
   (`advertise.rs:158`, `controller.ts:421`); two pagers and two row renderers
   for a unit's calls (`Radio.tsx:693-733`, `listen.ts:387-411`,
   `Listen.tsx:383-401`); four new formatters outside `fmt.ts`, one bypassing
-  `formatMhz` (`data.ts:323`).
+  `formatMhz` (`data.ts:323`). **Partly done: the spans are one table, `trunk_app::protocol::SPANS` (key, label, seconds), read by `StatsQuery::span`, written to `web/src/spans.gen.ts` (`the_webs_spans_are_these`), whose labels and days `rangesFor` reads; `StatsRange` is one type in protocol.ts (controller's copy gone, `statsQuery.range` uses it), checked against `SPANS` in the fates test. Formatters: `data.ts:323` used `formatMhz` already (earlier step); `CallQuality`'s `secs`/`db` and Listen's call length are `num`; `SitesTable`'s `{x.share}%` left (the recorder's rounded figure, `pct` would change "85.2%"/"0%"). Not done: the recorder-name fallback (Reach previews a draft config's name, so the browser needs the rule itself; a wasm call per render for `trim() || computer` didn't seem worth it, and the recorder adds "Trunk Recorder Pro"/"(2)"/63-byte cut the page never shows: maintainer's call); the two pagers and two row renderers for a unit's calls (an M redesign: which row look wins, and Listen's radio search pages several radios into one store).**
 - [x] **R** Plugin docs are stale for #341: `docs/developer/plugins/events.md`
   still shows and describes `sites` (removed in SDK 0.22.0), does not
   describe `copies`, and lacks `notPicked`. **Done: `events.md` shows and describes `copies` (`CopyFate`, `source_id`), no `sites`, and `notPicked` among `reason`s; `writing-plugins.md`'s `testing::call` note says `call.copies`.**

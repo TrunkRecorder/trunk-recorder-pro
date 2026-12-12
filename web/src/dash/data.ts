@@ -4,14 +4,15 @@
 // a hint (what it means, what to try).
 
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
-import { isRecording, can, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type StatsRange, type View } from "../controller.ts";
+import { isRecording, can, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type View } from "../controller.ts";
 import { dur, formatMhz, keyPart, num, pct, signed } from "../fmt.ts";
-import { seriesKeys } from "../rules.ts";
+import { keepsSites, seriesKeys } from "../rules.ts";
+import { SPANS } from "../spans.gen.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
 import { CODECS, SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
-import type { Config, FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
+import type { Config, FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StatsRange, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
 
@@ -127,7 +128,7 @@ export function dashSystems(s: AppState): DashSystem[] {
         return { id: site.id, name: siteNameOf(x, site), key: st?.key ?? own?.sites.find(([id]) => id === site.id)?.[1] ?? "", status: st };
       });
       const enabled = active.has(x) && status?.enabled !== false;
-      const bySite = sites.length > 1 && s.config!.storage?.siteActivity !== false && !s.config!.storage?.lowWrite;
+      const bySite = sites.length > 1 && keepsSites(s.config!);
       return { id: x.id, name: x.shortName, key: status?.key ?? own?.key ?? "", kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled, bySite };
     });
   for (const c of s.config.conventional) {
@@ -165,15 +166,8 @@ export function useHistory(series: string[], range: StatsRange, points?: number)
   return r?.series ?? null;
 }
 
-/** Days of history each span needs. */
-const RANGE_DAYS: { v: StatsRange; label: string; days: number }[] = [
-  { v: "1h", label: "1 h", days: 0 },
-  { v: "24h", label: "24 h", days: 1 },
-  { v: "7d", label: "7 days", days: 7 },
-  { v: "30d", label: "30 days", days: 30 },
-  { v: "90d", label: "90 days", days: 90 },
-  { v: "1y", label: "1 year", days: 365 },
-];
+/** The spans a chart's picker offers, and the days of history each needs (the recorder's SPANS). */
+const RANGE_DAYS = (["1h", "24h", "7d", "30d", "90d", "1y"] as const).map((v) => ({ v, label: SPANS[v].label, days: SPANS[v].s / 86400 }));
 
 /**
  * The spans a chart can show: a week from memory; with a store (`history`), as far as it keeps
@@ -561,13 +555,13 @@ export function openedSerial(src: SourceStatus): { serial: string; first: boolea
 /**
  * A source's delivered sample rate against its own, Hz, as the page says it: under 1 MS/s (a
  * stream's audio) in kS/s, else MS/s. `v` the measured figure, `u` "of" its rate and the unit,
- * `text` the two; `off` (its rate measured) as far off as the recorder's warning is.
+ * `text` the two. Whether it is off is the recorder's `rateOff` problem ([`problemsOf`]).
  */
-export function deliveredRate(measuredHz: number, rateHz: number): { v: string; u: string; text: string; off: boolean } {
+export function deliveredRate(measuredHz: number, rateHz: number): { v: string; u: string; text: string } {
   const [scale, d, d0, unit] = rateHz < 1e6 ? [1e3, 2, 0, "kS/s"] : [1e6, 3, 3, "MS/s"];
   const v = num(measuredHz / scale, d);
   const u = `of ${num(rateHz / scale, d0)} ${unit}`;
-  return { v, u, text: `${v} ${u}`, off: measuredHz > 0 && Math.abs(measuredHz / rateHz - 1) > THRESHOLDS.rateOffPct / 100 };
+  return { v, u, text: `${v} ${u}` };
 }
 
 /** Running source `src`'s hover: its label, and the radio it opened ("RTL-SDR (first) — opened Blog V4 · SN 00000201"). */

@@ -64,6 +64,11 @@ export function fateLabel(kind: keyof CallFates, key: string): string {
   return callFates()[kind].find((f) => f.key === key)?.label ?? key;
 }
 
+/** Whether a copy with fate `key` was kept (the recorder's `CopyFate::kept`). */
+export function copyKept(key: string): boolean {
+  return !!callFates().copy.find((f) => f.key === key)?.kept;
+}
+
 /** A filename format's pieces and what's wrong with it: the recorder's own reading (filename.rs). */
 export function filenameFormat(format: string): { pieces: FilenamePiece[]; problems: string[] } {
   return JSON.parse(rules().filenameFormat(format)) as { pieces: FilenamePiece[]; problems: string[] };
@@ -216,6 +221,9 @@ export interface SeriesKeys {
   channels: string[];
 }
 export const seriesKeys = perConfig((j) => JSON.parse(rules().configSeriesKeys(j)) as SeriesKeys[]);
+
+/** Whether the storage settings keep where talkgroups and radios are heard, by site (StorageSettings::keeps_sites). */
+export const keepsSites = perConfig((j) => rules().configKeepsSites(j));
 
 /** The id a source added to `c` now is given: above every one it has and its `nextSourceId` (Config::free_source_id), as the recorder numbers one. */
 export const freeSourceId = perConfig((j) => rules().configFreeSourceId(j));
