@@ -249,6 +249,20 @@ pub fn reassigned(granted: Option<u32>, group: u32) -> Option<TrackerOut> {
     (group != 0 && granted.is_some_and(|g| g != group)).then_some(TrackerOut::Talkgroup(group))
 }
 
+/// The voice channel (a Phase 2 slot) is granted for `to` now: whether that's news. Between
+/// transmissions (`active` false) the last talker, kept so that what comes after the terminator is
+/// its (a Harris talker alias names no radio), is forgotten: it isn't the next call's.
+pub(super) fn regranted(granted: &mut Option<u32>, to: Option<u32>, active: bool, talker: &mut Option<u32>) -> bool {
+    if *granted == to {
+        return false;
+    }
+    *granted = to;
+    if !active {
+        *talker = None;
+    }
+    true
+}
+
 /// What a P25 transmission's voice is, as far as is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Encryption {
