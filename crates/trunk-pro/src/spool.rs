@@ -55,7 +55,7 @@ pub struct Spool {
 impl Spool {
     /// Make (or find again) the spool `cfg` asks for; `data`: the app's data folder.
     pub fn open(cfg: &RamSpool, data: &Path) -> Result<Spool, String> {
-        let cap = u64::from(cfg.size_mb.clamp(16, 65536)) << 20;
+        let cap = u64::from(trunk_app::limits::RAM_SPOOL_MB.clamp_u32(cfg.size_mb)) << 20;
         let (dir, kind) = if !cfg.dir.is_empty() {
             let dir = PathBuf::from(&cfg.dir);
             files::make_dir(&dir)?;

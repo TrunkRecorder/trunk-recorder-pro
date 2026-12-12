@@ -209,18 +209,17 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
         let squelch_db = match at(c_sq) {
             "" => None,
             s => match (if decimal_comma { s.replace(',', ".") } else { s.to_string() }).parse::<f64>() {
-                Ok(v) if (3.0..=40.0).contains(&v) => Some(v),
+                Ok(v) if crate::limits::CHANNEL_SQUELCH_DB.contains(v) => Some(v),
                 _ => {
                     bad_sq.push(row);
                     None
                 }
             },
         };
-        let (lo, hi) = crate::config::BANDWIDTH_KHZ;
         let bandwidth_khz = match at(c_bw) {
             "" => None,
             s => match (if decimal_comma { s.replace(',', ".") } else { s.to_string() }).parse::<f64>() {
-                Ok(v) if (lo..=hi).contains(&v) && mode.has_analog_receiver() => Some(v),
+                Ok(v) if crate::limits::BANDWIDTH_KHZ.contains(v) && mode.has_analog_receiver() => Some(v),
                 _ => {
                     bad_bw.push(row);
                     None

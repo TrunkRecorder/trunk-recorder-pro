@@ -1328,11 +1328,16 @@
           "type": "string"
         },
         "squelchDb": {
-          "type": "number"
+          "type": "number",
+          "description": "Its own open threshold, dB above the noise floor (as its system's `squelchDb`).",
+          "minimum": 3,
+          "maximum": 40
         },
         "bandwidthKhz": {
           "type": "number",
-          "description": "FM / AM: the channel filter's width, kHz (4–20); absent = the mode's (FM 11, AM 11 or 16 from 225 MHz)."
+          "description": "FM / AM: the channel filter's width, kHz; absent = the mode's (FM 11, AM 11 or 16 from 225 MHz).",
+          "minimum": 4,
+          "maximum": 20
         },
         "enabled": {
           "type": "boolean"
@@ -1889,7 +1894,9 @@
         },
         "squelchDb": {
           "type": "number",
-          "description": "Open threshold above the noise floor, dB (each channel may have its own)."
+          "description": "Open threshold above the noise floor, dB (each channel may have its own).",
+          "minimum": 3,
+          "maximum": 40
         },
         "autoSquelch": {
           "type": "boolean",
@@ -2122,15 +2129,21 @@
         },
         "amLowCutHz": {
           "type": "number",
-          "description": "AM: audio high-pass corner, Hz (default 200; 0 = none)."
+          "description": "AM: audio high-pass corner, Hz (default 200; 0 = none).",
+          "minimum": 0,
+          "maximum": 600
         },
         "squelchOpenMs": {
           "type": "number",
-          "description": "Carrier held this long before the audio opens, ms (default 30)."
+          "description": "Carrier held this long before the audio opens, ms (default 30).",
+          "minimum": 0,
+          "maximum": 500
         },
         "squelchHangMs": {
           "type": "number",
-          "description": "Audio kept open this long after the carrier goes, ms (default 2)."
+          "description": "Audio kept open this long after the carrier goes, ms (default 2).",
+          "minimum": 0,
+          "maximum": 1000
         }
       },
       "additionalProperties": false,
@@ -6142,6 +6155,17 @@
       "additionalProperties": false,
       "description": "A source's samples lost, by where: reported by its driver, dropped for want of room in the queue to its decoder, and reported by nobody (found as its sample clock fell behind the computer's)."
     },
+    "M4aEncoder": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "ffmpeg",
+        "afconvert",
+        "fdkaac",
+        "none"
+      ],
+      "description": "The M4A encoders a config may name (crates/trunk-app/src/config.rs M4aEncoder)."
+    },
     "MonitorSettings": {
       "type": "object",
       "properties": {
@@ -8806,7 +8830,9 @@
       "properties": {
         "callTimeoutS": {
           "type": "number",
-          "description": "A call ends this long after its last grant or audio, s."
+          "description": "A call ends this long after its last grant or audio, s.",
+          "minimum": 1,
+          "maximum": 30
         },
         "conversationMode": {
           "type": "boolean",
@@ -8832,15 +8858,21 @@
         },
         "minCallS": {
           "type": "number",
-          "description": "Drop calls with less audio than this, s; 0 = keep all (Trunk Recorder's minDuration)."
+          "description": "Drop calls with less audio than this, s; 0 = keep all (Trunk Recorder's minDuration).",
+          "minimum": 0,
+          "maximum": 60
         },
         "maxCallS": {
           "type": "number",
-          "description": "Save a call this long and carry on in a new one, s; 0 = no limit (maxDuration)."
+          "description": "Save a call this long and carry on in a new one, s; 0 = no limit (maxDuration).",
+          "minimum": 0,
+          "maximum": 3600
         },
         "minTransmissionS": {
           "type": "number",
-          "description": "Leave out transmissions shorter than this, s; 0 = keep all (minTransmissionDuration)."
+          "description": "Leave out transmissions shorter than this, s; 0 = keep all (minTransmissionDuration).",
+          "minimum": 0,
+          "maximum": 10
         },
         "normalizeAudio": {
           "type": "boolean",
@@ -8848,14 +8880,21 @@
         },
         "digitalLevelDb": {
           "type": "number",
-          "description": "Then raise or lower digital / analog calls, dB (digitalLevels / analogLevels)."
+          "description": "Then raise or lower digital calls, dB (digitalLevels).",
+          "minimum": -20,
+          "maximum": 20
         },
         "analogLevelDb": {
-          "type": "number"
+          "type": "number",
+          "description": "Then raise or lower analog calls, dB (analogLevels).",
+          "minimum": -20,
+          "maximum": 20
         },
         "toneSteadyDb": {
           "type": "number",
-          "description": "How much a tone's level may vary, dB, and still count as one (6–20). Raise it for a patched analog feed's fading tones."
+          "description": "How much a tone's level may vary, dB, and still count as one. Raise it for a patched analog feed's fading tones.",
+          "minimum": 6,
+          "maximum": 20
         },
         "archiveWav": {
           "type": "boolean",
@@ -8885,10 +8924,16 @@
           "type": "string"
         },
         "prerollS": {
-          "type": "number"
+          "type": "number",
+          "description": "Air from before each grant added to the start of a trunked call, s.",
+          "minimum": 0,
+          "maximum": 3
         },
         "maxRecorders": {
-          "type": "number"
+          "type": "number",
+          "description": "Calls recorded at once, across all trunked systems.",
+          "minimum": 1,
+          "maximum": 64
         },
         "taps": {
           "type": "array",
@@ -8914,10 +8959,13 @@
           "type": "object",
           "properties": {
             "encoder": {
-              "type": "string"
+              "$ref": "#/definitions/M4aEncoder",
+              "description": "The encoder: \"auto\" (the first found), one by name, or \"none\" (no M4A)."
             },
             "bitrateKbps": {
-              "type": "number"
+              "type": "number",
+              "minimum": 8,
+              "maximum": 320
             }
           },
           "required": [
@@ -8934,7 +8982,10 @@
               "type": "boolean"
             },
             "sizeMb": {
-              "type": "number"
+              "type": "number",
+              "description": "Its size, MB (Linux: the most it may hold).",
+              "minimum": 16,
+              "maximum": 8192
             },
             "dir": {
               "type": "string"
@@ -8982,7 +9033,9 @@
       "properties": {
         "callTimeoutS": {
           "type": "number",
-          "description": "A call ends this long after its last grant or audio, s."
+          "description": "A call ends this long after its last grant or audio, s.",
+          "minimum": 1,
+          "maximum": 30
         },
         "conversationMode": {
           "type": "boolean",
@@ -9008,15 +9061,21 @@
         },
         "minCallS": {
           "type": "number",
-          "description": "Drop calls with less audio than this, s; 0 = keep all (Trunk Recorder's minDuration)."
+          "description": "Drop calls with less audio than this, s; 0 = keep all (Trunk Recorder's minDuration).",
+          "minimum": 0,
+          "maximum": 60
         },
         "maxCallS": {
           "type": "number",
-          "description": "Save a call this long and carry on in a new one, s; 0 = no limit (maxDuration)."
+          "description": "Save a call this long and carry on in a new one, s; 0 = no limit (maxDuration).",
+          "minimum": 0,
+          "maximum": 3600
         },
         "minTransmissionS": {
           "type": "number",
-          "description": "Leave out transmissions shorter than this, s; 0 = keep all (minTransmissionDuration)."
+          "description": "Leave out transmissions shorter than this, s; 0 = keep all (minTransmissionDuration).",
+          "minimum": 0,
+          "maximum": 10
         },
         "normalizeAudio": {
           "type": "boolean",
@@ -9024,14 +9083,21 @@
         },
         "digitalLevelDb": {
           "type": "number",
-          "description": "Then raise or lower digital / analog calls, dB (digitalLevels / analogLevels)."
+          "description": "Then raise or lower digital calls, dB (digitalLevels).",
+          "minimum": -20,
+          "maximum": 20
         },
         "analogLevelDb": {
-          "type": "number"
+          "type": "number",
+          "description": "Then raise or lower analog calls, dB (analogLevels).",
+          "minimum": -20,
+          "maximum": 20
         },
         "toneSteadyDb": {
           "type": "number",
-          "description": "How much a tone's level may vary, dB, and still count as one (6–20). Raise it for a patched analog feed's fading tones."
+          "description": "How much a tone's level may vary, dB, and still count as one. Raise it for a patched analog feed's fading tones.",
+          "minimum": 6,
+          "maximum": 20
         },
         "archiveWav": {
           "type": "boolean",
@@ -10699,7 +10765,9 @@
         },
         "commitSeconds": {
           "type": "number",
-          "description": "Seconds between the call store's commits under load (10 to 3600; default 300). Each commit writes whole pages, so longer is gentler on flash."
+          "description": "Seconds between the call store's commits under load (default 300). Each commit writes whole pages, so longer is gentler on flash.",
+          "minimum": 10,
+          "maximum": 3600
         },
         "statsDays": {
           "type": "number",

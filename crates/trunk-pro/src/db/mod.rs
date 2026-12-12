@@ -125,11 +125,8 @@ impl Db {
     /// keeps no call index and commits at most once an hour.
     pub fn from_settings(storage: &trunk_app::config::StorageSettings, data: &Path) -> Db {
         use trunk_app::config::StorageBackend;
-        let range = trunk_app::config::StorageSettings::COMMIT_SECONDS;
-        let commit = storage.commit_seconds.clamp(*range.start(), *range.end());
-        if commit != storage.commit_seconds {
-            log::warn!("storage.commitSeconds {} is outside {} to {}; using {commit}", storage.commit_seconds, range.start(), range.end());
-        }
+        // (One outside its range is said by Config::outside_limits.)
+        let commit = trunk_app::limits::COMMIT_SECONDS.clamp_u32(storage.commit_seconds);
         let commit = if storage.low_write { commit.max(LOW_WRITE_COMMIT_S) } else { commit };
         let batch = Duration::from_secs(u64::from(commit));
         let opened = match storage.backend {

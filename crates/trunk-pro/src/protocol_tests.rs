@@ -969,3 +969,32 @@ fn node_health_examples_read_and_write_back_unchanged() {
         assert_eq!(serde_json::to_value(&report).unwrap(), sent, "{name} comes back as it was");
     }
 }
+
+/// The config's ranges are protocol.ts's `@minimum` / `@maximum` (served at /api/schema, held to by
+/// Setup) and the recorder's (trunk_app::limits, which it clamps to): each in both, the same.
+#[test]
+fn config_ranges_are_the_recorders() {
+    fn walk(node: &Value, path: &str, out: &mut Vec<(String, f64, f64)>) {
+        if let (Some(min), Some(max)) = (node["minimum"].as_f64(), node["maximum"].as_f64()) {
+            out.push((path.to_string(), min, max));
+        }
+        for (k, v) in node["properties"].as_object().into_iter().flatten() {
+            walk(v, &format!("{path}.{k}"), out);
+        }
+    }
+    let s = schema();
+    let mut schema_ranges = Vec::new();
+    for (name, def) in s["definitions"].as_object().unwrap() {
+        // (Partial<RecordingRules>: Recording's ranges again.)
+        if name != "RecordingOverride" {
+            walk(def, name, &mut schema_ranges);
+        }
+    }
+    let rust: Vec<(String, f64, f64)> = trunk_app::limits::ALL.iter().map(|l| (l.at.to_string(), l.min, l.max)).collect();
+    let missing: Vec<_> = schema_ranges.iter().filter(|r| !rust.contains(r)).collect();
+    let extra: Vec<_> = rust.iter().filter(|r| !schema_ranges.contains(r)).collect();
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "protocol.ts's ranges and trunk_app::limits differ (change both, then `npm run schema` in web/):\n  only in protocol.ts: {missing:?}\n  only in limits.rs: {extra:?}"
+    );
+}

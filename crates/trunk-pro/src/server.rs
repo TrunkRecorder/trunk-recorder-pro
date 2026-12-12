@@ -1757,6 +1757,11 @@ pub(crate) fn accept(new: &mut Config, cur: Option<&Config>, config_path: &Path,
     }
     new.load_channel_files(config_path);
     new.server.assign_ports();
+    // Values outside their ranges are used clamped: each said once, when it first appears.
+    let outside = cur.map(Config::outside_limits).unwrap_or_default();
+    for o in new.outside_limits().into_iter().filter(|o| !outside.contains(o)) {
+        log::warn!("{}: {o}", config_path.display());
+    }
     let had = cur.map(|c| problems(c, config_path)).unwrap_or_default();
     let mut found = problems(new, config_path);
     found.retain(|p| !had.contains(p));

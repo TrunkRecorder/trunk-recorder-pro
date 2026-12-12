@@ -1,14 +1,12 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { INDEX_USES } from "./storeIndexes.ts";
+import { within, type Limited } from "./limits.ts";
 import { Clip, Fig, Figs, Info, shorten, SystemDot, SystemTag } from "./charts.tsx";
 import {
   activeSites,
   activeSystems,
-  AM_LOW_CUT_MAX_HZ,
   BANDWIDTH_PRESETS,
   defaultBandwidthKhz,
-  SQUELCH_HANG_MAX_MS,
-  SQUELCH_OPEN_MAX_MS,
   channelsToCsv,
   defaultTalkgroups,
   defaultLog,
@@ -1880,7 +1878,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
           <TextInput value={conv.name ?? ""} placeholder="County Fire" onChange={(v) => edit((x) => void (v ? (x.name = v) : delete x.name))} />
         </Field>
         <Field needs={need(`squelch-${name}`)} anchor={`squelch-${name}`} label="Squelch, dB" hint={<>Channels' default <Info>dB above the noise floor, 3–40. A channel's own Squelch wins.</Info></>}>
-          <NumberInput label="Squelch, dB above noise" value={conv.squelchDb} onChange={(v) => edit((x) => void (x.squelchDb = Math.max(3, Math.min(40, v ?? 8))))} />
+          <NumberInput label="Squelch, dB above noise" value={conv.squelchDb} onChange={(v) => edit((x) => void (x.squelchDb = within("Conventional.squelchDb", v ?? 8)))} />
         </Field>
         <Toggle
           label="Auto squelch"
@@ -2144,7 +2142,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                           onChange={(v) =>
                             editRow(i, (x) => {
                               if (v === undefined) delete x.squelchDb;
-                              else x.squelchDb = Math.max(3, Math.min(40, v));
+                              else x.squelchDb = within("Channel.squelchDb", v);
                             })
                           }
                         />
@@ -2411,7 +2409,7 @@ function DemodGroup(props: { conv: Conventional; edit: (fn: (d: Demod) => void) 
       if (v === undefined) delete x[k];
       else x[k] = v;
     });
-  const clamp = (v: number | undefined, max: number) => (v === undefined ? undefined : Math.max(0, Math.min(max, Math.round(v))));
+  const clamp = (v: number | undefined, key: Limited) => (v === undefined ? undefined : within(key, Math.round(v)));
   return (
     <Group title="Demodulation" hint={<>Analog audio <Info>How the analog channels become audio. Default suits most channels; each channel's bandwidth is in its row.</Info></>} cols={3}>
       {fm && (
@@ -2432,14 +2430,14 @@ function DemodGroup(props: { conv: Conventional; edit: (fn: (d: Demod) => void) 
       )}
       {am && (
         <Field label="AM low cut, Hz" hint="Cuts hum and flutter · 0: off">
-          <NumberInput label="AM low cut, Hz" value={d.amLowCutHz} placeholder="200" onChange={(v) => set("amLowCutHz", clamp(v, AM_LOW_CUT_MAX_HZ))} />
+          <NumberInput label="AM low cut, Hz" value={d.amLowCutHz} placeholder="200" onChange={(v) => set("amLowCutHz", clamp(v, "Demod.amLowCutHz"))} />
         </Field>
       )}
       <Field label="Squelch open delay, ms" hint={<>Ignores splatter <Info>The carrier must hold this long, so a neighbour's splatter doesn't open it</Info></>}>
-        <NumberInput label="Squelch open delay, ms" value={d.squelchOpenMs} placeholder="30" onChange={(v) => set("squelchOpenMs", clamp(v, SQUELCH_OPEN_MAX_MS))} />
+        <NumberInput label="Squelch open delay, ms" value={d.squelchOpenMs} placeholder="30" onChange={(v) => set("squelchOpenMs", clamp(v, "Demod.squelchOpenMs"))} />
       </Field>
       <Field label="Squelch hang, ms" hint={<>Bridges fades <Info>Bridges fades on weak signals; the noise after a transmission is still cut. Live audio runs this much later.</Info></>}>
-        <NumberInput label="Squelch hang, ms" value={d.squelchHangMs} placeholder="2" onChange={(v) => set("squelchHangMs", clamp(v, SQUELCH_HANG_MAX_MS))} />
+        <NumberInput label="Squelch hang, ms" value={d.squelchHangMs} placeholder="2" onChange={(v) => set("squelchHangMs", clamp(v, "Demod.squelchHangMs"))} />
       </Field>
     </Group>
   );
@@ -3344,7 +3342,7 @@ type Rule =
       /** A change suggested for a system of `sites` sites with these settings, if any. */
       suggest?: (sites: number, r: RecordingRules) => string | undefined;
     }
-  | { key: NumRule; kind: "num"; label: string; hint?: string; min: number; max: number; zero?: string }
+  | { key: NumRule; kind: "num"; label: string; hint?: string; zero?: string }
   | { key: "filenameFormat"; kind: "text"; label: string };
 
 const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
@@ -3353,7 +3351,7 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
     rules: [
       { key: "recordUnknown", kind: "bool", label: "Unlisted talkgroups", hint: "Not in the talkgroup file" },
       { key: "recordUnitToUnit", kind: "bool", label: "Unit-to-unit calls", hint: "Private, radio to radio" },
-      { key: "callTimeoutS", kind: "num", label: "Call timeout, s", hint: "Silence that ends a call", min: 1, max: 30 },
+      { key: "callTimeoutS", kind: "num", label: "Call timeout, s", hint: "Silence that ends a call" },
       {
         key: "conversationMode",
         kind: "bool",
@@ -3368,17 +3366,15 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
   {
     title: "Which calls are kept",
     rules: [
-      { key: "minCallS", kind: "num", label: "Shortest call, s", hint: "Shorter: deleted, not uploaded", min: 0, max: 60, zero: "keep all" },
+      { key: "minCallS", kind: "num", label: "Shortest call, s", hint: "Shorter: deleted, not uploaded", zero: "keep all" },
       {
         key: "minTransmissionS",
         kind: "num",
         label: "Shortest transmission, s",
         hint: "Shorter key-ups dropped",
-        min: 0,
-        max: 10,
         zero: "keep all",
       },
-      { key: "maxCallS", kind: "num", label: "Longest call, s", hint: "Longer: split, nothing lost", min: 0, max: 3600, zero: "no limit" },
+      { key: "maxCallS", kind: "num", label: "Longest call, s", hint: "Longer: split, nothing lost", zero: "no limit" },
       { key: "keepSilentCalls", kind: "bool", label: "Calls with no audio", hint: "Encrypted or undecoded" },
       { key: "keepNoiseCalls", kind: "bool", label: "Hiss and whistles", hint: "Analog conventional calls with no speech" },
     ],
@@ -3387,9 +3383,9 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
     title: "Audio",
     rules: [
       { key: "normalizeAudio", kind: "bool", label: "Even out loudness" },
-      { key: "digitalLevelDb", kind: "num", label: "Digital level, dB", min: -20, max: 20 },
-      { key: "analogLevelDb", kind: "num", label: "Analog level, dB", min: -20, max: 20 },
-      { key: "toneSteadyDb", kind: "num", label: "Tone steadiness, dB", hint: "Tone levels must not vary by more than this amount to be detected.", min: 6, max: 20 },
+      { key: "digitalLevelDb", kind: "num", label: "Digital level, dB" },
+      { key: "analogLevelDb", kind: "num", label: "Analog level, dB" },
+      { key: "toneSteadyDb", kind: "num", label: "Tone steadiness, dB", hint: "Tone levels must not vary by more than this amount to be detected." },
     ],
   },
   {
@@ -3459,7 +3455,7 @@ function CallRules(props: { c: Config }) {
                   label={rule.label}
                   value={r[rule.key]}
                   placeholder={rule.zero ? `0 = ${rule.zero}` : undefined}
-                  onChange={(v) => set(rule.key, Math.max(rule.min, Math.min(rule.max, v ?? 0)))}
+                  onChange={(v) => set(rule.key, within(`Recording.${rule.key}`, v ?? 0))}
                 />
               </Field>
             ) : (
@@ -3570,7 +3566,7 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
                   label={rule.label}
                   value={own[rule.key]}
                   placeholder={`Default (${ruleValue(rule, base[rule.key])})`}
-                  onChange={(v) => set(rule.key, v === undefined ? undefined : Math.max(rule.min, Math.min(rule.max, v)))}
+                  onChange={(v) => set(rule.key, v === undefined ? undefined : within(`Recording.${rule.key}`, v))}
                 />
               )}
             </Field>
@@ -3678,7 +3674,7 @@ function DataTab(props: { c: Config }) {
               </div>
             ))}
           <Field label="Write every, s" hint="Longer: fewer writes" info="Calls show at once either way.">
-            <NumberInput label="Write every, s" value={st?.commitSeconds ?? 300} onChange={(v) => set({ commitSeconds: Math.max(10, Math.min(3600, Math.round(v ?? 300))) })} />
+            <NumberInput label="Write every, s" value={st?.commitSeconds ?? 300} onChange={(v) => set({ commitSeconds: within("StorageSettings.commitSeconds", Math.round(v ?? 300)) })} />
           </Field>
         </Group>
         <Group
@@ -3935,7 +3931,7 @@ export function Setup() {
                       <NumberInput
                         label="RAM spool size, MB"
                         value={c.recording.ramSpool.sizeMb}
-                        onChange={(v) => updateConfig((x) => void (x.recording.ramSpool = { ...x.recording.ramSpool!, sizeMb: Math.max(16, Math.min(8192, Math.round(v || 256))) }))}
+                        onChange={(v) => updateConfig((x) => void (x.recording.ramSpool = { ...x.recording.ramSpool!, sizeMb: within("Recording.ramSpool.sizeMb", Math.round(v || 256)) }))}
                       />
                     </Field>
                   )}
@@ -3944,10 +3940,10 @@ export function Setup() {
             </Group>
             <Group title="Recording" cols={3}>
               <Field label="Recorders" hint="Calls recorded at once">
-                <NumberInput label="Recorders" value={c.recording.maxRecorders} onChange={(v) => updateConfig((x) => void (x.recording.maxRecorders = Math.max(1, Math.min(64, Math.round(v || 32)))))} />
+                <NumberInput label="Recorders" value={c.recording.maxRecorders} onChange={(v) => updateConfig((x) => void (x.recording.maxRecorders = within("Recording.maxRecorders", Math.round(v || 32))))} />
               </Field>
               <Field label="Pre-roll, s" hint="Audio before each grant">
-                <NumberInput label="Pre-roll, s" value={c.recording.prerollS} onChange={(v) => updateConfig((x) => void (x.recording.prerollS = Math.max(0, Math.min(3, v || 0))))} />
+                <NumberInput label="Pre-roll, s" value={c.recording.prerollS} onChange={(v) => updateConfig((x) => void (x.recording.prerollS = within("Recording.prerollS", v || 0)))} />
               </Field>
               <Field label="P25 voice decoder">
                 <select value={c.recording.vocoder ?? "fixed"} onChange={(e) => updateConfig((x) => void (x.recording.vocoder = e.target.value as "fixed" | "enhanced" | "mbelib"))}>

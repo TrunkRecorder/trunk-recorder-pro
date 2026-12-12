@@ -17,6 +17,7 @@ use trunk_core::trunk::{
 pub use trunk_core::trunk::{usable_half_width, SiteId, SourceId, SystemId, DEFAULT_GUARD_HZ};
 use trunk_core::trunk::identity::site_fields;
 use trunk_core::trunk::{IdField, Tap, TapSet};
+use crate::limits::{self, Limit};
 use crate::place::{advise, coverage, place_sources, receiver, Advice, Choices, Coverage, Group, Placing, Targets, Weighted};
 use trunk_core::trunk::Pins;
 use trunk_core::metrics::{self, DeviceId};
@@ -2076,28 +2077,23 @@ choice! {
     }
 }
 
-/// The ranges [`Config::problem`] accepts (the interface's too).
-pub const AM_LOW_CUT_MAX_HZ: f64 = 600.0;
-pub const SQUELCH_OPEN_MAX_MS: f64 = 500.0;
-pub const SQUELCH_HANG_MAX_MS: f64 = 1000.0;
-pub const BANDWIDTH_KHZ: (f64, f64) = (4.0, 20.0);
-
 impl Demod {
     pub fn is_empty(&self) -> bool {
         *self == Demod::default()
     }
 
-    /// What's wrong with it, if anything.
+    /// What's wrong with it, if anything (its ranges are refused, not clamped: [`crate::limits`]).
     fn problem(&self) -> Option<String> {
-        let bad = |v: Option<f64>, max: f64| v.is_some_and(|v| !(0.0..=max).contains(&v));
-        if bad(self.am_low_cut_hz, AM_LOW_CUT_MAX_HZ) {
-            return Some(format!("AM low cut is 0–{AM_LOW_CUT_MAX_HZ} Hz."));
+        use crate::limits::{AM_LOW_CUT_HZ, SQUELCH_HANG_MS, SQUELCH_OPEN_MS};
+        let bad = |v: Option<f64>, l: &Limit| v.is_some_and(|v| !l.contains(v));
+        if bad(self.am_low_cut_hz, &AM_LOW_CUT_HZ) {
+            return Some(format!("AM low cut is {}–{} Hz.", AM_LOW_CUT_HZ.min, AM_LOW_CUT_HZ.max));
         }
-        if bad(self.squelch_open_ms, SQUELCH_OPEN_MAX_MS) {
-            return Some(format!("Squelch open delay is 0–{SQUELCH_OPEN_MAX_MS} ms."));
+        if bad(self.squelch_open_ms, &SQUELCH_OPEN_MS) {
+            return Some(format!("Squelch open delay is {}–{} ms.", SQUELCH_OPEN_MS.min, SQUELCH_OPEN_MS.max));
         }
-        if bad(self.squelch_hang_ms, SQUELCH_HANG_MAX_MS) {
-            return Some(format!("Squelch hang is 0–{SQUELCH_HANG_MAX_MS} ms."));
+        if bad(self.squelch_hang_ms, &SQUELCH_HANG_MS) {
+            return Some(format!("Squelch hang is {}–{} ms.", SQUELCH_HANG_MS.min, SQUELCH_HANG_MS.max));
         }
         None
     }
@@ -2594,18 +2590,18 @@ impl RecordingOverride {
 impl Recording {
     /// How much a tone's level may vary and still be one, dB, for the engine: [`SystemConfig::tone_steady_db`].
     fn tone_steady_db(&self) -> f32 {
-        self.tone_steady_db.clamp(6.0, 20.0) as f32
+        limits::TONE_STEADY_DB.clamp(self.tone_steady_db) as f32
     }
 
     /// What the engine does with a finished call.
     fn save_rules(&self) -> SaveRules {
         SaveRules {
             keep_silent: self.keep_silent_calls,
-            min_call_s: self.min_call_s.max(0.0),
-            min_transmission_s: self.min_transmission_s.max(0.0),
+            min_call_s: limits::MIN_CALL_S.clamp(self.min_call_s),
+            min_transmission_s: limits::MIN_TRANSMISSION_S.clamp(self.min_transmission_s),
             normalize: self.normalize_audio,
-            digital_gain_db: self.digital_level_db.clamp(-40.0, 40.0) as f32,
-            analog_gain_db: self.analog_level_db.clamp(-40.0, 40.0) as f32,
+            digital_gain_db: limits::DIGITAL_LEVEL_DB.clamp(self.digital_level_db) as f32,
+            analog_gain_db: limits::ANALOG_LEVEL_DB.clamp(self.analog_level_db) as f32,
             // (A data channel's calls are kept for what's decoded from them: a data burst is steady too.)
             drop_noise: !self.keep_noise_calls && !self.data_only,
         }
@@ -2613,12 +2609,12 @@ impl Recording {
 
     fn call_config(&self) -> CallConfig {
         CallConfig {
-            call_timeout_s: self.call_timeout_s,
+            call_timeout_s: limits::CALL_TIMEOUT_S.clamp(self.call_timeout_s),
             record_unknown: self.record_unknown,
             record_encrypted: self.record_encrypted,
             record_unit_to_unit: self.record_unit_to_unit,
             new_call_from_update: true,
-            max_call_s: self.max_call_s.max(0.0),
+            max_call_s: limits::MAX_CALL_S.clamp(self.max_call_s),
             conversation: self.conversation_mode,
         }
     }
@@ -3299,7 +3295,7 @@ pub struct StorageSettings {
     /// Days of calls the store indexes; 0 keeps them all. The calls' files on
     /// disk aren't touched.
     pub retention_days: u32,
-    /// Seconds between the store's commits under load ([`StorageSettings::COMMIT_SECONDS`]
+    /// Seconds between the store's commits under load ([`limits::COMMIT_SECONDS`]
     /// bounds it). Each commit writes whole pages, so longer is gentler on
     /// flash: a page many calls change is written once per commit.
     pub commit_seconds: u32,
@@ -3336,9 +3332,6 @@ impl StorageSettings {
     pub fn keeps_sites(&self) -> bool {
         self.site_activity && !self.low_write
     }
-
-    /// What `commitSeconds` may be.
-    pub const COMMIT_SECONDS: std::ops::RangeInclusive<u32> = 10..=3600;
 }
 
 impl Default for StorageSettings {
@@ -3792,7 +3785,10 @@ impl Config {
             for (c, tg) in v.channels.iter().zip(tgs).filter(|(c, _)| c.enabled) {
                 let mut e = c.engine_channel(tg);
                 e.system = first + k;
-                e.squelch_db = Some(e.squelch_db.unwrap_or(v.squelch_db));
+                e.squelch_db = Some(match e.squelch_db {
+                    Some(own) => limits::CHANNEL_SQUELCH_DB.clamp(own),
+                    None => limits::SQUELCH_DB.clamp(v.squelch_db),
+                });
                 e.auto_squelch = v.auto_squelch;
                 e.analog = v.demod.tuning(c);
                 e.pins = self.pins(&c.receive_on);
@@ -4175,6 +4171,63 @@ impl Config {
         run.problem_as_it_runs().map(|p| format!("{aside} {p}"))
     }
 
+    /// Each value outside its range ([`crate::limits`]): the recorder uses the nearest end of the
+    /// range instead, and says so once (trunk-pro's `accept`). E.g. "recording.maxRecorders 100 is
+    /// outside 1–64: 64 is used".
+    pub fn outside_limits(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut check = |name: String, v: f64, l: &Limit| {
+            if !l.contains(v) {
+                out.push(format!("{name} {v} is outside {}–{}: {} is used", l.min, l.max, l.clamp(v)));
+            }
+        };
+        let rules = |r: &RecordingOverride| {
+            use limits::*;
+            [
+                ("callTimeoutS", r.call_timeout_s, CALL_TIMEOUT_S),
+                ("minCallS", r.min_call_s, MIN_CALL_S),
+                ("maxCallS", r.max_call_s, MAX_CALL_S),
+                ("minTransmissionS", r.min_transmission_s, MIN_TRANSMISSION_S),
+                ("digitalLevelDb", r.digital_level_db, DIGITAL_LEVEL_DB),
+                ("analogLevelDb", r.analog_level_db, ANALOG_LEVEL_DB),
+                ("toneSteadyDb", r.tone_steady_db, TONE_STEADY_DB),
+            ]
+        };
+        let r = &self.recording;
+        let all = RecordingOverride {
+            call_timeout_s: Some(r.call_timeout_s),
+            min_call_s: Some(r.min_call_s),
+            max_call_s: Some(r.max_call_s),
+            min_transmission_s: Some(r.min_transmission_s),
+            digital_level_db: Some(r.digital_level_db),
+            analog_level_db: Some(r.analog_level_db),
+            tone_steady_db: Some(r.tone_steady_db),
+            ..Default::default()
+        };
+        let own = self.systems.iter().map(|s| (&s.short_name, &s.recording)).chain(self.conventional.iter().map(|c| (&c.short_name, &c.recording)));
+        for (whose, o) in std::iter::once((String::from("recording"), &all)).chain(own.map(|(n, o)| (format!("{n}: recording"), o))) {
+            for (key, v, l) in rules(o) {
+                if let Some(v) = v {
+                    check(format!("{whose}.{key}"), v, &l);
+                }
+            }
+        }
+        check("recording.prerollS".into(), r.preroll_s, &limits::PREROLL_S);
+        check("recording.maxRecorders".into(), r.max_recorders as f64, &limits::MAX_RECORDERS);
+        check("recording.m4a.bitrateKbps".into(), f64::from(r.m4a.bitrate_kbps), &limits::M4A_BITRATE_KBPS);
+        check("recording.ramSpool.sizeMb".into(), f64::from(r.ram_spool.size_mb), &limits::RAM_SPOOL_MB);
+        check("storage.commitSeconds".into(), f64::from(self.storage.commit_seconds), &limits::COMMIT_SECONDS);
+        for v in &self.conventional {
+            check(format!("{}: squelchDb", v.short_name), v.squelch_db, &limits::SQUELCH_DB);
+            for c in &v.channels {
+                if let Some(sq) = c.squelch_db {
+                    check(format!("{}: channel {} squelchDb", v.short_name, c.place()), sq, &limits::CHANNEL_SQUELCH_DB);
+                }
+            }
+        }
+        out
+    }
+
     /// No system and no conventional channel to record.
     fn records_nothing(&self) -> bool {
         self.active_systems().next().is_none() && self.enabled_channels().next().is_none()
@@ -4336,9 +4389,9 @@ impl Config {
         if let Some((c, e)) = self.enabled_channels().find_map(|c| c.parsed_access().err().map(|e| (c, e))) {
             return Some(format!("Conventional channel {}: {e}.", c.place()));
         }
-        let (lo, hi) = BANDWIDTH_KHZ;
-        if let Some(c) = self.enabled_channels().find(|c| c.bandwidth_khz.is_some_and(|b| !(lo..=hi).contains(&b))) {
-            return Some(format!("Conventional channel {}: a bandwidth is {lo}–{hi} kHz.", c.place()));
+        let bw = limits::BANDWIDTH_KHZ;
+        if let Some(c) = self.enabled_channels().find(|c| c.bandwidth_khz.is_some_and(|b| !bw.contains(b))) {
+            return Some(format!("Conventional channel {}: a bandwidth is {}–{} kHz.", c.place(), bw.min, bw.max));
         }
         if let Some((v, e)) = self.conventional.iter().filter(|v| v.enabled).find_map(|v| v.demod.problem().map(|e| (v, e))) {
             return Some(format!("{}: {e}", v.short_name));
@@ -4434,8 +4487,8 @@ impl Config {
         EngineConfig {
             systems,
             sources: self.sources.iter().zip(centers).map(|(s, c)| s.engine(c)).collect(),
-            preroll_s: self.recording.preroll_s,
-            max_recorders: self.recording.max_recorders,
+            preroll_s: limits::PREROLL_S.clamp(self.recording.preroll_s),
+            max_recorders: limits::MAX_RECORDERS.clamp(self.recording.max_recorders as f64) as usize,
             epoch_ms_at_zero: epoch_ms,
             bank: BankConfig::default(),
             conventional: self.engine_channels(),
@@ -4664,6 +4717,30 @@ mod tests {
         bad.sources[0].kind = SourceKind::Stream { url: "rtsp://feeds.example.com/1".into() };
         assert!(bad.problem().unwrap().contains("http:// or https://"));
         assert_eq!(stream_address("http://feeds.example.com/"), "feeds.example.com");
+    }
+
+    /// A value outside its range (crate::limits) is used clamped, and said once.
+    #[test]
+    fn values_outside_their_ranges_are_clamped_and_said() {
+        let mut c = Config::default();
+        c.recording.max_recorders = 100;
+        c.recording.call_timeout_s = 60.0;
+        c.recording.digital_level_db = -30.0;
+        c.conventional.push(Conventional { short_name: "fire".into(), squelch_db: 1.0, recording: RecordingOverride { max_call_s: Some(7200.0), ..Default::default() }, ..Default::default() });
+        assert_eq!(
+            c.outside_limits(),
+            [
+                "recording.callTimeoutS 60 is outside 1–30: 30 is used",
+                "recording.digitalLevelDb -30 is outside -20–20: -20 is used",
+                "fire: recording.maxCallS 7200 is outside 0–3600: 3600 is used",
+                "recording.maxRecorders 100 is outside 1–64: 64 is used",
+                "fire: squelchDb 1 is outside 3–40: 3 is used",
+            ]
+        );
+        assert_eq!(c.recording.call_config().call_timeout_s, 30.0);
+        assert_eq!(c.recording.save_rules().digital_gain_db, -20.0);
+        assert_eq!(c.recording.with(&c.conventional[0].recording).call_config().max_call_s, 3600.0);
+        assert!(Config::default().outside_limits().is_empty(), "the defaults are in range");
     }
 
     /// The folders the recorder writes to are full paths (#211): a relative one would be read

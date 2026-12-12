@@ -743,12 +743,6 @@ export function nextTalkgroup(channels: Channel[], freqHz: number): number {
   return defaultTalkgroup(freqHz) * 10 + k;
 }
 
-/** An analog channel's filter width a config may set, kHz, and the demod ranges (the recorder's config.rs). */
-export const BANDWIDTH_KHZ: [number, number] = [4, 20];
-export const AM_LOW_CUT_MAX_HZ = 600;
-export const SQUELCH_OPEN_MAX_MS = 500;
-export const SQUELCH_HANG_MAX_MS = 1000;
-
 /** The filter width a channel with none set gets, kHz (dsp::AnalogTuning): AM from 225 MHz (UHF military air) is wider. */
 export function defaultBandwidthKhz(ch: Channel): number {
   return ch.mode === "am" && ch.freqHz >= 225e6 ? 16 : 11;

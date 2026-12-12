@@ -16,6 +16,7 @@ pub mod gain;
 pub mod heard;
 pub mod keys;
 pub mod licenses;
+pub mod limits;
 pub mod log;
 pub mod migrate;
 pub mod place;
