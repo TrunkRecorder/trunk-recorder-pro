@@ -443,10 +443,11 @@ the code:
 
 | Message | What happened |
 |---|---|
-| `Voice channel 851.01250 MHz reset after a panic: …` | Its receiver started afresh; its calls go on, missing a moment. The third time, the channel closes; its calls end at their timeout |
-| `Channel 155.47500 MHz reset after a panic: …` | A conventional channel closed, its call ended (saved). It opens again on the next carrier; the third time, it stays closed until the next Start |
-| `A call's tone detectors reset after a panic: …` | Tones and pages found so far are kept; the third time, that call is recorded without tone detection |
-| `Control channel decoding reset after a panic: …` | The site started afresh: its calls ended, and it learns its band plan again. The third time, the site stays stopped until the next Start |
+| `Channel 851.01250 MHz reset after a panic: …` (a trunked site's voice channel) | Its receiver started afresh; its calls go on, missing a moment. A panic as the channel opens (decoding the moment before the grant) leaves that call not recorded, `decoderFailed` |
+| `Channel 155.47500 MHz reset after a panic: …` (a conventional channel) | The channel closed, its call ended (saved, its end `decoderFailed`). It opens again on the next carrier |
+| `A call's tone detectors reset after a panic: …` | Tones and pages found so far are kept |
+| `Control channel decoding reset after a panic: …` | The site started afresh: its calls ended (`decoderFailed`), and it learns its band plan again |
+| `… left off after 3 panics, till recording starts again: …` | The third panic of the same part (counted over the run: a voice channel's frequency keeps its count as it closes and opens again). A voice or conventional channel stays closed and its calls aren't recorded (`decoderFailed`); a site stays stopped; a call is recorded without tone detection. The Problems list shows **Decoder stopped** until the next Start |
 | `Recording stopped by a panic: …`, then `Recording started again after a panic` | A panic anywhere else stops recording; it starts again by itself within a few seconds. Calls in progress may be lost |
 | `Stopped by a panic again (started again 3 times in 10 minutes)` | It stopped for good: press **Start**, and report it |
 

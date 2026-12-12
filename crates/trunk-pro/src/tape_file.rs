@@ -113,15 +113,10 @@ fn slot_hash(slot: usize) -> String {
     short_hash(format!("slot {slot}").as_bytes(), 8)
 }
 
-/// A decoder's fresh outputs: a slot's with a call on it to `out`, the others' kept for one.
-fn sort_outs(d: &dyn voice::VoiceDecoder, fresh: Vec<voice::VoiceOut>, on: &[bool; voice::SLOTS], unclaimed: &mut voice::Unclaimed, out: &mut Vec<voice::VoiceOut>) {
+/// A decoder's fresh outputs: a slot's with a call on it to `out`, the others' kept for one ([`voice::Slots`]).
+fn sort_outs(d: &dyn voice::VoiceDecoder, fresh: Vec<voice::VoiceOut>, slots: &mut voice::Slots<()>, out: &mut Vec<voice::VoiceOut>) {
     for v in fresh {
-        let s = v.slot as usize % voice::SLOTS;
-        if on[s] {
-            out.push(v);
-        } else {
-            unclaimed.push(d, s, v.out);
-        }
+        out.extend(slots.sort(d, v.slot as usize, v.out).map(|((), o)| voice::VoiceOut { slot: v.slot, out: o }));
     }
 }
 
@@ -135,19 +130,22 @@ fn run_voice(meta: &Value, iq: &[Complex32], freq_hz: u64) -> Result<Results, St
     // The slots whose outputs went to a call ([`TapeMark::slots`]). A trunked slot's outputs
     // before its call came are kept, a pre-roll's worth, and the call takes them, as the
     // recorder's do; a conventional channel keeps none.
-    let mut on = [true; voice::SLOTS];
-    let mut unclaimed = voice::Unclaimed::new(preroll_s.map_or(0, |p| (p * spec.rate) as u64));
+    let mut slots = voice::Slots::new(preroll_s.map_or(0, |p| (p * spec.rate) as u64));
+    slots.calls = [Some(()); voice::SLOTS];
     while pos < iq.len() {
         while marks.get(m).is_some_and(|x| x.sample as usize <= pos) {
             d.set_params(&marks[m].params);
-            for s in (0..voice::SLOTS).filter(|&s| marks[m].slots[s] && !on[s]) {
-                out.extend(unclaimed.claim(s, None).map(|o| voice::VoiceOut { slot: s as u8, out: o }));
+            for s in 0..voice::SLOTS {
+                match (marks[m].slots[s], slots.calls[s]) {
+                    (true, None) => out.extend(slots.put(s, (), None).map(|o| voice::VoiceOut { slot: s as u8, out: o })),
+                    (false, _) => slots.calls[s] = None,
+                    (true, Some(())) => {}
+                }
             }
-            on = marks[m].slots;
             // (Which talkgroup doesn't matter to a decoder alone: only whether a call is on the
             // slot. A conventional channel's decoder isn't told.)
             if preroll_s.is_some() {
-                d.listen(on.map(|on| on.then_some(0)));
+                d.listen(slots.calls.map(|c| c.map(|()| 0)));
             }
             d.set_squelch(marks[m].squelch);
             m += 1;
@@ -160,13 +158,13 @@ fn run_voice(meta: &Value, iq: &[Complex32], freq_hz: u64) -> Result<Results, St
         let mut fresh = Vec::new();
         d.push(&iq[pos..pos + n], &mut fresh);
         // (Its outputs stamped at the block's end, as the engine's are.)
-        unclaimed.advance(n);
-        sort_outs(&*d, fresh, &on, &mut unclaimed, &mut out);
+        slots.advance(n);
+        sort_outs(&*d, fresh, &mut slots, &mut out);
         pos += n;
     }
     let mut fresh = Vec::new();
     d.flush(&mut fresh);
-    sort_outs(&*d, fresh, &on, &mut unclaimed, &mut out);
+    sort_outs(&*d, fresh, &mut slots, &mut out);
     let mut frames: BTreeMap<usize, Vec<_>> = BTreeMap::new();
     let mut audio: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
     for v in out {

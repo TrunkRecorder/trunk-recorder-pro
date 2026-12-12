@@ -117,6 +117,13 @@ recorder's and each system's), a rule's `talkgroups` list and `exceptTalkgroups`
 shows or edits delays reads and writes that shape; `setConfig` refuses one whose lists aren't talkgroups, or
 `only` with none listed. A config file with the old lists doesn't load: re-enter those delays.
 
+**11. New call fates.** A call's `reason` (and the series `calls/why/<reason>`) may be `decoderFailed`: its
+channel's decoding panicked as it opened, or that frequency is left off after its panics (also a `decoderStopped`
+problem about the system, `hz` now naming trunked voice channels too). A call's `end_reason` may be `moved` (the site
+moved it to a channel it couldn't follow; it was `reassigned`) or `decoderFailed` (its decoding panicked and was
+made afresh; it was `stopped`, the same as pressing Stop). `callFates()` labels them; treat an unknown one as
+plain text.
+
 ### Plugins (`trunk-recorder-plugin` 0.23.0)
 
 Rebuild on 0.23.0. A plugin built on 0.22 keeps running against the new recorder with these gaps: every copy's
@@ -138,6 +145,7 @@ Rebuild on 0.23.0. A plugin built on 0.22 keeps running against the new recorder
 | `VoiceMode` | | `label()`: its name as the call log says it | Use it in place of a table of your own |
 | `calls.query` | | takes `path`: that one call | Use it to fetch the call an alert or a `call.concluded` names |
 | A tone pattern's kind | `TonePattern.pattern: String` | `TonePattern.pattern: PatternKind` (`two_tone`… as before on the wire; a newer kind reads as `Other`) | Match `PatternKind::TwoTone` etc. instead of the string |
+| Call fates | | `NotRecorded::DecoderFailed`; `CallEnd::Moved` (was `Reassigned`), `CallEnd::DecoderFailed` (was `Stopped`) | Add arms to an exhaustive `match`; a 0.22 plugin reads them as none |
 
 Plugins are not sent the event feed: a plugin reads troubles from `status.problems`
 ([Plugin events](plugins/events.md#status)), which was and is the whole list each time. Nothing there changed

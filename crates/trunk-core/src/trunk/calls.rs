@@ -1059,10 +1059,10 @@ impl CallManager {
         }
     }
 
-    /// End everything (source stopped).
-    pub fn end_all(&mut self, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
+    /// End everything (`why`: recording stopped, or the site's decoding panicked).
+    pub fn end_all(&mut self, why: CallEnd, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
         for c in std::mem::take(&mut self.calls) {
-            Self::close(c, CallEnd::Stopped, host, ev);
+            Self::close(c, why, host, ev);
         }
     }
 
@@ -1194,9 +1194,10 @@ impl CallManager {
                     ev.push(CallEvent::Update(moved));
                     return;
                 }
-                // The new channel isn't covered: the call can't follow it. It
-                // ends where it was, and the grant makes a call of its own below.
-                Err(_) => Self::close(self.calls.remove(i), CallEnd::Reassigned, host, ev),
+                // The new channel isn't covered (or its decoding is left off): the call
+                // can't follow it. It ends where it was, and the grant makes a call of
+                // its own below.
+                Err(_) => Self::close(self.calls.remove(i), CallEnd::Moved, host, ev),
             }
         }
         let mut c = Call {
@@ -1741,7 +1742,7 @@ mod tests {
         m.handle(&[g(0.1, 771_831_250)], 0.1, pol(), &mut NoRelocate, &mut ev);
         assert_eq!(m.calls.len(), 1, "the stale call ended, not left to time out");
         assert_ne!(m.calls[0].id, id, "a new call");
-        assert!(matches!(&ev[..], [CallEvent::End(a), CallEvent::Start(b)] if a.id == id && a.end == Some(CallEnd::Reassigned) && b.talkgroup == 3017), "{ev:?}");
+        assert!(matches!(&ev[..], [CallEvent::End(a), CallEvent::Start(b)] if a.id == id && a.end == Some(CallEnd::Moved) && b.talkgroup == 3017), "{ev:?}");
     }
 
     #[test]

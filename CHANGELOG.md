@@ -5,6 +5,29 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A panic while a voice channel opens leaves its call not recorded, and counts.** A panic decoding a channel's
+  pre-roll left the call "recording" with no channel and no recorder doing anything, was told but not counted, and
+  could repeat on every grant; a voice channel's count started again at 0 each time the frequency was granted, so
+  it was never left off; and each part that catches its panics (voice channel, conventional channel, control
+  channel, a call's tone detectors) counted and worded them its own way. Now one `panics::Resets` counts, tells and
+  leaves off every part, a trunked voice channel's count is its frequency's for the run, and a call whose channel's
+  decoding failed is not recorded, `decoderFailed`. A call ended because its decoding panicked ends
+  `decoderFailed`, not `stopped` (as if Stop was pressed), and one the site moved to a channel it couldn't follow
+  ends `moved`, not `reassigned` (SDK 0.23.0). **What changes:** new `reason` `decoderFailed` (series
+  `calls/why/decoderFailed`, the dashboard's not-recorded bars) and `end_reason` `moved` and `decoderFailed`; a
+  plugin built on 0.22 reads them as none. A voice frequency left off after three panics is in the system's
+  **Decoder stopped** problem (`decoderStopped` `hz`), as a conventional channel's was. The log line for the
+  third panic says "left off after 3 panics, till recording starts again" for every part, and a voice channel is
+  "Channel … MHz" as a conventional one is.
+- **Whether a call's copies wait for another call's is one prediction.** Three rules guessed, each with its own
+  window, whether a copy still going could turn out to hold one waiting to be saved, or the other way about
+  (#353, #394), beside the verdict itself (`Kept::holds`). Now `SoFar::could_hold` answers it from what each copy
+  has heard so far, with the verdict's slacks, and a talkgroup's calls are told in the order `MultiSite` saves them
+  (`Saving::began_s`), not re-sorted afterwards by their records' start times. A channel tape's replay routes a
+  decoder's outputs to its slots through the same `voice::Slots` the recorder does. **What changes:** calls released
+  together are told whole, in the order they began (a call's own copies, best first, stay together); a copy whose
+  holder has already ended no longer waits for it when it ran on past it. On the whole corpus (26 captures) no
+  result moved.
 - **A plugin delay picks its talkgroups as a system's recorded talkgroups are** (breaking, config). A delay rule had
   its own `talkgroups` and `exceptTalkgroups` lists, its own matcher and its own picker in Setup, converting to the
   SDK's `Talkgroups` and back, and "only these" with nothing listed silently meant every talkgroup. Now a rule's

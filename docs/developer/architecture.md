@@ -122,11 +122,17 @@ path.
 used to stop every source while the process stayed up. Now the parts that decode air are reset
 where they panic, inside the lock they run under (`panics::caught`), and told as `Event::Reset`
 (a warning in the log and the system's log): a trunked voice channel's receiver is made afresh from its
-`VoiceSpec` (`SourceRx::decode_channel_safely`), a site's control channel decoder too
-(`CcResult::failed`, in `Core::after_block`: the site stops and starts), a conventional channel
-closes (`Conventional::on_block`), a call's tone detectors start afresh (`InBand::safely`). Each
-part is reset `panics::RESETS` (3) times at most, then left off: a bug that every block sets off
-isn't told every block. A panic anywhere else in the engine breaks it (`Engine::broken`: it then
+`VoiceSpec` (`SourceRx::decode_channel_safely`; a panic in its pre-roll as it opens leaves no channel
+and the call not recorded, `decoderFailed`), a site's control channel decoder too
+(`CcResult::failed`, in `Core::after_block`: the site stops and starts, its calls ended
+`decoderFailed`), a conventional channel closes, its calls ended `decoderFailed`
+(`Conventional::on_block`), a call's tone detectors start afresh (`InBand::safely`). Each part
+counts its panics in one `panics::Resets`, which tells each one and says when it's left off (the
+third): a bug that every block sets off isn't told every block. A trunked voice channel's count is
+its frequency's (`SourceRx::resets`, by site and frequency), kept as channels close and open there,
+so a pre-roll panic on every grant counts too and a frequency left off records no more calls
+(`decoderFailed`). What's left off is `Status::left_off` (sites; voice and conventional channels
+by their system), which the problems list reads (`decoderStopped`). A panic anywhere else in the engine breaks it (`Engine::broken`: it then
 follows nothing more, and its locks are taken whatever a panic left them as). The engine thread
 then stops the run as Stop does, and `Ctx::crashed` starts recording again on a thread of its own,
 at most 3 times in 10 minutes (then it stays idle, saying why). The same happens when a dsp thread
@@ -952,7 +958,8 @@ In order, the first that applies wins:
    1. `recordings.len() ≥ maxRecorders` → `noRecorder`.
       TETRA with no codec tables → `noDecoder`.
    2. `Radio::source_for(freq)` finds no source covering it → `noSource`.
-   3. Take a recorder number, insert a `Recording`, `open_channel`.
+   3. `open_channel`: the frequency left off after its panics, or its pre-roll panicking now →
+      `decoderFailed`. Then take a recorder number and insert a `Recording`.
 
 There is no priority and no preemption: a call refused for `noRecorder` stays monitored until it
 times out and is not retried. The talkgroup CSV `Priority` column only matters when negative
@@ -987,8 +994,9 @@ times out and is not retried. The talkgroup CSV `Priority` column only matters w
 
 ### 6.4 While recording
 
-Decoder outputs (`VoiceOut { slot, out: TrackerOut }`) are routed to the call on their slot and
-queued in `radio.pending`, then applied after the block (`apply_pending`), at the site's
+Decoder outputs (`VoiceOut { slot, out: TrackerOut }`) are routed to the call on their slot
+(`voice::Slots`: a slot with none keeps a pre-roll's worth for one put on it later; a channel
+tape's replay routes through the same) and queued in `radio.pending`, then applied after the block (`apply_pending`), at the site's
 control channel clock, so a voice channel never borrows a `Trunk` mutably. Each output finds its
 site, recording and call once, then:
 - `Audio` / `AnalogAudio` → appended to the `Recording`, `last_audio_s` moved, live
@@ -1047,10 +1055,13 @@ same talkgroup, its audio's whole `Span` give or take 0.5 s (`Held::heard`: firs
 long its control channel went on mentioning the channel; the audio it will be saved with, so not a transmission
 shorter than `minTransmissionS` that `Held::trim` leaves out), the same talkers in it where known
 (`Held::talkers`: those with half a second of its audio, not the next talker's grant nor a key-up), at
-least as much clean voice give or take 90 %); those become `Duplicate` events. Calls released together are
-weighed best first but written, and told to plugins, in the order they began (`Core::oldest_first`); and a call
-waits while one of its talkgroup begun before it is still going or waiting (one that ran on to its timeout, say),
-so a talkgroup's calls are released in that order too. A new copy joins the call
+least as much clean voice give or take 90 %); those become `Duplicate` events. A call's copies wait,
+once its last has ended, while a copy of another call could hold one of them or be held by one
+(`SoFar::could_hold`, the one prediction of `Kept::holds` from what's heard so far: begun by the time
+the other was, and the other heard no later than it ended), and while a call of its talkgroup begun
+before it is still going or waiting (one that ran on to its timeout, say); not past 30 s. Calls released
+together are weighed best first but written, and told to plugins, in the order they began
+(`Saving::began_s`, the same order a talkgroup's calls are released in). A new copy joins the call
 begun nearest it. Every copy saved gets the same `transmission_id`, from the first copy's start
 (`SaveContext::first_s`) and the best copy's first talker (`SaveContext::first_talker`).
 

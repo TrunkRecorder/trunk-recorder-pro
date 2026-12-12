@@ -76,6 +76,9 @@ fates! {
         NoFrequency = ("noFrequency", "No channel table"),
         /// The codec its voice needs isn't set up (TETRA's, without its tables).
         NoDecoder = ("noDecoder", "No decoder"),
+        /// Its channel's decoding panicked as it opened, or is left off on that frequency after
+        /// its panics till recording starts again.
+        DecoderFailed = ("decoderFailed", "Decoder failed"),
     }
 }
 
@@ -132,10 +135,15 @@ fates! {
         TooLong = ("tooLong", "Too long"),
         /// Its channel was given to another talkgroup.
         Reassigned = ("reassigned", "Reassigned"),
+        /// The site moved it to a channel it couldn't follow (no radio receives it, or its decoding
+        /// is left off): it ends where it was, and the new channel's grant is a call of its own.
+        Moved = ("moved", "Moved away"),
         /// The control channel said it's over (TETRA's D-RELEASE): the whole call, conversation mode or not.
         Released = ("released", "Released"),
         /// The recording stopped.
         Stopped = ("stopped", "Stopped"),
+        /// Its channel's decoding (or its site's control channel's) panicked and was made afresh.
+        DecoderFailed = ("decoderFailed", "Decoder failed"),
     }
 }
 

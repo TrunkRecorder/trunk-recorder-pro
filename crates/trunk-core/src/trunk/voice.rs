@@ -1278,7 +1278,7 @@ impl VoiceDecoder for Analog {
 /// gives it its start: the control channel tells of a grant some time after
 /// the voice began.
 #[derive(Default)]
-pub struct Unclaimed {
+struct Unclaimed {
     outs: [VecDeque<(u64, Option<u32>, TrackerOut)>; SLOTS],
     /// Channel samples decoded, and how many of them it keeps.
     pos: u64,
@@ -1286,12 +1286,12 @@ pub struct Unclaimed {
 }
 
 impl Unclaimed {
-    pub fn new(keep: u64) -> Self {
+    fn new(keep: u64) -> Self {
         Unclaimed { keep, ..Default::default() }
     }
 
     /// `n` more channel samples decoded.
-    pub fn advance(&mut self, n: usize) {
+    fn advance(&mut self, n: usize) {
         self.pos += n as u64;
         for outs in &mut self.outs {
             while outs.front().is_some_and(|(at, _, _)| at + self.keep < self.pos) {
@@ -1301,7 +1301,7 @@ impl Unclaimed {
     }
 
     /// `voice`'s output `o` on `slot`, which no call is on: named for the talkgroup its air gives.
-    pub fn push(&mut self, voice: &dyn VoiceDecoder, slot: usize, o: TrackerOut) {
+    fn push(&mut self, voice: &dyn VoiceDecoder, slot: usize, o: TrackerOut) {
         if self.keep > 0 {
             let tg = voice.air(slot as u8).talkgroup;
             self.outs[slot % SLOTS].push_back((self.pos, tg, o));
@@ -1311,12 +1311,53 @@ impl Unclaimed {
     /// What a call put on `slot` for `talkgroup` takes: the latest outputs
     /// named for it, or for none yet (a transmission joined late). None: the
     /// talkgroup the latest named (a tape's call, whose talkgroup it doesn't keep).
-    pub fn claim(&mut self, slot: usize, talkgroup: Option<u32>) -> impl Iterator<Item = TrackerOut> {
+    fn claim(&mut self, slot: usize, talkgroup: Option<u32>) -> impl Iterator<Item = TrackerOut> {
         let outs = std::mem::take(&mut self.outs[slot % SLOTS]);
         let tg = talkgroup.or_else(|| outs.iter().rev().find_map(|(_, tg, _)| *tg));
         let n = outs.iter().rev().take_while(|(_, g, _)| g.is_none() || *g == tg).count();
         let skip = outs.len() - n;
         outs.into_iter().skip(skip).map(|(_, _, o)| o)
+    }
+}
+
+/// A voice channel's slots: the call on each (`T`, what it's known by), and what those with
+/// none decoded ([`Unclaimed`]). The one way a decoder's outputs reach calls: live, and as a
+/// channel tape replays.
+pub struct Slots<T> {
+    pub calls: [Option<T>; SLOTS],
+    unclaimed: Unclaimed,
+}
+
+impl<T: Copy> Slots<T> {
+    /// No call on any slot; what each decodes kept `keep` channel samples, for one put on it
+    /// (0: none kept, a conventional channel).
+    pub fn new(keep: u64) -> Self {
+        Slots { calls: [None; SLOTS], unclaimed: Unclaimed::new(keep) }
+    }
+
+    /// `call` put on `slot`, granted for `talkgroup` (none: a tape's call, whose talkgroup it
+    /// doesn't keep): what the slot already heard, for it ([`Unclaimed::claim`]).
+    pub fn put(&mut self, slot: usize, call: T, talkgroup: Option<u32>) -> impl Iterator<Item = TrackerOut> {
+        self.calls[slot % SLOTS] = Some(call);
+        self.unclaimed.claim(slot, talkgroup)
+    }
+
+    /// `n` more channel samples decoded.
+    pub fn advance(&mut self, n: usize) {
+        self.unclaimed.advance(n);
+    }
+
+    /// `voice`'s output `o` on `slot`: the call on it, with it; none on it, kept for one put
+    /// on it later.
+    pub fn sort(&mut self, voice: &dyn VoiceDecoder, slot: usize, o: TrackerOut) -> Option<(T, TrackerOut)> {
+        let slot = slot % SLOTS;
+        match self.calls[slot] {
+            Some(c) => Some((c, o)),
+            None => {
+                self.unclaimed.push(voice, slot, o);
+                None
+            }
+        }
     }
 }
 
@@ -1391,6 +1432,19 @@ mod unclaimed_tests {
         t.push(&Names(None), 0, info(5));
         t.push(&Names(None), 0, info(6));
         assert_eq!(t.claim(0, None).collect::<Vec<_>>(), [info(5), info(6)], "none named: all");
+    }
+
+    /// A slot's outputs go to the call on it; a slot with none keeps them, and the call put on
+    /// it takes them first.
+    #[test]
+    fn a_slots_outputs_go_to_its_call_or_wait_for_one() {
+        let info = |source: u32| TrackerOut::Info { source: Some(source), flags: crate::trunk::calls::Flags::default() };
+        let mut s: Slots<u8> = Slots::new(100);
+        assert!(s.put(0, 1, Some(9)).next().is_none());
+        assert_eq!(s.sort(&Names(Some(9)), 0, info(1)), Some((1, info(1))));
+        assert_eq!(s.sort(&Names(Some(9)), SLOTS + 1, info(2)), None, "slot 1 (counted on past the last): none on it");
+        assert_eq!(s.put(1, 2, Some(9)).collect::<Vec<_>>(), [info(2)]);
+        assert_eq!(s.sort(&Names(Some(9)), 1, info(3)), Some((2, info(3))));
     }
 }
 

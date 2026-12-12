@@ -112,9 +112,9 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
 - [x] **R** With `dropDuplicateCalls` off, a later copy that an earlier saved
   one fully holds is still marked `Duplicate` and not saved: `save_copies`
   asks `self.recent.holding` unconditionally (`engine.rs:3002`). Older. **Done: confirmed; `save_copies` asks `Recent` only with duplicates dropped; test `duplicates_kept_save_a_copy_another_call_holds`.**
-- [ ] **R** A panic while opening a pre-roll channel leaves the call
+- [x] **R** A panic while opening a pre-roll channel leaves the call
   "recording" with no channel (`engine.rs:1339-1342`), is not counted against
-  `RESETS`, and can repeat on every grant. **Not done: confirmed (`take_recorder` keeps the `Recording` and returns `Ok` after `open_channel`'s caught panic, and the new `Channel`'s `resets` starts at 0 each grant), but a local fix needs a `NotRecorded` reason for "its channel's decoder failed" (an SDK named-set decision; `NoDecoder` means a codec not set up) and a reset count kept across grants, which is `panics::Resets` (step 5).**
+  `RESETS`, and can repeat on every grant. **Done: `open_channel` returns `Err(NotRecorded::DecoderFailed)` (SDK 0.23.0) after a pre-roll panic and `take_recorder` opens the channel before it takes a recorder, so the call is not recorded; the panic counts in the frequency's `panics::Resets` (`SourceRx::resets`, by site and frequency, kept across grants), and a frequency left off refuses later grants with the same reason and is in `Status::left_off` (test `a_panic_opening_a_voice_channel_leaves_its_call_unrecorded_and_counts`).**
 - [x] **R** A TETRA neighbour added from the survey takes a Network lock the
   engine enforces and Setup cannot show or clear (theme 3). **Done: confirmed; one `site_fields(Tetra)` (MCC, network, colour code, location area) feeds both the kind table and the lock check, so Setup's lock offers MCC, Network and Site (web test `siteLock.test.tsx`).**
 - [x] **R** The browser keeps one 1500-event list where the recorder keeps
@@ -297,24 +297,24 @@ Held: `CopyFate` decided once in `multisite::pick`; `Core::save` one path for
 trunked and conventional; `Unclaimed` one implementation; moved-call rules
 composed once in `CallManager::grant`.
 
-- [ ] **R** "May this copy hold that one" is `Kept::holds`
+- [x] **R** "May this copy hold that one" is `Kept::holds`
   (`multisite.rs:143-155`) and three predictors with their own windows:
   `waits_for` (`:325-328`), `may_hold` (`:335-342`, #401), `behind`
   (`:552-558`, #353), plus `Recent`'s `2 * TWIN_WINDOW_S` (`:171`). Fix: one
-  span-level `could_hold` beside `holds`. M.
-- [ ] **R** Start order is enforced in `MultiSite::ready` and again by
-  `Core::oldest_first` re-sorting (`engine.rs:2970-2980`). S–M.
-- [ ] **R** Panic recovery has one outer seam (`Engine::guarded`) but five
+  span-level `could_hold` beside `holds`. M. **Done: `SoFar::could_hold` (a copy ended or going, as far as heard, with `Kept::holds`' slacks) is the one prediction; `Waiting::waits_for` asks it both ways (`may_hold` deleted), for copies going and for copies of other waiting calls (now weighed by their final spans). `behind` is not a hold prediction but the start order (next item); `Recent`'s window is retention, now written as `could_hold`'s slack plus a twin window's margin (same figure).**
+- [x] **R** Start order is enforced in `MultiSite::ready` and again by
+  `Core::oldest_first` re-sorting (`engine.rs:2970-2980`). S–M. **Done: confirmed as two halves of one rule with two keys (`ready`: across releases, by the copies' first start; `oldest_first`: within one, by each record's start time). `Saving::began_s` is the one key: `ready` holds a call behind an earlier one of its talkgroup by it, and `Core::save` tells each released call's events whole in that order (weighed best first still, as `Recent` needs); `oldest_first` deleted.**
+- [x] **R** Panic recovery has one outer seam (`Engine::guarded`) but five
   inner reset sites with four outcomes and four `resets` counters
   (`engine.rs:1062-1080,1331-1342,2633-2651`, `conventional.rs:1197-1311`,
-  `inband.rs:124-128`). Fix: `panics::Resets`. S–M.
-- [ ] **R** `CallEnd` is stretched: a moved call with no source for its new
+  `inband.rs:124-128`). Fix: `panics::Resets`. S–M. **Done: `panics::Resets` (count, `panicked` tells each and answers "make afresh", `left_off`) is the only counter, `RESETS` private; all five sites use it, with `panics::channel` for the one channel label. The outcomes stay what each part can do (made afresh, closed, site restarted), but they now agree: calls a panic ends end `decoderFailed`, the third panic is told the same way everywhere (the control channel's extra warning note dropped), and every part left off is in `Status::left_off` (voice channels too).**
+- [x] **R** `CallEnd` is stretched: a moved call with no source for its new
   channel ends `Reassigned` (`calls.rs:1182`), panic resets end `Stopped`,
-  the same as a user's Stop. S.
+  the same as a user's Stop. S. **Done: `CallEnd::Moved` and `CallEnd::DecoderFailed` (SDK 0.23.0); `CallManager::end_all` and `Trunk::stop` take the reason.**
 - [x] **V** `DropStage` is dead code that came back through a rebase
   (`trunk-app/src/protocol.rs:177-185`, no users; b7c7a6ca). Delete. **Done: deleted.**
-- [ ] **R** Corpus replay re-implements slot routing around `Unclaimed`
-  (`trunk-pro/src/tape_file.rs:117-169`). M.
+- [x] **R** Corpus replay re-implements slot routing around `Unclaimed`
+  (`trunk-pro/src/tape_file.rs:117-169`). M. **Done: `voice::Slots<T>` (the call on each slot and what slots with none decoded; `put`, `sort`, `advance`) is the one routing, used by the engine's `Channel` (`Radio::route`, `open_channel`) and `tape_file::run_voice`; `Unclaimed` is private to it.**
 - [x] **R** A control channel's decode rate is computed four ways
   (`session.rs:90-102`, `stats/mod.rs:319-329`, `session.rs:1916,1969`). **Done: `problems::on_air_rate`, used by `stats` (minute, window, average), `session::decode_rate` (log check), and through its result the status summary and plugins.**
 

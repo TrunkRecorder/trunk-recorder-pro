@@ -864,8 +864,8 @@ struct Chan {
     /// Its squelch, learned ([`ConvChannel::auto_squelch`]).
     auto: Option<AutoSquelch>,
     open: Option<Open>,
-    /// How many times it panicked and was closed ([`crate::panics::RESETS`]: then it stays closed).
-    resets: u32,
+    /// How many times it panicked and was closed (left off: it stays closed).
+    resets: crate::panics::Resets,
 }
 
 impl Chan {
@@ -1003,7 +1003,7 @@ impl Conventional {
             let tune_ref = !mode.analog() && rows.iter().any(|r| r.tune_ref);
             let watch = (mode == ConvMode::Am && pick.is_none()).then(am::LineWatch::default);
             let auto = rows.iter().all(|r| r.auto_squelch).then(AutoSquelch::default);
-            chans.push(Chan { freq_hz, chosen: mode, system, analog, shape, squelch_db, rows, routed, skipped: [None, None], tally: CopyTally::default(), source: src, tuning, tune_ref, offset_hz, pick, slice, power: 0.0, watch, ignored: Vec::new(), bar_db: bar, raised: false, auto, open: None, resets: 0 });
+            chans.push(Chan { freq_hz, chosen: mode, system, analog, shape, squelch_db, rows, routed, skipped: [None, None], tally: CopyTally::default(), source: src, tuning, tune_ref, offset_hz, pick, slice, power: 0.0, watch, ignored: Vec::new(), bar_db: bar, raised: false, auto, open: None, resets: Default::default() });
         }
         if !outside.is_empty() {
             return Err(format!("Conventional channel(s) outside every source's bandwidth: {} MHz — move a center frequency or disable them.", outside.join(", ")));
@@ -1084,10 +1084,10 @@ impl Conventional {
         }
     }
 
-    /// The channels left off after their decoding panicked [`crate::panics::RESETS`] times (till
+    /// The channels left off after their decoding's panics ([`crate::panics::Resets`], till
     /// recording starts again): each one's system and frequency, Hz.
     pub fn left_off(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
-        self.chans.iter().filter(|c| c.resets >= crate::panics::RESETS).map(|c| (c.system, c.freq_hz))
+        self.chans.iter().filter(|c| c.resets.left_off()).map(|c| (c.system, c.freq_hz))
     }
 
     /// Heads open now.
@@ -1187,7 +1187,7 @@ impl Conventional {
         let dflt = self.cfg.squelch_db;
         let mut bins = Vec::new();
         for (idx, ch) in self.chans.iter_mut().enumerate() {
-            if ch.source != source || ch.resets >= crate::panics::RESETS {
+            if ch.source != source || ch.resets.left_off() {
                 continue;
             }
             let Some(sys) = system(ch.system) else { continue };
@@ -1299,12 +1299,10 @@ impl Conventional {
                     }
                     let (on, tune) = (ch.on(idx), ch.tune_ref);
                     for l in o.live.into_iter().flatten() {
-                        let _ = crate::panics::caught(|| Self::end(l, CallEnd::Stopped, on, tune, out));
+                        let _ = crate::panics::caught(|| Self::end(l, CallEnd::DecoderFailed, on, tune, out));
                     }
                 }
-                ch.resets += 1;
-                let closed = if ch.resets >= crate::panics::RESETS { " (closed till recording starts again)" } else { "" };
-                crate::panics::reset(Some(ch.system as u16), None, &format!("Channel {:.5} MHz{closed}", ch.freq_hz / 1e6), &why);
+                ch.resets.panicked(Some(ch.system as u16), None, &crate::panics::channel(ch.freq_hz), &why);
             }
         }
     }

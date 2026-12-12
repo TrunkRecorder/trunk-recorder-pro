@@ -136,7 +136,7 @@ fed by both has both. [Examples](#examples) shows reports as different recorders
 | `cc.phaseErrDeg` | | number | Mean RMS phase error of its symbols, degrees, over the seconds locked (PSK/C4FM; TETRA's π/4-DQPSK too) |
 | `calls.started` | ✓ | int | Calls the control channel announced: voice grants, and data grants for a recorder that counts them as calls (then `data` says how many it didn't follow) |
 | `calls.recorded` | ✓ | int | Of those, calls a recorder was assigned to and followed, whether or not they then went to any service |
-| `calls.notRecorded` | | object | Of those, calls not recorded, by why: `ignored` (the user chose not to), `unknownTg` (not in the talkgroup file, and only those are recorded), `encrypted`, `data` (data calls, not followed), `noFrequency` (the grant's channel number couldn't be turned into a frequency: a channel map missing from the recorder's settings), `noDecoder` (the codec its voice needs isn't set up), `noSource` (no receiver covers the frequency), `noRecorder` (every recorder busy). The last three are calls the node missed |
+| `calls.notRecorded` | | object | Of those, calls not recorded, by why: `ignored` (the user chose not to), `unknownTg` (not in the talkgroup file, and only those are recorded), `encrypted`, `data` (data calls, not followed), `noFrequency` (the grant's channel number couldn't be turned into a frequency: a channel map missing from the recorder's settings), `noDecoder` (the codec its voice needs isn't set up), `decoderFailed` (the channel's decoding broke: a recorder bug), `noSource` (no receiver covers the frequency), `noRecorder` (every recorder busy). The last three are calls the node missed |
 | `voice.imbe`, `voice.ambe`, `voice.acelp` | | object | Vocoder frames of recorded calls, by codec: IMBE (P25 Phase 1, 20 ms), AMBE+2 half rate (P25 Phase 2, DMR, NXDN, 20 ms) and ACELP (TETRA, 30 ms) |
 | `voice.*.frames` | | int | Frames received |
 | `voice.*.bad` | | int | Frames too damaged to play: those FEC couldn't correct and the vocoder repeated or muted |
@@ -296,3 +296,4 @@ don't change `v`; a change in a field's meaning does.
 | 2026-11-24 | Still `1`, clarifying: sites uploaded as one Broadcastify system ID are one report, never one per site, and one system ID per site (a recorder warns otherwise); `window.end` after `start`, and `seq` and `gap` when reporting restarts while recording goes on |
 | 2026-11-30 | Still `1`, additive: reason `noDecoder` |
 | 2026-12-01 | Still `1`, additive: protocol `tetra` and its `id` fields; `voice.acelp`; TETRA's `symbolRate`, what its `airSym` and `syncLossSym` count; `systemOffsetMs` from a TETRA cell's network time |
+| 2026-12-12 | Still `1`, additive: reason `decoderFailed` |
