@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **P25 conventional: a unit-to-unit call's service options are no longer read.** On a conventional channel the
+  whole field is reserved (TIA-102.BAAD-B §6.4.1.1), so a radio that set its bits could have marked a call
+  emergency. Trunked channels read them as before.
 - **P25 Phase 1: a voice channel granted to another call forgets the last talker.** Between transmissions, a
   Harris talker alias (which names no radio) could be credited to the previous call's radio if it came before the
   new call's link control named its own. Phase 2 slots already did this.
