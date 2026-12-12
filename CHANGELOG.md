@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **P25 conventional: a unit-to-unit call's service options are no longer read.** On a conventional channel the
+  whole field is reserved (TIA-102.BAAD-B §6.4.1.1), so a radio that set its bits could have marked a call
+  emergency. Trunked channels read them as before.
 - **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
   app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
   from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the

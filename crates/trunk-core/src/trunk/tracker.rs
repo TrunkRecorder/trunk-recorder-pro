@@ -47,6 +47,9 @@ pub struct VoiceTracker {
     /// The talkgroup the channel was granted for: a key by talkgroup is
     /// found with it before link control names the group.
     granted: Option<u32>,
+    /// A trunked channel's: told its grants ([`Self::set_granted`]). A
+    /// conventional channel's decoder never is.
+    trunked: bool,
     /// A unit-to-unit call's target.
     target: Option<u32>,
     /// The unit link control named for the current transmission.
@@ -91,6 +94,7 @@ impl VoiceTracker {
             tgid: None,
             patch_word: false,
             granted: None,
+            trunked: false,
             target: None,
             talker: None,
             aliases: LcAliases::default(),
@@ -121,6 +125,7 @@ impl VoiceTracker {
 
     /// The talkgroup the channel was granted for (None: not a trunked call).
     pub fn set_granted(&mut self, tg: Option<u32>) {
+        self.trunked = true;
         if self.granted != tg {
             self.granted = tg;
             let es = self.crypt.es;
@@ -293,7 +298,10 @@ impl VoiceTracker {
         if source.is_some() {
             self.talker = source;
         }
-        let opts = lc.opts().unwrap_or_default();
+        // Conventional, a unit-to-unit word's service options are reserved
+        // (BAAD-B §6.4.1.1): there is no conventional unit-to-unit emergency.
+        let reserved = !self.trunked && matches!(lc.msg, Lc::UnitVoiceUser { .. });
+        let opts = if reserved { Default::default() } else { lc.opts().unwrap_or_default() };
         if opts.protected() {
             self.hint(out);
         }
@@ -655,6 +663,28 @@ mod tests {
         assert!(!heard(100).iter().any(|o| matches!(o, TrackerOut::Talkgroup(_))));
         let o = heard(401);
         assert_eq!(o.first(), Some(&TrackerOut::Talkgroup(100)), "{o:?}");
+    }
+
+    /// A unit-to-unit word's service options are reserved on a conventional
+    /// channel (BAAD-B §6.4.1.1): its emergency bit says nothing there. A
+    /// trunked channel's (told its grant, or that it has none) are read.
+    #[test]
+    fn unit_to_unit_options_are_reserved_on_conventional() {
+        let emergency = |trunked: Option<Option<u32>>| {
+            let mut t = tracker(None);
+            if let Some(g) = trunked {
+                t.set_granted(g);
+            }
+            t.start(0.0, None);
+            let mut out = Vec::new();
+            // LC_UU_V_CH_USR: options emergency, target 0x000064, source 0x010203.
+            t.link_control(lc::parse(&[0x03, 0x00, 0x80, 0x00, 0x00, 100, 0x01, 0x02, 0x03]), 0.0, &mut out);
+            assert_eq!(t.talker, Some(0x010203));
+            out.iter().find_map(|o| if let TrackerOut::Info { flags, .. } = o { Some(flags.emergency) } else { None })
+        };
+        assert_eq!(emergency(None), Some(false), "conventional");
+        assert_eq!(emergency(Some(Some(100))), Some(true));
+        assert_eq!(emergency(Some(None)), Some(true), "trunked, between calls");
     }
 
     /// Motorola's LC_MOT_BSI on a voice channel: its call sign, once heard; an empty one is none.
