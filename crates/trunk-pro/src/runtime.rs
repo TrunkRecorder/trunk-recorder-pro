@@ -1160,9 +1160,10 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
     let now_ms = || epoch.0 + epoch.1.elapsed().as_secs_f64() * 1000.0;
     // An instant on the same clock (when a driver handed samples over).
     let at_ms = |at: Instant| epoch.0 + at.saturating_duration_since(epoch.1).as_secs_f64() * 1000.0;
-    // (An Airspy's real samples become IQ here, on this thread: decoding time too.)
+    // (An Airspy's real samples go to the channelizer as they are: its FFT makes them I/Q.)
     let mut rx = Inbox::new(rx);
     rx.timed(feeder.busy());
+    rx.keep_real();
     let take = |m: SourceMsg| match m {
         SourceMsg::Samples { source, block, dropped, queue_lost, queued, mut slot, at } => {
             debug_assert_eq!(source, feeder.source());
@@ -1176,7 +1177,7 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
                 Block::U8(b) => feeder.push(b, dropped, at_ms(at)),
                 Block::I16 { iq, scale } => feeder.push_i16(iq, *scale, dropped, at_ms(at)),
                 Block::Iq(b) => feeder.push_iq(b, dropped, at_ms(at)),
-                Block::Real16(_) => unreachable!("the inbox makes them I/Q"),
+                Block::Real16(b) => feeder.push_real16(b, dropped, at_ms(at)),
                 Block::Audio { samples, channels } => feeder.push_audio(samples, *channels, dropped, at_ms(at)),
             }
             air.fed(block.len() as u64 + dropped);

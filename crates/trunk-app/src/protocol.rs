@@ -263,6 +263,9 @@ pub enum ToClient {
     Hello {
         version: String,
         platform: String,
+        /// This computer's name: what the recorder is called (tab title, rail) when `server.name` is empty.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        computer: String,
         /// The interface API version (trunk-pro's `interfaces::API_VERSION`).
         api: u32,
         /// The config file (control access only).

@@ -905,6 +905,7 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .rail .brand { padding: 0 6px; gap: 10px; }
 .brand-text { display: flex; flex-direction: column; line-height: 1.2; }
 .brand-text b { font-size: 14px; }
+.brand-name { font-size: 13px; font-weight: 600; color: var(--accent); max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail-nav { display: flex; flex-direction: column; gap: 2px; }
 .rail-nav button { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; background: transparent; border-radius: 8px; cursor: pointer; color: var(--muted); text-align: left; font-size: 14px; }
 .rail-nav button:hover { background: var(--panel-2); color: var(--text); }

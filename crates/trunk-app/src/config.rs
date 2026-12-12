@@ -2654,7 +2654,8 @@ pub struct Server {
     /// while it listens on more than this computer (`bind`), so apps there list it. Applies at once.
     #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
     pub advertise: bool,
-    /// What apps on the local network list this recorder as. Empty: this computer's name.
+    /// What this recorder is called: the dashboard's tab title and rail, and what apps on the
+    /// local network list it as. Empty: this computer's name.
     /// Two recorders here with one name: the second is "<name> (2)".
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,

@@ -61,8 +61,8 @@ pub enum Block {
     /// Float I/Q.
     Iq(Pooled<Complex32>),
     /// Real samples at twice the I/Q rate (an Airspy's or RFOne's ADC, libairspy's
-    /// INT16_REAL): turned into I/Q by the [`Inbox`], on the thread that takes
-    /// them, not the driver's.
+    /// INT16_REAL), on the thread that takes them, not the driver's: the channelizer's FFT
+    /// makes them I/Q while recording ([`Inbox::keep_real`]); elsewhere the [`Inbox`] does.
     Real16(Pooled<i16>),
     /// A stream's audio ([`crate::radio::stream`]): 8 kHz, `channels` interleaved.
     Audio { samples: Pooled<f32>, channels: usize },
@@ -357,6 +357,8 @@ impl Drop for Sink {
 pub struct Inbox {
     rx: Receiver<SourceMsg>,
     real: Option<trunk_core::dsp::real_iq::RealToIq>,
+    /// Real samples handed on as they came ([`Inbox::keep_real`]).
+    keep_real: bool,
     iq: Pool<Complex32>,
     /// Its thread's time spent decoding, when it's counted ([`Inbox::timed`]).
     busy: Option<Arc<trunk_app::session::Busy>>,
@@ -365,13 +367,19 @@ pub struct Inbox {
 impl Inbox {
     /// One source's queue.
     pub fn new(rx: Receiver<SourceMsg>) -> Inbox {
-        Inbox { rx, real: None, iq: Pool::default(), busy: None }
+        Inbox { rx, real: None, keep_real: false, iq: Pool::default(), busy: None }
     }
 
     /// Turning real samples into I/Q counts in `busy`, its thread's time spent decoding
     /// ([`trunk_app::Feeder::busy`]).
     pub fn timed(&mut self, busy: Arc<trunk_app::session::Busy>) {
         self.busy = Some(busy);
+    }
+
+    /// Real samples handed on as [`Block::Real16`], for a consumer that takes them (the
+    /// channelizer does the real-to-I/Q in its FFT: [`trunk_app::Feeder::push_real16`]).
+    pub fn keep_real(&mut self) {
+        self.keep_real = true;
     }
 
     pub fn recv_timeout(&mut self, d: Duration) -> Result<SourceMsg, RecvTimeoutError> {
@@ -383,6 +391,9 @@ impl Inbox {
     }
 
     fn iq_of(&mut self, m: SourceMsg) -> SourceMsg {
+        if self.keep_real {
+            return m;
+        }
         let SourceMsg::Samples { source, block: Block::Real16(s), dropped, queue_lost, queued, mut slot, at } = m else { return m };
         // (Out of the queue before it's made I/Q: taken.)
         slot.taken();
