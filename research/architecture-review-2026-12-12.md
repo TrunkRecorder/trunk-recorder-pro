@@ -208,12 +208,12 @@ Held: `ControlChannel` with `CarrierPlan::Hunt` (one main carrier, so
 into `CallManager`, `KindInfo`, `bits::viterbi` and `bits::crc` shared with
 NXDN, the survey probe reusing `cell::Carrier` and `site_identity()`.
 
-- [ ] **V** Its own call hold and refresh: `HOLD_S = 8.0`, and `follow` makes
+- [x] **V** Its own call hold and refresh: `HOLD_S = 8.0`, and `follow` makes
   up an `Update` message a second for each call
   (`trunk-core/src/tetra/site.rs:20-22,268-272`), beside the general
   `repeats_grants` / `hold_repeats` that DMR Tier III and LTR use (**R**:
   `control.rs:209-214`, `calls.rs:725-790`). The made-up messages reach the
-  log and plugins. Fix: `repeats_grants() = true`. M.
+  log and plugins. Fix: `repeats_grants() = true`. M. **Done: TETRA `repeats_grants() = true` with `repeat_s() = 5 s` (new trait method seeding `CallManager::held_s`); late entry told as an update; the AACH marker and PDUs by identifier reach the engine as `Step::heard` → `CallManager::heard_of` (general, no message); `HOLD_S`/`REFRESH_S` gone (the site forgets an identifier after 60 s).**
 - [x] **V** What identifies a TETRA site is answered twice:
   `site_fields(Tetra) = [Site]` (`identity.rs:105`, which feeds `KindInfo`,
   `systemKinds.gen.ts` and Setup's lock) and

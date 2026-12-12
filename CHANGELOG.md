@@ -23,6 +23,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   and `call_id` dropped (title, text, rule, talkgroup, unit and path still read): rebuild it on 0.23.0.
   `SiteIdentity` has `mcc`, a TETRA cell's country code, beside its MNC in `network` (a struct literal without
   `..Default::default()` needs it).
+- **TETRA calls are held by the engine's rule for sites that repeat a grant, and nothing is told that the air didn't
+  say.** The TETRA site kept its own call timer (8 s) and made up an update for each call every second, which reached
+  the control channel log and plugins. Now each late entry (the cell sending a call's D-SETUP again, about every 5 s)
+  is told as an update, as DMR Tier III's and LTR's repeats are, and the engine holds the call a repeat and a quarter
+  (6.75 s until it has heard the cell's own interval). A PDU naming the call by its identifier, or its slot's usage
+  marker on the main carrier, holds it without a message. A call whose release is missed still ends. **What
+  changes:** the `control` log and plugins' control messages no longer have a TETRA "Update" line a second per call.
 - **A TETRA site's lock is what the recorder enforces, and Setup shows and clears all of it.** Two answers said what
   identifies a TETRA site: the kind table gave the location area alone (what Setup's site lock, the dashboard and the
   site check offered), while the control channel locked on network, colour code and location area. A neighbour added

@@ -1912,6 +1912,7 @@ impl Trunk {
             }
             let mut host = self.host(radio, sys);
             self.calls.handle(&st.msgs, self.now_s, sys.policy(), &mut host, call_events);
+            self.calls.heard_of(&st.heard, self.now_s);
             // A call the site moved back to a channel it had just left.
             for b in std::mem::take(&mut self.calls.bounced) {
                 events.push(self.note(NoteLevel::Warning, b.to_string()));
@@ -2180,11 +2181,12 @@ impl Core {
                 resets: 0,
                 cfg: sc.clone(),
             };
-            let (hold_s, repeats, id_fields, reopens) = {
+            let (hold_s, repeats, repeat_s, id_fields, reopens) = {
                 let c = t.cc();
-                (c.patch_hold_s(), c.repeats_grants(), c.identity_fields(), c.reopens())
+                (c.patch_hold_s(), c.repeats_grants(), c.repeat_s(), c.identity_fields(), c.reopens())
             };
-            (t.calls.patches.hold_s, t.calls.hold_repeats, t.id_fields, t.reopens) = (hold_s, repeats, id_fields, reopens);
+            (t.calls.patches.hold_s, t.id_fields, t.reopens) = (hold_s, id_fields, reopens);
+            t.calls.holds_repeats(repeats, repeat_s);
             t.start(&mut radio, sys, &mut events)?;
             trunks.push(t);
         }
@@ -3934,7 +3936,7 @@ mod tests {
         let Core { trunks, radio, events, call_events, systems, .. } = e;
         let t = &mut trunks[i];
         t.now_s = now_s;
-        let step = Step { good: true, msgs: msgs.to_vec(), identity: t.identity.clone() };
+        let step = Step { good: true, msgs: msgs.to_vec(), identity: t.identity.clone(), heard: Vec::new() };
         let cc = CcResult { site: t.site, failed: None, head: None, steps: vec![step], params: vec![VoiceParams::default()], samples: 0, notes: Vec::new(), control_hz: None, counts: (t.good, t.bad), quiet_s: 0.0, offset_hz: None, id_fields: t.id_fields };
         t.follow(radio, &systems[t.system as usize].cfg, cc, events, call_events);
     }

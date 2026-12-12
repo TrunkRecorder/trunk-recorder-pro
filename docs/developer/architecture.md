@@ -756,7 +756,7 @@ channel, its source, head, clock and AutoTune state) or `Watching(Vec<Carrier>)`
 | SmartNet | one, hunted | `Fsk2` → OSW framer → `smartnet::Parser` | System ID, site |
 | DMR | every carrier, watched | `C4fm::dmr` per carrier → bursts → CSBK / LC | none (colour code gate) |
 | NXDN | every carrier, watched | `C4fm` (NXDN) → frames → CAC / SACCH → layer 3 | Type-C: System ID, site; Type-D: none |
-| TETRA | one control channel, hunted, on a wide head (`Channelizer::add_wide_head`) | `tetra::site::Site`: π/4-DQPSK → bursts → MAC and call control | network (MNC), colour code, site (location area) |
+| TETRA | one control channel, hunted, on a wide head (`Channelizer::add_wide_head`) | `tetra::site::Site`: π/4-DQPSK → bursts → MAC and call control | MCC, network (MNC), colour code, site (location area) |
 | EDACS | every carrier of the site, watched | `edacs::site::Site`: the control channel wherever it is, and each LCN's frequency checked (and learned) by which carrier keys when a call is assigned it | site |
 
 `CarrierPlan::Hunt` (P25, SmartNet) listens to one control channel at a time and moves through
@@ -998,7 +998,12 @@ site, recording and call once, then:
 ### 6.5 Ending
 
 `CallManager::tick`, every block, newest call first:
-- quiet control channel = no grant/update for `callTimeoutS` (3 s);
+- quiet control channel = no grant/update for `callTimeoutS` (3 s); a site that repeats a call's
+  grant while it goes on (`ControlChannel::repeats_grants`: DMR Tier III, LTR, TETRA's late entry)
+  holds it a repeat and a quarter (`CallManager::held_s`), from the interval heard, or until then
+  the one its protocol gives (`ControlChannel::repeat_s`: TETRA 5 s). What the air shows of a call
+  that no message names (`Step::heard`: a TETRA PDU naming it by identifier, its slot's usage
+  marker) holds it as an update would, and is told nowhere;
 - quiet audio = no audio for `callTimeoutS`;
 - ends the call when the control channel is quiet and (it isn't recording or the audio is quiet):
   `RecorderHost::release` (clears its slot; the head goes when both slots are empty), then
