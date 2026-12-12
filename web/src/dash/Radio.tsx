@@ -41,6 +41,7 @@ const REASONS: { k: string; color: string; hint: string; at?: string }[] = [
   { k: "noSource", color: "var(--serious)", hint: "No source covers the frequency: which ones", at: OUT_OF_BAND },
   { k: "noFrequency", color: "var(--series-5)", hint: "Granted on a channel never turned into a frequency" },
   { k: "noDecoder", color: "var(--series-3)", hint: "Its speech codec isn't set up (TETRA)" },
+  { k: "decoderFailed", color: "var(--critical)", hint: "Its channel's decoding broke (a bug: see the log)" },
 ];
 
 /** A reason's name: the recorder's, but for the two that aren't a call's fate. */

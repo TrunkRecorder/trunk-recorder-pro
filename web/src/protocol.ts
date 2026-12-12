@@ -1401,13 +1401,13 @@ export interface CallRecord {
 }
 
 /** Why a call wasn't recorded (`calls/why/<key>`, a call's `reason`): the recorder's `NotRecorded`, labels from `callFates()`. */
-export type NotRecordedWhy = "ignored" | "notPicked" | "unknownTg" | "encrypted" | "noSource" | "noRecorder" | "noFrequency" | "noDecoder";
+export type NotRecordedWhy = "ignored" | "notPicked" | "unknownTg" | "encrypted" | "noSource" | "noRecorder" | "noFrequency" | "noDecoder" | "decoderFailed";
 
 /** Why a recorded call wasn't kept (`notSaved/why/<key>`): the recorder's `NotSaved`. */
 export type NotSavedWhy = "silent" | "short" | "encrypted" | "writeFailed" | "noData" | "noise";
 
 /** How a call ended (`end_reason`): the recorder's `CallEnd`. */
-export type CallEndWhy = "terminator" | "squelch" | "nextTransmission" | "timeout" | "tooLong" | "reassigned" | "released" | "stopped";
+export type CallEndWhy = "terminator" | "squelch" | "nextTransmission" | "timeout" | "tooLong" | "reassigned" | "moved" | "released" | "stopped" | "decoderFailed";
 
 /** What became of a copy of a call (`copies[].fate`): the recorder's `CopyFate`. The best copy's says why it was the best. */
 export type CopyFateKey = "only" | "preferred" | "mostAudio" | "fewestErrors" | "earliest" | "ownAudio" | "duplicate";
@@ -2093,7 +2093,7 @@ export interface DirListing {
 //   <source>/{noise,peak,clipPct,quiet,samples,dropped,errors,ppm,tune,lateMs}   (<source>: SourceStatus.key, src/<kind>-<serial or address> or src/<id>; lateMs: over the network)
 //   sys/<shortName>/{active,recording,calls,airMs,audioBytes,notSaved,dup}  notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>
 //   <site>/cc/{good,bad,locked,syncs,nidFails,flywheels,eqResets,frames,sep,offset,signal,noise,snr,inSync,deviation,airSym,coverage,syncLossSym,phaseErr}
-//   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|notPicked|unknownTg|encrypted|noSource|noRecorder|noFrequency|noDecoder>
+//   <site>, <channel>: calls/{started,recorded,skipped}  calls/why/<ignored|notPicked|unknownTg|encrypted|noSource|noRecorder|noFrequency|noDecoder|decoderFailed>
 //                      voice/<imbe|ambe|acelp>/{frames,bad,errors}   (each copy of a call, where it was heard)
 //                      notSaved, notSaved/why/<silent|short|encrypted|writeFailed|noData|noise>  (a system's: the sum of its sites' and channels')
 //   <channel>/{open,signal,closed,noise,snr}
