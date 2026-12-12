@@ -334,7 +334,7 @@ impl Site {
             Status::Site { site } => self.set_site(site),
             Status::Neighbour { rank, site } => {
                 let mut m = self.base(MessageType::Adjacent, t);
-                m.site = site;
+                m.neighbour = Identity::default().with(IdField::Site, site);
                 m.meta = format!("Neighbour site {site} (rank {rank})");
                 out.push(m);
             }

@@ -21,6 +21,24 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   as `GET /api/v1/calls/<path>` answers. A plugin built on 0.22 still reads this recorder's calls, with `source` 0 for every copy;
   rebuild on 0.23.0 for the radio's id. One built on 0.22 that sends alerts has its `short_name`, `transmission_id`
   and `call_id` dropped (title, text, rule, talkgroup, unit and path still read): rebuild it on 0.23.0.
+  `SiteIdentity` has `mcc`, a TETRA cell's country code, beside its MNC in `network` (a struct literal without
+  `..Default::default()` needs it).
+- **A TETRA site's lock is what the recorder enforces, and Setup shows and clears all of it.** Two answers said what
+  identifies a TETRA site: the kind table gave the location area alone (what Setup's site lock, the dashboard and the
+  site check offered), while the control channel locked on network, colour code and location area. A neighbour added
+  from the survey or the dashboard was locked to its network, which Setup neither showed nor could clear. And the
+  network was the MNC alone, so two networks with the same MNC in different countries were one. Now one list
+  (`site_fields`) says it for both: the cell's MCC and MNC (`mcc`, `network`), colour code and location area
+  (`site`); Setup's lock offers MCC, Network and Site. **What changes:** a TETRA site's `identity` and `expect` have
+  `mcc`.
+- **A neighbouring site is sent by its own kind's address, built by the recorder.** A neighbour was P25-shaped
+  (`wacn`, `sysId`, `rfss`, `site`): NXDN filled WACN and RFSS with 0 and TETRA put its MNC in `sysId`, and the
+  browser re-mapped it by the system's kind, where it knew it (the survey didn't, so it showed and added any
+  neighbour as P25's). Each protocol now says a neighbour's address in its own fields, as it says its site's, and the
+  browser shows it from the kind table's fields ("WACN BEE00 · SysID 954 · RFSS 1 · Site 7", "MCC 310 · Network 42
+  · Site 402") and adds it as a site of the announcing system's kind. **What changes:** `status` and the survey
+  monitor's `adjacent[]` are `{ identity, freqHz }` (`identity` a `SiteIdentity`); the survey monitor has `kind`. The
+  directory's observation keeps its neighbours' shape (an NXDN neighbour no longer sends `wacn: 0` and `rfss: 0`).
 - **The dashboard finds a running system and site by id, and reads their series by the recorder's keys.** It matched
   the status to Setup's systems and sites by name, and built each series key (`sys/<name>/site/<site>`, a channel's
   `…/ch/<Hz>`) in the browser by a copy of the recorder's rule: a site renamed in Setup while recording lost its

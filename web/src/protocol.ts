@@ -268,7 +268,9 @@ export interface ShareStatus {
  * the config expects (absent: any), and what a control channel said of itself
  * in status and the survey (absent: not heard yet). Compare with `!= null`.
  * P25 states nac…site; SmartNet sysId, site; DMR colorCode (Tier III also
- * network, site, as sent); NXDN ran (Type-C also sysId, its system, and site).
+ * network, site, as sent); NXDN ran (Type-C also sysId, its system, and site);
+ * TETRA mcc, network (its MNC), colorCode and site (its location area). A
+ * neighbour's address (`AdjacentSite`) is written the same way.
  */
 export interface SiteIdentity {
   nac?: number | null;
@@ -277,6 +279,7 @@ export interface SiteIdentity {
   rfss?: number | null;
   site?: number | null;
   colorCode?: number | null;
+  mcc?: number | null;
   network?: number | null;
   ran?: number | null;
 }
@@ -1033,16 +1036,13 @@ export interface SiteStatus {
 }
 
 /**
- * A neighbouring site a control channel announces, by its address: P25's
- * WACN, System ID, RFSS and site (another system's, for a neighbouring
- * system: another System ID or WACN); NXDN's System ID and site (WACN and
- * RFSS 0); TETRA's network (as its System ID) and location area, alike. See `adjacentIdentity`.
+ * A neighbouring site a control channel announces: its address, in the
+ * fields its kind's sites state (`SiteIdentity`, as the recorder builds it:
+ * P25 wacn, sysId, rfss, site, another system's for a neighbouring system;
+ * NXDN sysId, site; LTR-Net site; TETRA mcc, network, site), and its control channel.
  */
 export interface AdjacentSite {
-  wacn: number;
-  sysId: number;
-  rfss: number;
-  site: number;
+  identity: SiteIdentity;
   freqHz: number;
 }
 
@@ -1656,6 +1656,8 @@ export interface SurveyLookFor {
 
 export interface SurveyMonitor {
   freqHz: number | null;
+  /** The kind of system the control channel is: its neighbours' and the sites added from it. */
+  kind: "p25" | "smartnet";
   heardHz: number;
   identity: SiteIdentity;
   /** The frequency the control channel announces for itself. */

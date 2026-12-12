@@ -442,8 +442,7 @@ impl Site {
                 for (loc, _, ch) in sites {
                     let hz = self.resolve(ch as u32).unwrap_or(0);
                     let mut m = self.base(MessageType::Adjacent, t);
-                    m.sys_id = loc.system();
-                    m.site = loc.site();
+                    m.neighbour = Identity::default().with(IdField::SysId, loc.system()).with(IdField::Site, loc.site());
                     m.freq_hz = hz;
                     m.meta = format!("Adjacent site: system {:X} site {} on channel {ch}", loc.system(), loc.site());
                     out.push(m);

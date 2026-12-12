@@ -13,7 +13,7 @@
 // The recorder does the work (crates/trunk-core/src/survey.rs); this shows it.
 
 import { Fragment, useEffect, useRef, useState } from "react";
-import { adjacentIdentity, siteNumber, deviceId, fccKey, fccPrimary, formatGain, formatMhz, hasBiasT, desktopOnly, siteNameOf, SOURCE_KINDS, sourceKey, sourceTitle, roaming, siteAddress, systemWithChannel } from "./config.ts";
+import { siteNumber, deviceId, fccKey, fccPrimary, formatGain, formatMhz, hasBiasT, desktopOnly, siteNameOf, SOURCE_KINDS, sourceKey, sourceTitle, roaming, siteAddress, systemWithChannel } from "./config.ts";
 import {
   can,
   addDmrSite,
@@ -100,7 +100,7 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
     const ccs = same.map((x) => Math.round((x.correctedHz ?? x.freqHz) / 6250) * 6250);
     const id = cand.identity;
     const expect: SiteIdentity = { ...id };
-    const name = addSite(ccs, expect);
+    const name = addSite(ccs, expect, "p25");
     setNotice(`Added ${name}: control channel${ccs.length === 1 ? "" : "s"} ${ccs.map((f) => formatMhz(f)).join(", ")} MHz.`);
   };
   const addDmr = (cand: SurveyCandidate) => {
@@ -347,8 +347,8 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
     props.onDone();
   };
   const neighbour = (a: SurveyMonitor["adjacent"][number]) => {
-    const name = addSite([a.freqHz], adjacentIdentity(a));
-    setNotice(`Added ${name} (site ${siteAddress(adjacentIdentity(a))}, control channel ${formatMhz(a.freqHz)} MHz). It needs a source that covers it.`);
+    const name = addSite([a.freqHz], a.identity, m.kind);
+    setNotice(`Added ${name} (${siteAddress(a.identity, m.kind)}, control channel ${formatMhz(a.freqHz)} MHz). It needs a source that covers it.`);
   };
   return (
     <div className="stack">
@@ -471,11 +471,11 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
               {m.adjacent.map((a) => {
                 const have = systemWithChannel(c, a.freqHz);
                 return (
-                  <span key={siteAddress(adjacentIdentity(a))} className="chip">
+                  <span key={siteAddress(a.identity, m.kind)} className="chip">
                     <span className="mono">
-                      {siteAddress(adjacentIdentity(a))} · {formatMhz(a.freqHz)}
+                      {siteAddress(a.identity, m.kind)} · {formatMhz(a.freqHz)}
                     </span>
-                    {roaming(id, adjacentIdentity(a)) !== "intra-system" && <span className="badge">{roaming(id, adjacentIdentity(a))}</span>}
+                    {roaming(id, a.identity) !== "intra-system" && <span className="badge">{roaming(id, a.identity)}</span>}
                     {soughtOn(sought, a.freqHz) && <Sought l={soughtOn(sought, a.freqHz)!} />}
                     {have ? (
                       <span>· in {have.shortName}</span>

@@ -527,7 +527,7 @@ impl ControlChannel for Smartnet {
 }
 
 /// TETRA: the main carrier's control channel. The identity is the cell's
-/// network (its MNC), colour code, and its location area as its site.
+/// network (MCC and MNC), colour code, and its location area as its site.
 #[derive(Default)]
 struct Tetra {
     site: tetra::site::Site,
@@ -578,7 +578,7 @@ impl ControlChannel for Tetra {
         Some(tetra::BAUD as u32)
     }
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::Network, IdField::ColorCode, IdField::Site]
+        site_fields(SystemKind::Tetra)
     }
     fn voice_params(&self, _identity: &Identity) -> VoiceParams {
         VoiceParams { tetra: self.site.cell_time(), ..Default::default() }

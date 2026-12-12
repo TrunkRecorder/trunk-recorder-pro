@@ -115,8 +115,8 @@ Two access leaks and eight bugs were found on the way (sections 1 and 2).
 - [ ] **R** A panic while opening a pre-roll channel leaves the call
   "recording" with no channel (`engine.rs:1339-1342`), is not counted against
   `RESETS`, and can repeat on every grant. **Not done: confirmed (`take_recorder` keeps the `Recording` and returns `Ok` after `open_channel`'s caught panic, and the new `Channel`'s `resets` starts at 0 each grant), but a local fix needs a `NotRecorded` reason for "its channel's decoder failed" (an SDK named-set decision; `NoDecoder` means a codec not set up) and a reset count kept across grants, which is `panics::Resets` (step 5).**
-- [ ] **R** A TETRA neighbour added from the survey takes a Network lock the
-  engine enforces and Setup cannot show or clear (theme 3).
+- [x] **R** A TETRA neighbour added from the survey takes a Network lock the
+  engine enforces and Setup cannot show or clear (theme 3). **Done: confirmed; one `site_fields(Tetra)` (MCC, network, colour code, location area) feeds both the kind table and the lock check, so Setup's lock offers MCC, Network and Site (web test `siteLock.test.tsx`).**
 - [ ] **R** The browser keeps one 1500-event list where the recorder keeps
   two rings (500 heard, 1000 other): a burst of heard events pushes out
   troubles the recorder still has (`web/src/controller.ts` `EVENTS_KEPT`).
@@ -214,15 +214,15 @@ NXDN, the survey probe reusing `cell::Carrier` and `site_identity()`.
   `repeats_grants` / `hold_repeats` that DMR Tier III and LTR use (**R**:
   `control.rs:209-214`, `calls.rs:725-790`). The made-up messages reach the
   log and plugins. Fix: `repeats_grants() = true`. M.
-- [ ] **V** What identifies a TETRA site is answered twice:
+- [x] **V** What identifies a TETRA site is answered twice:
   `site_fields(Tetra) = [Site]` (`identity.rs:105`, which feeds `KindInfo`,
   `systemKinds.gen.ts` and Setup's lock) and
   `identity_fields = [Network, ColorCode, Site]` (`control.rs:581`, which the
-  lock check uses). Every other kind returns `site_fields` or a subset. S.
-- [ ] **V** The web maps a neighbour's P25-shaped address for TETRA by kind
+  lock check uses). Every other kind returns `site_fields` or a subset. S. **Done: `site_fields(Tetra) = [Mcc, Network, ColorCode, Site]` (new `IdField::Mcc`, SDK `SiteIdentity.mcc`, so two networks with one MNC in different countries differ) and `Tetra::identity_fields` returns it.**
+- [x] **V** The web maps a neighbour's P25-shaped address for TETRA by kind
   string: `if (type === "tetra") return { network: a.sysId, site: a.site }`
   (`web/src/config.ts:637`). Fix: the recorder sends a neighbour's address as
-  an `Identity`, as it does a site's own. M.
+  an `Identity`, as it does a site's own. M. **Done: each protocol puts a neighbour's address on its message (`Message::neighbour`, an `Identity`); `AdjacentSite` is `{ identity, freqHz }`; the web shows it by `siteAddress(id, type)` from the kind table and adds it with the announcing system's kind (`adjacentIdentity` and `siteText` gone); the survey monitor says its `kind`.**
 - [ ] **V** The missing codec is outside the problems list (3.1).
 - [ ] **R** Private copies: the ETSI fixed-point operators
   (`tetra/acelp.rs:85-130` vs `mbe/fixed.rs:49-190`); the convolutional

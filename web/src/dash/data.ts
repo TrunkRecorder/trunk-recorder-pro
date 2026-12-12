@@ -144,14 +144,14 @@ export function dashSystems(s: AppState): DashSystem[] {
 }
 
 /** A running site, with its system's short name and how the dashboard names it: "dcfd", "dcfd/south". */
-export type RunningSite = SiteStatus & { shortName: string; label: string };
+export type RunningSite = SiteStatus & { shortName: string; systemId: number; label: string };
 
 /** A running site with its detail (decodeDetail: what its control channel announces). */
 export type DetailedSite = RunningSite & SiteDetail;
 
 /** Every running site, its system's in order. */
 export function runningSites(systems: SystemStatus[]): RunningSite[] {
-  return systems.flatMap((y) => y.sites.map((x) => ({ ...x, shortName: y.shortName, label: x.name === y.shortName ? y.shortName : `${y.shortName}/${x.name}` })));
+  return systems.flatMap((y) => y.sites.map((x) => ({ ...x, shortName: y.shortName, systemId: y.id, label: x.name === y.shortName ? y.shortName : `${y.shortName}/${x.name}` })));
 }
 
 /** A system's kind as people write it: the recorder's table's, and conventional. */

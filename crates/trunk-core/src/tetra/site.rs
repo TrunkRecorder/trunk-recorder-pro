@@ -15,6 +15,7 @@ use super::cmce::{cause, Call, CallKind, Pdu};
 use super::mac::{CellTime, Sdu, Sync, Sysinfo, Time, SLOT_S};
 use super::mle::{Broadcast, NetworkTime};
 use crate::trunk::calls::Voice;
+use crate::trunk::identity::{IdField, Identity};
 use crate::trunk::message::{freq, Message, MessageType};
 use crate::Complex32;
 
@@ -330,8 +331,7 @@ impl Site {
                 time_s: t,
                 source: -1,
                 freq_hz,
-                sys_id: mnc as u32,
-                site: area as u32,
+                neighbour: Identity::default().with(IdField::Mcc, mcc as u32).with(IdField::Network, mnc as u32).with(IdField::Site, area as u32),
                 meta: format!("Adjacent location area {area}{of} main carrier {}", freq(freq_hz)),
                 ..Default::default()
             };
@@ -795,7 +795,9 @@ mod tests {
             s.neighbours(&cells, &CELL, &INFO, t, &mut out);
         }
         assert_eq!(lines(&out), ["Adjacent location area 402 main carrier 857.76250 MHz", "Adjacent location area 402 of MCC 310 MNC 7 main carrier 855.13750 MHz"]);
-        assert_eq!((out[0].kind, out[0].sys_id, out[0].site, out[0].freq_hz), (MessageType::Adjacent, 42, 402, 857_762_500));
+        let at = |mcc, mnc, area| Identity::default().with(IdField::Mcc, mcc).with(IdField::Network, mnc).with(IdField::Site, area);
+        assert_eq!((out[0].kind, &out[0].neighbour, out[0].freq_hz), (MessageType::Adjacent, &at(310, 42, 402), 857_762_500));
+        assert_eq!(out[1].neighbour, at(310, 7, 402), "another network's, by its MCC and MNC");
         let mut known = crate::trunk::Neighbours::default();
         out.iter().for_each(|m| known.hear(m));
         assert_eq!(known.list().len(), 2);

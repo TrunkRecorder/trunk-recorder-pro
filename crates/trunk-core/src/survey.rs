@@ -365,6 +365,14 @@ pub struct SystemInfo {
     pub smartnet: Option<SmartnetSurvey>,
 }
 
+impl SystemInfo {
+    /// The kind of system the monitored control channel is: what its neighbours' addresses and the sites
+    /// added from it are.
+    pub fn kind(&self) -> trunk_recorder_plugin::SystemKind {
+        if self.smartnet.is_some() { trunk_recorder_plugin::SystemKind::Smartnet } else { trunk_recorder_plugin::SystemKind::P25 }
+    }
+}
+
 /// What a SmartNet control channel has shown the monitor.
 #[derive(Clone, Debug, Default)]
 pub struct SmartnetSurvey {

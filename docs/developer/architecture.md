@@ -1506,7 +1506,8 @@ Conventional channels report with these same events.
 
 **`SiteStatus`**: `site`, `system`, `short_name`, `site_name`, `now_s`, `control_channel_hz`,
 `identity`, `good`, `bad`, `modulation`, `active_calls`, `recording`, `calls_concluded`,
-`mismatch`, `adjacent: Vec<AdjacentSite { sys_id, rfss, site, freq_hz }>`, `patches`,
+`mismatch`, `adjacent: Vec<AdjacentSite { identity, freq_hz }>` (a neighbour's address as a `SiteIdentity`,
+built by its protocol: `Message::neighbour`), `patches`,
 `protocol: ProtocolStatus`. The session's `status` message groups them by system, with a summary
 of each site; `adjacent`, a watched site's detail (`WatchedDetail`) and `patches` go out in `decodeDetail`.
 

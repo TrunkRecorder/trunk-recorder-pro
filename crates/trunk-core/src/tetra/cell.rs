@@ -78,10 +78,11 @@ impl Cell {
         self.sysinfo
     }
 
-    /// The site as a trunked system names it, as far as heard: the cell's network (its MNC), colour
-    /// code, and location area as its site.
+    /// The site as a trunked system names it, as far as heard: the cell's network (its MCC and MNC),
+    /// colour code, and location area as its site.
     pub fn site_identity(&self) -> Identity {
         let mut id = Identity::default();
+        id.set_opt(IdField::Mcc, self.sync.map(|s| s.mcc as u32));
         id.set_opt(IdField::Network, self.sync.map(|s| s.mnc as u32));
         id.set_opt(IdField::ColorCode, self.sync.map(|s| s.colour as u32));
         id.set_opt(IdField::Site, self.sysinfo.map(|s| s.location_area as u32));

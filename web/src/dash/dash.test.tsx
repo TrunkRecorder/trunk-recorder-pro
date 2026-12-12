@@ -178,16 +178,16 @@ test("Decode: a DMR site's page says its colour code, network and site; an NXDN 
 
 test("Decode: a site's neighbours by address (status); its patches once watched (decodeDetail)", () => {
   twoSites([], [
-    { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 9, freqHz: 853_000_000 },
-    { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1, freqHz: 854_000_000 },
-    { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 1, freqHz: 855_000_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 9 }, freqHz: 853_000_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 }, freqHz: 854_000_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 1 }, freqHz: 855_000_000 },
   ]);
   setView("decode", "dcfd", "south");
   const before = text(renderToString(<DecodePage />));
   assert.ok(!before.includes("Patches"));
-  assert.ok(before.includes("BEE00:1A2:1-9 · 853"), before);
-  assert.match(before, /BEE00:954:1-1 · 854\.0+ inter-system/, "a neighbouring system's site, by its address");
-  assert.doesNotMatch(before, /BEE00:1A2:1-1 /, "a site running here (dcfd), on another channel");
+  assert.ok(before.includes("WACN BEE00 · SysID 1A2 · RFSS 1 · Site 9 · 853"), before);
+  assert.match(before, /SysID 954 · RFSS 1 · Site 1 · 854\.0+ inter-system/, "a neighbouring system's site, by its address");
+  assert.doesNotMatch(before, /SysID 1A2 · RFSS 1 · Site 1 /, "a site running here (dcfd), on another channel");
   assert.match(before, /Not recorded 2 Other systems 1/);
   const tg = (talkgroup: number, alphaTag = "") => ({ talkgroup, alphaTag });
   transport.onMessage({
@@ -211,19 +211,19 @@ test("RF: the control channels of adjacent sites on a source, faint, by address;
   setView("rf");
   assert.doesNotMatch(text(renderToString(<RfPage />)), /Adjacent site/, "nothing announced yet");
   status([
-    { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 1, freqHz: 851_000_000 },
-    { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1, freqHz: 853_000_000 },
-    { wacn: 1, sysId: 0x97, rfss: 1, site: 1, freqHz: 853_500_000 },
-    { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 8, freqHz: 853_950_000 },
-    { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 7, freqHz: 860_000_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 1 }, freqHz: 851_000_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 }, freqHz: 853_000_000 },
+    { identity: { wacn: 1, sysId: 0x97, rfss: 1, site: 1 }, freqHz: 853_500_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 8 }, freqHz: 853_950_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 7 }, freqHz: 860_000_000 },
   ]);
   const page = text(renderToString(<RfPage />));
-  assert.match(page, /BEE00:954:1-1/);
-  assert.match(page, /00001:097:1-1/, "another WACN's");
+  assert.match(page, /SysID 954 · RFSS 1 · Site 1/);
+  assert.match(page, /WACN 1 · SysID 97 · RFSS 1 · Site 1/, "another WACN's");
   assert.match(page, /Control channel Adjacent site Recording/, "in the legend");
-  assert.doesNotMatch(page, /BEE00:1A2:1-1/, "a site running here is drawn as itself");
-  assert.doesNotMatch(page, /1-8/, "in the source's guard band");
-  assert.doesNotMatch(page, /1-7/, "off every source");
+  assert.doesNotMatch(page, /SysID 1A2 · RFSS 1 · Site 1\b/, "a site running here is drawn as itself");
+  assert.doesNotMatch(page, /Site 8/, "in the source's guard band");
+  assert.doesNotMatch(page, /Site 7/, "off every source");
 });
 
 test("Decode: a DMR site's identity on the one identity line: CC, network, site, then its system code's model and category, calls", () => {

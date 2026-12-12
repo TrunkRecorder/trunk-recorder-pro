@@ -90,6 +90,7 @@ import {
   trpBase,
 } from "./config.ts";
 import { bare, keepCards } from "./cards.ts";
+import type { SystemKind } from "./systemKinds.gen.ts";
 import { forgetAll, forgetGone } from "./setAside.ts";
 import { WsTransport, type CallExt, type Transport } from "./transport.ts";
 import { mdcHeard, parseUnitsCsv, withUnitName, type MdcUnits, type UnitAliases } from "./units.ts";
@@ -2245,10 +2246,11 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
 /**
  * Add a site (a neighbour the control channel announced, or a scanned
  * control channel): to the system it is of, if that is set up, else as a new
- * system. What it went into ("dcfd-1-3, a site of dcfd"). TETRA's address
- * doesn't say whose it is: `from`, the system announcing it, and whether it's of that system.
+ * system of its kind. What it went into ("dcfd-1-3, a site of dcfd").
+ * `from`: the system announcing it, and whether it's of that system (an
+ * address may not say whose it is: TETRA's).
  */
-export function addSite(controlChannels: number[], expect: SiteIdentity, from?: { shortName: string; same: boolean }): string {
+export function addSite(controlChannels: number[], expect: SiteIdentity, type: SystemKind, from?: { shortName: string; same: boolean }): string {
   let name = "";
   updateConfig((c) => {
     const by = c.systems.findIndex((x) => x.shortName === from?.shortName);
@@ -2261,7 +2263,7 @@ export function addSite(controlChannels: number[], expect: SiteIdentity, from?: 
       name = siteLabel(sys, site);
       return;
     }
-    const sys = newSystem(c, { shortName: shortNameFor(c, expect), ...(by >= 0 ? { type: c.systems[by].type } : {}), controlChannelsHz: controlChannels, expect });
+    const sys = newSystem(c, { shortName: shortNameFor(c, expect), type, controlChannelsHz: controlChannels, expect });
     withLicenses(sys, sys.sites[0], true);
     c.systems.push(sys);
     name = sys.shortName;

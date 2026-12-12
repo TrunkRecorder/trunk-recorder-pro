@@ -2,7 +2,7 @@
 // systems set up apart that are one on the air. `npm test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, adjacentIdentity, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, numberSource, onNetwork, detectRadios, pickable, foundRadio, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
+import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, networkRadio, numberSource, onNetwork, detectRadios, pickable, foundRadio, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
 import type { Config, FoundRadio, Radios, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
 import { parseFormat, pieceProblem } from "./filenameFormat.ts";
 import { filenameTokens } from "./rules.ts";
@@ -31,25 +31,23 @@ test("activeSites: the recorder's order; site names unique in a system; new site
 });
 
 test("a neighbouring site: by the fields its protocol states, and how a radio roams to it", () => {
-  const p25 = adjacentIdentity({ wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1, freqHz: 854_000_000 });
-  assert.equal(siteAddress(p25), "BEE00:954:1-1");
-  assert.equal(siteAddress(adjacentIdentity({ wacn: 1, sysId: 0x97, rfss: 1, site: 1, freqHz: 0 })), "00001:097:1-1");
+  const p25 = { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 };
+  assert.equal(siteAddress(p25, "p25"), "WACN BEE00 · SysID 954 · RFSS 1 · Site 1");
   const here = { nac: 0x1f1, wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 2 };
   assert.equal(roaming(here, p25), "inter-system");
   assert.equal(roaming(here, { ...p25, wacn: 1 }), "inter-WACN");
   assert.equal(roaming(here, { ...p25, sysId: 0x1a2 }), "intra-system");
   assert.ok(sameSite(here, { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 2 }) && !sameSite(here, { wacn: 1, sysId: 0x1a2, rfss: 1, site: 2 }));
-  const nxdn = adjacentIdentity({ wacn: 0, sysId: 0x1a, rfss: 0, site: 5, freqHz: 0 }, "nxdn");
-  assert.deepEqual(nxdn, { sysId: 0x1a, site: 5 }, "no WACN or RFSS to lock on");
-  assert.equal(siteAddress(nxdn), "SysID 1A · site 5");
+  const nxdn = { sysId: 0x1a, site: 5 };
+  assert.equal(siteAddress(nxdn, "nxdn"), "SysID 1A · Site 5");
   assert.equal(roaming({ sysId: 0x1a, site: 4 }, nxdn), "intra-system");
-  const tetra = adjacentIdentity({ wacn: 0, sysId: 42, rfss: 0, site: 402, freqHz: 0 }, "tetra");
-  assert.deepEqual(tetra, { network: 42, site: 402 }, "its colour code isn't announced");
-  assert.equal(siteAddress(tetra), "net 42 · site 402");
-  const cell = { network: 42, colorCode: 17, site: 401 };
+  const tetra = { mcc: 310, network: 42, site: 402 };
+  assert.equal(siteAddress(tetra, "tetra"), "MCC 310 · Network 42 · Site 402");
+  const cell = { mcc: 310, network: 42, colorCode: 17, site: 401 };
   assert.equal(roaming(cell, tetra), "intra-system");
   assert.equal(roaming(cell, { ...tetra, network: 7 }), "inter-system");
-  assert.ok(sameSite({ ...cell, site: 402 }, tetra) && !sameSite(cell, tetra) && !sameSite({ ...cell, network: 7, site: 402 }, tetra));
+  assert.equal(roaming(cell, { ...tetra, mcc: 234 }), "inter-system", "the same MNC in another country is another network");
+  assert.ok(sameSite({ ...cell, site: 402 }, tetra) && !sameSite(cell, tetra) && !sameSite({ ...cell, network: 7, site: 402 }, tetra) && !sameSite({ ...cell, mcc: 234, site: 402 }, tetra));
 });
 
 test("sameOnTheAir: systems set up apart whose sites announce one system", () => {
