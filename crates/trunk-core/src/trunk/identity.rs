@@ -173,10 +173,11 @@ impl Identity {
         }
     }
 
-    /// The fields `s` names.
+    /// The fields `s` names. A NAC of $F7E or $F7F names none: receivers set to
+    /// them take any NAC, and no radio sends them (TIA-102.BAAD-B §2.5).
     pub fn of_site(s: &SiteIdentity) -> Identity {
         let mut id = Identity::default();
-        id.set_opt(IdField::Nac, s.nac.map(u32::from));
+        id.set_opt(IdField::Nac, s.nac.filter(|&n| n != 0xf7e && n != 0xf7f).map(u32::from));
         id.set_opt(IdField::Wacn, s.wacn);
         id.set_opt(IdField::SysId, s.sys_id);
         id.set_opt(IdField::Rfss, s.rfss);
@@ -232,6 +233,19 @@ mod tests {
         heard.set(IdField::Nac, 0x1a);
         assert_eq!(heard.conflict(&expect, all).as_deref(), Some("NAC 1A (expected 443)"));
         assert!(Identity::default().confirms(&Identity::default(), all));
+    }
+
+    /// An expected NAC of $F7E or $F7F is any NAC (BAAD-B §2.5), as on a
+    /// conventional channel: it locks nothing.
+    #[test]
+    fn an_expected_nac_of_f7e_or_f7f_is_any() {
+        let heard = Identity::default().with(IdField::Nac, 0x443).with(IdField::Site, 4);
+        for nac in [0xf7e, 0xf7f] {
+            let expect = Identity::of_site(&SiteIdentity { nac: Some(nac), site: Some(4), ..Default::default() });
+            assert_eq!(expect.nac(), None, "{nac:X}");
+            assert_eq!(heard.conflict(&expect, &IdField::ALL), None, "{nac:X}");
+        }
+        assert_eq!(Identity::of_site(&SiteIdentity { nac: Some(0x443), ..Default::default() }).nac(), Some(0x443));
     }
 
     /// A lock field the protocol never states is ignored (a SmartNet system
