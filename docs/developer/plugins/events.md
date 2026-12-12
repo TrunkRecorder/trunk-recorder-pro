@@ -442,7 +442,7 @@ And what's wrong now (`problems`), as the recorder judges it.
 | `voice_sources` | The radios its calls' copies have been recorded on since recording started (`SourceScope::index`; a saved call's `copies[].source_id` names the radio by its `id`): a site whose voice channels are beyond its control channel's radio is heard on these too. Left out until its first recorded call ends |
 | `symbol_rate` | The control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`) |
 | `identity` | What the site's control channel says it is, each field once it has: P25 `nac`, `wacn`, `sysId`, `rfss`, `site`; SmartNet `sysId` and `site` (when OBT sends it); DMR `colorCode`, Tier III also `network` and `site`; NXDN `ran`, Type-C also `sysId` and `site` |
-| `decode_rate` | Control channel messages decoded a second it was on the air, as the recorder last judged it (over 10 s or more, once it was on the air 5 s of them, so a quiet Capacity Plus or LTR site isn't read as decoding nothing; 0 until judged). The same figure as the dashboard's and the log's. A healthy P25 control channel gives about 40 |
+| `decode_rate` | Control channel messages decoded a second it was on the air, as the recorder last judged it (over 10 s or more, once it was on the air 5 s of them, so a quiet Capacity Plus or LTR site isn't read as decoding nothing; 0 until judged, and 0 again once the site's radio has sent nothing for 10 s: unplugged or hung, its control channel is lost). The same figure as the dashboard's and the log's. A healthy P25 control channel gives about 40 |
 | `active_calls`, `recording` | Calls going on, and those being recorded |
 
 `problems` is the list the dashboard shows and `GET /api/v1/problems` answers

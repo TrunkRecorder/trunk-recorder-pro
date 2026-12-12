@@ -13,8 +13,8 @@ const db = (v: number | null | undefined) => (v == null ? "—" : v.toFixed(0));
 /** A share of clean audio, as levels: under 90 % a warning, under 70 % bad. */
 const cleanLevel = (pct: number | null | undefined) => (pct == null ? undefined : pct < 70 ? "bad" : pct < 90 ? "warn" : undefined);
 
-/** What a copy says of a radio not in Setup now (removed since, or a call saved before copies named it by id). */
-export const RADIO_GONE = "A radio not in Setup now";
+/** What a copy says of a radio it can't name: removed from Setup since, or a call saved before copies named theirs by id. */
+export const RADIO_GONE = "Radio not known";
 
 /** The radio a copy was recorded on, by its id, as the dashboard calls it (as Setup does, while it isn't running). */
 function useRadio(): (id: number | undefined) => string {

@@ -107,6 +107,9 @@ const STATUS_EVERY_S: f64 = 200.0;
 /// the air at least [`crate::problems::RATE_AIR_MIN_S`] of it ([`trunk_core::trunk::SiteStatus::air_s`]:
 /// a quiet Capacity Plus site is judged when it next keys up, not as decoding nothing).
 const RATE_EVERY_S: f64 = 10.0;
+/// A control channel's clock standing still this long, ms by the caller's clock, has stopped:
+/// plugins hear of it within two of their statuses.
+const CLOCK_STOPPED_MS: f64 = 10_000.0;
 /// Every series' running totals go to plugins this often, ms.
 const TOTALS_EVERY_MS: f64 = 10_000.0;
 /// A running source that sends nothing for this long is fed silence in its
@@ -1031,6 +1034,9 @@ pub struct Session {
     /// Each site's control channel decode rate as last judged ([`decode_rate`]): what the status
     /// summary and plugins are told (none: not judged yet).
     decode_rates: Vec<Option<f64>>,
+    /// Each site's control channel's clock, and when (the caller's clock, ms) it was last seen to
+    /// move ([`Session::forget_stopped`]).
+    clock_at: Vec<(f64, f64)>,
     next_status_s: f64,
     /// The call sign each frequency of each system (by number) was last heard to say.
     call_signs: std::collections::BTreeMap<(u16, u64), String>,
@@ -1120,6 +1126,7 @@ impl Session {
             saving: Default::default(),
             rate_at: Vec::new(),
             decode_rates: Vec::new(),
+            clock_at: Vec::new(),
             next_status_s: STATUS_EVERY_S,
             call_signs: Default::default(),
             share: Default::default(),
@@ -1517,6 +1524,7 @@ impl Session {
             }
             if self.plugin_topics.status && now_ms - self.last_plugin_status_ms >= 5000.0 {
                 self.last_plugin_status_ms = now_ms;
+                self.forget_stopped(now_ms);
                 out.push(Output::Plugin(HostMessage::Status(self.plugin_status())));
             }
             if self.plugin_topics.totals && now_ms - self.last_plugin_totals_ms >= TOTALS_EVERY_MS {
@@ -1972,7 +1980,31 @@ impl Session {
         trunk_recorder_plugin::Status { time: self.wall(st.now_s), systems, problems: Vec::new() }
     }
 
-    /// Site `site`'s control channel decode rate as last judged, messages a second on the air (0: not yet).
+    /// A site whose control channel's clock has stood still [`CLOCK_STOPPED_MS`] by the caller's
+    /// (its radio is unplugged or hung: no samples, so nothing judges it) is decoding nothing: its
+    /// last judged rate is forgotten, and it is judged afresh once samples come again. (A quiet
+    /// site's clock runs on: its rate stands till it's next on the air.)
+    fn forget_stopped(&mut self, now_ms: f64) {
+        let st = self.engine.status();
+        self.clock_at.resize(self.sites.len(), (f64::NAN, now_ms));
+        for y in &st.sites {
+            let i = y.site as usize;
+            let (seen_s, moved_ms) = self.clock_at[i];
+            if y.now_s != seen_s {
+                self.clock_at[i] = (y.now_s, now_ms);
+            } else if now_ms - moved_ms >= CLOCK_STOPPED_MS {
+                if let Some(r) = self.decode_rates.get_mut(i) {
+                    *r = None;
+                }
+                if let Some(at) = self.rate_at.get_mut(i) {
+                    at.0 = f64::NAN;
+                }
+            }
+        }
+    }
+
+    /// Site `site`'s control channel decode rate as last judged, messages a second on the air (0: not
+    /// yet, or its radio has stopped sending: [`Session::forget_stopped`]).
     fn decode_rate_of(&self, site: u16) -> f64 {
         self.decode_rates.get(site as usize).copied().flatten().unwrap_or(0.0)
     }
@@ -2998,6 +3030,15 @@ mod loss_tests {
         assert_eq!(s.plugin_status().systems[0].decode_rate, 0.0, "not judged yet");
         s.decode_rates = vec![Some(22.53)];
         assert_eq!(s.plugin_status().systems[0].decode_rate, 22.5);
+        // Its radio stops sending (its clock stands still while ours runs): once that's 10 s, the
+        // rate last judged is no longer told, so a plugin sees the control channel lost.
+        s.rate_at = vec![(0.0, 0.0, 0)];
+        s.forget_stopped(1_000.0);
+        s.forget_stopped(9_000.0);
+        assert_eq!(s.plugin_status().systems[0].decode_rate, 22.5, "stopped under 10 s: as judged");
+        s.forget_stopped(11_000.0);
+        assert_eq!(s.plugin_status().systems[0].decode_rate, 0.0);
+        assert!(s.rate_at[0].0.is_nan(), "judged afresh once samples come again");
     }
 
     fn records(out: &[Output], level: Level) -> Vec<String> {
