@@ -3016,8 +3016,8 @@ export type FromRecorder =
   | ({ type: "monitorEvent" } & MonitorEventBody)
   /** Answers subscribe: what this connection now watches. */
   | { type: "subscribed"; topics: Topic[] }
-  /** Answers statsQuery: `loading` while the history files are still being read. */
-  | { type: "statsResult"; id: number; from: number; to: number; loading: boolean; series: Record<string, SeriesData> }
+  /** Answers statsQuery: `loading` while the history files are still being read; `since`: how far back the history goes (Unix s, any series; null: nothing yet). */
+  | { type: "statsResult"; id: number; from: number; to: number; loading: boolean; since?: number | null; series: Record<string, SeriesData> }
   | ({ type: "radioResult" } & RadioResultBody)
   /** Answers callsQuery: newest first (by start, then path); `next`: more remain, ask again with it as the `cursor`; `error`: only the recent calls (the call store is off). */
   | { type: "callsResult"; id: number; entries: CallEntry[]; next?: string; error?: string }

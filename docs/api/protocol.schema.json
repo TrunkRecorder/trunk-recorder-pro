@@ -4761,6 +4761,12 @@
             "loading": {
               "type": "boolean"
             },
+            "since": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "series": {
               "type": "object",
               "additionalProperties": {

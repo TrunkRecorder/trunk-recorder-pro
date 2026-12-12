@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **The dashboard's 30-day, 90-day and 1-year charts show more than the week (#389).** A chart fits its time to
+  the history there is, so on a recorder with a week of it, 30 and 90 days drew the same week again, and a year
+  in week-long steps came to a point or two drawn as a few minutes. Those spans are now offered once the history
+  reaches past the shorter one (`statsResult.since`: how far back it goes), and a point of the history spans its
+  whole step on the axis, a day's a day and a week's a week. The unused `Radio` import in `soapy.rs` is gone.
 - **Airspy Stop and Start.** Wait for the receiver-off command to return before
   cancelling outstanding sample reads. This prevents the reopen failure seen
   on Airspy Minis when Stop cancelled reads while receiver-off was still pending.

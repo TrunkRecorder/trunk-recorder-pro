@@ -980,14 +980,15 @@ impl StatsQuery {
     }
 
     /// Its answer from `history` (`loading`: its files are still being read).
-    pub fn answer(&self, history: &crate::stats::History, now: i64, loading: bool) -> ToClient {
+    pub fn answer(&self, history: &crate::stats::History, now: i64, loading: bool, since: Option<i64>) -> ToClient {
         let (from, to) = self.span(now);
-        self.result(from, to, loading, history.query(&self.patterns(), from, to, self.points))
+        self.result(from, to, loading, since, history.query(&self.patterns(), from, to, self.points))
     }
 
-    /// Its answer: `series` ([`crate::stats::Span::answer`]) from `from` to `to`.
-    pub fn result(&self, from: i64, to: i64, loading: bool, series: serde_json::Map<String, Value>) -> ToClient {
-        ToClient::StatsResult(body(serde_json::json!({ "id": self.id, "from": from, "to": to, "loading": loading, "series": series })))
+    /// Its answer: `series` ([`crate::stats::Span::answer`]) from `from` to `to`; `since`: how far back
+    /// the history goes (Unix s, any series; none: nothing yet), which spans are worth offering.
+    pub fn result(&self, from: i64, to: i64, loading: bool, since: Option<i64>, series: serde_json::Map<String, Value>) -> ToClient {
+        ToClient::StatsResult(body(serde_json::json!({ "id": self.id, "from": from, "to": to, "loading": loading, "since": since, "series": series })))
     }
 }
 
