@@ -57,6 +57,7 @@ use crate::dsp::inband::pattern::{Pattern, PatternKind};
 use crate::dsp::inband::signal::{matching, Signal};
 use crate::dsp::channelizer::{floor_slice, floor_slices};
 use crate::dsp::audio_in::{AudioIn, Stereo};
+use crate::dsp::iq_slice::IqSlice;
 use crate::dsp::{ChannelWidth, Channelizer, Front, HeadId};
 use crate::mbe;
 use crate::metrics::{self, Scoped, Sink};
@@ -3132,7 +3133,7 @@ impl Core {
 
 /// The engine: trunked systems' and conventional channels' calls, from
 /// sources' samples. A handle — clones share one engine — so each source can
-/// be fed from a thread of its own ([`Engine::push_u8`], [`Engine::push_iq`],
+/// be fed from a thread of its own ([`Engine::push_iq`], [`Engine::push_audio`],
 /// [`Engine::push_gap`]) while another reads events and status: each block is
 /// decoded under its source's own lock (the channelizer, the voice channels
 /// and control channel carriers on it), then followed under the engine's.
@@ -3533,9 +3534,13 @@ impl Engine {
         }
     }
 
-    /// Feed a source's RTL-SDR native u8 IQ (any length).
-    pub fn push_u8(&self, source: usize, data: &[u8]) {
-        self.push_pairs(source, data, |s| &mut s.half, Channelizer::feed_u8);
+    /// Feed a source's samples, in any format ([`IqSlice`]), any length.
+    pub fn push_iq<'a>(&self, source: usize, s: impl Into<IqSlice<'a>>) {
+        match s.into() {
+            IqSlice::U8(b) => self.push_pairs(source, b, |s| &mut s.half, |c, d| c.feed(IqSlice::U8(d))),
+            IqSlice::Real16(v) => self.push_pairs(source, v, |s| &mut s.half_real, |c, d| c.feed(IqSlice::Real16(d))),
+            s => self.feed(source, s.values(), |r, off| Some(r.src.chz_mut().feed(s.skip(off)))),
+        }
     }
 
     /// Feed a source's samples that go in pairs (u8 I and Q, real samples two to an I/Q slot),
@@ -3564,28 +3569,12 @@ impl Engine {
         self.feed(source, data.len(), |r, off| Some(feed(r.src.chz_mut(), &data[off..])));
     }
 
-    /// Feed a source's 16-bit IQ, interleaved, read as `scale` says (whole pairs).
-    pub fn push_i16(&self, source: usize, data: &[i16], scale: crate::dsp::iq16::I16Scale) {
-        self.feed(source, data.len(), |r, off| Some(r.src.chz_mut().feed_i16(&data[off..], scale)));
-    }
-
     /// A source's samples are real ones from now on ([`Channelizer::take_real`]): said before
     /// the first are fed, or any gap before them, which is then filled with real samples too.
     pub fn real_samples(&self, source: usize) {
         if let Some(c) = self.shared.rx[source].held().src.front.air_mut() {
             self.guarded(|| c.take_real());
         }
-    }
-
-    /// Feed a source's real samples (an Airspy's or RFOne's: [`Channelizer::feed_real16`]), any
-    /// length.
-    pub fn push_real16(&self, source: usize, data: &[i16]) {
-        self.push_pairs(source, data, |s| &mut s.half_real, Channelizer::feed_real16);
-    }
-
-    /// Feed a source's float IQ.
-    pub fn push_iq(&self, source: usize, iq: &[Complex32]) {
-        self.feed(source, iq.len(), |r, off| Some(r.src.chz_mut().feed(&iq[off..])));
     }
 
     /// Feed a stream's audio ([`SourceConfig::audio`]): at [`crate::dsp::fm::AUDIO_RATE`], `channels`
@@ -3622,7 +3611,7 @@ impl Engine {
         if real {
             // (Real samples, two an I/Q sample: the same faint noise in the heads.)
             let quiet: Vec<i16> = (0..2 * n.min(GAP_CHUNK)).map(|_| (rnd() * 2e-4 * 2.0 * 32768.0).round() as i16).collect();
-            self.fill_gap(source, n, &quiet, 2, |q| self.push_real16(source, q));
+            self.fill_gap(source, n, &quiet, 2, |q| self.push_iq(source, IqSlice::Real16(q)));
         } else {
             let quiet: Vec<Complex32> = (0..n.min(GAP_CHUNK)).map(|_| Complex32::new(rnd(), rnd()) * 2e-4).collect();
             self.fill_gap(source, n, &quiet, 1, |q| self.push_iq(source, q));
@@ -3873,8 +3862,8 @@ mod tests {
         let e = Engine::new(EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 770e6, rate_hz: 2.4e6, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() }).unwrap();
         e.real_samples(0);
         e.push_gap(0, 100_000);
-        e.push_real16(0, &[7; 65_537]);
-        e.push_real16(0, &[7; 65_535]);
+        e.push_iq(0, IqSlice::Real16(&[7; 65_537]));
+        e.push_iq(0, IqSlice::Real16(&[7; 65_535]));
         assert!(e.broken().is_none(), "{:?}", e.broken());
         let r = e.shared.rx[0].held();
         assert!(r.src.front.air().is_some_and(Channelizer::is_real) && r.src.half_real.is_none());
@@ -3929,9 +3918,9 @@ mod tests {
     fn odd_length_buffers_keep_i_and_q_paired() {
         let bytes: Vec<u8> = (0..100_001u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
         let (even, odd) = (plain_engine(), plain_engine());
-        even.push_u8(0, &bytes[..100_000]);
+        even.push_iq(0, IqSlice::U8(&bytes[..100_000]));
         for chunk in bytes[..100_000].chunks(4097) {
-            odd.push_u8(0, chunk);
+            odd.push_iq(0, IqSlice::U8(chunk));
         }
         let pos = |e: &Engine| e.shared.rx[0].held().src.front.sample_position();
         assert_eq!(pos(&even), pos(&odd));

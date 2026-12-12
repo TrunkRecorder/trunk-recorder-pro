@@ -12,7 +12,7 @@
 //! pre-roll replays them first (only M-point work per block), so a voice
 //! channel opened by a grant starts before the grant arrived.
 //!
-//! Use: [`Channelizer::feed_u8`] / [`Channelizer::feed`] until they report a
+//! Use: [`Channelizer::feed`] until it reports a
 //! block ran, then read each head's [`Channelizer::output`]; heads may be added
 //! or removed between blocks.
 
@@ -24,6 +24,7 @@ use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
 use super::filters::blackman_sinc;
+use super::iq_slice::IqSlice;
 #[cfg(target_arch = "x86_64")]
 use super::simd;
 
@@ -59,7 +60,7 @@ pub struct Channelizer {
     scratch_inv: Vec<Complex32>,
     x: Vec<Complex32>,
     fft_out: Vec<Complex32>,
-    /// Fed real samples ([`Channelizer::feed_real16`]): `x` holds them in pairs, and a block's
+    /// Fed real samples ([`Channelizer::feed`]): `x` holds them in pairs, and a block's
     /// N-point FFT is half of a 2N-point real FFT. Its twiddles, e^{−jπk/N} for k < N/2.
     real: Option<Vec<Complex32>>,
     hist: Vec<Complex32>,
@@ -296,76 +297,46 @@ impl Channelizer {
         self.heads.remove(&id);
     }
 
-    /// RTL-SDR native unsigned 8-bit interleaved IQ. Consumes until a block
-    /// completes (and runs it) or the input runs out; returns (bytes consumed,
-    /// whether a block ran).
-    pub fn feed_u8(&mut self, u8: &[u8]) -> (usize, bool) {
-        let total = u8.len() / 2;
-        let take = (self.l - self.fill).min(total);
-        let base = self.p - 1 + self.fill;
-        u8_to_iq(&u8[..2 * take], &mut self.x[base..base + take]);
-        self.fill += take;
-        let ran = self.fill == self.l;
-        if ran {
-            self.run_block();
-        }
-        (2 * take, ran)
-    }
-
-    /// 16-bit interleaved IQ read as `scale` says ([`super::iq16`]); as [`Channelizer::feed_u8`],
-    /// counting values.
-    pub fn feed_i16(&mut self, v: &[i16], scale: super::iq16::I16Scale) -> (usize, bool) {
-        let take = (self.l - self.fill).min(v.len() / 2);
-        let base = self.p - 1 + self.fill;
-        super::iq16::to_iq(&v[..2 * take], scale, &mut self.x[base..base + take]);
-        self.fill += take;
-        let ran = self.fill == self.l;
-        if ran {
-            self.run_block();
-        }
-        (2 * take, ran)
-    }
-
-    /// Float IQ; as [`Channelizer::feed_u8`] but counting complex samples.
-    pub fn feed(&mut self, iq: &[Complex32]) -> (usize, bool) {
-        let take = (self.l - self.fill).min(iq.len());
-        let base = self.p - 1 + self.fill;
-        self.x[base..base + take].copy_from_slice(&iq[..take]);
-        self.fill += take;
-        let ran = self.fill == self.l;
-        if ran {
-            self.run_block();
-        }
-        (take, ran)
-    }
-
-    /// An Airspy's or HydraSDR's real samples (`Int16Real`: a real IF at twice the IQ rate,
-    /// centered at a quarter of it, inverted), turned into I/Q by this block's FFT; as
-    /// [`Channelizer::feed`] but counting real samples, an even number of them. A channelizer is
-    /// fed real samples or I/Q, not both.
+    /// A radio's samples in any format ([`IqSlice`]). Consumes until a block completes (and runs
+    /// it) or the input runs out; returns (values consumed, as [`IqSlice::values`] counts them,
+    /// and whether a block ran).
     ///
-    /// Each pair fills one I/Q slot, the second negated: z[n] = x[2n] − j·x[2n+1]. Negating every
-    /// other sample moves the spectrum by half the real rate, which puts the inverted IF into
-    /// upright, centered order; the block's FFT, with a split step, is then the 2N-point real FFT
-    /// of the real samples, its bin N/2 at the IF's center. The spectrum is kept as the I/Q one
-    /// would be (bin 0 at the center), so heads, pre-roll and the spectrum read it the same.
-    pub fn feed_real16(&mut self, x: &[i16]) -> (usize, bool) {
-        assert!(x.len() % 2 == 0, "channelizer: an odd number of real samples");
-        self.take_real();
-        let take = (self.l - self.fill).min(x.len() / 2);
+    /// Real samples (an Airspy's or HydraSDR's `Int16Real`: a real IF at twice the IQ rate,
+    /// centered at a quarter of it, inverted) are turned into I/Q by this block's FFT, an even
+    /// number of them at a time; a channelizer is fed real samples or I/Q, not both. Each pair
+    /// fills one I/Q slot, the second negated: z[n] = x[2n] − j·x[2n+1]. Negating every other
+    /// sample moves the spectrum by half the real rate, which puts the inverted IF into upright,
+    /// centered order; the block's FFT, with a split step, is then the 2N-point real FFT of the
+    /// real samples, its bin N/2 at the IF's center. The spectrum is kept as the I/Q one would be
+    /// (bin 0 at the center), so heads, pre-roll and the spectrum read it the same.
+    pub fn feed<'a>(&mut self, s: impl Into<IqSlice<'a>>) -> (usize, bool) {
+        let s = s.into();
+        if let IqSlice::Real16(x) = s {
+            assert!(x.len() % 2 == 0, "channelizer: an odd number of real samples");
+            self.take_real();
+        }
+        let take = (self.l - self.fill).min(s.len());
         let base = self.p - 1 + self.fill;
-        for (z, s) in self.x[base..base + take].iter_mut().zip(x.chunks_exact(2)) {
-            *z = Complex32::new(s[0] as f32 * REAL_SCALE, -(s[1] as f32) * REAL_SCALE);
+        let x = &mut self.x[base..base + take];
+        match s {
+            IqSlice::Real16(v) => {
+                for (z, r) in x.iter_mut().zip(v.chunks_exact(2)) {
+                    *z = Complex32::new(r[0] as f32 * REAL_SCALE, -(r[1] as f32) * REAL_SCALE);
+                }
+            }
+            IqSlice::U8(b) => u8_to_iq(&b[..2 * take], x),
+            IqSlice::I16(v, scale) => super::iq16::to_iq(&v[..2 * take], scale, x),
+            IqSlice::Iq(v) => x.copy_from_slice(&v[..take]),
         }
         self.fill += take;
         let ran = self.fill == self.l;
         if ran {
             self.run_block();
         }
-        (2 * take, ran)
+        (if matches!(s, IqSlice::Iq(_)) { take } else { 2 * take }, ran)
     }
 
-    /// It is fed real samples ([`Channelizer::feed_real16`]) from now on, before anything is fed:
+    /// It is fed real samples ([`Channelizer::feed`]) from now on, before anything is fed:
     /// what fills a gap is then real samples too. Said again, nothing changes.
     pub fn take_real(&mut self) {
         if self.real.is_some() {
@@ -588,7 +559,7 @@ impl Channelizer {
     }
 }
 
-/// [`Channelizer::feed_real16`]'s scale: a real tone of amplitude A (16-bit full scale) is
+/// [`Channelizer::feed`]'s scale: a real tone of amplitude A (16-bit full scale) is
 /// A/2 in the heads, as in [`super::real_iq::RealToIq`]'s I/Q (and libairspy's).
 const REAL_SCALE: f32 = 0.5 / 32768.0;
 
@@ -616,8 +587,8 @@ fn real_split(z: &[Complex32], w: &[Complex32], out: &mut [Complex32]) {
 }
 
 /// RTL-SDR bytes (I, Q, I, Q…) into `x`, one sample per pair, centred and scaled
-/// to ±1.
-fn u8_to_iq(u8: &[u8], x: &mut [Complex32]) {
+/// to ±1: the one 8-bit conversion ([`IqSlice::to_iq`]).
+pub(crate) fn u8_to_iq(u8: &[u8], x: &mut [Complex32]) {
     #[cfg(target_arch = "x86_64")]
     if simd::avx2() {
         // SAFETY: the CPU has AVX2 and FMA.
@@ -862,7 +833,7 @@ mod tests {
         let want = 2.0 * PI * 50.0 / rate;
         let mut i = 0;
         while i < x.len() {
-            let (used, ran) = b.feed_real16(&x[i..]);
+            let (used, ran) = b.feed(IqSlice::Real16(&x[i..]));
             i += used;
             if ran && b.block > 4 {
                 let y = b.output(hb).unwrap();
@@ -899,7 +870,7 @@ mod tests {
         let mut i = 0;
         let mut p = 0.0f64;
         while i < x.len() {
-            let (used, ran) = c.feed_real16(&x[i..]);
+            let (used, ran) = c.feed(IqSlice::Real16(&x[i..]));
             i += used;
             // (The first block starts from zeros: the samples are a constant from the second on.)
             if ran && c.block > 2 {
@@ -916,7 +887,7 @@ mod speed {
 
     /// ns per I/Q sample, from an Airspy's real samples to `heads` channels at 10 MS/s: through
     /// [`super::super::real_iq::RealToIq`] and [`Channelizer::feed`], and straight in through
-    /// [`Channelizer::feed_real16`]
+    /// [`Channelizer::feed`]
     /// (`cargo test --release -p trunk-core channelizer::speed -- --ignored --nocapture`).
     #[test]
     #[ignore]
@@ -950,11 +921,11 @@ mod speed {
             for _ in 0..passes {
                 let mut i = 0;
                 while i < x.len() {
-                    i += c.feed_real16(&x[i..]).0;
+                    i += c.feed(IqSlice::Real16(&x[i..])).0;
                 }
             }
             let real = t.elapsed().as_nanos() as f64 / (passes * x.len() / 2) as f64;
-            println!("{heads:>3} heads: RealToIq + feed {via_iq:.2} ns, feed_real16 {real:.2} ns per I/Q sample; saved {:.1} % of a core at 10 MS/s", (via_iq - real) * 1.0);
+            println!("{heads:>3} heads: RealToIq + feed {via_iq:.2} ns, feed (real) {real:.2} ns per I/Q sample; saved {:.1} % of a core at 10 MS/s", (via_iq - real) * 1.0);
         }
     }
 }

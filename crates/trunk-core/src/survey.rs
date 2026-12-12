@@ -41,6 +41,7 @@ use std::f64::consts::PI;
 use num_complex::Complex32;
 
 use crate::dsp::c4fm::SYMBOL_RATE;
+use crate::dsp::iq_slice::IqSlice;
 use crate::dsp::{Channelizer, HeadId};
 use crate::p25::diversity::{best_frame, control_frame, Bank, BankConfig, Group};
 use crate::p25::frame::{LDU1, LDU2};
@@ -1830,36 +1831,28 @@ impl Survey {
         };
     }
 
-    /// RTL-SDR native unsigned 8-bit interleaved IQ.
-    pub fn push_u8(&mut self, bytes: &[u8]) {
-        let mut iq = std::mem::take(&mut self.iq);
-        iq.clear();
-        let mut clipped = 0u64;
-        for p in bytes.chunks_exact(2) {
-            if p[0] == 0 || p[0] == 255 || p[1] == 0 || p[1] == 255 {
-                clipped += 1;
-            }
-            iq.push(Complex32::new((p[0] as f32 - 127.5) / 127.5, (p[1] as f32 - 127.5) / 127.5));
+    /// A radio's samples in any format ([`IqSlice`]; real samples are made I/Q before they come
+    /// here). Clipping is counted where its rails say it ([`IqSlice::clipped`]): of 8- and 16-bit
+    /// samples, not float ones.
+    pub fn push_iq<'a>(&mut self, s: impl Into<IqSlice<'a>>) {
+        let s = s.into();
+        match s {
+            IqSlice::Iq(iq) => return self.take(iq),
+            IqSlice::Real16(_) => return,
+            _ => {}
         }
-        self.clip.0 += clipped;
-        self.clip.1 += iq.len() as u64;
-        self.push_iq(&iq);
-        self.iq = iq;
-    }
-
-    /// 16-bit interleaved IQ read as `scale` says; clipping counted at its rails ([`I16Scale::clips`](crate::dsp::iq16::I16Scale::clips)).
-    pub fn push_i16(&mut self, v: &[i16], scale: crate::dsp::iq16::I16Scale) {
+        self.clip.0 += (0..s.len()).filter(|&k| s.clipped(k)).count() as u64;
+        self.clip.1 += s.len() as u64;
         let mut iq = std::mem::take(&mut self.iq);
         iq.clear();
-        iq.resize(v.len() / 2, Complex32::default());
-        crate::dsp::iq16::to_iq(v, scale, &mut iq);
-        self.clip.0 += v.chunks_exact(2).filter(|p| p.iter().any(|&x| scale.clips(x))).count() as u64;
-        self.clip.1 += iq.len() as u64;
-        self.push_iq(&iq);
+        iq.resize(s.len(), Complex32::default());
+        if s.to_iq(&mut iq) {
+            self.take(&iq);
+        }
         self.iq = iq;
     }
 
-    pub fn push_iq(&mut self, mut iq: &[Complex32]) {
+    fn take(&mut self, mut iq: &[Complex32]) {
         while !iq.is_empty() {
             if self.awaiting.is_some() {
                 return;
@@ -2215,9 +2208,9 @@ mod tests {
     #[test]
     fn sixteen_bit_clipping_is_counted() {
         let mut s = Survey::new(SurveyConfig { rate_hz: 1e6, fixed_center_hz: Some(851_000_000.0), ..Default::default() });
-        s.push_i16(&[2047, 0, 0, -2048, 100, -100, 2046, -2047], crate::dsp::iq16::I16Scale::BITS12);
+        s.push_iq(IqSlice::I16(&[2047, 0, 0, -2048, 100, -100, 2046, -2047], crate::dsp::iq16::I16Scale::BITS12));
         assert_eq!(s.clip, (2, 4));
-        s.push_i16(&[i16::MAX, 0, i16::MIN + 1, 5], crate::dsp::iq16::I16Scale::BITS16);
+        s.push_iq(IqSlice::I16(&[i16::MAX, 0, i16::MIN + 1, 5], crate::dsp::iq16::I16Scale::BITS16));
         assert_eq!(s.clip, (3, 6));
     }
 

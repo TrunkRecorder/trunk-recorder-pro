@@ -209,7 +209,7 @@ impl WebSession {
     }
     /// `at_ms`: when the samples arrived, on `poll`'s clock.
     pub fn push(&mut self, source: usize, bytes: &[u8], dropped: f64, at_ms: f64) {
-        self.s.push(source, bytes, dropped as u64, at_ms);
+        self.s.push_iq(source, trunk_core::dsp::iq_slice::IqSlice::U8(bytes), dropped as u64, at_ms);
     }
     pub fn add_busy_ms(&mut self, ms: f64) {
         self.s.add_busy_ms(ms);
@@ -365,7 +365,7 @@ impl WebSurvey {
         self.s.survey().tuned(center_hz);
     }
     pub fn push(&mut self, bytes: &[u8]) {
-        self.s.survey().push_u8(bytes);
+        self.s.survey().push_iq(trunk_core::dsp::iq_slice::IqSlice::U8(bytes));
     }
     pub fn listen(&mut self, freq_hz: f64) {
         self.s.survey().listen(freq_hz);
@@ -402,7 +402,7 @@ impl WebProfiler {
         WebProfiler { p: trunk_core::dsp::rolloff::Profiler::new(rate_hz, trunk_app::profile::SECONDS), source, center_hz }
     }
     pub fn push(&mut self, bytes: &[u8]) {
-        self.p.push_u8(bytes);
+        self.p.push_iq(trunk_core::dsp::iq_slice::IqSlice::U8(bytes));
     }
     pub fn done(&self) -> bool {
         self.p.done()

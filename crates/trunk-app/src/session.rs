@@ -14,7 +14,7 @@ use crate::log::{Body, CallState, CallTag, Level, LogSystem, Record};
 use crate::heard::HeardCodes;
 use crate::saving::Saved;
 use trunk_core::dsp::iq16::I16Scale;
-use trunk_core::Complex32;
+use trunk_core::dsp::iq_slice::IqSlice;
 
 use crate::config::{Config, SampleFormat, SourceKind};
 use crate::stats::{NameBook, Rollup, SampleMeter, Shared, Stats, Topics};
@@ -398,7 +398,7 @@ impl Peak {
     }
 }
 
-/// A thread's time spent decoding ([`Feeder::push`], and an Airspy's samples made I/Q:
+/// A thread's time spent decoding ([`Feeder::push_iq`], and an Airspy's samples made I/Q:
 /// [`Busy::begin`] / [`Busy::end`] around each; the browser build's one thread, [`Busy::add`]):
 /// the work done, and the work under way since when. So it can be read at any instant, work under
 /// way included, and a share of time read between two instants is of work in those instants
@@ -756,49 +756,29 @@ impl Feeder {
         self.busy.end();
     }
 
-    /// Raw u8 IQ; as [`Session::push`].
-    pub fn push(&self, bytes: &[u8], dropped: u64, at_ms: f64) {
-        self.timed(bytes.len() as u64 / 2, dropped, at_ms, true, || {
-            self.engine.push_u8(self.source, bytes);
-            self.meter.lock().unwrap().u8(bytes);
+    /// A radio's samples in any format ([`IqSlice`]): `dropped`, the samples its driver knows it
+    /// lost before these (fed as silence, so time keeps up); `at_ms`, when the driver handed them
+    /// over, on `poll`'s clock. Into the engine and the sample meter (a real block's as the ADC's
+    /// own: its peak and clipping). Every radio's samples, of every format, come through here.
+    pub fn push_iq<'a>(&self, s: impl Into<IqSlice<'a>>, dropped: u64, at_ms: f64) {
+        let s = s.into();
+        if let IqSlice::Real16(_) = s {
+            // (Before the gap it may carry is filled: with real samples, as the channelizer takes.)
+            self.engine.real_samples(self.source);
+        }
+        self.timed(s.len() as u64, dropped, at_ms, true, || {
+            self.engine.push_iq(self.source, s);
+            self.meter.lock().unwrap().push_iq(s);
         });
     }
 
-    /// 16-bit IQ read as `scale` says; as [`Session::push_i16`].
-    pub fn push_i16(&self, v: &[i16], scale: I16Scale, dropped: u64, at_ms: f64) {
-        self.timed(v.len() as u64 / 2, dropped, at_ms, true, || {
-            self.engine.push_i16(self.source, v, scale);
-            self.meter.lock().unwrap().i16(v, scale);
-        });
-    }
-
-    /// Real samples at twice the I/Q rate (an Airspy's or RFOne's), made I/Q by the channelizer's
-    /// FFT ([`trunk_core::trunk::Engine::push_real16`]); as [`Feeder::push`].
-    pub fn push_real16(&self, v: &[i16], dropped: u64, at_ms: f64) {
-        // (Before the gap it may carry is filled: with real samples, as the channelizer takes.)
-        self.engine.real_samples(self.source);
-        self.timed(v.len() as u64 / 2, dropped, at_ms, true, || {
-            self.engine.push_real16(self.source, v);
-            // (The ADC's own peak and clipping: two real samples read as an I/Q pair would be.)
-            self.meter.lock().unwrap().i16(v, I16Scale::BITS16);
-        });
-    }
-
-    /// A capture's bytes in its `format`, as that format's push takes them.
+    /// A capture's bytes in its `format`, as [`Feeder::push_iq`] takes them.
     pub fn push_bytes(&self, format: SampleFormat, bytes: &[u8], dropped: u64, at_ms: f64) {
         match format {
-            SampleFormat::Cu8 => self.push(bytes, dropped, at_ms),
-            SampleFormat::Cs16 => self.push_i16(&crate::samples::i16s(bytes).collect::<Vec<_>>(), I16Scale::BITS16, dropped, at_ms),
+            SampleFormat::Cu8 => self.push_iq(IqSlice::U8(bytes), dropped, at_ms),
+            SampleFormat::Cs16 => self.push_iq(IqSlice::I16(&crate::samples::i16s(bytes).collect::<Vec<_>>(), I16Scale::BITS16), dropped, at_ms),
             SampleFormat::Cf32 => self.push_iq(&crate::samples::to_iq(format, bytes), dropped, at_ms),
         }
-    }
-
-    /// Float IQ; as [`Session::push_iq`].
-    pub fn push_iq(&self, iq: &[Complex32], dropped: u64, at_ms: f64) {
-        self.timed(iq.len() as u64, dropped, at_ms, true, || {
-            self.engine.push_iq(self.source, iq);
-            self.meter.lock().unwrap().iq(iq);
-        });
     }
 
     /// A stream's audio ([`Source::audio`]), `channels` interleaved; as [`Feeder::push_iq`]. (A
@@ -813,7 +793,7 @@ impl Feeder {
 
     /// Of the samples lost before the next block (its `dropped`), `n` the queue to this thread
     /// had no room for: its decoding fell behind, not the driver.
-    /// (Counted with the next block's `dropped`, in [`Feeder::push`].)
+    /// (Counted with the next block's `dropped`, in [`Feeder::push_iq`].)
     pub fn queue_lost(&self, n: u64) {
         if n > 0 {
             self.queue_lost.fetch_add(n, Ordering::Relaxed);
@@ -1247,43 +1227,14 @@ impl Session {
     }
 
 
-    /// Raw u8 IQ from `source`; `dropped`: samples the driver knows it lost
-    /// before these (fed as silence, so time keeps up); `at_ms`: when the
-    /// driver handed them over, on `poll`'s clock.
-    pub fn push(&mut self, source: usize, bytes: &[u8], dropped: u64, at_ms: f64) {
-        let f = self.feed_of(source);
-        f.take(bytes.len() as u64 / 2, dropped, at_ms, || {
-            f.engine.push_u8(source, bytes);
-            f.meter.lock().unwrap().u8(bytes);
-        });
-    }
-
-    /// 16-bit IQ from `source`, interleaved, read as `scale` says (a bladeRF's 12 bits, a 16-bit
-    /// capture's 16); as [`push`](Self::push).
-    pub fn push_i16(&mut self, source: usize, v: &[i16], scale: I16Scale, dropped: u64, at_ms: f64) {
-        let f = self.feed_of(source);
-        f.take(v.len() as u64 / 2, dropped, at_ms, || {
-            f.engine.push_i16(source, v, scale);
-            f.meter.lock().unwrap().i16(v, scale);
-        });
+    /// A radio's samples from `source`, in any format; as [`Feeder::push_iq`].
+    pub fn push_iq<'a>(&mut self, source: usize, s: impl Into<IqSlice<'a>>, dropped: u64, at_ms: f64) {
+        self.feed_of(source).push_iq(s, dropped, at_ms);
     }
 
     /// A capture's bytes from `source` in its `format`; as [`Feeder::push_bytes`].
     pub fn push_bytes(&mut self, source: usize, format: SampleFormat, bytes: &[u8], dropped: u64, at_ms: f64) {
-        match format {
-            SampleFormat::Cu8 => self.push(source, bytes, dropped, at_ms),
-            SampleFormat::Cs16 => self.push_i16(source, &crate::samples::i16s(bytes).collect::<Vec<_>>(), I16Scale::BITS16, dropped, at_ms),
-            SampleFormat::Cf32 => self.push_iq(source, &crate::samples::to_iq(format, bytes), dropped, at_ms),
-        }
-    }
-
-    /// Float IQ from `source` (USRP, Airspy, float captures); as [`push`](Self::push).
-    pub fn push_iq(&mut self, source: usize, iq: &[Complex32], dropped: u64, at_ms: f64) {
-        let f = self.feed_of(source);
-        f.take(iq.len() as u64, dropped, at_ms, || {
-            f.engine.push_iq(source, iq);
-            f.meter.lock().unwrap().iq(iq);
-        });
+        self.feed_of(source).push_bytes(format, bytes, dropped, at_ms);
     }
 
     fn feed_of(&self, source: usize) -> Feeder {
@@ -1300,7 +1251,7 @@ impl Session {
     }
 
     /// Source `source` fed from a thread of its own: push its samples there
-    /// ([`Feeder::push`]), each source's decoding on its own core. The
+    /// ([`Feeder::push_iq`]), each source's decoding on its own core. The
     /// session no longer fills in its quiet spells ([`Feeder::idle`] does).
     pub fn feeder(&mut self, source: usize) -> Feeder {
         self.stats[source].lock().unwrap().threaded = true;
@@ -2917,6 +2868,7 @@ mod unreported_tests {
 #[cfg(test)]
 mod loss_tests {
     use super::*;
+    use trunk_core::Complex32;
 
     const RATE: f64 = 10e6;
 
@@ -3597,6 +3549,7 @@ mod loss_tests {
 #[cfg(test)]
 mod wall_tests {
     use super::*;
+    use trunk_core::Complex32;
 
     /// What plugins are told of a call up across a wall clock correction:
     /// all its times by the epoch it began under, so a talker who came on
@@ -3815,7 +3768,7 @@ mod tone_tests {
         assert_eq!(keys(&s), (None, None), "not opened: not known");
         s.source_opened(0, opened("00000001"));
         assert_eq!(keys(&s), (Some("src/rtlsdr-00000001".into()), None));
-        s.meas.meter(0).u8(&[255, 0]);
+        s.meas.meter(0).push_iq(IqSlice::U8(&[255, 0]));
         s.source_opened(1, opened("00000001"));
         assert_eq!(keys(&s), (Some("src/4".into()), Some("src/9".into())), "one serial: by their numbers");
         assert_eq!(s.meas.meter(0).samples, 0, "its series start afresh");
@@ -3845,7 +3798,7 @@ mod tone_tests {
             let mut kinds = Vec::new();
             for _ in 0..n {
                 t += 1000.0;
-                s.meas.meter(0).u8(b);
+                s.meas.meter(0).push_iq(IqSlice::U8(b));
                 s.meas.set_now(t / 1000.0);
                 let mut out = Vec::new();
                 let facts = source_facts(&s.cfg, &s.engine, &s.stats, t / 1000.0);

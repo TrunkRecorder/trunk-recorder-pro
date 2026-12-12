@@ -1186,12 +1186,10 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
             feeder.queue_lost(queue_lost);
             air.keep_up(&stop);
             tap.samples(&block, dropped, at);
-            match &block {
-                Block::U8(b) => feeder.push(b, dropped, at_ms(at)),
-                Block::I16 { iq, scale } => feeder.push_i16(iq, *scale, dropped, at_ms(at)),
-                Block::Iq(b) => feeder.push_iq(b, dropped, at_ms(at)),
-                Block::Real16(b) => feeder.push_real16(b, dropped, at_ms(at)),
-                Block::Audio { samples, channels } => feeder.push_audio(samples, *channels, dropped, at_ms(at)),
+            match (&block, block.iq()) {
+                (_, Some(iq)) => feeder.push_iq(iq, dropped, at_ms(at)),
+                (Block::Audio { samples, channels }, None) => feeder.push_audio(samples, *channels, dropped, at_ms(at)),
+                (_, None) => {}
             }
             air.fed(block.len() as u64 + dropped);
         }

@@ -637,7 +637,7 @@ mod snr_curve {
                         let u8s: Vec<u8> = c.iter().flat_map(|v| [((v.re * 40.0 + 127.5).clamp(0.0, 255.0)) as u8, ((v.im * 40.0 + 127.5).clamp(0.0, 255.0)) as u8]).collect();
                         let mut off = 0;
                         while off < u8s.len() {
-                            let (used, ran) = chz.feed_u8(&u8s[off..]);
+                            let (used, ran) = chz.feed(crate::dsp::iq_slice::IqSlice::U8(&u8s[off..]));
                             off += used;
                             if ran {
                                 buf.clear();

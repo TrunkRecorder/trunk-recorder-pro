@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use trunk_app::protocol::{body, Command, ToClient};
 use trunk_app::survey::{Request, SurveySession};
 use trunk_app::{Config, Output, Session};
+use trunk_core::dsp::iq_slice::IqSlice;
 use trunk_core::Complex32;
 
 const SCHEMA: &str = include_str!("../../../docs/api/protocol.schema.json");
@@ -206,7 +207,7 @@ fn a_chunky_radio_shows_a_steady_rate() {
             s.poll(epoch + now, &mut out);
             now += 20.0;
         }
-        s.push(0, &chunk, 0, epoch + at);
+        s.push_iq(0, IqSlice::U8(&chunk), 0, epoch + at);
         texts(&mut out, &mut msgs);
         if now > 6000.0 {
             rates.push(rate(&msgs));

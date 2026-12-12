@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 
 use sha2::{Digest, Sha256};
+use trunk_core::dsp::iq_slice::IqSlice;
 use trunk_core::dsp::Channelizer;
 
 use crate::{die, Args};
@@ -54,7 +55,7 @@ impl Capture {
     pub fn channelize(&self, chz: &mut Channelizer, mut each: impl FnMut(&Channelizer)) {
         let mut off = 0;
         while off < self.iq.len() {
-            let (used, ran) = chz.feed_u8(&self.iq[off..]);
+            let (used, ran) = chz.feed(IqSlice::U8(&self.iq[off..]));
             off += used;
             if ran {
                 each(chz);

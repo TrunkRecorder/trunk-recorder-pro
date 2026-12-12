@@ -164,6 +164,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use trunk_app::{Output, Session};
+use trunk_core::dsp::iq_slice::IqSlice;
 use trunk_core::trunk::{ConvConfig, ConvMode, Engine, Voice, Event, DEFAULT_GUARD_HZ};
 
 /// `--key value` / `--flag` arguments after the positionals.
@@ -665,7 +666,7 @@ fn replay(a: &Args) {
                     pos[i] = end;
                     any = true;
                 } else if lost > 0 {
-                    session.push_iq(i, &[], lost, at(now_s));
+                    session.push_iq(i, IqSlice::Iq(&[]), lost, at(now_s));
                 }
             }
             // (As often as a recording polls its session: every POLL_S of air.)

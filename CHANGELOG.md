@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A radio's samples are one type to everything that takes them.** Each sample format (8-bit, 16-bit, real,
+  float) cost a method in the engine, the session, its feeders, the survey, the roll-off profiler and the radio
+  meter, a dispatch in each caller, and identical copies in `Session` and `Feeder` (#388 added one to each). A
+  block is now one borrowed `IqSlice`, taken through one `push_iq` (the channelizer's `feed`), and `Session` feeds
+  through its `Feeder`; the 8-bit conversion and the clipping and peak rules are each written once. Nothing a user
+  sees changes.
 - **A SoapyRemote server is one radio however `remote=` spells it, and the routes to the recorder leave out
   container and virtual machine networks.** A source's address (its series, events and the radio it's known by)
   read `remote=` with the scheme taken off and nothing else, while the found server list and Setup's labels read

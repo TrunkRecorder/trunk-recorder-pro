@@ -4,11 +4,10 @@
 //! low), plus the counts the session already keeps. Looks at one sample in
 //! [`EVERY`], so it costs next to nothing on the sample path.
 
-use trunk_core::dsp::iq16::I16Scale;
+use trunk_core::dsp::iq_slice::IqSlice;
 use std::collections::VecDeque;
 
 use trunk_core::metrics::Sink;
-use trunk_core::Complex32;
 
 /// One sample in this many is looked at.
 pub const EVERY: usize = 16;
@@ -41,7 +40,7 @@ pub struct SampleMeter {
     /// Samples lost, by where.
     pub lost: crate::protocol::Lost,
     pub errors: u64,
-    /// Fed 8-bit samples ([`Self::u8`]).
+    /// Fed 8-bit samples ([`IqSlice::U8`]).
     eight_bit: bool,
     /// The last [`QUIET_S`] reports' peaks, dBFS, and whether it's quiet now.
     peaks: VecDeque<f64>,
@@ -57,57 +56,17 @@ impl SampleMeter {
         self.late_ms = Some(self.late_ms.map_or(ms, |m| m.max(ms)));
     }
 
-    /// RTL-SDR u8 IQ (127.5 is zero; 0 and 255 are the rails).
-    pub fn u8(&mut self, bytes: &[u8]) {
-        self.samples += bytes.len() as u64 / 2;
-        self.eight_bit = true;
-        let mut peak = 0u8;
-        let mut clipped = 0u64;
-        let mut looked = 0u64;
-        for iq in bytes.chunks_exact(2).step_by(EVERY) {
-            let mut rail = false;
-            for &b in iq {
-                let d = if b >= 128 { b - 128 } else { 127 - b };
-                peak = peak.max(d);
-                rail |= b == 0 || b == 255;
-            }
-            clipped += rail as u64;
-            looked += 1;
-        }
-        self.peak = self.peak.max((peak as f32 + 0.5) / 127.5);
-        self.clipped += clipped;
-        self.looked += looked;
-    }
-
-    /// 16-bit IQ, interleaved, read as `scale` says: its peak as [`Self::iq`]'s at its full scale,
-    /// clipping at the rails of the bits held ([`I16Scale::clips`]).
-    pub fn i16(&mut self, v: &[i16], scale: I16Scale) {
-        self.samples += v.len() as u64 / 2;
-        let full = scale.full();
-        let mut peak = 0u16;
-        let mut clipped = 0u64;
-        let mut looked = 0u64;
-        for iq in v.chunks_exact(2).step_by(EVERY) {
-            let m = iq[0].unsigned_abs().max(iq[1].unsigned_abs());
-            peak = peak.max(m);
-            clipped += (scale.clips(iq[0]) || scale.clips(iq[1])) as u64;
-            looked += 1;
-        }
-        self.peak = self.peak.max(peak as f32 / full);
-        self.clipped += clipped;
-        self.looked += looked;
-    }
-
-    /// Float IQ (full scale 1).
-    pub fn iq(&mut self, iq: &[Complex32]) {
-        self.samples += iq.len() as u64;
-        let mut peak = 0f32;
-        let mut clipped = 0u64;
-        let mut looked = 0u64;
-        for s in iq.iter().step_by(EVERY) {
-            let m = s.re.abs().max(s.im.abs());
-            peak = peak.max(m);
-            clipped += (m >= 0.99) as u64;
+    /// A radio's samples in any format ([`IqSlice`]): one in [`EVERY`] looked at for its peak (full
+    /// scale 1: [`IqSlice::peak`]) and whether it's clipped ([`IqSlice::clipped`]). A real block's
+    /// are the ADC's own, two read as an I/Q pair would be.
+    pub fn push_iq<'a>(&mut self, s: impl Into<IqSlice<'a>>) {
+        let s = s.into();
+        self.samples += s.len() as u64;
+        self.eight_bit |= matches!(s, IqSlice::U8(_));
+        let (mut peak, mut clipped, mut looked) = (0f32, 0u64, 0u64);
+        for k in (0..s.len()).step_by(EVERY) {
+            peak = peak.max(s.peak(k));
+            clipped += s.clipped(k) as u64;
             looked += 1;
         }
         self.peak = self.peak.max(peak);
@@ -167,6 +126,8 @@ impl SampleMeter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trunk_core::dsp::iq16::I16Scale;
+    use trunk_core::Complex32;
 
     #[derive(Default)]
     struct G(Vec<(String, f64)>);
@@ -184,13 +145,13 @@ mod tests {
         let mut m = SampleMeter::default();
         // Quiet: ±10 counts. Then rails.
         let quiet: Vec<u8> = (0..4096).map(|i| if i % 2 == 0 { 137 } else { 118 }).collect();
-        m.u8(&quiet);
+        m.push_iq(IqSlice::U8(&quiet));
         let mut g = G::default();
         m.report(&mut g, false);
         let peak = g.0.iter().find(|(n, _)| n == "peak").unwrap().1;
         assert!((-23.0..-21.0).contains(&peak), "{peak}");
         assert_eq!(g.0.iter().find(|(n, _)| n == "clipPct").unwrap().1, 0.0);
-        m.u8(&[255u8; 4096]);
+        m.push_iq(IqSlice::U8(&[255u8; 4096]));
         let mut g = G::default();
         m.report(&mut g, false);
         assert_eq!(g.0.iter().find(|(n, _)| n == "clipPct").unwrap().1, 100.0);
@@ -218,7 +179,7 @@ mod tests {
     fn rtl(m: &mut SampleMeter, counts: u8, seconds: usize) -> Option<f64> {
         let iq: Vec<u8> = (0..4096).map(|i| if i % 2 == 0 { 128 + counts } else { 127 - counts }).collect();
         for _ in 0..seconds {
-            m.u8(&iq);
+            m.push_iq(IqSlice::U8(&iq));
             m.report(&mut G::default(), false);
         }
         m.quiet()
@@ -232,7 +193,7 @@ mod tests {
         let db = rtl(&mut m, 3, 1).expect("quiet");
         assert!((-32.0..-30.5).contains(&db), "{db}");
         let mut g = G::default();
-        m.u8(&[130u8; 64]);
+        m.push_iq(IqSlice::U8(&[130u8; 64]));
         m.report(&mut g, false);
         assert!(g.0.iter().any(|(n, v)| n == "quiet" && *v == 1.0), "its gauge");
         // A working gain in a quiet band (±20 counts): never.
@@ -260,17 +221,17 @@ mod tests {
         for (scale, full) in [(I16Scale::BITS12, 2048.0f32), (I16Scale::BITS16, 32768.0)] {
             let v: Vec<i16> = (0..4096).map(|i| [(full * 0.1) as i16, -full as i16][(i / 32) % 2]).collect();
             let iq: Vec<Complex32> = v.chunks_exact(2).map(|p| Complex32::new(p[0] as f32 / full, p[1] as f32 / full)).collect();
-            let (a, b) = (report(&|m| m.i16(&v, scale)), report(&|m| m.iq(&iq)));
+            let (a, b) = (report(&|m| m.push_iq(IqSlice::I16(&v, scale))), report(&|m| m.push_iq(&iq)));
             assert!((a[0] - b[0]).abs() < 1e-9 && a[1..] == b[1..], "{scale:?}: {a:?} {b:?}");
             assert!(a[1] > 0.0, "{scale:?}: the samples at the rail clip");
             // Short of the rail, no clipping: the bits held say, not a share of full scale.
             let short: Vec<i16> = v.iter().map(|&x| if x == -full as i16 { x + 2 } else { x }).collect();
-            assert_eq!(report(&|m| m.i16(&short, scale))[1], 0.0, "{scale:?}");
+            assert_eq!(report(&|m| m.push_iq(IqSlice::I16(&short, scale)))[1], 0.0, "{scale:?}");
         }
         // A SpyServer's stream with its digital gain over 1: full scale is past what an i16 holds,
         // and samples at the rail still clip.
         let v = vec![i16::MIN, 100, 32767, -100];
-        assert!(report(&|m| m.i16(&v, I16Scale::BITS16.with_gain(3.98)))[1] > 0.0, "clipping at the rail, whatever the gain");
+        assert!(report(&|m| m.push_iq(IqSlice::I16(&v, I16Scale::BITS16.with_gain(3.98))))[1] > 0.0, "clipping at the rail, whatever the gain");
     }
 
     #[test]
@@ -278,17 +239,17 @@ mod tests {
         let mut m = SampleMeter::default();
         let iq = |a: f32| vec![Complex32::new(a, -a); 1024];
         for _ in 0..QUIET_S {
-            m.iq(&iq(0.025));
+            m.push_iq(&iq(0.025));
             m.report(&mut G::default(), false);
         }
         assert_eq!(m.quiet(), None, "−32 dBFS from a 12-bit radio is fine");
         for _ in 0..QUIET_S {
-            m.iq(&iq(0.002));
+            m.push_iq(&iq(0.002));
             m.report(&mut G::default(), false);
         }
         assert!(m.quiet().is_some_and(|db| db < QUIET_DB));
         // It carried a call lately: its gain was enough for that.
-        m.iq(&iq(0.002));
+        m.push_iq(&iq(0.002));
         m.report(&mut G::default(), true);
         assert_eq!(m.quiet(), None, "voiced");
     }

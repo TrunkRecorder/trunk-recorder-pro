@@ -8,6 +8,7 @@
 //! not the driver's own buffer (which an RTL-SDR would overflow unseen).
 
 use trunk_core::dsp::iq16::I16Scale;
+use trunk_core::dsp::iq_slice::IqSlice;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -93,12 +94,21 @@ impl Block {
     /// Its samples (I/Q, or frames of audio).
     pub fn len(&self) -> usize {
         match self {
-            Block::U8(b) => b.len() / 2,
-            Block::I16 { iq, .. } => iq.len() / 2,
-            Block::Iq(b) => b.len(),
-            Block::Real16(b) => b.len() / 2,
             Block::Audio { samples, channels } => samples.len() / channels.max(&1),
+            b => b.iq().map_or(0, |s| s.len()),
         }
+    }
+
+    /// Its I/Q samples as they came, for whatever takes them ([`IqSlice`]: the engine, the survey,
+    /// the profiler); none for a stream's audio.
+    pub fn iq(&self) -> Option<IqSlice<'_>> {
+        Some(match self {
+            Block::U8(b) => IqSlice::U8(&b[..]),
+            Block::I16 { iq, scale } => IqSlice::I16(&iq[..], *scale),
+            Block::Iq(b) => IqSlice::Iq(&b[..]),
+            Block::Real16(b) => IqSlice::Real16(&b[..]),
+            Block::Audio { .. } => return None,
+        })
     }
 }
 
@@ -377,7 +387,7 @@ impl Inbox {
     }
 
     /// Real samples handed on as [`Block::Real16`], for a consumer that takes them (the
-    /// channelizer does the real-to-I/Q in its FFT: [`trunk_app::Feeder::push_real16`]).
+    /// channelizer does the real-to-I/Q in its FFT: [`trunk_app::Feeder::push_iq`]).
     pub fn keep_real(&mut self) {
         self.keep_real = true;
     }

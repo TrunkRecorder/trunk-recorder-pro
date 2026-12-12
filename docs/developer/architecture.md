@@ -167,8 +167,8 @@ Stages in order. Thread in brackets.
    - Airspy and HydraSDR RFOne (`radio/airspy.rs`, one driver built in: `crates/libairspy-rs`, pure Rust over
      USB; an RFOne is found by its own USB ids, serial and firmware, an Airspy by its own): a USB
      transfer's worth of real samples (`Block::Real16`). Recording hands them to the channelizer as
-     they are (`Inbox::keep_real`, `Feeder::push_real16`), whose forward FFT makes them IQ
-     (`Channelizer::feed_real16`); for the survey and other tools the `Inbox` turns them into IQ
+     they are (`Inbox::keep_real`, `IqSlice::Real16`), whose forward FFT makes them IQ
+     (`Channelizer::feed`); for the survey and other tools the `Inbox` turns them into IQ
      (`dsp::real_iq`) on the thread that takes them. The RFOne's `dropped_samples` is a running total; the driver passes on the
      difference per buffer.
 
@@ -204,10 +204,13 @@ Stages in order. Thread in brackets.
 2. **Source queue** [between threads]. One `sync_channel::<SourceMsg>(256)` per source, from its
    `source-N` to its `dsp-N`. A live radio's `Sink` never blocks: when the queue is full the block is dropped and counted (see section 7). Errors and ends
    go on to the engine thread as `EngineCmd::Source`.
-3. **`Feeder::push` / `push_i16` / `push_real16` / `push_iq`** [`dsp-N`]. Records drops (`Feeder::gap` feeds them to
+3. **`Feeder::push_iq`** [`dsp-N`]. A block's samples as they came are one borrowed type, `dsp::iq_slice::IqSlice`
+   (`U8`, `I16` with its `I16Scale`, `Real16`, `Iq`; `Block::iq` makes one), and every consumer takes it through one
+   `push_iq` (the engine, the survey, the roll-off profiler, the sample meter; the channelizer's `feed`), so a format
+   is one variant and one arm where it's read. Records drops (`Feeder::gap` feeds them to
    `Engine::push_gap` as faint noise), feeds the wall-clock fit (`ClockFit`) and the sample meter,
-   then calls `Engine::push_u8` / `push_i16` / `push_real16` / `push_iq`. 8-bit and 16-bit samples are made float
-   only as the channelizer copies them into its block (`Channelizer::feed_u8` / `feed_i16`; 16-bit
+   then calls `Engine::push_iq` (a stream's audio: `push_audio`). 8-bit and 16-bit samples are made float
+   only as the channelizer copies them into its block (`Channelizer::feed`; 16-bit
    read as its `I16Scale` says, `dsp::iq16`, one rule for the survey, profiler, meter and IQ capture too): float
    IQ is four times an 8-bit sample's bytes through the queue and this thread's cache, and at tens of
    MSPS that costs more than the conversion does (`tools/format-cost`). `Feeder::idle` fills in a source quiet for over 1 s (a stream's: 5 s; `Delivery`).
@@ -317,7 +320,7 @@ D 128, 46.875 kHz; 8 MSPS → D 256, 31.25 kHz; 10 MSPS → D 256, 39.0625 kHz.
 
 So each extra channel costs an M-point inverse FFT, not another full-rate filter.
 
-**Real samples** (an Airspy's or RFOne's, `feed_real16`): the real IF at twice the IQ rate,
+**Real samples** (an Airspy's or RFOne's, `IqSlice::Real16`): the real IF at twice the IQ rate,
 centered at a quarter of it and inverted. Each pair of real samples fills one IQ slot of the block,
 the second negated (z[n] = x[2n] − j·x[2n+1]), so the block's N-point FFT, with a split step
 (`real_split`), is the 2N-point real FFT of the real samples; negating every other sample moves the
@@ -326,7 +329,7 @@ split step stores the spectrum in IQ order (bin 0 at the center), so heads, pre-
 spectrum readers are unchanged, and zeroes the band edge, where the real samples' DC (the ADC's
 offset) and half their rate land. A block starts at real sample 2·b·L, and L = 3(P − 1) is even, so
 the heads' phase correction is the same. A channelizer takes real samples or IQ, set before anything
-is fed (`Channelizer::take_real`): `Feeder::push_real16` says so first (`Engine::real_samples`), so a
+is fed (`Channelizer::take_real`): `Feeder::push_iq` says so first (`Engine::real_samples`), so a
 gap before the first block (samples lost before it) is filled with real samples too. This is the conversion `dsp::real_iq` does (an fs/4 shift,
 a half-band filter, decimation by 2) done by the FFT the channelizer runs anyway: the image is at
 the samples' own floor, the response flat to the band edge, and the channelizer costs about 0.8 ns
@@ -1526,8 +1529,8 @@ of each site; `adjacent`, a watched site's detail (`WatchedDetail`) and `patches
 `replay` CLI too: a headless `Session` over file sources):
 
 - `feeder(i)` hands out source `i`'s `Feeder`, which the desktop app's `dsp-N` thread pushes
-  samples into (`Feeder::push` / `push_iq`; `idle` fills a quiet spell with silence). `push` /
-  `push_iq` feed samples from the caller's own thread (the browser build). `source_error` /
+  samples into (`Feeder::push_iq`, any format as an `IqSlice`; `idle` fills a quiet spell with silence).
+  `Session::push_iq` feeds samples from the caller's own thread (the browser build), through the same `Feeder`. `source_error` /
   `source_ended` report source trouble.
 - `poll(now_ms, &mut Vec<Output>)` drains the engine's events and turns them into `Output`s
   (below); `finish(&mut out)` ends every call (stop / end of input).
@@ -1813,7 +1816,7 @@ the radio's crystal error against the computer's clock.
 1. **The driver hands over a block**, stamped `at = Instant::now()` in the source thread (by the
    worker in the browser), before it waits in any queue. Time spent queued for a busy decoder
    never counts as clock error.
-2. **`Feeder::push`** (`Session::push` in the browser): the source's sample count grows by the
+2. **`Feeder::push_iq`** (`Session::push_iq` in the browser): the source's sample count grows by the
    block's length.
 3. **`ClockFit::observe`**: lag = (at − epoch) − samples ÷ rate. Buffers only ever arrive late
    (USB, driver buffering), so the least lag is the clock's own.

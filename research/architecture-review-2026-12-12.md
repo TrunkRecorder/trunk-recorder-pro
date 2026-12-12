@@ -330,10 +330,10 @@ composed once in `CallManager::grant`.
   driver alone (`runtime.rs:1019-1050`); two Airspy, HackRF or bladeRF
   sources on "first available" still open the same radio, and each driver
   words its own "(first)". M.
-- [ ] **R** Sample formats cost a `push_*` method in five consumers and a
+- [x] **R** Sample formats cost a `push_*` method in five consumers and a
   dispatch in four callers; `Session` and `Feeder` hold identical copies
   (`session.rs:755-797` vs `:1238-1279`). #388 added to each. Fix: one
-  `IqSlice` and one `push`. M.
+  `IqSlice` and one `push`. M. **Done: `dsp::iq_slice::IqSlice` (`U8`, `I16`, `Real16`, `Iq`; `Block::iq`), one `push_iq` in the engine, `Feeder`, `Session` (through its `Feeder`), survey, profiler and meter, one `Channelizer::feed`; the 8-bit conversion (`samples::to_iq` too), peak and clipping rules once. Named `push_iq`, not `push`: the engine's float callers in `conventional.rs` tests (another step's file) compile unchanged. CPU (`perf/gate.py --against` the parent build, macOS hardware counter): p25-conventional +0.44%, dmr-conventional +0.30%, nxdn-trunked −0.11%; the radio stages are a few M instructions and swung ±10–30% between runs of the same build, so noise.**
 - [ ] **R** Open 11-29 items extended, not closed: found radios as per-kind
   JSON (three more shapes: `bladerf.rs:396`, `soapyremote.rs:124`,
   `airspy.rs:153`) and five `Caps` key formats. `RADIO_KEYS` is a hand list

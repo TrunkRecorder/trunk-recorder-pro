@@ -41,11 +41,9 @@ fn measure(cfg: &Config, req: &Request) -> Result<Value, String> {
     while !p.done() {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(SourceMsg::Samples { block, .. }) => {
-                match &block {
-                    crate::sdr::Block::U8(b) => p.push_u8(b),
-                    crate::sdr::Block::I16 { iq, scale } => p.push_i16(iq, *scale),
-                    crate::sdr::Block::Iq(b) => p.push_iq(b),
-                    crate::sdr::Block::Real16(_) | crate::sdr::Block::Audio { .. } => {}
+                // (The inbox makes real samples I/Q; a stream's audio has none.)
+                if let Some(iq) = block.iq() {
+                    p.push_iq(iq);
                 }
                 last = Instant::now();
             }

@@ -17,7 +17,7 @@ use trunk_core::survey::{Command, Stage};
 
 use crate::config::{Config, Source, SourceKind};
 use crate::runtime::{self, Ctx};
-use crate::sdr::{Block, Control, Gain, Inbox, SourceMsg};
+use crate::sdr::{Control, Gain, Inbox, SourceMsg};
 
 /// What the interface asks of a running survey.
 pub enum UserCmd {
@@ -68,11 +68,12 @@ fn apply(session: &mut SurveySession, ctl: &Control, file_center: Option<f64>) {
 /// Feed one source message; false once the source has ended.
 fn feed(session: &mut SurveySession, msg: SourceMsg) -> bool {
     match msg {
-        SourceMsg::Samples { block: Block::U8(b), .. } => session.survey().push_u8(&b),
-        SourceMsg::Samples { block: Block::I16 { iq, scale }, .. } => session.survey().push_i16(&iq, scale),
-        SourceMsg::Samples { block: Block::Iq(b), .. } => session.survey().push_iq(&b),
-        // (The callers' inbox makes these I/Q.)
-        SourceMsg::Samples { block: Block::Real16(_) | Block::Audio { .. }, .. } => {}
+        // (The callers' inbox makes real samples I/Q; a stream's audio has none.)
+        SourceMsg::Samples { block, .. } => {
+            if let Some(iq) = block.iq() {
+                session.survey().push_iq(iq);
+            }
+        }
         SourceMsg::Tuned { center_hz, .. } => session.survey().tuned(center_hz),
         SourceMsg::Gain { .. } | SourceMsg::Opened { .. } | SourceMsg::Released { .. } | SourceMsg::Reopened => {}
         SourceMsg::Error { error, .. } => session.source_error(&error),
