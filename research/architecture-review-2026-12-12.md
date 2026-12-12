@@ -229,7 +229,7 @@ NXDN, the survey probe reusing `cell::Carrier` and `site_identity()`.
   encode loop four times and "re-encode and count" twice
   (`nxdn/fec.rs:76-84,113-115`, `tetra/fec.rs:105-111`,
   `tetra/speech.rs:105-107,133-138`); a private CRC (`tetra/speech.rs:41`). **Done: confirmed; `crate::basicop` (both vocoders, bit-identical on 20,000 random frames each), `bits::conv_encode` and `bits::corrected` beside `bits::viterbi` (NXDN and TETRA decoders identical on 3,000 noisy blocks each), and TETRA speech's CRC is `bits::crc` of the bits last first.**
-- [ ] **R** About twenty sites beyond the kind table: survey `Kind` and
+- [x] **R** About twenty sites beyond the kind table: survey `Kind` and
   `Receivers` (`survey.rs:221-237,577-603`), sitecheck
   (`sitecheck.rs:115,153,158,168`), a Voice-to-label table
   (`session.rs:2245-2254`), `VoiceReport.acelp` as a field per codec, five
@@ -237,6 +237,14 @@ NXDN, the survey probe reusing `cell::Carrier` and `site_identity()`.
   `CODECS` (`data.ts:32`), a third per-kind "Add" block
   (`web/src/Survey.tsx:189-221`). The survey and site-check words were a
   "left" item on 11-29; TETRA paid for it.
+  **Done: survey `Kind::system()` maps a kind to its `SystemKind` (used by
+  `Receivers::of`, the site check, Survey's one Add block), `Kind::label()` is
+  sent as the candidate's `label`; `VoiceMode::label` replaces the call log's
+  table; the TS unions are named types checked against Rust, `CODECS` is
+  generated; `formatMhz` in data.ts. Left: sitecheck `quality`'s list (a
+  per-kind judgement, not a name), DMR's control/conventional split in
+  `decodes_as`, and `VoiceReport.acelp` (a map would break the SDK rule that an
+  unknown codec key still reads).**
 - [ ] **R** Also in protocols: LTR's new carrier-key detector repeats EDACS's
   (`ltr/mod.rs:300-370` vs `edacs/site.rs:150-160`); LTR's `locked_s`
   overlaps `quiet_s` (`control.rs:198,206,993,997`); Harris Phase 1 has its

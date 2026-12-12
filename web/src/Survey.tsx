@@ -59,18 +59,6 @@ function idText(id: SiteIdentity): string {
   return parts.join(" · ");
 }
 
-const KIND: Record<SurveyCandidate["kind"], string> = {
-  control: "Control channel",
-  smartnet: "SmartNet control channel",
-  edacs: "EDACS control channel",
-  tetra: "TETRA",
-  dmrControl: "DMR control / rest channel",
-  p25: "P25 (voice / data)",
-  dmr: "DMR (conventional / data)",
-  nxdnControl: "NXDN control channel",
-  nxdn: "NXDN (conventional / voice)",
-  other: "Other",
-};
 const isControl = (c: SurveyCandidate) => c.kind === "control" || c.kind === "smartnet";
 /** As heard, corrected once the radio's error is known. */
 const heardHz = (c: SurveyCandidate) => c.correctedHz ?? c.freqHz;
@@ -136,6 +124,15 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
       setNotice(`Added ${formatMhz(hz)} MHz (${rate.toUpperCase()}${ran ? `, RAN ${ran}` : ""}) to ${name}'s conventional channels.`);
     }
   };
+  // What each kind of signal is added as, at which frequency (the add itself is the kind's).
+  const onRaster = (c: SurveyCandidate) => Math.round((c.correctedHz ?? c.freqHz) / 6250) * 6250;
+  const adds: Partial<Record<SurveyCandidate["kind"], { at: (c: SurveyCandidate) => number; add: (c: SurveyCandidate) => void; title?: string }>> = {
+    control: { at: (c) => c.correctedHz ?? c.freqHz, add, title: "Includes the site's other control channels" },
+    dmrControl: { at: (c) => c.freqHz, add: addDmr },
+    tetra: { at: (c) => c.tetra?.mainHz ?? c.freqHz, add: addTetra },
+    nxdnControl: { at: onRaster, add: addNxdn },
+    nxdn: { at: onRaster, add: addNxdn, title: "As a conventional channel" },
+  };
   const [showOther, setShowOther] = useState(false);
   const others = props.list.filter((c) => c.kind === "other").length;
   const sought = (c: SurveyCandidate) => soughtOn(props.sought, heardHz(c));
@@ -167,7 +164,7 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
                   </td>
                   <td className="mono">{c.snrDb.toFixed(0)} dB</td>
                   <td>
-                    {KIND[c.kind]}
+                    {c.label}
                     {c.modulation && <span className="tag">{c.modulation}</span>}
                   </td>
                   <td className="mono small">
@@ -186,52 +183,19 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
                     </td>
                   )}
                   <td className="actions">
-                    {c.kind === "control" &&
-                      (() => {
-                        const have = systemWithChannel(props.c, c.correctedHz ?? c.freqHz);
-                        return have ? (
-                          <span className="muted small">in {have.shortName}</span>
-                        ) : (
-                          <button className="btn ghost small" onClick={() => add(c)} title="Includes the site's other control channels">
-                            Add
-                          </button>
-                        );
-                      })()}
-                    {c.kind === "dmrControl" &&
-                      (() => {
-                        const have = systemWithChannel(props.c, c.freqHz);
-                        return have ? (
-                          <span className="muted small">in {have.shortName}</span>
-                        ) : (
-                          <button className="btn ghost small" onClick={() => addDmr(c)}>
-                            Add
-                          </button>
-                        );
-                      })()}
-                    {c.kind === "tetra" &&
-                      (() => {
-                        const have = systemWithChannel(props.c, c.tetra?.mainHz ?? c.freqHz);
-                        return have ? (
-                          <span className="muted small">in {have.shortName}</span>
-                        ) : (
-                          <button className="btn ghost small" onClick={() => addTetra(c)}>
-                            Add
-                          </button>
-                        );
-                      })()}
-                    {(c.kind === "nxdnControl" || c.kind === "nxdn") &&
-                      (() => {
-                        const hz = c.correctedHz ?? c.freqHz;
-                        const have = systemWithChannel(props.c, hz);
-                        const conv = props.c.conventional.find((v) => v.channels.some((ch) => Math.abs(ch.freqHz - hz) < 6_000));
-                        return have || conv ? (
-                          <span className="muted small">in {(have ?? conv)!.shortName}</span>
-                        ) : (
-                          <button className="btn ghost small" onClick={() => addNxdn(c)} title={c.kind === "nxdn" ? "As a conventional channel" : undefined}>
-                            Add
-                          </button>
-                        );
-                      })()}
+                    {(() => {
+                      const a = adds[c.kind];
+                      if (!a) return null;
+                      const hz = a.at(c);
+                      const have = systemWithChannel(props.c, hz) ?? props.c.conventional.find((v) => v.channels.some((ch) => Math.abs(ch.freqHz - hz) < 6_000));
+                      return have ? (
+                        <span className="muted small">in {have.shortName}</span>
+                      ) : (
+                        <button className="btn ghost small" onClick={() => a.add(c)} title={a.title}>
+                          Add
+                        </button>
+                      );
+                    })()}
                     {c.kind === "smartnet" && !props.onListen && <span className="muted small">listen for band plan</span>}
                     {isControl(c) && props.onListen && (
                       <button className="btn ghost small" disabled={props.listening !== null && Math.abs(props.listening - c.freqHz) < 6000} onClick={() => props.onListen?.(c.freqHz)}>

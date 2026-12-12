@@ -322,7 +322,7 @@ impl SurveySession {
             .map(|c| {
                 json!({
                     "freqHz": c.freq_hz.round(), "correctedHz": s.corrected(c.freq_hz).map(f64::round), "band": c.band, "snrDb": (c.snr_db * 10.0).round() / 10.0,
-                    "widthHz": c.width_hz.round(), "kind": c.kind.as_str(), "frames": c.frames, "good": c.good, "bad": c.bad,
+                    "widthHz": c.width_hz.round(), "kind": c.kind.as_str(), "label": c.kind.label(), "frames": c.frames, "good": c.good, "bad": c.bad,
                     "modulation": c.modulation, "identity": id(&c.identity),
                     "dmr": c.dmr.map(|d| json!({ "variant": d.variant.map(|v| v.name()), "colorCode": d.color_code })),
                     "nxdn": c.nxdn.map(|n| json!({ "rate": n.rate.name(), "ran": n.ran, "system": n.location.map(|l| l.0), "site": n.location.map(|l| l.1) })),

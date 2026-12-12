@@ -13,7 +13,7 @@ import { SurveyPanel } from "./Survey.tsx";
 const text = (h: string) => h.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 
 const carrier = (freqHz: number, mainHz: number | null): SurveyCandidate => ({
-  freqHz, correctedHz: freqHz, band: { id: "800", loHz: 851e6, hiHz: 869e6 }, snrDb: 30, widthHz: 25_000, kind: "tetra",
+  freqHz, correctedHz: freqHz, band: { id: "800", loHz: 851e6, hiHz: 869e6 }, snrDb: 30, widthHz: 25_000, kind: "tetra", label: "TETRA",
   frames: 10, good: 10, bad: 0, modulation: "π/4-DQPSK", identity: { site: 401 }, tetra: { mainHz },
 });
 

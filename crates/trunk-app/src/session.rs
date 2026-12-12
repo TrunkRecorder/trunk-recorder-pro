@@ -2275,17 +2275,7 @@ impl Session {
                 self.share.copy(&short, &c);
                 let r = match c.reason {
                     _ if c.recording => {
-                        use trunk_core::trunk::Voice;
-                        let kind = match c.voice {
-                            Voice::Fm | Voice::Am => "Analog",
-                            Voice::Nxdn(trunk_core::nxdn::Rate::N48) => "NXDN48",
-                            Voice::Nxdn(_) => "NXDN96",
-                            Voice::Dmr { .. } => "DMR",
-                            Voice::P25Tdma { .. } => "P25 Phase 2",
-                            Voice::P25 => "P25",
-                            Voice::ProVoice => "ProVoice",
-                            Voice::Tetra { .. } => "TETRA",
-                        };
+                        let kind = c.voice.mode().label();
                         let slot = c.voice.slot_shown();
                         self.call_record(Level::Info, &c, Body::Recording { kind, slot })
                     }

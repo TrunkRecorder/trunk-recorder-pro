@@ -23,6 +23,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   and `call_id` dropped (title, text, rule, talkgroup, unit and path still read): rebuild it on 0.23.0.
   `SiteIdentity` has `mcc`, a TETRA cell's country code, beside its MNC in `network` (a struct literal without
   `..Default::default()` needs it).
+  `VoiceMode::label` writes a mode as people do ("P25 Phase 2", "NXDN48", "FM").
+- **The survey, the site check and the call log name a kind from the recorder's one table.** The survey's kinds were
+  mapped to system kinds, labels and receivers in four places (the dashboard kept its own label list, and its own
+  Add block per kind), and the call log had its own voice names. What was wrong: a kind added in one place was
+  missing from the others, and an FM or AM call was logged as "Recording Analog".
+  **What changes:** a survey candidate carries `label` ("P25 control channel", "TETRA") beside `kind`, and the
+  dashboard shows it; Survey's Add offers whatever system kind the candidate maps to, by one rule. The site check
+  says "P25 (voice / data)", "DMR (conventional / data)", "NXDN (conventional / voice)". The call log says
+  "Recording FM" / "Recording AM". `protocol.ts` names `SystemKindName`, `VoiceModeName`, `CodecName` and
+  `SurveyKind`, checked against the recorder's lists, and the codec list (`CODECS`) is generated from the recorder.
 - **TETRA calls are held by the engine's rule for sites that repeat a grant, and nothing is told that the air didn't
   say.** The TETRA site kept its own call timer (8 s) and made up an update for each call every second, which reached
   the control channel log and plugins. Now each late entry (the cell sending a call's D-SETUP again, about every 5 s)

@@ -45,6 +45,7 @@ use crate::dsp::{Channelizer, HeadId};
 use crate::p25::diversity::{best_frame, control_frame, Bank, BankConfig, Group};
 use crate::p25::frame::{LDU1, LDU2};
 use crate::trunk::identity::{IdField, Identity};
+use trunk_recorder_plugin::SystemKind;
 use crate::smartnet::plan::{self, PlanConfig, PlanFinder};
 use crate::smartnet::{self as sn, Word};
 use crate::trunk::{AdjacentSite, Message, MessageType, Neighbours, P25Parser};
@@ -224,6 +225,41 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const ALL: [Kind; 10] = [Kind::Other, Kind::Dmr, Kind::Nxdn, Kind::P25, Kind::DmrControl, Kind::NxdnControl, Kind::Edacs, Kind::SmartNet, Kind::Tetra, Kind::Control];
+
+    /// The kind of system a signal of this kind is of, and whether it is a site's control channel (else a
+    /// channel with voice or data only, or a conventional one); None: not known.
+    pub fn system(self) -> Option<(SystemKind, bool)> {
+        Some(match self {
+            Kind::Other => return None,
+            Kind::Control => (SystemKind::P25, true),
+            Kind::P25 => (SystemKind::P25, false),
+            Kind::SmartNet => (SystemKind::Smartnet, true),
+            Kind::Edacs => (SystemKind::Edacs, true),
+            Kind::Tetra => (SystemKind::Tetra, true),
+            Kind::DmrControl => (SystemKind::Dmr, true),
+            Kind::Dmr => (SystemKind::Dmr, false),
+            Kind::NxdnControl => (SystemKind::Nxdn, true),
+            Kind::Nxdn => (SystemKind::Nxdn, false),
+        })
+    }
+
+    /// As a person reads it ("P25 control channel").
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Control => "P25 control channel",
+            Kind::P25 => "P25 (voice / data)",
+            Kind::SmartNet => "SmartNet control channel",
+            Kind::Edacs => "EDACS control channel",
+            Kind::Tetra => "TETRA",
+            Kind::DmrControl => "DMR control / rest channel",
+            Kind::Dmr => "DMR (conventional / data)",
+            Kind::NxdnControl => "NXDN control channel",
+            Kind::Nxdn => "NXDN (conventional / voice)",
+            Kind::Other => "Other",
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Other => "other",
@@ -368,8 +404,8 @@ pub struct SystemInfo {
 impl SystemInfo {
     /// The kind of system the monitored control channel is: what its neighbours' addresses and the sites
     /// added from it are.
-    pub fn kind(&self) -> trunk_recorder_plugin::SystemKind {
-        if self.smartnet.is_some() { trunk_recorder_plugin::SystemKind::Smartnet } else { trunk_recorder_plugin::SystemKind::P25 }
+    pub fn kind(&self) -> SystemKind {
+        if self.smartnet.is_some() { SystemKind::Smartnet } else { SystemKind::P25 }
     }
 }
 
@@ -594,20 +630,14 @@ pub struct Receivers {
 impl Receivers {
     pub const ALL: Receivers = Receivers { p25: true, smartnet: true, edacs: true, dmr: true, nxdn: true, tetra: true };
 
-    /// Just the receivers of a kind of system; every one for a kind with none of its own (LTR, TETRA, conventional),
-    /// to show what else is there.
-    pub fn of(kind: trunk_recorder_plugin::SystemKind) -> Receivers {
-        use trunk_recorder_plugin::SystemKind as K;
-        let none = Receivers { p25: false, smartnet: false, edacs: false, dmr: false, nxdn: false, tetra: false };
-        match kind {
-            K::P25 => Receivers { p25: true, ..none },
-            K::Smartnet => Receivers { smartnet: true, ..none },
-            K::Edacs => Receivers { edacs: true, ..none },
-            K::Dmr => Receivers { dmr: true, ..none },
-            K::Nxdn => Receivers { nxdn: true, ..none },
-            K::Tetra => Receivers { tetra: true, ..none },
-            K::Ltr | K::Conventional | K::Other => Receivers::ALL,
+    /// Just the receivers of a kind of system; every one for a kind the survey has none for (LTR,
+    /// conventional), to show what else is there.
+    pub fn of(kind: SystemKind) -> Receivers {
+        if !Kind::ALL.iter().any(|k| k.system().is_some_and(|(s, _)| s == kind)) {
+            return Receivers::ALL;
         }
+        let on = |k: SystemKind| k == kind;
+        Receivers { p25: on(SystemKind::P25), smartnet: on(SystemKind::Smartnet), edacs: on(SystemKind::Edacs), dmr: on(SystemKind::Dmr), nxdn: on(SystemKind::Nxdn), tetra: on(SystemKind::Tetra) }
     }
 }
 

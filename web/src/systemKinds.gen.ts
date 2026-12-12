@@ -1,4 +1,4 @@
-// Written from the recorder's table (trunk-app config.rs, SystemKind::info): don't edit.
+// Written from the recorder's tables (trunk-app config.rs, SystemKind::info, Codec::ALL): don't edit.
 // `TRP_WRITE=1 cargo test -p trunk-app the_webs_system_kinds_are_these` writes it again.
 
 /** What each kind of system is, beside its name. */
@@ -13,3 +13,6 @@ export const SYSTEM_KINDS = {
 } as const;
 
 export type SystemKind = keyof typeof SYSTEM_KINDS;
+
+/** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`), the recorder's `Codec::ALL`. */
+export const CODECS = ["imbe", "ambe", "acelp"] as const;

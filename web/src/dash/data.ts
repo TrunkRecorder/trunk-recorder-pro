@@ -5,12 +5,12 @@
 
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
 import { isRecording, can, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type StatsRange, type View } from "../controller.ts";
-import { dur, keyPart, num, pct, signed } from "../fmt.ts";
+import { dur, formatMhz, keyPart, num, pct, signed } from "../fmt.ts";
 import { seriesKeys } from "../rules.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
-import { SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
+import { CODECS, SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
 import type { FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
@@ -27,9 +27,6 @@ export const K = {
 
 /** Series `name` under each of `scopes` (a system's, a site's: `[site.key]`). */
 export const scoped = (scopes: string[], name: string) => scopes.map((k) => `${k}/${name}`);
-
-/** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`). */
-export const CODECS = ["imbe", "ambe", "acelp"];
 
 /** Voice series `name` (`frames`, `bad`, `errors`) of every codec under `scopes`. */
 export const voiceKeys = (scopes: string[], name: string) => CODECS.flatMap((c) => scoped(scopes, `voice/${c}/${name}`));
@@ -85,7 +82,7 @@ export interface DashSystem {
   name: string;
   /** Where its series are (`sys/<short name>`, the recorder's): see [`K.sys`]. */
   key: string;
-  kind: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional";
+  kind: SystemKind | "conventional";
   /** The running system's status (trunked, once a control channel is open). */
   status: SystemStatus | null;
   /** Its sites being recorded (a conventional system: none). */
@@ -323,7 +320,7 @@ export function problemText(s: AppState, p: Problem): string {
     case "otherSystem":
       return `Another system's control channel: ${w.why}`;
     case "controlElsewhere":
-      return `Its control channel, ${(w.hz / 1e6).toFixed(4)} MHz, isn't received: no calls on this carrier — is it in a source's band?`;
+      return `Its control channel, ${formatMhz(w.hz, 4)} MHz, isn't received: no calls on this carrier — is it in a source's band?`;
     case "controlLost":
       return "Control channel lost, hunting — check antenna, gain, frequency";
     case "controlPoor":
