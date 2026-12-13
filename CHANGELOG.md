@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **P25 voice: a little more link control and encryption sync from weak signals.** The soft Reed–Solomon decoder
+  now keeps two parity symbols spare on a try with erasures, not four (HDU stays at six): about 1.4 % more LCs and
+  ESs decoded from 3 to 10 dB, for about one more wrong one per 34 gained. A wrong ES can mark a weak clear call
+  encrypted: in one corpus capture (`s-36193eaa6f4e6ee2`) a call at 2.3 dB SNR is, while another gains 2.7 s of
+  voice.
 - **The config's number ranges have one home, and every config that comes in is held to them.** The
   ranges (call timeout, shortest and longest call, shortest transmission, levels, tone steadiness,
   pre-roll, recorders, M4A bitrate, RAM spool size, a conventional system's and a channel's squelch, a
