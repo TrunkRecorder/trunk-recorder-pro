@@ -5,7 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-Interface: clearer type and several controls reworked.
+## [0.7.2] — 2026-12-13
+
+An interface release. Headings and figures read in order of importance; Talkgroups recorded has a picker that
+finds talkgroups by name or number in a long file and shows what a range or pattern takes; Setup → Radios shows
+the voice channels each system was heard on, so a sample rate can be chosen for them; an IQ capture says what
+it takes on disk; and a few controls that read as errors or hid themselves are clearer. Nothing in decoding or
+the config changes.
 
 - **Type.** Dashboard headings step down in size like Setup's (page, section, card), in sentence case; nothing
   is under 11 px; a figure's label is 12 px; a count beside a heading is a badge ("Active calls 4"), the same
