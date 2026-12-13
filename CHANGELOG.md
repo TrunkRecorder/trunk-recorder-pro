@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.7.1] — 2026-12-13
+
+Fixes for 0.7.0. HackRF radios open again and a hex serial names its radio however it's written; a recording
+started again no longer reuses earlier call numbers (a tone's ▶ played the wrong call); a plugin delay written
+the pre-0.7.0 way is refused with what to write instead of quietly delaying the talkgroups it excepted; and a
+signal pattern this version doesn't know keeps its name, and Setup opens it instead of crashing.
+
 - **A plugin delay written as before v0.7.0 is refused, saying to re-enter it** (#413). A rule with only
   `exceptTalkgroups` loaded, the key kept as unknown and `talkgroups` read as every talkgroup, so "all but
   1001" delayed 1001 too; `talkgroups` as a list was refused with serde's words. Both are now refused with what
