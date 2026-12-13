@@ -1150,7 +1150,7 @@ begun nearest it. Every copy saved gets the same `transmission_id`, from the fir
 | A source's decoding (CPU can't keep up) | Its queue fills → its radio's sink drops blocks and counts them → `dropped` in status, gap filled, calls carry on with a hole; the busiest source's load is shown on the dashboard. Other sources decode on their own cores. |
 | One browser | Its WebSocket task falls behind the 4,096-message ring and skips messages. Recording and other browsers are unaffected. |
 | Disk / finish threads | 1,024 calls wait for the finish threads → the engine thread waits up to 5 s for a place, then writes the call itself (its whole plan, .m4a included), unless calls of its talkgroup are waiting: it's queued after them all the same, so it isn't stored or sent before them (`FinishWaiting::admit`). Its messages and plugin events wait meanwhile; decoding doesn't. |
-| One plugin | Its 1,024-line queue fills → its events are dropped and counted. The engine and other plugins are unaffected. A call it never answered for counts as failed after 1 h. |
+| One plugin | Its 1,024-line queue fills → its events are dropped and counted. The engine and other plugins are unaffected. A call it never answered for counts as failed after 1 h, on its card too. A finished call it's too far behind to take is reported failed at once (its files kept as for any failure). |
 | M4A encoder | Slows its finisher (1–3 run at once), as a slow disk does. An encode that fails leaves the call's WAV instead. |
 | A radio stalls | No data for 1 s → silence filled in by its feeder (`Feeder::idle`) so calls on that source time out; the driver reopens after 2–3 s. |
 
@@ -1259,12 +1259,19 @@ of the live plugins subscribed to `call.concluded` that may have the call (`Plug
 decides them once, when the call's files are planned; the call is given to those and no others), and
 says whether a WAV was written. Each taker's `call.result` removes its label from the call's owed
 set; a result from any other label, or a second one, changes nothing. A taker the host can't give
-the call to after all (its settings were renewed in between, or it gave up) is reported skipped at
-once. When none is owed the call's `archiveWav`, `archiveM4a`, `callLog` and `archiveFilesOnFailure`
-rules are applied (delete, or move out of the RAM spool): `ok`, `skipped` and `declined` count the same, and
-only a `failed` keeps the files (with `archiveFilesOnFailure`). An unsettled call counts as failed
-after 1 h. With no takers, `archive::plan` writes only what the Keep rules keep, and the call
-settles at once.
+the call to after all is reported at once, with the outcome `PluginHost::concluded` returns for it:
+skipped when its settings were renewed in between or it gave up, failed when its queue is full
+(`Shared::offer` says which). When none is owed the call's
+`archiveWav`, `archiveM4a`, `callLog` and `archiveFilesOnFailure` rules are applied (delete, or move
+out of the RAM spool): `ok`, `skipped` and `declined` count the same, and only a `failed` keeps the
+files (with `archiveFilesOnFailure`). An unsettled call counts as failed
+after 1 h of recording (`Archive::pause` and `resume` stop the hour between recordings), and each
+label still owed gets a `Note::NoResult` through `Archive::set_notes`: the plugin's card counts a
+failure without moving its last result, and its log says how many at most every 30 s. Those notes
+go to `Plugins::card_notes`, not `notes`, which reports results to the archive: the archive
+holding a closure that holds the archive would be a reference cycle. A report from a label given up
+on in the last hour is logged and not counted again (`Archive::result` returns true). With no
+takers, `archive::plan` writes only what the Keep rules keep, and the call settles at once.
 
 Each `ok` times the delivery (`timing.rs`, #61): the call's age at delivery, split into held,
 waiting and the plugin's own upload (`took_ms`, when it says), per plugin as running totals

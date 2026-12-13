@@ -39,6 +39,12 @@ pub trait Plugin: Sized {
     /// [`Topic::CallUpdate`](crate::Topic::CallUpdate)): the call as it is now.
     fn call_update(&mut self, _call: CallInfo) {}
     fn call_end(&mut self, _call: CallInfo) {}
+    /// A call is over and its files are written (subscribe to
+    /// [`Topic::CallConcluded`](crate::Topic::CallConcluded)). Report on every one with
+    /// [`Host::call_result`], [`Outcome::Skipped`](crate::Outcome::Skipped) for one the plugin
+    /// doesn't want, or let [`crate::CallQueue`] do it: the recorder doesn't delete the call's files
+    /// until each plugin it went to has reported (an hour at most), and counts one not reported on
+    /// within the hour as a failure on the plugin's card.
     fn call_concluded(&mut self, _call: ConcludedCall) {}
     fn unit(&mut self, _event: UnitEvent) {}
     fn audio(&mut self, _chunk: AudioChunk) {}

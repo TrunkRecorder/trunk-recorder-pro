@@ -273,7 +273,8 @@ the plugin's id and the system's short name beside it. (Since SDK 0.23.0: `syste
 | `url` | Optional: where the call can be found now |
 | `took_ms` | Optional: how long the work on the call took (an upload's last try), so the dashboard tells uploading from waiting |
 
-Send one for every call: see [What becomes of a call](../../plugins/writing-plugins.md#what-becomes-of-a-call).
+Send one for every `call.concluded`, whatever becomes of the call; one not sent within an hour is
+counted as failed on the card. See [What becomes of a call](../../plugins/writing-plugins.md#what-becomes-of-a-call).
 
 ### `call.product`
 

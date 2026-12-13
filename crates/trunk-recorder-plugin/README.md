@@ -33,7 +33,7 @@ protocol, plus an SDK that does the plumbing for you:
   point it at.
 
 ```rust
-use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Plugin, Setup, Topic};
+use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Outcome, Plugin, Setup, Topic};
 
 struct Hello { host: Host }
 
@@ -48,6 +48,7 @@ impl Plugin for Hello {
     }
     fn call_concluded(&mut self, call: ConcludedCall) {
         self.host.info(format!("TG {} for {} ms", call.call.talkgroup, call.call.audio_ms()));
+        self.host.call_result(&call.path, Outcome::Ok, "", "");
     }
 }
 

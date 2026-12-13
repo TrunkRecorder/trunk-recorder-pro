@@ -5,6 +5,25 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A call a plugin never reports on is counted on its card, so a plugin that doesn't report on every
+  call now shows failures and, past 5% of its calls, a failing-calls warning on the Health tab until
+  it's updated.** The recorder already gave up on such a call after an hour and settled its files as
+  for a failure, but no card said so: a plugin that sends no `call.result` for some calls (those it
+  ignores, say) looked healthy while each of those calls' files waited the hour, in the RAM spool when
+  it's on. Each is now a failure on the plugin's card, "no result within an hour", and its log says how
+  many, at most every 30 s. A report that comes later isn't counted again, the hour stops while nothing
+  is recording, and its **Last result** stays the last the plugin itself sent.
+  These catalog plugins skip reports on ordinary calls and need updating once their next release is out:
+  - **Claude (MCP)** 0.2.1 or below: every call.
+  - **Retention** 0.1.2 or below: every call.
+  - **Whisper** 0.1.0 or below: calls it doesn't transcribe.
+  - **Zello Streaming** 0.3.1 or below: calls it doesn't stream.
+- **A call the recorder can't give a plugin is settled at once.** A finished call a plugin was too
+  far behind to take was still waited on for the hour; it's now failed at once, so **Keep when a
+  plugin fails** keeps its files as it did after the hour. It's counted under **Fell behind**, as
+  before, not again as a failure on the card.
+- **Plugin SDK:** the example plugin reports on its calls, and `Plugin::call_concluded` says it must.
+
 ## [0.7.2] — 2026-12-13
 
 An interface release. Headings and figures read in order of importance; Talkgroups recorded has a picker that

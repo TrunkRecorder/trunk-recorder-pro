@@ -1734,9 +1734,10 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     let _ = told.send(EngineCmd::Saved { call: Box::new(f.call.clone()), call_num: f.record.call_num, path: call.path.clone(), bytes });
     ctx.plugins.archive.expect(&f.rel, &to_plugins.takers, r, &base, spooled.as_deref(), Some(wav_written), Some(f.record.stop_time_ms.max(0) as u64));
     if let Some(h) = host {
-        // (A plugin that can't be given it after all, its scope having changed since, has skipped it.)
-        for label in h.concluded(f.call.system, &f.rel, f.record, trunk_recorder_plugin::CallFiles { json: json_at, wav: wav_at, m4a }, &to_plugins.takers) {
-            ctx.plugins.archive.result(&f.rel, &label, trunk_recorder_plugin::Outcome::Skipped, None);
+        // (A plugin that can't be given it after all has skipped it, its scope having changed since,
+        // or failed on it, too far behind to take it.)
+        for (label, outcome) in h.concluded(f.call.system, &f.rel, f.record, trunk_recorder_plugin::CallFiles { json: json_at, wav: wav_at, m4a }, &to_plugins.takers) {
+            ctx.plugins.archive.result(&f.rel, &label, outcome, None);
         }
     }
 }

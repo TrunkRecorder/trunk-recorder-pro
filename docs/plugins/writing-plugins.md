@@ -272,7 +272,9 @@ recorder something that isn't a message (it logs such a line rather than choke o
 each call's files until every plugin taking recorded calls has reported on it, then deletes what
 the user's **Archive** settings don't keep. `ok`, `skipped` and `declined` count the same there: the plugin is
 finished with the call. Only `failed` matters, and keeps the files when the user has **Keep when a
-plugin fails** on. A call your plugin never reports on counts as failed after an hour.
+plugin fails** on. A call your plugin never reports on counts as failed after an hour (of recording):
+your card in the Health tab counts it as a failure, "no result within an hour", and your log says how
+many there have been. A report that comes after that isn't counted again.
 
 The recorder times every call it gives you, from the call's end to your `ok`, and shows that age
 on your card in the Health tab with its parts: how long the user's delay rules held it, and how
