@@ -83,6 +83,14 @@ fn spec_serial(spec: &str) -> &str {
     spec.split_once("serial=").map_or("", |(_, s)| s)
 }
 
+/// What `HackRf::open` takes to open the radio `list()` gave as `spec`: `list()` writes
+/// `hackrf:serial=<sn>` (`hackrf:` for one with no serial), and `open` takes what follows `hackrf:`
+/// (`serial=<sn>`, or "" for the first found). The whole spec matches nothing (#419).
+#[cfg_attr(windows, allow(dead_code))]
+fn open_spec(spec: &str) -> &str {
+    spec.strip_prefix("hackrf:").unwrap_or(spec)
+}
+
 impl HackrfConfig {
     fn name(&self) -> String {
         format!("HackRF {}", self.takes.said())
@@ -207,7 +215,7 @@ mod native {
         let found = sdr_hackrf::blocking::list();
         let ids: Vec<&str> = found.iter().map(|d| super::spec_serial(&d.spec)).collect();
         let mut h = crate::radio::open_taken("hackrf", &name, &cfg.takes, &ids, |place| {
-            let spec = found[place].spec.clone();
+            let spec = super::open_spec(&found[place].spec).to_string();
             match crate::radio::open(&name, Deadline::Quick, true, move || Ok(HackRf::open(&spec))).map_err(Refused::Passed)? {
                 Ok(h) => Ok(h),
                 Err(e) if super::taken(&e) => Err(Refused::Taken(format!("open {name}: {e}"))),
@@ -270,6 +278,23 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A radio `list()` gives is opened by the part of its spec `open` takes (#419: the whole spec was
+    /// refused before any USB search, so no HackRF opened). Asked with a serial no radio has, so
+    /// nothing is opened: `open` searches for it and says it isn't there, by the spec it was given.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_listed_hackrf_is_opened_by_what_open_takes() {
+        use sdr_hackrf::blocking::HackRf;
+        let sn = "0000000000000000457863c82b6e4a5f";
+        assert_eq!(open_spec(&format!("hackrf:serial={sn}")), format!("serial={sn}"));
+        assert_eq!(open_spec("hackrf:"), "");
+        match HackRf::open(open_spec("hackrf:serial=00000000000000000000000000000419")) {
+            Err(sdr_core::Error::NotFound { spec }) => assert_eq!(spec, "hackrf:serial=00000000000000000000000000000419"),
+            Err(e) => panic!("expected NotFound, got {e}"),
+            Ok(_) => panic!("no radio has that serial"),
+        }
+    }
 
     #[test]
     fn firmware_releases() {
