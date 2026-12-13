@@ -6,14 +6,16 @@ import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, newConventional, newSoapy, newSystem } from "../config.ts";
 import { setSystemEnabled, setView, snapshot, transport, withEvent } from "../controller.ts";
+import { EVENTS_KEPT, HEARD_KINDS } from "../events.gen.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, highest, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
-import type { AdjacentSite, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
+import type { AdjacentSite, CallEntry, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemEvent, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
 import { Overview } from "./Overview.tsx";
 import { EventFeed, EventsPage, eventAt, eventRows, eventsCsv, eventText, lasted } from "./Events.tsx";
-import { OriginNote, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
+import { CallsList, callsPage, OriginNote, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
+import { NO_PAGES, withPages, type Pages } from "../callPages.ts";
 import { ToneTable } from "./Tones.tsx";
 import { RfPage } from "./Rf.tsx";
 import { PlatformPage } from "./Platform.tsx";
@@ -22,15 +24,26 @@ import { PluginHealthPage } from "./PluginHealth.tsx";
 import { StorageView, tablesOf } from "./Storage.tsx";
 import { axisTicks, TimeSeries } from "../charts.tsx";
 
+// (Ids as the recorder numbers a config's systems and sites: from 1, in order (running() numbers the config's so).
+// Keys as it gives them: a system's own; a site named as its system under it, another under `site/`.)
 const site = (index: number, name: string, identity: Partial<SiteIdentity>, adjacent: AdjacentSite[] = []): SiteStatus => ({
-  index, name, nowS: 10, controlChannelHz: 851_000_000 + index * 500_000, source: 0,
+  index, siteId: index + 1, key: "", name, nowS: 10, controlChannelHz: 851_000_000 + index * 500_000, source: 0,
   identity: { nac: 0x1f1, wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: null, ...identity },
   good: 100, bad: 0, modulation: null, activeCalls: 0, recording: 0, callsConcluded: 0, mismatch: null, adjacent,
 });
-const system = (index: number, shortName: string, sites: SiteStatus[]): SystemStatus => ({ index, shortName, activeCalls: 0, recording: 0, conventionalOpen: 0, callsConcluded: 0, sites });
+const system = (index: number, shortName: string, sites: SiteStatus[]): SystemStatus => ({
+  index, id: index + 1, key: `sys/${shortName}`, shortName, activeCalls: 0, recording: 0, conventionalOpen: 0, callsConcluded: 0,
+  sites: sites.map((x) => ({ ...x, key: x.name === shortName ? `sys/${shortName}` : `sys/${shortName}/site/${x.name}` })),
+});
 
 /** The recorder says hello with `c` and is running these systems, these calls on the air. */
 function running(c: Config, systems: SystemStatus[], calls: Partial<CallView>[] = []): void {
+  let n = 0;
+  c.systems.forEach((x, i) => {
+    x.id ??= i + 1;
+    for (const y of x.sites) y.id ??= ++n;
+  });
+  c.conventional.forEach((x, i) => void (x.id ??= c.systems.length + i + 1));
   // The greeting: how things are, then hello.
   const greeting: FromRecorder[] = [
     { type: "state", phase: "running", error: null, ended: false, restartNeeded: false },
@@ -89,9 +102,26 @@ test("Overview: Recorders says the most recording at once in the last 24 h, unde
   assert.equal(highest(undefined), null);
 });
 
+test("Overview: a system's sites are matched to their status by id and read by the keys the recorder gives", () => {
+  twoSites();
+  const [dcfd] = dashSystems(snapshot());
+  assert.deepEqual(dcfd.sites.map((x) => [x.id, x.key, x.status?.name]), [[1, "sys/dcfd", "dcfd"], [2, "sys/dcfd/site/south", "south"]]);
+  assert.equal(dcfd.key, "sys/dcfd");
+  // Renamed in Setup since Start: still its status, by id, and its series as the recorder keeps them.
+  const c = structuredClone(snapshot().config!);
+  c.systems[0].sites[1].name = "southside";
+  transport.onMessage({ type: "config", config: c, version: 2 });
+  const [again] = dashSystems(snapshot());
+  assert.deepEqual([again.sites[1].name, again.sites[1].key, again.sites[1].status?.name], ["southside", "sys/dcfd/site/south", "south"]);
+  // With no status of it: the keys are the config's, as the recorder gives them (Config::series_keys).
+  transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [], load: 0, calls: [] });
+  assert.deepEqual(dashSystems(snapshot())[0].sites.map((x) => x.key), ["sys/dcfd", "sys/dcfd/site/southside"]);
+});
+
 test("Overview: a system switched off while recording keeps its card, Not recording, with a Start that switches it on", () => {
   const c = defaultConfig();
   c.systems.push(newSystem(c, { shortName: "dcfd", controlChannelsHz: [851_000_000] }), newSystem(c, { shortName: "other", controlChannelsHz: [852_000_000] }));
+  [c.systems[0].id, c.systems[1].id] = [1, 2];
   // Its switch turned off in Setup (or by its Stop): the run still has it, off.
   c.systems[1].enabled = false;
   running(c, [system(0, "dcfd", [site(0, "dcfd", { site: 1 })]), { ...system(1, "other", []), enabled: false }]);
@@ -102,13 +132,13 @@ test("Overview: a system switched off while recording keeps its card, Not record
   const page = text(renderToString(<Overview />));
   assert.match(page, /dcfd P25 Stop /);
   assert.match(page, /other P25 Start Not recording — The other systems record on\. Its radios stay open/);
-  // Its Start: the recorder switches it on (setSystemEnabled), as Setup's Record would.
+  // Its Start: the recorder switches it on (setSystemEnabled, by its id), as Setup's Record would.
   const sent: ToRecorder[] = [];
   const send = transport.send.bind(transport);
   transport.send = (m) => void sent.push(m);
-  setSystemEnabled("other", true);
+  setSystemEnabled(xs[1].id!, true);
   transport.send = send;
-  assert.deepEqual(sent, [{ type: "setSystemEnabled", system: "other", enabled: true }]);
+  assert.deepEqual(sent, [{ type: "setSystemEnabled", system: 2, enabled: true }]);
   // Not recording: a system switched off has no card.
   transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
   assert.deepEqual(dashSystems(snapshot()).map((x) => x.name), ["dcfd"]);
@@ -150,16 +180,16 @@ test("Decode: a DMR site's page says its colour code, network and site; an NXDN 
 
 test("Decode: a site's neighbours by address (status); its patches once watched (decodeDetail)", () => {
   twoSites([], [
-    { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 9, freqHz: 853_000_000 },
-    { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1, freqHz: 854_000_000 },
-    { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 1, freqHz: 855_000_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 9 }, freqHz: 853_000_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 }, freqHz: 854_000_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 1 }, freqHz: 855_000_000 },
   ]);
   setView("decode", "dcfd", "south");
   const before = text(renderToString(<DecodePage />));
   assert.ok(!before.includes("Patches"));
-  assert.ok(before.includes("BEE00:1A2:1-9 · 853"), before);
-  assert.match(before, /BEE00:954:1-1 · 854\.0+ inter-system/, "a neighbouring system's site, by its address");
-  assert.doesNotMatch(before, /BEE00:1A2:1-1 /, "a site running here (dcfd), on another channel");
+  assert.ok(before.includes("WACN BEE00 · SysID 1A2 · RFSS 1 · Site 9 · 853"), before);
+  assert.match(before, /SysID 954 · RFSS 1 · Site 1 · 854\.0+ inter-system/, "a neighbouring system's site, by its address");
+  assert.doesNotMatch(before, /SysID 1A2 · RFSS 1 · Site 1 /, "a site running here (dcfd), on another channel");
   assert.match(before, /Not recorded 2 Other systems 1/);
   const tg = (talkgroup: number, alphaTag = "") => ({ talkgroup, alphaTag });
   transport.onMessage({
@@ -183,19 +213,19 @@ test("RF: the control channels of adjacent sites on a source, faint, by address;
   setView("rf");
   assert.doesNotMatch(text(renderToString(<RfPage />)), /Adjacent site/, "nothing announced yet");
   status([
-    { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 1, freqHz: 851_000_000 },
-    { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1, freqHz: 853_000_000 },
-    { wacn: 1, sysId: 0x97, rfss: 1, site: 1, freqHz: 853_500_000 },
-    { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 8, freqHz: 853_950_000 },
-    { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 7, freqHz: 860_000_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 1 }, freqHz: 851_000_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 }, freqHz: 853_000_000 },
+    { identity: { wacn: 1, sysId: 0x97, rfss: 1, site: 1 }, freqHz: 853_500_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 8 }, freqHz: 853_950_000 },
+    { identity: { wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site: 7 }, freqHz: 860_000_000 },
   ]);
   const page = text(renderToString(<RfPage />));
-  assert.match(page, /BEE00:954:1-1/);
-  assert.match(page, /00001:097:1-1/, "another WACN's");
+  assert.match(page, /SysID 954 · RFSS 1 · Site 1/);
+  assert.match(page, /WACN 1 · SysID 97 · RFSS 1 · Site 1/, "another WACN's");
   assert.match(page, /Control channel Adjacent site Recording/, "in the legend");
-  assert.doesNotMatch(page, /BEE00:1A2:1-1/, "a site running here is drawn as itself");
-  assert.doesNotMatch(page, /1-8/, "in the source's guard band");
-  assert.doesNotMatch(page, /1-7/, "off every source");
+  assert.doesNotMatch(page, /SysID 1A2 · RFSS 1 · Site 1\b/, "a site running here is drawn as itself");
+  assert.doesNotMatch(page, /Site 8/, "in the source's guard band");
+  assert.doesNotMatch(page, /Site 7/, "off every source");
 });
 
 test("Decode: a DMR site's identity on the one identity line: CC, network, site, then its system code's model and category, calls", () => {
@@ -271,7 +301,7 @@ test("Decode: a conventional system's page has its calls, and each channel's mod
   running(c, []);
   transport.onMessage({
     type: "status",
-    status: { systems: [{ index: 0, shortName: "town", activeCalls: 1, recording: 0, conventionalOpen: 1, callsConcluded: 7, sites: [] }], recording: 0 } as unknown as EngineStatus,
+    status: { systems: [{ index: 0, id: 1, key: "sys/town", shortName: "town", activeCalls: 1, recording: 0, conventionalOpen: 1, callsConcluded: 7, sites: [] }], recording: 0 } as unknown as EngineStatus,
     sources: [], load: 0, calls: [],
   });
   setView("decode");
@@ -373,6 +403,9 @@ test("Radio: a system of several sites says where each talkgroup is most active 
   assert.match(text(dcfd), /Newest\s*Site/, "sortable by site");
   assert.doesNotMatch(text(renderToString(<Talkgroups sys={systems.find((x) => x.name === "other")!} rows={rows} hours={24} />)), /Most active site/);
   assert.doesNotMatch(text(renderToString(<Talkgroups sys={{ ...systems.find((x) => x.name === "dcfd")!, bySite: false }} rows={rows} hours={24} />)), /Most active site/, "Activity by site off");
+  const lowWrite = { ...snapshot(), config: { ...snapshot().config!, storage: { ...snapshot().config!.storage!, lowWrite: true } } };
+  assert.equal(dashSystems(snapshot()).find((x) => x.name === "dcfd")!.bySite, true);
+  assert.equal(dashSystems(lowWrite).find((x) => x.name === "dcfd")!.bySite, false, "low write keeps no sites, as the recorder's StorageSettings::keeps_sites says");
   const sites = text(renderToString(<SitesTable rows={[
     { site: "West", siteId: 1, calls: 412, secs: 6720, share: 85.2, last: Math.floor(Date.now() / 1000) - 120, affiliated: 14, top: true },
     { site: "East", siteId: 2, calls: 0, secs: 0, share: 0, last: 0, affiliated: 2, top: false },
@@ -381,6 +414,43 @@ test("Radio: a system of several sites says where each talkgroup is most active 
   assert.match(sites, /East\s*0\s*0 s\s*0%\s*2\s*—/, "radios there, none heard talking");
   assert.doesNotMatch(sites.split("East")[1], /MOST ACTIVE/);
   assert.match(text(renderToString(<SitesTable rows={[]} />)), /Not heard on any site in this range/);
+});
+
+test("Radio: a radio's Calls card pages back through the store, says its error, and asks no more at the end", async () => {
+  twoSites();
+  const sys = dashSystems(snapshot()).find((x) => x.name === "dcfd")!;
+  const sent: ToRecorder[] = [];
+  const send = transport.send;
+  transport.send = (m) => void sent.push(m);
+  const entry = (at: number) => ({ path: `dcfd/7-${at}`, record: { short_name: "dcfd", talkgroup: 7, talkgroup_tag: "Fire Disp", start_time_ms: at, call_length: 4, encrypted: 0 } }) as unknown as CallEntry;
+  /** The recorder answers the last `callsQuery` asked. */
+  const answer = async (asked: Promise<Pages> | null, entries: CallEntry[], more: { next?: string; error?: string } = {}) => {
+    const q = sent.at(-1) as Extract<ToRecorder, { type: "callsQuery" }>;
+    transport.onMessage({ type: "callsResult", id: q.id, entries, ...more });
+    return (await asked)!;
+  };
+  const card = (page: Pages | null) => text(renderToString(<CallsList sys={sys} unit={4242} page={page} older={() => {}} />));
+  try {
+    const filter = { system: "dcfd", unit: 4242 };
+    assert.match(card(null), /Loading…/);
+    let page = withPages(NO_PAGES, await answer(callsPage(filter, NO_PAGES.cursors), [entry(2000), entry(1000)], { next: "c1" }));
+    assert.deepEqual(sent.map((m) => m.type === "callsQuery" && [m.system, m.unit, m.cursor, m.limit]), [["dcfd", 4242, undefined, 25]]);
+    assert.equal((card(page).match(/Fire Disp/g) ?? []).length, 2);
+    assert.match(card(page), /Load older/);
+    // Load older: on from where it left off, the older calls after the first page's.
+    page = withPages(page, await answer(callsPage(filter, page.cursors), [entry(500)]));
+    assert.equal((sent.at(-1) as Extract<ToRecorder, { type: "callsQuery" }>).cursor, "c1");
+    assert.deepEqual(page.entries.map((c) => c.path), ["dcfd/7-2000", "dcfd/7-1000", "dcfd/7-500"]);
+    assert.doesNotMatch(card(page), /Load older/, "no more: nothing offered");
+    assert.equal(callsPage(filter, page.cursors), null, "and nothing asked");
+    // A store that doesn't index calls by radio says so; its recent calls are the card's, shown with why.
+    const why = "the store doesn't index calls by radio (Setup → Data): only the recent calls";
+    const recent = withPages(NO_PAGES, await answer(callsPage(filter, {}), [entry(3000)], { error: why }));
+    assert.match(card(recent), /index calls by radio/);
+    assert.match(card(recent), /Fire Disp/);
+  } finally {
+    transport.send = send;
+  }
 });
 
 test("Radio: each system's card opens its system from anywhere on it, without an Open link", () => {
@@ -431,11 +501,15 @@ test("Radio: a system's Tones card names its signals and goes to them in Setup; 
     tg: 20341, alphaTag: "Norwalk EMS 1", pattern: "two_tone", tones: [781.25, 875], lengths: [0.98, 2.98], digits: "", knox: false, cycles: 0, format: "Quick Call II",
     text: "two-tone 781.25 → 875 Hz, 0.98 + 2.98 s (Quick Call II)", count: 3, first: 0, last: 0, radios: [{ unit: 7, name: "E7", n: 3 }], frame: true, ids: ["QC2 126/128"], signals: ["NORWALK_EMS"], ...r,
   });
-  const rows = [row({}), row({ tg: 20342, alphaTag: "", pattern: "digits", tones: [], digits: "12#", text: "DTMF 12#", ids: [], signals: [] })];
+  const rows = [row({ callPath: "dcfd/2026/12/12/20341-1765500000_851012500" }), row({ tg: 20342, alphaTag: "", pattern: "digits", tones: [], digits: "12#", text: "DTMF 12#", ids: [], signals: [] })];
   const html = renderToString(<ToneTable rows={rows} system="dcfd" at={0} />);
-  const lines = [...html.matchAll(/<tr>(.*?)<\/tr>/g)].slice(1).map((m) => text(m[1]).trim());
+  const trs = [...html.matchAll(/<tr>(.*?)<\/tr>/g)].slice(1).map((m) => m[1]);
+  const lines = trs.map((x) => text(x).trim());
   assert.match(lines[0], /^Norwalk EMS 1 20341 two-tone 781\.25 → 875 Hz, 0\.98 \+ 2\.98 s \(Quick Call II\) QC2 126\/128 3 .* E7 ▶ NORWALK_EMS$/, "the recorder's text and its signal");
   assert.match(lines[1], /^20342 DTMF 12# — 3 .* ▶ Add$/, "not a signal yet: Add");
+  // ▶ plays the call the recorder kept it heard on, when one was kept; else its tones.
+  assert.match(trs[0], /title="Play the newest call it was heard on/);
+  assert.match(trs[1], /title="Play it here"/);
   assert.equal(eventText({ type: "monitorEvent", t: 0, level: "info", kind: "tonePattern", system: "dcfd", talkgroup: 20341, text: "two-tone 781.25 → 875 Hz", signals: ["NORWALK_EMS"] }), "dcfd: NORWALK_EMS (two-tone 781.25 → 875 Hz) on talkgroup 20341");
   assert.equal(eventText({ type: "monitorEvent", t: 0, level: "info", kind: "tonePattern", system: "wood", talkgroup: 1, alphaTag: "Fire Dispatch", text: "two-tone 470.5 → 1034.7 Hz", signals: [] }), "wood: two-tone 470.5 → 1034.7 Hz on talkgroup Fire Dispatch", "by its call's name");
   // A plugin's alert: its headline and text; its row opens the talkgroup it's about, else its system, else the plugins.
@@ -676,8 +750,9 @@ test("Platform: a recordings folder the recorder can't write to turns the light 
   assert.equal(pageHealth(snapshot()).platform.level, "ok");
   assert.doesNotMatch(text(renderToString(<PlatformPage />)), /Can&#x27;t write/);
   assert.match(renderToString(<FolderCheck name="recordings" path="/srv/calls" />), /Writable/);
-  assert.equal(eventText({ type: "monitorEvent", t: now(), level: "bad", kind: "folderUnwritable", folder: "recordings", path: "/srv/calls", why: "Disk is full" }), "Can't write to the recordings folder: Disk is full");
-  assert.equal(eventText({ type: "monitorEvent", t: now(), level: "ok", kind: "folderWritable", folder: "recordings", path: "/srv/calls", lost: 4 }), "Can write to the recordings folder again · 4 files not saved");
+  const full = problem("folder", "recordings", "error", { kind: "unwritable", why: "Disk is full", lost: 4 });
+  assert.equal(eventText({ type: "monitorEvent", t: now(), level: "error", kind: "problem", problem: full }), "Can't write to the recordings folder: Disk is full · 4 files not saved");
+  assert.equal(eventText({ type: "monitorEvent", t: now(), level: "error", kind: "problemGone", problem: full }), "Cleared · Can't write to the recordings folder: Disk is full · 4 files not saved");
 });
 
 test("The computer and the plugins: the page shows the problems the recorder reports, and none it doesn't", () => {
@@ -705,11 +780,11 @@ test("The computer and the plugins: the page shows the problems the recorder rep
   const html = renderToString(<PlatformPage />);
   assert.match(html, /class="stat stat-hero stat-warn"/, "CPU, as the recorder judged it");
   assert.match(html, /<dt>Free<\/dt><dd><span class="fig fig-bad">/, "the disk's room, as the recorder judged it");
-  assert.equal(eventText({ type: "monitorEvent", t: now(), level: "warn", kind: "problem", problem: problem("computer", undefined, "warning", { kind: "hot", celsius: 85 }) }), "Running hot: 85 °C");
+  assert.equal(eventText({ type: "monitorEvent", t: now(), level: "warning", kind: "problem", problem: problem("computer", undefined, "warning", { kind: "hot", celsius: 85 }) }), "Running hot: 85 °C");
   // The call store, once only in the log: the computer's light, in the recorder's words.
   at({}, [problem("store", undefined, "error", { kind: "writeFailed", error: "disk I/O error" })]);
   assert.deepEqual(pageHealth(snapshot()).platform, { level: "bad", why: "The call store couldn't write: disk I/O error" });
-  assert.equal(eventText({ type: "monitorEvent", t: now(), level: "ok", kind: "problemGone", problem: problem("computer", undefined, "warning", { kind: "throttled" }) }), "Cleared · The Pi is throttled (under-voltage or heat)");
+  assert.equal(eventText({ type: "monitorEvent", t: now(), level: "warning", kind: "problemGone", problem: problem("computer", undefined, "warning", { kind: "throttled" }) }), "Cleared · The Pi is throttled (under-voltage or heat)");
 });
 
 /** A plugin that's on and running, with what it said of its work. */
@@ -826,6 +901,21 @@ test("RF: a HackRF's stages, and the sample clock's error once measured", () => 
   status(1.234);
   assert.match(text(renderToString(<RfPage />)), /Clock vs PC \+1\.23 ppm/);
   assert.match(text(renderToString(<RfPage />)), /LNA 24 · VGA 30 · amp/);
+});
+
+test("RF: a source's rate is marked off when the recorder says so, not by the page's own sum", () => {
+  const c = defaultConfig();
+  c.sources = [{ id: 1, type: "hackrf", serial: "", centerHz: 851_000_000, rateHz: 8_000_000, lnaDb: 24, vgaDb: 30, amp: false, biasTee: false, ppm: 0 }];
+  running(c, []);
+  const src: SourceStatus = { index: 0, id: 1, label: "HackRF", centerHz: 851_000_000, rateHz: 8_000_000, rateMeasured: 7_000_000, dropped: 0, errors: 0, lastError: null, ended: false, clockPpm: null, settings: c.sources[0] };
+  transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [src], load: 0, calls: [] });
+  setView("rf");
+  const rate = () => renderToString(<RfPage />).match(/<dt>Rate<\/dt><dd><span class="([^"]*)"/)?.[1];
+  problems();
+  assert.equal(rate(), "fig", "an eighth short, and no problem told: not marked");
+  problems(problem("source", 1, "warning", { kind: "rateOff", measuredHz: 7_000_000, rateHz: 8_000_000 }));
+  assert.equal(rate(), "fig fig-warn");
+  assert.match(text(renderToString(<RfPage />)), /Delivering 7\.000 of 8\.000 MS\/s/, "the problem's words on the card");
 });
 
 test("RF: where a radio's samples were lost, and how its decoding keeps up", () => {
@@ -997,7 +1087,7 @@ test("RF: a source whose gain may be low suggests so (no warning) and offers Tun
   page = text(renderToString(<RfPage />));
   assert.match(page, /Gain may be low · peaks -32 dBFS — Tune gain/);
   assert.match(page, /Best changed since/);
-  assert.equal(eventText({ type: "monitorEvent", t: 0, level: "warn", kind: "sourceQuiet", source: 1, title: "Source 1", peakDb: -32 }), "Source 1: gain may be low · peaks -32 dBFS");
+  assert.equal(eventText({ type: "monitorEvent", t: 0, level: "info", kind: "problem", problem: problem("source", 1, "info", { kind: "gainLow", peakDb: -32 }), title: "Source 1" }), "Source 1: Gain may be low · peaks -32 dBFS — Tune gain");
 });
 
 test("RF: each source card shows the serial its radio opened, and says so when the source names none (first free)", () => {
@@ -1065,64 +1155,102 @@ test("A running source is called by its title and kind, not its label; one the c
 });
 
 test("Events: a trouble coming and going is one row, counted; its start replaces the episode's, its end its end", () => {
-  const ev = (t: number, kind: MonitorEvent["kind"], more: Partial<MonitorEvent> = {}): MonitorEvent => ({ type: "monitorEvent", t, level: "warn", kind, ...more });
   const mem = problem("computer", undefined, "warning", { kind: "memoryShort", usedPct: 58 });
+  const ev = (t: number, kind: "problem" | "problemGone", more: Partial<ProblemEvent> = {}): MonitorEvent => ({ type: "monitorEvent", t, level: "warning", kind, problem: mem, episode: 1, sinceS: 100, ...more });
   let events: MonitorEvent[] = [];
   for (const e of [
-    ev(100, "problem", { problem: mem, episode: 1, sinceS: 100 }),
-    ev(300, "problemGone", { level: "ok", problem: mem, episode: 1, sinceS: 100, ends: true }),
-    ev(900, "problem", { problem: mem, episode: 1, sinceS: 100, times: 2 }),
-    ev(1000, "tgFirstSeen", { level: "info", system: "dcfd", talkgroup: 5 }),
-    ev(1100, "problemGone", { level: "ok", problem: mem, episode: 1, sinceS: 100, times: 2, ends: true }),
+    ev(100, "problem"),
+    ev(300, "problemGone", { ends: true }),
+    ev(900, "problem", { times: 2 }),
+    { type: "monitorEvent", t: 1000, level: "info", kind: "tgFirstSeen", system: "dcfd", talkgroup: 5, alphaTag: "" } as const,
+    ev(1100, "problemGone", { times: 2, ends: true }),
   ])
     events = withEvent(events, e);
   assert.deepEqual(events.map((e) => e.t), [900, 1000, 1100], "the episode's start and end, once each");
   const rows = eventRows(events);
   assert.deepEqual(rows.map((r) => [r.e.kind, r.end?.kind, r.at]), [["problem", "problemGone", 1100], ["tgFirstSeen", undefined, 1000]], "latest first");
-  assert.equal(lasted(rows[0]), "×2 over 17 m");
-  assert.equal(lasted(eventRows([ev(1, "controlLost", { system: "dcfd", episode: 4, sinceS: 1 })])[0]), "going on");
-  assert.equal(lasted(rows[1]), null, "a one-off");
-  const csv = eventsCsv(eventRows([ev(1_800_000_000, "pluginHealth", { plugin: "openmhz", state: "warning", message: 'retrying, "reset"', episode: 9, sinceS: 1_800_000_000 }), ev(1_800_000_010, "pluginHealth", { level: "ok", plugin: "openmhz", state: "ok", message: "", episode: 9, sinceS: 1_800_000_000, ends: true })]));
-  assert.equal(csv, `start,end,level,page,system,event,lasted_s,times\n2027-01-15T08:00:00.000Z,2027-01-15T08:00:10.000Z,warn,Plugins,,"openmhz: warning — retrying, ""reset""",10,1\n`);
+  const s = snapshot();
+  assert.equal(lasted(s, rows[0]), "×2 over 17 m");
+  assert.equal(lasted(s, rows[1]), null, "a one-off");
+  const csv = eventsCsv(eventRows([ev(1_800_000_000, "problem", { problem: problem("plugin", "openmhz", "warning", { kind: "pluginState", message: 'retrying, "reset"' }), episode: 9, sinceS: 1_800_000_000 }), ev(1_800_000_010, "problemGone", { problem: problem("plugin", "openmhz", "warning", { kind: "pluginState", message: 'retrying, "reset"' }), episode: 9, sinceS: 1_800_000_000, ends: true })]));
+  assert.equal(csv, `start,end,level,page,system,event,lasted_s,times\n2027-01-15T08:00:00.000Z,2027-01-15T08:00:10.000Z,warning,Plugins,,"openmhz: retrying, ""reset""",10,1\n`);
+});
+
+test("Events: a control channel lost and regained is one row with how long it lasted", () => {
+  transport.onConnection(true);
+  twoSites();
+  host({});
+  problems();
+  const now = Date.now() / 1000;
+  const lost = problem("site", 2, "error", { kind: "controlLost", hz: 851_500_000 });
+  const at = { system: "dcfd", site: "south" };
+  transport.onMessage({ type: "monitorEvent", t: now - 200, level: "error", kind: "problem", problem: lost, ...at, episode: 3, sinceS: now - 200 });
+  transport.onMessage({ type: "monitorEvent", t: now - 20, level: "error", kind: "problemGone", problem: lost, ...at, episode: 3, sinceS: now - 200, ends: true });
+  const rows = eventRows(snapshot().events);
+  assert.equal(rows.length, 1, "one row");
+  assert.equal(lasted(snapshot(), rows[0]), "3 m");
+  const feed = text(renderToString(<EventFeed events={snapshot().events} />));
+  assert.match(feed, /dcfd site south: Control channel lost, hunting · 851\.50* MHz .* 3 m/);
+  assert.doesNotMatch(feed, /Going on/, "it ended: nothing going on");
+  assert.deepEqual(eventAt(rows[0].e), ["decode", "dcfd"], "its site's system, by id");
 });
 
 test("Events: the page lists every event kept, by system and kind, and Lately and a system's page show the latest", () => {
   const now = Date.now() / 1000;
+  transport.onConnection(true);
   twoSites();
+  host({});
+  const lost = problem("site", 1, "error", { kind: "controlLost", hz: null });
+  const hosts = problem("computer", undefined, "warning", { kind: "hostsDown", upPct: 0, down: ["openmhz.com"] });
   for (const e of [
-    { t: now - 50, level: "bad", kind: "controlLost", system: "dcfd", episode: 70, sinceS: now - 50 },
+    // Named as it was called then ("old"): the page finds its system by the site's id.
+    { t: now - 50, level: "error", kind: "problem", problem: lost, system: "old", episode: 70, sinceS: now - 50 },
     { t: now - 40, level: "info", kind: "tgFirstSeen", system: "other", talkgroup: 77, alphaTag: "Elsewhere" },
-    { t: now - 30, level: "warn", kind: "linkDown", target: "openmhz.com", episode: 71, sinceS: now - 30 },
+    { t: now - 30, level: "warning", kind: "problem", problem: hosts, episode: 71, sinceS: now - 30 },
   ] as MonitorEvent[])
-    transport.onMessage({ ...e, type: "monitorEvent" });
+    transport.onMessage({ ...e, type: "monitorEvent" } as MonitorEvent);
+  // The recorder's list says what's going on: the site's control channel; the hosts are fine again (their end not yet in the feed).
+  problems(lost);
   setView("events");
   const all = text(renderToString(<EventsPage />));
-  assert.match(all, /openmhz\.com: not answering going on .* other: new talkgroup Elsewhere .* dcfd: control channel lost going on/, "the latest first");
+  assert.match(all, /No host checked answers: openmhz\.com .* other: new talkgroup Elsewhere .* old: Control channel lost, hunting .* going on/, "the latest first");
+  assert.doesNotMatch(all, /openmhz\.com going on/, "not on the list: not going on");
   assert.match(all, /Every system/);
   setView("events", "dcfd");
   const one = text(renderToString(<EventsPage />));
-  assert.match(one, /dcfd: control channel lost/);
+  assert.match(one, /old: Control channel lost/);
   assert.doesNotMatch(one, /Elsewhere|openmhz/, "another system's, and the computer's, aren't");
-  assert.match(text(renderToString(<EventFeed events={snapshot().events} />)), /Lately Going on 2 Kept/);
+  assert.match(text(renderToString(<EventFeed events={snapshot().events} />)), /Lately Going on 1 Kept/, "the list's troubles");
+  problems(lost, problem("source", 7, "warning", { kind: "dropping", perS: 3 }), problem("source", 8, "info", { kind: "gainLow", peakDb: -30 }));
+  assert.match(text(renderToString(<EventFeed events={snapshot().events} />)), /Lately Going on 2 Kept/, "a suggestion isn't trouble");
   setView("radio", "dcfd");
   const page = text(renderToString(<RadioPage />));
-  assert.match(page, /Events \(1\) .*dcfd: control channel lost/);
+  assert.match(page, /Events \(1\) .*old: Control channel lost/, "its own problems, by the site's id");
   assert.doesNotMatch(page, /Elsewhere/);
+  setView("radio", "other");
+  assert.doesNotMatch(text(renderToString(<RadioPage />)), /Control channel lost/, "not another system's");
+});
+
+test("Events: the browser keeps the newest of the heard and of the rest, each as many as the recorder", () => {
+  let events: MonitorEvent[] = [];
+  const kept = { heard: 2, rest: 3 };
+  for (let t = 0; t < 10; t++) events = withEvent(events, t % 2 ? { type: "monitorEvent", t, level: "info", kind: "tgFirstSeen", system: "dcfd", talkgroup: t, alphaTag: "" } : { type: "monitorEvent", t, level: "warning", kind: "clockStep", byMs: 5000 }, kept);
+  assert.deepEqual(events.map((e) => e.t), [4, 6, 7, 8, 9], "new radios don't push out the rest");
+  assert.deepEqual([EVENTS_KEPT.heard, EVENTS_KEPT.rest, HEARD_KINDS], [500, 1000, ["tgFirstSeen", "unitFirstSeen", "tonePattern"]]);
 });
 
 test("Lately: a source event says what the source was called then, its radio only on hover", () => {
   const radio = "SoapySDR driver=remote,remote=tcp://radio.example:55132,remote:driver=airspy,remote:prot=tcp";
   const src: SourceStatus = { index: 0, id: 7, label: radio, centerHz: 0, rateHz: 0, rateMeasured: 0, dropped: 0, errors: 0, lastError: null, ended: false, settings: newSoapy() };
   transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [src], load: 0, calls: [] });
-  const ev = (kind: "sourceDrops" | "sourceClipping" | "sourceQuiet" | "sourceRecovered"): MonitorEvent => ({ type: "monitorEvent", t: Date.now() / 1000, level: "warn", kind, source: 7, title: "Source 2 (700-band)", pct: 2, peakDb: -32 });
-  const html = renderToString(<EventFeed events={[ev("sourceDrops"), ev("sourceClipping"), ev("sourceQuiet"), ev("sourceRecovered")]} />);
+  const ev = (kind: "problem" | "problemGone", what: ProblemWhat): MonitorEvent => ({ type: "monitorEvent", t: Date.now() / 1000, level: "warning", kind, problem: problem("source", 7, "warning", what), title: "Source 2 (700-band)" });
+  const html = renderToString(<EventFeed events={[ev("problem", { kind: "dropping", perS: 3 }), ev("problem", { kind: "clipping", pct: 2 }), ev("problemGone", { kind: "dropping", perS: 3 })]} />);
   const shown = text(html);
   assert.doesNotMatch(shown, /driver=|radio\.example/, "no device arguments in the line");
-  assert.match(shown, /Source 2 \(700-band\): dropping samples/);
-  assert.match(shown, /Source 2 \(700-band\): gain too high · 2% clipping/);
-  assert.match(shown, /Source 2 \(700-band\): clean again/);
-  assert.equal(html.split(`title="${radio}"`).length - 1, 2, "the radio on hover (drops, recovered)");
-  assert.equal(html.split(`title="${radio}: samples`).length - 1, 2, "and before the hint (clipping, quiet)");
+  assert.match(shown, /Source 2 \(700-band\): Dropping samples/);
+  assert.match(shown, /Source 2 \(700-band\): Gain too high · 2\.0% clipping/);
+  assert.match(shown, /Source 2 \(700-band\): Cleared · Dropping samples/);
+  assert.equal(html.split(`title="${radio}"`).length - 1, 3, "the radio on hover");
 });
 
 test("History spans: a week from memory or files; further as the store keeps the dashboard's history", () => {

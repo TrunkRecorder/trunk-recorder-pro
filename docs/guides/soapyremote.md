@@ -115,7 +115,7 @@ crystal allows for a minute and a half: over the network, samples late are only 
 then). See [A radio over the network](../troubleshooting.md#a-radio-over-the-network). Judge
 drops by **how often** rather than how many samples: count the minutes with any, in windows of the
 same length (an hour, say), before and after a change. The RF page's **Over time** chart shows them,
-and `statsQuery` gives the per-minute `<source>/dropped` series (`src/soapy-<host>:<port>`, by the server's address)
+and `statsQuery` gives the per-minute `<source>/dropped` series (`src/soapy-<host>:<port>`, by the server's address in lower case, the port `55132` when `remote=` leaves it off: one server however it's spelled)
 ([Statistics and history](../api/README.md#statistics-and-history)). Leave out the minutes around a
 deliberate restart, and press [Reset counts](dashboard.md#reset-counts) after a fix so a new drop
 stands out.

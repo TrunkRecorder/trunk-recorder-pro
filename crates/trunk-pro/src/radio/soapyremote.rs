@@ -17,27 +17,21 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use mdns_sd::{RecvTimeoutError, ScopedIp, ServiceEvent};
-use serde::Serialize;
 use trunk_app::config::{soapy_remote, Source, SourceKind};
+
+use super::FoundRadio;
 
 /// The service type SoapyRemote's servers announce.
 pub const SERVICE: &str = "_soapy._tcp.local.";
 
-/// A server found on the network.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Server {
-    /// Its host name ("radiopi.local").
-    pub host: String,
-    /// Where it's reached, `host:port` (its IPv4 address: SoapyRemote's own search uses those).
-    pub server: String,
-    /// The radios it offers, as asked when it was found; none: not asked (a source uses it).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub radios: Option<usize>,
-    /// Why they couldn't be listed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(skip)]
-    devices: Vec<serde_json::Value>,
+/// A server found on the network, as the interface is told of it.
+pub use trunk_app::protocol::SoapyServer;
+
+/// A server found, and the radios it offers.
+#[derive(Clone, Debug)]
+struct Server {
+    told: SoapyServer,
+    radios: Vec<FoundRadio>,
 }
 
 /// The servers found, by their service's full name.
@@ -46,9 +40,6 @@ static SERVERS: Mutex<BTreeMap<String, Server>> = Mutex::new(BTreeMap::new());
 /// How long a server's resolutions are gathered before it's asked: one comes from each of this
 /// computer's network interfaces it's heard on, each with the addresses there.
 const GATHER: Duration = Duration::from_secs(1);
-/// Network interfaces of containers and virtual machines on this computer (Docker's bridges and their
-/// veths, libvirt's, VirtualBox's, LXD's): an address on one is reached from this computer alone.
-const VIRTUAL: &[&str] = &["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "lxcbr", "lxdbr", "cni", "podman"];
 
 /// A server being heard, before it's asked: its host, port and addresses (each with the interfaces it came on).
 struct Heard {
@@ -88,7 +79,7 @@ pub fn watch(sources: impl Fn() -> Vec<Source> + Send + 'static, changed: impl F
                     // (Let go of before `changed`, which lists them.)
                     let gone = SERVERS.lock().unwrap().remove(&fullname);
                     if let Some(gone) = gone {
-                        log::info!("SoapyRemote server at {} is gone", gone.server);
+                        log::info!("SoapyRemote server at {} is gone", gone.told.server);
                         changed();
                     }
                 }
@@ -99,15 +90,16 @@ pub fn watch(sources: impl Fn() -> Vec<Source> + Send + 'static, changed: impl F
             for fullname in due {
                 let Some(h) = heard.remove(&fullname) else { continue };
                 let Some(ip) = address(&h.addrs) else { continue };
-                let mut found = Server { host: h.host, server: format!("{ip}:{}", h.port), radios: None, error: None, devices: vec![] };
-                if !sources().iter().any(|src| uses(src, &found)) {
-                    match super::soapy::find_remote(&found.server) {
-                        Ok(d) => (found.radios, found.devices) = (Some(d.len()), d),
-                        Err(e) => found.error = Some(e),
+                let mut found = Server { told: SoapyServer { host: h.host, server: format!("{ip}:{}", h.port), radios: None, error: None }, radios: vec![] };
+                if !sources().iter().any(|src| uses(src, &found.told)) {
+                    match super::soapy::find_remote(&found.told.server) {
+                        Ok(d) => (found.told.radios, found.radios) = (Some(d.len()), d),
+                        Err(e) => found.told.error = Some(e),
                     }
                 }
-                let what = found.error.clone().unwrap_or_else(|| found.radios.map_or("in use".into(), |n| format!("{n} radio{}", if n == 1 { "" } else { "s" })));
-                log::info!("SoapyRemote server found at {} ({}): {what}", found.server, found.host);
+                let t = &found.told;
+                let what = t.error.clone().unwrap_or_else(|| t.radios.map_or("in use".into(), |n| format!("{n} radio{}", if n == 1 { "" } else { "s" })));
+                log::info!("SoapyRemote server found at {} ({}): {what}", t.server, t.host);
                 SERVERS.lock().unwrap().insert(fullname, found);
                 changed();
             }
@@ -116,25 +108,26 @@ pub fn watch(sources: impl Fn() -> Vec<Source> + Send + 'static, changed: impl F
 }
 
 /// The servers found, for the interface (Setup's SoapySDR source).
-pub fn servers() -> Vec<Server> {
-    SERVERS.lock().unwrap().values().cloned().collect()
+pub fn servers() -> Vec<SoapyServer> {
+    SERVERS.lock().unwrap().values().map(|s| s.told.clone()).collect()
 }
 
-/// The radios the servers found offer, as SoapySDR lists devices ([`super::soapy::json`]).
-pub fn devices() -> Vec<serde_json::Value> {
-    SERVERS.lock().unwrap().values().flat_map(|s| s.devices.clone()).collect()
+/// The radios the servers found offer, as SoapySDR lists devices ([`super::soapy::found`]).
+pub fn found() -> Vec<FoundRadio> {
+    SERVERS.lock().unwrap().values().flat_map(|s| s.radios.clone()).collect()
 }
 
-/// The address a server is reached at: an IPv4 one (SoapyRemote's own search uses those), not link-local,
-/// on a network interface that isn't a container's or a virtual machine's if it has one; the lowest.
+/// The address a server is reached at: an IPv4 one (SoapyRemote's own search uses those) another device
+/// could use ([`crate::reach::usable`]), heard on a network interface that isn't a container's or a virtual
+/// machine's ([`crate::reach::on_virtual`]) if it has one; the lowest.
 fn address(addrs: &BTreeMap<Ipv4Addr, Vec<String>>) -> Option<Ipv4Addr> {
-    let usable = addrs.iter().filter(|(ip, _)| !ip.is_link_local() && !ip.is_loopback());
-    let real = |ifaces: &Vec<String>| ifaces.is_empty() || ifaces.iter().any(|i| !VIRTUAL.iter().any(|v| i.starts_with(v)));
+    let usable = addrs.iter().filter(|(ip, _)| crate::reach::usable((**ip).into()));
+    let real = |ifaces: &Vec<String>| ifaces.is_empty() || ifaces.iter().any(|i| !crate::reach::on_virtual(i));
     usable.clone().find(|(_, i)| real(i)).or_else(|| usable.clone().next()).map(|(ip, _)| *ip)
 }
 
 /// Whether `src` opens a radio on `server` (by its address or its host name).
-fn uses(src: &Source, server: &Server) -> bool {
+fn uses(src: &Source, server: &SoapyServer) -> bool {
     let SourceKind::Soapy { args, .. } = &src.kind else { return false };
     let Some(at) = soapy_remote(args) else { return false };
     let port = server.server.rsplit_once(':').map_or("", |(_, p)| p);
@@ -161,7 +154,7 @@ mod tests {
 
     #[test]
     fn a_source_on_the_server() {
-        let found = Server { host: "radiopi.local".into(), server: "192.168.1.20:55132".into(), radios: None, error: None, devices: vec![] };
+        let found = SoapyServer { host: "radiopi.local".into(), server: "192.168.1.20:55132".into(), radios: None, error: None };
         assert!(uses(&soapy("driver=remote,remote=tcp://192.168.1.20:55132,remote:driver=airspy"), &found));
         assert!(uses(&soapy("driver=remote,remote=192.168.1.20"), &found), "the port left off is 55132");
         assert!(uses(&soapy("driver=remote,remote=tcp://RadioPi.local,remote:driver=airspy"), &found), "by its host name");

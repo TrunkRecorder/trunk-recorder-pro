@@ -238,23 +238,26 @@ away; all go when the plugin stops or restarts. (Since SDK 0.16.0.)
 
 ```json
 { "type": "alert", "title": "Emergency", "text": "TG 1541 Prisons PICC", "rule": "Emergencies",
-  "short_name": "phila", "talkgroup": 1541, "call_id": 4182 }
+  "systemId": 3, "talkgroup": 1541, "callId": 4182 }
 ```
 
 Something for the people watching the recorder to know now: an emergency, a talkgroup heard for
 the first time, a page a rule matched. The recorder puts it on its event feed (the dashboard's
 Lately and Events pages, and every connection's [`monitorEvent`](../../api/README.md) of kind
 `alert`, View connections too) and keeps it with the recent events, so an app that connects later
-still gets it. It isn't for the plugin's own health (`status`, `notice`), nor for every call.
+still gets it. It isn't for the plugin's own health (`status`, `notice`), nor for every call. Its
+fields are camelCase, as the feed's events are: the feed's `alert` is this message as sent, with
+the plugin's id and the system's short name beside it. (Since SDK 0.23.0: `systemId` in place of
+`short_name`, and `transmissionId`, `callId` in place of `transmission_id`, `call_id`.)
 
 | Field | |
 |---|---|
 | `title` | The headline: `Emergency`, a rule's own title |
 | `text` | Optional: for a person to read |
 | `rule` | Optional: what in the plugin raised it (a rule's name) |
-| `short_name`, `talkgroup`, `unit` | Optional: the system, talkgroup and radio it's about. With a system and talkgroup, its row opens that talkgroup |
-| `transmission_id`, `path` | Optional: the concluded call it's about, and where it's filed (the `call.concluded`'s `path`): what an app plays |
-| `call_id` | Optional: instead, the call still running (a `call.start`'s `id`, a tap chunk's `call_id`) |
+| `systemId`, `talkgroup`, `unit` | Optional: the system (by its id, `hello`'s `systems[].id`, every event's `system_id`), talkgroup and radio it's about. With a system and talkgroup, its row opens that talkgroup. A system the recorder doesn't have is read as none: the alert is still shown |
+| `transmissionId`, `path` | Optional: the concluded call it's about, and where it's filed (the `call.concluded`'s `path`): what an app plays |
+| `callId` | Optional: instead, the call still running (a `call.start`'s `id`, a tap chunk's `call_id`) |
 
 ### `call.result`
 
@@ -336,6 +339,7 @@ Every field but `request` is optional, and each narrows the calls:
 | `from`, `to` | Unix ms: calls that started at or after `from`, and before `to` |
 | `cursor` | The last page's `next`, for the page after it |
 | `limit` | Calls on a page, 1 to 500; 100 when left out |
+| `path` | The call filed at this path alone (a `call.concluded`'s `path`, an alert's): one call fetched by what the store keys it by (since SDK 0.23.0) |
 
 The recorder answers from its call store (the calls it indexes, `storage.retentionDays` of them),
 the latest calls included; with the store off, from the recent calls alone. Ask this way rather

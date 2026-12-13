@@ -19,7 +19,7 @@ trunk-app.workspace = true
 trunk-recorder-plugin.workspace = true
 serde_json.workspace = true
 rtlsdr-nusb = "0.3"
-# Asking whether a dongle is free (radio::rtl::devices): the version rtlsdr-nusb uses.
+# Where a dongle is plugged in, and resetting it (radio::rtl): the version rtlsdr-nusb uses.
 nusb = "0.2"
 # Airspy R2 / Mini and HydraSDR RFOne (radio::airspy): our fork of libairspy-rs, in crates/libairspy-rs.
 libairspy-rs = { path = "../libairspy-rs" }

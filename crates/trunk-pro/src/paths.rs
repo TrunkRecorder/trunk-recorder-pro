@@ -14,6 +14,16 @@ pub fn config_path(arg: Option<&str>) -> PathBuf {
     arg.map(PathBuf::from).unwrap_or_else(|| crate::config::config_dir().join("config.json"))
 }
 
+/// TETRA's speech codec tables: where `--tetra-codec` says, else the folder beside the
+/// config ([`trunk_app::tetra_codec`]). The one place a command finds them.
+pub fn tetra_codec(a: &crate::Args) -> trunk_app::tetra_codec::TetraCodec {
+    use trunk_app::tetra_codec::TetraCodec;
+    match a.get("tetra-codec") {
+        Some(p) => TetraCodec::new(p.into()),
+        None => TetraCodec::beside(&config_path(a.get("config"))),
+    }
+}
+
 /// Keep everything beside `config_path` from now on. Called once, when the
 /// config is known (a later call is ignored).
 pub fn init(config_path: &Path) {

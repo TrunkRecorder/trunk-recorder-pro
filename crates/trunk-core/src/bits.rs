@@ -1,4 +1,5 @@
-//! Bit helpers the protocols share: MSB-first bit fields, CRCs, and a convolutional code's Viterbi decoder.
+//! Bit helpers the protocols share: MSB-first bit fields, CRCs, and a convolutional code's encoder
+//! and Viterbi decoder.
 
 /// Bits `a..b` of `buf`, MSB first (bit 0 is the top bit of byte 0).
 pub fn field(buf: &[u8], a: usize, b: usize) -> u32 {
@@ -97,6 +98,25 @@ pub fn viterbi<const N: usize>(soft: &[f32], code: impl Fn(u8, u8) -> [u8; N]) -
         st = st >> 1 | from[t][st as usize] << 3;
     }
     out
+}
+
+/// The K=5 convolutional encoder [`viterbi`] decodes, from state 0: `code`'s N bits for each input
+/// bit (as [`viterbi`] takes it).
+pub fn conv_encode<const N: usize>(bits: &[u8], code: impl Fn(u8, u8) -> [u8; N]) -> Vec<u8> {
+    let mut st = 0u8;
+    let mut out = Vec::with_capacity(bits.len() * N);
+    for &b in bits {
+        out.extend(code(st, b & 1));
+        st = (st << 1 | (b & 1)) & 15;
+    }
+    out
+}
+
+/// How many of the known bits of `soft` (as [`viterbi`] takes them: 0 unknown or punctured) `coded`
+/// disagrees with: with `coded` the decoded bits encoded again ([`conv_encode`]), the bits the
+/// decoder corrected.
+pub fn corrected(soft: &[f32], coded: &[u8]) -> u32 {
+    coded.iter().zip(soft).filter(|&(&b, &s)| s != 0.0 && (b != 0) != (s > 0.0)).count() as u32
 }
 
 #[cfg(test)]

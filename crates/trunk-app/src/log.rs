@@ -257,6 +257,7 @@ pub fn line(r: &Record, f: &Format, color: bool) -> String {
                 NotRecorded::NoRecorder => (YEL, "no recorder available"),
                 NotRecorded::NoFrequency => (YEL, "no channel table for its band"),
                 NotRecorded::NoDecoder => (YEL, "no decoder for its voice"),
+                NotRecorded::DecoderFailed => (RED, "its channel's decoder failed"),
             };
             s.push_str(&format!("{}Not Recording: {what}{rst}", c(tone)));
         }

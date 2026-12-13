@@ -6,7 +6,7 @@
 //!
 //! In JSON: `{"about": {"of": "site", "id": 2}, "level": "error", "what": {"kind": "controlPoor",
 //! "lostPct": 34.0}, "since": 1790771560.0}`. A kind or a thing a newer recorder adds reads as
-//! [`What::Other`] or [`About::Other`].
+//! [`What::Other`] or [`About::Other`], and a level as `info`.
 
 use serde::{Deserialize, Serialize};
 
@@ -92,8 +92,9 @@ pub enum What {
     /// A TETRA carrier of a site whose control channel, on this frequency (Hz), no source receives:
     /// no calls on it can be followed.
     ControlElsewhere { hz: f64 },
-    /// Its control channel stopped decoding: hunting.
-    ControlLost,
+    /// Its control channel stopped decoding: hunting. `hz`: the control channel it's on, Hz (as it
+    /// hunts, the one it tries; none: none yet).
+    ControlLost { hz: Option<f64> },
     /// Control messages lost, %.
     ControlPoor { lost_pct: f64 },
     /// Messages a second, against its usual.
@@ -103,6 +104,14 @@ pub enum What {
     NoRecorder,
     /// Calls lost lately outside every source's band.
     OutOfBand,
+    /// Its voice needs a codec that doesn't come with the app and isn't set up (TETRA's tables):
+    /// its calls are followed, not recorded.
+    NoCodec,
+    // ── a site or a system ──
+    /// Its decoding panicked, was reset, and after the last reset the recorder allows (three) was
+    /// left off until recording starts again: a site's control channel (`hz` empty), or a system's
+    /// voice or conventional channels on these frequencies, Hz (no call is recorded there).
+    DecoderStopped { hz: Vec<f64> },
     // ── the computer ──
     /// A folder calls are written to takes no files: why, in a few words, and the files not written since.
     Unwritable { why: String, lost: u64 },
@@ -120,8 +129,9 @@ pub enum What {
     /// A Raspberry Pi throttled (under-voltage or heat).
     Throttled,
     Hot { celsius: f64 },
-    /// Of the hosts checked (`monitor.checkHosts`), the share answering, %.
-    HostsDown { up_pct: f64 },
+    /// Of the hosts checked (`monitor.checkHosts`), the share answering, %, and those that don't
+    /// (`host:port`, as checked).
+    HostsDown { up_pct: f64, down: Vec<String> },
     /// The clock is off or not synchronized: the clock's verdict, in its words.
     ClockOff { why: String },
     /// Calls are to be kept as M4A (`archiveM4a`, or a plugin that's on takes it) and can't be:
@@ -166,6 +176,8 @@ impl What {
 #[serde(rename_all = "camelCase")]
 pub struct Problem {
     pub about: About,
+    /// How serious (a level this build has no name for: `info`, [`Level::told`]).
+    #[serde(deserialize_with = "Level::told")]
     pub level: Level,
     pub what: What,
     /// Since when, Unix s (when it was first judged so).
@@ -194,5 +206,15 @@ mod tests {
         assert_eq!((computer.about, computer.what.kind()), (About::Computer, "cpuBusy".to_string()));
         let newer: Problem = serde_json::from_str(r#"{"about":{"of":"antenna","id":1},"level":"warning","what":{"kind":"iced","mm":3},"since":1}"#).unwrap();
         assert_eq!((newer.about, newer.what), (About::Other, What::Other));
+    }
+
+    /// A level a newer recorder adds reads as `info`: the `status` message carrying it is still read.
+    #[test]
+    fn a_newer_level_doesnt_lose_the_status() {
+        let p: Problem = serde_json::from_str(r#"{"about":{"of":"computer"},"level":"dire","what":{"kind":"cpuBusy","pct":95},"since":1}"#).unwrap();
+        assert_eq!((p.level, p.what.kind()), (Level::Info, "cpuBusy".to_string()));
+        let status = serde_json::json!({ "type": "status", "problems": [{ "about": { "of": "site", "id": 2 }, "level": "dire", "what": { "kind": "controlPoor", "lostPct": 34.0 }, "since": 5.0 }] });
+        let Ok(crate::HostMessage::Status(s)) = serde_json::from_value::<crate::HostMessage>(status) else { panic!("status not read") };
+        assert_eq!((s.problems.len(), s.problems[0].about.clone()), (1, About::Site(2)));
     }
 }

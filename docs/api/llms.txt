@@ -339,9 +339,9 @@ From the recorder:
   On connecting you get how things are now as ordinary messages, then hello last
   ("caught up": draw the first screen then, and don't treat anything missing as
   missing before it):
-  state, config, talkgroups, unitNames, units, mdcUnits, heard, history, radios, survey, tune (the
+  state, config, talkgroups, unitNames, units, mdcUnits, heard, history, survey, tune (the
   last one, if any), monitorEvent, host
-  (with control access also devices, keys, plugins, interfaces), then
+  (with control access also radios, keys, plugins, interfaces), then
   hello        { version, platform, api, configPath?, surveyBands, capabilities, access, user? }
                access: "listen" | "control", what this connection may do; user: who signed in
                capabilities: what it can do beyond recording, of "service" (quit, files by path, log,
@@ -364,7 +364,7 @@ From the recorder:
   decodeDetail topic decode:<shortName>: { system, channels, sites: [{ index, name, watched: { kind, facts, number, slots,
                carriers, channels, unknown, sysCode } | null }],
                patches: [{ supergroup, members }] }
-  state        { phase, error, ended, restartNeeded }: recording started / stopped
+  state        { phase, error, ended, restartNeeded, appRestart? }: recording started / stopped; appRestart: storage settings waiting for the app's next start
   status       ~2/s while running: { status, sources, load, calls }
   spectrum     ~7/s per radio: { source, centerHz, rateHz, bins: 512 dBFS levels }
   concluded    { entry }: a call was recorded
@@ -374,13 +374,19 @@ From the recorder:
                frames: [{ codec "imbe"|"ambe"|"acelp", bits (hex), e0, errs, erased, kind, tone? }] }
   log          { lines }: topic log (warnings and errors always); { timeS, kind, text, time?, level?, system?, site? }
   callsResult  { id, entries, next?, error? }: answers callsQuery; next is there only when more remain: send it back as cursor
-  monitorEvent { t, level ("info" | "ok" | "warn" | "bad"), kind, … }: something notable (a control
-               channel lost / regained, a talkgroup or radio first seen, a radio dropping samples, a disk or
-               the RAM spool filling, a tone pattern heard, the clock off…): the kinds are MonitorEvent in
-               protocol.ts
+  monitorEvent { t, level ("info" | "warning" | "error"), kind, … }: something notable. A problem's
+               start or end, once it has lasted 10 s: kind "problem" | "problemGone" with problem { about,
+               level, what, since } (as the problems list has it), the names then (system?, site?, title?,
+               device?), episode, sinceS, times?, ends?; else a one-off: tgFirstSeen, unitFirstSeen,
+               tonePattern, spoolFull, clockStep, alert, watchers. The kinds are MonitorEvent in protocol.ts
   host         every 2 s (desktop app): { t, values (series → value now), platform (os, cores, disks[],
                probes[], clock, …) }
   keys         { sources: [{ name, systems, unlocked }] }: key containers waiting for a password (control access)
+  radios       { radios: FoundRadio[], drivers }: the radios found (control access). Each { kind, by ("serial" |
+               "args" | "address"), id, label, bus?, driver?, caps?, error?, taken?: { at, why }, openBy? }: taken is
+               a past observation (another program had it when this recorder last tried, at Unix seconds; say its
+               age, don't refuse the radio for it); openBy is the id of the source here that has it open now.
+               drivers: each driver's { available, detail, searched } (null in the browser build)
   unitAlias    { system (short name), unit, alias }
   error / notice  { message }: about your command
   quit         the recorder is exiting; keep reconnecting, slowly, in case it's restarted
@@ -402,7 +408,9 @@ To the recorder:
     recorder has heard (→ radioResult; listen may send it)
   { type: "subscribe", topics: ["log", "spectrum:0", "rf:0", "decode:<shortName>", "platform", "unit"] }
   A command it can't read (unknown type, a missing field) is answered with an error message.
-  (more in protocol.ts: devices, survey, plugins, …)
+  { type: "listRadios" } / { type: "findRadios" }   the radios found (→ radios, control access; findRadios also
+    searches USRP and SoapySDR and asks radios on the network: a few seconds)
+  (more in protocol.ts: survey, plugins, …)
 Listening is per connection. Send listen again after every hello (each reconnect).
 system is a system's short name; you get its audio from whichever of its sites carries the call.
 

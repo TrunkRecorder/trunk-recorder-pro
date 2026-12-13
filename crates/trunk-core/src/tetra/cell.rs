@@ -45,6 +45,14 @@ pub struct Counts {
     pub air_sym: u64,
 }
 
+impl Counts {
+    /// What a cell's blocks count, decoded and lost: its BSCH and signalling blocks (a site's
+    /// `counts`, a survey's good and bad).
+    pub fn blocks(&self) -> (u64, u64) {
+        (self.bsch + self.blocks, self.bsch_bad + self.blocks_bad)
+    }
+}
+
 /// A burst's share of the air decoded ([`Counts::air_sym`]): of `parts` read, `ok`.
 fn air(ok: u32, parts: u32) -> u64 {
     if parts == 0 {
@@ -78,10 +86,11 @@ impl Cell {
         self.sysinfo
     }
 
-    /// The site as a trunked system names it, as far as heard: the cell's network (its MNC), colour
-    /// code, and location area as its site.
+    /// The site as a trunked system names it, as far as heard: the cell's network (its MCC and MNC),
+    /// colour code, and location area as its site.
     pub fn site_identity(&self) -> Identity {
         let mut id = Identity::default();
+        id.set_opt(IdField::Mcc, self.sync.map(|s| s.mcc as u32));
         id.set_opt(IdField::Network, self.sync.map(|s| s.mnc as u32));
         id.set_opt(IdField::ColorCode, self.sync.map(|s| s.colour as u32));
         id.set_opt(IdField::Site, self.sysinfo.map(|s| s.location_area as u32));

@@ -118,8 +118,8 @@ Check what the app can see:
 trunk-pro devices
 ```
 
-Setup → Radios lists your dongles too, and says when one is `in use by another program` or the app
-has `no permission to open it`. **Dongle not showing up?** on that tab has the short version of
+Setup → Radios lists your dongles too, and says when one was `in use by another program` the last time the
+app tried to open it, and how long ago (close the other program and press **Start**: trying again clears it). **Dongle not showing up?** on that tab has the short version of
 what follows.
 
 - **Plug it straight into the computer.** Skip hubs and extension cables; if one port fails, try
@@ -275,7 +275,7 @@ More in [Conventional](guides/conventional.md).
 
 The source's light goes red with `Dropping samples — CPU or USB can't keep up; calls lose audio`,
 the RF page shows **Dropped** above zero, and the event feed says
-`<source>: dropping samples`. `trunk-pro capture` prints how many it dropped too.
+`<source>: Dropping samples …`. `trunk-pro capture` prints how many it dropped too.
 
 The radio delivers samples at a fixed rate and the driver has only a small buffer: if the app
 doesn't collect them in time, they're lost.
@@ -393,7 +393,7 @@ themselves. Other USRP messages: `USRP can't run at … MSPS (it offers …); se
 ## Clipping or "Peaks at full scale"
 
 The source's light says `Gain too high · N% clipping` or `Gain too high · peaks at full scale`
-(and the event feed `Samples at full scale`). For the opposite the card suggests `Gain may be low · peaks … dBFS`
+(and the event feed the same, after the source's name). For the opposite the card suggests `Gain may be low · peaks … dBFS`
 without changing its light, and not on a source that carried a call in the last day.
 For the first two, the gain is too high, or there's a strong transmitter nearby. Lower the gain a few dB. On the RF
 page, **Headroom** should stay a few dB above zero. More gain isn't better: past a point it
@@ -441,10 +441,11 @@ the code:
 
 | Message | What happened |
 |---|---|
-| `Voice channel 851.01250 MHz reset after a panic: …` | Its receiver started afresh; its calls go on, missing a moment. The third time, the channel closes; its calls end at their timeout |
-| `Channel 155.47500 MHz reset after a panic: …` | A conventional channel closed, its call ended (saved). It opens again on the next carrier; the third time, it stays closed until the next Start |
-| `A call's tone detectors reset after a panic: …` | Tones and pages found so far are kept; the third time, that call is recorded without tone detection |
-| `Control channel decoding reset after a panic: …` | The site started afresh: its calls ended, and it learns its band plan again. The third time, the site stays stopped until the next Start |
+| `Channel 851.01250 MHz reset after a panic: …` (a trunked site's voice channel) | Its receiver started afresh; its calls go on, missing a moment. A panic as the channel opens (decoding the moment before the grant) leaves that call not recorded, `decoderFailed` |
+| `Channel 155.47500 MHz reset after a panic: …` (a conventional channel) | The channel closed, its call ended (saved, its end `decoderFailed`). It opens again on the next carrier |
+| `A call's tone detectors reset after a panic: …` | Tones and pages found so far are kept |
+| `Control channel decoding reset after a panic: …` | The site started afresh: its calls ended (`decoderFailed`), and it learns its band plan again |
+| `… left off after 3 panics, till recording starts again: …` | The third panic of the same part (counted over the run: a voice channel's frequency keeps its count as it closes and opens again). A voice or conventional channel stays closed and its calls aren't recorded (`decoderFailed`); a site stays stopped; a call is recorded without tone detection. The Problems list shows **Decoder stopped** until the next Start |
 | `Recording stopped by a panic: …`, then `Recording started again after a panic` | A panic anywhere else stops recording; it starts again by itself within a few seconds. Calls in progress may be lost |
 | `Stopped by a panic again (started again 3 times in 10 minutes)` | It stopped for good: press **Start**, and report it |
 

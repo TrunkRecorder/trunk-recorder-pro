@@ -14,7 +14,7 @@ can open the recording and ignore these fields.
 | `trp:rule` | object | The rule that made it: `id`, `on`, `if` |
 | `trp:channel` | object | A channel tape's (`VoiceTape` / `ControlTape` as serde writes them, the IQ and marks aside): for `voice`, `freq_hz`, how its decoder is built (`spec`: `voice::VoiceSpec` without keys), `first` and `block` (its push sizes), `preroll_s` (a trunked channel's pre-roll; null on a conventional channel) and `truncated`; for `control`, `site`, `carrier`, `freq_hz`, `rate`, `block`, `t0_s` and `bandplan` |
 | `trp:app` | object | The recorder that made it: `version` |
-| `trp:source` | object | How the radio was set: `type`, `rateHz`, `ppm`, `autoTune`, `guardHz` and its gain settings. No serial number or device address |
+| `trp:source` | object | How the radio was set, as the config writes it: `type`, `id`, `centerHz`, `rateHz`, `ppm`, `autoTune`, `guardHz` and every setting of its kind (gains, bias-T, a bladeRF's bandwidth and wire format, an RFOne's input, a SpyServer's format and gain…). No serial number, index, device address or arguments, SoapySDR device settings, file path, stream URL or name |
 | `trp:start_unix_ms` | double | When the first sample was received, Unix milliseconds (radios of a collection start together by it) |
 | `trp:config` | object | A Trunk Recorder Pro config for this capture's files: its systems and conventional channels and what decides which calls are recorded. No names, keys, plugin settings or paths |
 | `trp:talkgroups` | object | By system short name, talkgroups that aren't plain digital, or are ignored: `number`, `mode`, `ignore`. No names |

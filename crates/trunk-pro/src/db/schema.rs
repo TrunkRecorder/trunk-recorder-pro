@@ -498,6 +498,7 @@ mod tests {
             ("a talkgroup on two", f(&[1, 2], Some(1), None), "calls_system_tg_start"),
             ("a radio", f(&[1], None, Some(7)), "transmissions_radio"),
             ("a radio on two", f(&[1, 2], None, Some(7)), "transmissions_radio"),
+            ("one call by its path", (CallsQuery { path: Some("dcfd/a".into()), ..Default::default() }, Vec::new()), "autoindex_calls"),
         ] {
             let p = plan(filter);
             assert!(p.contains(index), "{what}: {p}");

@@ -97,7 +97,7 @@ pub fn start(ctx: Arc<Ctx>) {
         (
             PathBuf::from(&c.recording.capture_dir),
             recent_folders(&c, now_s),
-            c.storage.retention_days,
+            ctx.opened_storage.retention_days,
         )
     };
     let db = ctx.db.clone();

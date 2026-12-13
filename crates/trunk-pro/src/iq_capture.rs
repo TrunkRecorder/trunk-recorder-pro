@@ -593,20 +593,24 @@ pub fn begin_capture(ctx: &Arc<Ctx>, req: &Request) -> Result<(), String> {
 
 /// `cfg` as a capture of its radio `i` alone is made and replayed: that radio, at the centre it's
 /// tuned to now, and of the systems the sites and conventional channels it reaches (a site by any
-/// of its control, watched or voice channels). Its live figures are of those sites ([`of_capture`]).
+/// of its control, watched or voice channels), pinned (`receiveOn`) to no radio but it, the one
+/// the capture's config has. Its live figures are of those sites ([`of_capture`]).
 fn one_radio(cfg: &Config, i: usize) -> Config {
     let mut s = cfg.sources[i].clone();
     s.center_hz = cfg.resolved_centers()[i];
     let reached = |hz: f64| s.reaches(s.center_hz, hz);
+    let ours = |on: &mut Vec<trunk_core::trunk::SourceId>| on.retain(|id| *id == s.id);
     let mut systems = cfg.systems.clone();
     for sys in &mut systems {
         let all = sys.clone();
         sys.sites.retain(|x| x.control_channels_hz.iter().copied().chain(x.watched_channels(&all)).chain(x.voice_hz(&all)).any(reached));
+        ours(&mut sys.receive_on);
     }
     systems.retain(|sys| !sys.sites.is_empty());
     let mut conventional = cfg.conventional.clone();
     for v in &mut conventional {
         v.channels.retain(|c| reached(c.freq_hz));
+        v.channels.iter_mut().for_each(|c| ours(&mut c.receive_on));
     }
     conventional.retain(|v| !v.channels.is_empty());
     Config { sources: vec![s.clone()], systems, conventional, ..cfg.clone() }
@@ -793,7 +797,6 @@ const SYSTEM_KEYS: &[&str] = &["shortName", "type", "enabled", "defaultMode", "n
 const SITE_KEYS: &[&str] = &["name", "enabled", "controlChannelsHz", "modulation", "expect", "voiceChannelsHz", "bandplan", "bandplanBaseHz", "bandplanSpacingHz", "bandplanOffset", "bandplanHighHz", "lcnTableHz", "dmrChannelsHz", "colorCode", "nxdnRate", "nxdnChannelsHz", "ran", "esk"];
 const CONVENTIONAL_KEYS: &[&str] = &["shortName", "enabled", "squelchDb", "demod", "channels", "recording"];
 const CHANNEL_KEYS: &[&str] = &["freqHz", "mode", "talkgroup", "code", "slot", "matchTalkgroup", "squelchDb", "bandwidthKhz", "enabled", "receiveOn", "autoTune"];
-pub(crate) const RADIO_KEYS: &[&str] = &["type", "rateHz", "ppm", "autoTune", "guardHz", "gainDb", "agc", "antenna", "wireFormat", "gainMode", "gainStep", "lnaStep", "mixerStep", "vgaStep", "lnaDb", "vgaDb", "amp", "biasTee", "gains", "bufLen", "buffers", "packing", "oversample"];
 
 /// The config's systems and how they're recorded, as a config for this
 /// capture's files: what decoding them takes, and nothing else.
@@ -968,7 +971,7 @@ fn save(ctx: &Ctx, cfg: &Config, dir: &Path, req: &Request, before: &(Live, f64)
     let note = &req.note;
     let mut streams = Vec::new();
     for (i, w) in written.iter().enumerate() {
-        let source = keep(&serde_json::to_value(&cfg.sources[i]).unwrap_or_default(), RADIO_KEYS);
+        let source = cfg.sources[i].radio_settings();
         let meta = recording_meta(w, centers[i], cfg.sources[i].rate_hz, source, note, &context);
         let text = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
         let name = format!("source-{i}");
@@ -1348,7 +1351,7 @@ mod tests {
     fn nothing_private_reaches_the_metadata() {
         let cfg = secret_config();
         let c = decode_config(&cfg, &[written(SampleFormat::Cs16)]);
-        let source = keep(&serde_json::to_value(&cfg.sources[0]).unwrap(), RADIO_KEYS);
+        let source = cfg.sources[0].radio_settings();
         let text = format!("{c}{source}");
         assert!(!text.contains("SECRET"), "{text}");
         assert_eq!((&c["systems"][0]["receiveOn"][0], &c["sources"][0]["id"]), (&json!(1), &json!(1)), "pinned to its radio, by its id, which the capture's file keeps");
@@ -1391,6 +1394,12 @@ mod tests {
         assert!(back.sources.len() == 1 && back.systems.is_empty() && back.unreceivable().is_empty(), "a replay of it opens one radio, and tries nothing it can't reach");
         let first = one_radio(&cfg, 0);
         assert_eq!((first.systems.len(), first.conventional.len()), (1, 0));
+        // What it reaches is kept, pinned to another radio or not; its config names no radio it hasn't.
+        cfg.systems[0].receive_on = vec![cfg.sources[1].id];
+        cfg.conventional[0].channels[0].receive_on = vec![cfg.sources[1].id, trunk_core::trunk::SourceId(99)];
+        let (first, north) = (one_radio(&cfg, 0), one_radio(&cfg, 1));
+        assert!(first.systems.len() == 1 && first.systems[0].receive_on.is_empty(), "on its one radio");
+        assert_eq!(north.conventional[0].channels[0].receive_on, [cfg.sources[1].id]);
 
         let mut after = Status { calls_concluded: 9, ..Default::default() };
         after.sites.push(trunk_core::trunk::SiteStatus { system_id: cfg.systems[0].id, site_id: cfg.systems[0].sites[0].id, good: 10, calls_concluded: 4, ..Default::default() });

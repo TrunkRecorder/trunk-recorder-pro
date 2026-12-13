@@ -123,8 +123,8 @@ impl WebSession {
     /// The outputs for the page. (A call's file is stored by the page as it's given: saved, as the session counts it.)
     fn hand_over(&mut self) -> Array {
         for o in &self.out {
-            if let Output::File { call, wav, .. } = o {
-                self.s.saved(call, wav.len() as u64);
+            if let Output::File { call, wav, rel, record } = o {
+                self.s.saved(call, record.call_num, rel, wav.len() as u64);
             }
         }
         to_js(&mut self.out, &mut self.history)
@@ -209,7 +209,7 @@ impl WebSession {
     }
     /// `at_ms`: when the samples arrived, on `poll`'s clock.
     pub fn push(&mut self, source: usize, bytes: &[u8], dropped: f64, at_ms: f64) {
-        self.s.push(source, bytes, dropped as u64, at_ms);
+        self.s.push_iq(source, trunk_core::dsp::iq_slice::IqSlice::U8(bytes), dropped as u64, at_ms);
     }
     pub fn add_busy_ms(&mut self, ms: f64) {
         self.s.add_busy_ms(ms);
@@ -365,7 +365,7 @@ impl WebSurvey {
         self.s.survey().tuned(center_hz);
     }
     pub fn push(&mut self, bytes: &[u8]) {
-        self.s.survey().push_u8(bytes);
+        self.s.survey().push_iq(trunk_core::dsp::iq_slice::IqSlice::U8(bytes));
     }
     pub fn listen(&mut self, freq_hz: f64) {
         self.s.survey().listen(freq_hz);
@@ -402,7 +402,7 @@ impl WebProfiler {
         WebProfiler { p: trunk_core::dsp::rolloff::Profiler::new(rate_hz, trunk_app::profile::SECONDS), source, center_hz }
     }
     pub fn push(&mut self, bytes: &[u8]) {
-        self.p.push_u8(bytes);
+        self.p.push_iq(trunk_core::dsp::iq_slice::IqSlice::U8(bytes));
     }
     pub fn done(&self) -> bool {
         self.p.done()
@@ -441,18 +441,11 @@ fn err(e: impl std::fmt::Display) -> JsValue {
 
 #[wasm_bindgen]
 impl WebRtl {
-    /// Dongles this page has been granted: [{index, serial, product}].
-    pub async fn devices() -> Result<Array, JsValue> {
+    /// Dongles this page has been granted, in the driver's order: JSON, the `radios` message's list
+    /// ([`trunk_app::protocol::FoundRadio::rtl`]).
+    pub async fn devices() -> Result<String, JsValue> {
         let list = Device::list().await.map_err(err)?;
-        let a = Array::new();
-        for d in list {
-            let o = Object::new();
-            set(&o, "index", d.index as u32);
-            set(&o, "serial", d.serial.clone().unwrap_or_default());
-            set(&o, "product", d.product.clone().unwrap_or_else(|| "RTL-SDR".into()));
-            a.push(&o);
-        }
-        Ok(a)
+        serde_json::to_string(&list.into_iter().map(|d| trunk_app::protocol::FoundRadio::rtl(d.serial, d.product)).collect::<Vec<_>>()).map_err(err)
     }
 
     /// Open the dongle source `source` of `config` takes among those granted

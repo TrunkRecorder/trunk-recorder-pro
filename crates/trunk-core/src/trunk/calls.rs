@@ -729,7 +729,7 @@ pub struct CallManager {
     /// Entry), which may be longer than the call timeout: a call is held as
     /// long as that, so each repeat goes on with it rather than starting a
     /// call with no voice.
-    pub hold_repeats: bool,
+    hold_repeats: bool,
     /// How often a call's update has come (seconds, smoothed), heard with `hold_repeats`.
     repeat_s: Option<f64>,
     /// With `hold_repeats`: calls that went quiet lately (talkgroup,
@@ -751,6 +751,23 @@ const REPEAT_S: std::ops::Range<f64> = 1.0..10.0;
 impl CallManager {
     pub fn new(cfg: CallConfig) -> Self {
         CallManager { calls: Vec::new(), cfg, site: 0, system: 0, ids: CallIds::default(), patches: Patches::default(), tally: Default::default(), unresolved: Vec::new(), first_grant_s: None, hold_repeats: false, repeat_s: None, gone: Vec::new(), left: Vec::new(), bounced: Vec::new(), bounce_told: Default::default() }
+    }
+
+    /// Its control channel repeats a call's grant while the call goes on ([`CallManager::hold_repeats`]),
+    /// about every `every_s` as far as known before it's heard doing so.
+    pub fn holds_repeats(&mut self, repeats: bool, every_s: Option<f64>) {
+        self.hold_repeats = repeats;
+        self.repeat_s = every_s.filter(|_| repeats);
+    }
+
+    /// The air showed calls going on at these channels and slots, though no message named them
+    /// ([`super::control::Step::heard`]): each call there is heard of, as an update would have it.
+    pub fn heard_of(&mut self, on: &[(u64, Voice, f64)], now_s: f64) {
+        for &(freq_hz, voice, time_s) in on {
+            for c in self.calls.iter_mut().filter(|c| c.freq_hz == freq_hz && c.voice.same_place(voice)) {
+                (c.heard_s, c.last_update_s) = (now_s, c.last_update_s.max(time_s));
+            }
+        }
     }
 
     /// How long a call is held for the control channel ([`CallConfig::quiet_held`]):
@@ -1042,10 +1059,10 @@ impl CallManager {
         }
     }
 
-    /// End everything (source stopped).
-    pub fn end_all(&mut self, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
+    /// End everything (`why`: recording stopped, or the site's decoding panicked).
+    pub fn end_all(&mut self, why: CallEnd, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
         for c in std::mem::take(&mut self.calls) {
-            Self::close(c, CallEnd::Stopped, host, ev);
+            Self::close(c, why, host, ev);
         }
     }
 
@@ -1177,9 +1194,10 @@ impl CallManager {
                     ev.push(CallEvent::Update(moved));
                     return;
                 }
-                // The new channel isn't covered: the call can't follow it. It
-                // ends where it was, and the grant makes a call of its own below.
-                Err(_) => Self::close(self.calls.remove(i), CallEnd::Reassigned, host, ev),
+                // The new channel isn't covered (or its decoding is left off): the call
+                // can't follow it. It ends where it was, and the grant makes a call of
+                // its own below.
+                Err(_) => Self::close(self.calls.remove(i), CallEnd::Moved, host, ev),
             }
         }
         let mut c = Call {
@@ -1724,7 +1742,7 @@ mod tests {
         m.handle(&[g(0.1, 771_831_250)], 0.1, pol(), &mut NoRelocate, &mut ev);
         assert_eq!(m.calls.len(), 1, "the stale call ended, not left to time out");
         assert_ne!(m.calls[0].id, id, "a new call");
-        assert!(matches!(&ev[..], [CallEvent::End(a), CallEvent::Start(b)] if a.id == id && a.end == Some(CallEnd::Reassigned) && b.talkgroup == 3017), "{ev:?}");
+        assert!(matches!(&ev[..], [CallEvent::End(a), CallEvent::Start(b)] if a.id == id && a.end == Some(CallEnd::Moved) && b.talkgroup == 3017), "{ev:?}");
     }
 
     #[test]
@@ -1764,7 +1782,7 @@ mod tests {
     fn a_site_repeating_its_grant_slower_than_the_timeout_holds_the_call() {
         let starts = |hold: bool| {
             let mut m = manager();
-            m.m.hold_repeats = hold;
+            m.m.holds_repeats(hold, None);
             let mut ev = Vec::new();
             let mut now = 0.0;
             for (t, kind) in [(0.0, MessageType::Grant), (0.12, MessageType::Grant), (0.78, MessageType::Update), (6.1, MessageType::Update), (11.4, MessageType::Update), (16.7, MessageType::Update), (22.0, MessageType::Update)] {
@@ -1788,12 +1806,44 @@ mod tests {
         assert_eq!((n, held), (5, 3.0), "the burst is one, then each repeat a call of its own");
         // A new grant after a call is over is a call of its own (a reply), not a repeat: nothing learned.
         let mut m = manager();
-        m.m.hold_repeats = true;
+        m.m.holds_repeats(true, None);
         let mut ev = Vec::new();
         m.handle(&[msg(MessageType::Grant, 0.0, 101)], &mut Host, &mut ev);
         m.tick(3.5, &mut Host, &mut ev);
         m.handle(&[Message { source: 8, ..msg(MessageType::Grant, 6.0, 101) }], &mut Host, &mut ev);
         assert_eq!(m.held_s(), 3.0);
+    }
+
+    /// A site whose repeats are known before they're heard (TETRA's late entry, about 5 s) holds its first
+    /// call between them too; what the air shows of a call that no message names holds it as an update
+    /// would, and nothing is told of it; with neither, the call ends (its release missed).
+    #[test]
+    fn a_known_repeat_and_a_call_heard_of_hold_the_call() {
+        let mut m = manager();
+        m.m.holds_repeats(true, Some(5.0));
+        assert_eq!(m.held_s(), 6.75);
+        let mut ev = Vec::new();
+        m.handle(&[msg(MessageType::Grant, 0.0, 101)], &mut Host, &mut ev);
+        let mut now = 0.0;
+        while now < 25.0 {
+            now += 0.25;
+            if now % 5.0 == 0.0 && now <= 10.0 {
+                m.handle(&[msg(MessageType::Update, now, 101)], &mut Host, &mut ev);
+            }
+            // Its slot heard of up to 14 s.
+            if now <= 14.0 && now > 10.0 {
+                let c = &m.calls[0];
+                let at = [(c.freq_hz, c.voice, now)];
+                m.m.heard_of(&at, now);
+            }
+            m.tick(now, &mut Host, &mut ev);
+            if now < 14.0 + 6.75 - 0.25 {
+                assert_eq!(m.calls.len(), 1, "held at {now}");
+            }
+        }
+        assert!(m.calls.is_empty(), "over once nothing more is heard of it");
+        assert_eq!(ev.iter().filter(|e| matches!(e, CallEvent::Start(_))).count(), 1, "one call");
+        assert!(ev.iter().all(|e| !matches!(e, CallEvent::Update(_))), "nothing new told of it");
     }
 
     /// The rules trunked and conventional calls share, on one call.

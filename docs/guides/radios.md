@@ -328,9 +328,13 @@ of another (clones can) is greyed out as *(same serial as another)*. Their seria
 their makers, so **First available** is the way to use one of them. A HydraSDR RFOne isn't counted
 with the Airspys: an Airspy source on **First available** never opens an RFOne.
 
-Airspys, HydraSDRs and bladeRFs are picked by serial the same way. USRPs and SoapySDR devices are picked by their device
-arguments (`serial=...`, `addr=192.168.10.2`, `driver=sdrplay,serial=...`); **Find** lists what's
-connected.
+Airspys, HydraSDRs, HackRFs and bladeRFs are picked by serial the same way, **First available** too: with
+several sources on it, each takes the next radio of its kind no other source names, one another program has is
+passed over, and the hint says which (*Source 2 on First available takes #2 listed*, in the list's order). A
+bladeRF named by a libbladeRF device identifier (`libusb:instance=1`) opens that. USRPs and SoapySDR devices
+are picked by their device arguments (`serial=...`, `addr=192.168.10.2`, `driver=sdrplay,serial=...`); a
+source on **First available** opens whichever its driver finds first, and the hint says it may be any of
+them. **Find** lists what's connected.
 
 `trunk-pro devices` lists the RTL-SDRs with their serials from a terminal.
 

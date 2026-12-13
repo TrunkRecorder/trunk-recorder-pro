@@ -453,11 +453,6 @@ fn handshake(sock: &mut TcpStream, name: &str) -> Result<(Info, ClientSync, Vec<
     }
 }
 
-/// What the SpyServer at `server` (`host:port`) is remembered by ([`super::remember`]).
-pub fn key(server: &str) -> String {
-    super::net::key("spyserver", server)
-}
-
 impl Info {
     /// What it said of the receiver behind it, as a radio's [`Caps`]: its model, the rates it offers, its gain steps (0 up).
     fn caps(&self) -> Caps {
@@ -473,7 +468,7 @@ fn hello(name: &str, server: &str) -> Result<(TcpStream, Info, ClientSync, Vec<u
     if info.device == 0 {
         return Err(format!("{name}: the server has no receiver attached"));
     }
-    super::remember(&key(server), info.caps());
+    super::remember("spyserver", server, info.caps());
     Ok((sock, info, sync, pending))
 }
 
@@ -486,6 +481,8 @@ pub fn ask(server: &str) -> Result<Caps, String> {
 /// Connect, introduce, and settle what the stream will be (the stage, the format, where the window can sit).
 fn connect(cfg: &SpyserverConfig) -> Result<(Client, Vec<u8>), String> {
     let name = cfg.name();
+    // (Tried again: what was noted of another client having it is forgotten until it's found so again.)
+    super::noted("spyserver", &cfg.server, None);
     let (sock, info, sync, pending) = hello(&name, &cfg.server)?;
     let rates = info.rates();
     let Some(&(stage, rate)) = rates.iter().find(|&&(_, r)| (r - cfg.rate_hz).abs() < 1.0) else {
@@ -518,12 +515,15 @@ fn connect(cfg: &SpyserverConfig) -> Result<(Client, Vec<u8>), String> {
         client.gain_index = sync.gain;
         let slack = info.slack_hz(rate);
         if (cfg.center_hz - client.device_center).abs() > slack + 1000.0 {
-            return Err(format!(
+            let e = format!(
                 "{name}: another client has the receiver, on {:.3} MHz, and a second can only move its window within ±{:.0} kHz of that: {:.3} MHz is out of reach until that client lets go",
                 client.device_center / 1e6,
                 slack / 1e3,
                 cfg.center_hz / 1e6
-            ));
+            );
+            // (Something else has it: noted, as a radio on USB another program has.)
+            super::noted("spyserver", &cfg.server, Some(&e));
+            return Err(e);
         }
     }
     Ok((client, pending))
@@ -583,6 +583,7 @@ fn stream_once(cfg: &SpyserverConfig, sink: &mut Sink, stop: &AtomicBool, ctl: O
         super::open(&name, Deadline::Loads, false, move || connect(&cfg))?
     };
     sink.opened(format!("{:08X}", client.info.serial), client.info.model());
+    sink.holds("spyserver", &cfg.server);
     let result = start(&mut client, cfg).and_then(|()| {
         // (The step it ended up at: clamped to the server's highest, or another client's.)
         sink.gained(Some(Gain::Step(client.gain_index)));
@@ -870,8 +871,9 @@ mod tests {
         assert!(settings.is_empty(), "{settings:?}");
         assert!(ask("127.0.0.1:1").is_err(), "nothing there");
         // Remembered, as any radio is when opened: a list of radios and the gain-tuning tool read it.
-        assert_eq!(super::super::known(&key(&address)), Some(caps));
-        assert_eq!(super::super::known(&key("never.asked:5555")), None);
+        assert_eq!(super::super::known("spyserver", &address.to_uppercase()), Some(caps), "a host in any case");
+        assert_eq!(super::super::known("spyserver", "never.asked:5555"), None);
+        assert_eq!(super::super::known("rtlsdr", &address), None, "another kind's");
     }
 
     #[test]

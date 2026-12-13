@@ -38,7 +38,8 @@ cargo check --release -p trunk-web --target wasm32-unknown-unknown --locked
 [testing.md](docs/developer/testing.md#house-rules), in short: never run `cargo fmt` (the code is hand-formatted);
 docs change in the same pull request; a dashboard feature users rely on gets an assertion; a change that moves
 decoding results says so. [CHANGELOG.md](CHANGELOG.md) has an `## [Unreleased]` section; its contents become
-release notes.
+release notes. A change to what a plugin, an interface or an app is sent or sends also goes in
+[docs/developer/updating.md](docs/developer/updating.md), as what its author must change.
 
 ## Approach
 

@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { formatMhz, systemColor } from "../config.ts";
+import { num } from "../fmt.ts";
 import { Info } from "../charts.tsx";
 import { downloadCall, useSelect, web, type AppState } from "../controller.ts";
 import {
@@ -15,10 +16,8 @@ import {
   letGo,
   loadOlder,
   loadRadios,
-  merge,
   playable,
   playNow,
-  radioKey,
   replay,
   seek,
   setAll,
@@ -34,8 +33,9 @@ import {
   selected,
   type Selection,
 } from "../listen.ts";
+import { merge } from "../callPages.ts";
 import type { CallEntry, Config, RecordingOverride } from "../protocol.ts";
-import { radiosNamed, unitIdMatches, type RadioRef } from "../units.ts";
+import { radioKey, radiosNamed, unitIdMatches, type RadioRef } from "../units.ts";
 import { BrowserStorage } from "../web/BrowserStorage.tsx";
 import { signalNames, SignalChips } from "../Signals.tsx";
 import { aliasOf, AirTg, unitIdOf } from "./Calls.tsx";
@@ -393,7 +393,7 @@ function CallList({ s }: { s: ListenState }) {
                       {unitOf(s, c) || `TG ${c.record.talkgroup}`}
                     </span>
                   </span>
-                  <span className="mono small muted">{(c.record.call_length_ms / 1000).toFixed(0)} s</span>
+                  <span className="mono small muted">{num(c.record.call_length_ms / 1000, 0)} s</span>
                   <span className="lc-state small">{playing ? "▶ playing" : queued.has(c.path) ? "queued" : ""}</span>
                 </button>
                 <Products call={c} />

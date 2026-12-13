@@ -20,7 +20,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TalkgroupFilter {
     allow: Vec<String>,
     deny: Vec<String>,
@@ -41,6 +41,16 @@ impl TalkgroupFilter {
 
     pub fn is_empty(&self) -> bool {
         self.allow.is_empty() && self.deny.is_empty()
+    }
+
+    /// Its allow list, as given (empty: every talkgroup).
+    pub fn allow(&self) -> &[String] {
+        &self.allow
+    }
+
+    /// Its deny list, as given.
+    pub fn deny(&self) -> &[String] {
+        &self.deny
     }
 
     /// Allowed (matches an allow pattern, when there are any) and not denied.

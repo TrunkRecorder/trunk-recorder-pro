@@ -134,8 +134,10 @@ pub fn tailnet(ip: IpAddr) -> bool {
     }
 }
 
-/// An address another device could use: not loopback, unspecified, link-local or multicast.
-fn usable(ip: IpAddr) -> bool {
+/// An address another device could use: not loopback, unspecified, link-local or multicast. The
+/// one rule for it: the routes to this recorder and a SoapyRemote server's address
+/// ([`crate::radio::soapyremote`]) both go by it, and by [`on_virtual`].
+pub fn usable(ip: IpAddr) -> bool {
     !ip.is_loopback()
         && !ip.is_unspecified()
         && !ip.is_multicast()
@@ -143,6 +145,16 @@ fn usable(ip: IpAddr) -> bool {
             IpAddr::V4(v4) => !v4.is_link_local(),
             IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 != 0xfe80,
         }
+}
+
+/// Network interfaces of containers and virtual machines on this computer (Docker's bridges and their
+/// veths, libvirt's, VirtualBox's, LXD's, Podman's).
+const VIRTUAL: &[&str] = &["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "lxcbr", "lxdbr", "cni", "podman"];
+
+/// Whether network interface `iface` is a container's or a virtual machine's on this computer
+/// ([`VIRTUAL`]): an address on it is reached from this computer alone.
+pub fn on_virtual(iface: &str) -> bool {
+    VIRTUAL.iter().any(|v| iface.starts_with(v))
 }
 
 /// Whether listening on `bind` takes connections to `ip` (`::` takes IPv4's too, dual-stack).
@@ -172,7 +184,7 @@ pub fn reach(server: &Server, now: IpAddr, port: u16, flag: bool, addrs: &[(Stri
     if now.is_loopback() || now.is_unspecified() {
         routes.push(Route { via: Via::Local, url: format!("{scheme}://localhost:{port}"), iface: None, public: false, direct: false });
     }
-    let reached: Vec<&(String, IpAddr)> = addrs.iter().filter(|(_, ip)| usable(*ip) && covers(now, *ip)).collect();
+    let reached: Vec<&(String, IpAddr)> = addrs.iter().filter(|(iface, ip)| usable(*ip) && !on_virtual(iface) && covers(now, *ip)).collect();
     // A network's: each interface's IPv4 addresses, else (none) its first IPv6 one; and one for the tailnet.
     let mut tailnet_done = false;
     for (iface, ip) in &reached {
@@ -366,6 +378,9 @@ mod tests {
         assert_eq!(vias(&one), [(Via::Network, "http://192.168.1.100:8080")], "one address: not localhost");
         let docker = reach(&s, ip("0.0.0.0"), 8080, true, &[("eth0".into(), ip("172.17.0.2"))], &Found::default(), true);
         assert_eq!(vias(&docker), [(Via::Local, "http://localhost:8080")], "a container's own address: no other device uses it");
+        let bridges = [("docker0".into(), ip("172.17.0.1")), ("br-69cc77e947b5".into(), ip("172.18.0.1")), ("veth1a2b".into(), ip("fd00::9")), ("eth0".into(), ip("192.168.1.104"))];
+        let host = reach(&s, ip("0.0.0.0"), 8080, false, &bridges, &Found::default(), false);
+        assert_eq!(vias(&host), [(Via::Local, "http://localhost:8080"), (Via::Network, "http://192.168.1.104:8080")], "running Docker: its bridges' addresses are this computer's alone");
     }
 
     /// Tunnels and the host name, whatever's listened on; `server.hostname` once.

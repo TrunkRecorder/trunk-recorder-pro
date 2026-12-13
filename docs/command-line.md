@@ -120,7 +120,7 @@ trunk-pro --log-level debug
 trunk-pro devices [--usrp [args]]
 ```
 
-Lists the RTL-SDRs it can see (index, model and serial number; one the app is recording from is shown as `recording`, not opened), the HackRFs, the Airspys and the HydraSDRs (the Airspy and HydraSDR drivers are built in: `Airspy: built in`, `HydraSDR: built in`), then whether the optional bladeRF (libbladeRF), USRP (UHD) and SoapySDR drivers are installed. For Airspy,
+Lists the RTL-SDRs it can see (index, model and serial number; none is opened to be listed, so it doesn't say whether another program has one), the HackRFs, the Airspys and the HydraSDRs (the Airspy and HydraSDR drivers are built in: `Airspy: built in`, `HydraSDR: built in`), then whether the optional bladeRF (libbladeRF), USRP (UHD) and SoapySDR drivers are installed. For Airspy,
 HydraSDR and bladeRF it lists the devices: Airspys with their model (R2 or Mini) and the sample rates they run
 at, HydraSDRs with theirs, bladeRFs with their full serials; for
 SoapySDR it lists the installed modules (and any that failed to load, with why) and the devices
@@ -545,7 +545,7 @@ codes and what they carry. `dmr` prints one channel's messages; `--bursts` print
 ### tool tetrascan and tetra
 
 ```bash
-trunk-pro tool tetrascan <capture.cu8> --center Hz [--rate Hz] [--seconds N] [--step 12500]
+trunk-pro tool tetrascan <capture.cu8> --center Hz [--rate Hz] [--seconds N] [--step 12500] [--guard 75000]
 trunk-pro tool tetra <capture.cu8> --center Hz --freq Hz [--rate Hz] [--messages] [--speech prefix]
 ```
 

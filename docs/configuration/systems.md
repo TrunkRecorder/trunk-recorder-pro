@@ -297,7 +297,8 @@ Only the fields a protocol announces are compared:
 - **NXDN Type-C**: `sysId` and `site`, from the site's SITE_INFO, and `ran`. **NXDN Type-D**: `ran`.
 - **EDACS**: `site`.
 - **LTR**: `site` (LTR-Net and Passport; an LTR Standard site names none, so a lock on it is ignored).
-- **TETRA**: `site` (the cell's location area).
+- **TETRA**: `mcc` and `network` (the cell's country and network codes, MCC and MNC), `colorCode`, and `site`
+  (its location area). Setup's **Site lock** offers `mcc`, `network` and `site`.
 - **DMR**: `colorCode`; Tier III and Capacity Max also `network` and `site` (a Capacity Plus,
   Connect Plus or XPT site states neither, so a lock on them is ignored there). Setup's **Site
   lock** offers `network` and `site`: the site's own `colorCode` (or NXDN's `ran`) is a field of

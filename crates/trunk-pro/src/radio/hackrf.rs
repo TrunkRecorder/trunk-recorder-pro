@@ -9,13 +9,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sdr_core::TuneRequest;
+use trunk_app::config::Takes;
 
 use crate::sdr::{Control, Gain, Radio, Sink, Stage, Stages, StreamCheck, Wire};
 
 #[derive(Clone, Debug)]
 pub struct HackrfConfig {
-    /// Serial number ("" = the first).
-    pub serial: String,
+    /// Which of the HackRFs plugged in it opens ([`crate::radio::open_taken`]).
+    pub takes: Takes,
     pub center_hz: f64,
     pub rate_hz: f64,
     /// The IF LNA ([`Stage::Lna`], 0–40 dB in 8 dB steps), the baseband VGA
@@ -56,27 +57,35 @@ fn product_serial(label: &str) -> (&str, &str) {
     }
 }
 
-/// Attached HackRFs, for the browser: [{serial, label}].
+/// The HackRFs plugged in, for a list of radios ([`super::radios`]): by serial, as the driver labels them.
 #[cfg(windows)]
-pub fn devices() -> Vec<serde_json::Value> {
+pub fn found() -> Vec<super::FoundRadio> {
     Vec::new()
 }
 
-/// Attached HackRFs, for the browser: [{serial, label}].
+/// The HackRFs plugged in, for a list of radios ([`super::radios`]): by serial, as the driver labels them.
 #[cfg(not(windows))]
-pub fn devices() -> Vec<serde_json::Value> {
-    sdr_hackrf::blocking::list()
-        .into_iter()
-        .map(|d| {
-            let serial = d.spec.split_once("serial=").map(|(_, s)| s.to_string()).unwrap_or_default();
-            serde_json::json!({ "serial": serial, "label": d.label })
-        })
-        .collect()
+pub fn found() -> Vec<super::FoundRadio> {
+    sdr_hackrf::blocking::list().into_iter().map(|d| super::FoundRadio { kind: "hackrf".into(), id: spec_serial(&d.spec).into(), label: d.label, ..Default::default() }).collect()
+}
+
+/// Whether a HackRF's open failed because something else has it: claiming its interface failed (another program
+/// has it claimed; macOS's "exclusive access", Linux's "busy"). Opening the device itself fails only for want of
+/// permission or a device gone.
+#[cfg_attr(windows, allow(dead_code))]
+fn taken(e: &sdr_core::Error) -> bool {
+    matches!(e, sdr_core::Error::Usb { context: "claim_interface", .. })
+}
+
+/// The serial in a found HackRF's open string ("serial=…"); "" when it gives none.
+#[cfg_attr(windows, allow(dead_code))]
+fn spec_serial(spec: &str) -> &str {
+    spec.split_once("serial=").map_or("", |(_, s)| s)
 }
 
 impl HackrfConfig {
     fn name(&self) -> String {
-        format!("HackRF {}", if self.serial.is_empty() { "(first)" } else { &self.serial })
+        format!("HackRF {}", self.takes.said())
     }
     /// What the radio is asked for: the frequency corrected by `ppm`.
     fn tune_request(&self, hz: f64) -> TuneRequest {
@@ -153,7 +162,7 @@ mod native {
     use sdr_hackrf::blocking::{HackRf, Stream};
 
     use super::{product_serial, release, HackrfConfig, FIRMWARE_MIN};
-    use crate::radio::Deadline;
+    use crate::radio::{Deadline, Refused};
     use crate::sdr::{pump, Control, Gain, Regained, Retuned, Silence, Sink, Stages, StreamCheck, Tunable};
 
     /// What a HackRF is set to, each stage's dB on its steps, by its driver's account
@@ -195,12 +204,20 @@ mod native {
 
     pub(super) fn stream_once(cfg: &HackrfConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option<&Control>) -> Result<(), String> {
         let name = cfg.name();
-        let spec = if cfg.serial.is_empty() { String::new() } else { format!("serial={}", cfg.serial) };
-        let what = name.clone();
-        let mut h = crate::radio::open(&name, Deadline::Quick, true, move || HackRf::open(&spec).map_err(|e| format!("open {what}: {e}")))?;
+        let found = sdr_hackrf::blocking::list();
+        let ids: Vec<&str> = found.iter().map(|d| super::spec_serial(&d.spec)).collect();
+        let mut h = crate::radio::open_taken("hackrf", &name, &cfg.takes, &ids, |place| {
+            let spec = found[place].spec.clone();
+            match crate::radio::open(&name, Deadline::Quick, true, move || Ok(HackRf::open(&spec))).map_err(Refused::Passed)? {
+                Ok(h) => Ok(h),
+                Err(e) if super::taken(&e) => Err(Refused::Taken(format!("open {name}: {e}"))),
+                Err(e) => Err(Refused::Passed(format!("open {name}: {e}"))),
+            }
+        })?;
         let version = h.version_string().unwrap_or_default();
         let (product, serial) = product_serial(h.label());
         sink.opened(serial, product);
+        sink.holds("hackrf", serial);
         if release(&version).is_some_and(|r| r < FIRMWARE_MIN) {
             return Err(format!(
                 "{name}'s firmware ({version}) is older than {}.{:02}, which streaming needs: update it (hackrf_spiflash; see the HackRF documentation's \"Updating Firmware\")",

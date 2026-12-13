@@ -4,22 +4,23 @@
 // a hint (what it means, what to try).
 
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
-import { isRecording, can, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type StatsRange, type View } from "../controller.ts";
-import { dur, keyPart, num, pct, signed } from "../fmt.ts";
+import { isRecording, can, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type View } from "../controller.ts";
+import { dur, formatMhz, keyPart, num, pct, signed } from "../fmt.ts";
+import { keepsSites, seriesKeys } from "../rules.ts";
+import { SPANS } from "../spans.gen.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
-import { SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
-import type { FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
+import { CODECS, SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
+import type { Config, FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StatsRange, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
 
 export const K = {
-  sys: (short: string, k: string) => `sys/${keyPart(short)}/${k}`,
-  /** A site's control channel series (the recorder's SiteConfig::stats_key). */
+  /** A system's series, by the key the recorder gives it (DashSystem.key). */
+  sys: (x: { key: string }, k: string) => `${x.key}/${k}`,
+  /** A site's control channel series, by its key (the recorder's SiteKey::stats_key). */
   cc: (site: DashSite, k: string) => `${site.key}/cc/${k}`,
-  /** A conventional frequency's series key (the recorder's metrics::channel_key). */
-  ch: (short: string, hz: number) => `sys/${keyPart(short)}/ch/${Math.round(hz)}`,
   /** A source's series, by the key the recorder gave it (SourceStatus.key; none until its radio opens: ""). */
   src: (src: SourceStatus, k: string) => (src.key ? `${src.key}/${k}` : ""),
   plg: (id: string, k: string) => `plg/${keyPart(id)}/${k}`,
@@ -27,9 +28,6 @@ export const K = {
 
 /** Series `name` under each of `scopes` (a system's, a site's: `[site.key]`). */
 export const scoped = (scopes: string[], name: string) => scopes.map((k) => `${k}/${name}`);
-
-/** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`). */
-export const CODECS = ["imbe", "ambe", "acelp"];
 
 /** Voice series `name` (`frames`, `bad`, `errors`) of every codec under `scopes`. */
 export const voiceKeys = (scopes: string[], name: string) => CODECS.flatMap((c) => scoped(scopes, `voice/${c}/${name}`));
@@ -80,10 +78,12 @@ export function recentAvg(key: string, sinceS: number): number | null {
 // ── systems and sources ──────────────────────────────────────────────────────
 
 export interface DashSystem {
-  /** Its id (the config's): what the recorder's problems name it by. */
+  /** Its id (the config's): what the recorder's problems and status name it by. */
   id?: number;
   name: string;
-  kind: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional";
+  /** Where its series are (`sys/<short name>`, the recorder's): see [`K.sys`]. */
+  key: string;
+  kind: SystemKind | "conventional";
   /** The running system's status (trunked, once a control channel is open). */
   status: SystemStatus | null;
   /** Its sites being recorded (a conventional system: none). */
@@ -108,47 +108,48 @@ export interface DashSite {
   status: SiteStatus | null;
 }
 
-/** A site's series key (the recorder's SiteKey::stats_key): a site named as its system is under the system's. */
-export const siteKey = (system: string, site: string) => (site === system ? `sys/${keyPart(system)}` : `sys/${keyPart(system)}/site/${keyPart(site)}`);
-
-/** Every system set up (trunked, then conventional with channels), with its sites and its status while running. */
+/** Every system set up (trunked, then conventional with channels), with its sites and its status while running: each
+ *  matched to its status by id, and its series by the keys the recorder gives them (the running site's own, else the
+ *  config's, Config::series_keys). */
 export function dashSystems(s: AppState): DashSystem[] {
   if (!s.config) return [];
-  const statusOf = (name: string) => s.status?.systems.find((y) => y.shortName === name) ?? null;
+  const keys = new Map(seriesKeys(s.config).map((k) => [k.id, k]));
+  const statusOf = (id: number | undefined) => s.status?.systems.find((y) => y.id === id) ?? null;
   // Switched off, but part of this recording: its card stays, not recording (the switch just turned, or the status says so).
-  const offNow = (name: string) => running(s) && !!statusOf(name);
+  const offNow = (id: number | undefined) => running(s) && !!statusOf(id);
   const active = new Set(activeSystems(s.config));
   const out: DashSystem[] = s.config.systems
-    .filter((x) => active.has(x) || offNow(x.shortName))
+    .filter((x) => active.has(x) || offNow(x.id))
     .map((x) => {
-      const status = statusOf(x.shortName);
+      const status = statusOf(x.id);
+      const own = keys.get(x.id ?? 0);
       const sites = x.sites.filter(siteActive).map((site) => {
-        const name = siteNameOf(x, site);
-        return { id: site.id, name, key: siteKey(x.shortName, name), status: status?.sites.find((y) => y.name === name) ?? null };
+        const st = status?.sites.find((y) => y.siteId === site.id) ?? null;
+        return { id: site.id, name: siteNameOf(x, site), key: st?.key ?? own?.sites.find(([id]) => id === site.id)?.[1] ?? "", status: st };
       });
       const enabled = active.has(x) && status?.enabled !== false;
-      const bySite = sites.length > 1 && s.config!.storage?.siteActivity !== false && !s.config!.storage?.lowWrite;
-      return { id: x.id, name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled, bySite };
+      const bySite = sites.length > 1 && keepsSites(s.config!);
+      return { id: x.id, name: x.shortName, key: status?.key ?? own?.key ?? "", kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled, bySite };
     });
   for (const c of s.config.conventional) {
     if (!c.channels.some((ch) => ch.enabled)) continue;
-    if (c.enabled === false && !offNow(c.shortName)) continue;
-    const status = statusOf(c.shortName);
-    const scopes = [...new Set(c.channels.filter((ch) => ch.enabled).map((ch) => K.ch(c.shortName, ch.freqHz)))];
-    out.push({ id: c.id, name: c.shortName, kind: "conventional", status, sites: [], scopes, enabled: c.enabled !== false && status?.enabled !== false });
+    if (c.enabled === false && !offNow(c.id)) continue;
+    const status = statusOf(c.id);
+    const own = keys.get(c.id ?? 0);
+    out.push({ id: c.id, name: c.shortName, key: status?.key ?? own?.key ?? "", kind: "conventional", status, sites: [], scopes: own?.channels ?? [], enabled: c.enabled !== false && status?.enabled !== false });
   }
   return out;
 }
 
 /** A running site, with its system's short name and how the dashboard names it: "dcfd", "dcfd/south". */
-export type RunningSite = SiteStatus & { shortName: string; label: string };
+export type RunningSite = SiteStatus & { shortName: string; systemId: number; label: string };
 
 /** A running site with its detail (decodeDetail: what its control channel announces). */
 export type DetailedSite = RunningSite & SiteDetail;
 
 /** Every running site, its system's in order. */
 export function runningSites(systems: SystemStatus[]): RunningSite[] {
-  return systems.flatMap((y) => y.sites.map((x) => ({ ...x, shortName: y.shortName, label: x.name === y.shortName ? y.shortName : `${y.shortName}/${x.name}` })));
+  return systems.flatMap((y) => y.sites.map((x) => ({ ...x, shortName: y.shortName, systemId: y.id, label: x.name === y.shortName ? y.shortName : `${y.shortName}/${x.name}` })));
 }
 
 /** A system's kind as people write it: the recorder's table's, and conventional. */
@@ -165,15 +166,8 @@ export function useHistory(series: string[], range: StatsRange, points?: number)
   return r?.series ?? null;
 }
 
-/** Days of history each span needs. */
-const RANGE_DAYS: { v: StatsRange; label: string; days: number }[] = [
-  { v: "1h", label: "1 h", days: 0 },
-  { v: "24h", label: "24 h", days: 1 },
-  { v: "7d", label: "7 days", days: 7 },
-  { v: "30d", label: "30 days", days: 30 },
-  { v: "90d", label: "90 days", days: 90 },
-  { v: "1y", label: "1 year", days: 365 },
-];
+/** The spans a chart's picker offers, and the days of history each needs (the recorder's SPANS). */
+const RANGE_DAYS = (["1h", "24h", "7d", "30d", "90d", "1y"] as const).map((v) => ({ v, label: SPANS[v].label, days: SPANS[v].s / 86400 }));
 
 /**
  * The spans a chart can show: a week from memory; with a store (`history`), as far as it keeps
@@ -283,6 +277,18 @@ export function problemsOf(s: AppState, of: ProblemAbout["of"], id?: number | st
   return problems(s).filter((p) => p.about.of === of && ("id" in p.about ? p.about.id === id : id === undefined)).sort((a, b) => rank[a.level] - rank[b.level]);
 }
 
+/** Whether two problems are the same one: about the same thing, of the same kind (their figures may differ). */
+export function sameProblem(a: Problem, b: Problem): boolean {
+  return a.what.kind === b.what.kind && a.about.of === b.about.of && ("id" in a.about ? "id" in b.about && a.about.id === b.about.id : true);
+}
+
+/** The system (its short name, as the config has it now) a problem's thing is of: a system by its `id`, a site by its `id`; none for the rest, or one since removed. */
+export function systemOfAbout(c: Config | null | undefined, a: ProblemAbout): string | undefined {
+  if (a.of === "system") return [...(c?.systems ?? []), ...(c?.conventional ?? [])].find((x) => x.id === a.id)?.shortName;
+  if (a.of === "site") return c?.systems.find((x) => x.sites.some((y) => y.id === a.id))?.shortName;
+  return undefined;
+}
+
 /** A meter's zones (used, %) at the recorder's lines for the computer's figures (problems.gen.ts). */
 export const METER_ZONES = {
   cpu: [THRESHOLDS.cpuPct, 100],
@@ -320,9 +326,9 @@ export function problemText(s: AppState, p: Problem): string {
     case "otherSystem":
       return `Another system's control channel: ${w.why}`;
     case "controlElsewhere":
-      return `Its control channel, ${(w.hz / 1e6).toFixed(4)} MHz, isn't received: no calls on this carrier — is it in a source's band?`;
+      return `Its control channel, ${formatMhz(w.hz, 4)} MHz, isn't received: no calls on this carrier — is it in a source's band?`;
     case "controlLost":
-      return "Control channel lost, hunting — check antenna, gain, frequency";
+      return `Control channel lost, hunting${w.hz ? ` · ${formatMhz(w.hz)} MHz` : ""} — check antenna, gain, frequency`;
     case "controlPoor":
       return `${num(w.lostPct, 0)}% control lost — ${p.level === "error" ? "weak or distorted signal" : "multipath or marginal signal"}`;
     case "underUsual":
@@ -331,6 +337,10 @@ export function problemText(s: AppState, p: Problem): string {
       return "Missing calls: no free recorder — add recorders";
     case "outOfBand":
       return "Missing calls: outside every source's band";
+    case "noCodec":
+      return "Speech codec not set up: calls are followed, not recorded — see Setup";
+    case "decoderStopped":
+      return `${w.hz.length ? `${w.hz.map((f) => formatMhz(f)).join(", ")} MHz: decoding` : "Control channel decoding"} panicked 3 times: left off until recording starts again`;
     case "unwritable": {
       const name = "id" in p.about ? String(p.about.id) : "";
       return `Can't write to ${FOLDER_LABEL[name] ?? name}: ${w.why}${w.lost ? ` · ${num(w.lost, 0)} files not saved` : ""}`;
@@ -352,7 +362,7 @@ export function problemText(s: AppState, p: Problem): string {
     case "hot":
       return `Running hot: ${num(w.celsius, 0)} °C`;
     case "hostsDown":
-      return w.upPct === 0 ? "No host checked answers (monitor.checkHosts)" : "Some hosts checked don't answer (monitor.checkHosts)";
+      return `${w.upPct === 0 ? "No host checked answers" : "Some hosts checked don't answer"}${w.down.length ? `: ${w.down.join(", ")}` : " (monitor.checkHosts)"}`;
     case "clockOff":
       return w.why;
     case "noEncoder":
@@ -545,13 +555,13 @@ export function openedSerial(src: SourceStatus): { serial: string; first: boolea
 /**
  * A source's delivered sample rate against its own, Hz, as the page says it: under 1 MS/s (a
  * stream's audio) in kS/s, else MS/s. `v` the measured figure, `u` "of" its rate and the unit,
- * `text` the two; `off` (its rate measured) as far off as the recorder's warning is.
+ * `text` the two. Whether it is off is the recorder's `rateOff` problem ([`problemsOf`]).
  */
-export function deliveredRate(measuredHz: number, rateHz: number): { v: string; u: string; text: string; off: boolean } {
+export function deliveredRate(measuredHz: number, rateHz: number): { v: string; u: string; text: string } {
   const [scale, d, d0, unit] = rateHz < 1e6 ? [1e3, 2, 0, "kS/s"] : [1e6, 3, 3, "MS/s"];
   const v = num(measuredHz / scale, d);
   const u = `of ${num(rateHz / scale, d0)} ${unit}`;
-  return { v, u, text: `${v} ${u}`, off: measuredHz > 0 && Math.abs(measuredHz / rateHz - 1) > THRESHOLDS.rateOffPct / 100 };
+  return { v, u, text: `${v} ${u}` };
 }
 
 /** Running source `src`'s hover: its label, and the radio it opened ("RTL-SDR (first) — opened Blog V4 · SN 00000201"). */

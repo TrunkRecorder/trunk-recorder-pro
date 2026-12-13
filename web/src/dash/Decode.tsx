@@ -5,10 +5,10 @@
 
 import { Fragment, useState, type ReactNode } from "react";
 import { formatMhz, placeText, siteNumber, SYSTEM_KINDS } from "../config.ts";
-import { radioQuery, setView, usePolled, useApp, useTopic, type AppState, type StatsRange } from "../controller.ts";
+import { radioQuery, setView, usePolled, useApp, useTopic, type AppState } from "../controller.ts";
 import { BackBar, Card, Choice, Clip, Fig, Figs, HeatStrip, LiveSpark, Stat, SystemTag, TimeSeries, Trend, type Line } from "../charts.tsx";
 import { compact, num, signed } from "../fmt.ts";
-import type { ChannelSnapshot, FreqRow, SeriesData, SiteStatus, WatchedDetail } from "../protocol.ts";
+import type { ChannelSnapshot, FreqRow, SeriesData, SiteStatus, StatsRange, WatchedDetail } from "../protocol.ts";
 import { modeInfo } from "../modes.ts";
 import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, type DashSite, type DashSystem, type Usual } from "./data.ts";
 import { hex, Neighbours, Patches, WatchedSites } from "./Systems.tsx";
@@ -99,8 +99,8 @@ function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; 
   const h = site ? siteHealth(s, site) : systemHealth(s, x);
   // (How much control is lost, coloured as the recorder judges it.)
   const poor = site ? problemsOf(s, "site", site.id).find((p) => p.what.kind === "controlPoor") : undefined;
-  const k = (n: string) => K.sys(x.name, n);
-  const cc = (n: string) => (site ? K.cc(site, n) : K.sys(x.name, `cc/${n}`));
+  const k = (n: string) => K.sys(x, n);
+  const cc = (n: string) => (site ? K.cc(site, n) : K.sys(x, `cc/${n}`));
   const good = recentAvg(cc("good"), 60) ?? 0;
   const bad = recentAvg(cc("bad"), 60) ?? 0;
   const lost = good + bad > 0 ? (100 * bad) / (good + bad) : null;
@@ -234,7 +234,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
   useTopic(`decode:${name}`);
   // The site shown (a system of several: chosen; else its only one).
   const site = x?.sites.find((y) => y.name === siteName) ?? x?.sites[0];
-  const k = (n: string) => K.sys(name, n);
+  const k = (n: string) => K.sys(x ?? { key: "" }, n);
   const cc = (n: string) => (site ? K.cc(site, n) : k(`cc/${n}`));
   // Voice: the site's own copies (a conventional system: all its channels').
   const scopes = site ? [site.key] : x?.scopes ?? [];

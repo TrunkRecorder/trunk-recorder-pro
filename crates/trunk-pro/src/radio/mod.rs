@@ -114,6 +114,44 @@ fn open_within<T: Send + 'static>(name: &str, deadline: Duration, shared: bool, 
     }
 }
 
+/// Why one radio a source may take didn't open ([`open_taken`]).
+pub enum Refused {
+    /// Something else has it (another program, another recorder): noted ([`taken`]), and the next
+    /// is tried.
+    Taken(String),
+    /// It wouldn't open now for another reason, or a source of this recorder's has it: the next
+    /// is tried, nothing noted.
+    Passed(String),
+    /// What no other radio would open either (a tuner the driver doesn't drive): said at once.
+    Failed(String),
+}
+
+/// Open the radio a source takes (`takes`, [`Config::takes`](trunk_app::config::Config::takes))
+/// among those its driver found now: `ids`, theirs in the driver's order ("" for one with none),
+/// of `kind` (a source's `type`). Each it may take ([`Takes::order`]) is tried with `open` (its
+/// place in `ids`) until one opens, one refused passed over for the next; else the last refusal,
+/// or why there was none to try ([`Takes::none_left`]). Each tried forgets what was noted of it,
+/// and one something else has is noted again, with the time ([`taken`]). The one way a driver of
+/// radios found by serial (RTL-SDR, Airspy, HydraSDR, HackRF, bladeRF) picks its radio, so two
+/// sources on First available don't take one radio, nor one another source names.
+pub fn open_taken<T>(kind: &str, name: &str, takes: &Takes, ids: &[&str], mut open: impl FnMut(usize) -> Result<T, Refused>) -> Result<T, String> {
+    let mut last = format!("open {name}: {}", takes.none_left(ids.len()));
+    for place in takes.order(ids) {
+        let tried = open(place);
+        let note = match &tried {
+            Err(Refused::Taken(e)) => Some(e.as_str()),
+            _ => None,
+        };
+        noted(kind, ids[place], note);
+        match tried {
+            Ok(t) => return Ok(t),
+            Err(Refused::Taken(e) | Refused::Passed(e)) => last = e,
+            Err(Refused::Failed(e)) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
 /// A value from a vendor library (a device handle) that may be handed to the
 /// thread that asked for it: the libraries are thread-safe per handle, and
 /// [`open`]'s thread only ever passes it on.
@@ -133,61 +171,79 @@ pub fn usb_memory_hint(e: &str) -> String {
 
 /// The sample rates a radio runs at, as it said when opened (trunk-app's: Setup and advice read it too).
 pub use trunk_app::rates::Rates;
-use trunk_app::config::{Source, SourceKind};
+/// What a radio said it is when it was opened, a found radio, a driver's state: the `radios` message's.
+pub use trunk_app::protocol::{Caps, DriverState, FoundRadio, Taken};
+use trunk_app::config::{Device, Source, SourceId, SourceKind, Takes};
 use trunk_app::gain::Reported;
+use trunk_app::protocol::{Drivers, ToClient};
 
-/// What a radio said it is when it was opened: its model ("R2", "bladeRF 2.0"), rates, and gains
-/// where they aren't its kind's own (an RTL-SDR's tuner behind `rtl_tcp`, a SpyServer's steps, a
-/// SoapySDR radio's gain elements).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Caps {
-    pub model: String,
-    /// What it runs at (none: it didn't say).
-    pub rates: Option<Rates>,
-    /// What it runs at oversampling, when it can (a bladeRF 2.0's).
-    pub oversample_rates: Option<Rates>,
-    /// The gains it can be set to ([`trunk_app::gain::GainPlan::of_with`]); empty: its kind's.
-    pub gains: Reported,
+/// A radio's key in what's kept of it ([`known`], [`taken`], [`held`]): its kind (a source's `type`:
+/// "airspy", "rtlsdr" behind `rtl_tcp`, "soapy") and what names it there (its serial, a server's
+/// `host:port`, SoapySDR device arguments), in lower case (a hex serial or a host name is the same in
+/// any case). The one key for every kind.
+type Key = (String, String);
+
+fn key(kind: &str, id: &str) -> Key {
+    (kind.to_string(), id.trim().to_lowercase())
 }
 
-impl Caps {
-    /// Its part of a found radio's JSON: `model`, `rates` or `rateRange` (Hz), and `oversampleRange`.
-    pub fn add_to(&self, j: &mut serde_json::Value) {
-        if !self.model.is_empty() {
-            j["model"] = self.model.clone().into();
-        }
-        match &self.rates {
-            Some(Rates::List(v)) => j["rates"] = serde_json::json!(v),
-            Some(Rates::Range { min, max }) => j["rateRange"] = serde_json::json!([min, max]),
-            None => {}
-        }
-        if let Some(Rates::Range { min, max }) = &self.oversample_rates {
-            j["oversampleRange"] = serde_json::json!([min, max]);
-        }
-        if !self.gains.steps.is_empty() {
-            j["gains"] = serde_json::json!(self.gains.steps);
-        }
+/// What each radio said when it was last opened in this run, by [`key`].
+static KNOWN: LazyLock<Mutex<HashMap<Key, Caps>>> = LazyLock::new(Default::default);
+
+/// Remember what the radio `id` of `kind` ([`key`]) said when opened: a list of radios then
+/// shows it while it records (when it can't be opened to ask), and doesn't open it to ask again.
+pub fn remember(kind: &str, id: &str, caps: Caps) {
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(key(kind, id), caps);
+}
+
+/// What the radio `id` of `kind` ([`key`]) said when it was last opened in this run.
+pub fn known(kind: &str, id: &str) -> Option<Caps> {
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&key(kind, id)).cloned()
+}
+
+/// The radios something else had when this recorder last tried to open them, by [`key`]: when, and what the driver said.
+static TAKEN: LazyLock<Mutex<HashMap<Key, Taken>>> = LazyLock::new(Default::default);
+
+/// What a try to open the radio `id` of `kind` ([`key`]) found: something else has it (`why`, what
+/// its driver said: noted, with the time), or not (none: what was noted is forgotten). Every open
+/// of a radio a driver can tell this of says so ([`open_taken`], [`hold`]).
+pub fn noted(kind: &str, id: &str, taken: Option<&str>) {
+    let mut t = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    match taken {
+        Some(why) => t.insert(key(kind, id), Taken { at: crate::clock::unix_s() as u64, why: why.to_string() }),
+        None => t.remove(&key(kind, id)),
+    };
+}
+
+/// Whether something else had the radio `id` of `kind` ([`key`]) when this recorder last tried to open it: when, and why.
+pub fn taken(kind: &str, id: &str) -> Option<Taken> {
+    TAKEN.lock().unwrap_or_else(|e| e.into_inner()).get(&key(kind, id)).cloned()
+}
+
+/// The radios a source of this recorder's has open now, by [`key`] (an RTL-SDR on USB by where it's
+/// plugged in: [`rtl`]): which source.
+static HELD: LazyLock<Mutex<HashMap<Key, SourceId>>> = LazyLock::new(Default::default);
+
+/// A radio a source has open ([`hold`]): let go of when dropped.
+pub struct Held(Key);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
     }
 }
 
-/// What each radio said when it was last opened in this run, by `"<kind>:<serial or args>"`.
-static KNOWN: LazyLock<Mutex<HashMap<String, Caps>>> = LazyLock::new(Default::default);
-
-/// Remember what the radio `key` ("airspy:<serial>") said when opened: a list of
-/// radios then shows it while it records (when it can't be opened to ask), and
-/// doesn't open it to ask again.
-pub fn remember(key: &str, caps: Caps) {
-    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), caps);
+/// Source `by` has the radio `id` of `kind` ([`key`]) open, until the [`Held`] is dropped: what was
+/// noted of it being taken is forgotten (it opened).
+pub fn hold(kind: &str, id: &str, by: SourceId) -> Held {
+    noted(kind, id, None);
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).insert(key(kind, id), by);
+    Held(key(kind, id))
 }
 
-/// What the radio `key` said when it was last opened in this run.
-pub fn known(key: &str) -> Option<Caps> {
-    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned()
-}
-
-/// " · 10 / 2.5 MSPS" for a found radio's JSON whose rates are known (`trunk-pro devices`), else "".
-pub fn rates_shown(found: &serde_json::Value) -> String {
-    Rates::from_found(found).map_or(String::new(), |rates| format!(" · {rates} MSPS"))
+/// The source of this recorder's that has the radio `id` of `kind` ([`key`]) open now.
+pub fn held(kind: &str, id: &str) -> Option<SourceId> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).get(&key(kind, id)).copied()
 }
 
 /// A source's refusal of a rate its radio doesn't run at, the same for every kind:
@@ -326,27 +382,62 @@ pub fn candidates(unix_name: &str, mac_name: &str, win_names: &[&'static str]) -
     }
 }
 
-/// Drivers and the devices found through them, for the interface:
-/// `{usrp: {available, detail, devices}, hackrf: {…}, airspy: {…}, hydrasdr: {…}, bladerf: {…}, soapy: {…, modules},
-/// network: {…}}`. USRPs and SoapySDR devices are searched only with `search` (a device search can take seconds).
-/// `network`: the radios on the network `sources` name ([`network_json`]), asked now with `ask`.
-pub fn radios_json(search: bool, sources: &[Source], ask: bool) -> serde_json::Value {
-    let u = uhd::info();
-    let mut uj = u.json();
-    uj["devices"] = if search && u.loaded {
+/// Every radio found, of every kind, and each driver's state: the `radios` message. USRPs and
+/// SoapySDR devices are searched for only with `search` (a search can take seconds); the radios on
+/// the network `sources` name are asked with `ask` ([`network`]). Each says which source of this
+/// recorder's has it open ([`held`]) and whether something else had it the last time it was tried
+/// ([`taken`]): never found out by opening it here. What was noted of one no longer found is forgotten.
+pub fn radios(search: bool, sources: &[Source], ask: bool) -> ToClient {
+    let built_in = || DriverState { available: true, detail: "built in".into(), searched: true };
+    let mut drivers = Drivers { hackrf: built_in(), airspy: built_in(), hydrasdr: built_in(), bladerf: bladerf::info(), usrp: uhd::info(), ..Default::default() };
+    let mut found = rtl::found();
+    found.extend(hackrf::found());
+    for lib in airspy::Lib::ALL {
+        found.extend(airspy::found(lib));
+    }
+    // (Listed whenever its library is there: no search needed.)
+    if drivers.bladerf.available {
+        drivers.bladerf.searched = true;
+        found.extend(bladerf::found());
+    }
+    if search && drivers.usrp.available {
+        drivers.usrp.searched = true;
         match uhd::find("") {
-            Ok(v) => v.iter().map(|s| serde_json::json!({ "args": usrp_args(s), "label": usrp_label(s) })).collect(),
-            Err(e) => {
-                uj["detail"] = serde_json::json!(e);
-                serde_json::json!([])
-            }
+            Ok(v) => found.extend(v.iter().map(|s| usrp_found(s))),
+            Err(e) => drivers.usrp.detail = e,
         }
-    } else {
-        serde_json::Value::Null
-    };
-    let hackrf = serde_json::json!({ "available": true, "detail": "built in", "devices": hackrf::devices() });
-    let network = serde_json::json!({ "available": true, "detail": "built in", "devices": network_json(sources, ask) });
-    serde_json::json!({ "usrp": uj, "hackrf": hackrf, "airspy": airspy_json(airspy::Lib::Airspy), "hydrasdr": airspy_json(airspy::Lib::Hydrasdr), "bladerf": bladerf_json(), "soapy": soapy::json(search), "network": network })
+    }
+    let soapy;
+    (soapy, drivers.soapy) = soapy::found(search);
+    found.extend(soapy);
+    told(found, drivers, sources, ask)
+}
+
+/// The `radios` message of the radios the drivers found (`found`, each driver's state in `drivers`:
+/// a kind searched for is listed whole) and those on the network `sources` name ([`network`], asked
+/// with `ask`): each with which source has it open and what was noted of it being taken. What was
+/// noted of a radio of a kind listed whole that isn't among them is forgotten.
+fn told(mut found: Vec<FoundRadio>, drivers: Drivers, sources: &[Source], ask: bool) -> ToClient {
+    for f in found.iter_mut() {
+        f.taken = taken(&f.kind, &f.id);
+        f.open_by = f.open_by.or_else(|| held(&f.kind, &f.id));
+    }
+    found.extend(network(sources, ask));
+    let mut whole = vec!["rtlsdr", "hackrf", "airspy", "hydrasdr", "spyserver"];
+    whole.extend([("bladerf", drivers.bladerf.searched), ("usrp", drivers.usrp.searched), ("soapy", drivers.soapy.driver.searched)].into_iter().filter(|(_, l)| *l).map(|(k, _)| k));
+    // (A radio on the network is kept by the server its source names.)
+    let here: std::collections::HashSet<Key> = found.iter().filter(|f| f.by != Device::Address).map(|f| key(&f.kind, &f.id)).chain(sources.iter().filter_map(on_network).map(|n| key(n.kind, &n.server))).collect();
+    TAKEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !whole.contains(&k.0.as_str()) || here.contains(k));
+    ToClient::Radios { radios: found, drivers }
+}
+
+/// The `radios` message of `found` and `sources`' radios on the network, as [`radios`] sends it, for tests.
+#[cfg(test)]
+pub(crate) fn told_of(found: Vec<FoundRadio>, sources: &[Source]) -> ToClient {
+    let built_in = || DriverState { available: true, detail: "built in".into(), searched: true };
+    let missing = |what: &str| DriverState { available: false, detail: format!("{what} not found (looked for lib{what}.so)"), searched: false };
+    let soapy = trunk_app::protocol::SoapyState { driver: missing("SoapySDR"), ..Default::default() };
+    told(found, Drivers { usrp: missing("uhd"), hackrf: built_in(), airspy: built_in(), hydrasdr: built_in(), bladerf: missing("bladeRF"), soapy }, sources, true)
 }
 
 /// A source's radio on the network, if it is one ([`Source::server`]).
@@ -355,32 +446,30 @@ pub struct OnNetwork<'a> {
     pub kind: &'static str,
     /// As the source gives it (what Setup matches its listing by).
     pub address: &'a str,
-    /// `host:port`.
+    /// `host:port`: what it's kept by ([`key`]).
     pub server: String,
-    /// What it's remembered by ([`remember`]).
-    pub key: String,
 }
 
 pub fn on_network(src: &Source) -> Option<OnNetwork<'_>> {
     let server = src.server()?;
     let (SourceKind::Rtlsdr { address, .. } | SourceKind::Spyserver { address, .. }) = &src.kind else { return None };
     let kind = src.kind.info().key;
-    Some(OnNetwork { kind, address: address.trim(), key: net::key(kind, &server), server })
+    Some(OnNetwork { kind, address: address.trim(), server })
 }
 
-/// The radios on the network `sources` name (an RTL-SDR's `rtl_tcp` server, a SpyServer), as a list of radios has
-/// them: `{kind, address, model, rates, gains}`, what each said when it was last opened in this run, or (`ask`, and
-/// not opened yet) what it says when asked now; `error` when it can't be. (Asked only when wanted: a server another
-/// client has may take seconds to say it won't answer, and one `rtl_tcp` serves one client.)
-pub fn network_json(sources: &[Source], ask: bool) -> Vec<serde_json::Value> {
+/// The radios on the network `sources` name (an RTL-SDR's `rtl_tcp` server, a SpyServer), by the
+/// address the source gives: what each said when it was last opened in this run, or (`ask`, and not
+/// opened yet) what it says when asked now; `error` when it can't be. (Asked only when wanted: a
+/// server another client has may take seconds to say it won't answer, and one `rtl_tcp` serves one
+/// client.)
+pub fn network(sources: &[Source], ask: bool) -> Vec<FoundRadio> {
     let mut seen = std::collections::HashSet::new();
     sources
         .iter()
         .filter_map(on_network)
-        .filter(|n| seen.insert(n.key.clone()))
+        .filter(|n| seen.insert((n.kind, n.server.to_lowercase())))
         .map(|n| {
-            let mut j = serde_json::json!({ "kind": n.kind, "address": n.address, "label": n.address });
-            let caps = match known(&n.key) {
+            let caps = match known(n.kind, &n.server) {
                 Some(c) => Ok(c),
                 None if ask => match n.kind {
                     "rtlsdr" => rtltcp::ask(&n.server),
@@ -388,15 +477,16 @@ pub fn network_json(sources: &[Source], ask: bool) -> Vec<serde_json::Value> {
                 },
                 None => Err(String::new()),
             };
-            match caps {
-                Ok(c) => {
-                    j["label"] = format!("{} at {}", c.model, n.address).into();
-                    c.add_to(&mut j);
-                }
-                Err(e) if !e.is_empty() => j["error"] = e.into(),
-                Err(_) => {}
-            }
-            j
+            let label = match &caps {
+                Ok(c) => format!("{} at {}", c.model, n.address),
+                Err(_) => n.address.to_string(),
+            };
+            let (caps, error) = match caps {
+                Ok(c) => (Some(c), None),
+                Err(e) => (None, Some(e).filter(|e| !e.is_empty())),
+            };
+            let (taken, open_by) = (taken(n.kind, &n.server), held(n.kind, &n.server));
+            FoundRadio { kind: n.kind.into(), by: Device::Address, id: n.address.into(), label, caps, error, taken, open_by, ..Default::default() }
         })
         .collect()
 }
@@ -405,54 +495,30 @@ pub fn network_json(sources: &[Source], ask: bool) -> Vec<serde_json::Value> {
 /// RTL-SDR's tuner behind `rtl_tcp`, a SpyServer's steps, a SoapySDR radio's gain elements): what the gain-tuning
 /// tool walks. Empty: not opened yet in this run, or its kind's own.
 pub fn reported_gains(src: &Source) -> Reported {
-    let key = match &src.kind {
-        SourceKind::Soapy { args, .. } => soapy::key(args),
-        _ => on_network(src).map(|n| n.key).unwrap_or_default(),
+    let caps = match &src.kind {
+        SourceKind::Soapy { args, .. } => known("soapy", args),
+        _ => on_network(src).and_then(|n| known(n.kind, &n.server)),
     };
-    known(&key).map(|c| c.gains).unwrap_or_default()
+    caps.map(|c| c.gains).unwrap_or_default()
 }
 
-fn bladerf_json() -> serde_json::Value {
-    let b = bladerf::info();
-    let mut j = b.json();
-    j["devices"] = serde_json::Value::Array(if b.loaded { bladerf::devices() } else { vec![] });
-    j
-}
-
-fn airspy_json(lib: airspy::Lib) -> serde_json::Value {
-    let a = airspy::info(lib);
-    let mut j = a.json();
-    j["devices"] = serde_json::Value::Array(if a.loaded { airspy::devices(lib) } else { vec![] });
-    j
-}
-
-/// "type=b200,name=,serial=3070E68,product=B200" → "serial=3070E68" (what opens exactly that one).
-fn usrp_args(found: &str) -> String {
+/// A USRP UHD found ("type=b200,name=,serial=3070E68,product=B200"): named by the device arguments
+/// that open exactly that one ("serial=3070E68"), with what it said when last opened.
+pub(crate) fn usrp_found(found: &str) -> FoundRadio {
     let kv = |k: &str| found.split(',').find_map(|p| p.strip_prefix(&format!("{k}=")).filter(|v| !v.is_empty()).map(str::to_string));
-    kv("serial").map(|s| format!("serial={s}")).or_else(|| kv("addr").map(|a| format!("addr={a}"))).unwrap_or_else(|| found.to_string())
-}
-fn usrp_label(found: &str) -> String {
-    let kv = |k: &str| found.split(',').find_map(|p| p.strip_prefix(&format!("{k}=")).filter(|v| !v.is_empty()).map(str::to_string));
+    let id = kv("serial").map(|s| format!("serial={s}")).or_else(|| kv("addr").map(|a| format!("addr={a}"))).unwrap_or_else(|| found.to_string());
     let product = kv("product").or_else(|| kv("type")).unwrap_or_else(|| "USRP".into());
-    match (kv("serial"), kv("addr")) {
+    let label = match (kv("serial"), kv("addr")) {
         (Some(s), _) => format!("{product} · SN {s}"),
         (None, Some(a)) => format!("{product} · {a}"),
         _ => product,
-    }
+    };
+    FoundRadio { kind: "usrp".into(), by: Device::Args, caps: known("usrp", &id), id, label, ..Default::default() }
 }
 
-/// A driver's state for the interface.
-#[derive(Clone, Debug)]
-pub struct DriverInfo {
-    pub loaded: bool,
-    /// The library file and version, or why it isn't available.
-    pub detail: String,
-}
-
-impl DriverInfo {
-    pub fn json(&self) -> serde_json::Value {
-        serde_json::json!({ "available": self.loaded, "detail": self.detail })
-    }
+/// " · 10 / 2.5 MSPS" for a found radio whose rates are known (`trunk-pro devices`), else "".
+pub fn rates_shown(found: &FoundRadio) -> String {
+    found.caps.as_ref().and_then(|c| c.rates.as_ref()).map_or(String::new(), |rates| format!(" · {rates} MSPS"))
 }
 
 #[cfg(test)]
@@ -508,18 +574,39 @@ mod tests {
         let blade = Rates::Range { min: 520_834.0, max: 61_440_000.0 };
         assert!(blade.allows(10e6) && !blade.allows(0.5e6) && !blade.allows(80e6));
         assert_eq!(rate_refusal("bladeRF 2.0", &blade, 80e6), "this bladeRF 2.0 runs at 0.521–61.44 MSPS, not 80: pick one in that range in Setup → Radios");
-        let mut j = serde_json::json!({ "serial": "1" });
-        Caps { model: "bladeRF 2.0".into(), rates: Some(blade), ..Default::default() }.add_to(&mut j);
-        assert_eq!(j, serde_json::json!({ "serial": "1", "model": "bladeRF 2.0", "rateRange": [520_834.0, 61_440_000.0] }));
+        let caps = Caps { model: "bladeRF 2.0".into(), rates: Some(blade), ..Default::default() };
+        assert_eq!(serde_json::json!(caps), serde_json::json!({ "model": "bladeRF 2.0", "rateRange": [520_834.0, 61_440_000.0] }), "as it's sent");
+        assert_eq!(serde_json::from_value::<Caps>(serde_json::json!(caps)).unwrap(), caps, "and read back (the browser's rules)");
     }
 
     #[test]
     fn usrp_found_strings() {
-        let s = "type=b200,name=MyB200,serial=3070E68,product=B200";
-        assert_eq!(usrp_args(s), "serial=3070E68");
-        assert_eq!(usrp_label(s), "B200 · SN 3070E68");
-        let n = "type=usrp2,addr=192.168.10.2,name=,serial=";
-        assert_eq!(usrp_args(n), "addr=192.168.10.2");
-        assert_eq!(usrp_label(n), "usrp2 · 192.168.10.2");
+        let b200 = usrp_found("type=b200,name=MyB200,serial=3070E68,product=B200");
+        assert_eq!((b200.by, b200.id.as_str(), b200.label.as_str()), (Device::Args, "serial=3070E68", "B200 · SN 3070E68"));
+        let n = usrp_found("type=usrp2,addr=192.168.10.2,name=,serial=");
+        assert_eq!((n.id.as_str(), n.label.as_str()), ("addr=192.168.10.2", "usrp2 · 192.168.10.2"));
+    }
+
+    /// Taken is what an open found, with when: forgotten when the radio is tried again or opens, and
+    /// when it's no longer found. Which source has a radio open is said while it does, and not as taken.
+    #[test]
+    fn taken_is_what_an_open_found_and_open_is_what_is_held() {
+        let takes = |id: &str| Takes::named(&trunk_app::config::SourceInfo::AIRSPY, id, None);
+        // A radio something else has: passed over, noted with the time and why; the next opens.
+        let t0 = crate::clock::unix_s() as u64;
+        let opened = open_taken("test-airspy", "Test", &takes(""), &["AA", "BB"], |place| if place == 0 { Err(Refused::Taken("busy".into())) } else { Ok(place) });
+        assert_eq!(opened, Ok(1));
+        let t = taken("test-airspy", "aa").expect("noted, in any case");
+        assert!(t.at >= t0 && t.why == "busy", "{t:?}");
+        assert_eq!(taken("test-airspy", "BB"), None);
+        // Tried again and it fails another way: forgotten (it wasn't seen taken this time).
+        let _ = open_taken("test-airspy", "Test", &takes("AA"), &["AA", "BB"], |_| Err::<(), _>(Refused::Passed("no".into())));
+        assert_eq!(taken("test-airspy", "AA"), None);
+        // Held: said as open by the source, forgotten as taken, and let go of when dropped.
+        noted("test-airspy", "AA", Some("busy"));
+        let h = hold("test-airspy", "aa", SourceId(3));
+        assert_eq!((held("test-airspy", "AA"), taken("test-airspy", "AA")), (Some(SourceId(3)), None));
+        drop(h);
+        assert_eq!(held("test-airspy", "AA"), None);
     }
 }

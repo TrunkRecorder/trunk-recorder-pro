@@ -358,8 +358,10 @@ pub struct CallCopy {
     /// Its site's name; empty: a conventional channel's.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub site: String,
-    /// The radio it was recorded on ([`SourceScope::index`]; a saved copy's `source_num`).
-    pub source: usize,
+    /// The radio it was recorded on, by its id ([`SourceScope::id`]: the same across runs and
+    /// moves in Setup's list); 0: not known (a source with no id, a call saved before SDK 0.23.0).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub source_id: u32,
     /// What became of it, and for the best copy why it was the best (none: a fate this version
     /// doesn't name).
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
@@ -568,8 +570,10 @@ pub struct CallRecord {
     /// one's audio on its channel), `timeout` (nothing heard of it for the
     /// call timeout), `tooLong` (it carries on in the next call),
     /// `reassigned` (its channel given to another talkgroup, or a
-    /// conventional channel's to another row), `released` (the control
-    /// channel said it's over: TETRA), `stopped`. None: not said.
+    /// conventional channel's to another row), `moved` (the site moved it
+    /// to a channel it couldn't follow), `released` (the control channel
+    /// said it's over: TETRA), `stopped`, `decoderFailed` (its decoding
+    /// panicked and was made afresh). None: not said.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known")]
     pub end_reason: Option<crate::CallEnd>,
     /// Hz.
@@ -890,15 +894,58 @@ pub struct ToneEntry {
     pub extra: Map<String, Value>,
 }
 
+/// What a call's tones make up ([`TonePattern::pattern`], a system's signal's `pattern`). In JSON
+/// its snake_case name; one a newer recorder has and this build doesn't is `Other`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatternKind {
+    /// A page: tone A, then B.
+    TwoTone,
+    /// One tone, a second or more.
+    Long,
+    /// A warble: two tones in turn.
+    HiLow,
+    /// One tone, on and off.
+    Pulsed,
+    /// DTMF or KNOX keys.
+    Digits,
+    /// A CW ID.
+    Morse,
+    /// A run of short tones: selective calling, a chirp.
+    Sequence,
+    /// One short tone.
+    Beep,
+    /// A kind a newer recorder has.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+impl PatternKind {
+    /// Every kind this build knows.
+    pub const ALL: [PatternKind; 8] = [PatternKind::TwoTone, PatternKind::Long, PatternKind::HiLow, PatternKind::Pulsed, PatternKind::Digits, PatternKind::Morse, PatternKind::Sequence, PatternKind::Beep];
+
+    /// Its JSON spelling (`two_tone`, `long`, `hi_low`, `pulsed`, `digits`, `morse`, `sequence`, `beep`; `other`).
+    pub fn name(self) -> &'static str {
+        match self {
+            PatternKind::TwoTone => "two_tone",
+            PatternKind::Long => "long",
+            PatternKind::HiLow => "hi_low",
+            PatternKind::Pulsed => "pulsed",
+            PatternKind::Digits => "digits",
+            PatternKind::Morse => "morse",
+            PatternKind::Sequence => "sequence",
+            PatternKind::Beep => "beep",
+            PatternKind::Other => "other",
+        }
+    }
+}
+
 /// A signal the call's tones make up.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TonePattern {
-    /// `two_tone` (a page: tone A then B), `long` (one tone, a second or
-    /// more), `hi_low` (a warble), `pulsed`, `digits` (DTMF / KNOX), `morse`
-    /// (a CW ID), `sequence` (a run of short tones: selective calling, a
-    /// chirp) or `beep`.
-    pub pattern: String,
+    pub pattern: PatternKind,
     /// Its tones, Hz: two-tone A then B; hi-low its two, lower first; a
     /// sequence each in turn; otherwise its one.
     pub tones: Vec<f64>,
@@ -1274,7 +1321,9 @@ pub struct SystemStatus {
     /// Which site (one entry per site).
     #[serde(flatten)]
     pub scope: SiteScope,
-    /// Control channel messages decoded per second.
+    /// Control channel messages decoded a second it was on the air (over the last 10 s or more,
+    /// once on the air 5 s of them: a quiet Capacity Plus or LTR site isn't read as decoding
+    /// nothing), as the recorder last judged it; 0 until it has.
     pub decode_rate: f64,
     pub active_calls: u32,
     pub recording: u32,
@@ -1283,8 +1332,9 @@ pub struct SystemStatus {
 /// What a site says it is, as far as its control channel has stated it (a field not stated
 /// left out): P25 its NAC, WACN, System ID, RFSS and site; SmartNet its System ID and site
 /// (when OBT sends it); DMR its colour code, Tier III also its network and site (its System
-/// Identity Code's, as sent); NXDN its RAN, Type-C also its system (`sys_id`) and site. The
-/// recorder's config writes a site lock the same way (`expect`).
+/// Identity Code's, as sent); NXDN its RAN, Type-C also its system (`sys_id`) and site; TETRA
+/// its network (`mcc` and its MNC as `network`), colour code and location area (`site`). The
+/// recorder's config writes a site lock the same way (`expect`), and a neighbour's address.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SiteIdentity {
@@ -1300,6 +1350,8 @@ pub struct SiteIdentity {
     pub site: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_code: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcc: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1331,8 +1383,9 @@ pub struct SiteScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<usize>,
     /// The radios its calls' voice has been heard on since recording started ([`SourceScope::index`],
-    /// in order): a site whose voice channels are beyond its control channel's radio is heard on
-    /// these too. Empty from a recorder older than SDK 0.21.2, or before its first call.
+    /// in order; a saved call's [`CallCopy::source_id`] names one by its id): a site whose voice
+    /// channels are beyond its control channel's radio is heard on these too. Empty from a
+    /// recorder older than SDK 0.22.0, or before its first call.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub voice_sources: Vec<usize>,
     /// Its control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`).
@@ -1525,6 +1578,10 @@ pub struct CallsQuery {
     /// Calls on a page, 1 to 500 (100).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
+    /// The call filed at this path alone ([`StoredCall::path`], [`ConcludedCall::path`], an
+    /// [`Alert::path`]): how one call is fetched by what the store keys it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// A page of recorded calls, newest first: the answer to a [`CallsQuery`].
@@ -1565,10 +1622,12 @@ pub struct StoredCall {
 /// feed (the dashboard's Lately and Events, every connection's `monitorEvent` of kind `alert`,
 /// View's too) and keeps it with the recent events for a client that connects later. Not for
 /// the plugin's own health ([`PluginMessage::Status`], [`PluginMessage::Notice`]) nor for every
-/// call. What it's about, when it's about a call: its system, talkgroup, radio, and the call by
-/// its `transmission_id` (concluded) or `call_id` (still running), and `path` where it's filed.
+/// call. What it's about, when it's about a call: its system (by id), talkgroup, radio, and the
+/// call by its `transmissionId` (concluded) or `callId` (still running), and `path` where it's
+/// filed. Its fields are camelCase on the wire, as the feed's events are (it is one of them,
+/// with the plugin's id and the system's short name beside it).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Alert {
     /// The headline: "Emergency", a rule's own title.
     pub title: String,
@@ -1578,9 +1637,10 @@ pub struct Alert {
     /// What in the plugin raised it (a rule's name).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub rule: String,
-    /// The system it's about, by [`SystemInfo::short_name`].
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub short_name: String,
+    /// The system it's about, by its id ([`SystemInfo::id`], every host message's `system_id`);
+    /// 0: none. One the recorder doesn't have is read as none (the alert is still shown).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub system_id: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub talkgroup: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1910,6 +1970,17 @@ pub mod base64 {
 mod tests {
     use super::*;
 
+    /// A tone pattern's kind is one named set, spelled as the call JSON always had it; a kind a newer
+    /// recorder has reads as `Other`, and the event with it still reads.
+    #[test]
+    fn a_tone_patterns_kind_is_a_named_set() {
+        for k in PatternKind::ALL {
+            assert_eq!((serde_json::to_value(k).unwrap(), serde_json::from_value::<PatternKind>(serde_json::json!(k.name())).unwrap()), (k.name().into(), k));
+        }
+        let t: TonePatternEvent = serde_json::from_value(serde_json::json!({ "short_name": "x", "pattern": "chirp", "tones": [1000.0] })).unwrap();
+        assert_eq!((t.pattern.pattern, t.pattern.tones), (PatternKind::Other, vec![1000.0]));
+    }
+
     /// A system's kind and a log line's level are one type each, spelled as they always were; a
     /// level is read as a person writes it, and a settings file's must be one there is.
     #[test]
@@ -2003,6 +2074,18 @@ mod tests {
         assert!(back.ends_with("\"rec_state_type\":\"STOPPED\"}"), "{back}");
         // Read and written again, it's the same.
         assert_eq!(serde_json::from_str::<CallRecord>(&back).unwrap().to_json(), back);
+    }
+
+    /// A copy names its radio by the source's id; one saved before it did (the run's place in the
+    /// list, `source`) reads as not known, not as another radio.
+    #[test]
+    fn a_copy_names_its_radio_by_id() {
+        let copy = CallCopy { site_id: 1, source_id: 3, fate: Some(crate::CopyFate::Only), ..Default::default() };
+        let v = serde_json::to_value(&copy).unwrap();
+        assert_eq!((&v["source_id"], v.get("source")), (&serde_json::json!(3), None));
+        let old: CallCopy = serde_json::from_value(serde_json::json!({ "site_id": 1, "source": 2, "fate": "only", "audio_ms": 1000 })).unwrap();
+        assert_eq!((old.source_id, old.audio_ms), (0, 1000));
+        assert!(serde_json::to_value(&old).unwrap().get("source_id").is_none(), "not known: left out");
     }
 
     /// A call's audio: exact from `call_length_ms`; a record without it, whole seconds.

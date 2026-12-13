@@ -27,10 +27,6 @@ pub fn run_scan(a: &Args) {
     let (fs, center) = (cap.fs, cap.center);
     let mut chz = Channelizer::new(fs, 24_000.0, 0.1);
     let rate = chz.output_rate();
-    let span = trunk_core::trunk::usable_half_width(fs, a.num("guard", trunk_core::trunk::DEFAULT_GUARD_HZ));
-    let step = 6250.0;
-    let first = ((center - span) / step).ceil() as i64;
-    let last = ((center + span) / step).floor() as i64;
     struct Ch {
         hz: f64,
         head: trunk_core::dsp::HeadId,
@@ -42,9 +38,9 @@ pub fn run_scan(a: &Args) {
         lcs: u64,
         voice: u64,
     }
-    let mut chans: Vec<Ch> = (first..=last)
-        .map(|k| {
-            let hz = k as f64 * step;
+    let mut chans: Vec<Ch> = cap
+        .raster(a, 6250.0)
+        .map(|hz| {
             let (head, _, _) = chz.add_head(hz - center, dmr::CHANNEL_CUTOFF_HZ, 0.0);
             // A scan only needs syncs: no multi-symbol detection (it would cost 20×).
             Ch { hz, head, rx: C4fm::with_options(rate, C4fmOptions { msd: None, ..C4fmOptions::dmr() }), framer: Framer::new(), chan: dmr::Channel::default(), syncs: BTreeMap::new(), cc: BTreeMap::new(), lcs: 0, voice: 0 }

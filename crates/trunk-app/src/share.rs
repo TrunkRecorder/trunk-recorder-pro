@@ -341,8 +341,9 @@ pub fn observation(recorder: &str, app: &str, sys: &System, sites: &[&SiteStatus
                     "controlChannelHz": st.control_channel_hz,
                     "voice": ev.voice.iter().filter(|((s, _), _)| *s == st.site).map(|((_, hz), v)| json!({ "freqHz": hz, "grants": v.grants, "outOfBand": v.out_of_band })).collect::<Vec<_>>(),
                     // Other systems' too, by their WACN and System ID: the
-                    // directory claims each under its own system.
-                    "neighbours": st.adjacent,
+                    // directory claims each under its own system. (Its address
+                    // and channel side by side, as the directory reads them.)
+                    "neighbours": st.adjacent.iter().map(|a| { let mut n = json!(a.identity); n["freqHz"] = json!(a.freq_hz); n }).collect::<Vec<_>>(),
                     "callSigns": call_signs.iter().filter(|(hz, _)| **hz > 0).map(|(hz, c)| json!({ "freqHz": hz, "callSign": c })).collect::<Vec<_>>(),
                     "good": st.good,
                     "bad": st.bad,
@@ -559,7 +560,7 @@ mod tests {
         tgs.insert(101, Talkgroup { number: 101, alpha_tag: "Dispatch".into(), description: "From a website".into(), ..Talkgroup::default() });
         let (north, mut south, unheard) = (site(0, "north", 50), site(1, "south", 9), site(2, "east", 0));
         // Its neighbours: its own system's, and another WACN's.
-        let adj = |wacn, sys_id, site, freq_hz| trunk_core::trunk::AdjacentSite { wacn, sys_id, rfss: 1, site, freq_hz };
+        let adj = |wacn, sys_id, site, freq_hz| trunk_core::trunk::AdjacentSite { identity: trunk_recorder_plugin::SiteIdentity { wacn: Some(wacn), sys_id: Some(sys_id), rfss: Some(1), site: Some(site), ..Default::default() }, freq_hz };
         south.adjacent = vec![adj(0xbee00, 0x3a9, 7, 853_000_000), adj(0xabcde, 0x97, 1, 854_000_000)];
         let (o, names) = observation("r_0123456789abcdef", "trunk-pro/test", sys, &[&north, &south, &unheard], l.evidence("dcfd").unwrap(), Some(&tgs)).unwrap();
         assert_eq!(names, ["north", "south"]);

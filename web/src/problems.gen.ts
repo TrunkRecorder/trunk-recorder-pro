@@ -12,4 +12,5 @@ export const THRESHOLDS = {
   memShortPct: 97,
   cpuPct: 90,
   rateOffPct: 5,
+  ppmOff: 2,
 } as const;

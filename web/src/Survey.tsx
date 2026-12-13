@@ -13,7 +13,7 @@
 // The recorder does the work (crates/trunk-core/src/survey.rs); this shows it.
 
 import { Fragment, useEffect, useRef, useState } from "react";
-import { adjacentIdentity, siteNumber, deviceId, fccKey, fccPrimary, formatGain, formatMhz, hasBiasT, desktopOnly, siteNameOf, SOURCE_KINDS, sourceKey, sourceTitle, roaming, siteAddress, systemWithChannel } from "./config.ts";
+import { siteNumber, deviceId, fccKey, fccPrimary, formatGain, formatMhz, hasBiasT, desktopOnly, siteNameOf, SOURCE_KINDS, sourceKey, sourceTitle, roaming, siteAddress, systemWithChannel } from "./config.ts";
 import {
   can,
   addDmrSite,
@@ -25,7 +25,7 @@ import {
   bandsHolding,
   licenseeName,
   lookFor,
-  refreshDevices,
+  listRadios,
   setNotice,
   spareRadios,
   startSurvey,
@@ -59,18 +59,6 @@ function idText(id: SiteIdentity): string {
   return parts.join(" · ");
 }
 
-const KIND: Record<SurveyCandidate["kind"], string> = {
-  control: "Control channel",
-  smartnet: "SmartNet control channel",
-  edacs: "EDACS control channel",
-  tetra: "TETRA",
-  dmrControl: "DMR control / rest channel",
-  p25: "P25 (voice / data)",
-  dmr: "DMR (conventional / data)",
-  nxdnControl: "NXDN control channel",
-  nxdn: "NXDN (conventional / voice)",
-  other: "Other",
-};
 const isControl = (c: SurveyCandidate) => c.kind === "control" || c.kind === "smartnet";
 /** As heard, corrected once the radio's error is known. */
 const heardHz = (c: SurveyCandidate) => c.correctedHz ?? c.freqHz;
@@ -100,7 +88,7 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
     const ccs = same.map((x) => Math.round((x.correctedHz ?? x.freqHz) / 6250) * 6250);
     const id = cand.identity;
     const expect: SiteIdentity = { ...id };
-    const name = addSite(ccs, expect);
+    const name = addSite(ccs, expect, "p25");
     setNotice(`Added ${name}: control channel${ccs.length === 1 ? "" : "s"} ${ccs.map((f) => formatMhz(f)).join(", ")} MHz.`);
   };
   const addDmr = (cand: SurveyCandidate) => {
@@ -136,6 +124,15 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
       setNotice(`Added ${formatMhz(hz)} MHz (${rate.toUpperCase()}${ran ? `, RAN ${ran}` : ""}) to ${name}'s conventional channels.`);
     }
   };
+  // What each kind of signal is added as, at which frequency (the add itself is the kind's).
+  const onRaster = (c: SurveyCandidate) => Math.round((c.correctedHz ?? c.freqHz) / 6250) * 6250;
+  const adds: Partial<Record<SurveyCandidate["kind"], { at: (c: SurveyCandidate) => number; add: (c: SurveyCandidate) => void; title?: string }>> = {
+    control: { at: (c) => c.correctedHz ?? c.freqHz, add, title: "Includes the site's other control channels" },
+    dmrControl: { at: (c) => c.freqHz, add: addDmr },
+    tetra: { at: (c) => c.tetra?.mainHz ?? c.freqHz, add: addTetra },
+    nxdnControl: { at: onRaster, add: addNxdn },
+    nxdn: { at: onRaster, add: addNxdn, title: "As a conventional channel" },
+  };
   const [showOther, setShowOther] = useState(false);
   const others = props.list.filter((c) => c.kind === "other").length;
   const sought = (c: SurveyCandidate) => soughtOn(props.sought, heardHz(c));
@@ -167,7 +164,7 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
                   </td>
                   <td className="mono">{c.snrDb.toFixed(0)} dB</td>
                   <td>
-                    {KIND[c.kind]}
+                    {c.label}
                     {c.modulation && <span className="tag">{c.modulation}</span>}
                   </td>
                   <td className="mono small">
@@ -186,52 +183,19 @@ function Candidates(props: { c: Config; list: SurveyCandidate[]; listening: numb
                     </td>
                   )}
                   <td className="actions">
-                    {c.kind === "control" &&
-                      (() => {
-                        const have = systemWithChannel(props.c, c.correctedHz ?? c.freqHz);
-                        return have ? (
-                          <span className="muted small">in {have.shortName}</span>
-                        ) : (
-                          <button className="btn ghost small" onClick={() => add(c)} title="Includes the site's other control channels">
-                            Add
-                          </button>
-                        );
-                      })()}
-                    {c.kind === "dmrControl" &&
-                      (() => {
-                        const have = systemWithChannel(props.c, c.freqHz);
-                        return have ? (
-                          <span className="muted small">in {have.shortName}</span>
-                        ) : (
-                          <button className="btn ghost small" onClick={() => addDmr(c)}>
-                            Add
-                          </button>
-                        );
-                      })()}
-                    {c.kind === "tetra" &&
-                      (() => {
-                        const have = systemWithChannel(props.c, c.tetra?.mainHz ?? c.freqHz);
-                        return have ? (
-                          <span className="muted small">in {have.shortName}</span>
-                        ) : (
-                          <button className="btn ghost small" onClick={() => addTetra(c)}>
-                            Add
-                          </button>
-                        );
-                      })()}
-                    {(c.kind === "nxdnControl" || c.kind === "nxdn") &&
-                      (() => {
-                        const hz = c.correctedHz ?? c.freqHz;
-                        const have = systemWithChannel(props.c, hz);
-                        const conv = props.c.conventional.find((v) => v.channels.some((ch) => Math.abs(ch.freqHz - hz) < 6_000));
-                        return have || conv ? (
-                          <span className="muted small">in {(have ?? conv)!.shortName}</span>
-                        ) : (
-                          <button className="btn ghost small" onClick={() => addNxdn(c)} title={c.kind === "nxdn" ? "As a conventional channel" : undefined}>
-                            Add
-                          </button>
-                        );
-                      })()}
+                    {(() => {
+                      const a = adds[c.kind];
+                      if (!a) return null;
+                      const hz = a.at(c);
+                      const have = systemWithChannel(props.c, hz) ?? props.c.conventional.find((v) => v.channels.some((ch) => Math.abs(ch.freqHz - hz) < 6_000));
+                      return have ? (
+                        <span className="muted small">in {have.shortName}</span>
+                      ) : (
+                        <button className="btn ghost small" onClick={() => a.add(c)} title={a.title}>
+                          Add
+                        </button>
+                      );
+                    })()}
                     {c.kind === "smartnet" && !props.onListen && <span className="muted small">listen for band plan</span>}
                     {isControl(c) && props.onListen && (
                       <button className="btn ghost small" disabled={props.listening !== null && Math.abs(props.listening - c.freqHz) < 6000} onClick={() => props.onListen?.(c.freqHz)}>
@@ -347,8 +311,8 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
     props.onDone();
   };
   const neighbour = (a: SurveyMonitor["adjacent"][number]) => {
-    const name = addSite([a.freqHz], adjacentIdentity(a));
-    setNotice(`Added ${name} (site ${siteAddress(adjacentIdentity(a))}, control channel ${formatMhz(a.freqHz)} MHz). It needs a source that covers it.`);
+    const name = addSite([a.freqHz], a.identity, m.kind);
+    setNotice(`Added ${name} (${siteAddress(a.identity, m.kind)}, control channel ${formatMhz(a.freqHz)} MHz). It needs a source that covers it.`);
   };
   return (
     <div className="stack">
@@ -471,11 +435,11 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
               {m.adjacent.map((a) => {
                 const have = systemWithChannel(c, a.freqHz);
                 return (
-                  <span key={siteAddress(adjacentIdentity(a))} className="chip">
+                  <span key={siteAddress(a.identity, m.kind)} className="chip">
                     <span className="mono">
-                      {siteAddress(adjacentIdentity(a))} · {formatMhz(a.freqHz)}
+                      {siteAddress(a.identity, m.kind)} · {formatMhz(a.freqHz)}
                     </span>
-                    {roaming(id, adjacentIdentity(a)) !== "intra-system" && <span className="badge">{roaming(id, adjacentIdentity(a))}</span>}
+                    {roaming(id, a.identity) !== "intra-system" && <span className="badge">{roaming(id, a.identity)}</span>}
                     {soughtOn(sought, a.freqHz) && <Sought l={soughtOn(sought, a.freqHz)!} />}
                     {have ? (
                       <span>· in {have.shortName}</span>
@@ -614,7 +578,7 @@ export function SurveyPanel(props: { c: Config }) {
   const shown = !active && (open || !!lookingFor);
   // The radios plugged in now: which are spare.
   useEffect(() => {
-    if (shown && can("drivers")) refreshDevices();
+    if (shown && can("drivers")) listRadios();
   }, [shown]);
   // Looking for a system and listening to another's control channel: once the radio's error is known (so the scan's
   // frequencies can be matched to its licenses), its own strongest control channel instead; once a scan.

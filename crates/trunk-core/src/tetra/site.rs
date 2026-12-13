@@ -1,9 +1,11 @@
 //! A TETRA site as a trunked system follows it: its main carrier's signalling as [`Message`]s.
 //!
 //! A call's D-SETUP is sent a few times as it begins, and again every few seconds while it goes
-//! on (late entry), some calls' never again. So the site keeps the calls it has heard set up, and
-//! tells of each once a second while it's heard: by any PDU naming it, or, on the main carrier
-//! itself, by its slot's AACH carrying its usage marker. Until its release, or [`HOLD_S`] unheard.
+//! on (late entry, [`LATE_ENTRY_S`]), some calls' never again. Each late entry is told as an
+//! update, as other sites' repeated grants are, and the engine holds the call between them
+//! ([`crate::trunk::calls::CallManager::hold_repeats`]). What else shows a call going on — any PDU
+//! naming it, or, on the main carrier itself, its slot's AACH carrying its usage marker — is
+//! told as the call heard of ([`crate::trunk::control::Step::heard`]), not as a message.
 //!
 //! The radio that asked for a group call is sent a D-CONNECT, to it rather than to the group, with
 //! the same call identifier: it is no call of its own.
@@ -15,13 +17,17 @@ use super::cmce::{cause, Call, CallKind, Pdu};
 use super::mac::{CellTime, Sdu, Sync, Sysinfo, Time, SLOT_S};
 use super::mle::{Broadcast, NetworkTime};
 use crate::trunk::calls::Voice;
+use crate::trunk::identity::{IdField, Identity};
 use crate::trunk::message::{freq, Message, MessageType};
 use crate::Complex32;
 
-/// A call is over, its release missed, when it's unheard this long, s (late entry comes every 5 s or so).
-const HOLD_S: f64 = 8.0;
-/// A call going on is told of this often, s.
-const REFRESH_S: f64 = 1.0;
+/// How often a cell sends a call's D-SETUP again while it goes on (late entry), s, as live cells
+/// have: what the engine holds a call by until it has heard the cell's own
+/// ([`crate::trunk::control::ControlChannel::repeat_s`]).
+pub const LATE_ENTRY_S: f64 = 5.0;
+/// A call's identifier is forgotten when nothing has named it this long, s (its release missed):
+/// well past when the engine ends the call.
+const FORGET_S: f64 = 60.0;
 /// A D-CONNECT that doesn't say whether its call is a group's waits this long for the group to be
 /// named, s: until late entry, when the D-SETUP it began with was missed.
 const CONNECT_S: f64 = 7.0;
@@ -67,14 +73,14 @@ struct Active {
 /// The site's signalling, turned into [`Message`]s. TETRA names a call by its call identifier
 /// alone after its D-SETUP (who talks, its release), and doesn't repeat its channel as other
 /// systems' updates do: so the site keeps, by identifier, each call's talkgroup, channel and slot,
-/// to put them on every message of it, and tells of it while it's heard. What becomes of the call
-/// (recorded, ended, its timeout) is the engine's ([`crate::trunk::calls::CallManager`]); its
-/// release ends it there ([`MessageType::Release`]).
+/// to put them on every message of it, and says when it's heard of ([`Site::take_heard`]). What
+/// becomes of the call (recorded, held, ended, its timeout) is the engine's
+/// ([`crate::trunk::calls::CallManager`]); its release ends it there ([`MessageType::Release`]).
 #[derive(Default)]
 pub struct Site {
     /// Made on each (re)start, at its channel's rate.
     carrier: Option<Carrier>,
-    /// Calls set up, by call identifier: until released, or unheard for [`HOLD_S`].
+    /// Calls set up, by call identifier: until released, or unheard for [`FORGET_S`].
     calls: BTreeMap<u16, Active>,
     /// Calls only a D-CONNECT has named, to the radio that asked: a group's, or between two radios.
     connecting: BTreeMap<u16, Active>,
@@ -96,6 +102,8 @@ pub struct Site {
     /// The network's time last heard, and when (air s); and when it was last told.
     network_time: Option<(NetworkTime, f64)>,
     network_told_s: Option<f64>,
+    /// Calls heard of since last taken, by channel and slot ([`Site::take_heard`]).
+    heard: Vec<(u64, Voice, f64)>,
 }
 
 impl Site {
@@ -106,6 +114,7 @@ impl Site {
         (self.pushed, self.rate) = (0, rate);
         self.calls.clear();
         self.connecting.clear();
+        self.heard.clear();
         self.said.clear();
         self.announced_s = None;
         self.time = None;
@@ -123,8 +132,8 @@ impl Site {
 
     /// Blocks decoded and lost.
     pub fn counts(&self) -> (u64, u64) {
-        let n = self.carrier.as_ref().map(|c| c.cell.counts).unwrap_or_default();
-        (self.good + n.bsch + n.blocks, self.bad + n.bsch_bad + n.blocks_bad)
+        let (good, bad) = self.carrier.as_ref().map(|c| c.cell.counts.blocks()).unwrap_or_default();
+        (self.good + good, self.bad + bad)
     }
 
     /// Symbols of the main carrier's air its decoded parts account for ([`super::cell::Counts::air_sym`]).
@@ -141,6 +150,22 @@ impl Site {
         std::mem::take(&mut self.notes)
     }
 
+    /// The channels and slots of the calls heard of since last taken, and when last (air s): named by
+    /// a PDU, or their slot's usage marker on the main carrier ([`crate::trunk::control::Step::heard`]).
+    pub fn take_heard(&mut self) -> Vec<(u64, Voice, f64)> {
+        std::mem::take(&mut self.heard)
+    }
+
+    /// Call `a` was heard of at `t`.
+    fn heard_of(heard: &mut Vec<(u64, Voice, f64)>, a: &mut Active, t: f64) {
+        a.heard_s = t;
+        let at = (a.freq_hz, Voice::Tetra { slot: a.slot - 1 });
+        match heard.iter_mut().find(|h| (h.0, h.1) == at) {
+            Some(h) => h.2 = t,
+            None => heard.push((at.0, at.1, t)),
+        }
+    }
+
     /// IQ of the main carrier, which it began to receive ([`Site::restart`]) at air time `t0`.
     pub fn push(&mut self, iq: &[Complex32], t0: f64, out: &mut Vec<Message>) {
         let Some(c) = self.carrier.as_mut() else { return };
@@ -154,6 +179,7 @@ impl Site {
                 Event::Cell(s) => {
                     self.calls.clear();
                     self.connecting.clear();
+                    self.heard.clear();
                     self.said.clear();
                     self.announced_s = None;
                     self.notes.push(format!("TETRA cell: MCC {} MNC {} colour code {}", s.mcc, s.mnc, s.colour));
@@ -166,7 +192,10 @@ impl Site {
                 }
                 Event::Traffic { time, marker } => {
                     let main = info.and_then(|i| i.main_hz()).map(|h| h.round() as u64);
-                    for a in self.calls.values_mut().chain(self.connecting.values_mut()).filter(|a| Some(a.freq_hz) == main && a.slot == time.slot && a.marker == Some(marker)) {
+                    for a in self.calls.values_mut().filter(|a| Some(a.freq_hz) == main && a.slot == time.slot && a.marker == Some(marker)) {
+                        Self::heard_of(&mut self.heard, a, t);
+                    }
+                    for a in self.connecting.values_mut().filter(|a| Some(a.freq_hz) == main && a.slot == time.slot && a.marker == Some(marker)) {
                         a.heard_s = t;
                     }
                 }
@@ -264,12 +293,9 @@ impl Site {
         });
     }
 
-    /// Calls going on at `t` are told of; those unheard too long are over.
+    /// Calls unheard of too long are forgotten; a D-CONNECT that named no group is a call between two radios.
     fn follow(&mut self, t: f64, out: &mut Vec<Message>) {
-        self.calls.retain(|_, a| t - a.heard_s <= HOLD_S);
-        for a in self.calls.values_mut().filter(|a| t - a.told_s >= REFRESH_S) {
-            out.push(a.message(MessageType::voice(a.group, true), t));
-        }
+        self.calls.retain(|_, a| t - a.heard_s <= FORGET_S);
         // No group was named: the call is between two radios (or over, its release missed).
         while let Some(id) = self.connecting.iter().find(|(_, a)| t - a.told_s >= CONNECT_S).map(|(&id, _)| id) {
             if let Some(mut a) = self.connecting.remove(&id).filter(|a| t - a.heard_s <= CONNECT_HEARD_S) {
@@ -330,8 +356,7 @@ impl Site {
                 time_s: t,
                 source: -1,
                 freq_hz,
-                sys_id: mnc as u32,
-                site: area as u32,
+                neighbour: Identity::default().with(IdField::Mcc, mcc as u32).with(IdField::Network, mnc as u32).with(IdField::Site, area as u32),
                 meta: format!("Adjacent location area {area}{of} main carrier {}", freq(freq_hz)),
                 ..Default::default()
             };
@@ -356,6 +381,7 @@ impl Site {
                 let Some((hz, slot)) = channel else {
                     if let Some(a) = self.calls.get_mut(&id) {
                         a.heard(c, t);
+                        Self::heard_of(&mut self.heard, a, t);
                     }
                     return;
                 };
@@ -368,9 +394,12 @@ impl Site {
                     let moved = (a.freq_hz, a.slot) != (freq_hz, slot);
                     (a.freq_hz, a.slot) = (freq_hz, slot);
                     a.marker = sdu.to.usage_marker.or(a.marker);
-                    if a.heard(c, t) || moved {
+                    // Late entry, or what's new of it, told as its update (said again at once, once).
+                    let told_s = a.told_s;
+                    if a.heard(c, t) || moved || t - told_s >= REPEAT_S {
                         out.push(a.message(MessageType::voice(a.group, !moved), t));
                     }
+                    Self::heard_of(&mut self.heard, a, t);
                     return;
                 }
                 self.connecting.retain(|&i, _| i != id || connect);
@@ -404,10 +433,11 @@ impl Site {
                 if let Some(a) = self.connecting.get_mut(&id) {
                     a.heard(c, t);
                 }
-                if let Some(a) = self.calls.get_mut(&id)
-                    && a.heard(c, t)
-                {
-                    out.push(a.message(MessageType::voice(a.group, true), t));
+                if let Some(a) = self.calls.get_mut(&id) {
+                    if a.heard(c, t) {
+                        out.push(a.message(MessageType::voice(a.group, true), t));
+                    }
+                    Self::heard_of(&mut self.heard, a, t);
                 }
             }
         }
@@ -626,7 +656,7 @@ mod tests {
         s.follow(8.0, &mut out);
         let m = &out[0];
         assert_eq!((m.kind, m.freq_hz, m.voice), (MessageType::Grant, 858_562_500, Voice::Tetra { slot: 2 }));
-        assert!(out.len() == 2 && out.iter().all(|m| m.talkgroup == 2009), "{out:?}");
+        assert!(out.len() == 1 && out.iter().all(|m| m.talkgroup == 2009), "{out:?}");
         assert!(s.connecting.is_empty() && s.calls.len() == 1);
     }
 
@@ -662,21 +692,34 @@ mod tests {
         assert_eq!(told, [(MessageType::Grant, 2007, 2), (MessageType::Grant, 2007, 3), (MessageType::Grant, 2008, 3)]);
     }
 
-    /// Between late entries a call goes on being told of; unheard for long, it is over.
+    /// Each late entry is told, as an update; between them nothing is told that the air didn't say, and
+    /// what names the call is the call heard of. Its release missed, its identifier is forgotten long after.
     #[test]
-    fn a_call_is_told_of_while_it_goes_on() {
+    fn late_entry_is_told_and_nothing_between() {
         let (mut s, mut out) = (Site::default(), Vec::new());
         let (sdu, pdu) = setup(302, 2002, 3, 11);
-        for t in 0..20 {
-            // Late entry at 0, 5 and 10 s.
-            if t % 5 == 0 && t <= 10 {
-                s.signalling(&sdu, Some(&pdu), Some(&INFO), t as f64, &mut out);
+        let mut heard = Vec::new();
+        for k in 0..200 {
+            let t = 0.1 * k as f64;
+            // Late entry at 0, 5 and 10 s, each sent twice; who talks at 2 s, the same radio.
+            if k % 50 < 2 && k <= 101 {
+                s.signalling(&sdu, Some(&pdu), Some(&INFO), t, &mut out);
             }
-            s.follow(t as f64, &mut out);
+            if k == 20 {
+                s.signalling(&sdu, Some(&other(CallKind::TxGranted, 302, Some(5001))), Some(&INFO), t, &mut out);
+            }
+            s.follow(t, &mut out);
+            if !s.take_heard().is_empty() {
+                heard.push(k);
+            }
         }
-        let times: Vec<f64> = out.iter().map(|m| m.time_s).collect();
-        assert_eq!(times, (0..=18).map(f64::from).collect::<Vec<_>>());
-        assert!(s.calls.is_empty());
+        let told: Vec<_> = out.iter().map(|m| (m.kind, (m.time_s * 10.0).round() as i32)).collect();
+        assert_eq!(told, [(MessageType::Grant, 0), (MessageType::Update, 50), (MessageType::Update, 100)]);
+        assert_eq!(heard, [1, 20, 50, 51, 100, 101], "each PDU naming it, heard of");
+        assert_eq!(s.take_heard(), []);
+        assert_eq!(s.calls.len(), 1, "kept for its identifier");
+        s.follow(10.1 + FORGET_S + 0.1, &mut out);
+        assert!(s.calls.is_empty() && out.len() == 3, "forgotten, and nothing told of it");
     }
 
     /// End-to-end encryption, as its basic service information or a D-TX GRANTED says: the call's
@@ -795,7 +838,9 @@ mod tests {
             s.neighbours(&cells, &CELL, &INFO, t, &mut out);
         }
         assert_eq!(lines(&out), ["Adjacent location area 402 main carrier 857.76250 MHz", "Adjacent location area 402 of MCC 310 MNC 7 main carrier 855.13750 MHz"]);
-        assert_eq!((out[0].kind, out[0].sys_id, out[0].site, out[0].freq_hz), (MessageType::Adjacent, 42, 402, 857_762_500));
+        let at = |mcc, mnc, area| Identity::default().with(IdField::Mcc, mcc).with(IdField::Network, mnc).with(IdField::Site, area);
+        assert_eq!((out[0].kind, &out[0].neighbour, out[0].freq_hz), (MessageType::Adjacent, &at(310, 42, 402), 857_762_500));
+        assert_eq!(out[1].neighbour, at(310, 7, 402), "another network's, by its MCC and MNC");
         let mut known = crate::trunk::Neighbours::default();
         out.iter().for_each(|m| known.hear(m));
         assert_eq!(known.list().len(), 2);

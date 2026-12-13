@@ -69,6 +69,10 @@ impl Out {
                 let listen = ToClient::Host(crate::access::view::listen_host(body));
                 Out::Split { full: m.to_json(), listen: listen.to_json() }
             }
+            ToClient::MonitorEvent(body) => match crate::access::view::listen_event(body) {
+                Some(listen) => Out::Split { full: m.to_json(), listen: ToClient::MonitorEvent(listen).to_json() },
+                None => Out::Control(m.to_json()),
+            },
             _ if m.audience() == Audience::Control => Out::Control(m.to_json()),
             _ => Out::Text(m.to_json()),
         }
@@ -95,11 +99,13 @@ pub struct PhaseInfo {
     pub ended: bool,
     /// The config waits for the next Start ([`Ctx::restart_check`]).
     pub restart_needed: bool,
+    /// The storage settings that wait for the app's next start ([`Ctx::restart_check`]).
+    pub app_restart: Vec<trunk_app::config::StoreSetting>,
 }
 
 impl PhaseInfo {
     pub fn message(&self) -> ToClient {
-        ToClient::State { phase: self.phase, error: self.error.clone(), ended: self.ended, restart_needed: self.restart_needed }
+        ToClient::State { phase: self.phase, error: self.error.clone(), ended: self.ended, restart_needed: self.restart_needed, app_restart: self.app_restart.clone() }
     }
 }
 
@@ -131,6 +137,9 @@ pub struct Ctx {
     pub dropped: Mutex<VecDeque<DroppedCall>>,
     /// The call store: every finished call, indexed (off when it can't be opened).
     pub db: crate::db::Db,
+    /// The storage settings the store and the dashboard's history opened with, when the
+    /// app started: what they go by until the next ([`trunk_app::config::StorageSettings::waits_for_app_start`]).
+    pub opened_storage: trunk_app::config::StorageSettings,
     /// Signalled by a browser's `quit`.
     pub quit: tokio::sync::Notify,
     /// The interfaces the config serves changed: the server serves them so ([`crate::interfaces::serve::reconcile`]).
@@ -233,8 +242,8 @@ pub enum EngineCmd {
     /// A call the engine saved wasn't kept after all (its files couldn't be written; a data-only
     /// one nothing was decoded from): lost as any call is ([`Session::lost_by_platform`]).
     Lost(Box<trunk_app::session::LostCall>),
-    /// A call's audio (`bytes`, as a WAV) is on disk: counted as saved ([`Session::saved`]).
-    Saved { call: Box<trunk_core::trunk::Call>, bytes: u64 },
+    /// A call's audio (`bytes`, as a WAV) is on disk, filed at `path` (its record's `call_num`): counted as saved ([`Session::saved`]).
+    Saved { call: Box<trunk_core::trunk::Call>, call_num: u64, path: String, bytes: u64 },
     /// Forget system `system`'s (none: every system's) talker aliases and
     /// radio registry, as `units` and `registry` say (deleted in Setup →
     /// Data): here, so nothing the session holds of them is saved after.
@@ -323,13 +332,15 @@ impl Ctx {
         version
     }
 
-    /// Whether the config as it is now (`now`) waits for the next Start:
-    /// told the browsers, with the phase, when that changes.
+    /// Whether the config as it is now (`now`) waits for the next Start, and which of its
+    /// storage settings for the app's next start: told the browsers, with the phase, when
+    /// that changes.
     pub fn restart_check(&self, now: &Config) {
         let need = self.run.lock().unwrap().as_ref().is_some_and(|run| now.needs_restart(run));
+        let app = now.storage.waits_for_app_start(&self.opened_storage);
         let mut p = self.phase.lock().unwrap();
-        if p.restart_needed != need {
-            p.restart_needed = need;
+        if p.restart_needed != need || p.app_restart != app {
+            (p.restart_needed, p.app_restart) = (need, app);
             publish(&self.hub, p.message());
         }
     }
@@ -346,7 +357,7 @@ impl Ctx {
         let mut p = self.phase.lock().unwrap();
         // (Starting: the config is the run's.)
         let restart_needed = p.restart_needed && !matches!(phase, Phase::Idle | Phase::Starting);
-        *p = PhaseInfo { phase, error, ended, restart_needed };
+        *p = PhaseInfo { phase, error, ended, restart_needed, app_restart: std::mem::take(&mut p.app_restart) };
         publish(&self.hub, p.message());
     }
 
@@ -497,29 +508,39 @@ impl Ctx {
     /// then has it so (no restart waits for it). One turned on that isn't part of it (off at
     /// Start) waits for the next Start, and the restart banner says so.
     pub fn live_systems(&self, old: &Config, now: &Config) {
-        let was = |id: SystemId| old.systems.iter().find(|s| s.id == id).map(|s| s.enabled).or_else(|| old.conventional.iter().find(|c| c.id == id).map(|c| c.enabled));
         let flips: Vec<(SystemId, String, bool)> = now
-            .systems
-            .iter()
-            .map(|s| (s.id, &s.short_name, s.enabled))
-            .chain(now.conventional.iter().map(|c| (c.id, &c.short_name, c.enabled)))
-            .filter(|&(id, _, on)| was(id) == Some(!on))
-            .map(|(id, name, on)| (id, name.clone(), on))
+            .system_ids()
+            .filter_map(|(id, name)| Some((id, name, now.system_enabled(id)?)))
+            .filter(|&(id, _, on)| old.system_enabled(id) == Some(!on))
+            .map(|(id, name, on)| (id, name.to_string(), on))
             .collect();
         // (Nothing switched: no lock taken. The engine thread edits the config too, a call sign heard.)
         for (id, name, on) in flips {
             match self.set_system_enabled(id, on) {
                 Ok(true) => {
                     log::info!("{name}: {} while recording goes on", if on { "recording again" } else { "not recording" });
-                    if let Some(run) = self.run.lock().unwrap().as_mut() {
-                        run.systems.iter_mut().filter(|s| s.id == id).for_each(|s| s.enabled = on);
-                        run.conventional.iter_mut().filter(|c| c.id == id).for_each(|c| c.enabled = on);
+                    // (The one field of a system the run takes live, and only when the engine did: see [`Config::live_parts`].)
+                    if let Some(sw) = self.run.lock().unwrap().as_mut().and_then(|run| run.system_enabled_mut(id)) {
+                        *sw = on;
                     }
                 }
                 Ok(false) => {}
                 Err(e) => log::info!("{name}: {e}"),
             }
         }
+    }
+
+    /// The `setSystemEnabled` command: system `id`'s switch (`enabled`, Setup's **Record**) set
+    /// to `on` and saved, as a config edit ([`edit_config`]); while recording it acts at once
+    /// ([`Ctx::live_systems`]). Err: no such system. Blocks (a config edit): not from async code.
+    pub fn switch_system(&self, id: SystemId, on: bool) -> Result<(), String> {
+        let mut found = false;
+        crate::server::edit_config(self, |c| {
+            if let Some(sw) = c.system_enabled_mut(id) {
+                (*sw, found) = (on, true);
+            }
+        })?;
+        if found { Ok(()) } else { Err(format!("no system has id {}", id.0)) }
     }
 
     /// End a running survey (frees its radio) and tell the browsers.
@@ -763,11 +784,10 @@ pub fn start(ctx: Arc<Ctx>, mut cfg: Config) -> Result<Runner, String> {
         }
     }
     // TETRA's speech codec: its tables (its owner's copy: none come with the app), as looked for
-    // now and again while it runs ([`crate::monitor`]): calls are recorded once they're found.
+    // now and again while it runs ([`crate::monitor`]): calls are recorded once they're found, and
+    // till then each TETRA system has a problem saying so (`noCodec`).
     if cfg.active_systems().any(|s| s.is_tetra()) {
-        if let Some(e) = ctx.tetra_codec.look().problem {
-            log::warn!("TETRA calls are followed, not recorded, until the speech codec's tables are set up ({e})");
-        }
+        ctx.tetra_codec.look();
     }
     session.share_codecs(ctx.tetra_codec.tables());
     session.load_units(&|id| kept::read_units(&ctx.db, id));
@@ -1011,42 +1031,43 @@ pub fn load_names(shared: &trunk_app::stats::Shared, cfg: &Config, names: &NameL
 /// `center` until `stop`; `ctl`: retune and gain requests (the survey). A
 /// capture file plays at its own centre. Recording and the survey both
 /// start their sources this way. `takes`: which of the radios found it
-/// opens ([`Config::takes`]).
+/// opens ([`Config::takes`]; an RTL-SDR, Airspy, HydraSDR, bladeRF or
+/// HackRF: [`crate::radio::open_taken`]).
 pub(crate) fn spawn_source(src: &Source, takes: Takes, i: usize, center: f64, tx: SyncSender<SourceMsg>, stop: Arc<AtomicBool>, ctl: Option<Arc<sdr::Control>>, name: &str) -> std::io::Result<JoinHandle<()>> {
     let src = src.clone();
     let asked = src.gain();
     std::thread::Builder::new().name(name.to_string()).spawn(move || {
         // (A radio on the network by its server, `host:port`: Source::server.)
         let server = src.server();
-        let Source { kind, rate_hz, ppm, .. } = src;
+        let Source { id, kind, rate_hz, ppm, .. } = src;
         match kind {
             SourceKind::Rtlsdr { gain_db, agc, bias_tee, buf_len, buffers, .. } => {
-                sdr::run_with(i, rtl::RtlConfig { takes, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, rtl::RtlConfig { takes, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, asked, tx, stop, ctl)
             }
             SourceKind::Usrp { args, gain_db, agc, antenna, wire_format } => {
-                sdr::run_with(i, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, asked, tx, stop, ctl)
             }
-            SourceKind::Hackrf { serial, lna_db, vga_db, amp, bias_tee } => {
-                sdr::run_with(i, hackrf::HackrfConfig { serial, center_hz: center, rate_hz, gain: hackrf_stages(lna_db, vga_db, amp), bias_tee, ppm }, asked, tx, stop, ctl)
+            SourceKind::Hackrf { lna_db, vga_db, amp, bias_tee, .. } => {
+                sdr::run_with(i, id, hackrf::HackrfConfig { takes, center_hz: center, rate_hz, gain: hackrf_stages(lna_db, vga_db, amp), bias_tee, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Spyserver { iq_format, gain, digital_gain_db, .. } => {
-                sdr::run_with(i, spyserver::SpyserverConfig { server: server.clone().unwrap_or_default(), center_hz: center, rate_hz, format: iq_format, gain, digital_gain_db }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, spyserver::SpyserverConfig { server: server.clone().unwrap_or_default(), center_hz: center, rate_hz, format: iq_format, gain, digital_gain_db }, asked, tx, stop, ctl)
             }
-            SourceKind::Airspy { serial, gains, bias_tee, packing } => {
-                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Airspy, serial, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port: 0, ppm }, asked, tx, stop, ctl)
+            SourceKind::Airspy { gains, bias_tee, packing, .. } => {
+                sdr::run_with(i, id, airspy::AirspyConfig { lib: airspy::Lib::Airspy, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port: 0, ppm }, asked, tx, stop, ctl)
             }
-            SourceKind::Hydrasdr { serial, gains, bias_tee, packing, rf_port } => {
-                sdr::run_with(i, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, serial, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
+            SourceKind::Hydrasdr { gains, bias_tee, packing, rf_port, .. } => {
+                sdr::run_with(i, id, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Bladerf { serial, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format } => {
-                sdr::run_with(i, bladerf::BladerfConfig { serial, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, bladerf::BladerfConfig { serial, takes, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Soapy { args, agc, gain_db, gains, antenna, settings } => {
                 let gains = gains.into_iter().collect();
-                sdr::run_with(i, soapy::SoapyConfig { args, center_hz: center, rate_hz, agc, gain_db, gains, antenna, settings, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, soapy::SoapyConfig { args, center_hz: center, rate_hz, agc, gain_db, gains, antenna, settings, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::File { path, realtime, format } => run_file(i, &path, rate_hz, realtime, SampleFormat::of(format, &path), tx, stop),
-            SourceKind::Stream { url } => sdr::run_with(i, stream::StreamConfig { url }, asked, tx, stop, ctl),
+            SourceKind::Stream { url } => sdr::run_with(i, id, stream::StreamConfig { url }, asked, tx, stop, ctl),
         }
     })
 }
@@ -1173,12 +1194,10 @@ fn feed_source(feeder: Feeder, rx: mpsc::Receiver<SourceMsg>, ctl: mpsc::Sender<
             feeder.queue_lost(queue_lost);
             air.keep_up(&stop);
             tap.samples(&block, dropped, at);
-            match &block {
-                Block::U8(b) => feeder.push(b, dropped, at_ms(at)),
-                Block::I16 { iq, scale } => feeder.push_i16(iq, *scale, dropped, at_ms(at)),
-                Block::Iq(b) => feeder.push_iq(b, dropped, at_ms(at)),
-                Block::Real16(b) => feeder.push_real16(b, dropped, at_ms(at)),
-                Block::Audio { samples, channels } => feeder.push_audio(samples, *channels, dropped, at_ms(at)),
+            match (&block, block.iq()) {
+                (_, Some(iq)) => feeder.push_iq(iq, dropped, at_ms(at)),
+                (Block::Audio { samples, channels }, None) => feeder.push_audio(samples, *channels, dropped, at_ms(at)),
+                (_, None) => {}
             }
             air.fed(block.len() as u64 + dropped);
         }
@@ -1469,7 +1488,7 @@ fn command(ctx: &Ctx, session: &mut Session, c: EngineCmd, now_ms: f64, out: &mu
         EngineCmd::Shared { short_name, result } => session.share_done(&short_name, now_ms, result),
         EngineCmd::GainTuned(source) => session.gain_tuned(source),
         EngineCmd::Lost(l) => session.lost_by_platform(*l, out),
-        EngineCmd::Saved { call, bytes } => session.saved(&call, bytes),
+        EngineCmd::Saved { call, call_num, path, bytes } => session.saved(&call, call_num, &path, bytes),
         EngineCmd::Forget { system, units, registry, done } => {
             if units {
                 session.forget_units(system);
@@ -1705,7 +1724,7 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     // (After the call is listed: what was made of it while it ran goes on its entry.)
     ctx.products.concluded(ctx, f.system_id.unwrap_or(SystemId(f.record.system_id)), &f.rel, &f.record, keep_json);
     ctx.iq.fact(crate::iq_rules::Fact { on: "call.end", facts: crate::iq_rules::call_facts(&f.record) });
-    let _ = told.send(EngineCmd::Saved { call: Box::new(f.call.clone()), bytes });
+    let _ = told.send(EngineCmd::Saved { call: Box::new(f.call.clone()), call_num: f.record.call_num, path: call.path.clone(), bytes });
     ctx.plugins.archive.expect(&f.rel, &to_plugins.takers, r, &base, spooled.as_deref(), Some(wav_written), Some(f.record.stop_time_ms.max(0) as u64));
     if let Some(h) = host {
         // (A plugin that can't be given it after all, its scope having changed since, has skipped it.)
@@ -2125,6 +2144,10 @@ mod live_tests {
         // Not recording: nothing is told.
         ctx.lifecycle.lock().unwrap().recording = None;
         assert_eq!(ctx.set_system_enabled(a, false), Ok(false));
+        // The command: a system by its id, saved; an id no system has, refused.
+        ctx.switch_system(b, true).unwrap();
+        assert_eq!(ctx.config.lock().unwrap().system_enabled(b), Some(true));
+        assert!(ctx.switch_system(SystemId(99), true).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

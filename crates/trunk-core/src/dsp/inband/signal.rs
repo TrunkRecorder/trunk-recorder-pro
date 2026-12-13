@@ -3,7 +3,7 @@
 //! said), and which heard [`Pattern`]s are them.
 
 use super::pattern::{Pattern, PatternKind};
-use super::tables::{candidates, tolerance};
+use super::tables::{candidates, tolerance, AUDIO_TOL, FRAME_TOL};
 use super::Origin;
 use trunk_recorder_plugin::filter::talkgroup_matches;
 
@@ -87,11 +87,12 @@ pub fn tolerance_note(kind: PatternKind, hz: &[f32], knox: bool, extra_pct: f32)
     let (in_audio, in_frames) = (near(false), near(true));
     let in_frames: Vec<String> = in_frames.into_iter().filter(|t| !in_audio.contains(t)).collect();
     let plus = if extra_pct > 0.0 { format!(" + {extra_pct} %") } else { String::new() };
-    let mut out = format!("A tone heard counts as one of these within ±1.5 %{plus} of it when measured in the audio (P25 Phase 1, analog)");
+    let pct = |share: f32| (share * 1000.0).round() / 10.0;
+    let mut out = format!("A tone heard counts as one of these within ±{} %{plus} of it when measured in the audio (P25 Phase 1, analog)", pct(AUDIO_TOL));
     if !hz.is_empty() {
         out += &format!(": {} Hz", each(false));
     }
-    out += &format!("; and within 15.7 Hz + 0.5 %{plus} when a P25 Phase 2 tone frame names it, as those name tones only to the nearest 31.25 Hz");
+    out += &format!("; and within {} Hz + {} %{plus} when a P25 Phase 2 tone frame names it, as those name tones only to the nearest 31.25 Hz", FRAME_TOL.0, pct(FRAME_TOL.1));
     if !hz.is_empty() {
         out += &format!(": {} Hz", each(true));
     }
@@ -101,6 +102,11 @@ pub fn tolerance_note(kind: PatternKind, hz: &[f32], knox: bool, extra_pct: f32)
     }
     if !in_frames.is_empty() {
         out += &format!(" From Phase 2 tone frames it can't be told from {}.", in_frames.join(", "));
+    }
+    let frames_only: Vec<String> = hz.iter().filter(|&&f| super::ToneReach::of(f) == super::ToneReach::FramesOnly).map(|&f| format!("{} Hz", r1(f))).collect();
+    if !frames_only.is_empty() {
+        let (lo, hi) = super::AUDIO_TONE_HZ;
+        out += &format!(" {} {} outside the audio heard for tones ({lo}–{hi} Hz): only a P25 Phase 2 tone frame can carry {}.", frames_only.join(", "), if frames_only.len() == 1 { "is" } else { "are" }, if frames_only.len() == 1 { "it" } else { "them" });
     }
     out + " Lengths aren't matched (pagers vary them): they're what ▶ plays."
 }
@@ -126,6 +132,7 @@ mod tests {
     fn notes_say_what_counts_and_what_else_it_takes_in() {
         let n = tolerance_note(PatternKind::TwoTone, &[788.5, 879.0], false, 0.0);
         assert!(n.contains("788.5 ± 11.8, 879 ± 13.2 Hz"), "{n}");
+        assert!(n.contains("within ±1.5 % of it") && n.contains("within 15.7 Hz + 0.5 % when"), "the tolerance's own figures: {n}");
         // QC2 126 is GE Type 99 B2's neighbour: other plans' tones are named too, not only Quick Call II's.
         assert!(n.contains("GE99"), "{n}");
         assert_eq!(tolerance_note(PatternKind::Digits, &[], true, 0.0), "Matched by its digits, exactly, sent as KNOX tones.");

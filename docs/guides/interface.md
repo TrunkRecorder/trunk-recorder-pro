@@ -174,39 +174,38 @@ each page is about, the system list to one system, and **Find…** to words in t
 saves what's shown (start, end, level, page, system, the event, seconds it lasted, times it came).
 Each Radio system page lists its own system's latest events too.
 
-A trouble and its end (a control channel lost and back, a plugin's warning and its ok, `Running
-hot` and `Cleared`) are one row, with how long it lasted. One that comes back within 15 minutes the
+A trouble is one of the [problems](../api/README.md#problems) the recorder judges, the same ones
+that turn the lights: its row says it in the same words as the light, starting with what it's
+about (`<system>: …`, `<system> site <name>: …`, `<source>: …`, `<plugin>: …`; the computer's say
+it themselves), and its end is `Cleared · …`. A trouble shorter than 10 seconds isn't listed. A
+trouble and its end are one row, with how long it lasted. One that comes back within 15 minutes the
 same way is the same trouble going on: the row counts it (`×12 over 4 h`) instead of adding two
-rows each time. `going on` means it hasn't ended. These are the events you can see:
+rows each time. `going on` means the recorder has it now; **Going on** counts those amber and red.
+Switching a site off, releasing its radio or stopping recording ends its troubles. Some of them:
 
 | Event | Colour | What it means, and what to do |
 |---|---|---|
 | `<system>: new talkgroup …` | info | A talkgroup you hadn't heard before. Worth a look on the Radio system page; add it to your talkgroup file if you want a name for it. |
 | `<system>: new radio …` | info | A new radio ID. Only reported once the app has a baseline for the system. |
 | `<system>: <signals> (<text>) on talkgroup …` | info | A signal pattern (a page, a tone) was heard on a talkgroup. Without a named signal it reads `<system>: <text> on talkgroup …`. See [Signals](signals.md). |
-| `<system>: control channel lost · … MHz` | red | The control channel stopped decoding and the recorder is hunting for another. Check the antenna, gain and frequency; see [Troubleshooting](../troubleshooting.md#the-control-channel-isnt-decoding). |
-| `<system>: control channel back` | green | Back to normal. |
-| `<source>: dropping samples` | amber | The computer or USB bus isn't keeping up; calls on that source lose audio. See [Troubleshooting](../troubleshooting.md#dropped-samples). |
-| `<source>: gain too high · …% clipping` | amber | More than 0.5% of samples are at full scale: the gain is too high, or a strong signal is nearby. Lower the gain a few dB. |
-| `<source>: gain may be low · peaks … dBFS` | info | The source's samples stayed tiny for a minute (their peaks average the dBFS shown) and it carried no call in the last day: the gain may be too low. A suggestion, not a warning: a source on a few quiet voice channels can look like this at a working gain. Try a few dB more, or **Tune gain**: once it finds no better gain (and the radio isn't changed since), this isn't said. |
-| `<source>: clean again` | green | No more drops, clipping or low-gain suggestion. |
-| `<plugin>: error — …` / `warning — …` / `ok — …` | red / amber / green | A plugin's own status changed. See the Plugins page. |
-| `<target>: not answering` | red | One of the hosts checked (`monitor.checkHosts`) stopped answering. |
-| `<target>: back · down … s` | green | It's back. |
-| `Disk <name>: …% free` | amber / red | The recordings or app data disk is under 10% free (amber), under 5% (red). Free some space, or turn on M4A and the clean-up options in [Recordings](recordings.md). |
-| `Memory is under pressure`, `CPU at …%`, `Running hot: … °C`, `The Pi is throttled …` | amber / red | The computer is short of memory, busy, hot or throttled: decoding may fall behind. `Cleared · …` when it's over. |
-| `RAM spool …% free — uploads behind` | amber | The RAM spool is under 25% free. Check the plugins. |
-| `RAM spool …% free — calls soon go to disk` | red | Under 10% free. |
+| `<system>: Control channel lost, hunting · … MHz` | red | The control channel stopped decoding and the recorder is hunting for another. Check the antenna, gain and frequency; see [Troubleshooting](../troubleshooting.md#the-control-channel-isnt-decoding). |
+| `<system>: Control channel decoding panicked 3 times` | red | Its decoding broke three times and is left off until recording starts again. Please report it with the log. |
+| `<source>: Dropping samples …` | red | The computer or USB bus isn't keeping up; calls on that source lose audio. See [Troubleshooting](../troubleshooting.md#dropped-samples). |
+| `<source>: Gain too high · …% clipping` | amber | More than 0.5% of samples are at full scale: the gain is too high, or a strong signal is nearby. Lower the gain a few dB. |
+| `<source>: Gain may be low · peaks … dBFS` | info | The source's samples stayed tiny for a minute (their peaks average the dBFS shown) and it carried no call in the last day: the gain may be too low. A suggestion, not a warning: a source on a few quiet voice channels can look like this at a working gain. Try a few dB more, or **Tune gain**: once it finds no better gain (and the radio isn't changed since), this isn't said. |
+| `<plugin>: …` | red / amber | A plugin's own status, or a service it talks to isn't answering. See the Plugins page. |
+| `<system>: Speech codec not set up …` | amber | A TETRA system's calls are followed, not recorded, until its codec is set up in Setup. |
+| `Some hosts checked don't answer: …` / `No host checked answers …` | amber / red | Hosts checked (`monitor.checkHosts`) stopped answering. |
+| `The <name> disk is …% full` | amber / red | The recordings or app data disk is under 10% free (amber), under 5% (red). Free some space, or turn on M4A and the clean-up options in [Recordings](recordings.md). |
+| `Memory is under pressure`, `CPU at …%`, `Running hot: … °C`, `The Pi is throttled …` | amber / red | The computer is short of memory, busy, hot or throttled: decoding may fall behind. |
+| `The RAM spool is …% full: …` | amber / red | The RAM spool is under 25% free (uploads aren't keeping up), under 10% (calls will soon go to disk). Check the plugins. |
 | `RAM spool full: … calls to the recordings folder` | red | Nothing was lost; those calls went to disk. Make the spool bigger, or find out why uploads are slow. |
-| `RAM spool OK · …% free` | green | Back to normal. |
-| `RAM spool deleted — calls go to the recordings folder` / `RAM spool deleted · made again` | amber / green | The spool's folder was removed while recording. Calls go to the recordings folder until the spool is made again. |
-| `The clock is … behind/ahead of <server>: call times are off by as much` | amber / red | The measured offset is 250 ms or more (red at 5 s). Check the operating system's time service: see [Troubleshooting](../troubleshooting.md#the-clock-is-off) and [Clock](dashboard.md#clock). |
-| `The operating system says its clock isn't synchronized: …` | amber | The time service (chrony, systemd-timesyncd, ntpd) isn't running or can't reach its servers. See [Troubleshooting](../troubleshooting.md#the-clock-is-off). |
-| `Calls are being stamped … behind/ahead of <site>'s radio system clock…` | amber / red | No time server answers, and a radio system that vouches for its time says this computer's clock is off. See [Troubleshooting](../troubleshooting.md#the-clock-is-off). |
+| `The RAM spool was deleted … while running (made again)` / `The RAM spool is gone …` | amber / red | The spool's folder was removed while recording. Calls go to the recordings folder until the spool is made again. |
+| `Can't write to the recordings folder: …` | red | Files aren't being saved. Hover for the reason and the fix. |
+| The clock's verdict (`The clock is … behind/ahead of <server>…`, `The operating system says its clock isn't synchronized: …`, `Calls are being stamped … behind/ahead of <site>'s radio system clock…`) | amber / red | See [Troubleshooting](../troubleshooting.md#the-clock-is-off) and [Clock](dashboard.md#clock). |
 | `Clock jumped … forward` (hover: its time service set it, or the computer slept) / `Clock set back …` | amber | The wall clock jumped by half a second or more. Calls begun from then on are by the new time; a call being recorded keeps the time it began with until it ends. |
-| `Clock right again` | green | Back to normal. |
 
-On a system with more than one site, the control channel events say which: `<system> site <n>: …`.
+On a system with more than one site, a site's troubles say which: `<system> site <name>: …`.
 
 The app keeps the last 1000 events in memory (and 500 new talkgroups, radios and signals apart, so a
 new system's thousands of radios don't push the rest out), so a browser that opens later still sees

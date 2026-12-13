@@ -46,23 +46,32 @@ pub fn listen_config(c: &Config) -> Config {
     c
 }
 
+/// What a listen-only page isn't told of a disk (where it's mounted) and of a folder calls are
+/// written to (where it is, what the system said of it, which names it): the `host` message's rows
+/// and the folder events alike.
+const DISK_WITHHELD: &[&str] = &["path", "mount"];
+const FOLDER_WITHHELD: &[&str] = &["path", "detail", "fix"];
+
+/// `v` (an object) without `keys`.
+fn without(v: &mut serde_json::Value, keys: &[&str]) {
+    if let Some(o) = v.as_object_mut() {
+        keys.iter().for_each(|k| drop(o.remove(*k)));
+    }
+}
+
 /// The `host` message as a listen-only page is sent it: the computer's figures, without where on it
 /// things are kept (the disks' and folders' paths and mount points, what the system said of a
-/// folder, which names it, and Spotlight's note on the recordings folder), and its problems without
+/// folder, which names it, Spotlight's note on the recordings folder, and where TETRA's codec tables
+/// go, which Setup alone shows), and its problems without
 /// the plugins' (whose messages are control access's).
 pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
     use serde_json::Value;
-    fn without(v: &mut Value, keys: &[&str]) {
-        if let Some(o) = v.as_object_mut() {
-            keys.iter().for_each(|k| drop(o.remove(*k)));
-        }
-    }
     let mut b = b.clone();
     if let Some(p) = b.get_mut("platform") {
-        for (rows, keys) in [("disks", &["path", "mount"][..]), ("folders", &["path", "detail", "fix"][..])] {
+        for (rows, keys) in [("disks", DISK_WITHHELD), ("folders", FOLDER_WITHHELD)] {
             p.get_mut(rows).and_then(Value::as_array_mut).into_iter().flatten().for_each(|r| without(r, keys));
         }
-        without(p, &["spotlight"]);
+        without(p, &["spotlight", "tetraCodec"]);
     }
     if let Some(ps) = b.get_mut("problems").and_then(Value::as_array_mut) {
         listen_problems(ps);
@@ -70,10 +79,22 @@ pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
     b
 }
 
-/// Problems (as JSON) as a listen-only page or caller is told them: without the plugins' (whose
-/// messages, like the plugins list, are control access's).
+/// Whether a listen-only page or caller is told problem `p` (as JSON): not a plugin's (whose
+/// messages, like the plugins list, are control access's). A problem names no place on the
+/// computer (a folder's detail and fix are its `host` row's, [`FOLDER_WITHHELD`]).
+fn listen_told(p: &serde_json::Value) -> bool {
+    p["about"]["of"] != "plugin"
+}
+
+/// A `monitorEvent` as a listen-only page is sent it, live and in the greeting's replay: a
+/// problem's events as its problems are told ([`listen_told`]); none: not sent to it.
+pub fn listen_event(b: &trunk_app::protocol::Body) -> Option<trunk_app::protocol::Body> {
+    b.get("problem").is_none_or(listen_told).then(|| b.clone())
+}
+
+/// Problems (as JSON) as a listen-only page or caller is told them ([`listen_told`]).
 pub fn listen_problems(ps: &mut Vec<serde_json::Value>) {
-    ps.retain(|p| p["about"]["of"] != "plugin");
+    ps.retain(listen_told);
 }
 
 /// A stream's address can hold its login: withheld (its label, which the pages show, has none).
@@ -163,7 +184,8 @@ mod tests {
         let full = trunk_app::protocol::body(json!({ "t": 1.5, "values": { "plat/cpu": 3 }, "platform": {
             "os": "macOS", "disks": [{ "name": "recordings", "path": "/Users/MARK-me/calls", "mount": "/Users/MARK-me", "totalBytes": 100, "freeBytes": 40 }],
             "folders": [{ "name": "recordings", "path": "/Users/MARK-me/calls", "ok": false, "why": "Not a folder", "detail": "/Users/MARK-me/calls: not a directory", "fix": "Remove /Users/MARK-me/calls", "lost": 2 }],
-            "spotlight": { "path": "/Users/MARK-me/calls", "state": "indexed", "why": "10 files" } },
+            "spotlight": { "path": "/Users/MARK-me/calls", "state": "indexed", "why": "10 files" },
+            "tetraCodec": { "folder": "/Users/MARK-me/tetra-codec", "found": false, "problem": "/Users/MARK-me/tetra-codec: no CLSP_334.TAB" } },
             "problems": [{ "about": { "of": "plugin", "id": "MARK-plugin" }, "level": "error", "what": { "kind": "serviceDown", "name": "MARK-service", "error": "" }, "since": 1 },
                          { "about": { "of": "disk", "id": "recordings" }, "level": "warning", "what": { "kind": "diskFull", "usedPct": 92 }, "since": 1 }] }));
         let sent = serde_json::Value::Object(listen_host(&full));

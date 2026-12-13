@@ -41,10 +41,12 @@ use std::f64::consts::PI;
 use num_complex::Complex32;
 
 use crate::dsp::c4fm::SYMBOL_RATE;
+use crate::dsp::iq_slice::IqSlice;
 use crate::dsp::{Channelizer, HeadId};
 use crate::p25::diversity::{best_frame, control_frame, Bank, BankConfig, Group};
 use crate::p25::frame::{LDU1, LDU2};
 use crate::trunk::identity::{IdField, Identity};
+use trunk_recorder_plugin::SystemKind;
 use crate::smartnet::plan::{self, PlanConfig, PlanFinder};
 use crate::smartnet::{self as sn, Word};
 use crate::trunk::{AdjacentSite, Message, MessageType, Neighbours, P25Parser};
@@ -224,6 +226,41 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const ALL: [Kind; 10] = [Kind::Other, Kind::Dmr, Kind::Nxdn, Kind::P25, Kind::DmrControl, Kind::NxdnControl, Kind::Edacs, Kind::SmartNet, Kind::Tetra, Kind::Control];
+
+    /// The kind of system a signal of this kind is of, and whether it is a site's control channel (else a
+    /// channel with voice or data only, or a conventional one); None: not known.
+    pub fn system(self) -> Option<(SystemKind, bool)> {
+        Some(match self {
+            Kind::Other => return None,
+            Kind::Control => (SystemKind::P25, true),
+            Kind::P25 => (SystemKind::P25, false),
+            Kind::SmartNet => (SystemKind::Smartnet, true),
+            Kind::Edacs => (SystemKind::Edacs, true),
+            Kind::Tetra => (SystemKind::Tetra, true),
+            Kind::DmrControl => (SystemKind::Dmr, true),
+            Kind::Dmr => (SystemKind::Dmr, false),
+            Kind::NxdnControl => (SystemKind::Nxdn, true),
+            Kind::Nxdn => (SystemKind::Nxdn, false),
+        })
+    }
+
+    /// As a person reads it ("P25 control channel").
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Control => "P25 control channel",
+            Kind::P25 => "P25 (voice / data)",
+            Kind::SmartNet => "SmartNet control channel",
+            Kind::Edacs => "EDACS control channel",
+            Kind::Tetra => "TETRA",
+            Kind::DmrControl => "DMR control / rest channel",
+            Kind::Dmr => "DMR (conventional / data)",
+            Kind::NxdnControl => "NXDN control channel",
+            Kind::Nxdn => "NXDN (conventional / voice)",
+            Kind::Other => "Other",
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Other => "other",
@@ -363,6 +400,14 @@ pub struct SystemInfo {
     /// SmartNet (when its decoder is the one getting through): what the OSWs
     /// named and the band plan learned from them.
     pub smartnet: Option<SmartnetSurvey>,
+}
+
+impl SystemInfo {
+    /// The kind of system the monitored control channel is: what its neighbours' addresses and the sites
+    /// added from it are.
+    pub fn kind(&self) -> SystemKind {
+        if self.smartnet.is_some() { SystemKind::Smartnet } else { SystemKind::P25 }
+    }
 }
 
 /// What a SmartNet control channel has shown the monitor.
@@ -586,20 +631,14 @@ pub struct Receivers {
 impl Receivers {
     pub const ALL: Receivers = Receivers { p25: true, smartnet: true, edacs: true, dmr: true, nxdn: true, tetra: true };
 
-    /// Just the receivers of a kind of system; every one for a kind with none of its own (LTR, TETRA, conventional),
-    /// to show what else is there.
-    pub fn of(kind: trunk_recorder_plugin::SystemKind) -> Receivers {
-        use trunk_recorder_plugin::SystemKind as K;
-        let none = Receivers { p25: false, smartnet: false, edacs: false, dmr: false, nxdn: false, tetra: false };
-        match kind {
-            K::P25 => Receivers { p25: true, ..none },
-            K::Smartnet => Receivers { smartnet: true, ..none },
-            K::Edacs => Receivers { edacs: true, ..none },
-            K::Dmr => Receivers { dmr: true, ..none },
-            K::Nxdn => Receivers { nxdn: true, ..none },
-            K::Tetra => Receivers { tetra: true, ..none },
-            K::Ltr | K::Conventional | K::Other => Receivers::ALL,
+    /// Just the receivers of a kind of system; every one for a kind the survey has none for (LTR,
+    /// conventional), to show what else is there.
+    pub fn of(kind: SystemKind) -> Receivers {
+        if !Kind::ALL.iter().any(|k| k.system().is_some_and(|(s, _)| s == kind)) {
+            return Receivers::ALL;
         }
+        let on = |k: SystemKind| k == kind;
+        Receivers { p25: on(SystemKind::P25), smartnet: on(SystemKind::Smartnet), edacs: on(SystemKind::Edacs), dmr: on(SystemKind::Dmr), nxdn: on(SystemKind::Nxdn), tetra: on(SystemKind::Tetra) }
     }
 }
 
@@ -761,10 +800,9 @@ impl Probe {
             }
             Kind::Tetra => {
                 let t = tetra.unwrap();
-                let n = t.cell.counts;
-                let (good, bad) = (n.bsch + n.blocks, n.bsch_bad + n.blocks_bad);
+                let (good, bad) = t.cell.counts.blocks();
                 let found = TetraFound { main_hz: t.cell.sysinfo().and_then(|s| s.main_hz()) };
-                Candidate { freq_hz: base.freq_hz + t.offset_hz().unwrap_or(0.0) as f64, frames: (good + bad) as u32, good: good as u32, bad: bad as u32, modulation: "π/4-DQPSK", identity: t.cell.site_identity(), tetra: Some(found), ..base }
+                Candidate { freq_hz: base.freq_hz + t.offset_hz().unwrap_or(0.0) as f64, frames: (good + bad) as u32, good: good as u32, bad: bad as u32, modulation: crate::tetra::MODULATION, identity: t.cell.site_identity(), tetra: Some(found), ..base }
             }
             // The midpoint of the two tones.
             Kind::SmartNet => Candidate {
@@ -1793,37 +1831,28 @@ impl Survey {
         };
     }
 
-    /// RTL-SDR native unsigned 8-bit interleaved IQ.
-    pub fn push_u8(&mut self, bytes: &[u8]) {
-        let mut iq = std::mem::take(&mut self.iq);
-        iq.clear();
-        let mut clipped = 0u64;
-        for p in bytes.chunks_exact(2) {
-            if p[0] == 0 || p[0] == 255 || p[1] == 0 || p[1] == 255 {
-                clipped += 1;
-            }
-            iq.push(Complex32::new((p[0] as f32 - 127.5) / 127.5, (p[1] as f32 - 127.5) / 127.5));
+    /// A radio's samples in any format ([`IqSlice`]; real samples are made I/Q before they come
+    /// here). Clipping is counted where its rails say it ([`IqSlice::clipped`]): of 8- and 16-bit
+    /// samples, not float ones.
+    pub fn push_iq<'a>(&mut self, s: impl Into<IqSlice<'a>>) {
+        let s = s.into();
+        match s {
+            IqSlice::Iq(iq) => return self.take(iq),
+            IqSlice::Real16(_) => return,
+            _ => {}
         }
-        self.clip.0 += clipped;
-        self.clip.1 += iq.len() as u64;
-        self.push_iq(&iq);
-        self.iq = iq;
-    }
-
-    /// 16-bit interleaved IQ read as `scale` says; clipping counted as for 8-bit, at its rails.
-    pub fn push_i16(&mut self, v: &[i16], scale: crate::dsp::iq16::I16Scale) {
+        self.clip.0 += (0..s.len()).filter(|&k| s.clipped(k)).count() as u64;
+        self.clip.1 += s.len() as u64;
         let mut iq = std::mem::take(&mut self.iq);
         iq.clear();
-        iq.resize(v.len() / 2, Complex32::default());
-        crate::dsp::iq16::to_iq(v, scale, &mut iq);
-        let rail = scale.rail();
-        self.clip.0 += v.chunks_exact(2).filter(|p| p.iter().any(|&x| x as i32 >= rail || (x as i32) < -rail)).count() as u64;
-        self.clip.1 += iq.len() as u64;
-        self.push_iq(&iq);
+        iq.resize(s.len(), Complex32::default());
+        if s.to_iq(&mut iq) {
+            self.take(&iq);
+        }
         self.iq = iq;
     }
 
-    pub fn push_iq(&mut self, mut iq: &[Complex32]) {
+    fn take(&mut self, mut iq: &[Complex32]) {
         while !iq.is_empty() {
             if self.awaiting.is_some() {
                 return;
@@ -2179,9 +2208,9 @@ mod tests {
     #[test]
     fn sixteen_bit_clipping_is_counted() {
         let mut s = Survey::new(SurveyConfig { rate_hz: 1e6, fixed_center_hz: Some(851_000_000.0), ..Default::default() });
-        s.push_i16(&[2047, 0, 0, -2048, 100, -100, 2046, -2047], crate::dsp::iq16::I16Scale::BITS12);
+        s.push_iq(IqSlice::I16(&[2047, 0, 0, -2048, 100, -100, 2046, -2047], crate::dsp::iq16::I16Scale::BITS12));
         assert_eq!(s.clip, (2, 4));
-        s.push_i16(&[i16::MAX, 0, i16::MIN + 1, 5], crate::dsp::iq16::I16Scale::BITS16);
+        s.push_iq(IqSlice::I16(&[i16::MAX, 0, i16::MIN + 1, 5], crate::dsp::iq16::I16Scale::BITS16));
         assert_eq!(s.clip, (3, 6));
     }
 

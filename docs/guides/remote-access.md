@@ -34,7 +34,9 @@ Tailscale Serve, Funnel and Cloudflare Tunnel reach the recorder on localhost, s
 Tailscale and cloudflared are asked once a minute; a cloudflared started with `--metrics`
 elsewhere isn't found. In Docker the container's own addresses aren't listed: other devices
 use the Docker host's address, at the port it publishes, and the recorder must listen on every
-address inside the container for that to reach it.
+address inside the container for that to reach it. On a computer that runs containers or virtual
+machines, their networks' addresses (Docker's `docker0` and `br-…` bridges and `veth`s, libvirt's,
+VirtualBox's, LXD's, Podman's) aren't listed either: only that computer reaches them.
 
 Then browse to `http://<that machine's address>:8080`. The other interfaces are reachable the
 same way, each at its own port (`:8081`, …), which the firewall must let through too. For a

@@ -1,0 +1,243 @@
+# Updating a plugin or an app
+
+What to change in a plugin, an interface or an app (Trunk Monitor, a companion app) when the recorder's wire
+changes, newest first. Each section is a checklist: what was sent before, what is sent now, and what to do. The
+reference for every message stays where it is: [the API](../api/README.md) and its `protocol.ts` / `/api/schema`
+for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol](plugins/protocol.md) for plugins.
+`CHANGELOG.md` says why each change was made.
+
+`hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
+
+## SDK 0.23.0 and the recorder released with it
+
+One rule runs through all of it: **things are named by id, not by their place in a list or their name.** A system's
+`id`, a site's `siteId` and a source's `id` are the config's own and stay the same when the thing is renamed or
+moved; `hello` lists them (`systems[].id`, `sites[].id`, `sources[].id`).
+
+### Interfaces and apps (the WebSocket and HTTP API)
+
+**1. A trouble's events are `problem` and `problemGone`** (`monitorEvent`).
+
+The recorder judges what's wrong into the [problems list](../api/README.md#problems) (`stats.problems` while
+recording, `host.problems` for the computer and the plugins, `GET /api/v1/problems` for all of it). The event feed
+now says each problem's start and end, and nothing else about troubles: the kinds below are gone.
+
+| Old `kind` | Now `problem.about` | `problem.what.kind` (figures) |
+|---|---|---|
+| `controlLost` / `controlRegained` | `{ "of": "site", "id": … }` | `controlLost` (`hz`: the control channel, or `null`) |
+| `sourceDrops` | `{ "of": "source", "id": … }` | `dropping` (`perS`) |
+| `sourceClipping` | source | `clipping` (`pct`) or `fullScale` (`peakDb`) |
+| `sourceQuiet` | source | `gainLow` (`peakDb`) |
+| `sourceRecovered` | source | the `problemGone` of whichever ended |
+| `pluginHealth` | `{ "of": "plugin", "id": "<plugin id>" }` | `pluginState` (`message`); also `serviceDown`, `pluginProblem`, `callsFailing` |
+| `linkDown` / `linkUp` | `{ "of": "computer" }` | `hostsDown` (`upPct`, `down`: the hosts not answering) |
+| `diskLow` | `{ "of": "disk", "id": "recordings" \| "data" }` | `diskFull` (`usedPct`) |
+| `folderUnwritable` / `folderWritable` | `{ "of": "folder", "id": "recordings" \| "spool" }` | `unwritable` (`why`, `lost`) |
+| `spoolLow` / `spoolRecovered` | `{ "of": "disk", "id": "spool" }` | `spoolFilling` (`usedPct`) |
+| `spoolRemoved` | disk `spool` | `spoolRemoved` (`times`) or `spoolGone` |
+| `clockOff` / `clockOk` | `{ "of": "clock" }` | `clockOff` (`why`) |
+
+Before:
+
+```json
+{ "type": "monitorEvent", "t": 1765540000.0, "level": "bad", "kind": "controlLost",
+  "system": "dcfd", "site": "Downtown", "freqHz": 851012500 }
+```
+
+Now:
+
+```json
+{ "type": "monitorEvent", "t": 1765540010.0, "level": "error", "kind": "problem",
+  "problem": { "about": { "of": "site", "id": 2 }, "level": "error",
+               "what": { "kind": "controlLost", "hz": 851012500 }, "since": 1765540000.0 },
+  "system": "dcfd", "site": "Downtown", "episode": 41, "sinceS": 1765540000.0 }
+```
+
+What to do:
+
+- Read `problem` and `problemGone` in place of the old kinds. Say the trouble from `problem.what` (its `kind` and
+  figures; [the tables](../api/README.md#problems) list every one), and find what it's about by `problem.about`'s id.
+  The names beside it (`system`, `site`, a source's `title` and `device`) are what the thing was called when the
+  event was made, for showing an old event after a rename; a source's `source` field is gone (`problem.about.id`).
+- `level` is a problem's on every event: `info`, `warning`, `error`. `ok`, `warn` and `bad` are gone; an end is
+  `problemGone`, not a level.
+- A problem is an event once it has lasted 10 s, and again if it gets more serious; its end is sent only if its
+  start was. So a blip shorter than 10 s is in the list (the lights) and not in the feed.
+- An episode is one thing (`about`) with one `what.kind`. `episode`, `sinceS`, `times` and `ends` are as before;
+  key your own grouping by `about` + `what.kind` if you don't use `episode`.
+- **"Going on" is the problems list**, not the feed: a problem is going on while it is in `stats.problems` or
+  `host.problems`. Don't infer it from a start with no end.
+- New kinds you may now see: `noCodec` (about a system: a TETRA system whose codec isn't set up) and
+  `decoderStopped` (about a site or a system: a part left off after three panics, `hz` the frequencies).
+- A folder's path is no longer in any event: `host.platform.folders` has it (control access only).
+- Unchanged: `tgFirstSeen`, `unitFirstSeen`, `tonePattern`, `clockStep`, `spoolFull`, and `alert` but for the next
+  item.
+- Write the reader so an unknown `kind`, `about.of` or `what.kind` is shown plainly or skipped: more will come.
+
+**2. An `alert` event names its system by id too.** It carries the plugin's alert as sent, `systemId` beside
+`system` (the short name, absent when the alert names no system or one the recorder doesn't have).
+
+**3. `setSystemEnabled` takes the system's id.** `{ "type": "setSystemEnabled", "system": "dcfd", … }` becomes
+`"system": 3` (the system's `id`), as `releaseRadio` takes a source's id.
+
+**4. `status` carries ids and series keys.** Each of `systems[]` has `id` and `key`, each of its `sites[]` has
+`siteId` and `key`. Match the status to the config by id, not by name, and read a series by the `key` sent
+(`sys/…`, `…/site/…`) instead of building the key from names: a site renamed while recording keeps its figures.
+
+**5. A saved call's copies name their radio by the source's id.** `copies[].source` (a place in Setup's list) is
+`copies[].source_id` (absent when not known). Find the radio among the config's sources by `id`.
+
+**6. One call by its path.** `callsQuery` and `GET /api/v1/calls` take `path` (the call filed there alone). A
+`tones` row has `callPath`, the call the pattern was last heard on: fetch that to play it.
+
+**7. What View access is no longer sent.** `radios` (the radios found, SoapyRemote servers' addresses among them)
+goes to control access only, as do a plugin's problem events; View isn't sent `host.platform.tetraCodec` or any
+folder's path.
+
+**8. A neighbouring site is `{ identity, freqHz }`.** In `status` and the survey monitor, each of `adjacent[]`
+was P25-shaped (`wacn`, `sysId`, `rfss`, `site`, `freqHz`, whatever the system's kind). It is now
+
+```json
+{ "identity": { "mcc": 310, "network": 42, "site": 402 }, "freqHz": 422512500 }
+```
+
+with `identity` a `SiteIdentity` holding the fields of the announcing system's kind (P25 `wacn`, `sysId`, `rfss`,
+`site`; NXDN `sysId`, `site`; LTR `site`; TETRA `mcc`, `network`, `site`). Read `adjacent[].identity.*`. A
+`SiteIdentity` (a site's own too) may now carry `mcc`. The survey monitor says its `kind` (`p25`, `smartnet`).
+
+**9. A survey candidate has `label`**, the recorder's name for its kind ("P25 (voice / data)", "DMR (conventional /
+data)"): show it in place of a table of your own. The log's "Recording Analog" is now "Recording FM" or
+"Recording AM", if you match on log text.
+
+**10. A plugin delay's talkgroups are picked as `recordTalkgroups` is.** In the config (`pluginDelays`, the
+recorder's and each system's), a rule's `talkgroups` list and `exceptTalkgroups` are one object, `talkgroups`:
+`{ "talkgroupMode": "only", "talkgroupAllow": [...], "talkgroupDeny": [...] }` (`all`, `only`, `allBut`; protocol.ts
+`TalkgroupPick`). `"talkgroups": ["1001"]` becomes `{ "talkgroupMode": "only", "talkgroupAllow": ["1001"] }`, and
+`"exceptTalkgroups": ["1001"]` alone becomes `{ "talkgroupMode": "allBut", "talkgroupDeny": ["1001"] }`. An app that
+shows or edits delays reads and writes that shape; `setConfig` refuses one whose lists aren't talkgroups, or
+`only` with none listed. A config file with the old lists doesn't load: re-enter those delays.
+
+**11. New call fates.** A call's `reason` (and the series `calls/why/<reason>`) may be `decoderFailed`: its
+channel's decoding panicked as it opened, or that frequency is left off after its panics (also a `decoderStopped`
+problem about the system, `hz` now naming trunked voice channels too). A call's `end_reason` may be `moved` (the site
+moved it to a channel it couldn't follow; it was `reassigned`) or `decoderFailed` (its decoding panicked and was
+made afresh; it was `stopped`, the same as pressing Stop). `callFates()` labels them; treat an unknown one as
+plain text.
+
+**12. A SoapyRemote source's series key is its server's address in lower case, with its port.** `status`'s and
+`hello`'s `key` and `statsQuery`'s series for a source on `driver=remote,remote=…` read `src/soapy-<host>:<port>`
+the way the found servers list does: the host in lower case, `55132` when the config leaves the port off, no
+login. One whose config spelled it `tcp://RadioPi.local/` was `src/soapy-RadioPi.local_`; ask for the new key
+(`hello` says it) rather than building it.
+
+**13. A capture's `trp:source` and the diagnostics' `radios[]` carry every setting of the source's kind.** They
+were a hand list of keys; now they are the source as the config writes it with what names the radio taken out
+(serial, index, address, device arguments, SoapySDR device settings, file path, stream URL, name). New: `id`,
+`centerHz`, and the settings the list had missed (a bladeRF's bandwidth, an RFOne's input, a SpyServer's format
+and gain). A reader that listed the keys it expects should take any it finds.
+
+**14. The radios found are one list, one record per radio, in one `radios` message.** The `devices` message (RTL-SDR
+dongles) and command are gone, and so are `radios`' per-driver `devices` arrays and its `network` entry: every
+radio found, of any kind, is a `FoundRadio` in `radios.radios`, and the drivers' state is `radios.drivers`. Both go
+to control access only. `{ "type": "devices" }` becomes `{ "type": "listRadios" }` (quick: no USRP or SoapySDR
+search, nothing on the network asked); `findRadios` stays (those too, a few seconds). Both are answered with
+`radios`.
+
+Before:
+
+```json
+{ "type": "devices", "devices": [ { "index": 0, "serial": "00000001", "product": "RTL2838UHIDIR",
+    "busy": "in use by another program", "bus": "1" } ] }
+{ "type": "radios", "radios": {
+    "airspy": { "available": true, "detail": "built in",
+                "devices": [ { "serial": "735863dc2f650ae3", "label": "Airspy R2 · SN 735863DC2F650AE3",
+                               "model": "R2", "rates": [10000000, 2500000] } ] },
+    "usrp": { "available": true, "detail": "UHD 4.6.0", "devices": null },
+    "network": { "available": true, "detail": "built in",
+                 "devices": [ { "kind": "spyserver", "address": "pi:5555", "label": "Airspy R2 / Mini at pi:5555",
+                                "model": "Airspy R2 / Mini", "rates": [2500000, 1250000], "gains": [0, 1, 2] } ] },
+    … } }
+```
+
+Now:
+
+```json
+{ "type": "radios",
+  "radios": [
+    { "kind": "rtlsdr", "by": "serial", "id": "00000001", "label": "RTL2838UHIDIR · SN 00000001", "bus": "1" },
+    { "kind": "rtlsdr", "by": "serial", "id": "00000002", "label": "RTL2838UHIDIR · SN 00000002", "bus": "1",
+      "openBy": 2 },
+    { "kind": "airspy", "by": "serial", "id": "735863dc2f650ae3", "label": "Airspy R2 · SN 735863DC2F650AE3",
+      "caps": { "model": "R2", "rates": [10000000, 2500000] },
+      "taken": { "at": 1765540000, "why": "Airspy 735863dc2f650ae3 is in use by another program" } },
+    { "kind": "usrp", "by": "args", "id": "serial=31AB2C4", "label": "B200 · SN 31AB2C4" },
+    { "kind": "soapy", "by": "args", "id": "driver=airspy,serial=a7", "label": "AirSpy One [a7]", "driver": "airspy" },
+    { "kind": "spyserver", "by": "address", "id": "pi:5555", "label": "Airspy R2 / Mini at pi:5555",
+      "caps": { "model": "Airspy R2 / Mini", "rates": [2500000, 1250000], "gains": [0, 1, 2] } }
+  ],
+  "drivers": {
+    "usrp": { "available": true, "detail": "UHD 4.6.0", "searched": true },
+    "hackrf": { "available": true, "detail": "built in", "searched": false },
+    "airspy": { "available": true, "detail": "built in", "searched": false },
+    "hydrasdr": { "available": true, "detail": "built in", "searched": false },
+    "bladerf": { "available": false, "detail": "libbladeRF isn't installed", "searched": false },
+    "soapy": { "available": true, "detail": "SoapySDR 0.8.1", "searched": true,
+               "modules": [], "searchPaths": [], "servers": [] } } }
+```
+
+What to do:
+
+- Read the list, not the drivers: `kind` is a source's `type`, and `by` + `id` are what a source names it by
+  (`serial`: its `serial`; `args`: a USRP's or SoapySDR device's `args`; `address`: an `rtl_tcp` server's or a
+  SpyServer's `address`). An RTL-SDR's index is its place among the RTL-SDRs (`by` not `address`) in the list; the
+  `index` and `product` fields are gone (`label` says the product and serial). What a radio said it is (`model`,
+  `rates`, `rateRange`, `oversampleRange`, `gains`) is under `caps`.
+- **`taken` is a past observation with a time, not a state.** It means: the last time this recorder tried to open
+  the radio, another program had it (`at`, Unix seconds; `why`, the driver's words). It is never set from listing
+  (an RTL-SDR's old `busy` was a USB claim made while listing, which could be wrong both ways), it's cleared when
+  the radio is tried again, opens, or is no longer found, and it may no longer hold. Say it with its age ("in use by
+  another program, as of 5 m ago"); don't grey the radio out or refuse it for it. Drivers that can't tell "in use"
+  from another failure (USRP, SoapySDR, `rtl_tcp`) never set it.
+- **`openBy`** is separate: the `id` of the source of this recorder's that has the radio open now, for as long as
+  it does. Use it for "open in Source 2", and to leave the radio out of spares.
+- `drivers` is `null` in the browser build (WebUSB dongles only). `searched` says whether a USRP's or SoapySDR's
+  radios were looked for (they wait for `findRadios`); the old `devices: null` meant that.
+- **Trunk Monitor:** drop its `devices` handling and the per-driver `devices`/`network` reading of `radios`; read
+  `radios.radios` as above, send `listRadios` where it sent `devices`, show `taken` as "in use by another program,
+  as of <age>" from `taken.at` (not as a current busy flag), and show `openBy` by the source's title. A View
+  connection gets no `radios` at all.
+
+**15. `state` says which storage settings wait for the app's next start.** New: `appRestart`, the keys under
+`storage` saved since Trunk Recorder Pro started that its store reads only then (`backend`, `url`, `lowWrite`,
+`radioIndex`, `talkgroupIndex`, `commitSeconds`, `retentionDays`, `statsDays`); left out when none. It is apart
+from `restartNeeded` (the next recording Start): only starting the app again takes these. `GET /api/v1/storage`'s
+`retentionDays` and `commitSeconds` are now the ones the store opened with, not the config's. An app that edits
+storage settings can show `appRestart`; one that doesn't can ignore it.
+
+### Plugins (`trunk-recorder-plugin` 0.23.0)
+
+Rebuild on 0.23.0. A plugin built on 0.22 keeps running against the new recorder with these gaps: every copy's
+`source` reads 0, the new problem kinds read as `Other`, and an alert it sends loses its `short_name`,
+`transmission_id` and `call_id` (title, text, rule, talkgroup, unit and path still arrive).
+
+| What | 0.22 | 0.23.0 | What to do |
+|---|---|---|---|
+| A copy's radio | `CallCopy.source: usize` (place in the list) | `CallCopy.source_id: u32` (0: not known) | Find the radio among `hello`'s `sources` by `id` |
+| An alert's system | `Alert.short_name: String` | `Alert.system_id: u32` (0: none) | Send the `system_id` the event you're alerting on carried |
+| An alert on the wire | snake_case | camelCase (`systemId`, `transmissionId`, `callId`) | Nothing in Rust; other languages rename the fields ([`alert`](plugins/protocol.md#alert)) |
+| `What::ControlLost` | unit | `ControlLost { hz: Option<f64> }` | Match with `{ .. }` |
+| `What::HostsDown` | `up_pct` | also `down: Vec<String>` | Match with `{ .. }` |
+| New `What` kinds | | `NoCodec`, `DecoderStopped { hz }` | Add arms, or leave them to your `_` / `Other` arm |
+| `Problem.level` | failed the message on an unknown level | an unknown level reads as `info` | Nothing |
+| `SystemStatus.decode_rate` | messages decoded a second | messages a second on the air, 0 once the radio has sent nothing for 10 s | A plugin that reports "control channel lost" from it now sees a stopped radio |
+| `status.problems` | every problem to every plugin not off for it | one about a system or site the run doesn't have goes to no one | Nothing |
+| `SiteIdentity` | | gains `mcc: Option<u16>` (TETRA) | A struct literal needs `mcc` or `..Default::default()` |
+| `VoiceMode` | | `label()`: its name as the call log says it | Use it in place of a table of your own |
+| `calls.query` | | takes `path`: that one call | Use it to fetch the call an alert or a `call.concluded` names |
+| A tone pattern's kind | `TonePattern.pattern: String` | `TonePattern.pattern: PatternKind` (`two_tone`… as before on the wire; a newer kind reads as `Other`) | Match `PatternKind::TwoTone` etc. instead of the string |
+| Call fates | | `NotRecorded::DecoderFailed`; `CallEnd::Moved` (was `Reassigned`), `CallEnd::DecoderFailed` (was `Stopped`) | Add arms to an exhaustive `match`; a 0.22 plugin reads them as none |
+| What became of a copy | kept unless `CopyFate::Duplicate`, by hand | `CopyFate::kept()`; `fates().copy` is `Vec<CopyFateInfo>` (`info`: key and label, `kept`) | Ask `fate.kept()` in place of comparing with `Duplicate` |
+
+Plugins are not sent the event feed: a plugin reads troubles from `status.problems`
+([Plugin events](plugins/events.md#status)), which was and is the whole list each time. Nothing there changed
+shape but the `What` kinds above.

@@ -14,7 +14,7 @@ use crate::log::{Body, CallState, CallTag, Level, LogSystem, Record};
 use crate::heard::HeardCodes;
 use crate::saving::Saved;
 use trunk_core::dsp::iq16::I16Scale;
-use trunk_core::Complex32;
+use trunk_core::dsp::iq_slice::IqSlice;
 
 use crate::config::{Config, SampleFormat, SourceKind};
 use crate::stats::{NameBook, Rollup, SampleMeter, Shared, Stats, Topics};
@@ -93,11 +93,12 @@ fn decode_rate(at: &mut (f64, f64, u64), y: &trunk_core::trunk::SiteStatus) -> O
         *at = (y.now_s, y.air_s, y.good);
         return None;
     }
-    if y.now_s - t0 < RATE_EVERY_S || y.air_s - a0 < crate::problems::RATE_AIR_MIN_S {
+    if y.now_s - t0 < RATE_EVERY_S {
         return None;
     }
+    let per_s = crate::problems::on_air_rate((y.good - n0) as f64, y.air_s - a0)?;
     *at = (y.now_s, y.air_s, y.good);
-    Some(((y.good - n0) as f64 / (y.air_s - a0), y.good - n0))
+    Some((per_s, y.good - n0))
 }
 
 /// Trunk Recorder's status summary comes this often (engine time), s.
@@ -106,6 +107,9 @@ const STATUS_EVERY_S: f64 = 200.0;
 /// the air at least [`crate::problems::RATE_AIR_MIN_S`] of it ([`trunk_core::trunk::SiteStatus::air_s`]:
 /// a quiet Capacity Plus site is judged when it next keys up, not as decoding nothing).
 const RATE_EVERY_S: f64 = 10.0;
+/// A control channel's clock standing still this long, ms by the caller's clock, has stopped:
+/// plugins hear of it within two of their statuses.
+const CLOCK_STOPPED_MS: f64 = 10_000.0;
 /// Every series' running totals go to plugins this often, ms.
 const TOTALS_EVERY_MS: f64 = 10_000.0;
 /// A running source that sends nothing for this long is fed silence in its
@@ -394,7 +398,7 @@ impl Peak {
     }
 }
 
-/// A thread's time spent decoding ([`Feeder::push`], and an Airspy's samples made I/Q:
+/// A thread's time spent decoding ([`Feeder::push_iq`], and an Airspy's samples made I/Q:
 /// [`Busy::begin`] / [`Busy::end`] around each; the browser build's one thread, [`Busy::add`]):
 /// the work done, and the work under way since when. So it can be read at any instant, work under
 /// way included, and a share of time read between two instants is of work in those instants
@@ -752,49 +756,29 @@ impl Feeder {
         self.busy.end();
     }
 
-    /// Raw u8 IQ; as [`Session::push`].
-    pub fn push(&self, bytes: &[u8], dropped: u64, at_ms: f64) {
-        self.timed(bytes.len() as u64 / 2, dropped, at_ms, true, || {
-            self.engine.push_u8(self.source, bytes);
-            self.meter.lock().unwrap().u8(bytes);
+    /// A radio's samples in any format ([`IqSlice`]): `dropped`, the samples its driver knows it
+    /// lost before these (fed as silence, so time keeps up); `at_ms`, when the driver handed them
+    /// over, on `poll`'s clock. Into the engine and the sample meter (a real block's as the ADC's
+    /// own: its peak and clipping). Every radio's samples, of every format, come through here.
+    pub fn push_iq<'a>(&self, s: impl Into<IqSlice<'a>>, dropped: u64, at_ms: f64) {
+        let s = s.into();
+        if let IqSlice::Real16(_) = s {
+            // (Before the gap it may carry is filled: with real samples, as the channelizer takes.)
+            self.engine.real_samples(self.source);
+        }
+        self.timed(s.len() as u64, dropped, at_ms, true, || {
+            self.engine.push_iq(self.source, s);
+            self.meter.lock().unwrap().push_iq(s);
         });
     }
 
-    /// 16-bit IQ read as `scale` says; as [`Session::push_i16`].
-    pub fn push_i16(&self, v: &[i16], scale: I16Scale, dropped: u64, at_ms: f64) {
-        self.timed(v.len() as u64 / 2, dropped, at_ms, true, || {
-            self.engine.push_i16(self.source, v, scale);
-            self.meter.lock().unwrap().i16(v, scale);
-        });
-    }
-
-    /// Real samples at twice the I/Q rate (an Airspy's or RFOne's), made I/Q by the channelizer's
-    /// FFT ([`trunk_core::trunk::Engine::push_real16`]); as [`Feeder::push`].
-    pub fn push_real16(&self, v: &[i16], dropped: u64, at_ms: f64) {
-        // (Before the gap it may carry is filled: with real samples, as the channelizer takes.)
-        self.engine.real_samples(self.source);
-        self.timed(v.len() as u64 / 2, dropped, at_ms, true, || {
-            self.engine.push_real16(self.source, v);
-            // (The ADC's own peak and clipping: two real samples read as an I/Q pair would be.)
-            self.meter.lock().unwrap().i16(v, I16Scale::BITS16);
-        });
-    }
-
-    /// A capture's bytes in its `format`, as that format's push takes them.
+    /// A capture's bytes in its `format`, as [`Feeder::push_iq`] takes them.
     pub fn push_bytes(&self, format: SampleFormat, bytes: &[u8], dropped: u64, at_ms: f64) {
         match format {
-            SampleFormat::Cu8 => self.push(bytes, dropped, at_ms),
-            SampleFormat::Cs16 => self.push_i16(&crate::samples::i16s(bytes).collect::<Vec<_>>(), I16Scale::BITS16, dropped, at_ms),
+            SampleFormat::Cu8 => self.push_iq(IqSlice::U8(bytes), dropped, at_ms),
+            SampleFormat::Cs16 => self.push_iq(IqSlice::I16(&crate::samples::i16s(bytes).collect::<Vec<_>>(), I16Scale::BITS16), dropped, at_ms),
             SampleFormat::Cf32 => self.push_iq(&crate::samples::to_iq(format, bytes), dropped, at_ms),
         }
-    }
-
-    /// Float IQ; as [`Session::push_iq`].
-    pub fn push_iq(&self, iq: &[Complex32], dropped: u64, at_ms: f64) {
-        self.timed(iq.len() as u64, dropped, at_ms, true, || {
-            self.engine.push_iq(self.source, iq);
-            self.meter.lock().unwrap().iq(iq);
-        });
     }
 
     /// A stream's audio ([`Source::audio`]), `channels` interleaved; as [`Feeder::push_iq`]. (A
@@ -809,7 +793,7 @@ impl Feeder {
 
     /// Of the samples lost before the next block (its `dropped`), `n` the queue to this thread
     /// had no room for: its decoding fell behind, not the driver.
-    /// (Counted with the next block's `dropped`, in [`Feeder::push`].)
+    /// (Counted with the next block's `dropped`, in [`Feeder::push_iq`].)
     pub fn queue_lost(&self, n: u64) {
         if n > 0 {
             self.queue_lost.fetch_add(n, Ordering::Relaxed);
@@ -1017,7 +1001,6 @@ pub struct Session {
     /// The wall clock's correction last applied, ms ([`Session::correct_wall_clock`]).
     wall_correction_ms: f64,
     last_plugin_status_ms: f64,
-    plugin_good: Vec<u64>,
     last_plugin_totals_ms: f64,
     /// The codes conventional frequencies carried ([`crate::heard`]).
     heard: HeardCodes,
@@ -1028,6 +1011,12 @@ pub struct Session {
     saving: crate::saving::Clock,
     /// Each system's control messages counted at (its time, its air time, the count), for the decode rate.
     rate_at: Vec<(f64, f64, u64)>,
+    /// Each site's control channel decode rate as last judged ([`decode_rate`]): what the status
+    /// summary and plugins are told (none: not judged yet).
+    decode_rates: Vec<Option<f64>>,
+    /// Each site's control channel's clock, and when (the caller's clock, ms) it was last seen to
+    /// move ([`Session::forget_stopped`]).
+    clock_at: Vec<(f64, f64)>,
     next_status_s: f64,
     /// The call sign each frequency of each system (by number) was last heard to say.
     call_signs: std::collections::BTreeMap<(u16, u64), String>,
@@ -1110,13 +1099,14 @@ impl Session {
             epoch_ms,
             wall_correction_ms: 0.0,
             last_plugin_status_ms: 0.0,
-            plugin_good: Vec::new(),
             last_plugin_totals_ms: 0.0,
             heard: HeardCodes::default(),
             tune: Default::default(),
             tune_saved: String::new(),
             saving: Default::default(),
             rate_at: Vec::new(),
+            decode_rates: Vec::new(),
+            clock_at: Vec::new(),
             next_status_s: STATUS_EVERY_S,
             call_signs: Default::default(),
             share: Default::default(),
@@ -1237,43 +1227,14 @@ impl Session {
     }
 
 
-    /// Raw u8 IQ from `source`; `dropped`: samples the driver knows it lost
-    /// before these (fed as silence, so time keeps up); `at_ms`: when the
-    /// driver handed them over, on `poll`'s clock.
-    pub fn push(&mut self, source: usize, bytes: &[u8], dropped: u64, at_ms: f64) {
-        let f = self.feed_of(source);
-        f.take(bytes.len() as u64 / 2, dropped, at_ms, || {
-            f.engine.push_u8(source, bytes);
-            f.meter.lock().unwrap().u8(bytes);
-        });
-    }
-
-    /// 16-bit IQ from `source`, interleaved, read as `scale` says (a bladeRF's 12 bits, a 16-bit
-    /// capture's 16); as [`push`](Self::push).
-    pub fn push_i16(&mut self, source: usize, v: &[i16], scale: I16Scale, dropped: u64, at_ms: f64) {
-        let f = self.feed_of(source);
-        f.take(v.len() as u64 / 2, dropped, at_ms, || {
-            f.engine.push_i16(source, v, scale);
-            f.meter.lock().unwrap().i16(v, scale);
-        });
+    /// A radio's samples from `source`, in any format; as [`Feeder::push_iq`].
+    pub fn push_iq<'a>(&mut self, source: usize, s: impl Into<IqSlice<'a>>, dropped: u64, at_ms: f64) {
+        self.feed_of(source).push_iq(s, dropped, at_ms);
     }
 
     /// A capture's bytes from `source` in its `format`; as [`Feeder::push_bytes`].
     pub fn push_bytes(&mut self, source: usize, format: SampleFormat, bytes: &[u8], dropped: u64, at_ms: f64) {
-        match format {
-            SampleFormat::Cu8 => self.push(source, bytes, dropped, at_ms),
-            SampleFormat::Cs16 => self.push_i16(source, &crate::samples::i16s(bytes).collect::<Vec<_>>(), I16Scale::BITS16, dropped, at_ms),
-            SampleFormat::Cf32 => self.push_iq(source, &crate::samples::to_iq(format, bytes), dropped, at_ms),
-        }
-    }
-
-    /// Float IQ from `source` (USRP, Airspy, float captures); as [`push`](Self::push).
-    pub fn push_iq(&mut self, source: usize, iq: &[Complex32], dropped: u64, at_ms: f64) {
-        let f = self.feed_of(source);
-        f.take(iq.len() as u64, dropped, at_ms, || {
-            f.engine.push_iq(source, iq);
-            f.meter.lock().unwrap().iq(iq);
-        });
+        self.feed_of(source).push_bytes(format, bytes, dropped, at_ms);
     }
 
     fn feed_of(&self, source: usize) -> Feeder {
@@ -1290,7 +1251,7 @@ impl Session {
     }
 
     /// Source `source` fed from a thread of its own: push its samples there
-    /// ([`Feeder::push`]), each source's decoding on its own core. The
+    /// ([`Feeder::push_iq`]), each source's decoding on its own core. The
     /// session no longer fills in its quiet spells ([`Feeder::idle`] does).
     pub fn feeder(&mut self, source: usize) -> Feeder {
         self.stats[source].lock().unwrap().threaded = true;
@@ -1513,9 +1474,9 @@ impl Session {
                 out.push(Output::Message(ToClient::Heard { heard: self.heard.json() }));
             }
             if self.plugin_topics.status && now_ms - self.last_plugin_status_ms >= 5000.0 {
-                let dt = if self.last_plugin_status_ms == 0.0 { 0.0 } else { (now_ms - self.last_plugin_status_ms) / 1000.0 };
                 self.last_plugin_status_ms = now_ms;
-                out.push(Output::Plugin(HostMessage::Status(self.plugin_status(dt))));
+                self.forget_stopped(now_ms);
+                out.push(Output::Plugin(HostMessage::Status(self.plugin_status())));
             }
             if self.plugin_topics.totals && now_ms - self.last_plugin_totals_ms >= TOTALS_EVERY_MS {
                 self.last_plugin_totals_ms = now_ms;
@@ -1526,12 +1487,13 @@ impl Session {
         }
     }
 
-    /// End of recording: release held frames, end every call.
+    /// End of recording: release held frames, end every call; its problems end.
     pub fn finish(&mut self, out: &mut Vec<Output>) {
         self.engine.finish();
         for ev in self.engine.drain_events() {
             self.handle(ev, out);
         }
+        self.meas.stop(&self.engine, out);
         self.flush(out);
     }
 
@@ -1892,8 +1854,10 @@ impl Session {
         let st = self.engine.status();
         let warn = self.cfg.log.control_warn_rate_per_s;
         self.rate_at.resize(self.sites.len(), (f64::NAN, 0.0, 0));
+        self.decode_rates.resize(self.sites.len(), None);
         for y in &st.sites {
             let Some((per_s, count)) = decode_rate(&mut self.rate_at[y.site as usize], y) else { continue };
+            self.decode_rates[y.site as usize] = Some(per_s);
             let level = if per_s < warn { Level::Error } else if warn == -1.0 { Level::Info } else { continue };
             let body = Body::DecodeRate { freq_hz: y.control_channel_hz.map(|f| f as f64), per_s, count };
             self.records.push(Record { level, system: Some(self.log_system(y.system, Some(y.site))), call: None, body });
@@ -1913,7 +1877,7 @@ impl Session {
         self.records.push(Record::text(Level::Info, None, "Control Channel Decode Rates:"));
         for y in &st.sites {
             let freq = y.control_channel_hz.map_or("-".to_string(), |f| self.cfg.log.format().freq(f as f64));
-            let rate = if y.air_s > 0.0 { y.good as f64 / y.air_s } else { 0.0 };
+            let rate = self.decode_rate_of(y.site);
             self.records.push(Record::text(Level::Info, Some(self.log_system(y.system, Some(y.site))), format!("{freq}\t{rate:.1} msg/sec")));
         }
     }
@@ -1957,22 +1921,44 @@ impl Session {
         }
     }
 
-    /// `dt`: seconds since the last one (0: the first).
-    fn plugin_status(&mut self, dt: f64) -> trunk_recorder_plugin::Status {
+    fn plugin_status(&self) -> trunk_recorder_plugin::Status {
         let st = self.engine.status();
-        self.plugin_good.resize(self.sites.len(), 0);
         let systems = st
             .sites
             .iter()
-            .map(|y| {
-                let i = y.site as usize;
-                let rate = if dt > 0.0 { y.good.saturating_sub(self.plugin_good[i]) as f64 / dt } else { 0.0 };
-                self.plugin_good[i] = y.good;
-                PluginSystemStatus { scope: Self::site_scope(y), decode_rate: (rate * 10.0).round() / 10.0, active_calls: y.active_calls as u32, recording: y.recording as u32 }
-            })
+            .map(|y| PluginSystemStatus { scope: Self::site_scope(y), decode_rate: (self.decode_rate_of(y.site) * 10.0).round() / 10.0, active_calls: y.active_calls as u32, recording: y.recording as u32 })
             .collect();
         // (Its problems are the app's to add: it has the computer's beside the recording's.)
         trunk_recorder_plugin::Status { time: self.wall(st.now_s), systems, problems: Vec::new() }
+    }
+
+    /// A site whose control channel's clock has stood still [`CLOCK_STOPPED_MS`] by the caller's
+    /// (its radio is unplugged or hung: no samples, so nothing judges it) is decoding nothing: its
+    /// last judged rate is forgotten, and it is judged afresh once samples come again. (A quiet
+    /// site's clock runs on: its rate stands till it's next on the air.)
+    fn forget_stopped(&mut self, now_ms: f64) {
+        let st = self.engine.status();
+        self.clock_at.resize(self.sites.len(), (f64::NAN, now_ms));
+        for y in &st.sites {
+            let i = y.site as usize;
+            let (seen_s, moved_ms) = self.clock_at[i];
+            if y.now_s != seen_s {
+                self.clock_at[i] = (y.now_s, now_ms);
+            } else if now_ms - moved_ms >= CLOCK_STOPPED_MS {
+                if let Some(r) = self.decode_rates.get_mut(i) {
+                    *r = None;
+                }
+                if let Some(at) = self.rate_at.get_mut(i) {
+                    at.0 = f64::NAN;
+                }
+            }
+        }
+    }
+
+    /// Site `site`'s control channel decode rate as last judged, messages a second on the air (0: not
+    /// yet, or its radio has stopped sending: [`Session::forget_stopped`]).
+    fn decode_rate_of(&self, site: u16) -> f64 {
+        self.decode_rates.get(site as usize).copied().flatten().unwrap_or(0.0)
     }
 
     /// Which site `y` is, as plugins are told ([`trunk_recorder_plugin::SiteScope`]).
@@ -2241,17 +2227,7 @@ impl Session {
                 self.share.copy(&short, &c);
                 let r = match c.reason {
                     _ if c.recording => {
-                        use trunk_core::trunk::Voice;
-                        let kind = match c.voice {
-                            Voice::Fm | Voice::Am => "Analog",
-                            Voice::Nxdn(trunk_core::nxdn::Rate::N48) => "NXDN48",
-                            Voice::Nxdn(_) => "NXDN96",
-                            Voice::Dmr { .. } => "DMR",
-                            Voice::P25Tdma { .. } => "P25 Phase 2",
-                            Voice::P25 => "P25",
-                            Voice::ProVoice => "ProVoice",
-                            Voice::Tetra { .. } => "TETRA",
-                        };
+                        let kind = c.voice.mode().label();
                         let slot = c.voice.slot_shown();
                         self.call_record(Level::Info, &c, Body::Recording { kind, slot })
                     }
@@ -2321,13 +2297,14 @@ impl Session {
         self.lost(l, out);
     }
 
-    /// A call's audio is on disk (`bytes`, as a WAV): what a saved call counts, now it is one.
-    pub fn saved(&mut self, call: &Call, bytes: u64) {
+    /// A call's audio is on disk (`bytes`, as a WAV), filed at `path` with its record's `call_num`
+    /// `call_num`: what a saved call counts, now it is one.
+    pub fn saved(&mut self, call: &Call, call_num: u64, path: &str, bytes: u64) {
         if let Some(code) = heard_code(call) {
             self.heard.note(call.freq_hz, &code, true, self.wall_of(call.start_s, call.start_s) * 1000.0);
         }
         let name = self.system_name(call.system).to_string();
-        self.meas.call_saved(&name, bytes);
+        self.meas.call_saved(&name, self.system_id(call.system), call_num, path, bytes);
     }
 
     /// The record a call never recorded has, as far as it goes: what it is, where and when, and no
@@ -2418,7 +2395,7 @@ impl Session {
         // Each running site, as its control channel describes it.
         let site_json = |y: &trunk_core::trunk::SiteStatus| {
             json!({
-                "index": y.site, "name": y.site_name, "nowS": y.now_s, "controlChannelHz": y.control_channel_hz, "source": y.source,
+                "index": y.site, "siteId": y.site_id.0, "key": y.key, "name": y.site_name, "nowS": y.now_s, "controlChannelHz": y.control_channel_hz, "source": y.source,
                 "identity": identity_json(&y.identity),
                 "good": y.good, "bad": y.bad, "modulation": if y.modulation.is_empty() { None } else { Some(y.modulation) },
                 "activeCalls": y.active_calls, "recording": y.recording, "callsConcluded": y.calls_concluded,
@@ -2435,7 +2412,7 @@ impl Session {
             .iter()
             .map(|v| {
                 json!({
-                    "index": v.system, "shortName": v.short_name, "share": self.share.status_json(&v.short_name), "enabled": self.engine.system_enabled(v.system),
+                    "index": v.system, "id": self.system_id(v.system).0, "key": metrics::system_key(&v.short_name), "shortName": v.short_name, "share": self.share.status_json(&v.short_name), "enabled": self.engine.system_enabled(v.system),
                     "activeCalls": v.active_calls, "recording": v.recording, "conventionalOpen": v.conventional_open, "callsConcluded": v.calls_concluded,
                     "sites": st.sites.iter().filter(|y| y.system == v.system).map(site_json).collect::<Vec<_>>(),
                 })
@@ -2891,6 +2868,7 @@ mod unreported_tests {
 #[cfg(test)]
 mod loss_tests {
     use super::*;
+    use trunk_core::Complex32;
 
     const RATE: f64 = 10e6;
 
@@ -2981,6 +2959,30 @@ mod loss_tests {
         // Its counts start again (another control channel): afresh.
         assert_eq!(decode_rate(&mut at, &y(190.0, 28.0, 10)), None);
         assert_eq!(at, (190.0, 28.0, 10));
+    }
+
+    /// Plugins are told the decode rate as it was last judged over the air, the figure the log
+    /// and the dashboard have: not messages per second of the clock, which a quiet site reads as 0.
+    #[test]
+    fn plugins_get_the_decode_rate_judged_over_the_air() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 858000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [{ "shortName": "dcfd", "type": "p25", "sites": [{ "name": "north", "controlChannelsHz": [857_987_500.0] }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), EPOCH, &|_| None, |_| 0).unwrap();
+        assert_eq!(s.plugin_status().systems[0].decode_rate, 0.0, "not judged yet");
+        s.decode_rates = vec![Some(22.53)];
+        assert_eq!(s.plugin_status().systems[0].decode_rate, 22.5);
+        // Its radio stops sending (its clock stands still while ours runs): once that's 10 s, the
+        // rate last judged is no longer told, so a plugin sees the control channel lost.
+        s.rate_at = vec![(0.0, 0.0, 0)];
+        s.forget_stopped(1_000.0);
+        s.forget_stopped(9_000.0);
+        assert_eq!(s.plugin_status().systems[0].decode_rate, 22.5, "stopped under 10 s: as judged");
+        s.forget_stopped(11_000.0);
+        assert_eq!(s.plugin_status().systems[0].decode_rate, 0.0);
+        assert!(s.rate_at[0].0.is_nan(), "judged afresh once samples come again");
     }
 
     fn records(out: &[Output], level: Level) -> Vec<String> {
@@ -3547,6 +3549,7 @@ mod loss_tests {
 #[cfg(test)]
 mod wall_tests {
     use super::*;
+    use trunk_core::Complex32;
 
     /// What plugins are told of a call up across a wall clock correction:
     /// all its times by the epoch it began under, so a talker who came on
@@ -3765,7 +3768,7 @@ mod tone_tests {
         assert_eq!(keys(&s), (None, None), "not opened: not known");
         s.source_opened(0, opened("00000001"));
         assert_eq!(keys(&s), (Some("src/rtlsdr-00000001".into()), None));
-        s.meas.meter(0).u8(&[255, 0]);
+        s.meas.meter(0).push_iq(IqSlice::U8(&[255, 0]));
         s.source_opened(1, opened("00000001"));
         assert_eq!(keys(&s), (Some("src/4".into()), Some("src/9".into())), "one serial: by their numbers");
         assert_eq!(s.meas.meter(0).samples, 0, "its series start afresh");
@@ -3776,8 +3779,8 @@ mod tone_tests {
     }
 
     /// An RTL-SDR whose samples hardly move (the corpus capture at 25 dB:
-    /// ±3 counts) is a `sourceQuiet` event once, after a minute; turned up,
-    /// `sourceRecovered`. Clipping is still its own. A gain the tuner vouches for is neither.
+    /// ±3 counts) has its `gainLow` problem after a minute, an event once it's news; turned up, it
+    /// goes. Clipping is still its own. A gain the tuner vouches for is neither.
     #[test]
     fn a_source_too_quiet_for_a_minute_is_an_event() {
         let cfg: Config = serde_json::from_value(json!({
@@ -3795,27 +3798,31 @@ mod tone_tests {
             let mut kinds = Vec::new();
             for _ in 0..n {
                 t += 1000.0;
-                s.meas.meter(0).u8(b);
+                s.meas.meter(0).push_iq(IqSlice::U8(b));
                 s.meas.set_now(t / 1000.0);
                 let mut out = Vec::new();
                 let facts = source_facts(&s.cfg, &s.engine, &s.stats, t / 1000.0);
                 s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &|| facts.clone(), &mut out);
-                kinds.extend(out.iter().filter_map(|o| match o { Output::Message(ToClient::MonitorEvent(b)) => Some((b["kind"].as_str().unwrap_or("").to_string(), b.get("peakDb").cloned())), _ => None }));
+                kinds.extend(out.iter().filter_map(|o| match o {
+                    Output::Message(ToClient::MonitorEvent(b)) => Some((format!("{}:{}", b["kind"].as_str().unwrap_or(""), b["problem"]["what"]["kind"].as_str().unwrap_or("")), b["problem"]["what"].get("peakDb").cloned())),
+                    _ => None,
+                }));
             }
             kinds
         };
-        assert_eq!(seconds(&mut s, &iq(3), 70), [("sourceQuiet".to_string(), Some(json!(-31.0)))]);
+        let quiet = |kind: &str| (format!("{kind}:gainLow"), Some(json!(-31.0)));
+        assert_eq!(seconds(&mut s, &iq(3), 75), [quiet("problem")]);
         let recent = s.meas.shared().monitor.lock().unwrap().recent();
-        assert_eq!((&recent[0]["source"], &recent[0]["device"]), (&json!(s.cfg.sources[0].id), &json!({ "kind": "rtlsdr", "serial": "00000201" })), "by its number and its radio");
-        assert_eq!(seconds(&mut s, &iq(20), 60), [("sourceRecovered".to_string(), None)]);
+        assert_eq!((&recent[0]["problem"]["about"], &recent[0]["title"], &recent[0]["device"]), (&json!({ "of": "source", "id": s.cfg.sources[0].id }), &json!("Source 1"), &json!({ "kind": "rtlsdr", "serial": "00000201" })), "by its number, named as it was, and its radio");
+        assert_eq!(seconds(&mut s, &iq(20), 60).into_iter().map(|k| k.0).collect::<Vec<_>>(), ["problemGone:gainLow"], "gone, as it last was");
         let rails: Vec<u8> = (0..4096).map(|i| if i % 2 == 0 { 255 } else { 0 }).collect();
-        assert_eq!(seconds(&mut s, &rails, 3).first().map(|k| k.0.as_str()), Some("sourceClipping"));
+        assert_eq!(seconds(&mut s, &rails, 12).first().map(|k| k.0.as_str()), Some("problem:clipping"));
         // The gain tuner found none better: as quiet again, its gain isn't low (on the dashboard either).
         s.gain_tuned(Some(s.cfg.sources[0].id));
-        assert!(seconds(&mut s, &iq(3), 70).iter().all(|k| k.0 != "sourceQuiet"));
+        assert!(seconds(&mut s, &iq(3), 75).iter().all(|k| !k.0.ends_with("gainLow")));
         assert!(s.meas.problems().is_empty(), "{:?}", s.meas.problems());
         s.gain_tuned(None);
-        assert_eq!(seconds(&mut s, &iq(3), 1), [("sourceQuiet".to_string(), Some(json!(-31.0)))]);
+        assert_eq!(seconds(&mut s, &iq(3), 11), [quiet("problem")]);
     }
 
     /// Live voice's frames are built only while plugins take topic `voice` or

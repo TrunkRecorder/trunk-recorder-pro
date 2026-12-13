@@ -15,6 +15,7 @@ use trunk_core::trunk::{
     SiteConfig, SystemConfig, Talkgroup, UnitTags, UnitTagsMode,
 };
 pub use trunk_core::trunk::{usable_half_width, SiteId, SourceId, SystemId, DEFAULT_GUARD_HZ};
+use crate::protocol::FoundRadio;
 use trunk_core::trunk::identity::site_fields;
 use trunk_core::trunk::{IdField, Tap, TapSet};
 use crate::limits;
@@ -363,11 +364,13 @@ pub fn soapy_driver_is(args: &str, driver: &str, remote: bool) -> bool {
 /// SoapyRemote's server port, when `remote=` leaves it off.
 pub const SOAPY_REMOTE_PORT: u16 = 55132;
 
-/// The SoapyRemote server SoapySDR device arguments `args` open a radio on, `host:port`
-/// (`remote=tcp://host:port`; scheme and port may be left off), if they name one.
+/// The SoapyRemote server SoapySDR device arguments `args` open a radio on, `host:port` in lower
+/// case without a login (`remote=tcp://host:port`; scheme, port and a trailing `/` may be left off),
+/// if they name one. The one reading of `remote=`: a source's address ([`Source::network_address`]),
+/// a found server's sources and a found radio's label all go by it.
 pub fn soapy_remote(args: &str) -> Option<String> {
     let url = soapy_pairs(args).into_iter().find(|(k, _)| k.eq_ignore_ascii_case("remote"))?.1;
-    let at = url.split_once("://").map_or(url.as_str(), |(_, a)| a).trim_end_matches('/');
+    let at = without_login(url.split_once("://").map_or(url.as_str(), |(_, a)| a).trim_end_matches('/'));
     (!at.is_empty()).then(|| endpoint(at, SOAPY_REMOTE_PORT).to_lowercase())
 }
 
@@ -468,10 +471,12 @@ pub struct Placed {
     pub listed: usize,
 }
 
-/// What names the radio a source opens, in its settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What names the radio a source opens, in its settings (and a found radio: [`FoundRadio::by`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Device {
     /// `serial`.
+    #[default]
     Serial,
     /// `args`: device arguments.
     Args,
@@ -691,6 +696,13 @@ impl SourceInfo {
         Self::ALL.into_iter().find(|i| i.key.eq_ignore_ascii_case(key.trim()))
     }
 
+    /// Whether its driver opens the radio [`Takes`] gives among those it found (a kind named by
+    /// serial: RTL-SDR, Airspy, HydraSDR, bladeRF, HackRF). One named by device arguments (USRP,
+    /// SoapySDR) is picked by its driver's own search.
+    fn takes_by_serial(&self) -> bool {
+        self.device == Some(Device::Serial)
+    }
+
     /// Whether a source's radios are told apart by what a driver lists (its serial, or device arguments).
     fn listed(&self) -> bool {
         matches!(self.device, Some(Device::Serial | Device::Args))
@@ -792,7 +804,7 @@ impl Source {
     }
     /// The engine's settings for it, tuned to `center_hz`.
     fn engine(&self, center_hz: f64) -> SourceConfig {
-        SourceConfig { center_hz, rate_hz: self.rate(), auto_tune: self.auto_tune && !self.audio(), guard_hz: self.guard_hz, audio: self.audio() }
+        SourceConfig { id: self.id, center_hz, rate_hz: self.rate(), auto_tune: self.auto_tune && !self.audio(), guard_hz: self.guard_hz, audio: self.audio() }
     }
     /// What advice may change about it ([`place::advise`]): a centre typed
     /// in, and the rates it may run at (`found`: what its radio said). A
@@ -850,6 +862,32 @@ impl Source {
     pub fn scope(&self, index: usize, key: String) -> trunk_recorder_plugin::SourceScope {
         trunk_recorder_plugin::SourceScope { key, id: self.id.0, index, title: self.title(index), name: self.label(), driver: self.kind.info().key.to_string(), auto_tune: self.auto_tune }
     }
+    /// How its radio is set, without what names it or where it is (a serial, an index, an address,
+    /// device arguments and SoapySDR device settings, a file's path, a stream's URL) or its name, as
+    /// the config writes it, a field left empty left out: what a capture's metadata and the
+    /// diagnostics keep of a source. Every field of every kind is named here, kept or cleared, so
+    /// one added doesn't compile until it's decided.
+    pub fn radio_settings(&self) -> serde_json::Value {
+        let Source { id, kind, center_hz, rate_hz, ppm, auto_tune, guard_hz, name: _ } = self.clone();
+        let kind = match kind {
+            SourceKind::Rtlsdr { serial: _, device_index: _, address: _, gain_db, agc, bias_tee, buf_len, buffers } => SourceKind::Rtlsdr { serial: String::new(), device_index: None, address: String::new(), gain_db, agc, bias_tee, buf_len, buffers },
+            SourceKind::Usrp { args: _, gain_db, agc, antenna, wire_format } => SourceKind::Usrp { args: String::new(), gain_db, agc, antenna, wire_format },
+            SourceKind::Airspy { serial: _, gains, bias_tee, packing } => SourceKind::Airspy { serial: String::new(), gains, bias_tee, packing },
+            SourceKind::Hydrasdr { serial: _, gains, bias_tee, packing, rf_port } => SourceKind::Hydrasdr { serial: String::new(), gains, bias_tee, packing, rf_port },
+            SourceKind::Bladerf { serial: _, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format } => SourceKind::Bladerf { serial: String::new(), bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format },
+            SourceKind::Hackrf { serial: _, lna_db, vga_db, amp, bias_tee } => SourceKind::Hackrf { serial: String::new(), lna_db, vga_db, amp, bias_tee },
+            SourceKind::Spyserver { address: _, iq_format, gain, digital_gain_db } => SourceKind::Spyserver { address: String::new(), iq_format, gain, digital_gain_db },
+            SourceKind::Soapy { args: _, agc, gain_db, gains, antenna, settings: _ } => SourceKind::Soapy { args: String::new(), agc, gain_db, gains, antenna, settings: String::new() },
+            SourceKind::File { path: _, realtime, format } => SourceKind::File { path: String::new(), realtime, format },
+            SourceKind::Stream { url: _ } => SourceKind::Stream { url: String::new() },
+        };
+        let mut v = serde_json::to_value(Source { id, kind, center_hz, rate_hz, ppm, auto_tune, guard_hz, name: String::new() }).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.retain(|_, x| x.as_str() != Some(""));
+        }
+        v
+    }
+
     /// For the interface: "RTL-SDR SN 200", "USRP serial=…", "file x.cu8".
     pub fn label(&self) -> String {
         let info = self.kind.info();
@@ -897,16 +935,13 @@ impl Source {
     }
 
     /// Where its samples come from over the network, without a login, when that's known: a radio's
-    /// server ([`Source::server`]), a SoapyRemote one (`remote=`), a stream's host and path (its series'
+    /// server ([`Source::server`]), a SoapyRemote one ([`soapy_remote`]), a stream's host and path (its series'
     /// key). None: from this computer, or from a SoapyRemote server it finds itself ([`Source::on_network`]).
     pub fn network_address(&self) -> Option<String> {
         let address = match &self.kind {
             _ if let Some(server) = self.server() => server,
             SourceKind::Stream { url } => stream_address(url),
-            SourceKind::Soapy { args, .. } => {
-                let (_, remote) = soapy_pairs(args).into_iter().find(|(k, v)| k.eq_ignore_ascii_case("remote") && !v.is_empty())?;
-                remote.split_once("://").map_or(remote.as_str(), |(_, a)| a).to_string()
-            }
+            SourceKind::Soapy { args, .. } => soapy_remote(args)?,
             _ => return None,
         };
         Some(without_login(&address).to_string())
@@ -968,6 +1003,17 @@ fn stream_url_problem(url: &str) -> Option<String> {
         return Some("its address has a space in it.".into());
     }
     stream_address(rest).split('/').next().filter(|h| !h.is_empty()).is_none().then(|| "its address has no host.".into())
+}
+
+/// Where a system's series go ([`Config::series_keys`]): its own (`sys/<short name>`), each
+/// site's by its id ([`trunk_core::trunk::SiteKey::stats_key`]), and (conventional) each channel
+/// it records ([`metrics::channel_key`]), in order.
+#[derive(Clone, Debug, Serialize)]
+pub struct SeriesKeys {
+    pub id: SystemId,
+    pub key: String,
+    pub sites: Vec<(SiteId, String)>,
+    pub channels: Vec<String>,
 }
 
 /// What a config sets to receive on a source that isn't one, left out of a run (the rest records):
@@ -1116,9 +1162,8 @@ pub struct SignalDef {
     /// What people call it (empty: its id).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
-    /// The call JSON's `pattern`: `two_tone`, `long`, `hi_low`, `pulsed`,
-    /// `digits`, `morse`, `sequence` or `beep`.
-    pub pattern: String,
+    /// The call JSON's `pattern` (one this version doesn't know: `Other`, a problem).
+    pub pattern: PatternKind,
     /// Its tones, Hz, in order (as the call JSON's `tones`; digits: none).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tones_hz: Vec<f64>,
@@ -1133,12 +1178,12 @@ pub struct SignalDef {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lengths_s: Vec<f64>,
     /// How much further a heard tone may be than the recorder allows by
-    /// itself, % of the tone (1.5 % in audio; 15.7 Hz + 0.5 % from P25 Phase
-    /// 2's tone frames). 0: no further.
+    /// itself ([`trunk_core::dsp::inband::tables::tolerance`], which the wasm
+    /// `signalNote` says in figures), % of the tone. 0: no further.
     #[serde(skip_serializing_if = "is_default")]
     pub extra_tolerance_pct: f64,
     /// The talkgroups it's sent on: numbers, ranges (`1000-1099`) and
-    /// patterns (`507*`), as [`DelayRule::talkgroups`]. Empty: any.
+    /// patterns (`507*`), as [`trunk_recorder_plugin::filter::talkgroup_matches`] reads them. Empty: any.
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "trunk_recorder_plugin::filter::patterns")]
     pub talkgroups: Vec<String>,
     /// Keys this version doesn't know (a newer version's, a hand edit's):
@@ -1155,7 +1200,7 @@ impl SignalDef {
         }
         Some(trunk_core::dsp::inband::signal::Signal {
             id: self.id.trim().to_string(),
-            pattern: PatternKind::from_name(&self.pattern)?,
+            pattern: self.pattern,
             hz: self.tones_hz.iter().map(|&f| f as f32).collect(),
             digits: self.digits.trim().to_string(),
             knox: self.knox,
@@ -1178,8 +1223,10 @@ impl SignalDef {
         id.trim_end_matches('_').chars().take(40).collect()
     }
 
-    /// What's wrong with it, as Setup and Start say it.
+    /// What's wrong with it, as Setup and Start say it. (A tone only a tone frame can carry is
+    /// taken: [`trunk_core::dsp::inband::signal::tolerance_note`] says so.)
     pub fn problem(&self) -> Option<String> {
+        use trunk_core::dsp::inband::{ToneReach, AUDIO_TONE_HZ, FRAME_TONE_HZ};
         let id = self.id.trim();
         let name = if id.is_empty() { "A signal" } else { id };
         if id.is_empty() {
@@ -1188,13 +1235,20 @@ impl SignalDef {
         if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
             return Some(format!("Signal {id}: an id is letters, digits, _ and - (it is written SYSTEM:{id} where the system isn't said)."));
         }
-        let Some(kind) = PatternKind::from_name(&self.pattern) else {
-            return Some(format!("Signal {name}: no such pattern as \"{}\".", self.pattern));
-        };
+        let kind = self.pattern;
+        if kind == PatternKind::Other {
+            return Some(format!("Signal {name}: its pattern isn't one this version knows."));
+        }
+        // (A tone no source can ever match.)
+        let never = self.tones_hz.iter().find(|&&f| ToneReach::of(f as f32) == ToneReach::Nowhere);
         match kind {
             PatternKind::Digits | PatternKind::Morse if self.digits.trim().is_empty() => Some(format!("Signal {name}: which {} does it send?", if kind == PatternKind::Morse { "text" } else { "digits" })),
             PatternKind::Digits | PatternKind::Morse => None,
-            _ if self.tones_hz.is_empty() || self.tones_hz.iter().any(|&f| !(100.0..=4000.0).contains(&f)) => Some(format!("Signal {name}: its tones, Hz (100–4000).")),
+            _ if self.tones_hz.is_empty() => Some(format!("Signal {name}: its tones, Hz.")),
+            _ if let Some(f) = never => {
+                let ((a0, a1), (f0, f1)) = (AUDIO_TONE_HZ, FRAME_TONE_HZ);
+                Some(format!("Signal {name}: {f} Hz is never heard: tones are heard from {a0} to {a1} Hz in the audio, and from {f0} to {f1} Hz in P25 Phase 2 tone frames."))
+            }
             PatternKind::TwoTone | PatternKind::HiLow if self.tones_hz.len() != 2 => Some(format!("Signal {name}: a {} has two tones.", if kind == PatternKind::TwoTone { "two-tone page" } else { "hi-low warble" })),
             _ => None,
         }
@@ -1222,9 +1276,10 @@ fn names_found(k: Family, name: &Name, place: usize, a: &str) -> bool {
 }
 
 /// Which of the radios its driver finds a source opens, tried in this order ([`Config::takes`]):
-/// those it names (by id: each found with it; by place: that one), or on the first found of a
-/// kind named by place ([`SourceInfo::by_place`], an RTL-SDR on USB) those no other source names,
-/// from the one past those the sources on the first found before it take. So two on First
+/// those it names (by id: each found with it; by place, an RTL-SDR's [`SourceInfo::by_place`]:
+/// that one), or on the first found those no other source names, from the one past those the
+/// sources on the first found before it take. Every kind named by serial opens by it (trunk-pro's
+/// `radio::open_taken`). So two on First
 /// available don't both take the first found, nor one another's, and one another program holds
 /// is passed over for the next.
 #[derive(Clone, Debug)]
@@ -1279,15 +1334,6 @@ impl Takes {
     }
 }
 
-/// A radio a driver found (an RTL-SDR on USB, an Airspy, a SoapySDR device…): its kind and what
-/// a source names it by (`serial`, or `args`; "" when it has none).
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct FoundRadio {
-    pub kind: String,
-    pub id: String,
-}
-
 /// A source, by its place in the config and its title.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SourceRef {
@@ -1317,7 +1363,7 @@ pub struct RadioPick {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unpickable: Option<Unpickable>,
     /// Another source opens "the first found" of its kind and takes this one ([`Takes`]; a kind
-    /// not named by place: maybe this one).
+    /// its driver picks, named by device arguments: maybe this one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first: Option<SourceRef>,
     /// Its kind may be named by place ([`SourceInfo::by_place`]), and it can't be told apart by its
@@ -2503,7 +2549,7 @@ pub struct PluginSetup {
 /// "pluginDelays": [{ "plugins": ["openmhz"], "delayS": 120 }],
 /// "systems": [{ "shortName": "dcfd", …, "pluginDelays": [
 ///     { "delayS": 600 },
-///     { "talkgroups": ["1000-1099", "2*"], "delayS": 1800 },
+///     { "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1000-1099", "2*"] }, "delayS": 1800 },
 ///     { "plugins": ["openmhz"], "delayS": 0 } ] }]
 /// ```
 ///
@@ -2517,15 +2563,10 @@ pub struct DelayRule {
     /// The plugins it's for, by id (one copy of one: `openmhz#2`). Empty: every plugin.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<String>,
-    /// The talkgroups it's for: numbers, ranges (`1000-1099`) and patterns
-    /// (`507*`, `12?45`). Empty: every talkgroup (and a system's events that have none).
-    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "trunk_recorder_plugin::filter::patterns")]
-    pub talkgroups: Vec<String>,
-    /// Talkgroups it isn't for, of those `talkgroups` picks (all of them, when
-    /// it's empty): the same kinds of entry. "All but 1001" is `talkgroups`
-    /// empty and this `["1001"]`.
-    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "trunk_recorder_plugin::filter::patterns")]
-    pub except_talkgroups: Vec<String>,
+    /// The talkgroups it's for, picked as a system's recorded ones are: every one (and a system's
+    /// events that have none), only some (less any excepted), or all but some.
+    #[serde(skip_serializing_if = "is_default")]
+    pub talkgroups: trunk_recorder_plugin::Talkgroups,
     /// How long, s (0: none, as for something it narrows).
     pub delay_s: f64,
     /// Keys this version doesn't know (a newer version's, a hand edit's):
@@ -3336,6 +3377,43 @@ impl StorageSettings {
     pub fn keeps_sites(&self) -> bool {
         self.site_activity && !self.low_write
     }
+
+    /// Which of these settings, saved since the store opened with `opened` (at the
+    /// app's start), wait for the app's next start: the store and the dashboard's
+    /// history read them only when it starts. The registry's limits apply at once
+    /// (the registry takes them with each config), and `siteActivity` at the next
+    /// recording Start ([`Config::live_parts`]). The URL counts only for PostgreSQL.
+    pub fn waits_for_app_start(&self, opened: &StorageSettings) -> Vec<StoreSetting> {
+        let url = self.backend == StorageBackend::Postgres && self.url != opened.url;
+        [
+            (StoreSetting::Backend, self.backend != opened.backend),
+            (StoreSetting::Url, url),
+            (StoreSetting::LowWrite, self.low_write != opened.low_write),
+            (StoreSetting::RadioIndex, self.radio_index != opened.radio_index),
+            (StoreSetting::TalkgroupIndex, self.talkgroup_index != opened.talkgroup_index),
+            (StoreSetting::CommitSeconds, self.commit_seconds != opened.commit_seconds),
+            (StoreSetting::RetentionDays, self.retention_days != opened.retention_days),
+            (StoreSetting::StatsDays, self.stats_days != opened.stats_days),
+        ]
+        .into_iter()
+        .filter_map(|(s, changed)| changed.then_some(s))
+        .collect()
+    }
+}
+
+/// A storage setting read only when the app starts, by its config key
+/// ([`StorageSettings::waits_for_app_start`]).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum StoreSetting {
+    Backend,
+    Url,
+    LowWrite,
+    RadioIndex,
+    TalkgroupIndex,
+    CommitSeconds,
+    RetentionDays,
+    StatsDays,
 }
 
 impl Default for StorageSettings {
@@ -3629,6 +3707,37 @@ impl Config {
     /// Each system's id and short name (trunked, then conventional).
     pub fn system_ids(&self) -> impl Iterator<Item = (SystemId, &str)> {
         self.systems.iter().map(|s| (s.id, s.short_name.as_str())).chain(self.conventional.iter().map(|c| (c.id, c.short_name.as_str())))
+    }
+
+    /// Where each system's series go, recording or not: the one answer the dashboard reads them
+    /// by (the browser through wasm; while recording, the status sends each running site's `key`
+    /// too). Trunked, then conventional.
+    pub fn series_keys(&self) -> Vec<SeriesKeys> {
+        let trunked = self.systems.iter().map(|s| SeriesKeys {
+            id: s.id,
+            key: metrics::system_key(&s.short_name),
+            sites: s.sites.iter().map(|y| (y.id, trunk_core::trunk::SiteKey { system: &s.short_name, site: s.site_name(y) }.stats_key())).collect(),
+            channels: Vec::new(),
+        });
+        let conventional = self.conventional.iter().map(|c| {
+            let mut seen = BTreeSet::new();
+            let channels: Vec<String> = c.channels.iter().filter(|x| x.enabled).map(|x| metrics::channel_key(&c.short_name, x.freq_hz)).filter(|k| seen.insert(k.clone())).collect();
+            SeriesKeys { id: c.id, key: metrics::system_key(&c.short_name), sites: Vec::new(), channels }
+        });
+        trunked.chain(conventional).collect()
+    }
+
+    /// System `id`'s switch (`enabled`, Setup's **Record**), trunked or conventional; None: no such system.
+    pub fn system_enabled(&self, id: SystemId) -> Option<bool> {
+        self.systems.iter().find(|s| s.id == id).map(|s| s.enabled).or_else(|| self.conventional.iter().find(|c| c.id == id).map(|c| c.enabled))
+    }
+
+    /// System `id`'s switch to set ([`Config::system_enabled`]); None: no such system.
+    pub fn system_enabled_mut(&mut self, id: SystemId) -> Option<&mut bool> {
+        match self.systems.iter_mut().find(|s| s.id == id) {
+            Some(s) => Some(&mut s.enabled),
+            None => self.conventional.iter_mut().find(|c| c.id == id).map(|c| &mut c.enabled),
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<(), crate::files::Problem> {
@@ -3989,12 +4098,18 @@ impl Config {
     /// recorder learns them as it hears them), a channel file's status, a source's name,
     /// and every other part of the config. What's left of the run's is what it reads only
     /// when it starts: its sources as the radios take them ([`Source::radio`]), the
-    /// systems and conventional systems, and the recording rules. The one answer to what
+    /// systems and conventional systems, the recording rules, and whether the registry keeps
+    /// where things are heard (`storage.siteActivity`). A system's switch (`enabled`) is the
+    /// run's too, not copied here: it is live only where the engine took it (a system off at
+    /// Start can't start until the next), so the recorder sets it on the run when the engine
+    /// answers (trunk-pro's `Ctx::live_systems`, by [`Config::system_enabled_mut`]). The one answer to what
     /// of an edit applies live: [`Config::needs_restart`] is when it isn't this config
     /// itself, and the restart banner's Undo takes it as the config.
     pub fn live_parts(&self, run: &Config) -> Config {
         let mut c = self.clone();
         c.recording = run.recording.clone();
+        // (Whether the registry keeps where things are heard: the session reads it when it starts.)
+        c.storage.site_activity = run.storage.site_activity;
         c.sources = run.sources.iter().map(|s| Source { name: self.source_at(s.id).map_or_else(|| s.name.clone(), |j| self.sources[j].name.clone()), ..s.clone() }).collect();
         // (A system by its number; one not numbered yet by its short name.)
         let same = |a: SystemId, b: SystemId, an: &str, bn: &str| if a.0 != 0 { a == b } else { an == bn };
@@ -4055,14 +4170,16 @@ impl Config {
     /// one another source names; and which each source on "the first found" takes ([`Takes`]; a
     /// kind not named by place: it may take any of them).
     pub fn radio_picks(&self, i: Option<usize>, found: &[FoundRadio]) -> RadioPicks {
-        let ids: Vec<Option<(Family, String)>> = found.iter().map(|f| SourceInfo::of(&f.kind).and_then(|k| k.found_id(&f.id))).collect();
+        // (A radio on the network isn't one a driver lists: no source picks it from these.)
+        let ids: Vec<Option<(Family, String)>> = found.iter().map(|f| SourceInfo::of(&f.kind).filter(|_| f.by != Device::Address).and_then(|k| k.found_id(&f.id))).collect();
         let others: Vec<(usize, RadioId)> = self.sources.iter().enumerate().filter(|(j, _)| Some(*j) != i).filter_map(|(j, s)| Some((j, s.radio_id()?))).collect();
         let source = |j: usize| SourceRef { index: j, title: self.sources[j].title(j) };
         let placed = |k: Family| SourceInfo::of(k.0).is_some_and(|i| i.by_place);
+        let by_takes = |k: Family| SourceInfo::of(k.0).is_some_and(SourceInfo::takes_by_serial);
         // The found radio a source opens first ([`Takes::order`]): none when it's on the first found of a kind its driver picks.
         let opens = |j: Option<usize>, src: &Source| -> Option<usize> {
             let t = self.takes(j, src);
-            if t.name == Name::First && !placed(t.family) {
+            if t.name == Name::First && !by_takes(t.family) {
                 return None;
             }
             let kin: Vec<(usize, &str)> = ids.iter().enumerate().filter_map(|(n, id)| id.as_ref().filter(|(k, _)| *k == t.family).map(|(_, a)| (n, a.as_str()))).collect();
@@ -4089,7 +4206,7 @@ impl Config {
                 // By its place when its serial can't name it (shared, or none: even alone, "" is the
                 // first found), or when this source names it so.
                 let by_place = placed(*k) && (twins.is_some() || a.is_empty() || mine.as_ref().is_some_and(|(f, b)| f == k && *b == Name::At(place)));
-                let first = firsts.iter().find(|(j, takes)| self.sources[*j].radio_id().is_some_and(|(f, _)| f == *k) && (!placed(*k) || *takes == Some(n))).map(|(j, _)| source(*j));
+                let first = firsts.iter().find(|(j, takes)| self.sources[*j].radio_id().is_some_and(|(f, _)| f == *k) && (!by_takes(*k) || *takes == Some(n))).map(|(j, _)| source(*j));
                 RadioPick { unpickable: if by_place { taken } else { twins.or(taken) }, first, at: by_place.then_some(place) }
             })
             .collect();
@@ -4372,6 +4489,12 @@ impl Config {
         if let Some(e) = self.active_systems().find_map(|s| s.record_talkgroups.filter_for(&s.short_name).err()) {
             return Some(format!("{e}."));
         }
+        // And each plugin delay is for, the whole recorder's and each system's.
+        let systems = self.systems.iter().map(|s| (s.short_name.as_str(), &s.plugin_delays)).chain(self.conventional.iter().map(|c| (c.short_name.as_str(), &c.plugin_delays)));
+        let mut delays = std::iter::once(("Plugin delays", &self.plugin_delays)).chain(systems).flat_map(|(at, rules)| rules.iter().map(move |r| (at, r)));
+        if let Some((at, e)) = delays.find_map(|(at, r)| r.talkgroups.filter().err().map(|e| (at, e))) {
+            return Some(format!("{at}: a delay's talkgroups: {e}."));
+        }
         // File name formats: the config's, and each system's own.
         if let Some(e) = crate::filename::problem(&self.recording.filename_format) {
             return Some(format!("File name format: {e}"));
@@ -4620,10 +4743,24 @@ pub fn talkgroups_path(dir: &Path, short_name: &str) -> PathBuf {
     dir.join(format!("{short_name}.talkgroups.csv"))
 }
 
+/// The interface's table of tone pattern kinds (`web/src/patternKinds.gen.ts`), from
+/// [`trunk_core::dsp::inband::pattern::info`] (its labels reach the web in the wasm's words).
+#[cfg(test)]
+fn pattern_kinds_ts() -> String {
+    use trunk_core::dsp::inband::pattern::info;
+    let mut ts = String::from("// Written from the recorder's table (trunk-core dsp/inband/pattern.rs, pattern::info): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_pattern_kinds_are_these` writes it again.\n\n/** Each kind of tone pattern: the lengths ▶ plays where a signal gives none, s (each tone in turn, the last for any after). */\nexport const PATTERN_KINDS = {\n");
+    for k in PatternKind::ALL {
+        let i = info(k);
+        ts += &format!("  {}: {{ usualS: [{}] }},\n", k.name(), i.usual_s.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(", "));
+    }
+    ts += "} as const;\n";
+    ts
+}
+
 /// The interface's table of system kinds (`web/src/systemKinds.gen.ts`), from [`SystemKind::info`].
 #[cfg(test)]
 fn system_kinds_ts() -> String {
-    let mut ts = String::from("// Written from the recorder's table (trunk-app config.rs, SystemKind::info): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_system_kinds_are_these` writes it again.\n\n/** What each kind of system is, beside its name. */\nexport const SYSTEM_KINDS = {\n");
+    let mut ts = String::from("// Written from the recorder's tables (trunk-app config.rs, SystemKind::info, Codec::ALL): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_system_kinds_are_these` writes it again.\n\n/** What each kind of system is, beside its name. */\nexport const SYSTEM_KINDS = {\n");
     // A field as the page writes and labels it ("SysID", "Site").
     let field = |f: IdField| {
         let l = f.label();
@@ -4639,6 +4776,9 @@ fn system_kinds_ts() -> String {
         );
     }
     ts += "} as const;\n\nexport type SystemKind = keyof typeof SYSTEM_KINDS;\n";
+    // (And the vocoders a system's frames are counted by: `voice/<codec>/…` series.)
+    let codecs: Vec<String> = trunk_recorder_plugin::Codec::ALL.iter().map(|c| format!("\"{}\"", c.key())).collect();
+    ts += &format!("\n/** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`), the recorder's `Codec::ALL`. */\nexport const CODECS = [{}] as const;\n", codecs.join(", "));
     ts
 }
 
@@ -4784,6 +4924,16 @@ mod tests {
     }
 
     #[test]
+    fn the_webs_pattern_kinds_are_these() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/patternKinds.gen.ts");
+        let ts = pattern_kinds_ts();
+        if std::env::var_os("TRP_WRITE").is_some() {
+            std::fs::write(&path, &ts).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), ts, "web/src/patternKinds.gen.ts is out of date: TRP_WRITE=1 cargo test -p trunk-app the_webs_pattern_kinds_are_these");
+    }
+
+    #[test]
     fn the_webs_system_kinds_are_these() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/systemKinds.gen.ts");
         let ts = system_kinds_ts();
@@ -4894,9 +5044,10 @@ mod tests {
         let back = serde_json::to_value(&sys).unwrap();
         assert_eq!(back["signals"][0], page);
         assert_eq!(back["signals"][1], serde_json::json!({ "id": "SIREN_SIGNAL_1", "pattern": "digits", "digits": "091363" }), "defaults left out");
-        // A pattern this version doesn't know is a problem, which Start says; the engine leaves it out.
+        // A pattern this version doesn't know reads as Other, a problem, which Start says; the engine leaves it out.
+        assert_eq!(sys.signals[2].pattern, PatternKind::Other);
         assert_eq!(engine_signals(&sys.signals).iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["NORWALK_EMS", "SIREN_SIGNAL_1"]);
-        assert_eq!(signals_problem("x", &sys.signals).unwrap(), "x: Signal NEWER: no such pattern as \"chirp\".");
+        assert_eq!(signals_problem("x", &sys.signals).unwrap(), "x: Signal NEWER: its pattern isn't one this version knows.");
     }
 
     #[test]
@@ -4908,6 +5059,18 @@ mod tests {
         assert!(def(serde_json::json!({ "id": "A B", "pattern": "long", "tonesHz": [400.0] })).problem().unwrap().contains("letters, digits"));
         assert!(def(serde_json::json!({ "id": "A", "pattern": "two_tone", "tonesHz": [400.0] })).problem().unwrap().contains("two tones"));
         assert!(def(serde_json::json!({ "id": "A", "pattern": "digits" })).problem().unwrap().contains("which digits"));
+        // Tones a source can hear: in the audio (300–3500 Hz), or only in a Phase 2 tone frame
+        // (taken, and its note says so); one neither can carry is refused.
+        for hz in [296.5, 3824.0, 200.0] {
+            let d = def(serde_json::json!({ "id": "A", "pattern": "long", "tonesHz": [hz] }));
+            assert_eq!(d.problem(), None, "{hz} Hz");
+            let note = trunk_core::dsp::inband::signal::tolerance_note(PatternKind::Long, &[hz as f32], false, 0.0);
+            assert_eq!(note.contains("only a P25 Phase 2 tone frame can carry it"), hz != 296.5, "{hz} Hz: {note}");
+        }
+        for hz in [100.0, 3900.0, 0.0] {
+            let p = def(serde_json::json!({ "id": "A", "pattern": "long", "tonesHz": [hz] })).problem().unwrap_or_default();
+            assert!(p.contains("is never heard") && p.contains("300 to 3500 Hz in the audio"), "{hz} Hz: {p}");
+        }
         let two = [def(serde_json::json!({ "id": "A", "pattern": "morse", "digits": "W1AW" })), def(serde_json::json!({ "id": "A", "pattern": "long", "tonesHz": [1000.0] }))];
         assert!(signals_problem("x", &two).unwrap().contains("two signals are called A"));
     }
@@ -5377,7 +5540,7 @@ mod tests {
     /// the radio of a source on "the first found"; RTL-SDRs get a free serial.
     #[test]
     fn radio_picks_say_which_can_be_told_apart() {
-        let f = |kind: &str, id: &str| FoundRadio { kind: kind.into(), id: id.into() };
+        let f = |kind: &str, id: &str| FoundRadio { kind: kind.into(), id: id.into(), ..Default::default() };
         let src = |v: serde_json::Value| -> Source { serde_json::from_value(v).unwrap() };
         let mut c: Config = serde_json::from_str(r#"{ "sources": [] }"#).unwrap();
         c.sources.push(src(serde_json::json!({ "type": "rtlsdr", "serial": "00000001", "centerHz": 851e6, "rateHz": 2.4e6 })));
@@ -5398,6 +5561,11 @@ mod tests {
         let p = c.radio_picks(Some(0), &found);
         assert_eq!(p.radios[1].first, Some(SourceRef { index: 1, title: "Source 2".into() }));
         assert_eq!((p.radios[0].unpickable.clone(), p.radios[0].first.clone(), p.radios[2].first.clone()), (None, None, None));
+        // A radio on the network in the same list is no driver's to pick: nothing said of it, and it
+        // isn't counted among the dongles' indexes.
+        let net = FoundRadio { kind: "rtlsdr".into(), by: Device::Address, id: "pi.local".into(), ..Default::default() };
+        let p = c.radio_picks(Some(1), &[net, f("rtlsdr", "00000001"), f("rtlsdr", "")]);
+        assert_eq!((why(&p), at(&p)), (vec![None, s0(), None], vec![None, None, Some(1)]));
 
         // Two of one serial, any kind (clones): neither, but RTL-SDRs by their index (counted among
         // RTL-SDRs alone); the dongle Source 1 names by that serial may be either; a lone radio with
@@ -5429,10 +5597,11 @@ mod tests {
     /// Sources on First available each take a dongle of their own: the first no other source names,
     /// past those the ones before them take, then the rest (one another program holds is passed
     /// over); none left, none. A source by serial or index takes the one it names; a spare takes
-    /// none a source names or would take. A kind its driver picks has none said.
+    /// none a source names or would take. Every kind named by serial alike; a kind its driver picks
+    /// (by device arguments) has none said.
     #[test]
     fn each_source_takes_its_own_dongle() {
-        let f = |id: &str| FoundRadio { kind: "rtlsdr".into(), id: id.into() };
+        let f = |id: &str| FoundRadio { kind: "rtlsdr".into(), id: id.into(), ..Default::default() };
         let src = |v: serde_json::Value| -> Source {
             let mut o = serde_json::json!({ "type": "rtlsdr", "serial": "", "centerHz": 851e6, "rateHz": 2.4e6 });
             o.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
@@ -5454,11 +5623,19 @@ mod tests {
         let found = ["00000002", "", "", "00000007"].map(f);
         let p = c.radio_picks(Some(0), &found);
         assert_eq!((p.radios.iter().map(|r| r.first.as_ref().map(|s| s.index)).collect::<Vec<_>>(), p.own), (vec![None, None, None, Some(2)], Some(2)));
-        // A kind its driver picks: which isn't said, and any may be its.
-        c.sources = vec![serde_json::from_value(serde_json::json!({ "type": "airspy", "serial": "", "centerHz": 0, "rateHz": 10e6 })).unwrap(), c.sources[0].clone()];
-        let airspy = [FoundRadio { kind: "airspy".into(), id: "1a".into() }, FoundRadio { kind: "airspy".into(), id: "2b".into() }];
-        let p = c.radio_picks(Some(1), &airspy);
-        assert_eq!((p.radios.iter().map(|r| r.first.as_ref().map(|s| s.index)).collect::<Vec<_>>(), c.radio_picks(Some(0), &airspy).own), (vec![Some(0), Some(0)], None));
+        // Any kind named by serial takes as a dongle does: two Airspys on First available, one each,
+        // past the one a third names.
+        let airspy = |serial: &str| -> Source { serde_json::from_value(serde_json::json!({ "type": "airspy", "serial": serial, "centerHz": 0, "rateHz": 10e6 })).unwrap() };
+        c.sources = vec![airspy(""), airspy("1A"), airspy("")];
+        let found = ["1a", "2b", "3c"].map(|id| FoundRadio { kind: "airspy".into(), id: id.into(), ..Default::default() });
+        let firsts = |p: &RadioPicks| p.radios.iter().map(|r| r.first.as_ref().map(|s| s.index)).collect::<Vec<_>>();
+        assert_eq!((firsts(&c.radio_picks(Some(1), &found)), c.radio_picks(Some(0), &found).own, c.radio_picks(Some(2), &found).own), (vec![None, Some(0), Some(2)], Some(1), Some(2)));
+        assert_eq!(opens(&c, &["1A", "2B", "3C"]), [Some(1), Some(0), Some(2)], "a serial in any case");
+        // A kind its driver picks (by device arguments): which isn't said, and any may be its.
+        let usrp = serde_json::from_value(serde_json::json!({ "type": "usrp", "args": "", "centerHz": 0, "rateHz": 10e6 })).unwrap();
+        c.sources = vec![usrp, c.sources[0].clone()];
+        let usrps = [FoundRadio { kind: "usrp".into(), by: Device::Args, id: "serial=1a".into(), ..Default::default() }, FoundRadio { kind: "usrp".into(), by: Device::Args, id: "serial=2b".into(), ..Default::default() }];
+        assert_eq!((firsts(&c.radio_picks(Some(1), &usrps)), c.radio_picks(Some(0), &usrps).own), (vec![Some(0), Some(0)], None));
     }
 
     /// An RTL-SDR named by its index: not with a serial too; another by that index is the same
@@ -5519,6 +5696,35 @@ mod tests {
         assert_eq!(keys, [Some("src/1".to_string()), Some("src/2".into()), Some("src/stream-feeds.example.com_123".into()), Some("src/4".into()), None]);
     }
 
+    /// What a capture's metadata and the diagnostics keep of a source: how its radio is set, every
+    /// kind's settings (a bladeRF's bandwidth, an RFOne's input, a SpyServer's format and gain), and
+    /// nothing that names it or where it is, nor its name.
+    #[test]
+    fn a_radios_settings_without_what_names_it() {
+        let src = |v: serde_json::Value| -> Source {
+            let mut o = serde_json::json!({ "centerHz": 851e6, "rateHz": 2.4e6, "name": "SECRET-NAME" });
+            o.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+            serde_json::from_value(o).unwrap()
+        };
+        let all = [
+            src(serde_json::json!({ "type": "rtlsdr", "serial": "SECRET", "deviceIndex": 1, "address": "SECRET.local", "bufLen": 65536 })),
+            src(serde_json::json!({ "type": "usrp", "args": "serial=SECRET", "antenna": "RX2" })),
+            src(serde_json::json!({ "type": "airspy", "serial": "SECRET", "gainMode": "manual" })),
+            src(serde_json::json!({ "type": "hydrasdr", "serial": "SECRET", "rfPort": 1 })),
+            src(serde_json::json!({ "type": "bladerf", "serial": "SECRET", "bandwidthHz": 5e6 })),
+            src(serde_json::json!({ "type": "hackrf", "serial": "SECRET", "amp": true })),
+            src(serde_json::json!({ "type": "spyserver", "address": "SECRET:5555", "iqFormat": "cs16", "gain": 9 })),
+            src(serde_json::json!({ "type": "soapy", "args": "driver=lime,serial=SECRET", "settings": "SECRET=1", "antenna": "LNAW" })),
+            src(serde_json::json!({ "type": "file", "path": "/SECRET.cu8", "realtime": true })),
+            src(serde_json::json!({ "type": "stream", "url": "https://SECRET@feeds.example.com/1" })),
+        ];
+        let kept: Vec<serde_json::Value> = all.iter().map(Source::radio_settings).collect();
+        assert!(!serde_json::to_string(&kept).unwrap().contains("SECRET"), "{kept:?}");
+        let got = |k: usize, key: &str| kept[k][key].clone();
+        assert_eq!(vec![got(0, "bufLen"), got(1, "antenna"), got(2, "gainMode"), got(3, "rfPort"), got(4, "bandwidthHz"), got(5, "amp"), got(6, "iqFormat"), got(6, "gain"), got(7, "antenna"), got(8, "realtime")], serde_json::json!([65536, "RX2", "manual", 1, 5e6, true, "cs16", 9, "LNAW", true]).as_array().unwrap().clone());
+        assert!(kept.iter().zip(&all).all(|(k, s)| k["type"] == s.kind.info().key && k["rateHz"] == s.rate_hz));
+    }
+
     /// A radio on the network is named by its address (the port left off is its server's usual one), is
     /// read in any case of its type, keeps what only it has flat beside the rest, and can't start without
     /// an address or at a rate its radio doesn't run at. An RTL-SDR on the network is an RTL-SDR, given
@@ -5545,6 +5751,11 @@ mod tests {
         assert_eq!(soapy_remote("driver=remote,remote=tcp://RadioPi.local:55132/,remote:driver=airspy").as_deref(), Some("radiopi.local:55132"));
         assert_eq!(soapy_remote("driver=remote, remote = 192.168.1.20").as_deref(), Some("192.168.1.20:55132"));
         assert_eq!(soapy_remote("driver=airspy"), None);
+        // One server, however `remote=` spells it: one address, so one radio's series and events.
+        let soapy = |args: &str| -> Source { serde_json::from_value(serde_json::json!({ "type": "soapy", "args": args, "centerHz": 0, "rateHz": 2500000 })).unwrap() };
+        let spellings = ["driver=remote,remote=tcp://RadioPi.local/", "driver=remote,remote=radiopi.local:55132", "driver=remote,remote=tcp://me@RADIOPI.local:55132"];
+        assert_eq!(spellings.map(|a| soapy(a).network_address()), spellings.map(|_| Some("radiopi.local:55132".to_string())));
+        assert_eq!(spellings.map(soapy_remote), spellings.map(|_| Some("radiopi.local:55132".to_string())));
         // One address, one radio: with or without its usual port, in any case; another kind's isn't it.
         let rtl = |address: &str| -> Source { serde_json::from_value(serde_json::json!({ "type": "rtlsdr", "address": address, "centerHz": 0, "rateHz": 2400000 })).unwrap() };
         let spy = |address: &str| -> Source { serde_json::from_value(serde_json::json!({ "type": "spyserver", "address": address, "centerHz": 0, "rateHz": 2500000 })).unwrap() };
@@ -5657,8 +5868,29 @@ mod tests {
         assert!(edit(&|c| c.sources[0].center_hz = 852e6), "a retune");
         assert!(edit(&|c| c.systems[0].sites[0].control_channels_hz.push(851_212_500.0)));
         assert!(edit(&|c| c.recording.min_call_s = 9.0));
+        assert!(edit(&|c| c.storage.site_activity = false), "the session counts sites as it started");
         // A gain waits for the next Start, unless the run took it live (it then has it too).
         assert!(edit(&|c| if let SourceKind::Rtlsdr { gain_db, .. } = &mut c.sources[0].kind { *gain_db = 20.0 }));
+        assert!(!edit(&|c| c.storage.low_write = true), "the store's settings wait for the app, not the recording");
+    }
+
+    /// The store's settings wait for the app's next start, each by its key; the registry's
+    /// limits and Activity by site don't, nor a PostgreSQL URL while the store is SQLite.
+    #[test]
+    fn store_settings_wait_for_the_next_start_of_the_app() {
+        let opened = StorageSettings::default();
+        let waits = |f: &dyn Fn(&mut StorageSettings)| {
+            let mut s = opened.clone();
+            f(&mut s);
+            s.waits_for_app_start(&opened)
+        };
+        assert!(waits(&|_| {}).is_empty());
+        assert_eq!(waits(&|s| s.low_write = true), [StoreSetting::LowWrite]);
+        assert_eq!(waits(&|s| (s.radio_index, s.retention_days, s.stats_days, s.commit_seconds) = (false, 30, 30, 600)), [StoreSetting::RadioIndex, StoreSetting::CommitSeconds, StoreSetting::RetentionDays, StoreSetting::StatsDays]);
+        assert!(waits(&|s| (s.registry_radios, s.registry_days, s.site_activity) = (0, 0, false)).is_empty(), "the registry takes its limits live; sites wait for Start");
+        assert!(waits(&|s| s.url = "postgres://db/trp".into()).is_empty(), "no URL is read for SQLite");
+        assert_eq!(waits(&|s| (s.backend, s.url) = (StorageBackend::Postgres, "postgres://db/trp".into())), [StoreSetting::Backend, StoreSetting::Url]);
+        assert_eq!(serde_json::to_value(StoreSetting::LowWrite).unwrap(), "lowWrite", "named by its config key");
     }
 
     /// Undo puts back what waits for the next Start, as the run has it, and keeps every
@@ -5847,6 +6079,13 @@ mod tests {
         c.systems[1].record_talkgroups.talkgroup_deny.clear();
         assert!(c.problem().unwrap().contains("\"Only some\""), "{:?}", c.problem());
         c.systems[1].record_talkgroups = Default::default();
+        // A plugin delay's talkgroups are the same type, checked the same way, saved as it reads.
+        c.systems[1].plugin_delays = serde_json::from_value(serde_json::json!([{ "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1001 x"] }, "delayS": 60 }])).unwrap();
+        assert!(c.problem().unwrap().starts_with("west: a delay's talkgroups: \"x\" isn't a talkgroup"), "{:?}", c.problem());
+        c.systems[1].plugin_delays[0].talkgroups.talkgroup_allow = vec!["1001".into()];
+        assert_eq!(c.problem(), None);
+        assert!(serde_json::to_string(&c.systems[1]).unwrap().contains(r#""pluginDelays":[{"talkgroups":{"talkgroupMode":"only","talkgroupAllow":["1001"]},"delayS":60.0}]"#));
+        c.systems[1].plugin_delays.clear();
         // A second site of east: its own control channel, east's rules; site names its own.
         c.systems[0].sites.push(Site { name: "east-2".into(), control_channels_hz: vec![851_212_500.0], ..Default::default() });
         let e = c.engine_config(0.0, &Default::default());
@@ -6379,4 +6618,20 @@ mod tests {
         assert!(p.contains("No control channel of far falls inside the bandwidth of the sources it receives on"), "{p}");
     }
 
+    /// Each system's series keys, by its id and its sites' ids: the system's own, a site named as
+    /// its system under it, a site with a name of its own under `site/`, a conventional system's
+    /// channels it records, each once.
+    #[test]
+    fn series_keys_are_the_recorders_by_id() {
+        let c = Config::from_value(serde_json::json!({
+            "systems": [{ "id": 1, "shortName": "dc/fd", "sites": [{ "id": 4, "controlChannelsHz": [851e6] }, { "id": 5, "name": "south", "controlChannelsHz": [852e6] }] }],
+            "conventional": [{ "id": 2, "shortName": "fire", "channels": [{ "freqHz": 154.1e6, "enabled": true }, { "freqHz": 154.1e6, "enabled": true, "talkgroup": 2 }, { "freqHz": 155e6, "enabled": false }] }],
+        }))
+        .unwrap();
+        let k = serde_json::to_value(c.series_keys()).unwrap();
+        assert_eq!(k, serde_json::json!([
+            { "id": 1, "key": "sys/dc_fd", "sites": [[4, "sys/dc_fd"], [5, "sys/dc_fd/site/south"]], "channels": [] },
+            { "id": 2, "key": "sys/fire", "sites": [], "channels": ["sys/fire/ch/154100000"] },
+        ]));
+    }
 }

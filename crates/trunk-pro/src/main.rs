@@ -164,6 +164,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use trunk_app::{Output, Session};
+use trunk_core::dsp::iq_slice::IqSlice;
 use trunk_core::trunk::{ConvConfig, ConvMode, Engine, Voice, Event, DEFAULT_GUARD_HZ};
 
 /// `--key value` / `--flag` arguments after the positionals.
@@ -369,28 +370,26 @@ fn main() {
 }
 
 fn devices(a: &Args) {
+    let shown = |found: Vec<radio::FoundRadio>| found.iter().for_each(|d| println!("  {}{}", d.label, radio::rates_shown(d)));
     println!("RTL-SDR (built in):");
-    for d in radio::rtl::devices() {
-        println!("  index {} · {} · SN {}", d["index"], d["product"].as_str().unwrap_or(""), d["serial"].as_str().unwrap_or(""));
+    for (index, d) in radio::rtl::found().iter().enumerate() {
+        println!("  index {index} · {}", d.label);
     }
     println!("HackRF (built in):");
-    for d in radio::hackrf::devices() {
-        println!("  {}", d["label"].as_str().unwrap_or(""));
-    }
+    shown(radio::hackrf::found());
     for lib in radio::airspy::Lib::ALL {
-        println!("{}: {}", lib.brand(), radio::airspy::info(lib).detail);
-        for d in radio::airspy::devices(lib) {
-            println!("  {}{}", d["label"].as_str().unwrap_or(""), radio::rates_shown(&d));
-        }
+        // (As the docs and the image's smoke test have it: "Airspy: built in".)
+        println!("{}: built in", lib.brand());
+        shown(radio::airspy::found(lib));
     }
     let bi = radio::bladerf::info();
     println!("bladeRF: {}", bi.detail);
-    for d in radio::bladerf::devices() {
-        println!("  {} · serial {}{}", d["label"].as_str().unwrap_or(""), d["serial"].as_str().unwrap_or(""), radio::rates_shown(&d));
+    for d in radio::bladerf::found() {
+        println!("  {} · serial {}{}", d.label, d.id, radio::rates_shown(&d));
     }
     let ui = radio::uhd::info();
     println!("USRP: {}", ui.detail);
-    if ui.loaded {
+    if ui.available {
         match a.get("usrp") {
             None => println!("  (search with: trunk-pro devices --usrp)"),
             Some(args) => {
@@ -405,7 +404,7 @@ fn devices(a: &Args) {
     }
     let si = radio::soapy::info();
     println!("SoapySDR: {}", si.detail);
-    if si.loaded {
+    if si.available {
         match radio::soapy::modules() {
             None => println!("  modules: (this SoapySDR can't list them)"),
             Some(m) if m.is_empty() => println!("  no modules installed (looked in {})", radio::soapy::search_paths().join(", ")),
@@ -418,7 +417,7 @@ fn devices(a: &Args) {
         }
         match radio::soapy::find() {
             Ok(v) if v.is_empty() => println!("  no devices found"),
-            Ok(v) => v.iter().for_each(|d| println!("  {} · {}", d["label"].as_str().unwrap_or(""), d["args"].as_str().unwrap_or(""))),
+            Ok(v) => v.iter().for_each(|d| println!("  {} · {}", d.label, d.id)),
             Err(e) => println!("  {e}"),
         }
     }
@@ -522,8 +521,9 @@ fn replay(a: &Args) {
             session.set_keys(id, Some(ring.clone()));
         }
     }
-    if let Some(p) = a.get("tetra-codec") {
-        let codec = trunk_app::tetra_codec::TetraCodec::new(p.into());
+    // (Only when asked for: a replay records no TETRA call without them.)
+    if a.get("tetra-codec").is_some() {
+        let codec = paths::tetra_codec(a);
         if let Some(e) = codec.look().problem {
             die(&e);
         }
@@ -668,7 +668,7 @@ fn replay(a: &Args) {
                     pos[i] = end;
                     any = true;
                 } else if lost > 0 {
-                    session.push_iq(i, &[], lost, at(now_s));
+                    session.push_iq(i, IqSlice::Iq(&[]), lost, at(now_s));
                 }
             }
             // (As often as a recording polls its session: every POLL_S of air.)
@@ -958,7 +958,7 @@ fn write_calls(out: &mut Vec<Output>, session: &mut Session, out_dir: &str, mult
         let Output::File { rel, call, wav, record } = o else { continue };
         let dir = dir_of(session.config().short_name_of(call.system).unwrap_or("conv"));
         // (Written: saved, as the recorder counts it.)
-        session.saved(&call, wav.len() as u64);
+        session.saved(&call, record.call_num, &rel, wav.len() as u64);
         // (Its name as the recorder gives it, without the date folders. Appended, not
         // with_extension: a TDMA base name ends in ".<slot>".)
         let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
@@ -993,7 +993,7 @@ fn capture(a: &Args) {
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
     let c2 = cfg.clone();
-    let th = std::thread::spawn(move || sdr::run_with(0, c2, None, tx, s2, None));
+    let th = std::thread::spawn(move || sdr::run_with(0, Default::default(), c2, None, tx, s2, None));
     let mut f = std::io::BufWriter::new(fs::File::create(out).unwrap_or_else(|e| die(&format!("{out}: {e}"))));
     let (mut got, mut dropped) = (0u64, 0u64);
     let t0 = Instant::now();
@@ -1048,7 +1048,9 @@ fn serve(a: &Args) {
     // numbers are held to their ranges first, as accept holds them (which then finds nothing more
     // to say): the store opens with its commit interval.
     server::hold_to_limits(&mut cfg, &config_path);
-    let db = db::Db::from_settings(&cfg.storage, &paths::data_dir());
+    // (Read once: what the store and the dashboard's history go by until the next start, Ctx::opened_storage.)
+    let opened_storage = cfg.storage.clone();
+    let db = db::Db::from_settings(&opened_storage, &paths::data_dir());
     for why in server::accept(&mut cfg, None, &config_path, db.first_free_system_id()) {
         log::warn!("{}: {why}", config_path.display());
     }
@@ -1117,7 +1119,7 @@ fn serve(a: &Args) {
     db.set_systems(&cfg);
     kept::load_registry(&db, &shared);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(statstore::memory_minutes(&db))));
-    let store = statstore::Store::start(series.clone(), db.clone(), cfg.storage.stats_days, cfg.storage.low_write);
+    let store = statstore::Store::start(series.clone(), db.clone(), opened_storage.stats_days, opened_storage.low_write);
     // (Each control channel's usual rate starts from it.)
     let _ = shared.history.set(series.clone());
     {
@@ -1159,6 +1161,7 @@ fn serve(a: &Args) {
         recent: Mutex::new(std::collections::VecDeque::new()),
         dropped: Mutex::new(std::collections::VecDeque::new()),
         db,
+        opened_storage,
         quit: tokio::sync::Notify::new(),
         interfaces_due: tokio::sync::Notify::new(),
         survey_last: Mutex::new(None),
@@ -1189,18 +1192,8 @@ fn serve(a: &Args) {
         cloudflare: Default::default(),
         tls: tls.map(std::sync::OnceLock::from).unwrap_or_default(),
         advertiser: Default::default(),
-        tetra_codec: match a.get("tetra-codec") {
-            Some(p) => trunk_app::tetra_codec::TetraCodec::new(p.into()),
-            None => trunk_app::tetra_codec::TetraCodec::beside(&config_path),
-        },
+        tetra_codec: paths::tetra_codec(a),
     });
-    // A folder failing, and taking files again, is an event too ([`folder`]).
-    let weak = Arc::downgrade(&ctx);
-    ctx.folders.on_event(Box::new(move |e| {
-        if let Some(ctx) = weak.upgrade() {
-            ctx.event(e);
-        }
-    }));
     ctx.plugins.archive.writes_to(ctx.folders.recordings.clone());
     iq_send::resume(&ctx, &iq_capture::root(&ctx.config.lock().unwrap()));
     // What each call kept once its plugins are done, for the history list.
@@ -1249,7 +1242,7 @@ fn serve(a: &Args) {
     // SoapyRemote servers announced on the local network: their radios, in Setup's list as they're found.
     let sources = { let weak = Arc::downgrade(&ctx); move || weak.upgrade().map(|c| c.config.lock().unwrap().sources.clone()).unwrap_or_default() };
     let (hub, also) = (ctx.hub.clone(), sources.clone());
-    radio::soapyremote::watch(sources, move || runtime::publish(&hub, trunk_app::protocol::ToClient::Radios { radios: radio::radios_json(false, &also(), false) }));
+    radio::soapyremote::watch(sources, move || runtime::publish(&hub, radio::radios(false, &also(), false)));
     let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal(&e.to_string()));
     if let Err(e) = rt.block_on(server::serve(ctx.clone(), listener)) {
         fatal(&format!("web server on {addr}: {e}"));

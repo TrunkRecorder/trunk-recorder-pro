@@ -135,6 +135,11 @@ show. Everything else comes as its default or is left out:
 
 A setting added to the recorder later is withheld until it's decided otherwise.
 
+Beyond the config, View isn't sent the radios found (`radios`: other machines' SoapyRemote servers,
+device arguments, where drivers are looked for), nor where on the computer things are kept: the
+disks' paths and mount points and the recordings folders' paths and what the system said of them,
+in the computer's figures and in the event feed alike.
+
 ### Proxy
 
 `server.auth.proxy`: a reverse proxy in front of the recorder that already signs people in

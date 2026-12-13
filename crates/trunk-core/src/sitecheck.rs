@@ -107,18 +107,12 @@ pub struct Judged {
 
 /// What a candidate is, for a person: "P25 control channel, NAC 212 site 1-3".
 pub fn describe(c: &Candidate) -> String {
+    // (A DMR site's trunking named; what didn't decode, by whether a carrier was up.)
     let mut s = match c.kind {
-        Kind::Control => "P25 control channel".to_string(),
-        Kind::P25 => "P25, no control messages".to_string(),
-        Kind::SmartNet => "SmartNet control channel".to_string(),
-        Kind::Edacs => "EDACS control channel".to_string(),
-        Kind::Tetra => "TETRA".to_string(),
-        Kind::DmrControl => c.dmr.and_then(|d| d.variant).map_or("DMR trunking".to_string(), |v| v.name().to_string()),
-        Kind::Dmr => "DMR".to_string(),
-        Kind::NxdnControl => "NXDN control channel".to_string(),
-        Kind::Nxdn => "NXDN".to_string(),
+        Kind::DmrControl => c.dmr.and_then(|d| d.variant).map_or(c.kind.label().to_string(), |v| v.name().to_string()),
         Kind::Other if c.up.unwrap_or(0.0) >= SOME_UP => "a carrier that didn't decode".to_string(),
         Kind::Other => "nothing".to_string(),
+        k => k.label().to_string(),
     };
     let id = identity(c);
     let id: Vec<String> = id.iter().map(|(f, v)| if matches!(f, IdField::Nac | IdField::SysId | IdField::Wacn) { format!("{} {v:X}", f.label()) } else { format!("{} {v}", f.label()) }).collect();
@@ -146,17 +140,9 @@ fn identity(c: &Candidate) -> Identity {
 
 /// Whether `c` decodes as a system of kind `ty` (None: not known, any control channel does).
 fn decodes_as(ty: Option<SystemKind>, c: &Candidate) -> bool {
-    match ty {
-        Some(SystemKind::P25) => c.kind == Kind::Control,
-        Some(SystemKind::Smartnet) => c.kind == Kind::SmartNet,
-        Some(SystemKind::Edacs) => c.kind == Kind::Edacs,
-        Some(SystemKind::Tetra) => c.kind == Kind::Tetra,
-        Some(SystemKind::Dmr) => matches!(c.kind, Kind::Dmr | Kind::DmrControl),
-        Some(SystemKind::Nxdn) => c.kind == Kind::NxdnControl,
-        // (The survey has no LTR receiver.)
-        Some(SystemKind::Ltr | SystemKind::Conventional | SystemKind::Other) => false,
-        None => matches!(c.kind, Kind::Control | Kind::SmartNet | Kind::Edacs | Kind::DmrControl | Kind::NxdnControl | Kind::Tetra),
-    }
+    // Its control channel; a DMR site's DMR of any kind (a Capacity Plus site's rest channel may key up
+    // with a call before its control blocks are read). (The survey has no LTR receiver.)
+    c.kind.system().is_some_and(|(k, control)| ty.is_none_or(|t| t == k) && (control || ty == Some(SystemKind::Dmr)))
 }
 
 /// How well `c` decoded as a system of kind `ty`.

@@ -332,7 +332,7 @@ fn print_note(n: Note) {
         Note::Metrics { plugin, metrics } => {
             eprintln!("[{plugin}] metrics: {}", serde_json::to_string(&metrics).unwrap_or_default());
         }
-        Note::Alert { plugin, alert } => {
+        Note::Alert { plugin, alert, .. } => {
             eprintln!("[{plugin}] alert: {}", serde_json::to_string(&alert).unwrap_or_default());
         }
     }

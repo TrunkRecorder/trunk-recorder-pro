@@ -3,8 +3,9 @@
 // itself once its field is filled in), plugin changes held until Apply, and
 // changes that wait for a restart. Each says what it asks and where it is.
 
-import { formatMhz, receiverOf, siteNameOf, SOURCE_KINDS, sourceTitle, type ImportTodo } from "./config.ts";
+import { formatMhz, radioInUse, radiosOf, receiverOf, siteNameOf, SOURCE_KINDS, sourceTitle, type ImportTodo } from "./config.ts";
 import { isRecording, systemAt, type AppState, type HeldForm } from "./controller.ts";
+import { problemsOf } from "./dash/data.ts";
 
 export interface OpenTodo {
   item: ImportTodo;
@@ -61,20 +62,20 @@ export function openTodos(s: AppState): OpenTodo[] {
       case "source": {
         const src = c.sources[item.index];
         if (!src || src.type !== "rtlsdr" || src.serial !== item.serial) break;
-        const dev = s.devices.find((d) => d.serial === item.serial);
-        if (dev && !dev.busy) break;
+        const dev = radiosOf(s.radios, "rtlsdr").find((d) => d.id === item.serial);
+        if (dev && !dev.taken) break;
         out.push({
           item,
           target: `src-${item.index}`,
           title: sourceTitle(c, item.index),
-          text: dev ? `Dongle ${item.serial} is ${dev.busy}.` : `Dongle ${item.serial} isn't plugged in. Plug it in, or choose another dongle.`,
+          text: dev ? `Dongle ${item.serial} was ${radioInUse(c, dev)}.` : `Dongle ${item.serial} isn't plugged in. Plug it in, or choose another dongle.`,
         });
         break;
       }
       case "driver": {
         const src = c.sources[item.index];
-        const d = s.radios?.[item.driver];
-        if (!src || src.type !== item.driver || !s.radios || d?.available) break;
+        const d = s.drivers?.[item.driver];
+        if (!src || src.type !== item.driver || !s.drivers || d?.available) break;
         out.push({ item, target: `src-${item.index}`, title: sourceTitle(c, item.index), text: `Needs ${SOURCE_KINDS[item.driver].driver?.name} installed on this computer, then a restart.` });
         break;
       }
@@ -119,6 +120,9 @@ export function openTodos(s: AppState): OpenTodo[] {
   return out;
 }
 
+/** A system's speech codec field in Setup (`need-<target>`): where its `noCodec` problem is fixed. */
+export const codecTarget = (system: string) => `codec-${system}`;
+
 /** One thing waiting on you ([`waiting`]): an import's to-do, a plugin change held until Apply, or a restart. */
 export interface Waiting {
   title: string;
@@ -143,11 +147,13 @@ export function heldPlace(s: AppState, form: HeldForm): { target?: string; page?
   return { target: `${at}-${form.kind === "site" ? `site${form.site}` : form.kind}-held` };
 }
 
-/** Everything waiting on you, in one list: the import's to-dos, held plugin changes, then a restart. */
+/** Everything waiting on you, in one list: the import's to-dos, a system's speech codec to set up (the recorder's `noCodec` problem), held plugin changes, then a restart. */
 export function waiting(s: AppState): Waiting[] {
   const recording = isRecording(s.phase);
+  const codecs = (s.config?.systems ?? []).filter((x) => problemsOf(s, "system", x.id).some((p) => p.what.kind === "noCodec"));
   return [
     ...openTodos(s).map((t) => ({ title: t.title, text: t.text, target: t.target, todo: t.item })),
+    ...codecs.map((x) => ({ title: `Speech codec for ${x.shortName}`, text: "Its calls are followed, not recorded, until ETSI's tables are put in place", target: codecTarget(x.shortName) })),
     ...s.held.map((h) => ({ title: `${h.name}: not applied`, text: `Apply restarts ${h.name}${recording ? "" : " when recording starts"}`, held: h.form, ...heldPlace(s, h.form) })),
     ...(recording && s.restartNeeded ? [{ title: "Restart to apply", text: "Some changes take effect on the next Start", restart: true as const }] : []),
   ];

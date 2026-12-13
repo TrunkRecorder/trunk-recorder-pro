@@ -174,16 +174,6 @@ impl LossKind {
     }
 }
 
-/// Where a [`DroppedCall`] was lost.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum DropStage {
-    /// Recorded, then not kept.
-    NotSaved,
-    /// Never recorded.
-    NotRecorded,
-}
-
 impl DroppedCall {
     /// A call lost (`lost`), from its record: what it was when it was recorded, or (never
     /// recorded) the stub the session makes of it. `source`: the source it was recorded on (the session
@@ -251,6 +241,184 @@ pub fn log_topic(short_name: &str) -> String {
     format!("log:{short_name}")
 }
 
+/// A radio found (protocol.ts's `FoundRadio`): by its driver (an RTL-SDR on USB, an Airspy, a
+/// SoapySDR device…), or on the network where a source names it (an `rtl_tcp` server, a
+/// SpyServer). One record for every kind, in the `radios` message; which radio it is (`kind`,
+/// `by`, `id`) is what [`Config::radio_picks`](crate::config::Config::radio_picks) reads.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FoundRadio {
+    /// Its kind: a source's `type` ("rtlsdr", "airspy", "soapy").
+    pub kind: String,
+    /// What names it ([`Device`](crate::config::Device)): its serial, device arguments, or a server's address.
+    pub by: crate::config::Device,
+    /// That name, as a source gives it ("" when it has none: a source opens it as the first found).
+    pub id: String,
+    /// What it's called in a list ("Airspy R2 · SN 735863DC2F650AE3").
+    pub label: String,
+    /// The USB bus (host controller) it's plugged into: radios on one share its bandwidth (RTL-SDR).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bus: Option<String>,
+    /// The SoapySDR driver that found it ("airspy"): a SoapySDR device's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+    /// What it said it is when it was last opened in this run, or asked; none: not yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caps: Option<Caps>,
+    /// Why asking it failed (a radio on the network that didn't answer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The last time this recorder tried to open it, something else had it ([`Taken`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken: Option<Taken>,
+    /// The source of this recorder's that has it open now (recording, a survey, a roll-off
+    /// measurement): always so while it does, unlike `taken`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_by: Option<trunk_core::trunk::SourceId>,
+}
+
+impl FoundRadio {
+    /// An RTL-SDR on USB as its driver lists it (on the desktop, or granted to the browser): by its
+    /// serial ("" none), labelled with its product ("Blog V4 · SN 00000201").
+    pub fn rtl(serial: Option<String>, product: Option<String>) -> FoundRadio {
+        let (serial, product) = (serial.unwrap_or_default(), product.unwrap_or_else(|| "RTL-SDR".into()));
+        let label = if serial.is_empty() { product } else { format!("{product} · SN {serial}") };
+        FoundRadio { kind: "rtlsdr".into(), id: serial, label, ..Default::default() }
+    }
+}
+
+/// A radio this recorder tried to open that something else had (another program, another
+/// recorder): a past observation, not a live state, so it says when. Forgotten when the radio is
+/// tried again (an open that succeeds, or fails another way) and when it's no longer found.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Taken {
+    /// When, Unix s.
+    pub at: u64,
+    /// What its driver said.
+    pub why: String,
+}
+
+/// What a radio said it is when it was opened (or asked): its model ("R2", "bladeRF 2.0"), the
+/// rates it runs at, and its gains where they aren't its kind's own (an RTL-SDR's tuner behind
+/// `rtl_tcp`, a SpyServer's steps, a SoapySDR radio's gain elements). Sent (protocol.ts's
+/// `RadioCaps`) as `model`, `rates` or `rateRange` (Hz), `oversampleRange` and `gains` (the steps;
+/// a SoapySDR radio's elements stay here, for the gain tuner).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "CapsWire", into = "CapsWire")]
+pub struct Caps {
+    pub model: String,
+    /// What it runs at (none: it didn't say).
+    pub rates: Option<crate::rates::Rates>,
+    /// What it runs at oversampling, when it can (a bladeRF 2.0's).
+    pub oversample_rates: Option<crate::rates::Rates>,
+    /// The gains it can be set to ([`crate::gain::GainPlan::of_with`]); empty: its kind's.
+    pub gains: crate::gain::Reported,
+}
+
+/// [`Caps`] as it's sent.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct CapsWire {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rates: Option<Vec<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rate_range: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oversample_range: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    gains: Vec<f64>,
+}
+
+impl From<Caps> for CapsWire {
+    fn from(c: Caps) -> CapsWire {
+        use crate::rates::Rates;
+        let range = |r: &Option<Rates>| match r {
+            Some(Rates::Range { min, max }) => Some([*min, *max]),
+            _ => None,
+        };
+        let rates = match &c.rates {
+            Some(Rates::List(v)) => Some(v.clone()),
+            _ => None,
+        };
+        CapsWire { rates, rate_range: range(&c.rates), oversample_range: range(&c.oversample_rates), model: c.model, gains: c.gains.steps }
+    }
+}
+
+impl From<CapsWire> for Caps {
+    fn from(w: CapsWire) -> Caps {
+        use crate::rates::Rates;
+        let range = |r: Option<[f64; 2]>| r.map(|[min, max]| Rates::Range { min, max });
+        let rates = w.rates.filter(|v| !v.is_empty()).map(Rates::List).or(range(w.rate_range));
+        Caps { model: w.model, rates, oversample_rates: range(w.oversample_range), gains: crate::gain::Reported { steps: w.gains, ..Default::default() } }
+    }
+}
+
+/// A driver's state (protocol.ts's `DriverState`): whether it's there (a library loaded at run
+/// time, or built in), its library and version or why it isn't, and whether its radios were
+/// searched for (a USRP's or a SoapySDR device's search takes seconds, so it waits to be asked).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DriverState {
+    pub available: bool,
+    pub detail: String,
+    pub searched: bool,
+}
+
+/// A SoapySDR module (one per device family; protocol.ts's `SoapyModule`): the drivers it
+/// registered, or why it didn't load.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SoapyModule {
+    /// "rtlsdr" from ".../librtlsdrSupport.so".
+    pub name: String,
+    pub path: String,
+    pub version: String,
+    /// Drivers it registered ("driver=…" in device arguments).
+    pub drivers: Vec<String>,
+    /// Why it didn't load (missing vendor library, built for another ABI …).
+    pub error: String,
+}
+
+/// A SoapyRemote server found on the local network (it announces `_soapy._tcp`; protocol.ts's `SoapyServer`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SoapyServer {
+    /// Its host name ("radiopi.local").
+    pub host: String,
+    /// Where it's reached, `host:port` (its IPv4 address: SoapyRemote's own search uses those).
+    pub server: String,
+    /// The radios it offers, as asked when it was found; none: not asked (a source uses it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radios: Option<usize>,
+    /// Why they couldn't be listed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// SoapySDR's state (protocol.ts's `SoapyState`): its own, its modules (none: this SoapySDR, 0.7,
+/// can't list them, or it isn't loaded), where it looks for them, and the SoapyRemote servers found.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoapyState {
+    #[serde(flatten)]
+    pub driver: DriverState,
+    pub modules: Option<Vec<SoapyModule>>,
+    pub search_paths: Vec<String>,
+    pub servers: Vec<SoapyServer>,
+}
+
+/// Each driver's state, by the kind of source it opens (protocol.ts's `Drivers`): not radios,
+/// which are [`FoundRadio`]s.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Drivers {
+    pub usrp: DriverState,
+    pub hackrf: DriverState,
+    pub airspy: DriverState,
+    pub hydrasdr: DriverState,
+    pub bladerf: DriverState,
+    pub soapy: SoapyState,
+}
+
 /// A message to an interface (protocol.ts's `FromRecorder`).
 #[derive(Clone, Debug, Serialize, strum::IntoStaticStr, strum::VariantNames)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -298,10 +466,23 @@ pub enum ToClient {
     MdcUnits { system: String, units: Vec<u32> },
     /// Which key containers are unlocked.
     Keys { sources: Value },
-    Radios { radios: Value },
+    /// Every radio found, of every kind (the drivers', and those on the network the sources name),
+    /// and each driver's state (control access: other machines' addresses, device arguments and
+    /// where drivers are looked for). Answers `listRadios` and `findRadios`; sent again when the
+    /// radios on the network change.
+    Radios { radios: Vec<FoundRadio>, drivers: Drivers },
     /// The recording's phase; `restart_needed`: the config was edited, since
-    /// Start, in what a run reads only when it starts ([`crate::config::Config::needs_restart`]).
-    State { phase: Phase, error: Option<String>, ended: bool, restart_needed: bool },
+    /// Start, in what a run reads only when it starts ([`crate::config::Config::needs_restart`]);
+    /// `app_restart`: the storage settings saved since the app started that it reads only then
+    /// ([`crate::config::StorageSettings::waits_for_app_start`]; left out when none).
+    State {
+        phase: Phase,
+        error: Option<String>,
+        ended: bool,
+        restart_needed: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        app_restart: Vec<crate::config::StoreSetting>,
+    },
     /// The config, and its version: the number an edit of it is sent with.
     Config { config: Box<Config>, version: u64 },
     /// Answers setConfig: the config's version now; `error` when the edit
@@ -353,7 +534,6 @@ pub enum ToClient {
     /// Answers `callSignQuery`, to its sender: each active call sign's holder, or why there are none.
     CallSignResult { id: u64, results: Vec<Value>, error: Option<String> },
     SourceProfile(Body),
-    Devices { devices: Value },
     Dir(Body),
     TrConfig(Body),
     /// `save`: something the browser changed couldn't be saved (the config, a talkgroup edit): its save failed.
@@ -699,7 +879,7 @@ impl ToClient {
     pub fn audience(&self) -> Audience {
         use ToClient::*;
         match self {
-            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | Tune(_) | Reach(_) => Audience::Control,
+            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | Tune(_) | Reach(_) | Radios { .. } => Audience::Control,
             _ => Audience::Everyone,
         }
     }
@@ -812,7 +992,11 @@ pub enum Command {
     UndoRestart,
     Start,
     Stop,
-    Devices,
+    /// List the radios found: answered with `radios` (no USRP or SoapySDR search, no radio on the
+    /// network asked).
+    ListRadios,
+    /// Search for radios, USRPs and SoapySDR devices too, and ask the radios on the network the
+    /// sources name: answered with `radios` (a search can take seconds).
     FindRadios,
     ListDir { #[serde(default)] path: String },
     ReadTrConfig { path: String },
@@ -843,12 +1027,12 @@ pub enum Command {
     TuneGain(crate::tune::TuneRequest),
     /// Stop tuning: the radio goes back as it was.
     TuneStop,
-    /// System `system` (a trunked or conventional system's short name) switched on or off
+    /// System `system` (a trunked or conventional system's id) switched on or off
     /// (`enabled`), as Setup's **Record** switch: saved, and while recording it acts at once, the
     /// others recording on. Off: its calls end and are saved and its channels close; its radios
     /// stay open. On: it starts again when it's part of this recording (else at the next Start:
     /// the restart banner says so).
-    SetSystemEnabled { system: String, enabled: bool },
+    SetSystemEnabled { system: trunk_core::trunk::SystemId, enabled: bool },
     /// Release the run's source numbered `source` while recording: its radio is closed (to swap or look at
     /// it) and the other sources record on. Not saved: Stop or the next Start takes it back.
     ReleaseRadio { source: trunk_core::trunk::SourceId },
@@ -947,6 +1131,26 @@ impl Command {
     }
 }
 
+/// The spans a `statsQuery`'s `range` names: its key, what a page calls it, and how far back it
+/// reaches, s. The one table: the page's (`web/src/spans.gen.ts`) is written from it.
+pub const SPANS: [(&str, &str, i64); 8] = [
+    ("10m", "10 min", 600),
+    ("1h", "1 h", 3600),
+    ("6h", "6 h", 6 * 3600),
+    ("24h", "24 h", 86400),
+    ("7d", "7 days", 7 * 86400),
+    ("30d", "30 days", 30 * 86400),
+    ("90d", "90 days", 90 * 86400),
+    ("1y", "1 year", 365 * 86400),
+];
+
+/// The page's table of spans (`web/src/spans.gen.ts`), from [`SPANS`].
+#[cfg(test)]
+fn spans_ts() -> String {
+    let rows: String = SPANS.iter().map(|(k, label, s)| format!("  \"{k}\": {{ label: \"{label}\", s: {s} }},\n")).collect();
+    format!("// Written from the recorder's table (trunk-app protocol.rs, SPANS): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_spans_are_these` writes it again.\n\nimport type {{ StatsRange }} from \"./protocol.ts\";\n\n/** Each span a chart may show (`statsQuery`'s `range`): what it is called, and how far back it reaches, s. */\nexport const SPANS: Record<StatsRange, {{ label: string; s: number }}> = {{\n{rows}}};\n")
+}
+
 /// `statsQuery`: the history of `series` (names, or prefixes ending in `*`)
 /// over `range` back from now, or `from`–`to` (Unix s), in about `points` points.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -963,16 +1167,8 @@ pub struct StatsQuery {
 impl StatsQuery {
     /// Its span, (from, to) Unix s, at `now`.
     pub fn span(&self, now: i64) -> (i64, i64) {
-        let back = match self.range.as_deref().unwrap_or("1h") {
-            "10m" => 600,
-            "6h" => 6 * 3600,
-            "24h" => 86400,
-            "7d" => 7 * 86400,
-            "30d" => 30 * 86400,
-            "90d" => 90 * 86400,
-            "1y" => 365 * 86400,
-            _ => 3600,
-        };
+        // (A span not in the table: an hour.)
+        let back = SPANS.iter().find(|x| Some(x.0) == self.range.as_deref()).map_or(3600, |x| x.2);
         let to = self.to.unwrap_or(now);
         (self.from.unwrap_or(to - back), to)
     }
@@ -1045,6 +1241,20 @@ mod tests {
         assert_eq!(q.span(1000), (400, 1000));
     }
 
+    /// The page's spans are the recorder's (`TRP_WRITE=1` writes them), and a span it doesn't name is an hour.
+    #[test]
+    fn the_webs_spans_are_these() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/spans.gen.ts");
+        let ts = spans_ts();
+        if std::env::var_os("TRP_WRITE").is_some() {
+            std::fs::write(&path, &ts).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), ts, "web/src/spans.gen.ts is out of date: TRP_WRITE=1 cargo test -p trunk-app the_webs_spans_are_these");
+        let q = |range: Option<&str>| StatsQuery { range: range.map(String::from), ..Default::default() };
+        assert_eq!(q(Some("7d")).span(1_000_000), (1_000_000 - 7 * 86400, 1_000_000));
+        assert_eq!((q(None).span(10_000), q(Some("2w")).span(10_000)), ((6400, 10_000), (6400, 10_000)));
+    }
+
     #[test]
     fn a_capture_says_what_it_is_of() {
         let what = |j: &str| match Command::parse(j).unwrap() {
@@ -1084,13 +1294,14 @@ mod tests {
             ToClient::Keys { sources: Value::Null },
             ToClient::Tune(Default::default()),
             ToClient::Reach(Body::new()),
+            ToClient::Radios { radios: Vec::new(), drivers: Drivers::default() },
         ];
         for m in &control {
             assert_eq!(m.audience(), Audience::Control, "{}", m.kind());
         }
         let everyone = [
-            "hello", "history", "units", "radios", "state", "config", "configSaved", "talkgroups", "talkgroupEdited", "unitNames", "unitNameEdited", "status", "voice", "unitEvent", "spectrum", "log", "concluded", "callDropped", "callFiles", "product",
-            "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "sourceProfile", "devices", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
+            "hello", "history", "units", "state", "config", "configSaved", "talkgroups", "talkgroupEdited", "unitNames", "unitNameEdited", "status", "voice", "unitEvent", "spectrum", "log", "concluded", "callDropped", "callFiles", "product",
+            "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
             "decodeDetail", "monitorEvent", "subscribed", "statsResult", "radioResult", "callsResult", "dataSummary", "iqCaptures", "iqCaptureReview", "iqRuleChecked", "dataDeleted", "dataCompacted", "tokenCreated", "quit",
         ];
         let mut decided: Vec<&str> = control.iter().map(ToClient::kind).chain(everyone).collect();

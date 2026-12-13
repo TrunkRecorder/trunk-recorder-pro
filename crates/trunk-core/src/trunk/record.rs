@@ -417,7 +417,7 @@ fn tone_entry(t: &ToneSeg, sources: &[super::calls::CallSource]) -> ToneEntry {
 pub fn tone_pattern(p: &inband::pattern::Pattern, src: u32, signals: Vec<String>) -> TonePattern {
     TonePattern {
         signals,
-        pattern: p.kind.name().into(),
+        pattern: p.kind,
         tones: p.hz.iter().map(|&f| hundredths(f as f64)).collect(),
         lengths: p.lengths.iter().map(|&l| hundredths(l as f64)).collect(),
         digits: p.digits.clone(),

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use super::calls::Voice;
+use super::identity::{IdField, Identity};
 use crate::p25::osp::{Answer, Channel, HarrisMember, Identifier, Msg, Osp, ServiceOptions, MFID_MOTOROLA};
 
 /// A channel table learned from the air (DMR, NXDN, EDACS) as `channel=hz`
@@ -328,42 +329,40 @@ pub struct Message {
     pub system_time_ms: Option<(i64, bool)>,
     /// Standalone packet-data GPS: attributed by the packet header, without a voice call.
     pub position: Option<crate::position::Position>,
+    /// [`MessageType::Adjacent`]: the neighbouring site's address, in the fields its kind's sites state
+    /// ([`super::identity::site_fields`]).
+    pub neighbour: Identity,
     /// Human-readable summary, as Trunk Recorder logs it.
     pub meta: String,
 }
 
-/// A neighbouring site a control channel announces, by its address: P25's
-/// WACN, System ID, RFSS and site (another system's, for a neighbouring
-/// system); NXDN's system and site (WACN and RFSS 0); TETRA's network (its
-/// MNC, as `sys_id`) and location area, alike.
+/// A neighbouring site a control channel announces: its address, as a site's own identity is written
+/// (P25 its WACN, System ID, RFSS and site, another system's for a neighbouring system; NXDN its system
+/// and site; LTR-Net its site; TETRA its MCC, network and location area), and its control channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdjacentSite {
-    pub wacn: u32,
-    pub sys_id: u32,
-    pub rfss: u32,
-    pub site: u32,
+    pub identity: trunk_recorder_plugin::SiteIdentity,
     pub freq_hz: u64,
 }
 
 /// The neighbouring sites a control channel has announced
 /// ([`MessageType::Adjacent`] with a channel), each once by its address.
 #[derive(Clone, Debug, Default)]
-pub struct Neighbours(BTreeMap<(u32, u32, u32, u32), AdjacentSite>);
+pub struct Neighbours(BTreeMap<Identity, u64>);
 
 impl Neighbours {
     /// Takes `m`'s neighbour, if it announces one whose channel resolved.
     pub fn hear(&mut self, m: &Message) {
-        if m.kind == MessageType::Adjacent && m.freq_hz != 0 {
-            let a = AdjacentSite { wacn: m.wacn, sys_id: m.sys_id, rfss: m.rfss, site: m.site, freq_hz: m.freq_hz };
-            self.0.insert((a.wacn, a.sys_id, a.rfss, a.site), a);
+        if m.kind == MessageType::Adjacent && m.freq_hz != 0 && !m.neighbour.is_empty() {
+            self.0.insert(m.neighbour.clone(), m.freq_hz);
         }
     }
     pub fn clear(&mut self) {
         self.0.clear();
     }
     pub fn list(&self) -> Vec<AdjacentSite> {
-        self.0.values().copied().collect()
+        self.0.iter().map(|(id, &freq_hz)| AdjacentSite { identity: id.to_site(), freq_hz }).collect()
     }
 }
 
@@ -754,7 +753,9 @@ impl P25Parser {
                 // is this site's, which its network status says.
                 let own = self.system.map(|(w, _)| w);
                 let wacn = s.wacn.or(own);
-                (m.wacn, m.sys_id, m.rfss, m.site) = (wacn.unwrap_or(0), s.sys_id as u32, s.rfss as u32, s.site as u32);
+                let mut at = Identity::default().with(IdField::SysId, s.sys_id as u32).with(IdField::Rfss, s.rfss as u32).with(IdField::Site, s.site as u32);
+                at.set_opt(IdField::Wacn, wacn);
+                m.neighbour = at;
                 // Its channel: on this system's band plan, or (ADJ_STS_BCST_UNC)
                 // on its own system's, when the site has sent that.
                 if *own_plan {
@@ -1009,7 +1010,8 @@ mod tests {
         };
         let unc = mbt(0x3e, [0x12, 0x29, 0x54], [1, 1], vec![0x10, 0x00, 0x10, 0x00, 0x70, 0xbe, 0xe0, 0x00, 0, 0, 0, 0]);
         let m = p.parse(&unc, 0x443, 0.0).pop().unwrap();
-        assert_eq!((m.kind, m.wacn, m.sys_id, m.rfss, m.site, m.freq_hz), (MessageType::Adjacent, 0xbee00, 0x954, 1, 1, 0), "its band plan not heard yet");
+        let p25 = |wacn, sys_id, rfss, site| Identity::default().with(IdField::Wacn, wacn).with(IdField::SysId, sys_id).with(IdField::Rfss, rfss).with(IdField::Site, site);
+        assert_eq!((m.kind, &m.neighbour, m.freq_hz), (MessageType::Adjacent, &p25(0xbee00, 0x954, 1, 1), 0), "its band plan not heard yet");
         p.parse(&mbt(0x33, [0x11, 0xbe, 0xe0], [0x09, 0x54], vec![0x09, 0x15, 0x75, 0x62, 0xcb, 0x00, 0x32, 0]), 0x443, 0.0);
         assert!(p.tables.is_empty(), "not this system's");
         assert_eq!(p.parse(&unc, 0x443, 0.0).pop().unwrap().freq_hz, 762_006_250);
@@ -1040,7 +1042,8 @@ mod tests {
         assert_ne!(parse(&mut p, 0x3c, 0, adj).pop().unwrap().kind, MessageType::Adjacent, "its WACN not heard yet");
         parse(&mut p, 0x3b, 0, [0x12, 0xbe, 0xe0, 0x03, 0xa9, 0x10, 0x01, 0x70]);
         let m = parse(&mut p, 0x3c, 0, adj).pop().unwrap();
-        assert_eq!((m.kind, m.wacn, m.sys_id, m.rfss, m.site, m.freq_hz), (MessageType::Adjacent, 0xbee00, 0x3a9, 1, 7, 851_012_500));
+        let at = Identity::default().with(IdField::Wacn, 0xbee00).with(IdField::SysId, 0x3a9).with(IdField::Rfss, 1).with(IdField::Site, 7);
+        assert_eq!((m.kind, &m.neighbour, m.freq_hz), (MessageType::Adjacent, &at, 851_012_500));
         assert_ne!(parse(&mut p, 0x3c, 0, [0x12, 0x73, 0xa9, 1, 7, 0x10, 0x01, 0x70]).pop().unwrap().kind, MessageType::Adjacent);
         assert_ne!(parse(&mut p, 0x3c, 0, [0x12, 0xb3, 0xa9, 1, 7, 0x10, 0x01, 0x70]).pop().unwrap().kind, MessageType::Adjacent);
     }

@@ -1244,10 +1244,6 @@ async fn ws(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, u
     up.on_upgrade(move |socket| session(ctx, socket, caller))
 }
 
-pub(crate) fn devices() -> ToClient {
-    ToClient::Devices { devices: json!(crate::radio::rtl::devices()) }
-}
-
 /// The `dir` message, for the interface's folder picker: a folder on this
 /// computer, its subfolders and its .json files (a Trunk Recorder config to
 /// import); "" = the home folder. A path that doesn't exist yet lists the
@@ -1337,18 +1333,18 @@ pub(crate) fn tr_config(path: &str) -> ToClient {
 /// What a connection is told first, as ordinary messages: how the recorder
 /// is now, then `hello` (it's caught up), with its `access` and `user` (who
 /// it signed in as). Control access gets what only it does
-/// (devices, key containers, plugins, interfaces); a listen-only connection
+/// (the radios found, key containers, plugins, interfaces); a listen-only connection
 /// gets the config without secrets ([`Out::of`]).
 pub(crate) async fn greeting(ctx: &Arc<Ctx>, access: ApiAccess, user: Option<String>) -> Vec<ToClient> {
     let control = access == ApiAccess::Control;
     let ctx2 = ctx.clone();
     let found = tokio::task::spawn_blocking(move || {
         let sources = ctx2.config.lock().unwrap().sources.clone();
-        (control.then(|| json!(crate::radio::rtl::devices())), crate::radio::radios_json(false, &sources, false), runtime::history(&ctx2), kept_now(&ctx2), crate::platform::computer_name())
+        (control.then(|| crate::radio::radios(false, &sources, false)), runtime::history(&ctx2), kept_now(&ctx2), crate::platform::computer_name())
     })
     .await;
-    let (devices, radios, history, kept, computer) = found.unwrap_or((None, Value::Null, ToClient::History { entries: Vec::new(), next: None, dropped: Vec::new() }, Vec::new(), String::new()));
-    let mut m = greeting_now(ctx, devices, radios, history, kept);
+    let (radios, history, kept, computer) = found.unwrap_or((None, ToClient::History { entries: Vec::new(), next: None, dropped: Vec::new() }, Vec::new(), String::new()));
+    let mut m = greeting_now(ctx, radios, history, kept);
     if control {
         m.push(plugins_list(ctx).await);
         let cfg = ctx.config.lock().unwrap().clone();
@@ -1404,9 +1400,9 @@ fn set_list<R: runtime::NameList>(ctx: &Ctx, system: &str, rows: Vec<R>, from: O
     }
 }
 
-/// The greeting's messages that need nothing found or listed: `devices` for
-/// control access only; `kept` from [`kept_now`].
-pub(crate) fn greeting_now(ctx: &Ctx, devices: Option<Value>, radios: Value, history: ToClient, kept: Vec<ToClient>) -> Vec<ToClient> {
+/// The greeting's messages that need nothing found or listed: `radios` (the radios found) for
+/// control access only, and with it the key containers; `kept` from [`kept_now`].
+pub(crate) fn greeting_now(ctx: &Ctx, radios: Option<ToClient>, history: ToClient, kept: Vec<ToClient>) -> Vec<ToClient> {
     let config = ctx.config.lock().unwrap().clone();
     let mut m = vec![ctx.phase.lock().unwrap().message(), ToClient::Config { config: Box::new(config.clone()), version: ctx.config_version.load(Ordering::SeqCst) }];
     for (id, n) in ctx.names.lock().unwrap().iter() {
@@ -1430,16 +1426,16 @@ pub(crate) fn greeting_now(ctx: &Ctx, devices: Option<Value>, radios: Value, his
     }
     m.extend(ctx.heard_last.lock().unwrap().clone().or_else(|| heard.into_iter().next()));
     m.push(history);
-    m.push(ToClient::Radios { radios });
+    let control = radios.is_some();
+    m.extend(radios);
     m.push(ctx.survey_last.lock().unwrap().clone().unwrap_or_else(crate::survey::idle));
     m.extend(ctx.tune.last());
     // The dashboard: recent notable events (oldest first), the computer as last sampled.
     m.extend(ctx.shared.recent_events().into_iter().map(|e| ToClient::MonitorEvent(body(e))));
     m.extend(ctx.host_last.lock().unwrap().clone());
     m.extend(ctx.reach_last.lock().unwrap().clone());
-    if let Some(devices) = devices {
-        m.push(ToClient::Devices { devices });
-        // Key containers waiting for a password, and which are unlocked.
+    // Key containers waiting for a password, and which are unlocked.
+    if control {
         m.push(crate::unlock::status(ctx));
     }
     m
@@ -1796,10 +1792,10 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     }
     // A radio on the network named anew: asked what it is (its model, rates and gains), in the background, and the
     // list of radios sent again, as a search would (Setup shows them; nothing else asks).
-    let network = |c: &crate::config::Config| c.sources.iter().filter_map(crate::radio::on_network).map(|n| n.key).collect::<Vec<_>>();
+    let network = |c: &crate::config::Config| c.sources.iter().filter_map(crate::radio::on_network).map(|n| (n.kind, n.server.to_lowercase())).collect::<Vec<_>>();
     if network(old) != network(new) {
         let (hub, sources) = (ctx.hub.clone(), new.sources.clone());
-        std::thread::spawn(move || crate::runtime::publish(&hub, ToClient::Radios { radios: crate::radio::radios_json(false, &sources, true) }));
+        std::thread::spawn(move || crate::runtime::publish(&hub, crate::radio::radios(false, &sources, true)));
     }
     // Their delays apply at once, to what's waiting too (no restart).
     ctx.plugins.set_delays(new);
@@ -1840,24 +1836,6 @@ fn void<T>(_: T) {}
 
 /// System `system` (by short name, trunked or conventional) switched on or off, as Setup's switch
 /// does: saved, and while recording, stopped or started at once ([`apply_config`]).
-async fn set_system_enabled(ctx: &Arc<Ctx>, system: String, on: bool) -> Result<(), String> {
-    let ctx2 = ctx.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut found = false;
-        edit_config(&ctx2, |c| {
-            for s in c.systems.iter_mut().filter(|s| s.short_name == system) {
-                (s.enabled, found) = (on, true);
-            }
-            for v in c.conventional.iter_mut().filter(|v| v.short_name == system) {
-                (v.enabled, found) = (on, true);
-            }
-        })?;
-        if found { Ok(()) } else { Err(format!("no system is named {system:?}")) }
-    })
-    .await
-    .unwrap_or_else(|e| Err(e.to_string()))
-}
-
 /// The `plugins` message (asking plugins who they are can take a moment).
 async fn plugins_list(ctx: &Arc<Ctx>) -> ToClient {
     let ctx2 = ctx.clone();
@@ -2064,11 +2042,10 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let _ = tokio::task::spawn_blocking(move || ctx2.stop_recording()).await;
             None
         }
-        Command::Devices => tokio::task::spawn_blocking(devices).await.ok(),
-        Command::FindRadios => {
+        c @ (Command::ListRadios | Command::FindRadios) => {
             let sources = ctx.config.lock().unwrap().sources.clone();
-            let radios = tokio::task::spawn_blocking(move || crate::radio::radios_json(true, &sources, true)).await.unwrap_or(Value::Null);
-            Some(ToClient::Radios { radios })
+            let search = matches!(c, Command::FindRadios);
+            tokio::task::spawn_blocking(move || crate::radio::radios(search, &sources, search)).await.ok()
         }
         Command::Quit => {
             let ctx2 = ctx.clone();
@@ -2134,7 +2111,10 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
         }
         // A system's switch, from the dashboard or another interface: while recording it stops or
         // starts at once, the others recording on ([`Ctx::live_systems`], by way of the config edit).
-        Command::SetSystemEnabled { system, enabled } => failed(set_system_enabled(ctx, system, enabled).await),
+        Command::SetSystemEnabled { system, enabled } => {
+            let ctx = ctx.clone();
+            failed(tokio::task::spawn_blocking(move || ctx.switch_system(system, enabled)).await.unwrap_or_else(|e| Err(e.to_string())))
+        }
         Command::ReleaseRadio { source } => failed(ctx.release_radio(source, true)),
         Command::ResumeRadio { source } => failed(ctx.release_radio(source, false)),
         Command::SurveyStop => {
@@ -2529,6 +2509,22 @@ mod tests {
         assert!(!ctx.phase.lock().unwrap().restart_needed, "no restart needed");
         assert_eq!(ctx.config_version.load(Ordering::SeqCst), version + 1, "told as an edit");
         assert_eq!(trunk_app::Config::from_json(&std::fs::read_to_string(&ctx.config_path).unwrap()).unwrap().recording.min_call_s, was, "saved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A storage setting the store reads only when the app starts, saved, is told as waiting
+    /// for that (recording or not), and no longer once it's put back as the store opened with it.
+    #[test]
+    fn a_store_setting_saved_waits_for_the_next_start_of_the_app() {
+        use trunk_app::config::StoreSetting;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-app-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        super::edit_config(&ctx, |c| (c.storage.low_write, c.storage.registry_days) = (true, 30)).unwrap();
+        let p = ctx.phase.lock().unwrap().clone();
+        assert_eq!((p.app_restart, p.restart_needed), (vec![StoreSetting::LowWrite], false), "the registry's limit applies at once");
+        super::edit_config(&ctx, |c| c.storage.low_write = false).unwrap();
+        assert!(ctx.phase.lock().unwrap().app_restart.is_empty(), "as the store opened");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3753,7 +3749,7 @@ mod tests {
             (r#"{"type":"undoRestart"}"#, C),
             (r#"{"type":"start"}"#, C),
             (r#"{"type":"stop"}"#, C),
-            (r#"{"type":"devices"}"#, C),
+            (r#"{"type":"listRadios"}"#, C),
             (r#"{"type":"findRadios"}"#, C),
             (r#"{"type":"listDir"}"#, C),
             (r#"{"type":"readTrConfig","path":"/"}"#, C),
@@ -3769,7 +3765,7 @@ mod tests {
             (r#"{"type":"tuneStop"}"#, C),
             (r#"{"type":"releaseRadio","source":1}"#, C),
             (r#"{"type":"resumeRadio","source":1}"#, C),
-            (r#"{"type":"setSystemEnabled","system":"x","enabled":false}"#, C),
+            (r#"{"type":"setSystemEnabled","system":1,"enabled":false}"#, C),
             (r#"{"type":"licenseQuery","id":1,"lat":0,"lon":0,"radiusM":1,"signals":[]}"#, C),
             (r#"{"type":"callSignQuery","id":1,"callSigns":[]}"#, C),
             (r#"{"type":"profileSource"}"#, C),

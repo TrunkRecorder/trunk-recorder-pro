@@ -348,11 +348,7 @@ impl<'a> Vocoders<'a> {
 
 /// TETRA's codec tables, for its frames: `--tetra-codec`'s, else the recorder's ([`trunk_app::tetra_codec`]).
 fn acelp_tables(a: &Args) -> std::sync::Arc<trunk_core::tetra::acelp::Tables> {
-    use trunk_app::tetra_codec::TetraCodec;
-    let codec = match a.get("tetra-codec") {
-        Some(p) => TetraCodec::new(p.into()),
-        None => TetraCodec::beside(&crate::paths::config_path(a.get("config"))),
-    };
+    let codec = crate::paths::tetra_codec(a);
     if let Some(e) = codec.look().problem {
         die(&format!("TETRA's frames need its speech codec's tables (--tetra-codec <folder or .zip>; see docs/guides/tetra.md): {e}"));
     }

@@ -14,6 +14,9 @@
 //!   40 ms; one tone 60 ms, steady in level and frequency (a vowel holds its
 //!   pitch harmonic only roughly). One shorter, or speech's, as steady: a
 //!   doubtful one ([`ToneSeg::doubtful`]), which only Morse reads.
+//! → a tone and the next, the same tone ([`super::audio_same`]) after a gap
+//!   that [`super::bridges`], at its level: one tone. (The patterns take
+//!   these as they are: what the audio left apart is two.)
 //! ```
 //!
 //! A frequency is the median of its blocks' (each interpolated between
@@ -25,14 +28,14 @@ use std::sync::{Arc, OnceLock};
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
-use super::{Chunk, Detector, Found, Origin, ToneKind, ToneSeg, DTMF_HZ, KEYS, KNOX_HZ};
+use super::{audio_same, bridges, Chunk, Detector, Found, Origin, ToneKind, ToneSeg, AUDIO_APART, DTMF_HZ, KEYS, KNOX_HZ, MIN_TONE_S};
 
 /// Samples a block (20 ms), and the window looked at each block (40 ms).
 pub const BLOCK: usize = 160;
 const WINDOW: usize = 320;
 const N: usize = 512;
 const HZ_PER_BIN: f32 = 8000.0 / N as f32;
-const BAND: (f32, f32) = (300.0, 3500.0);
+const BAND: (f32, f32) = super::AUDIO_TONE_HZ;
 /// A peak's share is of everything from here up: a voice's harmonic just
 /// above the band stands alone in it, not beside the voice's lower ones.
 const FLOOR_HZ: f32 = 100.0;
@@ -43,7 +46,12 @@ const KEY_TOL: f32 = 0.015;
 const MIN_TWIST_DB: f32 = -12.0;
 const MAX_TWIST_DB: f32 = 6.0;
 const MIN_KEY_BLOCKS: usize = 2;
-const MIN_TONE_BLOCKS: usize = 3;
+/// [`MIN_TONE_S`] in blocks (3).
+const MIN_TONE_BLOCKS: usize = (MIN_TONE_S * 8000.0 / BLOCK as f32 + 0.5) as usize;
+/// A block's reading is its run's tone within this share of the run's first: half
+/// [`AUDIO_APART`], so a tone whose reading moves part way by less than that is two steady runs,
+/// made one again ([`AudioTones::tell`]).
+const BLOCK_ALIKE: f32 = AUDIO_APART / 2.0;
 /// A tone's blocks within this of their median frequency, and this many dB
 /// apart at most (its first and last left out: the window half on it, a
 /// frequency off by up to 1 % on a tone near 340 Hz, under 7 cycles of it).
@@ -109,11 +117,26 @@ pub struct AudioTones {
     bridged: Option<usize>,
     /// The most a tone's level may vary, dB, and still be one ([`TONE_STEADY_DB`] unless set).
     steady_db: f32,
+    /// The last tone found, held while the next may still be the same tone after a gap
+    /// ([`AudioTones::tell`]).
+    told: Option<Told>,
+}
+
+/// A tone found, and its blocks' lowest and highest level, dB.
+#[derive(Clone, Copy, Debug)]
+struct Told {
+    seg: ToneSeg,
+    db: (f32, f32),
+}
+
+/// Samples as seconds.
+fn secs(n: usize) -> f32 {
+    n as f32 / 8000.0
 }
 
 impl Default for AudioTones {
     fn default() -> Self {
-        AudioTones { buf: vec![Complex32::default(); N], hist: [0.0; WINDOW], head: 0, filled: 0, part: 0, at: 0, run: Vec::new(), hole: false, bridged: None, steady_db: TONE_STEADY_DB }
+        AudioTones { buf: vec![Complex32::default(); N], hist: [0.0; WINDOW], head: 0, filled: 0, part: 0, at: 0, run: Vec::new(), hole: false, bridged: None, steady_db: TONE_STEADY_DB, told: None }
     }
 }
 
@@ -131,14 +154,15 @@ impl Detector for AudioTones {
         self.feed(c.audio, c.at, |p| c.named.iter().any(|r| r.contains(&p)), out);
     }
 
-    /// The tone running at the end of the call, if it is one.
+    /// The tone running at the end of the call, if it is one, and the one held.
     fn finish(&mut self, out: &mut Vec<Found>) {
         self.close(out);
+        self.flush(out);
     }
 
-    /// Where the tone being heard now began.
+    /// Where the tone being heard now began (or the one held, which it may go on).
     fn busy_since(&self) -> Option<usize> {
-        self.run.first().map(|r| r.0)
+        self.told.map(|t| t.seg.start).or(self.run.first().map(|r| r.0))
     }
 }
 
@@ -149,6 +173,7 @@ impl AudioTones {
         if at != self.at {
             // A gap in the audio (or a call's first): start afresh.
             self.close(out);
+            self.flush(out);
             self.filled = 0;
             self.part = 0;
             self.at = at;
@@ -166,16 +191,24 @@ impl AudioTones {
             let block = self.at - BLOCK;
             if self.filled < WINDOW || skip(block) {
                 self.close(out);
+                self.flush(out);
                 continue;
             }
             let heard = self.look();
             self.add(block, heard, out);
+            // The tone held is told once what comes next can't go on with it.
+            if let Some(t) = self.told {
+                let next = self.run.first().map_or(self.at, |r| r.0);
+                if !bridges(secs(t.seg.len), secs(next.saturating_sub(t.seg.start + t.seg.len))) {
+                    self.flush(out);
+                }
+            }
         }
     }
 
     fn add(&mut self, block: usize, heard: Option<Heard>, out: &mut Vec<Found>) {
         let alike = |a: &Heard, b: &Heard| match (a, b) {
-            (Heard::Tone { hz: x, .. }, Heard::Tone { hz: y, .. }) => (x - y).abs() <= 0.01 * x.max(*y),
+            (Heard::Tone { hz: x, .. }, Heard::Tone { hz: y, .. }) => (x - y).abs() <= BLOCK_ALIKE * x.max(*y),
             (Heard::Key(x), Heard::Key(y)) => x == y,
             _ => false,
         };
@@ -218,12 +251,15 @@ impl AudioTones {
         }
     }
 
-    fn judge(&self, run: &[(usize, Heard)], out: &mut Vec<Found>) {
+    fn judge(&mut self, run: &[(usize, Heard)], out: &mut Vec<Found>) {
         let Some(&(start, first)) = run.first() else { return };
         // (From its first block to its last: a bridged block counts.)
         let len = run[run.len() - 1].0 + BLOCK - start;
         match first {
-            Heard::Key(kind) if run.len() >= MIN_KEY_BLOCKS => out.push(Found::Tone(ToneSeg { kind, start, len, level: None, origin: Origin::Audio, doubtful: false })),
+            Heard::Key(kind) if run.len() >= MIN_KEY_BLOCKS => {
+                self.flush(out);
+                out.push(Found::Tone(ToneSeg { kind, start, len, level: None, origin: Origin::Audio, doubtful: false }));
+            }
             Heard::Tone { .. } => {
                 let (mut hz, mut db, mut under) = (Vec::new(), Vec::new(), Vec::new());
                 for r in run {
@@ -247,10 +283,41 @@ impl AudioTones {
                     // A short one, or speech's, only Morse reads: a CW ID's dot in hiss 10 dB down
                     // had −19 dB at ½ its pitch, a dash a burst there in two of its four blocks.
                     let doubtful = run.len() < MIN_TONE_BLOCKS || speech;
-                    out.push(Found::Tone(ToneSeg { kind: ToneKind::Single(f), start, len, level: None, origin: Origin::Audio, doubtful }));
+                    let seg = ToneSeg { kind: ToneKind::Single(f), start, len, level: None, origin: Origin::Audio, doubtful };
+                    if doubtful {
+                        out.push(Found::Tone(seg));
+                    } else {
+                        self.tell(seg, (lo, hi), out);
+                    }
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A tone found (not a doubtful one): the one held goes on in it when it is the same tone, after
+    /// a gap that [`bridges`], and the two together are as steady in level as a tone may be (a 1010 Hz
+    /// alert's quieter tail after a dropout is a tone of its own, #375); else that one is told and
+    /// this one held.
+    fn tell(&mut self, seg: ToneSeg, db: (f32, f32), out: &mut Vec<Found>) {
+        if let Some(t) = &mut self.told
+            && let (ToneKind::Single(a), ToneKind::Single(b)) = (t.seg.kind, seg.kind)
+            && audio_same(a, b)
+            && bridges(secs(t.seg.len), secs(seg.start.saturating_sub(t.seg.start + t.seg.len)))
+            && t.db.1.max(db.1) - t.db.0.min(db.0) <= self.steady_db
+        {
+            t.seg.len = seg.start + seg.len - t.seg.start;
+            t.db = (t.db.0.min(db.0), t.db.1.max(db.1));
+            return;
+        }
+        self.flush(out);
+        self.told = Some(Told { seg, db });
+    }
+
+    /// The tone held, told.
+    fn flush(&mut self, out: &mut Vec<Found>) {
+        if let Some(t) = self.told.take() {
+            out.push(Found::Tone(t.seg));
         }
     }
 
@@ -584,7 +651,7 @@ mod tests {
             for k in 0..10 {
                 d.add(k * BLOCK, if k == 6 { None } else if k < 6 { tone(-12.0) } else { tone(tail_db) }, &mut out);
             }
-            d.close(&mut out);
+            d.finish(&mut out);
             assert_eq!(segs(out).iter().map(|s| s.len).collect::<Vec<_>>(), want, "tail at {tail_db} dB");
         }
     }
@@ -601,9 +668,30 @@ mod tests {
             for (k, c) in blocks.chars().enumerate() {
                 d.add(k * BLOCK, if c == 'T' { t } else { None }, &mut out);
             }
-            d.close(&mut out);
+            d.finish(&mut out);
             assert_eq!(segs(out).iter().map(|s| s.len).collect::<Vec<_>>(), want, "{blocks}");
         }
+    }
+
+    /// A long alert whose reading moves 1.8 % part way (1000 → 1018 Hz), and a long tone that drops
+    /// out for 80 ms: each one tone. Its tail after the dropout 18 dB down, or a tone 2 % off, is
+    /// another; a short tone isn't bridged across more than a block.
+    #[test]
+    fn a_tone_is_one_across_what_bridges() {
+        let lens = |parts: &[(f32, f32, f32)]| {
+            let mut a = Vec::new();
+            quiet(&mut a, 0.2);
+            for &(hz, amp, secs) in parts {
+                if hz > 0.0 { tone(&mut a, &[hz], &[amp], secs) } else { quiet(&mut a, secs) }
+            }
+            quiet(&mut a, 0.3);
+            run(&a, 160).iter().map(|s| (s.len as f32 / SR * 10.0).round() / 10.0).collect::<Vec<_>>()
+        };
+        assert_eq!(lens(&[(1000.0, 0.4, 1.2), (1018.0, 0.4, 2.0)]), [3.2], "a reading that moves 1.8 %");
+        assert_eq!(lens(&[(1000.0, 0.4, 1.2), (1025.0, 0.4, 2.0)]), [1.2, 2.0], "2.5 % off: two");
+        assert_eq!(lens(&[(1000.0, 0.4, 1.0), (0.0, 0.0, 0.08), (1000.0, 0.4, 1.0)]), [2.1], "an 80 ms dropout in a long tone");
+        assert_eq!(lens(&[(1000.0, 0.4, 1.0), (0.0, 0.0, 0.08), (1000.0, 0.05, 1.0)]), [1.0, 1.0], "its tail 18 dB down");
+        assert_eq!(lens(&[(1000.0, 0.4, 0.3), (0.0, 0.0, 0.08), (1000.0, 0.4, 0.3)]), [0.3, 0.3], "a short tone, 80 ms apart");
     }
 
     /// A page's A tone as a patched analog feed sent it: held, then faded 10 dB over 0.3 s. Its
