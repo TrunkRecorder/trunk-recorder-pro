@@ -106,8 +106,10 @@ export interface SourceInfo {
   label: string;
   /** The field that names its device ("" = the first found); none: a capture file, a stream. */
   device: "serial" | "args" | "address" | undefined;
-  /** Its radios' ids are hex, in any case. */
+  /** Its radios' ids are hex: compared as numbers (`idForm`). */
   hexId: boolean;
+  /** A radio may be named by the start of its id (a bladeRF's serial). */
+  idPrefix: boolean;
   /** Sample rates offered, the usual first; `freeRate`: any other can be typed too. */
   rates: readonly number[];
   freeRate: boolean;
@@ -248,9 +250,25 @@ export function foundRadio(found: FoundRadio[], x: Source): FoundRadio | undefin
   const mine = radiosOf(found, x.type);
   if (x.type === "rtlsdr" && x.deviceIndex != null) return mine[x.deviceIndex];
   if (!SOURCE_KINDS[x.type].device) return undefined;
-  const id = deviceId(x).trim();
-  // (A bladeRF may be named by the start of its serial.)
-  return id ? mine.find((d) => (x.type === "bladerf" ? d.id.toLowerCase().startsWith(id.toLowerCase()) : d.id === id)) : mine[0];
+  const id = idForm(x.type, deviceId(x));
+  if (!id) return mine[0];
+  const prefix = SOURCE_KINDS[x.type].idPrefix;
+  return mine.find((d) => {
+    const found = idForm(x.type, d.id);
+    return found === id || (prefix && (found.startsWith(id) || id.startsWith(found)));
+  });
+}
+
+/**
+ * An id as radios of kind `kind` are compared, as the recorder compares them (`SourceInfo::id_form`): a hex id is
+ * a number, so a leading `0x`, its case and its leading zeros don't tell two apart; any other id is itself. The
+ * recorder's naming cases (`radioNaming.gen.ts`) hold `foundRadio` to its rule.
+ */
+export function idForm(kind: Source["type"], id: string): string {
+  const t = id.trim();
+  if (!SOURCE_KINDS[kind].hexId) return t;
+  const hex = t.replace(/^0x/i, "").toLowerCase();
+  return hex.replace(/^0+/, "") || (hex ? "0" : "");
 }
 
 /** What the radio a source names said it is (the rates it runs at, for the source's): an oversampling bladeRF's rates are its oversampling ones. */

@@ -190,7 +190,10 @@ Stages in order. Thread in brackets.
    with "isn't answering" and the device refused until the stuck open ends, so one wedged radio
    doesn't hold up the others. The radios found are one record for every kind, `trunk_app::protocol::FoundRadio`
    (`kind`, `by`, `id`, `label`, `caps`…), which each driver's `found()` builds and `radio::radios` gathers into the
-   one `radios` message (control access) with the drivers' `DriverState`; listing never opens a radio. Two facts
+   one `radios` message (control access) with the drivers' `DriverState`; listing never opens a radio. A driver
+   writes a radio's id one way, for the list and for opening it (Airspy's `serial_id`, HackRF's `spec_serial` and
+   `open_spec`), and a test of each holds what it lists to what its open takes (#419: a HackRF was opened by the
+   whole spec its list gave, which its open refuses). Two facts
    about use are kept apart in `radio/mod.rs`: `open_taken` notes a radio as `taken` (`Taken { at, why }`) only when
    an open failed because something else has it (the driver's `Refused::Taken`; `Passed` and `Failed` note
    nothing), and clears it when the radio is tried again, opens, or is no longer found; and `Sink::holds` marks the
@@ -1559,7 +1562,8 @@ of each site; `adjacent`, a watched site's detail (`WatchedDetail`) and `patches
 - `poll(now_ms, &mut Vec<Output>)` drains the engine's events and turns them into `Output`s
   (below); `finish(&mut out)` ends every call (stop / end of input).
 - `set_talkgroups` applies a system's talkgroup file edited while recording; `set_keys` its keys.
-  `attach` hands it the platform's `stats::Shared` (registry, `NameBook` and monitor). A
+  The desktop app builds each run's session `Session::on` the platform's `stats::Shared` (registry,
+  `NameBook`, monitor, and the call-number sequence; `runtime::run_session`); `Session::new` gives one its own. A
   `radioQuery` is answered by `Shared::radio_query`, named from the `NameBook`, which the session
   keeps as its engine has the talkgroups; both builds answer this way.
 - Its persistence hooks are in section 10.7.
@@ -1772,7 +1776,11 @@ label, which field names its radio, its rates, the one steady rate, its server's
 `SourceKind::info()` (`SourceInfo` in `trunk-app`'s config), written into `web/src/sourceKinds.gen.ts`
 (`TRP_WRITE=1 cargo test -p trunk-app the_webs_source_kinds_are_these`). The web adds only its copy (a
 new source, hints, how to install a library). Adding a kind starts with its `SourceInfo` entry and arm in
-`SourceKind::info`. What gain a source asks of its radio is one answer, `Source::gain()`: a radio is opened
+`SourceKind::info`. How a source's serial names a radio is one rule, `SourceInfo::id_form` (a hex serial is a
+number: `0x`, case and leading zeros aside); `Takes`, the pickers, the radio layer's stores (`radio::key`) and
+Setup (`idForm`) all go by it, and the cases in `RADIO_NAMING` (every way a kind's own tool prints a serial, and
+the way its driver lists it) are run by both the recorder and the web (`radioNaming.gen.ts`). A new kind adds its
+cases there. What gain a source asks of its radio is one answer, `Source::gain()`: a radio is opened
 asked it (`Sink::asked`, said with what its driver set it to), a live change is it (`live_gain`), and a radio
 reopened after an error is asked the last gain it was set to while running.
 
@@ -2029,7 +2037,12 @@ asks.
   by short name; the session keeps it current, the desktop app fills it at start, on config
   changes and talkgroup edits. Both builds answer `radioQuery` through it.
 - **`stats::Shared`** holds the registry, the name book and the monitor so they outlive a
-  recording session; the platform answers queries from it.
+  recording session; the platform answers queries from it. It also holds `calls`, the one sequence every
+  run's calls are numbered from (`EngineConfig::call_ids`): what outlives a run keeps calls by their
+  numbers (a tone until its call is saved, a plugin, the web), so a run started again must not number a
+  call as an earlier run did (#406). Anything else kept here must go by what stays the same across runs
+  (a system's, site's or source's id), not a run's own numbers or places; the `a_restarted_run_*` and
+  `a_run_started_again_*` tests start two runs on one `Shared` to hold to that.
 
 ---
 

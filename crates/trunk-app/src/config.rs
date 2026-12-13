@@ -710,8 +710,22 @@ impl SourceInfo {
 
     /// A radio of this kind a driver found, by its id ("" when it has none), as ids are compared.
     fn found_id(&self, id: &str) -> Option<(Family, String)> {
+        self.listed().then(|| ((self.key, false), self.id_form(id)))
+    }
+    /// An id as this kind's are compared (the web's `idForm` says the same). A hex id is a number:
+    /// a leading `0x`, its case and its leading zeros don't tell two apart, so an Airspy's serial as
+    /// `airspy_info` prints it (`0x735863DC2F650AE3`) or without its leading zeros names the radio
+    /// found as `735863DC2F650AE3`. Any other id is itself.
+    pub fn id_form(&self, id: &str) -> String {
         let id = id.trim();
-        self.listed().then(|| ((self.key, false), if self.hex_id { id.to_lowercase() } else { id.to_string() }))
+        if !self.hex_id {
+            return id.to_string();
+        }
+        let hex = id.strip_prefix("0x").or_else(|| id.strip_prefix("0X")).unwrap_or(id).to_lowercase();
+        match hex.trim_start_matches('0') {
+            "" if !hex.is_empty() => "0".to_string(),
+            digits => digits.to_string(),
+        }
     }
     /// The radio named `id` ("" = the first found) of this kind, as radios are compared ([`Source::radio_id`]).
     fn radio_id(&self, id: &str) -> Option<RadioId> {
@@ -4649,6 +4663,8 @@ impl Config {
             vocoder: self.recording.vocoder.engine(),
             // (Found while it runs: [`crate::Session::share_codecs`].)
             codecs: Default::default(),
+            // (Its own from 1; a session hands it the app's: [`crate::Session::on`].)
+            call_ids: Default::default(),
         }
     }
 }
@@ -4849,8 +4865,8 @@ fn source_kinds_ts() -> String {
         let soapy = i.soapy_driver.map_or("undefined".to_string(), |d| format!("\"{d}\""));
         let (steady, port) = (i.steady_max.map_or("undefined".to_string(), |m| m.to_string()), i.port.map_or("undefined".to_string(), |p| p.to_string()));
         ts += &format!(
-            "  {}: {{ label: \"{}\", device: {device}, hexId: {}, rates: [{}], freeRate: {}, steadyMax: {steady}, radio: {}, port: {port}, network: {}, native: {}, library: {}, soapyDriver: {soapy}, liveAgc: {}, biasT: {}, wholePpm: {}, byPlace: {}, audio: {} }},\n",
-            i.key, i.label, i.hex_id, rates.join(", "), i.free_rate, i.radio, i.network, i.native, i.library, i.live_agc, i.bias_t, i.whole_ppm, i.by_place, i.audio
+            "  {}: {{ label: \"{}\", device: {device}, hexId: {}, idPrefix: {}, rates: [{}], freeRate: {}, steadyMax: {steady}, radio: {}, port: {port}, network: {}, native: {}, library: {}, soapyDriver: {soapy}, liveAgc: {}, biasT: {}, wholePpm: {}, byPlace: {}, audio: {} }},\n",
+            i.key, i.label, i.hex_id, i.id_prefix, rates.join(", "), i.free_rate, i.radio, i.network, i.native, i.library, i.live_agc, i.bias_t, i.whole_ppm, i.by_place, i.audio
         );
     }
     ts += "} as const;\n\nexport type SourceType = keyof typeof SOURCE_INFO;\n";
@@ -5657,6 +5673,62 @@ mod tests {
     /// over); none left, none. A source by serial or index takes the one it names; a spare takes
     /// none a source names or would take. Every kind named by serial alike; a kind its driver picks
     /// (by device arguments) has none said.
+    /// The radios a source's serial names, as people write it, and which of those found it takes (the
+    /// first it tries; None: none of them). Each kind's own tool's way of printing a serial is here
+    /// (`airspy_info`'s `0x735863DC2F650AE3`, `hackrf_info`'s 32 digits, `bladeRF-cli -p`'s, `rtl_test`'s),
+    /// and the way its driver lists it, which Setup saves: a source named either way takes that radio
+    /// (#419: v0.7.0 compared hex serials as text, so `0x…` or one without its leading zeros named
+    /// none). The web's Setup matches a source to a radio by the same cases (`radioNaming.gen.ts`, run
+    /// by `config.test.ts`), so the two can't drift apart. Add a case when a kind or a way of writing
+    /// one comes along.
+    const RADIO_NAMING: &[(&str, &[&str], &str, Option<usize>, &str)] = &[
+        ("airspy", &["0000000000000001", "735863DC2F650AE3"], "735863DC2F650AE3", Some(1), "as its driver lists it"),
+        ("airspy", &["0000000000000001", "735863DC2F650AE3"], "0x735863DC2F650AE3", Some(1), "as airspy_info prints it"),
+        ("airspy", &["0000000000000001", "735863DC2F650AE3"], "0X735863dc2f650ae3", Some(1), "in any case"),
+        ("airspy", &["0000000000000001", "735863DC2F650AE3"], " 735863DC2F650AE3 ", Some(1), "with spaces round it"),
+        ("airspy", &["0000000000000001", "735863DC2F650AE3"], "0x1", Some(0), "without its leading zeros"),
+        ("airspy", &["0000000000000001", "735863DC2F650AE3"], "0x2", None, "a serial none has"),
+        ("airspy", &["0000000000000001", "735863DC2F650AE3"], "", Some(0), "the first found"),
+        ("hydrasdr", &["1A2B3C4D5E6F7081"], "0x1A2B3C4D5E6F7081", Some(0), "as hydrasdr_info prints it"),
+        ("hydrasdr", &["1A2B3C4D5E6F7081"], "1a2b3c4d5e6f7081", Some(0), "in any case"),
+        ("hackrf", &["000000000000000088869dc2386a1b2f", "0000000000000000457863c82b6e4a5f"], "0000000000000000457863c82b6e4a5f", Some(1), "as its driver lists it and hackrf_info prints it"),
+        ("hackrf", &["000000000000000088869dc2386a1b2f", "0000000000000000457863c82b6e4a5f"], "457863C82B6E4A5F", Some(1), "without its leading zeros"),
+        ("hackrf", &["000000000000000088869dc2386a1b2f", "0000000000000000457863c82b6e4a5f"], "0x0000000000000000457863c82b6e4a5f", Some(1), "with 0x"),
+        ("bladerf", &["9f00ab12cd34ef56789a0b1c2d3e4f50", "00a1b2c3d4e5f60718293a4b5c6d7e8f"], "00a1b2c3d4e5f60718293a4b5c6d7e8f", Some(1), "as libbladeRF lists it"),
+        ("bladerf", &["9f00ab12cd34ef56789a0b1c2d3e4f50", "00a1b2c3d4e5f60718293a4b5c6d7e8f"], "00a1b2c3", Some(1), "by the start of its serial, as bladeRF-cli -p's label shows it"),
+        ("bladerf", &["9f00ab12cd34ef56789a0b1c2d3e4f50", "00a1b2c3d4e5f60718293a4b5c6d7e8f"], "0xA1B2", Some(1), "its start, with 0x, in any case, without leading zeros"),
+        ("bladerf", &["9f00ab12cd34ef56789a0b1c2d3e4f50", "00a1b2c3d4e5f60718293a4b5c6d7e8f"], "f12ce103", None, "a start none has"),
+        ("rtlsdr", &["00000001", "00000102"], "00000102", Some(1), "as rtl_test prints it"),
+        ("rtlsdr", &["00000001", "00000102"], "102", None, "an RTL-SDR's serial is text: its zeros count"),
+        ("rtlsdr", &["12", "0x12"], "0x12", Some(1), "and 0x is part of it"),
+    ];
+
+    #[test]
+    fn radios_are_named_as_people_write_their_serials() {
+        for &(kind, found, named, takes, why) in RADIO_NAMING {
+            let info = SourceInfo::of(kind).unwrap();
+            assert_eq!(Takes::named(info, named, None).order(found).first().copied(), takes, "{kind} {named:?} ({why})");
+        }
+        assert_eq!(SourceInfo::AIRSPY.id_form("0x0000"), "0", "all zeros is still a serial");
+        assert_eq!(SourceInfo::AIRSPY.id_form(""), "");
+    }
+
+    /// The web's copy of [`RADIO_NAMING`] (`TRP_WRITE=1` writes it).
+    #[test]
+    fn the_webs_radio_naming_cases_are_these() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/radioNaming.gen.ts");
+        let mut ts = String::from("// Written from the recorder's cases (trunk-app config.rs, RADIO_NAMING): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_radio_naming_cases_are_these` writes it again.\n\n/** A source of `kind` named `named` among those `found` takes the one at `takes` (null: none), as the recorder's `Takes` picks it. */\nexport const RADIO_NAMING: { kind: string; found: string[]; named: string; takes: number | null; why: string }[] = [\n");
+        for &(kind, found, named, takes, why) in RADIO_NAMING {
+            let found: Vec<String> = found.iter().map(|f| format!("{f:?}")).collect();
+            ts += &format!("  {{ kind: {kind:?}, found: [{}], named: {named:?}, takes: {}, why: {why:?} }},\n", found.join(", "), takes.map_or("null".to_string(), |t| t.to_string()));
+        }
+        ts += "];\n";
+        if std::env::var_os("TRP_WRITE").is_some() {
+            std::fs::write(&path, &ts).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), ts, "web/src/radioNaming.gen.ts is out of date: TRP_WRITE=1 cargo test -p trunk-app the_webs_radio_naming_cases_are_these");
+    }
+
     #[test]
     fn each_source_takes_its_own_dongle() {
         let f = |id: &str| FoundRadio { kind: "rtlsdr".into(), id: id.into(), ..Default::default() };

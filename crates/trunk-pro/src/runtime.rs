@@ -724,39 +724,12 @@ impl Runner {
 }
 
 /// Start recording with `cfg`. The engine thread reports the phase.
-pub fn start(ctx: Arc<Ctx>, mut cfg: Config) -> Result<Runner, String> {
-    // Linked channel files are read afresh, so a spreadsheet's edits apply.
-    if cfg.conventional.iter().any(|v| !v.channel_file.is_empty()) {
-        let errors: Vec<String> = (0..cfg.conventional.len()).filter_map(|k| cfg.load_channel_file(k, &ctx.config_path).err()).collect();
-        let mut shared = ctx.config.lock().unwrap();
-        for (mine, read) in shared.conventional.iter_mut().zip(&cfg.conventional) {
-            if !read.channel_file.is_empty() && mine.channel_file == read.channel_file {
-                mine.channels = read.channels.clone();
-                mine.channel_file_status = read.channel_file_status.clone();
-            }
-        }
-        ctx.config_changed(&shared);
-        if let Some(e) = errors.into_iter().next() {
-            return Err(e);
-        }
-    }
-    if let Some(p) = cfg.problem() {
-        return Err(p);
-    }
-    // What edits from here are held against ([`Ctx::restart_check`], [`Ctx::live_sources`]): the config
-    // as it is, even with something left out of the run (Session::new, #216).
-    *ctx.run.lock().unwrap() = Some(cfg.clone());
-    // Encryption keys: a file that can't be read, or a bad key in it, stops the start.
-    let keys = cfg.load_keys(&ctx.config_path, &|name| crate::unlock::held(&ctx, &cfg, name))?;
-    warn_readable_keys(&ctx, &cfg);
-    open_spool(&ctx, &cfg);
-    // The wall clock now, and a monotonic clock from now: the session's
-    // `now_ms` is the one plus the other (wall time that never jumps).
-    let epoch_ms = crate::clock::unix_ms() as f64;
-    let epoch_at = Instant::now();
+/// A run's session, before it starts: on the platform's registry and monitor ([`Ctx::shared`]),
+/// which outlive the run, so its calls are numbered on from the last run's (#406); told the keys it
+/// decrypts with, the codec tables, and what earlier runs kept (units, heard codes, sharing, gains).
+fn run_session(ctx: &Arc<Ctx>, cfg: &Config, keys: Vec<trunk_app::config::LoadedKeys>, epoch_ms: f64) -> Result<Session, String> {
     let names = ctx.names.lock().unwrap().clone();
-    let mut session = Session::new(cfg.clone(), &names, epoch_ms, &|name| kept::read(&ctx.db, Kind::Bandplan, name), local_offset)?;
-    session.attach(ctx.shared.clone());
+    let mut session = Session::on(ctx.shared.clone(), cfg.clone(), &names, epoch_ms, &|name| kept::read(&ctx.db, Kind::Bandplan, name), local_offset)?;
     // (A gain the tuner found none better than, the radio unchanged since: small samples aren't a low gain.)
     session.gain_tuned(ctx.tune.vouched());
     if cfg.systems.iter().any(|s| s.share) {
@@ -794,6 +767,40 @@ pub fn start(ctx: Arc<Ctx>, mut cfg: Config) -> Result<Runner, String> {
     session.load_heard(&kept::read(&ctx.db, Kind::Heard, "").unwrap_or_default());
     session.load_sharing(&kept::read(&ctx.db, Kind::Sharing, "").unwrap_or_default());
     session.load_tune(&kept::read(&ctx.db, Kind::Tune, "").unwrap_or_default());
+    Ok(session)
+}
+
+pub fn start(ctx: Arc<Ctx>, mut cfg: Config) -> Result<Runner, String> {
+    // Linked channel files are read afresh, so a spreadsheet's edits apply.
+    if cfg.conventional.iter().any(|v| !v.channel_file.is_empty()) {
+        let errors: Vec<String> = (0..cfg.conventional.len()).filter_map(|k| cfg.load_channel_file(k, &ctx.config_path).err()).collect();
+        let mut shared = ctx.config.lock().unwrap();
+        for (mine, read) in shared.conventional.iter_mut().zip(&cfg.conventional) {
+            if !read.channel_file.is_empty() && mine.channel_file == read.channel_file {
+                mine.channels = read.channels.clone();
+                mine.channel_file_status = read.channel_file_status.clone();
+            }
+        }
+        ctx.config_changed(&shared);
+        if let Some(e) = errors.into_iter().next() {
+            return Err(e);
+        }
+    }
+    if let Some(p) = cfg.problem() {
+        return Err(p);
+    }
+    // What edits from here are held against ([`Ctx::restart_check`], [`Ctx::live_sources`]): the config
+    // as it is, even with something left out of the run (Session::new, #216).
+    *ctx.run.lock().unwrap() = Some(cfg.clone());
+    // Encryption keys: a file that can't be read, or a bad key in it, stops the start.
+    let keys = cfg.load_keys(&ctx.config_path, &|name| crate::unlock::held(&ctx, &cfg, name))?;
+    warn_readable_keys(&ctx, &cfg);
+    open_spool(&ctx, &cfg);
+    // The wall clock now, and a monotonic clock from now: the session's
+    // `now_ms` is the one plus the other (wall time that never jumps).
+    let epoch_ms = crate::clock::unix_ms() as f64;
+    let epoch_at = Instant::now();
+    let session = run_session(&ctx, &cfg, keys, epoch_ms)?;
     ctx.plugins.start(&cfg, plugin_calls(&ctx), plugin_saves(&ctx), plugin_products(&ctx));
     let stop = Arc::new(AtomicBool::new(false));
     // Each source's samples queue for its own decoding thread ([`feed_source`]).
@@ -2052,6 +2059,24 @@ mod live_tests {
     use crate::config::{AirspyGain, AirspyGains};
     use crate::sdr::Preset;
     use serde_json::json;
+
+    /// Recording stopped and started again (Stop/Start, or a change in Setup that restarts it) is a
+    /// new run on the same platform: its calls are numbered on from the last run's (#406). What the
+    /// platform keeps past a run (the radio registry's tones, the plugins, the web) keeps calls by
+    /// their numbers, so a run numbering from 1 again had a later call taken for an earlier one.
+    #[test]
+    fn a_run_started_again_numbers_its_calls_on() {
+        let cfg = crate::protocol_tests::conventional_config();
+        let dir = std::env::temp_dir().join(format!("trunk-pro-runs-{}", std::process::id()));
+        let ctx = crate::protocol_tests::ctx(cfg.clone(), &dir);
+        let first = run_session(&ctx, &cfg, Vec::new(), 1.75e12).unwrap();
+        let a = [first.call_ids().next(), first.call_ids().next()];
+        drop(first);
+        let second = run_session(&ctx, &cfg, Vec::new(), 1.75e12).unwrap();
+        let b = second.call_ids().next();
+        assert!(a.iter().all(|&a| b > a), "the second run's first call {b} after the first's {a:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A source of kind `kind` with the keys in `v`.
     fn src(kind: &str, mut v: serde_json::Value) -> Source {

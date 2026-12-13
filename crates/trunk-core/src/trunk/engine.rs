@@ -383,6 +383,11 @@ pub struct EngineConfig {
     /// The codec tables that don't come with the app, shared with whoever looks for them: a voice
     /// whose codec has none isn't recorded ([`NotRecorded::NoDecoder`]) until they're found.
     pub codecs: CodecTables,
+    /// The sequence its calls are numbered from: by default its own, from 1. The app hands each run
+    /// the one it keeps for as long as it runs, so a run started again doesn't number a call as one
+    /// before it was (#406: what outlives a run, the radio registry's tones or a plugin, kept the
+    /// earlier call by its number and took the new one for it).
+    pub call_ids: CallIds,
 }
 
 impl Default for EngineConfig {
@@ -400,6 +405,7 @@ impl Default for EngineConfig {
             drop_duplicates: true,
             vocoder: mbe::Profile::Enhanced,
             codecs: CodecTables::default(),
+            call_ids: CallIds::default(),
         }
     }
 }
@@ -2151,7 +2157,7 @@ impl Core {
         let cfgs: Arc<[SourceConfig]> = std::mem::take(&mut cfg.sources).into();
         let sources: Vec<Source> = (0..cfgs.len()).map(|i| Source::new(&cfgs, i, history)).collect();
         let rate = sources.iter().find_map(|s| s.front.air()).map_or(MIN_CHANNEL_RATE, Channelizer::output_rate);
-        let ids = CallIds::default();
+        let ids = cfg.call_ids.clone();
         let n_sites = sites(&cfg.systems).count();
         let rx = sources
             .into_iter()
@@ -3244,6 +3250,11 @@ impl Engine {
 
     pub fn sources(&self) -> &[SourceConfig] {
         &self.shared.sources
+    }
+
+    /// The sequence its calls are numbered from ([`EngineConfig::call_ids`]): clones share it.
+    pub fn call_ids(&self) -> CallIds {
+        self.shared.core.lock().unwrap_or_else(PoisonError::into_inner).call_ids.clone()
     }
 
     /// The systems, as configured (with the talkgroups and keys last set);

@@ -2,11 +2,12 @@
 // systems set up apart that are one on the air. `npm test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, numberSource, radioInUse, radiosOf, sourceCaps, onNetwork, detectRadios, pickable, foundRadio, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
+import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, numberSource, radioInUse, radiosOf, sourceCaps, onNetwork, detectRadios, pickable, foundRadio, idForm, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
 import type { Config, FoundRadio, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
 import { parseFormat, pieceProblem } from "./filenameFormat.ts";
 import { filenameTokens } from "./rules.ts";
 import { dongle, radio } from "./testRadios.ts";
+import { RADIO_NAMING } from "./radioNaming.gen.ts";
 
 test("normalizeSystem: an older config's system gets its site; a system with sites keeps them", () => {
   const old = normalizeSystem({ shortName: "a", type: "dmr", controlChannelsHz: [452175000], colorCode: 3, modulation: "qpsk", enabled: false, future: 1 } as never);
@@ -173,6 +174,17 @@ test("a new HackRF source: the driver's gain defaults, a native kind with a devi
   const radios = [radio("hackrf", "0000a1", { label: "HackRF One · SN 0000a1" })];
   assert.equal(foundRadio(radios, h)?.id, "0000a1", "the first, when none is named");
   assert.equal(detectRadios(radios, null)[0].kind, "hackrf");
+});
+
+test("Setup matches a source to the radio it names as the recorder picks it, for every naming case the recorder has (radioNaming.gen.ts)", () => {
+  for (const c of RADIO_NAMING) {
+    const kind = c.kind as Source["type"];
+    const found = c.found.map((id) => radio(kind, id));
+    const src = { ...SOURCE_KINDS[kind].fresh(), serial: c.named } as Source;
+    const at = foundRadio(found, src);
+    assert.equal(at ? found.indexOf(at) : null, c.takes, `${c.kind} ${JSON.stringify(c.named)} (${c.why})`);
+  }
+  assert.deepEqual([idForm("airspy", "0x0000"), idForm("airspy", ""), idForm("rtlsdr", "0x12")], ["0", "", "0x12"]);
 });
 
 test("a HydraSDR: found by its driver, started at a rate it runs at, its gain as an Airspy's; imported from gr-osmosdr's hydrasdr", () => {
