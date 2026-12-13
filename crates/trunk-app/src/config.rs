@@ -4555,7 +4555,7 @@ impl Config {
         if let Some((c, e)) = self.enabled_channels().find_map(|c| c.parsed_access().err().map(|e| (c, e))) {
             return Some(format!("Conventional channel {}: {e}.", c.place()));
         }
-        // Which talkgroups each system records: lists that are talkgroups, and some for "Only some".
+        // Which talkgroups each system records: lists that are talkgroups, and some for "Only these".
         if let Some(e) = self.active_systems().find_map(|s| s.record_talkgroups.filter_for(&s.short_name).err()) {
             return Some(format!("{e}."));
         }
@@ -6207,7 +6207,7 @@ mod tests {
         assert!(c.problem().unwrap().starts_with("west's talkgroups: \"2xxxx\" isn't a talkgroup"), "{:?}", c.problem());
         c.systems[1].record_talkgroups.talkgroup_mode = trunk_recorder_plugin::filter::TalkgroupMode::Only;
         c.systems[1].record_talkgroups.talkgroup_deny.clear();
-        assert!(c.problem().unwrap().contains("\"Only some\""), "{:?}", c.problem());
+        assert!(c.problem().unwrap().contains("\"Only these\""), "{:?}", c.problem());
         c.systems[1].record_talkgroups = Default::default();
         // A plugin delay's talkgroups are the same type, checked the same way, saved as it reads.
         c.systems[1].plugin_delays = serde_json::from_value(serde_json::json!([{ "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1001 x"] }, "delayS": 60 }])).unwrap();

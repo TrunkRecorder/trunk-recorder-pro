@@ -27,7 +27,7 @@ const p25 = (more: Partial<System> = {}) => normalizeSystem({ shortName: "dcfd",
 test("Share: the switch is there without an FCC call sign (switching it on asks Identify); on in the file, it says it waits for one", () => {
   const c = connected([p25({ fcc: {} })]);
   const html = renderToString(<ShareSystem c={c} i={0} />);
-  assert.ok(html.includes("Share with the directory"), html);
+  assert.ok(html.includes("Share in the Directory"), html);
   assert.ok(!html.includes("checked"));
   const d = connected([p25({ fcc: {}, share: true })]);
   assert.ok(renderToString(<ShareSystem c={d} i={0} />).includes("Needs a call sign"));
@@ -36,7 +36,7 @@ test("Share: the switch is there without an FCC call sign (switching it on asks 
 test("Share: the switch says what goes to the directory, and not names or a location", () => {
   const c = connected([p25()]);
   const html = renderToString(<ShareSystem c={c} i={0} />);
-  assert.ok(html.includes("Share with the directory"), html);
+  assert.ok(html.includes("Share in the Directory"), html);
   assert.ok(html.includes("Not talkgroup names, and not where you are"));
   assert.ok(!html.includes("checked"), "off until switched on");
 });

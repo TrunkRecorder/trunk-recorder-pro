@@ -12,7 +12,7 @@ import { compact, dur, num, signed } from "../fmt.ts";
 import type { ChannelSnapshot, GainSetting, Source, SourceStatus, StatsRange } from "../protocol.ts";
 import { lossKinds } from "../rules.ts";
 import { Waterfall, type CcMark } from "../Waterfall.tsx";
-import { AdviceNote, useSourceAdvice } from "../sourceAdvice.tsx";
+import { AdviceNote, useHeard, useSourceAdvice } from "../sourceAdvice.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
 import { deliveredRate, gainOff, K, onRadio, openedSerial, PROBLEM_LIGHT, problemsOf, recentAvg, running, runningSites, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val } from "./data.ts";
 import { adjacentCcMarks, ccMarks } from "./Systems.tsx";
@@ -258,7 +258,7 @@ function TuneGain({ s, id, off }: { s: AppState; id: number; off: "low" | "high"
   );
 }
 
-// ── the band ─────────────────────────────────────────────────────────────────
+// ── coverage: the band ─────────────────────────────────────────────────────────────────
 
 /** The radio bands, by their edges (Hz); anything between them gets a row per 100 MHz. */
 const BANDS: { lo: number; hi: number; label: string }[] = [
@@ -356,7 +356,7 @@ function BandOverview({ s }: { s: AppState }) {
   }
   const bands = [...lows.keys()].sort((a, b) => lows.get(a)! - lows.get(b)!);
   return (
-    <Card title="The band" className="band">
+    <Card title="Coverage" className="band">
       {bands.map((b) => (
         <BandRow
           key={b}
@@ -592,7 +592,8 @@ export function RfPage() {
   const s = useApp();
   const i = s.path[0] !== undefined ? Number(s.path[0]) : null;
   // (Suggested settings for the sources: said here, taken in Setup.)
-  const advice = useSourceAdvice(running(s) && i === null ? s.config : null);
+  const adviceFor = running(s) && i === null ? s.config : null;
+  const advice = useSourceAdvice(adviceFor, useHeard(adviceFor));
   if (!running(s) || !s.sources.length) {
     return (
       <div className="page">

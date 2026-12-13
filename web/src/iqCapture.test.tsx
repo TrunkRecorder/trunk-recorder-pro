@@ -8,7 +8,7 @@ import type { IqCapture, SystemStatus } from "./protocol.ts";
 
 const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 const capture: IqCapture = { name: "20261108-140311", path: "/calls/iq-captures/20261108-140311", tier: "wideband", purpose: "healthy", seconds: 60, radios: 2, bytes: 576_000_000, note: "Clear day", lostSamples: 0, messagesGood: 990, messagesBad: 10, calls: 1 };
-const answer = { type: "iqCaptures" as const, id: 1, waiting: [], captures: [capture], root: "/calls/iq-captures", recording: true, canSend: true, presets: [{ id: "poor-voice", enabled: true, on: "call.end", capture: [{ tier: "voice" as const }] }] };
+const answer = { type: "iqCaptures" as const, id: 1, waiting: [], captures: [capture], root: "/calls/iq-captures", recording: true, canSend: true, perSecond: { channel: 300_000, radios: [{ source: 1, bytes: 4_800_000 }, { source: 2, bytes: 32_000_000 }] }, presets: [{ id: "poor-voice", enabled: true, on: "call.end", capture: [{ tier: "voice" as const }] }] };
 
 const site = (index: number, name: string) => ({ index, name }) as SystemStatus["sites"][number];
 const systems = [{ shortName: "capplus", sites: [site(0, "capplus")] }, { shortName: "dcfd", sites: [site(1, "North"), site(2, "South")] }] as SystemStatus[];

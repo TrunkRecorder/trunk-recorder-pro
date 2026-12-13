@@ -330,7 +330,8 @@ test("Radio: a system's page has its calls on the air now, saying the site and t
   const page = text(renderToString(<RadioPage />));
   assert.match(page, /Active calls 1 Recording only Listen live .*100 Fire · south also on dcfd/);
   assert.doesNotMatch(page, /Elsewhere/, "another system's call isn't here");
-  assert.match(page, /Control channel log/);
+  // The log is there to see, not folded away: Play starts it (each line costs the recorder).
+  assert.match(page, /Control channel log Unit activity ▶ Play ▶ Play shows each control message/);
 });
 
 test("Radio: active calls keep their places, newest first, whether recording or not; the count says how many", () => {
@@ -532,7 +533,7 @@ test("Radio: a warning of calls out of band links to the frequencies, on the Ove
   // Where the link goes: the system's page, with the list (empty until the recorder answers).
   setView("radio", "other", "outOfBand");
   const at = text(renderToString(<RadioPage />));
-  assert.match(at, /Out of band \(0\).* None in the last 24 h/);
+  assert.match(at, /Out of band 0 .* None in the last 24 h/);
   assert.match(at, /Call outcomes/, "on the system's page, not a page of its own");
 });
 
@@ -1225,7 +1226,7 @@ test("Events: the page lists every event kept, by system and kind, and Lately an
   assert.match(text(renderToString(<EventFeed events={snapshot().events} />)), /Lately Going on 2 Kept/, "a suggestion isn't trouble");
   setView("radio", "dcfd");
   const page = text(renderToString(<RadioPage />));
-  assert.match(page, /Events \(1\) .*old: Control channel lost/, "its own problems, by the site's id");
+  assert.match(page, /Events 1 .*old: Control channel lost/, "its own problems, by the site's id");
   assert.doesNotMatch(page, /Elsewhere/);
   setView("radio", "other");
   assert.doesNotMatch(text(renderToString(<RadioPage />)), /Control channel lost/, "not another system's");
