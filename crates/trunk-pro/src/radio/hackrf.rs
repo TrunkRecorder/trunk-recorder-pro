@@ -287,8 +287,11 @@ mod tests {
     fn a_listed_hackrf_is_opened_by_what_open_takes() {
         use sdr_hackrf::blocking::HackRf;
         let sn = "0000000000000000457863c82b6e4a5f";
-        assert_eq!(open_spec(&format!("hackrf:serial={sn}")), format!("serial={sn}"));
-        assert_eq!(open_spec("hackrf:"), "");
+        // The radio's id in the list of radios (spec_serial) is the serial it's opened by.
+        for listed in [format!("hackrf:serial={sn}"), "hackrf:".to_string()] {
+            let id = spec_serial(&listed);
+            assert_eq!(open_spec(&listed), if id.is_empty() { String::new() } else { format!("serial={id}") }, "{listed}");
+        }
         match HackRf::open(open_spec("hackrf:serial=00000000000000000000000000000419")) {
             Err(sdr_core::Error::NotFound { spec }) => assert_eq!(spec, "hackrf:serial=00000000000000000000000000000419"),
             Err(e) => panic!("expected NotFound, got {e}"),

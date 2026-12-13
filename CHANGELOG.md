@@ -13,8 +13,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   so one written as `airspy_info` prints it (`0x735863DC2F650AE3`) or without its leading zeros matched nothing,
   where 0.6.6 read it as a number. A hex serial is compared as one again, in one rule (`SourceInfo::id_form`),
   and Setup's match of a source to the radio it names says the same (`idForm`; the source table now says which
-  kinds may be named by the start of a serial, `idPrefix`, in place of Setup's own bladeRF check). Thanks
-  @jlutz33 for the report and the tests that pinned both down.
+  kinds may be named by the start of a serial, `idPrefix`, in place of Setup's own bladeRF check); the radio
+  layer's stores of what a radio said, which it's taken by and who has it open go by it too. So neither comes
+  back: the ways each kind's own tool prints a serial (`airspy_info`, `hydrasdr_info`, `hackrf_info`,
+  `bladeRF-cli`, `rtl_test`) and the way its driver lists it are one table of cases (`RADIO_NAMING`), run by the
+  recorder and, written out as `radioNaming.gen.ts`, by Setup's own matching; Airspy and HydraSDR write a serial
+  one way for listing and opening (`serial_id`), and a test holds what each lists to the number it opens, as
+  HackRF's does to the spec its open takes. Thanks @jlutz33 for the report and the tests that pinned both down.
 ## [0.7.0] — 2026-12-12
 
 A release that tidies what the recorder says, and names everything by id. **It changes the wire:** an interface

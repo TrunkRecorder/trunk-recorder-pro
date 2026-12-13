@@ -255,13 +255,14 @@ export function foundRadio(found: FoundRadio[], x: Source): FoundRadio | undefin
   const prefix = SOURCE_KINDS[x.type].idPrefix;
   return mine.find((d) => {
     const found = idForm(x.type, d.id);
-    return found === id || (prefix && found.startsWith(id));
+    return found === id || (prefix && (found.startsWith(id) || id.startsWith(found)));
   });
 }
 
 /**
  * An id as radios of kind `kind` are compared, as the recorder compares them (`SourceInfo::id_form`): a hex id is
- * a number, so a leading `0x`, its case and its leading zeros don't tell two apart; any other id is itself.
+ * a number, so a leading `0x`, its case and its leading zeros don't tell two apart; any other id is itself. The
+ * recorder's naming cases (`radioNaming.gen.ts`) hold `foundRadio` to its rule.
  */
 export function idForm(kind: Source["type"], id: string): string {
   const t = id.trim();

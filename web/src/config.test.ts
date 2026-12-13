@@ -7,6 +7,7 @@ import type { Config, FoundRadio, SiteIdentity, SiteStatus, Source, SystemStatus
 import { parseFormat, pieceProblem } from "./filenameFormat.ts";
 import { filenameTokens } from "./rules.ts";
 import { dongle, radio } from "./testRadios.ts";
+import { RADIO_NAMING } from "./radioNaming.gen.ts";
 
 test("normalizeSystem: an older config's system gets its site; a system with sites keeps them", () => {
   const old = normalizeSystem({ shortName: "a", type: "dmr", controlChannelsHz: [452175000], colorCode: 3, modulation: "qpsk", enabled: false, future: 1 } as never);
@@ -175,15 +176,15 @@ test("a new HackRF source: the driver's gain defaults, a native kind with a devi
   assert.equal(detectRadios(radios, null)[0].kind, "hackrf");
 });
 
-test("a hex serial names its radio however it's written, as the recorder compares them (#419)", () => {
-  const airspys = [radio("airspy", "0000000000000001"), radio("airspy", "735863DC2F650AE3")];
-  const named = (serial: string) => foundRadio(airspys, { ...SOURCE_KINDS.airspy.fresh(), serial } as Source)?.id;
-  for (const serial of ["0x735863DC2F650AE3", "735863dc2f650ae3", " 735863DC2F650AE3 "]) assert.equal(named(serial), "735863DC2F650AE3", serial);
-  assert.equal(named("0x1"), "0000000000000001", "without its leading zeros");
-  assert.equal(named("0x2"), undefined);
-  const blades = [radio("bladerf", "9f00"), radio("bladerf", "00a1b2c3d4")];
-  assert.equal(foundRadio(blades, { ...SOURCE_KINDS.bladerf.fresh(), serial: "0x00A1" } as Source)?.id, "00a1b2c3d4", "a bladeRF by the start of its serial");
-  assert.deepEqual([idForm("airspy", "0x0000"), idForm("airspy", ""), idForm("rtlsdr", "0x12")], ["0", "", "0x12"], "an RTL-SDR's serial is text");
+test("Setup matches a source to the radio it names as the recorder picks it, for every naming case the recorder has (radioNaming.gen.ts)", () => {
+  for (const c of RADIO_NAMING) {
+    const kind = c.kind as Source["type"];
+    const found = c.found.map((id) => radio(kind, id));
+    const src = { ...SOURCE_KINDS[kind].fresh(), serial: c.named } as Source;
+    const at = foundRadio(found, src);
+    assert.equal(at ? found.indexOf(at) : null, c.takes, `${c.kind} ${JSON.stringify(c.named)} (${c.why})`);
+  }
+  assert.deepEqual([idForm("airspy", "0x0000"), idForm("airspy", ""), idForm("rtlsdr", "0x12")], ["0", "", "0x12"]);
 });
 
 test("a HydraSDR: found by its driver, started at a rate it runs at, its gain as an Airspy's; imported from gr-osmosdr's hydrasdr", () => {
