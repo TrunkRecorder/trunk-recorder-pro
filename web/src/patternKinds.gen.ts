@@ -11,4 +11,5 @@ export const PATTERN_KINDS = {
   morse: { usualS: [0.06] },
   sequence: { usualS: [0.07] },
   beep: { usualS: [0.2] },
+  other: { usualS: [] },
 } as const;

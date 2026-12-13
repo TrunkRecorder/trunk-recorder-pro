@@ -62,7 +62,7 @@ pattern it doesn't know, a page without its two tones). See [Signals](../guides/
 |-----|---------|------|-------------|
 | `id` | | string | Its id: letters, digits, `_` and `-` (`CSP_FIRE`) |
 | `name` | `""` | string | What people call it ("Station 4 page"); empty: its id |
-| `pattern` | | string | As the call JSON's `tone_patterns`: `two_tone`, `long`, `hi_low`, `pulsed`, `digits`, `morse`, `sequence` or `beep` |
+| `pattern` | | string | As the call JSON's `tone_patterns`: `two_tone`, `long`, `hi_low`, `pulsed`, `digits`, `morse`, `sequence` or `beep` (another, a newer version's, is kept as written; Start says the signal can't be used) |
 | `tonesHz` | `[]` | array | Its tones, Hz, in order (two-tone: A then B) |
 | `digits` | `""` | string | Digit strings: the digits. Morse: the text (`WRV713`, either case) |
 | `knox` | `false` | bool | Digit strings: sent as KNOX tones (DTMF otherwise) |

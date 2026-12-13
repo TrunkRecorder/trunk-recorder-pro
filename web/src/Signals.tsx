@@ -13,13 +13,16 @@ import { DraftInput, Field, NumberInput, TalkgroupHint, TextInput } from "./inpu
 import { PATTERN_KINDS } from "./patternKinds.gen.ts";
 import { PlayButton } from "./PlayButton.tsx";
 import { SignalButtons } from "./Plugins.tsx";
-import type { Config, SignalDef } from "./protocol.ts";
+import type { Config, SignalDef, TonePatternKind } from "./protocol.ts";
 import { signalId, signalNote, signalProblem, signalText } from "./rules.ts";
 import type { ToneSpec } from "./tonePlayer.ts";
 import { TableWrap } from "./scrollRow.tsx";
 
+/** A signal's pattern, as the recorder knows it: one it doesn't (a newer version's, kept as written) is "other". */
+export const patternOf = (d: SignalDef): TonePatternKind => (Object.hasOwn(PATTERN_KINDS, d.pattern) ? (d.pattern as TonePatternKind) : "other");
+
 /** What ▶ plays for a signal. */
-export const defSpec = (d: SignalDef): ToneSpec => ({ pattern: d.pattern, tones: d.tonesHz ?? [], lengths: d.lengthsS ?? [], digits: d.digits, knox: d.knox });
+export const defSpec = (d: SignalDef): ToneSpec => ({ pattern: patternOf(d), tones: d.tonesHz ?? [], lengths: d.lengthsS ?? [], digits: d.digits, knox: d.knox });
 
 /** The kinds a signal can be typed in as: its pattern, with digit strings told apart by their keypad (`knox`). */
 type Kind = SignalDef["pattern"] | "dtmf" | "knox";
@@ -101,9 +104,10 @@ export function SignalFields(props: { d: SignalDef; taken: (id: string) => boole
     </Field>
   );
   // (What ▶ plays when it's left empty: the recorder's usual for the kind.)
-  const usualS: readonly number[] = PATTERN_KINDS[d.pattern].usualS;
+  const usualS: readonly number[] = PATTERN_KINDS[patternOf(d)].usualS;
+  const usual = (i: number) => usualS[i] ?? usualS.at(-1);
   const length = (i: number, label: string) => (
-    <Field label={label} hint={`For ▶ (${usualS[i] ?? usualS[usualS.length - 1]} s if empty)`}>
+    <Field label={label} hint={usual(i) === undefined ? "For ▶" : `For ▶ (${usual(i)} s if empty)`}>
       <NumberInput label={label} narrow value={d.lengthsS?.[i] || undefined} onChange={(v) => set((x) => void (x.lengthsS![i] = v ?? 0))} />
     </Field>
   );

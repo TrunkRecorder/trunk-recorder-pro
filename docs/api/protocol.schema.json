@@ -9222,7 +9222,15 @@
           "description": "What people call it (absent: its id)."
         },
         "pattern": {
-          "$ref": "#/definitions/TonePatternKind"
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TonePatternKind"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "A pattern the recorder doesn't know (a newer version's) is sent, and saved, as written: a problem."
         },
         "tonesHz": {
           "type": "array",
@@ -11732,9 +11740,10 @@
         "edacs",
         "ltr",
         "tetra",
-        "conventional"
+        "conventional",
+        "other"
       ],
-      "description": "A kind of system, as the recorder names it (`SystemKind`; the server's tests check the list)."
+      "description": "A kind of system, as the recorder names it (`SystemKind`; the server's tests check the list; \"other\": one a newer version names)."
     },
     "SystemPluginValues": {
       "anyOf": [
@@ -12257,9 +12266,10 @@
         "digits",
         "morse",
         "sequence",
-        "beep"
+        "beep",
+        "other"
       ],
-      "description": "A call's tone pattern, as the call JSON's `tone_patterns` names it."
+      "description": "A call's tone pattern, as the call JSON's `tone_patterns` names it (\"other\": one a newer version names, the recorder doesn't know)."
     },
     "ToneRow": {
       "type": "object",

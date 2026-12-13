@@ -484,10 +484,10 @@ pub fn signal_problem(json: &str) -> Option<String> {
 pub fn signal_note(json: &str) -> String {
     use trunk_core::dsp::inband::{pattern::PatternKind, signal::tolerance_note};
     let Ok(d) = serde_json::from_str::<trunk_app::config::SignalDef>(json) else { return String::new() };
-    if d.pattern == PatternKind::Other {
+    if *d.pattern == PatternKind::Other {
         return String::new();
     }
-    tolerance_note(d.pattern, &d.tones_hz.iter().map(|&f| f as f32).collect::<Vec<_>>(), d.knox, d.extra_tolerance_pct as f32)
+    tolerance_note(*d.pattern, &d.tones_hz.iter().map(|&f| f as f32).collect::<Vec<_>>(), d.knox, d.extra_tolerance_pct as f32)
 }
 
 /// A signal (JSON) in words, as the recorder logs a pattern heard: "two-tone
@@ -497,7 +497,7 @@ pub fn signal_note(json: &str) -> String {
 pub fn signal_text(json: &str, kind: bool) -> String {
     use trunk_core::dsp::inband::pattern::{describe, describe_detail, PatternKind};
     let Ok(d) = serde_json::from_str::<trunk_app::config::SignalDef>(json) else { return String::new() };
-    let k = d.pattern;
+    let k = *d.pattern;
     if k == PatternKind::Other {
         return String::new();
     }
