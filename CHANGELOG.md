@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **x86-64 builds keep branches off 32-byte boundaries** (`.cargo/config.toml`:
+  `-x86-branches-within-32B-boundaries`). Since the JCC-erratum microcode, Intel's Skylake-family CPUs (to
+  Comet Lake) run a branch across one slowly, so where a build happened to put the DSP loops cost a few
+  percent of a decoding thread: on an i7-9700K with a bladeRF at 61.44 MS/s, 87.4 % busy became 84.6 %, and a
+  build that only moved code (90.8 %) the same 84.8 %. `RUSTFLAGS` in the environment replaces the config's
+  flags, so a build that sets it adds it itself, as the Windows release now does.
+
 ## [0.7.2] — 2026-12-13
 
 An interface release. Headings and figures read in order of importance; Talkgroups recorded has a picker that

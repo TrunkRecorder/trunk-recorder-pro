@@ -220,7 +220,8 @@ jobs:
 
       - name: Build (Windows)
         if: startsWith(matrix.kind, 'windows')
-        env: { RUSTFLAGS: "-C target-feature=+crt-static" }
+        # (RUSTFLAGS replaces .cargo/config.toml's flags: the x86-64 branch alignment is said again here.)
+        env: { RUSTFLAGS: "-C target-feature=+crt-static -C llvm-args=-x86-branches-within-32B-boundaries" }
         shell: bash
         run: |
           cargo build --locked --profile dist -p trunk-pro --target ${{ matrix.target }}
