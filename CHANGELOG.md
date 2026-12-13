@@ -5,6 +5,18 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-12
+
+A release that tidies what the recorder says, and names everything by id. **It changes the wire:** an interface
+or an app built for 0.6 needs updating, and [Updating a plugin or an app](docs/developer/updating.md) lists
+every change with what to do. Troubles reach the event feed as a problem's start and end; a call's copies, an
+alert and Stop / Start name systems, sites and radios by id; the radios found are one list, and "in use by another
+program" is said only after opening one found so. Plugins are built on SDK 0.23.0; one built on an earlier SDK keeps
+running, with the gaps that page lists. **A plugin delay's talkgroups are now picked as a system's are: a config with the old lists doesn't
+load, so re-enter those delays.** Also: config numbers held to one set of ranges, multi-site and P25 fixes, a
+moved Phase 2 call stays one call, Harris Phase 1 aliases, bladeRF formats, network-radio link delay, and QR
+pairing for phone apps.
+
 - **Setup → Data says which storage settings wait for Trunk Recorder Pro's next start.** The store and the
   dashboard's history read most of their settings once, when the app starts: switching **Writes** to Low-write
   saved the config and the page showed the Low-write figures at once, but nothing changed until the app was
