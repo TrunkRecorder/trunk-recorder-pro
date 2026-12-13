@@ -79,7 +79,7 @@ const ANALOG_SQUELCH_DB: f64 = 6.0;
 
 /// Lowest per-channel rate the P25 receivers need.
 const MIN_CHANNEL_RATE: f64 = 24_000.0;
-/// Samples of filler [`Engine::push_gap`] pushes at a time.
+/// Samples of a stream's silence [`Engine::push_gap`] pushes at a time.
 const GAP_CHUNK: u64 = 32768;
 /// Default guard band at each edge of a source, Hz: channels this close to
 /// the band's edge aren't used (the SDR's anti-alias roll-off is there).
@@ -806,9 +806,10 @@ struct Source {
     voice_channels: u64,
     /// Being fed silence for samples that never came ([`Engine::push_gap`]).
     in_gap: bool,
-    /// u8 IQ: an I byte whose Q comes in the next buffer.
+    /// u8 IQ: an I byte whose Q comes in the next buffer (a gap between leaves it there).
     half: Option<u8>,
-    /// Real samples: the first of a pair whose second comes in the next buffer.
+    /// Real samples: the first of a pair whose second comes in the next buffer (a gap between
+    /// leaves it there).
     half_real: Option<i16>,
     /// Added to its sample clock to give the engine's clock
     /// ([`Engine::set_clock_offset`]), s.
@@ -3627,41 +3628,25 @@ impl Engine {
     /// clock here is a sample count, so this is what keeps a source's clock,
     /// and with it call times, timeouts and the matching of calls across
     /// sources, in step with the air. Conventional channels neither learn
-    /// their noise floor from the silence nor open on it. (A stream's: silence.)
+    /// their noise floor from the silence nor open on it. A radio's gap is its
+    /// channelizer's faint gap noise ([`Channelizer::feed_gap`]), block by block
+    /// as its samples would have been, but a whole block of it costs the channels'
+    /// work alone: filling for lost samples costs far less than the samples did, so
+    /// decoding that fell behind isn't put further behind by each loss. (A stream's:
+    /// silence.)
     pub fn push_gap(&self, source: usize, n: u64) {
+        self.shared.rx[source].held().src.in_gap = true;
         if self.shared.sources[source].audio {
             let quiet = vec![0.0f32; n.min(GAP_CHUNK) as usize];
-            return self.fill_gap(source, n, &quiet, 1, |q| self.push_audio(source, q, 1));
-        }
-        // Faint noise (about −80 dBFS) rather than zeros: receivers' gain
-        // control and equalisers see a signal of the kind they always idle on.
-        let mut x = 0x9e37_79b9_7f4a_7c15u64 ^ n;
-        let mut rnd = move || {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            (x >> 40) as f32 / (1u64 << 24) as f32 - 0.5
-        };
-        let real = self.shared.rx[source].held().src.front.air().is_some_and(Channelizer::is_real);
-        if real {
-            // (Real samples, two an I/Q sample: the same faint noise in the heads.)
-            let quiet: Vec<i16> = (0..2 * n.min(GAP_CHUNK)).map(|_| (rnd() * 2e-4 * 2.0 * 32768.0).round() as i16).collect();
-            self.fill_gap(source, n, &quiet, 2, |q| self.push_iq(source, IqSlice::Real16(q)));
+            let mut left = n;
+            while left > 0 {
+                let k = left.min(GAP_CHUNK) as usize;
+                self.push_audio(source, &quiet[..k], 1);
+                left -= k as u64;
+            }
         } else {
-            let quiet: Vec<Complex32> = (0..n.min(GAP_CHUNK)).map(|_| Complex32::new(rnd(), rnd()) * 2e-4).collect();
-            self.fill_gap(source, n, &quiet, 1, |q| self.push_iq(source, q));
-        }
-    }
-
-    /// [`Engine::push_gap`]: `n` samples of `quiet` (`per` values a sample, [`GAP_CHUNK`] samples
-    /// of them) pushed by `push`, the source marked in a gap meanwhile.
-    fn fill_gap<T>(&self, source: usize, n: u64, quiet: &[T], per: usize, push: impl Fn(&[T])) {
-        self.shared.rx[source].held().src.in_gap = true;
-        let mut left = n;
-        while left > 0 {
-            let k = left.min(GAP_CHUNK) as usize;
-            push(&quiet[..k * per]);
-            left -= k as u64;
+            let n = n as usize;
+            self.feed(source, n, |r, off| r.src.front.air_mut().map(|c| c.feed_gap(n - off)));
         }
         self.shared.rx[source].held().src.in_gap = false;
     }
@@ -3902,6 +3887,34 @@ mod tests {
         assert!(e.broken().is_none(), "{:?}", e.broken());
         let r = e.shared.rx[0].held();
         assert!(r.src.front.air().is_some_and(Channelizer::is_real) && r.src.half_real.is_none());
+    }
+
+    /// A radio's gap moves its clock on as many samples would (its whole blocks are the gap
+    /// noise's, with no FFT), and an odd byte from before it pairs with the samples after it.
+    #[test]
+    fn a_radios_gap_moves_its_time_on_as_samples_would() {
+        let cfg = || {
+            let sys = SystemConfig::trunked("s", vec![SiteConfig { control_channels: vec![770.5e6], ..Default::default() }]);
+            EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 770e6, rate_hz: 2.4e6, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() }
+        };
+        let (a, b) = (Engine::new(cfg()).unwrap(), Engine::new(cfg()).unwrap());
+        let bytes: Vec<u8> = (0..20_001u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let gap = 3 * 2_400_000;
+        for e in [&a, &b] {
+            e.push_iq(0, IqSlice::U8(&bytes));
+        }
+        a.push_gap(0, gap);
+        b.push_iq(0, IqSlice::U8(&vec![128; 2 * gap as usize]));
+        for e in [&a, &b] {
+            e.push_iq(0, IqSlice::U8(&bytes));
+        }
+        let clock = |e: &Engine| {
+            let r = e.shared.rx[0].held();
+            (r.src.front.sample_position(), r.src.time().to_bits(), r.src.half)
+        };
+        assert!(a.broken().is_none() && b.broken().is_none());
+        assert_eq!(clock(&a), clock(&b));
+        assert_eq!(clock(&a).0, gap + 20_001);
     }
 
     /// An earlier run's score corrects until something is measured.

@@ -223,7 +223,8 @@ Stages in order. Thread in brackets.
    (`U8`, `I16` with its `I16Scale`, `Real16`, `Iq`; `Block::iq` makes one), and every consumer takes it through one
    `push_iq` (the engine, the survey, the roll-off profiler, the sample meter; the channelizer's `feed`), so a format
    is one variant and one arm where it's read. Records drops (`Feeder::gap` feeds them to
-   `Engine::push_gap` as faint noise), feeds the wall-clock fit (`ClockFit`) and the sample meter,
+   `Engine::push_gap` as the channelizer's gap noise, whose whole blocks skip the FFT:
+   `Channelizer::feed_gap`), feeds the wall-clock fit (`ClockFit`) and the sample meter,
    then calls `Engine::push_iq` (a stream's audio: `push_audio`). 8-bit and 16-bit samples are made float
    only as the channelizer copies them into its block (`Channelizer::feed`; 16-bit
    read as its `I16Scale` says, `dsp::iq16`, one rule for the survey, profiler, meter and IQ capture too): float
@@ -237,7 +238,8 @@ Stages in order. Thread in brackets.
    the `Inbox` making real samples IQ where it does, mark their work begun and ended in the thread's `Busy`
    (`Feeder::busy`), which can be read at any instant with the work under way included. That gives
    the share of the time each source's decoding thread is busy, between two reads (not per sample
-   received: filling in for lost samples is work too; and time in decoding work, waits for a CPU
+   received: filling in for lost samples is work too, though a whole block of gap is its channels' work
+   alone; and time in decoding work, waits for a CPU
    included, not CPU use). One `Window` per source measures it with the queue's fill and the longest
    wait, closed each rate window into a `Reading`: the status's figures, and the minute's (the
    readings of the windows that closed in it, added). The load is the busiest thread's reading. The
@@ -375,6 +377,22 @@ blocks × 16,384 × 8 bytes ≈ 26 MB per source at 2.4 MSPS). `add_head` replay
 of stored blocks (M-point work only) so a voice channel opened when a grant arrives starts with
 the air *before* the grant. It also returns the absolute input-sample index of the head's first
 output, which ties frame times to the source clock. Live and replayed output are identical.
+
+**Gaps.** Samples that never came (`Engine::push_gap`) are fed as `feed_gap(n)`: a fixed faint
+noise (about −80 dBFS) whose sample s is `w[s mod W]`, W = k·L ≥ 32,768 samples (`GapFill`), so
+every gap block with the same `block mod k` holds the same samples and has the same spectrum,
+worked out once (k forward FFTs, real samples' split as `feed` would). A whole block of gap after
+one already in the gap (its overlap, the last P−1 samples, gap too: `hist_gap`) runs the heads on
+that cached spectrum: no conversion, no forward FFT, and its ring slot only tagged (`slot_gap`;
+`spectrum(b)` reads either). The block where a gap starts or ends is filled by copying the noise
+and run as any other, and `hist` is written out from the noise when a block after whole gap
+blocks needs it. The result is bit for bit what feeding the noise would give: the same block
+cadence, positions, heads' output, spectra and pre-roll (`a_gap_is_its_noise_fed`), so every
+sample-counted clock downstream moves on as before. At 61.44 MS/s a second of gap costs under 1 %
+of a second of samples in the channelizer (`channelizer::speed::gap_cost`); what's left is each
+channel's own work on its block. This matters because filling runs on the decoding thread before
+the next real block: had it cost what samples cost, a source whose decoding fell behind would
+lose more for each loss it filled, and its losses grew minute by minute.
 
 **Other outputs from the same spectra:** the waterfall (`power_spectrum`), the noise floor per
 slice (`noise_profile`: median |X|² / ln 2, in `floor_slices(fs)` slices: 64, fewer where a slice
@@ -1120,7 +1138,9 @@ begun nearest it. Every copy saved gets the same `transmission_id`, from the fir
   and counts its samples as `dropped`, told with the next block that does get through, so the
   driver keeps collecting and the device's buffer isn't what overflows. A capture file's sink
   (`live: false`) waits: nothing is lost, it just runs slower. The feeder fills dropped samples
-  with faint noise (`push_gap`, up to 10 s) so sample time stays in step with the air. Loss nobody
+  with faint noise (`push_gap`, up to 10 s) so sample time stays in step with the air, at a small
+  fraction of the samples' cost ([Gaps](#3-the-channelizer-trunk-coresrcdspchannelizerrs)), so
+  a source whose decoding fell behind isn't put further behind by filling for what it lost. Loss nobody
   reports is caught by the clock fit: if the offset stays beyond 5 ms for 3 windows, the clock is
   re-anchored and the log says so.
 - **Everything after decoding is non-blocking, with an explicit policy per queue.** Nothing
@@ -1890,7 +1910,8 @@ the radio's crystal error against the computer's clock.
 10. **Gaps** (`Feeder::gap`, `Feeder::idle`; `fill_quiet` in the browser): samples a driver reports
     dropped (up to 10 s, `MAX_GAP_S`), and silence for a running source quiet for over 1 s
     (`QUIET_MS`), are fed as faint noise (a stream's audio as silence) and counted as samples, so
-    sample time keeps pace with the air. A radio opened again (`SourceMsg::Reopened`,
+    sample time keeps pace with the air. A radio's noise is the channelizer's gap noise
+    (`Channelizer::feed_gap`): its whole blocks cost the channels' work, not the FFT. A radio opened again (`SourceMsg::Reopened`,
     `Feeder::resume`) has what it missed filled in before its next block: the wall clock since its
     last block, less what was filled in since, not counted as lost (a network radio's reconnect is
     shorter than its 5 s quiet). Not a stream's: its server sends its last seconds as it's connected
