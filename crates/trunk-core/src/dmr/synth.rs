@@ -366,6 +366,36 @@ mod tests {
         assert!(matches!(out.as_slice(), [SlotEvent::Data { data_type: 6, ok: false }]));
     }
 
+    /// Unified Single Block Data has a CRC-CCITT under mask $3333 (ETSI TS 102 361-1
+    /// Table B.21): a block that passes its BPTC but not its CRC is bad, keyed system or
+    /// not, and USBD doesn't vote on whether the system keys its CRCs.
+    #[test]
+    fn usbd_crc_is_checked() {
+        use crate::dmr::slot::{SlotDecoder, DT_USBD};
+        let usbd = |good: bool| {
+            let mut bits = unpack(&[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a]);
+            let crc = crc_ccitt(&bits) ^ super::super::fec::MASK_USBD ^ (!good) as u16;
+            bits.extend((0..16).rev().map(|i| (crc >> i & 1) as u8));
+            crate::dmr::Burst { cach: [0; 12], dibits: data_burst(5, DT_USBD, &bptc196_encode(&bits.try_into().unwrap())), rel: [1.0; 264], sync: Some(SyncKind::BsData), sync_errs: 0, sample: 0.0 }
+        };
+        for keyed in [false, true] {
+            let mut s = SlotDecoder::default();
+            s.keyed = keyed;
+            let mut out = Vec::new();
+            s.burst(&usbd(true), &mut out);
+            assert!(matches!(out.as_slice(), [SlotEvent::Data { data_type: 11, ok: true }]), "keyed {keyed}: {out:?}");
+            assert_eq!((s.good_blocks, s.color_code), (1, Some(5)));
+            let mut s = SlotDecoder::default();
+            s.keyed = keyed;
+            let mut out = Vec::new();
+            for _ in 0..8 {
+                s.burst(&usbd(false), &mut out);
+            }
+            assert!(out.iter().all(|e| matches!(e, SlotEvent::Data { data_type: 11, ok: false })), "keyed {keyed}: {out:?}");
+            assert_eq!((s.bad_blocks, s.color_code, s.keyed), (8, None, keyed));
+        }
+    }
+
     #[test]
     fn gps_reaches_call_json_and_unit_events_on_conventional_and_trunked_channels() {
         let (fs, center, freq) = (1_200_000.0, 460_000_000.0, 460_050_000.0);

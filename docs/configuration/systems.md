@@ -278,7 +278,7 @@ when one doesn't match, and why the file's numbers are decimal while Setup shows
 
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
-| `nac` | | (any) | integer | P25 NAC |
+| `nac` | | (any) | integer | P25 NAC; `$F7E` (3966) or `$F7F` (3967) is any, as the standard reserves them |
 | `wacn` | | (any) | integer | P25 WACN |
 | `sysId` | | (any) | integer | P25 or SmartNet System ID; NXDN Type-C system code |
 | `rfss` | | (any) | integer | P25 RFSS |

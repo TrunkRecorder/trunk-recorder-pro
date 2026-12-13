@@ -388,7 +388,7 @@ impl Access {
             let nac = match body {
                 "" if tg.is_some() => None,
                 _ if body.is_empty() || body.len() > 3 => return Err(bad()),
-                _ => Some(u16::from_str_radix(body, 16).map_err(|_| bad())?).filter(|&n| n != 0xf7e && n != 0xf7f),
+                _ => crate::p25::nac_named(u16::from_str_radix(body, 16).map_err(|_| bad())?),
             };
             return Ok((nac.is_some() || tg.is_some()).then_some(Access::P25 { nac, tg }));
         }
@@ -1342,6 +1342,7 @@ impl Conventional {
             // For the tone detector.
             subaudible: ch.mode().has_fm(),
             audio: ch.pick.is_some(),
+            conventional: true,
             ignore_hz: ch.ignored.clone(),
             ..VoiceSpec::for_channel(kind, rate, t0, ch.freq_hz, meter_thr, &decoding)
         };
