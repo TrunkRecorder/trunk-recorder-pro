@@ -24,6 +24,7 @@ pub mod problems;
 pub mod profile;
 pub mod protocol;
 pub mod rates;
+pub mod retired;
 pub mod samples;
 pub mod saving;
 pub mod session;

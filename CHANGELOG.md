@@ -5,6 +5,19 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A plugin delay written as before v0.7.0 is refused, saying to re-enter it** (#413). A rule with only
+  `exceptTalkgroups` loaded, the key kept as unknown and `talkgroups` read as every talkgroup, so "all but
+  1001" delayed 1001 too; `talkgroups` as a list was refused with serde's words. Both are now refused with what
+  to write. A key that's gone or changes shape goes in one table (`retired::RETIRED`), and a test fails when a
+  config key leaves the schema or changes shape without an entry there (`trunk-app/src/config_keys.txt` keeps
+  every key read since v0.6.6).
+- **A signal of a pattern this version doesn't know keeps its name, and Setup opens it** (#413). Such a pattern
+  read as `other` and was saved back as `"other"`, losing its name; opening it in Setup crashed the page. It's
+  now kept as written (`config::Kept`, for any such field), Setup says it isn't one this version knows, and
+  protocol.ts's `TonePatternKind` has `"other"`. Tests try a newer name in every set-valued config field
+  (refused naming it, or saved as written), and check that every SDK name protocol.ts lists includes the one an
+  unknown name reads as.
+
 ## [0.7.0] — 2026-12-12
 
 A release that tidies what the recorder says, and names everything by id. **It changes the wire:** an interface

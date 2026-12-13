@@ -1649,6 +1649,16 @@ it learns. The command-line flags that override it for one run are in
   channel `mode`…): each is declared once by the `choice!` macro (`trunk-app/src/choice.rs`) with
   its names, read in any case (`"P25"`, `"QPSK"`), "" meaning the default. A source's `type` is the
   tag of `Source`, put in its own case by `Config::from_value` before it is read.
+- A field holding an SDK enum that reads unknown names as `Other` is a `config::Kept<T>`: read as `T`,
+  and saved back as written when `T` wouldn't write it the same (`SignalDef.pattern`). The test
+  `every_unknown_name_is_refused_or_saved_as_written` tries a newer name in every set-valued field the
+  schema has: refused naming it, or saved back as written.
+- A key that's gone, or now reads in another shape, is in `retired::RETIRED` (its old shape, what to
+  say, example configs), refused as its type is read (`retired::list` on `pluginDelays`; a type takes
+  it with `retired::Named`) rather than kept as unknown and silently doing something else. Every key
+  the config has read, with its shape, is in `trunk-app/src/config_keys.txt` (it only grows:
+  `TRP_WRITE=1`); `every_config_key_ever_read_is_read_or_refused` fails when one leaves the schema,
+  or changes shape, with no entry.
 - Number ranges have one home, `trunk-app/src/limits.rs` (`Limit`: its text, `contains`, `clamp`,
   `hold`). Its test writes `web/src/limits.gen.ts` (`TRP_WRITE=1`), which Setup holds a typed value to
   (`limits.ts`: `range`, `within`, `rangeText`) and `npm run schema` stamps onto the schema's

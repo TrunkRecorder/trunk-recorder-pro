@@ -287,8 +287,8 @@ export interface ShareStatus {
   error: string | null;
 }
 
-/** A kind of system, as the recorder names it (`SystemKind`; the server's tests check the list). */
-export type SystemKindName = "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional";
+/** A kind of system, as the recorder names it (`SystemKind`; the server's tests check the list; "other": one a newer version names). */
+export type SystemKindName = "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional" | "other";
 
 /** What a channel's voice is, as the recorder names it (`VoiceMode`; the server's tests check the list). */
 export type VoiceModeName = "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96" | "provoice" | "tetra" | "fm" | "am";
@@ -361,7 +361,7 @@ export interface System {
    *  "ltr": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a
    *  control channel is watched; `lcnTableHz` names their LCNs (else learned from the air).
    *  "tetra": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed. */
-  type: Exclude<SystemKindName, "conventional">;
+  type: Exclude<SystemKindName, "conventional" | "other">;
   /** NXDN: "typeC" (a control channel; the default) or "typeD" (IDAS distributed: list every repeater). */
   nxdnType?: "typeC" | "typeD";
   /** SmartNet: the voice of a talkgroup never heard granted. */
@@ -387,8 +387,8 @@ export interface System {
   sites: Site[];
 }
 
-/** A call's tone pattern, as the call JSON's `tone_patterns` names it. */
-export type TonePatternKind = "two_tone" | "long" | "hi_low" | "pulsed" | "digits" | "morse" | "sequence" | "beep";
+/** A call's tone pattern, as the call JSON's `tone_patterns` names it ("other": one a newer version names, the recorder doesn't know). */
+export type TonePatternKind = "two_tone" | "long" | "hi_low" | "pulsed" | "digits" | "morse" | "sequence" | "beep" | "other";
 
 /**
  * A tone signal a system sends: a page (two tones), an alert, a warble, a digit string, a Morse ID. Its `id` is unique
@@ -399,7 +399,8 @@ export interface SignalDef {
   id: string;
   /** What people call it (absent: its id). */
   name?: string;
-  pattern: TonePatternKind;
+  /** A pattern the recorder doesn't know (a newer version's) is sent, and saved, as written: a problem. */
+  pattern: TonePatternKind | (string & {});
   /** Its tones, Hz, in order (as the call JSON's `tones`; digits: none). */
   tonesHz?: number[];
   /** Digits: the string; Morse: the text. */

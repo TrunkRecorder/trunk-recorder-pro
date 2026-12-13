@@ -804,6 +804,16 @@ fn every_message_type_is_declared() {
     assert_eq!(to.difference(&read).collect::<Vec<_>>(), Vec::<&String>::new(), "in protocol.ts's ToRecorder but not read");
 }
 
+/// The names a type is sent as: each of `all`, then the one it reads a name it doesn't know as (an
+/// SDK enum's `Other`, sent as "other"), which protocol.ts must name too: the web gets it.
+fn sent<T: serde::de::DeserializeOwned + serde::Serialize>(all: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = all.into_iter().collect();
+    if let Ok(t) = serde_json::from_value::<T>("zz_newer_name".into()) {
+        names.push(serde_json::to_value(t).unwrap().as_str().unwrap().to_string());
+    }
+    names
+}
+
 /// protocol.ts names a call's fates as the recorder's enums spell them (`why`, `reason`, `end_reason`).
 #[test]
 fn the_fates_protocol_ts_names_are_the_recorders() {
@@ -818,19 +828,19 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     assert_eq!(lost, trunk_app::protocol::LossKind::ALL.map(|k| k.key().to_string()));
     // (And the spans of history a chart asks for.)
     assert_eq!(keys("StatsRange"), trunk_app::protocol::SPANS.map(|s| s.0.to_string()));
-    assert_eq!(keys("LogLevel"), trunk_recorder_plugin::Level::ALL.map(|l| l.name().to_string()));
+    assert_eq!(keys("LogLevel"), sent::<trunk_recorder_plugin::Level>(trunk_recorder_plugin::Level::ALL.map(|l| l.name().to_string())));
     // (And what a call's tones make up.)
-    assert_eq!(keys("TonePatternKind"), trunk_recorder_plugin::PatternKind::ALL.map(|k| k.name().to_string()));
+    assert_eq!(keys("TonePatternKind"), sent::<trunk_recorder_plugin::PatternKind>(trunk_recorder_plugin::PatternKind::ALL.map(|k| k.name().to_string())));
     // (And what a radio did, as a unit event says it.)
-    assert_eq!(keys("UnitKind"), trunk_recorder_plugin::UnitWhat::ALL.map(|w| w.key.to_string()));
+    assert_eq!(keys("UnitKind"), sent::<trunk_recorder_plugin::UnitWhat>(trunk_recorder_plugin::UnitWhat::ALL.map(|w| w.key.to_string())));
     // (And a plugin's states, and what became of a call at one.)
-    assert_eq!(keys("PluginState"), trunk_recorder_plugin::State::ALL.map(|s| s.key().to_string()));
+    assert_eq!(keys("PluginState"), sent::<trunk_recorder_plugin::State>(trunk_recorder_plugin::State::ALL.map(|s| s.key().to_string())));
     use trunk_recorder_plugin::Outcome;
     assert_eq!(keys("PluginOutcome"), [Outcome::Ok, Outcome::Skipped, Outcome::Declined, Outcome::Failed].map(|o| serde_json::to_value(o).unwrap().as_str().unwrap().to_string()), "the SDK's Outcome");
     // (And the kinds of system, voice modes, vocoders and survey signals the interface names.)
-    assert_eq!(keys("SystemKindName"), trunk_recorder_plugin::SystemKind::ALL.map(|k| k.name().to_string()));
-    assert_eq!(keys("VoiceModeName"), trunk_recorder_plugin::VoiceMode::ALL.map(|m| m.name().to_string()));
-    assert_eq!(keys("CodecName"), trunk_recorder_plugin::Codec::ALL.map(|c| c.key().to_string()));
+    assert_eq!(keys("SystemKindName"), sent::<trunk_recorder_plugin::SystemKind>(trunk_recorder_plugin::SystemKind::ALL.map(|k| k.name().to_string())));
+    assert_eq!(keys("VoiceModeName"), sent::<trunk_recorder_plugin::VoiceMode>(trunk_recorder_plugin::VoiceMode::ALL.map(|m| m.name().to_string())));
+    assert_eq!(keys("CodecName"), sent::<trunk_recorder_plugin::Codec>(trunk_recorder_plugin::Codec::ALL.map(|c| c.key().to_string())));
     // (And what names a found radio, and the fields every one has: the rest are left out when they say nothing.)
     use trunk_app::config::Device;
     assert_eq!(keys("RadioBy"), [Device::Serial, Device::Args, Device::Address].map(|d| d.key().to_string()));

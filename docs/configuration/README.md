@@ -63,7 +63,11 @@ with `--config` files in different folders never share band plans, talker aliase
   and a delay rule. Notes of your own there survive the interface saving the file. Unknown keys
   anywhere else (inside a source, a channel, `expect`, `unitNames`, a system's own `recording`,
   `m4a`, `ramSpool`, an interface, a plugin's entry, `monitor`) are dropped the next time the file is
-  saved.
+  saved. A signal's `pattern` this version doesn't know (a newer version's) is kept as written too:
+  Start says the signal isn't one it can use.
+- **A key a version stopped reading is refused**, not kept, when keeping it would quietly change what
+  the config does: the message says what to write instead. So far: a plugin delay's
+  `exceptTalkgroups`, and its `talkgroups` written as a list (both v0.7.0: re-enter the delay).
 - **Talkgroups aren't in the config.** Each system's talkgroup file is kept in the
   [store](storage.md); Setup loads and downloads it as Trunk Recorder's CSV.
 - **The interface saves the whole file on every change**, so hand edits made while the app is running

@@ -1130,7 +1130,7 @@ pub struct System {
     pub plugins: BTreeMap<String, serde_json::Value>,
     /// How long plugins wait for its calls (all, some talkgroups', some
     /// plugins'): see [`DelayRule`]. These come before the whole recorder's.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::retired::list")]
     pub plugin_delays: Vec<DelayRule>,
     /// The tone signals it sends (pages, alerts, digit strings, Morse IDs): see [`SignalDef`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1162,8 +1162,9 @@ pub struct SignalDef {
     /// What people call it (empty: its id).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
-    /// The call JSON's `pattern` (one this version doesn't know: `Other`, a problem).
-    pub pattern: PatternKind,
+    /// The call JSON's `pattern` (one this version doesn't know: `Other`, a
+    /// problem, and saved back as written).
+    pub pattern: Kept<PatternKind>,
     /// Its tones, Hz, in order (as the call JSON's `tones`; digits: none).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tones_hz: Vec<f64>,
@@ -1200,7 +1201,7 @@ impl SignalDef {
         }
         Some(trunk_core::dsp::inband::signal::Signal {
             id: self.id.trim().to_string(),
-            pattern: self.pattern,
+            pattern: *self.pattern,
             hz: self.tones_hz.iter().map(|&f| f as f32).collect(),
             digits: self.digits.trim().to_string(),
             knox: self.knox,
@@ -1235,9 +1236,10 @@ impl SignalDef {
         if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
             return Some(format!("Signal {id}: an id is letters, digits, _ and - (it is written SYSTEM:{id} where the system isn't said)."));
         }
-        let kind = self.pattern;
+        let kind = *self.pattern;
         if kind == PatternKind::Other {
-            return Some(format!("Signal {name}: its pattern isn't one this version knows."));
+            let called = self.pattern.unknown().map_or(String::new(), |v| format!(" {}", v.as_str().map_or_else(|| v.to_string(), str::to_string)));
+            return Some(format!("Signal {name}: its pattern{called} isn't one this version knows."));
         }
         // (A tone no source can ever match.)
         let never = self.tones_hz.iter().find(|&&f| ToneReach::of(f as f32) == ToneReach::Nowhere);
@@ -1477,6 +1479,56 @@ fn is_zero_u16(v: &u16) -> bool {
 }
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
+}
+
+/// A config value of a type that reads names this version doesn't know as
+/// one of its own (an SDK enum's `Other`): read as that, and what was written
+/// kept when `T` wouldn't write it back the same (a newer version's name), so
+/// a save writes it as it was, as the config keeps every key it doesn't know.
+/// Every such config field is one of these
+/// (`every_unknown_name_is_refused_or_saved_as_written` tries each).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Kept<T> {
+    pub is: T,
+    written: Option<serde_json::Value>,
+}
+
+impl<T> Kept<T> {
+    /// What was written, when it isn't what `T` writes ("chirp", read as `Other`).
+    pub fn unknown(&self) -> Option<&serde_json::Value> {
+        self.written.as_ref()
+    }
+}
+
+impl<T> std::ops::Deref for Kept<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.is
+    }
+}
+
+impl<T> From<T> for Kept<T> {
+    fn from(is: T) -> Self {
+        Kept { is, written: None }
+    }
+}
+
+impl<T: Serialize> Serialize for Kept<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match &self.written {
+            Some(v) => v.serialize(s),
+            None => self.is.serialize(s),
+        }
+    }
+}
+
+impl<'de, T: Serialize + serde::de::DeserializeOwned> Deserialize<'de> for Kept<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        let is: T = serde_json::from_value(v.clone()).map_err(serde::de::Error::custom)?;
+        let written = (serde_json::to_value(&is).ok().as_ref() != Some(&v)).then_some(v);
+        Ok(Kept { is, written })
+    }
 }
 
 /// A system's record in the community directory: its ID there. (What
@@ -2023,7 +2075,7 @@ pub struct Conventional {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub plugins: BTreeMap<String, serde_json::Value>,
     /// How long plugins wait for their calls, as a trunked system's ([`System::plugin_delays`]).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::retired::list")]
     pub plugin_delays: Vec<DelayRule>,
     /// The tone signals they send, as a trunked system's ([`System::signals`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -2573,6 +2625,10 @@ pub struct DelayRule {
     /// kept, and saved back as they were.
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
+}
+
+impl crate::retired::Named for DelayRule {
+    const NAME: &'static str = "DelayRule";
 }
 
 impl Default for Recording {
@@ -3204,7 +3260,7 @@ pub struct Config {
     pub plugins: BTreeMap<String, PluginSetup>,
     /// How long plugins wait for calls, for every system ([`DelayRule`]);
     /// a system's own come first.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::retired::list")]
     pub plugin_delays: Vec<DelayRule>,
     /// Encryption key sources, by name; a system names one in its `keys`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -4749,7 +4805,8 @@ pub fn talkgroups_path(dir: &Path, short_name: &str) -> PathBuf {
 fn pattern_kinds_ts() -> String {
     use trunk_core::dsp::inband::pattern::info;
     let mut ts = String::from("// Written from the recorder's table (trunk-core dsp/inband/pattern.rs, pattern::info): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_pattern_kinds_are_these` writes it again.\n\n/** Each kind of tone pattern: the lengths ▶ plays where a signal gives none, s (each tone in turn, the last for any after). */\nexport const PATTERN_KINDS = {\n");
-    for k in PatternKind::ALL {
+    // (And `other`: what a pattern the recorder doesn't know is, which the web is sent too.)
+    for k in PatternKind::ALL.into_iter().chain([PatternKind::Other]) {
         let i = info(k);
         ts += &format!("  {}: {{ usualS: [{}] }},\n", k.name(), i.usual_s.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(", "));
     }
@@ -5045,9 +5102,10 @@ mod tests {
         assert_eq!(back["signals"][0], page);
         assert_eq!(back["signals"][1], serde_json::json!({ "id": "SIREN_SIGNAL_1", "pattern": "digits", "digits": "091363" }), "defaults left out");
         // A pattern this version doesn't know reads as Other, a problem, which Start says; the engine leaves it out.
-        assert_eq!(sys.signals[2].pattern, PatternKind::Other);
+        assert_eq!(*sys.signals[2].pattern, PatternKind::Other);
+        assert_eq!(back["signals"][2], serde_json::json!({ "id": "NEWER", "pattern": "chirp" }), "saved back as written");
         assert_eq!(engine_signals(&sys.signals).iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["NORWALK_EMS", "SIREN_SIGNAL_1"]);
-        assert_eq!(signals_problem("x", &sys.signals).unwrap(), "x: Signal NEWER: its pattern isn't one this version knows.");
+        assert_eq!(signals_problem("x", &sys.signals).unwrap(), "x: Signal NEWER: its pattern chirp isn't one this version knows.");
     }
 
     #[test]
@@ -6237,6 +6295,131 @@ mod tests {
         assert_eq!(back["multisite"]["window"], 3);
         assert_eq!(serde_json::from_value::<Config>(back.clone()).unwrap(), c);
         assert!(back["conventional"][0].get("channelFileStatus").is_none(), "an empty status isn't written");
+    }
+
+    /// Every config field whose value is one of a set of names (an enum in
+    /// docs/api/protocol.schema.json), written with a name this version doesn't
+    /// know (a newer version's), is refused saying it, or saved back as written
+    /// ([`Kept`]): never read as something else and saved over. Each is tried in a
+    /// config of its own, once with its first name (which must load) and once
+    /// with the unknown one.
+    #[test]
+    fn every_unknown_name_is_refused_or_saved_as_written() {
+        use serde_json::Value;
+        #[derive(Clone)]
+        enum Seg {
+            /// A key, with what its object needs beside it.
+            Key(String, serde_json::Map<String, Value>),
+            Index,
+        }
+        type Place = (String, Vec<Seg>, String);
+        let schema: Value = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/api/protocol.schema.json")).unwrap()).unwrap();
+        let defs = &schema["definitions"];
+        // A set's first name, when `p` is one.
+        let first = |p: &Value| -> Option<String> {
+            let p = match p.get("$ref").and_then(Value::as_str) {
+                Some(r) => &defs[r.rsplit('/').next().unwrap()],
+                None => p,
+            };
+            p["enum"].as_array()?.iter().find_map(|n| n.as_str().map(str::to_string))
+        };
+        // The least a field can be written as: its constant, first name, nothing, or an object of what it needs.
+        fn least(defs: &Value, p: &Value) -> Value {
+            if let Some(c) = p.get("const") {
+                return c.clone();
+            }
+            if let Some(r) = p.get("$ref").and_then(Value::as_str) {
+                return least(defs, &defs[r.rsplit('/').next().unwrap()]);
+            }
+            if let Some(n) = p.get("enum").and_then(|e| e.get(0)) {
+                return n.clone();
+            }
+            if let Some(b) = p.get("anyOf").or(p.get("oneOf")).and_then(|a| a.get(0)) {
+                return least(defs, b);
+            }
+            match p["type"].as_str() {
+                Some("string") => "".into(),
+                Some("number" | "integer") => 0.into(),
+                Some("boolean") => false.into(),
+                Some("array") => serde_json::json!([]),
+                _ => Value::Object(needs(defs, p, "")),
+            }
+        }
+        // What an object needs beside `key`: its other required fields, at their least.
+        fn needs(defs: &Value, obj: &Value, key: &str) -> serde_json::Map<String, Value> {
+            let required = obj["required"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|k| *k != key);
+            required.map(|k| (k.to_string(), least(defs, &obj["properties"][k]))).collect()
+        }
+        // An object's fields (`name`: its type, or where it is when it has none of its own).
+        fn walk(defs: &Value, obj: &Value, name: &str, at: &mut Vec<Seg>, open: &mut Vec<String>, out: &mut Vec<Place>, first: &dyn Fn(&Value) -> Option<String>) {
+            if open.iter().any(|n| n == name) {
+                return;
+            }
+            open.push(name.to_string());
+            for (k, p) in obj["properties"].as_object().into_iter().flatten() {
+                at.push(Seg::Key(k.clone(), needs(defs, obj, k)));
+                visit(defs, p, &format!("{name}.{k}"), at, open, out, first);
+                at.pop();
+            }
+            open.pop();
+        }
+        fn visit(defs: &Value, p: &Value, key: &str, at: &mut Vec<Seg>, open: &mut Vec<String>, out: &mut Vec<Place>, first: &dyn Fn(&Value) -> Option<String>) {
+            if let Some(f) = first(p) {
+                return out.push((key.to_string(), at.clone(), f));
+            }
+            if let Some(r) = p.get("$ref").and_then(Value::as_str) {
+                let name = r.rsplit('/').next().unwrap();
+                return if defs[name].get("properties").is_some() { walk(defs, &defs[name], name, at, open, out, first) } else { visit(defs, &defs[name], key, at, open, out, first) };
+            }
+            if p.get("properties").is_some() {
+                return walk(defs, p, key, at, open, out, first);
+            }
+            for b in p.get("anyOf").or(p.get("oneOf")).and_then(Value::as_array).into_iter().flatten() {
+                visit(defs, b, key, at, open, out, first);
+            }
+            if let Some(items) = p.get("items") {
+                at.push(Seg::Index);
+                visit(defs, items, key, at, open, out, first);
+                at.pop();
+            }
+            if let Some(more) = p.get("additionalProperties").filter(|m| m.is_object()) {
+                at.push(Seg::Key("x".into(), Default::default()));
+                visit(defs, more, key, at, open, out, first);
+                at.pop();
+            }
+        }
+        let mut places = vec![];
+        walk(defs, &defs["Config"], "Config", &mut vec![], &mut vec![], &mut places, &first);
+        let build = |path: &[Seg], leaf: &str| path.iter().rev().fold(Value::from(leaf), |v, s| match s {
+            Seg::Key(k, beside) => {
+                let mut o = beside.clone();
+                o.insert(k.clone(), v);
+                Value::Object(o)
+            }
+            Seg::Index => serde_json::json!([v]),
+        });
+        let pointer = |path: &[Seg]| path.iter().map(|s| match s { Seg::Key(k, _) => format!("/{k}"), Seg::Index => "/0".into() }).collect::<String>();
+        const NEW: &str = "zz_newer_name";
+        let (mut tried, mut wrong) = (std::collections::BTreeSet::new(), vec![]);
+        for (key, path, name) in &places {
+            if let Err(e) = Config::from_value(build(path, name)) {
+                wrong.push(format!("{key}: with {name:?}, doesn't load ({e}): the test needs to build more beside it"));
+                continue;
+            }
+            tried.insert(key.clone());
+            match Config::from_value(build(path, NEW)) {
+                Err(e) if e.to_string().contains(NEW) => {}
+                Err(e) => wrong.push(format!("{key}: refused without saying which ({e})")),
+                Ok(c) => {
+                    let back = serde_json::to_value(&c).unwrap();
+                    if back.pointer(&pointer(path)) != Some(&Value::from(NEW)) {
+                        wrong.push(format!("{key}: read, and saved as {:?}", back.pointer(&pointer(path))));
+                    }
+                }
+            }
+        }
+        assert!(tried.contains("SignalDef.pattern") && tried.contains("Config.sources.gainMode") && tried.len() >= 27, "tried {}: {tried:?}", tried.len());
+        assert!(wrong.is_empty(), "names this version doesn't know, lost or refused without a word:\n{}", wrong.join("\n"));
     }
 
     /// A source is stored flat — its kind's keys beside the ones every
