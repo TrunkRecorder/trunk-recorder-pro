@@ -36,6 +36,7 @@ import type {
   DataTable,
   FromRecorder,
   LogLine,
+  M4aEncoder,
   Phase,
   InstallProgress,
   PluginsList,
@@ -1670,7 +1671,7 @@ export function removePlugin(id: string): void {
   transport.send({ type: "removePlugin", id });
 }
 /** M4A for the plugins that upload it. */
-export function setM4a(patch: { encoder?: string; bitrateKbps?: number }): void {
+export function setM4a(patch: { encoder?: M4aEncoder; bitrateKbps?: number }): void {
   updateConfig((x) => void (x.recording.m4a = { ...(x.recording.m4a ?? { encoder: "auto", bitrateKbps: 32 }), ...patch }));
 }
 // ── the stores ───────────────────────────────────────────────────────────────

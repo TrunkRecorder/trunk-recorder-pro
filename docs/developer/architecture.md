@@ -1613,6 +1613,14 @@ it learns. The command-line flags that override it for one run are in
   channel `mode`…): each is declared once by the `choice!` macro (`trunk-app/src/choice.rs`) with
   its names, read in any case (`"P25"`, `"QPSK"`), "" meaning the default. A source's `type` is the
   tag of `Source`, put in its own case by `Config::from_value` before it is read.
+- Number ranges have one home, `trunk-app/src/limits.rs` (`Limit`: its text, `contains`, `clamp`,
+  `hold`). Its test writes `web/src/limits.gen.ts` (`TRP_WRITE=1`), which Setup holds a typed value to
+  (`limits.ts`: `range`, `within`, `rangeText`) and `npm run schema` stamps onto the schema's
+  properties as `minimum` / `maximum` (served at `/api/schema`); protocol.ts types none. A config that
+  comes in is held to them once, by `Config::hold_to_limits` (the one list of which setting has which
+  range) in `accept`, which logs each value it changed; what runs, what's shown and what's next saved
+  is the held config, so nothing downstream clamps again. `replay` holds the config its flags or
+  capture make the same way.
 - In code a `Source` (`trunk-app/src/config.rs`) holds the keys every type has plus a
   `kind: SourceKind` (flattened, tagged by `type`) with the rest; the JSON stays flat.
 
@@ -1689,9 +1697,8 @@ recording, or an edit of that radio (`Slot::edited`), stops the tuning.
 8. One frequency in two conventional systems.
 9. A channel frequency ≤ 0, or outside every source.
 10. A code that doesn't parse for its mode.
-11. An analog channel's `bandwidthKhz` outside 4–20, or a `demod` setting out of range.
-12. A file name format with a token nobody knows (the config's, or a system's own).
-13. Rows sharing a frequency that can't be told apart.
+11. A file name format with a token nobody knows (the config's, or a system's own).
+12. Rows sharing a frequency that can't be told apart.
 
 The interface runs this same code (section 13.3), so Setup says what Start will say.
 
