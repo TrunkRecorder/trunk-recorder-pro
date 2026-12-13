@@ -48,9 +48,18 @@ const TICK_MS: f64 = 1000.0;
 
 /// What outlives a session: the radio registry, the names it answers with,
 /// the event monitor (shared with the platform, which answers queries
-/// and adds its own events), and the dashboard's history where the platform keeps one.
+/// and adds its own events), the dashboard's history where the platform keeps one, and the
+/// sequence calls are numbered from.
+///
+/// Anything here that keeps a run's own numbers keeps them past the run, so a run must not use one
+/// again: calls are numbered from `calls` across every run attached to it (#406). The
+/// `a_restarted_run_*` tests in `session.rs` hold every kept thing to that.
 #[derive(Default)]
 pub struct Shared {
+    /// Every run's calls are numbered from this one sequence, so a call number isn't used twice while
+    /// the app runs: a tone, a plugin or the web that kept a call by its number can't take a later
+    /// run's call for it. (Restored from the store, a tone keeps no call number: 0, which none has.)
+    pub calls: trunk_core::trunk::calls::CallIds,
     pub radio: Mutex<Registry>,
     pub names: Mutex<NameBook>,
     pub monitor: Mutex<Monitor>,

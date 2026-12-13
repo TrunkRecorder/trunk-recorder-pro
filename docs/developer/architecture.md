@@ -1559,7 +1559,8 @@ of each site; `adjacent`, a watched site's detail (`WatchedDetail`) and `patches
 - `poll(now_ms, &mut Vec<Output>)` drains the engine's events and turns them into `Output`s
   (below); `finish(&mut out)` ends every call (stop / end of input).
 - `set_talkgroups` applies a system's talkgroup file edited while recording; `set_keys` its keys.
-  `attach` hands it the platform's `stats::Shared` (registry, `NameBook` and monitor). A
+  The desktop app builds each run's session `Session::on` the platform's `stats::Shared` (registry,
+  `NameBook`, monitor, and the call-number sequence; `runtime::run_session`); `Session::new` gives one its own. A
   `radioQuery` is answered by `Shared::radio_query`, named from the `NameBook`, which the session
   keeps as its engine has the talkgroups; both builds answer this way.
 - Its persistence hooks are in section 10.7.
@@ -2019,7 +2020,12 @@ asks.
   by short name; the session keeps it current, the desktop app fills it at start, on config
   changes and talkgroup edits. Both builds answer `radioQuery` through it.
 - **`stats::Shared`** holds the registry, the name book and the monitor so they outlive a
-  recording session; the platform answers queries from it.
+  recording session; the platform answers queries from it. It also holds `calls`, the one sequence every
+  run's calls are numbered from (`EngineConfig::call_ids`): what outlives a run keeps calls by their
+  numbers (a tone until its call is saved, a plugin, the web), so a run started again must not number a
+  call as an earlier run did (#406). Anything else kept here must go by what stays the same across runs
+  (a system's, site's or source's id), not a run's own numbers or places; the `a_restarted_run_*` and
+  `a_run_started_again_*` tests start two runs on one `Shared` to hold to that.
 
 ---
 

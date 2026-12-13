@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 use trunk_core::metrics;
-use trunk_core::trunk::{heard_code, Call, CallLoss, ChannelKind, Engine, Event, Identity, LiveAudio, NoteLevel, NotRecorded, NotSaved, ProtocolStatus, SystemId, TapSet};
+use trunk_core::trunk::{heard_code, Call, CallLoss, ChannelKind, Engine, EngineConfig, Event, Identity, LiveAudio, NoteLevel, NotRecorded, NotSaved, ProtocolStatus, SystemId, TapSet};
 
 use crate::facts::CallFacts;
 use crate::filename;
@@ -1032,7 +1032,13 @@ impl Session {
     /// `bandplan`: the band plan saved for a site, by its key
     /// ([`Session::bandplans`], [`bandplan_key`]).
     /// `names`: each system's talkgroups and radio names ([`crate::config::NameLists`]).
-    pub fn new(mut cfg: Config, names: &crate::config::NameLists, epoch_ms: f64, bandplan: &dyn Fn(&str) -> Option<String>, local_offset: LocalOffset) -> Result<Session, String> {
+    pub fn new(cfg: Config, names: &crate::config::NameLists, epoch_ms: f64, bandplan: &dyn Fn(&str) -> Option<String>, local_offset: LocalOffset) -> Result<Session, String> {
+        Session::on(Shared::new(), cfg, names, epoch_ms, bandplan, local_offset)
+    }
+
+    /// A session feeding `shared` (the platform's radio registry and monitor, which outlive it), its
+    /// calls numbered from `shared`'s sequence, where earlier runs' left off ([`Shared::calls`]).
+    pub fn on(shared: Arc<Shared>, mut cfg: Config, names: &crate::config::NameLists, epoch_ms: f64, bandplan: &dyn Fn(&str) -> Option<String>, local_offset: LocalOffset) -> Result<Session, String> {
         // What's set to receive on a source that isn't one is left out, and said; the rest records (#216).
         if let Some(p) = cfg.problem() {
             return Err(p);
@@ -1040,7 +1046,7 @@ impl Session {
         let aside = cfg.set_aside_unreceivable();
         // (A config read is numbered; one built in code may not be.)
         cfg.assign_system_ids();
-        let engine = Engine::new(cfg.engine_config(epoch_ms, names))?;
+        let engine = Engine::new(EngineConfig { call_ids: shared.calls.clone(), ..cfg.engine_config(epoch_ms, names) })?;
         let systems = engine.systems();
         let mut sites = Vec::new();
         for (i, (system, s)) in trunk_core::trunk::sites(&systems).enumerate() {
@@ -1062,7 +1068,7 @@ impl Session {
             })
             .collect();
         let recordings = cfg.recordings();
-        let meas = Stats::new(&cfg, Shared::new(), local_offset);
+        let meas = Stats::new(&cfg, shared, local_offset);
         {
             let mut book = meas.shared().names.lock().unwrap();
             book.set_systems(&systems);
@@ -1126,14 +1132,9 @@ impl Session {
         &self.cfg
     }
 
-    /// Use `shared` (the platform's, outliving sessions) for the radio
-    /// registry and the event monitor, instead of this session's own.
-    pub fn attach(&mut self, shared: Arc<Shared>) {
-        self.meas = Stats::new(&self.cfg, shared, self.local_offset);
-        self.key_sources();
-        let mut book = self.meas.shared().names.lock().unwrap();
-        book.set_systems(&self.engine.systems());
-        book.set_rows(&self.cfg);
+    /// The sequence its calls are numbered from: its engine's, the [`Shared::calls`] it's on.
+    pub fn call_ids(&self) -> trunk_core::trunk::calls::CallIds {
+        self.engine.call_ids()
     }
 
     /// What was left out of this run (set to receive on a source that isn't one), as said while it
@@ -3684,6 +3685,59 @@ mod tone_tests {
         assert_eq!(plugin.as_deref(), Some("Fire Dispatch"));
         let feed = out.iter().find_map(|o| match o { Output::Message(ToClient::MonitorEvent(b)) => b.get("alphaTag").cloned(), _ => None });
         assert_eq!(feed, Some(json!("Fire Dispatch")));
+    }
+
+    /// A conventional system of one channel, for the runs below.
+    fn wood() -> Config {
+        serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire Dispatch" }] }]
+        }))
+        .unwrap()
+    }
+
+    /// A run started again on what outlives it (the platform's [`Shared`]: the radio registry, the
+    /// monitor, and with them the plugins and the web, which keep a call by its number) numbers its
+    /// calls on from the last run's, never from 1 again (#406). A session of its own (a replay, the
+    /// browser build) numbers from 1.
+    #[test]
+    fn a_restarted_run_numbers_its_calls_on_from_the_last() {
+        let shared = Shared::new();
+        let run = || Session::on(shared.clone(), wood(), &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let first = run();
+        let a: Vec<_> = (0..3).map(|_| first.engine.call_ids().next()).collect();
+        drop(first);
+        let b = run().engine.call_ids().next();
+        assert!(a.iter().all(|&a| b > a), "the second run's first call {b} after the first's {a:?}");
+        assert_eq!(Session::new(wood(), &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap().engine.call_ids().next(), 1);
+    }
+
+    /// #406 as reported: a tone heard on a call an earlier run didn't keep stays in the registry
+    /// (it outlives the run); the next run's call isn't that call, so the tone isn't filed with it,
+    /// its ▶ doesn't play it, and its path doesn't go to the store. Only the tone heard on the call
+    /// that was saved is.
+    #[test]
+    fn a_restarted_run_files_no_tone_with_an_earlier_runs_call() {
+        use trunk_core::dsp::inband::{pattern::{Pattern, PatternKind}, Origin};
+        let shared = Shared::new();
+        let run = || Session::on(shared.clone(), wood(), &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let tone = |call_id, talkgroup| {
+            let pattern = Pattern { kind: PatternKind::TwoTone, hz: vec![470.5, 1034.7], lengths: vec![1.0, 3.0], digits: String::new(), knox: false, cycles: 0, format: None, start: 0, len: 0, origin: Origin::Audio };
+            Event::TonePattern(trunk_core::trunk::PatternHeard { system: 0, site: None, call_id, talkgroup, alpha_tag: String::new(), src: 0, pattern, signals: vec![], decrypted: false, time_s: 1.0 })
+        };
+        let mut out = Vec::new();
+        let mut first = run();
+        let unkept = first.engine.call_ids().next();
+        first.handle(tone(unkept, 2), &mut out);
+        drop(first);
+        let mut second = run();
+        let kept = second.engine.call_ids().next();
+        second.handle(tone(kept, 1), &mut out);
+        let call = Call { id: kept, talkgroup: 1, freq_hz: 155_200_000, start_s: 99.0, last_update_s: 104.0, ..Default::default() };
+        second.saved(&call, kept as u64, "wood/2026/12/13/1-1765600000_155200000.0.wav", 1000);
+        let changes = shared.radio.lock().unwrap().take_changes();
+        let filed: Vec<_> = changes.iter().flat_map(|(_, c)| c.tone_paths.iter().map(|(_, tg, path)| (*tg, path.as_str()))).collect();
+        assert_eq!(filed, [(1, "wood/2026/12/13/1-1765600000_155200000.0.wav")], "only the tone heard on the saved call (TG 1), not the first run's (TG 2)");
     }
 
     /// A call lost says so once, with why: recorded and not kept (with what it

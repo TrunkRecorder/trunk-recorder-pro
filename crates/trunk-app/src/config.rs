@@ -4593,6 +4593,8 @@ impl Config {
             vocoder: self.recording.vocoder.engine(),
             // (Found while it runs: [`crate::Session::share_codecs`].)
             codecs: Default::default(),
+            // (Its own from 1; a session hands it the app's: [`crate::Session::on`].)
+            call_ids: Default::default(),
         }
     }
 }

@@ -5,6 +5,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A recording started again doesn't number its calls from 1 again (#406).** Stopping and starting recording
+  (or a change in Setup that restarts it), without quitting the app, began a new run whose calls were numbered
+  from 1, while what outlives a run kept calls by their numbers. A tone heard on a call that wasn't kept stayed
+  in the radio registry waiting for that call to be saved, so the new run's call with the same number took it:
+  the tone's ▶ played an unrelated call, and that call's path went to the store as the tone's. The app now
+  keeps one sequence for as long as it runs (`Shared::calls`) and every run numbers its calls from it, which
+  also keeps plugins and the dashboard, which see call numbers too, from taking one run's call for another's. A
+  replay or the browser build still numbers from 1. Tests start two runs on one platform: the second numbers
+  its calls on, and a tone from the first is filed with no call of the second's. Thanks @jlutz33 for the
+  report.
 ## [0.7.0] — 2026-12-12
 
 A release that tidies what the recorder says, and names everything by id. **It changes the wire:** an interface
