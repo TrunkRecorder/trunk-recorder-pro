@@ -250,6 +250,20 @@ pub fn reassigned(granted: Option<u32>, group: u32) -> Option<TrackerOut> {
     (group != 0 && granted.is_some_and(|g| g != group)).then_some(TrackerOut::Talkgroup(group))
 }
 
+/// The voice channel (a Phase 2 slot) is granted for `to` now: whether that's news. Between
+/// transmissions (`active` false) the last talker, kept so that what comes after the terminator is
+/// its (a Harris talker alias names no radio), is forgotten: it isn't the next call's.
+pub(super) fn regranted(granted: &mut Option<u32>, to: Option<u32>, active: bool, talker: &mut Option<u32>) -> bool {
+    if *granted == to {
+        return false;
+    }
+    *granted = to;
+    if !active {
+        *talker = None;
+    }
+    true
+}
+
 /// What a P25 transmission's voice is, as far as is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Encryption {
@@ -478,6 +492,10 @@ pub struct VoiceSpec {
     /// which [`VoiceDecoder::push_audio`] takes; `rate` is the audio's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audio: bool,
+    /// A conventional channel's (no grants: [`VoiceDecoder::listen`] is never told one). What the
+    /// standard reads differently there is read so (P25: [`VoiceTracker::conventional`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conventional: bool,
     /// AM: bands (Hz from the centre) with a steady line in them (a spur),
     /// which its squelch doesn't listen to.
     pub ignore_hz: Vec<(f64, f64)>,
@@ -564,6 +582,7 @@ impl VoiceSpec {
             subaudible: false,
             analog: d.analog,
             audio: false,
+            conventional: false,
             ignore_hz: Vec::new(),
             keys: d.keys.clone(),
             acelp: d.codecs.acelp().filter(|_| kind == VoiceKind::Tetra),
@@ -637,7 +656,7 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
     match spec.kind {
         VoiceKind::Fdma => Box::new(P25Fdma {
             bank: Bank::new(spec.rate, spec.bank),
-            tracker: VoiceTracker::new(mbe::lcg(spec.seed), spec.vocoder, spec.keys.clone()).tapped(spec.taps),
+            tracker: VoiceTracker::new(mbe::lcg(spec.seed), spec.vocoder, spec.keys.clone()).tapped(spec.taps).conventional(spec.conventional),
             groups: Vec::new(),
             t0: spec.t0,
             rate: spec.rate,

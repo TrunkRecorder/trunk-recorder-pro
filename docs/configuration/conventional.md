@@ -31,7 +31,7 @@ anywhere a source covers, including alongside a trunked system. Analog channels 
 | `id` | | given | integer | The system's number, as a [trunked system's](systems.md#keys-for-every-trunked-system): given when the config is read, the same through renames, never reused. Leave it to the recorder |
 | `fcc` | | `{}` | object | Optional: who is licensed on each channel's frequency (they can be different licensees'). See [FCC licenses](systems.md#fcc-licenses) |
 | `enabled` | | `true` | bool | `false` keeps it without recording any of its channels. Switched while recording, it stops or starts at once and the other systems keep recording ([Stopping one system](../guides/dashboard.md#stopping-one-system)) |
-| `squelchDb` | | `8` | number | How far above the measured noise floor a signal must rise to open a channel, dB. The interface allows 3–40. With `autoSquelch`, the lowest the learned squelch goes |
+| `squelchDb` | | `8` | number | How far above the measured noise floor a signal must rise to open a channel, dB, 3–40. With `autoSquelch`, the lowest the learned squelch goes |
 | `autoSquelch` | | `true` | bool | Each channel learns its squelch from what opens it: over the hiss and whistles (analog) or carriers nothing decodes on (digital), under the traffic it hears. See [Auto squelch](../guides/conventional.md#auto-squelch) |
 | `demod` | | `{}` | object | How its FM, AM and auto channels are demodulated (an auto one's analog receiver). See [Demodulation](#demodulation-demod) |
 | `channels` | | `[]` | array | The channels. See [Channel keys](#channel-keys) |
@@ -101,7 +101,7 @@ Notes:
 | `code` | | `""` (any) | string | Record only transmissions carrying this code: a tone, NAC, colour code or RAN. See [Codes, slots and talkgroups](#codes-slots-and-talkgroups) |
 | `slot` | | any | integer | `dmr`: record only this slot, 1 or 2 |
 | `matchTalkgroup` | | any | integer | `p25`, `dmr`, `nxdn48`, `nxdn96`: record only transmissions naming this talkgroup (Setup: Match TG) |
-| `squelchDb` | | the system's | number | This channel's own squelch, dB above the noise floor |
+| `squelchDb` | | the system's | number | This channel's own squelch, dB above the noise floor, 3–40 |
 | `bandwidthKhz` | | the mode's | number | `fm`, `am` and `auto` (its analog receiver's): the channel filter's width, kHz, 4–20. FM: 11 (12.5 kHz channels), 16 for wide FM (25 kHz). AM: 11 below 225 MHz, 16 from 225 MHz (UHF military air); 6 for 8.33 kHz channels. Rows sharing a frequency need the same |
 | `enabled` | | `true` | bool | `false` keeps the row without recording it |
 | `receiveOn` | | `[]` | array | The sources it may be received on, by source `id` (`[1, 3]`; see [Id](sources.md#id): it stays the same wherever the source is in `sources` and whatever it is set to). Empty: any source that reaches it. Rows sharing a frequency need the same ones. Not set by a linked channel file. An id that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
