@@ -184,7 +184,12 @@ use trunk_app::protocol::{Drivers, ToClient};
 type Key = (String, String);
 
 fn key(kind: &str, id: &str) -> Key {
-    (kind.to_string(), id.trim().to_lowercase())
+    // (A hex serial as sources name it, `0x` and leading zeros aside: SourceInfo::id_form.)
+    let id = match trunk_app::config::SourceInfo::of(kind) {
+        Some(info) if info.hex_id => info.id_form(id),
+        _ => id.trim().to_lowercase(),
+    };
+    (kind.to_string(), id)
 }
 
 /// What each radio said when it was last opened in this run, by [`key`].

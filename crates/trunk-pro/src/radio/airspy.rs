@@ -57,6 +57,12 @@ fn said(lib: Lib, what: &str, e: &Error) -> String {
     format!("{} {what}: {e}", lib.brand())
 }
 
+/// A radio's serial as it's listed, opened, remembered and saved in a source: 16 hex digits
+/// (`735863DC2F650AE3`). A source may name it any way `SourceInfo::id_form` reads as the same.
+fn serial_id(sn: u64) -> String {
+    format!("{sn:016X}")
+}
+
 /// The serials of its family's radios plugged in, in the driver's order, with a deadline ([`super::open`]).
 fn search(lib: Lib) -> Result<Vec<u64>, String> {
     super::open(&format!("{} search", lib.brand()), Deadline::Quick, true, move || libairspy_rs::list_family(lib.family()).map_err(|e| said(lib, "search", &e)))
@@ -65,7 +71,7 @@ fn search(lib: Lib) -> Result<Vec<u64>, String> {
 /// Open the radio with serial `sn`, with a deadline, one radio at a time ([`super::open`]): refused as
 /// [`Refused::Taken`] when something else has it (the driver's busy, or the USB interface's).
 fn open_serial(lib: Lib, sn: u64) -> Result<Device, Refused> {
-    match super::open(&format!("{} {sn:016X}", lib.brand()), Deadline::Quick, true, move || Ok(Device::open_family(lib.family(), sn))).map_err(Refused::Passed)? {
+    match super::open(&format!("{} {}", lib.brand(), serial_id(sn)), Deadline::Quick, true, move || Ok(Device::open_family(lib.family(), sn))).map_err(Refused::Passed)? {
         Ok(d) => Ok(d),
         Err(e) if taken(&e) => Err(Refused::Taken(said(lib, "open", &e))),
         Err(e) => Err(Refused::Passed(said(lib, "open", &e))),
@@ -84,7 +90,7 @@ fn taken(e: &Error) -> bool {
 /// Open the radio a source takes among its family's plugged in ([`super::open_taken`]), and its serial.
 fn open(lib: Lib, takes: &Takes) -> Result<(Device, String), String> {
     let found = search(lib)?;
-    let ids: Vec<String> = found.iter().map(|s| format!("{s:016X}")).collect();
+    let ids: Vec<String> = found.iter().map(|&s| serial_id(s)).collect();
     let d = super::open_taken(lib.id(), &format!("{} {}", lib.brand(), takes.said()), takes, &ids.iter().map(String::as_str).collect::<Vec<_>>(), |place| Ok((open_serial(lib, found[place])?, place)))?;
     Ok((d.0, ids[d.1].clone()))
 }
@@ -98,7 +104,7 @@ fn identify(lib: Lib, d: &Device) -> (Caps, String) {
     let (caps, said_all) = caps_of(lib, version.as_deref(), d.samplerates(), d.samplerates_listed());
     if said_all {
         if let Ok(id) = d.partid_serialno() {
-            super::remember(lib.id(), &format!("{:016X}", serial_of(&id.serial_no)), caps.clone());
+            super::remember(lib.id(), &serial_id(serial_of(&id.serial_no)), caps.clone());
         }
     }
     (caps, version.unwrap_or_default())
@@ -164,7 +170,7 @@ pub fn found(lib: Lib) -> Vec<FoundRadio> {
         .unwrap_or_default()
         .into_iter()
         .map(|s| {
-            let sn = format!("{s:016X}");
+            let sn = serial_id(s);
             // (Opened here and closed when dropped: nothing else uses the handle.)
             let asked = || {
                 let d = open_serial(lib, s);
@@ -447,7 +453,7 @@ mod tests {
     #[test]
     fn a_found_radio_carries_its_model_and_rates() {
         let r2 = Caps { model: "R2".into(), rates: Some(Rates::List(vec![10_000_000, 2_500_000])), ..Default::default() };
-        let d = serde_json::json!(found_radio(Lib::Airspy, format!("{:016X}", 0x735863DC2F650AE3u64), Some(r2)));
+        let d = serde_json::json!(found_radio(Lib::Airspy, serial_id(0x735863DC2F650AE3), Some(r2)));
         assert_eq!(d, serde_json::json!({ "kind": "airspy", "by": "serial", "id": "735863DC2F650AE3", "label": "Airspy R2 · SN 735863DC2F650AE3", "caps": { "model": "R2", "rates": [10_000_000, 2_500_000] } }));
         let rfone = Caps { model: "RFOne".into(), rates: Some(Rates::List(vec![10_000_000, 5_000_000, 2_500_000])), ..Default::default() };
         assert_eq!(found_radio(Lib::Hydrasdr, "1A2B3C4D5E6F7081".into(), Some(rfone)).label, "HydraSDR RFOne · SN 1A2B3C4D5E6F7081");
@@ -457,14 +463,32 @@ mod tests {
         assert_eq!(found_radio(Lib::Hydrasdr, "0000000000000001".into(), None).label, "HydraSDR · SN 0000000000000001");
     }
 
+    /// The serial a radio is listed, opened and remembered by is what a source names it by, however
+    /// it's written (`airspy_info`'s `0x735863DC2F650AE3`, or without its leading zeros), and it is
+    /// the number opened: what the list shows and what opens can't disagree (#419).
     #[test]
     fn serial_as_airspy_info_prints_it() {
+        use trunk_app::config::{SourceInfo, Takes};
         let sn = serial_of(&[0, 0, 0x735863DC, 0x2F650AE3]);
-        assert_eq!(format!("{sn:016X}"), "735863DC2F650AE3");
-        // Remembered by its kind and serial: a list of radios finds it in either case, not the other family's.
-        super::super::remember(Lib::Hydrasdr.id(), &format!("{sn:016X}"), Caps { model: "RFOne".into(), ..Default::default() });
+        assert_eq!(serial_id(sn), "735863DC2F650AE3");
+        for lib in [Lib::Airspy, Lib::Hydrasdr] {
+            let info = SourceInfo::of(lib.id()).unwrap();
+            let found = [1, sn, 0xAB];
+            let ids: Vec<String> = found.iter().map(|&s| serial_id(s)).collect();
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            for (named, n) in [("0x735863DC2F650AE3", sn), ("735863dc2f650ae3", sn), ("0xAB", 0xAB), ("ab", 0xAB), ("0x00000000000000AB", 0xAB)] {
+                let at = Takes::named(info, named, None).order(&ids);
+                assert_eq!(at.first().map(|&p| found[p]), Some(n), "{} {named}", lib.brand());
+                assert_eq!(u64::from_str_radix(&info.id_form(named), 16), Ok(n), "the number it names");
+            }
+        }
+        // Remembered by its kind and serial: a list of radios finds it however it's written, not the other family's.
+        super::super::remember(Lib::Hydrasdr.id(), &serial_id(sn), Caps { model: "RFOne".into(), ..Default::default() });
         assert_eq!(super::super::known("hydrasdr", "735863dc2f650ae3").map(|c| c.model), Some("RFOne".into()));
+        assert_eq!(super::super::known("hydrasdr", "0x735863DC2F650AE3").map(|c| c.model), Some("RFOne".into()));
         assert_eq!(super::super::known("airspy", "735863DC2F650AE3"), None);
+        super::super::remember(Lib::Airspy.id(), &serial_id(0xAB), Caps { model: "Mini".into(), ..Default::default() });
+        assert_eq!(super::super::known("airspy", "AB").map(|c| c.model), Some("Mini".into()), "without its leading zeros");
     }
 
     #[test]

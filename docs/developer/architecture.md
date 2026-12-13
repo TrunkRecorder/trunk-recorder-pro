@@ -190,7 +190,10 @@ Stages in order. Thread in brackets.
    with "isn't answering" and the device refused until the stuck open ends, so one wedged radio
    doesn't hold up the others. The radios found are one record for every kind, `trunk_app::protocol::FoundRadio`
    (`kind`, `by`, `id`, `label`, `caps`…), which each driver's `found()` builds and `radio::radios` gathers into the
-   one `radios` message (control access) with the drivers' `DriverState`; listing never opens a radio. Two facts
+   one `radios` message (control access) with the drivers' `DriverState`; listing never opens a radio. A driver
+   writes a radio's id one way, for the list and for opening it (Airspy's `serial_id`, HackRF's `spec_serial` and
+   `open_spec`), and a test of each holds what it lists to what its open takes (#419: a HackRF was opened by the
+   whole spec its list gave, which its open refuses). Two facts
    about use are kept apart in `radio/mod.rs`: `open_taken` notes a radio as `taken` (`Taken { at, why }`) only when
    an open failed because something else has it (the driver's `Refused::Taken`; `Passed` and `Failed` note
    nothing), and clears it when the radio is tried again, opens, or is no longer found; and `Sink::holds` marks the
@@ -1762,7 +1765,11 @@ label, which field names its radio, its rates, the one steady rate, its server's
 `SourceKind::info()` (`SourceInfo` in `trunk-app`'s config), written into `web/src/sourceKinds.gen.ts`
 (`TRP_WRITE=1 cargo test -p trunk-app the_webs_source_kinds_are_these`). The web adds only its copy (a
 new source, hints, how to install a library). Adding a kind starts with its `SourceInfo` entry and arm in
-`SourceKind::info`. What gain a source asks of its radio is one answer, `Source::gain()`: a radio is opened
+`SourceKind::info`. How a source's serial names a radio is one rule, `SourceInfo::id_form` (a hex serial is a
+number: `0x`, case and leading zeros aside); `Takes`, the pickers, the radio layer's stores (`radio::key`) and
+Setup (`idForm`) all go by it, and the cases in `RADIO_NAMING` (every way a kind's own tool prints a serial, and
+the way its driver lists it) are run by both the recorder and the web (`radioNaming.gen.ts`). A new kind adds its
+cases there. What gain a source asks of its radio is one answer, `Source::gain()`: a radio is opened
 asked it (`Sink::asked`, said with what its driver set it to), a live change is it (`live_gain`), and a radio
 reopened after an error is asked the last gain it was set to while running.
 
