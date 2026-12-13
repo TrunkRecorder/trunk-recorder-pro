@@ -18,6 +18,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   `gap-wide` stage measure it. A bladeRF at 61.44 MS/s pushed just past its limit no longer
   falls further behind every minute: its blocks waited a steady 6–7 s instead of an ever longer 18–140 s, and
   it decoded about 26 s of each minute instead of about 2 s.
+- **x86-64 builds keep branches off 32-byte boundaries** (`.cargo/config.toml`:
+  `-x86-branches-within-32B-boundaries`). Since the JCC-erratum microcode, Intel's Skylake-family CPUs (to
+  Comet Lake) run a branch across one slowly, so where a build happened to put the DSP loops cost a few
+  percent of a decoding thread: on an i7-9700K with a bladeRF at 61.44 MS/s, 87.4 % busy became 84.6 %, and a
+  build that only moved code (90.8 %) the same 84.8 %. `RUSTFLAGS` in the environment replaces the config's
+  flags, so a build that sets it (the Windows release, for one) should add it itself.
+
 ## [0.7.1] — 2026-12-13
 
 Fixes for 0.7.0. HackRF radios open again and a hex serial names its radio however it's written; a recording
