@@ -58,6 +58,7 @@ import {
   SOURCE_KINDS,
   sourceTitle,
   type Advice,
+  type Heard,
   deviceId,
   nameDongle,
 } from "./config.ts";
@@ -114,7 +115,7 @@ import { FolderCheck } from "./FolderCheck.tsx";
 import { AccessSection } from "./Access.tsx";
 import { BiasT, CopyButton, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
 import { asTyped, cleanShortName, lcnTable, mhz, mhzList, msps } from "./fieldText.ts";
-import { SourceSuggestion, SourcesAdvice, useSourceAdvice } from "./sourceAdvice.tsx";
+import { SourceSuggestion, SourcesAdvice, useHeard, useSourceAdvice } from "./sourceAdvice.tsx";
 import { ScrollRow, scrollBehavior, TableWrap } from "./scrollRow.tsx";
 import { codecTarget, openTodos, waiting, type Waiting } from "./todo.ts";
 import { problemsOf } from "./dash/data.ts";
@@ -632,7 +633,7 @@ async function connectDongle(): Promise<void> {
 
 /** A sample rate in MSPS: pick a common one or type another. */
 function RateInput(props: { hz: number; options: number[]; onChange: (hz: number) => void; free?: boolean }) {
-  const id = useId();
+  const [other, setOther] = useState(false);
   if (!props.free) {
     return (
       <select value={props.hz} onChange={(e) => props.onChange(Number(e.target.value))}>
@@ -644,15 +645,35 @@ function RateInput(props: { hz: number; options: number[]; onChange: (hz: number
       </select>
     );
   }
+  // Any rate can be typed: the usual ones are a menu all the same, and Other… opens the box.
+  const listed = props.options.includes(props.hz);
+  const typing = other || !listed;
   return (
-    <>
-      <DraftInput className="mono" list={id} codec={msps} value={props.hz} onChange={(hz) => hz > 0 && props.onChange(hz)} />
-      <datalist id={id}>
-        {props.options.map((r) => (
-          <option key={r} value={r / 1e6} />
-        ))}
-      </datalist>
-    </>
+    <div className="row rate-pick">
+      {props.options.length > 0 && (
+        <select
+          aria-label="Sample rate"
+          value={typing ? "other" : props.hz}
+          onChange={(e) => {
+            setOther(e.target.value === "other");
+            if (e.target.value !== "other") props.onChange(Number(e.target.value));
+          }}
+        >
+          {props.options.map((r) => (
+            <option key={r} value={r}>
+              {Math.round(r / 1e3) / 1e3} MSPS
+            </option>
+          ))}
+          <option value="other">Other…</option>
+        </select>
+      )}
+      {(typing || !props.options.length) && (
+        <>
+          <DraftInput className="mono rate-typed" aria-label="Sample rate, MSPS" codec={msps} value={props.hz} onChange={(hz) => hz > 0 && props.onChange(hz)} />
+          <span className="muted">MSPS</span>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -1155,7 +1176,7 @@ function ReceiveOnSelect(props: { c: Config; ch: Channel; disabled?: boolean; on
   );
 }
 
-export function SourceCard(props: { c: Config; i: number; advice?: Advice | null; fresh?: boolean; onFreshDone?: () => void }) {
+export function SourceCard(props: { c: Config; i: number; advice?: Advice | null; heard?: Heard; fresh?: boolean; onFreshDone?: () => void }) {
   const s = useApp();
   const { c, i } = props;
   const src = c.sources[i];
@@ -1527,6 +1548,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
         </Field>
         <Field
           label="Sample rate"
+          info="How wide a slice of the band the radio takes in: wide enough to hold every channel marked below, and no wider (more costs CPU and USB)."
           hint={
             foundRates && !rateOk(src.rateHz, found) ? (
               <span className="warn-text" title={`This ${radioName(src.type, found)} runs at ${foundRates} MSPS, not ${src.rateHz / 1e6}`}>
@@ -1572,7 +1594,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           shows={(guardHz) =>
             center ? (
               <div className="wide">
-                <CoverageBar c={c} center={center} rateHz={src.rateHz} guardHz={guardHz} />
+                <CoverageBar c={c} center={center} rateHz={src.rateHz} guardHz={guardHz} heard={props.heard} />
               </div>
             ) : null
           }
@@ -1652,39 +1674,60 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
 }
 
 /** A source's band, with every system's control (tall) and known voice channels (short) inside it. */
-function CoverageBar(props: { c: Config; center: number; rateHz: number; guardHz?: number }) {
+function CoverageBar(props: { c: Config; center: number; rateHz: number; guardHz?: number; heard?: Heard }) {
   const { c, center, rateHz } = props;
   const half = usableHalfWidth(rateHz, props.guardHz);
   const lo = center - rateHz / 2;
   const pos = (hz: number) => ((hz - lo) / rateHz) * 100;
   const inside = (hz: number) => Math.abs(hz - center) <= half;
   const systems = activeSystems(c);
-  const ticks: { hz: number; kind: "cc" | "voice"; color: string; label: string }[] = [];
+  const ticks: { hz: number; kind: "cc" | "voice"; color: string; label: string; faint?: number }[] = [];
   activeSites(c).forEach(({ sys: x, site }) => {
     const name = siteNameOf(x, site);
     for (const f of site.controlChannelsHz) if (inside(f)) ticks.push({ hz: f, kind: "cc", color: systemColor(c, x.shortName), label: `${name} control channel ${formatMhz(f)} MHz` });
     for (const f of site.voiceChannelsHz) if (inside(f)) ticks.push({ hz: f, kind: "voice", color: systemColor(c, x.shortName), label: `${name} voice ${formatMhz(f)} MHz` });
   });
+  // The voice channels a system was heard on (a P25 or SmartNet system's aren't in the config: it
+  // grants them on the air): what a rate has to take in. Each system's, in this band and in all.
+  const voice = systems.flatMap((x) => {
+    const set = new Set(x.sites.filter(siteActive).flatMap((y) => [...y.controlChannelsHz, ...y.voiceChannelsHz]));
+    const rows = (props.heard?.[x.shortName] ?? []).filter((h) => !set.has(h.hz));
+    if (!rows.length) return [];
+    const most = Math.max(...rows.map((h) => h.weight));
+    for (const h of rows) if (inside(h.hz)) ticks.push({ hz: h.hz, kind: "voice", color: systemColor(c, x.shortName), faint: 0.35 + 0.65 * (h.weight / most), label: `${x.shortName} voice ${formatMhz(h.hz)} MHz · ${h.weight} calls, 7 days` });
+    return [{ name: x.shortName, here: rows.filter((h) => inside(h.hz)).length, all: rows.length }];
+  });
   const conv = enabledChannels(c).filter((ch) => inside(ch.freqHz));
   for (const ch of conv) ticks.push({ hz: ch.freqHz, kind: "voice", color: "var(--text)", label: `conventional ${ch.name || formatMhz(ch.freqHz)}` });
-  const here = systems.filter((x) => x.sites.filter(siteActive).some((y) => y.controlChannelsHz.some(inside) || y.voiceChannelsHz.some(inside)));
+  const here = systems.filter((x) => x.sites.filter(siteActive).some((y) => y.controlChannelsHz.some(inside) || y.voiceChannelsHz.some(inside)) || voice.some((v) => v.name === x.shortName && v.here > 0));
   return (
     <div className="stack" style={{ gap: 4 }}>
       <div className="coverage" role="img" aria-label={`Covers ${formatMhz(center - half, 3)} to ${formatMhz(center + half, 3)} MHz`}>
         <div className="usable" style={{ left: `${pos(center - half)}%`, width: `${(2 * half * 100) / rateHz}%` }} />
         {ticks.map((t, k) => (
-          <span key={k} className={`tick ${t.kind}`} style={{ left: `${pos(t.hz)}%`, background: t.color }} title={t.label} />
+          <span key={k} className={`tick ${t.kind}`} style={{ left: `${pos(t.hz)}%`, background: t.color, opacity: t.faint }} title={t.label} />
         ))}
       </div>
       <div className="legend">
         <span className="mono">
           {formatMhz(center - half, 3)} – {formatMhz(center + half, 3)} MHz
         </span>
-        {here.map((x) => (
-          <SystemTag key={x.shortName} config={c} name={x.shortName} />
-        ))}
+        {here.map((x) => {
+          const v = voice.find((y) => y.name === x.shortName);
+          return (
+            <span key={x.shortName} className="coverage-sys">
+              <SystemTag config={c} name={x.shortName} />
+              {v && <Fig v={`${v.here}/${v.all}`} u="voice channels" level={v.here < v.all ? "warn" : undefined} title="Of the voice channels it was heard on in the last 7 days, those in this source's band (another source may take the rest)" />}
+            </span>
+          );
+        })}
         {conv.length > 0 && <Fig v={conv.length} u="conventional" />}
         {!here.length && !conv.length && <span>nothing in range</span>}
+        {ticks.length > 0 && (
+          <span className="coverage-key">
+            <i className="cc" /> control <i className="voice" /> voice
+          </span>
+        )}
       </div>
     </div>
   );
@@ -3210,10 +3253,15 @@ export function SystemCard(props: { c: Config; i: number }) {
         title="Talkgroups recorded"
         hint={
           <>
-            Every one, only some, or all but some{" "}
+            Which talkgroups&apos; calls are saved{" "}
             <Info>
-              Left out: not recorded, shown as Not picked. Patched with one that&apos;s recorded: recorded. The file&apos;s Ignore rows stay ignored, and Unlisted talkgroups (Recording) still
-              decides talkgroups not in the file. Saved as <code>recordTalkgroups</code>, from the next start.
+              <ul>
+                <li>A talkgroup left out isn&apos;t recorded. Its calls still show, marked Not picked.</li>
+                <li>Patched to a recorded talkgroup, it&apos;s recorded with it.</li>
+                <li>Rows marked Ignore in the talkgroup file are never recorded.</li>
+                <li>Talkgroups missing from the file follow this choice too, then Recording → Unlisted talkgroups.</li>
+                <li>Changes apply at the next Start.</li>
+              </ul>
             </Info>
           </>
         }
@@ -3854,7 +3902,8 @@ export function Setup() {
   // A source just added on the Radios tab (measuring its roll-off is offered).
   const [freshSource, setFreshSource] = useState<number | null>(null);
   // Better centres and rates for the sources, while they're shown.
-  const advice = useSourceAdvice(tab === "radios" ? c : null);
+  const heard = useHeard(tab === "radios" ? c : null);
+  const advice = useSourceAdvice(tab === "radios" ? c : null, heard);
   if (!c) return <p className="muted">Connecting to the recorder…</p>;
 
   return (
@@ -3925,7 +3974,7 @@ export function Setup() {
         >
           <SourcesAdvice advice={advice} />
           {c.sources.map((x, i) => (
-            <SourceCard key={srcKey(x, i, c.sources)} c={c} i={i} advice={advice} fresh={freshSource === i} onFreshDone={() => setFreshSource(null)} />
+            <SourceCard key={srcKey(x, i, c.sources)} c={c} i={i} advice={advice} heard={heard} fresh={freshSource === i} onFreshDone={() => setFreshSource(null)} />
           ))}
           <details className="help">
             <summary>Dongle not showing up?</summary>

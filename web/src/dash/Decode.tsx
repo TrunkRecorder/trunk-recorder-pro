@@ -95,7 +95,8 @@ function freqHints(rows: FreqRow[], s: AppState): ReactNode[] {
 }
 
 /** A site's control channel and its copies' voice (a conventional system: its voice), with `freqs` when given. */
-function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; site?: DashSite; usual: Usual | null; freqs?: FreqRow[] }) {
+/** A site's decoding now. `opens`: it's a way to its page (the list of them); on that page it's just the figures. */
+function DecodeCard({ s, x, site, usual, freqs, opens }: { s: AppState; x: DashSystem; site?: DashSite; usual: Usual | null; freqs?: FreqRow[]; opens?: boolean }) {
   const h = site ? siteHealth(s, site) : systemHealth(s, x);
   // (How much control is lost, coloured as the recorder judges it.)
   const poor = site ? problemsOf(s, "site", site.id).find((p) => p.what.kind === "controlPoor") : undefined;
@@ -129,7 +130,7 @@ function DecodeCard({ s, x, site, usual, freqs }: { s: AppState; x: DashSystem; 
       }
       level={h.level}
       why={h.why}
-      onTitle={() => setView("decode", x.name, ...(several && site ? [site.name] : []))}
+      onTitle={opens ? () => setView("decode", x.name, ...(several && site ? [site.name] : [])) : undefined}
       actions={<span className="badge-kind">{st?.modulation ? `${KIND_LABEL[x.kind]} · ${st.modulation}` : KIND_LABEL[x.kind]}</span>}
     >
       <div className="src-grid">
@@ -441,8 +442,8 @@ export function DecodePage() {
         {systems.flatMap((x) => {
           const rows = freqs?.find((f) => f.system === x.name)?.rows as FreqRow[] | undefined;
           return x.sites.length
-            ? x.sites.map((y, i) => <DecodeCard key={`${x.name}/${y.name}`} s={s} x={x} site={y} usual={usual[K.cc(y, "good")]} freqs={i === 0 ? rows : undefined} />)
-            : [<DecodeCard key={x.name} s={s} x={x} usual={null} freqs={rows} />];
+            ? x.sites.map((y, i) => <DecodeCard key={`${x.name}/${y.name}`} s={s} x={x} site={y} usual={usual[K.cc(y, "good")]} freqs={i === 0 ? rows : undefined} opens />)
+            : [<DecodeCard key={x.name} s={s} x={x} usual={null} freqs={rows} opens />];
         })}
       </div>
     </div>

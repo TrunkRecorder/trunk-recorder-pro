@@ -228,7 +228,7 @@ export function SystemEvents({ events, system, limit = 8 }: { events: MonitorEve
   const c = useApp().config;
   const rows = eventRows(events.filter((e) => eventSystem(c, e) === system));
   return (
-    <Card title={`Events${rows.length ? ` (${rows.length})` : ""}`} onTitle={() => setView("events", system)}>
+    <Card title={<>Events{rows.length > 0 && <span className="count">{rows.length}</span>}</>} onTitle={() => setView("events", system)}>
       <Feed rows={rows.slice(0, limit)} empty="Nothing notable yet." />
     </Card>
   );

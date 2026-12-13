@@ -223,15 +223,15 @@ The file has no header. Each line is a unit ID and its name:
 - Lines starting with `#` are skipped, and so are lines whose pattern isn't a valid regular
   expression or whose ID after `0x` isn't hex (the card counts them as **unreadable**).
 
-Next to **Load CSV…**, a menu chooses which names come first, between this file and the talker
+Beside it, **Show a radio as** chooses which name wins, between this file and the talker
 aliases radios send (below). It is Trunk Recorder's `unitTagsMode`:
 
 | Menu | `mode` | A radio is named by |
 |---|---|---|
-| **These first, then on-air aliases** | `user` (default) | this file; failing that, its talker alias |
-| **On-air aliases first** | `ota` | its talker alias; failing that, this file |
-| **Only these** | `user_only` | this file only |
-| **No names** | `none` | nothing |
+| **Your name, else its on-air alias** | `user` (default) | this file; failing that, its talker alias |
+| **Its on-air alias, else your name** | `ota` | its talker alias; failing that, this file |
+| **Your name only** | `user_only` | this file only |
+| **Its ID only** | `none` | nothing |
 
 With no unit names file, a radio is named by its talker alias.
 
@@ -278,5 +278,5 @@ is kept but not used.
 **Talkgroups recorded that you didn't want.** Turn off **Unlisted talkgroups**, or
 mark them ignored.
 
-**A unit name doesn't apply.** Check that the unit names menu isn't on **On-air aliases first** (an
-alias wins there) or **No names**, and that no earlier line in the file matches the same ID.
+**A unit name doesn't apply.** Check that **Show a radio as** isn't on **Its on-air alias, else your name** (an
+alias wins there) or **Its ID only**, and that no earlier line in the file matches the same ID.

@@ -2969,6 +2969,12 @@ export interface IqCaptureWaiting {
   elapsedS: number;
 }
 
+/** What a capture takes on disk, bytes a second: one channel's (a control channel, a call; about), and each radio's whole band (`source`: its `id` in the status; a stream's audio isn't captured). */
+export interface IqPerSecond {
+  channel: number;
+  radios: { source: number; bytes: number }[];
+}
+
 /** A capture being made. */
 export interface IqCaptureActive {
   name: string;
@@ -3096,8 +3102,8 @@ export type FromRecorder =
   | ({ type: "radioResult" } & RadioResultBody)
   /** Answers callsQuery: newest first (by start, then path); `next`: more remain, ask again with it as the `cursor`; `error`: only the recent calls (the call store is off). */
   | { type: "callsResult"; id: number; entries: CallEntry[]; next?: string; error?: string }
-  /** Answers iqCaptures, iqCaptureStart and iqCaptureDelete: the captures on disk in `root`, newest first; `active`: the capture of every radio (or one) being made; `waiting`: those asked for that wait on the air; `recording`: the radios are running; `presets`: the capture rules shipped; `canSend`: there's a corpus service to send captures to; `error`: why the last request or capture failed. */
-  | { type: "iqCaptures"; id: number; active?: IqCaptureActive; waiting: IqCaptureWaiting[]; captures: IqCapture[]; root: string; recording: boolean; presets: CaptureRule[]; canSend: boolean; error?: string }
+  /** Answers iqCaptures, iqCaptureStart and iqCaptureDelete: the captures on disk in `root`, newest first; `active`: the capture of every radio (or one) being made; `waiting`: those asked for that wait on the air; `recording`: the radios are running; `presets`: the capture rules shipped; `canSend`: there's a corpus service to send captures to; `perSecond`: what a capture takes on disk a second; `error`: why the last request or capture failed. */
+  | { type: "iqCaptures"; id: number; active?: IqCaptureActive; waiting: IqCaptureWaiting[]; captures: IqCapture[]; root: string; recording: boolean; presets: CaptureRule[]; canSend: boolean; perSecond: IqPerSecond; error?: string }
   /** Answers iqCaptureReview: what capture `name` would publish. */
   | { type: "iqCaptureReview"; id: number; name: string; metadata: unknown; diagnostics: unknown; waterfalls: IqWaterfall[]; error?: string }
   /** Answers iqRuleCheck: why the rule can't run, if so. */

@@ -24,7 +24,7 @@ test("The recorder's own match and check: numbers, ranges, patterns", () => {
   const { picked, problem } = talkgroupsPicked({ talkgroupMode: "allBut", talkgroupDeny: ["2????", "1500-1599"] }, [101, 20002, 1550, 30000]);
   assert.equal(problem, null);
   assert.deepEqual(picked, [true, false, false, true]);
-  assert.match(talkgroupsPicked({ talkgroupMode: "only" }, [1]).problem ?? "", /Only some/);
+  assert.match(talkgroupsPicked({ talkgroupMode: "only" }, [1]).problem ?? "", /Only these/);
   assert.match(talkgroupProblem(["101", "2x??"]) ?? "", /"2x\?\?" isn't a talkgroup/);
   assert.equal(talkgroupProblem(["101", " 1000 - 1099", "507*"]), null);
 });
@@ -34,15 +34,19 @@ test("#350: all but the dynamic talkgroups, with the file's names and what's lef
   const html = renderToString(<TalkgroupPicker label="Talkgroups recorded" value={{ talkgroupMode: "allBut", talkgroupDeny: ["2????", "102"] }} names={names} onChange={() => {}} />);
   const t = text(html);
   assert.match(html, /role="radio" aria-checked="true" class="on">All but these</);
-  assert.match(t, /2\?\?\?\? 2 in the file/, "a pattern says how many of the file's it takes");
+  assert.match(t, /2\?\?\?\? 2 match/, "a pattern says how many of the file's it takes");
+  assert.match(html, /title="20002 \n20004 "/, "and which, on hover");
   assert.match(t, /102 PD Main/, "a number, its name");
-  assert.match(t, /1 of the file's 4 talkgroups; 3 left out/, "Ignore rows aren't counted: they're never recorded");
+  assert.match(t, /1 of 4 in the file 3 left out/, "Ignore rows aren't counted: they're never recorded");
+  assert.match(html, /placeholder="Search 5 talkgroups by name or number, or type 2\?\?\?\?, 20000-29999"/, "the file's talkgroups are found by name or number");
   assert.match(html, /aria-label="Add to All but these"/);
   assert.doesNotMatch(html, /aria-label="Add to Only these"/, "no allow list for all but");
   const every = text(renderToString(<TalkgroupPicker label="Talkgroups recorded" value={undefined} names={[]} onChange={() => {}} />));
   assert.match(every, /Every talkgroup it hears/);
   const empty = text(renderToString(<TalkgroupPicker label="Talkgroups recorded" value={{ talkgroupMode: "only" }} names={names} onChange={() => {}} />));
-  assert.match(empty, /list the talkgroups for "Only some"/, "the recorder's own words for what Start would refuse");
+  assert.match(empty, /Only these None yet: add the talkgroups below/, "nothing listed yet: the list says what to do");
+  assert.doesNotMatch(empty, /list the talkgroups for/, "not an error to shout before anything's been picked (Start still refuses, in the recorder's words)");
+  assert.match(empty, /\+ Leave some of these out/, "exceptions are offered, not always shown");
 });
 
 test("A delay rule picks its talkgroups with the same control, and what's in effect reads its pick", async () => {

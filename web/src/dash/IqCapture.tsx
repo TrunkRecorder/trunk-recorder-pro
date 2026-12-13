@@ -17,11 +17,11 @@ const WHATS: { v: What; label: string }[] = [
   { v: "call", label: "Next call" },
   { v: "radios", label: "Radios" },
 ];
-/** What each is for, in a few words; and at length (WHAT_WHY, behind an ⓘ). */
+/** What each records and when to pick it, in a line; and at length (WHAT_WHY, behind an ⓘ). What it takes on disk is a figure beside it (`diskFigs`). */
 const WHAT_SHORT: Record<What, string> = {
-  control: "Small · for grants or control decoding",
-  call: "One voice channel · for bad or missing calls",
-  radios: "Large · for wider problems, or a good sample",
+  control: "One site's control channel · for missed grants or poor control decoding",
+  call: "One call's voice channel, start to end · for bad or missing calls",
+  radios: "Everything the radios receive · for wider problems, or a good sample",
 };
 const WHAT_WHY: Record<What, string> = {
   control: "Records one site's control channel from now on. Small, and the best start when calls aren't granted or followed, or the control channel decodes badly.",
@@ -32,6 +32,22 @@ const LENGTHS: Record<What, string[]> = { control: ["30", "60"], call: [], radio
 
 /** What a capture shows. */
 type Shows = "problem" | "good";
+
+/**
+ * What a capture of `what` takes on disk, as figures: a second, and for the length chosen (a call
+ * is as long as it is). The rates are the recorder's (`perSecond`); one radio's when `radio` picks one.
+ */
+export function diskFigs(per: IqCaptures["perSecond"] | undefined, what: What, seconds: number, radio?: number) {
+  if (!per) return [];
+  const one = what !== "radios";
+  const rate = one ? per.channel : per.radios.filter((r) => radio === undefined || r.source === radio).reduce((n, r) => n + r.bytes, 0);
+  if (!rate) return [];
+  const about = one ? "≈ " : "";
+  return [
+    { k: "On disk", v: `${about}${bytes(rate)}`, u: "/s", title: one ? "One channel, about" : "Every sample the radio sends, as it arrives" },
+    what === "call" ? { k: "A 10 s call", v: `${about}${bytes(rate * 10)}` } : { k: `${seconds} s`, v: `${about}${bytes(rate * seconds)}` },
+  ];
+}
 
 /** What decoding did while a capture was made, as figures (the list shows these; `iqCaptureText` says them in a line). */
 function iqCaptureFigs(c: IqCapture) {
@@ -132,10 +148,13 @@ export function IqCaptureCard({ initial, systems: given }: { initial?: IqCapture
       id="iq-capture"
     >
       <Choice label="What to capture" value={what} options={WHATS} onChange={pickWhat} />
-      <Hint>
-        {WHAT_SHORT[what]}
-        <Info>{WHAT_WHY[what]}</Info>
-      </Hint>
+      <div className="iq-what">
+        <p>
+          {WHAT_SHORT[what]}
+          <Info>{WHAT_WHY[what]}</Info>
+        </p>
+        <Figs items={diskFigs(list?.perSecond, what, Number(length), chosenRadio ? Number(chosenRadio) : undefined)} />
+      </div>
       <div className="row">
         {what === "control" &&
           (sites.length ? (
