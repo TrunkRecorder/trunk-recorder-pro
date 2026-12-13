@@ -190,7 +190,7 @@ one is refused when opened, with a message to update it (`hackrf_spiflash`).
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `type` | ✓ | | string | `"hackrf"` |
-| `serial` | | `""` | string | The board's serial. `""` = the first found |
+| `serial` | | `""` | string | The board's serial in hex, as `hackrf_info` prints it, with or without its leading zeros. `""` = the first found |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |
 | `rateHz` | ✓ | | number | Sample rate, 1 000 000 to 20 000 000 |
 | `lnaDb` | | `16` | integer | IF (LNA) gain, 0–40 dB in 8 dB steps |
@@ -253,7 +253,7 @@ An Airspy R2 or Mini, by the driver built in: nothing to install ([Other radios]
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `type` | ✓ | | string | `"airspy"` |
-| `serial` | | `""` | string | Serial number in hex. `""` = the first found |
+| `serial` | | `""` | string | Serial number in hex, in any case, with or without `0x` and its leading zeros (`0x735863DC2F650AE3`, as `airspy_info` prints it). `""` = the first found |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |
 | `rateHz` | ✓ | | number | R2: 10 000 000 or 2 500 000. Mini: 6 000 000 or 3 000 000 (10 000 000 with newer firmware). Setup offers what the radio reports |
 | `gainMode` | | `"linearity"` | string | `"linearity"` (best near transmitters), `"sensitivity"` (best for weak signals) or `"manual"` (each stage set separately). Any other value is refused |
@@ -277,7 +277,7 @@ A HydraSDR RFOne, driven directly over USB by the driver built in (nothing to in
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `type` | ✓ | | string | `"hydrasdr"` |
-| `serial` | | `""` | string | Serial number in hex. `""` = the first found |
+| `serial` | | `""` | string | Serial number in hex, in any case, with or without `0x` and its leading zeros (`0x735863DC2F650AE3`, as `airspy_info` prints it). `""` = the first found |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |
 | `rateHz` | ✓ | | number | 10 000 000, 5 000 000 or 2 500 000 |
 | `gainMode` | | `"linearity"` | string | `"linearity"`, `"sensitivity"` or `"manual"`, as an Airspy's |
@@ -302,7 +302,7 @@ libbladeRF and the board's FPGA image must be installed separately (Debian / Ubu
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `type` | ✓ | | string | `"bladerf"` |
-| `serial` | | `""` | string | The board's serial (32 hex digits). `""` = the first found. Set it whenever another program has a bladeRF open |
+| `serial` | | `""` | string | The board's serial (32 hex digits; its start is enough, and `0x`, case and leading zeros don't matter). `""` = the first found. Set it whenever another program has a bladeRF open |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |
 | `rateHz` | ✓ | | number | Any rate from 520 834 to 61 440 000, or 6 250 000 to 122 880 000 with `oversample`. Over ~40 MSPS needs USB 3 and a fast CPU |
 | `bandwidthHz` | | `0` | number | The analog low-pass filter, Hz. `0` = the sample rate. Must be `0` with `oversample`, which sets the filters itself |
