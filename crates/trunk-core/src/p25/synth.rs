@@ -488,6 +488,7 @@ mod tests {
             subaudible: false,
             analog: Default::default(),
             audio: false,
+            conventional: false,
             ignore_hz: Vec::new(),
             keys: keys.map(Arc::new),
             acelp: None,

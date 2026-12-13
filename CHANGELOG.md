@@ -10,6 +10,36 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   ESs decoded from 3 to 10 dB, for about one more wrong one per 34 gained. A wrong ES can mark a weak clear call
   encrypted: in one corpus capture (`s-36193eaa6f4e6ee2`) a call at 2.3 dB SNR is, while another gains 2.7 s of
   voice.
+- **The config's number ranges have one home, and every config that comes in is held to them.** The
+  ranges (call timeout, shortest and longest call, shortest transmission, levels, tone steadiness,
+  pre-roll, recorders, M4A bitrate, RAM spool size, a conventional system's and a channel's squelch, a
+  channel's bandwidth, the demod settings, commit interval) were typed into Setup by hand, again in
+  the docs, and the recorder checked only some of them, each where it used it: a config written by
+  hand or sent through the API could hold 500 recorders, and a demod setting or bandwidth out of range
+  stopped Start instead. They are now one table in the recorder (`trunk-app/src/limits.rs`), written
+  for the interface (`web/src/limits.gen.ts`, which Setup's fields and hints read) and stamped onto
+  the schema's properties by `npm run schema`. A config is held to them once, as it comes in (read at
+  startup, `setConfig`, Undo restart, a Trunk Recorder import, the recorder's own edits, and `replay`'s
+  flags or capture): a value outside its range becomes the nearest end of it, and the log says so
+  ("recording.maxRecorders 300 is outside 1–256: 256 is used"). **What changes:** the held value is
+  what runs, what the interface shows and what is next saved (the file isn't rewritten for it alone);
+  the demod settings and a channel's bandwidth are held like the rest, no longer refused; `maxRecorders`
+  may be up to 256 (Setup allowed 64); the levels are held to ±20 dB and the RAM spool to 8192 MB (the
+  recorder allowed ±40 and 65536); `GET /api/schema` gives each range as `minimum` / `maximum`,
+  `RecordingOverride`'s too, and the M4A `encoder` as a closed choice.
+- **P25 conventional: a unit-to-unit call's service options are no longer read.** On a conventional channel the
+  whole field is reserved (TIA-102.BAAD-B §6.4.1.1), so a radio that set its bits could have marked a call
+  emergency. Trunked channels read them as before.
+- **P25 Phase 1: a voice channel granted to another call forgets the last talker.** Between transmissions, a
+  Harris talker alias (which names no radio) could be credited to the previous call's radio if it came before the
+  new call's link control named its own. Phase 2 slots already did this.
+- **P25: a site's expected NAC of `$F7E` or `$F7F` means any NAC.** The standard reserves both for receivers that
+  take any NAC; no radio sends them (TIA-102.BAAD-B §2.5). Typed into a trunked site's lock, its control channel
+  was taken for another system's ("is not this system") and its grants weren't followed. Conventional channels
+  already took them as any.
+- **DMR: a Unified Single Block Data block's CRC is checked.** It was taken on its BPTC alone, so a damaged one
+  could still teach a slot its color code. Its CRC-CCITT is now checked under its own mask (ETSI TS 102 361-1
+  Table B.21), and, like a packet header's, it doesn't count toward deciding a system keys its CRCs.
 - **Pair a phone app with a QR code.** A new **View** token's banner in Setup (Access) now shows **Scan with an
   app**, a QR code of a pairing link, `trp://pair?url=…&token=…&name=…`: an address other devices reach (picked
   from **Reachable at**, never `localhost`), the token's secret and the user's name. Any app may read it; the

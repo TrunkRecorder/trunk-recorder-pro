@@ -47,6 +47,8 @@ pub struct VoiceTracker {
     /// The talkgroup the channel was granted for: a key by talkgroup is
     /// found with it before link control names the group.
     granted: Option<u32>,
+    /// A conventional channel's ([`Self::conventional`]).
+    conventional: bool,
     /// A unit-to-unit call's target.
     target: Option<u32>,
     /// The unit link control named for the current transmission.
@@ -91,6 +93,7 @@ impl VoiceTracker {
             tgid: None,
             patch_word: false,
             granted: None,
+            conventional: false,
             target: None,
             talker: None,
             aliases: LcAliases::default(),
@@ -109,6 +112,13 @@ impl VoiceTracker {
         self
     }
 
+    /// On a conventional channel (or not): what the standard keeps for trunked ones isn't read
+    /// there (a unit-to-unit word's service options, BAAD-B §6.4.1.1).
+    pub fn conventional(mut self, conventional: bool) -> Self {
+        self.conventional = conventional;
+        self
+    }
+
     /// The talkgroup link control named for the current transmission.
     pub fn talkgroup(&self) -> Option<u32> {
         self.tgid
@@ -121,8 +131,7 @@ impl VoiceTracker {
 
     /// The talkgroup the channel was granted for (None: not a trunked call).
     pub fn set_granted(&mut self, tg: Option<u32>) {
-        if self.granted != tg {
-            self.granted = tg;
+        if super::voice::regranted(&mut self.granted, tg, self.active, &mut self.talker) {
             let es = self.crypt.es;
             self.set_es(es);
         }
@@ -293,7 +302,10 @@ impl VoiceTracker {
         if source.is_some() {
             self.talker = source;
         }
-        let opts = lc.opts().unwrap_or_default();
+        // Conventional, a unit-to-unit word's service options are reserved
+        // (BAAD-B §6.4.1.1): there is no conventional unit-to-unit emergency.
+        let reserved = self.conventional && matches!(lc.msg, Lc::UnitVoiceUser { .. });
+        let opts = if reserved { Default::default() } else { lc.opts().unwrap_or_default() };
         if opts.protected() {
             self.hint(out);
         }
@@ -657,6 +669,26 @@ mod tests {
         assert_eq!(o.first(), Some(&TrackerOut::Talkgroup(100)), "{o:?}");
     }
 
+    /// A unit-to-unit word's service options are reserved on a conventional
+    /// channel (BAAD-B §6.4.1.1): its emergency bit says nothing there. A
+    /// trunked channel's are read, with a grant and between calls.
+    #[test]
+    fn unit_to_unit_options_are_reserved_on_conventional() {
+        let emergency = |conventional: bool, granted: Option<u32>| {
+            let mut t = tracker(None).conventional(conventional);
+            t.set_granted(granted);
+            t.start(0.0, None);
+            let mut out = Vec::new();
+            // LC_UU_V_CH_USR: options emergency, target 0x000064, source 0x010203.
+            t.link_control(lc::parse(&[0x03, 0x00, 0x80, 0x00, 0x00, 100, 0x01, 0x02, 0x03]), 0.0, &mut out);
+            assert_eq!(t.talker, Some(0x010203));
+            out.iter().find_map(|o| if let TrackerOut::Info { flags, .. } = o { Some(flags.emergency) } else { None })
+        };
+        assert_eq!(emergency(true, None), Some(false), "conventional");
+        assert_eq!(emergency(false, Some(100)), Some(true));
+        assert_eq!(emergency(false, None), Some(true), "trunked, between calls");
+    }
+
     /// Motorola's LC_MOT_BSI on a voice channel: its call sign, once heard; an empty one is none.
     #[test]
     fn a_voice_channel_says_its_call_sign() {
@@ -672,5 +704,33 @@ mod tests {
         let mut out = Vec::new();
         t.link_control(lc::parse(&[0x05, 0x90, 0, 0, 0, 0, 0, 0, 0]), 0.0, &mut out);
         assert!(!out.iter().any(|o| matches!(o, TrackerOut::BaseStationId(_))));
+    }
+
+    /// The last talker stays named after the terminator (a Harris alias in the
+    /// TDULCs is its), and through repeats of the same grant; once the channel
+    /// is granted to another call it names nobody until that call's link
+    /// control names its own, as Phase 2's slot does.
+    #[test]
+    fn a_regrant_forgets_the_last_talker() {
+        let mut t = tracker(None);
+        t.set_granted(Some(100));
+        t.start(0.0, None);
+        let mut out = Vec::new();
+        t.link_control(lc::parse(&[0x00, 0x00, 0x00, 0x00, 0x00, 100, 0x01, 0x02, 0x03]), 0.0, &mut out);
+        t.active = false;
+        t.set_granted(Some(100));
+        assert_eq!(t.talker, Some(0x010203), "the same grant");
+        t.set_granted(Some(401));
+        assert_eq!(t.talker, None, "another call's channel now");
+        // A Harris alias then names nobody.
+        let mut out = Vec::new();
+        t.other_lc(&lc::parse(&[0x32, 0xa4, b'M', b'E', b'D', b'I', b'C', b' ', b'4']), &mut out);
+        t.other_lc(&lc::parse(&[0x33, 0xa4, b'1', 0, 0, 0, 0, 0, 0]), &mut out);
+        assert!(!out.iter().any(|o| matches!(o, TrackerOut::Alias(_))), "{out:?}");
+        // Mid-transmission, a grant change doesn't drop the talker (its link control says what it is).
+        t.start(1.0, None);
+        t.link_control(lc::parse(&[0x00, 0x00, 0x00, 0x00, 0x01, 0x91, 0x0a, 0x0b, 0x0c]), 1.0, &mut out);
+        t.set_granted(Some(100));
+        assert_eq!(t.talker, Some(0x0a0b0c));
     }
 }

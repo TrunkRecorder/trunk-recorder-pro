@@ -15,7 +15,7 @@ how much it writes. In Setup: **Data**. For where the files themselves are, see
 | `lowWrite` | `false` | Write as little as can be, for an SD card. See [Writing less](#writing-less) |
 | `talkgroupIndex`, `radioIndex` | `true` | The call indexes by talkgroup and by radio. See [Calls by talkgroup and by radio](#calls-by-talkgroup-and-by-radio) |
 | `retentionDays` | `120` | Days a call stays in the store; `0` keeps them all |
-| `commitSeconds` | `300` | Seconds between commits when calls are coming in, 10 to 3600 |
+| `commitSeconds` | `300` | Seconds between commits when calls are coming in, 10–3600 |
 | `statsDays` | `365` | Days of the dashboard's history; `0` keeps it all |
 | `registryRadios` | `20000` | Radios the radio registry keeps per system; `0`: no cap. See [The radio registry](#the-radio-registry) |
 | `registryDays` | `365` | Days a talkgroup, radio or pair not heard is kept; `0`: however old |
@@ -145,7 +145,7 @@ within a week. A system of one site keeps nothing more either way.
 
 ### Commits
 
-`commitSeconds` (default 300, 10 to 3600) is how far apart the store's commits are when calls are
+`commitSeconds` (default 300, 10–3600) is how far apart the store's commits are when calls are
 coming in. Each commit writes whole pages, twice on SQLite (the log, then the database), so fewer
 commits write far less: on the Pi's eMMC, a busy system (a call a second) writes 0.21 GB a day at
 300, 0.61 GB at 60. On a PostgreSQL server, 10 to 60 is fine. A finished call is in the call list

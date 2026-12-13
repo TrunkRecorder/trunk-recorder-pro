@@ -17,6 +17,7 @@ use trunk_core::trunk::{
 pub use trunk_core::trunk::{usable_half_width, SiteId, SourceId, SystemId, DEFAULT_GUARD_HZ};
 use trunk_core::trunk::identity::site_fields;
 use trunk_core::trunk::{IdField, Tap, TapSet};
+use crate::limits;
 use crate::place::{advise, coverage, place_sources, receiver, Advice, Choices, Coverage, Group, Placing, Targets, Weighted};
 use trunk_core::trunk::Pins;
 use trunk_core::metrics::{self, DeviceId};
@@ -2076,30 +2077,9 @@ choice! {
     }
 }
 
-/// The ranges [`Config::problem`] accepts (the interface's too).
-pub const AM_LOW_CUT_MAX_HZ: f64 = 600.0;
-pub const SQUELCH_OPEN_MAX_MS: f64 = 500.0;
-pub const SQUELCH_HANG_MAX_MS: f64 = 1000.0;
-pub const BANDWIDTH_KHZ: (f64, f64) = (4.0, 20.0);
-
 impl Demod {
     pub fn is_empty(&self) -> bool {
         *self == Demod::default()
-    }
-
-    /// What's wrong with it, if anything.
-    fn problem(&self) -> Option<String> {
-        let bad = |v: Option<f64>, max: f64| v.is_some_and(|v| !(0.0..=max).contains(&v));
-        if bad(self.am_low_cut_hz, AM_LOW_CUT_MAX_HZ) {
-            return Some(format!("AM low cut is 0–{AM_LOW_CUT_MAX_HZ} Hz."));
-        }
-        if bad(self.squelch_open_ms, SQUELCH_OPEN_MAX_MS) {
-            return Some(format!("Squelch open delay is 0–{SQUELCH_OPEN_MAX_MS} ms."));
-        }
-        if bad(self.squelch_hang_ms, SQUELCH_HANG_MAX_MS) {
-            return Some(format!("Squelch hang is 0–{SQUELCH_HANG_MAX_MS} ms."));
-        }
-        None
     }
 
     /// Channel `c`'s tuning: the mode's (and frequency's) defaults, with these and its bandwidth.
@@ -2356,6 +2336,11 @@ macro_rules! recording {
         }
 
         impl Recording {
+            /// Its rules as a system's own would be, every one given.
+            fn rules(&self) -> RecordingOverride {
+                RecordingOverride { $( $pf: Some(self.$pf.clone()), )* }
+            }
+
             /// These settings with a system's own on top.
             pub fn with(&self, o: &RecordingOverride) -> Recording {
                 let mut r = self.clone();
@@ -2406,8 +2391,8 @@ recording! {
             /// (Trunk Recorder's digitalLevels / analogLevels).
             pub digital_level_db: f64,
             pub analog_level_db: f64,
-            /// How much a tone's level may vary, dB, and still count as one (6–20; the
-            /// detector's own, 12, by default). A tone that fades or dips (a patched analog
+            /// How much a tone's level may vary, dB, and still count as one ([`limits::TONE_STEADY_DB`];
+            /// the detector's own, 12, by default). A tone that fades or dips (a patched analog
             /// feed's) is missed at 6.
             pub tone_steady_db: f64,
             /// Keep each call's .wav once every upload plugin has handled
@@ -2589,23 +2574,38 @@ impl RecordingOverride {
     pub fn is_empty(&self) -> bool {
         *self == RecordingOverride::default()
     }
+
+    /// Holds the rules it gives that have a range to it ([`Config::hold_to_limits`]): which rule has which.
+    fn hold_to_limits(&mut self, whose: &str, said: &mut Vec<String>) {
+        use limits::*;
+        let ranged = [
+            (&mut self.call_timeout_s, CALL_TIMEOUT_S),
+            (&mut self.min_call_s, MIN_CALL_S),
+            (&mut self.max_call_s, MAX_CALL_S),
+            (&mut self.min_transmission_s, MIN_TRANSMISSION_S),
+            (&mut self.digital_level_db, DIGITAL_LEVEL_DB),
+            (&mut self.analog_level_db, ANALOG_LEVEL_DB),
+            (&mut self.tone_steady_db, TONE_STEADY_DB),
+        ];
+        said.extend(ranged.into_iter().filter_map(|(v, l)| l.hold(whose, v.as_mut())));
+    }
 }
 
 impl Recording {
     /// How much a tone's level may vary and still be one, dB, for the engine: [`SystemConfig::tone_steady_db`].
     fn tone_steady_db(&self) -> f32 {
-        self.tone_steady_db.clamp(6.0, 20.0) as f32
+        self.tone_steady_db as f32
     }
 
     /// What the engine does with a finished call.
     fn save_rules(&self) -> SaveRules {
         SaveRules {
             keep_silent: self.keep_silent_calls,
-            min_call_s: self.min_call_s.max(0.0),
-            min_transmission_s: self.min_transmission_s.max(0.0),
+            min_call_s: self.min_call_s,
+            min_transmission_s: self.min_transmission_s,
             normalize: self.normalize_audio,
-            digital_gain_db: self.digital_level_db.clamp(-40.0, 40.0) as f32,
-            analog_gain_db: self.analog_level_db.clamp(-40.0, 40.0) as f32,
+            digital_gain_db: self.digital_level_db as f32,
+            analog_gain_db: self.analog_level_db as f32,
             // (A data channel's calls are kept for what's decoded from them: a data burst is steady too.)
             drop_noise: !self.keep_noise_calls && !self.data_only,
         }
@@ -2618,7 +2618,7 @@ impl Recording {
             record_encrypted: self.record_encrypted,
             record_unit_to_unit: self.record_unit_to_unit,
             new_call_from_update: true,
-            max_call_s: self.max_call_s.max(0.0),
+            max_call_s: self.max_call_s,
             conversation: self.conversation_mode,
         }
     }
@@ -3299,7 +3299,7 @@ pub struct StorageSettings {
     /// Days of calls the store indexes; 0 keeps them all. The calls' files on
     /// disk aren't touched.
     pub retention_days: u32,
-    /// Seconds between the store's commits under load ([`StorageSettings::COMMIT_SECONDS`]
+    /// Seconds between the store's commits under load ([`limits::COMMIT_SECONDS`]
     /// bounds it). Each commit writes whole pages, so longer is gentler on
     /// flash: a page many calls change is written once per commit.
     pub commit_seconds: u32,
@@ -3336,9 +3336,6 @@ impl StorageSettings {
     pub fn keeps_sites(&self) -> bool {
         self.site_activity && !self.low_write
     }
-
-    /// What `commitSeconds` may be.
-    pub const COMMIT_SECONDS: std::ops::RangeInclusive<u32> = 10..=3600;
 }
 
 impl Default for StorageSettings {
@@ -4175,6 +4172,41 @@ impl Config {
         run.problem_as_it_runs().map(|p| format!("{aside} {p}"))
     }
 
+    /// Holds each number that has a range ([`crate::limits`]) to it, in place: the one list of which
+    /// setting has which. A value outside its range (a config edited by hand, sent by a client of the
+    /// API) becomes the nearest end of it, which runs, is shown and is next saved. A line for each one
+    /// changed ("recording.maxRecorders 300 is outside 1–256: 256 is used"), for the log: trunk-pro's
+    /// `accept` holds every config that comes in.
+    pub fn hold_to_limits(&mut self) -> Vec<String> {
+        use limits::*;
+        let mut said = Vec::new();
+        let r = &mut self.recording;
+        let mut rules = r.rules();
+        rules.hold_to_limits("recording.", &mut said);
+        *r = r.with(&rules);
+        said.extend(PREROLL_S.hold("recording.", &mut r.preroll_s));
+        said.extend(MAX_RECORDERS.hold("recording.", &mut r.max_recorders));
+        said.extend(M4A_BITRATE_KBPS.hold("recording.", &mut r.m4a.bitrate_kbps));
+        said.extend(RAM_SPOOL_MB.hold("recording.", &mut r.ram_spool.size_mb));
+        said.extend(COMMIT_SECONDS.hold("storage.", &mut self.storage.commit_seconds));
+        for s in &mut self.systems {
+            s.recording.hold_to_limits(&format!("{}: recording.", s.short_name), &mut said);
+        }
+        for v in &mut self.conventional {
+            v.recording.hold_to_limits(&format!("{}: recording.", v.short_name), &mut said);
+            said.extend(SQUELCH_DB.hold(&format!("{}: ", v.short_name), &mut v.squelch_db));
+            let demod = format!("{}: demod.", v.short_name);
+            let d = &mut v.demod;
+            said.extend([(&mut d.am_low_cut_hz, AM_LOW_CUT_HZ), (&mut d.squelch_open_ms, SQUELCH_OPEN_MS), (&mut d.squelch_hang_ms, SQUELCH_HANG_MS)].into_iter().filter_map(|(x, l)| l.hold(&demod, x.as_mut())));
+            for c in &mut v.channels {
+                let whose = format!("{}: channel {} ", v.short_name, c.place());
+                said.extend(CHANNEL_SQUELCH_DB.hold(&whose, c.squelch_db.as_mut()));
+                said.extend(BANDWIDTH_KHZ.hold(&whose, c.bandwidth_khz.as_mut()));
+            }
+        }
+        said
+    }
+
     /// No system and no conventional channel to record.
     fn records_nothing(&self) -> bool {
         self.active_systems().next().is_none() && self.enabled_channels().next().is_none()
@@ -4335,13 +4367,6 @@ impl Config {
         }
         if let Some((c, e)) = self.enabled_channels().find_map(|c| c.parsed_access().err().map(|e| (c, e))) {
             return Some(format!("Conventional channel {}: {e}.", c.place()));
-        }
-        let (lo, hi) = BANDWIDTH_KHZ;
-        if let Some(c) = self.enabled_channels().find(|c| c.bandwidth_khz.is_some_and(|b| !(lo..=hi).contains(&b))) {
-            return Some(format!("Conventional channel {}: a bandwidth is {lo}–{hi} kHz.", c.place()));
-        }
-        if let Some((v, e)) = self.conventional.iter().filter(|v| v.enabled).find_map(|v| v.demod.problem().map(|e| (v, e))) {
-            return Some(format!("{}: {e}", v.short_name));
         }
         // Which talkgroups each system records: lists that are talkgroups, and some for "Only some".
         if let Some(e) = self.active_systems().find_map(|s| s.record_talkgroups.filter_for(&s.short_name).err()) {
@@ -4666,6 +4691,60 @@ mod tests {
         assert_eq!(stream_address("http://feeds.example.com/"), "feeds.example.com");
     }
 
+    /// A value outside its range (crate::limits) is held to it in the config itself, and each one held
+    /// is said; held again, nothing changes and nothing is said.
+    #[test]
+    fn values_outside_their_ranges_are_clamped_and_said() {
+        let mut c = Config::default();
+        c.recording.max_recorders = 300;
+        c.recording.call_timeout_s = 60.0;
+        c.recording.digital_level_db = -30.0;
+        c.systems.push(System { short_name: "dcfd".into(), recording: RecordingOverride { tone_steady_db: Some(2.0), ..Default::default() }, ..Default::default() });
+        let mut row = Channel::new(154_430_000.0, ConvMode::Fm);
+        row.bandwidth_khz = Some(30.0);
+        let demod = Demod { squelch_hang_ms: Some(5000.0), ..Default::default() };
+        c.conventional.push(Conventional { short_name: "fire".into(), squelch_db: 1.0, demod, channels: vec![row], recording: RecordingOverride { max_call_s: Some(7200.0), ..Default::default() }, ..Default::default() });
+        assert_eq!(
+            c.hold_to_limits(),
+            [
+                "recording.callTimeoutS 60 is outside 1–30: 30 is used",
+                "recording.digitalLevelDb -30 is outside -20–20: -20 is used",
+                "recording.maxRecorders 300 is outside 1–256: 256 is used",
+                "dcfd: recording.toneSteadyDb 2 is outside 6–20: 6 is used",
+                "fire: recording.maxCallS 7200 is outside 0–3600: 3600 is used",
+                "fire: squelchDb 1 is outside 3–40: 3 is used",
+                "fire: demod.squelchHangMs 5000 is outside 0–1000: 1000 is used",
+                "fire: channel 154.43000 MHz bandwidthKhz 30 is outside 4–20: 20 is used",
+            ]
+        );
+        assert_eq!((c.recording.call_timeout_s, c.recording.digital_level_db, c.recording.max_recorders), (30.0, -20.0, 256));
+        assert_eq!(c.systems[0].recording.tone_steady_db, Some(6.0));
+        let fire = &c.conventional[0];
+        assert_eq!((fire.recording.max_call_s, fire.squelch_db, fire.demod.squelch_hang_ms, fire.channels[0].bandwidth_khz), (Some(3600.0), 3.0, Some(1000.0), Some(20.0)));
+        assert_eq!(fire.recording.call_timeout_s, None, "a rule it doesn't give stays not given");
+        assert!(c.problem().is_none_or(|p| !p.contains("bandwidth") && !p.contains("hang")), "held, not refused");
+        assert!(c.hold_to_limits().is_empty(), "held once");
+        assert!(Config::default().hold_to_limits().is_empty(), "the defaults are in range");
+    }
+
+    /// Every range is some setting's: [`Config::hold_to_limits`] holds each one in [`limits::ALL`].
+    #[test]
+    fn every_range_is_held() {
+        let mut c = Config::default();
+        let r = &mut c.recording;
+        (r.call_timeout_s, r.min_call_s, r.max_call_s, r.min_transmission_s, r.digital_level_db, r.analog_level_db, r.tone_steady_db) = (-1.0, -1.0, -1.0, -1.0, -99.0, -99.0, -1.0);
+        (r.preroll_s, r.max_recorders, r.m4a.bitrate_kbps, r.ram_spool.size_mb, c.storage.commit_seconds) = (-1.0, 0, 0, 0, 0);
+        let mut row = Channel::new(154_430_000.0, ConvMode::Fm);
+        (row.squelch_db, row.bandwidth_khz) = (Some(0.0), Some(0.0));
+        let demod = Demod { am_low_cut_hz: Some(-1.0), squelch_open_ms: Some(-1.0), squelch_hang_ms: Some(-1.0), ..Default::default() };
+        c.conventional.push(Conventional { short_name: "fire".into(), squelch_db: 0.0, demod, channels: vec![row], ..Default::default() });
+        let said = c.hold_to_limits();
+        for l in limits::ALL {
+            assert!(said.iter().any(|s| s.contains(&format!("{} ", l.key()))), "{} is held: {said:?}", l.at);
+        }
+        assert_eq!(said.len(), limits::ALL.len());
+    }
+
     /// The folders the recorder writes to are full paths (#211): a relative one would be read
     /// from another folder by a plugin. `~` is the recorder's home, expanded when it reads a config.
     #[test]
@@ -4908,12 +4987,13 @@ mod tests {
         // Defaults aren't written back.
         let d = Conventional::default();
         assert!(!serde_json::to_string(&d).unwrap().contains("demod"));
-        let mut bad = c.clone();
-        bad.conventional[0].demod.squelch_hang_ms = Some(5000.0);
-        assert!(bad.problem().unwrap().contains("hang"), "{:?}", bad.problem());
-        let mut bad = c.clone();
-        bad.conventional[0].channels[1].bandwidth_khz = Some(40.0);
-        assert!(bad.problem().unwrap().contains("bandwidth"), "{:?}", bad.problem());
+        // Out of range: held as the config comes in, not refused.
+        let mut wide = c.clone();
+        wide.conventional[0].demod.squelch_hang_ms = Some(5000.0);
+        wide.conventional[0].channels[1].bandwidth_khz = Some(40.0);
+        assert_eq!(wide.hold_to_limits().len(), 2);
+        assert_eq!(wide.problem(), None);
+        assert_eq!((wide.conventional[0].demod.squelch_hang_ms, wide.conventional[0].channels[1].bandwidth_khz), (Some(1000.0), Some(20.0)));
         let mut bad = c;
         bad.conventional[0].channels[0].code = "100.0".into();
         assert!(bad.problem().unwrap().contains("AM channels carry no tone"), "{:?}", bad.problem());
@@ -5838,14 +5918,15 @@ mod tests {
 
     /// Each system's tone steadiness is its recording rules', trunked and conventional alike (the
     /// engine takes it from its system, as a conventional channel takes its keys): the default,
-    /// the detector's 12 dB, unless the system sets its own (kept within 6–20).
+    /// the detector's 12 dB, unless the system sets its own (held to its range as the config comes in).
     #[test]
     fn each_systems_tone_steadiness_is_its_recording_rules() {
-        let c: Config = serde_json::from_value(serde_json::json!({
+        let mut c: Config = serde_json::from_value(serde_json::json!({
             "systems": [{ "shortName": "a", "sites": [{ "controlChannelsHz": [851012500] }] }, { "shortName": "b", "sites": [{ "controlChannelsHz": [851512500] }], "recording": { "toneSteadyDb": 6 } }],
             "conventional": [{ "shortName": "c", "channels": [{ "freqHz": 155000000, "mode": "fm" }] }, { "shortName": "d", "channels": [{ "freqHz": 156000000, "mode": "fm" }], "recording": { "toneSteadyDb": 40 } }]
         }))
         .unwrap();
+        c.hold_to_limits();
         let e = c.engine_config(0.0, &Default::default());
         assert_eq!(e.systems.iter().map(|s| (s.short_name.as_str(), s.tone_steady_db)).collect::<Vec<_>>(), [("a", 12.0), ("b", 6.0), ("c", 12.0), ("d", 20.0)]);
     }
