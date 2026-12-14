@@ -11,7 +11,7 @@ how much it writes. In Setup: **Data**. For where the files themselves are, see
 | Key | Default | Description |
 |---|---|---|
 | `backend` | `"sqlite"` | `"sqlite"` or `"postgres"`. See [Which database](#which-database) |
-| `url` | `""` | PostgreSQL's connection string (`"postgres://user:password@host/database"`). Not sent to View users or listen-only interfaces |
+| `url` | `""` | PostgreSQL's connection string (`"postgres://user:password@host/database"`). Remote TCP requires verified TLS; see [Securing PostgreSQL](#securing-postgresql). Not sent to View users or listen-only interfaces |
 | `lowWrite` | `false` | Write as little as can be, for an SD card. See [Writing less](#writing-less) |
 | `talkgroupIndex`, `radioIndex` | `true` | The call indexes by talkgroup and by radio. See [Calls by talkgroup and by radio](#calls-by-talkgroup-and-by-radio) |
 | `retentionDays` | `120` | Days a call stays in the store; `0` keeps them all |
@@ -71,6 +71,32 @@ they've grown, and what it writes to disk a day are on the dashboard's Platform 
 What it writes is counted on Linux (the store's writer thread, as the kernel counts it:
 commits, checkpoints and the daily backup). With PostgreSQL it's the server's write-ahead log, all
 of its databases. macOS doesn't count a thread's writes, so it isn't shown there.
+
+### Securing PostgreSQL
+
+For a database on another host, the recorder requires TLS and checks the server
+certificate against the computer's trusted CA certificates and the hostname in
+`storage.url`. The PostgreSQL server must offer TLS and have a certificate for
+that hostname. A connection that refuses TLS or presents an untrusted or
+wrong-hostname certificate fails; the recorder does not retry in plaintext.
+`sslmode=disable` is rejected for remote connections. The driver's usual
+`sslmode=prefer` is raised to required TLS for remote connections.
+
+For a private database CA, install it in the computer's trusted certificate
+store or set `SSL_CERT_FILE` to a PEM file containing the trusted CA certificate(s)
+before starting the recorder. `SSL_CERT_FILE` replaces the native roots for this
+process, so include every CA this process needs. Do not disable certificate
+verification to make a connection work. Protect `config.json`: `storage.url` may
+contain a database password, and TLS does not encrypt that file at rest.
+
+A Unix socket or a connection pinned to a loopback address can use plaintext
+locally, including through an authenticated encrypted tunnel that terminates on
+`127.0.0.1`. A single `localhost` host is pinned to `127.0.0.1`; use `::1`
+explicitly for an IPv6-only local server. A loopback `hostaddr` can also be used
+without `host`. If both `host` and `hostaddr` are
+supplied, `hostaddr` determines whether the actual connection is local. A
+non-loopback `hostaddr` requires verified TLS even if `host` says `localhost`.
+`sslmode=require` also enables verified TLS for a local connection.
 
 ## Writing less
 

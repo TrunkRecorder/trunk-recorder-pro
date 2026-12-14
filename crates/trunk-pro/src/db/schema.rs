@@ -457,7 +457,7 @@ mod tests {
             assert_eq!(sqlite(t.name), t.cols.iter().map(|c| c.name).collect::<Vec<_>>(), "{}", t.name);
         }
         let Ok(url) = std::env::var("TRP_PG_URL") else { return };
-        let mut pg = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+        let mut pg = super::super::postgres::connect_client(&url).unwrap();
         pg.batch_execute(&format!("drop schema if exists t_schema cascade; create schema t_schema; set search_path to t_schema; {}", ddl(Dialect::Postgres))).unwrap();
         for t in TABLES {
             let cols: Vec<String> = pg.query("select column_name::text from information_schema.columns where table_schema = 't_schema' and table_name = $1 order by ordinal_position", &[&t.name]).unwrap().iter().map(|r| r.get(0)).collect();

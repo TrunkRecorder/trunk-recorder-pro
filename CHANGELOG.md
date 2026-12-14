@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- PostgreSQL store connections to remote hosts now require certificate- and
+  hostname-verified TLS; a refused handshake cannot fall back to plaintext.
+  Unix sockets and loopback connections, including local encrypted tunnels,
+  remain available without TLS. Remote PostgreSQL servers need TLS and a CA
+  trusted by the recorder's computer.
+
 ## [0.7.2] — 2026-12-13
 
 An interface release. Headings and figures read in order of importance; Talkgroups recorded has a picker that

@@ -68,6 +68,8 @@ flate2 = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 # The call store on a PostgreSQL server (storage.backend "postgres"): pure Rust.
 postgres = { version = "0.19", features = ["with-serde_json-1"] }
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
+rustls-native-certs = "0.8"
 tar = "0.4"
 zip = { version = "8", default-features = false, features = ["deflate-flate2"] }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system", "disk", "network", "component"] }
@@ -93,3 +95,5 @@ p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 serde_cbor_2 = "0.13"
 jsonschema = { version = "0.58.4", default-features = false }
 tokio-tungstenite = "0.29"
+# Disposable certificates for PostgreSQL's verified-TLS handshake regression.
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }

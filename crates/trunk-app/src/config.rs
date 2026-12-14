@@ -3405,7 +3405,8 @@ pub struct StorageSettings {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub low_write: bool,
     /// PostgreSQL's connection string (`postgres://user:password@host/db`, or
-    /// `host=… user=… dbname=…`); one recorder per database or schema for now.
+    /// `host=… user=… dbname=…`); remote hosts require verified TLS. One
+    /// recorder per database or schema for now.
     pub url: String,
     /// Days of calls the store indexes; 0 keeps them all. The calls' files on
     /// disk aren't touched.

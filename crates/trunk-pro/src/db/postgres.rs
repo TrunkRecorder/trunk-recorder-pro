@@ -8,13 +8,19 @@
 //! connection). One recorder per database (or schema) for now: a session
 //! advisory lock plays the lock file's part, so a second recorder pointed at
 //! it runs with its store off. Connections that drop (a server restart) are
-//! opened again on the next use. Plain TCP; TLS is a later step.
+//! opened again on the next use. Network connections require verified TLS;
+//! Unix sockets and pinned loopback connections may use local plaintext.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, Mutex};
 
 use postgres::types::{ToSql, Type};
-use postgres::{Client, GenericClient, NoTls, Statement};
+use postgres::config::{Host, SslMode};
+use postgres::{Client, Config, GenericClient, NoTls, Statement};
+use tokio_postgres_rustls::MakeRustlsConnect;
+use tokio_rustls::rustls::crypto::ring;
+use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 use super::schema::{self, SCHEMA_VERSION};
 use super::sql::{Dialect, Exec, Row, V};
@@ -48,7 +54,7 @@ pub fn open(url: &str) -> Result<Store, String> {
 /// (tests: each its own).
 #[cfg(test)]
 pub fn open_fresh_schema(url: &str, schema: &str) -> Result<Store, String> {
-    let mut c = Client::connect(url, NoTls).map_err(said)?;
+    let mut c = connect(url, None)?.client;
     c.batch_execute(&format!("drop schema if exists {schema} cascade; create schema {schema}")).map_err(said)?;
     PostgresBackend::open_in(url, Some(schema.to_string())).map(|b| Store::new(Box::new(b)))
 }
@@ -61,10 +67,10 @@ impl PostgresBackend {
             return Err("storage.url is empty: say which PostgreSQL database".into());
         }
         let location = redacted(url);
-        let mut writer = connect(url, schema.as_deref()).map_err(|e| format!("{location}: {}", said(e)))?;
+        let mut writer = connect(url, schema.as_deref()).map_err(|e| format!("{location}: {e}"))?;
         take(&mut writer.client).map_err(|e| format!("{location}: {e}"))?;
         prepare(&mut writer.client, &location).map_err(|e| format!("{location}: {e}"))?;
-        let readers = (0..READERS).map(|_| connect(url, schema.as_deref())).collect::<Result<Vec<_>, _>>().map_err(|e| format!("{location}: {}", said(e)))?;
+        let readers = (0..READERS).map(|_| connect(url, schema.as_deref())).collect::<Result<Vec<_>, _>>().map_err(|e| format!("{location}: {e}"))?;
         Ok(PostgresBackend { url: url.to_string(), schema, location, writer: Mutex::new(writer), readers: Mutex::new(readers) })
     }
 }
@@ -84,7 +90,7 @@ impl Backend for PostgresBackend {
         let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         if w.client.is_closed() {
             log::warn!("Call store: {}: the connection dropped; connecting again", self.location);
-            let mut c = connect(&self.url, self.schema.as_deref()).map_err(said)?;
+            let mut c = connect(&self.url, self.schema.as_deref())?;
             take(&mut c.client)?;
             *w = c;
         }
@@ -108,7 +114,7 @@ impl Backend for PostgresBackend {
         let pooled = self.readers.lock().unwrap_or_else(|e| e.into_inner()).pop().filter(|c| !c.client.is_closed());
         let mut c = match pooled {
             Some(c) => c,
-            None => connect(&self.url, self.schema.as_deref()).map_err(said)?,
+            None => connect(&self.url, self.schema.as_deref())?,
         };
         let out = f(&mut Pg { c: &mut c.client, prepared: &mut c.prepared });
         let mut pool = self.readers.lock().unwrap_or_else(|e| e.into_inner());
@@ -226,12 +232,74 @@ fn row(r: &postgres::Row) -> Row {
         .collect())
 }
 
-fn connect(url: &str, schema: Option<&str>) -> Result<Conn, postgres::Error> {
-    let mut client = Client::connect(url, NoTls)?;
+/// The chosen transport is recomputed for every connection, including pool
+/// expansion and reconnects; no path can silently fall back from TLS.
+fn connect(url: &str, schema: Option<&str>) -> Result<Conn, String> {
+    let mut client = connect_client(url)?;
     if let Some(s) = schema {
-        client.batch_execute(&format!("set search_path to {s}"))?;
+        client.batch_execute(&format!("set search_path to {s}")).map_err(said)?;
     }
     Ok(Conn { client, prepared: HashMap::new() })
+}
+
+/// Also used by the schema parity test, so it follows the production transport policy.
+pub(super) fn connect_client(url: &str) -> Result<Client, String> {
+    let (config, transport) = connection_config(url)?;
+    match transport {
+        Transport::Local => config.connect(NoTls).map_err(said),
+        Transport::VerifiedTls => config.connect(tls_connector()?).map_err(said),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Transport {
+    Local,
+    VerifiedTls,
+}
+
+fn connection_config(url: &str) -> Result<(Config, Transport), String> {
+    // The driver's default is sslmode=prefer, which permits a plaintext
+    // fallback. Pin the one conventional localhost name to loopback so a
+    // changed resolver cannot turn this local exception into remote plaintext.
+    let mut config: Config = url.parse().map_err(|_| "invalid PostgreSQL storage.url".to_string())?;
+    if config.get_hosts() == [Host::Tcp("localhost".to_string())] && config.get_hostaddrs().is_empty() {
+        config.hostaddr(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+    let local = match config.get_hostaddrs() {
+        [] => !config.get_hosts().is_empty() && config.get_hosts().iter().all(|h| match h {
+            Host::Tcp(name) => name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+            #[cfg(unix)]
+            Host::Unix(_) => true,
+        }),
+        addrs => (config.get_hosts().is_empty() || addrs.len() == config.get_hosts().len())
+            && addrs.iter().all(IpAddr::is_loopback),
+    };
+    if local && config.get_ssl_mode() != SslMode::Require {
+        config.ssl_mode(SslMode::Disable);
+        return Ok((config, Transport::Local));
+    }
+    if !local && config.get_ssl_mode() == SslMode::Disable {
+        return Err("remote PostgreSQL requires verified TLS; remove sslmode=disable (or use a Unix socket or loopback tunnel)".into());
+    }
+    config.ssl_mode(SslMode::Require);
+    Ok((config, Transport::VerifiedTls))
+}
+
+fn tls_connector() -> Result<MakeRustlsConnect, String> {
+    let native = rustls_native_certs::load_native_certs();
+    let mut roots = RootCertStore::empty();
+    let (accepted, _) = roots.add_parsable_certificates(native.certs);
+    if accepted == 0 {
+        return Err("PostgreSQL TLS has no usable system CA certificates; install the database CA or set SSL_CERT_FILE".into());
+    }
+    tls_connector_with_roots(roots)
+}
+
+fn tls_connector_with_roots(roots: RootCertStore) -> Result<MakeRustlsConnect, String> {
+    let tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions().map_err(|e| format!("PostgreSQL TLS setup: {e}"))?
+        .with_root_certificates(roots).with_no_client_auth();
+    Ok(MakeRustlsConnect::new(tls))
 }
 
 /// Take the database (its schema) for this recorder: a session advisory
@@ -277,16 +345,27 @@ fn said(e: postgres::Error) -> String {
     }
 }
 
-/// `url` without its password, to show and log.
+/// A location made only from parsed, non-secret connection fields. The raw
+/// string can carry a password in URI userinfo, query parameters or quoted
+/// key-value syntax, so removing `password=` text is insufficient.
 fn redacted(url: &str) -> String {
-    if let Some((scheme, rest)) = url.split_once("://") {
-        let rest = match rest.split_once('@') {
-            Some((user, host)) => format!("{}@{host}", user.split(':').next().unwrap_or_default()),
-            None => rest.to_string(),
+    let Ok(config) = url.parse::<Config>() else { return "PostgreSQL (invalid storage.url)".into() };
+    let hosts = config.get_hosts().iter().enumerate().map(|(i, host)| {
+        let name = match host {
+            Host::Tcp(name) if name.contains(':') => format!("[{name}]"),
+            Host::Tcp(name) => name.clone(),
+            #[cfg(unix)]
+            Host::Unix(path) => path.display().to_string(),
         };
-        return format!("{scheme}://{rest}");
-    }
-    url.split_whitespace().filter(|kv| !kv.starts_with("password=")).collect::<Vec<_>>().join(" ")
+        let port = match config.get_ports() {
+            [] => None,
+            [port] => Some(*port),
+            ports => ports.get(i).copied(),
+        };
+        port.map_or(name.clone(), |port| format!("{name}:{port}"))
+    }).collect::<Vec<_>>().join(",");
+    let hosts = if hosts.is_empty() { "default host" } else { &hosts };
+    format!("PostgreSQL {hosts} / {}", config.get_dbname().unwrap_or("default database"))
 }
 
 #[cfg(test)]
@@ -294,10 +373,147 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remote_hosts_require_verified_tls_and_local_sockets_stay_local() {
+        let (remote, transport) = connection_config("host=db.example user=trp password=synthetic").unwrap();
+        assert_eq!(transport, Transport::VerifiedTls);
+        assert_eq!(remote.get_ssl_mode(), SslMode::Require);
+        let (remote, transport) = connection_config("host=127.0.0.1 hostaddr=192.0.2.1 user=trp").unwrap();
+        assert_eq!(transport, Transport::VerifiedTls, "the actual address, not its label, controls the exception");
+        assert_eq!(remote.get_ssl_mode(), SslMode::Require);
+        assert!(connection_config("host=db.example sslmode=disable password=synthetic").unwrap_err().contains("requires verified TLS"));
+        let (local, transport) = connection_config("host=localhost user=trp").unwrap();
+        assert_eq!(transport, Transport::Local);
+        assert_eq!(local.get_hostaddrs(), &[IpAddr::V4(Ipv4Addr::LOCALHOST)], "localhost must be pinned, not resolved again");
+        let (_, transport) = connection_config("host=db.example hostaddr=127.0.0.1 user=trp").unwrap();
+        assert_eq!(transport, Transport::Local, "a pinned loopback tunnel remains usable");
+        assert_eq!(connection_config("hostaddr=127.0.0.1 user=trp").unwrap().1, Transport::Local);
+        let (_, transport) = connection_config("host=127.0.0.1 sslmode=require user=trp").unwrap();
+        assert_eq!(transport, Transport::VerifiedTls);
+        #[cfg(unix)]
+        assert_eq!(connection_config("host=/var/run/postgresql user=trp").unwrap().1, Transport::Local);
+    }
+
+    #[test]
+    fn refused_tls_never_sends_a_startup_or_password() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                    Err(e) => panic!("TLS test server did not receive a connection: {e}"),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut request = [0; 8];
+            stream.read_exact(&mut request).unwrap();
+            assert_eq!(request, [0, 0, 0, 8, 4, 210, 22, 47], "the first bytes must be PostgreSQL's SSLRequest");
+            stream.write_all(b"N").unwrap();
+            let mut after = [0; 64];
+            assert_eq!(stream.read(&mut after).unwrap(), 0, "TLS refusal must close before the startup message");
+        });
+        let error = connect(&format!("host=127.0.0.1 port={port} user=trp password=synthetic sslmode=require"), None).err().expect("TLS refusal");
+        assert!(!error.contains("synthetic"), "the error must not reveal the password");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_loopback_hostaddr_stays_usable_without_tls() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut length = [0; 4];
+            stream.read_exact(&mut length).unwrap();
+            let len = u32::from_be_bytes(length) as usize;
+            assert!((8..2048).contains(&len), "a plaintext StartupMessage must arrive directly");
+            let mut startup = vec![0; len - 4];
+            stream.read_exact(&mut startup).unwrap();
+            assert_eq!(&startup[..4], &[0, 3, 0, 0]);
+            stream.write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I").unwrap();
+        });
+        let client = connect_client(&format!("hostaddr=127.0.0.1 port={port} user=trp")).unwrap();
+        drop(client);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn tls_accepts_only_a_trusted_server_with_the_expected_name() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+        use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+        use tokio_rustls::rustls::{ServerConfig, ServerConnection, StreamOwned};
+
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca_params = CertificateParams::new(vec!["test CA".to_string()]).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let leaf_key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(vec!["db.example".to_string()]).unwrap().signed_by(&leaf_key, &Issuer::from_params(&ca_params, &ca_key)).unwrap();
+        let server_config = Arc::new(ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
+            .with_single_cert(vec![leaf.der().clone(), ca.der().clone()], PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()))).unwrap());
+
+        for (hostname, trust_ca, expect_startup) in [
+            ("db.example", true, true),
+            ("wrong.example", true, false),
+            ("db.example", false, false),
+        ] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server_config = server_config.clone();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut request = [0; 8];
+                stream.read_exact(&mut request).unwrap();
+                assert_eq!(request, [0, 0, 0, 8, 4, 210, 22, 47]);
+                stream.write_all(b"S").unwrap();
+                let mut tls = StreamOwned::new(ServerConnection::new(server_config).unwrap(), stream);
+                let mut length = [0; 4];
+                if tls.read_exact(&mut length).is_err() { return false }
+                let mut startup = vec![0; u32::from_be_bytes(length) as usize - 4];
+                tls.read_exact(&mut startup).unwrap();
+                tls.write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I").unwrap();
+                tls.flush().unwrap();
+                true
+            });
+
+            let mut roots = RootCertStore::empty();
+            if trust_ca { roots.add(ca.der().clone()).unwrap(); }
+            let (config, transport) = connection_config(&format!("host={hostname} hostaddr=127.0.0.1 port={port} user=trp sslmode=require")).unwrap();
+            assert_eq!(transport, Transport::VerifiedTls);
+            let result = config.connect(tls_connector_with_roots(roots).unwrap());
+            assert_eq!(result.is_ok(), expect_startup, "TLS result for {hostname}, trusted CA: {trust_ca}");
+            assert_eq!(server.join().unwrap(), expect_startup, "server should see startup only after a verified TLS handshake");
+        }
+    }
+
+    #[test]
     fn a_url_is_said_without_its_password() {
-        assert_eq!(redacted("postgres://trp:secret@db.example:5432/trunk"), "postgres://trp@db.example:5432/trunk");
-        assert_eq!(redacted("postgresql://db/trunk"), "postgresql://db/trunk");
-        assert_eq!(redacted("host=db user=trp password=secret dbname=trunk"), "host=db user=trp dbname=trunk");
+        assert_eq!(redacted("postgres://trp:secret@db.example:5432/trunk"), "PostgreSQL db.example:5432 / trunk");
+        assert_eq!(redacted("postgresql://db/trunk"), "PostgreSQL db:5432 / trunk");
+        assert_eq!(redacted("host=db user=trp password=secret dbname=trunk"), "PostgreSQL db / trunk");
+        assert_eq!(redacted("postgres://db/trunk?password=query-secret"), "PostgreSQL db:5432 / trunk");
+        assert_eq!(redacted("host=db user=trp password='quoted secret' dbname=trunk"), "PostgreSQL db / trunk");
+        assert_eq!(redacted("postgres://trp:secret@[bad/trunk"), "PostgreSQL (invalid storage.url)");
     }
 
     /// The database is this recorder's: a second store on it is refused;
