@@ -157,7 +157,7 @@ pub enum TalkgroupMode {
     /// Every talkgroup
     #[default]
     All,
-    /// Only some
+    /// Only these
     Only,
     /// All but some
     AllBut,
@@ -166,14 +166,14 @@ pub enum TalkgroupMode {
 impl Talkgroups {
     /// The filter the choice comes to. A list that doesn't apply to it is
     /// ignored (it's kept, hidden, in case it's chosen again); an entry that
-    /// isn't a talkgroup, or "Only some" with none listed, is an error.
+    /// isn't a talkgroup, or "Only these" with none listed, is an error.
     pub fn filter(&self) -> Result<TalkgroupFilter, String> {
         match self.talkgroup_mode {
             TalkgroupMode::All => Ok(TalkgroupFilter::default()),
             TalkgroupMode::Only => {
                 let f = TalkgroupFilter::parse(&self.talkgroup_allow, &self.talkgroup_deny)?;
                 if f.allow.is_empty() {
-                    return Err("list the talkgroups for \"Only some\", or choose \"Every talkgroup\"".into());
+                    return Err("list the talkgroups for \"Only these\", or choose \"Every talkgroup\"".into());
                 }
                 Ok(f)
             }
@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(read(serde_json::json!({})), Talkgroups::default());
         assert!(Talkgroups::default().filter().unwrap().is_empty());
 
-        assert!(read(serde_json::json!({ "talkgroupMode": "only" })).filter().unwrap_err().contains("Only some"));
+        assert!(read(serde_json::json!({ "talkgroupMode": "only" })).filter().unwrap_err().contains("Only these"));
         assert!(read(serde_json::json!({ "talkgroupMode": "allBut", "talkgroupDeny": ["x1"] })).filter().unwrap_err().contains("\"x1\""));
         assert_eq!(serde_json::to_value(Talkgroups::default()).unwrap(), serde_json::json!({ "talkgroupMode": "all" }));
         assert_eq!(serde_json::to_value(&only).unwrap(), serde_json::json!({ "talkgroupMode": "only", "talkgroupAllow": ["1000-1099"], "talkgroupDeny": ["1050"] }));
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(s["x-order"], serde_json::json!(["apiKey", "talkgroupMode", "talkgroupAllow", "talkgroupDeny", "sites"]), "{s:#}");
         let p = &s["properties"];
         assert_eq!(p["talkgroupMode"]["enum"], serde_json::json!(["all", "only", "allBut"]));
-        assert_eq!(p["talkgroupMode"]["x-enum-labels"], serde_json::json!(["Every talkgroup", "Only some", "All but some"]));
+        assert_eq!(p["talkgroupMode"]["x-enum-labels"], serde_json::json!(["Every talkgroup", "Only these", "All but some"]));
         assert_eq!(p["talkgroupMode"]["title"], "Talkgroups");
         assert_eq!(p["talkgroupAllow"]["title"], "Only these");
         assert_eq!(p["talkgroupAllow"]["x-when"], serde_json::json!({ "talkgroupMode": "only" }));

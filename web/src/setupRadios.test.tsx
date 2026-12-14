@@ -160,7 +160,7 @@ test("Setup: a SpyServer's sample rates are the ones the server said, not a fixe
   const c = defaultConfig();
   c.sources = [{ ...SOURCE_KINDS.spyserver.fresh(), address: "pi:5555", rateHz: 1_250_000 } as Config["sources"][number]];
   setup(c);
-  assert.match(renderToString(<SourceCard c={c} i={0} />), /<datalist/, "until it has said, any rate can be typed");
+  assert.match(renderToString(<SourceCard c={c} i={0} />), /<option value="other">Other…<\/option>/, "until it has said, any rate can be typed");
   const radios = (more: { label: string } & Partial<FoundRadio>) => radiosMessage([{ kind: "spyserver", by: "address", id: "pi:5555", ...more }]);
   transport.onMessage(radios({ label: "Airspy R2 / Mini at pi:5555", caps: { model: "Airspy R2 / Mini", rates: [2_500_000, 1_250_000, 625_000], gains: [0, 1] } }));
   const html = renderToString(<SourceCard c={c} i={0} />);

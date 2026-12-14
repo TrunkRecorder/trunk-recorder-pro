@@ -190,7 +190,7 @@ function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
   const rows = s.dropped.filter((d) => d.system === sys.name);
   if (rows.length === 0) return null;
   return (
-    <Card title={`Lost calls ${rows.length}`}>
+    <Card title={<>Lost calls <span className="count">{rows.length}</span></>}>
       <TableWrap className="tall">
         <table className="calls">
           <thead>
@@ -331,7 +331,7 @@ function Units({ s, sys, rows, total: n }: { s: AppState; sys: DashSystem; rows:
   const f = q.trim().toLowerCase();
   const shown = rows.filter((r) => !f || unitIdMatches(s.mdcUnits[sys.name], r.unit, f) || (aliasOf(s, sys.name, r.unit) ?? r.alias).toLowerCase().includes(f));
   return (
-    <Card title={`Radios (${compact(n)})`} actions={<input className="search" placeholder="Find a radio…" value={q} onChange={(e) => setQ(e.target.value)} />}>
+    <Card title={<>Radios <span className="count">{compact(n)}</span></>} actions={<input className="search" placeholder="Find a radio…" value={q} onChange={(e) => setQ(e.target.value)} />}>
       <TableWrap className="tall">
         <table className="calls clickable-rows">
           <thead>
@@ -420,7 +420,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
       <Card
         title={
           <>
-            Out of band ({rows.length})
+            Out of band <span className="count">{rows.length}</span>
             <Info>Calls granted on these frequencies weren't recorded: no source covers them. Move a source's centre toward them, widen its sample rate, or add a source.</Info>
           </>
         }

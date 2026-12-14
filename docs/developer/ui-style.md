@@ -110,10 +110,31 @@ Rules:
 
 ### Dashboard
 
-Numbers lead. `--fs-hero` (2.6 rem) and `--fs-kpi` (1.65 rem) are for
-figures; a card's title is 15 px / 600 (`.card-title h3`); a section's
-heading is the small, capitalized, muted eyebrow (`h2.section-title`,
-13 px), because there the figures, not the headings, are what's read.
+Numbers lead, and each level of heading is a step down in size, as in
+Setup:
+
+| Level | Size / weight | Colour | Element |
+| --- | --- | --- | --- |
+| Page | 22 px / 600 | `--text` | `h1` in the top bar |
+| Section | 18 px / 650 | `--text` | `h2.section-title` ("Systems", "Over time") |
+| Card or panel | 15 px / 600 | `--text` | `.card-title h3`, a panel's `h2` |
+| Figure | `--fs-hero` (2.6 rem), `--fs-kpi` (1.65 rem) / 650 | `--text` | `.stat-value` |
+| Figure's label | `--fs-label` (12 px) / 550, capitals | `--muted` | `.stat-label` |
+| Table heading | 12 px / 550 | `--muted` | `table.calls th` |
+| Body, table cells | 14 px, 13 px | `--text` | |
+| Hint, sub-line | 13 px | `--muted` | `.hint`, `.stat-sub` |
+| Smallest (axes, badges) | 11 px | `--muted` | `.axis`, `.badge-kind` |
+
+- Headings are sentence case. Capitals are only for a figure's label, which
+  sits right above its number.
+- Nothing is smaller than 11 px, and sizes are whole steps: 11, 12, 13, 14,
+  15, then the headings.
+- A count beside a heading is a `.count` badge ("Active calls `4`"), never
+  "(4)" or part of the name.
+- Colour says what kind of thing text is: `--text` for names and values,
+  `--muted` for labels, units and hints, a status colour only for a status,
+  `--mono` for what's read exactly (frequencies, IDs).
+
 `h2.big` (26 px) is for the page's one message when there's nothing to
 show ("Not recording").
 

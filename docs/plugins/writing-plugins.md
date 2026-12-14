@@ -610,7 +610,7 @@ struct SystemConfig {
 
 In `start`, `c.talkgroups.filter_for(&s.short_name)?` checks every entry and gives a
 `TalkgroupFilter`; `filter.passes(call.call.talkgroup)` then says whether a call is one of them. An
-entry that isn't a talkgroup, or **Only some** with none listed, is an error that names the system.
+entry that isn't a talkgroup, or **Only these** with none listed, is an error that names the system.
 (Since SDK 0.8.0.)
 
 ### Systems and sites it's off for

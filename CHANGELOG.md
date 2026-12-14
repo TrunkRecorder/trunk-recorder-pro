@@ -18,6 +18,39 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   `gap-wide` stage measure it. A bladeRF at 61.44 MS/s pushed just past its limit no longer
   falls further behind every minute: its blocks waited a steady 6–7 s instead of an ever longer 18–140 s, and
   it decoded about 26 s of each minute instead of about 2 s.
+
+## [0.7.2] — 2026-12-13
+
+An interface release. Headings and figures read in order of importance; Talkgroups recorded has a picker that
+finds talkgroups by name or number in a long file and shows what a range or pattern takes; Setup → Radios shows
+the voice channels each system was heard on, so a sample rate can be chosen for them; an IQ capture says what
+it takes on disk; and a few controls that read as errors or hid themselves are clearer. Nothing in decoding or
+the config changes.
+
+- **Type.** Dashboard headings step down in size like Setup's (page, section, card), in sentence case; nothing
+  is under 11 px; a figure's label is 12 px; a count beside a heading is a badge ("Active calls 4"), the same
+  everywhere. The scale is in `docs/developer/ui-style.md`.
+- **Suggested settings say the sample rate before and after** ("Total sample rate 12.8 → 9.344 MSPS"), where
+  "Sample rate −3.456 MSPS" read as an error.
+- **Setup → Radios shows the voice channels a system was heard on** on each source's band (the last 7 days'
+  calls, brighter for the busier ones), with how many of them the band holds, so a rate can be chosen for a
+  P25 or SmartNet system whose voice channels aren't in the config. A radio that runs at any rate (a USRP)
+  has a menu of the usual ones and **Other…**.
+- **Talkgroups recorded (and a plugin's or delay's talkgroups): a picker made for a long talkgroup file.** A
+  search box finds talkgroups by number or any of their names in a scrolling list under it, where a click
+  ticks one; a range or pattern typed there lists what it takes before it's added, and a name search can add
+  all it finds. **Only these** with nothing listed says what to do instead of showing an error, exceptions
+  are offered rather than always shown, and the group's explainer is rewritten. The SDK's mode labels and
+  message say "Only these" and "All but these", as the picker does.
+- **Unit names:** which name a radio is shown by is a field of its own, **Show a radio as** ("Your name, else
+  its on-air alias"…), beside the file's.
+- **IQ capture says what a capture takes on disk**, per second and for the length chosen, from the radios as
+  they're set (`iqCaptures` gains `perSecond`), instead of "small" and "large".
+- **Control channel log** is always shown, with **▶ Play** / **■ Stop**, instead of a heading that had to be
+  known to unfold.
+- The RF page's "The band" card is **Coverage**; a system's Decode page no longer draws its figures as a link
+  to the page it's on; **Share in the Directory**.
+
 ## [0.7.1] — 2026-12-13
 
 Fixes for 0.7.0. HackRF radios open again and a hex serial names its radio however it's written; a recording

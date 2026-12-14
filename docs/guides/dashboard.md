@@ -104,7 +104,7 @@ plugin that's on), and **Lately**, the event feed (see [Events](interface.md#eve
 
 How well each radio hears the air. While stopped, it lists your sources' settings.
 
-**The band** draws every source's passband on one axis, with the control channels, conventional
+**Coverage** draws every source's passband on one axis, with the control channels, conventional
 channels and calls (recording and followed-only) marked on it. The darker part of each passband
 is what the source actually uses, its sample rate less the guard band at each edge. Use it to see whether your
 sources cover what they should.
@@ -356,7 +356,8 @@ heading shows what's playing (`▶ TG 3747 · <radio>`).
 
 ### Control channel log
 
-At the bottom of a system's page, collapsed. Click **Control channel log** to open it. It shows that
+Near the bottom of a system's page. Press **▶ Play** to start it (each message as a line costs the
+recorder a little, so it runs only while playing) and **■ Stop** to freeze it; the lines stay. It shows that
 system's last 150 control channel messages as they arrive, newest first (a site's name in brackets
 for a system with several sites): grants, updates, calls ending and why (TETRA), patches,
 the system's identity, neighbouring sites, talker aliases, protocol notes (such as a DMR site's

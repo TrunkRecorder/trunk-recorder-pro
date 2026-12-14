@@ -27,7 +27,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha512};
 use trunk_app::config::{Config, NameLists, SampleFormat, SourceKind, SystemNames};
 use trunk_app::files::{self, Doing, Problem};
-use trunk_app::protocol::{CaptureWhat, IqCapture, IqCaptureActive, IqCaptureWaiting, IqWaterfall, ToClient};
+use trunk_app::protocol::{CaptureWhat, IqCapture, IqCaptureActive, IqCaptureWaiting, IqPerSecond, IqRadioPerSecond, IqWaterfall, ToClient};
 use trunk_core::trunk::tape::{ControlTape, VoiceTape};
 use trunk_core::trunk::{IdField, SiteStatus, SourceId, Status};
 
@@ -459,7 +459,22 @@ fn memory_per_sample(kind: &SourceKind) -> u64 {
 
 /// About how many bytes capturing every radio for `seconds` takes.
 pub fn estimate(cfg: &Config, seconds: f64) -> u64 {
-    cfg.sources.iter().map(|s| (s.rate_hz * seconds) as u64 * bytes_per_sample(&s.kind)).sum()
+    cfg.sources.iter().map(|s| radio_bytes(s, seconds)).sum()
+}
+
+/// About how many bytes capturing one radio for `seconds` takes.
+fn radio_bytes(s: &trunk_app::config::Source, seconds: f64) -> u64 {
+    (s.rate_hz * seconds) as u64 * bytes_per_sample(&s.kind)
+}
+
+/// About what one channel's tape (a control channel, a call) takes a second: `cf32` at the
+/// channel's rate, 25 to 50 kHz by the radio's.
+const CHANNEL_BYTES_PER_S: u64 = 300_000;
+
+/// What a capture takes on disk a second, with `cfg`'s radios: the card says it before one is made.
+fn per_second(cfg: &Config) -> IqPerSecond {
+    let radios = cfg.sources.iter().filter(|s| !s.kind.info().audio).map(|s| IqRadioPerSecond { source: s.id, bytes: radio_bytes(s, 1.0) }).collect();
+    IqPerSecond { channel: CHANNEL_BYTES_PER_S, radios }
 }
 
 /// A capture of every radio, or of one.
@@ -1114,7 +1129,7 @@ pub fn listing(ctx: &Ctx, id: u64, error: Option<String>) -> ToClient {
     let active = ctx.iq.active.lock().unwrap().as_ref().map(|a| IqCaptureActive { name: a.name.clone(), text: a.text.clone(), seconds: a.seconds, elapsed_s: a.started.elapsed().as_secs_f64() });
     let error = error.or_else(|| ctx.iq.last_error.lock().unwrap().clone());
     let waiting = ctx.iq.waiting.lock().unwrap().iter().map(|w| IqCaptureWaiting { key: w.key, text: w.text.clone(), seconds: match w.asked { Asked::Control { seconds, .. } => Some(seconds), Asked::Call { .. } => None }, elapsed_s: w.started.elapsed().as_secs_f64() }).collect();
-    ToClient::IqCaptures { id, active, waiting, captures, root: root(&cfg).display().to_string(), recording: !ctx.iq.taps.lock().unwrap().is_empty(), presets: crate::iq_rules::presets(), can_send: crate::iq_send::available(), error }
+    ToClient::IqCaptures { id, active, waiting, captures, root: root(&cfg).display().to_string(), recording: !ctx.iq.taps.lock().unwrap().is_empty(), presets: crate::iq_rules::presets(), can_send: crate::iq_send::available(), per_second: per_second(&ctx.run.lock().unwrap().clone().unwrap_or(cfg)), error }
 }
 
 /// A folder for a channel tape a rule keeps: the capture directory's, named for what it is.

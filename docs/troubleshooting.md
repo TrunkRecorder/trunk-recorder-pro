@@ -218,7 +218,7 @@ What to try, in order:
    [Find my system](guides/find-my-system.md) find it. Add the alternates too: the recorder moves
    to another when one stops.
 2. **Inside the band.** The control channel should be well inside a source's band, not near its
-   edge. The RF page's **The band** shows where it falls.
+   edge. The RF page's **Coverage** card shows where it falls.
 3. **Gain.** Look at the RF page: **Headroom** near 0 or clipping means too much; a channel only a
    few dB above the floor means too little (or the antenna). Change it a few dB at a time.
 4. **Frequency error.** A radio that's several ppm off can miss the channel entirely. Turn on
