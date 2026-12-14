@@ -138,6 +138,7 @@ pub fn message(cat: &Catalog) -> ToClient {
         .map(|l| {
             let mut v = serde_json::to_value(l).unwrap_or_default();
             v["unavailable"] = json!(l.unavailable());
+            v["approval"] = json!(crate::store::listing_approval(StoreKind::Interface, l));
             v
         })
         .collect();

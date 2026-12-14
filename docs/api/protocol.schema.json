@@ -5486,6 +5486,10 @@
             "null"
           ],
           "description": "Why this recorder can't install it (a newer interface API); null when it can."
+        },
+        "approval": {
+          "type": "string",
+          "description": "Fingerprint of the complete server listing shown to the user; sent back to bind install approval."
         }
       },
       "required": [
@@ -5501,7 +5505,8 @@
         "tag",
         "commit",
         "asset",
-        "unavailable"
+        "unavailable",
+        "approval"
       ],
       "additionalProperties": false,
       "description": "An interface in the store (crates/trunk-pro/src/interfaces/store.rs): one release of it, pinned."
@@ -6915,6 +6920,10 @@
             "null"
           ],
           "description": "Why this recorder can't install it (no build for this computer, a newer plugin API); null when it can."
+        },
+        "approval": {
+          "type": "string",
+          "description": "Fingerprint of the complete server listing shown to the user; sent back to bind install approval."
         }
       },
       "required": [
@@ -6929,7 +6938,8 @@
         "tag",
         "commit",
         "assets",
-        "unavailable"
+        "unavailable",
+        "approval"
       ],
       "additionalProperties": false,
       "description": "A plugin in the registry (crates/trunk-pro/src/plugins/store.rs): one release of it, pinned."
@@ -13124,12 +13134,16 @@
             },
             "id": {
               "type": "string"
+            },
+            "approval": {
+              "type": "string"
             }
           },
           "required": [
             "type",
             "kind",
-            "id"
+            "id",
+            "approval"
           ],
           "additionalProperties": false
         },

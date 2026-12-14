@@ -994,6 +994,8 @@ export interface InterfaceListing {
   screenshots?: { url: string; sha256: string; caption?: string }[];
   /** Why this recorder can't install it (a newer interface API); null when it can. */
   unavailable: string | null;
+  /** Fingerprint of the complete server listing shown to the user; sent back to bind install approval. */
+  approval: string;
 }
 
 
@@ -2066,6 +2068,8 @@ export interface PluginListing {
   assets: Record<string, { url: string; sha256: string }>;
   /** Why this recorder can't install it (no build for this computer, a newer plugin API); null when it can. */
   unavailable: string | null;
+  /** Fingerprint of the complete server listing shown to the user; sent back to bind install approval. */
+  approval: string;
 }
 
 /** Which store: the plugins' (the registry) or the interfaces'. */
@@ -3179,7 +3183,7 @@ export type ToRecorder =
   /** A store's list (the plugins' registry, or the interfaces'); `refresh` fetches it again now. */
   | { type: "store"; kind: StoreKind; refresh?: boolean }
   /** Install (or update) a plugin or interface from its store. A new interface is served at once on the next free port. */
-  | { type: "install"; kind: StoreKind; id: string }
+  | { type: "install"; kind: StoreKind; id: string; approval: string }
   /** Install from a GitHub release that isn't in the store (its latest, or `tag`); an interface may only listen until given control. */
   | { type: "install"; kind: StoreKind; repository: string; tag?: string }
   /** The interfaces besides the built-in one (answered with `interfaces`). */

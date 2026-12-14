@@ -7,7 +7,7 @@ import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { defaultConfig, newSystem } from "./config.ts";
-import { nameUnit, renameSystem, setTalkgroupIgnore, setTalkgroups, setUnitNames, snapshot, transport, updateConfig } from "./controller.ts";
+import { nameUnit, renameSystem, setTalkgroupIgnore, setTalkgroups, setUnitNames, snapshot, transport, updateConfig, installFromStore } from "./controller.ts";
 import { talkgroup } from "./talkgroups.ts";
 import type { FromRecorder, ToRecorder } from "./protocol.ts";
 
@@ -220,4 +220,11 @@ test("a system just added gets its talkgroups once the recorder has it (#328), a
   const refused = await sent(() => transport.onMessage({ type: "configSaved", version: 2, error: "no" }));
   assert.deepEqual(refused, [{ type: "setTalkgroups", system: "alpha", talkgroups: G, from: undefined }]);
   transport.onMessage({ type: "talkgroups", system: "alpha", talkgroups: G });
+});
+
+
+test("a store install sends the approval for the listing the user reviewed", async () => {
+  connect();
+  const out = await sent(() => installFromStore("plugin", "plugin-id", "listing-approval"));
+  assert.deepEqual(out, [{ type: "install", kind: "plugin", id: "plugin-id", approval: "listing-approval" }]);
 });

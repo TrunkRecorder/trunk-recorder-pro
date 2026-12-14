@@ -914,7 +914,7 @@ fn messages_to_the_recorder() {
             "lookFor": { "freqsHz": [], "sites": [{ "label": "1 Walker Tower", "freqsHz": [451_175_000], "expect": { "rfss": 1, "site": 1, "nac": 0x212 } }, { "label": "2", "freqsHz": [452_175_000], "expect": {}, "colorCode": 3 }], "type": "dmr", "listenS": 60 },
         }),
         json!({ "type": "profileSource", "source": 0, "centerHz": 460_000_000 }),
-        json!({ "type": "install", "kind": "plugin", "id": "openmhz" }),
+        json!({ "type": "install", "kind": "plugin", "id": "openmhz", "approval": "test" }),
         json!({ "type": "install", "kind": "interface", "repository": "someone/ui", "tag": "v1.0.0" }),
         json!({ "type": "store", "kind": "plugin", "refresh": true }),
         json!({ "type": "subscribe", "topics": ["spectrum:0", "rf:0", "decode:dcfd", "log", "platform"] }),

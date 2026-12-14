@@ -330,7 +330,11 @@ impl Interfaces {
         let mut done = None;
         self.shelf.install(what.key(), report, |id_out, stage| {
             let listing = match what {
-                Install::Listed { id } => self.shelf.catalog(false).find(id).cloned().ok_or_else(|| format!("{id} isn't in the interface store"))?,
+                Install::Listed { id, approval } => {
+                    let listing = self.shelf.catalog(false).find(id).cloned().ok_or_else(|| format!("{id} isn't in the interface store"))?;
+                    crate::store::check_listing_approval(trunk_app::protocol::StoreKind::Interface, &listing, approval)?;
+                    listing
+                }
                 Install::Release { repository, tag } => {
                     let repo = Some(repository.trim()).filter(|r| !r.is_empty()).ok_or("Which interface? Its GitHub repository, or its release's page.")?;
                     let l = store::release_listing(repo, tag.as_deref())?;

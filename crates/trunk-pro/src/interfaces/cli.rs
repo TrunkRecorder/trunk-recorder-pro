@@ -92,7 +92,17 @@ fn search(a: &Args) {
 /// Install `what` (an id in the store, or a GitHub repository), headless:
 /// the same as the Interfaces page does, without the browser.
 fn install_one(what: &str, tag: Option<&str>, cfg: &Config) -> Option<Installed> {
-    let v = if what.contains('/') { Install::Release { repository: what.into(), tag: tag.map(String::from) } } else { Install::Listed { id: what.into() } };
+    let v = if what.contains('/') {
+        Install::Release { repository: what.into(), tag: tag.map(String::from) }
+    } else {
+        let cat = store::catalog();
+        cat.say_source();
+        let Some(listing) = cat.find(what) else {
+            eprintln!("{what} isn't in the interface store");
+            return None;
+        };
+        Install::Listed { id: what.into(), approval: crate::store::listing_approval(trunk_app::protocol::StoreKind::Interface, listing) }
+    };
     Interfaces::new(None, 0).install(&v, cfg, &|p| match p.stage {
         "done" => println!("{}", p.message.unwrap_or("")),
         "failed" => eprintln!("{}", p.message.unwrap_or("")),

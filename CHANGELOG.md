@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Plugin and interface store installs stay bound to the listing the user reviewed.** If a registry
+  refresh changes the selected release, artifact checksum, provenance or interface access before
+  install, the recorder refuses it so the user can refresh and review the new listing.
+
 ## [0.7.1] — 2026-12-13
 
 Fixes for 0.7.0. HackRF radios open again and a hex serial names its radio however it's written; a recording

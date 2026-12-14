@@ -72,7 +72,8 @@ Each entry there pins one release of a plugin by its SHA-256 checksum. The recor
 archive for your computer, checks it against that checksum and refuses it if it differs, unpacks
 it, runs the plugin to ask who it is, and only then replaces what was installed. If the registry
 can't be reached, the page says **Registry unreachable** and shows the list fetched last, or the
-copy built into the app. **Check again** fetches it again.
+copy built into the app. **Check again** fetches it again. If the registry listing changes after it was shown, the
+install is refused; refresh the list and review the changed entry before installing.
 
 Plugins are built for Linux (x86-64 and 64-bit ARM, including a Raspberry Pi with a 64-bit OS),
 macOS and Windows (x86-64). On anything else a plugin shows **Not built for this computer**.

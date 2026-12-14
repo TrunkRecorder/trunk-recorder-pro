@@ -1320,7 +1320,9 @@ the recordings folder and removed.
   `install {kind, …}` (section 14).
 - Registry `index.json` from the TrunkRecorder/plugins repository (cached 15 min in
   `plugin-registry.json`; built-in copy as fallback); assets keyed by target triple.
-- Install: download (≤ 200 MiB) → SHA-256 must match → unpack to staging (no links, no path
+- Store install: bind the request to the fingerprint of the full listing the user reviewed;
+  refuse if it changed before install. Then download (≤ 200 MiB) → SHA-256 must match → unpack
+  to staging (no links, no path
   escape, ≤ 1 GiB) → `--describe` must match id and version → atomic rename into
   `plugins/<id>/`.
 - A GitHub release not in the registry can be installed if it has `SHA256SUMS` (tier

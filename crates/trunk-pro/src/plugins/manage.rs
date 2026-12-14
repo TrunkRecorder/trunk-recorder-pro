@@ -6,7 +6,7 @@
 //!
 //! Browser → server: `plugins` (the list), `addPlugin {path}`, `removePlugin
 //! {id}` (the server forgets it in the config), `store {kind: "plugin",
-//! refresh?}` (the registry's list), `install {kind: "plugin", id}` (from the
+//! refresh?}` (the registry's list), `install {kind: "plugin", id, approval}` (from the
 //! registry; also an update) or `install {kind: "plugin", repository, tag?}`
 //! (a GitHub release that isn't in it). Server → browser: `plugins`,
 //! `pluginRuntime {id, runtime}` (its state, counts and recent log, as they
@@ -770,7 +770,7 @@ impl Plugins {
         store_message(&self.catalog(refresh))
     }
 
-    /// `install {kind: "plugin", id}` or `{…, repository, tag?}`: says how it
+    /// `install {kind: "plugin", id, approval}` or `{…, repository, tag?}`: says how it
     /// goes to `report`; blocks until done. A new plugin is off (nothing in
     /// the config changes); after an update the server reloads the plugins,
     /// so a running one restarts with it.
@@ -780,7 +780,11 @@ impl Plugins {
 
     fn install_one(&self, what: &Install, cfg: &Config, id_out: &mut String, stage: &dyn Fn(&str, &'static str)) -> Result<String, String> {
         let listing = match what {
-            Install::Listed { id } => self.catalog(false).find(id).cloned().ok_or_else(|| format!("{id} isn't in the plugin registry"))?,
+            Install::Listed { id, approval } => {
+                let listing = self.catalog(false).find(id).cloned().ok_or_else(|| format!("{id} isn't in the plugin registry"))?;
+                crate::store::check_listing_approval(trunk_app::protocol::StoreKind::Plugin, &listing, approval)?;
+                listing
+            }
             Install::Release { repository, tag } => {
                 let repo = Some(repository.trim()).filter(|r| !r.is_empty()).ok_or("Which plugin? Its GitHub repository, or its release's page.")?;
                 let l = store::release_listing(repo, tag.as_deref())?;
@@ -831,6 +835,7 @@ pub(crate) fn store_message(cat: &store::Catalog) -> ToClient {
         .map(|l| {
             let mut v = serde_json::to_value(l).unwrap_or_default();
             v["unavailable"] = json!(l.unavailable());
+            v["approval"] = json!(crate::store::listing_approval(trunk_app::protocol::StoreKind::Plugin, l));
             v
         })
         .collect();
@@ -840,6 +845,46 @@ pub(crate) fn store_message(cat: &store::Catalog) -> ToClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refreshed registry must not turn a click on the old listing into a download of the new one.
+    #[test]
+    fn store_install_rejects_a_replaced_listing_before_download() {
+        let Some(target) = store::target() else { return };
+        let p = Plugins::new(tokio::sync::broadcast::channel(8).0, trunk_app::stats::Shared::new());
+        let listing = store::Listing {
+            id: "approval-check-test".into(),
+            name: "Approval check".into(),
+            version: "1.0.0".into(),
+            api: trunk_recorder_plugin::API_VERSION,
+            assets: [(target.into(), store::Asset { url: "not a URL".into(), sha256: "0".repeat(64) })].into(),
+            ..Default::default()
+        };
+        let original = Catalog { index: store::Index { format: 1, plugins: vec![listing] }, source: "registry", fetched: None, problem: None };
+        p.shelf.set_catalog_for_test(original.clone());
+        let ToClient::Store { list, .. } = p.store(false) else { panic!("store response") };
+        let approval = list["listings"][0]["approval"].as_str().unwrap();
+        let request = trunk_app::protocol::Command::parse(&json!({
+            "type": "install", "kind": "plugin", "id": "approval-check-test", "approval": approval
+        }).to_string()).unwrap();
+        let trunk_app::protocol::Command::Install { kind: StoreKind::Plugin, what } = request else { panic!("install request") };
+
+        let mut changed = original.clone();
+        changed.index.plugins[0].assets.get_mut(target).unwrap().url = "replacement URL".into();
+        p.shelf.set_catalog_for_test(changed);
+        let progress = std::cell::RefCell::new(Vec::new());
+        let report = |step: crate::store::Progress<'_>| progress.borrow_mut().push((step.stage, step.message.unwrap_or("").to_string()));
+        p.install(&what, &Config::default(), &report);
+        let steps = progress.borrow();
+        assert_eq!(steps.iter().map(|(stage, _)| *stage).collect::<Vec<_>>(), ["finding", "failed"]);
+        assert!(steps[1].1.contains("listing changed"), "{}", steps[1].1);
+        drop(steps);
+
+        // The same request reaches the download stage when the catalog remains unchanged.
+        p.shelf.set_catalog_for_test(original);
+        progress.borrow_mut().clear();
+        p.install(&what, &Config::default(), &report);
+        assert_eq!(progress.borrow().iter().map(|(stage, _)| *stage).collect::<Vec<_>>(), ["finding", "downloading", "failed"]);
+    }
 
     /// A notice stays beside the status: a later "ok" doesn't hide it, its health is the worst of
     /// the two, and it goes when taken away or when its copy stops.

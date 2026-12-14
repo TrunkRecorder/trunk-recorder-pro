@@ -1709,9 +1709,9 @@ function installing(kind: StoreKind, key: string, id: string): void {
   set({ installs: { ...state.installs, [kind]: { ...state.installs[kind], [key]: { kind, key, id, stage: "finding", message: null } } } });
 }
 /** Install (or update) a plugin or interface from its store. */
-export function installFromStore(kind: StoreKind, id: string): void {
+export function installFromStore(kind: StoreKind, id: string, approval: string): void {
   installing(kind, id, id);
-  transport.send({ type: "install", kind, id });
+  transport.send({ type: "install", kind, id, approval });
 }
 /** Install from a GitHub release that isn't in the store (its latest, or `tag`). */
 export function installFromGitHub(kind: StoreKind, repository: string, tag?: string): void {

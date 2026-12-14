@@ -57,7 +57,8 @@ before installing it. **Install** downloads the interface, checks it against the
 checksum the store pinned, and serves it on the next free port, with the access it asks for.
 One that asks for control says so, and asks you before installing. **Install from GitHub…**
 installs a release of an interface that isn't in the store; nobody has reviewed it, so it may
-only listen until you give it control.
+only listen until you give it control. If the store listing changes after it was shown, the
+install is refused; refresh the list and review the changed entry before installing.
 
 **Pages served elsewhere**: web pages served by something else (a development server, another
 machine) that may use the recorder interface's API, with control. An interface the recorder

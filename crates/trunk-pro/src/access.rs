@@ -611,7 +611,7 @@ mod tests {
     fn listen_changes_nothing() {
         let parse = |t: &str| trunk_app::protocol::Command::parse(t).unwrap();
         assert!(parse(r#"{"type":"listen","on":true}"#).needs() == ApiAccess::Listen && parse(r#"{"type":"callsQuery","id":1}"#).needs() == ApiAccess::Listen);
-        for c in [r#"{"type":"setConfig","config":{},"version":1}"#, r#"{"type":"start"}"#, r#"{"type":"quit"}"#, r#"{"type":"install","kind":"plugin","id":"x"}"#, r#"{"type":"store","kind":"interface"}"#, r#"{"type":"listDir"}"#, r#"{"type":"unlockKeys","source":"a","password":"b"}"#, r#"{"type":"createToken","id":1,"name":"a","access":"listen"}"#] {
+        for c in [r#"{"type":"setConfig","config":{},"version":1}"#, r#"{"type":"start"}"#, r#"{"type":"quit"}"#, r#"{"type":"install","kind":"plugin","id":"x","approval":"test"}"#, r#"{"type":"store","kind":"interface"}"#, r#"{"type":"listDir"}"#, r#"{"type":"unlockKeys","source":"a","password":"b"}"#, r#"{"type":"createToken","id":1,"name":"a","access":"listen"}"#] {
             assert_eq!(parse(c).needs(), ApiAccess::Control, "{c}");
         }
     }

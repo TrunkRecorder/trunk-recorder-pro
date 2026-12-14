@@ -3774,7 +3774,7 @@ mod tests {
             (r#"{"type":"removePlugin","id":"x"}"#, C),
             (r#"{"type":"interfaces"}"#, C),
             (r#"{"type":"store","kind":"plugin"}"#, C),
-            (r#"{"type":"install","kind":"plugin","id":"x"}"#, C),
+            (r#"{"type":"install","kind":"plugin","id":"x","approval":"test"}"#, C),
             (r#"{"type":"addInterface","path":"/x"}"#, C),
             (r#"{"type":"removeInterface","id":"x"}"#, C),
             (r#"{"type":"subscribe","topics":["log"]}"#, L),

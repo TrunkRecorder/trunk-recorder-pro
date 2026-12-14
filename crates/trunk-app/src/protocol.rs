@@ -948,7 +948,7 @@ pub enum StoreKind {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 pub enum Install {
-    Listed { id: String },
+    Listed { id: String, approval: String },
     Release { repository: String, #[serde(default)] tag: Option<String> },
 }
 
@@ -956,7 +956,7 @@ impl Install {
     /// What it is known by while it installs: the id, or the repository.
     pub fn key(&self) -> &str {
         match self {
-            Install::Listed { id } => id.trim(),
+            Install::Listed { id, .. } => id.trim(),
             Install::Release { repository, .. } => repository.trim(),
         }
     }
@@ -1226,7 +1226,8 @@ mod tests {
         let c = Command::parse(r#"{"type":"listen","on":true,"voice":true,"audio":false}"#).unwrap();
         assert!(matches!(&c, Command::Listen { on: true, system: None, voice: true, audio: false, .. }) && c.needs() == ApiAccess::Listen);
         assert!(matches!(Command::parse(r#"{"type":"install","kind":"plugin","repository":"a/b"}"#), Ok(Command::Install { kind: StoreKind::Plugin, what: Install::Release { tag: None, .. } })));
-        assert!(matches!(Command::parse(r#"{"type":"install","kind":"interface","id":"trunkamp"}"#), Ok(Command::Install { kind: StoreKind::Interface, what: Install::Listed { .. } })));
+        assert!(matches!(Command::parse(r#"{"type":"install","kind":"interface","id":"trunkamp","approval":"abc"}"#), Ok(Command::Install { kind: StoreKind::Interface, what: Install::Listed { .. } })));
+        assert!(Command::parse(r#"{"type":"install","kind":"interface","id":"trunkamp"}"#).is_err(), "a store install must bind to the reviewed listing");
         let e = Command::parse(r#"{"type":"channelFile","index":0}"#).err().unwrap();
         assert!(e.contains("channelFile") && e.contains("path"), "{e}");
         assert!(Command::parse(r#"{"type":"nope"}"#).is_err());

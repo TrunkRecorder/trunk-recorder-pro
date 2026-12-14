@@ -8,6 +8,22 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
+## Next recorder release: listed store installs
+
+### Interfaces and apps (the WebSocket API)
+
+Each plugin `store` and interface `interfaceStore` listing now includes an `approval` string. When a user installs
+or updates that listed item, send the value from the listing they reviewed:
+
+```json
+{ "type": "install", "kind": "plugin", "id": "example", "approval": "<listing approval>" }
+```
+
+The old `{ "type": "install", "kind": "plugin", "id": "example" }` request is refused. If the listing changed
+since it was shown, fetch the store list again and ask the user to review the updated item before retrying.
+An install from a GitHub release using `repository` and optional `tag` is unchanged. The approval string checks
+that the selected listing stayed the same; it does not grant install permission, which still requires Control access.
+
 ## SDK 0.23.0 and the recorder released with it
 
 One rule runs through all of it: **things are named by id, not by their place in a list or their name.** A system's

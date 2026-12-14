@@ -159,7 +159,7 @@ function InterfaceCard(props: { i: InterfaceInfo; listing?: InterfaceListing; in
           </span>
         ) : (
           update && (
-            <button className="btn" onClick={() => installFromStore("interface", i.id)}>
+            <button className="btn" onClick={() => installFromStore("interface", i.id, update.approval)}>
               Update to v{update.version}
             </button>
           )
@@ -409,7 +409,7 @@ function StoreListingCard(props: { l: InterfaceListing; installed?: InterfaceInf
   const have = installed?.manifest?.version;
   const go = async () => {
     if (!installed && l.access === "control" && !(await confirmed({ title: `${l.name} asks for control`, question: CONTROL_WARNING, action: "Install" }))) return;
-    installFromStore("interface", l.id);
+    installFromStore("interface", l.id, l.approval);
   };
   let action: React.ReactNode;
   if (going) action = <InstallStage install={going} />;

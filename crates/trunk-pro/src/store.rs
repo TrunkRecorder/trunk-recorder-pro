@@ -76,6 +76,21 @@ pub trait Listed {
     }
 }
 
+/// Bind an install request to the exact store listing the user reviewed.
+pub fn listing_approval<T: Serialize>(kind: StoreKind, listing: &T) -> String {
+    let bytes = serde_json::to_vec(&(kind, listing)).expect("store listings serialize");
+    sha256_hex(&bytes)
+}
+
+/// Refuse an install when the registry entry changed since the user reviewed it.
+pub fn check_listing_approval<T: Serialize>(kind: StoreKind, listing: &T, approval: &str) -> Result<(), String> {
+    if listing_approval(kind, listing) == approval {
+        Ok(())
+    } else {
+        Err("The store listing changed since it was shown. Refresh the store and review the updated listing before installing.".into())
+    }
+}
+
 /// A registry's list, and where it came from.
 #[derive(Clone, Debug, Serialize)]
 pub struct Catalog<I> {
@@ -206,6 +221,11 @@ pub struct Shelf<I> {
 impl<I: Index> Shelf<I> {
     pub fn new(registry: &'static Registry) -> Shelf<I> {
         Shelf { registry, cached: Mutex::new(None), installing: Mutex::new(BTreeSet::new()) }
+    }
+
+    #[cfg(test)]
+    pub fn set_catalog_for_test(&self, catalog: Catalog<I>) {
+        *self.cached.lock().unwrap() = Some((Instant::now(), catalog));
     }
 
     /// The list: fetched again when it's old, or when `refresh`.
@@ -549,6 +569,27 @@ fn unique() -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[derive(Serialize)]
+    struct ReviewableListing {
+        id: &'static str,
+        version: &'static str,
+        repository: &'static str,
+        asset_url: &'static str,
+        sha256: &'static str,
+        access: &'static str,
+    }
+
+    #[test]
+    fn store_install_approval_binds_all_listing_fields_and_kind() {
+        let shown = ReviewableListing { id: "wall", version: "1.0.0", repository: "owner/wall", asset_url: "https://example.test/old.zip", sha256: "old-digest", access: "listen" };
+        let approval = listing_approval(StoreKind::Interface, &shown);
+        assert!(check_listing_approval(StoreKind::Interface, &shown, &approval).is_ok(), "unchanged listing remains installable");
+
+        let substituted = ReviewableListing { asset_url: "https://example.test/replacement.zip", sha256: "replacement-digest", access: "control", ..shown };
+        assert!(check_listing_approval(StoreKind::Interface, &substituted, &approval).is_err(), "changed artifact or interface access requires renewed review");
+        assert!(check_listing_approval(StoreKind::Plugin, &shown, &approval).is_err(), "approval is bound to the store kind");
+    }
 
     #[test]
     fn versions() {

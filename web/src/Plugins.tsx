@@ -1240,7 +1240,7 @@ function PluginCard(props: { p: PluginInfo; recording: boolean; listing?: Plugin
     : p.unlistedFrom
       ? () => installFromGitHub("plugin", p.unlistedFrom!)
       : listing && !listing.unavailable
-        ? () => installFromStore("plugin", p.id)
+        ? () => installFromStore("plugin", p.id, listing.approval)
         : null;
 
   // Just installed from this browser: on to setting it up.
@@ -1414,7 +1414,7 @@ function StoreListingCard(props: { l: PluginListing; installed?: PluginInfo; ins
   else if (installed && have && !installed.unlistedFrom && !newer(l.version, have)) action = <span className="chip ok">Installed{have !== l.version ? ` v${have}` : ""}</span>;
   else
     action = (
-      <button className="btn primary" onClick={() => installFromStore("plugin", l.id)}>
+      <button className="btn primary" onClick={() => installFromStore("plugin", l.id, l.approval)}>
         {installed && have ? (installed.unlistedFrom ? `Install the registry's v${l.version}` : `Update to v${l.version}`) : "Install"}
       </button>
     );
