@@ -1,4 +1,4 @@
-// A system's "Share with the directory" switch (Setup → Systems → Basics):
+// A system's "Share in the Directory" switch (Setup → Systems → Basics):
 // while it records, the recorder shares what it hears of the system with
 // the directory at trunkrecorder.pro/directory, again as it hears new
 // talkgroups or voice channels (at most hourly; daily otherwise). The
@@ -40,7 +40,7 @@ export function ShareSystem(props: { c: Config; i: number }) {
     <div className="field wide share-system">
       <div className="row share-toggle">
       <Toggle
-        label="Share with the directory"
+        label="Share in the Directory"
         checked={!!sys.share && can}
         disabled={!can}
         onChange={(v) => {

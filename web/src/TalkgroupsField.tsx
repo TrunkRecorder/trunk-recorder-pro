@@ -140,7 +140,8 @@ export function UnitNamesField(props: { system: string; value: UnitNames | undef
   const bad = loaded && rows.length ? loaded.bad : [];
   const mode = props.value?.mode ?? "";
   return (
-    <Field label="Unit names" needs={props.needs} anchor={props.anchor}>
+    <>
+    <Field label="Unit names" hint={rows.length ? undefined : "Your own names for radios, from a CSV"} needs={props.needs} anchor={props.anchor}>
       <div className="row">
         {rows.length ? (
           <>
@@ -169,12 +170,6 @@ export function UnitNamesField(props: { system: string; value: UnitNames | undef
             </button>
           </>
         )}
-        <select value={mode} aria-label="Which names come first" onChange={(e) => props.onChange(e.target.value ? { mode: e.target.value as UnitNames["mode"] } : undefined)}>
-          <option value="">These first, then on-air aliases</option>
-          <option value="ota">On-air aliases first</option>
-          <option value="user_only">Only these</option>
-          <option value="none">No names</option>
-        </select>
       </div>
       {rows.length > 0 && (
         <div className="row tg-facts">
@@ -200,6 +195,15 @@ export function UnitNamesField(props: { system: string; value: UnitNames | undef
         }}
       />
     </Field>
+    <Field label="Show a radio as" info="An on-air alias is the name a radio sends about itself, on systems that carry them. Your names are the ones loaded here or typed on a radio's page.">
+      <select value={mode} aria-label="Show a radio as" onChange={(e) => props.onChange(e.target.value ? { mode: e.target.value as UnitNames["mode"] } : undefined)}>
+        <option value="">Your name, else its on-air alias</option>
+        <option value="ota">Its on-air alias, else your name</option>
+        <option value="user_only">Your name only</option>
+        <option value="none">Its ID only</option>
+      </select>
+    </Field>
+    </>
   );
 }
 

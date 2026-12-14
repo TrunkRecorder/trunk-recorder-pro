@@ -5027,6 +5027,9 @@
             "canSend": {
               "type": "boolean"
             },
+            "perSecond": {
+              "$ref": "#/definitions/IqPerSecond"
+            },
             "error": {
               "type": "string"
             }
@@ -5039,7 +5042,8 @@
             "root",
             "recording",
             "presets",
-            "canSend"
+            "canSend",
+            "perSecond"
           ],
           "additionalProperties": false
         },
@@ -5764,6 +5768,39 @@
       ],
       "additionalProperties": false,
       "description": "A capture asked for by hand that waits on the air: a control channel recording for `seconds`, or the next call."
+    },
+    "IqPerSecond": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "type": "number"
+        },
+        "radios": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "number"
+              },
+              "bytes": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "source",
+              "bytes"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "channel",
+        "radios"
+      ],
+      "additionalProperties": false,
+      "description": "What a capture takes on disk, bytes a second: one channel's (a control channel, a call; about), and each radio's whole band (`source`: its `id` in the status; a stream's audio isn't captured)."
     },
     "IqWaterfall": {
       "type": "object",

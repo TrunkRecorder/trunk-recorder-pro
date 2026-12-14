@@ -131,11 +131,11 @@ test("plugin form: the SDK's Talkgroups is one talkgroup picker", () => {
   const html = renderToString(<SchemaFields schema={schema} values={{ talkgroupMode: "only", talkgroupAllow: [101, "2????"] }} talkgroups={names} onChange={() => {}} id="p" />);
   const t = text(html);
   assert.match(t, /API key .*Talkgroups Every talkgroup Only these All but these/, "in the menu's place, after the fields before it");
-  assert.match(t, /101 FD Dispatch .*2\?\?\?\? 1 in the file/);
-  assert.match(t, /2 of the file's 2 talkgroups/);
+  assert.match(t, /101 FD Dispatch .*2\?\?\?\? 1 match/);
+  assert.match(t, /2 of 2 in the file/);
   assert.equal((html.match(/aria-label="Add to Only these"/g) ?? []).length, 1, "the lists only in the picker");
   assert.doesNotMatch(html, /<select[^>]*>[^]*Only some/, "no menu of its own");
   // Inherited (a copy's settings left to the system's): shown until it's given its own.
   const inherited = text(renderToString(<SchemaFields schema={schema} values={{}} inherited={{ talkgroupMode: "allBut", talkgroupDeny: ["2????"] }} talkgroups={names} onChange={() => {}} id="p" />));
-  assert.match(inherited, /2\?\?\?\? 1 in the file .*1 of the file's 2 talkgroups; 1 left out/);
+  assert.match(inherited, /1 of 2 in the file 1 left out .*2\?\?\?\? 1 match/);
 });

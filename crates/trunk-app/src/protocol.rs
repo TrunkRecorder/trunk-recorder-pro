@@ -589,6 +589,8 @@ pub enum ToClient {
         presets: Vec<crate::config::CaptureRule>,
         /// There's a corpus service to send captures to.
         can_send: bool,
+        /// What a capture takes on disk, a second.
+        per_second: IqPerSecond,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -795,6 +797,24 @@ pub struct IqCaptureWaiting {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u32>,
     pub elapsed_s: f64,
+}
+
+/// What a capture takes on disk, bytes a second (`iqCaptures`): one channel's
+/// (a control channel, a call; about), and each radio's whole band (`source`:
+/// its `id` in the status; a stream's audio isn't captured).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IqPerSecond {
+    pub channel: u64,
+    pub radios: Vec<IqRadioPerSecond>,
+}
+
+/// A radio's capture, bytes a second ([`IqPerSecond`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IqRadioPerSecond {
+    pub source: trunk_core::trunk::SourceId,
+    pub bytes: u64,
 }
 
 /// A capture being made (`iqCaptures`).

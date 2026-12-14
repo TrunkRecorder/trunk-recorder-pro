@@ -3,6 +3,7 @@
 // what other pages show of calls. Recorded calls are on Listen.
 
 import { useLayoutEffect, useRef, useState } from "react";
+import { Card, Figs } from "../charts.tsx";
 import { formatMhz, placeText, systemColor } from "../config.ts";
 import { setListen, setView, systemNamed, useTopic, type AppState } from "../controller.ts";
 import type { CallView, TalkgroupName, UnitName } from "../protocol.ts";
@@ -119,7 +120,7 @@ export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
       <header className="panel-head">
         <h2>
           Active calls
-          {all.length > 0 && <span className="muted small"> {calls.length === all.length ? all.length : `${calls.length} of ${all.length}`}</span>}
+          {all.length > 0 && <span className="count">{calls.length === all.length ? all.length : `${calls.length} of ${all.length}`}</span>}
         </h2>
         <div className="row">
           <label className="toggle" title="Leave out calls not recorded (encrypted, not in the talkgroup file, ignored…)">
@@ -224,37 +225,48 @@ export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
   );
 }
 
-/** A system's control channel log (made only while it's open): on its Radio system page. */
+/**
+ * A system's control channel log, on its Radio system page: always shown, and filled only
+ * while Play is on (every control message as a line costs the recorder). Stop keeps the lines.
+ */
 export function Log({ s, system }: { s: AppState; system: string }) {
   const [show, setShow] = useState<"calls" | "all">("calls");
-  // Every control message as a line costs the recorder: only while it's open.
-  const [open, setOpen] = useState(false);
-  useTopic(open ? `log:${system}` : null);
+  const [playing, setPlaying] = useState(false);
+  useTopic(playing ? `log:${system}` : null);
   const mine = s.log[system] ?? [];
   const lines = show === "all" ? mine : mine.filter((l) => /grant|update|release|control|patch|status|sysid|adjacent|error|note|alias|plugin|duplicate/.test(l.kind));
   return (
-    <details className="panel log" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="panel-head">
-        <h2>Control channel log</h2>
-        {open && <span className="muted small"><b>{mine.length}</b> recent</span>}
-      </summary>
-      <div className="row log-filter">
-        <label className="toggle">
-          <input type="checkbox" checked={show === "all"} onChange={(e) => setShow(e.target.checked ? "all" : "calls")} />
-          <span>Unit activity</span>
-        </label>
-      </div>
-      <pre className="log-lines">
-        {lines
-          .slice(-150)
-          .reverse()
-          .map((l, i) => (
-            <div key={i} className={`k-${l.kind}`}>
-              <span className="muted">{l.time ? new Date(l.time * 1000).toLocaleTimeString([], { hour12: false }).padStart(8) : `${l.timeS.toFixed(1).padStart(7)}s`}</span> {l.site && l.site !== system ? <span className="muted">[{l.site}] </span> : null}
-              {l.text}
-            </div>
-          ))}
-      </pre>
-    </details>
+    <Card
+      title="Control channel log"
+      className="log"
+      actions={
+        <>
+          {mine.length > 0 && <Figs inline items={[{ k: "Lines", v: mine.length }]} />}
+          <label className="toggle" title="Registrations, affiliations and the like, as well as calls">
+            <input type="checkbox" checked={show === "all"} onChange={(e) => setShow(e.target.checked ? "all" : "calls")} />
+            <span>Unit activity</span>
+          </label>
+          <button className={`btn log-play${playing ? " on" : " primary"}`} aria-pressed={playing} onClick={() => setPlaying(!playing)}>
+            {playing ? "■ Stop" : "▶ Play"}
+          </button>
+        </>
+      }
+    >
+      {lines.length ? (
+        <pre className="log-lines">
+          {lines
+            .slice(-150)
+            .reverse()
+            .map((l, i) => (
+              <div key={i} className={`k-${l.kind}`}>
+                <span className="muted">{l.time ? new Date(l.time * 1000).toLocaleTimeString([], { hour12: false }).padStart(8) : `${l.timeS.toFixed(1).padStart(7)}s`}</span> {l.site && l.site !== system ? <span className="muted">[{l.site}] </span> : null}
+                {l.text}
+              </div>
+            ))}
+        </pre>
+      ) : (
+        <p className="log-empty">{playing ? "Waiting for control messages…" : "▶ Play shows each control message as it's decoded"}</p>
+      )}
+    </Card>
   );
 }
