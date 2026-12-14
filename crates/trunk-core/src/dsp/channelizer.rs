@@ -18,9 +18,12 @@
 //!
 //! Gaps: samples that never came are filled with a fixed faint noise
 //! ([`Channelizer::feed_gap`]) whose blocks' spectra are worked out once, so a whole
-//! block of gap costs the heads alone, not the forward FFT: filling for lost samples
-//! must cost far less than the samples did, or a source whose decoding fell behind
-//! loses more for each loss it fills.
+//! block of gap runs neither the forward FFT nor the heads: it is skipped
+//! ([`Channelizer::skipped`]), its heads' output empty, and what reads the heads moves its
+//! time on instead. Filling for lost samples must cost far less than the samples did, or a
+//! source whose decoding fell behind loses more for each loss it fills. What measures the air
+//! (the spectrum, band power, noise floor) reads the latest block that had air in it, not the
+//! gap's noise.
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -88,6 +91,13 @@ pub struct Channelizer {
     hist_gap: bool,
     /// Each ring slot's spectrum: 0, in `spectra`; j + 1, the gap noise's block j.
     slot_gap: Vec<u32>,
+    /// The latest block was a whole block of gap: no FFT, and its heads didn't run.
+    skipped: bool,
+    /// Real samples went into the block being filled.
+    aired: bool,
+    /// The latest block real samples went into, whose spectrum is still in its ring slot:
+    /// what the meters read ([`Channelizer::latest`]).
+    air_block: Option<u64>,
     /// Forward FFTs run, for the tests.
     #[cfg(test)]
     ffts: u64,
@@ -225,6 +235,9 @@ impl Channelizer {
             gap_from: None,
             hist_gap: false,
             slot_gap: vec![0; hist_cap],
+            skipped: false,
+            aired: false,
+            air_block: None,
             #[cfg(test)]
             ffts: 0,
         }
@@ -252,9 +265,27 @@ impl Channelizer {
     pub fn fft_size(&self) -> usize {
         self.n
     }
-    /// A head's output for the block that just ran (empty before the first).
+    /// A head's output for the block that just ran (empty before the first, and for a block
+    /// [`Channelizer::skipped`]).
     pub fn output(&self, id: HeadId) -> Option<&[Complex32]> {
-        self.heads.get(&id).map(|h| h.out.as_slice())
+        self.heads.get(&id).map(|h| if self.skipped { &[][..] } else { h.out.as_slice() })
+    }
+
+    /// The block that just ran was a whole block of gap ([`Channelizer::feed_gap`]): its heads
+    /// didn't run, and their output is empty. Each head's reader moves its time on by the
+    /// samples it would have had ([`Channelizer::head_block`]) instead.
+    pub fn skipped(&self) -> bool {
+        self.skipped
+    }
+
+    /// Input samples a block takes (L).
+    pub fn block_len(&self) -> usize {
+        self.l
+    }
+
+    /// The samples a head puts out each block.
+    pub fn head_block(&self, id: HeadId) -> Option<usize> {
+        self.heads.get(&id).map(|h| self.l / h.decim)
     }
 
     /// Start a channel at `offset_hz` from the tuned centre. Replays up to
@@ -367,6 +398,7 @@ impl Channelizer {
         }
         self.fill += take;
         self.gap_from = None;
+        self.aired |= take > 0;
         let ran = self.fill == self.l;
         if ran {
             self.run_block();
@@ -376,10 +408,12 @@ impl Channelizer {
 
     /// Up to `n` I/Q samples that never came, filled with the gap noise ([`GapFill`]): a faint
     /// noise, about −80 dBFS, as receivers' gain control and equalisers idle on. As
-    /// [`Channelizer::feed`] would (the same blocks, positions, spectra and heads' output as
-    /// feeding that noise), but a whole block of it after one already in the gap runs no FFT:
-    /// its spectrum is the noise's, worked out once. Returns (samples consumed, whether a block
-    /// ran). Real samples' gaps ([`Channelizer::take_real`]) are their noise too.
+    /// [`Channelizer::feed`] would (the same blocks, positions and spectra as feeding that noise,
+    /// so pre-roll replays it), but a whole block of it after one already in the gap is
+    /// [`Channelizer::skipped`]: no FFT (its spectrum is the noise's, worked out once), and no
+    /// head runs. The blocks where a gap starts or ends run as any block. Returns (samples
+    /// consumed, whether a block ran). Real samples' gaps ([`Channelizer::take_real`]) are their
+    /// noise too.
     pub fn feed_gap(&mut self, n: usize) -> (usize, bool) {
         if n == 0 {
             return (0, false);
@@ -396,7 +430,7 @@ impl Channelizer {
             if self.history_count < self.hist_cap {
                 self.history_count += 1;
             }
-            self.run_heads();
+            self.skipped = true;
             self.block += 1;
             return (l, true);
         }
@@ -461,9 +495,17 @@ impl Channelizer {
         }
     }
 
-    /// The latest block's spectrum ([`Channelizer::spectrum`]).
+    /// The spectrum the meters read: the latest block real samples went into, still in its ring
+    /// slot through any gap after it (whole gap blocks only tag their slots). A gap with no air
+    /// before it, or one whose blocks' FFTs wrote over that slot: the latest block's.
     fn latest(&self) -> &[Complex32] {
-        self.spectrum(self.block - 1)
+        match self.air_block {
+            Some(b) => {
+                let slot = b as usize % self.hist_cap;
+                &self.spectra[slot * self.n..(slot + 1) * self.n]
+            }
+            None => self.spectrum(self.block - 1),
+        }
     }
 
     /// It is fed real samples ([`Channelizer::feed`]) from now on, before anything is fed:
@@ -661,6 +703,12 @@ impl Channelizer {
         self.fwd.process_outofplace_with_scratch(&mut self.x, &mut self.fft_out, &mut self.scratch_fwd);
         let slot = self.block as usize % self.hist_cap;
         self.slot_gap[slot] = 0;
+        if std::mem::take(&mut self.aired) {
+            self.air_block = Some(self.block);
+        } else if self.air_block.is_some_and(|b| b as usize % self.hist_cap == slot) {
+            self.air_block = None;
+        }
+        self.skipped = false;
         let slot = slot * n;
         match &self.real {
             None => self.spectra[slot..slot + n].copy_from_slice(&self.fft_out),
@@ -1043,10 +1091,12 @@ mod tests {
     }
 
     /// A gap fed as such ([`Channelizer::feed_gap`]) gives, bit for bit, what feeding its noise
-    /// does: the same blocks, positions, heads' output, spectrum, noise floor and pre-roll, wherever
-    /// the gap starts and ends (mid-block, inside one block, on block boundaries, shorter than the
-    /// overlap at a block's end before whole gap blocks, in pieces), for I/Q and real samples,
-    /// though whole gap blocks run no FFT.
+    /// does: the same blocks, positions, spectra and pre-roll, and the same heads' output on each
+    /// block that runs, wherever the gap starts and ends (mid-block, inside one block, on block
+    /// boundaries, shorter than the overlap at a block's end before whole gap blocks, in pieces), for
+    /// I/Q and real samples. A whole gap block is skipped instead: no FFT, its heads' output empty,
+    /// each head's samples counted ([`Channelizer::head_block`]); and the meters (spectrum, noise
+    /// floor, band power) read the latest block real samples went into, not the gap's noise.
     #[test]
     fn a_gap_is_its_noise_fed() {
         for real in [false, true] {
@@ -1081,7 +1131,13 @@ mod tests {
                 (false, vec![2 * l + 11]),
                 (true, vec![7 * l]),
             ];
-            let mut gap_blocks = 0u64;
+            // What the meters read: (spectrum, noise floor, band power).
+            let meters = |c: &Channelizer| {
+                let mut f = vec![0.0; 16];
+                c.noise_profile(&mut f);
+                (c.power_spectrum(64), f, c.band_power(150_000.0, 6000.0).to_bits())
+            };
+            let (mut skipped, mut aired, mut last_air) = (0u64, false, None);
             for (gap, pieces) in plan {
                 for n in pieces {
                     let mut done = 0;
@@ -1094,19 +1150,25 @@ mod tests {
                         let from = b.sample_position();
                         let feed: Vec<Complex32> = if gap { gap_noise(&a, from, ua) } else { air[used_air + done..used_air + done + ua].to_vec() };
                         let (ub, ran_b) = b.feed(&feed[..]);
+                        aired |= !gap && ua > 0;
                         assert_eq!((ua, ran_a), (ub, ran_b), "real {real}: consumed differently");
                         assert_eq!(a.sample_position(), b.sample_position());
                         if ran_a {
-                            gap_blocks += gap as u64;
+                            assert!(!a.skipped() || gap, "real {real}: a block with samples in it skipped");
                             for (ha, hb) in &heads {
-                                assert!(same(a.output(*ha).unwrap(), b.output(*hb).unwrap()), "real {real}: a head's output differs at block {}", a.block);
+                                let (oa, ob) = (a.output(*ha).unwrap(), b.output(*hb).unwrap());
+                                if a.skipped() {
+                                    assert!(oa.is_empty() && a.head_block(*ha) == Some(ob.len()), "real {real}: a skipped block's head");
+                                } else {
+                                    assert!(same(oa, ob), "real {real}: a head's output differs at block {}", a.block);
+                                }
                             }
-                            assert_eq!(a.power_spectrum(64), b.power_spectrum(64));
-                            let (mut fa, mut fb) = (vec![0.0; 16], vec![0.0; 16]);
-                            a.noise_profile(&mut fa);
-                            b.noise_profile(&mut fb);
-                            assert_eq!(fa, fb);
-                            assert_eq!(a.band_power(150_000.0, 6000.0).to_bits(), b.band_power(150_000.0, 6000.0).to_bits());
+                            skipped += a.skipped() as u64;
+                            if std::mem::take(&mut aired) {
+                                last_air = Some(meters(&b));
+                            }
+                            let want = last_air.clone().unwrap_or_else(|| meters(&b));
+                            assert_eq!(meters(&a), want, "real {real}: the meters at block {}", a.block);
                         }
                         done += ua;
                     }
@@ -1116,9 +1178,9 @@ mod tests {
                 }
             }
             // (Each of the five runs of gap computes its first block or two, where real samples or
-            // the overlap meet it; the others are its noise's.)
+            // the overlap meet it; the others are skipped.)
             let saved = b.ffts - a.ffts;
-            assert!(saved + 5 * 2 >= gap_blocks && saved > 0, "real {real}: {saved} FFTs saved of {gap_blocks} gap blocks");
+            assert!(saved == skipped && skipped > 10, "real {real}: {saved} FFTs saved, {skipped} blocks skipped");
             let (_, pre_a, start_a) = a.add_head(-150_000.0, 6000.0, 1.0);
             let (_, pre_b, start_b) = b.add_head(-150_000.0, 6000.0, 1.0);
             assert_eq!(start_a, start_b);
@@ -1126,8 +1188,8 @@ mod tests {
         }
     }
 
-    /// Ten seconds of gap at 2.4 MS/s run an FFT for its first block alone (the last before
-    /// it ended mid-way), not for each of its 1,950 blocks.
+    /// Ten seconds of gap at 2.4 MS/s run an FFT and the heads for its first block alone (the last
+    /// before it ended mid-way), not for each of its 1,950 blocks.
     #[test]
     fn a_long_gap_runs_no_ffts() {
         let mut c = Channelizer::new(2_400_000.0, 24_000.0, 1.0);
@@ -1136,10 +1198,13 @@ mod tests {
         c.feed(&air[..]);
         let before = c.ffts;
         let mut left = 24_000_000usize;
+        let mut ran = 0;
         while left > 0 {
-            left -= c.feed_gap(left).0;
+            let (used, block) = c.feed_gap(left);
+            left -= used;
+            ran += (block && !c.skipped()) as u64;
         }
-        assert!(c.ffts - before <= 2, "{} FFTs for a 10 s gap", c.ffts - before);
+        assert!(c.ffts - before <= 2 && ran <= 2, "{} FFTs, heads run {ran} times for a 10 s gap", c.ffts - before);
         assert_eq!(c.sample_position(), 5000 + 24_000_000);
     }
 }

@@ -93,7 +93,7 @@ process's instructions gives that path's cost; `--passes N` goes over the captur
 it (`Engine::push_gap`), what a loss costs that source's decoding thread. `--as-samples` pushes as
 many real samples instead (12-bit I/Q, as a bladeRF's sc16 arrives), what the samples cost: the
 source isn't in a gap then, so conventional channels on it would decode them, as they don't a
-gap's. `--conv N` puts N analog conventional channels across the band, for what they add to either.
+gap's (a gap's whole blocks run no channel or receiver). `--conv N` puts N analog conventional channels across the band, for what they add to either.
 
 ### tool corpus
 

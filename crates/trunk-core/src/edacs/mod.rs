@@ -64,6 +64,11 @@ pub struct ProVoice {
 }
 
 impl ProVoice {
+    /// The channel's rate, samples/s.
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+
     pub fn new(rate: f64, seed: u32, profile: mbe::Profile) -> Self {
         let mut vocoder = mbe::Decoder::new(mbe::lcg(seed), profile);
         vocoder.hard_fec();

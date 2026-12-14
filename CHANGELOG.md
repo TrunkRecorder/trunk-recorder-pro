@@ -5,19 +5,22 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- **Filling for lost samples costs a fraction of the samples.** When a radio's samples are lost (its driver
-  overflowed, or its decoding fell behind and the queue to it was full), the gap is filled so time keeps
-  moving, and that fill ran through the whole channelizer as real samples do: a decoding thread near its limit
-  lost more for each loss it filled (a bladeRF at 52 MS/s on an i7-9700K: 0.6 s, then 14 s, then 36 s lost a
-  minute). The gap is now a fixed faint noise whose blocks' spectra are worked out once
-  (`Channelizer::feed_gap`): a whole block of gap runs no FFT, with the same blocks, times and channel output
-  as before, bit for bit. At 61.44 MS/s with 4 channels a second of gap costs 0.9 % of a second of samples in
-  the channelizer; 2 s of gap at 20 MS/s with a control channel, 19 ms instead of 96 ms. At an RTL-SDR's
-  rates the FFT is a smaller share, and the channels and decoders still run on a gap's blocks: a gap there
-  costs about 30 % (2.4 MS/s) to 45 % (3.2 MS/s) less than before. `tool perf gap` and the CPU gate's
-  `gap-wide` stage measure it. A bladeRF at 61.44 MS/s pushed just past its limit no longer
-  falls further behind every minute: its blocks waited a steady 6–7 s instead of an ever longer 18–140 s, and
-  it decoded about 26 s of each minute instead of about 2 s.
+- **Lost samples cost almost nothing to fill, and aren't held against the air.** When a radio's samples are
+  lost (its driver overflowed, or its decoding fell behind and the queue to it was full), the gap is filled
+  so time keeps moving, and that fill ran through the channelizer and every receiver as real samples do: a
+  decoding thread near its limit lost more for each loss it filled (a bladeRF at 52 MS/s on an i7-9700K:
+  0.6 s, then 14 s, then 36 s lost a minute). Now a whole block of gap is skipped: no FFT (its noise's
+  spectrum is worked out once, `Channelizer::feed_gap`), no channel, no receiver; each receiver is told the
+  samples went by (`VoiceDecoder::skipped`), so what it decodes after is timed where it was on the air.
+  30 s of gap at 2.4 MS/s takes 0.01 s (0.38 s as samples); at 61.44 MS/s with 165 conventional channels, 10 s
+  of gap adds about 0.01 s. A bladeRF at 61.44 MS/s pushed just past its limit no longer falls further behind
+  every minute: its blocks waited a steady 6–7 s instead of an ever longer 18–140 s, and it decoded about 26 s
+  of each minute instead of about 2 s. And a gap is no longer judged as air: a trunked site doesn't hunt away
+  from a control channel that was decoding when samples were lost for over 5 s, doesn't show as lost, and the
+  gap doesn't lower its decode rate (no control channel warning for what the computer dropped); the
+  spectrum, noise floor and the history's levels hold what the air last gave through a gap instead of
+  dropping to the gap's −80 dBFS noise, and a conventional channel's power isn't dragged down by it.
+  `tool perf gap` and the CPU gate's `gap-wide` and `wide-samples` stages measure it.
 
 ## [0.7.2] — 2026-12-13
 

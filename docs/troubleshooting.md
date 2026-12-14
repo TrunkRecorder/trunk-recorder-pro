@@ -328,7 +328,8 @@ Causes, most likely first:
   kept the thread reading the radio from running in time (other sources' decoding, other programs,
   power saving). If the queue to the decoder is full, the block is dropped there and counted as
   **Queue full** (the gap is filled, at a small fraction of what the samples cost, so one loss
-  doesn't bring on the next), rather than letting the radio's own buffer overflow unseen. Receive threads run
+  doesn't bring on the next; nor does it count against the control channel's decode rate or make a
+  site hunt for another control channel), rather than letting the radio's own buffer overflow unseen. Receive threads run
   at real-time priority on macOS and Linux. On Linux that needs `CAP_SYS_NICE`; if it is refused, the log
   says once "can't run at real-time priority". Allow it with
   `sudo setcap cap_sys_nice+ep $(which trunk-pro)` (again after each update). A user systemd unit
