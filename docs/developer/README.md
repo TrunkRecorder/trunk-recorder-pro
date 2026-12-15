@@ -227,6 +227,8 @@ with its own synthesizers ([`tool p25synth`, `dmrsynth`, `nxdnsynth`](tools.md#s
 |---|---|
 | `radio-rtl`, `radio-hackrf`, `radio-airspy` | A radio's read path ([`tool perf`](tools.md#tool-perf)): its driver's per-block code, the sink, the queue |
 | `p25-conventional`, `dmr-conventional`, `nxdn-trunked` | A `replay` of a call: channelizer, receivers, framing, vocoder, WAV |
+| `gap-wide` | Filling 2 s of lost samples on a 20 MS/s source with a control channel ([`tool perf gap`](tools.md#tool-perf)): no capture |
+| `wide-samples` | 1 s of 12-bit samples into a 61.44 MS/s source with a control channel (`tool perf gap --as-samples`): the wide channelizer on real samples, no capture |
 
 It counts instructions rather than time because they don't change with clock speed, turbo, heat or
 whatever else the computer is doing. In CI, the `perf` job counts under Valgrind (exact, the same
