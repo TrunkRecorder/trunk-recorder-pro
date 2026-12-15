@@ -41,6 +41,9 @@ pub enum Note {
     Notice { plugin: String, key: Option<String>, state: Option<State>, message: String },
     /// `took_ms`: the plugin's own time on it, when it said (SDK 0.6 and later).
     Result { plugin: String, path: String, outcome: Outcome, message: String, url: String, took_ms: Option<u64> },
+    /// A call it was given and never reported on within the hour the archive waits: said by the
+    /// recorder, not the plugin ([`super::archive::Archive::set_notes`]).
+    NoResult { plugin: String, path: String },
     /// Its figures (queue, timing, the services it talks to).
     Metrics { plugin: String, metrics: Metrics },
     /// Something it tells the people watching, for the event feed; `system` the short name of the
@@ -61,6 +64,10 @@ pub struct ProcessStats {
 }
 
 pub type Notes = Arc<dyn Fn(Note) + Send + Sync>;
+
+/// How often a plugin's trouble that repeats (events dropped, calls never reported on) is said in
+/// its log, at most.
+pub(super) const SAY_EVERY: Duration = Duration::from_secs(30);
 
 /// Answers a plugin's `calls.query` (the recorder's [`crate::runtime::calls`]).
 pub type Calls = Arc<dyn Fn(&CallsQuery) -> CallsPage + Send + Sync>;
@@ -630,10 +637,11 @@ impl PluginHost {
     /// extension), its record and its files as they are on disk now (the
     /// finish thread wrote what [`super::archive::plan`] said): to the `takers` of
     /// [`Self::plugin_audio`] (their labels), and no others. `system`: its system's
-    /// [`SystemInfo::index`]. The takers it can't give the call to after all (a plugin that is off
-    /// for its system now, or gave up) are returned: each owes a report, which the caller makes
-    /// for it (skipped).
-    pub fn concluded(&self, system: u16, rel: &str, record: CallRecord, files: CallFiles, takers: &BTreeSet<String>) -> Vec<String> {
+    /// [`SystemInfo::index`]. The takers it can't give the call to after all are returned, each
+    /// with the report the caller makes for it: skipped, a plugin that is off for its system now
+    /// or isn't running; failed, one too far behind to take it, or whose process ended in between
+    /// (so the call's files are kept as for any failure).
+    pub fn concluded(&self, system: u16, rel: &str, record: CallRecord, files: CallFiles, takers: &BTreeSet<String>) -> Vec<(String, Outcome)> {
         let sh = &self.shared;
         if takers.is_empty() {
             if record.decrypted {
@@ -642,12 +650,17 @@ impl PluginHost {
             return Vec::new();
         }
         let call = HostMessage::CallConcluded(ConcludedCall { path: rel.to_string(), system, call: record, files });
-        let Some(about) = sh.about(&call) else { return takers.iter().cloned().collect() };
+        let Some(about) = sh.about(&call) else { return takers.iter().map(|t| (t.clone(), Outcome::Skipped)).collect() };
         let l = line(&call);
         takers
             .iter()
-            .filter(|label| !sh.plugins.iter().any(|p| &p.id == *label && p.tx.lock().unwrap().is_some() && sh.offer(p, &Topic::CallConcluded, &l, &about, Some(Filed::call(rel)), None)))
-            .cloned()
+            .filter_map(|label| {
+                let report = match sh.plugins.iter().find(|p| &p.id == label && p.tx.lock().unwrap().is_some()) {
+                    Some(p) => sh.offer(p, &Topic::CallConcluded, &l, &about, Some(Filed::call(rel)), None)?,
+                    None => Outcome::Skipped,
+                };
+                Some((label.clone(), report))
+            })
             .collect()
     }
 
@@ -851,8 +864,10 @@ impl Shared {
     }
 
     /// [`Self::dispatch`]'s rules for one plugin: the one way anything about a
-    /// system reaches a plugin. False: it may not have it.
-    fn offer(&self, p: &Plugin, t: &Topic, l: &Arc<str>, about: &Subject, filed: Option<Filed>, life: Option<Life>) -> bool {
+    /// system reaches a plugin. Some: it isn't given it, now or later, and what that is as its
+    /// report on it: skipped, it may not have it (or it's live media of a call it's delayed for);
+    /// failed, it couldn't take it ([`Self::send`]).
+    fn offer(&self, p: &Plugin, t: &Topic, l: &Arc<str>, about: &Subject, filed: Option<Filed>, life: Option<Life>) -> Option<Outcome> {
         if !self.may_take(p, about) {
             let withheld = about.decrypted && {
                 let sc = p.scope();
@@ -861,7 +876,7 @@ impl Shared {
             if withheld {
                 self.say_withheld(p);
             }
-            return false;
+            return Some(Outcome::Skipped);
         }
         if let Some(h) = self.hold.as_ref().filter(|h| !h.delay(&p.id, about).is_zero()) {
             // Live media late isn't live: a delayed call's isn't streamed at all.
@@ -869,21 +884,23 @@ impl Shared {
                 if !p.audio_held_said.swap(true, Ordering::Relaxed) {
                     self.note_log(&p.id, Level::Info, "isn't given the live audio or voice of calls it's delayed for");
                 }
+                return Some(Outcome::Skipped);
             } else if life.is_some() {
                 h.keep(&p.id, about, l, filed);
             } else if !h.push(&p.id, about, l, filed) {
                 self.dropped(p);
+                return Some(Outcome::Failed);
             }
-            return true;
+            return None;
         }
-        self.send(p, t.is_live(), l, life);
-        true
+        self.send(p, t.is_live(), l, life)
     }
 
     /// Give `l` to `p` now. What's owed comes after what's queued, so a
     /// call's end never passes its start; until it's caught up, it's spared
-    /// the live audio, the bulk of what fills its queue.
-    fn send(&self, p: &Plugin, live: bool, l: &Arc<str>, life: Option<Life>) {
+    /// the live audio, the bulk of what fills its queue. Some(failed): it's dropped (it's too far
+    /// behind, or its process ended).
+    fn send(&self, p: &Plugin, live: bool, l: &Arc<str>, life: Option<Life>) -> Option<Outcome> {
         let mut owed = p.owed.lock().unwrap();
         match life {
             Some(life) if !owed.0.is_empty() || self.give(p, l) == Offer::Full => owed.add(life, l),
@@ -891,14 +908,21 @@ impl Shared {
             None if live && !owed.0.is_empty() => {
                 drop(owed);
                 self.dropped(p);
+                return Some(Outcome::Failed);
             }
             None => {
                 drop(owed);
-                if self.give(p, l) == Offer::Full {
-                    self.dropped(p);
+                match self.give(p, l) {
+                    Offer::Sent => {}
+                    Offer::Full => {
+                        self.dropped(p);
+                        return Some(Outcome::Failed);
+                    }
+                    Offer::Gone => return Some(Outcome::Failed),
                 }
             }
         }
+        None
     }
 
     /// Whether plugin `id` can take `config` as its settings while it runs, rather than be
@@ -1006,7 +1030,7 @@ impl Shared {
     fn dropped(&self, p: &Plugin) {
         let n = p.dropped.fetch_add(1, Ordering::Relaxed) + 1;
         let mut last = p.last_drop_note.lock().unwrap();
-        if last.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+        if last.is_none_or(|t| t.elapsed() > SAY_EVERY) {
             *last = Some(Instant::now());
             self.note_log(&p.id, Level::Warning, format!("is falling behind: {n} event(s) dropped so far"));
         }
@@ -1461,11 +1485,33 @@ mod tests {
         host.shared.plugins[2].scope.write().unwrap().off.clear();
         host.shared.plugins[1].scope.write().unwrap().off.insert(SystemId(1));
         let unserved = host.concluded(0, "a/x", record, CallFiles::default(), &planned);
-        assert_eq!(unserved, ["beta"], "it can't be given it any more: it owes nothing it can't do");
+        assert_eq!(unserved, [("beta".to_string(), Outcome::Skipped)], "it can't be given it any more: it owes nothing it can't do");
         assert_eq!((a_rx.try_iter().count(), b_rx.try_iter().count(), late_rx.try_iter().count()), (1, 0, 0), "given to alpha alone: not to beta, nor to late, which wasn't decided on");
         // No takers: nothing is given, nothing owed.
         assert!(host.concluded(0, "a/y", CallRecord { system_id: 1, ..Default::default() }, CallFiles::default(), &Default::default()).is_empty());
         assert_eq!(a_rx.try_iter().count(), 0);
+    }
+
+    /// A call a plugin can't be given (it's too far behind, or its process is gone) is named, to
+    /// be reported failed at once (its files kept as for any failure): it isn't left owing a
+    /// report on a call it never had.
+    #[test]
+    fn a_call_not_given_is_named() {
+        let (behind, _behind_rx) = test_plugin("behind", false);
+        let (gone, gone_rx) = test_plugin("gone", false);
+        let (fine, fine_rx) = test_plugin("fine", false);
+        drop(gone_rx);
+        let full = behind.tx.lock().unwrap().clone().unwrap();
+        while full.try_send("x\n".into()).is_ok() {}
+        let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "a".into(), ..Default::default() } }];
+        let sh = Shared { plugins: vec![behind, gone, fine], systems, stopping: AtomicBool::new(false), go: Arc::new(AtomicBool::new(true)), notes: Arc::new(|_| {}), hold: None, answers: Default::default(), requests: AtomicU64::new(0), calls: None, saves: None, products: None };
+        let host = PluginHost { shared: Arc::new(sh), encoder: None, supervisors: Vec::new(), topics: Default::default(), live: true, log_tap: None, done: true };
+        let record = CallRecord { system_id: 1, talkgroup: 5, ..Default::default() };
+        let takers = host.plugin_audio(&record).takers;
+        let failed = |l: &str| (l.to_string(), Outcome::Failed);
+        assert_eq!(host.concluded(0, "a/x", record, CallFiles::default(), &takers), [failed("behind"), failed("gone")]);
+        assert_eq!(fine_rx.try_iter().count(), 1);
+        assert_eq!(host.shared.plugins[0].dropped.load(Ordering::Relaxed), 1, "counted as dropped, as before");
     }
 
     /// A plugin (a shell script) that keeps the hello it's sent.

@@ -7256,6 +7256,10 @@
           "type": "number",
           "description": "Finished calls waiting out a delay for it."
         },
+        "unreported": {
+          "type": "number",
+          "description": "Calls it was given and never reported on within the hour the recorder waits: none of the counts above, which are what it said."
+        },
         "minutes": {
           "type": "array",
           "items": {
@@ -7270,13 +7274,13 @@
                 "items": {
                   "type": "number"
                 },
-                "minItems": 4,
-                "maxItems": 4
+                "minItems": 5,
+                "maxItems": 5
               }
             ],
             "maxItems": 2
           },
-          "description": "Results per minute, the last hour: [minute start (Unix s), [ok, skipped, declined, failed]]."
+          "description": "Results per minute, the last hour: [minute start (Unix s), [ok, skipped, declined, failed, unreported]]."
         },
         "notices": {
           "type": "array",
@@ -8466,6 +8470,23 @@
             "kind",
             "failed",
             "tries"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "callsUnreported"
+            },
+            "calls": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "calls"
           ],
           "additionalProperties": false
         }

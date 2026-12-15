@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -28,7 +28,7 @@ use trunk_recorder_plugin::{Level, Manifest, Metrics, Outcome, State};
 
 use super::delay::Delays;
 use super::hold::Hold;
-use super::host::Notes;
+use super::host::{Notes, SAY_EVERY};
 use super::launch::Launch;
 use super::store::{self, Catalog};
 use crate::store::Shelf;
@@ -67,8 +67,12 @@ pub struct Runtime {
     pub uptime_s: Option<f64>,
     /// Finished calls waiting out a delay for it (its copies' too).
     pub held: usize,
-    /// Results per minute, the last hour: (minute start, Unix s; [ok, skipped, declined, failed]).
-    pub minutes: VecDeque<(i64, [u32; 4])>,
+    /// Calls it was given and never reported on within the hour the recorder waits: none of
+    /// the counts above, which are what it said.
+    pub unreported: u64,
+    /// Results per minute, the last hour: (minute start, Unix s; [ok, skipped, declined, failed,
+    /// unreported]).
+    pub minutes: VecDeque<(i64, [u32; 5])>,
     /// What it says stays true until it says otherwise (settings to fix), beside `message`:
     /// `state` is the worst of its status and these.
     pub notices: Vec<RuntimeNotice>,
@@ -86,6 +90,9 @@ pub struct Runtime {
     /// Each copy's notices, by key.
     #[serde(skip)]
     copy_notices: BTreeMap<(usize, String), (State, String)>,
+    /// When its log last said how many calls it never reported on.
+    #[serde(skip)]
+    unreported_said: Option<Instant>,
 }
 
 /// One of a plugin's notices: its state (warning, error, or ok), and what it says.
@@ -115,12 +122,14 @@ impl Default for Runtime {
             dropped: 0,
             uptime_s: None,
             held: 0,
+            unreported: 0,
             minutes: VecDeque::new(),
             notices: Vec::new(),
             needs: Vec::new(),
             copies: BTreeMap::new(),
             copy_metrics: BTreeMap::new(),
             copy_notices: BTreeMap::new(),
+            unreported_said: None,
         }
     }
 }
@@ -144,31 +153,16 @@ impl Runtime {
     fn count(&mut self, outcome: Outcome, message: &str) {
         let t = crate::clock::unix_s();
         self.last_result = Some(t);
-        let m = (t as i64).div_euclid(60) * 60;
-        if self.minutes.back().is_none_or(|b| b.0 != m) {
-            self.minutes.push_back((m, [0; 4]));
-            while self.minutes.front().is_some_and(|f| f.0 <= m - 3600) {
-                self.minutes.pop_front();
-            }
-        }
-        let b = &mut self.minutes.back_mut().unwrap().1;
+        self.minute(t)[outcome as usize] += 1;
         match outcome {
             Outcome::Ok => {
-                b[0] += 1;
                 self.ok += 1;
                 self.last_ok = Some(t);
                 return;
             }
-            Outcome::Skipped => {
-                b[1] += 1;
-                self.skipped += 1;
-            }
-            Outcome::Declined => {
-                b[2] += 1;
-                self.declined += 1;
-            }
+            Outcome::Skipped => self.skipped += 1,
+            Outcome::Declined => self.declined += 1,
             Outcome::Failed => {
-                b[3] += 1;
                 self.failed += 1;
                 self.last_fail = Some(t);
             }
@@ -182,6 +176,42 @@ impl Runtime {
             None => self.reasons.push(Reason { outcome, reason: said.filter(|_| !rest).map(String::from), rest, calls: 1 }),
         }
         self.reasons.sort_by_key(|r| std::cmp::Reverse(r.calls));
+    }
+
+    /// The minute `t` (Unix s) is in, its counts: the newest, the last hour kept.
+    fn minute(&mut self, t: f64) -> &mut [u32; 5] {
+        let m = (t as i64).div_euclid(60) * 60;
+        if self.minutes.back().is_none_or(|b| b.0 != m) {
+            self.minutes.push_back((m, [0; 5]));
+            while self.minutes.front().is_some_and(|f| f.0 <= m - 3600) {
+                self.minutes.pop_front();
+            }
+        }
+        &mut self.minutes.back_mut().unwrap().1
+    }
+
+    /// A call it never reported on: unreported, in its minute (its last result and failures stay
+    /// what it said); its log says how many, at most every [`SAY_EVERY`].
+    fn no_result(&mut self) -> Option<String> {
+        self.minute(crate::clock::unix_s())[4] += 1;
+        self.unreported += 1;
+        if self.unreported_said.is_some_and(|s| s.elapsed() <= SAY_EVERY) {
+            return None;
+        }
+        self.unreported_said = Some(Instant::now());
+        let text = format!("didn't report on {} call(s) within an hour, so far", self.unreported);
+        self.add_log(Level::Warning, text.clone());
+        Some(text)
+    }
+
+    /// A line in its log (none at Debug), the newest [`LOG_LINES`].
+    fn add_log(&mut self, level: Level, text: String) {
+        if level != Level::Debug {
+            self.log.push_back(LogEntry { time: crate::clock::unix_s(), level, text });
+            if self.log.len() > LOG_LINES {
+                self.log.pop_front();
+            }
+        }
     }
 
     /// Copy `copy`'s state: the plugin's is the worst of its copies' and their notices.
@@ -327,6 +357,7 @@ impl Plugins {
             hub,
         };
         p.hold.set_notes(p.notes());
+        p.archive.set_notes(p.card_notes());
         p
     }
 
@@ -448,8 +479,8 @@ impl Plugins {
                     };
                     let down = r.metrics.as_ref().and_then(|m| m.endpoints.iter().find(|x| x.state == trunk_recorder_plugin::EndpointState::Down));
                     f.down = down.map(|x| (x.name.clone(), x.last_error.clone()));
-                    let [ok, failed] = r.minutes.iter().fold([0u64; 2], |a, (_, b)| [a[0] + b[0] as u64, a[1] + b[3] as u64]);
-                    (f.failed, f.tries) = (failed, ok + failed);
+                    let [ok, failed, unreported] = r.minutes.iter().fold([0u64; 3], |a, (_, b)| [a[0] + b[0] as u64, a[1] + b[3] as u64, a[2] + b[4] as u64]);
+                    (f.failed, f.tries, f.unreported) = (failed, ok + failed, unreported);
                 }
                 (f, executable(id, e))
             })
@@ -473,6 +504,7 @@ impl Plugins {
     pub fn start(&self, cfg: &Config, calls: super::Calls, saves: super::Saves, products: super::Products) {
         *self.env.lock().unwrap() = Some((super::systems_of(cfg), super::sources_of(cfg), PathBuf::from(&cfg.recording.capture_dir), calls, saves, products));
         self.set_delays(cfg);
+        self.archive.resume();
         let host = self.new_host(cfg, true, Arc::new(AtomicBool::new(true)));
         self.hold.attach(host.as_ref().map(PluginHost::outlet));
         *self.host.lock().unwrap() = host.map(Arc::new);
@@ -493,6 +525,8 @@ impl Plugins {
         if let Some(h) = old {
             alone(h).shutdown(grace);
         }
+        // (After they've had their grace to report.)
+        self.archive.pause();
         let mut rt = self.runtime.lock().unwrap();
         for r in rt.values_mut() {
             if r.state != State::Error || r.message.is_empty() {
@@ -631,6 +665,7 @@ impl Plugins {
             sink.counter(&format!("{k}/skipped"), r.skipped);
             sink.counter(&format!("{k}/declined"), r.declined);
             sink.counter(&format!("{k}/failed"), r.failed);
+            sink.counter(&format!("{k}/unreported"), r.unreported);
             sink.counter(&format!("{k}/dropped"), r.dropped);
             sink.counter(&format!("{k}/restarts"), r.restarts);
             sink.gauge(&format!("{k}/held"), r.held as f64);
@@ -657,18 +692,35 @@ impl Plugins {
         }
     }
 
-    /// What plugins say, as log lines, runtime updates and results for the interface.
+    /// What plugins say, as log lines, runtime updates and results for the interface; a result
+    /// is also the plugin's report on its call to the archive. One that comes after the call was
+    /// given up on is logged, not counted again: it was counted then, as no result.
     fn notes(&self) -> Notes {
-        let (hub, runtime, archive, monitor) = (self.hub.clone(), self.runtime.clone(), self.archive.clone(), self.monitor.clone());
+        let (archive, card, log) = (self.archive.clone(), self.card_notes(), super::notes_to_log());
+        Arc::new(move |n: Note| {
+            if let Note::Result { plugin, path, outcome, took_ms, .. } = &n
+                && archive.result(path, plugin, *outcome, *took_ms)
+            {
+                return log(n);
+            }
+            card(n);
+        })
+    }
+
+    /// The same, for the interface and the log alone: these are what the archive says of a
+    /// plugin ([`Archive::set_notes`]), so they don't hold the archive themselves.
+    fn card_notes(&self) -> Notes {
+        let (hub, runtime, monitor) = (self.hub.clone(), self.runtime.clone(), self.monitor.clone());
         let log = super::notes_to_log();
         Arc::new(move |n: Note| {
-            if let Note::Result { plugin, path, outcome, took_ms, .. } = &n {
-                archive.result(path, plugin, *outcome, *took_ms);
-            }
             let label = match &n {
-                Note::Log { plugin, .. } | Note::State { plugin, .. } | Note::Notice { plugin, .. } | Note::Result { plugin, .. } | Note::Metrics { plugin, .. } | Note::Alert { plugin, .. } => {
-                    plugin.clone()
-                }
+                Note::Log { plugin, .. }
+                | Note::State { plugin, .. }
+                | Note::Notice { plugin, .. }
+                | Note::Result { plugin, .. }
+                | Note::NoResult { plugin, .. }
+                | Note::Metrics { plugin, .. }
+                | Note::Alert { plugin, .. } => plugin.clone(),
             };
             // A copy's notes are its plugin's, said to be the copy's.
             let (id, copy) = super::parse_label(&label);
@@ -683,8 +735,13 @@ impl Plugins {
                 log(n);
                 return;
             }
+            let mut said = None;
             if !id.is_empty() {
                 let mut rt = runtime.lock().unwrap();
+                // (Not for a plugin removed since it was given the call: it has no card.)
+                if matches!(n, Note::NoResult { .. }) && !rt.contains_key(&id) {
+                    return;
+                }
                 let r = rt.entry(id.clone()).or_default();
                 match &n {
                     // Another copy skips the calls of every system it isn't for: not worth counting.
@@ -693,14 +750,7 @@ impl Plugins {
                         log(n);
                         return;
                     }
-                    Note::Log { level, text, .. } => {
-                        if *level != Level::Debug {
-                            r.log.push_back(LogEntry { time: crate::clock::unix_s(), level: *level, text: tell(text) });
-                            if r.log.len() > LOG_LINES {
-                                r.log.pop_front();
-                            }
-                        }
-                    }
+                    Note::Log { level, text, .. } => r.add_log(*level, tell(text)),
                     // (Its health is its problem, `pluginState`: the monitor's list tells its events.)
                     Note::State { state, message, .. } => r.set_state(copy, *state, message),
                     Note::Notice { key, state, message, .. } => r.set_notice(copy, key.as_deref(), *state, message),
@@ -710,10 +760,15 @@ impl Plugins {
                             r.last_failure = tell(&format!("{path}: {message}"));
                         }
                     }
+                    Note::NoResult { .. } => said = r.no_result(),
                     Note::Metrics { metrics, .. } => r.set_metrics(copy, metrics.clone()),
                     Note::Alert { .. } => {}
                 }
                 publish(&hub, ToClient::PluginRuntime { id: id.clone(), runtime: json!(r) });
+            }
+            // (Once the runtimes are let go: the log is given to plugins too.)
+            if let Some(text) = said {
+                log(Note::Log { plugin: id, level: Level::Warning, text });
             }
             log(n);
         })
@@ -889,6 +944,45 @@ mod tests {
         assert_eq!(told.len(), 1, "the answer changed: told");
         assert_eq!(needs(&filled), json!([]));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A call a plugin never reported on is counted on its card as unreported, in its minute and on
+    /// Health, and not as a failure: its failures, reasons and last result stay what it said; its log
+    /// says how many, not once a call; a report that comes after isn't counted again; and a plugin
+    /// removed since has nothing counted.
+    #[test]
+    fn a_call_never_reported_on_counts_as_unreported() {
+        use crate::plugins::archive::FileRules;
+        let p = Plugins::new(tokio::sync::broadcast::channel(8).0, trunk_app::stats::Shared::new());
+        let rules = FileRules { archive_wav: false, archive_m4a: false, call_log: false, archive_files_on_failure: false };
+        let base = std::env::temp_dir().join("trunk-pro-never-none");
+        p.runtime.lock().unwrap().insert("mcp".into(), Runtime::default());
+        for rel in ["sys/a", "sys/b"] {
+            p.archive.expect(rel, &["mcp".to_string(), "gone".to_string()].into(), rules, &base, None, Some(false), None);
+            p.archive.overdue(rel);
+        }
+        p.archive.give_up();
+        let late = |path: &str| Note::Result { plugin: "mcp".into(), path: path.into(), outcome: Outcome::Failed, message: "timed out".into(), url: String::new(), took_ms: None };
+        p.notes()(late("sys/a"));
+        let rt = p.runtime.lock().unwrap();
+        let r = &rt["mcp"];
+        assert_eq!((r.ok, r.failed, r.unreported), (0, 0, 2), "each call once, as unreported: the late report isn't counted again");
+        assert_eq!((r.last_result, r.last_fail, r.last_failure.as_str(), r.reasons.len()), (None, None, "", 0), "it said nothing");
+        assert_eq!(r.minutes.back().map(|m| m.1), Some([0, 0, 0, 0, 2]));
+        assert_eq!(r.log.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["didn't report on 1 call(s) within an hour, so far"], "once, not for each call");
+        assert!(!rt.contains_key("gone"), "removed since: no card for it");
+    }
+
+    /// The hour each plugin has to report on a call stops when the plugins do, after their grace,
+    /// and goes on when they start again.
+    #[test]
+    fn the_hour_stops_with_the_plugins() {
+        let p = Plugins::new(tokio::sync::broadcast::channel(8).0, trunk_app::stats::Shared::new());
+        p.stop(Duration::ZERO);
+        assert!(p.archive.paused(), "stopped");
+        p.start(&Config::default(), Arc::new(|_| Default::default()), Arc::new(|_, _| Ok(())), Arc::new(|_, _| {}));
+        assert!(!p.archive.paused(), "started again");
+        p.stop(Duration::ZERO);
     }
 
     /// Skipped and failed calls are counted by what the plugin said, each outcome apart, most

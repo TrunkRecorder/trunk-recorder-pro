@@ -460,8 +460,8 @@ pub fn notes_to_log() -> host::Notes {
                 log(&plugin, true, &format!("{path}: {message}"));
             }
         }
-        // (In the plugin's pluginRuntime.)
-        Note::Metrics { .. } => {}
+        // (In the plugin's pluginRuntime; its card's log says how many calls had no result.)
+        Note::Metrics { .. } | Note::NoResult { .. } => {}
         Note::Alert { plugin, alert, .. } => log(&plugin, false, &format!("alert: {}{}", alert.title, if alert.text.is_empty() { String::new() } else { format!(": {}", alert.text) })),
     })
 }

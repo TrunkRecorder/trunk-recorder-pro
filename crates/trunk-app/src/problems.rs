@@ -450,6 +450,8 @@ pub struct PluginFacts {
     /// Its last hour's calls: failed, and tried (done and failed).
     pub failed: u64,
     pub tries: u64,
+    /// Its last hour's calls given up on, never reported on: none of `tries`.
+    pub unreported: u64,
 }
 
 /// A plugin's problem, its worst only.
@@ -460,6 +462,8 @@ pub fn plugin(f: &PluginFacts) -> Option<Problem> {
         (Level::Error, What::ServiceDown { name: name.clone(), error: error.clone() })
     } else if let Some((level, message)) = f.state.as_ref().filter(|(l, _)| *l >= Level::Warning) {
         (*level, What::PluginState { message: message.clone() })
+    } else if f.unreported > 0 {
+        (Level::Warning, What::CallsUnreported { calls: f.unreported })
     } else if f.tries >= PLUGIN_TRIES && f.failed as f64 > PLUGIN_FAILED * f.tries as f64 {
         (Level::Warning, What::CallsFailing { failed: f.failed, tries: f.tries })
     } else {
@@ -655,7 +659,8 @@ mod tests {
         assert_eq!(serde_json::to_value(Problem { about: About::Computer, ..p.clone() }).unwrap()["about"], serde_json::json!({ "of": "computer" }));
     }
 
-    /// A plugin: can't run, a service down, its own word, then failing more than 5% of 10 or more.
+    /// A plugin: can't run, a service down, its own word, a call it never reported on, then
+    /// failing more than 5% of 10 or more.
     #[test]
     fn a_plugins_problem() {
         let f = PluginFacts { id: "openmhz".into(), failed: 0, tries: 100, ..Default::default() };
@@ -665,6 +670,7 @@ mod tests {
         assert_eq!(k(PluginFacts { down: Some(("OpenMHz".into(), "timed out".into())), ..f.clone() }).as_deref(), Some("serviceDown:error"));
         assert_eq!(k(PluginFacts { state: Some((Level::Warning, "3 uploads waiting".into())), ..f.clone() }).as_deref(), Some("pluginState:warning"));
         assert_eq!(k(PluginFacts { state: Some((Level::Info, "fine".into())), ..f.clone() }), None);
+        assert_eq!(k(PluginFacts { unreported: 1, failed: 6, ..f.clone() }).as_deref(), Some("callsUnreported:warning"), "one is enough: its files waited the hour");
         assert_eq!(k(PluginFacts { failed: 6, ..f.clone() }).as_deref(), Some("callsFailing:warning"));
         assert_eq!(k(PluginFacts { failed: 5, ..f.clone() }), None, "5% is the line");
         assert_eq!(k(PluginFacts { failed: 2, tries: 9, ..f }), None, "too few to tell");

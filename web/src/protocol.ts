@@ -1972,8 +1972,10 @@ export interface PluginRuntime {
   uptimeS?: number | null;
   /** Finished calls waiting out a delay for it. */
   held?: number;
-  /** Results per minute, the last hour: [minute start (Unix s), [ok, skipped, declined, failed]]. */
-  minutes?: [number, [number, number, number, number]][];
+  /** Calls it was given and never reported on within the hour the recorder waits: none of the counts above, which are what it said. */
+  unreported?: number;
+  /** Results per minute, the last hour: [minute start (Unix s), [ok, skipped, declined, failed, unreported]]. */
+  minutes?: [number, [number, number, number, number, number]][];
   /** What it says stays true until it says otherwise (settings to fix), beside `message`; `state` is the worst of these and its status. */
   notices?: { state: PluginState; message: string }[];
 }
@@ -2273,7 +2275,8 @@ export type ProblemWhat =
   /** A plugin says it isn't well, in its words (its level is the problem's). */
   | { kind: "pluginState"; message: string }
   /** A plugin failed more than 5% of its last hour's calls (10 or more). */
-  | { kind: "callsFailing"; failed: number; tries: number };
+  | { kind: "callsFailing"; failed: number; tries: number }
+  | { kind: "callsUnreported"; calls: number };
 
 /** Something wrong now, as the recorder judges it (crates/trunk-app/src/problems.rs): the page shows these and judges nothing. `level` `info` is a suggestion. */
 export interface Problem {
