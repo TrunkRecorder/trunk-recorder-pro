@@ -21,10 +21,12 @@ pub enum Front {
     Audio(AudioIn),
 }
 
-/// A channel's samples for a block: a radio's IQ (its head's), or a stream's audio.
+/// A channel's samples for a block: a radio's IQ (its head's), or a stream's audio; or, for a
+/// whole block of gap ([`Channelizer::skipped`]), none: how many went by.
 pub enum Samples {
     Iq(Vec<Complex32>),
     Audio(Vec<f32>),
+    Gap(usize),
 }
 
 impl Samples {
@@ -32,6 +34,7 @@ impl Samples {
         match self {
             Samples::Iq(v) => v.len(),
             Samples::Audio(v) => v.len(),
+            Samples::Gap(n) => *n,
         }
     }
 
@@ -116,8 +119,18 @@ impl Front {
     /// None: it has neither here.
     pub fn output(&self, head: Option<HeadId>, pick: Option<Stereo>) -> Option<Samples> {
         match (self, head, pick) {
+            (Front::Air(c), Some(head), _) if c.skipped() => c.head_block(head).map(Samples::Gap),
             (Front::Air(c), Some(head), _) => c.output(head).map(|iq| Samples::Iq(iq.to_vec())),
             (Front::Audio(a), _, Some(pick)) => Some(Samples::Audio(a.output(pick).to_vec())),
+            _ => None,
+        }
+    }
+
+    /// The block that just ran was a whole block of gap ([`Channelizer::skipped`]): a channel's
+    /// head had nothing, and these many samples of it went by. None: it ran (a stream's always do).
+    pub fn skipped(&self, head: HeadId) -> Option<usize> {
+        match self {
+            Front::Air(c) if c.skipped() => c.head_block(head),
             _ => None,
         }
     }
