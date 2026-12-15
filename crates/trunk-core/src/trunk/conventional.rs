@@ -1157,7 +1157,8 @@ impl Conventional {
     /// them), None for one switched off while the run goes on (its channels don't open).
     /// `gap`: the block is silence standing in for samples that never came
     /// ([`super::Engine::push_gap`]): calls open run on, nothing new opens,
-    /// and the noise floor is left as it was. `tuning`: where the source
+    /// and the noise floor and channels' power are left as they were (a whole
+    /// block of it has no samples: [`Samples::Gap`]). `tuning`: where the source
     /// puts channels now, which a channel takes up between calls.
     #[allow(clippy::too_many_arguments)]
     pub fn on_block<'s>(&mut self, source: usize, front: &mut Front, now_s: f64, gap: bool, tuning: Tuning, ids: &CallIds, system: &dyn Fn(usize) -> Option<&'s SystemConfig>, out: &mut Vec<ConvOut>) {
@@ -1194,9 +1195,15 @@ impl Conventional {
             let ran = crate::panics::caught(|| {
                 let rules = &CallRules::of(sys);
                 let floor = self.floors[source].slices[ch.slice].max(1e-30);
-                // (A stream's channel: its audio's power.)
-                let Some(bp) = front.power(ch.offset_hz, ch.shape.detect_half_bw, ch.pick) else { return };
-                ch.power = if ch.power == 0.0 { bp } else { ch.power + a * (bp - ch.power) };
+                // A gap's blocks aren't the channel's: nothing opens in one, and its power stays what the
+                // air last gave it. (A stream's channel: its audio's power.)
+                if gap && ch.open.is_none() {
+                    return;
+                }
+                if !gap {
+                    let Some(bp) = front.power(ch.offset_hz, ch.shape.detect_half_bw, ch.pick) else { return };
+                    ch.power = if ch.power == 0.0 { bp } else { ch.power + a * (bp - ch.power) };
+                }
                 let snr_db = match (&mut ch.watch, front.air()) {
                     _ if gap => f64::NEG_INFINITY,
                     // AM: its carrier's line, above where noise alone puts the strongest bins
@@ -1366,6 +1373,11 @@ impl Conventional {
                 o.voice.push_audio(audio, &mut vout);
                 None
             }
+            // (A whole block of gap: its time went by, nothing heard.)
+            Samples::Gap(n) => {
+                o.voice.skipped(*n, &mut vout);
+                Some(false)
+            }
         };
         // (A decoder that can tell says; auto's analog receiver does, its digital ones leave it to the meter.)
         let carrier = o.voice.carrier().or(metered).unwrap_or(false);
@@ -1385,8 +1397,12 @@ impl Conventional {
         }
         let o = ch.open.as_mut().unwrap();
         // (Taped once routed: which slots' traffic a row refused is known only then.)
-        if let (Some(t), Samples::Iq(iq)) = (&mut o.tape, samples) {
-            t.run(iq, VoiceParams::default(), [!o.refused[0], !o.refused[1], false, false], meter_thr);
+        let slots = [!o.refused[0], !o.refused[1], false, false];
+        match (&mut o.tape, samples) {
+            (Some(t), Samples::Iq(iq)) => t.run(iq, VoiceParams::default(), slots, meter_thr),
+            // (A tape keeps the air's time: a skipped block is silence on it.)
+            (Some(t), Samples::Gap(n)) => t.run(&vec![num_complex::Complex32::default(); *n], VoiceParams::default(), slots, meter_thr),
+            _ => {}
         }
         if !carrier {
             o.refused = [false; 2];

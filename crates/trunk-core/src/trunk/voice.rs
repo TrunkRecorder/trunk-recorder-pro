@@ -602,6 +602,13 @@ pub trait VoiceDecoder: Send {
     fn push_audio(&mut self, _audio: &[f32], _out: &mut Vec<VoiceOut>) {}
     /// End of input: decode what the receivers still hold.
     fn flush(&mut self, _out: &mut Vec<VoiceOut>) {}
+    /// `n` samples of the channel never came (a whole block of its source's was a gap:
+    /// [`crate::dsp::channelizer::Channelizer::skipped`]), and nothing of them is decoded: what it
+    /// decodes after is timed as if they had been fed, and the air in them was quiet (a
+    /// transmission without a terminator ends in them as in silence). Its receivers take up
+    /// the samples after where they left off. (No default: each decoder that times what it
+    /// hears says how.)
+    fn skipped(&mut self, n: usize, out: &mut Vec<VoiceOut>);
     /// The talkgroup (or radio) each slot's call was granted for; None: no
     /// call there. (Every slot is vocoded all the same: the engine keeps a
     /// slot's voice for a call put on it later.)
@@ -819,6 +826,16 @@ impl VoiceDecoder for Auto {
         }
         self.settle(false, out);
     }
+    fn skipped(&mut self, n: usize, out: &mut Vec<VoiceOut>) {
+        self.air_from = [None; 2];
+        if let Some(i) = self.locked {
+            return self.candidates[i].rx.skipped(n, out);
+        }
+        // (Not heard: its wait to settle doesn't count the gap.)
+        for c in &mut self.candidates {
+            c.rx.skipped(n, &mut c.held);
+        }
+    }
     fn flush(&mut self, out: &mut Vec<VoiceOut>) {
         self.air_from = [None; 2];
         if let Some(i) = self.locked {
@@ -926,6 +943,10 @@ impl VoiceDecoder for P25Fdma {
     fn quality(&self) -> ChannelQuality {
         self.bank.quality()
     }
+    fn skipped(&mut self, n: usize, _out: &mut Vec<VoiceOut>) {
+        (self.nac, self.air) = (None, None);
+        self.t0 += n as f64 / self.rate;
+    }
     fn push(&mut self, iq: &[Complex32], out: &mut Vec<VoiceOut>) {
         (self.nac, self.air) = (None, None);
         self.groups.clear();
@@ -973,6 +994,9 @@ impl P25Tdma {
 impl VoiceDecoder for P25Tdma {
     fn kind(&self) -> VoiceKind {
         VoiceKind::Tdma
+    }
+    fn skipped(&mut self, n: usize, _out: &mut Vec<VoiceOut>) {
+        self.t0 += n as f64 / self.rate;
     }
     fn listen(&mut self, slots: [Option<u32>; SLOTS]) {
         self.tracker.listen([slots[0], slots[1]]);
@@ -1026,6 +1050,10 @@ impl VoiceDecoder for Dmr {
     fn kind(&self) -> VoiceKind {
         VoiceKind::Dmr
     }
+    fn skipped(&mut self, n: usize, _out: &mut Vec<VoiceOut>) {
+        self.air = [None; 2];
+        self.t0 += n as f64 / self.rate;
+    }
     fn quality(&self) -> ChannelQuality {
         ChannelQuality { sep: self.rx.quality(), phase_err_deg: None }
     }
@@ -1066,6 +1094,10 @@ struct Nxdn {
 impl VoiceDecoder for Nxdn {
     fn kind(&self) -> VoiceKind {
         VoiceKind::Nxdn(self.nxdn)
+    }
+    fn skipped(&mut self, n: usize, _out: &mut Vec<VoiceOut>) {
+        self.air = None;
+        self.t0 += n as f64 / self.rate;
     }
     fn quality(&self) -> ChannelQuality {
         ChannelQuality { sep: self.rx.quality(), phase_err_deg: None }
@@ -1109,6 +1141,13 @@ impl VoiceDecoder for ProVoice {
     fn kind(&self) -> VoiceKind {
         VoiceKind::ProVoice
     }
+    fn skipped(&mut self, n: usize, out: &mut Vec<VoiceOut>) {
+        self.air = None;
+        self.t0 += n as f64 / self.pv.rate();
+        if self.ending.after(n, false) {
+            out.push(VoiceOut { slot: 0, out: TrackerOut::Ended });
+        }
+    }
     fn push(&mut self, iq: &[Complex32], out: &mut Vec<VoiceOut>) {
         self.air = None;
         let mut pv = Vec::new();
@@ -1146,6 +1185,9 @@ struct Tetra {
 impl VoiceDecoder for Tetra {
     fn kind(&self) -> VoiceKind {
         VoiceKind::Tetra
+    }
+    fn skipped(&mut self, n: usize, _out: &mut Vec<VoiceOut>) {
+        self.voice.skipped(n);
     }
     fn set_params(&mut self, p: &VoiceParams) {
         if p.tetra.is_some() {
@@ -1244,6 +1286,12 @@ impl Analog {
 impl VoiceDecoder for Analog {
     fn kind(&self) -> VoiceKind {
         self.kind
+    }
+    fn skipped(&mut self, n: usize, out: &mut Vec<VoiceOut>) {
+        self.carrier = false;
+        if self.ending.after(n, false) {
+            out.push(VoiceOut { slot: 0, out: TrackerOut::Ended });
+        }
     }
     fn push(&mut self, iq: &[Complex32], out: &mut Vec<VoiceOut>) {
         let mut audio = Vec::new();
@@ -1409,6 +1457,7 @@ mod unclaimed_tests {
             VoiceKind::Tdma
         }
         fn push(&mut self, _iq: &[Complex32], _out: &mut Vec<VoiceOut>) {}
+        fn skipped(&mut self, _n: usize, _out: &mut Vec<VoiceOut>) {}
         fn offset_hz(&self) -> Option<f32> {
             None
         }
@@ -1523,6 +1572,7 @@ mod auto_tests {
         fn kind(&self) -> VoiceKind {
             self.kind
         }
+        fn skipped(&mut self, _n: usize, _out: &mut Vec<VoiceOut>) {}
         fn push(&mut self, _: &[Complex32], out: &mut Vec<VoiceOut>) {
             self.pushes += 1;
             if self.pushes == 1 {
