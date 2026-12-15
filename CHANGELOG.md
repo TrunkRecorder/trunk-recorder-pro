@@ -29,6 +29,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   percent of a decoding thread: on an i7-9700K with a bladeRF at 61.44 MS/s, 87.4 % busy became 84.6 %, and a
   build that only moved code (90.8 %) the same 84.8 %. `RUSTFLAGS` in the environment replaces the config's
   flags, so a build that sets it adds it itself, as the Windows release now does.
+- **The Linux menu entry passes `desktop-file-validate`**: its categories are `AudioVideo;Audio;HamRadio;`.
+  `Audio` needs `AudioVideo` beside it (Gentoo's QA check reported it, and it's to be fatal), and `Network`
+  made it show in two menus. CI now validates it.
 - **Lost samples cost almost nothing to fill, and aren't held against the air.** When a radio's samples are
   lost (its driver overflowed, or its decoding fell behind and the queue to it was full), the gap is filled
   so time keeps moving, and that fill ran through the channelizer and every receiver as real samples do: a
