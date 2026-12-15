@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **x86-64 builds keep branches off 32-byte boundaries** (`.cargo/config.toml`:
+  `-x86-branches-within-32B-boundaries`). Since the JCC-erratum microcode, Intel's Skylake-family CPUs (to
+  Comet Lake) run a branch across one slowly, so where a build happened to put the DSP loops cost a few
+  percent of a decoding thread: on an i7-9700K with a bladeRF at 61.44 MS/s, 87.4 % busy became 84.6 %, and a
+  build that only moved code (90.8 %) the same 84.8 %. `RUSTFLAGS` in the environment replaces the config's
+  flags, so a build that sets it adds it itself, as the Windows release now does.
 - **Lost samples cost almost nothing to fill, and aren't held against the air.** When a radio's samples are
   lost (its driver overflowed, or its decoding fell behind and the queue to it was full), the gap is filled
   so time keeps moving, and that fill ran through the channelizer and every receiver as real samples do: a

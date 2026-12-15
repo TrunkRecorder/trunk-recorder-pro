@@ -43,6 +43,13 @@ the binary after changing the interface. Without `npm run wasm` the interface bu
 `Could not resolve "./web/pkg/trunk_web.js"`. `npm run build` type-checks (`tsc`) and then runs
 `vite build`.
 
+On x86-64, `.cargo/config.toml` keeps branches off 32-byte boundaries
+(`-x86-branches-within-32B-boundaries`). On Intel's Skylake-family CPUs a branch across one runs
+slowly since the JCC-erratum microcode, so without it a change that only moves code can cost a few
+percent of a decoding thread. `RUSTFLAGS` in the environment replaces the config's flags (target
+flags such as `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS` add to them): a build that sets it
+adds `-C llvm-args=-x86-branches-within-32B-boundaries` itself, as the Windows release does.
+
 Run `npm run wasm` again after changing a rule in `trunk-app`'s config (or
 `trunk-web`): the interface and its tests use what it last built. After changing
 `web/src/protocol.ts`, run `npm run schema` (in `web/`) to regenerate

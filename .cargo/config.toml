@@ -2,3 +2,10 @@
 # vector paths), and web-sys's WebUSB bindings (behind its unstable flag).
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+simd128", "--cfg=web_sys_unstable_apis"]
+
+# x86-64: no branch crosses or ends on a 32-byte boundary. Intel's Skylake-family
+# CPUs (to Comet Lake) run such a branch slowly since the JCC-erratum microcode,
+# so an unrelated change that moves the DSP loops can cost a few percent there.
+# RUSTFLAGS in the environment replaces these: a build that sets it adds this too.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "llvm-args=-x86-branches-within-32B-boundaries"]
