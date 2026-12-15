@@ -8,6 +8,29 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
+## SDK 0.24.0 and the recorder released with it
+
+### Plugins (Rust SDK)
+
+**`Plugin::call_concluded` returns a `Report`.** It used to return nothing, so a plugin that forgot to send a
+`call.result` built fine and held each call's files for an hour.
+
+| Before | Now |
+|---|---|
+| `fn call_concluded(&mut self, call: ConcludedCall) { self.queue.push(call); }` | `fn call_concluded(&mut self, call: ConcludedCall) -> Report { self.queue.push(call) }` |
+| `self.host.call_result(&call.path, Outcome::Skipped, "talkgroup filtered", "");` then return | `return Report::skipped("talkgroup filtered");` |
+| `self.host.call_result(&call.path, Outcome::Ok, "", url);` | `Report::ok().at(url)` |
+| reported later from your own thread | `Report::Later`, and `host.call_result` when it's done, as before |
+
+`CallQueue::push` returns `Report::Later`. A call it refuses (the queue full, or stopping) it reports, as before.
+
+### Interfaces and apps
+
+- A plugin's `pluginRuntime` has `unreported`: calls it was given and never reported on within the hour. It's
+  counted apart from `ok`, `skipped`, `declined` and `failed`, which are what the plugin said. Each of its
+  `minutes` has a fifth count, `unreported`.
+- The problem kind `callsUnreported` (`calls`: in the last hour) is about a plugin.
+
 ## SDK 0.23.0 and the recorder released with it
 
 One rule runs through all of it: **things are named by id, not by their place in a list or their name.** A system's

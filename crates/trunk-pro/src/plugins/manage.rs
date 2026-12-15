@@ -26,7 +26,6 @@ use serde_json::{json, Value};
 use trunk_core::metrics::{key_part, Sink};
 use trunk_recorder_plugin::{Level, Manifest, Metrics, Outcome, State};
 
-use super::archive::NO_RESULT;
 use super::delay::Delays;
 use super::hold::Hold;
 use super::host::{Notes, SAY_EVERY};
@@ -68,8 +67,12 @@ pub struct Runtime {
     pub uptime_s: Option<f64>,
     /// Finished calls waiting out a delay for it (its copies' too).
     pub held: usize,
-    /// Results per minute, the last hour: (minute start, Unix s; [ok, skipped, declined, failed]).
-    pub minutes: VecDeque<(i64, [u32; 4])>,
+    /// Calls it was given and never reported on within the hour the recorder waits: none of
+    /// the counts above, which are what it said.
+    pub unreported: u64,
+    /// Results per minute, the last hour: (minute start, Unix s; [ok, skipped, declined, failed,
+    /// unreported]).
+    pub minutes: VecDeque<(i64, [u32; 5])>,
     /// What it says stays true until it says otherwise (settings to fix), beside `message`:
     /// `state` is the worst of its status and these.
     pub notices: Vec<RuntimeNotice>,
@@ -87,9 +90,7 @@ pub struct Runtime {
     /// Each copy's notices, by key.
     #[serde(skip)]
     copy_notices: BTreeMap<(usize, String), (State, String)>,
-    /// Calls it never reported on (its copies' too), and when its log last said how many.
-    #[serde(skip)]
-    unreported: u64,
+    /// When its log last said how many calls it never reported on.
     #[serde(skip)]
     unreported_said: Option<Instant>,
 }
@@ -121,13 +122,13 @@ impl Default for Runtime {
             dropped: 0,
             uptime_s: None,
             held: 0,
+            unreported: 0,
             minutes: VecDeque::new(),
             notices: Vec::new(),
             needs: Vec::new(),
             copies: BTreeMap::new(),
             copy_metrics: BTreeMap::new(),
             copy_notices: BTreeMap::new(),
-            unreported: 0,
             unreported_said: None,
         }
     }
@@ -152,15 +153,47 @@ impl Runtime {
     fn count(&mut self, outcome: Outcome, message: &str) {
         let t = crate::clock::unix_s();
         self.last_result = Some(t);
-        self.tally(outcome, message, t);
+        self.minute(t)[outcome as usize] += 1;
+        match outcome {
+            Outcome::Ok => {
+                self.ok += 1;
+                self.last_ok = Some(t);
+                return;
+            }
+            Outcome::Skipped => self.skipped += 1,
+            Outcome::Declined => self.declined += 1,
+            Outcome::Failed => {
+                self.failed += 1;
+                self.last_fail = Some(t);
+            }
+        }
+        let said = Some(message.trim()).filter(|m| !m.is_empty());
+        let apart = |r: &Reason| r.outcome == outcome && !r.rest;
+        let known = self.reasons.iter().any(|r| apart(r) && r.reason.as_deref() == said);
+        let rest = !known && self.reasons.iter().filter(|r| apart(r)).count() >= REASONS;
+        match self.reasons.iter_mut().find(|r| r.outcome == outcome && if rest { r.rest } else { !r.rest && r.reason.as_deref() == said }) {
+            Some(r) => r.calls += 1,
+            None => self.reasons.push(Reason { outcome, reason: said.filter(|_| !rest).map(String::from), rest, calls: 1 }),
+        }
+        self.reasons.sort_by_key(|r| std::cmp::Reverse(r.calls));
     }
 
-    /// A call it never reported on, at `path`: failed, though its last result stays the one it
-    /// said; its log says how many, at most every [`SAY_EVERY`]. `tell`: what a copy's says.
-    fn no_result(&mut self, path: &str, tell: impl Fn(&str) -> String) -> Option<String> {
-        let t = crate::clock::unix_s();
-        self.tally(Outcome::Failed, NO_RESULT, t);
-        self.last_failure = tell(&format!("{path}: {NO_RESULT}"));
+    /// The minute `t` (Unix s) is in, its counts: the newest, the last hour kept.
+    fn minute(&mut self, t: f64) -> &mut [u32; 5] {
+        let m = (t as i64).div_euclid(60) * 60;
+        if self.minutes.back().is_none_or(|b| b.0 != m) {
+            self.minutes.push_back((m, [0; 5]));
+            while self.minutes.front().is_some_and(|f| f.0 <= m - 3600) {
+                self.minutes.pop_front();
+            }
+        }
+        &mut self.minutes.back_mut().unwrap().1
+    }
+
+    /// A call it never reported on: unreported, in its minute (its last result and failures stay
+    /// what it said); its log says how many, at most every [`SAY_EVERY`].
+    fn no_result(&mut self) -> Option<String> {
+        self.minute(crate::clock::unix_s())[4] += 1;
         self.unreported += 1;
         if self.unreported_said.is_some_and(|s| s.elapsed() <= SAY_EVERY) {
             return None;
@@ -179,48 +212,6 @@ impl Runtime {
                 self.log.pop_front();
             }
         }
-    }
-
-    /// A result at `t` (Unix s), counted: in its minute, and (all but done) by its reason.
-    fn tally(&mut self, outcome: Outcome, message: &str, t: f64) {
-        let m = (t as i64).div_euclid(60) * 60;
-        if self.minutes.back().is_none_or(|b| b.0 != m) {
-            self.minutes.push_back((m, [0; 4]));
-            while self.minutes.front().is_some_and(|f| f.0 <= m - 3600) {
-                self.minutes.pop_front();
-            }
-        }
-        let b = &mut self.minutes.back_mut().unwrap().1;
-        match outcome {
-            Outcome::Ok => {
-                b[0] += 1;
-                self.ok += 1;
-                self.last_ok = Some(t);
-                return;
-            }
-            Outcome::Skipped => {
-                b[1] += 1;
-                self.skipped += 1;
-            }
-            Outcome::Declined => {
-                b[2] += 1;
-                self.declined += 1;
-            }
-            Outcome::Failed => {
-                b[3] += 1;
-                self.failed += 1;
-                self.last_fail = Some(t);
-            }
-        }
-        let said = Some(message.trim()).filter(|m| !m.is_empty());
-        let apart = |r: &Reason| r.outcome == outcome && !r.rest;
-        let known = self.reasons.iter().any(|r| apart(r) && r.reason.as_deref() == said);
-        let rest = !known && self.reasons.iter().filter(|r| apart(r)).count() >= REASONS;
-        match self.reasons.iter_mut().find(|r| r.outcome == outcome && if rest { r.rest } else { !r.rest && r.reason.as_deref() == said }) {
-            Some(r) => r.calls += 1,
-            None => self.reasons.push(Reason { outcome, reason: said.filter(|_| !rest).map(String::from), rest, calls: 1 }),
-        }
-        self.reasons.sort_by_key(|r| std::cmp::Reverse(r.calls));
     }
 
     /// Copy `copy`'s state: the plugin's is the worst of its copies' and their notices.
@@ -488,8 +479,8 @@ impl Plugins {
                     };
                     let down = r.metrics.as_ref().and_then(|m| m.endpoints.iter().find(|x| x.state == trunk_recorder_plugin::EndpointState::Down));
                     f.down = down.map(|x| (x.name.clone(), x.last_error.clone()));
-                    let [ok, failed] = r.minutes.iter().fold([0u64; 2], |a, (_, b)| [a[0] + b[0] as u64, a[1] + b[3] as u64]);
-                    (f.failed, f.tries) = (failed, ok + failed);
+                    let [ok, failed, unreported] = r.minutes.iter().fold([0u64; 3], |a, (_, b)| [a[0] + b[0] as u64, a[1] + b[3] as u64, a[2] + b[4] as u64]);
+                    (f.failed, f.tries, f.unreported) = (failed, ok + failed, unreported);
                 }
                 (f, executable(id, e))
             })
@@ -674,6 +665,7 @@ impl Plugins {
             sink.counter(&format!("{k}/skipped"), r.skipped);
             sink.counter(&format!("{k}/declined"), r.declined);
             sink.counter(&format!("{k}/failed"), r.failed);
+            sink.counter(&format!("{k}/unreported"), r.unreported);
             sink.counter(&format!("{k}/dropped"), r.dropped);
             sink.counter(&format!("{k}/restarts"), r.restarts);
             sink.gauge(&format!("{k}/held"), r.held as f64);
@@ -768,7 +760,7 @@ impl Plugins {
                             r.last_failure = tell(&format!("{path}: {message}"));
                         }
                     }
-                    Note::NoResult { path, .. } => said = r.no_result(path, tell),
+                    Note::NoResult { .. } => said = r.no_result(),
                     Note::Metrics { metrics, .. } => r.set_metrics(copy, metrics.clone()),
                     Note::Alert { .. } => {}
                 }
@@ -954,11 +946,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A call a plugin never reported on is counted on its card as a failure, with the reason; its
-    /// last result stays the last it said; its log says how many, not once a call; a report that
-    /// comes after isn't counted again; and a plugin removed since has nothing counted.
+    /// A call a plugin never reported on is counted on its card as unreported, in its minute and on
+    /// Health, and not as a failure: its failures, reasons and last result stay what it said; its log
+    /// says how many, not once a call; a report that comes after isn't counted again; and a plugin
+    /// removed since has nothing counted.
     #[test]
-    fn a_call_never_reported_on_counts_as_failed() {
+    fn a_call_never_reported_on_counts_as_unreported() {
         use crate::plugins::archive::FileRules;
         let p = Plugins::new(tokio::sync::broadcast::channel(8).0, trunk_app::stats::Shared::new());
         let rules = FileRules { archive_wav: false, archive_m4a: false, call_log: false, archive_files_on_failure: false };
@@ -968,15 +961,14 @@ mod tests {
             p.archive.expect(rel, &["mcp".to_string(), "gone".to_string()].into(), rules, &base, None, Some(false), None);
             p.archive.overdue(rel);
         }
-        p.archive.expect("sys/c", &BTreeSet::new(), rules, &base, None, Some(false), None);
+        p.archive.give_up();
         let late = |path: &str| Note::Result { plugin: "mcp".into(), path: path.into(), outcome: Outcome::Failed, message: "timed out".into(), url: String::new(), took_ms: None };
         p.notes()(late("sys/a"));
         let rt = p.runtime.lock().unwrap();
         let r = &rt["mcp"];
-        assert_eq!((r.ok, r.failed), (0, 2), "each call once: the late report isn't counted again");
-        assert_eq!((r.last_result, r.last_fail.is_some()), (None, true), "it said nothing");
-        assert_eq!(r.last_failure, format!("sys/b: {NO_RESULT}"));
-        assert_eq!(r.reasons.iter().map(|x| (x.outcome, x.reason.as_deref(), x.calls)).collect::<Vec<_>>(), [(Outcome::Failed, Some(NO_RESULT), 2)]);
+        assert_eq!((r.ok, r.failed, r.unreported), (0, 0, 2), "each call once, as unreported: the late report isn't counted again");
+        assert_eq!((r.last_result, r.last_fail, r.last_failure.as_str(), r.reasons.len()), (None, None, "", 0), "it said nothing");
+        assert_eq!(r.minutes.back().map(|m| m.1), Some([0, 0, 0, 0, 2]));
         assert_eq!(r.log.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["didn't report on 1 call(s) within an hour, so far"], "once, not for each call");
         assert!(!rt.contains_key("gone"), "removed since: no card for it");
     }

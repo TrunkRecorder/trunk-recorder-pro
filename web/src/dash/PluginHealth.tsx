@@ -67,11 +67,11 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
   const [open, setOpen] = useState(false);
   const hist = useHistory([K.plg(p.id, "ok"), K.plg(p.id, "failed"), K.plg(p.id, "queued"), K.plg(p.id, "age")], "24h", 96);
   const d = useDelivery(p.id);
-  // The last hour, a column a minute: [ok, skipped, declined, failed].
+  // The last hour, a column a minute: [ok, skipped, declined, failed, unreported].
   const nowM = Math.floor(Date.now() / 60_000) * 60;
   const minutes = Array.from({ length: 60 }, (_, i) => {
     const t = nowM - (59 - i) * 60;
-    return r.minutes?.find((x) => x[0] === t)?.[1] ?? [0, 0, 0, 0];
+    return r.minutes?.find((x) => x[0] === t)?.[1] ?? [0, 0, 0, 0, 0];
   });
   const tries = r.ok + r.failed;
   // Its own figures (simplestream's packetsSent, packetsDropped…), as they come.
@@ -134,7 +134,13 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
             />
           </div>
           <div className="minutes">
-            <StackedBars parts={minutes} colors={["var(--good)", "var(--muted-mark)", "var(--series-3)", "var(--critical)"]} labels={["sent", "skipped", "declined", "failed"]} h={44} titles={minutes.map((c, i) => `${60 - i} min ago: ${c[0]} sent, ${c[1]} skipped, ${c[2]} declined, ${c[3]} failed`)} />
+            <StackedBars
+              parts={minutes}
+              colors={["var(--good)", "var(--muted-mark)", "var(--series-3)", "var(--critical)", "var(--warn)"]}
+              labels={["sent", "skipped", "declined", "failed", "unreported"]}
+              h={44}
+              titles={minutes.map((c, i) => `${60 - i} min ago: ${c[0]} sent, ${c[1]} skipped, ${c[2]} declined, ${c[3]} failed${c[4] ? `, ${c[4]} unreported` : ""}`)}
+            />
             <span className="muted small">last hour, per minute</span>
           </div>
           {(["failed", "declined", "skipped"] as const).map((o) => {
@@ -186,6 +192,7 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
               { k: "Up", v: r.uptimeS ? dur(r.uptimeS) : "—" },
               !!r.restarts && { k: "Restarts", v: r.restarts, level: "warn" },
               !!r.dropped && { k: "Fell behind", v: compact(r.dropped), u: "events", level: "warn", title: "Events it was too slow to take" },
+              !!r.unreported && { k: "Unreported", v: compact(r.unreported), u: "calls", level: "warn", title: "Calls it never reported on: each call's files waited an hour. An update of the plugin may fix it" },
             ]}
           />
           {r.lastFailure && <p className="why why-warn small">Last failure: {r.lastFailure}</p>}

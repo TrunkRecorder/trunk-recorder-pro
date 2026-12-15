@@ -7,7 +7,7 @@
 //! can be written in anything; this crate is the Rust side of it.
 //!
 //! ```no_run
-//! use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Outcome, Plugin, Setup, Topic};
+//! use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Plugin, Report, Setup, Topic};
 //!
 //! struct Hello { host: Host }
 //!
@@ -20,9 +20,9 @@
 //!     fn start(host: Host, _: Setup<NoConfig, NoConfig>) -> Result<Self, String> {
 //!         Ok(Hello { host })
 //!     }
-//!     fn call_concluded(&mut self, call: ConcludedCall) {
+//!     fn call_concluded(&mut self, call: ConcludedCall) -> Report {
 //!         self.host.info(format!("TG {} for {} ms", call.call.talkgroup, call.call.audio_ms()));
-//!         self.host.call_result(&call.path, Outcome::Ok, "", "");
+//!         Report::ok()
 //!     }
 //! }
 //!

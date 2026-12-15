@@ -879,7 +879,7 @@ fn the_event_and_problem_kinds_in_protocol_ts_are_the_recorders() {
         | What::NoRecorder | What::OutOfBand | What::NoCodec | What::DecoderStopped { .. } | What::Unwritable { .. } | What::DiskFull { .. } | What::SpoolGone
         | What::SpoolRemoved { .. } | What::SpoolFilling { .. } | What::MemoryShort { .. } | What::CpuBusy { .. } | What::Throttled | What::Hot { .. } | What::HostsDown { .. }
         | What::ClockOff { .. } | What::NoEncoder { .. } | What::StoreOff { .. } | What::WriterStopped | What::WriteFailed { .. } | What::BackupFailed { .. }
-        | What::RetentionFailed { .. } | What::PluginProblem { .. } | What::ServiceDown { .. } | What::PluginState { .. } | What::CallsFailing { .. } => true,
+        | What::RetentionFailed { .. } | What::PluginProblem { .. } | What::ServiceDown { .. } | What::PluginState { .. } | What::CallsFailing { .. } | What::CallsUnreported { .. } => true,
         What::Other => false,
     };
     let e = String::new;
@@ -891,7 +891,7 @@ fn the_event_and_problem_kinds_in_protocol_ts_are_the_recorders() {
         What::SpoolGone, What::SpoolRemoved { times: 0 }, What::SpoolFilling { used_pct: 0.0 }, What::MemoryShort { used_pct: None }, What::CpuBusy { pct: 0.0 },
         What::Throttled, What::Hot { celsius: 0.0 }, What::HostsDown { up_pct: 0.0, down: vec![] }, What::ClockOff { why: e() }, What::NoEncoder { off: false },
         What::StoreOff { error: e() }, What::WriterStopped, What::WriteFailed { error: e() }, What::BackupFailed { error: e() }, What::RetentionFailed { error: e() },
-        What::PluginProblem { why: e() }, What::ServiceDown { name: e(), error: e() }, What::PluginState { message: e() }, What::CallsFailing { failed: 0, tries: 0 },
+        What::PluginProblem { why: e() }, What::ServiceDown { name: e(), error: e() }, What::PluginState { message: e() }, What::CallsFailing { failed: 0, tries: 0 }, What::CallsUnreported { calls: 0 },
     ];
     assert!(whats.iter().all(every));
     let named: BTreeSet<String> = whats.iter().map(What::kind).collect();

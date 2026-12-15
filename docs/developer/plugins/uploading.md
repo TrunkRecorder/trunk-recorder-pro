@@ -126,8 +126,9 @@ let queue = CallQueue::start(host, opts, move |call: &ConcludedCall| {
 });
 Ok(MyUploader { queue })
 
-fn call_concluded(&mut self, call: ConcludedCall) {
-    self.queue.push(call);
+fn call_concluded(&mut self, call: ConcludedCall) -> Report {
+    // Later: the queue reports on it.
+    self.queue.push(call)
 }
 
 fn shutdown(&mut self, grace: Duration) {

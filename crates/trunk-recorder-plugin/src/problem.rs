@@ -159,6 +159,9 @@ pub enum What {
     PluginState { message: String },
     /// Calls it failed of those it tried, its last hour.
     CallsFailing { failed: u64, tries: u64 },
+    /// Calls it was given and never reported on within the hour the recorder waits (their
+    /// files waited that long), its last hour.
+    CallsUnreported { calls: u64 },
     /// A kind a newer recorder judges that this build has no name for.
     #[serde(other)]
     Other,

@@ -385,6 +385,8 @@ export function problemText(s: AppState, p: Problem): string {
       return w.message || (p.level === "error" ? "Stopped with an error" : "Needs attention");
     case "callsFailing":
       return `${pct((100 * w.failed) / w.tries)} of calls failed`;
+    case "callsUnreported":
+      return `${w.calls.toLocaleString()} ${w.calls === 1 ? "call" : "calls"} not reported on: an update may fix it`;
   }
 }
 

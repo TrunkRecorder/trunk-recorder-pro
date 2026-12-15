@@ -49,8 +49,6 @@ use super::timing::Totals;
 
 /// A call not settled after this counts as failed (a plugin lost it).
 const GIVE_UP: Duration = Duration::from_secs(3600);
-/// Why a call a plugin never reported on ([`GIVE_UP`]) is counted on its card as failed.
-pub(super) const NO_RESULT: &str = "no result within an hour";
 
 /// A call's file rules (its system's recording settings).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -229,16 +227,15 @@ impl Archive {
         self.paused.lock().unwrap().get_or_insert_with(Instant::now);
     }
 
-    /// Recording again: each call's hour goes on from where it stopped (one that began meanwhile,
-    /// from when it began).
+    /// Recording again: each call's hour goes on from where it stopped.
     pub fn resume(&self) {
         let Some(at) = self.paused.lock().unwrap().take() else { return };
-        let stopped = |t: Instant| t.max(at).elapsed();
+        let stopped = at.elapsed();
         for x in self.pending.lock().unwrap().values_mut() {
-            x.since += stopped(x.since);
+            x.since += stopped;
         }
         for t in self.given_up.lock().unwrap().values_mut() {
-            *t += stopped(*t);
+            *t += stopped;
         }
     }
 
@@ -263,45 +260,50 @@ impl Archive {
     #[allow(clippy::too_many_arguments)]
     pub fn expect(&self, rel: &str, owed: &BTreeSet<String>, rules: FileRules, base: &Path, spooled: Option<&Path>, wav: Option<bool>, ended_ms: Option<u64>) {
         let x = Pending { owed: owed.clone(), held: BTreeSet::new(), failed: false, rules, base: base.to_path_buf(), spooled: spooled.map(Path::to_path_buf), wav, since: Instant::now(), ended_ms, held_ms: Vec::new() };
+        self.give_up();
+        // (Followed even when nothing waits on its files: its delivery is timed.)
+        if owed.is_empty() {
+            // (Nothing waits on it, and its entry already says what it keeps.)
+            self.settle(&x);
+        } else {
+            self.pending.lock().unwrap().insert(rel.to_string(), x);
+        }
+    }
+
+    /// The calls a plugin hasn't reported on in [`GIVE_UP`]: settled as failed, and each plugin
+    /// that owed one told ([`Self::set_notes`]). Run as each call is planned and on the monitor's
+    /// tick (a quiet system's calls aren't kept longer); not while nothing records ([`Self::pause`]).
+    pub fn give_up(&self) {
+        if self.paused.lock().unwrap().is_some() {
+            return;
+        }
         let mut p = self.pending.lock().unwrap();
-        // Calls a plugin never reported on: failed.
         let mut lost: Vec<(String, Pending)> = p.extract_if(|_, x| x.held.is_empty() && x.since.elapsed() >= GIVE_UP).collect();
-        if !lost.is_empty() {
+        if lost.is_empty() {
+            return;
+        }
+        {
             // (Before `pending` is let go: a report that comes meanwhile is known to be late.)
             let mut given_up = self.given_up.lock().unwrap();
             given_up.retain(|_, t| t.elapsed() < GIVE_UP);
             // (Those still owing it: the others reported.)
             given_up.extend(lost.iter().flat_map(|(k, x)| x.owed.iter().map(|l| ((k.clone(), l.clone()), Instant::now()))));
         }
-        // (Followed even when nothing waits on its files: its delivery is timed.)
-        let now = if owed.is_empty() {
-            Some(x)
-        } else {
-            p.insert(rel.to_string(), x);
-            None
-        };
         drop(p);
-        if !lost.is_empty() {
-            let notes = self.notes.lock().unwrap().clone();
-            // (Oldest first: the plugin's last failure names the newest.)
-            lost.sort_by(|a, b| a.1.since.cmp(&b.1.since).then_with(|| a.0.cmp(&b.0)));
-            for (k, mut x) in lost {
-                x.failed = true;
-                let (audio, json) = self.settle(&x);
-                self.settled(&k, audio, json);
-                if let Some(n) = &notes {
-                    for label in x.owed {
-                        n(Note::NoResult { plugin: label, path: k.clone() });
-                    }
+        let notes = self.notes.lock().unwrap().clone();
+        // (Oldest first, as they were given.)
+        lost.sort_by(|a, b| a.1.since.cmp(&b.1.since).then_with(|| a.0.cmp(&b.0)));
+        for (k, mut x) in lost {
+            x.failed = true;
+            let (audio, json) = self.settle(&x);
+            self.settled(&k, audio, json);
+            if let Some(n) = &notes {
+                for label in x.owed {
+                    n(Note::NoResult { plugin: label, path: k.clone() });
                 }
             }
         }
-        // (Nothing waits on it, and its entry already says what it keeps.)
-        if let Some(x) = now {
-            self.settle(&x);
-        }
     }
-
     /// What's to be done with call `rel`'s files (None: nothing waits on its plugins).
     pub fn ticket(&self, rel: &str) -> Option<Ticket> {
         self.pending.lock().unwrap().get(rel).map(|x| Ticket { rules: x.rules, base: x.base.clone(), spooled: x.spooled.clone(), wav: x.wav, ended_ms: x.ended_ms })
@@ -622,14 +624,16 @@ mod tests {
         a.expect("sys/a", &owe(&["mcp"]), r, &dir.join("a"), None, None, None);
         a.overdue("sys/a");
         a.pause();
+        a.give_up();
+        assert!(a.ticket("sys/a").is_some(), "not on the monitor's tick while stopped");
         // Stopped as long as it had already waited: it had the whole hour still, had it not.
         *a.paused.lock().unwrap() = Some(Instant::now() - GIVE_UP);
         a.resume();
         a.expect("sys/b", &owe(&[]), r, &dir.join("b"), None, None, None);
         assert!(a.ticket("sys/a").is_some(), "not given up on: its hour stopped with the recording");
         a.overdue("sys/a");
-        a.expect("sys/c", &owe(&[]), r, &dir.join("c"), None, None, None);
-        assert!(a.ticket("sys/a").is_none(), "an hour of recording on, it is");
+        a.give_up();
+        assert!(a.ticket("sys/a").is_none(), "an hour of recording on, it is, on the tick: no call need come");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
