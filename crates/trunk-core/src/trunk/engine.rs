@@ -79,7 +79,7 @@ const ANALOG_SQUELCH_DB: f64 = 6.0;
 
 /// Lowest per-channel rate the P25 receivers need.
 const MIN_CHANNEL_RATE: f64 = 24_000.0;
-/// Samples of filler [`Engine::push_gap`] pushes at a time.
+/// Samples of a stream's silence [`Engine::push_gap`] pushes at a time.
 const GAP_CHUNK: u64 = 32768;
 /// Default guard band at each edge of a source, Hz: channels this close to
 /// the band's edge aren't used (the SDR's anti-alias roll-off is there).
@@ -806,9 +806,10 @@ struct Source {
     voice_channels: u64,
     /// Being fed silence for samples that never came ([`Engine::push_gap`]).
     in_gap: bool,
-    /// u8 IQ: an I byte whose Q comes in the next buffer.
+    /// u8 IQ: an I byte whose Q comes in the next buffer (a gap between leaves it there).
     half: Option<u8>,
-    /// Real samples: the first of a pair whose second comes in the next buffer.
+    /// Real samples: the first of a pair whose second comes in the next buffer (a gap between
+    /// leaves it there).
     half_real: Option<i16>,
     /// Added to its sample clock to give the engine's clock
     /// ([`Engine::set_clock_offset`]), s.
@@ -1012,14 +1013,26 @@ struct VoiceResult {
 
 /// A control channel carrier's samples from one block: its site, carrier,
 /// head, control channel, samples, their first's air time, and their rate.
-type CarrierTap = (u16, usize, HeadId, Cc, Vec<Complex32>, f64, f64);
+/// A control channel carrier's samples for a block: its `iq` at `rate`, the first at air time `t0`
+/// (for a block [`Channelizer::skipped`], none: `skipped` of them went by).
+struct CarrierTap {
+    site: u16,
+    carrier: usize,
+    head: HeadId,
+    cc: Cc,
+    iq: Vec<Complex32>,
+    t0: f64,
+    rate: f64,
+    skipped: Option<usize>,
+}
 
 /// A block of one source, decoded: what its voice channels heard (by
 /// channel, in key order) and its control channels' carriers' samples.
 struct BlockDsp {
     voice: Vec<VoiceResult>,
     taps: Vec<CarrierTap>,
-    /// The source's time at the block's end, its clock offset, and whether it was a gap.
+    /// The source's time at the block's end, its clock offset, and whether it was a gap: samples
+    /// that never came ([`Engine::push_gap`]), whose time goes by with nothing heard or measured.
     time: f64,
     in_gap: bool,
 }
@@ -1049,6 +1062,8 @@ struct CcResult {
     /// The identity fields it states now ([`ControlChannel::identity_fields`]: DMR's
     /// depend on what it turns out to be).
     id_fields: &'static [IdField],
+    /// The block was a gap ([`BlockDsp::in_gap`]): its time isn't the control channel's to be judged by.
+    gap: bool,
 }
 
 impl SourceRx {
@@ -1059,7 +1074,12 @@ impl SourceRx {
         let iq: &[Complex32] = if flush { &[] } else { src.chz().output(ch.head).unwrap_or(&[]) };
         let params = voice_params.get(ch.site as usize).copied().unwrap_or_default();
         tout.clear();
-        Radio::run_channel(ch, iq, &params, tout, flush);
+        // (A whole block of gap: its time goes by, with nothing decoded.)
+        let skipped = if flush { None } else { src.front.skipped(ch.head) };
+        match skipped {
+            Some(n) => Radio::skip_channel(ch, n, &params, tout),
+            None => Radio::run_channel(ch, iq, &params, tout, flush),
+        }
         let mut r = VoiceResult::default();
         // Reception: the channel's power while it carries a call's voice.
         let voiced = |slot: usize| tout.iter().any(|(s, o)| *s % SLOTS == slot && matches!(o, TrackerOut::Audio(..) | TrackerOut::AnalogAudio(_)));
@@ -1072,7 +1092,7 @@ impl SourceRx {
                 }
             }
         }
-        Radio::route(ch, tout, iq.len(), &mut r.routed, &mut r.tapped);
+        Radio::route(ch, tout, skipped.unwrap_or(iq.len()), &mut r.routed, &mut r.tapped);
         if let Some(off) = ch.voice.offset_hz() {
             let err = ch.tuning.error_hz(ch.freq_hz, off as f64);
             for c in ch.slots.calls.iter().flatten() {
@@ -1104,26 +1124,40 @@ impl SourceRx {
     }
 
     /// A block ran: decode its voice channels; take its carriers' samples for their control channels.
+    /// A whole block of gap ([`Channelizer::skipped`]) has none: its time goes by for each of them
+    /// ([`VoiceDecoder::skipped`]; a carrier's time from then on starts that much later).
     fn decode_block(&mut self) -> BlockDsp {
         let keys: Vec<(u16, u64)> = self.channels.keys().copied().collect();
         let voice = keys.into_iter().filter_map(|k| self.decode_channel_safely(k, false)).collect();
         let (rate, fs, offset) = (self.src.front.output_rate(), self.src.cfg().rate_hz, self.src.clock_offset_s);
+        let block = self.src.front.air().map_or(0, Channelizer::block_len);
         let taps = self
             .taps
             .iter_mut()
             .map(|t| {
+                let skipped = self.src.front.skipped(t.head);
+                if skipped.is_some() {
+                    match &mut t.at {
+                        TapTime::Hunt { start_s, .. } => *start_s += block as f64 / fs,
+                        TapTime::Watch { start } => *start += block as u64,
+                    }
+                }
                 let iq = self.src.chz().output(t.head).map(|v| v.to_vec()).unwrap_or_default();
                 let t0 = match t.at {
                     TapTime::Hunt { start_s, offset_s } => start_s + (offset - offset_s),
                     TapTime::Watch { start } => start as f64 / fs + offset,
                 };
                 if let Some(tape) = &mut t.tape {
-                    tape.push(&iq, t0);
+                    // (A tape keeps the air's time: a skipped block is silence on it.)
+                    match skipped {
+                        Some(n) => tape.push(&vec![Complex32::default(); n], t0 - n as f64 / self.src.chz().head_rate(t.head).unwrap_or(rate)),
+                        None => tape.push(&iq, t0),
+                    }
                 }
-                (t.site, t.carrier, t.head, t.cc.clone(), iq, t0, self.src.chz().head_rate(t.head).unwrap_or(rate))
+                CarrierTap { site: t.site, carrier: t.carrier, head: t.head, cc: t.cc.clone(), iq, t0, rate: self.src.chz().head_rate(t.head).unwrap_or(rate), skipped }
             })
             .collect();
-        BlockDsp { voice, taps, time: self.src.time(), in_gap: self.src.in_gap }
+        BlockDsp { voice, taps, time: self.src.time(), in_gap: self.src.in_gap || self.src.front.air().is_some_and(Channelizer::skipped) }
     }
 
     fn set_tap(&mut self, mut tap: Tap) {
@@ -1144,12 +1178,16 @@ impl BlockDsp {
     /// Its control channels' samples decoded, each control channel under its own lock.
     fn decode_control(&mut self) -> Vec<CcResult> {
         let mut out: Vec<CcResult> = Vec::new();
-        for (site, carrier, head, cc, iq, t0, rate) in self.taps.drain(..) {
+        for CarrierTap { site, carrier, head, cc, iq, t0, rate, skipped } in self.taps.drain(..) {
             let mut steps = Vec::new();
+            // (Skipped: the site's clock moves on by them all the same.)
+            let n = skipped.unwrap_or(iq.len()) as u64;
             let got = {
                 let mut cc = cc.held();
                 crate::panics::caught(|| {
-                    cc.push(carrier, &iq, t0, rate, &mut steps);
+                    if skipped.is_none() {
+                        cc.push(carrier, &iq, t0, rate, &mut steps);
+                    }
                     (steps.iter().map(|st| cc.voice_params(&st.identity)).collect::<Vec<_>>(), cc.take_notes(), cc.control_hz(), cc.counts(), cc.quiet_s(), cc.offset_hz(), cc.identity_fields())
                 })
             };
@@ -1168,10 +1206,10 @@ impl BlockDsp {
                     r.steps.extend(steps);
                     r.params.extend(params);
                     r.notes.extend(notes);
-                    r.samples += iq.len() as u64;
+                    r.samples += n;
                     (r.control_hz, r.counts, r.quiet_s, r.offset_hz, r.id_fields) = (control_hz, counts, quiet_s, offset_hz, id_fields);
                 }
-                None => out.push(CcResult { site, failed: None, head: Some(head), steps, params, samples: iq.len() as u64, notes, control_hz, counts, quiet_s, offset_hz, id_fields }),
+                None => out.push(CcResult { site, failed: None, head: Some(head), steps, params, samples: n, notes, control_hz, counts, quiet_s, offset_hz, id_fields, gap: self.in_gap }),
             }
         }
         out
@@ -1181,7 +1219,7 @@ impl BlockDsp {
 impl CcResult {
     /// Nothing decoded, of site `site`.
     fn empty(site: u16) -> Self {
-        CcResult { site, failed: None, head: None, steps: Vec::new(), params: Vec::new(), samples: 0, notes: Vec::new(), control_hz: None, counts: (0, 0), quiet_s: 0.0, offset_hz: None, id_fields: &[] }
+        CcResult { site, failed: None, head: None, steps: Vec::new(), params: Vec::new(), samples: 0, notes: Vec::new(), control_hz: None, counts: (0, 0), quiet_s: 0.0, offset_hz: None, id_fields: &[], gap: false }
     }
 }
 
@@ -1272,6 +1310,20 @@ impl Radio {
         if flush {
             ch.voice.flush(&mut out);
         }
+        tout.extend(out.into_iter().map(|v| (v.slot as usize, v.out)));
+    }
+
+    /// [`Radio::run_channel`] for `n` samples that never came (a whole block of gap): its receiver
+    /// is told they went by ([`VoiceDecoder::skipped`]); its tape gets silence, keeping the air's time.
+    fn skip_channel(ch: &mut Channel, n: usize, params: &VoiceParams, tout: &mut Vec<(usize, TrackerOut)>) {
+        let slots = ch.slots.calls.map(|c| c.is_some());
+        if let Some(t) = &mut ch.tape {
+            let squelch = t.spec.squelch;
+            t.run(&vec![Complex32::default(); n], *params, slots, squelch);
+        }
+        let mut out = Vec::new();
+        ch.voice.skipped(n, &mut out);
+        ch.slots.advance(n);
         tout.extend(out.into_iter().map(|v| (v.slot as usize, v.out)));
     }
 
@@ -1834,8 +1886,13 @@ impl Trunk {
         };
         h.samples += cc.samples;
         let moved = offset - h.offset_s;
+        let before = self.now_s;
         self.now_s = h.start_s + h.samples as f64 / rate + moved;
         let (index, width, main_s) = (h.index, h.width, h.main_s);
+        let gap = cc.gap;
+        if gap {
+            self.paused(self.now_s - before);
+        }
         self.cc_offset_hz = cc.offset_hz;
         let main = cc.control_hz.filter(|&m| self.cc_hz.is_some_and(|hz| hz.abs_diff(m) >= MAIN_APART_HZ));
         let on_main = cc.control_hz.is_some() && main.is_none();
@@ -1858,7 +1915,7 @@ impl Trunk {
             }
         } else if let Some(main) = main {
             self.move_to_main(radio, main, events);
-        } else if self.now_s - self.measured_s >= TUNE_EVERY_S {
+        } else if self.now_s - self.measured_s >= TUNE_EVERY_S && !gap {
             self.measure(radio);
         }
         let mut host = self.host(radio, sys);
@@ -1870,7 +1927,12 @@ impl Trunk {
         if !carriers.iter().any(|c| c.source == source) {
             return;
         }
+        let before = self.now_s;
         self.now_s = self.now_s.max(time);
+        let gap = cc.gap;
+        if gap {
+            self.paused(self.now_s - before);
+        }
         // Where the control channel is now (Capacity Plus: the rest channel moves).
         if let Some(hz) = cc.control_hz.filter(|&h| Some(h) != self.cc_hz) {
             self.cc_hz = Some(hz);
@@ -1879,7 +1941,7 @@ impl Trunk {
         // (Alive is what a step says, once it's known to be this system's: follow().)
         self.cc_offset_hz = cc.offset_hz;
         self.follow(radio, sys, cc, events, call_events);
-        if self.now_s - self.measured_s >= TUNE_EVERY_S {
+        if self.now_s - self.measured_s >= TUNE_EVERY_S && !gap {
             self.measure(radio);
         }
         let mut host = self.host(radio, sys);
@@ -1977,6 +2039,18 @@ impl Trunk {
     /// Its control channel's air time ([`SiteStatus::air_s`]), on to now: all of it for one
     /// that sends all the time; else up to [`AIR_HOLD_S`] past the last block heard
     /// (`heard`: one was, since the last count).
+    /// `dt` of its control channel's time was a gap ([`BlockDsp::in_gap`]): samples that never
+    /// came, not air that didn't decode. What judges the control channel by its time leaves it
+    /// out: not hunted away from for it ([`CC_HUNT_S`]), not unlocked ([`Trunk::locked`]), not
+    /// counted as its air ([`SiteStatus::air_s`], what its decode rate is over). Calls go on
+    /// timing out in it, as time went on.
+    fn paused(&mut self, dt: f64) {
+        let dt = dt.max(0.0);
+        self.last_good_s += dt;
+        self.heard_s += dt;
+        self.air_at_s += dt;
+    }
+
     fn count_air(&mut self, continuous: bool, heard: bool) {
         if !self.air_at_s.is_nan() {
             let end = if continuous { self.now_s } else { self.now_s.min(self.heard_s + AIR_HOLD_S) };
@@ -2605,7 +2679,7 @@ impl Core {
                 let mut steps = Vec::new();
                 c.flush(&mut steps);
                 let params = steps.iter().map(|st| c.voice_params(&st.identity)).collect();
-                CcResult { site: t.site, failed: None, head: None, steps, params, samples: 0, notes: c.take_notes(), control_hz: c.control_hz(), counts: c.counts(), quiet_s: c.quiet_s(), offset_hz: c.offset_hz(), id_fields: c.identity_fields() }
+                CcResult { site: t.site, failed: None, head: None, steps, params, samples: 0, notes: c.take_notes(), control_hz: c.control_hz(), counts: c.counts(), quiet_s: c.quiet_s(), offset_hz: c.offset_hz(), id_fields: c.identity_fields(), gap: false }
             };
             t.follow(&mut self.radio, &self.systems[t.system as usize].cfg, cc, &mut self.events, &mut self.call_events);
         }
@@ -3627,41 +3701,25 @@ impl Engine {
     /// clock here is a sample count, so this is what keeps a source's clock,
     /// and with it call times, timeouts and the matching of calls across
     /// sources, in step with the air. Conventional channels neither learn
-    /// their noise floor from the silence nor open on it. (A stream's: silence.)
+    /// their noise floor from the silence nor open on it. A radio's gap is its
+    /// channelizer's faint gap noise ([`Channelizer::feed_gap`]), block by block
+    /// as its samples would have been, but a whole block of it costs the channels'
+    /// work alone: filling for lost samples costs far less than the samples did, so
+    /// decoding that fell behind isn't put further behind by each loss. (A stream's:
+    /// silence.)
     pub fn push_gap(&self, source: usize, n: u64) {
+        self.shared.rx[source].held().src.in_gap = true;
         if self.shared.sources[source].audio {
             let quiet = vec![0.0f32; n.min(GAP_CHUNK) as usize];
-            return self.fill_gap(source, n, &quiet, 1, |q| self.push_audio(source, q, 1));
-        }
-        // Faint noise (about −80 dBFS) rather than zeros: receivers' gain
-        // control and equalisers see a signal of the kind they always idle on.
-        let mut x = 0x9e37_79b9_7f4a_7c15u64 ^ n;
-        let mut rnd = move || {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            (x >> 40) as f32 / (1u64 << 24) as f32 - 0.5
-        };
-        let real = self.shared.rx[source].held().src.front.air().is_some_and(Channelizer::is_real);
-        if real {
-            // (Real samples, two an I/Q sample: the same faint noise in the heads.)
-            let quiet: Vec<i16> = (0..2 * n.min(GAP_CHUNK)).map(|_| (rnd() * 2e-4 * 2.0 * 32768.0).round() as i16).collect();
-            self.fill_gap(source, n, &quiet, 2, |q| self.push_iq(source, IqSlice::Real16(q)));
+            let mut left = n;
+            while left > 0 {
+                let k = left.min(GAP_CHUNK) as usize;
+                self.push_audio(source, &quiet[..k], 1);
+                left -= k as u64;
+            }
         } else {
-            let quiet: Vec<Complex32> = (0..n.min(GAP_CHUNK)).map(|_| Complex32::new(rnd(), rnd()) * 2e-4).collect();
-            self.fill_gap(source, n, &quiet, 1, |q| self.push_iq(source, q));
-        }
-    }
-
-    /// [`Engine::push_gap`]: `n` samples of `quiet` (`per` values a sample, [`GAP_CHUNK`] samples
-    /// of them) pushed by `push`, the source marked in a gap meanwhile.
-    fn fill_gap<T>(&self, source: usize, n: u64, quiet: &[T], per: usize, push: impl Fn(&[T])) {
-        self.shared.rx[source].held().src.in_gap = true;
-        let mut left = n;
-        while left > 0 {
-            let k = left.min(GAP_CHUNK) as usize;
-            push(&quiet[..k * per]);
-            left -= k as u64;
+            let n = n as usize;
+            self.feed(source, n, |r, off| r.src.front.air_mut().map(|c| c.feed_gap(n - off)));
         }
         self.shared.rx[source].held().src.in_gap = false;
     }
@@ -3904,6 +3962,34 @@ mod tests {
         assert!(r.src.front.air().is_some_and(Channelizer::is_real) && r.src.half_real.is_none());
     }
 
+    /// A radio's gap moves its clock on as many samples would (its whole blocks are the gap
+    /// noise's, with no FFT), and an odd byte from before it pairs with the samples after it.
+    #[test]
+    fn a_radios_gap_moves_its_time_on_as_samples_would() {
+        let cfg = || {
+            let sys = SystemConfig::trunked("s", vec![SiteConfig { control_channels: vec![770.5e6], ..Default::default() }]);
+            EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 770e6, rate_hz: 2.4e6, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() }
+        };
+        let (a, b) = (Engine::new(cfg()).unwrap(), Engine::new(cfg()).unwrap());
+        let bytes: Vec<u8> = (0..20_001u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let gap = 3 * 2_400_000;
+        for e in [&a, &b] {
+            e.push_iq(0, IqSlice::U8(&bytes));
+        }
+        a.push_gap(0, gap);
+        b.push_iq(0, IqSlice::U8(&vec![128; 2 * gap as usize]));
+        for e in [&a, &b] {
+            e.push_iq(0, IqSlice::U8(&bytes));
+        }
+        let clock = |e: &Engine| {
+            let r = e.shared.rx[0].held();
+            (r.src.front.sample_position(), r.src.time().to_bits(), r.src.half)
+        };
+        assert!(a.broken().is_none() && b.broken().is_none());
+        assert_eq!(clock(&a), clock(&b));
+        assert_eq!(clock(&a).0, gap + 20_001);
+    }
+
     /// An earlier run's score corrects until something is measured.
     #[test]
     fn autotune_starts_from_a_saved_score() {
@@ -3970,7 +4056,7 @@ mod tests {
         let t = &mut trunks[i];
         t.now_s = now_s;
         let step = Step { good: true, msgs: msgs.to_vec(), identity: t.identity.clone(), heard: Vec::new() };
-        let cc = CcResult { site: t.site, failed: None, head: None, steps: vec![step], params: vec![VoiceParams::default()], samples: 0, notes: Vec::new(), control_hz: None, counts: (t.good, t.bad), quiet_s: 0.0, offset_hz: None, id_fields: t.id_fields };
+        let cc = CcResult { site: t.site, failed: None, head: None, steps: vec![step], params: vec![VoiceParams::default()], samples: 0, notes: Vec::new(), control_hz: None, counts: (t.good, t.bad), quiet_s: 0.0, offset_hz: None, id_fields: t.id_fields, gap: false };
         t.follow(radio, &systems[t.system as usize].cfg, cc, events, call_events);
     }
 
@@ -4003,6 +4089,9 @@ mod tests {
             panic!("a voice bug");
         }
         fn push_audio(&mut self, _: &[f32], _: &mut Vec<voice::VoiceOut>) {
+            panic!("a voice bug");
+        }
+        fn skipped(&mut self, _: usize, _: &mut Vec<voice::VoiceOut>) {
             panic!("a voice bug");
         }
         fn offset_hz(&self) -> Option<f32> {
@@ -4044,6 +4133,97 @@ mod tests {
         fn quality(&self) -> ChannelQuality {
             ChannelQuality::default()
         }
+    }
+
+    /// A control channel decoder that decodes a good block from every push with samples in it,
+    /// noting the air time of each push's first sample (`t0` and the samples pushed before it).
+    struct Hears {
+        plan: CarrierPlan,
+        pushed: u64,
+        good: u64,
+        firsts: Arc<Mutex<Vec<f64>>>,
+    }
+
+    impl ControlChannel for Hears {
+        fn name(&self) -> &'static str {
+            "hears"
+        }
+        fn plan(&self) -> CarrierPlan {
+            self.plan.clone()
+        }
+        fn restart(&mut self, _rate: f64) {
+            self.pushed = 0;
+        }
+        fn push(&mut self, _: usize, iq: &[Complex32], t0: f64, rate: f64, out: &mut Vec<Step>) {
+            self.firsts.lock().unwrap().push(t0 + self.pushed as f64 / rate);
+            self.pushed += iq.len() as u64;
+            self.good += !iq.is_empty() as u64;
+            out.push(Step { good: !iq.is_empty(), msgs: Vec::new(), identity: Identity::default(), heard: Vec::new() });
+        }
+        fn counts(&self) -> (u64, u64) {
+            (self.good, 0)
+        }
+        fn blocks(&self) -> &'static str {
+            ""
+        }
+        fn offset_hz(&self) -> Option<f32> {
+            None
+        }
+        fn modulation(&self) -> &'static str {
+            ""
+        }
+        fn status(&self) -> ProtocolStatus {
+            ProtocolStatus::default()
+        }
+        fn quality(&self) -> ChannelQuality {
+            ChannelQuality::default()
+        }
+    }
+
+    /// Samples lost for 10 s ([`Engine::push_gap`]) on a site's control channel: its time goes on,
+    /// but the gap isn't the control channel's to be judged by. It doesn't hunt to its other
+    /// control channel (no good block for over [`CC_HUNT_S`]), stays locked, and the gap isn't
+    /// counted as its air (what its decode rate is over); its decoder isn't fed the gap, and the
+    /// samples after are timed where they were on the air.
+    #[test]
+    fn a_gap_isnt_held_against_a_control_channel() {
+        let rate = 2_400_000.0;
+        let e = Engine::new(one_site("s", |s| s.sites[0].control_channels.push(851.2125e6))).unwrap();
+        let firsts: Arc<Mutex<Vec<f64>>> = Arc::default();
+        {
+            let core = e.core();
+            let mut cc = core.trunks[0].cc();
+            let plan = cc.plan();
+            *cc = Box::new(Hears { plan, pushed: 0, good: 0, firsts: firsts.clone() });
+        }
+        let air = vec![Complex32::new(1e-3, 0.0); 2 * rate as usize];
+        let status = |e: &Engine| {
+            let core = e.core();
+            let t = &core.trunks[0];
+            let index = match &t.listening {
+                Listening::Hunting(h) => h.index,
+                _ => usize::MAX,
+            };
+            (index, t.locked(), t.air_s, t.now_s)
+        };
+        e.push_iq(0, &air[..]);
+        let (index, locked, air_s, before) = status(&e);
+        assert!(index == 0 && locked && (air_s - 2.0).abs() < 0.1, "before the gap: {:?}", status(&e));
+        let pushes = firsts.lock().unwrap().len();
+        e.push_gap(0, 10 * rate as u64);
+        e.push_iq(0, &air[..]);
+        let (index, locked, air_s, now_s) = status(&e);
+        assert!((now_s - before - 12.0).abs() < 0.1, "its time went on by the gap: {now_s} after {before}");
+        assert_eq!(index, 0, "hunted away from a control channel that was decoding");
+        assert!(locked, "not locked after the gap");
+        assert!((air_s - 4.0).abs() < 0.2, "the gap counted as air: {air_s} s");
+        let firsts = firsts.lock().unwrap();
+        // (The block or two where the gap starts run as any block; whole gap blocks aren't fed.)
+        let block = e.shared.rx[0].held().src.chz().block_seconds();
+        let fed: Vec<f64> = firsts[pushes..].to_vec();
+        assert!(fed.len() < pushes + 5, "the gap was fed to the decoder: {} pushes after {pushes}", fed.len());
+        let after = fed.iter().copied().find(|&t| t > before + 1.0).expect("samples after the gap");
+        assert!((after - (before + 10.0)).abs() <= 2.0 * block, "the first samples after the gap timed at {after}, not {}", before + 10.0);
     }
 
     fn resets(ev: &[Event]) -> Vec<&crate::panics::Reset> {
@@ -5266,6 +5446,78 @@ mod threads {
         let mut iq = modulate(&d, Some(&on), Rate::N48, FS, 50_000.0, 0.3, &mut ph);
         add_noise(&mut iq, 0.01, &mut { seed });
         iq
+    }
+
+    /// A source with a clear P25 transmission (2.9 s of voice) at centre + 50 kHz, after 0.5 s of quiet.
+    fn p25_air() -> Vec<Complex32> {
+        use crate::p25::synth::{dibits, imbe, modulate, Tx};
+        let tx = Tx { nac: 0x293, talkgroup: 716, source: 42, cipher: None, voice: (0..144).map(imbe).collect() };
+        let mut x = 3u32;
+        let mut pad = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| {
+                    x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (x >> 30) as u8
+                })
+                .collect()
+        };
+        let mut d = pad(2400);
+        d.extend(dibits(&tx.frames()));
+        d.extend(pad(2400));
+        let mut ph = 0.0;
+        let mut iq = vec![Complex32::default(); (FS * 0.5) as usize];
+        iq.extend(modulate(&d, FS, 50_000.0, 0.3, &mut ph));
+        add_noise(&mut iq, 0.003, &mut 9);
+        iq
+    }
+
+    /// 0.8 s of samples lost in the middle of a digital transmission ([`Engine::push_gap`]): its
+    /// receiver is told they went by ([`VoiceDecoder::skipped`]) instead of being fed them, and
+    /// what it decodes after is timed where it was on the air. The call comes out as it does with
+    /// that stretch of air silent: the same start, its last voice at the same time, as much audio
+    /// (give or take the frame or two its receiver takes to find the voice again). P25, NXDN, and
+    /// Auto (each of the receivers it runs until one settles).
+    #[test]
+    fn a_gap_in_a_digital_transmission_keeps_its_time() {
+        let gap = (0.8 * FS) as usize;
+        let nxdn = {
+            let head = CallHead { cc_option: 0, call_type: CALL_CONFERENCE, option: 0, source: 77, destination: 5 };
+            let mut d = vec![0u8; 2400];
+            let mut on = vec![false; 2400];
+            let frames = dibits(&Tx::new(Rate::N48, 1, head, 2, 12).frames());
+            on.extend(std::iter::repeat_n(true, frames.len()));
+            d.extend(frames);
+            d.extend(vec![0u8; 2400]);
+            on.extend(std::iter::repeat_n(false, 2400));
+            let mut ph = 0.0;
+            let mut iq = modulate(&d, Some(&on), Rate::N48, FS, 50_000.0, 0.3, &mut ph);
+            add_noise(&mut iq, 0.01, &mut 5);
+            iq
+        };
+        for (name, mode, iq) in [("p25", ConvMode::P25, p25_air()), ("nxdn", ConvMode::Nxdn(Rate::N48), nxdn), ("auto", ConvMode::Auto, p25_air())] {
+            let cut = iq.len() * 2 / 5;
+            // (start, last audio, seconds of audio) of each call.
+            let run = |as_gap: bool| {
+                let sources = vec![SourceConfig { center_hz: 450e6, rate_hz: FS, auto_tune: false, guard_hz: 10_000.0, ..Default::default() }];
+                let e = Engine::new(EngineConfig { sources, conventional: vec![ConvChannel::new(450.05e6, mode)], ..Default::default() }).unwrap();
+                e.push_iq(0, &iq[..cut]);
+                if as_gap {
+                    e.push_gap(0, gap as u64);
+                } else {
+                    e.push_iq(0, &vec![Complex32::default(); gap]);
+                }
+                e.push_iq(0, &iq[cut + gap..]);
+                e.push_iq(0, &vec![Complex32::default(); (5.0 * FS) as usize]);
+                e.finish();
+                e.drain_events().into_iter().filter_map(|ev| if let Event::Concluded(k) = ev { Some((k.call.start_s, k.call.last_audio_s, k.audio.len() as f64 / 8000.0)) } else { None }).collect::<Vec<_>>()
+            };
+            let (gapped, silent) = (run(true), run(false));
+            assert!(gapped.len() == 1 && silent.len() == 1, "{name}: calls {gapped:?}, with the air silent {silent:?}");
+            let ((s0, l0, a0), (s1, l1, a1)) = (gapped[0], silent[0]);
+            assert!((s0 - s1).abs() < 0.05, "{name}: began at {s0}, not {s1}");
+            assert!((l0 - l1).abs() < 0.25, "{name}: its last audio at {l0}, not {l1}");
+            assert!((a0 - a1).abs() < 0.45 && a0 > 1.0, "{name}: {a0} s of audio, not {a1}");
+        }
     }
 
     fn engine() -> Engine {
