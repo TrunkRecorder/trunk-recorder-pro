@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Platform: how long the recorder has been up.** Beside **This computer**, a card titled **Instance:** and the recorder's name says
+  when the app started and how long it has been running (Stop and Start don't reset it). `hello` has
+  `startedAt` for it.
+
 ## [0.7.2] — 2026-12-13
 
 An interface release. Headings and figures read in order of importance; Talkgroups recorded has a picker that

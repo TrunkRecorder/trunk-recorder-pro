@@ -93,11 +93,15 @@ export function clockAt(t: number, withSeconds = false): string {
   return today ? time : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
+/** A date from Unix seconds, in the browser's zone and locale: 15 Dec, with the time (15 Dec, 14:05) unless `withTime` is false, and the year for `withYear`. */
+export function dateAt(t: number, withTime = true, withYear = false): string {
+  const opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", ...(withYear ? { year: "2-digit" } : {}), ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}) };
+  return new Date(t * 1000).toLocaleString([], opts);
+}
+
 /** A time on a chart spanning `span` seconds: the clock (`clockAt`) within a week, else the date (12 Oct), with the hour for `withTime`. */
 export function axisAt(t: number, span: number, withTime = false): string {
-  if (span <= 8 * 86400) return clockAt(t);
-  const opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", ...(span > 300 * 86400 ? { year: "2-digit" } : {}), ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}) };
-  return new Date(t * 1000).toLocaleString([], opts);
+  return span <= 8 * 86400 ? clockAt(t) : dateAt(t, withTime, span > 300 * 86400);
 }
 
 /** Round "nice" tick values covering [lo, hi]. */
