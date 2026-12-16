@@ -15,7 +15,7 @@ Like the others, they print JSON lines on stdout with a summary on stderr, and w
 | [`tool p25synth`](#tool-p25synth) | Make a synthetic P25 Phase 1 capture, encrypted with a key of yours or clear |
 | [`tool dmrsynth`](#tool-dmrsynth) | Make a synthetic DMR capture |
 | [`tool nxdnsynth`](#tool-nxdnsynth) | Make a synthetic NXDN capture |
-| [`tool perf`](#tool-perf) | One radio's read path over a capture, for counting its CPU cost |
+| [`tool perf`](#tool-perf) | One radio's read path over a capture, or filling a gap, for counting its CPU cost |
 | [`tool corpus`](#tool-corpus) | The recordings regression tests run on: add, download and replay them |
 | [`tool submission`](#tool-submission) | Check that a capture is what it says it is: its hash and size, and that each radio's recording is IQ |
 | [`tool channel`](#tool-channel) | Run one channel tape through its decoder alone |
@@ -80,6 +80,7 @@ Writes a synthetic capture, handy for checking a setup when there's no NXDN on t
 
 ```bash
 trunk-pro tool perf rtl|hackrf|airspy <capture.cu8> [--rate 2400000] [--passes 1]
+trunk-pro tool perf gap [--rate 20000000] [--gap-s 2] [--passes 1] [--conv 0] [--as-samples]
 ```
 
 Runs one radio's read path over a capture, on one thread: the bytes in the blocks that radio's
@@ -87,6 +88,12 @@ driver hands over, through the driver's own per-block code (for an RTL-SDR or Ha
 a stuck stream) and out of the queue its decoding thread reads. Nothing else runs, so counting the
 process's instructions gives that path's cost; `--passes N` goes over the capture N times. It's what
 `perf/gate.py` measures; see [CPU cost](README.md#cpu-cost).
+
+`tool perf gap` fills a gap of `--gap-s` seconds in a source at `--rate` with a control channel on
+it (`Engine::push_gap`), what a loss costs that source's decoding thread. `--as-samples` pushes as
+many real samples instead (12-bit I/Q, as a bladeRF's sc16 arrives), what the samples cost: the
+source isn't in a gap then, so conventional channels on it would decode them, as they don't a
+gap's (a gap's whole blocks run no channel or receiver). `--conv N` puts N analog conventional channels across the band, for what they add to either.
 
 ### tool corpus
 

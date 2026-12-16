@@ -223,7 +223,8 @@ Stages in order. Thread in brackets.
    (`U8`, `I16` with its `I16Scale`, `Real16`, `Iq`; `Block::iq` makes one), and every consumer takes it through one
    `push_iq` (the engine, the survey, the roll-off profiler, the sample meter; the channelizer's `feed`), so a format
    is one variant and one arm where it's read. Records drops (`Feeder::gap` feeds them to
-   `Engine::push_gap` as faint noise), feeds the wall-clock fit (`ClockFit`) and the sample meter,
+   `Engine::push_gap` as the channelizer's gap noise, whose whole blocks are skipped:
+   `Channelizer::feed_gap`, [Gaps](#3-the-channelizer-trunk-coresrcdspchannelizerrs)), feeds the wall-clock fit (`ClockFit`) and the sample meter,
    then calls `Engine::push_iq` (a stream's audio: `push_audio`). 8-bit and 16-bit samples are made float
    only as the channelizer copies them into its block (`Channelizer::feed`; 16-bit
    read as its `I16Scale` says, `dsp::iq16`, one rule for the survey, profiler, meter and IQ capture too): float
@@ -237,7 +238,8 @@ Stages in order. Thread in brackets.
    the `Inbox` making real samples IQ where it does, mark their work begun and ended in the thread's `Busy`
    (`Feeder::busy`), which can be read at any instant with the work under way included. That gives
    the share of the time each source's decoding thread is busy, between two reads (not per sample
-   received: filling in for lost samples is work too; and time in decoding work, waits for a CPU
+   received: filling in for lost samples is work too, though only where a gap starts and ends; and time
+   in decoding work, waits for a CPU
    included, not CPU use). One `Window` per source measures it with the queue's fill and the longest
    wait, closed each rate window into a `Reading`: the status's figures, and the minute's (the
    readings of the windows that closed in it, added). The load is the busiest thread's reading. The
@@ -375,6 +377,43 @@ blocks × 16,384 × 8 bytes ≈ 26 MB per source at 2.4 MSPS). `add_head` replay
 of stored blocks (M-point work only) so a voice channel opened when a grant arrives starts with
 the air *before* the grant. It also returns the absolute input-sample index of the head's first
 output, which ties frame times to the source clock. Live and replayed output are identical.
+
+**Gaps.** Samples that never came (`Engine::push_gap`) are time that went by with nothing heard,
+and filling for them must cost far less than the samples did: filling runs on the decoding thread
+before the next real block, so had it cost what samples cost, a source whose decoding fell behind
+would lose more for each loss it filled, and its losses grow minute by minute. One rule holds from
+the channelizer to the sites: a gap's time goes by, nothing is decoded of it, measured from it or
+judged by it.
+
+- **The channelizer** takes them as `feed_gap(n)`: a fixed faint noise (about −80 dBFS) whose
+  sample s is `w[s mod W]`, W = k·L ≥ 32,768 samples (`GapFill`), so every gap block with the same
+  `block mod k` holds the same samples and has the same spectrum, worked out once (k forward FFTs,
+  real samples' split as `feed` would). A whole block of gap after one already in the gap (its
+  overlap, the last P−1 samples, gap too: `hist_gap`) is **skipped**: no conversion, no forward FFT,
+  no head run, its ring slot only tagged (`slot_gap`; `spectrum(b)` reads either). `skipped()` says
+  so, `output(head)` is empty, and `head_block(head)` is how many samples each head went without.
+  The block where a gap starts or ends is filled by copying the noise and runs as any other; `hist`
+  is written out from the noise when a block after whole gap blocks needs it. Blocks, positions,
+  spectra and pre-roll are bit for bit what feeding the noise gives, and so is each head's output
+  on the blocks that run (`a_gap_is_its_noise_fed`). The meters (`power_spectrum`, `noise_profile`,
+  `band_power`, `band_bins`, `cell_powers`) read the latest block real samples went into
+  (`air_block`), not the gap's noise: the waterfall, the dashboard's noise floor and the history's
+  gauges hold through a gap.
+- **Receivers** aren't fed a skipped block: each is told its samples went by
+  (`VoiceDecoder::skipped`, required of every decoder), which moves the time its frames are
+  stamped with on by them, and a transmission without a terminator (analog, ProVoice) ends in them
+  as in silence. A control channel's carrier has its time base moved on instead (the tap's
+  `TapTime`, which every control decoder times its blocks from), and a conventional channel's
+  receiver gets `Samples::Gap(n)`. Tapes get silence, keeping the air's time.
+- **Sites and channels** (`BlockDsp::in_gap`, `CcResult::gap`): a trunked site's control channel
+  isn't judged by a gap's time (`Trunk::paused`): it isn't hunted away from for it (`CC_HUNT_S`),
+  doesn't unlock for it, and the gap isn't counted as its air (`SiteStatus::air_s`, what the decode
+  rate is over), nor measured for AutoTune. A conventional channel doesn't learn its floor, average
+  its power or open in one. Calls go on timing out through a gap, as its time went on.
+
+At 61.44 MS/s a second of gap costs under 1 % of a second of samples in the channelizer
+(`channelizer::speed::gap_cost`), and as a skipped block runs no head or receiver, the same holds
+at an RTL-SDR's rates and with many channels open.
 
 **Other outputs from the same spectra:** the waterfall (`power_spectrum`), the noise floor per
 slice (`noise_profile`: median |X|² / ln 2, in `floor_slices(fs)` slices: 64, fewer where a slice
@@ -1120,7 +1159,11 @@ begun nearest it. Every copy saved gets the same `transmission_id`, from the fir
   and counts its samples as `dropped`, told with the next block that does get through, so the
   driver keeps collecting and the device's buffer isn't what overflows. A capture file's sink
   (`live: false`) waits: nothing is lost, it just runs slower. The feeder fills dropped samples
-  with faint noise (`push_gap`, up to 10 s) so sample time stays in step with the air. Loss nobody
+  with faint noise (`push_gap`, up to 10 s) so sample time stays in step with the air, at a small
+  fraction of the samples' cost ([Gaps](#3-the-channelizer-trunk-coresrcdspchannelizerrs)), so
+  a source whose decoding fell behind isn't put further behind by filling for what it lost, and
+  its sites aren't judged by it (a control channel isn't hunted away from, nor its decode rate
+  lowered, by samples the computer lost). Loss nobody
   reports is caught by the clock fit: if the offset stays beyond 5 ms for 3 windows, the clock is
   re-anchored and the log says so.
 - **Everything after decoding is non-blocking, with an explicit policy per queue.** Nothing
@@ -1150,7 +1193,7 @@ begun nearest it. Every copy saved gets the same `transmission_id`, from the fir
 | A source's decoding (CPU can't keep up) | Its queue fills → its radio's sink drops blocks and counts them → `dropped` in status, gap filled, calls carry on with a hole; the busiest source's load is shown on the dashboard. Other sources decode on their own cores. |
 | One browser | Its WebSocket task falls behind the 4,096-message ring and skips messages. Recording and other browsers are unaffected. |
 | Disk / finish threads | 1,024 calls wait for the finish threads → the engine thread waits up to 5 s for a place, then writes the call itself (its whole plan, .m4a included), unless calls of its talkgroup are waiting: it's queued after them all the same, so it isn't stored or sent before them (`FinishWaiting::admit`). Its messages and plugin events wait meanwhile; decoding doesn't. |
-| One plugin | Its 1,024-line queue fills → its events are dropped and counted. The engine and other plugins are unaffected. A call it never answered for counts as failed after 1 h. |
+| One plugin | Its 1,024-line queue fills → its events are dropped and counted. The engine and other plugins are unaffected. A call it never answered for counts as failed after 1 h, and as unreported on its card. A finished call it's too far behind to take is reported failed at once (its files kept as for any failure). |
 | M4A encoder | Slows its finisher (1–3 run at once), as a slow disk does. An encode that fails leaves the call's WAV instead. |
 | A radio stalls | No data for 1 s → silence filled in by its feeder (`Feeder::idle`) so calls on that source time out; the driver reopens after 2–3 s. |
 
@@ -1259,12 +1302,22 @@ of the live plugins subscribed to `call.concluded` that may have the call (`Plug
 decides them once, when the call's files are planned; the call is given to those and no others), and
 says whether a WAV was written. Each taker's `call.result` removes its label from the call's owed
 set; a result from any other label, or a second one, changes nothing. A taker the host can't give
-the call to after all (its settings were renewed in between, or it gave up) is reported skipped at
-once. When none is owed the call's `archiveWav`, `archiveM4a`, `callLog` and `archiveFilesOnFailure`
-rules are applied (delete, or move out of the RAM spool): `ok`, `skipped` and `declined` count the same, and
-only a `failed` keeps the files (with `archiveFilesOnFailure`). An unsettled call counts as failed
-after 1 h. With no takers, `archive::plan` writes only what the Keep rules keep, and the call
-settles at once.
+the call to after all is reported at once, with the outcome `PluginHost::concluded` returns for it:
+skipped when its settings were renewed in between or it gave up, failed when its queue is full
+(`Shared::offer` says which). When none is owed the call's
+`archiveWav`, `archiveM4a`, `callLog` and `archiveFilesOnFailure` rules are applied (delete, or move
+out of the RAM spool): `ok`, `skipped` and `declined` count the same, and only a `failed` keeps the
+files (with `archiveFilesOnFailure`). An unsettled call counts as failed
+after 1 h of recording (`Archive::give_up`, as each call is planned and on the monitor's tick;
+`Archive::pause` and `resume` stop the hour between recordings), and each label still owed gets a
+`Note::NoResult` through `Archive::set_notes`: the plugin's card counts it `unreported` (and in its
+minute, for the Health tab's `callsUnreported`), not among the results it said, and its log says how
+many at most every 30 s. The Rust SDK makes the report hard to forget: `Plugin::call_concluded`
+returns a `Report`, sent for the plugin unless it's `Later`. Those notes
+go to `Plugins::card_notes`, not `notes`, which reports results to the archive: the archive
+holding a closure that holds the archive would be a reference cycle. A report from a label given up
+on in the last hour is logged and not counted again (`Archive::result` returns true). With no
+takers, `archive::plan` writes only what the Keep rules keep, and the call settles at once.
 
 Each `ok` times the delivery (`timing.rs`, #61): the call's age at delivery, split into held,
 waiting and the plugin's own upload (`took_ms`, when it says), per plugin as running totals
@@ -1890,7 +1943,8 @@ the radio's crystal error against the computer's clock.
 10. **Gaps** (`Feeder::gap`, `Feeder::idle`; `fill_quiet` in the browser): samples a driver reports
     dropped (up to 10 s, `MAX_GAP_S`), and silence for a running source quiet for over 1 s
     (`QUIET_MS`), are fed as faint noise (a stream's audio as silence) and counted as samples, so
-    sample time keeps pace with the air. A radio opened again (`SourceMsg::Reopened`,
+    sample time keeps pace with the air. A radio's noise is the channelizer's gap noise
+    (`Channelizer::feed_gap`): its whole blocks are skipped, with no FFT, channel or receiver run. A radio opened again (`SourceMsg::Reopened`,
     `Feeder::resume`) has what it missed filled in before its next block: the wall clock since its
     last block, less what was filled in since, not counted as lost (a network radio's reconnect is
     shorter than its 5 s quiet). Not a stream's: its server sends its last seconds as it's connected

@@ -101,6 +101,8 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         let detail = ctx.topics.lock().unwrap().contains_key("platform");
         let mut p = platform.sample(&mut agg, detail);
         ctx.plugins.report(&mut agg);
+        // (A call no plugin reported on within the hour is given up on now, not at the next call.)
+        ctx.plugins.archive.give_up();
         let capture = ctx.config.lock().unwrap().recording.capture_dir.clone();
         // (Where the config has the folder now: checked when that's new, and its disk watched.)
         ctx.folders.tick(Path::new(&capture));

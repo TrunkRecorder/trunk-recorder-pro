@@ -54,6 +54,12 @@ impl Voice {
         Voice { downlink: Downlink::new(rate), cell: None, own: None, tables, slots: Default::default(), t0, rate }
     }
 
+    /// `n` samples that never came ([`crate::trunk::voice::VoiceDecoder::skipped`]): what's
+    /// heard after is timed that much later.
+    pub fn skipped(&mut self, n: usize) {
+        self.t0 += n as f64 / self.rate;
+    }
+
     /// Each slot's audio, and the end of its talk.
     pub fn push(&mut self, iq: &[Complex32], out: &mut Vec<Heard>) {
         let Voice { downlink, cell, own, tables, slots, t0, rate } = self;

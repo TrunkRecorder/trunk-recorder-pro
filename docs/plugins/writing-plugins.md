@@ -272,7 +272,20 @@ recorder something that isn't a message (it logs such a line rather than choke o
 each call's files until every plugin taking recorded calls has reported on it, then deletes what
 the user's **Archive** settings don't keep. `ok`, `skipped` and `declined` count the same there: the plugin is
 finished with the call. Only `failed` matters, and keeps the files when the user has **Keep when a
-plugin fails** on. A call your plugin never reports on counts as failed after an hour.
+plugin fails** on.
+
+In the Rust SDK, `call_concluded` returns a `Report`, so a call can't be left without one by accident:
+
+| Return | Sent for you |
+|---|---|
+| `Report::ok()` | Done with it; `.at(url)` adds where it went |
+| `Report::skipped(reason)`, `Report::declined(reason)`, `Report::failed(reason)` | That outcome, the reason its message |
+| `Report::Later` | Nothing: you send it yourself with `host.call_result` when your work is done. `CallQueue::push` returns it, as the queue reports on each call |
+
+A call your plugin never reports on is settled as failed after an hour (of recording), its files
+kept as for any failure. Your card in the Health tab counts it as **unreported**, apart from what
+you said (your failures and their reasons stay yours), the Health tab warns, and your log says how
+many there have been. A report that comes after that isn't counted again.
 
 The recorder times every call it gives you, from the call's end to your `ok`, and shows that age
 on your card in the Health tab with its parts: how long the user's delay rules held it, and how
@@ -342,13 +355,13 @@ Add the crate, and `schemars` for the settings form:
 
 ```toml
 [dependencies]
-trunk-recorder-plugin = "0.23.0"
+trunk-recorder-plugin = "0.24.0"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
 
-Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.23.0 when
+Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.24.0 when
 this was written). The recorder's
 [CHANGELOG](https://github.com/TrunkRecorder/trunk-recorder-pro/blob/main/CHANGELOG.md) notes each SDK release beside
 the recorder's, and [Updating a plugin or an app](../developer/updating.md) is the checklist of what a plugin must change for each. Both sides ignore what they don't know, so a
@@ -362,7 +375,7 @@ keeping some in `extra`), and so must one older than 0.7.0 that takes tone patte
 A plugin implements the `Plugin` trait and calls `run` from `main`:
 
 ```rust
-use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Outcome, Plugin, Setup, Topic};
+use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Plugin, Report, Setup, Topic};
 
 struct Hello { host: Host }
 
@@ -375,9 +388,9 @@ impl Plugin for Hello {
     fn start(host: Host, _: Setup<NoConfig, NoConfig>) -> Result<Self, String> {
         Ok(Hello { host })
     }
-    fn call_concluded(&mut self, call: ConcludedCall) {
+    fn call_concluded(&mut self, call: ConcludedCall) -> Report {
         self.host.info(format!("TG {} for {} ms", call.call.talkgroup, call.call.audio_ms()));
-        self.host.call_result(&call.path, Outcome::Ok, "", "");
+        Report::ok()
     }
 }
 
@@ -390,7 +403,7 @@ The main pieces:
 
 | Item | What it does |
 |---|---|
-| `Plugin` | The trait. `Config` and `SystemConfig` are your settings types (`NoConfig` for none). `manifest()`, `start()`, one method per topic (`call_start`, `call_update`, `call_end`, `call_concluded`, `unit`, `audio`, `voice`, `tap`, `status`, `tone_pattern`, `log_line`, `totals`), `action(a, reply)`, `settings(setup)`, `calls(request, page)`, `settings_saved(request, ok, message)` and `shutdown(grace)`. Every method runs on the one thread reading the recorder's messages |
+| `Plugin` | The trait. `Config` and `SystemConfig` are your settings types (`NoConfig` for none). `manifest()`, `start()`, one method per topic (`call_start`, `call_update`, `call_end`, `call_concluded` (it returns a `Report`: [below](#what-becomes-of-a-call)), `unit`, `audio`, `voice`, `tap`, `status`, `tone_pattern`, `log_line`, `totals`), `action(a, reply)`, `settings(setup)`, `calls(request, page)`, `settings_saved(request, ok, message)` and `shutdown(grace)`. Every method runs on the one thread reading the recorder's messages |
 | `manifest!()` | A `Manifest` with the id, version, description, homepage, repository, authors and license from `Cargo.toml` |
 | `run::<P>()` | Answers `--describe` (and `--version`), parses `hello` and your settings, calls your methods, and exits with 78 when `start` returns `Err` |
 | `Setup` | What `start` gets: `config`, `systems` (each a `System`: `index`, `id`, `short_name`, `kind`, `name`, its FCC licenses (`fcc`, `fcc_call_sign`, `fcc_name`), `sites`, `config` (your `SystemConfig` or `None`) and `settings` (your `Config` as it is for the system)), `host` (the recorder's `name` and `version`), `capture_dir`, `data_dir`, `audio_formats`; `system_named()` and `has_format()`. The name and FCC licenses are optional, so often empty |

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+use trunk_core::trunk::SystemId;
 use trunk_recorder_plugin::{Outcome, State, SystemInfo, Topic};
 
 use super::store::{self, Listing};
@@ -244,11 +245,8 @@ fn run_calls(a: &Args) {
     };
     eprintln!("Data folder: {}", data_dir.display());
     let mut spec = Spec { id, copy: 0, exe, config, systems, data_dir: Some(data_dir), share_decrypted, off: Default::default(), sites_off: Default::default() };
-    if let Some(s) = a.get("settings") {
-        let v: Value = std::fs::read_to_string(s).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| die(&format!("{s}: not JSON")));
-        spec.config = v.get("config").cloned().unwrap_or(Value::Null);
-        spec.systems = v.get("systems").and_then(|s| serde_json::from_value(s.clone()).ok()).unwrap_or_default();
-    }
+    let from_file: Option<Value> =
+        a.get("settings").map(|s| std::fs::read_to_string(s).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| die(&format!("{s}: not JSON"))));
     let capture_dir = PathBuf::from(a.get("capture-dir").map(String::from).unwrap_or(cfg.recording.capture_dir.clone()));
     let limit: usize = a.get("limit").and_then(|s| s.parse().ok()).unwrap_or(10);
     let mut calls: Vec<PathBuf> = Vec::new();
@@ -269,8 +267,16 @@ fn run_calls(a: &Args) {
         let name = v["short_name"].as_str().unwrap_or("").to_string();
         if !systems.iter().any(|s| s.info.short_name == name) {
             // (An id no system of the config has.)
-            let id = trunk_core::trunk::SystemId(cfg.next_system_id.max(1) + systems.len() as u32);
-            systems.push(super::RunSystem { id, info: SystemInfo { index: systems.len() as u16, short_name: name, kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } });
+            let id = SystemId(cfg.next_system_id.max(1) + systems.len() as u32);
+            systems.push(super::RunSystem { id, info: SystemInfo { index: systems.len() as u16, id: id.0, short_name: name, kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } });
+        }
+    }
+    if let Some(v) = from_file {
+        spec.config = v.get("config").cloned().unwrap_or(Value::Null);
+        let (known, unknown) = settings_by_name(v.get("systems").unwrap_or(&Value::Null), &systems).unwrap_or_else(|e| die(&e));
+        spec.systems = known;
+        for name in unknown {
+            eprintln!("--settings: no system \"{name}\" in the calls or the config; its settings aren't used");
         }
     }
     let notes: super::host::Notes = Arc::new(print_note);
@@ -306,6 +312,24 @@ fn run_calls(a: &Args) {
     host.shutdown(Duration::from_secs_f64(grace));
 }
 
+/// A settings file's `systems` (by short name, as its author knows them) by the id each has in this
+/// run of `systems`; and the names that are none of them.
+fn settings_by_name(by_name: &Value, systems: &[super::RunSystem]) -> Result<(BTreeMap<SystemId, Value>, Vec<String>), String> {
+    let entries = match by_name {
+        Value::Null => return Ok(Default::default()),
+        Value::Object(o) => o,
+        _ => return Err("--settings: \"systems\" should be {\"<shortName>\": {…}}".into()),
+    };
+    let (mut known, mut unknown) = (BTreeMap::new(), Vec::new());
+    for (name, v) in entries {
+        match systems.iter().find(|s| s.info.short_name == *name) {
+            Some(s) => _ = known.insert(s.id, v.clone()),
+            None => unknown.push(name.clone()),
+        }
+    }
+    Ok((known, unknown))
+}
+
 fn print_note(n: Note) {
     match n {
         Note::Log { plugin, level, text } => {
@@ -328,6 +352,9 @@ fn print_note(n: Note) {
             };
             let extra = [message, url].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
             println!("[{plugin}] {mark} {path} {extra}");
+        }
+        Note::NoResult { plugin, path } => {
+            eprintln!("[{plugin}] no result within an hour: {path}");
         }
         Note::Metrics { plugin, metrics } => {
             eprintln!("[{plugin}] metrics: {}", serde_json::to_string(&metrics).unwrap_or_default());
@@ -359,4 +386,21 @@ fn newest_calls(dir: &Path, limit: usize) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = found.into_values().rev().flatten().take(limit).collect();
     v.reverse();
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_settings_file_names_systems_by_short_name() {
+        let system = |id: u32, name: &str| super::super::RunSystem { id: SystemId(id), info: SystemInfo { short_name: name.into(), ..Default::default() } };
+        let systems = [system(4, "county"), system(9, "city")];
+        let (known, unknown) = settings_by_name(&json!({ "4": {}, "city": { "apiKey": "k" }, "elsewhere": {} }), &systems).unwrap();
+        assert_eq!(known, BTreeMap::from([(SystemId(9), json!({ "apiKey": "k" }))]));
+        assert_eq!(unknown, ["4", "elsewhere"], "a name, not an id; said, not dropped");
+        assert_eq!(settings_by_name(&Value::Null, &systems).unwrap(), Default::default());
+        assert!(settings_by_name(&json!([{}]), &systems).is_err());
+    }
 }

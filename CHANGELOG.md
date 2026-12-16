@@ -8,6 +8,53 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Platform: how long the recorder has been up.** Beside **This computer**, a card titled **Instance:** and the recorder's name says
   when the app started and how long it has been running (Stop and Start don't reset it). `hello` has
   `startedAt` for it.
+- **`trunk-pro plugin run --settings` reads a system's settings by its short name again**, as the docs have it.
+  They were dropped without a word, so a plugin under test ran as if no system was set up. A name that's none of
+  the calls' or the config's systems is now said. And a system only the calls name is told to the plugin by the
+  same id its calls carry, not 0.
+- **A call a plugin never reports on shows on its card as unreported, and on the Health tab.** The recorder
+  waits up to an hour (of recording) for each plugin to say what became of a call before it settles the call's
+  files as failed, and nothing said so: a plugin that sends no `call.result` for some calls looked healthy while
+  each of those calls' files waited the hour, in the RAM spool when it's on (a P25 system at about 12 calls a
+  minute: 55–83 MB). Now its card counts **Unreported** calls, apart from what it said (its failures and their
+  reasons stay its own), with a bar in its last hour, a log line at most every 30 s, and a Health warning
+  ("N calls not reported on: an update may fix it"). A report that comes later isn't counted. The hour is
+  checked every few seconds, not only when the next call is recorded, and stops while nothing is recording.
+  These catalog plugins skip reports on ordinary calls, so they'll show as unreported until they're updated:
+  **Claude (MCP)** 0.2.1 and **Retention** 0.1.2 (every call), **Whisper** 0.1.0 (calls it doesn't
+  transcribe). **Zello Streaming** 0.3.2 has the fix.
+- **A call the recorder can't give a plugin is settled at once.** A finished call a plugin was too far behind to
+  take was still waited on for the hour; it's now failed at once, so **Keep when a plugin fails** keeps its files
+  as it did after the hour. It's counted under **Fell behind**, as before.
+- **Plugin SDK 0.24.0: `Plugin::call_concluded` returns a `Report`**, so a call can't be left unreported by
+  accident: `Report::ok()`, `skipped(reason)`, `declined(reason)` or `failed(reason)` is sent for the plugin, and
+  `Report::Later` says it reports itself (`CallQueue::push` returns it). A plugin built on 0.23.0 keeps running;
+  [Updating a plugin or an app](docs/developer/updating.md) says what to change when it's rebuilt.
+- **x86-64 builds keep branches off 32-byte boundaries** (`.cargo/config.toml`:
+  `-x86-branches-within-32B-boundaries`). Since the JCC-erratum microcode, Intel's Skylake-family CPUs (to
+  Comet Lake) run a branch across one slowly, so where a build happened to put the DSP loops cost a few
+  percent of a decoding thread: on an i7-9700K with a bladeRF at 61.44 MS/s, 87.4 % busy became 84.6 %, and a
+  build that only moved code (90.8 %) the same 84.8 %. `RUSTFLAGS` in the environment replaces the config's
+  flags, so a build that sets it adds it itself, as the Windows release now does.
+- **The Linux menu entry passes `desktop-file-validate`**: its categories are `AudioVideo;Audio;HamRadio;`.
+  `Audio` needs `AudioVideo` beside it (Gentoo's QA check reported it, and it's to be fatal), and `Network`
+  made it show in two menus. CI now validates it.
+- **Lost samples cost almost nothing to fill, and aren't held against the air.** When a radio's samples are
+  lost (its driver overflowed, or its decoding fell behind and the queue to it was full), the gap is filled
+  so time keeps moving, and that fill ran through the channelizer and every receiver as real samples do: a
+  decoding thread near its limit lost more for each loss it filled (a bladeRF at 52 MS/s on an i7-9700K:
+  0.6 s, then 14 s, then 36 s lost a minute). Now a whole block of gap is skipped: no FFT (its noise's
+  spectrum is worked out once, `Channelizer::feed_gap`), no channel, no receiver; each receiver is told the
+  samples went by (`VoiceDecoder::skipped`), so what it decodes after is timed where it was on the air.
+  30 s of gap at 2.4 MS/s takes 0.01 s (0.38 s as samples); at 61.44 MS/s with 165 conventional channels, 10 s
+  of gap adds about 0.01 s. A bladeRF at 61.44 MS/s pushed just past its limit no longer falls further behind
+  every minute: its blocks waited a steady 6–7 s instead of an ever longer 18–140 s, and it decoded about 26 s
+  of each minute instead of about 2 s. And a gap is no longer judged as air: a trunked site doesn't hunt away
+  from a control channel that was decoding when samples were lost for over 5 s, doesn't show as lost, and the
+  gap doesn't lower its decode rate (no control channel warning for what the computer dropped); the
+  spectrum, noise floor and the history's levels hold what the air last gave through a gap instead of
+  dropping to the gap's −80 dBFS noise, and a conventional channel's power isn't dragged down by it.
+  `tool perf gap` and the CPU gate's `gap-wide` and `wide-samples` stages measure it.
 
 ## [0.7.2] — 2026-12-13
 

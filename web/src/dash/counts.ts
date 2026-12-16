@@ -21,7 +21,7 @@ const K = {
   plg: (id: string, what: string) => `plg/${id}/${what}`,
   spool: (what: "overflowed" | "removed") => `spool/${what}`,
 };
-const PLUGIN_COUNTS = ["ok", "skipped", "failed", "dropped", "restarts"] as const;
+const PLUGIN_COUNTS = ["ok", "skipped", "declined", "failed", "unreported", "dropped", "restarts"] as const;
 
 /** Counted by a run (Start begins them again): all but the RAM spool's, which last as long as the app. */
 export function runCounted(key: string): boolean {

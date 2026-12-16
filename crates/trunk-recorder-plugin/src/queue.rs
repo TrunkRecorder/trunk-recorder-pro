@@ -13,7 +13,7 @@
 //!         Err(e) => Attempt::Retry(e.to_string()),
 //!     }
 //! });
-//! // in call_concluded:   queue.push(call);
+//! // call_concluded returns   queue.push(call)   (Report::Later: the queue reports on it)
 //! // in shutdown:         self.queue.shutdown(grace);
 //! ```
 //!
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use crate::http::Failure;
 use crate::protocol::{ConcludedCall, Endpoint, EndpointState, Metrics, Outcome, State};
-use crate::sdk::Host;
+use crate::sdk::{Host, Report};
 
 /// What became of one try at a call.
 #[derive(Clone, Debug)]
@@ -331,24 +331,27 @@ impl CallQueue {
         g.lanes.get_mut(key).unwrap()
     }
 
-    pub fn push(&self, call: ConcludedCall) {
+    /// Queue `call` for the workers: [`Report::Later`], as the queue reports on it (refused
+    /// at once, when stopping or full), so [`crate::Plugin::call_concluded`] can return it.
+    pub fn push(&self, call: ConcludedCall) -> Report {
         let key = (self.lane_of)(&call);
         let mut g = self.shared.inner.lock().unwrap();
         if g.closing.is_some() {
             drop(g);
             self.host.call_result(&call.path, Outcome::Failed, "recorder stopping", "");
-            return;
+            return Report::Later;
         }
         let lane = self.lane(&mut g, &key);
         if lane.ready.len() + lane.waiting.len() >= self.opts.capacity {
             drop(g);
             self.host.call_result(&call.path, Outcome::Failed, format!("too many {}s waiting", self.opts.noun), "");
-            return;
+            return Report::Later;
         }
         lane.ready.push_back(Item { call, tries: 0, due: Instant::now(), last_error: String::new() });
         g.changed = true;
         drop(g);
         self.shared.wake.notify_all();
+        Report::Later
     }
 
     /// Calls queued or being worked on.
@@ -551,7 +554,7 @@ mod tests {
             }
         });
         let call = testing::call(&dir, "sys1", 5);
-        q.push(call.clone());
+        let _ = q.push(call.clone());
         let t0 = Instant::now();
         while !q.is_empty() && t0.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(5));
@@ -597,7 +600,7 @@ mod tests {
             t.push(Instant::now());
             if t.len() == 1 { Attempt::Wait("busy".into(), Duration::from_millis(300)) } else { Attempt::Done { url: String::new() } }
         });
-        q.push(testing::call(&dir, "sys1", 5));
+        let _ = q.push(testing::call(&dir, "sys1", 5));
         let t0 = Instant::now();
         while !q.is_empty() && t0.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(5));
@@ -623,7 +626,7 @@ mod tests {
                 Attempt::Done { url: String::new() }
             }
         });
-        q.push(testing::call(&dir, "sys1", 5));
+        let _ = q.push(testing::call(&dir, "sys1", 5));
         let t0 = Instant::now();
         while !q.is_empty() && t0.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(5));
@@ -651,7 +654,7 @@ mod tests {
             let opts = QueueOptions { endpoint: Some("Example Calls".into()), ..quick(&dir) };
             let mut q = CallQueue::start(host, opts, move |_| attempt.clone());
             let call = testing::call(&dir, "sys1", 5);
-            q.push(call.clone());
+            let _ = q.push(call.clone());
             let t0 = Instant::now();
             while !q.is_empty() && t0.elapsed() < Duration::from_secs(5) {
                 std::thread::sleep(Duration::from_millis(5));
@@ -674,7 +677,7 @@ mod tests {
         let dir = testing::temp_dir("queue");
         let (host, out) = testing::capture();
         let mut q = CallQueue::start(host, quick(&dir), |_| Attempt::Retry("down".into()));
-        q.push(testing::call(&dir, "sys1", 5));
+        let _ = q.push(testing::call(&dir, "sys1", 5));
         let t0 = Instant::now();
         while !q.is_empty() && t0.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(5));
@@ -691,7 +694,7 @@ mod tests {
         let (host, _) = testing::capture();
         let opts = QueueOptions { retry_after: vec![Duration::from_secs(3600)], threads: 1, ..QueueOptions::saved_in(&dir) };
         let mut q = CallQueue::start(host, opts.clone(), |_| Attempt::Retry("down".into()));
-        q.push(testing::call(&dir, "sys1", 5));
+        let _ = q.push(testing::call(&dir, "sys1", 5));
         std::thread::sleep(Duration::from_millis(50));
         q.shutdown(Duration::from_secs(1));
         assert!(dir.join("queue.jsonl").exists());
@@ -727,10 +730,10 @@ mod tests {
                 }
             },
         );
-        q.push(testing::call(&dir, "down", 1));
+        let _ = q.push(testing::call(&dir, "down", 1));
         std::thread::sleep(Duration::from_millis(20));
         let up = testing::call(&dir, "up", 2);
-        q.push(up.clone());
+        let _ = q.push(up.clone());
         let t0 = Instant::now();
         while out.output().results().is_empty() && t0.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(5));

@@ -14,7 +14,10 @@
 //! Skipped and Declined all mean it's done, Failed that it gave up. The archive knows who owes
 //! a report (the labels of the plugins the call goes to, decided once, when its files are
 //! planned) and a report from any other changes nothing. A plugin that doesn't report within
-//! [`GIVE_UP`] has failed; one the host can't give the call to after all reports it skipped. With no plugin taking
+//! [`GIVE_UP`] has failed: the recorder says so on its card ([`Archive::set_notes`]), and a
+//! report that comes after that isn't counted again. The hour stops while nothing is recording
+//! ([`Archive::pause`]). A plugin the host can't give the call to after all is reported for at
+//! once: skipped, or failed when it's too far behind to take it. With no plugin taking
 //! calls there's nothing to wait for: the two Keep settings alone decide
 //! ([`plan`] writes nothing that won't be kept). One kind of audio kept and
 //! not there (no .m4a could be made), the other is kept in its place: a
@@ -41,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::Outcome;
 use trunk_core::metrics::Sink;
 
+use super::host::{Note, Notes};
 use super::timing::Totals;
 
 /// A call not settled after this counts as failed (a plugin lost it).
@@ -196,12 +200,43 @@ pub struct Archive {
     folder: Mutex<Option<Arc<crate::folder::Folder>>>,
     /// Each plugin's delivery timing, by id (its copies together).
     timing: Mutex<BTreeMap<String, Totals>>,
+    /// Who to tell of the calls a plugin never reported on.
+    notes: Mutex<Option<Notes>>,
+    /// The calls given up on, by (path, plugin label), and when: a report that comes late is
+    /// known as one, until it's been [`GIVE_UP`] again.
+    given_up: Mutex<HashMap<(String, String), Instant>>,
+    /// Since when nothing has been recording (the plugins stopped).
+    paused: Mutex<Option<Instant>>,
 }
 
 impl Archive {
     /// Who to tell what each call kept (the history list).
     pub fn on_settle(&self, f: OnSettle) {
         *self.on_settle.lock().unwrap() = Some(f);
+    }
+
+    /// Who to tell of the calls a plugin never reported on ([`GIVE_UP`]): a `Note::NoResult`
+    /// for each plugin that owed it.
+    pub fn set_notes(&self, notes: Notes) {
+        *self.notes.lock().unwrap() = Some(notes);
+    }
+
+    /// Nothing is recording: the hour each plugin has to report on a call stops, as the plugins
+    /// have (one that saves its queue reports on them when it's started again).
+    pub fn pause(&self) {
+        self.paused.lock().unwrap().get_or_insert_with(Instant::now);
+    }
+
+    /// Recording again: each call's hour goes on from where it stopped.
+    pub fn resume(&self) {
+        let Some(at) = self.paused.lock().unwrap().take() else { return };
+        let stopped = at.elapsed();
+        for x in self.pending.lock().unwrap().values_mut() {
+            x.since += stopped;
+        }
+        for t in self.given_up.lock().unwrap().values_mut() {
+            *t += stopped;
+        }
     }
 
     /// The recordings folder: files kept are moved into it through it ([`crate::folder`]).
@@ -225,28 +260,50 @@ impl Archive {
     #[allow(clippy::too_many_arguments)]
     pub fn expect(&self, rel: &str, owed: &BTreeSet<String>, rules: FileRules, base: &Path, spooled: Option<&Path>, wav: Option<bool>, ended_ms: Option<u64>) {
         let x = Pending { owed: owed.clone(), held: BTreeSet::new(), failed: false, rules, base: base.to_path_buf(), spooled: spooled.map(Path::to_path_buf), wav, since: Instant::now(), ended_ms, held_ms: Vec::new() };
-        let mut p = self.pending.lock().unwrap();
-        // Calls a plugin never reported on: failed.
-        let lost: Vec<(String, Pending)> = p.extract_if(|_, x| x.held.is_empty() && x.since.elapsed() >= GIVE_UP).collect();
+        self.give_up();
         // (Followed even when nothing waits on its files: its delivery is timed.)
-        let now = if owed.is_empty() {
-            Some(x)
+        if owed.is_empty() {
+            // (Nothing waits on it, and its entry already says what it keeps.)
+            self.settle(&x);
         } else {
-            p.insert(rel.to_string(), x);
-            None
-        };
+            self.pending.lock().unwrap().insert(rel.to_string(), x);
+        }
+    }
+
+    /// The calls a plugin hasn't reported on in [`GIVE_UP`]: settled as failed, and each plugin
+    /// that owed one told ([`Self::set_notes`]). Run as each call is planned and on the monitor's
+    /// tick (a quiet system's calls aren't kept longer); not while nothing records ([`Self::pause`]).
+    pub fn give_up(&self) {
+        if self.paused.lock().unwrap().is_some() {
+            return;
+        }
+        let mut p = self.pending.lock().unwrap();
+        let mut lost: Vec<(String, Pending)> = p.extract_if(|_, x| x.held.is_empty() && x.since.elapsed() >= GIVE_UP).collect();
+        if lost.is_empty() {
+            return;
+        }
+        {
+            // (Before `pending` is let go: a report that comes meanwhile is known to be late.)
+            let mut given_up = self.given_up.lock().unwrap();
+            given_up.retain(|_, t| t.elapsed() < GIVE_UP);
+            // (Those still owing it: the others reported.)
+            given_up.extend(lost.iter().flat_map(|(k, x)| x.owed.iter().map(|l| ((k.clone(), l.clone()), Instant::now()))));
+        }
         drop(p);
+        let notes = self.notes.lock().unwrap().clone();
+        // (Oldest first, as they were given.)
+        lost.sort_by(|a, b| a.1.since.cmp(&b.1.since).then_with(|| a.0.cmp(&b.0)));
         for (k, mut x) in lost {
             x.failed = true;
             let (audio, json) = self.settle(&x);
             self.settled(&k, audio, json);
-        }
-        // (Nothing waits on it, and its entry already says what it keeps.)
-        if let Some(x) = now {
-            self.settle(&x);
+            if let Some(n) = &notes {
+                for label in x.owed {
+                    n(Note::NoResult { plugin: label, path: k.clone() });
+                }
+            }
         }
     }
-
     /// What's to be done with call `rel`'s files (None: nothing waits on its plugins).
     pub fn ticket(&self, rel: &str) -> Option<Ticket> {
         self.pending.lock().unwrap().get(rel).map(|x| Ticket { rules: x.rules, base: x.base.clone(), spooled: x.spooled.clone(), wav: x.wav, ended_ms: x.ended_ms })
@@ -278,15 +335,19 @@ impl Archive {
 
     /// Plugin `label` (a copy's: `openmhz#2`) reported on call `rel`, its own
     /// time on it `took_ms` when it said. A report from one that doesn't owe it (not a plugin the
-    /// call went to, or one that has reported already) changes nothing.
-    pub fn result(&self, rel: &str, label: &str, outcome: Outcome, took_ms: Option<u64>) {
-        self.result_at(rel, label, outcome, took_ms, crate::clock::unix_ms());
+    /// call went to, or one that has reported already) changes nothing. True: it's late, the call
+    /// given up on already (and said to have no result).
+    pub fn result(&self, rel: &str, label: &str, outcome: Outcome, took_ms: Option<u64>) -> bool {
+        self.result_at(rel, label, outcome, took_ms, crate::clock::unix_ms())
     }
 
     /// The same, at `now_ms` (Unix ms).
-    fn result_at(&self, rel: &str, label: &str, outcome: Outcome, took_ms: Option<u64>, now_ms: u64) {
+    fn result_at(&self, rel: &str, label: &str, outcome: Outcome, took_ms: Option<u64>, now_ms: u64) -> bool {
         let mut p = self.pending.lock().unwrap();
-        let Some(x) = p.get_mut(rel).filter(|x| x.owed.contains(label)) else { return };
+        let Some(x) = p.get_mut(rel).filter(|x| x.owed.contains(label)) else {
+            // (With `pending` still held, as [`Self::expect`] gives up: never neither.)
+            return self.given_up.lock().unwrap().remove(&(rel.to_string(), label.to_string())).is_some();
+        };
         x.owed.remove(label);
         let held = x.held_ms.iter().position(|(l, _)| l == label).map_or(0, |i| x.held_ms.swap_remove(i).1);
         if let (Outcome::Ok, Some(ended)) = (outcome, x.ended_ms) {
@@ -300,6 +361,7 @@ impl Archive {
             let (audio, json) = self.settle(&x);
             self.settled(rel, audio, json);
         }
+        false
     }
 }
 
@@ -314,6 +376,20 @@ impl Archive {
     #[cfg(test)]
     pub fn timing(&self, id: &str) -> Totals {
         self.timing.lock().unwrap().get(id).copied().unwrap_or_default()
+    }
+
+    /// Call `rel` has waited [`GIVE_UP`] already.
+    #[cfg(test)]
+    pub fn overdue(&self, rel: &str) {
+        if let Some(x) = self.pending.lock().unwrap().get_mut(rel) {
+            x.since = Instant::now() - GIVE_UP;
+        }
+    }
+
+    /// Whether the hour is stopped ([`Self::pause`]).
+    #[cfg(test)]
+    pub fn paused(&self) -> bool {
+        self.paused.lock().unwrap().is_some()
     }
 }
 
@@ -462,7 +538,7 @@ mod tests {
                 let failed = answers.iter().any(|o| !matches!(o, Some(Outcome::Ok | Outcome::Skipped | Outcome::Declined)));
                 if answers.contains(&None) {
                     // A plugin that never answers: an hour on, the next call settles it.
-                    a.pending.lock().unwrap().get_mut(&rel).unwrap().since = Instant::now() - GIVE_UP;
+                    a.overdue(&rel);
                     a.expect("next", &owe(&[]), rules(true, true, true, true), &dir.join("next"), None, None, None);
                 }
                 let (keep_wav, keep_m4a, keep_json) = kept(r, failed);
@@ -505,6 +581,59 @@ mod tests {
             }
             assert_eq!((&got[0], &got[0]), (&got[1], &got[2]), "audio {audio} json {json} keep-on-failure {on_failure}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A call given up on is said to have had no result from each plugin that never reported on
+    /// it, and from none of those that did; a report that comes after is known to be late.
+    #[test]
+    fn a_plugin_that_never_reports_is_said_to_have_failed() {
+        let dir = folder("never");
+        let base = dir.join("a");
+        write(&base, &["wav"]);
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let a = Archive::default();
+        let s = said.clone();
+        a.set_notes(Arc::new(move |n| {
+            if let Note::NoResult { plugin, path } = n {
+                s.lock().unwrap().push((plugin, path));
+            }
+        }));
+        let r = rules(false, false, false, false);
+        a.expect("sys/a", &owe(&["openmhz", "mcp", "zello#2"]), r, &base, None, Some(true), None);
+        assert!(!a.result("sys/a", "openmhz", Outcome::Ok, None), "on time");
+        a.expect("sys/b", &owe(&[]), r, &dir.join("b"), None, None, None);
+        assert!(said.lock().unwrap().is_empty(), "not before the hour");
+        a.overdue("sys/a");
+        a.expect("sys/c", &owe(&[]), r, &dir.join("c"), None, None, None);
+        let none = |p: &str| (p.to_string(), "sys/a".to_string());
+        assert_eq!(*said.lock().unwrap(), [none("mcp"), none("zello#2")]);
+        assert!(left(&base).is_empty(), "settled as before");
+        assert!(a.result("sys/a", "mcp", Outcome::Failed, None), "late");
+        assert!(!a.result("sys/a", "mcp", Outcome::Failed, None), "late once: it owes nothing now");
+        assert!(!a.result("sys/a", "openmhz", Outcome::Ok, None), "it reported in time");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While nothing records, a call's hour stops: it goes on from where it was.
+    #[test]
+    fn the_hour_stops_while_nothing_records() {
+        let dir = folder("paused");
+        let a = Archive::default();
+        let r = rules(false, false, false, false);
+        a.expect("sys/a", &owe(&["mcp"]), r, &dir.join("a"), None, None, None);
+        a.overdue("sys/a");
+        a.pause();
+        a.give_up();
+        assert!(a.ticket("sys/a").is_some(), "not on the monitor's tick while stopped");
+        // Stopped as long as it had already waited: it had the whole hour still, had it not.
+        *a.paused.lock().unwrap() = Some(Instant::now() - GIVE_UP);
+        a.resume();
+        a.expect("sys/b", &owe(&[]), r, &dir.join("b"), None, None, None);
+        assert!(a.ticket("sys/a").is_some(), "not given up on: its hour stopped with the recording");
+        a.overdue("sys/a");
+        a.give_up();
+        assert!(a.ticket("sys/a").is_none(), "an hour of recording on, it is, on the tick: no call need come");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
