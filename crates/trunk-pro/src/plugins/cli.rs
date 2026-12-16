@@ -397,7 +397,7 @@ mod tests {
     fn a_settings_file_names_systems_by_short_name() {
         let system = |id: u32, name: &str| super::super::RunSystem { id: SystemId(id), info: SystemInfo { short_name: name.into(), ..Default::default() } };
         let systems = [system(4, "county"), system(9, "city")];
-        let (known, unknown) = settings_by_name(&json!({ "city": { "apiKey": "k" }, "elsewhere": {}, "4": {} }), &systems).unwrap();
+        let (known, unknown) = settings_by_name(&json!({ "4": {}, "city": { "apiKey": "k" }, "elsewhere": {} }), &systems).unwrap();
         assert_eq!(known, BTreeMap::from([(SystemId(9), json!({ "apiKey": "k" }))]));
         assert_eq!(unknown, ["4", "elsewhere"], "a name, not an id; said, not dropped");
         assert_eq!(settings_by_name(&Value::Null, &systems).unwrap(), Default::default());
