@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **`trunk-pro plugin run --settings` reads a system's settings by its short name again**, as the docs have it.
+  They were dropped without a word, so a plugin under test ran as if no system was set up. A name that's none of
+  the calls' or the config's systems is now said. And a system only the calls name is told to the plugin by the
+  same id its calls carry, not 0.
 - **A call a plugin never reports on shows on its card as unreported, and on the Health tab.** The recorder
   waits up to an hour (of recording) for each plugin to say what became of a call before it settles the call's
   files as failed, and nothing said so: a plugin that sends no `call.result` for some calls looked healthy while
