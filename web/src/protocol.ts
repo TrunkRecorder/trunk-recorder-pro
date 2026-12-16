@@ -1831,6 +1831,11 @@ export interface PluginSchema {
   "x-secret"?: boolean;
   /** Filled in by the plugin (`settings.save`), not typed: shown, not edited. */
   readOnly?: boolean;
+  /**
+   * On a list of objects: the plugin says which items there are (`settings.save`), the user edits each one's fields
+   * (those that aren't `readOnly`) but adds and removes none.
+   */
+  "x-fixed"?: boolean;
   /** A read-only web address: its open button's label ("Open" when not given). */
   "x-open"?: string;
   "x-multiline"?: boolean;

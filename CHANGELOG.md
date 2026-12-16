@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Plugin settings: a list can have fixed items that are still edited** (`"x-fixed": true`). A plugin that looks up
+  a list from a service (channels, pager groups) and lets the user set each one up had **Add** and **Remove** buttons
+  that did nothing lasting, as marking the list `readOnly` made every field in it read-only too. A fixed list is
+  counted and scrolls as a read-only one does, with nothing to add or remove, and its items' fields are edited unless
+  they're `readOnly` themselves. See [Settings schemas](docs/developer/plugins/protocol.md#settings-schemas).
 - **`trunk-pro plugin run --settings` reads a system's settings by its short name again**, as the docs have it.
   They were dropped without a word, so a plugin under test ran as if no system was set up. A name that's none of
   the calls' or the config's systems is now said. And a system only the calls name is told to the plugin by the

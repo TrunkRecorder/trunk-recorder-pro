@@ -7375,6 +7375,10 @@
           "type": "boolean",
           "description": "Filled in by the plugin (`settings.save`), not typed: shown, not edited."
         },
+        "x-fixed": {
+          "type": "boolean",
+          "description": "On a list of objects: the plugin says which items there are (`settings.save`), the user edits each one's fields (those that aren't `readOnly`) but adds and removes none."
+        },
         "x-open": {
           "type": "string",
           "description": "A read-only web address: its open button's label (\"Open\" when not given)."
