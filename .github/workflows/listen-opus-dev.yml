@@ -30,4 +30,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { key: dev }
-      - run: cargo test --locked -p trunk-app -p trunk-pro -- opus listen protocol capabilit
+      - run: cargo test --locked -p trunk-app -p trunk-pro -- opus listen protocol capabilit live_audio

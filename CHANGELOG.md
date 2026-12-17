@@ -5,6 +5,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Live audio can be sent as Opus, about a tenth of the bytes, and one `listen` can ask for several talkgroups.**
+  Listening from a phone on a cellular link took 128 kbit/s for each call heard. A page that sends
+  `listen` with `"codec": "opus"` (client.js does, when the recorder has the new `audioOpus` capability and the
+  browser can decode it: WebCodecs, so `https:` or `localhost`) is sent each call's audio as Opus packets
+  (binary frame type 3) instead of PCM (type 2); a call the recorder doesn't encode (more than 64 at once) is sent as
+  PCM, and nothing is encoded while no one asks. The encoder is `rusty-opus`, in Rust, so no release build gains a
+  C dependency. `listen` also takes `filters`, a list of `{ system, talkgroup }` any of which may match, with
+  `system` / `talkgroup` still sent as what they add up to, so a recorder from before this sends at least what's
+  wanted and a client from before it is sent what it was. Nothing changes for a client that asks for neither.
+  What an interface must do to use it: [Updating](docs/developer/updating.md).
 - **`trunk-pro plugin run --settings` reads a system's settings by its short name again**, as the docs have it.
   They were dropped without a word, so a plugin under test ran as if no system was set up. A name that's none of
   the calls' or the config's systems is now said. And a system only the calls name is told to the plugin by the
