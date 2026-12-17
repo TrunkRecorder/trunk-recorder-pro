@@ -874,6 +874,9 @@ pub enum Capability {
     ReleaseRadio,
     /// Live audio as Opus (binary frame type 3) on request: `listen`'s `codec: "opus"`.
     AudioOpus,
+    /// `listen` of several systems and talkgroups at once (`filters`): a recorder without it sends the
+    /// one system / talkgroup the `listen` names, or every call, and the client drops what it doesn't want.
+    ListenFilters,
 }
 
 impl Capability {

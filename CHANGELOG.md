@@ -7,7 +7,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 - **Live audio can be sent as Opus, about a tenth of the bytes, and one `listen` can ask for several talkgroups.**
   Listening from a phone on a cellular link took 128 kbit/s for each call heard. A page that sends
-  `listen` with `"codec": "opus"` (client.js does, when the recorder has the new `audioOpus` capability and the
+  `listen` with `"codec": "opus"` (client.js does, when the recorder has the new `audioOpus` capability, and `listenFilters` says it takes `filters`, and the
   browser can decode it: WebCodecs, so `https:` or `localhost`) is sent each call's audio as Opus packets
   (binary frame type 3) instead of PCM (type 2); a call the recorder doesn't encode (more than 64 at once) is sent as
   PCM, and nothing is encoded while no one asks. The encoder is `rusty-opus`, in Rust, so no release build gains a

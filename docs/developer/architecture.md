@@ -2141,7 +2141,7 @@ WebSocket, so the interface code is shared.
 | Config | `config.json`, talkgroup files beside it | `localStorage["trp.config"]`, `localStorage["trp.talkgroups"]` |
 | Files | recordings and data folders | OPFS |
 | Sources | RTL-SDR, USRP, Airspy, SoapySDR, files | RTL-SDR over WebUSB, picked files |
-| `hello.capabilities` | all: `service`, `drivers`, `plugins`, `interfaces`, `host`, `keys`, `tuneGain`, `releaseRadio`, `audioOpus` (and `calls`, `history` while the store is open) | none |
+| `hello.capabilities` | all: `service`, `drivers`, `plugins`, `interfaces`, `host`, `keys`, `tuneGain`, `releaseRadio`, `audioOpus`, `listenFilters` (and `calls`, `history` while the store is open) | none |
 | Not available | | plugins, interfaces, M4A, channel files, `findRadios`, `listDir`, Trunk Recorder import from disk, key containers, `quit` |
 
 ### 13.3 The config rules in the interface
@@ -2179,7 +2179,7 @@ config field is named as shown or withheld, so a new one doesn't compile until i
 Bodies still put together as JSON ride as a `Body`. A command that doesn't parse, or that the
 connection's access doesn't allow, is answered with an `error`. `hello.capabilities` says what a
 recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`, `interfaces`,
-`host`, `keys`, `calls`, `history`, `tuneGain`, `releaseRadio`, `audioOpus`), so an interface shows what works rather than checking which build it is.
+`host`, `keys`, `calls`, `history`, `tuneGain`, `releaseRadio`, `audioOpus`, `listenFilters`), so an interface shows what works rather than checking which build it is.
 
 ### 14.1 A typical conversation
 

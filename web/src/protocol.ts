@@ -2734,8 +2734,9 @@ export interface RadioResultBody {
  * - `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)
  * - `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)
  * - `audioOpus`: live audio as Opus on request (`listen`'s `codec: "opus"`, binary frame type 3)
+ * - `listenFilters`: `listen` of several systems and talkgroups at once (`filters`); without it only the one `system` / `talkgroup` is honoured, and the client drops what it doesn't want
  */
-export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus";
+export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "listenFilters";
 
 /** One of what a `listen` wants: a system's calls (its short name) and / or one of its talkgroups'. Neither: every call. */
 export interface ListenFilter {

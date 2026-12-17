@@ -32,7 +32,8 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
   the client can decode Opus, send `"codec": "opus"`; the audio then comes as type `3` frames (`[3][u16 system][u32 call]
   [u32 talkgroup][u16 n]`, then `n` × `[u16 length][Opus packet of 20 ms, 8 kHz mono]`), and any call the recorder
   doesn't encode still comes as type `2`: handle both for every call, in the order they come. For several talkgroups
-  send `filters: [{ system, talkgroup }, …]` (a call is heard when any matches) and, for a recorder that doesn't know it,
+  send `filters: [{ system, talkgroup }, …]` (a call is heard when any matches; `hello.capabilities` has `listenFilters` when
+  the recorder takes them) and, for a recorder that doesn't know it,
   `system` / `talkgroup` as what the filters add up to. client.js does all of this (`rec.listen({ filters })`,
   `AudioReceiver`); a client of your own that decodes the binary frames itself needs nothing unless it asks for Opus.
   See [Opus, to save bandwidth](../api/README.md#opus-to-save-bandwidth).
