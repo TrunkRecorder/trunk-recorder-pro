@@ -1,0 +1,33 @@
+# Temporary, for the listen-opus branch of this fork only (deleted before anything goes upstream).
+#
+# No Rust toolchain on the machine the branch is written on, so this is how it learns whether it builds:
+#  - lock: resolves the workspace without --locked. When Cargo.lock has to change (a new dependency), the job
+#    fails and the new Cargo.lock is its artifact, to commit; the real CI runs --locked.
+#  - check: the tests this branch adds and touches, in debug, quickly (build.yml runs everything, on the pull request).
+name: listen-opus-dev
+on:
+  push:
+    branches: [listen-opus]
+
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo metadata --format-version 1 > /dev/null
+      - run: git diff --stat Cargo.lock
+      - uses: actions/upload-artifact@v7
+        with: { name: Cargo.lock, path: Cargo.lock }
+      - name: Cargo.lock is as the resolver would have it
+        run: git diff --quiet Cargo.lock
+
+  check:
+    needs: lock
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: dev }
+      - run: cargo test --locked -p trunk-app -p trunk-pro -- opus listen protocol capabilit

@@ -872,6 +872,8 @@ pub enum Capability {
     TuneGain,
     /// Releasing a radio while recording, and resuming it: `releaseRadio`, `resumeRadio`.
     ReleaseRadio,
+    /// Live audio as Opus (binary frame type 3) on request: `listen`'s `codec: "opus"`.
+    AudioOpus,
 }
 
 impl Capability {
@@ -1020,19 +1022,31 @@ pub enum Command {
     FindRadios,
     ListDir { #[serde(default)] path: String },
     ReadTrConfig { path: String },
-    /// Live audio, optionally of one system and/or talkgroup. `voice`: also
-    /// digital calls' vocoder frames ([`ToClient::Voice`]); `audio: false`:
-    /// those alone, without the PCM.
+    /// Live audio, optionally of one system and/or talkgroup, or of several
+    /// (`filters`). `voice`: also digital calls' vocoder frames
+    /// ([`ToClient::Voice`]); `audio: false`: those alone, without the audio.
+    /// `filters` and `codec` come after `system` and `talkgroup` and `audio`: a
+    /// recorder that doesn't know them ignores them and sends PCM of the one system / talkgroup.
     Listen {
         on: bool,
         #[serde(default)]
         system: Option<String>,
         #[serde(default)]
         talkgroup: Option<u32>,
+        /// What it wants: a call is heard when any of them matches it. When it's
+        /// given and not empty, `system` and `talkgroup` aren't used.
+        #[serde(default)]
+        filters: Option<Vec<ListenFilter>>,
         #[serde(default)]
         voice: bool,
         #[serde(default = "crate::config::yes")]
         audio: bool,
+        /// `"opus"`: the audio as Opus (frame type 3) when the recorder
+        /// advertises [`Capability::AudioOpus`]. Anything else, or none: PCM (type 2).
+        /// A text, not a list of what's known, so a codec a recorder has not heard of
+        /// is PCM and not an error.
+        #[serde(default)]
+        codec: Option<String>,
     },
     UnlockKeys { source: String, password: String },
     LockKeys { source: String },
@@ -1151,6 +1165,33 @@ impl Command {
     }
 }
 
+/// One of what a `listen` wants: a system's calls (by short name; whichever of its sites a call
+/// plays from) and / or one of its talkgroups'. Neither: every call.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ListenFilter {
+    #[serde(default)]
+    pub system: Option<String>,
+    #[serde(default)]
+    pub talkgroup: Option<u32>,
+}
+
+impl ListenFilter {
+    /// Whether a call of talkgroup `tg` of the system `short_name` is what this wants.
+    pub fn matches(&self, short_name: &str, tg: u32) -> bool {
+        self.system.as_deref().is_none_or(|s| s == short_name) && self.talkgroup.is_none_or(|t| t == tg)
+    }
+
+    /// What a `listen` wants, as its `filters` and its single `system` / `talkgroup` give it:
+    /// `filters` when there are any, else the one (a client that doesn't know `filters` sends
+    /// only that one; a client that does sends both, the one a superset of the list).
+    pub fn of(system: Option<String>, talkgroup: Option<u32>, filters: Option<Vec<ListenFilter>>) -> Vec<ListenFilter> {
+        match filters {
+            Some(f) if !f.is_empty() => f,
+            _ => vec![ListenFilter { system, talkgroup }],
+        }
+    }
+}
+
 /// The spans a `statsQuery`'s `range` names: its key, what a page calls it, and how far back it
 /// reaches, s. The one table: the page's (`web/src/spans.gen.ts`) is written from it.
 pub const SPANS: [(&str, &str, i64); 8] = [
@@ -1242,9 +1283,21 @@ mod tests {
     #[test]
     fn commands_are_read_strictly_and_listen_may_only_look() {
         let c = Command::parse(r#"{"type":"listen","on":true,"system":"dcfd"}"#).unwrap();
-        assert!(matches!(&c, Command::Listen { on: true, system: Some(s), talkgroup: None, voice: false, audio: true } if s == "dcfd") && c.needs() == ApiAccess::Listen);
+        assert!(matches!(&c, Command::Listen { on: true, system: Some(s), talkgroup: None, filters: None, voice: false, audio: true, codec: None } if s == "dcfd") && c.needs() == ApiAccess::Listen);
         let c = Command::parse(r#"{"type":"listen","on":true,"voice":true,"audio":false}"#).unwrap();
         assert!(matches!(&c, Command::Listen { on: true, system: None, voice: true, audio: false, .. }) && c.needs() == ApiAccess::Listen);
+        // Several at once, as Opus; a codec nobody here knows is read, and is PCM when it's acted on.
+        let c = Command::parse(r#"{"type":"listen","on":true,"system":"dcfd","filters":[{"system":"dcfd","talkgroup":101},{"system":"wmata"}],"codec":"opus"}"#).unwrap();
+        let Command::Listen { system, talkgroup, filters, codec, .. } = c else { panic!() };
+        assert_eq!(codec.as_deref(), Some("opus"));
+        let got = ListenFilter::of(system, talkgroup, filters);
+        assert_eq!(got, vec![ListenFilter { system: Some("dcfd".into()), talkgroup: Some(101) }, ListenFilter { system: Some("wmata".into()), talkgroup: None }]);
+        assert!(got[0].matches("dcfd", 101) && !got[0].matches("dcfd", 102) && got[1].matches("wmata", 7) && !got[1].matches("dcfd", 7));
+        let c = Command::parse(r#"{"type":"listen","on":true,"system":"dcfd","filters":[],"codec":"flac2"}"#).unwrap();
+        let Command::Listen { system, talkgroup, filters, codec, .. } = c else { panic!() };
+        assert_eq!(codec.as_deref(), Some("flac2"));
+        assert_eq!(ListenFilter::of(system, talkgroup, filters), vec![ListenFilter { system: Some("dcfd".into()), talkgroup: None }], "an empty list is the single one");
+        assert_eq!(ListenFilter::of(None, None, None), vec![ListenFilter::default()], "neither: every call");
         assert!(matches!(Command::parse(r#"{"type":"install","kind":"plugin","repository":"a/b"}"#), Ok(Command::Install { kind: StoreKind::Plugin, what: Install::Release { tag: None, .. } })));
         assert!(matches!(Command::parse(r#"{"type":"install","kind":"interface","id":"trunkamp"}"#), Ok(Command::Install { kind: StoreKind::Interface, what: Install::Listed { .. } })));
         let e = Command::parse(r#"{"type":"channelFile","index":0}"#).err().unwrap();

@@ -2733,8 +2733,15 @@ export interface RadioResultBody {
  * - `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open
  * - `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)
  * - `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)
+ * - `audioOpus`: live audio as Opus on request (`listen`'s `codec: "opus"`, binary frame type 3)
  */
-export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio";
+export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus";
+
+/** One of what a `listen` wants: a system's calls (its short name) and / or one of its talkgroups'. Neither: every call. */
+export interface ListenFilter {
+  system?: string | null;
+  talkgroup?: number | null;
+}
 
 /** A gain as set: each knob (`lna`, `mixer`, `vga`, `amp`, `pga`; `step`: an Airspy table's; `gain`: the overall dB) and its value. */
 export type GainSetting = [string, number][];
@@ -3150,9 +3157,11 @@ export type ToRecorder =
   | { type: "listDir"; path: string }
   /** A Trunk Recorder config.json (or a folder with one), with the files it names. */
   | { type: "readTrConfig"; path: string }
-  /** Live audio: on/off, optionally one system's (its short name) and/or one talkgroup's.
-   * `voice`: also digital calls' vocoder frames (`voice` messages); `audio: false`: those alone, without the PCM (default true). */
-  | { type: "listen"; on: boolean; system: string | null; talkgroup: number | null; voice?: boolean; audio?: boolean }
+  /** Live audio: on/off, optionally one system's (its short name) and/or one talkgroup's, or several (`filters`).
+   * `voice`: also digital calls' vocoder frames (`voice` messages); `audio: false`: those alone, without the audio (default true).
+   * `filters`: a call is heard when any of them matches; when given and not empty, `system` and `talkgroup` aren't used, so send them too, as what the filters add up to (or as nothing but every call, if that's what they are): a recorder that doesn't know `filters` then sends at least what's wanted.
+   * `codec: "opus"`: the audio as Opus (binary frame type 3) when `hello.capabilities` has `audioOpus`; otherwise, or for a codec the recorder doesn't know, PCM (type 2). */
+  | { type: "listen"; on: boolean; system: string | null; talkgroup: number | null; filters?: ListenFilter[]; voice?: boolean; audio?: boolean; codec?: string }
   /** Open a key container (a key source with no password file) with its password; held in memory only. */
   | { type: "unlockKeys"; source: string; password: string }
   /** Forget a key container's keys: its systems stop decrypting at once. */

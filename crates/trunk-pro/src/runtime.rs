@@ -49,9 +49,11 @@ pub enum Out {
     Topic { topic: String, text: String },
     /// Live audio (binary frame) for talkgroup `tg` of the system with short
     /// name `short_name` (the frame carries the system's number this run);
+    /// `opus`: the same as a type 3 frame for connections that asked for Opus (none: not made, they
+    /// get `frame`; empty: no whole packet yet, they get nothing);
     /// `voice`: its vocoder frames as a `voice` message, sent just before it
     /// to connections listening with `voice` (none: no one is, or analog).
-    Audio { short_name: String, tg: u32, frame: Vec<u8>, voice: Option<String> },
+    Audio { short_name: String, tg: u32, frame: Vec<u8>, opus: Option<Vec<u8>>, voice: Option<String> },
     /// The recorder is quitting: every connection is told, then closed.
     Quit,
 }
@@ -166,6 +168,8 @@ pub struct Ctx {
     pub heard_last: Mutex<Option<ToClient>>,
     /// How many connected browsers watch each topic (the recording is told as it changes).
     pub topics: Mutex<std::collections::BTreeMap<String, usize>>,
+    /// Live audio as Opus: how many connections want it, and the encoders it takes for them ([`crate::opus_live`]).
+    pub opus: crate::opus_live::Opus,
     /// The recording's engine thread, while there is one: everything it's told comes this way ([`Ctx::tell_engine`]).
     pub engine: Mutex<Option<mpsc::Sender<EngineCmd>>>,
     /// The latest `host` message (the computer and plugins), for browsers that connect.
@@ -1801,7 +1805,8 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                     p.live(system, &short_name, &audio, voice.as_ref());
                 }
                 let voice = voice.filter(|_| voice_listened).map(|chunk| ToClient::Voice { chunk }.to_json());
-                let _ = ctx.hub.send(Arc::new(Out::Audio { short_name, tg: audio.talkgroup, frame: trunk_app::session::audio_frame(&audio), voice }));
+                let opus = ctx.opus.frame(audio.system, audio.call_id, audio.talkgroup, &audio.samples);
+                let _ = ctx.hub.send(Arc::new(Out::Audio { short_name, tg: audio.talkgroup, frame: trunk_app::session::audio_frame(&audio), opus, voice }));
             }
             Output::Plugin(mut m) => {
                 if let Some(p) = plugins {

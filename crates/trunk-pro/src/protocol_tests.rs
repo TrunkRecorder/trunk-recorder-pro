@@ -512,6 +512,7 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         store: crate::statstore::Store::start(series, crate::db::Db::disabled(), 0, false),
         heard_last: Mutex::new(None),
         topics: Mutex::new(Default::default()),
+        opus: Default::default(),
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
         problems: Default::default(),

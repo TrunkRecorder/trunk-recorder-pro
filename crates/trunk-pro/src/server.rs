@@ -33,7 +33,7 @@
 //! own that GET /api/apps lists and POST /api/app/revoke ends ([`crate::access::app`]);
 //! GET /api/session says who this request is, and may do.
 
-use trunk_app::protocol::{body, Body, Command, StatsQuery, StoreKind, ToClient};
+use trunk_app::protocol::{body, Body, Command, ListenFilter, StatsQuery, StoreKind, ToClient};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -1586,7 +1586,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                         }
                         Out::Topic { topic, text } if subs.topics.contains(topic) => Message::Text(text.clone().into()),
                         Out::Topic { .. } => continue,
-                        Out::Audio { short_name, tg, frame, voice } => match &listen {
+                        Out::Audio { short_name, tg, frame, opus, voice } => match &listen {
                             Some(l) if l.wants(short_name, *tg) => {
                                 if let (Some(_), Some(v)) = (&l.voice, voice)
                                     && !send(&mut socket, Message::Text(v.clone().into())).await
@@ -1597,7 +1597,12 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                                 if !l.audio {
                                     continue;
                                 }
-                                Message::Binary(frame.clone().into())
+                                // Opus for one that asked for it, as long as it was made: else PCM.
+                                match (&l.opus, opus) {
+                                    (Some(_), Some(o)) if o.is_empty() => continue,
+                                    (Some(_), Some(o)) => Message::Binary(o.clone().into()),
+                                    _ => Message::Binary(frame.clone().into()),
+                                }
                             }
                             _ => continue,
                         },
@@ -1847,22 +1852,33 @@ async fn plugins_list(ctx: &Arc<Ctx>) -> ToClient {
     .unwrap_or_else(|e| ToClient::error(e.to_string()))
 }
 
-/// What live audio a connection asked for: one system's (by short name;
-/// whichever of its sites a call plays from) and / or one talkgroup's, or
-/// everything.
+/// What live audio a connection asked for: calls matching any of its filters (a system's, by short
+/// name, whichever of its sites a call plays from, and / or a talkgroup's), or everything.
 struct Listen {
-    system: Option<String>,
-    talkgroup: Option<u32>,
-    /// The PCM (type 2).
+    filters: Vec<ListenFilter>,
+    /// The audio: PCM (type 2), or Opus (type 3) with `opus`.
     audio: bool,
     /// The vocoder frames (`voice` messages): watched as topic `voice`, so
     /// they're built while it lasts.
     voice: Option<Subs>,
+    /// The audio is wanted as Opus: counted while it lasts, so the encoders run only then
+    /// ([`crate::opus_live`]). A call that isn't encoded (too many at once) is sent as PCM.
+    opus: Option<crate::opus_live::Listener>,
 }
 
 impl Listen {
     fn wants(&self, short_name: &str, tg: u32) -> bool {
-        self.system.as_deref().is_none_or(|s| s == short_name) && self.talkgroup.is_none_or(|t| t == tg)
+        self.filters.iter().any(|f| f.matches(short_name, tg))
+    }
+
+    /// `listen on` as asked: Opus only when the codec is the one named (`opus`; any other, PCM) and the audio is wanted.
+    fn of(ctx: &Arc<Ctx>, filters: Vec<ListenFilter>, audio: bool, voice: bool, codec: Option<&str>) -> Listen {
+        Listen {
+            filters,
+            audio,
+            voice: voice.then(|| Subs::new(ctx, ["voice".to_string()].into())),
+            opus: (audio && codec == Some("opus")).then(|| crate::opus_live::Listener::new(ctx)),
+        }
     }
 }
 
@@ -2261,8 +2277,9 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 Err(e) => ToClient::TokenCreated { id, name, secret: None, error: Some(e) },
             })
         }
-        Command::Listen { on, system, talkgroup, voice, audio } => {
-            *listen = on.then(|| Listen { system, talkgroup, audio, voice: voice.then(|| Subs::new(ctx, ["voice".to_string()].into())) });
+        Command::Listen { on, system, talkgroup, filters, voice, audio, codec } => {
+            // (The old one is dropped, and its count with it, only once the new one has been made.)
+            *listen = on.then(|| Listen::of(ctx, ListenFilter::of(system, talkgroup, filters), audio, voice, codec.as_deref()));
             None
         }
     }
@@ -2270,7 +2287,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
 
 #[cfg(test)]
 mod tests {
-    use super::{admit, admit_as, folder_file, own_page, Listen};
+    use super::{admit, admit_as, folder_file, own_page, Listen, ListenFilter};
     use crate::toolkit::percent_decode;
     use axum::http::{header, StatusCode, Uri};
     use std::path::Path;
@@ -4261,10 +4278,20 @@ mod tests {
     /// Live audio is asked for by a system's short name.
     #[test]
     fn listening_by_short_name() {
-        let l = Listen { system: Some("dcfd".into()), talkgroup: None, audio: true, voice: None };
+        let one = |system: Option<&str>, talkgroup| Listen { filters: vec![ListenFilter { system: system.map(String::from), talkgroup }], audio: true, voice: None, opus: None };
+        let l = one(Some("dcfd"), None);
         assert!(l.wants("dcfd", 101) && !l.wants("wmata", 101));
-        let l = Listen { system: Some("wmata".into()), talkgroup: Some(101), audio: true, voice: None };
+        let l = one(Some("wmata"), Some(101));
         assert!(l.wants("wmata", 101) && !l.wants("wmata", 102) && !l.wants("dcfd", 101));
-        assert!(Listen { system: None, talkgroup: None, audio: true, voice: None }.wants("conv", 7));
+        assert!(one(None, None).wants("conv", 7));
+    }
+
+    /// Several at once: a call is wanted when any filter matches.
+    #[test]
+    fn listening_to_several() {
+        let f = |system: &str, talkgroup| ListenFilter { system: Some(system.into()), talkgroup };
+        let l = Listen { filters: vec![f("dcfd", Some(101)), f("dcfd", Some(205)), f("wmata", None)], audio: true, voice: None, opus: None };
+        assert!(l.wants("dcfd", 101) && l.wants("dcfd", 205) && l.wants("wmata", 1) && l.wants("wmata", 2));
+        assert!(!l.wants("dcfd", 102) && !l.wants("conv", 101));
     }
 }
