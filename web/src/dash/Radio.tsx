@@ -56,6 +56,13 @@ const hourLabel = (hours: number) => (i: number) => {
   return clockAt(t);
 };
 
+/** The tooltip of each cell of an hourly strip over `hours` ("14:00: 3 calls"), for a table's rows: the hours' labels made once for all of them. */
+const hourTitles = (hours: number) => {
+  const label = hourLabel(hours);
+  const labels = Array.from({ length: hours }, (_, i) => label(i));
+  return (v: readonly (number | null)[]) => v.map((n, i) => `${labels[i] ?? label(i)}: ${n} calls`);
+};
+
 function TgName({ r }: { r: { tg: number; alphaTag: string } }) {
   return r.alphaTag ? (
     <span className="tg-name" title={`Talkgroup ${r.tg}`}>
@@ -229,6 +236,7 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
   const [sort, setSort] = useState<"secs" | "calls" | "last" | "first" | "site">("secs");
   // A system of several sites says where each talkgroup is most active (when that's kept).
   const sited = !!sys.bySite;
+  const titles = hourTitles(hours);
   const shown = useMemo(() => {
     const f = q.trim().toLowerCase();
     return rows
@@ -310,7 +318,7 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
                   </td>
                 )}
                 <td className="spark-cell">
-                  <HeatStrip v={r.hourly} titles={r.hourly.map((v, i) => `${hourLabel(hours)(i)}: ${v} calls`)} />
+                  <HeatStrip v={r.hourly} titles={titles(r.hourly)} />
                 </td>
                 <td className="small">{ago(r.last)}</td>
                 <td>
@@ -415,6 +423,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
   }, [focus]);
   if (!rows.length && !focus) return null;
   const n = rows.reduce((a, r) => a + r.calls, 0);
+  const titles = hourTitles(hours);
   return (
     <div ref={ref}>
       <Card
@@ -450,7 +459,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
                         <td className="mono">{placeText(r.freqHz)}</td>
                         <td className="mono" title={`${r.totalCalls} all told`}>{r.calls}</td>
                         <td className="spark-cell">
-                          <HeatStrip v={r.hourly} titles={r.hourly.map((v, i) => `${hourLabel(hours)(i)}: ${v} calls`)} />
+                          <HeatStrip v={r.hourly} titles={titles(r.hourly)} />
                         </td>
                         <td className="small">{ago(r.last)}</td>
                         <td>{c ? <Clip text={sourceName(s, c.src)} title={sourceHover(c.src)} /> : "—"}</td>

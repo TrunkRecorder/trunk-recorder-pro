@@ -85,19 +85,33 @@ export function signed(v: number | null | undefined, d = 1): string {
   return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(d)}`;
 }
 
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * A formatter for `opts` in the browser's language, made once. `toLocaleTimeString([], opts)` and its kin make a new
+ * one on every call (about half a millisecond in Chrome), and a page that labels a few thousand cells
+ * (a table's hourly strips) spent most of a second at it each time it was drawn.
+ */
+function formatter(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = JSON.stringify(opts);
+  let f = formats.get(key);
+  if (!f) formats.set(key, (f = new Intl.DateTimeFormat([], opts)));
+  return f;
+}
+
 /** A clock time from Unix seconds: 14:05 (with the day when not today). */
 export function clockAt(t: number, withSeconds = false): string {
   const d = new Date(t * 1000);
   const today = new Date().toDateString() === d.toDateString();
-  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...(withSeconds ? { second: "2-digit" } : {}) });
-  return today ? time : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  const time = formatter({ hour: "2-digit", minute: "2-digit", ...(withSeconds ? { second: "2-digit" } : {}) }).format(d);
+  return today ? time : `${formatter({ weekday: "short" }).format(d)} ${time}`;
 }
 
 /** A time on a chart spanning `span` seconds: the clock (`clockAt`) within a week, else the date (12 Oct), with the hour for `withTime`. */
 export function axisAt(t: number, span: number, withTime = false): string {
   if (span <= 8 * 86400) return clockAt(t);
   const opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", ...(span > 300 * 86400 ? { year: "2-digit" } : {}), ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}) };
-  return new Date(t * 1000).toLocaleString([], opts);
+  return formatter(opts).format(new Date(t * 1000));
 }
 
 /** Round "nice" tick values covering [lo, hi]. */
