@@ -14,6 +14,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   C dependency. `listen` also takes `filters`, a list of `{ system, talkgroup }` any of which may match, with
   `system` / `talkgroup` still sent as what they add up to, so a recorder from before this sends at least what's
   wanted and a client from before it is sent what it was. Nothing changes for a client that asks for neither.
+  The built-in interface's **Listen** asks for Opus too, when its page is `https:` or `localhost`.
   What an interface must do to use it: [Updating](docs/developer/updating.md).
 - **`trunk-pro plugin run --settings` reads a system's settings by its short name again**, as the docs have it.
   They were dropped without a word, so a plugin under test ran as if no system was set up. A name that's none of

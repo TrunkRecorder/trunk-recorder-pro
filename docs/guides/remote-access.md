@@ -377,8 +377,8 @@ In Docker, mount the certificate's folder into the container: see
 ## Listening over a cellular link
 
 Live audio is 8 kHz PCM unless the page asks for Opus: 128 kbit/s for each call you hear, about 1 MB a
-minute. A page that does (an interface made with [client.js](../api/README.md#opus-to-save-bandwidth)
-asks by itself) gets about a tenth of that, from a recorder that has the `audioOpus` capability, and
+minute. A page that does (the built-in interface's **Listen**, and an interface made with
+[client.js](../api/README.md#opus-to-save-bandwidth), ask by themselves) gets about a tenth of that, from a recorder that has the `audioOpus` capability, and
 no more than the talkgroups it listens to. Opus needs a secure page, which is what
 this section's HTTPS is for: a browser keeps its decoder (WebCodecs) to `https:` and `localhost`, so a
 page opened over plain HTTP from another device is sent PCM, as it is by a recorder or a browser without

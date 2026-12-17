@@ -2248,7 +2248,11 @@ hears is `Listen::filters` (`ListenFilter::of`: `listen`'s `filters`, else its o
 `rusty-opus` is pure Rust, so the four release builds (aarch64 at glibc 2.28 through zigbuild included) need nothing
 more for it, and libopus decodes its packets exactly.
 The client side is `AudioReceiver` in `docs/api/client.js`, which decodes with WebCodecs and keeps a call's
-Opus and PCM chunks in the order they came.
+Opus and PCM chunks in the order they came. Two clients use it: `TrunkClient` (every other interface) and
+`WsTransport` (`web/src/transport.ts`, the built-in interface's connection, which keeps its own `listen` and so
+asks for Opus itself, by the same `opusOffered(hello.capabilities)`: PCM first, the last `listen` again as Opus
+once the recorder and the browser are known to do it). The browser build's engine runs in the page, with no
+socket to save bytes on, and sends PCM.
 
 ### 14.5 HTTP routes and access
 

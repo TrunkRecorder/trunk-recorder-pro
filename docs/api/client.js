@@ -61,6 +61,17 @@ export function opusSupported() {
   return opusProbe;
 }
 
+/**
+ * Whether a recorder with these `hello.capabilities` can send this browser Opus: it has `audioOpus`, and
+ * opusSupported(). A Promise of true or false. (A page that keeps its own connection asks for
+ * `codec: "opus"` in `listen` once this is true, and as PCM until then.)
+ * @param {readonly string[] | undefined} capabilities
+ * @returns {Promise<boolean>}
+ */
+export function opusOffered(capabilities) {
+  return capabilities?.includes("audioOpus") ? opusSupported() : Promise.resolve(false);
+}
+
 /** A decoded AudioData as 8 kHz mono floats (a decoder may give another rate: averaged down to this one). */
 function mono8k(data) {
   const n = data.numberOfFrames;
@@ -575,9 +586,9 @@ export class TrunkClient {
         // Opus, once it's known that this recorder offers it and this browser can decode it.
         this._opus = false;
         if (this._listen) this._sendListen();
-        if (this.capabilities.includes("audioOpus")) {
+        {
           const ws = this._ws;
-          opusSupported().then((ok) => {
+          opusOffered(this.capabilities).then((ok) => {
             if (!ok || this._ws !== ws) return;
             this._opus = true;
             if (this._listen?.opus && this._listen.audio) this._sendListen();
