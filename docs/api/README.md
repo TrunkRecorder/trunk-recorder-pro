@@ -235,7 +235,7 @@ whenever `change` fires.
 |---|---|
 | `connected` | `true` while connected (from `hello` on) |
 | `version` | the recorder's version |
-| `capabilities` | what the recorder can do beyond recording (`hello.capabilities`): `service`, `drivers`, `plugins`, `interfaces`, `host`, `keys`, `calls`, `history`, `tuneGain`, `releaseRadio`, `audioOpus`, `listenFilters` |
+| `capabilities` | what the recorder can do beyond recording (`hello.capabilities`): `service`, `drivers`, `plugins`, `interfaces`, `host`, `keys`, `calls`, `history`, `tuneGain`, `releaseRadio`, `audioOpus` |
 | `access` | what this connection may do (`hello.access`): `"listen"` or `"control"`; `null` before `hello` |
 | `user` | the user it signed in as, by name (`hello.user`), or `null` |
 | `config` | the config (`Config`) |
@@ -267,7 +267,7 @@ whenever `change` fires.
 |---|---|
 | `send(msg)` | send a command (queued while disconnected) |
 | `start()`, `stop()` | start / stop recording |
-| `listen()`, `listen({ talkgroup })`, `listen({ system, talkgroup })`, `listen({ filters: [{ system, talkgroup }, …] })`, `listen(false)` | live audio: every call, one talkgroup's, one system's (by short name) talkgroup's, several, none. Kept across reconnects. Sent as [Opus](#opus-to-save-bandwidth) when the recorder offers it and the browser can decode it (`opus: false` asks for PCM); chunks come to `on("audio")` the same either way |
+| `listen()`, `listen({ filters: [{ system, talkgroup }, …] })`, `listen({ system, talkgroup })`, `listen(false)` | live audio: every call, the calls any filter matches (`system` by short name; either may be left out), one filter's, none. Kept across reconnects. Sent as [Opus](#opus-to-save-bandwidth) when the recorder offers it and the browser can decode it (`opus: false` asks for PCM); chunks come to `on("audio")` the same either way |
 | `listen({ voice: true, audio: false })` | digital calls' [vocoder frames](#vocoder-frames) as `voice` messages, with or without the audio; mixes with the filters above |
 | `subscribe(topics)` | the costly messages to receive: `["log"]` fills `log` (`"log:<shortName>"`: one system's lines); `"spectrum:0"` a waterfall's `spectrum`. Kept across reconnects. |
 | `setConfig(edit)` | `edit(copy)` changes a copy of the latest config, and the whole config is sent with `configVersion`. If the config changed elsewhere meanwhile it's refused, and `error` says so |
@@ -1042,7 +1042,7 @@ too.
 |---|---|---|
 | `start` | — | Start recording with the saved config. `state` follows; `error` if it can't. |
 | `stop` | — | Stop recording. Calls in progress are saved. |
-| `listen` | `on`, `system` (a short name, or null), `talkgroup` (number or null), `filters` (optional: [several](#several-at-once)), `voice` (optional, false), `audio` (optional, true), `codec` (optional: `"opus"`, [when the recorder has `audioOpus`](#opus-to-save-bandwidth)) | Live audio on this connection: every call (both null), one system's, one talkgroup's, or both, or any of `filters`. `voice: true` adds digital calls' [vocoder frames](#vocoder-frames); `audio: false` leaves out the audio. `on: false` stops it. |
+| `listen` | `on`, `filters` (optional, `[]`: [which calls](#which-calls)), `voice` (optional, false), `audio` (optional, true), `codec` (optional: `"opus"`, [when the recorder has `audioOpus`](#opus-to-save-bandwidth)) | Live audio on this connection: the calls any of `filters` matches, every call when there are none. `voice: true` adds digital calls' [vocoder frames](#vocoder-frames); `audio: false` leaves out the audio. `on: false` stops it. |
 | `setConfig` | `config`, `version` | Replace the whole config, edited from `version` (the last `config` message's): saved, and sent to everyone as `config`. Refused if the config has changed since (another browser saved). Always answered with `configSaved`. Takes effect at the next `start` (plugin settings at once). |
 | `setTalkgroups` | `system` (short name), `talkgroups`: rows as the `talkgroups` message has them; `from` (optional): where they came from, an origin without `at` (`{ kind: "file", name: "dc.csv" }`) | Replace all of a system's talkgroups (`[]` removes them; a number twice: the later row, in the first's place). A row whose names were already there keeps its origin; the others get `from`, at the recorder's time (no `from`: each keeps the `origin` it's sent with). Everyone gets them as `talkgroups`; a recording takes them at once. CSV is only for files: read a talkgroup file yourself and send its rows. |
 | `setUnitNames` | `system`, `unitNames`: rows as the `unitNames` message has them; `from` (optional) | Replace all of a system's own names for its radios, as `setTalkgroups` (a unit twice: the later row, in the first's place). Everyone gets them as `unitNames`; a recording names its calls' talkers by them at once. |
@@ -1096,7 +1096,7 @@ A listening-only interface needs nothing but `listen` (and `subscribe` and the q
 
 ## Live audio
 
-After `{"type": "listen", "on": true, "system": null, "talkgroup": null}`,
+After `{"type": "listen", "on": true}`,
 the recorder sends each call's audio as it's decoded, as **binary** WebSocket
 messages:
 
@@ -1150,13 +1150,12 @@ encodes at most 64 at a time, only while a connection wants Opus): a connection 
 Opus can be sent type `2` frames for any call, among the `3`s, so handle both for every call,
 in the order they arrive.
 
-### Several at once
+### Which calls
 
-`filters` is a list of `{ "system", "talkgroup" }` (each optional, as `system` and `talkgroup`
-are): a call is heard when any of them matches it. When there are any, they're used and `system` and
-`talkgroup` aren't; send those too, as what the filters add up to (a system's, when all are of one;
-`null` for each, every call, when not), because a recorder from before `filters` reads only those and
-sends at least what you want, and you drop the rest. `rec.listen({ filters })` does this.
+`filters` is a list of `{ "system", "talkgroup" }`: a call is heard when any of them matches it. `system` is
+a short name (any of its sites); either may be left out (or `null`) for any. No filters, `[]` or left out:
+every call. `[{"system": "dcfd", "talkgroup": 101}, {"system": "wmata"}]` is DCFD's talkgroup 101 and all of
+WMATA. A new `listen` replaces the last.
 
 Audio arrives in bursts (digital voice is decoded a fraction of a second at a
 time), and calls on different talkgroups can interleave. To play it, queue
@@ -1262,10 +1261,10 @@ seconds). With client.js: `rec.status.nowS - c.startS`.
 **A call log.** Start from the `history` message and put each `concluded.entry` at
 the front. It's the same shape either way. With client.js: `rec.history`.
 
-**Listen to one talkgroup.** Send `{"type": "listen", "on": true, "system":
-null, "talkgroup": 1234}`. Add `system` when talkgroup numbers repeat across
-systems. With client.js: `rec.listen({ talkgroup: 1234 })`. For several
-talkgroups, [`filters`](#several-at-once): `rec.listen({ filters: [{ system: "dcfd", talkgroup: 101 }, { system: "dcfd", talkgroup: 205 }] })`.
+**Listen to one talkgroup.** Send `{"type": "listen", "on": true, "filters":
+[{"talkgroup": 1234}]}`. Add `system` when talkgroup numbers repeat across
+systems. With client.js: `rec.listen({ talkgroup: 1234 })`. For several,
+[more filters](#which-calls): `rec.listen({ filters: [{ system: "dcfd", talkgroup: 101 }, { system: "dcfd", talkgroup: 205 }] })`.
 
 **Play new recordings one after another** (no live audio needed): on each
 `concluded`, queue `/calls/<path>.wav`, and play the queue with one `<audio>`

@@ -44,6 +44,23 @@ export function parseOpusFrame(buf) {
   return { system: v.getUint16(1, true), callId: v.getUint32(3, true), talkgroup: v.getUint32(7, true), packets };
 }
 
+/**
+ * Whether a `listen` of `filters` ([{ system, talkgroup }, …]) wants a call of talkgroup `tg` of the
+ * system `shortName`: any of them matches it (a filter without a system or a talkgroup takes any), or
+ * there are none (every call). The recorder's rule.
+ */
+export function listenWants(filters, shortName, tg) {
+  return !filters.length || filters.some((f) => (f.system == null || f.system === shortName) && (f.talkgroup == null || f.talkgroup === tg));
+}
+
+/**
+ * A message as sent on a connection: a `listen` for audio asks for Opus (`codec: "opus"`) when
+ * `opus` (the recorder offers it and this browser decodes it: opusOffered()); anything else as it is.
+ */
+export function withOpus(msg, opus) {
+  return msg.type === "listen" && msg.on && opus && msg.audio !== false ? { ...msg, codec: "opus" } : msg;
+}
+
 const OPUS = { codec: "opus", sampleRate: 8000, numberOfChannels: 1 };
 const PACKET_SAMPLES = 160; // 20 ms at 8 kHz
 let opusProbe;
@@ -365,48 +382,33 @@ export class TrunkClient {
   }
 
   /**
-   * Live audio on this connection: listen() every call, listen({ talkgroup })
-   * one talkgroup's, listen({ system, talkgroup }) one system's (`system`: its
-   * short name), listen({ filters: [{ system, talkgroup }, …] }) several (a call is heard when
-   * any matches), listen(false) none. `voice: true` adds the vocoder frames
-   * (on("voice", (m) => m.chunk)); `audio: false` leaves out the audio: listen({ voice: true, audio: false }).
-   * Kept across reconnects. Chunks come to on("audio", …).
+   * Live audio on this connection: listen() every call, listen({ filters: [{ system, talkgroup }, …] })
+   * the calls any of them matches (`system`: a short name; leave either out for any), listen(false) none.
+   * listen({ system, talkgroup }) is listen({ filters: [{ system, talkgroup }] }). `voice: true` adds the
+   * vocoder frames (on("voice", (m) => m.chunk)); `audio: false` leaves out the audio:
+   * listen({ voice: true, audio: false }). Kept across reconnects. Chunks come to on("audio", …).
    *
    * The audio is sent as Opus, a tenth of the bytes, when the recorder can (`capabilities` has
    * "audioOpus") and this browser can decode it (opusSupported(); WebCodecs needs https or localhost);
    * otherwise as PCM. Either way a chunk is { system, callId, talkgroup, samples }. `opus: false` asks for PCM.
-   *
-   * A recorder from before `filters` hears `system` and `talkgroup` too, so they're what the filters add up
-   * to (one system's, if all are of one; every call, if not), and it sends at least what is wanted:
-   * check chunks against the filters if they matter.
    */
-  listen(filter = {}) {
-    if (filter === false) {
+  listen(want = {}) {
+    if (want === false) {
       this._listen = null;
       this._audio.reset();
       this._sendListen();
       return;
     }
-    const filters = (filter.filters ?? []).map((f) => ({ system: f.system ?? null, talkgroup: f.talkgroup ?? null }));
-    const same = (key) => {
-      const all = new Set(filters.map((f) => f[key]));
-      return all.size === 1 ? [...all][0] : null;
-    };
-    this._listen = {
-      system: filters.length ? same("system") : (filter.system ?? null),
-      talkgroup: filters.length ? same("talkgroup") : (filter.talkgroup ?? null),
-      ...(filters.length ? { filters } : {}),
-      voice: !!filter.voice,
-      audio: filter.audio ?? true,
-      opus: filter.opus ?? true,
-    };
+    const one = want.system != null || want.talkgroup != null ? [{ system: want.system ?? null, talkgroup: want.talkgroup ?? null }] : [];
+    this._listen = { filters: want.filters ?? one, voice: !!want.voice, audio: want.audio ?? true, opus: want.opus ?? true };
     this._sendListen();
   }
 
   /** The `listen` message as it stands: what's asked for, and Opus when this connection can. */
   _sendListen() {
-    const { opus, ...want } = this._listen ?? {};
-    this.send(this._listen ? { type: "listen", on: true, ...want, ...(opus && this._opus && want.audio ? { codec: "opus" } : {}) } : { type: "listen", on: false, system: null, talkgroup: null });
+    if (!this._listen) return this.send({ type: "listen", on: false });
+    const { opus, ...want } = this._listen;
+    this.send(withOpus({ type: "listen", on: true, ...want }, opus && this._opus));
   }
 
   /**
@@ -591,7 +593,7 @@ export class TrunkClient {
           opusOffered(this.capabilities).then((ok) => {
             if (!ok || this._ws !== ws) return;
             this._opus = true;
-            if (this._listen?.opus && this._listen.audio) this._sendListen();
+            if (this._listen) this._sendListen();
           });
         }
         if (this._topics.length) this.send({ type: "subscribe", topics: this._topics });

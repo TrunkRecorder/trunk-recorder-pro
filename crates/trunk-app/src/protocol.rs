@@ -877,9 +877,6 @@ pub enum Capability {
     ReleaseRadio,
     /// Live audio as Opus (binary frame type 3) on request: `listen`'s `codec: "opus"`.
     AudioOpus,
-    /// `listen` of several systems and talkgroups at once (`filters`): a recorder without it sends the
-    /// one system / talkgroup the `listen` names, or every call, and the client drops what it doesn't want.
-    ListenFilters,
 }
 
 impl Capability {
@@ -1028,21 +1025,13 @@ pub enum Command {
     FindRadios,
     ListDir { #[serde(default)] path: String },
     ReadTrConfig { path: String },
-    /// Live audio, optionally of one system and/or talkgroup, or of several
-    /// (`filters`). `voice`: also digital calls' vocoder frames
-    /// ([`ToClient::Voice`]); `audio: false`: those alone, without the audio.
-    /// `filters` and `codec` come after `system` and `talkgroup` and `audio`: a
-    /// recorder that doesn't know them ignores them and sends PCM of the one system / talkgroup.
+    /// Live audio of the calls `filters` wants ([`ListenFilter::wanted`]; none: every call).
+    /// `voice`: also digital calls' vocoder frames ([`ToClient::Voice`]); `audio: false`:
+    /// those alone, without the audio.
     Listen {
         on: bool,
         #[serde(default)]
-        system: Option<String>,
-        #[serde(default)]
-        talkgroup: Option<u32>,
-        /// What it wants: a call is heard when any of them matches it. When it's
-        /// given and not empty, `system` and `talkgroup` aren't used.
-        #[serde(default)]
-        filters: Option<Vec<ListenFilter>>,
+        filters: Vec<ListenFilter>,
         #[serde(default)]
         voice: bool,
         #[serde(default = "crate::config::yes")]
@@ -1187,14 +1176,10 @@ impl ListenFilter {
         self.system.as_deref().is_none_or(|s| s == short_name) && self.talkgroup.is_none_or(|t| t == tg)
     }
 
-    /// What a `listen` wants, as its `filters` and its single `system` / `talkgroup` give it:
-    /// `filters` when there are any, else the one (a client that doesn't know `filters` sends
-    /// only that one; a client that does sends both, the one a superset of the list).
-    pub fn of(system: Option<String>, talkgroup: Option<u32>, filters: Option<Vec<ListenFilter>>) -> Vec<ListenFilter> {
-        match filters {
-            Some(f) if !f.is_empty() => f,
-            _ => vec![ListenFilter { system, talkgroup }],
-        }
+    /// Whether a `listen` of `filters` wants a call of talkgroup `tg` of the system `short_name`:
+    /// any of them matches it, or there are none (every call).
+    pub fn wanted(filters: &[ListenFilter], short_name: &str, tg: u32) -> bool {
+        filters.is_empty() || filters.iter().any(|f| f.matches(short_name, tg))
     }
 }
 
@@ -1288,22 +1273,20 @@ mod tests {
 
     #[test]
     fn commands_are_read_strictly_and_listen_may_only_look() {
-        let c = Command::parse(r#"{"type":"listen","on":true,"system":"dcfd"}"#).unwrap();
-        assert!(matches!(&c, Command::Listen { on: true, system: Some(s), talkgroup: None, filters: None, voice: false, audio: true, codec: None } if s == "dcfd") && c.needs() == ApiAccess::Listen);
+        let c = Command::parse(r#"{"type":"listen","on":true}"#).unwrap();
+        assert!(matches!(&c, Command::Listen { on: true, filters, voice: false, audio: true, codec: None } if filters.is_empty()) && c.needs() == ApiAccess::Listen);
         let c = Command::parse(r#"{"type":"listen","on":true,"voice":true,"audio":false}"#).unwrap();
-        assert!(matches!(&c, Command::Listen { on: true, system: None, voice: true, audio: false, .. }) && c.needs() == ApiAccess::Listen);
+        assert!(matches!(&c, Command::Listen { on: true, voice: true, audio: false, .. }) && c.needs() == ApiAccess::Listen);
         // Several at once, as Opus; a codec nobody here knows is read, and is PCM when it's acted on.
-        let c = Command::parse(r#"{"type":"listen","on":true,"system":"dcfd","filters":[{"system":"dcfd","talkgroup":101},{"system":"wmata"}],"codec":"opus"}"#).unwrap();
-        let Command::Listen { system, talkgroup, filters, codec, .. } = c else { panic!() };
+        let c = Command::parse(r#"{"type":"listen","on":true,"filters":[{"system":"dcfd","talkgroup":101},{"system":"wmata"}],"codec":"opus"}"#).unwrap();
+        let Command::Listen { filters, codec, .. } = c else { panic!() };
         assert_eq!(codec.as_deref(), Some("opus"));
-        let got = ListenFilter::of(system, talkgroup, filters);
-        assert_eq!(got, vec![ListenFilter { system: Some("dcfd".into()), talkgroup: Some(101) }, ListenFilter { system: Some("wmata".into()), talkgroup: None }]);
-        assert!(got[0].matches("dcfd", 101) && !got[0].matches("dcfd", 102) && got[1].matches("wmata", 7) && !got[1].matches("dcfd", 7));
-        let c = Command::parse(r#"{"type":"listen","on":true,"system":"dcfd","filters":[],"codec":"flac2"}"#).unwrap();
-        let Command::Listen { system, talkgroup, filters, codec, .. } = c else { panic!() };
+        assert_eq!(filters, vec![ListenFilter { system: Some("dcfd".into()), talkgroup: Some(101) }, ListenFilter { system: Some("wmata".into()), talkgroup: None }]);
+        let w = |s, tg| ListenFilter::wanted(&filters, s, tg);
+        assert!(w("dcfd", 101) && !w("dcfd", 102) && w("wmata", 7) && !w("conv", 101));
+        assert!(ListenFilter::wanted(&[], "conv", 7), "none: every call");
+        let Command::Listen { codec, .. } = Command::parse(r#"{"type":"listen","on":true,"codec":"flac2"}"#).unwrap() else { panic!() };
         assert_eq!(codec.as_deref(), Some("flac2"));
-        assert_eq!(ListenFilter::of(system, talkgroup, filters), vec![ListenFilter { system: Some("dcfd".into()), talkgroup: None }], "an empty list is the single one");
-        assert_eq!(ListenFilter::of(None, None, None), vec![ListenFilter::default()], "neither: every call");
         assert!(matches!(Command::parse(r#"{"type":"install","kind":"plugin","repository":"a/b"}"#), Ok(Command::Install { kind: StoreKind::Plugin, what: Install::Release { tag: None, .. } })));
         assert!(matches!(Command::parse(r#"{"type":"install","kind":"interface","id":"trunkamp"}"#), Ok(Command::Install { kind: StoreKind::Interface, what: Install::Listed { .. } })));
         let e = Command::parse(r#"{"type":"channelFile","index":0}"#).err().unwrap();

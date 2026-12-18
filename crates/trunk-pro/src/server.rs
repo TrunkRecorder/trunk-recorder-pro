@@ -1857,14 +1857,14 @@ struct Listen {
     /// The vocoder frames (`voice` messages): watched as topic `voice`, so
     /// they're built while it lasts.
     voice: Option<Subs>,
-    /// The audio is wanted as Opus: counted while it lasts, so the encoders run only then
-    /// ([`crate::opus_live`]). A call that isn't encoded (too many at once) is sent as PCM.
+    /// The audio is wanted as Opus: known while it lasts, with its filters, so only the calls it wants are
+    /// encoded ([`crate::opus_live`]). A call that isn't encoded (too many at once) is sent as PCM.
     opus: Option<crate::opus_live::Listener>,
 }
 
 impl Listen {
     fn wants(&self, short_name: &str, tg: u32) -> bool {
-        self.filters.iter().any(|f| f.matches(short_name, tg))
+        ListenFilter::wanted(&self.filters, short_name, tg)
     }
 
     /// What to send this connection of a chunk it wants: `frame` (PCM), or `opus` (as [`Out::Audio`] has it)
@@ -1884,10 +1884,10 @@ impl Listen {
     /// `listen on` as asked: Opus only when the codec is the one named (`opus`; any other, PCM) and the audio is wanted.
     fn of(ctx: &Arc<Ctx>, filters: Vec<ListenFilter>, audio: bool, voice: bool, codec: Option<&str>) -> Listen {
         Listen {
+            opus: (audio && codec == Some("opus")).then(|| crate::opus_live::Listener::new(ctx, filters.clone())),
             filters,
             audio,
             voice: voice.then(|| Subs::new(ctx, ["voice".to_string()].into())),
-            opus: (audio && codec == Some("opus")).then(|| crate::opus_live::Listener::new(ctx)),
         }
     }
 }
@@ -2287,9 +2287,9 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 Err(e) => ToClient::TokenCreated { id, name, secret: None, error: Some(e) },
             })
         }
-        Command::Listen { on, system, talkgroup, filters, voice, audio, codec } => {
+        Command::Listen { on, filters, voice, audio, codec } => {
             // (The old one is dropped, and its count with it, only once the new one has been made.)
-            *listen = on.then(|| Listen::of(ctx, ListenFilter::of(system, talkgroup, filters), audio, voice, codec.as_deref()));
+            *listen = on.then(|| Listen::of(ctx, filters, audio, voice, codec.as_deref()));
             None
         }
     }
@@ -2840,14 +2840,14 @@ mod tests {
         };
         let notice = |m: &str| crate::runtime::publish(&ctx.hub, trunk_app::protocol::ToClient::notice(m.to_string()));
 
-        let opus_one = r#"{"type":"listen","on":true,"system":"dcfd","talkgroup":null,"filters":[{"system":"dcfd","talkgroup":101}],"codec":"opus"}"#;
+        let opus_one = r#"{"type":"listen","on":true,"filters":[{"system":"dcfd","talkgroup":101}],"codec":"opus"}"#;
         let a = ask(greeted().await, opus_one).await;
-        let b = ask(greeted().await, r#"{"type":"listen","on":true,"system":"dcfd","talkgroup":null}"#).await;
-        let c = ask(greeted().await, r#"{"type":"listen","on":true,"system":"wmata","talkgroup":null,"codec":"opus","filters":[{"system":"wmata"}]}"#).await;
+        let b = ask(greeted().await, r#"{"type":"listen","on":true,"filters":[{"system":"dcfd"}]}"#).await;
+        let c = ask(greeted().await, r#"{"type":"listen","on":true,"filters":[{"system":"wmata"}],"codec":"opus"}"#).await;
         assert!(ctx.opus.wanted());
 
         // Encoded: Opus (two whole packets of 400 samples) for the one that asked, PCM for the other, nothing for the third.
-        publish(101, ctx.opus.frame(1, 9, 101, &samples));
+        publish(101, ctx.opus.frame(1, "dcfd", 9, 101, &samples));
         notice("one");
         let ((a, fa), (b, fb), (c, fc)) = (frames_until(a, "one").await, frames_until(b, "one").await, frames_until(c, "one").await);
         assert_eq!(fa.len(), 1);
@@ -2869,19 +2869,21 @@ mod tests {
         let ((a, fa), (b, fb)) = (frames_until(a, "three").await, frames_until(b, "three").await);
         assert!(fa.is_empty());
         assert_eq!((fb.len(), fb[0][0]), (1, 2));
-        // (A talkgroup its filters don't name.)
-        publish(205, ctx.opus.frame(1, 9, 205, &samples));
+        // (A talkgroup its filters don't name, and no one wants as Opus: not encoded.)
+        let opus = ctx.opus.frame(1, "dcfd", 9, 205, &samples);
+        assert!(opus.is_none());
+        publish(205, opus);
         notice("four");
         let (a, fa) = frames_until(a, "four").await;
         assert!(fa.is_empty());
         drop(b);
 
         // Wanted while one connection asks: c stops, a still does; then a asks for PCM, and nothing does.
-        let c = ask(c, r#"{"type":"listen","on":false,"system":null,"talkgroup":null}"#).await;
+        let c = ask(c, r#"{"type":"listen","on":false}"#).await;
         assert!(ctx.opus.wanted(), "a still does");
-        let a = ask(a, r#"{"type":"listen","on":true,"system":"dcfd","talkgroup":null,"codec":"opus"}"#).await;
+        let a = ask(a, r#"{"type":"listen","on":true,"filters":[{"system":"dcfd"}],"codec":"opus"}"#).await;
         assert!(ctx.opus.wanted(), "asking again isn't counting twice and then not at all");
-        let a = ask(a, r#"{"type":"listen","on":true,"system":"dcfd","talkgroup":null}"#).await;
+        let a = ask(a, r#"{"type":"listen","on":true,"filters":[{"system":"dcfd"}]}"#).await;
         assert!(!ctx.opus.wanted(), "PCM now: no encoder is wanted");
         let a = ask(a, opus_one).await;
         assert!(ctx.opus.wanted());
@@ -4410,6 +4412,7 @@ mod tests {
         let l = one(Some("wmata"), Some(101));
         assert!(l.wants("wmata", 101) && !l.wants("wmata", 102) && !l.wants("dcfd", 101));
         assert!(one(None, None).wants("conv", 7));
+        assert!(Listen { filters: Vec::new(), audio: true, voice: None, opus: None }.wants("conv", 7), "no filters: every call");
     }
 
     /// Several at once: a call is wanted when any filter matches.

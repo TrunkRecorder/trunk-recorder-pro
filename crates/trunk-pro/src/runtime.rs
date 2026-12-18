@@ -1805,7 +1805,7 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                     p.live(system, &short_name, &audio, voice.as_ref());
                 }
                 let voice = voice.filter(|_| voice_listened).map(|chunk| ToClient::Voice { chunk }.to_json());
-                let opus = ctx.opus.frame(audio.system, audio.call_id, audio.talkgroup, &audio.samples);
+                let opus = ctx.opus.frame(audio.system, &short_name, audio.call_id, audio.talkgroup, &audio.samples);
                 let _ = ctx.hub.send(Arc::new(Out::Audio { short_name, tg: audio.talkgroup, frame: trunk_app::session::audio_frame(&audio), opus, voice }));
             }
             Output::Plugin(mut m) => {

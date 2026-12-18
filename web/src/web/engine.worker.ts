@@ -7,7 +7,8 @@ import { withUnitName } from "../units.ts";
 import { editedNow, fromNow } from "../origins.ts";
 import { talkgroupsReplace, unitNamesReplace } from "../rules.ts";
 import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, learn_call_sign, link_shared, survey_bands, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
-import type { CallEntry, Config, FoundRadio, FromRecorder, HeardCode, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
+import type { CallEntry, Config, FoundRadio, FromRecorder, HeardCode, ListenFilter, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
+import { listenWants } from "../../../docs/api/client.js";
 import { activeSystems, desktopOnlyWhy, resolvedCenters, sourceTitle, trpBase } from "../config.ts";
 import { listCalls, readText, saveCall, writeText } from "./opfs.ts";
 
@@ -56,8 +57,8 @@ let session: WebSession | null = null;
 let rtls: WebRtl[] = [];
 let timer: ReturnType<typeof setInterval> | null = null;
 let running = false;
-/** `system`: a short name. */
-let listen: { on: boolean; system: string | null; talkgroup: number | null } = { on: false, system: null, talkgroup: null };
+/** What `listen` asked for: its filters (none: every call). */
+let listen: { on: boolean; filters: ListenFilter[] } = { on: false, filters: [] };
 let phase: FromRecorder & { type: "state" } = { type: "state", phase: "idle", error: null, ended: false, restartNeeded: false };
 /** The config the recording started with: what an edit is held against (restartCheck). */
 let runConfig: Config | null = null;
@@ -116,7 +117,7 @@ function deliver(outs: { t: string; json?: string; system?: number; shortName?: 
     }
     else if (o.t === "share") void share(o.shortName!, o.json!, o.siteNames!);
     else if (o.t === "audio") {
-      if (listen.on && (listen.system === null || listen.system === o.shortName) && (listen.talkgroup === null || listen.talkgroup === o.tg)) {
+      if (listen.on && listenWants(listen.filters, o.shortName!, o.tg!)) {
         const buf = o.frame!.slice().buffer;
         postMessage({ audio: buf, tg: o.tg! } satisfies FromWorker, { transfer: [buf] });
       }
@@ -619,7 +620,7 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
       post(await radios());
       break;
     case "listen":
-      listen = { on: m.on, system: m.system, talkgroup: m.talkgroup };
+      listen = { on: m.on, filters: m.filters ?? [] };
       session?.set_want_audio(m.on);
       break;
     case "surveyStart":

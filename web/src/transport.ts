@@ -2,7 +2,7 @@
 // local trunk-pro server (reconnecting). The web build: the recorder in a Web
 // Worker (web/src/web/workerTransport.ts).
 
-import { AudioReceiver, opusOffered } from "../../docs/api/client.js";
+import { AudioReceiver, opusOffered, withOpus } from "../../docs/api/client.js";
 import type { AudioChunk, FromRecorder, ToRecorder } from "./protocol.ts";
 
 export type CallExt = "wav" | "m4a" | "json";
@@ -119,11 +119,8 @@ export class WsTransport implements Transport {
 
   /** `msg` on `ws`. A `listen` for audio asks for Opus once this recorder is known to send it (PCM before: any recorder does). */
   private write(ws: WebSocket, msg: ToRecorder): void {
-    if (msg.type === "listen") {
-      this.listen = msg;
-      if (msg.on && this.opus && msg.audio !== false) msg = { ...msg, codec: "opus" };
-    }
-    ws.send(JSON.stringify(msg));
+    if (msg.type === "listen") this.listen = msg;
+    ws.send(JSON.stringify(withOpus(msg, this.opus)));
   }
 
   /** After a hello: if this recorder sends Opus and this browser decodes it, say the `listen` again to ask for it. */

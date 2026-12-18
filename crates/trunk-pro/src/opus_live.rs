@@ -1,9 +1,10 @@
 //! Live audio as Opus, for connections that ask for it (`listen`'s `codec: "opus"`): about a tenth of
 //! the PCM's bytes (8 kbit/s of speech against 128), for a browser on a cellular link.
 //!
-//! One encoder a call, made when the first chunk of it arrives while someone listens, and gone
-//! when the call has been quiet a while. Nothing is encoded while no connection wants Opus
-//! ([`Opus::wanted`]), so a recorder nobody is listening to pays nothing.
+//! One encoder a call, made when the first chunk of it arrives while a connection that asked for
+//! Opus wants that call (its `listen`'s filters), and gone when the call has been quiet a while.
+//! A call no such connection wants isn't encoded, so a recorder nobody listens to as Opus pays nothing,
+//! and one with a phone on one talkgroup encodes that talkgroup's calls alone.
 //!
 //! The frame a connection gets is binary type 3:
 //! `[3][u16 system][u32 call][u32 talkgroup][u16 n]` then `n` of `[u16 length][Opus packet]`, little-endian,
@@ -12,11 +13,12 @@
 //! whichever it is sent.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rusty_opus::{Application, OpusEncoder};
+use trunk_app::protocol::ListenFilter;
 
 use crate::runtime::Ctx;
 
@@ -37,7 +39,11 @@ const MAX_PACKET: usize = 1275;
 /// What the recorder knows of Opus audio: who wants it, and its encoders.
 #[derive(Default)]
 pub struct Opus {
-    listeners: AtomicUsize,
+    /// How many connections want Opus (`listeners`' length): looked at for every chunk, without a lock.
+    count: AtomicUsize,
+    /// Each connection that wants Opus: what its `listen` wants, by an id of its own.
+    listeners: Mutex<HashMap<u64, Vec<ListenFilter>>>,
+    next: AtomicU64,
     calls: Mutex<HashMap<u32, CallEncoder>>,
 }
 
@@ -94,14 +100,34 @@ fn pack(system: u16, call_id: u32, talkgroup: u32, packets: &[Vec<u8>]) -> Vec<u
 impl Opus {
     /// Whether any connection wants Opus now.
     pub fn wanted(&self) -> bool {
-        self.listeners.load(Ordering::Relaxed) > 0
+        self.count.load(Ordering::Relaxed) > 0
     }
 
-    /// Chunk `samples` (8 kHz) of call `call_id`, as a type 3 frame to send those who asked for Opus.
-    /// None: not now (no one wants Opus, there are too many calls, or the encoder failed): they are
-    /// sent the PCM frame instead. Some(empty): the chunk didn't finish a packet; there's nothing to send yet.
-    pub fn frame(&self, system: u16, call_id: u32, talkgroup: u32, samples: &[f32]) -> Option<Vec<u8>> {
-        if !self.wanted() {
+    /// A connection wants Opus of the calls `filters` wants: its id, for [`Opus::remove`].
+    fn add(&self, filters: Vec<ListenFilter>) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut l = self.listeners.lock().unwrap();
+        l.insert(id, filters);
+        self.count.store(l.len(), Ordering::Relaxed);
+        id
+    }
+
+    /// The connection `id` no longer wants Opus; the last one gone, the encoders go with it.
+    fn remove(&self, id: u64) {
+        let mut l = self.listeners.lock().unwrap();
+        l.remove(&id);
+        self.count.store(l.len(), Ordering::Relaxed);
+        if l.is_empty() {
+            self.calls.lock().unwrap().clear();
+        }
+    }
+
+    /// Chunk `samples` (8 kHz) of call `call_id` (talkgroup `talkgroup` of the system `short_name`, number
+    /// `system`), as a type 3 frame to send those who asked for Opus. None: not now (no one who wants Opus
+    /// wants this call, there are too many calls, or the encoder failed): whoever wants it is sent the PCM
+    /// frame instead. Some(empty): the chunk didn't finish a packet; there's nothing to send yet.
+    pub fn frame(&self, system: u16, short_name: &str, call_id: u32, talkgroup: u32, samples: &[f32]) -> Option<Vec<u8>> {
+        if !self.wanted() || !self.listeners.lock().unwrap().values().any(|f| ListenFilter::wanted(f, short_name, talkgroup)) {
             return None;
         }
         let mut calls = self.calls.lock().unwrap();
@@ -124,22 +150,18 @@ impl Opus {
     }
 }
 
-/// A connection that wants Opus, counted while it lasts.
-pub struct Listener(Arc<Ctx>);
+/// A connection that wants Opus of the calls its filters want, known while it lasts.
+pub struct Listener(Arc<Ctx>, u64);
 
 impl Listener {
-    pub fn new(ctx: &Arc<Ctx>) -> Listener {
-        ctx.opus.listeners.fetch_add(1, Ordering::Relaxed);
-        Listener(ctx.clone())
+    pub fn new(ctx: &Arc<Ctx>, filters: Vec<ListenFilter>) -> Listener {
+        Listener(ctx.clone(), ctx.opus.add(filters))
     }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        // The last one gone: the encoders go with it.
-        if self.0.opus.listeners.fetch_sub(1, Ordering::Relaxed) == 1 {
-            self.0.opus.calls.lock().unwrap().clear();
-        }
+        self.0.opus.remove(self.1);
     }
 }
 
@@ -176,17 +198,35 @@ mod tests {
         (system, call, tg, packets)
     }
 
+    /// Wanted by one connection, of every call.
     fn wanting() -> Opus {
         let o = Opus::default();
-        o.listeners.store(1, Ordering::Relaxed);
+        o.add(Vec::new());
         o
     }
 
     #[test]
     fn nothing_is_encoded_while_no_one_wants_it() {
         let o = Opus::default();
-        assert!(o.frame(1, 7, 101, &speech(800, 0)).is_none());
+        assert!(o.frame(1, "dcfd", 7, 101, &speech(800, 0)).is_none());
         assert!(o.calls.lock().unwrap().is_empty());
+    }
+
+    /// Only the calls a connection that asked for Opus wants are encoded; the last one gone, the encoders go.
+    #[test]
+    fn only_the_calls_wanted_as_opus_are_encoded() {
+        let o = Opus::default();
+        let f = |system: &str, talkgroup| ListenFilter { system: Some(system.into()), talkgroup };
+        let a = o.add(vec![f("dcfd", Some(101))]);
+        let b = o.add(vec![f("wmata", None)]);
+        assert!(o.frame(1, "dcfd", 7, 101, &speech(160, 0)).is_some());
+        assert!(o.frame(1, "dcfd", 8, 205, &speech(160, 0)).is_none(), "no one wants talkgroup 205 as Opus");
+        assert!(o.frame(2, "wmata", 9, 5, &speech(160, 0)).is_some());
+        assert_eq!(o.calls.lock().unwrap().len(), 2);
+        o.remove(b);
+        assert!(o.wanted() && o.frame(2, "wmata", 9, 5, &speech(160, 160)).is_none(), "b is gone");
+        o.remove(a);
+        assert!(!o.wanted() && o.calls.lock().unwrap().is_empty());
     }
 
     /// Chunks of odd lengths make whole 20 ms packets, the rest waiting for the next chunk; the packets decode to the audio.
@@ -200,7 +240,7 @@ mod tests {
                 break;
             }
             let end = (at + len).min(all.len());
-            let f = o.frame(2, 9, 4321, &all[at..end]).expect("encoded");
+            let f = o.frame(2, "dcfd", 9, 4321, &all[at..end]).expect("encoded");
             at = end;
             if f.is_empty() {
                 continue;
@@ -240,11 +280,11 @@ mod tests {
     #[test]
     fn each_call_has_its_encoder_and_a_quiet_one_goes() {
         let o = wanting();
-        o.frame(1, 1, 1, &speech(160, 0)).unwrap();
-        o.frame(1, 2, 1, &speech(160, 0)).unwrap();
+        o.frame(1, "dcfd", 1, 1, &speech(160, 0)).unwrap();
+        o.frame(1, "dcfd", 2, 1, &speech(160, 0)).unwrap();
         assert_eq!(o.calls.lock().unwrap().len(), 2);
         o.calls.lock().unwrap().get_mut(&1).unwrap().at = Instant::now() - IDLE - Duration::from_secs(1);
-        o.frame(1, 2, 1, &speech(160, 160)).unwrap();
+        o.frame(1, "dcfd", 2, 1, &speech(160, 160)).unwrap();
         assert_eq!(o.calls.lock().unwrap().keys().copied().collect::<Vec<_>>(), vec![2], "call 1 was quiet too long");
     }
 
@@ -252,17 +292,17 @@ mod tests {
     fn past_the_most_calls_a_call_is_left_to_pcm() {
         let o = wanting();
         for id in 0..MAX_CALLS as u32 {
-            assert!(o.frame(1, id, 1, &speech(160, 0)).is_some());
+            assert!(o.frame(1, "dcfd", id, 1, &speech(160, 0)).is_some());
         }
-        assert!(o.frame(1, 1000, 1, &speech(160, 0)).is_none(), "one too many");
-        assert!(o.frame(1, 3, 1, &speech(160, 160)).is_some(), "a call already encoded goes on");
+        assert!(o.frame(1, "dcfd", 1000, 1, &speech(160, 0)).is_none(), "one too many");
+        assert!(o.frame(1, "dcfd", 3, 1, &speech(160, 160)).is_some(), "a call already encoded goes on");
     }
 
     #[test]
     fn a_frame_with_no_whole_packet_is_empty_and_loud_audio_is_clipped_not_refused() {
         let o = wanting();
-        assert_eq!(o.frame(1, 5, 1, &speech(100, 0)), Some(Vec::new()));
+        assert_eq!(o.frame(1, "dcfd", 5, 1, &speech(100, 0)), Some(Vec::new()));
         let loud: Vec<f32> = (0..160).map(|i| if i % 2 == 0 { 40.0 } else { -40.0 }).collect();
-        assert!(!o.frame(1, 5, 1, &loud).unwrap().is_empty());
+        assert!(!o.frame(1, "dcfd", 5, 1, &loud).unwrap().is_empty());
     }
 }
