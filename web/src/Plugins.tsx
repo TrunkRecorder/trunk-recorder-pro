@@ -51,6 +51,7 @@ import { CopyButton, DraftInput, NumberInput, ReleaseSlider, TextArea, TextInput
 import { numberList, talkgroupList, talkgroupProblem, textList } from "./fieldText.ts";
 import { Card as SetupCard, ExpandAll, Group, Section, Switch } from "./SetupLayout.tsx";
 import { Card, Fig } from "./charts.tsx";
+import { clockAt } from "./fmt.ts";
 import { ToneList } from "./ToneList.tsx";
 import { heldPlace, openTodos } from "./todo.ts";
 import { copyOwn, copyPerSite, pluginCopies } from "./protocol.ts";
@@ -1032,7 +1033,7 @@ function LogLines(props: { p: PluginInfo; newestFirst?: boolean }) {
     <pre className="log-lines plugin-log">
       {lines.map((l, i) => (
         <div key={i} className={l.level === "info" ? "" : "bad-text"}>
-          {new Date(l.time * 1000).toLocaleTimeString()} {l.text}
+          {clockAt(l.time, true)} {l.text}
         </div>
       ))}
     </pre>

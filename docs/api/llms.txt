@@ -342,7 +342,9 @@ From the recorder:
   state, config, talkgroups, unitNames, units, mdcUnits, heard, history, survey, tune (the
   last one, if any), monitorEvent, host
   (with control access also radios, keys, plugins, interfaces), then
-  hello        { version, platform, api, configPath?, surveyBands, capabilities, access, user? }
+  hello        { version, platform, computer?, startedAt?, api, configPath?, surveyBands, capabilities, access, user? }
+               computer: this computer's name; startedAt: when the recorder's process started, Unix s
+               (Stop and Start don't change it; absent in the browser build)
                access: "listen" | "control", what this connection may do; user: who signed in
                capabilities: what it can do beyond recording, of "service" (quit, files by path, log,
                M4A), "drivers" (USRP/Airspy/SoapySDR), "plugins", "interfaces", "host", "keys",

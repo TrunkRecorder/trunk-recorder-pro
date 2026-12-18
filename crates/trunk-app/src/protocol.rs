@@ -434,6 +434,9 @@ pub enum ToClient {
         /// This computer's name: what the recorder is called (tab title, rail) when `server.name` is empty.
         #[serde(skip_serializing_if = "String::is_empty")]
         computer: String,
+        /// When this recorder (its process) started, Unix s: Stop and Start don't change it (the browser build: none).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        started_at: Option<u64>,
         /// The interface API version (trunk-pro's `interfaces::API_VERSION`).
         api: u32,
         /// The config file (control access only).

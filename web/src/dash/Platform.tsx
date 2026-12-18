@@ -9,7 +9,7 @@ import { useState } from "react";
 import type { ClockInfo, FolderRow, MonitorSettings, PlatformInfo, SeriesData, StatsRange } from "../protocol.ts";
 import { mayEdit, updateConfig, useApp, useTopic } from "../controller.ts";
 import { Card, Choice, Fig, Figs, HeatStrip, Info, LiveSpark, Meter, Ribbon, Stat, TimeSeries, type Level } from "../charts.tsx";
-import { ago, bytes, clockAt, dur, ms, num, pct } from "../fmt.ts";
+import { ago, bytes, clockAt, dateAt, dur, ms, num, pct } from "../fmt.ts";
 import { FOLDER_LABEL, METER_ZONES, PROBLEM_LIGHT, connections, connectionsSummary, folderWhy, platformHealth, problemsOf, total, useHistory, useRanges } from "./data.ts";
 import { Field, NumberInput, TextArea, TextInput, Toggle } from "../inputs.tsx";
 import { Switch } from "../SetupLayout.tsx";
@@ -295,31 +295,43 @@ export function PlatformPage() {
         {s.config?.monitor && mayEdit() && <NetworkSettings m={s.config.monitor} />}
       </Card>
       <ClockCard c={p.clock} offsets={hist?.["clock/offsetMs"] ?? null} osMissing={missing("clockSynced")} checksOff={!checks} />
-      <Card title="This computer">
-        <div className="kv">
-          <span>
-            <b>{p.os}</b> · {p.arch}
-          </span>
-          {p.host && <span>{p.host}</span>}
-          <span>{p.cores} cores</span>
-          <span>up {dur(p.uptimeS)}</span>
-          {p.container && (
-            <span className="badge-kind">
-              in {p.container}
-              {p.cpuLimitCores ? ` · ${num(p.cpuLimitCores, 1)} CPU limit` : ""}
+      {/* (Side by side, stacked when the window is narrow.) */}
+      <div className={s.startedAt !== null ? "columns" : undefined}>
+        <Card title="This computer">
+          <div className="kv">
+            <span>
+              <b>{p.os}</b> · {p.arch}
             </span>
+            {p.host && <span>{p.host}</span>}
+            <span>{p.cores} cores</span>
+            <span>up {dur(p.uptimeS)}</span>
+            {p.container && (
+              <span className="badge-kind">
+                in {p.container}
+                {p.cpuLimitCores ? ` · ${num(p.cpuLimitCores, 1)} CPU limit` : ""}
+              </span>
+            )}
+          </div>
+          {p.unavailable.length > 0 && (
+            <ul className="unavailable small">
+              {p.unavailable.map((u) => (
+                <li key={u.field}>
+                  <b>{u.field}</b>: {u.why}
+                </li>
+              ))}
+            </ul>
           )}
-        </div>
-        {p.unavailable.length > 0 && (
-          <ul className="unavailable small">
-            {p.unavailable.map((u) => (
-              <li key={u.field}>
-                <b>{u.field}</b>: {u.why}
-              </li>
-            ))}
-          </ul>
+        </Card>
+        {s.startedAt !== null && (
+          <Card title="This recorder">
+            <div className="kv">
+              {s.config?.server.name?.trim() && <b>{s.config.server.name.trim()}</b>}
+              <span>Started {dateAt(s.startedAt)}</span>
+              <span>up {dur(h.t - s.startedAt)}</span>
+            </div>
+          </Card>
         )}
-      </Card>
+      </div>
     </div>
   );
 }
