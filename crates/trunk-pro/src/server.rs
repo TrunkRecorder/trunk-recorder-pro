@@ -1354,6 +1354,7 @@ pub(crate) async fn greeting(ctx: &Arc<Ctx>, access: ApiAccess, user: Option<Str
         version: env!("CARGO_PKG_VERSION").into(),
         platform: std::env::consts::OS.into(),
         computer,
+        started_at: Some(crate::platform::started_at()),
         api: crate::interfaces::API_VERSION,
         config_path: control.then(|| ctx.config_path.display().to_string()),
         survey_bands: trunk_app::survey::bands_json(),

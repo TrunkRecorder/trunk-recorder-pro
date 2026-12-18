@@ -88,11 +88,12 @@ export function signed(v: number | null | undefined, d = 1): string {
 const formats = new Map<string, Intl.DateTimeFormat>();
 
 /**
- * A formatter for `opts` in the browser's language, made once. `toLocaleTimeString([], opts)` and its kin make a new
- * one on every call (about half a millisecond in Chrome), and a page that labels a few thousand cells
- * (a table's hourly strips) spent most of a second at it each time it was drawn.
+ * A formatter for `opts` in the browser's language and zone, made once: `formatter(opts).format(ms)`. Use it for
+ * every date or time shown. `toLocaleTimeString([], opts)` and its kin make a new one on every call (about half a
+ * millisecond in Chrome), and a page that labels a few thousand cells (a table's hourly strips) spent most of a
+ * second at it each time it was drawn.
  */
-function formatter(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+export function formatter(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   const key = JSON.stringify(opts);
   let f = formats.get(key);
   if (!f) formats.set(key, (f = new Intl.DateTimeFormat([], opts)));
@@ -107,11 +108,15 @@ export function clockAt(t: number, withSeconds = false): string {
   return today ? time : `${formatter({ weekday: "short" }).format(d)} ${time}`;
 }
 
+/** A date from Unix seconds, in the browser's zone and locale: 15 Dec, with the time (15 Dec, 14:05) unless `withTime` is false, and the year for `withYear`. */
+export function dateAt(t: number, withTime = true, withYear = false): string {
+  const opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", ...(withYear ? { year: "2-digit" } : {}), ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}) };
+  return formatter(opts).format(t * 1000);
+}
+
 /** A time on a chart spanning `span` seconds: the clock (`clockAt`) within a week, else the date (12 Oct), with the hour for `withTime`. */
 export function axisAt(t: number, span: number, withTime = false): string {
-  if (span <= 8 * 86400) return clockAt(t);
-  const opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", ...(span > 300 * 86400 ? { year: "2-digit" } : {}), ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}) };
-  return formatter(opts).format(new Date(t * 1000));
+  return span <= 8 * 86400 ? clockAt(t) : dateAt(t, withTime, span > 300 * 86400);
 }
 
 /** Round "nice" tick values covering [lo, hi]. */

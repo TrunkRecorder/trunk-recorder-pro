@@ -115,6 +115,8 @@ export interface AppState {
   platform: string;
   /** This computer's name (hello): see [`recorderName`]. */
   computer: string;
+  /** When the recorder's process started, Unix s (hello); null: not said (the browser build). */
+  startedAt: number | null;
   configPath: string;
   phase: Phase;
   error: string | null;
@@ -279,6 +281,7 @@ let state: AppState = {
   version: "",
   platform: "",
   computer: "",
+  startedAt: null,
   configPath: "",
   phase: "idle",
   error: null,
@@ -515,7 +518,7 @@ function take(m: FromRecorder): void {
   switch (m.type) {
     // The greeting's end: everything before it said how things are now.
     case "hello":
-      set({ version: m.version, platform: m.platform, computer: m.computer ?? "", configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
+      set({ version: m.version, platform: m.platform, computer: m.computer ?? "", startedAt: m.startedAt ?? null, configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
       void refreshSession();
       if (state.listen) transport.send({ type: "listen", on: true, system: state.listenSystem, talkgroup: state.listenTalkgroup });
       // (A new connection: it watches nothing until told.)
