@@ -587,27 +587,34 @@ impl Plugins {
         }
     }
 
+    /// Each plugin's runtime as the host starts: starting (or off), with nothing its copies said
+    /// before. `fresh`: its counts start over too; else a restart within one recording.
+    fn reset_runtime(&self, cfg: &Config, fresh: bool) {
+        let mut rt = self.runtime.lock().unwrap();
+        for (id, e) in &cfg.plugins {
+            let r = rt.entry(id.clone()).or_default();
+            if fresh {
+                *r = Runtime { log: std::mem::take(&mut r.log), needs: std::mem::take(&mut r.needs), ..Default::default() };
+            }
+            r.state = if e.enabled { State::Starting } else { State::Off };
+            r.message.clear();
+            r.copies.clear();
+            // The sum goes with what it sums: left, a service the copies said was down (or a
+            // destination since removed) still raises the plugin's problem until one reports again.
+            r.copy_metrics.clear();
+            r.metrics = None;
+            r.copy_notices.clear();
+            r.notices.clear();
+        }
+    }
+
     /// `fresh`: a new recording (counts start over); else a restart within one.
     /// `go`: when the processes may start (`PluginHost::start_when`).
     fn new_host(&self, cfg: &Config, fresh: bool, go: Arc<AtomicBool>) -> Option<PluginHost> {
         let (systems, sources, capture_dir, calls, saves, products) = self.env.lock().unwrap().clone()?;
         let notes = self.notes();
         let specs = Spec::enabled(cfg);
-        {
-            let mut rt = self.runtime.lock().unwrap();
-            for (id, e) in &cfg.plugins {
-                let r = rt.entry(id.clone()).or_default();
-                if fresh {
-                    *r = Runtime { log: std::mem::take(&mut r.log), needs: std::mem::take(&mut r.needs), ..Default::default() };
-                }
-                r.state = if e.enabled { State::Starting } else { State::Off };
-                r.message.clear();
-                r.copies.clear();
-                r.copy_metrics.clear();
-                r.copy_notices.clear();
-                r.notices.clear();
-            }
-        }
+        self.reset_runtime(cfg, fresh);
         self.publish_all_runtime();
         if specs.is_empty() {
             return None;
@@ -895,6 +902,30 @@ pub(crate) fn store_message(cat: &store::Catalog) -> ToClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A restart forgets what the copies said, the sum of their figures too: a service they said
+    /// was down, or a destination removed since, is not a problem of the new run until it's told.
+    #[test]
+    fn a_restart_forgets_the_sum_of_the_copies_figures() {
+        use trunk_recorder_plugin::{Endpoint, EndpointState};
+        let p = Plugins::new(tokio::sync::broadcast::channel(8).0, trunk_app::stats::Shared::new());
+        let cfg = Config::from_value(json!({ "plugins": { "mcp": { "enabled": true } } })).unwrap();
+        let down = Metrics { endpoints: vec![Endpoint { name: "gone".into(), state: EndpointState::Down, latency_ms: None, last_ok: None, last_error: "refused".into() }], ..Default::default() };
+        for fresh in [true, false] {
+            {
+                let mut rt = p.runtime.lock().unwrap();
+                let r = rt.entry("mcp".into()).or_default();
+                r.set_state(0, State::Ok, "running");
+                r.set_metrics(0, down.clone());
+                assert_eq!(r.metrics.as_ref().map(|m| m.endpoints.len()), Some(1));
+            }
+            p.reset_runtime(&cfg, fresh);
+            let rt = p.runtime.lock().unwrap();
+            let r = &rt["mcp"];
+            assert!(r.metrics.is_none() && r.copy_metrics.is_empty(), "fresh {fresh}: nothing left of the old copies' figures");
+            assert_eq!(r.state, State::Starting);
+        }
+    }
 
     /// A notice stays beside the status: a later "ok" doesn't hide it, its health is the worst of
     /// the two, and it goes when taken away or when its copy stops.
