@@ -2,7 +2,8 @@
 // local trunk-pro server (reconnecting). The web build: the recorder in a Web
 // Worker (web/src/web/workerTransport.ts).
 
-import { decodeAudioFrame, type AudioChunk, type FromRecorder, type ToRecorder } from "./protocol.ts";
+import { AudioReceiver, opusOffered, withOpus } from "../../docs/api/client.js";
+import type { AudioChunk, FromRecorder, ToRecorder } from "./protocol.ts";
 
 export type CallExt = "wav" | "m4a" | "json";
 
@@ -41,6 +42,12 @@ export class WsTransport implements Transport {
   onConnection: (connected: boolean) => void = () => {};
   private ws: WebSocket | null = null;
   private queue: ToRecorder[] = [];
+  /** The live audio, as the recorder sends it: PCM, or Opus decoded here (client.js, as every interface gets it). */
+  private readonly audio = new AudioReceiver((chunk: AudioChunk) => this.onAudio(chunk));
+  /** Whether this recorder will send Opus to this browser (known a moment after its hello), so `listen` may ask for it. */
+  private opus = false;
+  /** The last `listen` said, to say again as Opus once that is known. */
+  private listen: ToRecorder | null = null;
   private retryMs = 500;
   private closed = false;
   /** When the last message came, ms. */
@@ -59,8 +66,10 @@ export class WsTransport implements Transport {
       this.retryMs = 500;
       this.lastMessage = 0;
       this.leastLag = Infinity;
+      this.opus = false;
+      this.audio.reset();
       this.onConnection(true);
-      for (const m of this.queue.splice(0)) ws.send(JSON.stringify(m));
+      for (const m of this.queue.splice(0)) this.write(ws, m);
     };
     ws.onmessage = (ev) => {
       // A tab that wasn't running is handed everything it missed at once when it wakes, and one
@@ -77,9 +86,9 @@ export class WsTransport implements Transport {
           if (behind(this.leastLag, lag)) return this.stale(ws);
         }
         this.onMessage(m);
+        if (m.type === "hello") this.offerOpus(ws, m.capabilities);
       } else {
-        const a = decodeAudioFrame(ev.data as ArrayBuffer);
-        if (a) this.onAudio(a);
+        this.audio.handle(ev.data as ArrayBuffer);
       }
     };
     ws.onclose = () => {
@@ -104,8 +113,23 @@ export class WsTransport implements Transport {
   }
 
   send(msg: ToRecorder): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+    if (this.ws?.readyState === WebSocket.OPEN) this.write(this.ws, msg);
     else this.queue.push(msg);
+  }
+
+  /** `msg` on `ws`. A `listen` for audio asks for Opus once this recorder is known to send it (PCM before: any recorder does). */
+  private write(ws: WebSocket, msg: ToRecorder): void {
+    if (msg.type === "listen") this.listen = msg;
+    ws.send(JSON.stringify(withOpus(msg, this.opus)));
+  }
+
+  /** After a hello: if this recorder sends Opus and this browser decodes it, say the `listen` again to ask for it. */
+  private offerOpus(ws: WebSocket, capabilities: readonly string[]): void {
+    void opusOffered(capabilities).then((ok) => {
+      if (!ok || this.ws !== ws || this.closed) return;
+      this.opus = true;
+      if (this.listen?.type === "listen" && this.listen.on && ws.readyState === WebSocket.OPEN) this.write(ws, this.listen);
+    });
   }
 
   async callUrl(path: string, ext: CallExt): Promise<string> {

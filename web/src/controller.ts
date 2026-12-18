@@ -520,7 +520,7 @@ function take(m: FromRecorder): void {
     case "hello":
       set({ version: m.version, platform: m.platform, computer: m.computer ?? "", startedAt: m.startedAt ?? null, configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
       void refreshSession();
-      if (state.listen) transport.send({ type: "listen", on: true, system: state.listenSystem, talkgroup: state.listenTalkgroup });
+      if (state.listen) transport.send(listenMessage(true, state.listenSystem, state.listenTalkgroup));
       // (A new connection: it watches nothing until told.)
       sendTopics(true);
       // Edits not answered before the connection dropped: sent again (shown meanwhile).
@@ -2385,10 +2385,16 @@ export function systemNameOf(s: AppState, system: number): string {
   return s.status?.systemNames?.[system] ?? "";
 }
 
+/** The `listen` the page's one system (short name; null = any) and talkgroup (null = any) make. */
+function listenMessage(on: boolean, system: string | null, talkgroup: number | null): ToRecorder {
+  if (!on) return { type: "listen", on };
+  return { type: "listen", on, filters: system === null && talkgroup === null ? [] : [{ system, talkgroup }] };
+}
+
 /** Live audio on/off; optionally only one system's (its short name; null = any) and/or one talkgroup's. */
 export function setListen(on: boolean, system: string | null = state.listenSystem, talkgroup: number | null = state.listenTalkgroup): void {
   set({ listen: on, listenSystem: system, listenTalkgroup: talkgroup });
-  transport.send({ type: "listen", on, system, talkgroup });
+  transport.send(listenMessage(on, system, talkgroup));
   if (on) void player.resume().catch(() => {});
   else player.stop();
 }

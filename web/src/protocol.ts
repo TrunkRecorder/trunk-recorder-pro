@@ -2733,8 +2733,15 @@ export interface RadioResultBody {
  * - `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open
  * - `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)
  * - `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)
+ * - `audioOpus`: live audio as Opus on request (`listen`'s `codec: "opus"`, binary frame type 3)
  */
-export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio";
+export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus";
+
+/** One of what a `listen` wants: a system's calls (its short name) and / or one of its talkgroups'. Neither: every call. */
+export interface ListenFilter {
+  system?: string | null;
+  talkgroup?: number | null;
+}
 
 /** A gain as set: each knob (`lna`, `mixer`, `vga`, `amp`, `pga`; `step`: an Airspy table's; `gain`: the overall dB) and its value. */
 export type GainSetting = [string, number][];
@@ -3152,9 +3159,10 @@ export type ToRecorder =
   | { type: "listDir"; path: string }
   /** A Trunk Recorder config.json (or a folder with one), with the files it names. */
   | { type: "readTrConfig"; path: string }
-  /** Live audio: on/off, optionally one system's (its short name) and/or one talkgroup's.
-   * `voice`: also digital calls' vocoder frames (`voice` messages); `audio: false`: those alone, without the PCM (default true). */
-  | { type: "listen"; on: boolean; system: string | null; talkgroup: number | null; voice?: boolean; audio?: boolean }
+  /** Live audio on/off: the calls any of `filters` matches (none, or left out: every call).
+   * `voice`: also digital calls' vocoder frames (`voice` messages); `audio: false`: those alone, without the audio (default true).
+   * `codec: "opus"`: the audio as Opus (binary frame type 3) when `hello.capabilities` has `audioOpus`; otherwise, or for a codec the recorder doesn't know, PCM (type 2). */
+  | { type: "listen"; on: boolean; filters?: ListenFilter[]; voice?: boolean; audio?: boolean; codec?: string }
   /** Open a key container (a key source with no password file) with its password; held in memory only. */
   | { type: "unlockKeys"; source: string; password: string }
   /** Forget a key container's keys: its systems stop decrypting at once. */
@@ -3244,15 +3252,3 @@ export interface AudioChunk {
   samples: Float32Array;
 }
 
-/** Binary audio frame: [2][u16 system][u32 call id][u32 talkgroup][i16 samples…], little-endian (version 1 had no system). */
-export function decodeAudioFrame(buf: ArrayBuffer): AudioChunk | null {
-  const v = new DataView(buf);
-  const ver = buf.byteLength ? v.getUint8(0) : 0;
-  const head = ver === 2 ? 11 : ver === 1 ? 9 : 0;
-  if (!head || buf.byteLength < head) return null;
-  const at = ver === 2 ? 3 : 1;
-  const n = (buf.byteLength - head) >> 1;
-  const samples = new Float32Array(n);
-  for (let i = 0; i < n; i++) samples[i] = v.getInt16(head + 2 * i, true) / 32768;
-  return { callId: v.getUint32(at, true), system: ver === 2 ? v.getUint16(1, true) : 0, talkgroup: v.getUint32(at + 4, true), samples };
-}

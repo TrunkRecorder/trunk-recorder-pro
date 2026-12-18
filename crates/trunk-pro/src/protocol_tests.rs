@@ -512,6 +512,7 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         store: crate::statstore::Store::start(series, crate::db::Db::disabled(), 0, false),
         heard_last: Mutex::new(None),
         topics: Mutex::new(Default::default()),
+        opus: Default::default(),
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
         problems: Default::default(),
@@ -906,7 +907,7 @@ fn messages_to_the_recorder() {
         json!({ "type": "setConfig", "config": serde_json::to_value(conventional_config()).unwrap(), "version": 1 }),
         json!({ "type": "start" }),
         json!({ "type": "stop" }),
-        json!({ "type": "listen", "on": true, "system": null, "talkgroup": 101 }),
+        json!({ "type": "listen", "on": true, "filters": [{ "system": "dcfd", "talkgroup": 101 }, { "talkgroup": 7 }], "codec": "opus" }),
         json!({ "type": "listDir", "path": "" }),
         json!({ "type": "surveyStart", "source": 0, "bands": ["800"], "findGain": true }),
         json!({

@@ -56,7 +56,7 @@ runs in a desktop process and in a Web Worker and gives bit-identical calls on t
 |---|---|
 | `trunk-core` | `trunk::Engine` (everything), `dsp::Channelizer`, `dsp::c4fm::C4fm`, `dsp::cqpsk::Cqpsk`, `dsp::fm::Nbfm`, `dsp::am::Am`, `dsp::filters` (RRC, windowed-sinc), `p25`, `dmr`, `nxdn`, `smartnet`, `ambe` (AMBE+2 codeword, shared by DMR, NXDN and Phase 2), `bits` (bit fields, CRC-CCITT), `mbe` (vocoders, `mbe::Profile`), `metrics`, `loudness`, `survey::Survey` |
 | `trunk-app` | `Config`, `migrate` (older configs upgraded), `Session`, `Feeder`, `Output`, `protocol` (`ToClient`, `Command`), `stats` (dashboard measurements), `survey::SurveySession`, `filename`, `channels` (conventional CSV), `heard` (codes conventional frequencies carried), `keys` (key sources), `samples` (sample formats → IQ), `log::Record` |
-| `trunk-pro` | `main.rs` (CLI; `tool.rs` + `toolkit.rs`, `snrtool.rs`, `dmrtool.rs`, `nxdntool.rs` analysis tools), `runtime.rs` (`Ctx`, threads), `server.rs` (HTTP + WebSocket), `access.rs`, `sdr.rs` + `radio/` (drivers), `plugins/` (host, store, manage, archive, encode, delay, hold, cli), `interfaces/` (other interfaces: store, serve, cli), `store.rs` (what both stores share), `db/` (the call store: schema, writer, reads, backfill), `spool.rs`, `unlock.rs` (key containers), `statstore.rs`, `monitor.rs` + `platform.rs` (the computer), `survey.rs`, `paths.rs`, `logging.rs` |
+| `trunk-pro` | `main.rs` (CLI; `tool.rs` + `toolkit.rs`, `snrtool.rs`, `dmrtool.rs`, `nxdntool.rs` analysis tools), `runtime.rs` (`Ctx`, threads), `server.rs` (HTTP + WebSocket), `opus_live.rs` (live audio as Opus), `access.rs`, `sdr.rs` + `radio/` (drivers), `plugins/` (host, store, manage, archive, encode, delay, hold, cli), `interfaces/` (other interfaces: store, serve, cli), `store.rs` (what both stores share), `db/` (the call store: schema, writer, reads, backfill), `spool.rs`, `unlock.rs` (key containers), `statstore.rs`, `monitor.rs` + `platform.rs` (the computer), `survey.rs`, `paths.rs`, `logging.rs` |
 | `trunk-web` | `WebSession`, `WebRtl`, `WebSurvey`, `WebProfiler`; `rules` (the config's rules for the page) |
 | `trunk-recorder-plugin` | `protocol` (`HostMessage`, `PluginMessage`, `Manifest`, `CallRecord`, topics), SDK (`Plugin`, `run`, `CallQueue`) |
 
@@ -1183,7 +1183,7 @@ begun nearest it. Every copy saved gets the same `transmission_id`, from the fir
 
 - **Topic gating** keeps cost proportional to what's watched: spectra, control-channel logs, RF
   and decode detail are built only while some client subscribes; live audio frames only while a
-  browser is connected or a plugin wants audio; plugin events only for topics some plugin
+  browser is connected or a plugin wants audio, and the Opus of them only while a connection asked for it; plugin events only for topics some plugin
   subscribes to.
 
 ### 7.3 What happens when one part is slow
@@ -2141,7 +2141,7 @@ WebSocket, so the interface code is shared.
 | Config | `config.json`, talkgroup files beside it | `localStorage["trp.config"]`, `localStorage["trp.talkgroups"]` |
 | Files | recordings and data folders | OPFS |
 | Sources | RTL-SDR, USRP, Airspy, SoapySDR, files | RTL-SDR over WebUSB, picked files |
-| `hello.capabilities` | all: `service`, `drivers`, `plugins`, `interfaces`, `host`, `keys`, `tuneGain` (and `calls`, `history` while the store is open) | none |
+| `hello.capabilities` | all: `service`, `drivers`, `plugins`, `interfaces`, `host`, `keys`, `tuneGain`, `releaseRadio`, `audioOpus` (and `calls`, `history` while the store is open) | none |
 | Not available | | plugins, interfaces, M4A, channel files, `findRadios`, `listDir`, Trunk Recorder import from disk, key containers, `quit` |
 
 ### 13.3 The config rules in the interface
@@ -2179,7 +2179,7 @@ config field is named as shown or withheld, so a new one doesn't compile until i
 Bodies still put together as JSON ride as a `Body`. A command that doesn't parse, or that the
 connection's access doesn't allow, is answered with an `error`. `hello.capabilities` says what a
 recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`, `interfaces`,
-`host`, `keys`, `calls`, `history`, `tuneGain`), so an interface shows what works rather than checking which build it is.
+`host`, `keys`, `calls`, `history`, `tuneGain`, `releaseRadio`, `audioOpus`), so an interface shows what works rather than checking which build it is.
 
 ### 14.1 A typical conversation
 
@@ -2194,7 +2194,7 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
    `host` (every 2 s, desktop).
 4. Client → `subscribe {topics: ["spectrum:0", "log"]}` (replaces the last; up to 64); recorder →
    `subscribed`; then topic messages to this client only.
-5. Client → `listen {on, system, talkgroup}`; recorder → binary audio frames, filtered per client.
+5. Client → `listen {on, system, talkgroup, filters?, codec?}`; recorder → binary audio frames (PCM, or Opus when asked for and offered), filtered per client.
 6. Recorder → `concluded {entry}` for each call, once its files are on disk.
 7. Client → `statsQuery {id, series, range}`; recorder → `statsResult {id, …}` to the asker.
 8. Client → `setConfig {config, version}` (always the whole config, edited from that version);
@@ -2235,6 +2235,24 @@ hub skips the oldest without notice.
 | 3–6 | u32 LE | call id |
 | 7–10 | u32 LE | talkgroup |
 | 11– | i16 LE … | samples, mono, 8 kHz |
+
+**As Opus** (frame type `3`, for a connection whose `listen` said `codec: "opus"`; the `audioOpus`
+capability): the same ids, then `u16 n` and `n` × (`u16 length`, an Opus packet of 20 ms). The frame is made once
+in `deliver()` (`runtime.rs`), beside the PCM, by `trunk-pro/src/opus_live.rs`: one `rusty-opus` encoder a call
+(8 kHz, mono, VoIP, 12 kbit/s), with the samples that don't yet make a packet kept for the next chunk. It's made
+only for calls some connection that asked for Opus wants (`Ctx::opus` keeps each such connection's filters,
+added by its `Listen` and taken out when it goes), is dropped when a call has been quiet 10 s or the last such connection leaves, and is
+refused past 64 calls at once or on an encoder error: `Out::Audio.opus` is then `None`, and each connection
+gets the PCM frame of that chunk instead, so a client handles both for every call. Which calls a connection
+hears is `ListenFilter::wanted` of `listen`'s `filters` (none: every call).
+`rusty-opus` is pure Rust, so the four release builds (aarch64 at glibc 2.28 through zigbuild included) need nothing
+more for it, and libopus decodes its packets exactly.
+The client side is `AudioReceiver` in `docs/api/client.js`, which decodes with WebCodecs and keeps a call's
+Opus and PCM chunks in the order they came. Two clients use it: `TrunkClient` (every other interface) and
+`WsTransport` (`web/src/transport.ts`, the built-in interface's connection, which keeps its own `listen` and so
+asks for Opus itself, by the same `opusOffered(hello.capabilities)`: PCM first, the last `listen` again as Opus
+once the recorder and the browser are known to do it). The browser build's engine runs in the page, with no
+socket to save bytes on, and sends PCM.
 
 ### 14.5 HTTP routes and access
 
@@ -2327,6 +2345,7 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Threads, lifecycle, deliver, finish | `trunk-pro/src/runtime.rs` |
 | SDR drivers | `trunk-pro/src/sdr.rs` (`Radio`, `run_with`), `trunk-pro/src/radio/` |
 | Web server | `trunk-pro/src/server.rs` |
+| Live audio frames (PCM, Opus), who is sent which | `trunk-app/src/session.rs` (`audio_frame`), `trunk-pro/src/opus_live.rs`, `server.rs` (`Listen`), `docs/api/client.js` (`AudioReceiver`) |
 | Announcing it on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) | `trunk-pro/src/advertise.rs`, on the one daemon in `trunk-pro/src/mdns.rs` |
 | SoapyRemote servers found on the local network (`_soapy._tcp`) | `trunk-pro/src/radio/soapyremote.rs` |
 | What's kept between runs, the call store | `trunk-pro/src/kept.rs`, `db/`, `statstore.rs` |

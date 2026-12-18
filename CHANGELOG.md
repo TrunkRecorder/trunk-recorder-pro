@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Live audio as Opus, about a tenth of the bytes, and `listen` of several talkgroups.** A page that asks
+  (`listen`'s `codec: "opus"`, when `hello.capabilities` has `audioOpus`) gets each call it hears as Opus; the built-in
+  **Listen** and client.js ask on their own over `https:` or `localhost`. `listen` takes `filters`, a list of
+  `{ system, talkgroup }` (`[]`: every call), in place of `system` and `talkgroup`.
 - **Platform: how long the recorder has been up.** Beside **This computer**, **This recorder** says
   when the app started and how long it has been running (Stop and Start don't reset it). `hello` has
   `startedAt` for it.

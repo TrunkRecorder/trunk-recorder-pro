@@ -26,6 +26,17 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 ### Interfaces and apps
 
+- **`listen` takes `filters` in place of `system` and `talkgroup`, and live audio can be asked for as Opus.**
+  `{ "type": "listen", "on": true, "system": "dcfd", "talkgroup": 101 }` is now
+  `{ "type": "listen", "on": true, "filters": [{ "system": "dcfd", "talkgroup": 101 }] }`; every call is `"filters": []`
+  (or none). `system` and `talkgroup` of their own are ignored, so a client that still sends them hears every call.
+  A call is heard when any filter matches it. `listen` without `codec` is sent PCM (binary type `2`) as before. To save bandwidth (a phone on a cellular link): when `hello.capabilities` has `audioOpus` and
+  the client can decode Opus, send `"codec": "opus"`; the audio then comes as type `3` frames (`[3][u16 system][u32 call]
+  [u32 talkgroup][u16 n]`, then `n` × `[u16 length][Opus packet of 20 ms, 8 kHz mono]`), and any call the recorder
+  doesn't encode still comes as type `2`: handle both for every call, in the order they come.
+  client.js does all of this (`rec.listen({ filters })`, `AudioReceiver`); `rec.listen({ system, talkgroup })` still
+  works, as one filter.
+  See [Opus, to save bandwidth](../api/README.md#opus-to-save-bandwidth).
 - A plugin's `pluginRuntime` has `unreported`: calls it was given and never reported on within the hour. It's
   counted apart from `ok`, `skipped`, `declined` and `failed`, which are what the plugin said. Each of its
   `minutes` has a fifth count, `unreported`.

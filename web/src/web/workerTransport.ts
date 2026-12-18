@@ -2,7 +2,8 @@
 // The page keeps the config (localStorage) and the chosen capture files, asks
 // for WebUSB access (it needs a click), and reads recorded calls from OPFS.
 
-import { decodeAudioFrame, type AudioChunk, type Config, type FromRecorder, type Talkgroup, type ToRecorder, type UnitName } from "../protocol.ts";
+import { decodeAudioFrame } from "../../../docs/api/client.js";
+import { type AudioChunk, type Config, type FromRecorder, type Talkgroup, type ToRecorder, type UnitName } from "../protocol.ts";
 import type { CallExt, Transport } from "../transport.ts";
 import { defaultConfig, storedConfig } from "../config.ts";
 import { migrateTalkgroups, migrateUnitNames } from "../migrate.ts";
