@@ -10,7 +10,7 @@ import { NameFields, ranked, Suggestions, TALKGROUP_NAME_FIELDS, type NameFieldD
 import { originText } from "../origins.ts";
 import { isPattern, ownUnitName, unitIdMatches } from "../units.ts";
 import { BackBar, Bipartite, Card, Choice, Clip, Fig, Figs, Heatmap, HeatStrip, Histogram, Info, Light, Meter, RadialEgo, Stat, SystemTag, type Node } from "../charts.tsx";
-import { ago, clockAt, compact, dur, hmm, num } from "../fmt.ts";
+import { ago, clockAt, compact, dur, formatter, hmm, num } from "../fmt.ts";
 import { callFates, fateLabel } from "../rules.ts";
 import type { CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
@@ -559,7 +559,7 @@ function TgView({ s, sys, tg }: { s: AppState; sys: DashSystem; tg: number }) {
   week.forEach((v, j) => {
     const d = new Date((nowH - (week.length - 1) + j) * 3600_000);
     const k = d.toDateString();
-    if (!byDay.has(k)) byDay.set(k, { label: d.toLocaleDateString([], { weekday: "short", day: "numeric" }), v: Array(24).fill(0) });
+    if (!byDay.has(k)) byDay.set(k, { label: formatter({ weekday: "short", day: "numeric" }).format(d), v: Array(24).fill(0) });
     byDay.get(k)!.v[d.getHours()] += v;
   });
   const days = [...byDay.values()];

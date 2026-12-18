@@ -1,7 +1,7 @@
 // The clock times the dashboard labels things with (fmt.ts). `npm test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { axisAt, clockAt } from "./fmt.ts";
+import { axisAt, clockAt, dateAt } from "./fmt.ts";
 
 const sec = (d: Date) => d.getTime() / 1000;
 
@@ -25,6 +25,7 @@ test("axisAt: the clock within a week, else the date, with the year past 300 day
 test("labelling thousands of cells is cheap: a table of hourly strips is drawn on every message", () => {
   const t0 = performance.now();
   for (let i = 0; i < 5000; i++) clockAt(1_700_000_000 + i * 3600);
-  // (A formatter made on each call took about 0.25 ms of these: over a second.)
-  assert.ok(performance.now() - t0 < 400, `5000 labels took ${Math.round(performance.now() - t0)} ms`);
+  for (let i = 0; i < 5000; i++) dateAt(1_700_000_000 + i * 3600);
+  // (A formatter made on each call took about 0.25 ms of these: 2.5 s; made once, a small part of that.)
+  assert.ok(performance.now() - t0 < 1000, `10000 labels took ${Math.round(performance.now() - t0)} ms`);
 });
