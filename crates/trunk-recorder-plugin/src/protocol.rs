@@ -250,6 +250,32 @@ pub struct Hello {
     /// (no `key` yet: a radio's is known once it opens).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<SourceScope>,
+    /// Which copy of the plugin this is ([`CopyInfo`]).
+    pub copy: CopyInfo,
+}
+
+/// Which copy of a plugin a process is. A plugin can be set up more than once (to upload to two
+/// servers, say): each copy is a process of its own, with settings of its own and systems of its
+/// own, told which it is here. Most plugins needn't care; one whose copies meet outside the
+/// recorder (an MQTT client id, a file they'd share) tells them apart by `label`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CopyInfo {
+    /// Its number: 1 for the first. It's the copy's for good: never another copy's, even once
+    /// that copy is removed.
+    pub number: u32,
+    /// Its name, as the user gave it (empty: one copy, not named).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// What the recorder calls it in its log, its plugin list and its delay rules: the plugin's id
+    /// for copy 1, `id#N` for copy N (empty: a recorder older than copies, so the first).
+    pub label: String,
+}
+
+impl Default for CopyInfo {
+    fn default() -> Self {
+        CopyInfo { number: 1, name: String::new(), label: String::new() }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1999,6 +2025,17 @@ mod tests {
         assert!(Level::Trace < Level::Info && Level::Warning < Level::Error && Level::Error < Level::Fatal, "least serious first");
         // A plugin's old spelling is still read.
         assert!(matches!(serde_json::from_str::<PluginMessage>(r#"{"type":"log","level":"warn","message":"m"}"#), Ok(PluginMessage::Log { level: Level::Warning, .. })));
+    }
+
+    /// A plugin is told which copy of it a process is; a hello from a recorder older than copies
+    /// says nothing of it, and reads as the first copy.
+    #[test]
+    fn a_hello_says_which_copy() {
+        use serde_json::json;
+        let HostMessage::Hello(h) = serde_json::from_value(json!({ "type": "hello", "copy": { "number": 3, "name": "County", "label": "rdioscanner#3" } })).unwrap() else { panic!("hello") };
+        assert_eq!(h.copy, CopyInfo { number: 3, name: "County".into(), label: "rdioscanner#3".into() });
+        let HostMessage::Hello(old) = serde_json::from_value(json!({ "type": "hello" })).unwrap() else { panic!("hello") };
+        assert_eq!(old.copy, CopyInfo { number: 1, name: String::new(), label: String::new() });
     }
 
     /// A newer recorder names a kind, a reason, a mode or a level this build has no name for:
