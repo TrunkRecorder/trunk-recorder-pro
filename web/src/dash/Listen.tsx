@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { formatMhz, systemColor } from "../config.ts";
-import { num } from "../fmt.ts";
+import { clockAt, formatter, num } from "../fmt.ts";
 import { Info } from "../charts.tsx";
 import { downloadCall, useSelect, web, type AppState } from "../controller.ts";
 import {
@@ -107,7 +107,7 @@ function catalog(s: Pick<AppState, "config" | "talkgroups">, calls: CallEntry[])
 }
 
 const labelOf = (c: CallEntry) => c.record.talkgroup_tag || `TG ${c.record.talkgroup}`;
-const timeOf = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const timeOf = (ms: number) => clockAt(ms / 1000, true);
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 /** The radio that spoke first, by name when known. */
@@ -420,7 +420,7 @@ function CallList({ s }: { s: ListenState }) {
             {l.loadingOlder ? "Loading…" : "Load older"}
           </button>
         )}
-        {oldest !== undefined && <span className="muted small">Back to <b>{new Date(oldest).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}</b></span>}
+        {oldest !== undefined && <span className="muted small">Back to <b>{formatter({ weekday: "short", hour: "2-digit", minute: "2-digit" }).format(oldest)}</b></span>}
       </footer>
     </>
   );
@@ -506,7 +506,7 @@ export function Talkgroups({ s }: { s: ListenState }) {
             {avoids.map(([k, until]) => (
               <button key={k} className="btn ghost small" onClick={() => letGo(k)} title="Play it again">
                 {name(k)}
-                <span className="muted"> {until ? `until ${new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""} ✕</span>
+                <span className="muted"> {until ? `until ${clockAt(until / 1000)}` : ""} ✕</span>
               </button>
             ))}
           </div>

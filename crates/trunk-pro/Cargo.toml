@@ -18,6 +18,8 @@ trunk-core.workspace = true
 trunk-app.workspace = true
 trunk-recorder-plugin.workspace = true
 serde_json.workspace = true
+# Live audio to browsers as Opus (opus_live): the encoder in Rust, no C library, so every release target builds it as it builds the rest.
+rusty-opus = "1"
 rtlsdr-nusb = "0.3"
 # Where a dongle is plugged in, and resetting it (radio::rtl): the version rtlsdr-nusb uses.
 nusb = "0.2"

@@ -342,7 +342,9 @@ From the recorder:
   state, config, talkgroups, unitNames, units, mdcUnits, heard, history, survey, tune (the
   last one, if any), monitorEvent, host
   (with control access also radios, keys, plugins, interfaces), then
-  hello        { version, platform, api, configPath?, surveyBands, capabilities, access, user? }
+  hello        { version, platform, computer?, startedAt?, api, configPath?, surveyBands, capabilities, access, user? }
+               computer: this computer's name; startedAt: when the recorder's process started, Unix s
+               (Stop and Start don't change it; absent in the browser build)
                access: "listen" | "control", what this connection may do; user: who signed in
                capabilities: what it can do beyond recording, of "service" (quit, files by path, log,
                M4A), "drivers" (USRP/Airspy/SoapySDR), "plugins", "interfaces", "host", "keys",
@@ -393,8 +395,9 @@ From the recorder:
   (more in protocol.ts; ignore types you don't use)
 To the recorder:
   { type: "start" }, { type: "stop" }
-  { type: "listen", on: true, system: null, talkgroup: null }   ("on" and both fields are always required;
-                                                                 optional voice: true, audio: false)
+  { type: "listen", on: true, filters: [] }   (filters: [{ system, talkgroup }, …], a call is heard when any
+                                              matches, either part left out for any; [] or none: every call;
+                                              optional voice: true, audio: false, codec: "opus" with audioOpus)
   { type: "setConfig", config: <the whole config>, version: <the last config message's> }
   { type: "setTalkgroups", system: <short name>, talkgroups: <Talkgroup rows, [] for none> }   all of them
     (a number twice: the later row); CSV is only for files: read one yourself and send its rows

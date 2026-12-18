@@ -123,6 +123,7 @@ mod logging;
 mod mdns;
 mod monitor;
 mod nxdntool;
+mod opus_live;
 mod p25synth;
 mod paths;
 mod perftool;
@@ -1035,6 +1036,8 @@ fn fatal(msg: &str) -> ! {
 
 fn serve(a: &Args) {
     use std::sync::{Arc, Mutex};
+    // (Asked now: where the OS can't say when this process started, this moment stands in, not the first connection's.)
+    platform::started_at();
     let config_path = paths::config_path(a.get("config"));
     paths::init(&config_path);
     let mut cfg = config::Config::load(&config_path).unwrap_or_else(|e| fatal(&e));
@@ -1177,6 +1180,7 @@ fn serve(a: &Args) {
         store,
         heard_last: Mutex::new(None),
         topics: Mutex::new(Default::default()),
+        opus: Default::default(),
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
         problems: Default::default(),

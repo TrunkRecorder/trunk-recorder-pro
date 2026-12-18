@@ -588,6 +588,19 @@ test("Platform: the clock as measured and as the OS says, and the light goes by 
   assert.match(page, /Unanswered\s*3 of 3 .*UDP port 123/);
 });
 
+test("Platform: This recorder, beside This computer, with its name, says when it started and how long it's been up", () => {
+  const c = defaultConfig();
+  c.server.name = "Scanner Pi";
+  running(c, []);
+  transport.onMessage({ type: "hello", version: "test", platform: "test", api: 1, access: "control", surveyBands: [], capabilities: [], startedAt: now() - 5400 });
+  setView("platform");
+  host({ os: synced });
+  const html = renderToString(<PlatformPage />);
+  assert.match(html, /<div class="columns">(?:(?!<div class="columns">).)*This computer(?:(?!<div class="columns">).)*This recorder/s, "side by side");
+  const page = text(html);
+  assert.match(page, /This recorder\s*Scanner Pi\s*Started .+up 1 h 30 m/);
+});
+
 test("Platform → Storage: each table with its rows, its indexes under it, biggest first", () => {
   const sizes = {
     objects: [

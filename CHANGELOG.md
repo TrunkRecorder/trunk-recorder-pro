@@ -9,7 +9,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   a list from a service (channels, pager groups) and lets the user set each one up had **Add** and **Remove** buttons
   that did nothing lasting, as marking the list `readOnly` made every field in it read-only too. A fixed list is
   counted and scrolls as a read-only one does, with nothing to add or remove, and its items' fields are edited unless
-  they're `readOnly` themselves. See [Settings schemas](docs/developer/plugins/protocol.md#settings-schemas).
+  they're `readOnly` themselves. A plugin that looks the list up again keeps the user's edits in what it saves. See [Settings schemas](docs/developer/plugins/protocol.md#settings-schemas).
+- **Live audio as Opus, about a tenth of the bytes, and `listen` of several talkgroups.** A page that asks
+  (`listen`'s `codec: "opus"`, when `hello.capabilities` has `audioOpus`) gets each call it hears as Opus; the built-in
+  **Listen** and client.js ask on their own over `https:` or `localhost`. `listen` takes `filters`, a list of
+  `{ system, talkgroup }` (`[]`: every call), in place of `system` and `talkgroup`.
+- **Platform: how long the recorder has been up.** Beside **This computer**, **This recorder** says
+  when the app started and how long it has been running (Stop and Start don't reset it). `hello` has
+  `startedAt` for it.
+- **A Radio system page with many talkgroups no longer stalls.** Each hour cell of a talkgroup's strip made a new time
+  formatter, and the page is drawn on every message: with 109 talkgroups a draw took 0.7 s, so the page fell behind and its
+  connection reopened. Date and time formatters are now made once, everywhere the dashboard shows a time.
 - **`trunk-pro plugin run --settings` reads a system's settings by its short name again**, as the docs have it.
   They were dropped without a word, so a plugin under test ran as if no system was set up. A name that's none of
   the calls' or the config's systems is now said. And a system only the calls name is told to the plugin by the

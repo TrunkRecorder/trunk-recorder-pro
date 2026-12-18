@@ -13,7 +13,7 @@
 export const systemName = (status, system) => status?.systemNames?.[system] ?? "";
 
 /**
- * A live-audio frame (binary message) → { system, callId, talkgroup, samples }
+ * A live-audio frame of PCM (binary message, type 2) → { system, callId, talkgroup, samples }
  * (Float32Array, 8000 per second), or null if it isn't one.
  */
 export function decodeAudioFrame(buf) {
@@ -22,6 +22,209 @@ export function decodeAudioFrame(buf) {
   const samples = new Float32Array((buf.byteLength - 11) >> 1);
   for (let i = 0; i < samples.length; i++) samples[i] = v.getInt16(11 + 2 * i, true) / 32768;
   return { system: v.getUint16(1, true), callId: v.getUint32(3, true), talkgroup: v.getUint32(7, true), samples };
+}
+
+/**
+ * A live-audio frame of Opus (type 3) → { system, callId, talkgroup, packets } (each packet a
+ * Uint8Array: 20 ms of the call, 8 kHz mono), or null if it isn't one.
+ */
+export function parseOpusFrame(buf) {
+  const v = new DataView(buf);
+  if (buf.byteLength < 13 || v.getUint8(0) !== 3) return null;
+  const n = v.getUint16(11, true);
+  const packets = [];
+  let at = 13;
+  for (let i = 0; i < n; i++) {
+    if (at + 2 > buf.byteLength) return null;
+    const len = v.getUint16(at, true);
+    if (at + 2 + len > buf.byteLength) return null;
+    packets.push(new Uint8Array(buf, at + 2, len));
+    at += 2 + len;
+  }
+  return { system: v.getUint16(1, true), callId: v.getUint32(3, true), talkgroup: v.getUint32(7, true), packets };
+}
+
+/**
+ * Whether a `listen` of `filters` ([{ system, talkgroup }, …]) wants a call of talkgroup `tg` of the
+ * system `shortName`: any of them matches it (a filter without a system or a talkgroup takes any), or
+ * there are none (every call). The recorder's rule.
+ */
+export function listenWants(filters, shortName, tg) {
+  return !filters.length || filters.some((f) => (f.system == null || f.system === shortName) && (f.talkgroup == null || f.talkgroup === tg));
+}
+
+/**
+ * A message as sent on a connection: a `listen` for audio asks for Opus (`codec: "opus"`) when
+ * `opus` (the recorder offers it and this browser decodes it: opusOffered()); anything else as it is.
+ */
+export function withOpus(msg, opus) {
+  return msg.type === "listen" && msg.on && opus && msg.audio !== false ? { ...msg, codec: "opus" } : msg;
+}
+
+const OPUS = { codec: "opus", sampleRate: 8000, numberOfChannels: 1 };
+const PACKET_SAMPLES = 160; // 20 ms at 8 kHz
+let opusProbe;
+
+/**
+ * Whether this browser can decode the recorder's Opus audio (WebCodecs' AudioDecoder, which only a
+ * secure context has: https, or localhost). Asked once; the answer is a Promise of true or false.
+ */
+export function opusSupported() {
+  if (typeof AudioDecoder !== "function" || typeof EncodedAudioChunk !== "function") return Promise.resolve(false);
+  opusProbe ??= AudioDecoder.isConfigSupported(OPUS).then(
+    (r) => !!r.supported,
+    () => false,
+  );
+  return opusProbe;
+}
+
+/**
+ * Whether a recorder with these `hello.capabilities` can send this browser Opus: it has `audioOpus`, and
+ * opusSupported(). A Promise of true or false. (A page that keeps its own connection asks for
+ * `codec: "opus"` in `listen` once this is true, and as PCM until then.)
+ * @param {readonly string[] | undefined} capabilities
+ * @returns {Promise<boolean>}
+ */
+export function opusOffered(capabilities) {
+  return capabilities?.includes("audioOpus") ? opusSupported() : Promise.resolve(false);
+}
+
+/** A decoded AudioData as 8 kHz mono floats (a decoder may give another rate: averaged down to this one). */
+function mono8k(data) {
+  const n = data.numberOfFrames;
+  const raw = new Float32Array(n);
+  data.copyTo(raw, { planeIndex: 0, format: "f32-planar" });
+  const rate = data.sampleRate;
+  if (rate === 8000) return raw;
+  const m = Math.round((n * 8000) / rate);
+  const step = rate / 8000;
+  const out = new Float32Array(m);
+  for (let i = 0; i < m; i++) {
+    const a = Math.floor(i * step);
+    const b = Math.min(n, Math.max(a + 1, Math.floor((i + 1) * step)));
+    let sum = 0;
+    for (let j = a; j < b; j++) sum += raw[j];
+    out[i] = sum / Math.max(1, b - a);
+  }
+  return out;
+}
+
+/**
+ * Takes the recorder's binary audio messages, PCM (type 2) and Opus (type 3) alike, and gives each
+ * as one chunk, { system, callId, talkgroup, samples } as decodeAudioFrame does, in the order it
+ * arrived within its call: an Opus frame decodes asynchronously, and a PCM frame that follows it (the
+ * recorder sends PCM instead for a call it didn't encode) waits for it.
+ *
+ *   const audio = new AudioReceiver((chunk) => player.play(chunk));
+ *   ws.onmessage = (ev) => typeof ev.data !== "string" && audio.handle(ev.data);
+ *
+ * One decoder per call, closed when the call has been quiet a while, or by reset().
+ */
+export class AudioReceiver {
+  /** @param {(chunk: {system: number, callId: number, talkgroup: number, samples: Float32Array}) => void} onChunk */
+  constructor(onChunk) {
+    this.onChunk = onChunk;
+    this.calls = new Map();
+    this.idleMs = 15000;
+  }
+
+  /** One binary message; whether it was audio. */
+  handle(buf) {
+    if (!buf.byteLength) return false;
+    const type = new DataView(buf).getUint8(0);
+    const now = Date.now();
+    for (const [id, c] of this.calls) if (now - c.seen > this.idleMs) this._drop(id);
+    if (type === 2) {
+      const chunk = decodeAudioFrame(buf);
+      if (!chunk) return false;
+      const call = this.calls.get(chunk.callId);
+      if (call?.queue.length) {
+        call.seen = now;
+        call.queue.push({ done: true, chunk });
+      } else {
+        this.onChunk(chunk);
+      }
+      return true;
+    }
+    if (type === 3) {
+      const f = parseOpusFrame(buf);
+      if (!f) return false;
+      const call = this._call(f.callId, now);
+      if (!call) return true; // no decoder: this one isn't heard (the recorder is asked for PCM when there's none)
+      call.queue.push({ done: false, need: f.packets.length * PACKET_SAMPLES, meta: { system: f.system, callId: f.callId, talkgroup: f.talkgroup } });
+      try {
+        for (const p of f.packets) call.dec.decode(new EncodedAudioChunk({ type: "key", timestamp: (call.ts += 20000), data: p }));
+      } catch {
+        this._drop(f.callId);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** Forget every call: a new connection starts afresh. */
+  reset() {
+    for (const id of [...this.calls.keys()]) this._drop(id);
+  }
+
+  _call(id, now) {
+    let c = this.calls.get(id);
+    if (c) {
+      c.seen = now;
+      return c;
+    }
+    try {
+      c = { dec: null, queue: [], carry: new Float32Array(0), seen: now, ts: 0 };
+      c.dec = new AudioDecoder({
+        output: (data) => {
+          try {
+            const s = mono8k(data);
+            const all = new Float32Array(c.carry.length + s.length);
+            all.set(c.carry);
+            all.set(s, c.carry.length);
+            c.carry = all;
+          } finally {
+            data.close();
+          }
+          this._drain(c);
+        },
+        error: () => this._drop(id),
+      });
+      c.dec.configure(OPUS);
+    } catch {
+      return null;
+    }
+    this.calls.set(id, c);
+    return c;
+  }
+
+  /** Give what's decoded to the frames waiting for it, oldest first, and what's behind them that was never Opus. */
+  _drain(c) {
+    for (;;) {
+      const h = c.queue[0];
+      if (!h) {
+        c.carry = new Float32Array(0);
+        return;
+      }
+      if (h.done) {
+        c.queue.shift();
+        this.onChunk(h.chunk);
+      } else if (c.carry.length >= h.need) {
+        const samples = c.carry.slice(0, h.need);
+        c.carry = c.carry.slice(h.need);
+        c.queue.shift();
+        this.onChunk({ ...h.meta, samples });
+      } else return;
+    }
+  }
+
+  _drop(id) {
+    const c = this.calls.get(id);
+    this.calls.delete(id);
+    try {
+      c?.dec?.close();
+    } catch {}
+  }
 }
 
 /**
@@ -64,7 +267,7 @@ export class TrunkClient {
 
     this.connected = false;
     this.version = null;
-    /** What the recorder can do beyond recording (hello.capabilities: "service", "drivers", "plugins", "interfaces", "host", "keys"). */
+    /** What the recorder can do beyond recording (hello.capabilities: "service", "drivers", "plugins", "interfaces", "host", "keys", "audioOpus", …). */
     this.capabilities = [];
     /** What this connection may do (hello.access): "listen" or "control"; null until greeted. */
     this.access = null;
@@ -98,6 +301,9 @@ export class TrunkClient {
 
     this._handlers = new Map();
     this._listen = null;
+    // Whether this connection asks for the audio as Opus: the recorder has it and this browser can decode it.
+    this._opus = false;
+    this._audio = new AudioReceiver((chunk) => this._emit("audio", chunk));
     this._topics = [];
     this._ws = null;
     this._queue = [];
@@ -176,15 +382,33 @@ export class TrunkClient {
   }
 
   /**
-   * Live audio on this connection: listen() every call, listen({ talkgroup })
-   * one talkgroup's, listen({ system, talkgroup }) one system's (`system`: its
-   * short name), listen(false) none. `voice: true` adds the vocoder frames
-   * (on("voice", (m) => m.chunk)); `audio: false` leaves out the PCM: listen({ voice: true, audio: false }).
-   * Kept across reconnects. Chunks come to on("audio", …).
+   * Live audio on this connection: listen() every call, listen({ filters: [{ system, talkgroup }, …] })
+   * the calls any of them matches (`system`: a short name; leave either out for any), listen(false) none.
+   * listen({ system, talkgroup }) is listen({ filters: [{ system, talkgroup }] }). `voice: true` adds the
+   * vocoder frames (on("voice", (m) => m.chunk)); `audio: false` leaves out the audio:
+   * listen({ voice: true, audio: false }). Kept across reconnects. Chunks come to on("audio", …).
+   *
+   * The audio is sent as Opus, a tenth of the bytes, when the recorder can (`capabilities` has
+   * "audioOpus") and this browser can decode it (opusSupported(); WebCodecs needs https or localhost);
+   * otherwise as PCM. Either way a chunk is { system, callId, talkgroup, samples }. `opus: false` asks for PCM.
    */
-  listen(filter = {}) {
-    this._listen = filter === false ? null : { system: filter.system ?? null, talkgroup: filter.talkgroup ?? null, voice: !!filter.voice, audio: filter.audio ?? true };
-    this.send(this._listen ? { type: "listen", on: true, ...this._listen } : { type: "listen", on: false, system: null, talkgroup: null });
+  listen(want = {}) {
+    if (want === false) {
+      this._listen = null;
+      this._audio.reset();
+      this._sendListen();
+      return;
+    }
+    const one = want.system != null || want.talkgroup != null ? [{ system: want.system ?? null, talkgroup: want.talkgroup ?? null }] : [];
+    this._listen = { filters: want.filters ?? one, voice: !!want.voice, audio: want.audio ?? true, opus: want.opus ?? true };
+    this._sendListen();
+  }
+
+  /** The `listen` message as it stands: what's asked for, and Opus when this connection can. */
+  _sendListen() {
+    if (!this._listen) return this.send({ type: "listen", on: false });
+    const { opus, ...want } = this._listen;
+    this.send(withOpus({ type: "listen", on: true, ...want }, opus && this._opus));
   }
 
   /**
@@ -323,8 +547,7 @@ export class TrunkClient {
     };
     ws.onmessage = (ev) => {
       if (typeof ev.data !== "string") {
-        const chunk = decodeAudioFrame(ev.data);
-        if (chunk) this._emit("audio", chunk);
+        this._audio.handle(ev.data);
         return;
       }
       const m = JSON.parse(ev.data);
@@ -335,6 +558,7 @@ export class TrunkClient {
     };
     ws.onclose = () => {
       this._ws = null;
+      this._audio.reset();
       if (this.connected) {
         this.connected = false;
         this._emit("connection", false);
@@ -360,8 +584,18 @@ export class TrunkClient {
           this.connected = true;
           this._emit("connection", true);
         }
-        // Listening is per connection: ask again.
-        if (this._listen) this.send({ type: "listen", on: true, ...this._listen });
+        // Listening is per connection: ask again. As PCM first, which any recorder sends; then as
+        // Opus, once it's known that this recorder offers it and this browser can decode it.
+        this._opus = false;
+        if (this._listen) this._sendListen();
+        {
+          const ws = this._ws;
+          opusOffered(this.capabilities).then((ok) => {
+            if (!ok || this._ws !== ws) return;
+            this._opus = true;
+            if (this._listen) this._sendListen();
+          });
+        }
         if (this._topics.length) this.send({ type: "subscribe", topics: this._topics });
         break;
       case "state":

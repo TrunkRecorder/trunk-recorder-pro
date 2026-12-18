@@ -325,7 +325,9 @@ A save is refused when it would restart the plugin: it has to take its settings 
 set; the `message` says which. Each save that changes something is logged. Mark the fields it
 fills in `readOnly` so the form shows them rather than letting them be typed over; a list whose items
 it fills in, for the user to set up but not add to, is `x-fixed`
-([Settings schemas](../developer/plugins/protocol.md#settings-schemas)). This is for
+([Settings schemas](../developer/plugins/protocol.md#settings-schemas)); when it looks such a list up
+again, it carries each item's user-edited fields over (matched by an id of its own) into what it
+saves, since a save replaces the list whole. This is for
 settings, which the user sees and edits; a plugin's own state goes in its data folder. (Since SDK
 0.10.0.)
 

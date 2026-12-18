@@ -1134,9 +1134,10 @@
         "calls",
         "history",
         "tuneGain",
-        "releaseRadio"
+        "releaseRadio",
+        "audioOpus"
       ],
-      "description": "Something a recorder can do beyond recording (`hello.capabilities`).\n- `service`: a program of its own on a computer: quit, start recording when it starts, log files, M4A encoding, files by path (capture files, channel files, browsing folders, a Trunk Recorder config, the recordings folder, the RAM spool, keeping audio and JSON once plugins are done)\n- `drivers`: radio drivers beyond RTL-SDR (USRP, Airspy, SoapySDR), finding radios, an RTL-SDR's USB transfer sizes\n- `plugins`: plugins (listing, adding, the store, their settings)\n- `interfaces`: other interfaces, served on ports of their own\n- `host`: the computer's and plugins' figures (`host`)\n- `keys`: key containers opened with a password\n- `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open\n- `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)\n- `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)"
+      "description": "Something a recorder can do beyond recording (`hello.capabilities`).\n- `service`: a program of its own on a computer: quit, start recording when it starts, log files, M4A encoding, files by path (capture files, channel files, browsing folders, a Trunk Recorder config, the recordings folder, the RAM spool, keeping audio and JSON once plugins are done)\n- `drivers`: radio drivers beyond RTL-SDR (USRP, Airspy, SoapySDR), finding radios, an RTL-SDR's USB transfer sizes\n- `plugins`: plugins (listing, adding, the store, their settings)\n- `interfaces`: other interfaces, served on ports of their own\n- `host`: the computer's and plugins' figures (`host`)\n- `keys`: key containers opened with a password\n- `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open\n- `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)\n- `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)\n- `audioOpus`: live audio as Opus on request (`listen`'s `codec: \"opus\"`, binary frame type 3)"
     },
     "CaptureRule": {
       "type": "object",
@@ -2713,6 +2714,10 @@
             "computer": {
               "type": "string",
               "description": "This computer's name: what the recorder is called (tab title, rail) when `server.name` is empty."
+            },
+            "startedAt": {
+              "type": "number",
+              "description": "When this recorder (its process) started, Unix s: Stop and Start don't change it. Absent: the browser build."
             },
             "api": {
               "type": "number",
@@ -5891,6 +5896,25 @@
         "one"
       ],
       "description": "Which computers an address listened on lets connect directly (crates/trunk-pro/src/reach.rs)."
+    },
+    "ListenFilter": {
+      "type": "object",
+      "properties": {
+        "system": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "talkgroup": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "One of what a `listen` wants: a system's calls (its short name) and / or one of its talkgroups'. Neither: every call."
     },
     "LockableKeys": {
       "type": "object",
@@ -12701,30 +12725,25 @@
             "on": {
               "type": "boolean"
             },
-            "system": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "talkgroup": {
-              "type": [
-                "number",
-                "null"
-              ]
+            "filters": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ListenFilter"
+              }
             },
             "voice": {
               "type": "boolean"
             },
             "audio": {
               "type": "boolean"
+            },
+            "codec": {
+              "type": "string"
             }
           },
           "required": [
             "type",
-            "on",
-            "system",
-            "talkgroup"
+            "on"
           ],
           "additionalProperties": false
         },
