@@ -6872,6 +6872,61 @@
       "additionalProperties": false,
       "description": "One copy of a plugin: a process of its own, with its own settings (its own server, say), on for the systems it isn't turned off for."
     },
+    "PluginCopyRuntime": {
+      "type": "object",
+      "properties": {
+        "copy": {
+          "type": "number"
+        },
+        "state": {
+          "$ref": "#/definitions/PluginState"
+        },
+        "message": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "number"
+        },
+        "skipped": {
+          "type": "number"
+        },
+        "declined": {
+          "type": "number"
+        },
+        "failed": {
+          "type": "number"
+        },
+        "unreported": {
+          "type": "number"
+        },
+        "lastFailure": {
+          "type": "string"
+        },
+        "metrics": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PluginMetrics"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "copy",
+        "state",
+        "message",
+        "ok",
+        "skipped",
+        "declined",
+        "failed",
+        "unreported",
+        "lastFailure"
+      ],
+      "additionalProperties": false,
+      "description": "One copy of a plugin, how it's doing (`runtime.copies[]`): its words are its own, not said to be the copy's."
+    },
     "PluginEndpoint": {
       "type": "object",
       "properties": {
@@ -7267,6 +7322,9 @@
               "time": {
                 "type": "number"
               },
+              "copy": {
+                "type": "number"
+              },
               "level": {
                 "$ref": "#/definitions/LogLevel"
               },
@@ -7276,11 +7334,13 @@
             },
             "required": [
               "time",
+              "copy",
               "level",
               "text"
             ],
             "additionalProperties": false
-          }
+          },
+          "description": "Its recent log lines, each with the copy that said it (its number)."
         },
         "metrics": {
           "anyOf": [
@@ -7377,26 +7437,9 @@
         "copies": {
           "type": "array",
           "items": {
-            "type": "object",
-            "properties": {
-              "copy": {
-                "type": "number"
-              },
-              "state": {
-                "$ref": "#/definitions/PluginState"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "copy",
-              "state",
-              "message"
-            ],
-            "additionalProperties": false
+            "$ref": "#/definitions/PluginCopyRuntime"
           },
-          "description": "Each copy's state and message, by its number (a copy's block shows its own; `state` and `message` are what they come to)."
+          "description": "Each copy's own, by its number (a copy's block shows its own; the plugin's state, counts and `metrics` are what they come to)."
         }
       },
       "required": [
@@ -7410,8 +7453,7 @@
         "needs",
         "log"
       ],
-      "additionalProperties": false,
-      "description": "How a plugin is doing while recording."
+      "additionalProperties": false
     },
     "PluginSchema": {
       "type": "object",

@@ -80,12 +80,10 @@ pub struct Runtime {
     /// on for ([`Launch::unset`]): it isn't started until they're filled in, and the interface
     /// says it needs setting up. Judged from the config as it is, recording or not.
     pub needs: Vec<String>,
-    /// Each copy's state and message (with several copies: what the copy's block shows), by its
-    /// number. `state`, `message` and `metrics` are what the copies' come to.
-    #[serde(serialize_with = "copy_states")]
-    copies: BTreeMap<CopyId, (State, String)>,
-    #[serde(skip)]
-    copy_metrics: BTreeMap<CopyId, Metrics>,
+    /// Each copy's own state, counts and figures ([`CopyRuntime`]), by its number: the plugin's
+    /// `state`, `message`, counts and `metrics` are what its copies' come to.
+    #[serde(serialize_with = "copy_runtimes")]
+    copies: BTreeMap<CopyId, CopyRuntime>,
     /// Each copy's notices, by key.
     #[serde(skip)]
     copy_notices: BTreeMap<(CopyId, String), (State, String)>,
@@ -98,9 +96,38 @@ pub struct Runtime {
     unreported_said: Option<Instant>,
 }
 
-/// [`Runtime::copies`] for the interface: `[{ copy, state, message }]`.
-fn copy_states<S: serde::Serializer>(copies: &BTreeMap<CopyId, (State, String)>, s: S) -> Result<S::Ok, S::Error> {
-    s.collect_seq(copies.iter().map(|(c, (state, message))| json!({ "copy": c.0, "state": state, "message": message })))
+/// [`Runtime::copies`] for the interface: a list, by number.
+fn copy_runtimes<S: serde::Serializer>(copies: &BTreeMap<CopyId, CopyRuntime>, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(copies.values())
+}
+
+/// One copy of a plugin, how it's doing (`runtime.copies[]`): what its card's block for it shows,
+/// and what its problem is judged from. Its words are its own (not said to be the copy's).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyRuntime {
+    /// Its number ([`CopyId`]).
+    pub copy: u32,
+    pub state: State,
+    pub message: String,
+    /// Its results since recording started, as the plugin's.
+    pub ok: u64,
+    pub skipped: u64,
+    pub declined: u64,
+    pub failed: u64,
+    pub unreported: u64,
+    pub last_failure: String,
+    /// What it last said of its work (queue, timing, services), if it says.
+    pub metrics: Option<Metrics>,
+    /// Its results per minute, the last hour (as the plugin's `minutes`): what its problem goes by.
+    #[serde(skip)]
+    minutes: VecDeque<(i64, [u32; 5])>,
+}
+
+impl CopyRuntime {
+    fn new(copy: CopyId, state: State) -> CopyRuntime {
+        CopyRuntime { copy: copy.0, state, message: String::new(), ok: 0, skipped: 0, declined: 0, failed: 0, unreported: 0, last_failure: String::new(), metrics: None, minutes: VecDeque::new() }
+    }
 }
 
 /// One of a plugin's notices: its state (warning, error, or ok), and what it says.
@@ -135,7 +162,6 @@ impl Default for Runtime {
             notices: Vec::new(),
             needs: Vec::new(),
             copies: BTreeMap::new(),
-            copy_metrics: BTreeMap::new(),
             copy_notices: BTreeMap::new(),
             titles: BTreeMap::new(),
             unreported_said: None,
@@ -158,11 +184,25 @@ pub struct Reason {
 const REASONS: usize = 8;
 
 impl Runtime {
-    /// A result: counted, in its minute, and (all but done) by what the plugin said.
-    fn count(&mut self, outcome: Outcome, message: &str) {
+    /// Copy `copy`'s part ([`CopyRuntime`]).
+    fn copy(&mut self, copy: CopyId) -> &mut CopyRuntime {
+        self.copies.entry(copy).or_insert_with(|| CopyRuntime::new(copy, State::Starting))
+    }
+
+    /// Copy `copy`'s result: counted, in its minute, and (all but done) by what the plugin said;
+    /// the copy's too. `failure`: what a failure is said to be (with which call).
+    fn count(&mut self, copy: CopyId, outcome: Outcome, message: &str, failure: &str) {
         let t = crate::clock::unix_s();
+        let k = self.copy(copy);
+        minute(&mut k.minutes, t)[outcome as usize] += 1;
+        match outcome {
+            Outcome::Ok => k.ok += 1,
+            Outcome::Skipped => k.skipped += 1,
+            Outcome::Declined => k.declined += 1,
+            Outcome::Failed => (k.failed, k.last_failure) = (k.failed + 1, failure.to_string()),
+        }
         self.last_result = Some(t);
-        self.minute(t)[outcome as usize] += 1;
+        minute(&mut self.minutes, t)[outcome as usize] += 1;
         match outcome {
             Outcome::Ok => {
                 self.ok += 1;
@@ -187,36 +227,28 @@ impl Runtime {
         self.reasons.sort_by_key(|r| std::cmp::Reverse(r.calls));
     }
 
-    /// The minute `t` (Unix s) is in, its counts: the newest, the last hour kept.
-    fn minute(&mut self, t: f64) -> &mut [u32; 5] {
-        let m = (t as i64).div_euclid(60) * 60;
-        if self.minutes.back().is_none_or(|b| b.0 != m) {
-            self.minutes.push_back((m, [0; 5]));
-            while self.minutes.front().is_some_and(|f| f.0 <= m - 3600) {
-                self.minutes.pop_front();
-            }
-        }
-        &mut self.minutes.back_mut().unwrap().1
-    }
-
     /// A call it never reported on: unreported, in its minute (its last result and failures stay
     /// what it said); its log says how many, at most every [`SAY_EVERY`].
-    fn no_result(&mut self) -> Option<String> {
-        self.minute(crate::clock::unix_s())[4] += 1;
+    fn no_result(&mut self, copy: CopyId) -> Option<String> {
+        let t = crate::clock::unix_s();
+        let k = self.copy(copy);
+        minute(&mut k.minutes, t)[4] += 1;
+        k.unreported += 1;
+        minute(&mut self.minutes, t)[4] += 1;
         self.unreported += 1;
         if self.unreported_said.is_some_and(|s| s.elapsed() <= SAY_EVERY) {
             return None;
         }
         self.unreported_said = Some(Instant::now());
         let text = format!("didn't report on {} call(s) within an hour, so far", self.unreported);
-        self.add_log(Level::Warning, text.clone());
+        self.add_log(copy, Level::Warning, text.clone());
         Some(text)
     }
 
     /// A line in its log (none at Debug), the newest [`LOG_LINES`].
-    fn add_log(&mut self, level: Level, text: String) {
+    fn add_log(&mut self, copy: CopyId, level: Level, text: String) {
         if level != Level::Debug {
-            self.log.push_back(LogEntry { time: crate::clock::unix_s(), level, text });
+            self.log.push_back(LogEntry { time: crate::clock::unix_s(), copy: copy.0, level, text });
             if self.log.len() > LOG_LINES {
                 self.log.pop_front();
             }
@@ -225,7 +257,8 @@ impl Runtime {
 
     /// Copy `copy`'s state: the plugin's is the worst of its copies' and their notices.
     fn set_state(&mut self, copy: CopyId, state: State, message: &str) {
-        self.copies.insert(copy, (state, message.to_string()));
+        let k = self.copy(copy);
+        (k.state, k.message) = (state, message.to_string());
         self.fold();
     }
 
@@ -251,7 +284,7 @@ impl Runtime {
             Some(t) => format!("{t}: {m}"),
             None => m.to_string(),
         };
-        let states = self.copies.iter().map(|(c, (s, m))| (*c, *s, m));
+        let states = self.copies.iter().map(|(c, k)| (*c, k.state, &k.message));
         let notices = self.copy_notices.iter().map(|((c, _), (s, m))| (*c, *s, m));
         let all: Vec<_> = states.chain(notices).collect();
         if let Some((c, st, msg)) = all.into_iter().rev().max_by_key(|(_, s, _)| *s) {
@@ -261,10 +294,17 @@ impl Runtime {
         self.notices = self.copy_notices.iter().map(|((c, _), (s, m))| RuntimeNotice { state: *s, message: said(*c, m) }).collect();
     }
 
+    /// Copy `copy`'s worst: its state or one of its notices (of equals, its state), and its words.
+    fn copy_worst(&self, copy: CopyId) -> Option<(State, &str)> {
+        let own = self.copies.get(&copy).map(|k| (k.state, k.message.as_str()));
+        let notices = self.copy_notices.iter().filter(|((c, _), _)| *c == copy).map(|(_, (s, m))| (*s, m.as_str()));
+        own.into_iter().chain(notices).rev().max_by_key(|(s, _)| *s)
+    }
+
     /// Copy `copy`'s figures: the plugin's are its copies' together.
     fn set_metrics(&mut self, copy: CopyId, m: Metrics) {
-        self.copy_metrics.insert(copy, m);
-        let mut all = self.copy_metrics.values();
+        self.copy(copy).metrics = Some(m);
+        let mut all = self.copies.values().filter_map(|k| k.metrics.as_ref());
         let mut sum = all.next().cloned().unwrap_or_default();
         let add = |a: &mut Option<u64>, b: Option<u64>| {
             if b.is_some() {
@@ -307,11 +347,25 @@ impl Runtime {
 pub struct LogEntry {
     /// Unix seconds.
     pub time: f64,
+    /// The copy that said it, by its number ([`CopyId`]).
+    pub copy: u32,
     pub level: Level,
     pub text: String,
 }
 
 const LOG_LINES: usize = 50;
+
+/// The minute `t` (Unix s) is in, its counts in `minutes`: the newest, the last hour kept.
+fn minute(minutes: &mut VecDeque<(i64, [u32; 5])>, t: f64) -> &mut [u32; 5] {
+    let m = (t as i64).div_euclid(60) * 60;
+    if minutes.back().is_none_or(|b| b.0 != m) {
+        minutes.push_back((m, [0; 5]));
+        while minutes.front().is_some_and(|f| f.0 <= m - 3600) {
+            minutes.pop_front();
+        }
+    }
+    &mut minutes.back_mut().unwrap().1
+}
 
 /// An executable's modification time, and what `--describe` said then.
 type Described = (Option<SystemTime>, Result<Manifest, String>);
@@ -475,24 +529,25 @@ impl Plugins {
         ToClient::Plugins(body(json!({ "plugins": plugins, "encoderFound": found })))
     }
 
-    /// The problems of each plugin that's on ([`trunk_app::problems::plugin`]): it can't be run, or
-    /// while it runs, a service it talks to down, its own word, or too many of its last hour's calls failed.
+    /// The problems of each copy of a plugin that's on ([`trunk_app::problems::plugin`], by its
+    /// label): it can't be run, or while it runs, a service it talks to down, its own word, or too
+    /// many of its last hour's calls failed. Each copy is judged by its own.
     pub fn problems(&self, cfg: &Config) -> Vec<trunk_app::problems::Problem> {
         use trunk_app::problems::{plugin, PluginFacts};
         let facts: Vec<(PluginFacts, PathBuf)> = {
             let rt = self.runtime.lock().unwrap();
-            let on = cfg.plugins.iter().filter(|(_, e)| e.enabled());
-            on.map(|(id, e)| {
-                let mut f = PluginFacts { id: id.clone(), ..Default::default() };
-                if let Some(r) = rt.get(id).filter(|r| r.state != State::Off) {
-                    f.state = match r.state {
-                        State::Warning => Some((Level::Warning, r.message.clone())),
-                        State::Error => Some((Level::Error, r.message.clone())),
+            let on = cfg.plugins.iter().flat_map(|(id, e)| e.copies.iter().filter(|c| c.enabled).map(move |c| (id, e, c.id)));
+            on.map(|(id, e, copy)| {
+                let mut f = PluginFacts { id: super::copy_label(id, copy), ..Default::default() };
+                if let Some((r, k)) = rt.get(id).and_then(|r| Some((r, r.copies.get(&copy)?))).filter(|(_, k)| k.state != State::Off) {
+                    f.state = match r.copy_worst(copy) {
+                        Some((State::Warning, m)) => Some((Level::Warning, m.to_string())),
+                        Some((State::Error, m)) => Some((Level::Error, m.to_string())),
                         _ => None,
                     };
-                    let down = r.metrics.as_ref().and_then(|m| m.endpoints.iter().find(|x| x.state == trunk_recorder_plugin::EndpointState::Down));
+                    let down = k.metrics.as_ref().and_then(|m| m.endpoints.iter().find(|x| x.state == trunk_recorder_plugin::EndpointState::Down));
                     f.down = down.map(|x| (x.name.clone(), x.last_error.clone()));
-                    let [ok, failed, unreported] = r.minutes.iter().fold([0u64; 3], |a, (_, b)| [a[0] + b[0] as u64, a[1] + b[3] as u64, a[2] + b[4] as u64]);
+                    let [ok, failed, unreported] = k.minutes.iter().fold([0u64; 3], |a, (_, b)| [a[0] + b[0] as u64, a[1] + b[3] as u64, a[2] + b[4] as u64]);
                     (f.failed, f.tries, f.unreported) = (failed, ok + failed, unreported);
                 }
                 (f, executable(id, e))
@@ -616,8 +671,7 @@ impl Plugins {
                 }
                 r.state = if e.enabled() { State::Starting } else { State::Off };
                 r.message.clear();
-                r.copies = e.copies.iter().map(|c| (c.id, (if c.enabled { State::Starting } else { State::Off }, String::new()))).collect();
-                r.copy_metrics.clear();
+                r.copies = e.copies.iter().map(|c| (c.id, CopyRuntime::new(c.id, if c.enabled { State::Starting } else { State::Off }))).collect();
                 r.copy_notices.clear();
                 r.notices.clear();
             }
@@ -773,17 +827,18 @@ impl Plugins {
                     None => text.to_string(),
                 };
                 match &n {
-                    Note::Log { level, text, .. } => r.add_log(*level, tell(text)),
+                    Note::Log { level, text, .. } => r.add_log(copy, *level, tell(text)),
                     // (Its health is its problem, `pluginState`: the monitor's list tells its events.)
                     Note::State { state, message, .. } => r.set_state(copy, *state, message),
                     Note::Notice { key, state, message, .. } => r.set_notice(copy, key.as_deref(), *state, message),
                     Note::Result { outcome, message, path, .. } => {
-                        r.count(*outcome, message);
+                        let failure = format!("{path}: {message}");
+                        r.count(copy, *outcome, message, &failure);
                         if *outcome == Outcome::Failed {
-                            r.last_failure = tell(&format!("{path}: {message}"));
+                            r.last_failure = tell(&failure);
                         }
                     }
-                    Note::NoResult { .. } => said = r.no_result(),
+                    Note::NoResult { .. } => said = r.no_result(copy),
                     Note::Metrics { metrics, .. } => r.set_metrics(copy, metrics.clone()),
                     Note::Alert { .. } => {}
                 }
@@ -974,6 +1029,31 @@ mod tests {
     /// Health, and not as a failure: its failures, reasons and last result stay what it said; its log
     /// says how many, not once a call; a report that comes after isn't counted again; and a plugin
     /// removed since has nothing counted.
+    /// Each copy of a plugin has its own counts, figures and log lines (`runtime.copies`, each
+    /// line's `copy`), and its own problem, about its label: two servers' troubles stay apart.
+    #[test]
+    fn each_copy_has_its_own_figures_and_problem() {
+        let p = Plugins::new(tokio::sync::broadcast::channel(8).0, trunk_app::stats::Shared::new());
+        let cfg = Config::from_value(json!({ "configVersion": 1, "plugins": { "up": { "path": "/nowhere/up", "nextCopyId": 3,
+            "copies": [{ "id": 1, "name": "Home", "enabled": true }, { "id": 2, "name": "Club", "enabled": true }] } } })).unwrap();
+        p.name_copies(&cfg);
+        let notes = p.card_notes();
+        let result = |plugin: &str, outcome| Note::Result { plugin: plugin.into(), path: "sys/a".into(), outcome, message: "401".into(), url: String::new(), took_ms: None };
+        notes(result("up", Outcome::Ok));
+        notes(result("up#2", Outcome::Failed));
+        notes(Note::Metrics { plugin: "up#2".into(), metrics: Metrics { queued: Some(3), ..Default::default() } });
+        notes(Note::Log { plugin: "up#2".into(), level: Level::Warning, text: "key refused".into() });
+        let v = json!(p.runtime.lock().unwrap()["up"]);
+        assert_eq!((v["ok"].as_u64(), v["failed"].as_u64()), (Some(1), Some(1)), "the plugin's: its copies' together");
+        let copies = v["copies"].as_array().unwrap();
+        assert_eq!(copies.iter().map(|k| (k["copy"].as_u64().unwrap(), k["ok"].as_u64().unwrap(), k["failed"].as_u64().unwrap())).collect::<Vec<_>>(), [(1, 1, 0), (2, 0, 1)]);
+        assert_eq!((copies[1]["lastFailure"].as_str(), copies[1]["metrics"]["queued"].as_u64(), copies[0]["metrics"].is_null()), (Some("sys/a: 401"), Some(3), true));
+        assert_eq!((v["log"][0]["copy"].as_u64(), v["log"][0]["text"].as_str()), (Some(2), Some("Club: key refused")));
+        // (It can't be run here: each copy is said to be wrong, by its own label.)
+        let about: Vec<_> = p.problems(&cfg).into_iter().map(|x| x.about).collect();
+        assert_eq!(about, [trunk_recorder_plugin::About::Plugin("up".into()), trunk_recorder_plugin::About::Plugin("up#2".into())]);
+    }
+
     #[test]
     fn a_call_never_reported_on_counts_as_unreported() {
         use crate::plugins::archive::FileRules;
@@ -1025,7 +1105,7 @@ mod tests {
             (Outcome::Declined, "already received"),
         ];
         for (o, m) in results {
-            r.count(o, m);
+            r.count(CopyId::FIRST, o, m, "");
         }
         let got: Vec<(Outcome, Option<&str>, u64)> = r.reasons.iter().map(|x| (x.outcome, x.reason.as_deref(), x.calls)).collect();
         let want = [
@@ -1038,7 +1118,7 @@ mod tests {
         assert_eq!(got, want);
         assert_eq!((r.ok, r.skipped, r.declined, r.failed), (1, 5, 1, 1), "skipped and declined are counted apart");
         for i in 0..REASONS + 3 {
-            r.count(Outcome::Failed, &format!("reason {i}"));
+            r.count(CopyId::FIRST, Outcome::Failed, &format!("reason {i}"), "");
         }
         let failed: Vec<&Reason> = r.reasons.iter().filter(|x| x.outcome == Outcome::Failed).collect();
         assert_eq!(failed.len(), REASONS + 1, "the first reason and 7 more apart, the rest together");

@@ -67,11 +67,16 @@ export function copyAt(c: Config | null | undefined, id: string, copy: number): 
 /** A plugin as the config starts it: one copy, off. */
 export const newPluginSetup = (): PluginSetup => ({ nextCopyId: 2, copies: [{ id: 1, enabled: false }] });
 
+/** A copy's own name where its plugin has several ("Home", or "copy 2"); "" for a plugin's only copy. */
+export function copyName(c: Config | null | undefined, id: string, copy: number): string {
+  const all = copiesOf(c, id);
+  return all.length > 1 ? all.find((x) => x.id === copy)?.name?.trim() || `copy ${copy}` : "";
+}
+
 /** What a copy is called where several are listed: the plugin's name, then the copy's when it has several ("Rdio Scanner · Home"). */
 export function copyTitle(c: Config | null | undefined, id: string, name: string, copy: number): string {
-  const all = copiesOf(c, id);
-  const own = all.find((x) => x.id === copy)?.name?.trim();
-  return all.length > 1 ? `${name} · ${own || `copy ${copy}`}` : name;
+  const own = copyName(c, id, copy);
+  return own ? `${name} · ${own}` : name;
 }
 
 /** Each delay-rule label a plugin's copies go by, with what to call it (copyLabel: the first's is the plugin's id, which names every copy). */

@@ -95,8 +95,9 @@ test("Setup → Plugins: a copy is turned on and off system by system", () => {
 test("Setup → Plugins: a plugin with two copies shows each by name, with its own systems and its own switch", () => {
   uploaderSetup({ system_config: SYSTEM_CONFIG } as Partial<PluginManifest>, twoCopies());
   const panel = html(<PluginSetupPanel />);
-  assert.match(panel, /<legend>Home<\/legend>/);
-  assert.match(panel, /<legend>County<\/legend>/);
+  // Each copy folds to its name, how it stands and its server: open while it needs something (these systems' IDs).
+  assert.match(panel, /<details class="plugin-group plugin-copy" id="need-plugin-up-1" open=""><summary class="plugin-copy-summary"><b>Home<\/b><span class="plugin-state tone-warn">Needs setup<\/span><span class="muted mono">a<\/span><\/summary>/);
+  assert.match(panel, /<summary class="plugin-copy-summary"><b>County<\/b>[^]*?<span class="muted mono">b<\/span><\/summary>/);
   assert.match(panel, /class="chip ok">2\/2 on</, "the card's head counts, rather than a second switch");
   // Each copy's systems: Home both, County east alone.
   assert.match(panel, /aria-label="Systems Up · Home is on for"[^]*?aria-pressed="true"[^>]*>east<[^]*?aria-pressed="true"[^>]*>west</);
@@ -109,6 +110,12 @@ test("Setup → Plugins: a plugin with two copies shows each by name, with its o
   assert.match(panel, /id="pg-up-server"[^>]*value="https:\/\/a"/);
   assert.match(panel, /id="pg-up-3-server"[^>]*value="https:\/\/b"/);
   assert.equal((panel.match(/aria-label="Up · (Home|County): more"/g) ?? []).length, 2);
+});
+
+test("Setup → Plugins: a copy with nothing missing is folded to its name, state and server", () => {
+  uploaderSetup({}, twoCopies());
+  const panel = html(<PluginSetupPanel />);
+  assert.match(panel, /<details class="plugin-group plugin-copy" id="need-plugin-up-1"><summary class="plugin-copy-summary"><b>Home<\/b><span class="plugin-state tone-off">Runs while recording<\/span><span class="muted mono">a<\/span><\/summary>/);
 });
 
 test("Setup → Plugins: a system missing what the plugin needs has its section open, saying what; one set up is folded with its values", () => {
@@ -250,10 +257,11 @@ test("Plugins page: each copy's state by its name, when there are several", () =
   c.plugins!.up.copies[1].enabled = false;
   transport.onMessage({ type: "config", config: c, version: 2 });
   transport.onMessage({ type: "state", phase: "running", error: null, ended: false, restartNeeded: false });
-  const runtime = { state: "warning" as const, message: "Home: key refused", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: [], log: [], copies: [{ copy: 1, state: "warning" as const, message: "key refused" }] };
+  const runtime = { state: "warning" as const, message: "Home: key refused", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: [], log: [], copies: [{ copy: 1, state: "warning" as const, message: "key refused", ok: 12, skipped: 0, declined: 0, failed: 2, unreported: 0, lastFailure: "a.wav: 401", metrics: { queued: 3 } }] };
   transport.onMessage({ type: "pluginRuntime", id: "up", runtime });
   const page = html(<PluginsPage />);
-  assert.match(page, /<li><b>Home<\/b> <span class="plugin-state tone-warn">Needs attention<\/span><span class="warn-text"> key refused<\/span><\/li>/);
+  // Each copy's own figures beside its state.
+  assert.match(page, /<li><b>Home<\/b> <span class="plugin-state tone-warn">Needs attention<\/span><span class="warn-text"> key refused<\/span><span class="muted"> · 12 sent<\/span><span class="warn-text" title="a.wav: 401"> · 2 failed<\/span><span class="muted"> · 3 waiting<\/span><\/li>/);
   assert.match(page, /<li><b>County<\/b> <span class="plugin-state tone-off">Off<\/span><\/li>/);
   transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
 });
@@ -314,4 +322,19 @@ test("Apply all saves every held change in one config save, so each plugin resta
   assert.equal(saved.plugins!.up.copies[0].settings!.server, "https://b");
   assert.deepEqual(saved.systems[0].plugins?.up, { "1": { label: "E" } });
   transport.onMessage({ type: "configSaved", version: 1000 });
+});
+
+test("A copy's problem is about its label, and said to be that copy's: on the plugin's health and in the events", async () => {
+  const { pluginHealth } = await import("./dash/data.ts");
+  const { eventText } = await import("./dash/Events.tsx");
+  const { snapshot } = await import("./controller.ts");
+  uploaderSetup({}, twoCopies());
+  transport.onMessage({ type: "state", phase: "running", error: null, ended: false, restartNeeded: false });
+  const problem = { about: { of: "plugin" as const, id: "up#3" }, level: "error" as const, what: { kind: "serviceDown" as const, name: "Up", error: "timed out" }, since: 1 };
+  transport.onMessage({ type: "host", t: Date.now() / 1000, values: {}, problems: [problem] } as never);
+  const p = snapshot().plugins!.plugins.find((x) => x.id === "up")!;
+  assert.deepEqual(pluginHealth(snapshot(), p, true), { level: "bad", why: "County: Up isn't answering: timed out" });
+  assert.equal(eventText({ kind: "problem", t: 1, level: "error", problem } as never), "Up · County: Up isn't answering: timed out");
+  transport.onMessage({ type: "host", t: Date.now() / 1000, values: {}, problems: [] } as never);
+  transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
 });

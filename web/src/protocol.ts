@@ -1960,6 +1960,20 @@ export type PluginState = (typeof PLUGIN_STATES)[number];
 export type PluginOutcome = "ok" | "skipped" | "declined" | "failed";
 
 /** How a plugin is doing while recording. */
+/** One copy of a plugin, how it's doing (`runtime.copies[]`): its words are its own, not said to be the copy's. */
+export interface PluginCopyRuntime {
+  copy: number;
+  state: PluginState;
+  message: string;
+  ok: number;
+  skipped: number;
+  declined: number;
+  failed: number;
+  unreported: number;
+  lastFailure: string;
+  metrics?: PluginMetrics | null;
+}
+
 export interface PluginRuntime {
   state: PluginState;
   message: string;
@@ -1974,7 +1988,8 @@ export interface PluginRuntime {
   reasons?: { outcome: PluginOutcome; reason: string | null; rest?: boolean; calls: number }[];
   /** The keys of its required settings left empty, for the recorder or some system it's on for: the recorder judges it, recording or not. It isn't started until they're filled in. */
   needs: string[];
-  log: { time: number; level: LogLevel; text: string }[];
+  /** Its recent log lines, each with the copy that said it (its number). */
+  log: { time: number; copy: number; level: LogLevel; text: string }[];
   metrics?: PluginMetrics | null;
   /** Unix seconds of its last result, success, failure. */
   lastResult?: number | null;
@@ -1992,8 +2007,8 @@ export interface PluginRuntime {
   minutes?: [number, [number, number, number, number, number]][];
   /** What it says stays true until it says otherwise (settings to fix), beside `message`; `state` is the worst of these and its status. */
   notices?: { state: PluginState; message: string }[];
-  /** Each copy's state and message, by its number (a copy's block shows its own; `state` and `message` are what they come to). */
-  copies?: { copy: number; state: PluginState; message: string }[];
+  /** Each copy's own, by its number (a copy's block shows its own; the plugin's state, counts and `metrics` are what they come to). */
+  copies?: PluginCopyRuntime[];
 }
 
 export type PluginValues = Record<string, unknown>;
@@ -2219,6 +2234,7 @@ export type ProblemAbout =
   | { of: "source"; id: number }
   | { of: "site"; id: number }
   | { of: "system"; id: number }
+  /** A copy of a plugin, by its label (`copyLabel`: the plugin's id for its first copy, `id#N` for copy N). */
   | { of: "plugin"; id: string }
   | { of: "folder"; id: string }
   | { of: "disk"; id: string }

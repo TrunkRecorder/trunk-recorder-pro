@@ -22,7 +22,8 @@ pub enum About {
     Site(u32),
     /// A system, by its [`crate::SystemInfo::id`].
     System(u32),
-    /// A plugin, by its id.
+    /// A copy of a plugin, by its label: the plugin's id for its first copy, `id#N` for copy N
+    /// (each copy's problems are its own).
     Plugin(String),
     /// A folder calls are written to (`recordings`, `spool`), as the `host` message's `folders` name it.
     Folder(String),

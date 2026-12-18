@@ -1017,7 +1017,7 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `surveySpectrum` | While surveying | like `spectrum` |
 | `tune` | A radio's gain being tuned, each time it moves; on connecting, the last (control access); answers `tuneGain` with `check` | `phase` (`planned` / `running` / `done` / `stopped` / `failed`), `source` (its `id`), `radio`, `plan` (its steps, in words), `scored`, `watched`, `start`, `tried[]` (each `candidate`, `against`, `cmp` `{ diff, se, snr? { diff, se } }` (`snr`: the control channel SNR's, dB, the tie-break where decoding is already full) or `why` it was refused, `kept`, `systems[]` figures, `clipPct`), `now`, `estimateS`, `elapsedS`, `best`, `applied`, `outdated` (the radio was changed in Setup since it was done), `error`. A gain setting is `[knob, value][]`: `lna`, `mixer`, `vga`, `amp`, `step` (an Airspy table's), `gain` (dB) |
 | `sourceProfile` | Answers `profileSource` | `source`, then `error`, or `centerHz`, `rateHz`, `spectrum` / `floor` (1024 points, dB, −rate/2 … +rate/2), `rows` (a waterfall), `referenceDb`, `lowHz` / `highHz` (how far in the floor is 3 dB down), `lowDropDb` / `highDropDb`, `suggestedGuardHz` |
-| `pluginRuntime` | A plugin's totals changed (control access) | `id`, `runtime` (state, counts, recent log; `metrics` — queue, upload time, endpoints — when the plugin reports them; restarts, events dropped, uptime; results per minute for the last hour) |
+| `pluginRuntime` | A plugin's totals changed (control access) | `id`, `runtime` (state, counts, recent log, each line with the `copy` that said it; `metrics` — queue, upload time, endpoints — when the plugin reports them; restarts, events dropped, uptime; results per minute for the last hour; all of its copies together). `runtime.copies` is each copy's own: `copy` (its number), `state`, `message`, `ok`, `skipped`, `declined`, `failed`, `unreported`, `lastFailure` and `metrics` |
 | `interfaces` | On connecting (control access);  after interface changes; answers `interfaces` | `interfaces` (`InterfaceInfo[]`: each one's port, access, whether it's served and why not), `api` |
 | `store` | Answers `store` | `kind` (`plugin`: the plugin registry; `interface`: the interface store), `source`, `fetched`, `problem`, `listings` (a plugin store also says this computer's `target`) |
 | `installProgress` | As an install goes (control access) | `kind`, `key` (what was asked for), `id`, `stage` (`finding` … `done` / `failed`), `message` |
@@ -1414,7 +1414,9 @@ A site has its worst problem only; a source or a system can have several. A
 released radio and its sites have none.
 
 The desktop app judges the computer and the plugins, recording or not, into
-each `host` (a plugin has its worst only):
+each `host`. A plugin's are each copy's: `about.id` is the copy's label (the
+plugin's id for its first copy, `id#N` for copy N, as `pluginAction` names it),
+and a copy has its worst only:
 
 | `about` | `kind` and figures | When |
 |---|---|---|

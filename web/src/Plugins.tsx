@@ -67,6 +67,7 @@ import {
   hostOf,
   ignoredOf,
   labelOf,
+  missing,
   newPluginSetup,
   offFor,
   offForSite,
@@ -763,8 +764,9 @@ function PluginSetupCard(props: { p: PluginInfo; c: Config; n: number }) {
   );
 }
 
-/** One copy of a plugin on its card: (with several) its name, state, switch and menu; its settings; whether it shares
- * decrypted calls; the systems and sites it's on for; each system's section. */
+/** One copy of a plugin on its card: (with several, folded to its name, state, server and queue; open by itself while
+ * it needs something) its switch and menu; its settings; whether it shares decrypted calls; the systems and sites it's
+ * on for; each system's section. */
 function CopyBlock(props: { p: PluginInfo; m: PluginManifest; c: Config; copy: PluginCopy; several: boolean; needs: string[] }) {
   const { p, m, c, copy, several } = props;
   const recording = useSelect((x) => isRecording(x.phase));
@@ -774,12 +776,16 @@ function CopyBlock(props: { p: PluginInfo; m: PluginManifest; c: Config; copy: P
   const multiSite = copySystems(c, p.id, copy.id).filter((x) => x.sites.length > 0);
   const ignoring = ignoringSystems(m, c, p.id, copy.id);
   const takesCalls = m.subscribe.includes("audio") || m.subscribe.includes("call.concluded");
-  const st = stateOf(p, copy.enabled, recording, copyRuntime(p, copy.id) ?? p.runtime);
+  const own = copyRuntime(p, copy.id);
+  const st = stateOf(p, copy.enabled, recording, own ?? p.runtime);
+  const wanting = copy.enabled && (missing(m.config, copy.settings).length > 0 || sections.some((x) => !systemReady(c, m, p.id, copy.id, x)));
+  const [open, setOpen] = useState(wanting);
+  const server = hostOf(copy.settings?.[serverKey(m) ?? ""]);
+  const queued = own?.metrics?.queued ?? 0;
   const body = (
     <>
       {several && (
         <div className="plugin-copy-head">
-          <span className={`plugin-state tone-${st.tone}`}>{st.text}</span>
           <span className="spacer" />
           <Switch label={copy.enabled ? "On" : "Off"} checked={copy.enabled} disabled={!!p.problem && !copy.enabled} onChange={(v) => setPluginEnabled(p.id, copy.id, v)} />
           <CopyMenu p={p} c={c} copy={copy} title={title} />
@@ -861,10 +867,15 @@ function CopyBlock(props: { p: PluginInfo; m: PluginManifest; c: Config; copy: P
   );
   const id = `need-${copyTarget(p.id, copy.id)}`;
   return several ? (
-    <fieldset className={`plugin-group plugin-copy${copy.enabled ? "" : " off"}`} id={id}>
-      <legend>{copy.name?.trim() || `Copy ${copy.id}`}</legend>
+    <details className={`plugin-group plugin-copy${copy.enabled ? "" : " off"}`} id={id} open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary className="plugin-copy-summary">
+        <b>{copy.name?.trim() || `Copy ${copy.id}`}</b>
+        <span className={`plugin-state tone-${wanting ? "warn" : st.tone}`}>{wanting ? "Needs setup" : st.text}</span>
+        {server && <span className="muted mono">{server}</span>}
+        {queued > 0 && <span className="muted">{queued.toLocaleString()} waiting</span>}
+      </summary>
       {body}
-    </fieldset>
+    </details>
   ) : (
     <div className="plugin-copy stack" id={id}>
       {body}
@@ -1382,6 +1393,9 @@ function PluginCard(props: { p: PluginInfo; recording: boolean; listing?: Plugin
               <li key={k.id}>
                 <b>{k.name?.trim() || `Copy ${k.id}`}</b> <span className={`plugin-state tone-${ks.tone}`}>{ks.text}</span>
                 {k.enabled && kr?.message && kr.message !== "running" && <span className={ks.tone === "bad" ? "bad-text" : ks.tone === "warn" ? "warn-text" : "muted"}> {kr.message}</span>}
+                {kr && kr.ok + kr.failed > 0 && <span className="muted"> · {kr.ok.toLocaleString()} sent</span>}
+                {!!kr?.failed && <span className="warn-text" title={kr.lastFailure || undefined}> · {kr.failed.toLocaleString()} failed</span>}
+                {!!kr?.metrics?.queued && <span className="muted"> · {kr.metrics.queued.toLocaleString()} waiting</span>}
               </li>
             );
           })}

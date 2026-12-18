@@ -23,6 +23,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   - A copy's number is its own for good: removing one no longer renumbers the others (their data
     folders and delay rules stayed with the place, not the copy). Each copy is restarted alone when
     its settings change. Plugins are told which copy they are (SDK `hello.copy`).
+  - **Each copy has its own figures and problems.** With several copies, each folds to its name, state,
+    server and queue (open while it needs something), and the Plugins page lists each copy's sent,
+    failed and waiting. `pluginRuntime`'s `copies[]` carry each copy's counts, `lastFailure` and
+    `metrics`, and each log line its `copy`. A plugin's problems are each copy's, `about.id` its label
+    (`id`, or `id#N` for copy N, as `pluginAction` names it), so one server down doesn't hide another's.
 - **The config has a version, `configVersion`.** A config saved by a newer recorder is refused,
   saying so (*saved by a newer Trunk Recorder Pro … Update Trunk Recorder Pro to use it*), rather than
   read wrong: before, an older recorder would have read this release's plugins as all off without a

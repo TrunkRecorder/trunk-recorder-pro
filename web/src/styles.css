@@ -1352,7 +1352,9 @@ table.calls tr.ignored td { opacity: 0.55; }
 .plugin-override > .field-hint { margin: 0 0 8px; }
 .plugin-override > .btn { margin-top: 8px; }
 /* A plugin's copies (Setup → Plugins): a block each, each system's section under it, a menu per copy. */
-.plugin-copy.off > :not(legend):not(.plugin-copy-head) { opacity: 0.6; }
+.plugin-copy.off > :not(summary):not(.plugin-copy-head) { opacity: 0.6; }
+.plugin-copy-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; cursor: pointer; font-size: 13.5px; padding: 2px 0; }
+.plugin-copy[open] > .plugin-copy-summary { margin-bottom: 8px; }
 .plugin-system { border-top: 1px solid var(--line); margin-top: 0; padding: 2px 0; }
 .plugin-system > summary { font-weight: 550; }
 .plugin-system[open] { padding-bottom: 10px; }

@@ -90,7 +90,7 @@ now says each problem's start and end, and nothing else about troubles: the kind
 | `sourceClipping` | source | `clipping` (`pct`) or `fullScale` (`peakDb`) |
 | `sourceQuiet` | source | `gainLow` (`peakDb`) |
 | `sourceRecovered` | source | the `problemGone` of whichever ended |
-| `pluginHealth` | `{ "of": "plugin", "id": "<plugin id>" }` | `pluginState` (`message`); also `serviceDown`, `pluginProblem`, `callsFailing` |
+| `pluginHealth` | `{ "of": "plugin", "id": "<copy label>" }` (the plugin's id for its first copy, `id#N` for copy N: one problem per copy) | `pluginState` (`message`); also `serviceDown`, `pluginProblem`, `callsFailing` |
 | `linkDown` / `linkUp` | `{ "of": "computer" }` | `hostsDown` (`upPct`, `down`: the hosts not answering) |
 | `diskLow` | `{ "of": "disk", "id": "recordings" \| "data" }` | `diskFull` (`usedPct`) |
 | `folderUnwritable` / `folderWritable` | `{ "of": "folder", "id": "recordings" \| "spool" }` | `unwritable` (`why`, `lost`) |

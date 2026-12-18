@@ -12,6 +12,8 @@ import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
 import { CODECS, SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
+import { copyName } from "../pluginSettings.ts";
+import { parseLabel } from "../protocol.ts";
 import type { Config, FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StatsRange, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
@@ -499,11 +501,17 @@ export function sourceHealth(s: AppState, src: SourceStatus): Health {
   return healthOf(s, problemsOf(s, "source", src.id), OK(src.unused ? UNUSED_SOURCE : "Clean"));
 }
 
-/** A plugin: off, the recorder's problem with it, waiting for recording, or what it says. */
+/** A plugin: off, the recorder's worst problem with one of its copies (said to be that copy's, with several), waiting
+ * for recording, or what it says. */
 export function pluginHealth(s: AppState, p: PluginInfo, on: boolean): Health {
   if (!on) return { level: "idle", why: "Off" };
   const r = p.runtime;
-  return healthOf(s, problemsOf(s, "plugin", p.id), r.state === "off" ? { level: "idle", why: "Starts with recording" } : OK(r.message || "Working"));
+  const rank = { error: 0, warning: 1, info: 2 } as const;
+  const ps = problems(s).filter((x) => x.about.of === "plugin" && parseLabel(x.about.id).id === p.id).sort((a, b) => rank[a.level] - rank[b.level]);
+  const h = healthOf(s, ps, r.state === "off" ? { level: "idle", why: "Starts with recording" } : OK(r.message || "Working"));
+  const worst = ps.find((x) => x.level !== "info");
+  const own = worst?.about.of === "plugin" ? copyName(s.config, p.id, parseLabel(worst.about.id).copy) : "";
+  return own ? { ...h, why: `${own}: ${h.why}` } : h;
 }
 
 /** What to do about a RAM spool that went while the app ran, by its kind. */
