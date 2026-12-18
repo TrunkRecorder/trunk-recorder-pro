@@ -154,12 +154,11 @@ The work function runs on the queue's threads, so it has to be `Send + Sync`. Mo
 
 ### One queue for each server
 
-When you let a system set the server again for itself (`system_overrides`; see
-[Settings a system overrides](../../plugins/writing-plugins.md#settings-a-system-overrides)),
-different systems can upload to different servers. Read the server from `s.settings` for each
-system. Then start the queue with `start_by`, which also takes a closure naming the server each
-call goes to. Each server becomes a lane with its own workers, retries and up/down status, so a
-server that's down doesn't hold up uploads to the others:
+A copy of a plugin has one server: another server is another copy, a process of its own
+([Copies](../../plugins/writing-plugins.md#copies)), so `CallQueue::start` with one client is all an
+uploader needs. `start_by`, which takes a closure naming a lane for each call, gives each lane its own
+workers, retries and up/down status, for a plugin that sends to several places on its own account
+(a lane per destination it was configured with, say):
 
 ```rust
 let queue = CallQueue::start_by(host, opts, move |call| lanes.get(&call.call.system_id).cloned().unwrap_or_default(), work);

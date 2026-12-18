@@ -24,8 +24,35 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `CallQueue::push` returns `Report::Later`. A call it refuses (the queue full, or stopping) it reports, as before.
 
+**A plugin can be set up more than once: copies.** Each copy is a process of its own, with its own
+settings, systems and data folder (#434). Nothing to change for most plugins; but:
+
+- **Don't let a system override your server**, or what goes with it (a key for the whole service):
+  take it out of `system_overrides`. Another server is another copy. A plugin that kept a client or a
+  `CallQueue` lane per server can keep one (`CallQueue::start`). The recorder's upgrade of an older
+  config splits systems that overrode the official plugins' servers into copies; a third-party
+  plugin's users get a warning in its log for each override it no longer offers, and **Remove** on its card.
+- `hello.copy` / `Setup::copy` (`CopyInfo { number, name, label }`) says which copy a process is. Use it
+  only where copies meet outside the recorder (an MQTT client id: two copies mustn't share one).
+
 ### Interfaces and apps
 
+- **The config's plugins are copies** (`configVersion` 1). Before, `plugins.<id>` was
+  `{ enabled, settings, path, shareDecrypted, systemsOff, sitesOff }` and a system's `plugins.<id>` its
+  settings, or a list for several copies. Now:
+
+  | Before | Now |
+  |---|---|
+  | `plugins.<id>.enabled`, `.settings`, `.shareDecrypted`, `.systemsOff`, `.sitesOff` | the same keys on each of `plugins.<id>.copies[]`, with its `id` (a number, the copy's for good) and `name` (needed with 2+ copies) |
+  | (none) | `plugins.<id>.nextCopyId`: the number a new copy gets (then raise it) |
+  | `systems[].plugins.<id>`: `{…}`, or `[{…}, {…}]` | `systems[].plugins.<id>`: `{ "1": {…}, "2": {…} }`, by copy number |
+  | (none) | `configVersion`: send it back as it came. The recorder refuses a newer one (`configSaved.error`) |
+
+  A plugin is on when any copy is. Copy N after the first goes by `<id>#N` (delay rules, notes), as
+  before, but N is now the copy's number, not its place. `pluginRuntime` has `copies`
+  (`[{ copy, state, message }]`), and its `message` and notices start with the copy's name when there
+  are several. `pluginAction`'s `plugin` is the copy's label. Removing a copy: take it out of
+  `copies` (the recorder drops what names it from the systems and delay rules on save).
 - **`listen` takes `filters` in place of `system` and `talkgroup`, and live audio can be asked for as Opus.**
   `{ "type": "listen", "on": true, "system": "dcfd", "talkgroup": 101 }` is now
   `{ "type": "listen", "on": true, "filters": [{ "system": "dcfd", "talkgroup": 101 }] }`; every call is `"filters": []`

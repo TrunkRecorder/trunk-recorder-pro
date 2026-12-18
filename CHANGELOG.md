@@ -5,6 +5,34 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Plugins are set up in one place, as copies: a second Rdio Scanner (or OpenMHz, or MQTT broker) is
+  a second copy, with its own server, key and systems** (#434). A second server used to be set system
+  by system: **Add plugin** on each system's card, the server again in its shared settings, and Rdio
+  Scanner's API key typed into every system. Now Setup → **Plugins** holds everything: each copy of a
+  plugin has its name, on/off switch, settings and **Systems** chips, and under it a section for each
+  system it's on for, with what the plugin asks of that system (Rdio Scanner: just its System ID). A
+  section missing something opens by itself. **Add copy** adds another. A system's card lists the
+  plugins on for it, each a link to its section; its **Signals** and **Plugin delays** stay where
+  they were.
+  - **Each server is its own copy.** No plugin lets a system change its server any more: the new
+    Rdio Scanner 0.2.0, OpenMHz 0.3.0, Broadcastify 0.4.0 and Transcribe 0.2.0 drop it (Transcribe
+    also its provider and key), and **Rdio Scanner's API key is the copy's**, set once. MQTT 0.3.0
+    drops **Disable system reports**: the copy's **Systems** chips do it.
+  - **Update those plugins with this release**: an older Rdio Scanner finds no API key in an upgraded
+    config and uploads nothing.
+  - A copy's number is its own for good: removing one no longer renumbers the others (their data
+    folders and delay rules stayed with the place, not the copy). Each copy is restarted alone when
+    its settings change. Plugins are told which copy they are (SDK `hello.copy`).
+- **The config has a version, `configVersion`.** A config saved by a newer recorder is refused,
+  saying so (*saved by a newer Trunk Recorder Pro … Update Trunk Recorder Pro to use it*), rather than
+  read wrong: before, an older recorder would have read this release's plugins as all off without a
+  word. An older config is **upgraded as it's read, and saved, the old file kept as
+  `config.json.before-<version>`**; the log says what changed. For plugins: each plugin's settings
+  become its first copy; a second copy in the systems' lists becomes copy 2; a setting every system
+  overrode alike becomes the copy's; systems that set another server, or another Rdio Scanner key,
+  become a copy of their own for each (named after its server); a site with an Rdio Scanner key of
+  its own gets a copy on for that site; MQTT's disabled systems become the copy's switches. See
+  [Upgrading from before copies](docs/configuration/plugins.md#upgrading-from-before-copies).
 - **Live audio as Opus, about a tenth of the bytes, and `listen` of several talkgroups.** A page that asks
   (`listen`'s `codec: "opus"`, when `hello.capabilities` has `audioOpus`) gets each call it hears as Opus; the built-in
   **Listen** and client.js ask on their own over `https:` or `localhost`. `listen` takes `filters`, a list of
@@ -33,6 +61,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **A call the recorder can't give a plugin is settled at once.** A finished call a plugin was too far behind to
   take was still waited on for the hour; it's now failed at once, so **Keep when a plugin fails** keeps its files
   as it did after the hour. It's counted under **Fell behind**, as before.
+- **Plugin SDK 0.24.0: `hello.copy` (`Setup::copy`) says which copy of a plugin a process is**
+  (`number`, `name`, `label`), for a plugin whose copies meet outside the recorder (an MQTT client
+  id). A plugin shouldn't let a system override its server any more: another server is another copy.
 - **Plugin SDK 0.24.0: `Plugin::call_concluded` returns a `Report`**, so a call can't be left unreported by
   accident: `Report::ok()`, `skipped(reason)`, `declined(reason)` or `failed(reason)` is sent for the plugin, and
   `Report::Later` says it reports itself (`CallQueue::push` returns it). A plugin built on 0.23.0 keeps running;

@@ -559,25 +559,36 @@ decides what an empty system field means; the upload-script plugin uses its main
 
 ### Settings a system overrides
 
-You can let a system set some of your recorder-wide settings (`Config`) again for itself, for
-example to send its calls to another server. Name those settings (their keys, as the form has them)
-in the manifest's `system_overrides`:
+You can let a system set some of your recorder-wide settings (`Config`) again for itself: a model or
+a language, say, or how short a call it uploads. Name those settings (their keys, as the form has
+them) in the manifest's `system_overrides`:
 
 ```rust
 fn manifest() -> Manifest {
-    Manifest { system_overrides: vec!["server".into()], ..trunk_recorder_plugin::manifest!() }
+    Manifest { system_overrides: vec!["minUploadS".into()], ..trunk_recorder_plugin::manifest!() }
 }
 ```
 
-A system's card in Setup then offers those settings, and no others. None is the default: every
-system has your settings as they are. Name only the ones you read per system; the recorder ignores
-any other a system has saved (with a warning in your log, and **Remove** on your card in Setup).
+The system's section of your card in Setup then offers those settings, and no others. None is the
+default: every system has your settings as they are. Name only the ones you read per system; the
+recorder ignores any other a system has saved (with a warning in your log, and **Remove** on your
+card in Setup).
+
+**Never offer your server**, or anything that goes with it (an account, an API key for the whole
+service): the user sends some systems to another server with another **copy** of your plugin
+([Copies](#copies)), each with its own `Config`. So a process has one server, and one client for it.
 
 Read those for a system from `System::settings`, which is your `Config` with what that system set
-again, and the rest from `Setup::config`. An uploader that builds one client per server and starts
-its `CallQueue` with `start_by`, keyed by server, handles it all
-([One queue for each server](../developer/plugins/uploading.md#one-queue-for-each-server)). (Since
-SDK 0.13.0.)
+again, and the rest from `Setup::config`. (Since SDK 0.13.0.)
+
+### Copies
+
+The user can set your plugin up more than once (**Add copy** on its card in Setup): to upload to two
+servers, say. Each copy is a process of its own, with its own `Config`, its own systems (each with
+its own `SystemConfig` for that copy) and its own data folder, so there's nothing to do in the
+plugin. `setup.copy` (`CopyInfo`: `number`, `name`, `label`) says which copy a process is, for the
+rare plugin whose copies meet outside the recorder: an MQTT client id, say, which two copies mustn't
+share (use the `number` or `label`). (Since SDK 0.24.0.)
 
 ### Settings for each site
 
@@ -650,8 +661,8 @@ recording next starts.
 
 ### Where settings live, and changing them later
 
-The settings are in the recorder's `config.json`: the plugin's switch and `Config` under `plugins`,
-its `SystemConfig` inside each system. The keys are in the
+The settings are in the recorder's `config.json`: each copy's switch and `Config` under `plugins`,
+its `SystemConfig` inside each system, by copy number. The keys are in the
 [plugins configuration reference](../configuration/plugins.md). Empty fields aren't saved, so your
 defaults apply. A system's settings go with it when it's renamed or removed; uninstalling a plugin
 removes its settings everywhere.

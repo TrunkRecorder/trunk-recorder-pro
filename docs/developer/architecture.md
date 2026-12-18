@@ -1260,7 +1260,7 @@ message is about from them (its system, talkgroup, decrypted, and its site): a s
 the run's system that has it). The host never finds a system by name or number. `Shared::known`
 drops a subject of a system or site the run doesn't have (sent to no plugin), and
 `Shared::may_take(plugin, subject)` is the one rule (`shareDecrypted`, then `Scope::off(system,
-site)`, the plugin's `systemsOff` and `sitesOff`), for what's sent, held, queried (`calls.query`),
+site)`, the copy's `systemsOff` and `sitesOff`), for what's sent, held, queried (`calls.query`),
 waited on (the takers of a finished call), a `status` message's problems and, with `Scope::off`
 alone, what `hello`, `status` and `totals` leave out of their systems and sites. A call, with its
 audio, voice, taps and tone patterns, is of its system alone (a site off changes nothing for it):
@@ -1379,13 +1379,21 @@ the recordings folder and removed.
 - A GitHub release not in the registry can be installed if it has `SHA256SUMS` (tier
   "unlisted").
 
-### 8.8 Several copies of one plugin
+### 8.8 Copies of a plugin
 
-A system's `plugins.<id>` may be an array of settings objects: one process per element
-(`openmhz`, `openmhz#2`, …), each with its own queue, back-off, data folder
-(`plugin-data/openmhz#2/`) and drop counter. Copy *k* gets the same recorder-wide settings and,
-per system, element *k* (or `null` for systems with fewer copies). The Archive waits for a
-result from every copy. The UI shows one row per plugin with the worst state and summed metrics.
+A plugin's config entry (`PluginSetup`) is its copies (`PluginCopy`: `id`, `name`, `enabled`,
+`settings`, `shareDecrypted`, `systemsOff`, `sitesOff`) and `nextCopyId`; a system's
+`plugins.<id>` is its settings by copy number (`SystemPlugins`). A copy's number (`CopyId`) is its
+own for good, given from `nextCopyId` (`PluginSetup::add_copy`), so its label (`openmhz`, `openmhz#3`:
+`plugins::copy_label`/`parse_label`) names the same copy in delay rules, notes, process stats and its
+data folder (`plugin-data/openmhz#3/`) whatever is added or removed; `Config::drop_gone_copies`
+(on every config accepted) drops what names a removed one. `Spec::of` makes one `Spec` per copy, each
+with the copy's own settings, switches and systems' settings, and `hello.copy` (`CopyInfo`) tells the
+process which copy it is. `plugins::change` compares copies by number: a copy whose settings changed
+takes them live (`settle`) or restarts alone (`renew`); one added, removed or turned on or off
+restarts them all. The Archive waits for a result from every copy that takes a call. The card shows
+one row per plugin, its state the worst of its copies' (`Runtime::copies`, each also listed by
+number), messages prefixed with the copy's name when there are several (`plugins::copy_title`).
 
 ### 8.9 SDK (`trunk-recorder-plugin`, feature `sdk`)
 
@@ -1736,7 +1744,16 @@ and the active sites 0, 1, … system by system (`Call.site`).
 
 An older config (each system one site, joined by `siteGroup` or by site locks naming one
 system) is rewritten on load by `migrate::config`; the desktop app saves it upgraded
-(`migrate::save`), the old file kept as `config.json.before-sites`.
+(`migrate::save`), the old file kept as `config.json.before-<version>` (this recorder's version).
+
+`configVersion` (`config::CONFIG_VERSION`) is the config's shape. `Config::from_value` refuses one
+newer than the recorder reads, saying so, so an older recorder never reads a newer config wrong; it
+upgrades an older one (`migrate::config`, whose steps may be gated on the version it read) and holds
+it at `CONFIG_VERSION` from then on, so it's saved so. Raise `CONFIG_VERSION` when the shape changes
+so an older recorder would misread it (a key moved or read differently), not for a key added that's
+off by default, and add the upgrade to `migrate.rs`. Version 1: plugins' copies
+(`migrate::plugin_copies`). A key an upgrade moves is listed in `retired::MOVED`, so the test that
+every key ever read is still read or refused knows where it went.
 
 ### 10.3 Per-system `recording`
 
