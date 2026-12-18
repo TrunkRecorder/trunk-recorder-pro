@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Platform: how long the recorder has been up.** Beside **This computer**, **This recorder** says
+  when the app started and how long it has been running (Stop and Start don't reset it). `hello` has
+  `startedAt` for it.
 - **`trunk-pro plugin run --settings` reads a system's settings by its short name again**, as the docs have it.
   They were dropped without a word, so a plugin under test ran as if no system was set up. A name that's none of
   the calls' or the config's systems is now said. And a system only the calls name is told to the plugin by the

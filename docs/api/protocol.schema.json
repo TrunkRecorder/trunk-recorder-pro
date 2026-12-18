@@ -2714,6 +2714,10 @@
               "type": "string",
               "description": "This computer's name: what the recorder is called (tab title, rail) when `server.name` is empty."
             },
+            "startedAt": {
+              "type": "number",
+              "description": "When this recorder (its process) started, Unix s: Stop and Start don't change it. Absent: the browser build."
+            },
             "api": {
               "type": "number",
               "description": "The interface API this recorder speaks (docs/interfaces)."

@@ -416,7 +416,8 @@ minute, and each service a plugin reports, with how it answers. Its settings are
 the **Checks** switch (off: no hosts and no time server are asked), the hosts to check, how often,
 the time server, and **Check for updates** (asks GitHub once a day; a newer release shows beside
 the version in the sidebar). **This computer** shows the system, cores, uptime and anything the
-platform can't measure.
+platform can't measure. Beside it (under it in a narrow window), **This recorder** gives its name (Interfaces → Direct connections), if it has one, and
+when the app started and how long it has been up; Stop and Start don't reset it, quitting the app does.
 
 When the app has a store, the page has two tabs, **Computer** (the above) and **Storage**.
 

@@ -11,7 +11,7 @@
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -21,6 +21,21 @@ use trunk_core::metrics::Sink;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Disks and temperatures change slowly: this often.
 const SLOW_EVERY: Duration = Duration::from_secs(30);
+
+/// When this recorder's process started, Unix s: the OS's record of it (when it can't say, the first time this is asked:
+/// `serve` asks at once). Stop and Start don't change it; quitting the app does. Its own lookup, not the monitor's
+/// [`Platform`]: the greeting may come before the monitor's thread has made one, and not every mode starts it.
+pub fn started_at() -> u64 {
+    static AT: OnceLock<u64> = OnceLock::new();
+    *AT.get_or_init(|| {
+        let pid = sysinfo::get_current_pid().ok();
+        let mut sys = System::new();
+        if let Some(pid) = pid {
+            sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, ProcessRefreshKind::nothing());
+        }
+        pid.and_then(|p| sys.process(p)).map(|p| p.start_time()).filter(|&t| t > 0).unwrap_or_else(|| crate::clock::unix_s() as u64)
+    })
+}
 
 /// What kind of container we're in, if any.
 pub fn container() -> Option<&'static str> {
