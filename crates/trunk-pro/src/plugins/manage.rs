@@ -33,7 +33,7 @@ use super::launch::Launch;
 use super::store::{self, Catalog};
 use crate::store::Shelf;
 use super::{executable, plugins_dir, try_describe, DescribeError, Archive, Encoder, Note, PluginHost, Spec};
-use crate::config::{Config, PluginSetup};
+use crate::config::{Config, CopyId, PluginSetup};
 use crate::runtime::{publish, Hub};
 
 /// How a plugin is doing, for the interface.
@@ -80,19 +80,27 @@ pub struct Runtime {
     /// on for ([`Launch::unset`]): it isn't started until they're filled in, and the interface
     /// says it needs setting up. Judged from the config as it is, recording or not.
     pub needs: Vec<String>,
-    /// With copies of it running (a system with several): each copy's state
-    /// and message, and figures, by copy (0: the first). `state`, `message`
-    /// and `metrics` are what they come to.
+    /// Each copy's state and message (with several copies: what the copy's block shows), by its
+    /// number. `state`, `message` and `metrics` are what the copies' come to.
+    #[serde(serialize_with = "copy_states")]
+    copies: BTreeMap<CopyId, (State, String)>,
     #[serde(skip)]
-    copies: BTreeMap<usize, (State, String)>,
-    #[serde(skip)]
-    copy_metrics: BTreeMap<usize, Metrics>,
+    copy_metrics: BTreeMap<CopyId, Metrics>,
     /// Each copy's notices, by key.
     #[serde(skip)]
-    copy_notices: BTreeMap<(usize, String), (State, String)>,
+    copy_notices: BTreeMap<(CopyId, String), (State, String)>,
+    /// What each copy is called in what the card says of it ([`super::copy_title`]): none for
+    /// a plugin's only copy.
+    #[serde(skip)]
+    titles: BTreeMap<CopyId, String>,
     /// When its log last said how many calls it never reported on.
     #[serde(skip)]
     unreported_said: Option<Instant>,
+}
+
+/// [`Runtime::copies`] for the interface: `[{ copy, state, message }]`.
+fn copy_states<S: serde::Serializer>(copies: &BTreeMap<CopyId, (State, String)>, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(copies.iter().map(|(c, (state, message))| json!({ "copy": c.0, "state": state, "message": message })))
 }
 
 /// One of a plugin's notices: its state (warning, error, or ok), and what it says.
@@ -129,6 +137,7 @@ impl Default for Runtime {
             copies: BTreeMap::new(),
             copy_metrics: BTreeMap::new(),
             copy_notices: BTreeMap::new(),
+            titles: BTreeMap::new(),
             unreported_said: None,
         }
     }
@@ -215,13 +224,13 @@ impl Runtime {
     }
 
     /// Copy `copy`'s state: the plugin's is the worst of its copies' and their notices.
-    fn set_state(&mut self, copy: usize, state: State, message: &str) {
+    fn set_state(&mut self, copy: CopyId, state: State, message: &str) {
         self.copies.insert(copy, (state, message.to_string()));
         self.fold();
     }
 
     /// Copy `copy`'s notice `key` (None: its notices, all of them), or with no `state`, none.
-    fn set_notice(&mut self, copy: usize, key: Option<&str>, state: Option<State>, message: &str) {
+    fn set_notice(&mut self, copy: CopyId, key: Option<&str>, state: Option<State>, message: &str) {
         match (key, state) {
             (Some(k), Some(st)) => {
                 self.copy_notices.insert((copy, k.to_string()), (st, message.to_string()));
@@ -237,7 +246,11 @@ impl Runtime {
     /// `state` and `message`: the worst of the copies' states and notices (of equals, a state
     /// before a notice, and the first copy's).
     fn fold(&mut self) {
-        let said = |c: usize, m: &str| if c == 0 { m.to_string() } else { format!("copy {}: {m}", c + 1) };
+        let titles = &self.titles;
+        let said = |c: CopyId, m: &str| match titles.get(&c) {
+            Some(t) => format!("{t}: {m}"),
+            None => m.to_string(),
+        };
         let states = self.copies.iter().map(|(c, (s, m))| (*c, *s, m));
         let notices = self.copy_notices.iter().map(|((c, _), (s, m))| (*c, *s, m));
         let all: Vec<_> = states.chain(notices).collect();
@@ -249,7 +262,7 @@ impl Runtime {
     }
 
     /// Copy `copy`'s figures: the plugin's are its copies' together.
-    fn set_metrics(&mut self, copy: usize, m: Metrics) {
+    fn set_metrics(&mut self, copy: CopyId, m: Metrics) {
         self.copy_metrics.insert(copy, m);
         let mut all = self.copy_metrics.values();
         let mut sum = all.next().cloned().unwrap_or_default();
@@ -468,7 +481,7 @@ impl Plugins {
         use trunk_app::problems::{plugin, PluginFacts};
         let facts: Vec<(PluginFacts, PathBuf)> = {
             let rt = self.runtime.lock().unwrap();
-            let on = cfg.plugins.iter().filter(|(_, e)| e.enabled);
+            let on = cfg.plugins.iter().filter(|(_, e)| e.enabled());
             on.map(|(id, e)| {
                 let mut f = PluginFacts { id: id.clone(), ..Default::default() };
                 if let Some(r) = rt.get(id).filter(|r| r.state != State::Off) {
@@ -495,7 +508,7 @@ impl Plugins {
 
     /// Whether a plugin that's on takes an .m4a of each call ([`super::takes_m4a`]).
     pub fn wants_m4a(&self, cfg: &Config) -> bool {
-        cfg.plugins.iter().filter(|(_, e)| e.enabled).any(|(id, e)| self.manifest(&executable(id, e)).is_ok_and(|m| super::takes_m4a(&m)))
+        cfg.plugins.iter().filter(|(_, e)| e.enabled()).any(|(id, e)| self.manifest(&executable(id, e)).is_ok_and(|m| super::takes_m4a(&m)))
     }
 
     /// Start the config's enabled plugins for a recording.
@@ -551,8 +564,9 @@ impl Plugins {
             super::Change::Plugins(changed) => {
                 // (Not recording, or none running: they start with it.)
                 let Some(h) = self.host() else { return self.reload(new) };
+                self.name_copies(new);
                 let alone = changed.into_iter().all(|c| {
-                    c.settings.as_ref().is_some_and(|v| h.settle(&c.id, v)) || h.renew(super::Spec::enabled(new).into_iter().filter(|s| s.id == c.id).collect())
+                    c.settings.as_ref().is_some_and(|v| h.settle(&c.label, v)) || super::Spec::enabled(new).into_iter().find(|s| s.label() == c.label).is_some_and(|s| h.renew(s))
                 });
                 if !alone {
                     self.reload(new);
@@ -600,20 +614,30 @@ impl Plugins {
                 if fresh {
                     *r = Runtime { log: std::mem::take(&mut r.log), needs: std::mem::take(&mut r.needs), ..Default::default() };
                 }
-                r.state = if e.enabled { State::Starting } else { State::Off };
+                r.state = if e.enabled() { State::Starting } else { State::Off };
                 r.message.clear();
-                r.copies.clear();
+                r.copies = e.copies.iter().map(|c| (c.id, (if c.enabled { State::Starting } else { State::Off }, String::new()))).collect();
                 r.copy_metrics.clear();
                 r.copy_notices.clear();
                 r.notices.clear();
             }
         }
+        self.name_copies(cfg);
         self.publish_all_runtime();
         if specs.is_empty() {
             return None;
         }
         let host = PluginHost::start_when(specs, &cfg.recording.m4a, &systems, &sources, &capture_dir, notes, go, Some(self.hold.clone()), Some(calls), Some(saves), Some(products));
         (!host.is_empty()).then_some(host)
+    }
+
+    /// What each plugin's copies are called in what its card says ([`super::copy_title`]).
+    fn name_copies(&self, cfg: &Config) {
+        let mut rt = self.runtime.lock().unwrap();
+        for (id, e) in &cfg.plugins {
+            let r = rt.entry(id.clone()).or_default();
+            r.titles = e.copies.iter().filter_map(|c| Some((c.id, super::copy_title(cfg, id, c.id)?))).collect();
+        }
     }
 
     /// Each plugin's figures into the dashboard's series (`plg/<id>/…`), with
@@ -725,7 +749,7 @@ impl Plugins {
             // A copy's notes are its plugin's, said to be the copy's.
             let (id, copy) = super::parse_label(&label);
             let id = id.to_string();
-            let tell = |text: &str| if copy == 0 { text.to_string() } else { format!("copy {}: {text}", copy + 1) };
+
             // An alert is the feed's, by its plugin (a copy's too), not the plugin's card's.
             if let Note::Alert { system, alert, .. } = &n {
                 let e = trunk_app::stats::MonitorEvent::Alert { plugin: id.clone(), system: system.clone(), alert: alert.clone() };
@@ -743,13 +767,12 @@ impl Plugins {
                     return;
                 }
                 let r = rt.entry(id.clone()).or_default();
+                let title = r.titles.get(&copy).cloned();
+                let tell = |text: &str| match &title {
+                    Some(t) => format!("{t}: {text}"),
+                    None => text.to_string(),
+                };
                 match &n {
-                    // Another copy skips the calls of every system it isn't for: not worth counting.
-                    Note::Result { outcome: Outcome::Skipped, .. } if copy > 0 => {
-                        drop(rt);
-                        log(n);
-                        return;
-                    }
                     Note::Log { level, text, .. } => r.add_log(*level, tell(text)),
                     // (Its health is its problem, `pluginState`: the monitor's list tells its events.)
                     Note::State { state, message, .. } => r.set_state(copy, *state, message),
@@ -901,20 +924,21 @@ mod tests {
     #[test]
     fn a_notice_outlasts_the_status() {
         let mut r = Runtime::default();
-        r.set_state(0, State::Ok, "running");
-        r.set_notice(0, Some("sites"), Some(State::Warning), "system 77 is uploading 2 sites");
+        r.titles.insert(CopyId(2), "County".into());
+        r.set_state(CopyId(1), State::Ok, "running");
+        r.set_notice(CopyId(1), Some("sites"), Some(State::Warning), "system 77 is uploading 2 sites");
         assert_eq!((r.state, r.message.as_str()), (State::Warning, "system 77 is uploading 2 sites"));
-        r.set_state(0, State::Ok, "retries cleared");
+        r.set_state(CopyId(1), State::Ok, "retries cleared");
         assert_eq!(r.state, State::Warning, "an ok status doesn't hide it");
-        r.set_state(0, State::Error, "refused");
+        r.set_state(CopyId(1), State::Error, "refused");
         assert_eq!((r.state, r.message.as_str()), (State::Error, "refused"));
         assert_eq!(r.notices.len(), 1, "still shown beside it");
-        r.set_state(0, State::Ok, "running");
-        r.set_notice(1, Some("sites"), Some(State::Warning), "the other");
-        assert_eq!(r.notices.iter().map(|n| n.message.as_str()).collect::<Vec<_>>(), ["system 77 is uploading 2 sites", "copy 2: the other"]);
-        r.set_notice(0, Some("sites"), None, "");
-        assert_eq!((r.state, r.message.as_str()), (State::Warning, "copy 2: the other"));
-        r.set_notice(1, None, None, "");
+        r.set_state(CopyId(1), State::Ok, "running");
+        r.set_notice(CopyId(2), Some("sites"), Some(State::Warning), "the other");
+        assert_eq!(r.notices.iter().map(|n| n.message.as_str()).collect::<Vec<_>>(), ["system 77 is uploading 2 sites", "County: the other"]);
+        r.set_notice(CopyId(1), Some("sites"), None, "");
+        assert_eq!((r.state, r.message.as_str()), (State::Warning, "County: the other"));
+        r.set_notice(CopyId(2), None, None, "");
         assert_eq!((r.state, r.message.as_str(), r.notices.len()), (State::Ok, "running", 0));
     }
 

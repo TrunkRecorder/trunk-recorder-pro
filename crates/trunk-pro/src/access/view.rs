@@ -27,7 +27,7 @@ macro_rules! shown {
 pub fn listen_config(c: &Config) -> Config {
     // Withheld: plugin settings (API keys) and what's sent when, key
     // sources, and what the config has that the recorder doesn't know.
-    let mut c = shown!(c.clone(), Config { sources, systems, conventional, next_system_id, next_site_id, next_source_id, recording, server, log, storage, monitor, diagnostics }
+    let mut c = shown!(c.clone(), Config { config_version, sources, systems, conventional, next_system_id, next_site_id, next_source_id, recording, server, log, storage, monitor, diagnostics }
         withheld { plugins, plugin_delays, keys, other, notes, numbered, fresh });
     c.sources = c.sources.into_iter().map(|s| shown!(s, Source { id, kind, center_hz, rate_hz, ppm, auto_tune, guard_hz, name })).map(source).collect();
     c.systems = c.systems.into_iter().map(system).collect();
@@ -144,13 +144,13 @@ mod tests {
     fn listen_is_sent_what_its_pages_show_and_no_more() {
         let full: Config = serde_json::from_value(json!({
             "sources": [{ "type": "rtlsdr", "serial": "201", "centerHz": 855e6, "rateHz": 2.4e6 }, { "type": "stream", "url": "https://user:MARK-streampw@feeds.example.com/1" }],
-            "plugins": { "openmhz": { "enabled": true, "settings": { "apiKey": "MARK-plugin" } } },
+            "plugins": { "openmhz": { "copies": [{ "id": 1, "enabled": true, "settings": { "apiKey": "MARK-plugin" } }] } },
             "pluginDelays": [{ "plugins": ["MARK-delay"], "delayS": 30 }],
             "keys": { "a": { "file": "MARK-keys.json", "passwordFile": "MARK-pass" } },
             "markUnknown": "MARK-other",
-            "systems": [{ "shortName": "x", "type": "p25", "keys": "MARK-syskeys", "plugins": { "openmhz": { "apiKey": "MARK-sysplugin" } }, "markSys": "MARK-sysother", "pluginDelays": [{ "plugins": ["MARK-sysdelay"], "delayS": 5 }],
+            "systems": [{ "shortName": "x", "type": "p25", "keys": "MARK-syskeys", "plugins": { "openmhz": { "1": { "apiKey": "MARK-sysplugin" } } }, "markSys": "MARK-sysother", "pluginDelays": [{ "plugins": ["MARK-sysdelay"], "delayS": 5 }],
                           "sites": [{ "name": "one", "controlChannelsHz": [855e6], "markSite": "MARK-siteother" }] }],
-            "conventional": [{ "shortName": "c", "channelFile": "/MARK-channels.csv", "plugins": { "p": { "k": "MARK-convplugin" } }, "keys": "MARK-convkeys",
+            "conventional": [{ "shortName": "c", "channelFile": "/MARK-channels.csv", "plugins": { "p": { "1": { "k": "MARK-convplugin" } } }, "keys": "MARK-convkeys",
                                "channels": [{ "freqHz": 155e6, "name": "Fire" }] }],
             "recording": { "captureDir": "/MARK-recordings", "ramSpool": { "enabled": true, "dir": "/MARK-spool" }, "markRec": "MARK-recother" },
             "server": { "port": 8080, "bind": "MARK-bind", "allowedOrigins": ["https://MARK-origin"], "interfaces": { "MARK-interface": { "port": 9000 } }, "hostname": "radio.example",

@@ -375,7 +375,7 @@ export interface System {
   unitNames?: UnitNames;
   /** Desktop: the P25 encryption keys it decrypts with, a key source's name (Config's `keys`). */
   keys?: string;
-  /** Plugins' settings for this system, by plugin id (each plugin's `system_config` schema); a list for several copies of one. */
+  /** Plugins' settings for this system, by plugin id, then by copy number (see SystemPluginValues). */
   plugins?: Record<string, SystemPluginValues>;
   /** How long plugins wait for its calls; these come before the whole recorder's (see DelayRule). */
   pluginDelays?: DelayRule[];
@@ -472,13 +472,25 @@ export interface DelayRule {
   delayS: number;
 }
 
-/** A plugin, as the config has it: on or off, and its settings for the whole recorder. */
+/** A plugin, as the config has it: each copy of it set up (crates/trunk-app/src/config.rs PluginSetup). A copy's settings for each system are in that system's `plugins`. */
 export interface PluginSetup {
-  enabled: boolean;
-  /** As its `config` schema describes them. */
-  settings?: PluginValues;
-  /** Run this executable instead of the installed plugin (a build of the user's own). */
+  /** Run this executable instead of the installed plugin (a build of the user's own): every copy. */
   path?: string;
+  /** The number the next copy added gets: above every copy's, so a removed copy's isn't given again. */
+  nextCopyId?: number;
+  /** Each copy of it, each a process of its own. */
+  copies: PluginCopy[];
+}
+
+/** One copy of a plugin: a process of its own, with its own settings (its own server, say), on for the systems it isn't turned off for. */
+export interface PluginCopy {
+  /** Its number, for good: 1 for the first; never another copy's once it's removed. A copy after the first goes by `<plugin id>#<id>` (delay rules, its data folder). */
+  id: number;
+  /** What it's called: needed once a plugin has several copies, each its own. */
+  name?: string;
+  enabled: boolean;
+  /** As the plugin's `config` schema describes them. */
+  settings?: PluginValues;
   /** Give it calls decrypted with the recorder's keys (their audio and files). Off: none are. */
   shareDecrypted?: boolean;
   /** The systems (by `id`) it's turned off for: nothing about them is sent to it (of `totals`, their sites' and channels' figures; the radios' still are). */
@@ -669,7 +681,7 @@ export interface Conventional {
   channels: Channel[];
   /** How the channel file last read (from the recorder). */
   channelFileStatus?: string;
-  /** Plugins' settings for it (one more system to them), by plugin id; a list for several copies of one. */
+  /** Plugins' settings for it (one more system to them), by plugin id, then by copy number (see SystemPluginValues). */
   plugins?: Record<string, SystemPluginValues>;
   /** How long plugins wait for its calls (as System's). */
   pluginDelays?: DelayRule[];
@@ -700,6 +712,8 @@ export interface KeySource {
 
 /** The config. Its numbers' ranges are the recorder's (crates/trunk-app/src/limits.rs): the schema states them as `minimum` / `maximum`, and the recorder holds a config that comes in to them. */
 export interface Config {
+  /** The config's shape (crates/trunk-app/src/config.rs CONFIG_VERSION): the recorder refuses one newer than it reads, and upgrades an older one. Sent back as it came. */
+  configVersion?: number;
   sources: Source[];
   systems: System[];
   conventional: Conventional[];
@@ -1978,14 +1992,16 @@ export interface PluginRuntime {
   minutes?: [number, [number, number, number, number, number]][];
   /** What it says stays true until it says otherwise (settings to fix), beside `message`; `state` is the worst of these and its status. */
   notices?: { state: PluginState; message: string }[];
+  /** Each copy's state and message, by its number (a copy's block shows its own; `state` and `message` are what they come to). */
+  copies?: { copy: number; state: PluginState; message: string }[];
 }
 
 export type PluginValues = Record<string, unknown>;
-/** A system's settings for a plugin: one copy of it, or several (each after
- * the first runs as a process of its own, for the systems that have it).
- * `override` in one holds the plugin's own settings it changes for this
- * system (another server, say); those it leaves out are the plugin's. */
-export type SystemPluginValues = PluginValues | PluginValues[];
+/** A system's settings for a plugin, by copy number ("1", "2"…): for each, what the plugin's
+ * `system_config` describes, with `override` (those of the copy's own settings the plugin lets a
+ * system change, for this system) and `perSite` (each site's own, by site id). A copy the system
+ * has nothing for is told of it with no settings. */
+export type SystemPluginValues = Record<string, PluginValues>;
 
 /** The key in a system's settings for a plugin that holds the plugin settings it overrides. */
 export const OVERRIDE = "override";
@@ -1993,9 +2009,21 @@ export const OVERRIDE = "override";
 /** The key in a system's settings for a plugin that holds each site's own (by site id): what it sets again of the system's. */
 export const PER_SITE = "perSite";
 
-/** A system's settings for a plugin, one per copy of it. */
-export function pluginCopies(v: SystemPluginValues | undefined): PluginValues[] {
-  return v === undefined || v === null ? [] : Array.isArray(v) ? v : [v];
+/** A system's settings for copy `copy` of a plugin (`plugins[id]`), if it has any. */
+export function copySettings(v: SystemPluginValues | undefined, copy: number): PluginValues | undefined {
+  return v?.[String(copy)];
+}
+
+/** What a copy of plugin `id` goes by in delay rules, notes and its data folder: `id` for the first, `id#N` for copy N (crates/trunk-pro/src/plugins/mod.rs copy_label). */
+export function copyLabel(id: string, copy: number): string {
+  return copy === 1 ? id : `${id}#${copy}`;
+}
+
+/** A label's plugin id and copy number (copyLabel's other way). */
+export function parseLabel(label: string): { id: string; copy: number } {
+  const m = /^(.*)#(\d+)$/.exec(label);
+  const n = m ? Number(m[2]) : 1;
+  return m && n >= 2 ? { id: m[1], copy: n } : { id: label, copy: 1 };
 }
 
 /** A copy's own settings (without what it overrides, nor its sites'). */

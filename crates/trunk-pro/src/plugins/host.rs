@@ -27,6 +27,8 @@ use trunk_recorder_plugin::{
 };
 use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
 
+use crate::config::CopyId;
+
 use super::delay::Subject;
 use super::launch::{unset_required, Launch};
 use super::hold::{Filed, Hold, Offer, Outlet};
@@ -148,6 +150,7 @@ impl Plugin {
             let mut h = self.hello.lock().unwrap();
             h.config = launch.config;
             h.systems = launch.told;
+            h.copy = launch.copy;
         }
         *self.scope.write().unwrap() = launch.scope;
         self.withheld_said.store(false, Ordering::Relaxed);
@@ -227,11 +230,14 @@ pub struct PluginHost {
     done: bool,
 }
 
-/// A plugin to run: what the config says of it (its `plugins` entry and each system's settings), resolved.
+/// A copy of a plugin to run: what the config says of it (the copy's entry and each system's
+/// settings for it), resolved.
 pub struct Spec {
     pub id: String,
-    /// Which copy of it (0: the first; see [`super::copies`]).
-    pub copy: usize,
+    /// Which copy of it ([`crate::config::CopyId`]).
+    pub copy: CopyId,
+    /// Its name (empty: one copy, not named).
+    pub name: String,
     pub exe: PathBuf,
     pub config: Value,
     /// Its settings for each system, by id; [`super::launch::OVERRIDE`] in one
@@ -248,26 +254,33 @@ pub struct Spec {
 }
 
 impl Spec {
-    /// The config's enabled plugins, each copy of each.
+    /// The config's copies of plugins that are on.
     pub fn enabled(cfg: &crate::config::Config) -> Vec<Spec> {
-        cfg.plugins.iter().filter(|(_, p)| p.enabled).flat_map(|(id, p)| Spec::of(cfg, id, p)).collect()
+        cfg.plugins.iter().flat_map(|(id, p)| Spec::of(cfg, id, p)).filter(|s| cfg.plugins[&s.id].copy(s.copy).is_some_and(|c| c.enabled)).collect()
     }
 
-    /// Plugin `id`'s entry `p` of the config, each copy of it (enabled or not).
+    /// Plugin `id`'s entry `p` of the config, each copy of it (on or not).
     pub fn of(cfg: &crate::config::Config, id: &str, p: &crate::config::PluginSetup) -> Vec<Spec> {
-        (0..super::copies(cfg, id))
-            .map(|copy| Spec {
+        p.copies
+            .iter()
+            .map(|c| Spec {
                 id: id.to_string(),
-                copy,
+                copy: c.id,
+                name: c.name.trim().to_string(),
                 exe: executable(id, p),
-                config: p.settings.clone(),
-                systems: super::system_settings(cfg, id, copy),
+                config: c.settings.clone(),
+                systems: super::system_settings(cfg, id, c.id),
                 data_dir: None,
-                share_decrypted: p.share_decrypted && cfg.has_keys(),
-                off: p.systems_off.iter().copied().collect(),
-                sites_off: p.sites_off.iter().copied().collect(),
+                share_decrypted: c.share_decrypted && cfg.has_keys(),
+                off: c.systems_off.iter().copied().collect(),
+                sites_off: c.sites_off.iter().copied().collect(),
             })
             .collect()
+    }
+
+    /// Its label ([`super::copy_label`]).
+    pub fn label(&self) -> String {
+        super::copy_label(&self.id, self.copy)
     }
 }
 
@@ -303,11 +316,12 @@ impl PluginHost {
             s.exe = std::fs::canonicalize(&s.exe).unwrap_or(s.exe);
             match describe(&s.exe) {
                 Ok(m) => {
-                    if m.id != s.id && s.copy == 0 {
+                    if m.id != s.id && s.copy == CopyId::FIRST {
                         notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("{} says it is \"{}\"", s.exe.display(), m.id) });
                     }
+                    let launch = Launch::of(&s, &m, systems);
                     // From here on a copy goes by its label: its notes, its data folder.
-                    s.id = super::copy_label(&s.id, s.copy);
+                    s.id = s.label();
                     // Said every time it starts.
                     if s.share_decrypted {
                         notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: "is given calls decrypted with your keys (shareDecrypted)".into() });
@@ -320,7 +334,7 @@ impl PluginHost {
                     for k in m.system_overrides.iter().filter(|k| !props.is_some_and(|p| p.contains_key(*k))) {
                         notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("says a system can set \"{k}\" again, but it has no such setting") });
                     }
-                    match Launch::of(&s, &m, systems).ready(&s.id, &notes) {
+                    match launch.ready(&s.id, &notes) {
                         Ok(launch) => ready.push((s, m, launch)),
                         // Not set up yet (the interface says so too): it would only fail.
                         Err(text) => {
@@ -330,8 +344,8 @@ impl PluginHost {
                     }
                 }
                 Err(e) => {
-                    notes(Note::State { plugin: s.id.clone(), state: State::Error, message: e.clone() });
-                    notes(Note::Log { plugin: s.id, level: Level::Error, text: e });
+                    notes(Note::State { plugin: s.label(), state: State::Error, message: e.clone() });
+                    notes(Note::Log { plugin: s.label(), level: Level::Error, text: e });
                 }
             }
         }
@@ -368,6 +382,7 @@ impl PluginHost {
                 data_dir: data_dir.clone(),
                 audio_formats: formats,
                 sources: sources.to_vec(),
+                copy: launch.copy.clone(),
                 ..Default::default()
             };
             // The queue outlives the process: events wait through a (re)start.
@@ -502,36 +517,23 @@ impl PluginHost {
         }
     }
 
-    /// Plugin `specs`' settings changed (its copies, as the config has them now): each copy is
-    /// told to stop behind what's already queued for it, and its process starts again at once with
-    /// them, while the other plugins carry on. What comes meanwhile waits in its queue. False when
-    /// that won't do (a copy more or fewer, one not running, or one that can't start as set):
-    /// restart them all.
-    pub fn renew(&self, specs: Vec<Spec>) -> bool {
-        let Some(id) = specs.first().map(|s| s.id.clone()) else { return false };
-        let running = self.shared.plugins.iter().filter(|p| super::parse_label(&p.id).0 == id).count();
-        if running != specs.len() {
+    /// A copy's settings changed (`s`, as the config has it now): it's told to stop behind
+    /// what's already queued for it, and its process starts again at once with them, while the
+    /// other plugins carry on. What comes meanwhile waits in its queue. False when that won't do
+    /// (it isn't running, or can't start as set): restart them all.
+    pub fn renew(&self, s: Spec) -> bool {
+        let label = s.label();
+        let Some(i) = self.shared.plugins.iter().position(|p| p.id == label) else { return false };
+        let p = &self.shared.plugins[i];
+        // (Given up on: its supervisor has gone.)
+        if p.tx.lock().unwrap().is_none() {
             return false;
         }
-        let mut ready = Vec::new();
-        for s in specs {
-            let s = Spec { id: super::copy_label(&s.id, s.copy), ..s };
-            let Some(i) = self.shared.plugins.iter().position(|p| p.id == s.id) else { return false };
-            let p = &self.shared.plugins[i];
-            // (Given up on: its supervisor has gone.)
-            if p.tx.lock().unwrap().is_none() {
-                return false;
-            }
-            let Ok(launch) = Launch::of(&s, &p.manifest, &self.shared.systems).ready(&s.id, &self.shared.notes) else { return false };
-            ready.push((i, launch));
-        }
-        for (i, launch) in ready {
-            let p = &self.shared.plugins[i];
-            p.adopt(launch);
-            p.renew.store(true, Ordering::Relaxed);
-            let sh = self.shared.clone();
-            std::thread::Builder::new().name(format!("renew-{}", p.id)).spawn(move || sh.renew_watch(i)).expect("thread");
-        }
+        let Ok(launch) = Launch::of(&s, &p.manifest, &self.shared.systems).ready(&label, &self.shared.notes) else { return false };
+        p.adopt(launch);
+        p.renew.store(true, Ordering::Relaxed);
+        let sh = self.shared.clone();
+        std::thread::Builder::new().name(format!("renew-{}", p.id)).spawn(move || sh.renew_watch(i)).expect("thread");
         true
     }
 
@@ -925,13 +927,12 @@ impl Shared {
         None
     }
 
-    /// Whether plugin `id` can take `config` as its settings while it runs, rather than be
-    /// restarted for them: it takes settings live (`live_settings`), runs as one copy, its
-    /// systems don't override them, and every setting it needs is set. Err: why not. The one
-    /// rule for [`PluginHost::settle`] and a plugin's own [`Self::save`].
-    fn live(&self, id: &str, config: &Value) -> Result<&Plugin, String> {
-        let copies: Vec<&Plugin> = self.plugins.iter().filter(|p| super::parse_label(&p.id).0 == id).collect();
-        let [p] = copies[..] else { return Err("it runs as several copies, which share its settings".into()) };
+    /// Whether copy `label` of a plugin can take `config` as its settings while it runs, rather
+    /// than be restarted for them: it takes settings live (`live_settings`), its systems don't
+    /// override them, and every setting it needs is set. Err: why not. The one rule for
+    /// [`PluginHost::settle`] and a plugin's own [`Self::save`].
+    fn live(&self, label: &str, config: &Value) -> Result<&Plugin, String> {
+        let p = self.plugins.iter().find(|p| p.id == label).ok_or("it isn't running")?;
         if !p.manifest.live_settings {
             return Err("it doesn't take settings as it runs (live_settings)".into());
         }
@@ -948,12 +949,11 @@ impl Shared {
     /// `p`'s `settings.save`: only what it can take as it runs ([`Self::live`], on its settings
     /// as the save leaves them), so a plugin is never restarted by its own save.
     fn save(&self, p: &Plugin, settings: serde_json::Map<String, Value>) -> Result<(), String> {
-        let (id, _) = super::parse_label(&p.id);
         let mut merged = p.hello.lock().unwrap().config.clone();
         super::merge_settings(&mut merged, settings.clone());
-        self.live(id, &merged).map_err(|e| format!("saving would restart it: {e}"))?;
+        self.live(&p.id, &merged).map_err(|e| format!("saving would restart it: {e}"))?;
         let saves = self.saves.as_ref().ok_or("there's no config to save them to here")?;
-        saves(id, settings)
+        saves(&p.id, settings)
     }
 
     /// A line TRP logged: to each plugin taking `log`, but not its own notes.
@@ -1540,7 +1540,7 @@ mod tests {
         let exe = dir.join("asker");
         std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\nread line\necho '{{\"type\":\"ready\"}}'\necho '{{\"type\":\"calls.query\",\"request\":7,\"talkgroup\":101}}'\nwhile read l; do case \"$l\" in *'\"type\":\"calls\"'*) echo \"$l\" > answer.json;; esac; done\n")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let spec = Spec { id: "asker".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
+        let spec = Spec { id: "asker".into(), copy: CopyId::FIRST, name: String::new(), exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let calls: Calls = Arc::new(|q| CallsPage { next: (q.talkgroup == Some(101)).then(|| "42:x".into()), ..Default::default() });
         let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &[], &[], &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, Some(calls), None, None);
         let answer = dir.join("data/answer.json");
@@ -1573,7 +1573,7 @@ mod tests {
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
             exe
         };
-        let spec = |id: &str, server: &str| Spec { id: id.into(), copy: 0, exe: exe(id), config: json!({ "server": server }), systems: BTreeMap::new(), data_dir: Some(dir.join(format!("{id}-data"))), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
+        let spec = |id: &str, server: &str| Spec { id: id.into(), copy: CopyId::FIRST, name: String::new(), exe: exe(id), config: json!({ "server": server }), systems: BTreeMap::new(), data_dir: Some(dir.join(format!("{id}-data"))), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } }];
         let mut host = PluginHost::start_when(vec![spec("a", "1"), spec("b", "1")], &super::super::AudioSettings::default(), &systems, &[], &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, None, None, None);
         let read = |id: &str, f: &str| std::fs::read_to_string(dir.join(format!("{id}-data/{f}"))).unwrap_or_default();
@@ -1584,7 +1584,7 @@ mod tests {
             }
         };
         until(&|| !read("a", "hellos.jsonl").is_empty() && !read("b", "hellos.jsonl").is_empty());
-        assert!(host.renew(vec![spec("a", "2")]));
+        assert!(host.renew(spec("a", "2")));
         conclude(&host, "dcfd/after", CallRecord { talkgroup: 5, short_name: "dcfd".into(), system_id: 1, ..Default::default() });
         until(&|| read("a", "hellos.jsonl").lines().count() == 2 && read("a", "got.jsonl").contains("dcfd/after"));
         let hellos: Vec<Value> = read("a", "hellos.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -1593,7 +1593,7 @@ mod tests {
         assert_eq!(read("b", "hellos.jsonl").lines().count(), 1, "the other plugin carried on");
         assert!(host.process_stats().iter().all(|p| p.restarts == 0), "no failure, no restart counted");
         // One that isn't running can't be renewed: they all restart.
-        assert!(!host.renew(vec![spec("c", "1")]));
+        assert!(!host.renew(spec("c", "1")));
         host.shutdown(Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1617,7 +1617,7 @@ mod tests {
         let cfg = json!({ "systems": [{ "shortName": "dcfd", "pluginDelays": [{ "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["5"] }, "delayS": 3600 }] }] });
         hold.set_delays(super::super::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
         let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } }];
-        let spec = Spec { id: "taker".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
+        let spec = Spec { id: "taker".into(), copy: CopyId::FIRST, name: String::new(), exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let notes: Notes = Arc::new(|_| {});
         let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &systems, &[], &dir, notes, Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
         hold.attach(Some(host.outlet()));
@@ -1668,7 +1668,8 @@ mod tests {
             .collect();
         let spec = |config: Value, a: Value, b: Value, data: &str| Spec {
             id: "keeper".into(),
-            copy: 0,
+            copy: CopyId::FIRST,
+            name: String::new(),
             exe: exe.clone(),
             config,
             systems: BTreeMap::from([(SystemId(1), a), (SystemId(2), b)]),
@@ -1745,7 +1746,8 @@ mod tests {
         let audio = super::super::AudioSettings::default();
         let spec = |server: &str, data: &str| Spec {
             id: "live".into(),
-            copy: 0,
+            copy: CopyId::FIRST,
+            name: String::new(),
             exe: exe.clone(),
             config: json!({ "server": server }),
             systems: BTreeMap::new(),
@@ -1790,7 +1792,7 @@ mod tests {
         let manifest = r#"{"id":"logger","name":"L","version":"1.0.0","api":1,"subscribe":["log"]}"#;
         std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\nread line\necho '{{\"type\":\"ready\"}}'\nwhile read l; do echo \"$l\" >> lines.jsonl; done\n")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let spec = Spec { id: "logger".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: [SystemId(2)].into(), sites_off: [SiteId(7)].into() };
+        let spec = Spec { id: "logger".into(), copy: CopyId::FIRST, name: String::new(), exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: [SystemId(2)].into(), sites_off: [SiteId(7)].into() };
         let hold = Hold::new(Arc::default());
         let cfg = serde_json::json!({ "systems": [{ "shortName": "held", "pluginDelays": [{ "delayS": 3600 }] }] });
         hold.set_delays(super::super::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
@@ -1846,7 +1848,7 @@ mod tests {
             let save = format!(r#"{{"type":"settings.save","request":7,"settings":{save}}}"#);
             std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\nread line\necho '{{\"type\":\"ready\"}}'\necho '{save}'\nwhile read l; do echo \"$l\" >> lines.jsonl; done\n")).unwrap();
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-            Spec { id: name.into(), copy: 0, exe, config: json!({ "token": "t" }), systems: BTreeMap::new(), data_dir: Some(dir.join(name).with_extension("d")), share_decrypted: false, off: Default::default(), sites_off: Default::default() }
+            Spec { id: name.into(), copy: CopyId::FIRST, name: String::new(), exe, config: json!({ "token": "t" }), systems: BTreeMap::new(), data_dir: Some(dir.join(name).with_extension("d")), share_decrypted: false, off: Default::default(), sites_off: Default::default() }
         };
         let saved: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let s2 = saved.clone();
@@ -1897,7 +1899,7 @@ mod tests {
         let answer = r#"r=$(echo "$l" | sed 's/.*"request":\([0-9]*\).*/\1/'); echo "{\"type\":\"action.result\",\"request\":$r,\"ok\":true,\"message\":\"sent to $(echo "$l" | sed 's/.*"to":"\([^"]*\)".*/\1/')\"}""#;
         std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\nread line\necho '{{\"type\":\"ready\"}}'\nwhile read l; do case \"$l\" in *'\"action\":\"test\"'*) {answer};; esac; done\n")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let spec = Spec { id: "act".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
+        let spec = Spec { id: "act".into(), copy: CopyId::FIRST, name: String::new(), exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let mut host = PluginHost::start(vec![spec], &super::super::AudioSettings::default(), &[], &[], &dir, Arc::new(|_| {}));
         let wait = Duration::from_secs(5);
         assert_eq!(host.action("act", "test".into(), json!({ "to": "discord" }), wait), Ok((true, "sent to discord".into())));

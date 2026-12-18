@@ -13,7 +13,7 @@ use trunk_recorder_plugin::{Outcome, State, SystemInfo, Topic};
 
 use super::store::{self, Listing};
 use super::{describe, executable, plugins_dir, AudioSettings, Note, PluginHost, Spec};
-use crate::config::{Config, PluginSetup};
+use crate::config::{Config, CopyId, PluginSetup};
 use crate::{die, Args};
 
 pub fn run(a: &Args) {
@@ -58,6 +58,7 @@ trunk-pro plugin run <executable | id> [<call.json | folder>…] [options]
     what it says; then stop it. A folder means the calls in it (the newest
     --limit, default 10). An id runs an installed plugin with its settings
     from the config (its `plugins` entry and each system's).
+    --copy 2               which copy of it, by number (default: the first)
     --settings file.json   its settings: {\"config\": {…}, \"systems\": {\"<shortName>\": {…}}}
     --capture-dir dir      the calls' capture folder (default: the config's)
     --encoder auto|ffmpeg|afconvert|fdkaac|none   for M4A (default auto)
@@ -103,7 +104,12 @@ fn list(a: &Args) {
             Ok(m) => format!("{} {} — subscribes to {}", m.name, m.version, m.subscribe.iter().map(Topic::name).collect::<Vec<_>>().join(", ")),
             Err(e) => format!("can't run: {e}"),
         };
-        println!("  {id} [{}] {}\n    {what}", if e.enabled { "on" } else { "off" }, exe.display());
+        println!("  {id} [{}] {}\n    {what}", if e.enabled() { "on" } else { "off" }, exe.display());
+        if e.copies.len() > 1 {
+            for c in &e.copies {
+                println!("    copy {} {} [{}]", c.id.0, c.name, if c.enabled { "on" } else { "off" });
+            }
+        }
     }
     let enc = super::Encoder::find(cfg.recording.m4a.encoder);
     println!("M4A encoder ({}): {}", cfg.recording.m4a.encoder.name(), enc.as_ref().map_or("none found (install ffmpeg)", |e| e.name()));
@@ -233,8 +239,12 @@ fn run_calls(a: &Args) {
         let m = describe(Path::new(target)).unwrap_or_else(|e| die(&e));
         (m.id, PathBuf::from(target), Value::Null, BTreeMap::new(), false)
     } else {
+        let copy = CopyId(a.get("copy").map_or(1, |n| n.parse().unwrap_or_else(|_| die(&format!("--copy {n}: a copy's number")))));
         match all_plugins(&cfg).get(target) {
-            Some(e) => (target.clone(), executable(target, e), e.settings.clone(), super::system_settings(&cfg, target, 0), e.share_decrypted),
+            Some(e) => {
+                let c = e.copy(copy).unwrap_or_else(|| die(&format!("{target} has no copy {}", copy.0)));
+                (target.clone(), executable(target, e), c.settings.clone(), super::system_settings(&cfg, target, copy), c.share_decrypted)
+            }
             None => die(&format!("{target}: no such file, and no plugin by that id")),
         }
     };
@@ -244,7 +254,7 @@ fn run_calls(a: &Args) {
         None => std::env::temp_dir().join(format!("trunk-pro-plugin-run-{id}")),
     };
     eprintln!("Data folder: {}", data_dir.display());
-    let mut spec = Spec { id, copy: 0, exe, config, systems, data_dir: Some(data_dir), share_decrypted, off: Default::default(), sites_off: Default::default() };
+    let mut spec = Spec { id, copy: CopyId::FIRST, name: String::new(), exe, config, systems, data_dir: Some(data_dir), share_decrypted, off: Default::default(), sites_off: Default::default() };
     let from_file: Option<Value> =
         a.get("settings").map(|s| std::fs::read_to_string(s).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| die(&format!("{s}: not JSON"))));
     let capture_dir = PathBuf::from(a.get("capture-dir").map(String::from).unwrap_or(cfg.recording.capture_dir.clone()));

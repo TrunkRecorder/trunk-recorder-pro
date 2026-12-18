@@ -1137,11 +1137,9 @@ pub struct System {
     /// [`Config::keys`]. Empty: none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub keys: String,
-    /// Plugins' settings for this system, by plugin id (as each plugin's
-    /// `system_config` schema describes them), with `override` for the plugin's
-    /// own settings they change for it; a list for several copies of one.
+    /// Plugins' settings for this system, by plugin id, then by copy ([`SystemPlugins`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub plugins: BTreeMap<String, serde_json::Value>,
+    pub plugins: SystemPlugins,
     /// How long plugins wait for its calls (all, some talkgroups', some
     /// plugins'): see [`DelayRule`]. These come before the whole recorder's.
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::retired::list")]
@@ -2084,10 +2082,10 @@ pub struct Conventional {
     /// read of the file sets it, and saving clears it).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub channel_file_status: String,
-    /// Plugins' settings for the conventional channels, by plugin id (to
-    /// plugins they're one more system); a list for several copies of one.
+    /// Plugins' settings for the conventional channels (to plugins they're
+    /// one more system), by plugin id, then by copy ([`SystemPlugins`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub plugins: BTreeMap<String, serde_json::Value>,
+    pub plugins: SystemPlugins,
     /// How long plugins wait for their calls, as a trunked system's ([`System::plugin_delays`]).
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::retired::list")]
     pub plugin_delays: Vec<DelayRule>,
@@ -2582,18 +2580,117 @@ impl Default for RamSpool {
     }
 }
 
-/// A plugin, as the config has it: on or off, and its settings for the whole
-/// recorder. Its settings for each system are in that system's `plugins`.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+/// A plugin, as the config has it: each copy of it set up ([`PluginCopy`]),
+/// on or off, with its settings for the whole recorder. A copy's settings
+/// for each system are in that system's `plugins` ([`SystemPlugins`]).
+///
+/// ```json
+/// "plugins": { "rdioscanner": { "nextCopyId": 3, "copies": [
+///     { "id": 1, "name": "Home", "enabled": true, "settings": { "server": "https://a", "apiKey": "…" } },
+///     { "id": 2, "name": "County", "enabled": true, "settings": { "server": "https://b", "apiKey": "…" }, "systemsOff": [3] } ] } }
+/// ```
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginSetup {
-    pub enabled: bool,
-    /// Its settings, as its `config` schema describes them.
-    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
-    pub settings: serde_json::Value,
-    /// Run this executable instead of the installed plugin (a build of your own).
+    /// Run this executable instead of the installed plugin (a build of your own): every copy.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub path: String,
+    /// The number the next copy added gets: above every copy's, so a removed
+    /// copy's number is never given again ([`PluginSetup::add_copy`]).
+    pub next_copy_id: u32,
+    /// Each copy of it, each a process of its own.
+    pub copies: Vec<PluginCopy>,
+}
+
+impl Default for PluginSetup {
+    /// One copy, off.
+    fn default() -> Self {
+        PluginSetup { path: String::new(), next_copy_id: 2, copies: vec![PluginCopy { id: CopyId::FIRST, ..Default::default() }] }
+    }
+}
+
+impl PluginSetup {
+    /// Whether any copy of it is on.
+    pub fn enabled(&self) -> bool {
+        self.copies.iter().any(|c| c.enabled)
+    }
+
+    /// The copy numbered `id`.
+    pub fn copy(&self, id: CopyId) -> Option<&PluginCopy> {
+        self.copies.iter().find(|c| c.id == id)
+    }
+
+    /// The copy numbered `id`, to change.
+    pub fn copy_mut(&mut self, id: CopyId) -> Option<&mut PluginCopy> {
+        self.copies.iter_mut().find(|c| c.id == id)
+    }
+
+    /// Add a copy named `name`, off, with no settings: it gets the next number, which it returns.
+    pub fn add_copy(&mut self, name: &str) -> CopyId {
+        let id = CopyId(self.next_copy_id.max(self.copies.iter().map(|c| c.id.0 + 1).max().unwrap_or(1)).max(1));
+        self.next_copy_id = id.0 + 1;
+        self.copies.push(PluginCopy { id, name: name.to_string(), ..Default::default() });
+        id
+    }
+
+    /// What's wrong with its copies, for plugin `id`: one with no number, two with one, a number
+    /// at or above `nextCopyId`, or (with several) one without a name or two with one name.
+    pub fn problem(&self, id: &str) -> Option<String> {
+        let mut seen = BTreeSet::new();
+        for c in &self.copies {
+            if c.id.0 == 0 {
+                return Some(format!("Plugin {id}: a copy has no number (\"id\")."));
+            }
+            if !seen.insert(c.id) {
+                return Some(format!("Plugin {id}: two copies are numbered {}.", c.id.0));
+            }
+            if c.id.0 >= self.next_copy_id {
+                return Some(format!("Plugin {id}: copy {} is numbered at or above nextCopyId ({}).", c.id.0, self.next_copy_id));
+            }
+        }
+        if self.copies.len() > 1 {
+            let mut names = BTreeSet::new();
+            for c in &self.copies {
+                let name = c.name.trim();
+                if name.is_empty() {
+                    return Some(format!("Plugin {id}: copy {} needs a name (a plugin with several copies names each).", c.id.0));
+                }
+                if !names.insert(name.to_lowercase()) {
+                    return Some(format!("Plugin {id}: two copies are named \"{name}\"."));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// A copy of a plugin's number: 1 for the first. It's the copy's for good,
+/// never another's once it's removed ([`PluginSetup::next_copy_id`]), so
+/// what names a copy (a system's settings for it, a delay rule, its data
+/// folder) stays right when copies are added or removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CopyId(pub u32);
+
+impl CopyId {
+    /// The first copy's.
+    pub const FIRST: CopyId = CopyId(1);
+}
+
+/// One copy of a plugin: a process of its own, with its own settings (its own
+/// server, say), on for the systems it isn't turned off for.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PluginCopy {
+    /// Its number ([`CopyId`]).
+    pub id: CopyId,
+    /// What it's called, needed once a plugin has several copies (each its own).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub enabled: bool,
+    /// Its settings, as the plugin's `config` schema describes them.
+    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+    pub settings: serde_json::Value,
     /// Give it calls decrypted with the recorder's keys (their audio and files). Off: none are.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub share_decrypted: bool,
@@ -2606,6 +2703,17 @@ pub struct PluginSetup {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sites_off: Vec<SiteId>,
 }
+
+/// A system's settings for plugins: by plugin id, then by copy ([`CopyId`]),
+/// what the plugin's `system_config` schema describes, with `override` (those
+/// of the copy's own settings the plugin lets a system change, for this
+/// system) and `perSite` (each site's own, by [`SiteId`]). A copy a system has
+/// nothing for is told of it with no settings.
+///
+/// ```json
+/// "plugins": { "rdioscanner": { "1": { "systemId": 12 }, "2": { "systemId": 40, "perSite": { "8": { "systemId": 41 } } } } }
+/// ```
+pub type SystemPlugins = BTreeMap<String, BTreeMap<CopyId, serde_json::Value>>;
 
 /// Plugins wait this long for some calls: those its fields pick, each left
 /// out picking all. In the config's `pluginDelays` (every system) and in a
@@ -3216,8 +3324,8 @@ pub struct CallSystem<'a> {
     pub kind: trunk_recorder_plugin::SystemKind,
     /// Its own recording rules (over the config's).
     pub recording: &'a RecordingOverride,
-    /// Its plugin settings, by plugin id.
-    pub plugins: &'a BTreeMap<String, serde_json::Value>,
+    /// Its plugin settings, by plugin id, then by copy.
+    pub plugins: &'a SystemPlugins,
     /// How long plugins wait for its calls.
     pub plugin_delays: &'a [DelayRule],
 }
@@ -3249,9 +3357,18 @@ pub struct LoadedKeys {
     pub skipped: Vec<String>,
 }
 
+/// The config's shape this recorder reads and writes (`configVersion`). Raise it when the shape
+/// changes so an older recorder would misread a config (not for a key added that's off by
+/// default): a config of a newer shape is refused, saying so, rather than read wrong, and
+/// [`crate::migrate`] can tell an older one by it. 1: plugins' copies (`copies`, a system's
+/// settings by copy number).
+pub const CONFIG_VERSION: u32 = 1;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
+    /// Its shape ([`CONFIG_VERSION`]): always this recorder's once read, so saved as that.
+    pub config_version: u32,
     pub sources: Vec<Source>,
     /// The trunked systems, each with its sites.
     pub systems: Vec<System>,
@@ -3365,6 +3482,7 @@ impl LogSettings {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            config_version: CONFIG_VERSION,
             other: BTreeMap::new(),
             sources: vec![Source { id: SourceId(0), kind: SourceKind::Rtlsdr { device_index: None, address: String::new(), bias_tee: false, serial: String::new(), gain_db: RTL_DEFAULT_GAIN_DB, agc: false, buf_len: 0, buffers: 0 }, center_hz: 0.0, rate_hz: 2_400_000.0, ppm: 0.0, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, name: String::new() }],
             systems: vec![],
@@ -3679,9 +3797,16 @@ impl Config {
 
     /// [`Config::from_json`], from its JSON value.
     pub fn from_value(mut v: serde_json::Value) -> Result<Config, serde_json::Error> {
+        let version = v.get("configVersion").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        if version > CONFIG_VERSION as u64 {
+            return Err(serde::de::Error::custom(format!(
+                "it was saved by a newer Trunk Recorder Pro (config version {version}; this one reads up to {CONFIG_VERSION}). Update Trunk Recorder Pro to use it."
+            )));
+        }
         let notes = crate::migrate::config(&mut v);
         source_types(&mut v);
         let mut c: Config = serde_json::from_value(v)?;
+        c.config_version = CONFIG_VERSION;
         c.notes = notes;
         c.numbered = c.assign_system_ids();
         if !cfg!(target_arch = "wasm32") {
@@ -4288,6 +4413,46 @@ impl Config {
         RadioPicks { radios, free_serial, own: i.and_then(|i| opens(Some(i), self.sources.get(i)?)) }
     }
 
+    /// What names a copy of a plugin that's gone (removed, by any client): a system's settings
+    /// for it, and a delay rule's naming it (`id#N`; a rule for it alone goes, rather than come
+    /// to be for every plugin). A plugin the config has no entry for keeps its settings (it may
+    /// be installed again).
+    pub fn drop_gone_copies(&mut self) {
+        let plugins = &self.plugins;
+        let gone = |label: &str| {
+            let (id, n) = match label.rsplit_once('#') {
+                Some((id, n)) => (id, n.parse::<u32>().ok().filter(|&n| n >= 2).map(CopyId)),
+                None => (label, None),
+            };
+            let (id, n) = match n {
+                Some(n) => (id, n),
+                None => (label, CopyId::FIRST),
+            };
+            plugins.get(id).is_some_and(|p| p.copy(n).is_none())
+        };
+        let tidy = |rules: &mut Vec<DelayRule>| {
+            rules.retain_mut(|r| {
+                let had = !r.plugins.is_empty();
+                r.plugins.retain(|l| !gone(l));
+                !had || !r.plugins.is_empty()
+            })
+        };
+        let mut delays = std::mem::take(&mut self.plugin_delays);
+        tidy(&mut delays);
+        let mut systems = std::mem::take(&mut self.systems);
+        let mut conventional = std::mem::take(&mut self.conventional);
+        for (settings, rules) in systems.iter_mut().map(|s| (&mut s.plugins, &mut s.plugin_delays)).chain(conventional.iter_mut().map(|c| (&mut c.plugins, &mut c.plugin_delays))) {
+            tidy(rules);
+            settings.retain(|id, copies| {
+                if let Some(p) = plugins.get(id) {
+                    copies.retain(|n, _| p.copy(*n).is_some());
+                }
+                !copies.is_empty()
+            });
+        }
+        (self.plugin_delays, self.systems, self.conventional) = (delays, systems, conventional);
+    }
+
     /// A short name is a system's identity — its folder, its band plan and
     /// talker aliases, its plugin settings — so every system, trunked or
     /// conventional, on or off, has one of its own.
@@ -4313,7 +4478,8 @@ impl Config {
                 return Some(format!("A site of {} is named \"{n}\", which is another system's short name — one of them needs another name.", sys.short_name));
             }
         }
-        None
+        // A plugin's copies: each its own number, and its own name when there are several.
+        self.plugins.iter().find_map(|(id, p)| p.problem(id))
     }
 
     /// The first of `on` that isn't a source's id (one removed, or a hand-edited one), if any.
@@ -5031,6 +5197,36 @@ mod tests {
         assert_eq!(c.system_ids().collect::<Vec<_>>(), [(SystemId(8), "a"), (SystemId(10), "d"), (SystemId(11), "c")], "a new one past the removed 7; a copied id made its own");
         let saved = serde_json::to_value(&c).unwrap();
         assert_eq!((saved["systems"][0]["id"].as_u64(), saved["nextSystemId"].as_u64()), (Some(8), Some(12)));
+    }
+
+    /// A config says its shape: one newer than this recorder reads is refused, saying so, rather
+    /// than read wrong; one without (older) is upgraded; either way it's saved as this one's.
+    #[test]
+    fn a_config_newer_than_the_recorder_is_refused() {
+        let newer = format!(r#"{{ "configVersion": {}, "systems": [] }}"#, CONFIG_VERSION + 1);
+        let err = Config::from_json(&newer).unwrap_err().to_string();
+        assert!(err.contains("saved by a newer Trunk Recorder Pro") && err.contains("Update Trunk Recorder Pro"), "{err}");
+        let old = Config::from_json(r#"{ "plugins": { "x": { "enabled": true } } }"#).unwrap();
+        assert_eq!(old.config_version, CONFIG_VERSION);
+        assert!(!old.notes.is_empty(), "upgraded, and said: it's saved");
+        assert_eq!(serde_json::to_value(&old).unwrap()["configVersion"], CONFIG_VERSION);
+        let now = Config::from_json(&format!(r#"{{ "configVersion": {CONFIG_VERSION} }}"#)).unwrap();
+        assert!(now.notes.is_empty(), "nothing to upgrade");
+    }
+
+    /// A plugin with several copies names each, its own; each copy its own number, below `nextCopyId`.
+    #[test]
+    fn a_plugins_copies_are_numbered_and_named() {
+        let read = |p: serde_json::Value| Config::from_value(serde_json::json!({ "configVersion": 1, "plugins": { "o": p } })).unwrap().name_problem();
+        assert_eq!(read(serde_json::json!({ "nextCopyId": 2, "copies": [{ "id": 1 }] })), None, "one copy needn't be named");
+        assert_eq!(read(serde_json::json!({ "nextCopyId": 3, "copies": [{ "id": 1, "name": "a" }, { "id": 2 }] })).as_deref(), Some("Plugin o: copy 2 needs a name (a plugin with several copies names each)."));
+        assert_eq!(read(serde_json::json!({ "nextCopyId": 3, "copies": [{ "id": 1, "name": "A" }, { "id": 2, "name": "a " }] })).as_deref(), Some("Plugin o: two copies are named \"a\"."));
+        assert_eq!(read(serde_json::json!({ "nextCopyId": 3, "copies": [{ "id": 2, "name": "a" }, { "id": 2, "name": "b" }] })).as_deref(), Some("Plugin o: two copies are numbered 2."));
+        assert_eq!(read(serde_json::json!({ "nextCopyId": 2, "copies": [{ "id": 2 }] })).as_deref(), Some("Plugin o: copy 2 is numbered at or above nextCopyId (2)."));
+        let mut p = PluginSetup::default();
+        let (b, c) = (p.add_copy("b"), p.add_copy("c"));
+        p.copies.retain(|x| x.id != c);
+        assert_eq!((b, p.add_copy("d")), (CopyId(2), CopyId(4)), "a removed copy's number isn't given again");
     }
 
     /// A config restored from before a system was removed: the systems it numbered as it was read are numbered again
@@ -5990,7 +6186,7 @@ mod tests {
             c.systems[0].share = true;
             c.systems[0].directory = Some(Default::default());
             c.systems[0].sites[0].directory_id = "site_n".into();
-            c.systems[0].plugins.insert("x".into(), serde_json::json!({}));
+            c.systems[0].plugins.insert("x".into(), [(CopyId::FIRST, serde_json::json!({}))].into());
         }), "sharing and plugins apply live");
         assert!(!edit(&|c| assert!(c.learn_call_sign("dcfd", 851_012_500.0, "KNJE616"))), "a call sign heard");
         assert!(!edit(&|c| assert!(c.learn_call_sign("town", 851_500_000.0, "KQX123"))));
@@ -6045,8 +6241,8 @@ mod tests {
         now.sources[0].name = "Whip".into();
         now.systems[0].share = true;
         now.systems[0].sites[0].directory_id = "site_n".into();
-        now.systems[0].plugins.insert("openmhz".into(), serde_json::json!({ "key": "k" }));
-        now.conventional[0].plugins.insert("rdio".into(), serde_json::json!({}));
+        now.systems[0].plugins.insert("openmhz".into(), [(CopyId::FIRST, serde_json::json!({ "key": "k" }))].into());
+        now.conventional[0].plugins.insert("rdio".into(), [(CopyId::FIRST, serde_json::json!({}))].into());
         now.server.port = 9090;
         assert!(now.needs_restart(&run));
         let undone = now.live_parts(&run);
