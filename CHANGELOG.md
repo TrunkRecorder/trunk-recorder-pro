@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A plugin's red light clears when its plugin restarts.** The recorder cleared what each copy had said on a restart
+  but not the sum of their figures, so a service a copy had said was down, or a push destination removed since,
+  kept the plugin red until a copy reported again.
 - **Live audio as Opus, about a tenth of the bytes, and `listen` of several talkgroups.** A page that asks
   (`listen`'s `codec: "opus"`, when `hello.capabilities` has `audioOpus`) gets each call it hears as Opus; the built-in
   **Listen** and client.js ask on their own over `https:` or `localhost`. `listen` takes `filters`, a list of
