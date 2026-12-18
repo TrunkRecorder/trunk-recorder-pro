@@ -8,6 +8,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Platform: how long the recorder has been up.** Beside **This computer**, **This recorder** says
   when the app started and how long it has been running (Stop and Start don't reset it). `hello` has
   `startedAt` for it.
+- **A Radio system page with many talkgroups no longer stalls.** Each hour cell of a talkgroup's strip made a new time
+  formatter, and the page is drawn on every message: with 109 talkgroups a draw took 0.7 s, so the page fell behind and its
+  connection reopened. Date and time formatters are now made once, everywhere the dashboard shows a time.
 - **`trunk-pro plugin run --settings` reads a system's settings by its short name again**, as the docs have it.
   They were dropped without a word, so a plugin under test ran as if no system was set up. A name that's none of
   the calls' or the config's systems is now said. And a system only the calls name is told to the plugin by the

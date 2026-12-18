@@ -4,6 +4,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { Card, Figs } from "../charts.tsx";
+import { formatter } from "../fmt.ts";
 import { formatMhz, placeText, systemColor } from "../config.ts";
 import { setListen, setView, systemNamed, useTopic, type AppState } from "../controller.ts";
 import type { CallView, TalkgroupName, UnitName } from "../protocol.ts";
@@ -12,6 +13,9 @@ import { ToneName } from "../ToneName.tsx";
 import { unitIdText } from "../units.ts";
 import { tgText } from "./Systems.tsx";
 import { TableWrap } from "../scrollRow.tsx";
+
+/** A log line's time: 24-hour, with seconds. */
+const LOG_TIME: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "numeric", second: "numeric", hour12: false };
 
 /** An analog call on one of its conventional system's AM channels (calls say only analog). */
 function isAm(s: AppState, c: CallView): boolean {
@@ -259,7 +263,7 @@ export function Log({ s, system }: { s: AppState; system: string }) {
             .reverse()
             .map((l, i) => (
               <div key={i} className={`k-${l.kind}`}>
-                <span className="muted">{l.time ? new Date(l.time * 1000).toLocaleTimeString([], { hour12: false }).padStart(8) : `${l.timeS.toFixed(1).padStart(7)}s`}</span> {l.site && l.site !== system ? <span className="muted">[{l.site}] </span> : null}
+                <span className="muted">{l.time ? formatter(LOG_TIME).format(l.time * 1000).padStart(8) : `${l.timeS.toFixed(1).padStart(7)}s`}</span> {l.site && l.site !== system ? <span className="muted">[{l.site}] </span> : null}
                 {l.text}
               </div>
             ))}

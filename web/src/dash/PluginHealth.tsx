@@ -6,7 +6,7 @@
 import { useState, type ReactNode } from "react";
 import { pluginOn, setView, useApp, type AppState } from "../controller.ts";
 import { Card, Choice, Fig, Figs, LiveSpark, Light, Stat, StackedBars, TimeSeries } from "../charts.tsx";
-import { ago, bytes, compact, dur, ms, num, pct } from "../fmt.ts";
+import { ago, bytes, clockAt, compact, dur, ms, num, pct } from "../fmt.ts";
 import type { PluginInfo, SeriesData } from "../protocol.ts";
 import { pluginCounted, reasonText, sinceLabel } from "./counts.ts";
 import { ENDPOINT_LEVEL, highest, K, perIn, perLive, pluginHealth, recentAvg, total, useHistory } from "./data.ts";
@@ -216,7 +216,7 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
               <pre className="log-lines">
                 {[...r.log].reverse().map((l, i) => (
                   <div key={i} className={`k-${l.level === "error" ? "error" : "plugin"}`}>
-                    <span className="muted">{new Date(l.time * 1000).toLocaleTimeString()}</span> {l.text}
+                    <span className="muted">{clockAt(l.time, true)}</span> {l.text}
                   </div>
                 ))}
               </pre>

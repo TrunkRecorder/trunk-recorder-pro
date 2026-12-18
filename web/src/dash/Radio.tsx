@@ -10,7 +10,7 @@ import { NameFields, ranked, Suggestions, TALKGROUP_NAME_FIELDS, type NameFieldD
 import { originText } from "../origins.ts";
 import { isPattern, ownUnitName, unitIdMatches } from "../units.ts";
 import { BackBar, Bipartite, Card, Choice, Clip, Fig, Figs, Heatmap, HeatStrip, Histogram, Info, Light, Meter, RadialEgo, Stat, SystemTag, type Node } from "../charts.tsx";
-import { ago, clockAt, compact, dur, hmm, num } from "../fmt.ts";
+import { ago, clockAt, compact, dur, formatter, hmm, num } from "../fmt.ts";
 import { callFates, fateLabel } from "../rules.ts";
 import type { CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
@@ -54,6 +54,13 @@ const reasonKey = (k: string) => (k === "recorded" ? "calls/recorded" : `calls/w
 const hourLabel = (hours: number) => (i: number) => {
   const t = (Math.floor(Date.now() / 3600_000) - (hours - 1 - i)) * 3600;
   return clockAt(t);
+};
+
+/** The tooltip of each cell of an hourly strip over `hours` ("14:00: 3 calls"), for a table's rows: the hours' labels made once for all of them. */
+const hourTitles = (hours: number) => {
+  const label = hourLabel(hours);
+  const labels = Array.from({ length: hours }, (_, i) => label(i));
+  return (v: readonly (number | null)[]) => v.map((n, i) => `${labels[i] ?? label(i)}: ${n} calls`);
 };
 
 function TgName({ r }: { r: { tg: number; alphaTag: string } }) {
@@ -229,6 +236,7 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
   const [sort, setSort] = useState<"secs" | "calls" | "last" | "first" | "site">("secs");
   // A system of several sites says where each talkgroup is most active (when that's kept).
   const sited = !!sys.bySite;
+  const titles = hourTitles(hours);
   const shown = useMemo(() => {
     const f = q.trim().toLowerCase();
     return rows
@@ -310,7 +318,7 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
                   </td>
                 )}
                 <td className="spark-cell">
-                  <HeatStrip v={r.hourly} titles={r.hourly.map((v, i) => `${hourLabel(hours)(i)}: ${v} calls`)} />
+                  <HeatStrip v={r.hourly} titles={titles(r.hourly)} />
                 </td>
                 <td className="small">{ago(r.last)}</td>
                 <td>
@@ -415,6 +423,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
   }, [focus]);
   if (!rows.length && !focus) return null;
   const n = rows.reduce((a, r) => a + r.calls, 0);
+  const titles = hourTitles(hours);
   return (
     <div ref={ref}>
       <Card
@@ -450,7 +459,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
                         <td className="mono">{placeText(r.freqHz)}</td>
                         <td className="mono" title={`${r.totalCalls} all told`}>{r.calls}</td>
                         <td className="spark-cell">
-                          <HeatStrip v={r.hourly} titles={r.hourly.map((v, i) => `${hourLabel(hours)(i)}: ${v} calls`)} />
+                          <HeatStrip v={r.hourly} titles={titles(r.hourly)} />
                         </td>
                         <td className="small">{ago(r.last)}</td>
                         <td>{c ? <Clip text={sourceName(s, c.src)} title={sourceHover(c.src)} /> : "—"}</td>
@@ -550,7 +559,7 @@ function TgView({ s, sys, tg }: { s: AppState; sys: DashSystem; tg: number }) {
   week.forEach((v, j) => {
     const d = new Date((nowH - (week.length - 1) + j) * 3600_000);
     const k = d.toDateString();
-    if (!byDay.has(k)) byDay.set(k, { label: d.toLocaleDateString([], { weekday: "short", day: "numeric" }), v: Array(24).fill(0) });
+    if (!byDay.has(k)) byDay.set(k, { label: formatter({ weekday: "short", day: "numeric" }).format(d), v: Array(24).fill(0) });
     byDay.get(k)!.v[d.getHours()] += v;
   });
   const days = [...byDay.values()];
