@@ -5,7 +5,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- **Platform: how long the recorder has been up.** Beside **This computer**, a card titled **Instance:** and the recorder's name says
+- **Platform: how long the recorder has been up.** Beside **This computer**, **This recorder** says
   when the app started and how long it has been running (Stop and Start don't reset it). `hello` has
   `startedAt` for it.
 - **`trunk-pro plugin run --settings` reads a system's settings by its short name again**, as the docs have it.

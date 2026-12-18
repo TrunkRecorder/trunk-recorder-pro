@@ -22,8 +22,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Disks and temperatures change slowly: this often.
 const SLOW_EVERY: Duration = Duration::from_secs(30);
 
-/// When this recorder's process started, Unix s: the OS's record of it (when it can't say, the first time this is asked).
-/// Stop and Start don't change it; quitting the app does.
+/// When this recorder's process started, Unix s: the OS's record of it (when it can't say, the first time this is asked:
+/// `serve` asks at once). Stop and Start don't change it; quitting the app does. Its own lookup, not the monitor's
+/// [`Platform`]: the greeting may come before the monitor's thread has made one, and not every mode starts it.
 pub fn started_at() -> u64 {
     static AT: OnceLock<u64> = OnceLock::new();
     *AT.get_or_init(|| {

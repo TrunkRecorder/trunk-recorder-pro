@@ -7,7 +7,7 @@
 
 import { useState } from "react";
 import type { ClockInfo, FolderRow, MonitorSettings, PlatformInfo, SeriesData, StatsRange } from "../protocol.ts";
-import { mayEdit, recorderName, updateConfig, useApp, useTopic } from "../controller.ts";
+import { mayEdit, updateConfig, useApp, useTopic } from "../controller.ts";
 import { Card, Choice, Fig, Figs, HeatStrip, Info, LiveSpark, Meter, Ribbon, Stat, TimeSeries, type Level } from "../charts.tsx";
 import { ago, bytes, clockAt, dateAt, dur, ms, num, pct } from "../fmt.ts";
 import { FOLDER_LABEL, METER_ZONES, PROBLEM_LIGHT, connections, connectionsSummary, folderWhy, platformHealth, problemsOf, total, useHistory, useRanges } from "./data.ts";
@@ -323,8 +323,9 @@ export function PlatformPage() {
           )}
         </Card>
         {s.startedAt !== null && (
-          <Card title={`Instance: ${recorderName(s) || "This recorder"}`}>
+          <Card title="This recorder">
             <div className="kv">
+              {s.config?.server.name?.trim() && <b>{s.config.server.name.trim()}</b>}
               <span>Started {dateAt(s.startedAt)}</span>
               <span>up {dur(h.t - s.startedAt)}</span>
             </div>
