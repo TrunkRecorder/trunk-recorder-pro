@@ -965,12 +965,20 @@ export interface InterfaceInfo {
   serving: boolean;
   /** Why it isn't served (no index.html, its port taken…); null when it's fine or off. */
   problem: string | null;
+  /** How its manifest's `api` fits this recorder: `needsUpdate`, older than `apiOldest` (its author has to update
+   * it; it's served still), `needsNewer`, newer than `api`. A folder without interface.json: `fits`. */
+  apiFit: ApiFit;
 }
+
+/** How an interface's API fits this recorder (`InterfacesList`'s `apiOldest`…`api`). */
+export type ApiFit = "fits" | "needsUpdate" | "needsNewer";
 
 export interface InterfacesList {
   interfaces: InterfaceInfo[];
   /** The interface API this recorder speaks. */
   api: number;
+  /** The oldest interface API it still takes: one written for an older one needs an update from its author. */
+  apiOldest: number;
 }
 
 /** An interface in the store (crates/trunk-pro/src/interfaces/store.rs): one release of it, pinned. */

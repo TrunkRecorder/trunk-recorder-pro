@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Interfaces: an oldest supported API, and a Needs an update mark.** When a breaking change raises the oldest
+  interface API a recorder takes, an installed interface written for an older one is marked **Needs an update** (served
+  still), and the store won't install that release. `interfaces` has `apiOldest` and each one's `apiFit`. It's `1` for now,
+  so nothing is marked yet.
 - **Live audio as Opus, about a tenth of the bytes, and `listen` of several talkgroups.** A page that asks
   (`listen`'s `codec: "opus"`, when `hello.capabilities` has `audioOpus`) gets each call it hears as Opus; the built-in
   **Listen** and client.js ask on their own over `https:` or `localhost`. `listen` takes `filters`, a list of
