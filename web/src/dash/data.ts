@@ -4,7 +4,7 @@
 // a hint (what it means, what to try).
 
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
-import { isRecording, can, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type View } from "../controller.ts";
+import { isRecording, can, pluginOn, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type View } from "../controller.ts";
 import { dur, formatMhz, keyPart, num, pct, signed } from "../fmt.ts";
 import { keepsSites, seriesKeys } from "../rules.ts";
 import { SPANS } from "../spans.gen.ts";
@@ -592,7 +592,7 @@ export function decodeHealth(s: AppState): Health {
 
 export function pluginsHealth(s: AppState): Health {
   const ps = s.plugins?.plugins ?? [];
-  const on = (id: string) => !!s.config?.plugins?.[id]?.enabled;
+  const on = (id: string) => pluginOn(s.config, id);
   const ons = ps.filter((p) => on(p.id));
   return ons.length ? worstOf(ons, (p) => p.manifest?.name ?? p.id, (p) => pluginHealth(s, p, true)) : { level: "idle", why: "No plugins on" };
 }
@@ -632,7 +632,7 @@ export function connections(s: AppState): Connection[] {
     failed: `${x.fails} of ${x.tries}`,
   }));
   for (const p of s.plugins?.plugins ?? []) {
-    if (!s.config?.plugins?.[p.id]?.enabled || p.runtime.state === "off") continue;
+    if (!pluginOn(s.config, p.id) || p.runtime.state === "off") continue;
     for (const e of p.runtime.metrics?.endpoints ?? []) {
       const state = e.state === "unknown" ? "nothing sent yet" : e.state === "up" ? "answers" : `${e.state}${e.lastError ? `: ${e.lastError}` : ""}`;
       rows.push({ name: e.name, plugin: p.manifest?.name ?? p.id, level: ENDPOINT_LEVEL[e.state], state, ms: e.latencyMs ?? null, lastOk: e.lastOk ?? null });

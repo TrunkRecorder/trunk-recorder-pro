@@ -12,14 +12,15 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   addPlugin,
-  addSystemPluginCopy,
+  addPluginCopy,
   dropIgnoredOverrides,
   installFromGitHub,
   installFromStore,
   pluginAction,
   pluginOn,
   removePlugin,
-  removeSystemPluginCopy,
+  removePluginCopy,
+  renamePluginCopy,
   setM4a,
   setPluginEnabled,
   setPluginSettings,
@@ -53,98 +54,65 @@ import { Card as SetupCard, ExpandAll, Group, Section, Switch } from "./SetupLay
 import { Card, Fig } from "./charts.tsx";
 import { clockAt } from "./fmt.ts";
 import { ToneList } from "./ToneList.tsx";
-import { heldPlace, openTodos } from "./todo.ts";
-import { copyOwn, copyPerSite, pluginCopies } from "./protocol.ts";
-import { fieldsOf, ignoredOf, offFor, offForSite, overridable, overridableSchema, overrideOf, siteOverridable, siteSchema } from "./pluginSettings.ts";
+import { copyTarget, heldPlace, openTodos, systemTarget } from "./todo.ts";
+import { blankValue, copyLabel, copyOwn, copyPerSite } from "./protocol.ts";
+import {
+  copiesOf,
+  copyNameProblem,
+  copySystems,
+  copyTitle,
+  fieldsOf,
+  hasFields,
+  hasSystemSection,
+  hostOf,
+  ignoredOf,
+  labelOf,
+  newPluginSetup,
+  offFor,
+  offForSite,
+  overridable,
+  overridableSchema,
+  overrideOf,
+  requiredOf,
+  serverKey,
+  siteOverridable,
+  siteSchema,
+  spell,
+  systemNeeds,
+  systemReady,
+  systemsOf,
+  systemValues,
+  type PluginSystem,
+} from "./pluginSettings.ts";
 import { applies, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
 import { signalChoices, signalRef } from "./Signals.tsx";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
-import type { Config, System, Talkgroup, InstallProgress, M4aEncoder, PluginContribution, PluginInfo, PluginListing, PluginManifest, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
+import type { Config, System, Talkgroup, InstallProgress, M4aEncoder, PluginContribution, PluginCopy, PluginInfo, PluginListing, PluginManifest, PluginRuntime, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
 import { Author, InstallStage, newer, STAGES, StoreCard, StorePanel, TierChip, webUrl, type StoreWords } from "./StoreParts.tsx";
 import { confirmed } from "./asking.ts";
 
-/** "apiKey" → "Api key": a label for a field the plugin didn't title. */
-function spell(key: string): string {
-  const words = key
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[_-]+/g, " ")
-    .trim()
-    .toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
+const emptyValue = blankValue;
 
-const hasFields = (schema: PluginSchema | undefined) => fieldsOf(schema).length > 0;
-
-const emptyValue = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
-
-/** The fields an object's schema says have to be filled in. */
-function requiredOf(schema: PluginSchema | undefined): string[] {
-  const marked = fieldsOf(schema)
-    .filter(([, f]) => f["x-required"])
-    .map(([k]) => k);
-  return [...new Set([...(schema?.required ?? []), ...marked])];
-}
-
-/** The labels of required fields left empty (a value for every system counts). */
-function missing(schema: PluginSchema | undefined, values: PluginValues | undefined, inherited?: PluginValues): string[] {
-  return requiredOf(schema)
-    .filter((k) => emptyValue(values?.[k]) && emptyValue(inherited?.[k]))
-    .map((k) => schema?.properties?.[k]?.title ?? spell(k));
-}
-
-/** Is a system set up for a plugin? Its required fields are filled in; when
- * the plugin marks none, it has a setting of its own (or one for every system). */
-function systemSetUp(m: PluginManifest, values: PluginValues | undefined, inherited: PluginValues | undefined): boolean {
-  if (requiredOf(m.system_config).length) return missing(m.system_config, values, inherited).length === 0;
-  return fieldsOf(m.system_config).some(([k]) => !emptyValue(values?.[k]) || !emptyValue(inherited?.[k]));
-}
-
-/** …and one copy of it: its own settings, and the plugin's with what it sets again of them. */
-function copySetUp(m: PluginManifest, copy: PluginValues | undefined, every: PluginValues | undefined): boolean {
-  return systemSetUp(m, copyOwn(copy), every) && missing(m.config, overrideOf(m, copy), every).length === 0;
-}
-
-/** …and every copy of it, when it has several. */
-function copiesSetUp(m: PluginManifest, copies: PluginValues[], every: PluginValues | undefined): boolean {
-  return copies.length ? copies.every((v) => copySetUp(m, v, every)) : copySetUp(m, undefined, every);
-}
-
-/** The systems that set again settings of plugin `id` it doesn't let them (ignored by the recorder), by short name. */
-function ignoringSystems(m: PluginManifest, c: Config, id: string): string[] {
+/** The systems that set again settings of copy `copy` of plugin `id` it doesn't let them (ignored by the recorder), by short name. */
+function ignoringSystems(m: PluginManifest, c: Config, id: string, copy: number): string[] {
   return systemsOf(c)
-    .filter((x) => x.copies(id).some((v) => ignoredOf(m, v).length > 0))
+    .filter((x) => ignoredOf(m, systemValues(x, id, copy)).length > 0)
     .map((x) => x.name);
 }
 
-const labelOf = (schema: PluginSchema | undefined, k: string) => schema?.properties?.[k]?.title ?? spell(k);
-
-/** Where a copy sends things, when it overrides that: the host of the first web address it overrides. */
-function destinationOf(m: PluginManifest, over: PluginValues): string | null {
-  for (const [k, f] of fieldsOf(m.config)) {
-    const v = over[k];
-    if (f.format === "uri" && typeof v === "string" && isUrl(v)) return new URL(v).host;
-  }
-  return null;
-}
-
-/** The systems plugins can be set up for: where each is, its short name (conventional ones with channels), and its copies of each plugin. */
 /** Some system that records names encryption keys (only then can a call be decrypted). */
 function hasKeys(c: Config): boolean {
   return activeSystems(c).some((s) => !!s.keys?.trim()) || c.conventional.some((x) => x.enabled && !!x.keys?.trim());
 }
 
-export function systemsOf(c: Config): { at: SystemRef; id: number | undefined; name: string; copies: (id: string) => PluginValues[] }[] {
-  const out: { at: SystemRef; id: number | undefined; name: string; copies: (id: string) => PluginValues[] }[] = c.systems.map((x, i) => ({
-    at: i,
-    id: x.id,
-    name: x.shortName,
-    copies: (id: string) => pluginCopies(x.plugins?.[id]),
-  }));
-  c.conventional.forEach((v, k) => {
-    if (v.channels.length) out.push({ at: { conv: k }, id: v.id, name: v.shortName, copies: (id) => pluginCopies(v.plugins?.[id]) });
-  });
-  return out;
-}
+/** A plugin's copies to show: the config's, or (not set up yet) the one it starts with. */
+const shownCopies = (c: Config | null, id: string): PluginCopy[] => {
+  const all = copiesOf(c, id);
+  return all.length ? all : newPluginSetup().copies;
+};
+
+/** What copy `copy` of a plugin says of itself while it runs (`runtime.copies`). */
+const copyRuntime = (p: PluginInfo, copy: number) => p.runtime.copies?.find((x) => x.copy === copy);
 
 function isUrl(s: string): boolean {
   try {
@@ -590,168 +558,127 @@ export function SchemaFields(props: {
   );
 }
 
-/** On a system's card in Setup: its settings for each plugin that's on and
- * takes some (an upload service's key for this system, say), and any of the
- * plugin's own settings it changes for this system (another server, say). A
- * plugin can be added again, for a second copy of it for this system (to
- * upload to two places, say): it runs again, with those settings, for this
- * system alone. */
-export function SystemPluginSettings(props: { system: SystemRef }) {
-  const s = useApp();
-  const [adding, setAdding] = useState(false);
-  const c = s.config;
-  if (!c || !s.plugins) return null;
-  const sys = systemAt(c, props.system);
-  // A trunked system's sites, when it has several: each can be set up on its own.
-  const sites = sys && "sites" in sys && sys.sites.length > 1 ? sys.sites : [];
-  // (Off for this system, or with nothing for one system to set: not here.)
-  const plugins = s.plugins.plugins.filter(
-    (p) => pluginOn(c, p.id) && p.manifest && !offFor(c, p.id, sys?.id) && (hasFields(p.manifest.system_config) || overridable(p.manifest).length > 0 || sites.length > 0),
-  );
-  // A copy of its own makes sense for a plugin that's told which systems are its.
-  const copyable = plugins.filter((p) => hasFields(p.manifest!.system_config));
-  if (!sys || !sys.shortName || plugins.length === 0) return null;
-  const add = (id: string) => {
-    addSystemPluginCopy(props.system, id);
-    setAdding(false);
-  };
+/** A system's settings for a copy, at a glance: those it sets ("System ID 12"), what it changes of the copy's, its sites' own. */
+function systemSummary(m: PluginManifest, v: PluginValues | undefined): string {
+  const own = copyOwn(v);
+  const set = fieldsOf(m.system_config)
+    .filter(([k]) => !emptyValue(own[k]))
+    .map(([k, f]) => [labelOf(m.system_config, k), summaryValue(f, own[k])].filter(Boolean).join(" "));
+  const over = Object.keys(overrideOf(m, v)).length;
+  const sites = Object.keys(copyPerSite(v)).length;
+  const parts = [...set.slice(0, 3), ...(set.length > 3 ? [`+${set.length - 3}`] : []), ...(over ? [`${over} changed`] : []), ...(sites ? [`${sites} ${sites === 1 ? "site" : "sites"} own`] : [])];
+  return parts.length ? parts.join(" · ") : "as every system";
+}
+
+/** A system's section under a copy of a plugin (Setup → Plugins): its settings for the copy, what it changes of the copy's,
+ * and each site's own. Folded to its name and how it stands; open by itself while it needs something. */
+function SystemSection(props: { p: PluginInfo; m: PluginManifest; c: Config; copy: PluginCopy; x: PluginSystem; title: string }) {
+  const { p, m, c, copy, x, title } = props;
+  const talkgroups = useApp().talkgroups[x.name];
+  const values = systemValues(x, p.id, copy.id);
+  const every = copy.settings;
+  const ready = systemReady(c, m, p.id, copy.id, x);
+  const needs = systemNeeds(m, values, every);
+  const [open, setOpen] = useState(!ready);
+  const idOf = `sp-${p.id}-${copy.id}-${x.name}`;
+  const sites = siteOverridable(m).length ? x.sites.filter((site) => site.id !== undefined && !offForSite(c, p.id, copy.id, site.id)) : [];
   return (
-    <div className="system-plugins stack" id={typeof props.system === "number" ? `need-sysplug-${sys.shortName}` : `need-convplug-${sys.shortName}`}>
-      {plugins.flatMap((p) => {
-        const m = p.manifest!;
-        const every = c.plugins?.[p.id]?.settings;
-        const copies = pluginCopies(sys.plugins?.[p.id]);
-        const idOf = (i: number) => `sp-${p.id}-${sys.shortName}${i ? `-${i + 1}` : ""}`;
-        return (copies.length ? copies : [undefined]).map((values, i) => {
-          const over = overrideOf(m, values);
-          const to = destinationOf(m, over);
-          return (
-            <fieldset className="plugin-group" key={`${p.id}-${i}`}>
-              <legend>
-                {m.name}
-                {copies.length > 1 && <span className="muted"> · copy {i + 1}</span>}
-                {to && <span className="muted"> · to {to}</span>}
-              </legend>
-              {copies.length > 1 && (
-                <div className="plugin-copy-head">
-                  <span className="field-hint muted">{i === 0 ? "The first" : `Another, for ${sys.shortName} alone`}</span>
-                  <button type="button" className="btn ghost small danger" onClick={() => removeSystemPluginCopy(props.system, p.id, i)} aria-label={`Remove ${m.name} copy ${i + 1}`}>
-                    Remove
-                  </button>
-                </div>
-              )}
-              {hasFields(m.system_config) && (
-                <>
-                  {!copySetUp(m, values, every) && <p className="field-hint warn-text">Not set up for {sys.shortName} yet.</p>}
-                  <Held form={{ kind: "copy", plugin: p.id, system: props.system, copy: i }} name={m.name} saved={copyOwn(values)} restarts>
-                    {(own, change) => <SchemaFields schema={m.system_config} values={own} inherited={every} onChange={change} id={idOf(i)} talkgroups={s.talkgroups[sys.shortName]} />}
-                  </Held>
-                </>
-              )}
-              {i === 0 && sites.length > 0 && (
-                <div className="plugin-systems small" role="group" aria-label={`Sites ${m.name} is on for`}>
-                  <span className="muted">Sites</span>{" "}
-                  {sites.map((site) => {
-                    const off = offForSite(c, p.id, site.id);
-                    const name = siteNameOf(sys as System, site);
-                    return (
-                      <button
-                        type="button"
-                        key={name}
-                        className={`chip tick${off ? "" : " on"}`}
-                        aria-pressed={!off}
-                        disabled={site.id === undefined}
-                        title={site.id === undefined ? "Saved first" : off ? `Off for ${name}: its radio activity, status and log lines aren't sent` : `On for ${name}`}
-                        onClick={() => setPluginSiteOn(p.id, site.id!, off)}
-                      >
-                        {name}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {siteOverridable(m).length > 0 &&
-                sites
-                  .filter((site) => site.id !== undefined && !offForSite(c, p.id, site.id))
-                  .map((site) => {
-                    const own = copyPerSite(values)[String(site.id)] ?? {};
-                    const name = siteNameOf(sys as System, site);
-                    const set = fieldsOf(siteSchema(m)).filter(([k]) => !emptyValue(own[k]));
-                    return (
-                      <details className="plugin-override" key={site.id} open={set.length > 0}>
-                        <summary>
-                          {name}
-                          <span className="muted"> · {set.length ? set.map(([k]) => labelOf(m.system_config, k)).join(", ") : `as ${sys.shortName}`}</span>
-                        </summary>
-                        <Held form={{ kind: "site", plugin: p.id, system: props.system, copy: i, site: site.id! }} name={m.name} saved={own} restarts>
-                          {(o, change) => <SchemaFields schema={siteSchema(m)} values={o} inherited={copyOwn(values)} onChange={change} id={`${idOf(i)}-site${site.id}`} talkgroups={s.talkgroups[sys.shortName]} />}
-                        </Held>
-                      </details>
-                    );
-                  })}
-              {overridable(m).length > 0 && (
-                <Held form={{ kind: "override", plugin: p.id, system: props.system, copy: i }} name={m.name} saved={over} restarts>
-                  {(o, change) => <PluginOverride m={m} over={o} every={every} system={sys.shortName} id={`${idOf(i)}-ov`} onChange={change} />}
-                </Held>
-              )}
-            </fieldset>
-          );
-        });
+    <details className="plugin-override plugin-system" id={`need-${systemTarget(p.id, copy.id, x.name)}`} open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary>
+        {x.name}
+        {ready ? <span className="muted"> · {systemSummary(m, values)}</span> : <span className="warn-text"> · {needs.length ? `Needs ${needs.join(", ")}` : "Not set up"}</span>}
+      </summary>
+      {hasFields(m.system_config) && (
+        <Held form={{ kind: "copy", plugin: p.id, system: x.at, copy: copy.id }} name={title} saved={copyOwn(values)} restarts>
+          {(own, change) => <SchemaFields schema={m.system_config} values={own} inherited={every} onChange={change} id={idOf} talkgroups={talkgroups} />}
+        </Held>
+      )}
+      {overridable(m).length > 0 && (
+        <Held form={{ kind: "override", plugin: p.id, system: x.at, copy: copy.id }} name={title} saved={overrideOf(m, values)} restarts>
+          {(o, change) => <PluginOverride m={m} over={o} every={every} id={`${idOf}-ov`} onChange={change} />}
+        </Held>
+      )}
+      {sites.map((site) => {
+        const own = copyPerSite(values)[String(site.id)] ?? {};
+        const name = siteNameOf(x.sys as System, site);
+        const set = fieldsOf(siteSchema(m)).filter(([k]) => !emptyValue(own[k]));
+        return (
+          <details className="plugin-override" key={site.id} open={set.length > 0}>
+            <summary>
+              {name}
+              <span className="muted"> · {set.length ? set.map(([k]) => labelOf(m.system_config, k)).join(", ") : `as ${x.name}`}</span>
+            </summary>
+            <Held form={{ kind: "site", plugin: p.id, system: x.at, copy: copy.id, site: site.id! }} name={title} saved={own} restarts>
+              {(o, change) => <SchemaFields schema={siteSchema(m)} values={o} inherited={copyOwn(values)} onChange={change} id={`${idOf}-site${site.id}`} talkgroups={talkgroups} />}
+            </Held>
+          </details>
+        );
       })}
-      {copyable.length > 0 && (
-        <div className="plugin-add-copy">
-          {!adding ? (
-            <button type="button" className="btn ghost small" onClick={() => setAdding(true)} title={`Run a plugin again for ${sys.shortName}, with settings of its own`}>
-              + Add plugin
-            </button>
-          ) : (
-            <div className="plugin-add-pick" role="group" aria-label={`Add a plugin to ${sys.shortName}`}>
-              <span className="small muted">Another copy for {sys.shortName}:</span>
-              {copyable.map((p) => (
-                <button type="button" key={p.id} className="btn small" onClick={() => add(p.id)}>
-                  {p.manifest!.name}
-                </button>
-              ))}
-              <button type="button" className="btn ghost small" onClick={() => setAdding(false)}>
-                Cancel
-              </button>
-            </div>
-          )}
-        </div>
+    </details>
+  );
+}
+
+/** Those of a copy's settings the plugin lets a system set again (`system_overrides`), to change for this system alone.
+ * Those left empty are the copy's (shown as the placeholder). */
+function PluginOverride(props: { m: PluginManifest; over: PluginValues; every: PluginValues | undefined; id: string; onChange: (v: PluginValues) => void }) {
+  const { m, over, every } = props;
+  const schema = overridableSchema(m);
+  const changed = fieldsOf(schema).filter(([k]) => !emptyValue(over[k]) || typeof over[k] === "boolean");
+  return (
+    <div className="plugin-override stack">
+      <span className="field-label">
+        Changed here <span className="muted">· {changed.length ? changed.map(([k]) => labelOf(m.config, k)).join(", ") : "as every system"}</span>
+      </span>
+      <SchemaFields schema={schema} values={over} inherited={every} onChange={props.onChange} id={props.id} />
+      {changed.length > 0 && (
+        <button type="button" className="btn ghost small" onClick={() => props.onChange({})}>
+          Reset to every system's
+        </button>
       )}
     </div>
   );
 }
 
-/** A system's copy of a plugin: those of the plugin's own settings it lets
- * a system set again (`system_overrides`), to change for this system alone.
- * Those left empty are as for every system (shown as the placeholder). */
-function PluginOverride(props: { m: PluginManifest; over: PluginValues; every: PluginValues | undefined; system: string; id: string; onChange: (v: PluginValues) => void }) {
-  const { m, over, every } = props;
-  const schema = overridableSchema(m);
-  const changed = fieldsOf(schema).filter(([k]) => !emptyValue(over[k]) || typeof over[k] === "boolean");
-  const [open, setOpen] = useState(changed.length > 0 || missing(schema, over, every).length > 0);
+/** On a system's card in Setup: the plugins on for it, a chip per copy ("Rdio Scanner · Home"), each to where it's set up
+ * for this system on the Plugins tab; marked when this system needs something there. */
+export function SystemPluginLine(props: { system: SystemRef }) {
+  const s = useApp();
+  const c = s.config;
+  if (!c || !s.plugins) return null;
+  const sys = systemAt(c, props.system);
+  const x = sys?.shortName ? systemsOf(c).find((y) => y.name === sys.shortName) : undefined;
+  if (!x) return null;
+  const chips = s.plugins.plugins.flatMap((p) => {
+    const m = p.manifest;
+    if (!m) return [];
+    return copiesOf(c, p.id)
+      .filter((k) => k.enabled && !offFor(c, p.id, k.id, x.id))
+      .map((k) => {
+        const section = hasSystemSection(m, x);
+        const ok = !section || systemReady(c, m, p.id, k.id, x);
+        const title = copyTitle(c, p.id, m.name, k.id);
+        return (
+          <button
+            type="button"
+            key={`${p.id}-${k.id}`}
+            className={`chip${ok ? "" : " warn"}`}
+            title={ok ? `${title}: on the Plugins tab` : `${title}: not set up for ${x.name}`}
+            onClick={() => showTodo(section ? systemTarget(p.id, k.id, x.name) : copyTarget(p.id, k.id))}
+          >
+            {ok ? "" : "! "}
+            {title}
+          </button>
+        );
+      });
+  });
   return (
-    <details className="plugin-override" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-      <summary>
-        {m.name} shared settings
-        <span className="muted">
-          {" "}
-          · {changed.length === 0 ? "default" : `${changed.map(([k]) => labelOf(m.config, k)).join(", ")} changed for ${props.system}`}
-        </span>
-      </summary>
-      <p className="field-hint">Empty: default</p>
-      <SchemaFields schema={schema} values={over} inherited={every} onChange={props.onChange} id={props.id} />
-      {changed.length > 0 && (
-        <button type="button" className="btn ghost small" onClick={() => props.onChange({})}>
-          Reset to default
-        </button>
-      )}
-    </details>
+    <div className="plugin-systems small" role="group" aria-label={`Plugins on for ${x.name}`}>
+      <span className="muted">Plugins</span> {chips.length ? chips : <span className="muted">none</span>}
+    </div>
   );
 }
 
-/** Setup's Plugins tab: each installed plugin, to turn on and set up. */
+/** Setup's Plugins tab: each installed plugin, its copies, and each copy's settings for each system. */
 export function PluginSetupPanel() {
   const s = useApp();
   const list = s.plugins;
@@ -762,7 +689,7 @@ export function PluginSetupPanel() {
     <Section
       id="need-plugins"
       title="Plugins"
-      hint="Per-system settings: on each system's card"
+      hint="Each server its own copy"
       actions={
         <>
           <ExpandAll keys={plugins.map(plugKey)} />
@@ -802,111 +729,270 @@ function PluginSetupCard(props: { p: PluginInfo; c: Config; n: number }) {
   const s = useApp();
   const m = p.manifest;
   const { on, recording, st, needs, state } = usePluginStatus(p, c);
-  const settings = c.plugins?.[p.id]?.settings;
   const imported = openTodos(s).find((t) => t.target === `plugin-${p.id}`);
-  const systems = systemsOf(c);
-  const ownSettings = !!m && hasFields(m.system_config);
-  const ignoring = m ? ignoringSystems(m, c, p.id) : [];
+  const copies = shownCopies(c, p.id);
+  const several = copies.length > 1;
+  const takesCalls = !!m && (m.subscribe.includes("audio") || m.subscribe.includes("call.concluded"));
   return (
     <SetupCard
       cardKey={plugKey(p)}
       n={props.n}
       id={`need-plugin-${p.id}`}
       className={`plugin-card${on ? "" : " off"}${imported ? " needs" : ""}`}
-      head={
-        <PluginHead
-          p={p}
-          tone={st.tone}
-          state={state}
-          titleId={`ps-${p.id}`}
-        />
-      }
-      actions={<PluginSwitch p={p} on={on} />}
+      head={<PluginHead p={p} tone={st.tone} state={state} titleId={`ps-${p.id}`} />}
+      actions={<PluginSwitch p={p} c={c} />}
       note={imported && <div className="field-needs set-card-needs">{imported.text}</div>}
     >
       <div className="plugin-card-body stack">
         {m?.description && <p className="plugin-desc">{m.description}</p>}
         {p.problem && <p className="small bad-text">{p.problem}</p>}
-        {m?.page ? (
+        {m?.page && (
           <div className="row">
             <button className="btn" onClick={() => setView("plugin", p.id)}>
               Open {m.page.title || m.name}
             </button>
             <span className="muted small">Settings on its own page</span>
           </div>
-        ) : (
-          m && hasFields(m.config) && (
-            <div className="plugin-settings stack">
-              <PluginSettingsForm p={p} m={m} settings={settings} needs={needs} />
-            </div>
-          )
         )}
-        {m && on && systems.length > 0 && (
-          <div className="plugin-systems small" role="group" aria-label={`Systems ${m.name} is on for`}>
-            <span className="muted">Systems</span>{" "}
-            {systems.map((x) => {
-              const off = offFor(c, p.id, x.id);
-              return (
-                <button
-                  type="button"
-                  key={x.name}
-                  className={`chip tick${off ? "" : " on"}`}
-                  aria-pressed={!off}
-                  disabled={x.id === undefined}
-                  title={x.id === undefined ? "Saved first" : off ? `Off for ${x.name}: nothing of it is sent` : `On for ${x.name}`}
-                  onClick={() => setPluginSystemOn(p.id, x.id!, off)}
-                >
-                  {x.name}
-                </button>
-              );
-            })}
-          </div>
-        )}
-        {m && ignoring.length > 0 && (
-          <div className="plugin-systems small" role="status">
-            <span className="warn-text">Ignored overrides</span> <span className="muted">{ignoring.join(", ")}</span>{" "}
-            <button type="button" className="btn ghost small" onClick={() => dropIgnoredOverrides(p.id, m.system_overrides ?? [], m.site_overrides ?? [])} title={`Settings these systems set again that ${m.name} doesn't let them`}>
-              Remove
-            </button>
-          </div>
-        )}
-        {m && ownSettings && (
-          <div className="plugin-systems small">
-            <span className="muted">For each system:</span>{" "}
-            {systems.length === 0 ? (
-              <span className="muted">no systems yet.</span>
-            ) : !on ? (
-              <span className="muted">turn it on first.</span>
-            ) : (
-              systems.filter((x) => !offFor(c, p.id, x.id)).map((x) => {
-                const ok = copiesSetUp(m, x.copies(p.id), settings);
-                return (
-                  <button
-                    key={x.name}
-                    className={`chip ${ok ? "ok" : "warn"}`}
-                    title={ok ? `Set up for ${x.name}` : `Not set up for ${x.name} yet`}
-                    onClick={() => showTodo(typeof x.at === "number" ? `sysplug-${x.name}` : `convplug-${x.name}`)}
-                  >
-                    {ok ? "✓" : "!"} {x.name}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        )}
-        {on && hasKeys(c) && (m?.subscribe.includes("audio") || m?.subscribe.includes("call.concluded")) && (
-          <Toggle
-            label="Share decrypted calls"
-            hint="Once sent, they can't be taken back"
-            info="Calls decrypted with your keys go to it too. Once sent they can't be taken back, and may become public."
-            checked={!!c.plugins?.[p.id]?.shareDecrypted}
-            onChange={(v) => setPluginShareDecrypted(p.id, v)}
-          />
-        )}
-        {on && (m?.subscribe.includes("audio") || m?.subscribe.includes("call.concluded")) && <PluginDelay p={p} c={c} />}
+        {m && copies.map((k) => <CopyBlock key={k.id} p={p} m={m} c={c} copy={k} several={several} needs={needs} />)}
+        {m && <AddCopy p={p} m={m} c={c} />}
+        {on && takesCalls && <PluginDelay p={p} c={c} />}
         {recording && on && <ChangesNote m={m} />}
       </div>
     </SetupCard>
+  );
+}
+
+/** One copy of a plugin on its card: (with several) its name, state, switch and menu; its settings; whether it shares
+ * decrypted calls; the systems and sites it's on for; each system's section. */
+function CopyBlock(props: { p: PluginInfo; m: PluginManifest; c: Config; copy: PluginCopy; several: boolean; needs: string[] }) {
+  const { p, m, c, copy, several } = props;
+  const recording = useSelect((x) => isRecording(x.phase));
+  const title = copyTitle(c, p.id, m.name, copy.id);
+  const systems = systemsOf(c).filter((x) => x.name);
+  const sections = copySystems(c, p.id, copy.id).filter((x) => hasSystemSection(m, x));
+  const multiSite = copySystems(c, p.id, copy.id).filter((x) => x.sites.length > 0);
+  const ignoring = ignoringSystems(m, c, p.id, copy.id);
+  const takesCalls = m.subscribe.includes("audio") || m.subscribe.includes("call.concluded");
+  const st = stateOf(p, copy.enabled, recording, copyRuntime(p, copy.id) ?? p.runtime);
+  const body = (
+    <>
+      {several && (
+        <div className="plugin-copy-head">
+          <span className={`plugin-state tone-${st.tone}`}>{st.text}</span>
+          <span className="spacer" />
+          <Switch label={copy.enabled ? "On" : "Off"} checked={copy.enabled} disabled={!!p.problem && !copy.enabled} onChange={(v) => setPluginEnabled(p.id, copy.id, v)} />
+          <CopyMenu p={p} c={c} copy={copy} title={title} />
+        </div>
+      )}
+      {!m.page && hasFields(m.config) && (
+        <div className="plugin-settings stack">
+          <PluginSettingsForm p={p} m={m} copy={copy.id} title={title} settings={copy.settings} needs={props.needs} />
+        </div>
+      )}
+      {copy.enabled && hasKeys(c) && takesCalls && (
+        <Toggle
+          label="Share decrypted calls"
+          hint="Once sent, they can't be taken back"
+          info="Calls decrypted with your keys go to it too. Once sent they can't be taken back, and may become public."
+          checked={!!copy.shareDecrypted}
+          onChange={(v) => setPluginShareDecrypted(p.id, copy.id, v)}
+        />
+      )}
+      {systems.length > 0 && (copy.enabled || several) && (
+        <div className="plugin-systems small" role="group" aria-label={`Systems ${title} is on for`}>
+          <span className="muted">Systems</span>{" "}
+          {systems.map((x) => {
+            const off = offFor(c, p.id, copy.id, x.id);
+            return (
+              <button
+                type="button"
+                key={x.name}
+                className={`chip tick${off ? "" : " on"}`}
+                aria-pressed={!off}
+                disabled={x.id === undefined}
+                title={x.id === undefined ? "Saved first" : off ? `Off for ${x.name}: nothing of it is sent` : `On for ${x.name}`}
+                onClick={() => setPluginSystemOn(p.id, copy.id, x.id!, off)}
+              >
+                {x.name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {multiSite.map((x) => (
+        <div key={x.name} className="plugin-systems small" role="group" aria-label={`Sites of ${x.name} ${title} is on for`}>
+          <span className="muted">{x.name} sites</span>{" "}
+          {x.sites.map((site) => {
+            const off = offForSite(c, p.id, copy.id, site.id);
+            const name = siteNameOf(x.sys as System, site);
+            return (
+              <button
+                type="button"
+                key={name}
+                className={`chip tick${off ? "" : " on"}`}
+                aria-pressed={!off}
+                disabled={site.id === undefined}
+                title={site.id === undefined ? "Saved first" : off ? `Off for ${name}: its radio activity, status and log lines aren't sent` : `On for ${name}`}
+                onClick={() => setPluginSiteOn(p.id, copy.id, site.id!, off)}
+              >
+                {name}
+              </button>
+            );
+          })}
+        </div>
+      ))}
+      {ignoring.length > 0 && (
+        <div className="plugin-systems small" role="status">
+          <span className="warn-text">Ignored overrides</span> <span className="muted">{ignoring.join(", ")}</span>{" "}
+          <button type="button" className="btn ghost small" onClick={() => dropIgnoredOverrides(p.id, m.system_overrides ?? [], m.site_overrides ?? [])} title={`Settings these systems set again that ${m.name} doesn't let them`}>
+            Remove
+          </button>
+        </div>
+      )}
+      {sections.length > 0 && (
+        <div className="stack plugin-system-list" role="group" aria-label={`${title} for each system`}>
+          {sections.map((x) => (
+            <SystemSection key={x.name} p={p} m={m} c={c} copy={copy} x={x} title={title} />
+          ))}
+        </div>
+      )}
+    </>
+  );
+  const id = `need-${copyTarget(p.id, copy.id)}`;
+  return several ? (
+    <fieldset className={`plugin-group plugin-copy${copy.enabled ? "" : " off"}`} id={id}>
+      <legend>{copy.name?.trim() || `Copy ${copy.id}`}</legend>
+      {body}
+    </fieldset>
+  ) : (
+    <div className="plugin-copy stack" id={id}>
+      {body}
+    </div>
+  );
+}
+
+/** A copy's menu: Rename, Remove copy (asked first; never the last). */
+function CopyMenu(props: { p: PluginInfo; c: Config; copy: PluginCopy; title: string }) {
+  const { p, c, copy } = props;
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState(copy.name ?? "");
+  const problem = copyNameProblem(c, p.id, name, copy.id);
+  const remove = async () => {
+    if (await confirmed({ title: `Remove ${props.title}?`, question: "Its settings, and its settings for each system, go.", action: "Remove copy" })) removePluginCopy(p.id, copy.id);
+  };
+  if (renaming)
+    return (
+      <form
+        className="row plugin-copy-rename"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (problem) return;
+          renamePluginCopy(p.id, copy.id, name);
+          setRenaming(false);
+        }}
+      >
+        <input aria-label="Copy name" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
+        {problem && <span className="field-hint warn-text">{problem}</span>}
+        <button type="submit" className="btn small" disabled={!!problem}>
+          Rename
+        </button>
+        <button type="button" className="btn ghost small" onClick={() => setRenaming(false)}>
+          Cancel
+        </button>
+      </form>
+    );
+  return (
+    <details className="copy-menu">
+      <summary className="btn ghost small" aria-label={`${props.title}: more`}>
+        ⋯
+      </summary>
+      <div className="copy-menu-items">
+        <button
+          type="button"
+          className="btn ghost small"
+          onClick={(e) => {
+            (e.currentTarget.closest("details") as HTMLDetailsElement | null)?.removeAttribute("open");
+            setName(copy.name ?? "");
+            setRenaming(true);
+          }}
+        >
+          Rename
+        </button>
+        <button type="button" className="btn ghost small danger" disabled={copiesOf(c, p.id).length <= 1} onClick={() => void remove()}>
+          Remove copy
+        </button>
+      </div>
+    </details>
+  );
+}
+
+/** "+ Add copy": another copy of a plugin, named (the first named too, when it has no name yet), off. A plugin with a server
+ * gets it empty, for no system yet: a copy is a server of its own, and the systems for it are picked. */
+function AddCopy(props: { p: PluginInfo; m: PluginManifest; c: Config }) {
+  const { p, m, c } = props;
+  const [open, setOpen] = useState(false);
+  const [first, setFirst] = useState("");
+  const [name, setName] = useState("");
+  const copies = shownCopies(c, p.id);
+  const unnamed = copies.length === 1 && !copies[0].name?.trim();
+  const server = serverKey(m);
+  const start = () => {
+    setFirst(hostOf(copies[0].settings?.[server ?? ""]) || "Main");
+    setName("");
+    setOpen(true);
+  };
+  if (!open)
+    return (
+      <div className="row">
+        <button type="button" className="btn ghost small" onClick={start} title="Another copy of it, with settings of its own: another server, say">
+          + Add copy
+        </button>
+      </div>
+    );
+  const firstProblem = unnamed ? copyNameProblem(c, p.id, first, copies[0].id) : null;
+  const problem = copyNameProblem(c, p.id, name, undefined, unnamed ? [first] : []);
+  const add = () => {
+    if (firstProblem || problem) return;
+    const off = server ? systemsOf(c).flatMap((x) => (x.id === undefined ? [] : [x.id])) : [];
+    addPluginCopy(p.id, name, { firstName: unnamed ? first : undefined, systemsOff: off });
+    setOpen(false);
+  };
+  return (
+    <form
+      className="plugin-add-copy stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        add();
+      }}
+    >
+      <div className="row">
+        {unnamed && (
+          <div className="field">
+            <label className="field-label" htmlFor={`addcopy-${p.id}-first`}>
+              First copy
+            </label>
+            <input id={`addcopy-${p.id}-first`} value={first} onChange={(e) => setFirst(e.target.value)} />
+            {firstProblem && <span className="field-hint warn-text">{firstProblem}</span>}
+          </div>
+        )}
+        <div className="field">
+          <label className="field-label" htmlFor={`addcopy-${p.id}`}>
+            New copy
+          </label>
+          <input id={`addcopy-${p.id}`} autoFocus value={name} placeholder="County" onChange={(e) => setName(e.target.value)} />
+          {name && problem ? <span className="field-hint warn-text">{problem}</span> : <span className="field-hint">{server ? "Starts off · no systems yet" : "Starts off"}</span>}
+        </div>
+      </div>
+      <div className="row">
+        <button type="submit" className="btn small primary" disabled={!!firstProblem || !!problem}>
+          Add copy
+        </button>
+        <button type="button" className="btn ghost small" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -914,24 +1000,27 @@ function PluginSetupCard(props: { p: PluginInfo; c: Config; n: number }) {
  * A plugin's own settings (`config`), its buttons, and lists that name others' items kept in step. `page`: on its own
  * page, each list of items is a card of its own and the rest a card of settings.
  */
-function PluginSettingsForm(props: { p: PluginInfo; m: PluginManifest; settings: PluginValues | undefined; needs: string[]; page?: boolean }) {
+function PluginSettingsForm(props: { p: PluginInfo; m: PluginManifest; copy: number; title: string; settings: PluginValues | undefined; needs: string[]; page?: boolean }) {
   const { p, m } = props;
   return (
-    <Held form={{ kind: "settings", plugin: p.id }} name={m.name} saved={props.settings ?? {}} restarts={!m.live_settings}>
+    <Held form={{ kind: "settings", plugin: p.id, copy: props.copy }} name={props.title} saved={props.settings ?? {}} restarts={!m.live_settings}>
       {(values, set) => <PluginSettingsFields {...props} values={values} set={set} />}
     </Held>
   );
 }
 
 /** [`PluginSettingsForm`]'s fields, showing `values` (held or saved), changed with `set`. */
-function PluginSettingsFields(props: { p: PluginInfo; m: PluginManifest; values: PluginValues; set: (v: PluginValues) => void; needs: string[]; page?: boolean }) {
+function PluginSettingsFields(props: { p: PluginInfo; m: PluginManifest; copy: number; values: PluginValues; set: (v: PluginValues) => void; needs: string[]; page?: boolean }) {
   const { p, m, values } = props;
+  // Its buttons go to this copy (the recorder finds the running one by its label).
+  const plugin = copyLabel(p.id, props.copy);
+  const ids = props.copy === 1 ? `pg-${p.id}` : `pg-${p.id}-${props.copy}`;
   const keys = useRef<KeyMemory>({});
   const change = (v: PluginValues) => props.set(followRenames(m.config, values, v, keys.current));
   if (!props.page)
     return (
-      <FormRoot.Provider value={{ plugin: p.id, values }}>
-        <SchemaFields schema={m.config} values={values} onChange={change} id={`pg-${p.id}`} required={props.needs} />
+      <FormRoot.Provider value={{ plugin, values }}>
+        <SchemaFields schema={m.config} values={values} onChange={change} id={ids} required={props.needs} />
         <ActionButtons schema={m.config} value={values} />
       </FormRoot.Provider>
     );
@@ -945,15 +1034,15 @@ function PluginSettingsFields(props: { p: PluginInfo; m: PluginManifest; values:
     change(next);
   };
   return (
-    <FormRoot.Provider value={{ plugin: p.id, values }}>
+    <FormRoot.Provider value={{ plugin, values }}>
       {fields
         .filter(([, f]) => isList(f))
         .map(([k, f]) => (
-          <ObjectList key={k} panel f={f} label={f.title ?? spell(k)} hint={f.description} value={values[k]} onChange={(v) => setField(k, v)} id={`pg-${p.id}-${k}`} />
+          <ObjectList key={k} panel f={f} label={f.title ?? spell(k)} hint={f.description} value={values[k]} onChange={(v) => setField(k, v)} id={`${ids}-${k}`} />
         ))}
       {(rest.length > 0 || m.config?.["x-actions"]?.length) && (
         <Card title="Settings">
-          <SchemaFields schema={restSchema} values={values} onChange={change} id={`pg-${p.id}`} required={props.needs.filter((k) => rest.some(([r]) => r === k))} grid />
+          <SchemaFields schema={restSchema} values={values} onChange={change} id={ids} required={props.needs.filter((k) => rest.some(([r]) => r === k))} grid />
           <ActionButtons schema={m.config} value={values} />
         </Card>
       )}
@@ -1054,16 +1143,23 @@ function PluginPageOf(props: { p: PluginInfo; m: PluginManifest; c: Config }) {
   const { p, m, c } = props;
   const { on, recording, st, needs, state } = usePluginStatus(p, c);
   const message = p.problem ?? (on && p.runtime.message && p.runtime.message !== "running" ? p.runtime.message : "");
+  const copies = shownCopies(c, p.id);
   return (
     <div className="plugin-page stack">
       <section className="panel" aria-labelledby={`pp-${p.id}`}>
-        <PluginHead p={p} tone={st.tone} state={state} titleId={`pp-${p.id}`} actions={<PluginSwitch p={p} on={on} />} />
+        <PluginHead p={p} tone={st.tone} state={state} titleId={`pp-${p.id}`} actions={<PluginSwitch p={p} c={c} />} />
         {m.description && <p className="plugin-desc">{m.description}</p>}
         {message && <p className={`small ${st.tone === "bad" ? "bad-text" : st.tone === "warn" ? "warn-text" : "muted"}`}>{message}</p>}
         {on && <PluginNotices p={p} shown={message} />}
         {recording && on && <ChangesNote m={m} />}
       </section>
-      {hasFields(m.config) && <PluginSettingsForm p={p} m={m} settings={c.plugins?.[p.id]?.settings} needs={needs} page />}
+      {hasFields(m.config) &&
+        copies.map((k) => (
+          <div key={k.id} className="stack" id={`need-${copyTarget(p.id, k.id)}`}>
+            {copies.length > 1 && <h2 className="section-title">{k.name?.trim() || `Copy ${k.id}`}</h2>}
+            <PluginSettingsForm p={p} m={m} copy={k.id} title={copyTitle(c, p.id, m.name, k.id)} settings={k.settings} needs={needs} page />
+          </div>
+        ))}
       <Card title="Log">
         {p.runtime.log.length ? (
           <LogLines p={p} newestFirst />
@@ -1104,10 +1200,16 @@ function PluginHead(props: { p: PluginInfo; tone: string; state: string; titleId
   );
 }
 
-/** A plugin's On/Off switch. */
-function PluginSwitch(props: { p: PluginInfo; on: boolean }) {
-  const { p, on } = props;
-  return <Switch label={on ? "On" : "Off"} title={p.problem ? "It can't run: see below" : ""} checked={on} disabled={!!p.problem && !on} onChange={(v) => setPluginEnabled(p.id, v)} />;
+/** A plugin's On/Off switch: its one copy's. With several, each copy has its own (in its block), and this says how many are on. */
+function PluginSwitch(props: { p: PluginInfo; c: Config | null }) {
+  const { p } = props;
+  const copies = shownCopies(props.c, p.id);
+  if (copies.length > 1) {
+    const on = copies.filter((k) => k.enabled).length;
+    return <span className={`chip${on ? " ok" : ""}`}>{on}/{copies.length} on</span>;
+  }
+  const k = copies[0];
+  return <Switch label={k.enabled ? "On" : "Off"} title={p.problem ? "It can't run: see below" : ""} checked={k.enabled} disabled={!!p.problem && !k.enabled} onChange={(v) => setPluginEnabled(p.id, k.id, v)} />;
 }
 
 /** M4A for the plugins that upload it (Setup's Recording tab). */
@@ -1200,11 +1302,10 @@ function PluginNotices(props: { p: PluginInfo; shown: string }) {
   );
 }
 
-/** How a plugin is doing, in a word or two, and its tone. */
-function stateOf(p: PluginInfo, on: boolean, recording: boolean): { tone: "ok" | "warn" | "bad" | "off"; text: string } {
+/** How a plugin (or one copy of it: `r`, its runtime) is doing, in a word or two, and its tone. */
+function stateOf(p: PluginInfo, on: boolean, recording: boolean, r: Pick<PluginRuntime, "state" | "message"> = p.runtime): { tone: "ok" | "warn" | "bad" | "off"; text: string } {
   if (p.problem) return { tone: "bad", text: "Can't run" };
   if (!on) return { tone: "off", text: "Off" };
-  const r = p.runtime;
   if (!recording) return r.state === "error" && r.message ? { tone: "bad", text: "Stopped with a problem" } : { tone: "off", text: "Runs while recording" };
   switch (r.state) {
     case "ok":
@@ -1228,7 +1329,10 @@ function PluginCard(props: { p: PluginInfo; recording: boolean; listing?: Plugin
   const on = pluginOn(s.config, p.id);
   const st = stateOf(p, on, recording);
   const r = p.runtime;
-  const message = p.problem ?? (on && r.message && r.message !== "running" ? r.message : "");
+  const copies = shownCopies(s.config, p.id);
+  const several = copies.length > 1;
+  // With several copies, each says its own (below); the plugin's message is theirs folded.
+  const message = p.problem ?? (on && !several && r.message && r.message !== "running" ? r.message : "");
   const counted = r.ok + r.skipped + r.declined + r.failed + (r.unreported ?? 0) > 0;
   const needsM4a = m?.audio_formats.includes("m4a");
   const needs = on ? p.runtime.needs : [];
@@ -1258,7 +1362,7 @@ function PluginCard(props: { p: PluginInfo; recording: boolean; listing?: Plugin
         tone={st.tone}
         state={needs.length ? "Needs setting up" : st.text}
         titleId={`pn-${p.id}`}
-        actions={<PluginSwitch p={p} on={on} />}
+        actions={<PluginSwitch p={p} c={s.config} />}
         extra={
           <>
             {listing && !p.custom && !p.unlistedFrom && <TierChip tier={listing.tier} />}
@@ -1269,6 +1373,20 @@ function PluginCard(props: { p: PluginInfo; recording: boolean; listing?: Plugin
       />
       {m?.description && <p className="plugin-desc">{m.description}</p>}
       {message && <p className={`small ${st.tone === "bad" ? "bad-text" : st.tone === "warn" ? "warn-text" : "muted"}`}>{message}</p>}
+      {several && !p.problem && (
+        <ul className="plugin-copies small" aria-label={`${m?.name ?? p.id} copies`}>
+          {copies.map((k) => {
+            const kr = copyRuntime(p, k.id);
+            const ks = stateOf(p, k.enabled, recording, kr ?? { state: "off", message: "" });
+            return (
+              <li key={k.id}>
+                <b>{k.name?.trim() || `Copy ${k.id}`}</b> <span className={`plugin-state tone-${ks.tone}`}>{ks.text}</span>
+                {k.enabled && kr?.message && kr.message !== "running" && <span className={ks.tone === "bad" ? "bad-text" : ks.tone === "warn" ? "warn-text" : "muted"}> {kr.message}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {on && <PluginNotices p={p} shown={message} />}
       {counted && (
         <p className="small muted plugin-counts" title={r.lastFailure || undefined}>
@@ -1468,11 +1586,15 @@ export function SignalButtons({ system, d }: { system: string; d: SignalDef }) {
   const signal = signalRef(system, d.id);
   const all = (s.plugins?.plugins ?? []).filter((p) => p.manifest && pluginOn(s.config, p.id));
   const show = (p: PluginInfo) => (p.manifest!.page ? setView("plugin", p.id) : showTodo(`plugin-${p.id}`));
+  // Added to its first copy that's on.
+  const target = (p: PluginInfo) => copiesOf(s.config, p.id).find((k) => k.enabled);
   const add = (p: PluginInfo, k: PluginContribution) => {
-    const settings: PluginValues = s.config?.plugins?.[p.id]?.settings ?? {};
+    const to = target(p);
+    if (!to) return;
+    const settings: PluginValues = to.settings ?? {};
     const list = Array.isArray(settings[k.append]) ? (settings[k.append] as unknown[]) : [];
     const item = fillTemplate(k.item, { system, signal, id: d.id, name: d.name || d.id });
-    setPluginSettings(p.id, { ...settings, [k.append]: [...list, item] });
+    setPluginSettings(p.id, to.id, { ...settings, [k.append]: [...list, item] });
     show(p);
   };
   return (
@@ -1482,7 +1604,7 @@ export function SignalButtons({ system, d }: { system: string; d: SignalDef }) {
           .filter((k) => k.on === "signal" && d.id)
           .map((k) => {
             // Already named in what it would add to: say so, and go there.
-            const named = mentions(s.config?.plugins?.[p.id]?.settings?.[k.append], signal);
+            const named = copiesOf(s.config, p.id).some((x) => mentions(x.settings?.[k.append], signal));
             return named ? (
               <button key={`${p.id}-${k.label}`} className="btn ghost small" title={`${p.manifest!.name} has it already`} onClick={() => show(p)}>
                 ✓ {k.label}

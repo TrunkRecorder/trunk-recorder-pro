@@ -21,6 +21,7 @@ void sameSourceKinds;
 export const kindLabel = (type: System["type"] | undefined) => SYSTEM_KINDS[type ?? "p25"].label;
 import { readUnitNamesFile } from "./units.ts";
 import { fromNow } from "./origins.ts";
+import { hostOf } from "./pluginSettings.ts";
 import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSourceId, sourceNames, usableHalfWidth, hzOf, type RadioPick } from "./rules.ts";
 
 // The recorder's rules, as it applies them (rules.ts):
@@ -719,6 +720,19 @@ export const autoTuneOn = (x: Source | undefined): boolean => !!x && "autoTune" 
 /** Where in the config the source numbered `id` is (Config::source_at), or -1: Setup may have added, removed or moved sources since Start, so a running source is found by its id, not its place. */
 export const sourceIndex = (c: Config, id: number): number => c.sources.findIndex((x) => x.id === id);
 
+/** Give every system (trunked or conventional) without an id one, as the recorder does when it's saved
+ * (Config::assign_ids_of_systems): above every id given and `nextSystemId`. Changes `c`. */
+export function numberSystems(c: Config): void {
+  const all: { id?: number }[] = [...c.systems, ...c.conventional];
+  let next = Math.max(c.nextSystemId ?? 0, ...all.map((x) => (x.id ?? 0) + 1), 1);
+  const seen = new Set<number>();
+  for (const x of all) {
+    if (!x.id || seen.has(x.id)) x.id = next++;
+    seen.add(x.id);
+  }
+  c.nextSystemId = next;
+}
+
 /** Number source `s`, just added to `c.sources`, as the recorder numbers one (Config::free_source_id): its id is what a system's receiveOn names it by, and its status and series. */
 export function numberSource(c: Config, s: Source): void {
   s.id = freeSourceId(c);
@@ -849,10 +863,14 @@ export type ImportTodo =
   /** No source covers any of the system's control channels. */
   | { kind: "coverage"; system: string };
 
-/** A plugin's settings brought over from Trunk Recorder, by plugin id: for the whole recorder, and for each system by short name. */
+/** A copy of a plugin brought over from Trunk Recorder: its settings, and its settings for each system by short name. Several
+ * may share an `id` (Trunk Recorder took several blocks of a plugin; each server, or Rdio Scanner API key, is a copy here):
+ * then each has a `copyName`. */
 export interface PluginImport {
   id: string;
   name: string;
+  /** What the copy is called, when the plugin has several. */
+  copyName?: string;
   config: Record<string, unknown>;
   /** By short name, as imported. */
   systems: Record<string, Record<string, unknown>>;
@@ -869,9 +887,17 @@ export interface PluginImport {
  * Plugins with nothing like them here come back in `other`.
  */
 function trPlugins(j: Record<string, unknown>, names: Map<string, string>, imported: Map<unknown, string>): { plugins: PluginImport[]; other: string[] } {
-  const out = new Map<string, PluginImport>();
+  const out: PluginImport[] = [];
   const other: string[] = [];
-  const plugin = (id: string, name: string) => out.get(id) ?? out.set(id, { id, name, config: {}, systems: {} }).get(id)!;
+  /** A copy of its own (a `plugins` block). */
+  const copy = (id: string, name: string) => {
+    const p: PluginImport = { id, name, config: {}, systems: {} };
+    out.push(p);
+    return p;
+  };
+  /** The copy the keys on Trunk Recorder's systems go to (its built-in uploaders). */
+  const builtIn = new Map<string, PluginImport>();
+  const plugin = (id: string, name: string) => builtIn.get(id) ?? builtIn.set(id, copy(id, name)).get(id)!;
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : "");
   const num = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v) : undefined);
   const short = (v: unknown) => names.get(str(v)) ?? str(v);
@@ -910,8 +936,8 @@ function trPlugins(j: Record<string, unknown>, names: Map<string, string>, impor
       );
     if (str(sys.uploadScript)) forSystem(plugin("upload-script", "Upload script"), null, { script: str(sys.uploadScript) }, here);
   }
-  if (out.has("openmhz") && str(j.uploadServer)) plugin("openmhz", "OpenMHz").config.server = str(j.uploadServer);
-  if (out.has("broadcastify")) {
+  if (builtIn.has("openmhz") && str(j.uploadServer)) plugin("openmhz", "OpenMHz").config.server = str(j.uploadServer);
+  if (builtIn.has("broadcastify")) {
     const b = plugin("broadcastify", "Broadcastify Calls");
     if (str(j.broadcastifyCallsServer)) b.config.server = str(j.broadcastifyCallsServer);
     if (j.broadcastifySslVerifyDisable === true) b.config.skipCertificateCheck = true;
@@ -922,15 +948,25 @@ function trPlugins(j: Record<string, unknown>, names: Map<string, string>, impor
     if (pl.enabled === false) continue;
     const systems = list<Record<string, unknown>>(pl.systems);
     if (/rdio/.test(what)) {
-      const p = plugin("rdioscanner", "Rdio Scanner");
-      if (str(pl.server)) p.config.server = str(pl.server);
-      for (const x of systems) forSystem(p, x.shortName, { apiKey: str(x.apiKey), systemId: num(x.systemId), ...talkgroups(patterns(x.talkgroupAllow), patterns(x.talkgroupDeny)) });
+      // The API key is a copy's: the one most of the block's systems use; systems with another go to a copy of their own.
+      const keys = new Map<string, Record<string, unknown>[]>();
+      for (const x of systems) keys.set(str(x.apiKey), [...(keys.get(str(x.apiKey)) ?? []), x]);
+      const unkeyed = keys.get("") ?? [];
+      keys.delete("");
+      const byUse = [...keys.entries()].sort((a, b) => b[1].length - a[1].length);
+      const groups = byUse.length ? byUse.map(([k, xs], i) => [k, i === 0 ? [...xs, ...unkeyed] : xs] as const) : [["", unkeyed] as const];
+      for (const [key, xs] of groups) {
+        const p = copy("rdioscanner", "Rdio Scanner");
+        if (str(pl.server)) p.config.server = str(pl.server);
+        if (key) p.config.apiKey = key;
+        for (const x of xs) forSystem(p, x.shortName, { systemId: num(x.systemId), ...talkgroups(patterns(x.talkgroupAllow), patterns(x.talkgroupDeny)) });
+      }
     } else if (/openmhz/.test(what)) {
-      const p = plugin("openmhz", "OpenMHz");
+      const p = copy("openmhz", "OpenMHz");
       if (str(pl.server ?? pl.uploadServer)) p.config.server = str(pl.server ?? pl.uploadServer);
       for (const x of systems) forSystem(p, x.shortName, { apiKey: str(x.apiKey), systemName: str(x.openmhzSystemId) });
     } else if (/broadcastify/.test(what)) {
-      const p = plugin("broadcastify", "Broadcastify Calls");
+      const p = copy("broadcastify", "Broadcastify Calls");
       if (str(pl.broadcastifyCallsServer ?? pl.server)) p.config.server = str(pl.broadcastifyCallsServer ?? pl.server);
       if (pl.broadcastifySslVerifyDisable === true) p.config.skipCertificateCheck = true;
       if (typeof pl.broadcastifyOTA === "boolean") p.config.talkerAliases = pl.broadcastifyOTA;
@@ -946,10 +982,23 @@ function trPlugins(j: Record<string, unknown>, names: Map<string, string>, impor
         sendCallStart: st.sendCallStart === true,
         sendCallEnd: st.sendCallEnd === true,
       }));
-      if (streams.length) plugin("simplestream", "simplestream").config.streams = streams;
+      if (streams.length) copy("simplestream", "simplestream").config.streams = streams;
     } else other.push(str(pl.name) || str(pl.library).replace(/^lib|\.(so|dylib|dll)$/g, "") || "plugin");
   }
-  return { plugins: [...out.values()], other };
+  // A plugin with several copies names each: by its server's host ("rdio.example.com", "rdio.example.com 2").
+  for (const id of new Set(out.map((p) => p.id))) {
+    const copies = out.filter((p) => p.id === id);
+    if (copies.length < 2) continue;
+    const taken = new Set<string>();
+    for (const p of copies) {
+      const base = hostOf(p.config.server) || p.name;
+      let name = base;
+      for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+      taken.add(name.toLowerCase());
+      p.copyName = name;
+    }
+  }
+  return { plugins: out, other };
 }
 
 /** A Trunk Recorder system's unitTagsMode (for the config), and its unitTagsFile's names (from `files`, else a to-do; kept beside the config: setUnitNames). */

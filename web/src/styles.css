@@ -1351,6 +1351,19 @@ table.calls tr.ignored td { opacity: 0.55; }
 .plugin-override[open] > summary { margin-bottom: 6px; }
 .plugin-override > .field-hint { margin: 0 0 8px; }
 .plugin-override > .btn { margin-top: 8px; }
+/* A plugin's copies (Setup → Plugins): a block each, each system's section under it, a menu per copy. */
+.plugin-copy.off > :not(legend):not(.plugin-copy-head) { opacity: 0.6; }
+.plugin-system { border-top: 1px solid var(--line); margin-top: 0; padding: 2px 0; }
+.plugin-system > summary { font-weight: 550; }
+.plugin-system[open] { padding-bottom: 10px; }
+.plugin-system-list { gap: 0; }
+.copy-menu { position: relative; }
+.copy-menu > summary { list-style: none; }
+.copy-menu > summary::-webkit-details-marker { display: none; }
+.copy-menu-items { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgb(0 0 0 / 0.25); }
+.plugin-copy-rename input { max-width: 14em; }
+.plugin-add-copy .row { align-items: flex-start; }
+.plugin-copies { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .set-group-body > .ui-row { grid-column: 1 / -1; }
 .ui-row { display: grid; grid-template-columns: minmax(0, 12em) minmax(0, 1fr) auto; gap: 12px; align-items: start; }
 .ui-row > .btn { margin-top: 26px; }
