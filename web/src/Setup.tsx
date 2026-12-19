@@ -3373,7 +3373,7 @@ function LogPanel(props: { c: Config }) {
           </>
         )}
       </Group>
-      <Group title="What it says">
+      <Group title="Format">
         <Field label="Level" hint="debug: + unrecorded calls · trace: + all control" info="--log-level on the command line overrides it.">
           <select value={l.level} onChange={(e) => set({ level: e.target.value as LogSettings["level"] })}>
             {["trace", "debug", "info", "warning", "error", "fatal"].map((v) => (
