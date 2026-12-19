@@ -150,6 +150,15 @@
       ],
       "description": "What a page may do with the recorder's API. \"listen\": see what the recorder does and play its calls, change nothing (its config is only what its pages show: no plugin settings, key sources, users, addresses or folders). \"control\": everything the built-in interface can."
     },
+    "ApiFit": {
+      "type": "string",
+      "enum": [
+        "fits",
+        "needsUpdate",
+        "needsNewer"
+      ],
+      "description": "How an interface's API fits this recorder (`InterfacesList`'s `apiOldest`…`api`)."
+    },
     "AuthCloudflare": {
       "type": "object",
       "properties": {
@@ -4417,6 +4426,10 @@
               "type": "number",
               "description": "The interface API this recorder speaks."
             },
+            "apiOldest": {
+              "type": "number",
+              "description": "The oldest interface API it still takes: one written for an older one needs an update from its author."
+            },
             "type": {
               "type": "string",
               "const": "interfaces"
@@ -4424,6 +4437,7 @@
           },
           "required": [
             "api",
+            "apiOldest",
             "interfaces",
             "type"
           ]
@@ -5390,6 +5404,10 @@
             "null"
           ],
           "description": "Why it isn't served (no index.html, its port taken…); null when it's fine or off."
+        },
+        "apiFit": {
+          "$ref": "#/definitions/ApiFit",
+          "description": "How its manifest's `api` fits this recorder: `needsUpdate`, older than `apiOldest` (its author has to update it; it's served still), `needsNewer`, newer than `api`. A folder without interface.json: `fits`."
         }
       },
       "required": [
@@ -5403,7 +5421,8 @@
         "port",
         "access",
         "serving",
-        "problem"
+        "problem",
+        "apiFit"
       ],
       "additionalProperties": false,
       "description": "An interface on this recorder, and how it's doing. Its port, access and on/off are the config's."
@@ -7512,6 +7531,10 @@
         "readOnly": {
           "type": "boolean",
           "description": "Filled in by the plugin (`settings.save`), not typed: shown, not edited."
+        },
+        "x-fixed": {
+          "type": "boolean",
+          "description": "On a list of objects: the plugin says which items there are (`settings.save`), the user edits each one's fields (those that aren't `readOnly`) but adds and removes none."
         },
         "x-open": {
           "type": "string",

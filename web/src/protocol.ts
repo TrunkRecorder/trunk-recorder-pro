@@ -979,12 +979,20 @@ export interface InterfaceInfo {
   serving: boolean;
   /** Why it isn't served (no index.html, its port taken…); null when it's fine or off. */
   problem: string | null;
+  /** How its manifest's `api` fits this recorder: `needsUpdate`, older than `apiOldest` (its author has to update
+   * it; it's served still), `needsNewer`, newer than `api`. A folder without interface.json: `fits`. */
+  apiFit: ApiFit;
 }
+
+/** How an interface's API fits this recorder (`InterfacesList`'s `apiOldest`…`api`). */
+export type ApiFit = "fits" | "needsUpdate" | "needsNewer";
 
 export interface InterfacesList {
   interfaces: InterfaceInfo[];
   /** The interface API this recorder speaks. */
   api: number;
+  /** The oldest interface API it still takes: one written for an older one needs an update from its author. */
+  apiOldest: number;
 }
 
 /** An interface in the store (crates/trunk-pro/src/interfaces/store.rs): one release of it, pinned. */
@@ -1845,6 +1853,11 @@ export interface PluginSchema {
   "x-secret"?: boolean;
   /** Filled in by the plugin (`settings.save`), not typed: shown, not edited. */
   readOnly?: boolean;
+  /**
+   * On a list of objects: the plugin says which items there are (`settings.save`), the user edits each one's fields
+   * (those that aren't `readOnly`) but adds and removes none.
+   */
+  "x-fixed"?: boolean;
   /** A read-only web address: its open button's label ("Open" when not given). */
   "x-open"?: string;
   "x-multiline"?: boolean;

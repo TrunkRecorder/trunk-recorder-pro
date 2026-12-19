@@ -85,7 +85,7 @@ import {
   systemValues,
   type PluginSystem,
 } from "./pluginSettings.ts";
-import { applies, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
+import { applies, editable, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
 import { signalChoices, signalRef } from "./Signals.tsx";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
 import type { Config, System, Talkgroup, InstallProgress, M4aEncoder, PluginContribution, PluginCopy, PluginInfo, PluginListing, PluginManifest, PluginRuntime, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
@@ -205,6 +205,8 @@ function ActionButtons(props: { schema: PluginSchema | undefined; value: unknown
  * a card of its own (a plugin's page), its fields laid out in a grid. `readOnly` (one the plugin fills in itself, such
  * as channels it looked up from a service): counted, each opened to view its fields as the plugin has them, its
  * buttons (`x-actions`) still there; nothing to add, remove, switch or type over, and it scrolls within its own height.
+ * `x-fixed` (the plugin says which items there are, the user sets each one up): the same, but its items are edited,
+ * except the fields that are `readOnly` themselves.
  */
 function ObjectList(props: { f: PluginSchema; label: string; hint?: string; value: unknown; onChange: (v: unknown) => void; id: string; panel?: boolean }) {
   const { f, id } = props;
@@ -212,6 +214,7 @@ function ObjectList(props: { f: PluginSchema; label: string; hint?: string; valu
   const itemLabel = f.items?.title ?? "Item";
   const titled = f.items?.["x-title"];
   const ro = !!f.readOnly;
+  const fixed = ro || !!f["x-fixed"];
   const switched = !ro && f.items?.properties?.enabled?.type === "boolean";
   const fields = ro ? shownOnly(f.items) : f.items;
   const [open, setOpen] = useState<number | null>(null);
@@ -225,7 +228,7 @@ function ObjectList(props: { f: PluginSchema; label: string; hint?: string; valu
     set([...items, {}]);
     setOpen(items.length);
   };
-  const addButton = ro ? (
+  const addButton = fixed ? (
     <span className="chip" aria-label={`${items.length} ${props.label.toLowerCase()}`}>
       {items.length}
     </span>
@@ -241,7 +244,7 @@ function ObjectList(props: { f: PluginSchema; label: string; hint?: string; valu
         <div className="row">
           <ActionButtons schema={f.items} value={item} />
           <span className="spacer" />
-          {!ro && (
+          {!fixed && (
             <button type="button" className="btn ghost small" onClick={() => remove(i)}>
               Remove {itemLabel.toLowerCase()}
             </button>
@@ -258,9 +261,10 @@ function ObjectList(props: { f: PluginSchema; label: string; hint?: string; valu
           {body}
         </fieldset>
       );
-    const name = typeof item?.[titled] === "string" && item[titled] ? String(item[titled]) : ro ? `${itemLabel} ${i + 1}` : `New ${itemLabel.toLowerCase()}`;
+    const name = typeof item?.[titled] === "string" && item[titled] ? String(item[titled]) : fixed ? `${itemLabel} ${i + 1}` : `New ${itemLabel.toLowerCase()}`;
     const on = item?.enabled !== false;
     const line = summarize(f.items, item ?? {});
+    const edits = !fixed || editable(fields, item ?? {});
     return (
       <div className={`plugin-item${open === i ? " open" : ""}${on ? "" : " off"}`} key={i}>
         <div className="plugin-item-head">
@@ -270,14 +274,14 @@ function ObjectList(props: { f: PluginSchema; label: string; hint?: string; valu
           </button>
           {switched && <Switch label={on ? "On" : "Off"} checked={on} onChange={(v) => setItem(i, { ...item, enabled: v })} />}
           <button type="button" className="btn ghost small" aria-expanded={open === i} onClick={() => setOpen(open === i ? null : i)}>
-            {open === i ? "Close" : ro ? "View" : "Edit"}
+            {open === i ? "Close" : edits ? "Edit" : "View"}
           </button>
         </div>
         {open === i && <div className="plugin-item-body">{body}</div>}
       </div>
     );
   });
-  const stack = `stack${ro ? " plugin-list-readonly" : ""}`;
+  const stack = `stack${fixed ? " plugin-list-fixed" : ""}`;
   if (props.panel)
     return (
       <Card title={props.label} actions={addButton}>
@@ -291,12 +295,12 @@ function ObjectList(props: { f: PluginSchema; label: string; hint?: string; valu
   return (
     <fieldset className="plugin-group">
       <legend>
-        {props.label} {ro && addButton}
+        {props.label} {fixed && addButton}
       </legend>
       {props.hint && <p className="field-hint">{props.hint}</p>}
       <div className={stack}>
         {list}
-        {ro ? items.length === 0 && <p className="empty">None yet.</p> : <div>{addButton}</div>}
+        {fixed ? items.length === 0 && <p className="empty">None yet.</p> : <div>{addButton}</div>}
       </div>
     </fieldset>
   );

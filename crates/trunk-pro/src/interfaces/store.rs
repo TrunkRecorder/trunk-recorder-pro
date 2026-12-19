@@ -18,7 +18,7 @@ use trunk_app::protocol::{body, StoreKind, ToClient};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{interfaces_dir, Manifest, API_VERSION, MANIFEST};
+use super::{interfaces_dir, ApiFit, Manifest, MANIFEST};
 use crate::config::ApiAccess;
 use crate::store::{Provenance, Registry, Release};
 
@@ -125,7 +125,7 @@ pub struct Asset {
 impl Listing {
     /// Why this recorder can't install it, when it can't.
     pub fn unavailable(&self) -> Option<String> {
-        (self.api == 0 || self.api > API_VERSION).then(|| format!("Needs a newer Trunk Recorder Pro (interface API {})", self.api))
+        ApiFit::of(self.api).why(self.api)
     }
 }
 
@@ -257,6 +257,17 @@ mod tests {
         let c: Catalog = REGISTRY.built_in();
         assert_eq!(c.index.format, 1);
         assert!(c.index.interfaces.iter().all(|l| crate::store::valid_id(&l.id) && l.asset.sha256.len() == 64));
+    }
+
+    /// Every interface in the built-in list fits this recorder's API. Raising [`super::API_OLDEST`] fails this
+    /// with the ones it leaves behind: their authors need telling (and the list a new release) first.
+    #[test]
+    fn the_listed_interfaces_fit_this_api() {
+        let c: Catalog = REGISTRY.built_in();
+        let behind: Vec<String> = c.index.interfaces.iter().filter_map(|l| l.unavailable().map(|why| format!("{} {} ({}): {why}", l.id, l.version, l.repository))).collect();
+        assert!(behind.is_empty(), "listed interfaces that don't fit:\n{}", behind.join("\n"));
+        let old = Listing { api: 0, ..Default::default() };
+        assert!(old.unavailable().unwrap().starts_with("Needs an update from its author"));
     }
 
     #[test]
