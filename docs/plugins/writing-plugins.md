@@ -157,7 +157,7 @@ close stdin                                exits
 
 1. **Describe.** When a plugin is installed, added, or about to start, the recorder runs it with
    `--describe` and reads its [manifest](#the-manifest). It refuses a manifest with no `api`, or
-   an `api` newer than its own (`API_VERSION` is 1).
+   an `api` newer than its own (`API_VERSION` is 2).
 2. **Start.** When recording starts, the recorder runs the executable with no arguments, in its
    data folder (`plugin-data/<id>/`), and sends `hello`: the plugin's settings, every system it's
    on for (each with its permanent id, its sites and the plugin's settings for it), the
@@ -369,7 +369,7 @@ Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-pl
 this was written). The recorder's
 [CHANGELOG](https://github.com/TrunkRecorder/trunk-recorder-pro/blob/main/CHANGELOG.md) notes each SDK release beside
 the recorder's, and [Updating a plugin or an app](../developer/updating.md) is the checklist of what a plugin must change for each. Both sides ignore what they don't know, so a
-plugin built on an older SDK keeps running on a newer recorder while `API_VERSION` stays 1; rebuild
+plugin built on an older SDK keeps running on a newer recorder (one built for `API_VERSION` 1 too); rebuild
 for the newer topics and fields. From 0.20.0 that holds for names as well: a kind, reason or mode a
 newer recorder adds reads as `Other` (or none), and the message it came in is still delivered. A plugin built on an SDK older than 0.5.0 must be rebuilt (systems
 are numbered from 0, conventional ones too, and the call record names every field instead of
@@ -950,7 +950,7 @@ reviewed:
   "license": "GPL-3.0-or-later",
   "tier": "official",
   "version": "0.1.1",
-  "api": 1,
+  "api": 2,
   "tag": "v0.1.1",
   "commit": "669ea2d10b193728b82276ec9ed77c81118f164f",
   "assets": {

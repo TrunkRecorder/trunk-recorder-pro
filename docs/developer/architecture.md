@@ -1229,7 +1229,7 @@ U+FFFD), so a stray byte never stops the reading.
 - **Manifest**: `exe --describe` prints `id`, `name`, `version`, `api`, `subscribe` (topics),
   `audio_formats`, and JSON Schemas for its recorder-wide `config` and per-system
   `system_config`. The Plugins page draws its forms from those schemas. Cached by path and mtime.
-  Rejected if `api` is 0 or above the host's `API_VERSION` (1). A plugin with a required setting
+  Rejected if `api` is 0 or above the host's `API_VERSION` (2; plugins built for 1 still run). A plugin with a required setting
   left empty is not started.
 
 ### 8.2 Host side (`trunk-pro/src/plugins/`)
@@ -1661,7 +1661,7 @@ The fields are `CallRecord`'s, in its order: the finisher writes `<rel>.json` fr
 ### 9.7 Plugin protocol (`trunk-recorder-plugin/src/protocol.rs`)
 
 (Signal taps' chunks are `HostMessage::Tap`: §4.10.) `HostMessage` (host → plugin) and `PluginMessage` (plugin → host), both tagged by `type`, and the
-`Manifest` a plugin prints for `--describe`; `API_VERSION` = 1, `EXIT_CONFIG` = 78. Every message
+`Manifest` a plugin prints for `--describe`; `API_VERSION` = 2, `EXIT_CONFIG` = 78. Every message
 and field is in [Plugin protocol](plugins/protocol.md) and [Plugin events](plugins/events.md), and on
 [docs.rs](https://docs.rs/trunk-recorder-plugin).
 

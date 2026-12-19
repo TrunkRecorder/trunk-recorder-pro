@@ -75,6 +75,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **A call the recorder can't give a plugin is settled at once.** A finished call a plugin was too far behind to
   take was still waited on for the hour; it's now failed at once, so **Keep when a plugin fails** keeps its files
   as it did after the hour. It's counted under **Fell behind**, as before.
+- **Plugin API 2 (SDK 0.24.0).** A plugin built on SDK 0.24.0 needs this recorder: an older one shows it as
+  *Needs a newer Trunk Recorder Pro* in the store and won't start it, and the plugin refuses an older recorder
+  itself, rather than run without the server settings that moved to its copies. Plugins built for API 1 still run.
 - **Plugin SDK 0.24.0: `hello.copy` (`Setup::copy`) says which copy of a plugin a process is**
   (`number`, `name`, `label`), for a plugin whose copies meet outside the recorder (an MQTT client
   id). A plugin shouldn't let a system override its server any more: another server is another copy.

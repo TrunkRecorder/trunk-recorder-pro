@@ -7,7 +7,9 @@ module (`crates/trunk-recorder-plugin/src/protocol.rs`) is the reference. How a 
 why, is in [Writing plugins](../../plugins/writing-plugins.md#how-a-plugin-runs); the events are
 in [Plugin events](events.md).
 
-This is plugin API version **1** (`API_VERSION`).
+This is plugin API version **2** (`API_VERSION`). Version 2 (SDK 0.24.0) is when plugins became
+copies, each with its own settings: a plugin built for it refuses an older recorder, and an older
+recorder won't install or start it. The recorder still runs plugins built for 1.
 
 ## Transport
 
@@ -37,7 +39,7 @@ stdout and exits 0. It has 10 seconds; one that runs out is asked again, for 30.
   "name": "OpenMHz",
   "version": "1.0.0",
   "description": "Uploads calls to OpenMHz.",
-  "api": 1,
+  "api": 2,
   "subscribe": ["call.concluded"],
   "audio_formats": ["m4a"],
   "config": { "type": "object", "properties": { … }, "x-order": [ … ] },
@@ -76,7 +78,7 @@ The first message is always `hello`, once.
 ```json
 {
   "type": "hello",
-  "api": 1,
+  "api": 2,
   "host": { "name": "trunk-pro", "version": "0.5.0" },
   "config": { "server": "https://api.openmhz.com" },
   "systems": [

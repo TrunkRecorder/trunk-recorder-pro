@@ -258,9 +258,10 @@ pub fn try_describe(exe: &Path) -> Result<Manifest, DescribeError> {
     if m.id.is_empty() {
         return Err(fail(format!("{}: its manifest has no id", exe.display())));
     }
-    // The host speaks API_VERSION only. Plugins built for an older API are
-    // accepted because there is only one so far: when API_VERSION goes up,
-    // the host must speak each plugin's own `api` (or refuse older ones here).
+    // Plugins built for API 1 still run: 2 changed how a plugin is set up
+    // (copies), not the messages, so one whose settings didn't move (no
+    // server or key per system) works as it did. Refuse older ones here once
+    // one can't.
     if m.api == 0 {
         return Err(fail(format!("{}: its manifest doesn't say which plugin API it speaks (\"api\"; this recorder has {API_VERSION})", m.id)));
     }

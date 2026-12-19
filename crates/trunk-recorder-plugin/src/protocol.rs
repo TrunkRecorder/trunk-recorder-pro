@@ -18,8 +18,14 @@ use crate::topic::Topic;
 use crate::unit::UnitEvent;
 
 /// The protocol version. A plugin states the version it was built for in its
-/// manifest; the recorder runs plugins whose `api` it supports.
-pub const API_VERSION: u32 = 1;
+/// manifest; the recorder runs plugins whose `api` it supports, and a plugin
+/// refuses a recorder older than its own (`hello.api`).
+///
+/// - 2 (SDK 0.24.0): a plugin is set up as copies, each its own process with its
+///   own settings ([`Hello::copy`]); a system no longer overrides a copy's server.
+///   A plugin built for it would find no server settings in an older recorder's.
+/// - 1: the first.
+pub const API_VERSION: u32 = 2;
 
 /// Exit status of a plugin that can't run with its configuration: the recorder
 /// shows the error and doesn't restart it until recording next starts.
