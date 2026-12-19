@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Files that aren't kept are no longer left behind when the recorder is closed** (#432). With **Keep .wav** off,
+  a call's WAV waits in the recordings folder until its plugins are done with it (in the RAM spool, where there
+  is one; Windows has none). Closing or updating the recorder while a plugin still had calls forgot them, so
+  their WAVs stayed for good. Now the calls still waiting are written down when recording stops and picked up at
+  the next start: a plugin that kept its queue reports on them and they're settled as usual, and one that
+  doesn't has an hour of recording before they count as failed. A file that can't be deleted (open in another
+  program on Windows) is now said in the log.
+
 ## [0.8.0] — 2026-12-18
 
 Plugins are set up in one place, as copies. A second Rdio Scanner, OpenMHz or MQTT server is a second copy of the

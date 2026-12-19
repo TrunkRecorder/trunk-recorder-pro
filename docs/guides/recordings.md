@@ -255,6 +255,9 @@ What "the plugins are done" means:
 - **Nothing is deleted until every one of them has answered.**
 - **A plugin that hasn't answered within an hour counts as having failed**, and its card in the
   Health tab counts the call as unreported. The hour stops while nothing is recording.
+- **Closing the recorder doesn't forget them.** Calls a plugin still has when the recorder stops are
+  picked up again at the next start: the plugin has its hour again from the next recording, and what
+  isn't kept is deleted then.
 - **With no plugin taking calls there's nothing to wait for**: the Keep settings alone decide,
   as soon as the call ends. With **Keep .wav** and **Keep .m4a** off and no plugin, a call's audio
   is never saved at all; Setup says so under the settings.
