@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.8.1] — 2026-12-19
+
+Setup is reorganized. Plugins and interfaces are installed and set up there, its tabs are in three groups with one
+Systems tab for trunked and conventional systems, and a search box finds any setting. A plugin's settings read as
+a hierarchy (servers, then systems, then what a system overrides), and plugin delays are one table. Files that
+aren't kept are no longer left behind when the recorder is closed while a plugin still has calls. OpenMHz 0.4.0
+is in the store: it can send system details, health reports and transcripts to a server of your own.
+
 ### Changed
 
 - **Plugins and interfaces are installed and set up in Setup.** The **Plugins** page is their health alone, with no
