@@ -5,7 +5,7 @@
 // leaving part way keeps what was done. Experienced users skip it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, foundRadio, onNetwork, desktopOnly, radioInUse, radiosOf } from "./config.ts";
+import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, numberSystems, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, foundRadio, onNetwork, desktopOnly, radioInUse, radiosOf } from "./config.ts";
 import {
   can,
   applySurvey,
@@ -40,7 +40,7 @@ import { BiasT, CopyButton, FileInput, TextInput } from "./inputs.tsx";
 import { Fig, Figs, Info } from "./charts.tsx";
 import { FolderCheck } from "./FolderCheck.tsx";
 import type { Config, OriginFrom, Source, SurveyCandidate, SurveyMonitor, SurveySuggestion, System } from "./protocol.ts";
-import { pluginCopies } from "./protocol.ts";
+import { newPluginSetup } from "./pluginSettings.ts";
 import { parseRadioReferencePaste, readTalkgroupFile, type Talkgroup } from "./talkgroups.ts";
 import { openTodos } from "./todo.ts";
 import { Waterfall } from "./Waterfall.tsx";
@@ -1866,18 +1866,34 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
       const plugins = { ...x.plugins };
       Object.assign(x, cfg);
       if (web) return;
-      // Uploaders and streamers: their settings, kept beside any already there; those installed are turned on.
+      // Uploaders and streamers, copy by copy: a plugin's first into its first copy, beside what's there already; each
+      // other a copy of its own (the next number), for its systems alone. Those installed are turned on.
+      if (result.plugins.some((p, i) => result.plugins.findIndex((q) => q.id === p.id) !== i)) numberSystems(x);
+      const merged = new Set<string>();
       for (const p of result.plugins) {
-        const had = plugins[p.id] ?? { enabled: false };
-        plugins[p.id] = { ...had, enabled: had.enabled || installed(p.id), ...(Object.keys(p.config).length ? { settings: { ...had.settings, ...p.config } } : {}) };
+        const had = plugins[p.id] ?? newPluginSetup();
+        const setup = { ...had, copies: (had.copies.length ? had.copies : newPluginSetup().copies).map((k) => ({ ...k })) };
+        let n: number;
+        if (!merged.has(p.id)) {
+          merged.add(p.id);
+          const first = setup.copies[0];
+          n = first.id;
+          first.enabled = first.enabled || installed(p.id);
+          if (Object.keys(p.config).length) first.settings = { ...first.settings, ...p.config };
+          if (p.copyName && !first.name?.trim()) first.name = p.copyName;
+        } else {
+          n = Math.max(setup.nextCopyId ?? 2, ...setup.copies.map((k) => k.id + 1));
+          const taken = new Set(setup.copies.map((k) => k.name?.trim().toLowerCase()));
+          let name = p.copyName ?? `${p.name} ${n}`;
+          for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${p.copyName ?? p.name} ${i}`;
+          const off = [...x.systems, ...x.conventional].filter((y) => !(y.shortName in p.systems)).flatMap((y) => (y.id === undefined ? [] : [y.id]));
+          setup.copies.push({ id: n, name, enabled: installed(p.id), ...(Object.keys(p.config).length ? { settings: p.config } : {}), ...(off.length ? { systemsOff: off } : {}) });
+          setup.nextCopyId = n + 1;
+        }
+        plugins[p.id] = setup;
         for (const [name, values] of Object.entries(p.systems)) {
           const sys = x.systems.find((y) => y.shortName === name) ?? x.conventional.find((y) => y.shortName === name);
-          if (sys) {
-            // Into the first copy, when it has several.
-            const [first, ...more] = pluginCopies(sys.plugins?.[p.id]);
-            const merged = { ...first, ...values };
-            sys.plugins = { ...sys.plugins, [p.id]: more.length ? [merged, ...more] : merged };
-          }
+          if (sys) sys.plugins = { ...sys.plugins, [p.id]: { ...sys.plugins?.[p.id], [String(n)]: { ...sys.plugins?.[p.id]?.[String(n)], ...values } } };
         }
       }
       x.plugins = plugins;
@@ -1892,7 +1908,7 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
       if (needsDriver(src) && sourceState(cfg, index, s).tone === "bad") return [{ kind: "driver", index, driver: src.type }];
       return [];
     });
-    const plugins: ImportTodo[] = !can("plugins") ? [] : result.plugins.map((p) => ({ kind: "plugin", id: p.id, name: s.plugins?.plugins.find((x) => x.id === p.id)?.manifest?.name ?? p.name }));
+    const plugins: ImportTodo[] = !can("plugins") ? [] : [...new Map(result.plugins.map((p) => [p.id, p])).values()].map((p) => ({ kind: "plugin", id: p.id, name: s.plugins?.plugins.find((x) => x.id === p.id)?.manifest?.name ?? p.name }));
     const coverage: ImportTodo[] = cfg.systems.filter((x) => brings(x.shortName) && unheard(x)).map((x) => ({ kind: "coverage", system: x.shortName }));
     setTodo([...(merge ? s.todo : []), ...result.todo, ...radios, ...coverage, ...plugins]);
     props.onDone();
@@ -2030,14 +2046,17 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
               <IconUpload /> Uploads and streaming
             </h3>
             <ul className="ob-rows">
-              {result.plugins.map((p) => {
+              {result.plugins.map((p, i) => {
                 const systems = Object.keys(p.systems);
                 const streams = Array.isArray(p.config.streams) ? p.config.streams.length : 0;
                 const ok = can("plugins") && installed(p.id);
                 return (
-                  <li key={p.id} className={ok ? "ok" : "warn"}>
+                  <li key={i} className={ok ? "ok" : "warn"}>
                     <span className="ob-row-main">
-                      <b>{s.plugins?.plugins.find((x) => x.id === p.id)?.manifest?.name ?? p.name}</b>
+                      <b>
+                        {s.plugins?.plugins.find((x) => x.id === p.id)?.manifest?.name ?? p.name}
+                        {p.copyName && <span className="ob-quiet"> · {p.copyName}</span>}
+                      </b>
                       <span className="ob-quiet">
                         {streams ? `${streams} stream${streams === 1 ? "" : "s"}` : systems.length ? `For ${systems.join(", ")}` : "All systems"}
                       </span>

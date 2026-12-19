@@ -111,6 +111,8 @@ pub struct Setup<C, S> {
     pub audio_formats: Vec<String>,
     /// The radios the recorder receives with, in Setup's order ([`Setup::source`]).
     pub sources: Vec<SourceScope>,
+    /// Which copy of the plugin this is (most plugins needn't care: [`CopyInfo`]).
+    pub copy: CopyInfo,
 }
 
 impl<C, S> Setup<C, S> {
@@ -558,7 +560,7 @@ fn setup<P: Plugin>(hello: Hello) -> Result<Setup<P::Config, P::SystemConfig>, S
         }
         systems.push(System { index: s.index, id: s.id, short_name: s.short_name, kind: s.kind, name: s.name, fcc: s.fcc, fcc_call_sign: s.fcc_call_sign, fcc_name: s.fcc_name, sites, config, settings });
     }
-    Ok(Setup { config, systems, host: hello.host, capture_dir: hello.capture_dir, data_dir: hello.data_dir, audio_formats: hello.audio_formats, sources: hello.sources })
+    Ok(Setup { config, systems, host: hello.host, capture_dir: hello.capture_dir, data_dir: hello.data_dir, audio_formats: hello.audio_formats, sources: hello.sources, copy: hello.copy })
 }
 
 /// Settings left out entirely count as `{}`, so `#[serde(default)]` applies.

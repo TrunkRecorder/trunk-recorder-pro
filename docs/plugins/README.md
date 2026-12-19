@@ -124,10 +124,9 @@ Plugins are set up in **Setup**, like the rest of the recorder, and their settin
   **Collapse all** when there are several; a folded card still shows its switch and its state (**Needs setting up**,
   say). The **Set up** button on a plugin's card
   on the Plugins page takes you there.
-- **Settings for each system** (an upload key, say) are on that system's card, under **Plugins**,
-  once the plugin is on. Conventional systems get them too, once they have a channel. The plugin's
-  card in Setup shows a chip for each system, marked ✓ when it's set up for that system and ! when
-  it isn't; click one to go to it.
+- **Settings for each system** (an upload key, say) are in that system's section under the plugin's
+  card, once the plugin is on. Conventional systems get them too, once they have a channel. Each
+  section's head says at a glance what's set, or what's missing.
 
 The forms are drawn from what each plugin says about its settings: text boxes, switches, menus,
 lists of numbers, and groups you can add and remove (simplestream's streams, for example). A
@@ -141,36 +140,39 @@ fields (API keys) are hidden; **Show** reveals them.
 Most per-system settings work as an on switch for that system: OpenMHz, for example, uploads only
 the systems you've given an API key, and skips the rest.
 
-### Per system and per site
+### Copies, systems and sites
 
-A plugin is on for every system and site until you turn it off for some.
+Everything about a plugin is on its card in **Setup** > **Plugins**.
 
-- **Systems.** On the plugin's card in Setup, a chip for each system: turn one off and nothing
-  about that system is sent to the plugin. Of `totals`, its sites' and channels' figures are left
-  out; the radios' stay.
-- **Sites.** On a multi-site system's card, a **Sites** row of chips under the plugin: turn a site
-  off and its radio activity, status and log lines aren't sent. Calls are the system's: they still come.
-- **Shared settings.** A plugin that lets a system set again some of its recorder-wide settings
-  (an uploader's server, say) has **<plugin> shared settings** on the system's card. Empty means
-  the recorder-wide setting. A setting the plugin doesn't let a system set shows under
-  **Ignored overrides** on the plugin's card, with **Remove**.
-- **Per-site settings.** A plugin that lets a site set some of a system's settings again (a site
-  that is a system of its own on the service) has a row for each site on the system's card.
-- **A second copy.** **+ Add plugin** on a system's card runs the plugin again for that system,
-  with settings of its own.
+- **Copies.** A plugin runs once until you **Add copy**: another copy is the plugin run again with
+  settings of its own, for another server, say. **Each server is its own copy.** With several, each
+  copy has a name, its own on/off switch, settings and systems; **⋯** renames or removes it.
+- **Systems.** Under each copy, a chip for each system: turn one off and nothing about that system
+  is sent to that copy. Of `totals`, its sites' and channels' figures are left out; the radios' stay.
+- **Each system's settings.** Under each copy, a section for each system it's on for, with what the
+  plugin asks of a system (an upload key, a system ID), and **as every system** or what it changes of
+  the copy's settings, when the plugin lets a system change some. A section that's missing something
+  opens by itself. A setting the plugin doesn't let a system set shows under **Ignored overrides**,
+  with **Remove**.
+- **Sites.** Under each copy, a chip for each site of a multi-site system: turn a site off and its
+  radio activity, status and log lines aren't sent. A plugin that lets a site set some of a system's
+  settings again (a site that is a system of its own on the service) has a row for each site in the
+  system's section.
 
-In the config file these are `systemsOff` and `sitesOff` on the plugin's entry, and `override`,
-`perSite` and a list in place of one object in a system's entry: see
-[the plugins configuration reference](../configuration/plugins.md).
+A system's card in **Setup** > **Systems** lists the plugins on for it, each a link to its section.
+
+In the config file these are each copy's entry in the plugin's `copies` (with `systemsOff` and
+`sitesOff`), and in a system's entry its settings for each copy by number, with `override` and
+`perSite`: see [the plugins configuration reference](../configuration/plugins.md).
 
 ### Changes apply at once
 
-While recording, changing a plugin's settings (its own, a system's or site's, the systems it's on
-for, Share decrypted calls) restarts that plugin alone with them; the other plugins carry on. It
+While recording, changing a plugin's settings (a copy's own, a system's or site's, the systems it's on
+for, its name, Share decrypted calls) restarts that copy alone with them; the other plugins carry on. It
 finishes what it was already sent, gets 10 seconds to save its queue and exit, and starts again at
 once, while what comes meanwhile waits for it, so no calls are lost. A plugin that takes its
-settings as it runs isn't restarted at all. Turning a plugin on or off, or changing the M4A
-settings, restarts all of them in the same way.
+settings as it runs isn't restarted at all. Each copy of a plugin is restarted alone. Turning a copy
+on or off, adding or removing one, or changing the M4A settings restarts all of them in the same way.
 
 Settings that would restart a plugin aren't saved as you type while recording: they're held until
 **Apply** (*Not applied · Apply restarts …*, under the form, with **Discard**), so a restart is one

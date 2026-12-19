@@ -7,7 +7,8 @@ import { useState } from "react";
 import { downloadText, problemEvent, setView, snapshot, useApp, VIEW_LABEL, type AppState, type View } from "../controller.ts";
 import { Card, Choice, Figs, Light } from "../charts.tsx";
 import { ago, clockAt, csvLine, dur, ms } from "../fmt.ts";
-import type { Config, MonitorEvent, Problem, ProblemEvent } from "../protocol.ts";
+import { parseLabel, type Config, type MonitorEvent, type Problem, type ProblemEvent } from "../protocol.ts";
+import { copyTitle } from "../pluginSettings.ts";
 import { dashSystems, folderFailing, folderWhy, OUT_OF_BAND, PROBLEM_LIGHT, problems, problemText, sameProblem, systemOfAbout, type Place } from "./data.ts";
 import { TableWrap } from "../scrollRow.tsx";
 
@@ -23,8 +24,12 @@ function aboutName(e: ProblemEvent): string {
       return `${e.system ?? "A site"}${e.site ? ` site ${e.site}` : ""}: `;
     case "system":
       return `${e.system ?? "A system"}: `;
-    case "plugin":
-      return `${snapshot().plugins?.plugins.find((x) => x.id === a.id)?.manifest?.name ?? a.id}: `;
+    case "plugin": {
+      // (By the copy's label: a plugin's id for its first copy, `id#N` for copy N.)
+      const { id, copy } = parseLabel(a.id);
+      const s = snapshot();
+      return `${copyTitle(s.config, id, s.plugins?.plugins.find((x) => x.id === id)?.manifest?.name ?? id, copy)}: `;
+    }
     default:
       return "";
   }

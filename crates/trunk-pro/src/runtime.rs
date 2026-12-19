@@ -2028,20 +2028,21 @@ fn plugin_products(ctx: &Arc<Ctx>) -> crate::plugins::Products {
 /// plugin as its new settings.
 fn plugin_saves(ctx: &Arc<Ctx>) -> crate::plugins::Saves {
     let ctx = Arc::downgrade(ctx);
-    Arc::new(move |id, given| {
+    Arc::new(move |label, given| {
         let ctx = ctx.upgrade().ok_or("TRP is stopping")?;
+        let (id, copy) = crate::plugins::parse_label(label);
         let mut keys: Vec<String> = Vec::new();
         let mut there = false;
         crate::server::edit_config(&ctx, |cfg| {
-            let Some(p) = cfg.plugins.get_mut(id) else { return };
+            let Some(c) = cfg.plugins.get_mut(id).and_then(|p| p.copy_mut(copy)) else { return };
             there = true;
-            keys = crate::plugins::merge_settings(&mut p.settings, given);
+            keys = crate::plugins::merge_settings(&mut c.settings, given);
         })?;
         if !there {
-            return Err(format!("the config has no plugin \"{id}\""));
+            return Err(format!("the config has no plugin \"{label}\""));
         }
         if !keys.is_empty() {
-            crate::logging::plugin_note(id, trunk_app::log::Level::Info, &format!("saved its settings: {}", keys.join(", ")));
+            crate::logging::plugin_note(label, trunk_app::log::Level::Info, &format!("saved its settings: {}", keys.join(", ")));
         }
         Ok(())
     })
