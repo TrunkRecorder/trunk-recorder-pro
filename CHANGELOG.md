@@ -5,6 +5,17 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-18
+
+Plugins are set up in one place, as copies. A second Rdio Scanner, OpenMHz or MQTT server is a second copy of the
+plugin, with its own name, server, key and systems, and every plugin setting is on Setup → Plugins. **Your config is
+upgraded the first time this version reads it, and the old file is kept as `config.json.before-0.8.0`. Then update
+Rdio Scanner (0.2.0), OpenMHz (0.3.0), Broadcastify (0.4.0), Transcribe (0.2.0) and MQTT (0.3.0) from the Plugins
+page:** the older ones don't know where their settings moved, and Rdio Scanner finds no API key. These plugins
+need this version (plugin API 2), and an older recorder won't install them. Live audio can come as Opus, about a
+tenth of the bytes, and a page can listen to several talkgroups at once. A plugin that never reports on a call now
+shows it, and lost samples cost almost nothing to fill.
+
 - **Removed systems with nothing left are no longer listed** (#438). In **Setup → Data → Export and delete**, a system
   gone from the config stayed in the **Systems** list after its data was deleted unless every kind had been ticked,
   **Dashboard history** included. Now it's forgotten as soon as nothing of it is kept, whichever kinds went, and at
