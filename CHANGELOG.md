@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **A plugin's card drops a service's old state when the plugin restarts.** A service a copy had said was down, or a
+  push destination removed since, stayed on the card and in the list of connections until a copy reported again.
+
 ## [0.8.0] — 2026-12-18
 
 Plugins are set up in one place, as copies. A second Rdio Scanner, OpenMHz or MQTT server is a second copy of the
