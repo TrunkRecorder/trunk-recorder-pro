@@ -3352,7 +3352,6 @@ function LogPanel(props: { c: Config }) {
       <header className="set-card-head">
         <div className="set-card-title">
           <h3>Log</h3>
-          <span className="set-card-sub">Live</span>
         </div>
       </header>
       <Group title="Where it goes">
