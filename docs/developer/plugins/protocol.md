@@ -7,7 +7,9 @@ module (`crates/trunk-recorder-plugin/src/protocol.rs`) is the reference. How a 
 why, is in [Writing plugins](../../plugins/writing-plugins.md#how-a-plugin-runs); the events are
 in [Plugin events](events.md).
 
-This is plugin API version **1** (`API_VERSION`).
+This is plugin API version **2** (`API_VERSION`). Version 2 (SDK 0.24.0) is when plugins became
+copies, each with its own settings: a plugin built for it refuses an older recorder, and an older
+recorder won't install or start it. The recorder still runs plugins built for 1.
 
 ## Transport
 
@@ -37,7 +39,7 @@ stdout and exits 0. It has 10 seconds; one that runs out is asked again, for 30.
   "name": "OpenMHz",
   "version": "1.0.0",
   "description": "Uploads calls to OpenMHz.",
-  "api": 1,
+  "api": 2,
   "subscribe": ["call.concluded"],
   "audio_formats": ["m4a"],
   "config": { "type": "object", "properties": { … }, "x-order": [ … ] },
@@ -76,7 +78,7 @@ The first message is always `hello`, once.
 ```json
 {
   "type": "hello",
-  "api": 1,
+  "api": 2,
   "host": { "name": "trunk-pro", "version": "0.5.0" },
   "config": { "server": "https://api.openmhz.com" },
   "systems": [
@@ -95,7 +97,8 @@ The first message is always `hello`, once.
   "sources": [
     { "id": 1, "index": 0, "title": "Source 1 (roof)", "name": "RTL-SDR SN 00000001", "driver": "rtlsdr", "auto_tune": true },
     { "id": 3, "index": 1, "title": "Source 2", "name": "Airspy SN 26a8", "driver": "airspy", "auto_tune": false }
-  ]
+  ],
+  "copy": { "number": 1, "label": "openmhz" }
 }
 ```
 
@@ -103,12 +106,13 @@ The first message is always `hello`, once.
 |---|---|
 | `api` | The recorder's protocol version |
 | `host` | The recorder's `name` and `version` |
-| `config` | The plugin's settings as the user entered them; `null` when there are none |
+| `config` | The settings of this copy of the plugin, as the user entered them; `null` when there are none |
 | `systems` | The systems calls can come from, conventional ones included, but not those the user turned the plugin off for: nothing about those is sent |
 | `capture_dir` | Where calls are stored. Always a full path, as are the paths of each call's files |
 | `data_dir` | The plugin's own folder, kept across restarts and upgrades (queues, state) |
 | `audio_formats` | What `call.concluded` will carry this run: always `wav`, plus the formats the plugin asked for that the recorder can make |
 | `sources` | The radios it receives with (Setup's Sources), in Setup's order, as recording started: the same as `totals`' `sources`, less the `key` (known once a radio opens). Missing from a recorder before it: none |
+| `copy` | Which copy of the plugin this process is: its `number` (1 for the first, the copy's for good), its `name` (left out when it's the only copy and has none) and its `label` (the plugin's id for copy 1, `<id>#<number>` for the others: what the recorder's log, delay rules and data folder call it). The user sets a plugin up more than once to upload to two servers, say: each copy is a process of its own, with its own `config`, `systems` and `data_dir`. Most plugins needn't care; one whose copies meet outside the recorder (an MQTT client id) tells them apart by it. Missing from a recorder before copies: the first |
 
 Each system:
 

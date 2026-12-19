@@ -25,7 +25,7 @@ const nav = (html: string) => text(/<nav class="rail-nav"[\s\S]*?<\/nav>/.exec(h
 function full(): Config {
   const c = defaultConfig();
   c.systems.push(newSystem(c, { shortName: "dcfd", controlChannelsHz: [851_000_000] }));
-  c.plugins = { openmhz: { enabled: true, settings: { apiKey: "secret" } } };
+  c.plugins = { openmhz: { nextCopyId: 2, copies: [{ id: 1, enabled: true, settings: { apiKey: "secret" } }] } };
   c.keys = { fleet: { file: "/keys.ekc", passwordFile: "/pw" } };
   c.storage = { backend: "postgres", url: "postgres://u:p@db/trp", retentionDays: 120, commitSeconds: 300 };
   c.server.auth = { enabled: true, users: { luke: { access: "control", token: { hash: "aa", created: 1_763_000_000 } }, kiosk: { access: "listen", token: { hash: "bb", created: 1_763_100_000 } } } };

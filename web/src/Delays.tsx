@@ -6,7 +6,9 @@
 // `inEffect` here follows the same rules, to show what they come to.
 
 import { Fig, Figs, Info } from "./charts.tsx";
-import { editList, systemAt, useApp, type SystemRef } from "./controller.ts";
+import { editList, pluginOn, systemAt, useApp, type SystemRef } from "./controller.ts";
+import { copiesOf, copyLabels, copyTitle } from "./pluginSettings.ts";
+import { copyLabel, parseLabel } from "./protocol.ts";
 import { minutes } from "./fieldText.ts";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
 import { DraftInput, Field } from "./inputs.tsx";
@@ -89,10 +91,15 @@ export function inEffect(c: Config, id: string, system: string, tgs: string[] | 
 
 /** The plugins on that take calls (what delays are for). */
 function takers(c: Config, list: PluginInfo[]): PluginInfo[] {
-  return list.filter((p) => c.plugins?.[p.id]?.enabled && p.manifest && (p.manifest.subscribe.includes("call.concluded") || p.manifest.subscribe.includes("audio")));
+  return list.filter((p) => pluginOn(c, p.id) && p.manifest && (p.manifest.subscribe.includes("call.concluded") || p.manifest.subscribe.includes("audio")));
 }
 
-const nameOf = (list: PluginInfo[], id: string) => list.find((p) => p.id === id.replace(/#\d+$/, ""))?.manifest?.name ?? id;
+/** What a rule's plugin (an id, or a copy's label) is called: the plugin's name, and the copy's when it names one. */
+function nameOf(c: Config, list: PluginInfo[], label: string): string {
+  const { id, copy } = parseLabel(label);
+  const name = list.find((p) => p.id === id)?.manifest?.name ?? id;
+  return copy === 1 ? name : copyTitle(c, id, name, copy);
+}
 
 // ── inputs ───────────────────────────────────────────────────────────────────
 
@@ -100,6 +107,7 @@ const nameOf = (list: PluginInfo[], id: string) => list.find((p) => p.id === id.
  * system's talkgroup file, for the picker's names and counts (none for every system's rules). */
 export function RuleTable(props: { at: Scope; rules: DelayRule[]; plugins: PluginInfo[]; names: Talkgroup[] }) {
   const { at, rules, plugins } = props;
+  const c = useApp().config;
   const edit = (i: number, fn: (r: DelayRule) => void) =>
     editRules(at, (rs) => {
       const r = { ...rs[i] };
@@ -109,8 +117,11 @@ export function RuleTable(props: { at: Scope; rules: DelayRule[]; plugins: Plugi
       rs[i] = r;
       return rs;
     });
-  // Plugins to choose from: those installed, and any a rule names that isn't (a copy, one removed by hand).
-  const ids = [...new Set([...plugins.map((p) => p.id), ...rules.flatMap((r) => (r.plugins?.length === 1 ? r.plugins : []))])];
+  // Plugins to choose from: each one's copies by label (the plugin's id: every copy), and any a rule names that isn't
+  // (one removed by hand).
+  const offered = plugins.flatMap((p) => copyLabels(c, p.id, p.manifest?.name ?? p.id));
+  const named = rules.flatMap((r) => (r.plugins?.length === 1 ? r.plugins : [])).filter((l) => !offered.some((o) => o.label === l));
+  const choices = [...offered, ...[...new Set(named)].map((l) => ({ label: l, title: c ? nameOf(c, plugins, l) : l }))];
   return (
     <>
       {rules.length > 0 && (
@@ -139,11 +150,10 @@ export function RuleTable(props: { at: Scope; rules: DelayRule[]; plugins: Plugi
                         onChange={(e) => edit(i, (x) => void (x.plugins = e.target.value === several ? r.plugins : e.target.value ? [e.target.value] : []))}
                       >
                         <option value="">Every plugin</option>
-                        {several && <option value={several}>{r.plugins!.map((p) => nameOf(plugins, p)).join(", ")}</option>}
-                        {ids.map((id) => (
-                          <option key={id} value={id}>
-                            {nameOf(plugins, id)}
-                            {id.includes("#") ? ` (copy ${id.split("#")[1]})` : ""}
+                        {several && <option value={several}>{r.plugins!.map((p) => (c ? nameOf(c, plugins, p) : p)).join(", ")}</option>}
+                        {choices.map((o) => (
+                          <option key={o.label} value={o.label}>
+                            {o.title}
                           </option>
                         ))}
                       </select>
@@ -184,19 +194,25 @@ function InEffect(props: { c: Config; system: string; plugins: PluginInfo[] }) {
         .map((l) => [l.join(","), l]),
     ).values(),
   ];
-  const rows = plugins.map((p) => {
-    const rest = inEffect(c, p.id, system, null);
-    const own = named.map((tgs) => ({ tgs, s: inEffect(c, p.id, system, tgs) })).filter((x) => x.s !== rest);
-    return { p, rest, own };
-  });
+  // Each copy on, by its label.
+  const rows = plugins.flatMap((p) =>
+    copiesOf(c, p.id)
+      .filter((k) => k.enabled)
+      .map((k) => {
+        const label = copyLabel(p.id, k.id);
+        const rest = inEffect(c, label, system, null);
+        const own = named.map((tgs) => ({ tgs, s: inEffect(c, label, system, tgs) })).filter((x) => x.s !== rest);
+        return { label, title: copyTitle(c, p.id, p.manifest!.name, k.id), rest, own };
+      }),
+  );
   if (rows.every((r) => !r.rest && !r.own.length)) return null;
   return (
     <div className="delay-effect">
       <span className="field-label">In effect on {system}</span>
       <ul>
-        {rows.map(({ p, rest, own }) => (
-          <li key={p.id}>
-            <strong>{p.manifest!.name}</strong>{" "}
+        {rows.map(({ label, title, rest, own }) => (
+          <li key={label}>
+            <strong>{title}</strong>{" "}
             <Figs inline items={[{ k: own.length ? "Other talkgroups" : "Every talkgroup", v: delayText(rest) }, ...own.map((x) => ({ k: x.tgs.join(", "), v: delayText(x.s) }))]} />
           </li>
         ))}
@@ -217,7 +233,7 @@ export function SystemDelays(props: { system: SystemRef }) {
   if (!c || !sys?.shortName) return null;
   const rules = rulesAt(c, props.system);
   const plugins = takers(c, s.plugins?.plugins ?? []);
-  const fromEvery = plugins.some((p) => inEffect(c, p.id, sys.shortName, null) > 0);
+  const fromEvery = plugins.some((p) => copiesOf(c, p.id).some((k) => inEffect(c, copyLabel(p.id, k.id), sys.shortName, null) > 0));
   return (
     <details className="help override">
       <summary>
@@ -235,7 +251,7 @@ export function SystemDelays(props: { system: SystemRef }) {
   );
 }
 
-/** A plugin's delay on every system (its card on Setup's Plugins tab): the rule for it alone. */
+/** A plugin's delay on every system (its card on Setup's Plugins tab): the rule for it alone (its id: every copy of it). */
 export function PluginDelay(props: { p: PluginInfo; c: Config }) {
   const { p, c } = props;
   const rules = c.pluginDelays ?? [];

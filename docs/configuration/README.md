@@ -90,10 +90,11 @@ with `--config` files in different folders never share band plans, talker aliase
 | `log` | | see page | object | How much is logged and where to. [server-and-log.md](server-and-log.md#log) |
 | `monitor` | | see page | object | What the dashboard checks: hosts, the time server, the clock. [server-and-log.md](server-and-log.md#monitor) |
 | `storage` | | `{ "backend": "sqlite", "retentionDays": 120, "commitSeconds": 300, "statsDays": 365 }` | object | The call store: where it's kept, how long calls stay in it, and how far apart it commits. [storage.md](storage.md) |
-| `plugins` | | `{}` | object | Which plugins run and their recorder-wide settings, by plugin id. [plugins.md](plugins.md) |
+| `plugins` | | `{}` | object | Which plugins run: each one's copies, with their settings and systems, by plugin id. [plugins.md](plugins.md) |
 | `keys` | | `{}` | object | P25 encryption key sources, by name: where each set of keys is read from. [Encryption keys](systems.md#encryption-keys-keys) |
 | `pluginDelays` | | `[]` | array | How long plugins wait for calls, for every system. [Delays](plugins.md#delays) |
 | `diagnostics` | | `{}` | object | Rules that capture what the radios receive when something goes wrong: `captureDir`, `rules` and `budget`. [Capture rules](../guides/captures.md#capture-rules) |
+| `configVersion` | | | number | The config's shape, written by the app. A config with a newer one than this recorder reads is refused, saying so (update the recorder); one with an older one, or none, is upgraded as it's read and saved, the old file kept beside it as `config.json.before-<version>`. Leave it alone. |
 | `nextSystemId`, `nextSiteId`, `nextSourceId` | | | number | Kept by the app so a system, site or source id is never given twice. Leave them alone. A config restored from an older copy is fine: new systems are still numbered above every one the call store keeps data for. |
 
 ## A minimal config
@@ -138,7 +139,7 @@ the example.
       "type": "p25",
       "sites": [{ "controlChannelsHz": [857987500, 858987500], "modulation": "auto", "expect": { "nac": 1091 } }],
       "recording": { "minCallS": 1 },
-      "plugins": { "openmhz": { "apiKey": "...", "systemName": "dcfd" } }
+      "plugins": { "openmhz": { "1": { "apiKey": "...", "systemName": "dcfd" } } }
     },
     {
       "shortName": "wmata",
@@ -170,7 +171,7 @@ the example.
   },
   "server": { "bind": "127.0.0.1", "port": 8080, "autoStart": true },
   "plugins": {
-    "openmhz": { "enabled": true }
+    "openmhz": { "nextCopyId": 2, "copies": [{ "id": 1, "enabled": true }] }
   }
 }
 ```

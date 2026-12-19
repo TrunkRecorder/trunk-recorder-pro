@@ -8,10 +8,14 @@
 //! the config and the `files` store (before the store, v0.2.12:
 //! [`files_into_store`], [`storage`]), and unit names kept in the config
 //! (`unitNames.csv`, before v0.3.1: [`unit_names`]), and `receiveOn` naming
-//! sources by label (before they had ids: [`source_ids`]). Everything that reads an older config,
+//! sources by label (before they had ids: [`source_ids`]), and plugins' copies
+//! as lists in each system's settings (before config version 1:
+//! [`plugin_copies`]). Everything that reads an older config,
 //! or the files kept under a former system's name, goes through here; the
 //! web's side is web/src/migrate.ts. To drop the upgrade, delete both (and
 //! their tests) and the few lines the compiler then points at.
+
+mod plugin_copies;
 
 use std::path::{Path, PathBuf};
 
@@ -42,6 +46,7 @@ pub fn config(v: &mut serde_json::Value) -> Vec<String> {
     notes.extend(talkgroups(v));
     notes.extend(unit_names(v));
     notes.extend(source_ids(v));
+    notes.extend(plugin_copies::plugin_copies(v));
     notes
 }
 
@@ -449,10 +454,10 @@ fn sites(v: &mut serde_json::Value) -> Vec<String> {
 }
 
 /// After [`config`] changed a config: the one read kept beside it
-/// (`config.json.before-sites`, once), and the upgraded one saved over it.
-/// Returns where the old one is.
+/// (`config.json.before-<version>`, this recorder's version, once), and the
+/// upgraded one saved over it. Returns where the old one is.
 pub fn save(cfg: &Config, path: &Path) -> Result<PathBuf, crate::files::Problem> {
-    let old = path.with_extension("json.before-sites");
+    let old = path.with_extension(format!("json.before-{}", env!("CARGO_PKG_VERSION")));
     if !old.exists() {
         crate::files::copy(path, &old)?;
     }
