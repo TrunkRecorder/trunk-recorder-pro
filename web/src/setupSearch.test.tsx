@@ -57,3 +57,27 @@ test("Search: every word typed is in a setting's name or where it is; the one se
   assert.deepEqual(search(all, "  "), []);
   assert.deepEqual(search(all, "nothing"), []);
 });
+
+test("A plugin's setting that depends on another: shown off and greyed while the other isn't so, by value, list, pattern or not", async () => {
+  const { applies, settable } = await import("./pluginForm.ts");
+  const { SchemaFields } = await import("./Plugins.tsx");
+  const own = { "x-enabled-when": { server: { not: { pattern: "^(https?://)?(api\\.)?openmhz\\.com" } } } };
+  const schema = { type: "object", properties: { server: { type: "string", default: "https://api.openmhz.com" }, details: { type: "boolean", title: "Send details", default: true, ...own }, note: { type: "string", title: "Note", ...own } } } as never;
+  const f = (schema as { properties: Record<string, object> }).properties.details as never;
+  // Not set: the default server, OpenMHz.com. However it's written.
+  assert.equal(settable(schema, {}, f), false);
+  assert.equal(settable(schema, { server: "HTTPS://API.OpenMHz.com/" }, f), false);
+  assert.equal(settable(schema, { server: "http://192.168.1.100:3000" }, f), true);
+  // x-when reads the same conditions; one with none always applies.
+  assert.equal(applies(schema, { kind: "b" }, { "x-when": { kind: ["a", "b"] } } as never), true);
+  assert.equal(applies(schema, { kind: "c" }, { "x-when": { kind: { not: "c" } } } as never), false);
+  assert.equal(settable(schema, {}, { type: "string" } as never), true);
+  // Drawn: off and disabled though it's kept as on; set again once the server is the user's own.
+  const draw = (values: Record<string, unknown>) => renderToString(<SchemaFields schema={schema} values={values} onChange={() => {}} id="t" />);
+  const off = draw({ details: true });
+  assert.match(off, /<label class="toggle disabled"><input id="t-details" type="checkbox" disabled=""\/>/);
+  assert.match(off, /<fieldset class="field-off" disabled="">/);
+  const on = draw({ details: true, server: "http://localhost:3000" });
+  assert.match(on, /<input id="t-details" type="checkbox" checked=""\/>/);
+  assert.doesNotMatch(on, /field-off|disabled/);
+});

@@ -1916,3 +1916,5 @@ button.origin:hover { color: var(--accent); }
 .plugin-add:not(.plugin-add-copy) { display: flex; justify-content: flex-end; }
 /* A link drawn as a button reads as one (not in the browser's link blue) */
 a.btn:not(.primary):not(.danger) { color: var(--text); }
+/* A setting that can't be set now (x-enabled-when): there, greyed */
+fieldset.field-off { margin: 0; padding: 0; border: 0; min-width: 0; opacity: 0.5; }

@@ -49,6 +49,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   and any number a plugin gives a `minimum` and a `maximum`.
 - **Units are inside the box**, after the number ("s", "dB", "min"), not in the label: **Pre-roll**, not
   "Pre-roll, s". A plugin's setting titled with a unit gets the same.
+- **A plugin's setting can depend on another**: `"x-enabled-when": {"server": {"not": {"pattern": "…"}}}` on a field
+  shows it switched off and greyed while the condition isn't met (OpenMHz's own-server options, for OpenMHz.com).
+  `x-when`'s conditions take a `pattern` and a `not` too.
 - **Plugin settings few change fold under More** (a field marked `"x-advanced": true`), open once one is set. A
   description longer than a line is cut at its first pause, the whole of it behind the label's ⓘ.
 - **How what's set stands**, beside the search: **Saved** (**Saved · live** while recording), and what a saved

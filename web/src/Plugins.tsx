@@ -89,7 +89,7 @@ import {
   systemValues,
   type PluginSystem,
 } from "./pluginSettings.ts";
-import { applies, editable, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
+import { applies, settable, editable, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
 import { signalChoices, signalRef } from "./Signals.tsx";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
 import type { Config, System, Talkgroup, InstallProgress, M4aEncoder, PluginContribution, PluginCopy, PluginInfo, PluginListing, PluginManifest, PluginRuntime, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
@@ -362,7 +362,7 @@ export function splitHint(text: string | undefined): { hint?: string; info?: str
 /** Whether two setting values are the same (lists and objects by what's in them). */
 const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-function SchemaField(props: { name: string; schema: PluginSchema; value: unknown; onChange: (v: unknown) => void; id: string; inherited?: unknown; from?: string; over?: boolean; required?: boolean; panel?: boolean }) {
+function SchemaField(props: { name: string; schema: PluginSchema; value: unknown; onChange: (v: unknown) => void; id: string; inherited?: unknown; from?: string; over?: boolean; required?: boolean; panel?: boolean; off?: boolean }) {
   const { schema: f, value, onChange, id, inherited } = props;
   const label = f.title ?? spell(props.name);
   const { hint, info } = splitHint(f.description);
@@ -420,6 +420,8 @@ function SchemaField(props: { name: string; schema: PluginSchema; value: unknown
   if (isList(f)) return <ObjectList f={f} label={label} hint={hint} value={value} onChange={onChange} id={id} panel={props.panel} />;
   if (f.type === "boolean") {
     const on = typeof value === "boolean" ? value : fallback === true;
+    // (One that can't be set now is shown off, whatever it's kept as.)
+    if (props.off) return <Toggle id={id} label={label} hint={hint} info={info} checked={false} disabled onChange={() => {}} />;
     return <Toggle id={id} label={label} hint={hint} info={info} origin={origin} checked={on} onChange={onChange} />;
   }
 
@@ -541,9 +543,15 @@ function SchemaField(props: { name: string; schema: PluginSchema; value: unknown
           <LabelText label={label} />
         </label>
         {info && <Info label={label}>{info}</Info>}
-        <OriginMark origin={origin} />
+        {!props.off && <OriginMark origin={origin} />}
       </span>
-      {control}
+      {props.off ? (
+        <fieldset className="field-off" disabled>
+          {control}
+        </fieldset>
+      ) : (
+        control
+      )}
       {problem ? (
         <span className="field-hint bad-text">{problem}</span>
       ) : (
@@ -601,6 +609,7 @@ export function SchemaFields(props: {
         inherited={props.inherited?.[k]}
         from={props.from}
         over={props.over}
+        off={!settable(props.schema, { ...props.inherited, ...props.values }, f)}
         required={required.includes(k)}
         onChange={(v) => {
           const next = { ...props.values };
@@ -739,7 +748,7 @@ function PluginOverride(props: { m: PluginManifest; over: PluginValues; every: P
       head={
         <>
           <span className="fold-name">System overrides</span>
-          {changed.length ? <span className="chip accent">{changed.map(([k]) => labelOf(m.config, k)).join(", ")}</span> : <span className="fold-line">none</span>}
+          {changed.length ? <span className="chip accent">{changed.map(([k]) => unitOf(labelOf(m.config, k)).name).join(", ")}</span> : <span className="fold-line">none</span>}
         </>
       }
       actions={

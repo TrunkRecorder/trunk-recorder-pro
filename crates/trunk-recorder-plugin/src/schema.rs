@@ -23,6 +23,9 @@
 //!   moves these into the object's `required` list; `#[schemars(required)]`
 //!   doesn't work on a `#[serde(default)]` struct, so mark them this way:
 //!   `#[schemars(extend("x-required" = true))]`.)
+//! - `"x-enabled-when": {"<field>": <condition>}` — can be set only while
+//!   the object's other fields are so (a value, a list, `{"pattern": "…"}`
+//!   or `{"not": …}`): shown off and greyed when not
 //! - `"x-advanced": true` — what few change: the recorder folds these under
 //!   **More**, below the other settings, until one is set
 //!   (`#[schemars(extend("x-advanced" = true))]`). A number with both a

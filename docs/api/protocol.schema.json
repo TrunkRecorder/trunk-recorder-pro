@@ -7609,7 +7609,12 @@
         "x-when": {
           "type": "object",
           "additionalProperties": {},
-          "description": "Shown only when the object's other fields are so: `{\"type\": \"command\"}`, `{\"event\": [\"signal\", \"tone\"]}`."
+          "description": "Shown only when the object's other fields are so: `{\"type\": \"command\"}`, `{\"event\": [\"signal\", \"tone\"]}`. Each field's condition is a value, a list of values, `{\"pattern\": \"<regular expression>\"}` (its text matches, in either case) or `{\"not\": <any of these>}`."
+        },
+        "x-enabled-when": {
+          "type": "object",
+          "additionalProperties": {},
+          "description": "Can be set only when the object's other fields are so (conditions as `x-when`'s): when not, it's shown switched off and greyed, and keeps its value. For what only applies with another setting as it is (what only the user's own server takes); the plugin itself must leave it out then too."
         },
         "x-talkgroups": {
           "type": "boolean",
