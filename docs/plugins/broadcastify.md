@@ -30,9 +30,10 @@ your recorder records to it. It does what Trunk Recorder's built-in Broadcastify
    press **Install** (or run `trunk-pro plugin install broadcastify`).
 2. In **Setup** > **Plugins**, turn **Broadcastify Calls** on. Leave **Upload server** as it is
    unless Broadcastify tells you otherwise.
-3. On the card of each system you upload, under **Plugins** > **Broadcastify Calls**, fill in the
-   **API key** and the **System ID** Broadcastify gave you.
-4. If Broadcastify should only get some talkgroups, choose **Only these** under **Talkgroups** and
+3. Under it, open each system you upload and fill in the **API key** and the **System ID**
+   Broadcastify gave you. Turn off the systems you don't upload (the **Systems** chips).
+4. If Broadcastify should only get some of a system's talkgroups, choose **Only these** under
+   **Talkgroups** in its section and
    list them, or **All but these** and list the ones to leave out (see
    [Choosing talkgroups](../configuration/plugins.md#choosing-talkgroups)).
 5. Start recording, or if you're recording already, the plugin restarts with the new settings. Its
@@ -47,7 +48,9 @@ and shows the service as **up** once uploads go through.
 
 ## Settings
 
-For the whole recorder (Setup > **Plugins**, or `plugins.broadcastify.settings` in `config.json`):
+For the copy (Setup > **Plugins**, or the copy's `settings` in `config.json`). Another upload server
+is another copy ([Copies](../configuration/plugins.md#copies)); a system can set **Send talker
+aliases** for itself:
 
 | Key | Required | Default | Type | Description |
 |---|---|---|---|---|
@@ -57,7 +60,8 @@ For the whole recorder (Setup > **Plugins**, or `plugins.broadcastify.settings` 
 | `healthReports` | | `true` | bool | **Send health reports.** Every 5 minutes, tell Broadcastify how well this recorder hears each system it uploads ([Health reports](#health-reports)). Leave it on: without them Broadcastify can't compare your node with others, so it may get a lower priority or be left out, and can't tell you about problems with it ([Turning them off](#turning-them-off)). (Plugin 0.2.0 and later.) |
 | `healthServer` | | (beside `server`) | string (URL) | **Health report server.** Leave it empty: reports go to `…/call-health` beside the upload server. |
 
-For each system (the system's card, or its `plugins.broadcastify` in `config.json`):
+For each system (its section under the copy in Setup > **Plugins**, or its `plugins.broadcastify` in
+`config.json`, by copy number):
 
 | Key | Required | Default | Type | Description |
 |---|---|---|---|---|
@@ -69,12 +73,12 @@ For each system (the system's card, or its `plugins.broadcastify` in `config.jso
 
 ```json
 {
-  "plugins": { "broadcastify": { "enabled": true } },
+  "plugins": { "broadcastify": { "nextCopyId": 2, "copies": [{ "id": 1, "enabled": true }] } },
   "systems": [
     {
       "shortName": "dcfd",
       "sites": [{ "controlChannelsHz": [857987500] }],
-      "plugins": { "broadcastify": { "apiKey": "your-broadcastify-api-key", "systemId": 1234, "talkgroupMode": "allBut", "talkgroupDeny": ["99*"] } }
+      "plugins": { "broadcastify": { "1": { "apiKey": "your-broadcastify-api-key", "systemId": 1234, "talkgroupMode": "allBut", "talkgroupDeny": ["99*"] } } }
     }
   ]
 }
@@ -84,7 +88,7 @@ The plugin won't start if no system has an API key, or if a system has a key but
 (*Add dcfd's Broadcastify system ID (or clear its API key).*).
 
 A site that Broadcastify Calls knows as a system of its own gets its own **API key** and **System
-ID** in its row under **Plugins** > **Broadcastify Calls** on the system's card (`perSite`, by the
+ID** in its row of the system's section under **Broadcastify Calls** in Setup > **Plugins** (`perSite`, by the
 site's id: `"perSite": { "8": { "apiKey": "…", "systemId": 77 } }`); a site needs both (*Add the
 Broadcastify system ID and API key of dcfd's site south.*). A call goes to every site that heard it
 and has a system of its own there; one only sites without a system of their own heard goes to the

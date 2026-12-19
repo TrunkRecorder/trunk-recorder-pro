@@ -2,47 +2,126 @@
   "format": 1,
   "interfaces": [
     {
+      "id": "liveconsole",
+      "name": "Real-Time Audio Console",
+      "description": "Live, real-time audio from several talkgroups at once, like having multiple radios on: a grid of cards that each play one talkgroup or scan several, with volume, pan, patch awareness and recent calls to replay.",
+      "repository": "https://github.com/aaknitt/trunk-liveconsole",
+      "homepage": "https://github.com/aaknitt/trunk-liveconsole",
+      "license": "GPL-3.0-or-later",
+      "tier": "community",
+      "version": "0.1.1",
+      "api": 1,
+      "access": "listen",
+      "tag": "v0.1.1",
+      "commit": "2d231ea73acbef40fdf09b80a207f5158805607e",
+      "asset": {
+        "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.1/liveconsole-0.1.1.zip",
+        "sha256": "438f01232dd56a2e4042adf156c712ad0e530c176e740133cc29a16bfbf2a268"
+      },
+      "screenshots": [
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.1/liveconsole-0.1.1-console.png",
+          "sha256": "c5ae887daf7229650eda21eb64bef59635afbbd7346b594dc09fc8773206bdfc",
+          "caption": "A console of live cards: some playing, some scanning"
+        },
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.1/liveconsole-0.1.1-scan.png",
+          "sha256": "1aa88c209c0a3c1b1d40bcba314e0246376356fff1c18292d06002cbfb645be4",
+          "caption": "Scan controls, skipped talkgroups and recent calls to replay"
+        },
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.1/liveconsole-0.1.1-patch.png",
+          "sha256": "96610604ec3bc6d9edb0e78bd006a1062ea452fbf940bae9170a3b78af8846ff",
+          "caption": "Patched talkgroups show together, and every call plays once"
+        },
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.1/liveconsole-0.1.1-phone.png",
+          "sha256": "1d55f95e997ed84025a9d5f72306548e925810ec20df088b30ec147d830bdd23",
+          "caption": "At phone width"
+        }
+      ]
+    },
+    {
+      "id": "talkgroup-editor",
+      "name": "Talkgroup and Unit Editor",
+      "description": "Edit talkgroups and radio names in the browser: inline edits, CSV import with a diff, and a queue of talkgroups heard that are not in your file.",
+      "repository": "https://github.com/cofire719/trp-interface-talkgroup-editor",
+      "license": "MIT",
+      "tier": "community",
+      "version": "0.2.0",
+      "api": 1,
+      "access": "control",
+      "tag": "v0.2.0",
+      "commit": "83955c44e4ed138c125c17b1c06b401591b6dde1",
+      "asset": {
+        "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0.zip",
+        "sha256": "c329b08ca9d6f0f4b6b362f16e91f56a3da56b28a4c058beae0b7b14f298ea18"
+      },
+      "screenshots": [
+        {
+          "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0-talkgroups.png",
+          "sha256": "e7b68515f1fc7800cbb82a63eaa716226512d389ebdbc3f5f75d19bd138a3e85",
+          "caption": "Rows are colour-coded by service, with the hex ID beside each talkgroup"
+        },
+        {
+          "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0-editing.png",
+          "sha256": "f4c188b16e401f45249a48c0e15644278bdc945c6fb8aafb6ddb85de703768aa",
+          "caption": "Edit cells inline; changes stay staged until you press Apply"
+        },
+        {
+          "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0-import.png",
+          "sha256": "6700fd856a69c6dab6b9fbaa8654b31e15778bfc7a1936edcfe3f1258a52bb75",
+          "caption": "Preview a CSV import before anything is changed"
+        }
+      ]
+    },
+    {
       "id": "trp-scannerpro",
       "name": "TRP ScannerPro",
-      "description": "A handheld-scanner style player for phones: live feed, queue, hold, avoid, replay, talkgroup selection and search.",
+      "description": "A handheld-scanner style player for phones, with a side-by-side layout on computers: live feed, queue, hold, avoid, replay, talkgroup selection with scan lists, alert tones, colored flags and your own talkgroup names, and search by talkgroup (patched calls included), radio name and more.",
       "repository": "https://github.com/MoonFire711/TRP-ScannerPro",
       "homepage": "https://github.com/MoonFire711/TRP-ScannerPro",
       "license": "MIT",
       "tier": "community",
-      "version": "1.0.0",
+      "version": "1.2.2",
       "api": 1,
       "access": "listen",
-      "tag": "v1.0.0",
-      "commit": "7f473e8313e47b16d274414d765581228d3d668a",
+      "tag": "v1.2.2",
+      "commit": "4d7b8094fc85a2e5a444646ca049ee82e0c4c201",
       "asset": {
-        "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.0.0/trp-scannerpro-1.0.0.zip",
-        "sha256": "3e2037b95a06469317d580d05df6786e9c308ebc061e2eeb09eb7c86f25643c9"
+        "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.2.2/trp-scannerpro-1.2.2.zip",
+        "sha256": "7f05ed730885dd13ae26c46913795942bf555c2656e7dafa21a5e51202e67682"
       },
       "screenshots": [
         {
-          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.0.0/trp-scannerpro-1.0.0-main.png",
-          "sha256": "3ada58e2fec2a2599eec6e9c3269ebb967a39b7ff362049884d37403f4232888",
-          "caption": "Main screen with the glowing orange keys, playing a queued call"
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.2.2/trp-scannerpro-1.2.2-main.png",
+          "sha256": "9809676830fd452a1dd1e07fc9dc63e6066150e68442b04e1188577fca1d319e",
+          "caption": "Main screen with the Backlight off keys (the default), playing a queued call"
         },
         {
-          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.0.0/trp-scannerpro-1.0.0-select.png",
-          "sha256": "be53cebc246a2764825b91a885086a8dcebe3fa87a8852bd7fea40ce551ccaac",
-          "caption": "Select Talkgroups, with a key for each tag and group"
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.2.2/trp-scannerpro-1.2.2-select.png",
+          "sha256": "06891b22cbdad8c80a38eabc1ad04119b9468dacf16467a4b5e4eb127ab2ea8f",
+          "caption": "Select Talkgroups with a scan list loaded, alert tones and flags set, and a talkgroup renamed"
         },
         {
-          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.0.0/trp-scannerpro-1.0.0-search.png",
-          "sha256": "05dc5b32d0fcf36400f13a9234d71545475d99abe0c0c94b6ccb988dd184f45b",
-          "caption": "Search below the display, with its FILTER and COLUMNS keys"
-        },
-        {
-          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.0.0/trp-scannerpro-1.0.0-night-mode.png",
-          "sha256": "47086737ae8a3265aa7eca0770016bca31adaf721b470adbaeb33dfa039b1211",
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.2.2/trp-scannerpro-1.2.2-night-mode.png",
+          "sha256": "b3003b30746d060d04bac29bdbbdc4b4f207033557090299c67a8893abe17375",
           "caption": "Night mode: the red-amber backlight (hold HOLD TG)"
         },
         {
-          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.0.0/trp-scannerpro-1.0.0-backlight-off-keys.png",
-          "sha256": "3d8c5cd98894ec33d8487ed57faee6d7aeabf6266b7e0a51fdf52d36c5eddba2",
-          "caption": "Backlight off key style: the same keys with no color"
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.2.2/trp-scannerpro-1.2.2-glowing-keys.png",
+          "sha256": "a7aea472ef812b83228384821cc2e1da6419d29b535c1c8de4c76264543534a6",
+          "caption": "Glowing orange keys, one of seven key colors"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.2.2/trp-scannerpro-1.2.2-unit-name.png",
+          "sha256": "2bfabb6b01fbba2543f181680e1e936c51af259ec4a08012c327d07476f9ab6f",
+          "caption": "Hold the display to name the radio talking and give it an alert tone or a colored flag"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.2.2/trp-scannerpro-1.2.2-desktop.png",
+          "sha256": "f7f336074e82120dc71c1acccebeb7190580b6121ec8795fb9f69730d5e29e5c",
+          "caption": "On a computer: the scanner on the left, Search on the right finding a talkgroup's patched calls"
         }
       ]
     },

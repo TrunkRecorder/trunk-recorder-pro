@@ -157,7 +157,7 @@ close stdin                                exits
 
 1. **Describe.** When a plugin is installed, added, or about to start, the recorder runs it with
    `--describe` and reads its [manifest](#the-manifest). It refuses a manifest with no `api`, or
-   an `api` newer than its own (`API_VERSION` is 1).
+   an `api` newer than its own (`API_VERSION` is 2).
 2. **Start.** When recording starts, the recorder runs the executable with no arguments, in its
    data folder (`plugin-data/<id>/`), and sends `hello`: the plugin's settings, every system it's
    on for (each with its permanent id, its sites and the plugin's settings for it), the
@@ -323,7 +323,11 @@ ok, message)`.
 A save is refused when it would restart the plugin: it has to take its settings as it runs
 (`live_settings`), run as one copy, have no per-system settings, and keep every setting it needs
 set; the `message` says which. Each save that changes something is logged. Mark the fields it
-fills in `readOnly` so the form shows them rather than letting them be typed over. This is for
+fills in `readOnly` so the form shows them rather than letting them be typed over; a list whose items
+it fills in, for the user to set up but not add to, is `x-fixed`
+([Settings schemas](../developer/plugins/protocol.md#settings-schemas)); when it looks such a list up
+again, it carries each item's user-edited fields over (matched by an id of its own) into what it
+saves, since a save replaces the list whole. This is for
 settings, which the user sees and edits; a plugin's own state goes in its data folder. (Since SDK
 0.10.0.)
 
@@ -365,7 +369,7 @@ Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-pl
 this was written). The recorder's
 [CHANGELOG](https://github.com/TrunkRecorder/trunk-recorder-pro/blob/main/CHANGELOG.md) notes each SDK release beside
 the recorder's, and [Updating a plugin or an app](../developer/updating.md) is the checklist of what a plugin must change for each. Both sides ignore what they don't know, so a
-plugin built on an older SDK keeps running on a newer recorder while `API_VERSION` stays 1; rebuild
+plugin built on an older SDK keeps running on a newer recorder (one built for `API_VERSION` 1 too); rebuild
 for the newer topics and fields. From 0.20.0 that holds for names as well: a kind, reason or mode a
 newer recorder adds reads as `Other` (or none), and the message it came in is still delivered. A plugin built on an SDK older than 0.5.0 must be rebuilt (systems
 are numbered from 0, conventional ones too, and the call record names every field instead of
@@ -559,25 +563,36 @@ decides what an empty system field means; the upload-script plugin uses its main
 
 ### Settings a system overrides
 
-You can let a system set some of your recorder-wide settings (`Config`) again for itself, for
-example to send its calls to another server. Name those settings (their keys, as the form has them)
-in the manifest's `system_overrides`:
+You can let a system set some of your recorder-wide settings (`Config`) again for itself: a model or
+a language, say, or how short a call it uploads. Name those settings (their keys, as the form has
+them) in the manifest's `system_overrides`:
 
 ```rust
 fn manifest() -> Manifest {
-    Manifest { system_overrides: vec!["server".into()], ..trunk_recorder_plugin::manifest!() }
+    Manifest { system_overrides: vec!["minUploadS".into()], ..trunk_recorder_plugin::manifest!() }
 }
 ```
 
-A system's card in Setup then offers those settings, and no others. None is the default: every
-system has your settings as they are. Name only the ones you read per system; the recorder ignores
-any other a system has saved (with a warning in your log, and **Remove** on your card in Setup).
+The system's section of your card in Setup then offers those settings, and no others. None is the
+default: every system has your settings as they are. Name only the ones you read per system; the
+recorder ignores any other a system has saved (with a warning in your log, and **Remove** on your
+card in Setup).
+
+**Never offer your server**, or anything that goes with it (an account, an API key for the whole
+service): the user sends some systems to another server with another **copy** of your plugin
+([Copies](#copies)), each with its own `Config`. So a process has one server, and one client for it.
 
 Read those for a system from `System::settings`, which is your `Config` with what that system set
-again, and the rest from `Setup::config`. An uploader that builds one client per server and starts
-its `CallQueue` with `start_by`, keyed by server, handles it all
-([One queue for each server](../developer/plugins/uploading.md#one-queue-for-each-server)). (Since
-SDK 0.13.0.)
+again, and the rest from `Setup::config`. (Since SDK 0.13.0.)
+
+### Copies
+
+The user can set your plugin up more than once (**Add copy** on its card in Setup): to upload to two
+servers, say. Each copy is a process of its own, with its own `Config`, its own systems (each with
+its own `SystemConfig` for that copy) and its own data folder, so there's nothing to do in the
+plugin. `setup.copy` (`CopyInfo`: `number`, `name`, `label`) says which copy a process is, for the
+rare plugin whose copies meet outside the recorder: an MQTT client id, say, which two copies mustn't
+share (use the `number` or `label`). (Since SDK 0.24.0.)
 
 ### Settings for each site
 
@@ -650,8 +665,8 @@ recording next starts.
 
 ### Where settings live, and changing them later
 
-The settings are in the recorder's `config.json`: the plugin's switch and `Config` under `plugins`,
-its `SystemConfig` inside each system. The keys are in the
+The settings are in the recorder's `config.json`: each copy's switch and `Config` under `plugins`,
+its `SystemConfig` inside each system, by copy number. The keys are in the
 [plugins configuration reference](../configuration/plugins.md). Empty fields aren't saved, so your
 defaults apply. A system's settings go with it when it's renamed or removed; uninstalling a plugin
 removes its settings everywhere.
@@ -935,7 +950,7 @@ reviewed:
   "license": "GPL-3.0-or-later",
   "tier": "official",
   "version": "0.1.1",
-  "api": 1,
+  "api": 2,
   "tag": "v0.1.1",
   "commit": "669ea2d10b193728b82276ec9ed77c81118f164f",
   "assets": {

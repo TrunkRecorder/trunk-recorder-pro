@@ -440,6 +440,7 @@ pub fn host(f: &HostFacts) -> Vec<Problem> {
 /// What's known of a plugin that's on.
 #[derive(Clone, Debug, Default)]
 pub struct PluginFacts {
+    /// The copy's label (`id`, or `id#N` for copy N): what its problem is about.
     pub id: String,
     /// Why it can't be run.
     pub problem: Option<String>,
@@ -454,7 +455,7 @@ pub struct PluginFacts {
     pub unreported: u64,
 }
 
-/// A plugin's problem, its worst only.
+/// A copy of a plugin's problem, its worst only.
 pub fn plugin(f: &PluginFacts) -> Option<Problem> {
     let w = if let Some(why) = &f.problem {
         (Level::Error, What::PluginProblem { why: why.clone() })

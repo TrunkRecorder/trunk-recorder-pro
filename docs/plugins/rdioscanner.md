@@ -26,11 +26,12 @@ plugin does.
 
 1. On **Plugins** > **Install & settings**, find **Rdio Scanner** under **Find plugins** and press
    **Install** (or run `trunk-pro plugin install rdioscanner`).
-2. In **Setup** > **Plugins**, turn **Rdio Scanner** on and fill in **Server**: the address you
-   open Rdio Scanner with in a browser, like `http://192.168.1.20:3000`.
-3. On the card of each system you upload, under **Plugins** > **Rdio Scanner**, fill in the
-   **API key** and the system's **System ID** in Rdio Scanner.
-4. Optionally limit the talkgroups: under **Talkgroups**, choose **Only these** or **All but these**,
+2. In **Setup** > **Plugins**, turn **Rdio Scanner** on and fill in **Server** (the address you
+   open Rdio Scanner with in a browser, like `http://192.168.1.20:3000`) and the **API key** from
+   Rdio Scanner's administration page.
+3. Under it, open each system you upload and fill in its **System ID** in Rdio Scanner. Turn off the
+   systems you don't upload (the **Systems** chips).
+4. Optionally limit a system's talkgroups: in its section, under **Talkgroups**, choose **Only these** or **All but these**,
    and list them (see [Choosing talkgroups](../configuration/plugins.md#choosing-talkgroups)).
 5. Start recording, or if you're recording already, the plugin restarts with the new settings. Its
    log lists what it uploads (`uploading dcfd as system 1`), and **Plugins** > **Health** shows the
@@ -38,45 +39,53 @@ plugin does.
 
 ## Settings
 
-For the whole recorder (Setup > **Plugins**, or `plugins.rdioscanner.settings` in `config.json`):
+One copy of the plugin uploads to one Rdio Scanner with one API key. To upload to a second Rdio
+Scanner, or some systems with another key, **Add copy** on its card in Setup > **Plugins**: each copy
+has its own server, key and systems ([Copies](../configuration/plugins.md#copies)).
+
+For the copy (Setup > **Plugins**, or the copy's `settings` in `config.json`):
 
 | Key | Required | Default | Type | Description |
 |---|---|---|---|---|
-| `server` | ✓ | | string (URL) | **Server.** Your Rdio Scanner's web address, the one you open it with. Calls go to `<server>/api/call-upload`. Required unless every system that uploads sets its own (below). |
+| `server` | ✓ | | string (URL) | **Server.** Your Rdio Scanner's web address, the one you open it with. Calls go to `<server>/api/call-upload`. |
+| `apiKey` | ✓ | | string | **API key.** From the API keys section of Rdio Scanner's administration page. One key uploads every system the copy is on for (Rdio Scanner can limit a key to some systems). |
 
-For each system (the system's card, or its `plugins.rdioscanner` in `config.json`):
+For each system (its section under the copy, or its `plugins.rdioscanner` in `config.json`, by copy number):
 
 | Key | Required | Default | Type | Description |
 |---|---|---|---|---|
-| `apiKey` | ✓ | | string | **API key.** A key from Rdio Scanner's administration page. A system without one isn't uploaded. |
-| `systemId` | ✓ | | integer | **System ID.** The system's ID in Rdio Scanner. Needed whenever the system has an API key. |
+| `systemId` | ✓ | | integer | **System ID.** The system's ID in Rdio Scanner. A system without one isn't uploaded. |
 | `talkgroupMode` | | `"all"` | `"all"`, `"only"` or `"allBut"` | **Talkgroups.** Every talkgroup, only some, or all but some. See [Choosing talkgroups](../configuration/plugins.md#choosing-talkgroups). |
 | `talkgroupAllow` | | (none) | list | **Only these.** With `"only"`: upload these and no others. |
 | `talkgroupDeny` | | (none) | list | **Except these.** With `"only"` or `"allBut"`: never upload these. |
 
+A site that's a system of its own in Rdio Scanner gets its own **System ID** in its row of the
+system's section (`perSite`), uploaded with the copy's key.
+
 ```json
 {
-  "plugins": { "rdioscanner": { "enabled": true, "settings": { "server": "http://192.168.1.20:3000" } } },
+  "plugins": { "rdioscanner": { "nextCopyId": 2, "copies": [
+    { "id": 1, "enabled": true, "settings": { "server": "http://192.168.1.20:3000", "apiKey": "your-rdio-scanner-api-key" } } ] } },
   "systems": [
     {
+      "id": 1,
       "shortName": "dcfd",
       "sites": [{ "controlChannelsHz": [857987500] }],
-      "plugins": { "rdioscanner": { "apiKey": "your-rdio-scanner-api-key", "systemId": 1 } }
+      "plugins": { "rdioscanner": { "1": { "systemId": 1 } } }
     }
   ]
 }
 ```
 
-A system can send to another Rdio Scanner: **Server** again, in **Rdio Scanner shared settings** on its
-card (`override` in its `plugins.rdioscanner` entry). Each server has its own queue and Health status.
-
-The plugin won't start without a server (for a system that uploads, its own or the recorder-wide one), without at least one system with an API key, with a
-system that has a key but no system ID, or with a talkgroup list entry that isn't a talkgroup, a
-range or a pattern. Ranges (`1000-1099`) and the menu are plugin 0.1.6 and later.
+The plugin won't start without a server or an API key, without at least one system with a system
+ID, or with a talkgroup list entry that isn't a talkgroup, a range or a pattern. Ranges
+(`1000-1099`) and the menu are plugin 0.1.6 and later. The key and server set once per copy are
+plugin 0.2.0 and later; before, each system had its own key (a config from then is
+[upgraded](../configuration/plugins.md#upgrading-from-before-copies) to copies).
 
 ## What it sends
 
-For each recorded call of a system with an API key, the plugin sends the call's audio and the
+For each recorded call of a system with a system ID, the plugin sends the call's audio and the
 fields Trunk Recorder sends:
 
 - talkgroup, and its names: your talkgroup file's alpha tag as Rdio Scanner's label, its group tag

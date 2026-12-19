@@ -49,6 +49,26 @@ pub const RETIRED: &[Retired] = &[
     },
 ];
 
+/// A key an older config's upgrade ([`crate::migrate`]) moves to another type's: read there, so
+/// neither lost nor refused.
+pub struct Moved {
+    /// The type and key it was, as the schema named them ("PluginSetup.enabled").
+    pub key: &'static str,
+    /// Where it's read now ("PluginCopy.enabled").
+    pub to: &'static str,
+    /// A config with it, which loads with it in its new place.
+    pub example: &'static str,
+}
+
+/// Every key moved by an upgrade, so far.
+pub const MOVED: &[Moved] = &[
+    Moved { key: "PluginSetup.enabled", to: "PluginCopy.enabled", example: r#"{ "plugins": { "x": { "enabled": true } } }"# },
+    Moved { key: "PluginSetup.settings", to: "PluginCopy.settings", example: r#"{ "plugins": { "x": { "settings": { "k": 1 } } } }"# },
+    Moved { key: "PluginSetup.shareDecrypted", to: "PluginCopy.shareDecrypted", example: r#"{ "plugins": { "x": { "shareDecrypted": true } } }"# },
+    Moved { key: "PluginSetup.systemsOff", to: "PluginCopy.systemsOff", example: r#"{ "systems": [{ "id": 3, "shortName": "a" }], "plugins": { "x": { "systemsOff": [3] } } }"# },
+    Moved { key: "PluginSetup.sitesOff", to: "PluginCopy.sitesOff", example: r#"{ "plugins": { "x": { "sitesOff": [7] } } }"# },
+];
+
 /// A value's shape, in the schema's words: "array", "object", "string", "number", "boolean" or "null".
 pub fn shape(v: &Value) -> &'static str {
     match v {
@@ -152,6 +172,7 @@ mod tests {
         for (key, was) in &ever {
             for old in was.split('|') {
                 let reads = now.get(key).is_some_and(|s| s.split('|').any(|t| t == old || t == "any"));
+                let reads = reads || MOVED.iter().any(|m| m.key == key && now.get(m.to).is_some_and(|s| s.split('|').any(|t| t == old || t == "any")));
                 let retired = RETIRED.iter().any(|r| r.key == key && (r.was == "any" || r.was == old));
                 if !reads && !retired {
                     wrong.push(format!("{key} ({old}): read as {}", now.get(key).map_or("nothing", String::as_str)));
@@ -173,6 +194,19 @@ mod tests {
         } else {
             let missing: Vec<_> = now.keys().filter(|k| !ever.contains_key(*k)).collect();
             assert!(missing.is_empty(), "keys the config reads now, not in config_keys.txt (TRP_WRITE=1 cargo test -p trunk-app every_config_key_ever_read): {missing:?}");
+        }
+    }
+
+    /// Each moved key's example loads, with it in its new place (its value, under its new type's key).
+    #[test]
+    fn a_moved_key_is_read_in_its_new_place() {
+        for m in MOVED {
+            let v: Value = serde_json::from_str(m.example).unwrap();
+            let key = m.key.split_once('.').unwrap().1;
+            let was = v["plugins"]["x"][key].clone();
+            let c = crate::config::Config::from_json(m.example).unwrap_or_else(|e| panic!("{}: {e}", m.key));
+            let now = serde_json::to_value(&c.plugins["x"].copies[0]).unwrap();
+            assert_eq!(now[m.to.split_once('.').unwrap().1], was, "{}", m.key);
         }
     }
 

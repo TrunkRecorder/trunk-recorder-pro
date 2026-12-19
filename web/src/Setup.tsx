@@ -91,7 +91,7 @@ import {
 } from "./controller.ts";
 import { chanKey, convKey, siteKey, srcKey, sysKey } from "./cards.ts";
 import { setChannelMode, setRtlLink, setSourceKind } from "./setAside.ts";
-import { M4aSettings, PluginSetupPanel, SystemPluginSettings, useM4aPlugins } from "./Plugins.tsx";
+import { M4aSettings, PluginSetupPanel, SystemPluginLine, useM4aPlugins } from "./Plugins.tsx";
 import { joinPluginSettings, renameSystemRefs } from "./pluginSettings.ts";
 import { SystemDelays } from "./Delays.tsx";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
@@ -139,7 +139,7 @@ function tabOf(target: string): SetupTab {
   if (target.startsWith("plugin")) return "plugins";
   if (target.startsWith("src-")) return "radios";
   if (target.startsWith("access-")) return "access";
-  return /^(channels|squelch|convplug|convunits|convsignals|conv)-/.test(target) ? "conventional" : "systems";
+  return /^(channels|squelch|convunits|convsignals|conv)-/.test(target) ? "conventional" : "systems";
 }
 
 /** Show a setup field (`need-<target>`): switch to its page and tab, scroll to it and flash it
@@ -1863,7 +1863,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
   };
   const exportCsv = () => downloadText(`${conv.shortName || "channels"}-channels.csv`, channelsToCsv(chans));
   const enabled = chans.filter((ch) => ch.enabled).length;
-  const todo = useTodosAt(["channels", "squelch", "convunits", "convplug"], name);
+  const todo = useTodosAt(["channels", "squelch", "convunits"], name);
 
   return (
     <Card
@@ -2382,7 +2382,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
       )}
       {chans.length > 0 && (
         <Group title="Plugins" hint="Default: the Plugins tab's" cols={1}>
-          <SystemPluginSettings system={{ conv: k }} />
+          <SystemPluginLine system={{ conv: k }} />
           <SystemDelays system={{ conv: k }} />
           <SystemSignals system={{ conv: k }} />
         </Group>
@@ -3275,7 +3275,7 @@ export function SystemCard(props: { c: Config; i: number }) {
         />
       </Group>
       <Group title="Plugins" hint="Default: the Plugins tab's" cols={1}>
-        <SystemPluginSettings system={i} />
+        <SystemPluginLine system={i} />
         <SystemDelays system={i} />
         <SystemSignals system={i} />
       </Group>
@@ -3526,7 +3526,7 @@ function CallRules(props: { c: Config }) {
               />
             ),
           )}
-          {g.title === "Archive" && (!(r.archiveWav || r.archiveM4a) || !r.callLog) && !Object.values(props.c.plugins ?? {}).some((p) => p.enabled) && (
+          {g.title === "Archive" && (!(r.archiveWav || r.archiveM4a) || !r.callLog) && !Object.values(props.c.plugins ?? {}).some((p) => p.copies.some((k) => k.enabled)) && (
             <p className="warn small wide">
               No plugin on: {!(r.archiveWav || r.archiveM4a) && !r.callLog ? "calls" : !r.callLog ? "call JSON" : "call audio"} not saved at all
             </p>

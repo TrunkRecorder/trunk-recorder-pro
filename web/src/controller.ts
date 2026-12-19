@@ -5,8 +5,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { feedSeries } from "./series.ts";
 import { LivePlayer } from "../../docs/api/client.js";
-import { blank, copyOf, copyOverride, copyOwn, copyPerSite, pluginCopies } from "./protocol.ts";
-import { renameSystemRefs } from "./pluginSettings.ts";
+import { blank, copyLabel, copyOf, copyOverride, copyOwn, copyPerSite, parseLabel } from "./protocol.ts";
+import { copiesOf, newPluginSetup, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
 import { configReplaced } from "./rules.ts";
 import { countTotals, runCounted } from "./dash/counts.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "./events.gen.ts";
@@ -41,6 +41,10 @@ import type {
   Phase,
   InstallProgress,
   PluginsList,
+  PluginCopy,
+  PluginSetup,
+  SystemPluginValues,
+  DelayRule,
   InterfaceSetup,
   InterfacesList,
   Store,
@@ -1505,125 +1509,185 @@ addEventListener("popstate", () => set(routeFromHash()));
 
 // ── plugins ──────────────────────────────────────────────────────────────────
 
-// Plugins are set up in the config: on or off and their settings for the
-// whole recorder in `plugins`, their settings for each system in the system.
+// Plugins are set up in the config: each copy of a plugin (its own process,
+// its own settings and server) in `plugins[id].copies`, on or off and for
+// which systems; each system's settings for a copy in the system, by copy
+// number.
 
-/** Whether plugin `id` is on (in the config). */
+/** Whether plugin `id` is on (in the config): some copy of it is. */
 export function pluginOn(c: Config | null, id: string): boolean {
-  return !!c?.plugins?.[id]?.enabled;
+  return copiesOf(c, id).some((x) => x.enabled);
 }
 
-export function setPluginEnabled(id: string, enabled: boolean): void {
-  updateConfig((x) => {
-    const all = (x.plugins ??= {});
-    all[id] = { ...(all[id] ?? { enabled: false }), enabled };
-  });
-}
-/** Whether a plugin is given calls decrypted with the recorder's keys. */
-/** Plugin `id` on or off for the system with id `system` (`systemsOff`). */
-export function setPluginSystemOn(id: string, system: number, on: boolean): void {
-  setPluginOff(id, "systemsOff", system, !on);
+/** Change plugin `id`'s setup (made, one copy off, if it has none). */
+function editPlugin(x: Config, id: string, fn: (p: PluginSetup) => void): void {
+  const all = (x.plugins ??= {});
+  const p: PluginSetup = all[id] ? { ...all[id], copies: all[id].copies.map((k) => ({ ...k })) } : newPluginSetup();
+  if (!p.copies.length) p.copies = newPluginSetup().copies;
+  fn(p);
+  all[id] = p;
 }
 
-/** Plugin `id` on or off for the site with id `site` (`sitesOff`). */
-export function setPluginSiteOn(id: string, site: number, on: boolean): void {
-  setPluginOff(id, "sitesOff", site, !on);
+/** Change copy `copy` of plugin `id`. */
+function editCopy(id: string, copy: number, fn: (k: PluginCopy) => void): void {
+  updateConfig((x) =>
+    editPlugin(x, id, (p) => {
+      const k = p.copies.find((y) => y.id === copy);
+      if (k) fn(k);
+    }),
+  );
 }
 
-function setPluginOff(id: string, list: "systemsOff" | "sitesOff", which: number, off: boolean): void {
-  updateConfig((x) => {
-    const all = (x.plugins ??= {});
-    const p = { ...(all[id] ?? { enabled: false }) };
-    const ids = (p[list] ?? []).filter((y) => y !== which);
+export function setPluginEnabled(id: string, copy: number, enabled: boolean): void {
+  editCopy(id, copy, (k) => void (k.enabled = enabled));
+}
+
+/** Copy `copy` of plugin `id` on or off for the system with id `system` (`systemsOff`). */
+export function setPluginSystemOn(id: string, copy: number, system: number, on: boolean): void {
+  setPluginOff(id, copy, "systemsOff", system, !on);
+}
+
+/** Copy `copy` of plugin `id` on or off for the site with id `site` (`sitesOff`). */
+export function setPluginSiteOn(id: string, copy: number, site: number, on: boolean): void {
+  setPluginOff(id, copy, "sitesOff", site, !on);
+}
+
+function setPluginOff(id: string, copy: number, list: "systemsOff" | "sitesOff", which: number, off: boolean): void {
+  editCopy(id, copy, (k) => {
+    const ids = (k[list] ?? []).filter((y) => y !== which);
     if (off) ids.push(which);
-    if (ids.length) p[list] = ids.sort((a, b) => a - b);
-    else delete p[list];
-    all[id] = p;
+    if (ids.length) k[list] = ids.sort((a, b) => a - b);
+    else delete k[list];
   });
 }
 
 /** Remove what systems and sites set again of plugin `id`'s settings that it doesn't let them (`offered`: those it does, of
- * its own; `siteOffered`: of its settings for each system): the recorder ignores those. */
+ * a copy's; `siteOffered`: of its settings for each system): the recorder ignores those. */
 export function dropIgnoredOverrides(id: string, offered: string[], siteOffered: string[]): void {
   const keep = (v: PluginValues, keys: string[]) => Object.fromEntries(Object.entries(v).filter(([k]) => keys.includes(k)));
   updateConfig((x) => {
     for (const sys of [...x.systems, ...x.conventional]) {
-      const v = sys.plugins?.[id];
-      if (v === undefined || v === null) continue;
-      const copies = pluginCopies(v).map((c) => {
+      if (!sys.plugins?.[id]) continue;
+      const copies = systemCopies(sys.plugins[id]).map(([n, c]): [number, PluginValues] => {
         const sites = Object.fromEntries(Object.entries(copyPerSite(c)).map(([s, values]) => [s, keep(values, siteOffered)]));
-        return copyOf(copyOwn(c), keep(copyOverride(c), offered), sites);
+        return [n, copyOf(copyOwn(c), keep(copyOverride(c), offered), sites)];
       });
-      if (copies.length === 1 && !Object.keys(copies[0]).length) delete sys.plugins![id];
-      else sys.plugins![id] = copies.length === 1 ? copies[0] : copies;
-      if (!Object.keys(sys.plugins!).length) delete sys.plugins;
+      setSystemPlugin(sys, id, systemPluginValues(copies));
     }
   });
 }
 
-export function setPluginShareDecrypted(id: string, share: boolean): void {
-  updateConfig((x) => {
-    const all = (x.plugins ??= {});
-    const p = { ...(all[id] ?? { enabled: false }) };
-    if (share) p.shareDecrypted = true;
-    else delete p.shareDecrypted;
-    all[id] = p;
+/** A system's `plugins[id]`, or none. */
+function setSystemPlugin(sys: { plugins?: Record<string, SystemPluginValues> }, id: string, v: SystemPluginValues | undefined): void {
+  const all = { ...(sys.plugins ?? {}) };
+  if (v) all[id] = v;
+  else delete all[id];
+  if (Object.keys(all).length) sys.plugins = all;
+  else delete sys.plugins;
+}
+
+/** Whether copy `copy` of a plugin is given calls decrypted with the recorder's keys. */
+export function setPluginShareDecrypted(id: string, copy: number, share: boolean): void {
+  editCopy(id, copy, (k) => {
+    if (share) k.shareDecrypted = true;
+    else delete k.shareDecrypted;
   });
 }
-/** A plugin's settings for the whole recorder. */
-export function setPluginSettings(id: string, settings: PluginValues): void {
-  updateConfig((x) => {
-    const all = (x.plugins ??= {});
-    const p = { ...(all[id] ?? { enabled: false }) };
-    if (blank(settings)) delete p.settings;
-    else p.settings = settings;
-    all[id] = p;
+
+/** Copy `copy` of a plugin's settings (its server, its key…). */
+export function setPluginSettings(id: string, copy: number, settings: PluginValues): void {
+  editCopy(id, copy, (k) => {
+    if (blank(settings)) delete k.settings;
+    else k.settings = settings;
   });
 }
-/** Change a system's copies of plugin `id` (trunked or conventional): one is
- * kept as an object, several as a list; a lone copy with nothing set, not at all. */
-function editSystemPlugin(system: SystemRef, id: string, f: (copies: PluginValues[]) => PluginValues[]): void {
+
+/**
+ * Another copy of plugin `id`, named `name` (and the first named `firstName`, when it has no name yet: a plugin with
+ * several names each): the next number, off. `systemsOff`: the systems it starts off for (a copy for another server
+ * starts off for all, so the systems for it are picked). Its number.
+ */
+export function addPluginCopy(id: string, name: string, opts: { firstName?: string; systemsOff?: number[] } = {}): number {
+  const c = state.config;
+  const had = c?.plugins?.[id];
+  const copies = had?.copies ?? newPluginSetup().copies;
+  const n = Math.max(had?.nextCopyId ?? 2, ...copies.map((k) => k.id + 1), 2);
+  updateConfig((x) =>
+    editPlugin(x, id, (p) => {
+      const first = p.copies[0];
+      if (opts.firstName?.trim() && first && !first.name?.trim()) first.name = opts.firstName.trim();
+      const off = [...new Set(opts.systemsOff ?? [])].sort((a, b) => a - b);
+      p.copies.push({ id: n, name: name.trim(), enabled: false, ...(off.length ? { systemsOff: off } : {}) });
+      p.nextCopyId = n + 1;
+    }),
+  );
+  return n;
+}
+
+/** Copy `copy` of plugin `id` is called `name`. */
+export function renamePluginCopy(id: string, copy: number, name: string): void {
+  editCopy(id, copy, (k) => {
+    if (name.trim()) k.name = name.trim();
+    else delete k.name;
+  });
+}
+
+/** Remove copy `copy` of plugin `id` (not its last): its settings for each system go, and the delay rules naming it lose
+ * it (a rule that named only it goes, rather than coming to cover every plugin); what's held for it is dropped. */
+export function removePluginCopy(id: string, copy: number): void {
+  if (copiesOf(state.config, id).length <= 1) return;
+  const label = copyLabel(id, copy);
+  updateConfig((x) => {
+    editPlugin(x, id, (p) => void (p.copies = p.copies.filter((k) => k.id !== copy)));
+    for (const sys of [...x.systems, ...x.conventional]) {
+      if (sys.plugins?.[id]) setSystemPlugin(sys, id, systemPluginValues(systemCopies(sys.plugins[id]).filter(([n]) => n !== copy)));
+      if (sys.pluginDelays) sys.pluginDelays = dropLabel(sys.pluginDelays, label);
+      if (sys.pluginDelays && !sys.pluginDelays.length) delete sys.pluginDelays;
+    }
+    if (x.pluginDelays) x.pluginDelays = dropLabel(x.pluginDelays, label);
+    if (x.pluginDelays && !x.pluginDelays.length) delete x.pluginDelays;
+  });
+  set({ held: state.held.filter((h) => !(h.form.plugin === id && h.form.copy === copy)) });
+}
+
+/** Delay rules without copy label `label` (copy 1's is the plugin's id, which no removal takes away). */
+function dropLabel(rules: DelayRule[], label: string): DelayRule[] {
+  if (parseLabel(label).copy === 1) return rules;
+  return rules.flatMap((r) => {
+    if (!r.plugins?.includes(label)) return [r];
+    const rest = r.plugins.filter((p) => p !== label);
+    return rest.length ? [{ ...r, plugins: rest }] : [];
+  });
+}
+
+/** Change a system's settings for copy `copy` of plugin `id` (trunked or conventional); nothing set: none kept. */
+function editSystemPlugin(system: SystemRef, id: string, copy: number, f: (v: PluginValues | undefined) => PluginValues): void {
   updateConfig((x) => {
     const sys = systemAt(x, system);
     if (!sys) return;
-    const all = { ...(sys.plugins ?? {}) };
-    const copies = f([...pluginCopies(all[id])]);
-    if (copies.length === 0 || (copies.length === 1 && blank(copies[0]))) delete all[id];
-    else all[id] = copies.length === 1 ? copies[0] : copies;
-    if (Object.keys(all).length) sys.plugins = all;
-    else delete sys.plugins;
+    const copies = new Map(systemCopies(sys.plugins?.[id]));
+    copies.set(copy, f(copies.get(copy)));
+    setSystemPlugin(sys, id, systemPluginValues([...copies]));
   });
 }
-/** A plugin's settings for one system: copy `copy` of it (0: the first). */
-export function setSystemPluginSettings(system: SystemRef, id: string, values: PluginValues, copy = 0): void {
-  editSystemPlugin(system, id, (c) => {
-    while (c.length <= copy) c.push({});
-    c[copy] = copyOf(copyOwn(values), copyOverride(c[copy]), copyPerSite(c[copy]));
-    return c;
-  });
+/** A system's own settings for copy `copy` of a plugin. */
+export function setSystemPluginSettings(system: SystemRef, id: string, copy: number, values: PluginValues): void {
+  editSystemPlugin(system, id, copy, (v) => copyOf(copyOwn(values), copyOverride(v), copyPerSite(v)));
 }
-/** The plugin's own settings that a system's copy of it overrides (another server, say); empty: none. */
-export function setSystemPluginOverride(system: SystemRef, id: string, over: PluginValues, copy = 0): void {
-  editSystemPlugin(system, id, (c) => {
-    while (c.length <= copy) c.push({});
-    c[copy] = copyOf(copyOwn(c[copy]), over, copyPerSite(c[copy]));
-    return c;
-  });
+/** The copy's settings a system sets again for itself; empty: none. */
+export function setSystemPluginOverride(system: SystemRef, id: string, copy: number, over: PluginValues): void {
+  editSystemPlugin(system, id, copy, (v) => copyOf(copyOwn(v), over, copyPerSite(v)));
 }
-/** What site `site` (its id) of a system sets again of a copy's settings for a plugin; empty: as the system's. */
-export function setSystemPluginSiteSettings(system: SystemRef, id: string, site: number, values: PluginValues, copy = 0): void {
-  editSystemPlugin(system, id, (c) => {
-    while (c.length <= copy) c.push({});
-    c[copy] = copyOf(copyOwn(c[copy]), copyOverride(c[copy]), { ...copyPerSite(c[copy]), [String(site)]: values });
-    return c;
-  });
+/** What site `site` (its id) of a system sets again of its settings for a copy; empty: as the system's. */
+export function setSystemPluginSiteSettings(system: SystemRef, id: string, copy: number, site: number, values: PluginValues): void {
+  editSystemPlugin(system, id, copy, (v) => copyOf(copyOwn(v), copyOverride(v), { ...copyPerSite(v), [String(site)]: values }));
 }
 /**
  * A plugin settings form (Plugins.tsx `Held`): the plugin's own settings, a system's copy of
  * them, what a copy overrides of the plugin's, or what a site sets again of a copy.
  */
 export type HeldForm =
-  | { kind: "settings"; plugin: string }
+  | { kind: "settings"; plugin: string; copy: number }
   | { kind: "copy" | "override"; plugin: string; system: SystemRef; copy: number }
   | { kind: "site"; plugin: string; system: SystemRef; copy: number; site: number };
 
@@ -1660,13 +1724,13 @@ export function dropHeld(form: HeldForm): void {
 export function savePluginForm(form: HeldForm, values: PluginValues): void {
   switch (form.kind) {
     case "settings":
-      return setPluginSettings(form.plugin, values);
+      return setPluginSettings(form.plugin, form.copy, values);
     case "copy":
-      return setSystemPluginSettings(form.system, form.plugin, values, form.copy);
+      return setSystemPluginSettings(form.system, form.plugin, form.copy, values);
     case "override":
-      return setSystemPluginOverride(form.system, form.plugin, values, form.copy);
+      return setSystemPluginOverride(form.system, form.plugin, form.copy, values);
     case "site":
-      return setSystemPluginSiteSettings(form.system, form.plugin, form.site, values, form.copy);
+      return setSystemPluginSiteSettings(form.system, form.plugin, form.copy, form.site, values);
   }
 }
 
@@ -1680,13 +1744,6 @@ export function applyHeld(forms?: HeldForm[]): void {
   for (const h of go) savePluginForm(h.form, h.values);
 }
 
-/** Another copy of a plugin for one system, to set up: it runs again, with these settings, for this system alone. */
-export function addSystemPluginCopy(system: SystemRef, id: string): void {
-  editSystemPlugin(system, id, (c) => [...(c.length ? c : [{}]), {}]);
-}
-export function removeSystemPluginCopy(system: SystemRef, id: string, copy: number): void {
-  editSystemPlugin(system, id, (c) => c.filter((_, i) => i !== copy));
-}
 export function addPlugin(path: string): void {
   transport.send({ type: "addPlugin", path });
 }

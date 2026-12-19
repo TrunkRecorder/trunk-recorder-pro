@@ -25,7 +25,7 @@ const nav = (html: string) => text(/<nav class="rail-nav"[\s\S]*?<\/nav>/.exec(h
 function full(): Config {
   const c = defaultConfig();
   c.systems.push(newSystem(c, { shortName: "dcfd", controlChannelsHz: [851_000_000] }));
-  c.plugins = { openmhz: { enabled: true, settings: { apiKey: "secret" } } };
+  c.plugins = { openmhz: { nextCopyId: 2, copies: [{ id: 1, enabled: true, settings: { apiKey: "secret" } }] } };
   c.keys = { fleet: { file: "/keys.ekc", passwordFile: "/pw" } };
   c.storage = { backend: "postgres", url: "postgres://u:p@db/trp", retentionDays: 120, commitSeconds: 300 };
   c.server.auth = { enabled: true, users: { luke: { access: "control", token: { hash: "aa", created: 1_763_000_000 } }, kiosk: { access: "listen", token: { hash: "bb", created: 1_763_100_000 } } } };
@@ -399,13 +399,30 @@ test("Access: signing in turns on only after this browser signed in as an Admin"
 
 test("Interfaces: with signing in on, an allowed origin needs an Admin's token too", () => {
   hello(full(), "control", "luke");
-  transport.onMessage({ type: "interfaces", interfaces: [], api: 1 });
+  transport.onMessage({ type: "interfaces", interfaces: [], api: 1, apiOldest: 1 });
   assert.match(text(renderToString(<InterfacesPage />)), /Allowed origins \(control, with an Admin token\)/);
   const off = full();
   off.server.auth!.enabled = false;
   hello(off, "control");
   assert.match(text(renderToString(<InterfacesPage />)), /Allowed origins \(with control\)/);
   assert.equal(snapshot().user, null);
+});
+
+test("Interfaces: one written for an API this recorder no longer takes says it needs an update; one too new, a newer recorder", () => {
+  const c = full();
+  c.server.interfaces = { old: { port: 8081, enabled: true, access: "listen", path: "" }, next: { port: 8082, enabled: true, access: "listen", path: "" }, ok: { port: 8083, enabled: true, access: "listen", path: "" } };
+  hello(c, "control");
+  const row = (id: string, api: number, apiFit: "fits" | "needsUpdate" | "needsNewer") => ({
+    id, folder: `/i/${id}`, installed: true, dev: false, repository: null, reviewed: false, port: 8081, access: "listen" as const, serving: true, problem: null, apiFit,
+    manifest: { id, name: `Iface ${id}`, version: "1.0.0", description: "", api, access: "listen" as const },
+  });
+  transport.onMessage({ type: "interfaces", interfaces: [row("old", 1, "needsUpdate"), row("next", 3, "needsNewer"), row("ok", 2, "fits")], api: 2, apiOldest: 2 });
+  const html = renderToString(<InterfacesPage />);
+  const page = text(html);
+  assert.match(page, /Iface old\s*v1\.0\.0\s*Not reviewed\s*Needs an update/);
+  assert.match(page, /Iface next\s*v1\.0\.0\s*Not reviewed\s*Needs a newer recorder/);
+  assert.doesNotMatch(page, /Iface ok\s*v1\.0\.0\s*Not reviewed\s*Needs/);
+  assert.match(html, /Written for interface API 1; this recorder takes 2\. Its author has to release an update/);
 });
 
 test("Access: each user signed out everywhere from their row, signing in on; Unencrypted over plain HTTP from another computer", () => {
@@ -435,7 +452,7 @@ test("Access: each user signed out everywhere from their row, signing in on; Une
 test("Interfaces: HTTPS's certificate and key, and the host name, beside the ports", () => {
   const c = full();
   hello(c, "control", "luke");
-  transport.onMessage({ type: "interfaces", interfaces: [], api: 1 });
+  transport.onMessage({ type: "interfaces", interfaces: [], api: 1, apiOldest: 1 });
   assert.match(text(renderToString(<InterfacesPage />)), /HTTPS every port .* Off/);
   c.server.tls = { cert: "/etc/ssl/radiobox.crt", key: "/etc/ssl/radiobox.key" };
   hello(c, "control", "luke");

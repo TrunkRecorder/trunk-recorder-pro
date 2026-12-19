@@ -28,10 +28,11 @@ queue and what has been sent are on the plugin's card on the Plugins page's Heal
 
 ## Settings
 
-All for the whole recorder (Setup > **Plugins**, or `plugins.mqtt.settings` in `config.json`);
-there are no per-system settings. To publish nothing about a system (not its calls, radio activity
-or status, and no Home Assistant entities for it), turn it off under **Systems** on the plugin's
-card (`systemsOff`).
+All for the copy (Setup > **Plugins**, or the copy's `settings` in `config.json`); there are no
+per-system settings. To publish nothing about a system (not its calls, radio activity or status, and
+no Home Assistant entities for it), turn it off under **Systems** on the copy (`systemsOff`; it was
+**Disable system reports**, `disableSystems`, before plugin 0.3.0). A second broker is a second copy
+([Copies](../configuration/plugins.md#copies)).
 
 | Key | Default | Description |
 |---|---|---|
@@ -39,7 +40,7 @@ card (`systemsOff`).
 | `topic` | | **Topic.** Base topic for status messages. Required |
 | `unitTopic` | | **Unit topic.** Base topic for radio activity, followed by the system's short name. Empty turns it off |
 | `username`, `password` | | Broker login |
-| `clientId` | `tr-status-<crc>` | Made from the broker and topic when empty |
+| `clientId` | `tr-status-<crc>` | Made from the broker and topic when empty (copy 2 and on add `-<copy number>`, so copies don't push each other off the broker) |
 | `instanceId` | `trunk-recorder` | Added to every message as `instance_id` |
 | `qos` | `0` | 0, 1 or 2 |
 | `mqttVersion` | `3` | `3` (3.1.1) or `5` |

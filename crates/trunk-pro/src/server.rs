@@ -1754,6 +1754,7 @@ pub(crate) fn accept(new: &mut Config, cur: Option<&Config>, config_path: &Path,
     }
     new.load_channel_files(config_path);
     new.server.assign_ports();
+    new.drop_gone_copies();
     hold_to_limits(new, config_path);
     let had = cur.map(|c| problems(c, config_path)).unwrap_or_default();
     let mut found = problems(new, config_path);
@@ -2218,7 +2219,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 let cfg = ctx2.config.lock().unwrap().clone();
                 let (id, path, notice) = ctx2.plugins.add(&path, &cfg)?;
                 // A rebuilt copy of one that's on (the config doesn't change): it restarts with it.
-                if cfg.plugins.get(&id).is_some_and(|p| p.enabled && Path::new(&p.path) == path) {
+                if cfg.plugins.get(&id).is_some_and(|p| p.enabled() && Path::new(&p.path) == path) {
                     ctx2.plugins.reload(&cfg);
                 }
                 edit_config(&ctx2, |c| c.plugins.entry(id).or_default().path = path.display().to_string())?;
@@ -2524,7 +2525,7 @@ mod tests {
         let was = ctx.config.lock().unwrap().recording.min_call_s;
         super::edit_config(&ctx, |c| {
             c.recording.min_call_s = was + 3.0;
-            c.conventional[0].plugins.insert("rdio".into(), serde_json::json!({ "key": "k" }));
+            c.conventional[0].plugins.insert("rdio".into(), [(crate::config::CopyId::FIRST, serde_json::json!({ "key": "k" }))].into());
         })
         .unwrap();
         assert!(ctx.phase.lock().unwrap().restart_needed);
@@ -4130,11 +4131,11 @@ mod tests {
         {
             let mut c = ctx.config.lock().unwrap();
             let mut v = serde_json::to_value(&*c).unwrap();
-            v["plugins"] = serde_json::json!({ "openmhz": { "enabled": false, "settings": { "apiKey": "SECRET-1" } } });
+            v["plugins"] = serde_json::json!({ "openmhz": { "copies": [{ "id": 1, "settings": { "apiKey": "SECRET-1" } }] } });
             v["keys"] = serde_json::json!({ "radio": { "file": "SECRET-2.json", "passwordFile": "SECRET-3.txt" } });
             v["systems"][0]["keys"] = "SECRET-4".into();
-            v["systems"][0]["plugins"] = serde_json::json!({ "openmhz": { "apiKey": "SECRET-5" } });
-            v["conventional"] = serde_json::json!([{ "shortName": "conv", "plugins": { "openmhz": { "apiKey": "SECRET-6" } } }]);
+            v["systems"][0]["plugins"] = serde_json::json!({ "openmhz": { "1": { "apiKey": "SECRET-5" } } });
+            v["conventional"] = serde_json::json!([{ "shortName": "conv", "plugins": { "openmhz": { "1": { "apiKey": "SECRET-6" } } } }]);
             v["storage"]["url"] = "postgres://trp:SECRET-7@db/trunk".into();
             v["server"]["auth"]["proxy"] = serde_json::json!({ "cloudflare": { "team": "secret8team", "aud": "SECRET9aud" }, "users": { "SECRET-10@example.com": "luke" } });
             v["server"]["auth"]["users"]["luke"]["passkeys"] = serde_json::json!([{ "name": "SECRET-11", "created": 1, "id": "SECRET-12", "key": { "cred": "SECRET-13" } }]);

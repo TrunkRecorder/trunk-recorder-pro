@@ -1,36 +1,35 @@
 //! Plugins: programs of their own that the recorder runs while it records and
 //! tells what happens (see the `trunk-recorder-plugin` crate for the protocol).
 //!
-//! They're set up in the config: on or off and their settings for the whole
-//! recorder at the top, their settings for each system in that system.
+//! They're set up in the config as copies: each copy of a plugin a process of
+//! its own, with its own settings for the whole recorder and its own systems
+//! (`systemsOff`, `sitesOff`), at the top; its settings for each system in that
+//! system, by the copy's number.
 //!
 //! ```json
 //! {
-//!   "plugins": { "openmhz": { "enabled": true, "settings": { "server": "https://api.openmhz.com" } } },
-//!   "systems": [{ "shortName": "dcfd", …, "plugins": { "openmhz": { "apiKey": "…" } } }],
+//!   "plugins": { "openmhz": { "nextCopyId": 2, "copies": [{ "id": 1, "enabled": true, "settings": { "server": "https://api.openmhz.com" } }] } },
+//!   "systems": [{ "shortName": "dcfd", …, "plugins": { "openmhz": { "1": { "apiKey": "…" } } } }],
 //!   "recording": { …, "m4a": { "encoder": "auto", "bitrateKbps": 32 } }
 //! }
 //! ```
 //!
-//! A system can set again those of a plugin's settings the plugin offers
-//! (`system_overrides` in its manifest; another server for it, say):
-//! `"openmhz": { "apiKey": "…", "override": { "server": "…" } }`. The plugin
-//! is told of each system's settings, the plugin's with what it set again,
-//! along with its own ([`host`] does the merging). A plugin can be off for a
-//! system (`systemsOff`): nothing about it reaches the plugin ([`host`]'s
-//! one rule for that, `may_take`).
-//!
-//! A system can have several copies of a plugin (a list of settings in place
-//! of one, `"openmhz": [{ "apiKey": "a" }, { "apiKey": "b" }]`, to upload it
-//! to two places, say). Each copy after the first runs as a process of its
-//! own. Every copy is told of every system; a system with fewer copies gets
-//! null settings, as one that doesn't use the plugin does, so plugins needn't
-//! know. Each copy that takes `call.concluded` is a taker the Archive waits on.
+//! Most plugins have one copy. Another is another server, say: a copy's
+//! number is its own for good, and its label (`openmhz#2`) names it in delay
+//! rules, notes and its data folder ([`copy_label`]). A system can set again
+//! those of a copy's settings the plugin offers (`system_overrides` in its
+//! manifest; never its server: another server is another copy):
+//! `"openmhz": { "1": { "apiKey": "…", "override": { "minUploadS": 5 } } }`.
+//! A copy is told of each system it's on for, with that system's settings
+//! (the copy's with what it set again: [`host`] does the merging), or none
+//! when it has none; nothing about a system it's off for reaches it ([`host`]'s
+//! one rule for that, `may_take`). Each copy that takes `call.concluded` is a
+//! taker the Archive waits on.
 //!
 //! An installed plugin is `<config dir>/plugins/<id>/<id>` (`.exe` on
 //! Windows), put there by the plugin store ([`store`]) or by hand; `"path"`
-//! in its entry runs another executable instead (a build of your own). Each
-//! gets `<config dir>/plugin-data/<id>/` for its state.
+//! in its entry runs another executable instead (a build of your own), for
+//! every copy. Each copy gets `<config dir>/plugin-data/<label>/` for its state.
 
 mod archive;
 pub mod cli;
@@ -57,7 +56,7 @@ use serde_json::Value;
 use trunk_core::trunk::SystemId;
 use trunk_recorder_plugin::{Manifest, API_VERSION};
 
-use crate::config::{Config, PluginSetup};
+use crate::config::{Config, CopyId, PluginSetup};
 
 /// Whether a plugin with manifest `m` takes an .m4a of each call (made for it whether or not it's kept).
 pub fn takes_m4a(m: &Manifest) -> bool {
@@ -67,47 +66,41 @@ pub fn takes_m4a(m: &Manifest) -> bool {
 /// The M4A settings (the config's `recording.m4a`).
 pub type AudioSettings = crate::config::M4a;
 
-/// A system's settings for a plugin, one per copy of it: most have one (an
-/// object); a list is several.
-fn copies_of(v: &Value) -> &[Value] {
-    match v {
-        Value::Array(a) => a,
-        Value::Null => &[],
-        v => std::slice::from_ref(v),
-    }
+/// Copy `copy` of plugin `id`'s settings for each system calls can come from that has some
+/// (by the copy's number: [`CopyId`]).
+pub fn system_settings(cfg: &Config, id: &str, copy: CopyId) -> BTreeMap<SystemId, Value> {
+    cfg.call_systems().into_iter().filter_map(|s| Some((s.id, s.plugins.get(id)?.get(&copy)?.clone()))).collect()
 }
 
-/// How many copies of plugin `id` run: one, and more when a system has more.
-pub fn copies(cfg: &Config, id: &str) -> usize {
-    cfg.call_systems().iter().filter_map(|s| s.plugins.get(id)).map(|v| copies_of(v).len()).max().unwrap_or(0).max(1)
-}
-
-/// Copy `copy` (0: the first) of plugin `id`'s settings for each system
-/// calls can come from that has some, by short name (every system's own:
-/// [`Config::name_problem`]).
-pub fn system_settings(cfg: &Config, id: &str, copy: usize) -> BTreeMap<SystemId, Value> {
-    cfg.call_systems().into_iter().filter_map(|s| Some((s.id, copies_of(s.plugins.get(id)?).get(copy)?.clone()))).collect()
-}
-
-/// What a copy of plugin `id` goes by in its notes, process stats and data
-/// folder: `id` for the first, `id#2` and on for the others.
-pub fn copy_label(id: &str, copy: usize) -> String {
-    if copy == 0 {
+/// What a copy of plugin `id` goes by in its notes, process stats, delay rules and data folder:
+/// `id` for the first, `id#N` for copy N (its number, for good).
+pub fn copy_label(id: &str, copy: CopyId) -> String {
+    if copy == CopyId::FIRST {
         id.to_string()
     } else {
-        format!("{id}#{}", copy + 1)
+        format!("{id}#{}", copy.0)
     }
 }
 
-/// A label's plugin id and which copy (0: the first).
-pub fn parse_label(label: &str) -> (&str, usize) {
+/// A label's plugin id and copy number ([`copy_label`]).
+pub fn parse_label(label: &str) -> (&str, CopyId) {
     match label.rsplit_once('#') {
-        Some((id, n)) => match n.parse::<usize>() {
-            Ok(n) if n >= 2 => (id, n - 1),
-            _ => (label, 0),
+        Some((id, n)) => match n.parse::<u32>() {
+            Ok(n) if n >= 2 => (id, CopyId(n)),
+            _ => (label, CopyId::FIRST),
         },
-        None => (label, 0),
+        None => (label, CopyId::FIRST),
     }
+}
+
+/// What a copy is called where its plugin's notes say which copy (a card shows them all): its
+/// name, or "copy N"; none for a plugin's only copy.
+pub fn copy_title(cfg: &Config, id: &str, copy: CopyId) -> Option<String> {
+    let p = cfg.plugins.get(id)?;
+    if p.copies.len() < 2 {
+        return None;
+    }
+    Some(p.copy(copy).map(|c| c.name.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("copy {}", copy.0)))
 }
 
 /// Forget plugin `id`: its entry, its settings for every system, and its
@@ -137,53 +130,57 @@ pub fn forget(cfg: &mut Config, id: &str) {
 #[derive(Debug, PartialEq)]
 pub enum Change {
     None,
-    /// What some plugins run with: those restart, alone, or take it as they run ([`Changed`]).
+    /// What some copies of plugins run with: those restart, alone, or take it as they run ([`Changed`]).
     Plugins(Vec<Changed>),
-    /// Which plugins run (one on or off, added or removed, a build of one's own, a copy more or
-    /// fewer), or what they all run with (the M4A encoding): they all restart.
+    /// Which plugins run (one added or removed, a build of one's own), or what they all run with
+    /// (the M4A encoding): they all restart.
     Restart,
 }
 
-/// A plugin whose settings changed: its own, a system's or site's of it, the systems and sites
-/// it's on for, or whether it's given decrypted calls.
+/// A copy of a plugin whose settings changed (its own, a system's or site's of it, the systems
+/// and sites it's on for, or whether it's given decrypted calls), or that was turned on or off,
+/// added or removed.
 #[derive(Debug, PartialEq)]
 pub struct Changed {
-    pub id: String,
-    /// Its own new settings, when they're all that changed (a plugin that takes them as it runs
-    /// needn't restart); None: it restarts.
+    /// The copy's label ([`copy_label`]).
+    pub label: String,
+    /// Its own new settings, when they're all that changed (a copy that takes them as it runs
+    /// needn't restart); None: it restarts (or starts, or stops).
     pub settings: Option<Value>,
 }
 
-/// What going from `a` to `b` changes for plugins.
+/// What going from `a` to `b` changes for plugins: copy by copy, by number.
 pub fn change(a: &Config, b: &Config) -> Change {
     if a.recording.m4a != b.recording.m4a {
         return Change::Restart;
     }
-    // Each system's settings of plugin `id`, by short name.
-    let per_system = |c: &Config, id: &str| -> Vec<(String, Option<Value>)> {
-        let mut v: Vec<_> = c.systems.iter().map(|s| (s.short_name.clone(), s.plugins.get(id).cloned())).collect();
-        v.extend(c.conventional.iter().map(|x| (x.short_name.clone(), x.plugins.get(id).cloned())));
-        v
-    };
     let ids: BTreeSet<&String> = a.plugins.keys().chain(b.plugins.keys()).collect();
     let mut changed = Vec::new();
     for id in ids {
         let (Some(pa), Some(pb)) = (a.plugins.get(id), b.plugins.get(id)) else { return Change::Restart };
-        if pa.enabled != pb.enabled || pa.path != pb.path {
+        if pa.path != pb.path {
             return Change::Restart;
         }
-        // (Off: nothing of it runs either way.)
-        if !pb.enabled {
-            continue;
-        }
-        if copies(a, id) != copies(b, id) {
-            return Change::Restart;
-        }
-        let rest = per_system(a, id) != per_system(b, id) || pa.share_decrypted != pb.share_decrypted || pa.systems_off != pb.systems_off || pa.sites_off != pb.sites_off;
-        if rest {
-            changed.push(Changed { id: id.clone(), settings: None });
-        } else if pa.settings != pb.settings {
-            changed.push(Changed { id: id.clone(), settings: Some(pb.settings.clone()) });
+        let numbers: BTreeSet<CopyId> = pa.copies.iter().chain(&pb.copies).map(|c| c.id).collect();
+        for n in numbers {
+            fn on(p: &PluginSetup, n: CopyId) -> Option<&crate::config::PluginCopy> {
+                p.copy(n).filter(|c| c.enabled)
+            }
+            let label = copy_label(id, n);
+            match (on(pa, n), on(pb, n)) {
+                // (Off: nothing of it runs either way.)
+                (None, None) => {}
+                (Some(ca), Some(cb)) => {
+                    let rest = system_settings(a, id, n) != system_settings(b, id, n) || ca.name != cb.name || ca.share_decrypted != cb.share_decrypted || ca.systems_off != cb.systems_off || ca.sites_off != cb.sites_off;
+                    if rest {
+                        changed.push(Changed { label, settings: None });
+                    } else if ca.settings != cb.settings {
+                        changed.push(Changed { label, settings: Some(cb.settings.clone()) });
+                    }
+                }
+                // Turned on or off, added or removed.
+                _ => changed.push(Changed { label, settings: None }),
+            }
         }
     }
     if changed.is_empty() { Change::None } else { Change::Plugins(changed) }
@@ -261,9 +258,10 @@ pub fn try_describe(exe: &Path) -> Result<Manifest, DescribeError> {
     if m.id.is_empty() {
         return Err(fail(format!("{}: its manifest has no id", exe.display())));
     }
-    // The host speaks API_VERSION only. Plugins built for an older API are
-    // accepted because there is only one so far: when API_VERSION goes up,
-    // the host must speak each plugin's own `api` (or refuse older ones here).
+    // Plugins built for API 1 still run: 2 changed how a plugin is set up
+    // (copies), not the messages, so one whose settings didn't move (no
+    // server or key per system) works as it did. Refuse older ones here once
+    // one can't.
     if m.api == 0 {
         return Err(fail(format!("{}: its manifest doesn't say which plugin API it speaks (\"api\"; this recorder has {API_VERSION})", m.id)));
     }
@@ -485,48 +483,67 @@ mod tests {
         assert_eq!(none, json!({ "a": 1 }));
     }
 
-    /// Allowing a plugin decrypted calls, or no longer, restarts it alone.
-    #[test]
-    fn a_change_to_share_decrypted_restarts_that_plugin() {
-        let a: Config = serde_json::from_value(json!({ "plugins": { "openmhz": { "enabled": true }, "mqtt": { "enabled": true } } })).unwrap();
-        let mut b = a.clone();
-        b.plugins.get_mut("openmhz").unwrap().share_decrypted = true;
-        let openmhz = Change::Plugins(vec![Changed { id: "openmhz".into(), settings: None }]);
-        assert_eq!((change(&a, &b), change(&b, &a)), (openmhz, Change::Plugins(vec![Changed { id: "openmhz".into(), settings: None }])));
+    /// A config in this shape, from `v` (`configVersion` 1).
+    fn cfg(mut v: Value) -> Config {
+        v["configVersion"] = 1.into();
+        Config::from_value(v).unwrap()
     }
 
-    /// Each plugin whose settings changed is said, the others aren't: its own settings alone may be
-    /// sent to it as it runs; a system's or site's of it, or the systems it's on for, restart it alone.
-    /// Which plugins run, or the M4A encoding they all take, restarts them all.
+    /// Plugin `id`'s copy `n`, to change.
+    fn copy<'a>(c: &'a mut Config, id: &str, n: u32) -> &'a mut crate::config::PluginCopy {
+        c.plugins.get_mut(id).unwrap().copy_mut(CopyId(n)).unwrap()
+    }
+
+    /// Allowing a copy decrypted calls, or no longer, restarts it alone.
     #[test]
-    fn only_the_plugins_whose_settings_changed_are_said() {
-        let a: Config = serde_json::from_value(json!({
-            "systems": [{ "shortName": "dcfd", "sites": [{ "controlChannelsHz": [857987500] }], "plugins": { "openmhz": { "apiKey": "k" } } }],
-            "plugins": { "notify": { "enabled": true, "settings": { "rules": [] } }, "openmhz": { "enabled": true }, "mqtt": { "enabled": true }, "idle": { "enabled": false } }
-        }))
-        .unwrap();
+    fn a_change_to_share_decrypted_restarts_that_copy() {
+        let a = cfg(json!({ "plugins": { "openmhz": { "nextCopyId": 3, "copies": [{ "id": 1, "enabled": true }, { "id": 2, "name": "b", "enabled": true }] }, "mqtt": { "copies": [{ "id": 1, "enabled": true }] } } }));
+        let mut b = a.clone();
+        copy(&mut b, "openmhz", 2).share_decrypted = true;
+        let said = Change::Plugins(vec![Changed { label: "openmhz#2".into(), settings: None }]);
+        assert_eq!((change(&a, &b), change(&b, &a)), (said, Change::Plugins(vec![Changed { label: "openmhz#2".into(), settings: None }])));
+    }
+
+    /// Each copy whose settings changed is said, the others aren't: its own settings alone may be
+    /// sent to it as it runs; a system's or site's of it, the systems it's on for, its name, or
+    /// turning it on or off, restart it alone. A build of one's own, or the M4A encoding they all
+    /// take, restarts them all.
+    #[test]
+    fn only_the_copies_whose_settings_changed_are_said() {
+        let a = cfg(json!({
+            "systems": [{ "shortName": "dcfd", "sites": [{ "controlChannelsHz": [857987500] }], "plugins": { "openmhz": { "1": { "apiKey": "k" } } } }],
+            "plugins": { "notify": { "copies": [{ "id": 1, "enabled": true, "settings": { "rules": [] } }] },
+                         "openmhz": { "nextCopyId": 3, "copies": [{ "id": 1, "name": "a", "enabled": true }, { "id": 2, "name": "b", "enabled": true }] },
+                         "mqtt": { "copies": [{ "id": 1, "enabled": true }] }, "idle": { "copies": [{ "id": 1 }] } }
+        }));
         assert_eq!(change(&a, &a.clone()), Change::None);
         let mut b = a.clone();
-        b.plugins.get_mut("notify").unwrap().settings = json!({ "rules": [{ "name": "Station 1" }] });
-        assert_eq!(change(&a, &b), Change::Plugins(vec![Changed { id: "notify".into(), settings: Some(json!({ "rules": [{ "name": "Station 1" }] })) }]));
-        b.systems[0].plugins.insert("openmhz".into(), json!({ "apiKey": "new" }));
-        b.plugins.get_mut("mqtt").unwrap().systems_off = vec![crate::config::SystemId(3)];
+        copy(&mut b, "notify", 1).settings = json!({ "rules": [{ "name": "Station 1" }] });
+        assert_eq!(change(&a, &b), Change::Plugins(vec![Changed { label: "notify".into(), settings: Some(json!({ "rules": [{ "name": "Station 1" }] })) }]));
+        b.systems[0].plugins.insert("openmhz".into(), [(CopyId(1), json!({ "apiKey": "new" }))].into());
+        copy(&mut b, "mqtt", 1).systems_off = vec![crate::config::SystemId(3)];
+        copy(&mut b, "openmhz", 2).name = "renamed".into();
         let said = |c: Change| match c {
-            Change::Plugins(v) => v.into_iter().map(|x| (x.id, x.settings.is_some())).collect::<Vec<_>>(),
+            Change::Plugins(v) => v.into_iter().map(|x| (x.label, x.settings.is_some())).collect::<Vec<_>>(),
             c => panic!("{c:?}"),
         };
-        assert_eq!(said(change(&a, &b)), [("mqtt".to_string(), false), ("notify".to_string(), true), ("openmhz".to_string(), false)]);
-        // A plugin that's off: nothing runs to restart.
+        assert_eq!(said(change(&a, &b)), [("mqtt".to_string(), false), ("notify".to_string(), true), ("openmhz".to_string(), false), ("openmhz#2".to_string(), false)]);
+        // A copy that's off: nothing runs to restart.
         let mut idle = a.clone();
-        idle.plugins.get_mut("idle").unwrap().settings = json!({ "x": 1 });
+        copy(&mut idle, "idle", 1).settings = json!({ "x": 1 });
         assert_eq!(change(&a, &idle), Change::None);
-        // Which run, or what they all take: all of them.
+        // A copy on or off, added or removed: that copy alone.
         let mut off = a.clone();
-        off.plugins.get_mut("mqtt").unwrap().enabled = false;
-        assert_eq!(change(&a, &off), Change::Restart);
-        let mut copy = a.clone();
-        copy.systems[0].plugins.insert("openmhz".into(), json!([{ "apiKey": "k" }, { "apiKey": "k2" }]));
-        assert_eq!(change(&a, &copy), Change::Restart, "a copy more");
+        copy(&mut off, "mqtt", 1).enabled = false;
+        assert_eq!(said(change(&a, &off)), [("mqtt".to_string(), false)]);
+        let mut more = a.clone();
+        let n = more.plugins.get_mut("openmhz").unwrap().add_copy("c");
+        copy(&mut more, "openmhz", n.0).enabled = true;
+        assert_eq!(said(change(&a, &more)), [("openmhz#3".to_string(), false)]);
+        // A build of one's own, what they all take: all of them.
+        let mut own = a.clone();
+        own.plugins.get_mut("mqtt").unwrap().path = "/b/mqtt".into();
+        assert_eq!(change(&a, &own), Change::Restart);
         let mut m4a = a.clone();
         m4a.recording.m4a.bitrate_kbps += 32;
         assert_eq!(change(&a, &m4a), Change::Restart);
@@ -563,13 +580,13 @@ mod tests {
     fn what_plugins_get_from_the_config() {
         let mut c: Config = serde_json::from_value(json!({
             "systems": [
-                { "shortName": "dcfd", "sites": [{ "controlChannelsHz": [857987500] }], "plugins": { "openmhz": { "apiKey": "k" } } },
+                { "shortName": "dcfd", "sites": [{ "controlChannelsHz": [857987500] }], "plugins": { "openmhz": { "1": { "apiKey": "k" } } } },
                 { "shortName": "wmata", "sites": [{ "controlChannelsHz": [489087500] }] }
             ],
-            "conventional": [{ "shortName": "conv", "plugins": { "openmhz": { "apiKey": "c" } } }],
+            "conventional": [{ "shortName": "conv", "plugins": { "openmhz": { "1": { "apiKey": "c" } } } }],
             "plugins": {
-                "openmhz": { "enabled": true, "settings": { "server": "s" } },
-                "mine": { "enabled": false, "path": "/builds/mine" }
+                "openmhz": { "copies": [{ "id": 1, "enabled": true, "settings": { "server": "s" } }] },
+                "mine": { "path": "/builds/mine", "copies": [{ "id": 1 }] }
             }
         }))
         .unwrap();
@@ -598,12 +615,12 @@ mod tests {
     fn plugins_know_systems_by_short_name() {
         let mut c: Config = serde_json::from_value(json!({
             "systems": [
-                { "shortName": "old", "enabled": false, "sites": [{ "controlChannelsHz": [851000000] }], "plugins": { "openmhz": { "apiKey": "old" } } },
-                { "shortName": "draft", "plugins": { "openmhz": { "apiKey": "draft" } } },
-                { "shortName": "dcfd", "sites": [{ "controlChannelsHz": [857987500] }], "plugins": { "openmhz": { "apiKey": "dcfd" } } }
+                { "shortName": "old", "enabled": false, "sites": [{ "controlChannelsHz": [851000000] }], "plugins": { "openmhz": { "1": { "apiKey": "old" } } } },
+                { "shortName": "draft", "plugins": { "openmhz": { "1": { "apiKey": "draft" } } } },
+                { "shortName": "dcfd", "sites": [{ "controlChannelsHz": [857987500] }], "plugins": { "openmhz": { "1": { "apiKey": "dcfd" } } } }
             ],
-            "conventional": [{ "shortName": "county", "channels": [{ "freqHz": 154430000 }], "plugins": { "openmhz": { "apiKey": "conv" } } }],
-            "plugins": { "openmhz": { "enabled": true } }
+            "conventional": [{ "shortName": "county", "channels": [{ "freqHz": 154430000 }], "plugins": { "openmhz": { "1": { "apiKey": "conv" } } } }],
+            "plugins": { "openmhz": { "copies": [{ "id": 1, "enabled": true }] } }
         }))
         .unwrap();
         c.assign_system_ids();
@@ -617,28 +634,49 @@ mod tests {
         assert_eq!(specs[0].systems.len(), 2);
     }
 
-    /// A system with two copies of a plugin: a second process, told only of
-    /// the systems with a second copy.
+    /// Two copies of a plugin: two processes, each with its own settings, its own systems, and
+    /// its systems' settings for it, and told which copy it is.
     #[test]
-    fn a_second_copy_runs_for_its_systems_only() {
-        let mut c: Config = serde_json::from_value(json!({
+    fn each_copy_runs_with_its_own_settings_and_systems() {
+        let mut c = cfg(json!({
             "systems": [
-                { "shortName": "dcfd", "sites": [{ "controlChannelsHz": [857987500] }], "plugins": { "openmhz": [{ "apiKey": "a" }, { "apiKey": "b" }] } },
-                { "shortName": "wmata", "sites": [{ "controlChannelsHz": [489087500] }], "plugins": { "openmhz": { "apiKey": "w" } } }
+                { "id": 1, "shortName": "dcfd", "sites": [{ "controlChannelsHz": [857987500] }], "plugins": { "openmhz": { "1": { "apiKey": "a" }, "3": { "apiKey": "b" } } } },
+                { "id": 2, "shortName": "wmata", "sites": [{ "controlChannelsHz": [489087500] }], "plugins": { "openmhz": { "1": { "apiKey": "w" } } } }
             ],
-            "plugins": { "openmhz": { "enabled": true, "settings": { "server": "s" } } }
-        }))
-        .unwrap();
+            "plugins": { "openmhz": { "nextCopyId": 4, "copies": [{ "id": 1, "name": "Main", "enabled": true, "settings": { "server": "s" } },
+                                                                  { "id": 3, "name": "Mine", "enabled": true, "settings": { "server": "t" }, "systemsOff": [2] }] } }
+        }));
         c.assign_system_ids();
-        assert_eq!(copies(&c, "openmhz"), 2);
         let specs = Spec::enabled(&c);
-        assert_eq!(specs.iter().map(|s| (s.id.as_str(), s.copy)).collect::<Vec<_>>(), [("openmhz", 0), ("openmhz", 1)]);
-        assert_eq!(specs[0].systems, BTreeMap::from([(c.id_of("dcfd").unwrap(), json!({ "apiKey": "a" })), (c.id_of("wmata").unwrap(), json!({ "apiKey": "w" }))]));
-        assert_eq!(specs[1].systems, BTreeMap::from([(c.id_of("dcfd").unwrap(), json!({ "apiKey": "b" }))]));
-        assert_eq!(specs[1].config, json!({ "server": "s" }), "every copy has the whole recorder's settings");
-        assert_eq!(copy_label("openmhz", 1), "openmhz#2");
-        assert_eq!(parse_label("openmhz#2"), ("openmhz", 1));
-        assert_eq!(parse_label("openmhz"), ("openmhz", 0));
+        assert_eq!(specs.iter().map(|s| (s.label(), s.name.as_str())).collect::<Vec<_>>(), [("openmhz".to_string(), "Main"), ("openmhz#3".to_string(), "Mine")], "a copy keeps its number");
+        assert_eq!(specs[0].systems, BTreeMap::from([(SystemId(1), json!({ "apiKey": "a" })), (SystemId(2), json!({ "apiKey": "w" }))]));
+        assert_eq!((specs[1].systems.clone(), specs[1].off.clone()), (BTreeMap::from([(SystemId(1), json!({ "apiKey": "b" }))]), [SystemId(2)].into()));
+        assert_eq!((&specs[0].config, &specs[1].config), (&json!({ "server": "s" }), &json!({ "server": "t" })), "each copy its own server");
+        assert_eq!(copy_label("openmhz", CopyId(3)), "openmhz#3");
+        assert_eq!(parse_label("openmhz#3"), ("openmhz", CopyId(3)));
+        assert_eq!(parse_label("openmhz"), ("openmhz", CopyId::FIRST));
+        assert_eq!((copy_title(&c, "openmhz", CopyId(3)).as_deref(), copy_title(&c, "openmhz", CopyId(1)).as_deref()), (Some("Mine"), Some("Main")));
+        // One off isn't run.
+        copy(&mut c, "openmhz", 1).enabled = false;
+        assert_eq!(Spec::enabled(&c).iter().map(Spec::label).collect::<Vec<_>>(), ["openmhz#3"]);
+    }
+
+    /// What names a removed copy goes: its systems' settings, and delay rules naming it (one for
+    /// it alone, entirely).
+    #[test]
+    fn a_removed_copy_leaves_nothing_naming_it() {
+        let mut c = cfg(json!({
+            "systems": [{ "id": 1, "shortName": "a", "plugins": { "o": { "1": { "k": 1 }, "2": { "k": 2 } }, "notInstalled": { "1": { "k": 3 } } },
+                          "pluginDelays": [{ "plugins": ["o#2"], "delayS": 60 }, { "plugins": ["o", "o#2"], "delayS": 30 }] }],
+            "plugins": { "o": { "nextCopyId": 3, "copies": [{ "id": 1, "name": "x" }, { "id": 2, "name": "y" }] } },
+            "pluginDelays": [{ "plugins": ["o#2"], "delayS": 5 }, { "delayS": 1 }]
+        }));
+        c.plugins.get_mut("o").unwrap().copies.retain(|x| x.id != CopyId(2));
+        c.drop_gone_copies();
+        assert_eq!(c.systems[0].plugins["o"].keys().collect::<Vec<_>>(), [&CopyId(1)]);
+        assert!(c.systems[0].plugins.contains_key("notInstalled"), "a plugin with no entry keeps its settings");
+        assert_eq!(c.systems[0].plugin_delays.iter().map(|r| r.plugins.clone()).collect::<Vec<_>>(), [vec!["o".to_string()]]);
+        assert_eq!(c.plugin_delays.len(), 1, "the rule for every plugin stays");
     }
 
     /// A plugin that hangs on `--describe` is killed at the limit, and the

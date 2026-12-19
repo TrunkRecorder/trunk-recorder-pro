@@ -416,10 +416,10 @@ mod tests {
         use trunk_app::protocol::DataKind;
         let (db, _) = Db::for_test("backfill-deleted");
         let id = db.system_id("ohmarcs").unwrap();
-        db.delete(&[DataKind::Calls], Some(id), false, 3000).unwrap();
+        db.delete(&[DataKind::Calls], Some(id), 3000).unwrap();
         let a = capture("deleted-a", &[("s/old", 1, 1000), ("s/new", 1, 5000)]);
         assert_eq!(run(&db, &a, &[], 0, 10_000).indexed, 1);
-        db.delete(&[DataKind::Calls], None, false, 8000).unwrap();
+        db.delete(&[DataKind::Calls], None, 8000).unwrap();
         let b = capture("deleted-b", &[("s/older", 1, 7000), ("s/newer", 1, 9000)]);
         let s = run(&db, &b, &[], 0, 10_000);
         db.flush().unwrap();

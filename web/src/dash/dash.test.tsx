@@ -804,7 +804,7 @@ test("The computer and the plugins: the page shows the problems the recorder rep
 /** A plugin that's on and running, with what it said of its work. */
 function uploader(id: string): void {
   const c = defaultConfig();
-  c.plugins = { [id]: { enabled: true, settings: {} } } as Config["plugins"];
+  c.plugins = { [id]: { copies: [{ id: 1, enabled: true }] } };
   const p: PluginInfo = {
     id, path: `/plugins/${id}/${id}`, custom: false, problem: null,
     manifest: { id, name: "Broadcastify Calls", version: "0.1.7", description: "", api: 1, subscribe: ["call.concluded"], audio_formats: [] },
@@ -838,7 +838,7 @@ test("Plugins: a plugin that doesn't say its upload time gives the age alone", (
 
 test("Plugins: why calls were skipped and failed, by what the plugin said", () => {
   const c = defaultConfig();
-  c.plugins = { broadcastify: { enabled: true, settings: {} } } as Config["plugins"];
+  c.plugins = { broadcastify: { copies: [{ id: 1, enabled: true }] } };
   running(c, []);
   const show = (runtime: Partial<PluginInfo["runtime"]>) => {
     const p: PluginInfo = {

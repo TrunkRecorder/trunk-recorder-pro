@@ -46,6 +46,7 @@ Channel.squelchDb number
 Channel.stereo string
 Channel.tag string
 Channel.talkgroup number
+Config.configVersion number
 Config.conventional array
 Config.diagnostics object
 Config.keys object
@@ -117,7 +118,16 @@ MonitorSettings.checkUpdates boolean
 MonitorSettings.clockWarnMs number
 MonitorSettings.networkChecks boolean
 MonitorSettings.timeServer string
+PluginCopy.enabled boolean
+PluginCopy.id number
+PluginCopy.name string
+PluginCopy.settings object
+PluginCopy.shareDecrypted boolean
+PluginCopy.sitesOff array
+PluginCopy.systemsOff array
+PluginSetup.copies array
 PluginSetup.enabled boolean
+PluginSetup.nextCopyId number
 PluginSetup.path string
 PluginSetup.settings object
 PluginSetup.shareDecrypted boolean

@@ -130,6 +130,9 @@ export function applies(schema: PluginSchema | undefined, values: PluginValues, 
   });
 }
 
+/** Whether there's anything to edit in an object with these `values`: a field that applies and isn't read-only. */
+export const editable = (schema: PluginSchema | undefined, values: PluginValues) => fieldsOf(schema).some(([, f]) => !f.readOnly && applies(schema, values, f));
+
 /** A secret's value as it's shown anywhere it isn't typed (`x-secret`): dots, never its text. */
 export const SECRET_SHOWN = "••••••••";
 

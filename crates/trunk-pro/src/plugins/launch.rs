@@ -45,6 +45,8 @@ pub struct Launch {
     pub unset: Vec<Unset>,
     /// Settings it can't take, which its notes say (system name, key, "system" or "site").
     ignored: Vec<(String, String, &'static str)>,
+    /// Which copy it is.
+    pub copy: trunk_recorder_plugin::CopyInfo,
 }
 
 impl Launch {
@@ -96,7 +98,8 @@ impl Launch {
                 ..y.info.clone()
             })
             .collect();
-        Launch { config: s.config.clone(), told, scope, unset, ignored: ignored_all }
+        let copy = trunk_recorder_plugin::CopyInfo { number: s.copy.0, name: s.name.clone(), label: s.label() };
+        Launch { config: s.config.clone(), told, scope, unset, ignored: ignored_all, copy }
     }
 
     /// Ready to go: what it can't take is said in its notes (`plugin`: its label). Err: why it
@@ -244,7 +247,7 @@ mod tests {
     }
 
     fn spec(config: Value, systems: &[(u32, Value)]) -> Spec {
-        Spec { id: "x".into(), copy: 0, exe: Default::default(), config, systems: systems.iter().map(|(id, v)| (SystemId(*id), v.clone())).collect(), data_dir: None, share_decrypted: false, off: Default::default(), sites_off: Default::default() }
+        Spec { id: "x".into(), copy: crate::config::CopyId::FIRST, name: String::new(), exe: Default::default(), config, systems: systems.iter().map(|(id, v)| (SystemId(*id), v.clone())).collect(), data_dir: None, share_decrypted: false, off: Default::default(), sites_off: Default::default() }
     }
 
     /// The one answer to "needs setting up": the required settings a plugin leaves empty, which

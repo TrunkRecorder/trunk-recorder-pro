@@ -150,6 +150,15 @@
       ],
       "description": "What a page may do with the recorder's API. \"listen\": see what the recorder does and play its calls, change nothing (its config is only what its pages show: no plugin settings, key sources, users, addresses or folders). \"control\": everything the built-in interface can."
     },
+    "ApiFit": {
+      "type": "string",
+      "enum": [
+        "fits",
+        "needsUpdate",
+        "needsNewer"
+      ],
+      "description": "How an interface's API fits this recorder (`InterfacesList`'s `apiOldest`…`api`)."
+    },
     "AuthCloudflare": {
       "type": "object",
       "properties": {
@@ -1812,6 +1821,10 @@
     "Config": {
       "type": "object",
       "properties": {
+        "configVersion": {
+          "type": "number",
+          "description": "The config's shape (crates/trunk-app/src/config.rs CONFIG_VERSION): the recorder refuses one newer than it reads, and upgrades an older one. Sent back as it came."
+        },
         "sources": {
           "type": "array",
           "items": {
@@ -2007,7 +2020,7 @@
           "additionalProperties": {
             "$ref": "#/definitions/SystemPluginValues"
           },
-          "description": "Plugins' settings for it (one more system to them), by plugin id; a list for several copies of one."
+          "description": "Plugins' settings for it (one more system to them), by plugin id, then by copy number (see SystemPluginValues)."
         },
         "pluginDelays": {
           "type": "array",
@@ -4413,6 +4426,10 @@
               "type": "number",
               "description": "The interface API this recorder speaks."
             },
+            "apiOldest": {
+              "type": "number",
+              "description": "The oldest interface API it still takes: one written for an older one needs an update from its author."
+            },
             "type": {
               "type": "string",
               "const": "interfaces"
@@ -4420,6 +4437,7 @@
           },
           "required": [
             "api",
+            "apiOldest",
             "interfaces",
             "type"
           ]
@@ -5386,6 +5404,10 @@
             "null"
           ],
           "description": "Why it isn't served (no index.html, its port taken…); null when it's fine or off."
+        },
+        "apiFit": {
+          "$ref": "#/definitions/ApiFit",
+          "description": "How its manifest's `api` fits this recorder: `needsUpdate`, older than `apiOldest` (its author has to update it; it's served still), `needsNewer`, newer than `api`. A folder without interface.json: `fits`."
         }
       },
       "required": [
@@ -5399,7 +5421,8 @@
         "port",
         "access",
         "serving",
-        "problem"
+        "problem",
+        "apiFit"
       ],
       "additionalProperties": false,
       "description": "An interface on this recorder, and how it's doing. Its port, access and on/off are the config's."
@@ -6824,6 +6847,105 @@
       "additionalProperties": false,
       "description": "A button a plugin adds elsewhere (`contribute`): it adds `item` (its `{placeholders}` filled in) to the settings list `append`."
     },
+    "PluginCopy": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "number",
+          "description": "Its number, for good: 1 for the first; never another copy's once it's removed. A copy after the first goes by `<plugin id>#<id>` (delay rules, its data folder)."
+        },
+        "name": {
+          "type": "string",
+          "description": "What it's called: needed once a plugin has several copies, each its own."
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "settings": {
+          "$ref": "#/definitions/PluginValues",
+          "description": "As the plugin's `config` schema describes them."
+        },
+        "shareDecrypted": {
+          "type": "boolean",
+          "description": "Give it calls decrypted with the recorder's keys (their audio and files). Off: none are."
+        },
+        "systemsOff": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "The systems (by `id`) it's turned off for: nothing about them is sent to it (of `totals`, their sites' and channels' figures; the radios' still are)."
+        },
+        "sitesOff": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "The sites (by `id`) it's turned off for: their unit events, status and log lines aren't sent (calls are their system's)."
+        }
+      },
+      "required": [
+        "id",
+        "enabled"
+      ],
+      "additionalProperties": false,
+      "description": "One copy of a plugin: a process of its own, with its own settings (its own server, say), on for the systems it isn't turned off for."
+    },
+    "PluginCopyRuntime": {
+      "type": "object",
+      "properties": {
+        "copy": {
+          "type": "number"
+        },
+        "state": {
+          "$ref": "#/definitions/PluginState"
+        },
+        "message": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "number"
+        },
+        "skipped": {
+          "type": "number"
+        },
+        "declined": {
+          "type": "number"
+        },
+        "failed": {
+          "type": "number"
+        },
+        "unreported": {
+          "type": "number"
+        },
+        "lastFailure": {
+          "type": "string"
+        },
+        "metrics": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PluginMetrics"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "copy",
+        "state",
+        "message",
+        "ok",
+        "skipped",
+        "declined",
+        "failed",
+        "unreported",
+        "lastFailure"
+      ],
+      "additionalProperties": false,
+      "description": "One copy of a plugin, how it's doing (`runtime.copies[]`): its words are its own, not said to be the copy's."
+    },
     "PluginEndpoint": {
       "type": "object",
       "properties": {
@@ -7219,6 +7341,9 @@
               "time": {
                 "type": "number"
               },
+              "copy": {
+                "type": "number"
+              },
               "level": {
                 "$ref": "#/definitions/LogLevel"
               },
@@ -7228,11 +7353,13 @@
             },
             "required": [
               "time",
+              "copy",
               "level",
               "text"
             ],
             "additionalProperties": false
-          }
+          },
+          "description": "Its recent log lines, each with the copy that said it (its number)."
         },
         "metrics": {
           "anyOf": [
@@ -7325,6 +7452,13 @@
             "additionalProperties": false
           },
           "description": "What it says stays true until it says otherwise (settings to fix), beside `message`; `state` is the worst of these and its status."
+        },
+        "copies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PluginCopyRuntime"
+          },
+          "description": "Each copy's own, by its number (a copy's block shows its own; the plugin's state, counts and `metrics` are what they come to)."
         }
       },
       "required": [
@@ -7338,8 +7472,7 @@
         "needs",
         "log"
       ],
-      "additionalProperties": false,
-      "description": "How a plugin is doing while recording."
+      "additionalProperties": false
     },
     "PluginSchema": {
       "type": "object",
@@ -7398,6 +7531,10 @@
         "readOnly": {
           "type": "boolean",
           "description": "Filled in by the plugin (`settings.save`), not typed: shown, not edited."
+        },
+        "x-fixed": {
+          "type": "boolean",
+          "description": "On a list of objects: the plugin says which items there are (`settings.save`), the user edits each one's fields (those that aren't `readOnly`) but adds and removes none."
         },
         "x-open": {
           "type": "string",
@@ -7488,41 +7625,27 @@
     "PluginSetup": {
       "type": "object",
       "properties": {
-        "enabled": {
-          "type": "boolean"
-        },
-        "settings": {
-          "$ref": "#/definitions/PluginValues",
-          "description": "As its `config` schema describes them."
-        },
         "path": {
           "type": "string",
-          "description": "Run this executable instead of the installed plugin (a build of the user's own)."
+          "description": "Run this executable instead of the installed plugin (a build of the user's own): every copy."
         },
-        "shareDecrypted": {
-          "type": "boolean",
-          "description": "Give it calls decrypted with the recorder's keys (their audio and files). Off: none are."
+        "nextCopyId": {
+          "type": "number",
+          "description": "The number the next copy added gets: above every copy's, so a removed copy's isn't given again."
         },
-        "systemsOff": {
+        "copies": {
           "type": "array",
           "items": {
-            "type": "number"
+            "$ref": "#/definitions/PluginCopy"
           },
-          "description": "The systems (by `id`) it's turned off for: nothing about them is sent to it (of `totals`, their sites' and channels' figures; the radios' still are)."
-        },
-        "sitesOff": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "description": "The sites (by `id`) it's turned off for: their unit events, status and log lines aren't sent (calls are their system's)."
+          "description": "Each copy of it, each a process of its own."
         }
       },
       "required": [
-        "enabled"
+        "copies"
       ],
       "additionalProperties": false,
-      "description": "A plugin, as the config has it: on or off, and its settings for the whole recorder."
+      "description": "A plugin, as the config has it: each copy of it set up (crates/trunk-app/src/config.rs PluginSetup). A copy's settings for each system are in that system's `plugins`."
     },
     "PluginState": {
       "type": "string",
@@ -11775,7 +11898,7 @@
           "additionalProperties": {
             "$ref": "#/definitions/SystemPluginValues"
           },
-          "description": "Plugins' settings for this system, by plugin id (each plugin's `system_config` schema); a list for several copies of one."
+          "description": "Plugins' settings for this system, by plugin id, then by copy number (see SystemPluginValues)."
         },
         "pluginDelays": {
           "type": "array",
@@ -11828,18 +11951,11 @@
       "description": "A kind of system, as the recorder names it (`SystemKind`; the server's tests check the list; \"other\": one a newer version names)."
     },
     "SystemPluginValues": {
-      "anyOf": [
-        {
-          "$ref": "#/definitions/PluginValues"
-        },
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/PluginValues"
-          }
-        }
-      ],
-      "description": "A system's settings for a plugin: one copy of it, or several (each after the first runs as a process of its own, for the systems that have it). `override` in one holds the plugin's own settings it changes for this system (another server, say); those it leaves out are the plugin's."
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/PluginValues"
+      },
+      "description": "A system's settings for a plugin, by copy number (\"1\", \"2\"…): for each, what the plugin's `system_config` describes, with `override` (those of the copy's own settings the plugin lets a system change, for this system) and `perSite` (each site's own, by site id). A copy the system has nothing for is told of it with no settings."
     },
     "SystemStatus": {
       "type": "object",

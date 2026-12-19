@@ -34,7 +34,7 @@ test("Signal taps: saved rows can be edited; a plugin's are automatic", () => {
   assert.ok(!page.includes("<table"), "nothing on: no table");
 
   c.recording.taps = [{ tap: "fm.discriminator", systems: [2] }, { tap: "voice.errors" }, { tap: "voice.frames" }];
-  c.plugins = { pager: { enabled: true, settings: {} }, idle: { enabled: false, settings: {} } };
+  c.plugins = { pager: { copies: [{ id: 1, enabled: true }] }, idle: { copies: [{ id: 1, enabled: false }] } };
   transport.onMessage({ type: "config", config: c, version: 2 });
   transport.onMessage({ type: "plugins", encoderFound: null, plugins: [plugin("pager", ["call.concluded", "tap.voice.air"]), plugin("idle", ["tap.fm.discriminator"])] });
   page = html(<SignalTaps />);

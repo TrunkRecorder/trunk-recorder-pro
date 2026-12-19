@@ -1120,6 +1120,14 @@ fn serve(a: &Args) {
     let shared = trunk_app::stats::Shared::new();
     // (The systems first: everything kept is kept by their ids.)
     db.set_systems(&cfg);
+    // (Systems gone from the config that nothing is kept of: no longer listed in Setup → Data.)
+    if !db.is_disabled() {
+        match db.forget_removed() {
+            Ok(gone) if !gone.is_empty() => log::info!("Call store: forgot {} removed system(s) with nothing kept", gone.len()),
+            Ok(_) => {}
+            Err(e) => log::warn!("Call store: forgetting removed systems: {e}"),
+        }
+    }
     kept::load_registry(&db, &shared);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(statstore::memory_minutes(&db))));
     let store = statstore::Store::start(series.clone(), db.clone(), opened_storage.stats_days, opened_storage.low_write);

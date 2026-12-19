@@ -92,7 +92,43 @@ test("importTrunkRecorderConfig: talkgroup allow / deny lists come with the plug
   const { plugins } = importTrunkRecorderConfig(JSON.stringify(tr), defaultConfig());
   const sys = (id: string, s: string) => plugins.find((p) => p.id === id)?.systems[s];
   assert.deepEqual(sys("broadcastify", "a"), { apiKey: "k", systemId: 4, talkgroupMode: "only", talkgroupAllow: ["10*", "205"], talkgroupDeny: ["109"] });
-  assert.deepEqual(sys("rdioscanner", "b"), { apiKey: "r", systemId: 2, talkgroupMode: "allBut", talkgroupDeny: ["300-399"] });
+  assert.deepEqual(sys("rdioscanner", "b"), { systemId: 2, talkgroupMode: "allBut", talkgroupDeny: ["300-399"] });
+});
+
+/** What a Trunk Recorder config with these `plugins` blocks (over systems a, b and c) brings, copy by copy. */
+function rdioImport(blocks: object[]) {
+  const tr = {
+    sources: [{ center: 851e6, rate: 2.4e6, driver: "osmosdr", device: "rtl=0" }],
+    systems: ["a", "b", "c"].map((shortName, i) => ({ shortName, type: "p25", control_channels: [851012500 + i * 1e6] })),
+    plugins: blocks,
+  };
+  return importTrunkRecorderConfig(JSON.stringify(tr), defaultConfig()).plugins.map((p) => ({ id: p.id, copyName: p.copyName, config: p.config, systems: p.systems }));
+}
+const rdio = (server: string, systems: object[]) => ({ name: "rdioscanner", library: "librdioscanner_uploader.so", server, systems });
+
+test("importTrunkRecorderConfig: Rdio Scanner's API key is its copy's", () => {
+  assert.deepEqual(rdioImport([rdio("https://rdio.example.com", [{ shortName: "a", apiKey: "k", systemId: 1 }, { shortName: "b", apiKey: "k", systemId: 2 }])]), [
+    { id: "rdioscanner", copyName: undefined, config: { server: "https://rdio.example.com", apiKey: "k" }, systems: { a: { systemId: 1 }, b: { systemId: 2 } } },
+  ]);
+});
+
+test("importTrunkRecorderConfig: systems with another Rdio Scanner key are a copy of their own, named for the server", () => {
+  const got = rdioImport([rdio("https://rdio.example.com", [{ shortName: "a", apiKey: "k1", systemId: 1 }, { shortName: "b", apiKey: "k2", systemId: 2 }, { shortName: "c", apiKey: "k1", systemId: 3 }])]);
+  assert.deepEqual(got, [
+    { id: "rdioscanner", copyName: "rdio.example.com", config: { server: "https://rdio.example.com", apiKey: "k1" }, systems: { a: { systemId: 1 }, c: { systemId: 3 } } },
+    { id: "rdioscanner", copyName: "rdio.example.com 2", config: { server: "https://rdio.example.com", apiKey: "k2" }, systems: { b: { systemId: 2 } } },
+  ]);
+});
+
+test("importTrunkRecorderConfig: each Rdio Scanner block is a copy", () => {
+  const got = rdioImport([rdio("https://one.example.com", [{ shortName: "a", apiKey: "k", systemId: 1 }]), rdio("https://two.example.com", [{ shortName: "b", apiKey: "j", systemId: 9 }])]);
+  assert.deepEqual(
+    got.map((p) => [p.copyName, p.config.server, p.config.apiKey, Object.keys(p.systems)]),
+    [
+      ["one.example.com", "https://one.example.com", "k", ["a"]],
+      ["two.example.com", "https://two.example.com", "j", ["b"]],
+    ],
+  );
 });
 
 test("startProblem and resolvedCenters are the recorder's own (rules.ts)", () => {

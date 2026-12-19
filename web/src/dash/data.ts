@@ -4,7 +4,7 @@
 // a hint (what it means, what to try).
 
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
-import { isRecording, can, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type View } from "../controller.ts";
+import { isRecording, can, pluginOn, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type View } from "../controller.ts";
 import { dur, formatMhz, keyPart, num, pct, signed } from "../fmt.ts";
 import { keepsSites, seriesKeys } from "../rules.ts";
 import { SPANS } from "../spans.gen.ts";
@@ -12,6 +12,8 @@ import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
 import { CODECS, SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
+import { copyName } from "../pluginSettings.ts";
+import { parseLabel } from "../protocol.ts";
 import type { Config, FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StatsRange, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
@@ -499,11 +501,17 @@ export function sourceHealth(s: AppState, src: SourceStatus): Health {
   return healthOf(s, problemsOf(s, "source", src.id), OK(src.unused ? UNUSED_SOURCE : "Clean"));
 }
 
-/** A plugin: off, the recorder's problem with it, waiting for recording, or what it says. */
+/** A plugin: off, the recorder's worst problem with one of its copies (said to be that copy's, with several), waiting
+ * for recording, or what it says. */
 export function pluginHealth(s: AppState, p: PluginInfo, on: boolean): Health {
   if (!on) return { level: "idle", why: "Off" };
   const r = p.runtime;
-  return healthOf(s, problemsOf(s, "plugin", p.id), r.state === "off" ? { level: "idle", why: "Starts with recording" } : OK(r.message || "Working"));
+  const rank = { error: 0, warning: 1, info: 2 } as const;
+  const ps = problems(s).filter((x) => x.about.of === "plugin" && parseLabel(x.about.id).id === p.id).sort((a, b) => rank[a.level] - rank[b.level]);
+  const h = healthOf(s, ps, r.state === "off" ? { level: "idle", why: "Starts with recording" } : OK(r.message || "Working"));
+  const worst = ps.find((x) => x.level !== "info");
+  const own = worst?.about.of === "plugin" ? copyName(s.config, p.id, parseLabel(worst.about.id).copy) : "";
+  return own ? { ...h, why: `${own}: ${h.why}` } : h;
 }
 
 /** What to do about a RAM spool that went while the app ran, by its kind. */
@@ -592,7 +600,7 @@ export function decodeHealth(s: AppState): Health {
 
 export function pluginsHealth(s: AppState): Health {
   const ps = s.plugins?.plugins ?? [];
-  const on = (id: string) => !!s.config?.plugins?.[id]?.enabled;
+  const on = (id: string) => pluginOn(s.config, id);
   const ons = ps.filter((p) => on(p.id));
   return ons.length ? worstOf(ons, (p) => p.manifest?.name ?? p.id, (p) => pluginHealth(s, p, true)) : { level: "idle", why: "No plugins on" };
 }
@@ -632,7 +640,7 @@ export function connections(s: AppState): Connection[] {
     failed: `${x.fails} of ${x.tries}`,
   }));
   for (const p of s.plugins?.plugins ?? []) {
-    if (!s.config?.plugins?.[p.id]?.enabled || p.runtime.state === "off") continue;
+    if (!pluginOn(s.config, p.id) || p.runtime.state === "off") continue;
     for (const e of p.runtime.metrics?.endpoints ?? []) {
       const state = e.state === "unknown" ? "nothing sent yet" : e.state === "up" ? "answers" : `${e.state}${e.lastError ? `: ${e.lastError}` : ""}`;
       rows.push({ name: e.name, plugin: p.manifest?.name ?? p.id, level: ENDPOINT_LEVEL[e.state], state, ms: e.latencyMs ?? null, lastOk: e.lastOk ?? null });

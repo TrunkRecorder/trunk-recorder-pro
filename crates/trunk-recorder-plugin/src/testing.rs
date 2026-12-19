@@ -186,6 +186,7 @@ pub fn hello(dir: &Path, config: Value) -> Hello {
         data_dir,
         audio_formats: vec!["wav".into(), format::M4A.into()],
         sources: vec![SourceScope { id: 1, index: 0, title: "Source 1".into(), name: "RTL-SDR SN 00000001".into(), driver: "rtlsdr".into(), ..Default::default() }],
+        copy: CopyInfo { number: 1, name: String::new(), label: "test".into() },
     }
 }
 
