@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Removed systems with nothing left are no longer listed** (#438). In **Setup → Data → Export and delete**, a system
+  gone from the config stayed in the **Systems** list after its data was deleted unless every kind had been ticked,
+  **Dashboard history** included. Now it's forgotten as soon as nothing of it is kept, whichever kinds went, and at
+  each start and **Compact DB**, so old copies left by a config with no system `id`s clear on their own. Dashboard
+  history is kept by short name, so a removed copy named like a system in the config has none of its own: it shows
+  0 series, and deleting or exporting its history no longer touches the live system's charts.
 - **Interfaces: an oldest supported API, and a Needs an update mark.** When a breaking change raises the oldest
   interface API a recorder takes, an installed interface written for an older one is marked **Needs an update** (served
   still), and the store won't install that release. `interfaces` has `apiOldest` and each one's `apiFit`. It's `1` for now,

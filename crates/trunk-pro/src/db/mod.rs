@@ -461,14 +461,28 @@ impl Db {
 
     /// Every system the store has, and how much of each it keeps ([`Store::data_systems`]).
     pub fn data_systems(&self) -> Result<Vec<(i64, String, trunk_app::protocol::DataCounts)>, String> {
-        self.store()?.data_systems()
+        self.store()?.data_systems(&self.config_ids())
+    }
+
+    /// The config's system ids, as [`Db::set_systems`] was last told.
+    fn config_ids(&self) -> Vec<i64> {
+        self.0.as_deref().map(|i| i.systems.read().unwrap().all.iter().map(|(id, _)| *id).collect()).unwrap_or_default()
     }
 
     /// Delete `kinds` of a system's data (none: every system's), once
-    /// every write sent before has been committed ([`Store::delete`]).
-    pub fn delete(&self, kinds: &[trunk_app::protocol::DataKind], system_id: Option<i64>, forget: bool, now_ms: i64) -> Result<trunk_app::protocol::DataCounts, String> {
+    /// every write sent before has been committed, and forget the systems
+    /// gone from the config left with nothing ([`Store::delete`]).
+    pub fn delete(&self, kinds: &[trunk_app::protocol::DataKind], system_id: Option<i64>, now_ms: i64) -> Result<trunk_app::protocol::DataCounts, String> {
         self.flush()?;
-        self.store()?.delete(kinds, system_id, forget, now_ms)
+        self.store()?.delete(kinds, system_id, &self.config_ids(), now_ms)
+    }
+
+    /// Forget the systems gone from the config that the store keeps
+    /// nothing of, once every write sent before has been committed
+    /// ([`Store::forget_removed`]): the ids forgotten.
+    pub fn forget_removed(&self) -> Result<Vec<i64>, String> {
+        self.flush()?;
+        self.store()?.forget_removed(&self.config_ids())
     }
 
     /// Give deleted rows' space back to the disk, once every write sent
@@ -480,7 +494,7 @@ impl Db {
 
     /// A page of a table to export ([`Store::export`]).
     pub fn export(&self, table: trunk_app::protocol::DataTable, system_id: Option<i64>, after: Option<&[sql::V]>, limit: usize) -> Result<store::ExportPage, String> {
-        self.store()?.export(table, system_id, after, limit)
+        self.store()?.export(table, system_id, &self.config_ids(), after, limit)
     }
 
     /// The bytes the store has written to disk since it opened: SQLite's
@@ -908,7 +922,7 @@ mod tests {
             assert_eq!(hist.len(), 3, "{hist:?} ({})", db.kind());
             assert_eq!(all(DataTable::DashboardHistory, None, 2).len(), 8);
 
-            let n = db.delete(DataKind::ALL, Some(a), false, 5_000_000).unwrap();
+            let n = db.delete(DataKind::ALL, Some(a), 5_000_000).unwrap();
             assert_eq!((n.calls, n.talkgroups, n.talker_aliases, n.history_series), (5, 2, 1, 2), "{}", db.kind());
             assert_eq!(db.count(&format!("select count(*) from calls where system_id = {b}")), 5, "the other system's stay");
             assert_eq!(db.count(&format!("select count(*) from call_transmissions where system_id = {a}")), 0, "with their calls");
@@ -920,14 +934,55 @@ mod tests {
             assert_eq!(db.count(&format!("select count(*) from systems where id = {a}")), 1, "still the config's");
 
             // Gone from the config, all of it deleted: forgotten too.
-            db.delete(DataKind::ALL, Some(b), true, 5_000_000).unwrap();
+            db.set_systems(&trunk_app::Config::from_json(&format!(r#"{{"systems":[{{"shortName":"a","id":{a}}}]}}"#)).unwrap());
+            db.delete(DataKind::ALL, Some(b), 5_000_000).unwrap();
             assert_eq!(db.count(&format!("select count(*) from systems where id = {b}")), 0, "{}", db.kind());
-            let n = db.delete(&[DataKind::DashboardHistory], None, false, 0).unwrap();
+            let n = db.delete(&[DataKind::DashboardHistory], None, 0).unwrap();
             assert_eq!((n.history_series, db.count("select count(*) from stats_minutes")), (2, 0));
             // Compacted, the space deleted rows left goes back (the tables stay).
             let (before, after) = db.compact().unwrap();
             assert!(after > 0 && after <= before, "{before} → {after} ({})", db.kind());
             assert_eq!(db.count("select count(*) from calls"), 0);
+        }
+    }
+
+    /// #438: a config with no ids, read again, leaves copies of its
+    /// systems in the store (same short names, removed). The dashboard's
+    /// series are kept by name, so they're the config's system's, not a
+    /// copy's: never counted, exported or deleted as a copy's. A copy with
+    /// nothing left is forgotten whichever kinds were deleted, the rest of
+    /// them with it, and at the start ([`Db::forget_removed`]).
+    #[test]
+    fn removed_copies_of_a_system_are_forgotten() {
+        use trunk_app::protocol::{DataKind, DataTable};
+        use trunk_app::stats::HourRow;
+        for db in Db::for_each_backend("removed-copies", Duration::from_millis(10)) {
+            db.send(Change::Systems(vec![(1, "west".into(), "p25".into()), (2, "west".into(), "p25".into()), (3, "gone".into(), "p25".into())]));
+            db.set_systems(&trunk_app::Config::from_json(r#"{"systems":[{"shortName":"west","id":5}]}"#).unwrap());
+            db.send(Change::Talkgroups { system_id: 1, rows: trunk_core::trunk::parse_rows("Decimal,Alpha Tag\n1,One\n") });
+            db.send(Change::Units { system_id: 1, aliases: vec![(7, trunk_core::trunk::UnitAlias { alias: "E7".into(), time: 1000, ..Default::default() })] });
+            let hour = |series: &str| HourRow { series: series.into(), t: 0, avg: 1.0, lo: 0.0, hi: 2.0, n: 60 };
+            db.send(Change::StatsHours(vec![hour("sys/west/calls"), hour("sys/west"), hour("sys/gone/calls")]));
+            db.flush().unwrap();
+
+            let history = |db: &Db| db.data_systems().unwrap().into_iter().map(|(id, _, c)| (id, c.history_series)).collect::<Vec<_>>();
+            assert_eq!(history(&db), [(3, 1), (1, 0), (2, 0), (5, 2)], "the live west's, not a copy's ({})", db.kind());
+            assert!(db.export(DataTable::DashboardHistory, Some(1), None, 10).unwrap().rows.is_empty());
+            assert_eq!(db.export(DataTable::DashboardHistory, Some(5), None, 10).unwrap().rows.len(), 2);
+            assert_eq!(db.delete(&[DataKind::DashboardHistory], Some(1), 0).unwrap().history_series, 0);
+            assert_eq!(db.count("select count(*) from series"), 3, "the live west's charts stay");
+
+            // (Not every kind ticked: what's left decides.)
+            let n = db.delete(&[DataKind::Talkgroups, DataKind::TalkerAliases], Some(1), 0).unwrap();
+            assert_eq!((n.talkgroups, n.talker_aliases), (1, 1));
+            assert_eq!(db.system_names().unwrap(), [(3, "gone".to_string()), (5, "west".to_string())], "both copies forgotten, gone's charts keep it ({})", db.kind());
+            db.delete(&[DataKind::DashboardHistory], Some(3), 0).unwrap();
+            assert_eq!(db.system_names().unwrap(), [(5, "west".to_string())]);
+
+            // At the start: one left with nothing, forgotten.
+            db.send(Change::Systems(vec![(4, "west".into(), "p25".into())]));
+            assert_eq!(db.forget_removed().unwrap(), [4]);
+            assert_eq!(db.forget_removed().unwrap(), Vec::<i64>::new());
         }
     }
 
