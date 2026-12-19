@@ -331,7 +331,7 @@ mod tests {
             assert_eq!(db.one("s/b").unwrap().unwrap().products.len(), 2);
 
             // Setup → Data, delete calls: the same.
-            db.delete(&[trunk_app::protocol::DataKind::Calls], None, false, 10_000).unwrap();
+            db.delete(&[trunk_app::protocol::DataKind::Calls], None, 10_000).unwrap();
             let mut r = crate::db::row::tests::record(1, 20_000);
             r.transmission_id = "t-b".into();
             db.send(Change::Call { row: call_row("s/b-again", &r, true, true, None, 0), live: true });
