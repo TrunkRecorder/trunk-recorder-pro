@@ -69,6 +69,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - Setup → Data's **Export** buttons were in the browser's link blue.
 - A plugin that needs nothing of a system (Transcribe) no longer marks each of its systems **Not set up** until
   something is set there: a system needs only the settings the plugin marks as required.
+- **Files that aren't kept are no longer left behind when the recorder is closed** (#432). With **Keep .wav** off,
+  a call's WAV waits in the recordings folder until its plugins are done with it (in the RAM spool, where there
+  is one; Windows has none). Closing or updating the recorder while a plugin still had calls forgot them, so
+  their WAVs stayed for good. Now the calls still waiting are written down when recording stops and picked up at
+  the next start: a plugin that kept its queue reports on them and they're settled as usual, and one that
+  doesn't has an hour of recording before they count as failed. A file that can't be deleted (open in another
+  program on Windows) is now said in the log.
 
 ## [0.8.0] — 2026-12-18
 

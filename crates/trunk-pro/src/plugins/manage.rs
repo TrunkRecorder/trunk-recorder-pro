@@ -429,9 +429,11 @@ impl Plugins {
     }
 
     /// Keep held calls on disk from now on, take back those the run before
-    /// left there, and time them by `cfg`'s delays.
+    /// left there, and time them by `cfg`'s delays. The same for the calls a plugin
+    /// still had when the run before stopped ([`Archive::keep_in`]).
     pub fn open_hold(&self, cfg: &Config) {
         self.set_delays(cfg);
+        self.archive.keep_in(&crate::paths::data_dir().join("plugin-waiting.json"));
         self.hold.open(&crate::paths::data_dir().join("plugin-hold"));
     }
 
@@ -590,6 +592,8 @@ impl Plugins {
         // (Before it stops: what's due meanwhile waits for the next recording.)
         self.hold.detach();
         let old = self.host.lock().unwrap().take();
+        // (Before their grace: the recorder may be ended during it.)
+        self.archive.closing();
         if let Some(h) = old {
             alone(h).shutdown(grace);
         }
