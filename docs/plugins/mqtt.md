@@ -15,7 +15,7 @@ Node-RED, dashboards) read them unchanged.
 
 ## Setting it up
 
-1. On **Plugins** > **Install & settings**, find **MQTT** under **Find plugins** and press
+1. On **Setup** > **Plugins** > **Install**, find **MQTT** under **Find plugins** and press
    **Install** (or run `trunk-pro plugin install mqtt`). Use version 0.1.7 or later with
    Trunk Recorder Pro 0.2.0 or later: an older one reports a call's signal, noise and frequency error as 0.
 2. In **Setup** > **Plugins**, turn **MQTT** on, and fill in **Broker** (`tcp://host:1883`; `ssl://`,
@@ -24,7 +24,7 @@ Node-RED, dashboards) read them unchanged.
 
 It works over MQTT 3.1.1 or 5. A slow or unreachable broker never holds up recording: messages wait
 in a queue with an age and a size limit, and the oldest are dropped past them. The broker's state, the
-queue and what has been sent are on the plugin's card on the Plugins page's Health tab.
+queue and what has been sent are on the plugin's card on the Plugins page.
 
 ## Settings
 

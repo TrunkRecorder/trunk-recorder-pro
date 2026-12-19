@@ -117,11 +117,10 @@ export function missing(schema: PluginSchema | undefined, values: PluginValues |
     .map((k) => labelOf(schema, k));
 }
 
-/** Is a system set up for a plugin? Its required fields are filled in; when
- * the plugin marks none, it has a setting of its own (or one from the copy's). */
+/** Is a system set up for a plugin? Its required fields are filled in (here or in the copy's): a plugin that marks
+ * none needs nothing of a system, so it is. */
 export function systemSetUp(m: PluginManifest, values: PluginValues | undefined, inherited: PluginValues | undefined): boolean {
-  if (requiredOf(m.system_config).length) return missing(m.system_config, values, inherited).length === 0;
-  return fieldsOf(m.system_config).some(([k]) => !blankValue(values?.[k]) || !blankValue(inherited?.[k]));
+  return missing(m.system_config, values, inherited).length === 0;
 }
 
 /** What a system's settings for a copy (`v`: own, override, sites') still need, by label, the copy's settings (`every`)

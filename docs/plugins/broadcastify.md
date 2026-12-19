@@ -26,7 +26,7 @@ your recorder records to it. It does what Trunk Recorder's built-in Broadcastify
 
 ## Setting it up
 
-1. On **Plugins** > **Install & settings**, find **Broadcastify Calls** under **Find plugins** and
+1. On **Setup** > **Plugins** > **Install**, find **Broadcastify Calls** under **Find plugins** and
    press **Install** (or run `trunk-pro plugin install broadcastify`).
 2. In **Setup** > **Plugins**, turn **Broadcastify Calls** on. Leave **Upload server** as it is
    unless Broadcastify tells you otherwise.

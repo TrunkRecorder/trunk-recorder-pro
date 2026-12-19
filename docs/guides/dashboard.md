@@ -369,8 +369,8 @@ the recorder some work. This is not the same as the app's log file: see
 
 ## Plugins
 
-The **Health** tab has a card for each plugin that's on (**Install & settings** is covered in
-[Plugins](../plugins/README.md)):
+The **Plugins** page has a card for each plugin that's on (installing them and their settings are in
+Setup > Plugins, covered in [Plugins](../plugins/README.md)):
 
 | Number | What it is |
 |---|---|

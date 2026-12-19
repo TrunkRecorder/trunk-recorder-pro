@@ -62,7 +62,7 @@ background noise.
 
 ## Editing signals
 
-A system's signals are in Setup → Systems (or Conventional), in the system's card, under **Plugins**
+A system's signals are in Setup → Systems, in the system's card, under **Call path**
 → **Signals** (a disclosure, listing how many there are). Type
 one in from a paging list: each kind asks for what it is, a page's tone A and tone B, a long tone's
 one tone, DTMF or KNOX digits, a Morse ID's text. Lengths are only what ▶ plays (pressed again, it

@@ -19,10 +19,19 @@
 //!   and `"x-actions"` (an array's items: their title, their buttons); see
 //!   docs/developer/plugins/protocol.md#settings-schemas
 //! - `"x-required": true` — the field has to be filled in: until it is, the
-//!   recorder shows the plugin, or that system, as not set up. ([`normalize`]
+//!   recorder shows the plugin, or that system, as needing setup. ([`normalize`]
 //!   moves these into the object's `required` list; `#[schemars(required)]`
 //!   doesn't work on a `#[serde(default)]` struct, so mark them this way:
 //!   `#[schemars(extend("x-required" = true))]`.)
+//! - `"x-enabled-when": {"<field>": <condition>}` — can be set only while
+//!   the object's other fields are so (a value, a list, `{"pattern": "…"}`
+//!   or `{"not": …}`): shown off and greyed when not
+//! - `"x-advanced": true` — what few change: the recorder folds these under
+//!   **More**, below the other settings, until one is set
+//!   (`#[schemars(extend("x-advanced" = true))]`). A number with both a
+//!   `minimum` and a `maximum` (`#[schemars(range(min = 0, max = 60))]`) is a
+//!   slider with its box; a title that ends with a unit ("Shortest call, s")
+//!   has it shown inside the box.
 //!
 //! Fields are shown in `x-order` (the struct's order, added by [`normalize`]).
 //! Each may have a `title` (else the key, spelled out), a `description`

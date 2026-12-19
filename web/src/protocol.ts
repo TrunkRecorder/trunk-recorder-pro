@@ -1865,8 +1865,13 @@ export interface PluginSchema {
   maximum?: number;
   /** A number's step (a slider's, with `x-slider`). */
   multipleOf?: number;
-  /** A number drawn as a slider, from `minimum` to `maximum` in steps of `multipleOf`. */
+  /**
+   * A number drawn as a slider alone, from `minimum` to `maximum` in steps of `multipleOf` (a level: "+3"). Without
+   * it, a number with both a `minimum` and a `maximum` is a slider with its box to type in.
+   */
   "x-slider"?: boolean;
+  /** What few change: folded under the other settings, as "More", until it's set. */
+  "x-advanced"?: boolean;
   items?: PluginSchema;
   /** Fields that have to be filled in (of an object). */
   required?: string[];
@@ -1889,8 +1894,18 @@ export interface PluginSchema {
   "x-title"?: string;
   /** An object in a list: its line in the list, as segments ("{event}", "{systems|any system}", "→ {to}"). */
   "x-summary"?: string[];
-  /** Shown only when the object's other fields are so: `{"type": "command"}`, `{"event": ["signal", "tone"]}`. */
+  /**
+   * Shown only when the object's other fields are so: `{"type": "command"}`, `{"event": ["signal", "tone"]}`. Each
+   * field's condition is a value, a list of values, `{"pattern": "<regular expression>"}` (its text matches, in
+   * either case) or `{"not": <any of these>}`.
+   */
   "x-when"?: Record<string, unknown>;
+  /**
+   * Can be set only when the object's other fields are so (conditions as `x-when`'s): when not, it's shown switched
+   * off and greyed, and keeps its value. For what only applies with another setting as it is (what only the user's
+   * own server takes); the plugin itself must leave it out then too.
+   */
+  "x-enabled-when"?: Record<string, unknown>;
   /** On a list of strings: talkgroups, typed as everywhere else in the app ("1001 1000-1099; 507*") and checked. */
   "x-talkgroups"?: boolean;
   /** Buttons on this object (an item of a list, or the whole settings): each sends the plugin the object as edited. */

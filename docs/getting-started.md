@@ -139,8 +139,9 @@ The last screen, *You're all set*, sums up what was set up. Press **Start record
 
 ## Setting it up without the guide
 
-Everything the guide does can be done on the **Setup** page, which has six tabs: **Systems**,
-**Conventional**, **Radios**, **Recording**, **Data** and **Plugins**.
+Everything the guide does can be done on the **Setup** page, whose tabs are in three groups:
+**Capture** (**Systems**, **Radios**), **Recordings** (**Recording**, **Data**) and **Connections**
+(**Access**, **Plugins**, **Interfaces**). **Find a setting**, at the top right, finds one by name.
 
 ### Find my system
 
@@ -170,7 +171,7 @@ Then, on its site under **Sites** (open it):
 
 Each system card shows whether its control channel lands inside a source ("CC → 1")
 or not ("CC → none"). To record another site of the same
-system, **Add site** under **Sites**: see [Multi-site](guides/multi-site.md). The other keys are described in the
+system, **Add a site** under **Sites**: see [Multi-site](guides/multi-site.md). The other keys are described in the
 [configuration reference](configuration/systems.md).
 
 ## Set up the radio

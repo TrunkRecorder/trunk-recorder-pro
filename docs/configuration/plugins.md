@@ -34,7 +34,7 @@ kept beside it as `config.json.before-<version>`: see [Upgrading from before cop
 Most plugins run once: one copy. Another copy is the same plugin run again with settings of its own,
 to upload to a second server, say. **Each server is its own copy**: a copy has one server (and, for
 Rdio Scanner, one API key), and the systems it's on for. A system that should go somewhere else goes in
-another copy. In Setup → Plugins, **Add copy** on a plugin's card adds one.
+another copy. In Setup → Plugins, **Add a copy** (**Add a server**, for a plugin with a server of its own) on a plugin's card adds one.
 
 The top-level `plugins` object is keyed by plugin id. Each entry:
 
@@ -246,10 +246,12 @@ A call's files stay until every plugin it was held for has had it: the plugin's 
 call counts from when it's given the call. With a RAM spool, held calls wait there; the spool's
 sweep for forgotten files waits the longest delay longer.
 
-In Setup, a plugin's card on the **Plugins** tab sets its delay on every system, and **Plugin delays
-on every system** below the cards holds the other top-level rules. A system's card has **Plugin
-delays** under Plugins for its own, with what they come to for each plugin. The Plugins page shows
-how many calls are waiting for each plugin.
+In Setup, the **Delays** section under the plugin cards on **Plugins** > **Settings** holds every rule
+in one table: each row has the **System** (every system, or one), its **Talkgroups**, the **Plugin**
+and the **Delay** in minutes (on a phone each rule is a card of its own), and **Add a delay** adds a
+row. Under the table, **In effect** says what the rules come to for each system. A system's card
+shows each plugin's delay beside it in its **Call path**; clicking it (or **+ Delay**, when there is
+none) jumps to the table. The Plugins page shows how many calls are waiting for each plugin.
 
 ## When changes apply
 

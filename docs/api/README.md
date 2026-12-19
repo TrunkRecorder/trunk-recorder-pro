@@ -131,7 +131,7 @@ scripts, styles, images, more pages. There's no server side: everything runs
 in the browser. There's no build step unless you want one; a bundler's output
 folder (`dist/`) works too.
 
-**On the Interfaces page** (or `trunk-pro interface add <folder>`): **Add a
+**In Setup > Interfaces > Install** (or `trunk-pro interface add <folder>`): **Add a
 folder…** serves it on the next free port, at once. In the config file:
 
 ```json
@@ -366,7 +366,7 @@ recorder's computer. Three things keep that safe:
 
 To use the API from a page the recorder **doesn't** serve (a dev server, a
 page on another machine, a file), add the page's origin to `allowedOrigins`
-in the `server` section of the config, or on the Interfaces page under
+in the `server` section of the config, or in Setup > Interfaces under
 **Pages served elsewhere**. Such a page gets the access of the port it uses
 (control on the recorder's own). With signing in on, being listed only lets
 it in the door: it must also send a token ([below](#a-page-on-another-origin)),
