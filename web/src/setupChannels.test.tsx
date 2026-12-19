@@ -131,7 +131,7 @@ test("a system with several sites: Conversations suggested off, in its own Recor
   c.conventional.push(newConventional(c, { shortName: "town", channels: [row(154_325_000, "fm", { name: "Town" })] }));
   transport.onMessage({ type: "config", config: c, version: 1 } as never);
   const two = text(renderToString(<SystemCard c={c} i={0} />));
-  assert.match(two, /Recording — defaults — 1 suggested/);
+  assert.match(two, /Recording as Recording 1 suggested/);
   assert.match(two, /Suggested: Off, for a system with several sites/);
   assert.doesNotMatch(text(renderToString(<SystemCard c={c} i={1} />)), /suggested|Suggested/, "one site");
   // Turned off for it: nothing more to suggest.

@@ -1,9 +1,9 @@
-// Plugins (desktop app). The Plugins page manages them: the installed ones,
-// how each is doing while recording, its log, updates and uninstalling, and
-// the plugin store (the registry's plugins, to install). They're set up in
-// Setup, like the rest of the recorder: on or off and their settings for the
-// whole recorder on its Plugins tab, their settings for each system on that
-// system's card. All of it is in the config, saved as it's typed; while
+// Plugins (desktop app). The Plugins page shows how they're doing (dash/
+// PluginHealth.tsx). Everything about them that's changed is in Setup, on
+// its Plugins tab: Settings (each installed plugin: on or off, its copies,
+// each copy's settings and its settings for each system, updates,
+// uninstalling, and the delays) and Install (the plugin store, a file of
+// your own). All of it is in the config, saved as it's typed; while
 // recording, plugins restart when their settings change.
 //
 // The settings forms are drawn from the schemas plugins describe themselves
@@ -28,6 +28,7 @@ import {
   setPluginSiteOn,
   setPluginSystemOn,
   settingsOpened,
+  setSetupTab,
   setView,
   systemAt,
   useApp,
@@ -42,16 +43,19 @@ import {
   holdChange,
   savePluginForm,
   type HeldForm,
+  type StoreTab,
+  openSetup,
 } from "./controller.ts";
-import { activeSystems, siteNameOf } from "./config.ts";
+import { activeSystems, receiverOf, siteNameOf, systemColor } from "./config.ts";
+import { sourceNames } from "./rules.ts";
 import { range, within } from "./limits.ts";
-import { EveryDelays, PluginDelay } from "./Delays.tsx";
+import { DelaysSection, delayText, effectOn } from "./Delays.tsx";
 import { IconPuzzle, IconUpload, IconWave } from "./Onboarding.tsx";
 import { showTodo } from "./Setup.tsx";
-import { CopyButton, DraftInput, NumberInput, ReleaseSlider, TextArea, TextInput, Toggle } from "./inputs.tsx";
+import { CopyButton, DraftInput, LabelText, NumberInput, OriginMark, ReleaseSlider, SliderNumber, TextArea, TextInput, Toggle, unitOf, type Origin } from "./inputs.tsx";
 import { numberList, talkgroupList, talkgroupProblem, textList } from "./fieldText.ts";
-import { Card as SetupCard, ExpandAll, Group, Section, Switch } from "./SetupLayout.tsx";
-import { Card, Fig } from "./charts.tsx";
+import { Card as SetupCard, ExpandAll, Fold, Group, Section, SubTabs, Switch } from "./SetupLayout.tsx";
+import { Card, Fig, Info } from "./charts.tsx";
 import { clockAt } from "./fmt.ts";
 import { ToneList } from "./ToneList.tsx";
 import { copyTarget, heldPlace, openTodos, systemTarget } from "./todo.ts";
@@ -107,13 +111,13 @@ function hasKeys(c: Config): boolean {
 }
 
 /** A plugin's copies to show: the config's, or (not set up yet) the one it starts with. */
-const shownCopies = (c: Config | null, id: string): PluginCopy[] => {
+export const shownCopies = (c: Config | null, id: string): PluginCopy[] => {
   const all = copiesOf(c, id);
   return all.length ? all : newPluginSetup().copies;
 };
 
 /** What copy `copy` of a plugin says of itself while it runs (`runtime.copies`). */
-const copyRuntime = (p: PluginInfo, copy: number) => p.runtime.copies?.find((x) => x.copy === copy);
+export const copyRuntime = (p: PluginInfo, copy: number) => p.runtime.copies?.find((x) => x.copy === copy);
 
 function isUrl(s: string): boolean {
   try {
@@ -344,10 +348,38 @@ function Menu(props: { id: string; options: { value: string; label: string }[]; 
 const textByComma = textList(/,/);
 const numbersByComma = numberList(/,/);
 
-function SchemaField(props: { name: string; schema: PluginSchema; value: unknown; onChange: (v: unknown) => void; id: string; inherited?: unknown; required?: boolean; panel?: boolean }) {
+/** The longest a setting's description is shown whole under it; a longer one is cut at its first break, the whole of it behind the label's ⓘ. */
+const HINT_MAX = 64;
+
+/** A description as a field shows it: `hint` under the field, `info` (the whole of it, when cut) behind an ⓘ. */
+export function splitHint(text: string | undefined): { hint?: string; info?: string } {
+  if (!text || text.length <= HINT_MAX) return { hint: text };
+  // The first place it pauses: " · ", the end of a sentence, a colon, a bracket.
+  const breaks = [" · ", ". ", ": ", "; ", " ("].map((b) => text.indexOf(b)).filter((i) => i >= 8 && i <= HINT_MAX);
+  return { hint: breaks.length ? text.slice(0, Math.min(...breaks)) : undefined, info: text };
+}
+
+/** Whether two setting values are the same (lists and objects by what's in them). */
+const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+function SchemaField(props: { name: string; schema: PluginSchema; value: unknown; onChange: (v: unknown) => void; id: string; inherited?: unknown; from?: string; over?: boolean; required?: boolean; panel?: boolean }) {
   const { schema: f, value, onChange, id, inherited } = props;
   const label = f.title ?? spell(props.name);
-  const hint = f.description;
+  const { hint, info } = splitHint(f.description);
+  // Where its value is from: set here over another's (a system's over the copy's), another's, or changed from the plugin's default.
+  const isSet = !emptyValue(value) || typeof value === "boolean";
+  // (A system's own setting, with nothing above it to replace, is just its setting: no mark.)
+  const origin: Origin | undefined = props.from
+    ? isSet
+      ? props.over || !emptyValue(inherited)
+        ? { changed: true, changedTitle: emptyValue(inherited) ? `Changed here · not as ${props.from}` : `Changed here · ${props.from}: ${summaryValue(f, inherited)}` }
+        : undefined
+      : emptyValue(inherited) && !props.over
+        ? undefined
+        : { from: props.from }
+    : isSet && !emptyValue(f.default) && !sameValue(value, f.default)
+      ? { changed: true, changedTitle: `Changed · default: ${summaryValue(f, f.default)}` }
+      : undefined;
   const [shown, setShown] = useState(false);
   const c = useApp().config;
   const root = useContext(FormRoot);
@@ -388,9 +420,7 @@ function SchemaField(props: { name: string; schema: PluginSchema; value: unknown
   if (isList(f)) return <ObjectList f={f} label={label} hint={hint} value={value} onChange={onChange} id={id} panel={props.panel} />;
   if (f.type === "boolean") {
     const on = typeof value === "boolean" ? value : fallback === true;
-    return (
-      <Toggle id={id} label={label} hint={hint} checked={on} onChange={onChange} />
-    );
+    return <Toggle id={id} label={label} hint={hint} info={info} origin={origin} checked={on} onChange={onChange} />;
   }
 
   let control: React.ReactNode;
@@ -427,6 +457,27 @@ function SchemaField(props: { name: string; schema: PluginSchema; value: unknown
     const signed = f.minimum < 0;
     const text = (v: number) => `${signed && v > 0 ? "+" : ""}${v.toFixed(digits)}`;
     control = <ReleaseSlider id={id} className="plugin-slider" min={f.minimum} max={f.maximum} step={step} value={cur} label={label} text={text} onChange={onChange} />;
+  } else if ((f.type === "integer" || f.type === "number") && f.minimum !== undefined && f.maximum !== undefined) {
+    // A number with a range: a slider across it and its box.
+    const step = f.multipleOf ?? (f.type === "integer" ? 1 : (f.maximum - f.minimum) / 100);
+    control = (
+      <SliderNumber
+        id={id}
+        label={label}
+        min={f.minimum}
+        max={f.maximum}
+        step={step}
+        value={typeof value === "number" ? value : undefined}
+        fallback={typeof fallback === "number" ? fallback : undefined}
+        placeholder={fallback !== undefined && fallback !== null ? String(fallback) : ""}
+        onChange={onChange}
+      />
+    );
+    if (typeof value === "number") {
+      if (f.type === "integer" && !Number.isInteger(value)) problem = "A whole number";
+      else if (value < f.minimum) problem = `At least ${f.minimum}`;
+      else if (value > f.maximum) problem = `At most ${f.maximum}`;
+    }
   } else if (f.type === "integer" || f.type === "number") {
     control = (
       <NumberInput
@@ -485,9 +536,13 @@ function SchemaField(props: { name: string; schema: PluginSchema; value: unknown
 
   return (
     <div className="field">
-      <label className="field-label" htmlFor={id}>
-        {label}
-      </label>
+      <span className="field-label">
+        <label htmlFor={id}>
+          <LabelText label={label} />
+        </label>
+        {info && <Info label={label}>{info}</Info>}
+        <OriginMark origin={origin} />
+      </span>
       {control}
       {problem ? (
         <span className="field-hint bad-text">{problem}</span>
@@ -520,45 +575,73 @@ export function SchemaFields(props: {
   omit?: string[];
   /** The system's talkgroups (a system's settings): named in a talkgroup picker. */
   talkgroups?: Talkgroup[];
+  /** Whose values `inherited` are ("OpenMHz · Home"): said beside each field left to them. */
+  from?: string;
+  /** These are a copy's settings set again (a system's overrides): each one set is marked, each one not says whose applies. */
+  over?: boolean;
 }) {
   const required = props.required ?? requiredOf(props.schema);
   // The SDK's Talkgroups: one picker where its menu is, its lists in it ([`PICK_KEYS`]).
   const picks = picksTalkgroups(props.schema);
   const picker = (k: string) => picks && k === "talkgroupMode";
   const fields = fieldsOf(props.schema).filter(([k, f]) => !props.omit?.includes(k) && (picker(k) || (picks && PICK_KEYS.some((x) => x === k)) ? picker(k) : applies(props.schema, props.values, f)));
+  const draw = ([k, f]: [string, PluginSchema]) => {
+    const field = picker(k) ? (
+      <div key={k} className="field">
+        <span className="field-label">{f.title ?? spell(k)}</span>
+        <TalkgroupPicker label={f.title ?? spell(k)} value={pickOf(props.values) ?? pickOf(props.inherited)} names={props.talkgroups ?? []} onChange={(v) => props.onChange(withPick(props.values, v))} />
+      </div>
+    ) : (
+      <SchemaField
+        key={k}
+        name={k}
+        schema={f}
+        id={`${props.id}-${k}`}
+        value={props.values[k]}
+        inherited={props.inherited?.[k]}
+        from={props.from}
+        over={props.over}
+        required={required.includes(k)}
+        onChange={(v) => {
+          const next = { ...props.values };
+          if (v === undefined) delete next[k];
+          else next[k] = v;
+          props.onChange(next);
+        }}
+      />
+    );
+    return props.grid ? (
+      <div key={k} className={wide(f) || picker(k) ? "wide" : ""}>
+        {field}
+      </div>
+    ) : (
+      field
+    );
+  };
+  // What few change (`x-advanced`) is folded under the rest, as "More": open by itself once one of them is set.
+  const more = fields.filter(([k, f]) => f["x-advanced"] && !required.includes(k) && !picker(k));
+  const main = fields.filter((x) => !more.includes(x));
+  const moreSet = more.filter(([k]) => !emptyValue(props.values[k]) || typeof props.values[k] === "boolean");
+  const layout = props.grid ? "plugin-grid" : "stack plugin-fields";
   return (
-    <div className={props.grid ? "plugin-grid" : "stack plugin-fields"}>
-      {fields.map(([k, f]) => {
-        const field = picker(k) ? (
-          <div key={k} className="field">
-            <span className="field-label">{f.title ?? spell(k)}</span>
-            <TalkgroupPicker label={f.title ?? spell(k)} value={pickOf(props.values) ?? pickOf(props.inherited)} names={props.talkgroups ?? []} onChange={(v) => props.onChange(withPick(props.values, v))} />
-          </div>
-        ) : (
-          <SchemaField
-            key={k}
-            name={k}
-            schema={f}
-            id={`${props.id}-${k}`}
-            value={props.values[k]}
-            inherited={props.inherited?.[k]}
-            required={required.includes(k)}
-            onChange={(v) => {
-              const next = { ...props.values };
-              if (v === undefined) delete next[k];
-              else next[k] = v;
-              props.onChange(next);
-            }}
-          />
-        );
-        return props.grid ? (
-          <div key={k} className={wide(f) || picker(k) ? "wide" : ""}>
-            {field}
-          </div>
-        ) : (
-          field
-        );
-      })}
+    <div className={layout}>
+      {main.map(draw)}
+      {more.length > 0 && (
+        <Fold
+          kind="quiet"
+          foldKey={`${props.id}:more`}
+          open={moreSet.length > 0}
+          className="wide plugin-more"
+          head={
+            <>
+              <span className="fold-name">More</span>
+              {moreSet.length ? <span className="chip accent">{moreSet.length} set</span> : <span className="fold-line">{more.map(([k, f]) => unitOf(f.title ?? spell(k)).name).join(" · ")}</span>}
+            </>
+          }
+        >
+          <div className={layout}>{more.map(draw)}</div>
+        </Fold>
+      )}
     </div>
   );
 }
@@ -572,11 +655,12 @@ function systemSummary(m: PluginManifest, v: PluginValues | undefined): string {
   const over = Object.keys(overrideOf(m, v)).length;
   const sites = Object.keys(copyPerSite(v)).length;
   const parts = [...set.slice(0, 3), ...(set.length > 3 ? [`+${set.length - 3}`] : []), ...(over ? [`${over} changed`] : []), ...(sites ? [`${sites} ${sites === 1 ? "site" : "sites"} own`] : [])];
-  return parts.length ? parts.join(" · ") : "as every system";
+  return parts.join(" · ");
 }
 
-/** A system's section under a copy of a plugin (Setup → Plugins): its settings for the copy, what it changes of the copy's,
- * and each site's own. Folded to its name and how it stands; open by itself while it needs something. */
+/** A system's section under a copy of a plugin (Setup → Plugins): its settings for the copy, then (folded) what it
+ * changes of the copy's and each site's own. A row that folds to its name and how it stands; open by itself while it
+ * needs something. */
 function SystemSection(props: { p: PluginInfo; m: PluginManifest; c: Config; copy: PluginCopy; x: PluginSystem; title: string }) {
   const { p, m, c, copy, x, title } = props;
   const talkgroups = useApp().talkgroups[x.name];
@@ -584,23 +668,32 @@ function SystemSection(props: { p: PluginInfo; m: PluginManifest; c: Config; cop
   const every = copy.settings;
   const ready = systemReady(c, m, p.id, copy.id, x);
   const needs = systemNeeds(m, values, every);
-  const [open, setOpen] = useState(!ready);
   const idOf = `sp-${p.id}-${copy.id}-${x.name}`;
+  const key = `plugsys:${p.id}:${copy.id}:${x.name}`;
   const sites = siteOverridable(m).length ? x.sites.filter((site) => site.id !== undefined && !offForSite(c, p.id, copy.id, site.id)) : [];
   return (
-    <details className="plugin-override plugin-system" id={`need-${systemTarget(p.id, copy.id, x.name)}`} open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-      <summary>
-        {x.name}
-        {ready ? <span className="muted"> · {systemSummary(m, values)}</span> : <span className="warn-text"> · {needs.length ? `Needs ${needs.join(", ")}` : "Not set up"}</span>}
-      </summary>
+    <Fold
+      kind="row"
+      foldKey={key}
+      open={!ready}
+      className="plugin-system"
+      id={`need-${systemTarget(p.id, copy.id, x.name)}`}
+      head={
+        <>
+          <span className="sys-dot" style={{ background: systemColor(c, x.name) }} aria-hidden="true" />
+          <b className="fold-name">{x.name}</b>
+          {ready ? <span className="fold-line">{systemSummary(m, values)}</span> : <span className="chip warn">{needs.length ? `Needs ${needs.join(", ")}` : "Needs setup"}</span>}
+        </>
+      }
+    >
       {hasFields(m.system_config) && (
         <Held form={{ kind: "copy", plugin: p.id, system: x.at, copy: copy.id }} name={title} saved={copyOwn(values)} restarts>
-          {(own, change) => <SchemaFields schema={m.system_config} values={own} inherited={every} onChange={change} id={idOf} talkgroups={talkgroups} />}
+          {(own, change) => <SchemaFields schema={m.system_config} values={own} inherited={every} from={title} onChange={change} id={idOf} talkgroups={talkgroups} grid />}
         </Held>
       )}
       {overridable(m).length > 0 && (
         <Held form={{ kind: "override", plugin: p.id, system: x.at, copy: copy.id }} name={title} saved={overrideOf(m, values)} restarts>
-          {(o, change) => <PluginOverride m={m} over={o} every={every} id={`${idOf}-ov`} onChange={change} />}
+          {(o, change) => <PluginOverride m={m} over={o} every={every} from={title} id={`${idOf}-ov`} foldKey={`${key}:ov`} system={x.name} onChange={change} />}
         </Held>
       )}
       {sites.map((site) => {
@@ -608,121 +701,228 @@ function SystemSection(props: { p: PluginInfo; m: PluginManifest; c: Config; cop
         const name = siteNameOf(x.sys as System, site);
         const set = fieldsOf(siteSchema(m)).filter(([k]) => !emptyValue(own[k]));
         return (
-          <details className="plugin-override" key={site.id} open={set.length > 0}>
-            <summary>
-              {name}
-              <span className="muted"> · {set.length ? set.map(([k]) => labelOf(m.system_config, k)).join(", ") : `as ${x.name}`}</span>
-            </summary>
+          <Fold
+            kind="quiet"
+            key={site.id}
+            foldKey={`${key}:site:${site.id}`}
+            open={set.length > 0}
+            head={
+              <>
+                <span className="fold-name">Site {name}</span>
+                {set.length ? <span className="chip">{set.map(([k]) => labelOf(m.system_config, k)).join(", ")}</span> : <span className="fold-line">as {x.name}</span>}
+              </>
+            }
+          >
             <Held form={{ kind: "site", plugin: p.id, system: x.at, copy: copy.id, site: site.id! }} name={title} saved={own} restarts>
-              {(o, change) => <SchemaFields schema={siteSchema(m)} values={o} inherited={copyOwn(values)} onChange={change} id={`${idOf}-site${site.id}`} talkgroups={talkgroups} />}
+              {(o, change) => <SchemaFields schema={siteSchema(m)} values={o} inherited={copyOwn(values)} from={x.name} onChange={change} id={`${idOf}-site${site.id}`} talkgroups={talkgroups} grid />}
             </Held>
-          </details>
+          </Fold>
         );
       })}
-    </details>
+    </Fold>
   );
 }
 
-/** Those of a copy's settings the plugin lets a system set again (`system_overrides`), to change for this system alone.
- * Those left empty are the copy's (shown as the placeholder). */
-function PluginOverride(props: { m: PluginManifest; over: PluginValues; every: PluginValues | undefined; id: string; onChange: (v: PluginValues) => void }) {
+/** System overrides: those of a copy's settings the plugin lets a system set again (`system_overrides`), to change for
+ * this system alone. A part of its own, folded until something is changed; those left empty are the copy's (shown as
+ * the placeholder). */
+function PluginOverride(props: { m: PluginManifest; over: PluginValues; every: PluginValues | undefined; from: string; id: string; foldKey: string; system: string; onChange: (v: PluginValues) => void }) {
   const { m, over, every } = props;
   const schema = overridableSchema(m);
   const changed = fieldsOf(schema).filter(([k]) => !emptyValue(over[k]) || typeof over[k] === "boolean");
   return (
-    <div className="plugin-override stack">
-      <span className="field-label">
-        Changed here <span className="muted">· {changed.length ? changed.map(([k]) => labelOf(m.config, k)).join(", ") : "as every system"}</span>
-      </span>
-      <SchemaFields schema={schema} values={over} inherited={every} onChange={props.onChange} id={props.id} />
-      {changed.length > 0 && (
-        <button type="button" className="btn ghost small" onClick={() => props.onChange({})}>
-          Reset to every system's
-        </button>
-      )}
-    </div>
+    <Fold
+      kind="quiet"
+      foldKey={props.foldKey}
+      open={false}
+      className="plugin-override"
+      head={
+        <>
+          <span className="fold-name">System overrides</span>
+          {changed.length ? <span className="chip accent">{changed.map(([k]) => labelOf(m.config, k)).join(", ")}</span> : <span className="fold-line">none</span>}
+        </>
+      }
+      actions={
+        changed.length > 0 && (
+          <button type="button" className="btn ghost small" onClick={() => props.onChange({})}>
+            Reset
+          </button>
+        )
+      }
+    >
+      <SchemaFields schema={schema} values={over} inherited={every} from={props.from} over onChange={props.onChange} id={props.id} grid />
+    </Fold>
   );
 }
 
-/** On a system's card in Setup: the plugins on for it, a chip per copy ("Rdio Scanner · Home"), each to where it's set up
- * for this system on the Plugins tab; marked when this system needs something there. */
-export function SystemPluginLine(props: { system: SystemRef }) {
+/** An arrow between a call path's steps. */
+function PathArrow() {
+  return (
+    <svg className="path-arrow" viewBox="0 0 20 16" aria-hidden="true">
+      <path d="M2 8h15M12 3.5 17 8l-5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/**
+ * On a system's card in Setup: what happens to one of its calls, left to
+ * right. The radios it's heard on, what's kept of its recording, then each
+ * copy of a plugin it goes to ("Rdio Scanner · Home") with how long it's held
+ * back first. Each step is the way to where it's set; one that needs
+ * something is marked.
+ */
+export function SystemCallPath(props: { system: SystemRef }) {
   const s = useApp();
   const c = s.config;
-  if (!c || !s.plugins) return null;
+  if (!c) return null;
   const sys = systemAt(c, props.system);
-  const x = sys?.shortName ? systemsOf(c).find((y) => y.name === sys.shortName) : undefined;
-  if (!x) return null;
-  const chips = s.plugins.plugins.flatMap((p) => {
-    const m = p.manifest;
-    if (!m) return [];
-    return copiesOf(c, p.id)
-      .filter((k) => k.enabled && !offFor(c, p.id, k.id, x.id))
-      .map((k) => {
-        const section = hasSystemSection(m, x);
-        const ok = !section || systemReady(c, m, p.id, k.id, x);
-        const title = copyTitle(c, p.id, m.name, k.id);
-        return (
-          <button
-            type="button"
-            key={`${p.id}-${k.id}`}
-            className={`chip${ok ? "" : " warn"}`}
-            title={ok ? `${title}: on the Plugins tab` : `${title}: not set up for ${x.name}`}
-            onClick={() => showTodo(section ? systemTarget(p.id, k.id, x.name) : copyTarget(p.id, k.id))}
-          >
-            {ok ? "" : "! "}
-            {title}
-          </button>
-        );
+  if (!sys?.shortName) return null;
+  const name = sys.shortName;
+  const x = systemsOf(c).find((y) => y.name === name);
+  // The radios its frequencies are on.
+  const hz = "channels" in sys ? sys.channels.map((ch) => ch.freqHz) : sys.sites.flatMap((site) => [...site.controlChannelsHz, ...site.voiceChannelsHz]);
+  const on = [...new Set(hz.map((f) => receiverOf(c, name, f)).filter((k) => k >= 0))].sort((a, b) => a - b);
+  const named = sourceNames(c);
+  // What's kept of a call (its own rules, else Recording's).
+  const rules = { ...c.recording, ...sys.recording };
+  const kept = [rules.archiveWav && ".wav", rules.archiveM4a && ".m4a", rules.callLog && "JSON"].filter(Boolean) as string[];
+  const delays = x ? (effectOn(c, name, (s.plugins?.plugins ?? []).filter((p) => p.manifest)) ?? []) : [];
+  const copies = !x
+    ? []
+    : (s.plugins?.plugins ?? []).flatMap((p) => {
+        const m = p.manifest;
+        if (!m) return [];
+        return copiesOf(c, p.id)
+          .filter((k) => k.enabled && !offFor(c, p.id, k.id, x.id))
+          .map((k) => {
+            const section = hasSystemSection(m, x);
+            const ok = !section || systemReady(c, m, p.id, k.id, x);
+            const d = delays.find((r) => r.label === copyLabel(p.id, k.id));
+            return { key: `${p.id}-${k.id}`, title: copyTitle(c, p.id, m.name, k.id), ok, target: section ? systemTarget(p.id, k.id, x.name) : copyTarget(p.id, k.id), rest: d?.rest ?? 0, own: d?.own.length ?? 0 };
+          });
       });
-  });
   return (
-    <div className="plugin-systems small" role="group" aria-label={`Plugins on for ${x.name}`}>
-      <span className="muted">Plugins</span> {chips.length ? chips : <span className="muted">none</span>}
+    <div className="call-path" role="group" aria-label={`What happens to a call on ${name}`}>
+      <div className="path-step">
+        <span className="path-cap">Radio</span>
+        <div className="path-items">
+          {on.length ? (
+            on.map((k) => (
+              <button type="button" key={k} className="chip" title={`${named[k]?.title ?? `Source ${k + 1}`}: show it`} onClick={() => showTodo(`src-${k}`)}>
+                {named[k]?.label ?? `Source ${k + 1}`}
+              </button>
+            ))
+          ) : (
+            <button type="button" className="chip warn" title="None of its frequencies is inside a radio's range" onClick={() => openSetup("radios")}>
+              No radio
+            </button>
+          )}
+        </div>
+      </div>
+      <PathArrow />
+      <div className="path-step">
+        <span className="path-cap">Recorded</span>
+        <div className="path-items">
+          <button type="button" className={`chip${kept.length ? "" : " muted"}`} title="What stays in the recordings folder once the plugins are done: its call rules" onClick={() => showTodo(`callrules-${name}`)}>
+            {kept.length ? `Keeps ${kept.join(" · ")}` : "Nothing kept"}
+          </button>
+        </div>
+      </div>
+      <PathArrow />
+      <div className="path-step">
+        <span className="path-cap">Sent to</span>
+        <div className="path-items">
+          {copies.map((k) => (
+            <span key={k.key} className="path-plugin">
+              <button type="button" className={`chip${k.ok ? "" : " warn"}`} title={k.ok ? `${k.title}: its settings for ${name}` : `${k.title}: needs setup for ${name}`} onClick={() => showTodo(k.target)}>
+                {k.ok ? "" : "! "}
+                {k.title}
+              </button>
+              {(k.rest > 0 || k.own > 0) && (
+                <button type="button" className="path-delay" title={`Held back first${k.own ? ` · ${k.own} talkgroup ${k.own === 1 ? "rule" : "rules"} of ${k.own === 1 ? "its" : "their"} own` : ""}: show the delays`} onClick={() => showTodo("plugin-delays")}>
+                  {k.rest > 0 ? <Fig v={delayText(k.rest)} u={k.own ? `+${k.own}` : undefined} /> : <Fig v={k.own} u={k.own === 1 ? "talkgroup rule" : "talkgroup rules"} />}
+                </button>
+              )}
+            </span>
+          ))}
+          {copies.length === 0 && (
+            <button type="button" className="chip muted" title="No plugin is on for it: show the plugins" onClick={() => openSetup("plugins", "settings")}>
+              No plugin
+            </button>
+          )}
+          {copies.length > 0 && !copies.some((k) => k.rest > 0 || k.own > 0) && (
+            <button type="button" className="path-add" onClick={() => showTodo("plugin-delays")}>
+              + Delay
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
 
-/** Setup's Plugins tab: each installed plugin, its copies, and each copy's settings for each system. */
-export function PluginSetupPanel() {
+/** What a copy of plugin `m` is called: a server, when each copy is one (its server is needed, or has one it starts
+ * with: an uploader's), else a copy (a service with an address only some set). */
+function copyNoun(m: PluginManifest | null | undefined): "server" | "copy" {
+  const k = serverKey(m);
+  const each = !!k && (requiredOf(m?.config).includes(k) || !emptyValue(m?.config?.properties?.[k]?.default));
+  return each ? "server" : "copy";
+}
+
+/** Setup's Plugins tab, in two halves: Settings (each installed plugin, its copies, each copy's settings for each
+ * system; the delays) and Install (the store). */
+export function PluginSetupPanel(props: { half?: StoreTab }) {
   const s = useApp();
   const list = s.plugins;
   const c = s.config;
+  const half = props.half ?? s.storeTab.plugins;
+  // Just installed from this browser: on to setting it up.
+  useEffect(() => {
+    if (!s.pluginJustInstalled) return;
+    const id = s.pluginJustInstalled;
+    settingsOpened();
+    showTodo(`plugin-${id}`);
+  }, [s.pluginJustInstalled]);
   if (!c) return null;
   const plugins = [...(list?.plugins ?? [])].sort((a, b) => (a.manifest?.name ?? a.id).localeCompare(b.manifest?.name ?? b.id));
   return (
-    <Section
-      id="need-plugins"
-      title="Plugins"
-      hint="Each server its own copy"
-      actions={
-        <>
-          <ExpandAll keys={plugins.map(plugKey)} />
-          <button className="btn" onClick={() => setView("plugins")}>
-            Find and install plugins…
-          </button>
-        </>
-      }
-    >
-      {!list ? (
-        <p className="muted">Loading…</p>
+    <>
+      <SubTabs
+        label="Plugins"
+        value={half}
+        onChange={(v) => setSetupTab("plugins", v)}
+        options={[
+          { v: "settings", label: "Settings", count: plugins.length },
+          { v: "install", label: "Install" },
+        ]}
+      />
+      {half === "install" ? (
+        <div className="plugins-page in-setup">{list ? <PluginStorePanel list={list} /> : <p className="muted">Loading…</p>}</div>
       ) : (
-        <div className="stack">
-          {plugins.map((p) => (
-            <PluginSetupCard key={p.id} p={p} c={c} n={plugins.length} />
-          ))}
-          {plugins.some((p) => pluginOn(c, p.id)) && <EveryDelays />}
-          {plugins.length === 0 && (
-            <p className="empty">
-              No plugins installed yet.{" "}
-              <button className="btn ghost small" onClick={() => setView("plugins")}>
-                Find plugins
-              </button>
-            </p>
-          )}
-        </div>
+        <>
+          <Section id="need-plugins" title="Plugins" hint="Upload calls, stream audio, send alerts" actions={<ExpandAll keys={plugins.map(plugKey)} />}>
+            {!list ? (
+              <p className="muted">Loading…</p>
+            ) : (
+              <div className="stack">
+                {plugins.map((p) => (
+                  <PluginSetupCard key={p.id} p={p} c={c} n={plugins.length} />
+                ))}
+                {plugins.length === 0 && (
+                  <div className="set-empty">
+                    No plugins installed yet.{" "}
+                    <button className="btn small" onClick={() => setSetupTab("plugins", "install")}>
+                      Find plugins
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </Section>
+          {plugins.some((p) => pluginOn(c, p.id)) && <DelaysSection />}
+        </>
       )}
-    </Section>
+    </>
   );
 }
 
@@ -737,40 +937,128 @@ function PluginSetupCard(props: { p: PluginInfo; c: Config; n: number }) {
   const imported = openTodos(s).find((t) => t.target === `plugin-${p.id}`);
   const copies = shownCopies(c, p.id);
   const several = copies.length > 1;
-  const takesCalls = !!m && (m.subscribe.includes("audio") || m.subscribe.includes("call.concluded"));
+  const listing = s.stores.plugin?.listings.find((l) => l.id === p.id);
+  const update = updateOf(p, listing);
+  // What it says is wrong (with several copies, each says its own on the Plugins page).
+  const message = p.problem ?? (on && !several && p.runtime.message && p.runtime.message !== "running" ? p.runtime.message : "");
+  const notices = on && (p.runtime.notices ?? []).some((n) => n.message && n.message !== message);
   return (
     <SetupCard
       cardKey={plugKey(p)}
       n={props.n}
       id={`need-plugin-${p.id}`}
       className={`plugin-card${on ? "" : " off"}${imported ? " needs" : ""}`}
-      head={<PluginHead p={p} tone={st.tone} state={state} titleId={`ps-${p.id}`} />}
+      head={<PluginHead p={p} tone={st.tone} state={state} titleId={`ps-${p.id}`} extra={update && <span className="chip warn">v{update.version} available</span>} />}
       actions={<PluginSwitch p={p} c={c} />}
       note={imported && <div className="field-needs set-card-needs">{imported.text}</div>}
     >
-      <div className="plugin-card-body stack">
-        {m?.description && <p className="plugin-desc">{m.description}</p>}
-        {p.problem && <p className="small bad-text">{p.problem}</p>}
-        {m?.page && (
-          <div className="row">
+      {(m?.description || message || notices || m?.page) && (
+        <div className="plugin-about">
+          <div className="stack">
+            {m?.description && <p className="plugin-desc">{m.description}</p>}
+            {message && <p className={`small ${st.tone === "bad" ? "bad-text" : st.tone === "warn" ? "warn-text" : "muted"}`}>{message}</p>}
+            {on && <PluginNotices p={p} shown={message} />}
+          </div>
+          {m?.page && (
             <button className="btn" onClick={() => setView("plugin", p.id)}>
               Open {m.page.title || m.name}
             </button>
-            <span className="muted small">Settings on its own page</span>
-          </div>
-        )}
-        {m && copies.map((k) => <CopyBlock key={k.id} p={p} m={m} c={c} copy={k} several={several} needs={needs} />)}
-        {m && <AddCopy p={p} m={m} c={c} />}
-        {on && takesCalls && <PluginDelay p={p} c={c} />}
-        {recording && on && <ChangesNote m={m} />}
-      </div>
+          )}
+        </div>
+      )}
+      {m && !several && <CopyBlock p={p} m={m} c={c} copy={copies[0]} several={false} needs={needs} />}
+      {m && several && (
+        <div className="plugin-copies">
+          {copies.map((k) => (
+            <CopyBlock key={k.id} p={p} m={m} c={c} copy={k} several needs={needs} />
+          ))}
+        </div>
+      )}
+      {m && <AddCopy p={p} m={m} c={c} />}
+      <PluginFoot p={p} listing={listing} recording={recording} on={on} />
     </SetupCard>
   );
 }
 
-/** One copy of a plugin on its card: (with several, folded to its name, state, server and queue; open by itself while
- * it needs something) its switch and menu; its settings; whether it shares decrypted calls; the systems and sites it's
- * on for; each system's section. */
+/** A newer version of plugin `p` in the registry (not for a build of the user's own, or a plugin from elsewhere). */
+function updateOf(p: PluginInfo, listing: PluginListing | undefined): PluginListing | null {
+  const m = p.manifest;
+  return listing && m && !p.custom && !p.unlistedFrom && !listing.unavailable && newer(listing.version, m.version) ? listing : null;
+}
+
+/** The foot of a plugin's card: where it's from, what it hears, its log, and Update / Reinstall / Uninstall. */
+function PluginFoot(props: { p: PluginInfo; listing: PluginListing | undefined; recording: boolean; on: boolean }) {
+  const { p, listing, recording, on } = props;
+  const s = useApp();
+  const m = p.manifest;
+  const install = s.installs.plugin[p.id] ?? (p.unlistedFrom ? s.installs.plugin[p.unlistedFrom] : undefined);
+  const update = updateOf(p, listing);
+  const [log, setLog] = useState(false);
+  // Taken again from where it came (the newer version, if there is one): the user's file, the
+  // GitHub repository's latest release, or the registry. Its settings stay.
+  const again = p.custom
+    ? () => addPlugin(p.path)
+    : p.unlistedFrom
+      ? () => installFromGitHub("plugin", p.unlistedFrom!)
+      : listing && !listing.unavailable
+        ? () => installFromStore("plugin", p.id)
+        : null;
+  return (
+    <footer className="plugin-foot">
+      <div className="row">
+        <span className="small muted plugin-meta">
+          {listing && !p.custom && !p.unlistedFrom && <TierChip tier={listing.tier} />} <Author repository={m?.repository || p.unlistedFrom} />
+          {m && (
+            <span title={m.subscribe.map((t) => TOPIC_NAMES[t] ?? t).join(", ")}>
+              {" · "}Hears {m.subscribe.length ? m.subscribe.map((t) => TOPIC_NAMES[t] ?? t).join(", ") : "nothing"}
+            </span>
+          )}
+          {m && webUrl(m.homepage || m.repository) && (
+            <>
+              {" · "}
+              <a href={webUrl(m.homepage || m.repository)} target="_blank" rel="noreferrer">
+                {m.homepage ? "Website" : "Source"}
+              </a>
+            </>
+          )}
+        </span>
+        <span className="spacer" />
+        {recording && on && <ChangesNote m={m} />}
+        {p.runtime.log.length > 0 && (
+          <button className="btn ghost small" aria-expanded={log} onClick={() => setLog(!log)}>
+            {log ? "Hide log" : `Log (${p.runtime.log.length})`}
+          </button>
+        )}
+        {install ? (
+          <span className="small muted install-stage" role="status">
+            {STAGES[install.stage]}
+          </span>
+        ) : (
+          again && (
+            <button className={`btn small${update ? " primary" : " ghost"}`} onClick={again} title={recording && on ? "It restarts with it." : undefined}>
+              {update ? `Update to v${update.version}` : "Reinstall"}
+            </button>
+          )
+        )}
+        <button
+          className="btn ghost small danger"
+          disabled={!!install}
+          onClick={async () => {
+            const question = p.custom ? `Your file ${p.path} stays.` : undefined;
+            if (await confirmed({ title: `Uninstall ${m?.name ?? p.id} and delete its settings?`, question, action: "Uninstall" })) removePlugin(p.id);
+          }}
+        >
+          Uninstall
+        </button>
+      </div>
+      {log && <LogLines p={p} />}
+    </footer>
+  );
+}
+
+/** One copy of a plugin on its card, as groups: its Settings (with whether it shares decrypted calls) and its Systems
+ * (the systems and sites it's on for, each system's section). With several copies each is a panel that folds to its
+ * name, state, server and queue, its switch and menu beside them; open by itself while it needs something. */
 function CopyBlock(props: { p: PluginInfo; m: PluginManifest; c: Config; copy: PluginCopy; several: boolean; needs: string[] }) {
   const { p, m, c, copy, several } = props;
   const recording = useSelect((x) => isRecording(x.phase));
@@ -783,118 +1071,127 @@ function CopyBlock(props: { p: PluginInfo; m: PluginManifest; c: Config; copy: P
   const own = copyRuntime(p, copy.id);
   const st = stateOf(p, copy.enabled, recording, own ?? p.runtime);
   const wanting = copy.enabled && (missing(m.config, copy.settings).length > 0 || sections.some((x) => !systemReady(c, m, p.id, copy.id, x)));
-  const [open, setOpen] = useState(wanting);
   const server = hostOf(copy.settings?.[serverKey(m) ?? ""]);
   const queued = own?.metrics?.queued ?? 0;
+  const shares = copy.enabled && hasKeys(c) && takesCalls;
   const body = (
     <>
-      {several && (
-        <div className="plugin-copy-head">
-          <span className="spacer" />
-          <Switch label={copy.enabled ? "On" : "Off"} checked={copy.enabled} disabled={!!p.problem && !copy.enabled} onChange={(v) => setPluginEnabled(p.id, copy.id, v)} />
-          <CopyMenu p={p} c={c} copy={copy} title={title} />
-        </div>
-      )}
-      {!m.page && hasFields(m.config) && (
-        <div className="plugin-settings stack">
-          <PluginSettingsForm p={p} m={m} copy={copy.id} title={title} settings={copy.settings} needs={props.needs} />
-        </div>
-      )}
-      {copy.enabled && hasKeys(c) && takesCalls && (
-        <Toggle
-          label="Share decrypted calls"
-          hint="Once sent, they can't be taken back"
-          info="Calls decrypted with your keys go to it too. Once sent they can't be taken back, and may become public."
-          checked={!!copy.shareDecrypted}
-          onChange={(v) => setPluginShareDecrypted(p.id, copy.id, v)}
-        />
+      {((!m.page && hasFields(m.config)) || shares) && (
+        <Group title="Settings" hint={several ? undefined : "For every system"} cols={1}>
+          {!m.page && hasFields(m.config) && <PluginSettingsForm p={p} m={m} copy={copy.id} title={title} settings={copy.settings} needs={props.needs} />}
+          {shares && (
+            <Toggle
+              label="Share decrypted calls"
+              hint="Once sent, they can't be taken back"
+              info="Calls decrypted with your keys go to it too. Once sent they can't be taken back, and may become public."
+              checked={!!copy.shareDecrypted}
+              onChange={(v) => setPluginShareDecrypted(p.id, copy.id, v)}
+            />
+          )}
+        </Group>
       )}
       {systems.length > 0 && (copy.enabled || several) && (
-        <div className="plugin-systems small" role="group" aria-label={`Systems ${title} is on for`}>
-          <span className="muted">Systems</span>{" "}
-          {systems.map((x) => {
-            const off = offFor(c, p.id, copy.id, x.id);
-            return (
-              <button
-                type="button"
-                key={x.name}
-                className={`chip tick${off ? "" : " on"}`}
-                aria-pressed={!off}
-                disabled={x.id === undefined}
-                title={x.id === undefined ? "Saved first" : off ? `Off for ${x.name}: nothing of it is sent` : `On for ${x.name}`}
-                onClick={() => setPluginSystemOn(p.id, copy.id, x.id!, off)}
-              >
-                {x.name}
-              </button>
-            );
-          })}
-        </div>
-      )}
-      {multiSite.map((x) => (
-        <div key={x.name} className="plugin-systems small" role="group" aria-label={`Sites of ${x.name} ${title} is on for`}>
-          <span className="muted">{x.name} sites</span>{" "}
-          {x.sites.map((site) => {
-            const off = offForSite(c, p.id, copy.id, site.id);
-            const name = siteNameOf(x.sys as System, site);
-            return (
-              <button
-                type="button"
-                key={name}
-                className={`chip tick${off ? "" : " on"}`}
-                aria-pressed={!off}
-                disabled={site.id === undefined}
-                title={site.id === undefined ? "Saved first" : off ? `Off for ${name}: its radio activity, status and log lines aren't sent` : `On for ${name}`}
-                onClick={() => setPluginSiteOn(p.id, copy.id, site.id!, off)}
-              >
-                {name}
-              </button>
-            );
-          })}
-        </div>
-      ))}
-      {ignoring.length > 0 && (
-        <div className="plugin-systems small" role="status">
-          <span className="warn-text">Ignored overrides</span> <span className="muted">{ignoring.join(", ")}</span>{" "}
-          <button type="button" className="btn ghost small" onClick={() => dropIgnoredOverrides(p.id, m.system_overrides ?? [], m.site_overrides ?? [])} title={`Settings these systems set again that ${m.name} doesn't let them`}>
-            Remove
-          </button>
-        </div>
-      )}
-      {sections.length > 0 && (
-        <div className="stack plugin-system-list" role="group" aria-label={`${title} for each system`}>
-          {sections.map((x) => (
-            <SystemSection key={x.name} p={p} m={m} c={c} copy={copy} x={x} title={title} />
+        <Group title="Systems" hint={sections.length ? "On or off · each one's own settings" : "On or off for each"} cols={1}>
+          <div className="plugin-systems" role="group" aria-label={`Systems ${title} is on for`}>
+            {systems.map((x) => {
+              const off = offFor(c, p.id, copy.id, x.id);
+              return (
+                <button
+                  type="button"
+                  key={x.name}
+                  className={`chip tick${off ? "" : " on"}`}
+                  aria-pressed={!off}
+                  disabled={x.id === undefined}
+                  title={x.id === undefined ? "Saved first" : off ? `Off for ${x.name}: nothing of it is sent` : `On for ${x.name}`}
+                  onClick={() => setPluginSystemOn(p.id, copy.id, x.id!, off)}
+                >
+                  {x.name}
+                </button>
+              );
+            })}
+          </div>
+          {multiSite.map((x) => (
+            <div key={x.name} className="plugin-systems small" role="group" aria-label={`Sites of ${x.name} ${title} is on for`}>
+              <span className="muted">{x.name} sites</span>{" "}
+              {x.sites.map((site) => {
+                const off = offForSite(c, p.id, copy.id, site.id);
+                const name = siteNameOf(x.sys as System, site);
+                return (
+                  <button
+                    type="button"
+                    key={name}
+                    className={`chip tick${off ? "" : " on"}`}
+                    aria-pressed={!off}
+                    disabled={site.id === undefined}
+                    title={site.id === undefined ? "Saved first" : off ? `Off for ${name}: its radio activity, status and log lines aren't sent` : `On for ${name}`}
+                    onClick={() => setPluginSiteOn(p.id, copy.id, site.id!, off)}
+                  >
+                    {name}
+                  </button>
+                );
+              })}
+            </div>
           ))}
-        </div>
+          {ignoring.length > 0 && (
+            <div className="plugin-systems small" role="status">
+              <span className="warn-text">Ignored overrides</span> <span className="muted">{ignoring.join(", ")}</span>{" "}
+              <button type="button" className="btn ghost small" onClick={() => dropIgnoredOverrides(p.id, m.system_overrides ?? [], m.site_overrides ?? [])} title={`Settings these systems set again that ${m.name} doesn't let them`}>
+                Remove
+              </button>
+            </div>
+          )}
+          {sections.length > 0 && (
+            <div className="fold-list plugin-system-list" role="group" aria-label={`${title} for each system`}>
+              {sections.map((x) => (
+                <SystemSection key={x.name} p={p} m={m} c={c} copy={copy} x={x} title={title} />
+              ))}
+            </div>
+          )}
+        </Group>
       )}
     </>
   );
   const id = `need-${copyTarget(p.id, copy.id)}`;
   return several ? (
-    <details className={`plugin-group plugin-copy${copy.enabled ? "" : " off"}`} id={id} open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-      <summary className="plugin-copy-summary">
-        <b>{copy.name?.trim() || `Copy ${copy.id}`}</b>
-        <span className={`plugin-state tone-${wanting ? "warn" : st.tone}`}>{wanting ? "Needs setup" : st.text}</span>
-        {server && <span className="muted mono">{server}</span>}
-        {queued > 0 && <span className="muted">{queued.toLocaleString()} waiting</span>}
-      </summary>
+    <Fold
+      kind="panel"
+      foldKey={`plugcopy:${p.id}:${copy.id}`}
+      open={wanting}
+      className={`plugin-copy${copy.enabled ? "" : " off"}`}
+      id={id}
+      head={
+        <>
+          <b className="fold-name">{copy.name?.trim() || `Copy ${copy.id}`}</b>
+          <span className={`plugin-state tone-${wanting ? "warn" : st.tone}`}>{wanting ? "Needs setup" : st.text}</span>
+          {server && <span className="fold-line mono">{server}</span>}
+          {queued > 0 && <span className="fold-line">{queued.toLocaleString()} waiting</span>}
+        </>
+      }
+      actions={
+        <>
+          <Switch label={copy.enabled ? "On" : "Off"} checked={copy.enabled} disabled={!!p.problem && !copy.enabled} onChange={(v) => setPluginEnabled(p.id, copy.id, v)} />
+          <CopyMenu p={p} m={m} c={c} copy={copy} title={title} />
+        </>
+      }
+    >
       {body}
-    </details>
+    </Fold>
   ) : (
-    <div className="plugin-copy stack" id={id}>
+    <div className="plugin-copy" id={id}>
       {body}
     </div>
   );
 }
 
 /** A copy's menu: Rename, Remove copy (asked first; never the last). */
-function CopyMenu(props: { p: PluginInfo; c: Config; copy: PluginCopy; title: string }) {
+function CopyMenu(props: { p: PluginInfo; m: PluginManifest; c: Config; copy: PluginCopy; title: string }) {
   const { p, c, copy } = props;
+  const noun = copyNoun(props.m);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(copy.name ?? "");
   const problem = copyNameProblem(c, p.id, name, copy.id);
   const remove = async () => {
-    if (await confirmed({ title: `Remove ${props.title}?`, question: "Its settings, and its settings for each system, go.", action: "Remove copy" })) removePluginCopy(p.id, copy.id);
+    if (await confirmed({ title: `Remove ${props.title}?`, question: "Its settings, and its settings for each system, go.", action: `Remove ${noun}` })) removePluginCopy(p.id, copy.id);
   };
   if (renaming)
     return (
@@ -907,7 +1204,7 @@ function CopyMenu(props: { p: PluginInfo; c: Config; copy: PluginCopy; title: st
           setRenaming(false);
         }}
       >
-        <input aria-label="Copy name" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
+        <input aria-label="Name" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
         {problem && <span className="field-hint warn-text">{problem}</span>}
         <button type="submit" className="btn small" disabled={!!problem}>
           Rename
@@ -935,7 +1232,7 @@ function CopyMenu(props: { p: PluginInfo; c: Config; copy: PluginCopy; title: st
           Rename
         </button>
         <button type="button" className="btn ghost small danger" disabled={copiesOf(c, p.id).length <= 1} onClick={() => void remove()}>
-          Remove copy
+          Remove {noun}
         </button>
       </div>
     </details>
@@ -957,11 +1254,12 @@ function AddCopy(props: { p: PluginInfo; m: PluginManifest; c: Config }) {
     setName("");
     setOpen(true);
   };
+  const noun = copyNoun(m);
   if (!open)
     return (
-      <div className="row">
-        <button type="button" className="btn ghost small" onClick={start} title="Another copy of it, with settings of its own: another server, say">
-          + Add copy
+      <div className="plugin-add">
+        <button type="button" className="btn small" onClick={start} title={noun === "server" ? "Send to another server too: a copy of the plugin, with settings of its own" : "Another copy of it, with settings of its own"}>
+          Add a {noun}
         </button>
       </div>
     );
@@ -975,7 +1273,7 @@ function AddCopy(props: { p: PluginInfo; m: PluginManifest; c: Config }) {
   };
   return (
     <form
-      className="plugin-add-copy stack"
+      className="plugin-add plugin-add-copy stack"
       onSubmit={(e) => {
         e.preventDefault();
         add();
@@ -985,7 +1283,7 @@ function AddCopy(props: { p: PluginInfo; m: PluginManifest; c: Config }) {
         {unnamed && (
           <div className="field">
             <label className="field-label" htmlFor={`addcopy-${p.id}-first`}>
-              First copy
+              First {noun}
             </label>
             <input id={`addcopy-${p.id}-first`} value={first} onChange={(e) => setFirst(e.target.value)} />
             {firstProblem && <span className="field-hint warn-text">{firstProblem}</span>}
@@ -993,7 +1291,7 @@ function AddCopy(props: { p: PluginInfo; m: PluginManifest; c: Config }) {
         )}
         <div className="field">
           <label className="field-label" htmlFor={`addcopy-${p.id}`}>
-            New copy
+            New {noun}
           </label>
           <input id={`addcopy-${p.id}`} autoFocus value={name} placeholder="County" onChange={(e) => setName(e.target.value)} />
           {name && problem ? <span className="field-hint warn-text">{problem}</span> : <span className="field-hint">{server ? "Starts off · no systems yet" : "Starts off"}</span>}
@@ -1001,7 +1299,7 @@ function AddCopy(props: { p: PluginInfo; m: PluginManifest; c: Config }) {
       </div>
       <div className="row">
         <button type="submit" className="btn small primary" disabled={!!firstProblem || !!problem}>
-          Add copy
+          Add {noun}
         </button>
         <button type="button" className="btn ghost small" onClick={() => setOpen(false)}>
           Cancel
@@ -1035,7 +1333,7 @@ function PluginSettingsFields(props: { p: PluginInfo; m: PluginManifest; copy: n
   if (!props.page)
     return (
       <FormRoot.Provider value={{ plugin, values }}>
-        <SchemaFields schema={m.config} values={values} onChange={change} id={ids} required={props.needs} />
+        <SchemaFields schema={m.config} values={values} onChange={change} id={ids} required={props.needs} grid />
         <ActionButtons schema={m.config} value={values} />
       </FormRoot.Provider>
     );
@@ -1122,7 +1420,7 @@ function usePluginStatus(p: PluginInfo, c: Config) {
   const recording = isRecording(s.phase);
   const st = stateOf(p, on, recording);
   const needs = p.runtime.needs;
-  return { on, recording, st, needs, state: needs.length && on ? "Needs setting up" : st.text };
+  return { on, recording, st, needs, state: needs.length && on ? "Needs setup" : st.text };
 }
 
 /** What changing its settings does while it runs. */
@@ -1318,7 +1616,7 @@ function PluginNotices(props: { p: PluginInfo; shown: string }) {
 }
 
 /** How a plugin (or one copy of it: `r`, its runtime) is doing, in a word or two, and its tone. */
-function stateOf(p: PluginInfo, on: boolean, recording: boolean, r: Pick<PluginRuntime, "state" | "message"> = p.runtime): { tone: "ok" | "warn" | "bad" | "off"; text: string } {
+export function stateOf(p: PluginInfo, on: boolean, recording: boolean, r: Pick<PluginRuntime, "state" | "message"> = p.runtime): { tone: "ok" | "warn" | "bad" | "off"; text: string } {
   if (p.problem) return { tone: "bad", text: "Can't run" };
   if (!on) return { tone: "off", text: "Off" };
   if (!recording) return r.state === "error" && r.message ? { tone: "bad", text: "Stopped with a problem" } : { tone: "off", text: "Runs while recording" };
@@ -1336,140 +1634,6 @@ function stateOf(p: PluginInfo, on: boolean, recording: boolean, r: Pick<PluginR
   }
 }
 
-/** An installed plugin on the Plugins page: how it's doing, its log, updates; "Set up" goes to Setup. */
-function PluginCard(props: { p: PluginInfo; recording: boolean; listing?: PluginListing; install?: InstallProgress }) {
-  const { p, recording, listing, install } = props;
-  const m = p.manifest;
-  const s = useApp();
-  const on = pluginOn(s.config, p.id);
-  const st = stateOf(p, on, recording);
-  const r = p.runtime;
-  const copies = shownCopies(s.config, p.id);
-  const several = copies.length > 1;
-  // With several copies, each says its own (below); the plugin's message is theirs folded.
-  const message = p.problem ?? (on && !several && r.message && r.message !== "running" ? r.message : "");
-  const counted = r.ok + r.skipped + r.declined + r.failed + (r.unreported ?? 0) > 0;
-  const needsM4a = m?.audio_formats.includes("m4a");
-  const needs = on ? p.runtime.needs : [];
-  // A newer version in the registry (not for a build of the user's own, or a plugin from elsewhere).
-  const update = listing && m && !p.custom && !p.unlistedFrom && !listing.unavailable && newer(listing.version, m.version) ? listing : null;
-  // Taken again from where it came (the newer version, if there is one): the user's file, the
-  // GitHub repository's latest release, or the registry. Its settings stay.
-  const again = p.custom
-    ? () => addPlugin(p.path)
-    : p.unlistedFrom
-      ? () => installFromGitHub("plugin", p.unlistedFrom!)
-      : listing && !listing.unavailable
-        ? () => installFromStore("plugin", p.id)
-        : null;
-
-  // Just installed from this browser: on to setting it up.
-  useEffect(() => {
-    if (s.pluginJustInstalled !== p.id) return;
-    settingsOpened();
-    showTodo(`plugin-${p.id}`);
-  }, [s.pluginJustInstalled, p.id]);
-
-  return (
-    <article className={`plugin-card${on ? "" : " off"}`} aria-labelledby={`pn-${p.id}`}>
-      <PluginHead
-        p={p}
-        tone={st.tone}
-        state={needs.length ? "Needs setting up" : st.text}
-        titleId={`pn-${p.id}`}
-        actions={<PluginSwitch p={p} c={s.config} />}
-        extra={
-          <>
-            {listing && !p.custom && !p.unlistedFrom && <TierChip tier={listing.tier} />}
-            {update && <span className="chip warn">v{update.version} available</span>}
-            <Author repository={m?.repository || p.unlistedFrom} />
-          </>
-        }
-      />
-      {m?.description && <p className="plugin-desc">{m.description}</p>}
-      {message && <p className={`small ${st.tone === "bad" ? "bad-text" : st.tone === "warn" ? "warn-text" : "muted"}`}>{message}</p>}
-      {several && !p.problem && (
-        <ul className="plugin-copies small" aria-label={`${m?.name ?? p.id} copies`}>
-          {copies.map((k) => {
-            const kr = copyRuntime(p, k.id);
-            const ks = stateOf(p, k.enabled, recording, kr ?? { state: "off", message: "" });
-            return (
-              <li key={k.id}>
-                <b>{k.name?.trim() || `Copy ${k.id}`}</b> <span className={`plugin-state tone-${ks.tone}`}>{ks.text}</span>
-                {k.enabled && kr?.message && kr.message !== "running" && <span className={ks.tone === "bad" ? "bad-text" : ks.tone === "warn" ? "warn-text" : "muted"}> {kr.message}</span>}
-                {kr && kr.ok + kr.failed > 0 && <span className="muted"> · {kr.ok.toLocaleString()} sent</span>}
-                {!!kr?.failed && <span className="warn-text" title={kr.lastFailure || undefined}> · {kr.failed.toLocaleString()} failed</span>}
-                {!!kr?.metrics?.queued && <span className="muted"> · {kr.metrics.queued.toLocaleString()} waiting</span>}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {on && <PluginNotices p={p} shown={message} />}
-      {counted && (
-        <p className="small muted plugin-counts" title={r.lastFailure || undefined}>
-          <span>{recording ? "This recording" : "Last recording"}</span>
-          <Fig v={r.ok.toLocaleString()} u="done" />
-          {r.skipped > 0 && <Fig v={r.skipped} u="skipped" />}
-          {r.declined > 0 && <Fig v={r.declined} u="declined" />}
-          {r.failed > 0 && <Fig v={r.failed} u="failed" level="bad" />}
-          {(r.unreported ?? 0) > 0 && <Fig v={r.unreported!} u="unreported" level="warn" />}
-          {r.failed > 0 && r.lastFailure && <span className="plugin-last-failure bad-text">{r.lastFailure}</span>}
-        </p>
-      )}
-      {(r.held ?? 0) > 0 && (
-        <p className="small muted" title="Its delays hold these back; they go when their time is up, after a restart too">
-          <Fig v={r.held} u={r.held === 1 ? "call" : "calls"} /> held by a delay
-        </p>
-      )}
-      {m && (
-        <p className="small muted plugin-meta">
-          {needsM4a && "Uploads M4A audio · "}
-          {m.subscribe.length ? `Hears ${m.subscribe.map((t) => TOPIC_NAMES[t] ?? t).join(", ")}` : "Hears nothing"}
-          {webUrl(m.homepage || m.repository) && (
-            <>
-              {" · "}
-              <a href={webUrl(m.homepage || m.repository)} target="_blank" rel="noreferrer">
-                {m.homepage ? "Website" : "Source"}
-              </a>
-            </>
-          )}
-        </p>
-      )}
-      <div className="row plugin-actions">
-        {m && (
-          <button className="btn" onClick={() => showTodo(`plugin-${p.id}`)}>
-            Set up
-          </button>
-        )}
-        {r.log.length > 0 && <PluginLog p={p} />}
-        {install ? (
-          <span className="small muted install-stage" role="status">
-            {STAGES[install.stage]}
-          </span>
-        ) : (
-          again && (
-            <button className={`btn${update ? " primary" : ""}`} onClick={again} title={recording && on ? "It restarts with it." : undefined}>
-              {update ? `Update to v${update.version}` : "Reinstall"}
-            </button>
-          )
-        )}
-        <span className="spacer" />
-        <button
-          className="btn ghost small danger"
-          disabled={!!install}
-          onClick={async () => {
-            const question = p.custom ? `Your file ${p.path} stays.` : undefined;
-            if (await confirmed({ title: `Uninstall ${m?.name ?? p.id} and delete its settings?`, question, action: "Uninstall" })) removePlugin(p.id);
-          }}
-        >
-          Uninstall
-        </button>
-      </div>
-    </article>
-  );
-}
-
 const TOPIC_NAMES: Record<string, string> = {
   "call.concluded": "recorded calls",
   "call.start": "calls starting",
@@ -1480,19 +1644,10 @@ const TOPIC_NAMES: Record<string, string> = {
   status: "system status",
   tone_pattern: "tone patterns heard",
   log: "TRP's log",
+  totals: "totals",
+  product: "what plugins make of calls",
+  "product.transcript": "transcripts",
 };
-
-function PluginLog(props: { p: PluginInfo }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button className="btn ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? "Hide log" : `Log (${props.p.runtime.log.length})`}
-      </button>
-      {open && <LogLines p={props.p} />}
-    </>
-  );
-}
 
 function AddPlugin() {
   const [open, setOpen] = useState(false);
@@ -1561,41 +1716,7 @@ function StoreListingCard(props: { l: PluginListing; installed?: PluginInfo; ins
 
 function PluginStorePanel(props: { list: PluginsList }) {
   const installs = useApp().installs.plugin;
-  return <StorePanel kind="plugin" words={PLUGIN_STORE} card={(l) => <StoreListingCard key={l.id} l={l} installed={props.list.plugins.find((p) => p.id === l.id)} install={installs[l.id]} />} />;
-}
-
-export function PluginsPage() {
-  const s: AppState = useApp();
-  const list = s.plugins;
-  const recording = isRecording(s.phase);
-  if (!list) return <p className="muted">Loading…</p>;
-  const on = (p: PluginInfo) => Number(pluginOn(s.config, p.id));
-  const plugins = [...list.plugins].sort((a, b) => on(b) - on(a) || (a.manifest?.name ?? a.id).localeCompare(b.manifest?.name ?? b.id));
-
-  return (
-    <div className="plugins-page">
-      <section className="panel" aria-labelledby="plugins-title">
-        <header className="panel-head">
-          <h2 id="plugins-title">Plugins</h2>
-          <AddPlugin />
-        </header>
-        <p className="muted small plugins-intro">Upload calls, stream audio or send alerts. Set them up in Setup.</p>
-        <div className="stack">
-          {plugins.map((p) => (
-            <PluginCard
-              key={p.id}
-              p={p}
-              recording={recording}
-              listing={s.stores.plugin?.listings.find((l) => l.id === p.id)}
-              install={s.installs.plugin[p.id] ?? (p.unlistedFrom ? s.installs.plugin[p.unlistedFrom] : undefined)}
-            />
-          ))}
-          {plugins.length === 0 && <p className="empty">No plugins yet.</p>}
-        </div>
-      </section>
-      <PluginStorePanel list={list} />
-    </div>
-  );
+  return <StorePanel kind="plugin" words={PLUGIN_STORE} actions={<AddPlugin />} card={(l) => <StoreListingCard key={l.id} l={l} installed={props.list.plugins.find((p) => p.id === l.id)} install={installs[l.id]} />} />;
 }
 
 /** Plugins' buttons for a signal (`contribute` on `signal`): each adds an item to its settings, then shows them. */

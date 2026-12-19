@@ -157,15 +157,15 @@ usually works better for trunked systems, so the default is AGC off (except on S
 
 | Kind | Gain setting | Default |
 |---|---|---|
-| RTL-SDR | **Gain, dB**, 0 to 49.6 on most dongles, or **AGC** | 25.4 dB, AGC off |
-| rtl_tcp | as an RTL-SDR: **Gain, dB** or **AGC** (taken by the far end), and **Bias-T** | 25.4 dB, AGC off |
-| SpyServer | **Gain step**, the server's own (R2: 0 to 21), and **Digital gain, dB** (blank: automatic) | step 14, automatic |
+| RTL-SDR | **Gain**, 0 to 49.6 on most dongles, or **AGC** | 25.4 dB, AGC off |
+| rtl_tcp | as an RTL-SDR: **Gain** or **AGC** (taken by the far end), and **Bias-T** | 25.4 dB, AGC off |
+| SpyServer | **Gain step**, the server's own (R2: 0 to 21), and **Digital gain** (blank: automatic) | step 14, automatic |
 | HackRF | **LNA (IF) gain** 0 to 40 dB in steps of 8, **VGA (baseband) gain** 0 to 62 dB in steps of 2, and the **Amp** (+14 dB, overloads near strong signals) | LNA 16, VGA 20, amp off |
-| USRP | **Gain, dB** (B200/B210: 0 to 76), or **AGC** (B200 / B210 and E3xx only) | 40 dB, AGC off |
+| USRP | **Gain** (B200/B210: 0 to 76), or **AGC** (B200 / B210 and E3xx only) | 40 dB, AGC off |
 | Airspy | **Gain**: **Linearity** or **Sensitivity**, a step 0 to 21; or **Each stage**: **LNA** 0 to 14, **Mixer** and **VGA (IF)** 0 to 15, with **AGC** for the LNA and mixer | Linearity, step 14 |
 | HydraSDR | as an Airspy (below); an **Input** setting picks ANT, CABLE1 or CABLE2, with the Bias-T on the first | Linearity, step 14 |
-| bladeRF | **Gain, dB** overall (bladeRF 2.0: about −15 to 60), or **AGC** | 30 dB, AGC off |
-| SoapySDR | **Gain, dB** overall (blank leaves it as the device has it), then **Gain stages, dB** one by one (SDRplay IFGR / RFGR...), or **AGC** | AGC on |
+| bladeRF | **Gain** overall (bladeRF 2.0: about −15 to 60), or **AGC** | 30 dB, AGC off |
+| SoapySDR | **Gain** overall (blank leaves it as the device has it), then **Gain stages** one by one (SDRplay IFGR / RFGR...), or **AGC** | AGC on |
 
 On an Airspy, **Linearity** is best near transmitters and **Sensitivity** for weak signals.
 

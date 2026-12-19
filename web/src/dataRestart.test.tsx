@@ -30,8 +30,9 @@ const chips = (html: string) => html.match(/Next app start/g)?.length ?? 0;
 
 test("A storage setting saved since the app started says it waits for the next app start, and only then", () => {
   const html = connect(["lowWrite", "retentionDays"]);
-  // The chip beside Writes and beside Call history, and Low-write's figures headed "From: Next app start".
-  assert.equal(chips(html), 3, html);
+  // The chip beside Writes and beside Call history, Low-write's figures headed "From: Next app start", and Setup's own
+  // (beside the search: on every tab).
+  assert.equal(chips(html), 4, html);
   assert.match(html, /<dt>From<\/dt>/, "Low-write's figures say they're to come");
   assert.equal(chips(connect(undefined)), 0, "as the store opened: nothing waits");
   assert.equal(chips(connect([])), 0);

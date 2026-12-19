@@ -335,7 +335,7 @@ export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefine
                 <th>MHz</th>
                 <th>Call sign</th>
                 <th>Licensee</th>
-                <th />
+                <th>From</th>
                 <th />
               </tr>
             </thead>
@@ -349,7 +349,9 @@ export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefine
                   <td>
                     <input value={l.name ?? ""} aria-label={`Licensee on ${formatMhz(Number(k))} MHz`} onChange={(e) => set(k, { ...l, name: e.target.value || undefined, from: undefined })} />
                   </td>
-                  <td className="muted small">{l.from ? FROM[l.from] : "yours"}</td>
+                  <td>
+                    <span className="chip">{l.from ? FROM[l.from] : "yours"}</span>
+                  </td>
                   <td className="actions">
                     <button className="btn ghost small" onClick={() => set(k, null)} aria-label={`Remove ${formatMhz(Number(k))} MHz`}>
                       Remove

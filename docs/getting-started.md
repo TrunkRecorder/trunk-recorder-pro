@@ -139,8 +139,9 @@ The last screen, *You're all set*, sums up what was set up. Press **Start record
 
 ## Setting it up without the guide
 
-Everything the guide does can be done on the **Setup** page, which has six tabs: **Systems**,
-**Conventional**, **Radios**, **Recording**, **Data** and **Plugins**.
+Everything the guide does can be done on the **Setup** page, whose tabs are in three groups:
+**Capture** (**Systems**, **Radios**), **Recordings** (**Recording**, **Data**) and **Connections**
+(**Access**, **Plugins**, **Interfaces**). **Find a setting**, at the top right, finds one by name.
 
 ### Find my system
 

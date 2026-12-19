@@ -29,7 +29,7 @@ test("TETRA: Setup says the codec's tables are missing, with ETSI's link and the
   assert.deepEqual(waiting(snapshot()).map((w) => [w.title, w.target]), [["Speech codec for metro", "codec-metro"]], "the to-do goes to the field");
   const missing = renderToString(<SystemCard c={c} i={0} />);
   assert.match(missing, /id="need-codec-metro"/);
-  assert.match(text(missing), /Speech codec Not set up: TETRA calls are followed, but not recorded\./);
+  assert.match(text(missing), /Speech codec Needs setup: TETRA calls are followed, but not recorded\./);
   assert.match(text(missing), /V1\.3\.3 and download en_30039502v010303p0\.zip/, "the version tested, named");
   assert.match(missing, /href="https:\/\/www\.etsi\.org\/deliver\/etsi_en\/300300_300399\/30039502\/"/);
   assert.match(text(missing), /\/home\/me\/trunk-pro\/tetra-codec/);

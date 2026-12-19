@@ -311,7 +311,7 @@ only if a product comes for it by 2 s after it ends, so a decoder sends each as 
   "endpoints": [{ "name": "OpenMHz", "state": "down", "lastError": "HTTP 503" }], "extra": { "listeners": 3 } }
 ```
 
-How the plugin's work is going, for the Health tab. The field names are camelCase, unlike the
+How the plugin's work is going, for the Plugins page. The field names are camelCase, unlike the
 rest of the protocol. Every field is optional; totals are since the plugin started. Send it when
 something changes, at most every few seconds.
 
@@ -417,15 +417,17 @@ same attribute on the struct.
 | `"readOnly": true` | Shown, not edited: what the plugin fills in itself with `settings.save` (a name it looked up). One that's also `"format": "uri"` shows the address with a button that opens it in a new tab and one that copies it. On an array of objects, a list the plugin fills in (channels it looked up from a service, say): counted, each item its `x-title` over its `x-summary` line, opened with **View** to its fields as the plugin has them (its `x-actions` buttons too), nothing to add, remove, switch or type over; it scrolls when it's long |
 | `"x-fixed": true` on an array of objects | A list whose items the plugin fills in (with `settings.save`) and the user sets up: shown as a `readOnly` one is, but each item is opened with **Edit** to its fields, those marked `readOnly` themselves shown and the rest edited (**View** when there are none to edit), and switched by its `enabled`. Nothing to add or remove. The user's edits are in the settings the plugin gets back: when it looks the list up again, it keeps each item's edited fields (matched by its own key, such as an id) in what it saves, or they're lost. An older recorder draws an ordinary list, so a plugin still puts back what's added or removed |
 | `"x-open": "…"` | A read-only web address's open button's label (default "Open") |
-| `"x-slider": true` | A number drawn as a slider from `minimum` to `maximum`, in steps of `multipleOf`, its value shown beside it (both bounds needed); saved once it's let go, not at each step |
+| A number with both `minimum` and `maximum` | A slider with its box to type in (in Rust, `#[schemars(range(min = 0.0, max = 60.0))]`) |
+| `"x-slider": true` | A number drawn as a slider alone, from `minimum` to `maximum`, in steps of `multipleOf`, its value shown beside it (both bounds needed), for a level like "+3"; saved once it's let go, not at each step |
+| `"x-advanced": true` | What few change: folded under **More**, below the other settings, and open by itself once one is set. A required field is never folded. In Rust, `#[schemars(extend("x-advanced" = true))]` |
 | `"x-actions": [{"id", "label", "hint"}]` on an object | Buttons under it (an array's item, or the whole settings): pressed, the plugin is sent [`action`](#action) with the object as edited |
 | `"x-required": true` | Must be filled in, as `required` on its object |
 
 On any field: `title` (the label; the key spelled out if there's none), `description` (help text
-under it) and `default`.
+under it) and `default`. A title that ends with a unit (`, s`, `, ms`, `, min`, `, minutes`, `, days`, `, MB`, `, Hz`, `, kHz`, `, MHz`, `, dB`, `, ppm`, `, %`, `, kbps`) has the unit shown inside a number's box and left out of the label ("Shortest upload, s" shows as **Shortest upload** with "s" in the box). A `description` longer than 64 characters is cut at its first pause (` · `, `. `, `: `, `; ` or ` (`) and the whole of it goes behind an ⓘ beside the label, so put the part that matters first. Beside a field, Setup says where its value is from: in a system's settings, an empty field that the copy sets says "from <copy name>" and one set there has a dot; in a copy's settings, a field changed from `default` has a dot.
 
 On an object: `required`, the keys that have to be filled in. Until they are, the recorder shows
-the plugin (for `config`) or that system (for `system_config`) as not set up. It doesn't stop the
+the plugin (for `config`) as **Needs setup**. A system counts as needing setup for a plugin only when a field marked `x-required` in `system_config` is empty. It doesn't stop the
 user saving without them, so a plugin still checks.
 
 The form doesn't draw maps or enums that carry data.

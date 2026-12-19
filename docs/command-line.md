@@ -622,7 +622,7 @@ building one.
 | Subcommand | What it does |
 |---|---|
 | `plugin search [text]` | The plugins in the registry (github.com/TrunkRecorder/plugins), or those whose id, name or description contains `text`. Shows which you have and whether an update is out. If the registry can't be reached it says so and uses the last list fetched, or the one built in. |
-| `plugin install <id \| owner/repo> [--tag v1.2.0]` | Install a plugin from the registry by id, or from a GitHub repository's release (its latest, or `--tag`). A plugin from outside the registry gets a warning that nobody has reviewed it. Installed plugins are off: turn them on on the Plugins page. |
+| `plugin install <id \| owner/repo> [--tag v1.2.0]` | Install a plugin from the registry by id, or from a GitHub repository's release (its latest, or `--tag`). A plugin from outside the registry gets a warning that nobody has reviewed it. Installed plugins are off: turn them on in Setup > Plugins. |
 | `plugin update [id…]` | Install newer versions of installed plugins (all, or these). Builds of your own (a `path` in the config) are left alone. |
 | `plugin uninstall <id>` | Remove a plugin and forget its settings. Its data folder is kept. |
 | `plugin list` | The installed plugins and those the config names: on or off, where the executable is, its name, version and what it subscribes to. Also says which M4A encoder would be used. |
@@ -657,7 +657,7 @@ trunk-pro interface search | install | update | add | uninstall | list …
 Interfaces besides the built-in one, each served on a port of its own (see
 [Interfaces](interfaces/README.md)). Installed ones are kept beside the config, in `interfaces/`;
 each is listed in the config's `server.interfaces`. Every subcommand takes `--config file.json`. A
-running recorder picks up what these write when it restarts; its Interfaces page does the same
+running recorder picks up what these write when it restarts; its Setup > Interfaces tab does the same
 at once.
 
 | Subcommand | What it does |

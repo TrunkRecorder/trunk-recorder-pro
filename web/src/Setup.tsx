@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { INDEX_USES } from "./storeIndexes.ts";
-import { rangeText, within, type Limited } from "./limits.ts";
+import { range, rangeText, within, type Limited } from "./limits.ts";
 import { Clip, Fig, Figs, Info, shorten, SystemDot, SystemTag } from "./charts.tsx";
 import {
   activeSites,
@@ -88,32 +88,34 @@ import {
   useSelect,
   web,
   type SetupTab,
+  isRecording,
 } from "./controller.ts";
 import { chanKey, convKey, siteKey, srcKey, sysKey } from "./cards.ts";
 import { setChannelMode, setRtlLink, setSourceKind } from "./setAside.ts";
-import { M4aSettings, PluginSetupPanel, SystemPluginLine, useM4aPlugins } from "./Plugins.tsx";
+import { M4aSettings, PluginSetupPanel, SystemCallPath, useM4aPlugins } from "./Plugins.tsx";
 import { joinPluginSettings, renameSystemRefs } from "./pluginSettings.ts";
-import { SystemDelays } from "./Delays.tsx";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
+import { IconWindow, InterfaceSetupPanel } from "./Interfaces.tsx";
 import { SignalTaps } from "./Taps.tsx";
 import { SystemSignals } from "./Signals.tsx";
-import { IconAntenna, IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
+import { IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
 import type { AirspyGainMode, Channel, Config, Conventional, Demod, FccLicenses, FoundRadio, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, SampleFormat, Site, SiteIdentity, SoapyServer, SoapyState, Source, Stereo, StorageSettings, StoreSetting, System, WireFormat } from "./protocol.ts";
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
 import { SurveyPanel } from "./Survey.tsx";
+import { SetupSearch } from "./SetupSearch.tsx";
 import { FccTable, IdentifyFcc } from "./Identify.tsx";
 import { ShareSystem } from "./ShareSystem.tsx";
 import { findOnAir, siteFrequencies, type FccTarget } from "./controller.ts";
 import { lookForSystem } from "./lookFor.ts";
-import { addCard, Card, ExpandAll, Group, Section, setCardOpen, Switch } from "./SetupLayout.tsx";
+import { addCard, Card, ExpandAll, Fold, Group, MenuButton, Section, setCardOpen, Switch } from "./SetupLayout.tsx";
 import { TalkgroupsField, UnitNamesField } from "./TalkgroupsField.tsx";
 import { NameFields, ranked, Suggestions, TALKGROUP_NAME_FIELDS, type NameFieldDef } from "./NameFields.tsx";
 import { ManageData, RemoveSystem } from "./DataTools.tsx";
 import { confirmed } from "./asking.ts";
 import { FolderCheck } from "./FolderCheck.tsx";
 import { AccessSection } from "./Access.tsx";
-import { BiasT, CopyButton, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
+import { BiasT, CopyButton, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, SliderNumber, TextInput, Toggle } from "./inputs.tsx";
 import { asTyped, cleanShortName, lcnTable, mhz, mhzList, msps } from "./fieldText.ts";
 import { SourceSuggestion, SourcesAdvice, useHeard, useSourceAdvice } from "./sourceAdvice.tsx";
 import { ScrollRow, scrollBehavior, TableWrap } from "./scrollRow.tsx";
@@ -122,6 +124,15 @@ import { problemsOf } from "./dash/data.ts";
 import { allModes, modeInfo } from "./modes.ts";
 import { folderProblem, parseAccess, sameAccess, sameChannel, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
 import { PrivacyCode, ToneName } from "./ToneName.tsx";
+
+/** A slider's step for a range: tenths for a short one, whole numbers, half minutes for a long one. */
+const stepFor = (min: number, max: number) => (max - min <= 10 ? 0.1 : max - min <= 300 ? 1 : max - min <= 1200 ? 10 : 30);
+
+/** A ranged setting (limits.ts `at`): a slider across its range and its box ([`SliderNumber`]). */
+function LimitSlider(props: { at: Limited; label: string; value: number | undefined; fallback?: number; placeholder?: string; onChange: (v: number | undefined) => void }) {
+  const [min, max] = range(props.at);
+  return <SliderNumber min={min} max={max} step={stepFor(min, max)} label={props.label} value={props.value} fallback={props.fallback} placeholder={props.placeholder} onChange={props.onChange} />;
+}
 
 /** What an import left to do at a setup field (see todo.ts), or undefined. */
 function useNeed(): (target: string) => string | undefined {
@@ -139,7 +150,7 @@ function tabOf(target: string): SetupTab {
   if (target.startsWith("plugin")) return "plugins";
   if (target.startsWith("src-")) return "radios";
   if (target.startsWith("access-")) return "access";
-  return /^(channels|squelch|convunits|convsignals|conv)-/.test(target) ? "conventional" : "systems";
+  return "systems";
 }
 
 /** Show a setup field (`need-<target>`): switch to its page and tab, scroll to it and flash it
@@ -149,8 +160,8 @@ export function showTodo(target: string, tries = 0, focus = false): void {
     setView("setup");
     return void setTimeout(() => showTodo(target, tries, focus), 60);
   }
-  if (currentTab() !== tabOf(target)) {
-    setSetupTab(tabOf(target));
+  if (currentTab() !== tabOf(target) || (tabOf(target) === "plugins" && currentHalf() !== "settings")) {
+    setSetupTab(tabOf(target), "settings");
     return void setTimeout(() => showTodo(target, tries, focus), 60);
   }
   const el = document.getElementById(`need-${target}`);
@@ -1617,7 +1628,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           {src.type === "rtlsdr" && (
             <Field label="Gain, dB" hint={src.agc ? "Fixed usually works better" : "0–49.6"} info="Most dongles: 0–49.6 in steps (0.9, 1.4, 2.7 … 49.6); the nearest is used.">
               <div className="row">
-                <NumberInput gain label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => v !== undefined && edit((x) => x.type === "rtlsdr" && void (x.gainDb = v))} />
+                <SliderNumber gain min={0} max={49.6} step={0.1} label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => v !== undefined && edit((x) => x.type === "rtlsdr" && void (x.gainDb = v))} />
                 <Toggle label="AGC" checked={src.agc} onChange={(v) => edit((x) => x.type === "rtlsdr" && void (x.agc = v))} />
               </div>
             </Field>
@@ -1635,7 +1646,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           {src.type === "usrp" && (
             <Field label="Gain, dB" hint={src.agc ? "AGC: B2xx and E3xx only" : "B200/B210: 0–76"}>
               <div className="row">
-                <NumberInput gain label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => edit((x) => x.type === "usrp" && void (x.gainDb = v || 0))} />
+                <SliderNumber gain min={0} max={76} step={0.5} label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => edit((x) => x.type === "usrp" && void (x.gainDb = v || 0))} />
                 <Toggle label="AGC" checked={src.agc} onChange={(v) => edit((x) => x.type === "usrp" && void (x.agc = v))} />
               </div>
             </Field>
@@ -1643,7 +1654,7 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           {src.type === "bladerf" && (
             <Field label="Gain, dB" hint={src.agc ? "Fixed usually works better" : "bladeRF 2.0: about −15 to 60"}>
               <div className="row">
-                <NumberInput gain label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => edit((x) => x.type === "bladerf" && void (x.gainDb = v ?? 0))} />
+                <SliderNumber gain min={-15} max={60} label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => edit((x) => x.type === "bladerf" && void (x.gainDb = v ?? 0))} />
                 <Toggle label="AGC" checked={src.agc} onChange={(v) => edit((x) => x.type === "bladerf" && void (x.agc = v))} />
               </div>
             </Field>
@@ -1737,36 +1748,57 @@ function CoverageBar(props: { c: Config; center: number; rateHz: number; guardHz
  * The Conventional tab: each conventional system — its own short name,
  * channels (or channel file), squelch, names, uploads and recording rules.
  */
-function ConventionalTab(props: { c: Config }) {
+/** How many systems there are, of both kinds: their cards are one list (open at first only when it has just one). */
+const systemCount = (c: Config) => c.systems.length + c.conventional.length;
+/** Every system's card key, as listed: trunked, then conventional. */
+const systemKeys = (c: Config) => [...c.systems.map(sysKey), ...c.conventional.map(convKey)];
+
+/** The Systems tab: every system, trunked or conventional, one card each; then what's on the air. */
+function SystemsTab(props: { c: Config }) {
   const { c } = props;
-  const s = useApp();
+  const addTrunked = () =>
+    updateConfig((x) => {
+      const n = newSystem(x);
+      x.systems.push(n);
+      addCard(systemKeys(c), sysKey(n, x.systems.length - 1, x.systems));
+      // Its site open too, for its control channel.
+      setCardOpen(siteKey(n, n.sites[0]), true);
+    });
+  const addConventional = () =>
+    updateConfig((x) => {
+      const n = newConventional(x);
+      x.conventional.push(n);
+      addCard(systemKeys(c), convKey(n, x.conventional.length - 1, x.conventional));
+    });
   return (
-    <Section
-      title="Conventional systems"
-      hint="FM, AM, P25, DMR and NXDN channels"
-      actions={
-        <>
-          <ExpandAll keys={c.conventional.map(convKey)} />
-          <button
-            className="btn"
-            onClick={() => {
-              updateConfig((x) => {
-                const n = newConventional(x);
-                x.conventional.push(n);
-                addCard(c.conventional.map(convKey), convKey(n, x.conventional.length - 1, x.conventional));
-              });
-            }}
-          >
-            Add a conventional system
-          </button>
-        </>
-      }
-    >
-      {c.conventional.map((x, k) => (
-        <ConventionalPanel key={convKey(x, k, c.conventional)} c={c} k={k} />
-      ))}
-      {!c.conventional.length && <p className="set-empty">No conventional systems yet.</p>}
-    </Section>
+    <>
+      <Section
+        title="Systems"
+        hint="Trunked · conventional channels"
+        actions={
+          <>
+            <ExpandAll keys={systemKeys(c)} />
+            <MenuButton
+              label="Add a system"
+              items={[
+                { label: "Trunked", hint: "P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA", onClick: addTrunked },
+                { label: "Conventional", hint: "FM, AM, P25, DMR, NXDN channels", onClick: addConventional },
+                { label: "Import…", hint: "A Trunk Recorder config · a directory download", onClick: () => openGuide("import") },
+              ]}
+            />
+          </>
+        }
+      >
+        {c.systems.map((x, i) => (
+          <SystemCard key={sysKey(x, i, c.systems)} c={c} i={i} />
+        ))}
+        {c.conventional.map((x, k) => (
+          <ConventionalPanel key={convKey(x, k, c.conventional)} c={c} k={k} />
+        ))}
+        {systemCount(c) === 0 && <p className="set-empty">No systems yet. Add one, import a Trunk Recorder config, or find one on the air below.</p>}
+      </Section>
+      <SurveyPanel c={c} />
+    </>
   );
 }
 
@@ -1868,7 +1900,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
   return (
     <Card
       cardKey={convKey(conv, k, c.conventional)}
-      n={c.conventional.length}
+      n={systemCount(c)}
       className={conv.enabled ? undefined : "off"}
       id={`need-conv-${name}`}
       head={
@@ -1886,7 +1918,10 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
               )}
             </span>
           </div>
-          {todo > 0 && <span className="chip warn">{todo} to finish</span>}
+          <div className="row set-card-chips">
+            <span className="chip kind">Conventional</span>
+            {todo > 0 && <span className="chip warn">{todo} to finish</span>}
+          </div>
         </>
       }
       actions={
@@ -1928,7 +1963,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
           <TextInput value={conv.name ?? ""} placeholder="County Fire" onChange={(v) => edit((x) => void (v ? (x.name = v) : delete x.name))} />
         </Field>
         <Field needs={need(`squelch-${name}`)} anchor={`squelch-${name}`} label="Squelch, dB" hint={<>Channels' default <Info>dB above the noise floor, {rangeText("Conventional.squelchDb")}. A channel's own Squelch wins.</Info></>}>
-          <NumberInput label="Squelch, dB above noise" value={conv.squelchDb} onChange={(v) => edit((x) => void (x.squelchDb = within("Conventional.squelchDb", v ?? 8)))} />
+          <LimitSlider at="Conventional.squelchDb" label="Squelch, dB" value={conv.squelchDb} onChange={(v) => edit((x) => void (x.squelchDb = within("Conventional.squelchDb", v ?? 8)))} />
         </Field>
         <Toggle
           label="Auto squelch"
@@ -2381,16 +2416,17 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
         </Group>
       )}
       {chans.length > 0 && (
-        <Group title="Plugins" hint="Default: the Plugins tab's" cols={1}>
-          <SystemPluginLine system={{ conv: k }} />
-          <SystemDelays system={{ conv: k }} />
+        <Group title="Call path" hint="Each step: where it's set" cols={1}>
+          <SystemCallPath system={{ conv: k }} />
           <SystemSignals system={{ conv: k }} />
         </Group>
       )}
       {chans.length > 0 && (
-        <Group title="Recording" hint="Default: the Recording tab's" cols={1}>
+        <Group title="Call rules" hint="This system's own" cols={1}>
           <RecordingOverrides
             c={c}
+            foldKey={`rec:${convKey(conv, k, c.conventional)}`}
+            name={conv.shortName}
             value={conv.recording}
             onChange={(fn) =>
               edit((x) => {
@@ -2484,10 +2520,10 @@ function DemodGroup(props: { conv: Conventional; edit: (fn: (d: Demod) => void) 
         </Field>
       )}
       <Field label="Squelch open delay, ms" hint={<>Ignores splatter <Info>The carrier must hold this long, so a neighbour's splatter doesn't open it</Info></>}>
-        <NumberInput label="Squelch open delay, ms" value={d.squelchOpenMs} placeholder="30" onChange={(v) => set("squelchOpenMs", clamp(v, "Demod.squelchOpenMs"))} />
+        <LimitSlider at="Demod.squelchOpenMs" fallback={30} label="Squelch open delay, ms" value={d.squelchOpenMs} placeholder="30" onChange={(v) => set("squelchOpenMs", clamp(v, "Demod.squelchOpenMs"))} />
       </Field>
       <Field label="Squelch hang, ms" hint={<>Bridges fades <Info>Bridges fades on weak signals; the noise after a transmission is still cut. Live audio runs this much later.</Info></>}>
-        <NumberInput label="Squelch hang, ms" value={d.squelchHangMs} placeholder="2" onChange={(v) => set("squelchHangMs", clamp(v, "Demod.squelchHangMs"))} />
+        <LimitSlider at="Demod.squelchHangMs" fallback={2} label="Squelch hang, ms" value={d.squelchHangMs} placeholder="2" onChange={(v) => set("squelchHangMs", clamp(v, "Demod.squelchHangMs"))} />
       </Field>
     </Group>
   );
@@ -2970,18 +3006,22 @@ const FCC_OPEN_UP_TO = 6;
 function FccLicensesGroup(props: { target: FccTarget; fcc: FccLicenses | undefined; hint: React.ReactNode; foldKey: string }) {
   const rows = Object.values(props.fcc ?? {});
   if (!rows.length) return null;
-  const calls = [...new Set(rows.map((l) => l.callSign).filter(Boolean))];
-  // (Inline figures: the summary is a paragraph.)
+  // Folded: who holds them, a line for each call sign (its licensee, how many of the frequencies are its).
+  const holders = new Map<string, { name: string; n: number }>();
+  for (const l of rows) {
+    const h = holders.get(l.callSign) ?? { name: "", n: 0 };
+    holders.set(l.callSign, { name: h.name || l.name || "", n: h.n + 1 });
+  }
   const summary = (
-    <>
-      <Fig v={rows.length} u={rows.length === 1 ? "frequency" : "frequencies"} />
-      {calls.length > 0 && (
-        <>
-          {" · "}
-          <Fig v={calls.length} u={calls.length === 1 ? "call sign" : "call signs"} /> <span className="mono">{`${calls.slice(0, 4).join(", ")}${calls.length > 4 ? "…" : ""}`}</span>
-        </>
-      )}
-    </>
+    <ul className="fcc-summary" aria-label="FCC licenses">
+      {[...holders].map(([call, h]) => (
+        <li key={call}>
+          <span className="mono fcc-call">{call || "—"}</span>
+          <span className={h.name ? "fcc-name" : "fcc-name muted"}>{h.name || (call ? "Licensee not looked up" : "No call sign")}</span>
+          <Fig v={h.n} u={h.n === 1 ? "frequency" : "frequencies"} />
+        </li>
+      ))}
+    </ul>
   );
   return (
     <Group title="FCC licenses" hint={props.hint} cols={1} fold={{ key: props.foldKey, open: rows.length <= FCC_OPEN_UP_TO, summary }}>
@@ -3011,7 +3051,7 @@ function TetraCodec({ sys }: { sys: System }) {
         <span className="tone-ok small">Found: ETSI's tables, in {codec.folder}</span>
       ) : (
         <>
-          <span className="warn-text small">Not set up: TETRA calls are followed, but not recorded.</span>
+          <span className="warn-text small">Needs setup: TETRA calls are followed, but not recorded.</span>
           <span className="field-hint">
             The codec needs two tables from ETSI's EN 300 395-2 archive, which don't come with the app.{" "}
             On{" "}
@@ -3097,7 +3137,7 @@ export function SystemCard(props: { c: Config; i: number }) {
   return (
     <Card
       cardKey={sysKey(sys, i, c.systems)}
-      n={c.systems.length}
+      n={systemCount(c)}
       className={`system-card${sys.enabled ? "" : " off"}`}
       style={{ ["--sys-color" as string]: color }}
       id={`need-sys-${sys.shortName}`}
@@ -3112,6 +3152,7 @@ export function SystemCard(props: { c: Config; i: number }) {
             </span>
           </div>
           <div className="row set-card-chips">
+            <span className="chip kind">Trunked</span>
             {todo > 0 && <span className="chip warn">{todo} to finish</span>}
             {sys.sites.length > 1 && <span className="chip">{sys.sites.length} sites</span>}
             <SiteCoverage c={c} sys={sys} sites={sys.sites} />
@@ -3274,14 +3315,15 @@ export function SystemCard(props: { c: Config; i: number }) {
           onChange={(v) => edit((x) => void (v ? (x.recordTalkgroups = v) : delete x.recordTalkgroups))}
         />
       </Group>
-      <Group title="Plugins" hint="Default: the Plugins tab's" cols={1}>
-        <SystemPluginLine system={i} />
-        <SystemDelays system={i} />
+      <Group title="Call path" hint="Each step: where it's set" cols={1}>
+        <SystemCallPath system={i} />
         <SystemSignals system={i} />
       </Group>
-      <Group title="Recording" hint="Default: the Recording tab's" cols={1}>
+      <Group title="Call rules" hint="This system's own" cols={1}>
         <RecordingOverrides
           c={c}
+          foldKey={`rec:${sysKey(sys, i, c.systems)}`}
+          name={sys.shortName}
           sites={sys.sites.length}
           value={sys.recording}
           onChange={(fn) =>
@@ -3507,7 +3549,8 @@ function CallRules(props: { c: Config }) {
               />
             ) : rule.kind === "num" ? (
               <Field key={rule.key} label={rule.label} hint={rule.hint}>
-                <NumberInput
+                <LimitSlider
+                  at={`Recording.${rule.key}`}
                   label={rule.label}
                   value={r[rule.key]}
                   placeholder={rule.zero ? `0 = ${rule.zero}` : undefined}
@@ -3541,7 +3584,7 @@ function CallRules(props: { c: Config }) {
 const ARCHIVE_GROUPS = ["Files", "Archive"];
 
 /** `sites`: a trunked system's (its rules' suggestions); none for the conventional channels. */
-type OverrideProps = { c: Config; value: RecordingOverride | undefined; onChange: (fn: (o: RecordingOverride) => void) => void; sites?: number };
+type OverrideProps = { c: Config; value: RecordingOverride | undefined; onChange: (fn: (o: RecordingOverride) => void) => void; sites?: number; foldKey: string; name: string };
 
 /**
  * A system's own call rules (or the conventional channels'), in two: what's
@@ -3551,13 +3594,13 @@ type OverrideProps = { c: Config; value: RecordingOverride | undefined; onChange
 function RecordingOverrides(props: OverrideProps) {
   return (
     <>
-      <RecordingOverridePanel {...props} title="Recording" groups={RULE_GROUPS.filter((g) => !ARCHIVE_GROUPS.includes(g.title))} />
+      <RecordingOverridePanel {...props} title="Recording" anchor={`need-callrules-${props.name}`} groups={RULE_GROUPS.filter((g) => !ARCHIVE_GROUPS.includes(g.title))} />
       <RecordingOverridePanel {...props} title="Archive" groups={RULE_GROUPS.filter((g) => ARCHIVE_GROUPS.includes(g.title))} />
     </>
   );
 }
 
-function RecordingOverridePanel(props: OverrideProps & { title: string; groups: typeof RULE_GROUPS }) {
+function RecordingOverridePanel(props: OverrideProps & { title: string; groups: typeof RULE_GROUPS; anchor?: string }) {
   const { c, value, onChange } = props;
   const own = value ?? {};
   const base = c.recording;
@@ -3573,16 +3616,33 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
   const effective = { ...base, ...own } as RecordingRules;
   const suggested = (r: Rule) => (r.kind === "bool" && props.sites !== undefined ? r.suggest?.(props.sites, effective) : undefined);
   const suggestions = rules.filter(suggested).length;
+  // Where a rule left alone is from, and the way there.
+  const fromRecording = { from: "Recording", onShow: () => setSetupTab("recording") };
   return (
-    <details className="help override">
-      <summary>
-        {props.title}
-        <span className="muted">{mine.length ? ` — ${mine.length} changed` : " — defaults"}</span>
-        {suggestions > 0 && <span className="warn-text">{` — ${suggestions} suggested`}</span>}
-      </summary>
-      <div className="grid3">
+    <Fold
+      kind="quiet"
+      foldKey={`${props.foldKey}:${props.title}`}
+      id={props.anchor}
+      className="override"
+      head={
+        <>
+          <b className="fold-name">{props.title}</b>
+          {mine.length ? <span className="chip accent">{mine.length} changed</span> : <span className="fold-line">as Recording</span>}
+          {suggestions > 0 && <span className="chip warn">{suggestions} suggested</span>}
+        </>
+      }
+      actions={
+        mine.length > 0 && (
+          <button className="btn ghost small" onClick={() => onChange((o) => rules.forEach((r) => delete o[r.key]))}>
+            Reset
+          </button>
+        )
+      }
+    >
+      <div className="override-grid">
         {rules.map((rule) => {
           const mineNow = own[rule.key] !== undefined;
+          const origin = mineNow ? { changed: true, changedTitle: `Changed here · Recording: ${ruleValue(rule, base[rule.key])}` } : fromRecording;
           if (rule.kind === "text")
             return (
               <FilenameEditor
@@ -3596,32 +3656,24 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
               />
             );
           return (
-            <Field
-              key={rule.key}
-              label={rule.label}
-              hint={
-                suggested(rule) ||
-                (rule.kind === "bool" && rule.inactive?.(effective)) ||
-                [rule.kind === "bool" && rule.note?.(m4a), mineNow && `Default: ${ruleValue(rule, base[rule.key])}`].filter(Boolean).join(" · ") ||
-                undefined
-              }
-            >
+            <Field key={rule.key} label={rule.label} origin={origin} hint={suggested(rule) || (rule.kind === "bool" && rule.inactive?.(effective)) || (rule.kind === "bool" && rule.note?.(m4a)) || undefined}>
               {rule.kind === "bool" ? (
                 <select
-                  className={mineNow ? "overridden" : ""}
                   disabled={!!rule.inactive?.(effective)}
                   value={own[rule.key] === undefined ? "" : own[rule.key] ? "on" : "off"}
                   onChange={(e) => set(rule.key, e.target.value === "" ? undefined : e.target.value === "on")}
                 >
-                  <option value="">Default ({ruleValue(rule, base[rule.key])})</option>
+                  <option value="">As Recording ({ruleValue(rule, base[rule.key])})</option>
                   <option value="on">On</option>
                   <option value="off">Off</option>
                 </select>
               ) : (
-                <NumberInput
+                <LimitSlider
+                  at={`Recording.${rule.key}`}
                   label={rule.label}
                   value={own[rule.key]}
-                  placeholder={`Default (${ruleValue(rule, base[rule.key])})`}
+                  fallback={base[rule.key]}
+                  placeholder={String(base[rule.key])}
                   onChange={(v) => set(rule.key, v === undefined ? undefined : within(`Recording.${rule.key}`, v))}
                 />
               )}
@@ -3629,15 +3681,7 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
           );
         })}
       </div>
-      {mine.length > 0 && (
-        <div className="row">
-          <span className="spacer" />
-          <button className="btn ghost small" onClick={() => onChange((o) => rules.forEach((r) => delete o[r.key]))}>
-            Reset to Defaults
-          </button>
-        </div>
-      )}
-    </details>
+    </Fold>
   );
 }
 
@@ -3833,64 +3877,124 @@ function DataTab(props: { c: Config }) {
 /** The tab showing now (for showTodo, outside React). */
 let shownTab: SetupTab = "systems";
 const currentTab = () => shownTab;
+/** The half of the Plugins tab showing now. */
+let shownHalf = "settings";
+const currentHalf = () => shownHalf;
 
-const TABS: { id: SetupTab; label: string; icon: () => React.ReactNode }[] = [
-  { id: "systems", label: "Systems", icon: IconTower },
-  { id: "conventional", label: "Conventional", icon: IconAntenna },
-  { id: "radios", label: "Radios", icon: IconDongle },
-  { id: "recording", label: "Recording", icon: IconFolder },
-  { id: "access", label: "Access", icon: IconLock },
-  { id: "data", label: "Data", icon: IconDatabase },
-  { id: "plugins", label: "Plugins", icon: IconPuzzle },
+/** The setup tabs, in groups by what they're for: what's recorded, where it's kept, who it goes to. */
+const TAB_GROUPS: { label: string; tabs: { id: SetupTab; label: string; icon: () => React.ReactNode }[] }[] = [
+  {
+    label: "Capture",
+    tabs: [
+      { id: "systems", label: "Systems", icon: IconTower },
+      { id: "radios", label: "Radios", icon: IconDongle },
+    ],
+  },
+  {
+    label: "Recordings",
+    tabs: [
+      { id: "recording", label: "Recording", icon: IconFolder },
+      { id: "data", label: "Data", icon: IconDatabase },
+    ],
+  },
+  {
+    label: "Connections",
+    tabs: [
+      { id: "access", label: "Access", icon: IconLock },
+      { id: "plugins", label: "Plugins", icon: IconPuzzle },
+      { id: "interfaces", label: "Interfaces", icon: IconWindow },
+    ],
+  },
 ];
 
-/** The setup page's tabs: how many of each, and what an import left to do there. */
-function SetupTabs(props: { c: Config; tab: SetupTab }) {
+/** Whether a setup tab is offered here (by what this build and this user can do). */
+const tabOffered = (id: SetupTab) => (id !== "plugins" || can("plugins")) && (id !== "interfaces" || can("interfaces")) && (id !== "access" || can("service")) && (id !== "data" || !web);
+
+/** The setup page's tabs, a group at a time: how many of each, and what an import left to do there. */
+function SetupTabs(props: { c: Config; tab: SetupTab; pages: () => React.ReactNode }) {
   const s = useApp();
   const todos = waiting(s);
   const count: Record<SetupTab, number | null> = {
-    systems: props.c.systems.length,
-    conventional: props.c.conventional.reduce((n, v) => n + v.channels.length, 0),
+    systems: systemCount(props.c),
     radios: props.c.sources.length,
     recording: null,
     access: null,
     data: null,
     plugins: s.plugins ? s.plugins.plugins.length : null,
+    interfaces: s.interfaces ? s.interfaces.interfaces.length : null,
   };
   return (
-    <ScrollRow as="nav" className="setup-tabs" role="tablist" aria-label="Setup">
-      {TABS.filter((t) => (t.id !== "plugins" || can("plugins")) && (t.id !== "access" || can("service")) && (t.id !== "data" || !web)).map((t) => {
-        const todo = todos.filter((x) => x.target && tabOf(x.target) === t.id).length;
-        return (
-          <button key={t.id} role="tab" aria-selected={props.tab === t.id} className={props.tab === t.id ? "on" : ""} onClick={() => setSetupTab(t.id)}>
-            <t.icon />
-            <span>{t.label}</span>
-            {count[t.id] !== null && <span className="tab-count">{count[t.id]}</span>}
-            {todo > 0 && (
-              <span className="tab-todo" title={`${todo} to do here`}>
-                {todo}
+    <div className="setup-bar">
+      <ScrollRow as="nav" className="setup-tabs" role="tablist" aria-label="Setup">
+        {TAB_GROUPS.map((g) => ({ ...g, tabs: g.tabs.filter((t) => tabOffered(t.id)) }))
+          .filter((g) => g.tabs.length)
+          .map((g) => (
+            <div key={g.label} className="tab-group" role="group" aria-label={g.label}>
+              <span className="tab-group-label" aria-hidden="true">
+                {g.label}
               </span>
-            )}
-          </button>
-        );
-      })}
-      <SaveStatus />
-    </ScrollRow>
+              <div className="tab-group-tabs">
+                {g.tabs.map((t) => {
+                  const todo = todos.filter((x) => x.target && tabOf(x.target) === t.id).length;
+                  return (
+                    <button key={t.id} role="tab" aria-selected={props.tab === t.id} className={props.tab === t.id ? "on" : ""} onClick={() => setSetupTab(t.id)}>
+                      <t.icon />
+                      <span>{t.label}</span>
+                      {count[t.id] !== null && <span className="tab-count">{count[t.id]}</span>}
+                      {todo > 0 && (
+                        <span className="tab-todo" title={`${todo} to do here`}>
+                          {todo}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+      </ScrollRow>
+      <div className="setup-tools">
+        <SaveStatus />
+        <SetupSearch pages={props.pages} />
+      </div>
+    </div>
   );
 }
 
 /**
- * Whether this browser's changes are saved: each setting typed is saved once
- * it's done (left, or Enter), each switch at once, so this says it took.
+ * How what's set stands. Whether this browser's changes are saved: each
+ * setting typed is saved once it's done (left, or Enter), each switch at
+ * once, so this says it took. Then what a saved change still waits for:
+ * plugin changes held until Apply, a restart of the recording, the app's
+ * next start (the store's settings).
  */
 function SaveStatus() {
-  const s = useSelect((x) => ({ status: x.saveStatus, error: x.saveError }));
-  if (s.status === "idle") return null;
-  const text = { saving: "Saving…", saved: "All changes saved", failed: "Couldn't save" }[s.status];
+  const s = useSelect((x) => ({ status: x.saveStatus, error: x.saveError, held: x.held.length, restart: isRecording(x.phase) && x.restartNeeded, app: x.appRestart.length > 0, live: isRecording(x.phase) }));
+  const text = { idle: "", saving: "Saving…", saved: s.live && !s.held && !s.restart ? "Saved · live" : "Saved", failed: "Couldn't save" }[s.status];
+  const toWaiting = () => document.getElementById("waiting")?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
   return (
-    <span className={`save-status ${s.status}`} role="status" title={s.error ?? undefined}>
-      {text}
-    </span>
+    <>
+      {s.held > 0 && (
+        <button type="button" className="chip warn" title="Plugin changes held until Apply: show them" onClick={toWaiting}>
+          {s.held} not applied
+        </button>
+      )}
+      {s.restart && (
+        <button type="button" className="chip warn" title="Some changes take effect when recording next starts: show them" onClick={toWaiting}>
+          Restart to apply
+        </button>
+      )}
+      {s.app && (
+        <button type="button" className="chip warn" title="Saved · the store takes it when Trunk Recorder Pro next starts" onClick={() => setSetupTab("data")}>
+          Next app start
+        </button>
+      )}
+      {text && (
+        <span className={`save-status ${s.status}`} role="status" title={s.error ?? undefined}>
+          {text}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -3899,55 +4003,41 @@ export function Setup() {
   const c = s.config;
   const tab = s.setupTab;
   shownTab = tab;
-  // A source just added on the Radios tab (measuring its roll-off is offered).
-  const [freshSource, setFreshSource] = useState<number | null>(null);
-  // Better centres and rates for the sources, while they're shown.
-  const heard = useHeard(tab === "radios" ? c : null);
-  const advice = useSourceAdvice(tab === "radios" ? c : null, heard);
+  shownHalf = s.storeTab.plugins;
   if (!c) return <p className="muted">Connecting to the recorder…</p>;
-
+  // Every tab's page, for the search to read what's on each (SetupSearch.tsx): drawn out of sight, asking the recorder nothing.
+  const pages = () =>
+    TAB_GROUPS.flatMap((g) => g.tabs)
+      .filter((t) => tabOffered(t.id))
+      .map((t) => (
+        <div key={t.id} data-tab={t.id} data-tab-label={t.label}>
+          <TabPage c={c} tab={t.id} quiet />
+        </div>
+      ));
   return (
     <div className="setup">
       <WaitingPanel />
-      <SetupTabs c={c} tab={tab} />
-      {tab === "systems" && (
-        <>
-          <Section
-            title="Trunked systems"
-            hint="P25, SmartNet, DMR, NXDN, EDACS and LTR"
-            actions={
-              <>
-                <ExpandAll keys={c.systems.map(sysKey)} />
-                <button className="btn ghost" onClick={() => openGuide("import")} title="A Trunk Recorder config, or a system downloaded from the directory">
-                  Import…
-                </button>
-                <button
-                  className="btn"
-                  onClick={() => {
-                    updateConfig((x) => {
-                      const n = newSystem(x);
-                      x.systems.push(n);
-                      addCard(c.systems.map(sysKey), sysKey(n, x.systems.length - 1, x.systems));
-                      // Its site open too, for its control channel.
-                      setCardOpen(siteKey(n, n.sites[0]), true);
-                    });
-                  }}
-                >
-                  Add a system
-                </button>
-              </>
-            }
-          >
-            {c.systems.map((x, i) => (
-              <SystemCard key={sysKey(x, i, c.systems)} c={c} i={i} />
-            ))}
-            {c.systems.length === 0 && <p className="set-empty">No trunked systems yet. Add one, import a Trunk Recorder config, or find one on the air below.</p>}
-          </Section>
-          <SurveyPanel c={c} />
-        </>
-      )}
+      <SetupTabs c={c} tab={tab} pages={pages} />
+      <div className="setup-page">
+        <TabPage c={c} tab={tab} />
+      </div>
+    </div>
+  );
+}
 
-      {tab === "conventional" && <ConventionalTab c={c} />}
+/** One setup tab's page. `quiet`: drawn only to be read (the search's list of settings): its Settings half, nothing looked up. */
+function TabPage(props: { c: Config; tab: SetupTab; quiet?: boolean }) {
+  const { c, tab } = props;
+  const s = useApp();
+  // A source just added on the Radios tab (measuring its roll-off is offered).
+  const [freshSource, setFreshSource] = useState<number | null>(null);
+  // Better centres and rates for the sources, while they're shown.
+  const heard = useHeard(tab === "radios" && !props.quiet ? c : null);
+  const advice = useSourceAdvice(tab === "radios" && !props.quiet ? c : null, heard);
+  const half = props.quiet ? "settings" : undefined;
+  return (
+    <>
+      {tab === "systems" && <SystemsTab c={c} />}
 
       {tab === "radios" && (
         <Section
@@ -4043,7 +4133,7 @@ export function Setup() {
                 <NumberInput label="Recorders" value={c.recording.maxRecorders} onChange={(v) => updateConfig((x) => void (x.recording.maxRecorders = within("Recording.maxRecorders", Math.round(v || 32))))} />
               </Field>
               <Field label="Pre-roll, s" hint="Audio before each grant">
-                <NumberInput label="Pre-roll, s" value={c.recording.prerollS} onChange={(v) => updateConfig((x) => void (x.recording.prerollS = within("Recording.prerollS", v || 0)))} />
+                <LimitSlider at="Recording.prerollS" label="Pre-roll, s" value={c.recording.prerollS} onChange={(v) => updateConfig((x) => void (x.recording.prerollS = within("Recording.prerollS", v || 0)))} />
               </Field>
               <Field label="P25 voice decoder">
                 <select value={c.recording.vocoder ?? "fixed"} onChange={(e) => updateConfig((x) => void (x.recording.vocoder = e.target.value as "fixed" | "enhanced" | "mbelib"))}>
@@ -4097,7 +4187,8 @@ export function Setup() {
       )}
 
       {tab === "data" && !web && <DataTab c={c} />}
-      {tab === "plugins" && can("plugins") && <PluginSetupPanel />}
-    </div>
+      {tab === "plugins" && can("plugins") && <PluginSetupPanel half={half} />}
+      {tab === "interfaces" && can("interfaces") && <InterfaceSetupPanel half={half} />}
+    </>
   );
 }

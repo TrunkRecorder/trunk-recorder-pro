@@ -1865,8 +1865,13 @@ export interface PluginSchema {
   maximum?: number;
   /** A number's step (a slider's, with `x-slider`). */
   multipleOf?: number;
-  /** A number drawn as a slider, from `minimum` to `maximum` in steps of `multipleOf`. */
+  /**
+   * A number drawn as a slider alone, from `minimum` to `maximum` in steps of `multipleOf` (a level: "+3"). Without
+   * it, a number with both a `minimum` and a `maximum` is a slider with its box to type in.
+   */
   "x-slider"?: boolean;
+  /** What few change: folded under the other settings, as "More", until it's set. */
+  "x-advanced"?: boolean;
   items?: PluginSchema;
   /** Fields that have to be filled in (of an object). */
   required?: string[];

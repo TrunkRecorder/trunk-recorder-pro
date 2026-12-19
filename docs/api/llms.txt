@@ -39,7 +39,7 @@ Unless the user asks otherwise, deliver an interface the recorder serves:
     trunk-pro --ui /path/to/folder
       Serves it on the next free port for this run (with control) and
       opens it.
-    The Interfaces page → Add a folder… (or trunk-pro interface add <folder>),
+    Setup → Interfaces → Install → Add a folder… (or trunk-pro interface add <folder>),
       then Open. It keeps being served, on a port of its own.
   The recorder serves the files as they are on disk: edit, then reload.
 - Make it work at phone width as well as on a desktop.

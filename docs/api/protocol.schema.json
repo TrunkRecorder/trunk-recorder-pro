@@ -7555,7 +7555,11 @@
         },
         "x-slider": {
           "type": "boolean",
-          "description": "A number drawn as a slider, from `minimum` to `maximum` in steps of `multipleOf`."
+          "description": "A number drawn as a slider alone, from `minimum` to `maximum` in steps of `multipleOf` (a level: \"+3\"). Without it, a number with both a `minimum` and a `maximum` is a slider with its box to type in."
+        },
+        "x-advanced": {
+          "type": "boolean",
+          "description": "What few change: folded under the other settings, as \"More\", until it's set."
         },
         "items": {
           "$ref": "#/definitions/PluginSchema"

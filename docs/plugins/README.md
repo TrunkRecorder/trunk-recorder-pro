@@ -52,20 +52,20 @@ that user write access to it. On Windows, keep the config out of Program Files.
 
 ## Installing a plugin
 
-### From the Plugins page
+### From Setup
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/shots/plugins-install-dark.png">
-  <img src="../img/shots/plugins-install-light.png" alt="The Install & settings tab of the Plugins page">
+  <img src="../img/shots/plugins-install-light.png" alt="The Install tab of Setup's Plugins tab">
 </picture>
 
-1. Open **Plugins** in the sidebar and choose the **Install & settings** tab.
+1. Open **Setup** and choose the **Plugins** tab, then its **Install** tab.
 2. Under **Find plugins** you'll see the plugins in the registry, each marked **Official**
    (from the recorder's authors) or **Community** (someone else's, reviewed).
 3. Press **Install** on the one you want. It downloads, checks and installs; the button shows
    *Downloading…*, *Checking it…*, *Installing…* as it goes.
-4. A new plugin is installed **off**. The app takes you to its card in **Setup**, on the
-   **Plugins** tab, to fill in its settings and turn it on.
+4. A new plugin is installed **off**. The app takes you to its card on the
+   **Settings** tab, to fill in its settings and turn it on.
 
 The list comes from the plugin registry, [github.com/TrunkRecorder/plugins](https://github.com/TrunkRecorder/plugins).
 Each entry there pins one release of a plugin by its SHA-256 checksum. The recorder downloads the
@@ -118,10 +118,10 @@ beside it. A plugin installed this way is off; turn it on in Setup. See the
 Plugins are set up in **Setup**, like the rest of the recorder, and their settings are saved in
 `config.json` as you type.
 
-- **Settings for the whole recorder** are on Setup's **Plugins** tab. Each installed plugin has a
-  card there with an **On/Off** switch and its settings. Like the cards on the Systems,
-  Conventional and Radios tabs, each folds to its head (click it), with **Expand all** and
-  **Collapse all** when there are several; a folded card still shows its switch and its state (**Needs setting up**,
+- **Settings for the whole recorder** are on Setup's **Plugins** tab, under **Settings**. Each installed plugin has a
+  card there with an **On/Off** switch and its settings. Like the cards on the Systems
+  and Radios tabs, each folds to its head (click it), with **Expand all** and
+  **Collapse all** when there are several; a folded card still shows its switch and its state (**Needs setup**,
   say). The **Set up** button on a plugin's card
   on the Plugins page takes you there.
 - **Settings for each system** (an upload key, say) are in that system's section under the plugin's
@@ -131,9 +131,9 @@ Plugins are set up in **Setup**, like the rest of the recorder, and their settin
 The forms are drawn from what each plugin says about its settings: text boxes, switches, menus,
 lists of numbers, and groups you can add and remove (simplestream's streams, for example). A
 field left empty uses the plugin's default, shown greyed in the box. Fields the plugin needs are
-marked **Needed**, and the plugin shows **Needs setting up** until they're filled in. A plugin that
+marked **Needed**, and the plugin shows **Needs setup** until they're filled in. A plugin that
 needs a recorder-wide setting isn't started until it's set: the log says
-`[<plugin>] not started: <setting> isn't set`, and the Health tab shows a warning. A setting needed
+`[<plugin>] not started: <setting> isn't set`, and the Plugins page shows a warning. A setting needed
 per system doesn't stop the plugin; it just skips the systems that lack it. Secret
 fields (API keys) are hidden; **Show** reveals them.
 
@@ -144,14 +144,14 @@ the systems you've given an API key, and skips the rest.
 
 Everything about a plugin is on its card in **Setup** > **Plugins**.
 
-- **Copies.** A plugin runs once until you **Add copy**: another copy is the plugin run again with
+- **Copies.** A plugin runs once until you **Add a copy** (**Add a server**, for a plugin with a server of its own): another copy is the plugin run again with
   settings of its own, for another server, say. **Each server is its own copy.** With several, each
   copy has a name, its own on/off switch, settings and systems; **⋯** renames or removes it.
 - **Systems.** Under each copy, a chip for each system: turn one off and nothing about that system
   is sent to that copy. Of `totals`, its sites' and channels' figures are left out; the radios' stay.
 - **Each system's settings.** Under each copy, a section for each system it's on for, with what the
-  plugin asks of a system (an upload key, a system ID), and **as every system** or what it changes of
-  the copy's settings, when the plugin lets a system change some. A section that's missing something
+  plugin asks of a system (an upload key, a system ID), and **as every system** or, when the plugin lets a system change some of the copy's settings, what it
+  changes, folded under **System overrides** until you open it. A section that's missing something
   opens by itself. A setting the plugin doesn't let a system set shows under **Ignored overrides**,
   with **Remove**.
 - **Sites.** Under each copy, a chip for each site of a multi-site system: turn a site off and its
@@ -220,13 +220,13 @@ entry). The switch is there only when a system has keys.
 
 ## Seeing how plugins are doing
 
-### The Plugins page
+### The plugin cards
 
-On **Plugins** > **Install & settings**, each installed plugin's card shows:
+On **Setup** > **Plugins** > **Settings**, each installed plugin's card, and the Plugins page, show:
 
 - its state: **Running**, **Needs attention** (it's working but something's wrong, like calls
   waiting to retry), **Not running**, **Starting…**, **Off**, **Can't run** (the recorder
-  couldn't run it, with why), or **Needs setting up**
+  couldn't run it, with why), or **Needs setup**
 - its latest status message, from the plugin
 - what it has done this recording: so many done, skipped, declined and failed, and the last failure
 - what it listens to (**Hears recorded calls**, **live audio**, …) and **Uploads M4A audio** if it
@@ -240,9 +240,9 @@ On **Plugins** > **Install & settings**, each installed plugin's card shows:
 A plugin's log lines (except debug ones) also go to the recorder's log, prefixed with its id, like
 `[openmhz] uploading dcfd as dcfd (key …3f)`.
 
-### The Health tab
+### The Plugins page
 
-**Plugins** > **Health** is the plugins' dashboard. Each plugin that's on gets a card with:
+**Plugins** in the sidebar is the plugins' dashboard. Each plugin that's on gets a card with:
 
 - **Sent**, **Failed**, **Waiting** (calls queued, and how many are waiting to retry) and
   **Upload time**
@@ -263,7 +263,7 @@ event in the dashboard's event feed. See [Events](../guides/interface.md#events)
 
 ## Removing a plugin
 
-Press **Uninstall** on its card on the Plugins page (or `trunk-pro plugin uninstall <id>`). That
+Press **Uninstall** on its card on Setup's Plugins tab (or `trunk-pro plugin uninstall <id>`). That
 deletes `plugins/<id>/` and forgets its settings, for the whole recorder and for every system.
 Its data folder, `plugin-data/<id>/`, is kept. To stop a plugin without losing its settings, turn
 it **Off** in Setup instead.
@@ -279,7 +279,7 @@ that have a counterpart here (OpenMHz, Broadcastify Calls, Rdio Scanner, simples
 
 To run a plugin you've built, or any executable that speaks the protocol:
 
-- On the Plugins page, press **Add from a file…** and give the executable's path. The recorder
+- On Setup > Plugins > Install, press **Add from a file…** and give the executable's path. The recorder
   asks it who it is, and adds it, off, marked **your build**.
 - Or in `config.json`, give its entry a `path`:
 

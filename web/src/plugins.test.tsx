@@ -1,12 +1,14 @@
-// The Plugins page as rendered (react-dom/server): each plugin can be taken
-// again from where it came, and uninstalled. `npm test`.
+// Setup's Plugins tab as rendered (react-dom/server): each plugin's card, its
+// copies and its settings for each system; each can be taken again from where
+// it came, and uninstalled. `npm test`.
 import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, newSystem } from "./config.ts";
 import { transport } from "./controller.ts";
-import { PluginSetupPanel, PluginsPage, SystemPluginLine } from "./Plugins.tsx";
+import { PluginSetupPanel, SystemCallPath } from "./Plugins.tsx";
+import { PluginHealthPage } from "./dash/PluginHealth.tsx";
 import { systemTarget } from "./todo.ts";
 import type { Config, PluginCopy, PluginInfo, PluginManifest, PluginSetup } from "./protocol.ts";
 
@@ -23,7 +25,7 @@ const plugin = (id: string, more: Partial<PluginInfo>): PluginInfo => ({
 test("Plugins: a build of the user's own and one from GitHub can be reinstalled; each is uninstalled", () => {
   transport.onMessage({ type: "config", config: defaultConfig(), version: 1 });
   transport.onMessage({ type: "plugins", encoderFound: null, plugins: [plugin("mine", { custom: true, path: "/src/mine" }), plugin("theirs", { unlistedFrom: "someone/theirs" })] });
-  const html = renderToString(<PluginsPage />);
+  const html = renderToString(<PluginSetupPanel />);
   assert.equal((html.match(/>Reinstall</g) ?? []).length, 2, html);
   assert.equal((html.match(/>Uninstall</g) ?? []).length, 2);
   assert.ok(!html.includes(">Remove<"));
@@ -36,7 +38,7 @@ test("Plugins: a plugin's notices show under its status, the one its status alre
   const notices = [{ state: "warning" as const, message: "System 77 is uploading 2 sites." }, { state: "error" as const, message: "Key refused." }];
   const runtime = { state: "error" as const, message: "Key refused.", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: [], log: [], notices };
   transport.onMessage({ type: "plugins", encoderFound: null, plugins: [plugin("up", { runtime })] });
-  const page = renderToString(<PluginsPage />);
+  const page = renderToString(<PluginSetupPanel />);
   assert.match(page, /plugin-notice warn-text">System 77 is uploading 2 sites\.</);
   assert.equal((page.match(/Key refused\./g) ?? []).length, 1, page);
 });
@@ -47,8 +49,8 @@ test("Plugins: a plugin the recorder says needs setting up is shown so, by what 
   transport.onMessage({ type: "config", config: c, version: 1 });
   const needy = (id: string) => plugin(id, { runtime: { state: "off", message: "", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: ["server"], log: [] } });
   transport.onMessage({ type: "plugins", encoderFound: null, plugins: [needy("up"), needy("idle"), plugin("fine", {})] });
-  const page = renderToString(<PluginsPage />).replace(/<!-- -->/g, "");
-  assert.equal((page.match(/Needs setting up/g) ?? []).length, 1, "the one that's on and needs it: not the one that's off, nor one that doesn't");
+  const page = renderToString(<PluginSetupPanel />).replace(/<!-- -->/g, "");
+  assert.equal((page.match(/Needs setup/g) ?? []).length, 1, "the one that's on and needs it: not the one that's off, nor one that doesn't");
 });
 
 /** Rendered, without React's text markers. */
@@ -96,8 +98,8 @@ test("Setup → Plugins: a plugin with two copies shows each by name, with its o
   uploaderSetup({ system_config: SYSTEM_CONFIG } as Partial<PluginManifest>, twoCopies());
   const panel = html(<PluginSetupPanel />);
   // Each copy folds to its name, how it stands and its server: open while it needs something (these systems' IDs).
-  assert.match(panel, /<details class="plugin-group plugin-copy" id="need-plugin-up-1" open=""><summary class="plugin-copy-summary"><b>Home<\/b><span class="plugin-state tone-warn">Needs setup<\/span><span class="muted mono">a<\/span><\/summary>/);
-  assert.match(panel, /<summary class="plugin-copy-summary"><b>County<\/b>[^]*?<span class="muted mono">b<\/span><\/summary>/);
+  assert.match(panel, /<div class="fold fold-panel plugin-copy" id="need-plugin-up-1" data-card="plugcopy:up:1"><div class="fold-head"><button type="button" class="fold-toggle" aria-expanded="true"[^>]*><svg[^]*?<\/svg><b class="fold-name">Home<\/b><span class="plugin-state tone-warn">Needs setup<\/span><span class="fold-line mono">a<\/span><\/button>/);
+  assert.match(panel, /<b class="fold-name">County<\/b>[^]*?<span class="fold-line mono">b<\/span><\/button>/);
   assert.match(panel, /class="chip ok">2\/2 on</, "the card's head counts, rather than a second switch");
   // Each copy's systems: Home both, County east alone.
   assert.match(panel, /aria-label="Systems Up · Home is on for"[^]*?aria-pressed="true"[^>]*>east<[^]*?aria-pressed="true"[^>]*>west</);
@@ -115,7 +117,7 @@ test("Setup → Plugins: a plugin with two copies shows each by name, with its o
 test("Setup → Plugins: a copy with nothing missing is folded to its name, state and server", () => {
   uploaderSetup({}, twoCopies());
   const panel = html(<PluginSetupPanel />);
-  assert.match(panel, /<details class="plugin-group plugin-copy" id="need-plugin-up-1"><summary class="plugin-copy-summary"><b>Home<\/b><span class="plugin-state tone-off">Runs while recording<\/span><span class="muted mono">a<\/span><\/summary>/);
+  assert.match(panel, /<div class="fold fold-panel collapsed plugin-copy" id="need-plugin-up-1" data-card="plugcopy:up:1" data-collapsed="true"><div class="fold-head"><button type="button" class="fold-toggle" aria-expanded="false"[^>]*><svg[^]*?<\/svg><b class="fold-name">Home<\/b><span class="plugin-state tone-off">Runs while recording<\/span><span class="fold-line mono">a<\/span><\/button>/);
 });
 
 test("Setup → Plugins: a system missing what the plugin needs has its section open, saying what; one set up is folded with its values", () => {
@@ -123,33 +125,33 @@ test("Setup → Plugins: a system missing what the plugin needs has its section 
   c.systems[0].plugins = { up: { "1": { systemId: 12 } } };
   transport.onMessage({ type: "config", config: c, version: 2 });
   const panel = html(<PluginSetupPanel />);
-  const section = (name: string) => new RegExp(`<details class="plugin-override plugin-system" id="need-${systemTarget("up", 1, name)}"( open="")?><summary>${name}<span class="([^"]+)"> · ([^<]+)</span>`).exec(panel);
+  const section = (name: string) => new RegExp(`id="need-${systemTarget("up", 1, name)}"[^>]*><div class="fold-head"><button type="button" class="fold-toggle" aria-expanded="(true|false)"[^>]*><svg[^]*?</svg><span class="sys-dot"[^>]*></span><b class="fold-name">${name}</b><span class="([^"]+)">([^<]+)</span>`).exec(panel);
   const east = section("east");
   const west = section("west");
   assert.ok(east && west, panel);
-  assert.deepEqual([east[1], east[2], east[3]], [undefined, "muted", "System ID 12"]);
-  assert.deepEqual([west[1], west[2], west[3]], [' open=""', "warn-text", "Needs System ID"]);
-  // Nothing of its own per system, nothing changed: as every system.
+  assert.deepEqual([east[1], east[2], east[3]], ["false", "fold-line", "System ID 12"]);
+  assert.deepEqual([west[1], west[2], west[3]], ["true", "chip warn", "Needs System ID"]);
+  // Nothing of its own per system, nothing changed: its System overrides, folded, say none.
   uploaderSetup({ system_overrides: ["label"] });
-  assert.match(html(<PluginSetupPanel />), /<summary>east<span class="muted"> · as every system<\/span>/);
+  assert.match(html(<PluginSetupPanel />), /class="fold fold-quiet collapsed plugin-override"[^]*?aria-expanded="false"[^]*?<span class="fold-name">System overrides<\/span><span class="fold-line">none<\/span>/);
 });
 
-test("A system's card lists the copies on for it, each linking to its section; one that needs setting up is marked", () => {
+test("A system's card says what happens to a call: its radio, what's kept, each copy it goes to (marked when it needs setup) and its delay", () => {
   const c = uploaderSetup({ system_config: SYSTEM_CONFIG } as Partial<PluginManifest>, twoCopies());
   c.systems[0].plugins = { up: { "1": { systemId: 12 } } };
+  c.pluginDelays = [{ plugins: ["up"], delayS: 600 }];
   transport.onMessage({ type: "config", config: c, version: 2 });
-  const east = html(<SystemPluginLine system={0} />);
-  assert.match(east, /aria-label="Plugins on for east"/);
-  assert.match(east, /<span class="muted">Plugins<\/span>/);
-  assert.match(east, /class="chip" title="Up · Home: on the Plugins tab">Up · Home</);
-  assert.match(east, /class="chip warn" title="Up · County: not set up for east">! Up · County</);
+  const east = html(<SystemCallPath system={0} />);
+  assert.match(east, /aria-label="What happens to a call on east"/);
+  const said = east.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(said, /Radio .* Recorded .* Sent to Up · Home 10 min ! Up · County 10 min/);
+  assert.match(east, /class="chip" title="Up · Home: its settings for east"/);
+  assert.match(east, /class="chip warn" title="Up · County: needs setup for east"/);
   // County is off for west: only Home there.
-  const west = html(<SystemPluginLine system={1} />);
-  assert.match(west, />! Up · Home</);
+  const west = html(<SystemCallPath system={1} />);
+  assert.match(west, /class="chip warn" title="Up · Home: needs setup for west"/);
   assert.doesNotMatch(west, /County/);
-  // What they link to is on the Plugins tab.
-  const panel = html(<PluginSetupPanel />);
-  assert.match(panel, new RegExp(`id="need-${systemTarget("up", 3, "east")}"`));
+  transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
 });
 
 test("Copies: added with the next number (named, off, for no system when it has a server), renamed, and removed with what named them", async () => {
@@ -206,16 +208,16 @@ test("A system with sites: each is turned on and off for a copy, and sets again 
   assert.match(panel, /aria-pressed="true"[^>]*>north</);
   assert.match(panel, /aria-pressed="false"[^>]*>south</);
   // North's own row offers its System ID, not its API key; south, off, has none.
-  assert.match(panel, /<summary>north<span class="muted"> · as east<\/span><\/summary>/);
+  assert.match(panel, /<span class="fold-name">Site north<\/span><span class="fold-line">as east<\/span>/);
   assert.match(panel, /id="sp-up-1-east-site7-systemId"/);
   assert.doesNotMatch(panel, /sp-up-1-east-site7-apiKey/);
-  assert.doesNotMatch(panel, /<summary>south/);
+  assert.doesNotMatch(panel, /Site south/);
 });
 
 test("A system's section offers only the settings a plugin lets a system set again", () => {
   uploaderSetup({ system_overrides: ["label"] });
   const panel = html(<PluginSetupPanel />);
-  assert.match(panel, /Changed here/);
+  assert.match(panel, /System overrides/);
   assert.match(panel, /id="sp-up-1-east-ov-label"/);
   assert.doesNotMatch(panel, /id="sp-up-1-east-ov-apiKey"/, "not offered");
   // None offered (the default), and nothing of its own per system: no sections.
@@ -249,7 +251,7 @@ test("Setup → Plugins: each plugin is a card that folds, its switch beside the
   assert.equal((panel.match(/class="row set-card-actions"><label class="switch/g) ?? []).length, 2, panel);
   // One copy: no second switch in its block, and + Add copy.
   assert.equal((panel.match(/class="switch"/g) ?? []).length, 2);
-  assert.match(panel, />\+ Add copy</);
+  assert.match(panel, />\s*Add a (copy|server)\s*</);
 });
 
 test("Plugins page: each copy's state by its name, when there are several", () => {
@@ -259,19 +261,18 @@ test("Plugins page: each copy's state by its name, when there are several", () =
   transport.onMessage({ type: "state", phase: "running", error: null, ended: false, restartNeeded: false });
   const runtime = { state: "warning" as const, message: "Home: key refused", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: [], log: [], copies: [{ copy: 1, state: "warning" as const, message: "key refused", ok: 12, skipped: 0, declined: 0, failed: 2, unreported: 0, lastFailure: "a.wav: 401", metrics: { queued: 3 } }] };
   transport.onMessage({ type: "pluginRuntime", id: "up", runtime });
-  const page = html(<PluginsPage />);
+  const page = html(<PluginHealthPage />).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
   // Each copy's own figures beside its state.
-  assert.match(page, /<li><b>Home<\/b> <span class="plugin-state tone-warn">Needs attention<\/span><span class="warn-text"> key refused<\/span><span class="muted"> · 12 sent<\/span><span class="warn-text" title="a.wav: 401"> · 2 failed<\/span><span class="muted"> · 3 waiting<\/span><\/li>/);
-  assert.match(page, /<li><b>County<\/b> <span class="plugin-state tone-off">Off<\/span><\/li>/);
+  assert.match(page, /Home Needs attention 12 sent 2 failed 3 waiting key refused County Off/);
   transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
 });
 
 test("Delay rules: the plugin picker lists a plugin's copies by label, each by its name", async () => {
-  const { EveryDelays } = await import("./Delays.tsx");
+  const { DelaysSection } = await import("./Delays.tsx");
   const c = uploaderSetup({}, twoCopies());
   c.pluginDelays = [{ plugins: ["up#3"], delayS: 600 }];
   transport.onMessage({ type: "config", config: c, version: 2 });
-  const page = html(<EveryDelays />);
+  const page = html(<DelaysSection />);
   assert.match(page, /<option value="up">Up · every copy<\/option><option value="up#3" selected="">Up · County<\/option>/);
 });
 
@@ -337,4 +338,39 @@ test("A copy's problem is about its label, and said to be that copy's: on the pl
   assert.equal(eventText({ kind: "problem", t: 1, level: "error", problem } as never), "Up · County: Up isn't answering: timed out");
   transport.onMessage({ type: "host", t: Date.now() / 1000, values: {}, problems: [] } as never);
   transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
+});
+
+test("Delays are set in one table: each rule says its system, every system's first; a system's card only says what they come to", async () => {
+  const { DelaysSection } = await import("./Delays.tsx");
+  const c = uploaderSetup();
+  c.pluginDelays = [{ plugins: ["up"], delayS: 600 }];
+  c.systems[1].pluginDelays = [{ talkgroups: { talkgroupMode: "only", talkgroupAllow: ["101"] }, delayS: 1800 }];
+  transport.onMessage({ type: "config", config: c, version: 2 });
+  const page = html(<DelaysSection />);
+  const picked = [...page.matchAll(/<select aria-label="System">[^]*?<option value="([^"]*)" selected="">([^<]+)</g)].map((m) => m[2]);
+  assert.deepEqual(picked, ["Every system", "west"]);
+  assert.equal((page.match(/>Add a delay</g) ?? []).length, 1);
+  // In effect, system by system.
+  const said = page.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(said, /In effect east Up Every talkgroup 10 min west Up Other talkgroups 10 min 101 30 min/);
+  // A system's card: what they come to, and the way to the table; no rules to edit there.
+  const line = html(<SystemCallPath system={1} />);
+  assert.match(line.replace(/<[^>]+>/g, " ").replace(/\s+/g, " "), /Up 10 min \+1/);
+  assert.doesNotMatch(line, /<select|<input/);
+});
+
+test("Setup → Plugins has two halves: Settings (the cards, uninstalling) and Install (the store)", async () => {
+  const { setSetupTab } = await import("./controller.ts");
+  uploaderSetup();
+  let panel = html(<PluginSetupPanel />);
+  assert.match(panel, /role="tab" aria-selected="true" class="on">Settings/);
+  assert.match(panel, />Uninstall</);
+  assert.doesNotMatch(panel, /Find plugins/);
+  setSetupTab("plugins", "install");
+  panel = html(<PluginSetupPanel />);
+  assert.match(panel, /role="tab" aria-selected="true" class="on">Install/);
+  assert.match(panel, /Find plugins/);
+  assert.match(panel, />Add from a file…</);
+  assert.doesNotMatch(panel, />Uninstall</);
+  setSetupTab("plugins", "settings");
 });

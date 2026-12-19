@@ -15,8 +15,8 @@ with its own:
   short name").
 - talkgroup file and unit names;
 - **Sites**: each a control channel to follow, with its modulation and site lock;
-- **Plugins**: its own plugin settings (those its plugins let a system set) and plugin delays;
-- **Recording**: its own call rules and what it keeps, where they differ from the **Recording** tab's.
+- **Call path**: the radios it is heard on, what is kept of its calls, and each plugin copy they go to, with its delay;
+- **Call rules**: its own call rules and what it keeps, where they differ from the **Recording** tab's.
 
 **Record** on the card switches a system off without removing it.
 
@@ -125,7 +125,7 @@ for it.
 transmissions, one talker after another, until it has been quiet for the call timeout. Sites don't
 always agree on that: one may keep a voice channel through a whole conversation while another
 grants each transmission a channel of its own, so their copies don't line up and one site's long
-call holds several of the other's. Turn **Conversations** off in the system's own **Recording**
+call holds several of the other's. Turn **Conversations** off in the system's own **Call rules**
 rules (`conversationMode`) and each transmission is a call of its own on every site: the best copy
 of each transmission is kept, whichever site heard it best. Setup suggests it for a system with
 several sites. Each call is then one talker, so there are more, shorter calls.
@@ -135,7 +135,7 @@ that fades mid-call, or whose voice channel no source covers, doesn't cost you t
 
 **The best copy** is the one with the most cleanly decoded audio: voice frames that weren't lost,
 repeated or muted. A tie goes to the one with fewer corrected bit errors, then to the one that
-started first. If the best copy isn't kept (shorter than its site's **Shortest call, s**, say), the
+started first. If the best copy isn't kept (shorter than its site's **Shortest call**, say), the
 next best is tried.
 
 **Preferring a site.** To prefer a site for every talkgroup whose row names none, or that has no

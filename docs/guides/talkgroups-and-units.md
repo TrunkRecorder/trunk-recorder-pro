@@ -102,7 +102,7 @@ The `Mode` column uses RadioReference's letters. Two things depend on it:
 `De` and `Te` (encrypted only sometimes) are recorded. Analog only makes sense on a SmartNet
 system with analog channels; see [SmartNet](smartnet.md#analog-and-digital-voice).
 
-A conventional system has a talkgroup file of its own too, shown in Setup → **Conventional** (as
+A conventional system has a talkgroup file of its own too, shown in Setup → **Systems**, on its card (as
 **Talkgroup names**) once the system has a P25, DMR or NXDN channel. Those channels name the
 talkgroups they hear by it; it isn't shared with a trunked system. See
 [Conventional channels](conventional.md#talkgroup-names-on-digital-channels).
