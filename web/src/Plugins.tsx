@@ -304,7 +304,7 @@ function ObjectList(props: { f: PluginSchema; label: string; hint?: string; valu
       {props.hint && <p className="field-hint">{props.hint}</p>}
       <div className={stack}>
         {list}
-        {fixed ? items.length === 0 && <p className="empty">None yet.</p> : <div>{addButton}</div>}
+        {fixed ? items.length === 0 && <p className="empty">None yet.</p> : <div className="list-add">{addButton}</div>}
       </div>
     </fieldset>
   );

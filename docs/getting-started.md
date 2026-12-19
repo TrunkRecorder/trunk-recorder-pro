@@ -171,7 +171,7 @@ Then, on its site under **Sites** (open it):
 
 Each system card shows whether its control channel lands inside a source ("CC → 1")
 or not ("CC → none"). To record another site of the same
-system, **Add site** under **Sites**: see [Multi-site](guides/multi-site.md). The other keys are described in the
+system, **Add a site** under **Sites**: see [Multi-site](guides/multi-site.md). The other keys are described in the
 [configuration reference](configuration/systems.md).
 
 ## Set up the radio

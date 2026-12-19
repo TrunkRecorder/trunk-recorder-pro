@@ -1910,3 +1910,9 @@ button.origin:hover { color: var(--accent); }
   .tab-group { padding-right: 10px; }
 }
 .row > .slider-number { flex: 1 1 240px; }
+
+/* The button that adds to a list: under the list, at the right */
+.set-group-foot, .list-add { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; }
+.plugin-add:not(.plugin-add-copy) { display: flex; justify-content: flex-end; }
+/* A link drawn as a button reads as one (not in the browser's link blue) */
+a.btn:not(.primary):not(.danger) { color: var(--text); }

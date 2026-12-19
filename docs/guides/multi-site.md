@@ -31,7 +31,7 @@ source carries its control channel and how many of its voice channels are covere
 
 A large P25, SmartNet or EDACS system has several *sites*, each with its own control channel and voice
 channels, covering a different area. To record more than one, add each as a site of the same
-system: on its card, under **Sites**, **Add site**, then give the new site its control channels and
+system: on its card, under **Sites**, **Add a site**, then give the new site its control channels and
 lock it to its site. The system's talkgroup file, unit names and call rules apply to every site.
 So do a plugin's settings, except those the plugin lets a site set again (an uploader's account
 for that site): each site has a row on the system's plugin settings, and **Sites** on a plugin's

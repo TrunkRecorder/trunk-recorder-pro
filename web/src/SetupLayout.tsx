@@ -24,7 +24,9 @@ export function Section(props: { title: string; hint?: ReactNode; actions?: Reac
 /**
  * Related settings in a card. `cols`: fields per row (toggles, hints and
  * wide fields take the whole row); `full`: the name above, the settings the
- * card's whole width (a table); `actions`: buttons beside the name. `fold`:
+ * card's whole width (a table); `actions`: beside the name, a full group's
+ * buttons or how it stands (a chip, its switch); `foot`: under the settings,
+ * at the right, the button that adds to a list in them ("Add a site"). `fold`:
  * it folds to its name (a long list): remembered by `key`, as cards are;
  * open at first if `open`; `summary` says what is in it while folded (where
  * its settings would be).
@@ -33,6 +35,7 @@ export function Group(props: {
   title: string;
   hint?: ReactNode;
   actions?: ReactNode;
+  foot?: ReactNode;
   children: ReactNode;
   cols?: 1 | 2 | 3;
   full?: boolean;
@@ -61,6 +64,7 @@ export function Group(props: {
       </div>
       <div className={`set-group-body cols-${props.cols ?? 2}`} id={body} hidden={!open}>
         {props.children}
+        {props.foot && <div className="set-group-foot">{props.foot}</div>}
       </div>
       {!open && props.fold?.summary && <div className="set-group-body set-group-summary">{props.fold.summary}</div>}
     </div>

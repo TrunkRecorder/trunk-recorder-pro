@@ -3254,9 +3254,9 @@ export function SystemCard(props: { c: Config; i: number }) {
       <Group
         title="Sites"
         hint={<>Its control channels <Info>Where the recorder finds it: each site's control channel. A call heard on several sites is saved once.</Info></>}
-        actions={
+        foot={
           <button className="btn small" onClick={addSite}>
-            Add site
+            Add a site
           </button>
         }
         cols={1}

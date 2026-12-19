@@ -227,7 +227,7 @@ export function RuleTable(props: { rows: Row[]; plugins: PluginInfo[] }) {
           </table>
         </TableWrap>
       )}
-      <div className="row">
+      <div className="list-add">
         <button type="button" className="btn" onClick={() => editRules("every", (rs) => [...rs, { delayS: 600 }])}>
           Add a delay
         </button>

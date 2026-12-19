@@ -54,6 +54,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **How what's set stands**, beside the search: **Saved** (**Saved · live** while recording), and what a saved
   change still waits for: **N not applied**, **Restart to apply**, **Next app start**.
 - **Needs setup** is the one phrase for it (it was also "Not set up", "Needs setting up").
+- **The button that adds to a list is under the list, at the right**: **Add a site** (it was under the group's name,
+  at the left), **Add a server**, **Add a delay**, a plugin's own lists.
 - A delay rule is a card of its own at phone width; the delays table is as tall as its rules.
 
 ### Fixed
@@ -61,6 +63,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Menus in Safari** were short, with their text against the edge: Safari ignores a menu's padding unless the page
   draws it. Every menu is drawn by the interface now, the same in each browser.
 - A licensee's box in the FCC licenses table had the browser's own border.
+- Setup → Data's **Export** buttons were in the browser's link blue.
 - A plugin that needs nothing of a system (Transcribe) no longer marks each of its systems **Not set up** until
   something is set there: a system needs only the settings the plugin marks as required.
 
