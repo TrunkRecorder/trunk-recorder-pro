@@ -226,8 +226,8 @@ export interface StoreWords {
   template: string;
 }
 
-/** A store: its source, a search, its listings (each drawn by `card`), installs from GitHub under way, and the GitHub form. */
-export function StorePanel<K extends StoreKind>(props: { kind: K; words: StoreWords; card: (l: ListingOf<K>) => React.ReactNode }) {
+/** A store: its source, a search, its listings (each drawn by `card`), installs from GitHub under way, and the GitHub form. `actions`: other ways to add one (a file, a folder), in its head. */
+export function StorePanel<K extends StoreKind>(props: { kind: K; words: StoreWords; card: (l: ListingOf<K>) => React.ReactNode; actions?: React.ReactNode }) {
   const s = useApp();
   const { kind, words } = props;
   const store = s.stores[kind];
@@ -248,9 +248,12 @@ export function StorePanel<K extends StoreKind>(props: { kind: K; words: StoreWo
     <section className="panel" aria-labelledby={titleId}>
       <header className="panel-head">
         <h2 id={titleId}>{words.title}</h2>
-        <button className="btn ghost small" onClick={() => fetchStore(kind, true)} disabled={!store}>
-          Check again
-        </button>
+        <div className="row">
+          {props.actions}
+          <button className="btn ghost small" onClick={() => fetchStore(kind, true)} disabled={!store}>
+            Check again
+          </button>
+        </div>
       </header>
       {!store ? (
         <p className="muted">Loading…</p>

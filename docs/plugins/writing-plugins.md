@@ -91,7 +91,7 @@ It takes about fifteen minutes, most of it compiling.
    `shutdown()`. Read [How a plugin runs](#how-a-plugin-runs) before you do anything slow, such as
    network calls, in one of those methods. Keep `cargo test` passing, and run `cargo fmt`: the
    template's `rustfmt.toml` sets the recorder's style, and its CI checks it.
-6. Run it inside your recorder: **Add from a file…** on the Plugins page
+6. Run it inside your recorder: **Add from a file…** on Setup > Plugins > Install
    ([Running a build of your own](README.md#running-a-build-of-your-own)). Press **Set up** to see
    your settings form on its card in Setup → Plugins, as users will; turn it on and its
    `SystemConfig` form shows on each system's card. Start recording, and its card on the Plugins
@@ -257,7 +257,7 @@ works from any thread.
 | `host.notice("token", State::Warning, "The API key was refused")`, `host.clear_notice("token")` | `notice` | What stays true while it runs (a setting to fix), under the status: a later `status` doesn't hide it. One per key (since SDK 0.16.0) |
 | `host.alert(Alert { title: "Emergency".into(), text, short_name, talkgroup: Some(tg), ..Default::default() })` | `alert` | On the recorder's event feed, for everyone watching it (View too) and for apps: something to know now, like an emergency or a rule matched. Name the system, talkgroup and call it's about, so a click opens it ([protocol](../developer/plugins/protocol.md#alert)) |
 | `host.call_result(path, Outcome::Ok, "", url)` | `call.result` | What became of a recorded call: `Ok`, `Skipped` (deliberately not handled) or `Failed`, a message and optionally a URL. `call_result_took` also says how long your work on it took ([below](#what-becomes-of-a-call)) |
-| `host.metrics(&Metrics { … })` | `metrics` | On the Health tab: queue depth, retries, in flight, bytes sent, latency, the services it talks to (up, degraded, down), and any figures of its own. `CallQueue` sends these for you |
+| `host.metrics(&Metrics { … })` | `metrics` | On the Plugins page: queue depth, retries, in flight, bytes sent, latency, the services it talks to (up, degraded, down), and any figures of its own. `CallQueue` sends these for you |
 | `host.calls(CallsQuery { … })` | `calls.query` | Recorded calls, asked of the recorder ([below](#recorded-calls)) |
 | `host.save_settings(&value)` | `settings.save` | Some of its own settings, saved ([below](#saving-its-own-settings)) |
 | `reply.ok("Sent")`, `reply.fail(why)` | `action.result` | The answer to one of its buttons ([below](#more-room-buttons-and-live-settings)) |
@@ -283,12 +283,12 @@ In the Rust SDK, `call_concluded` returns a `Report`, so a call can't be left wi
 | `Report::Later` | Nothing: you send it yourself with `host.call_result` when your work is done. `CallQueue::push` returns it, as the queue reports on each call |
 
 A call your plugin never reports on is settled as failed after an hour (of recording), its files
-kept as for any failure. Your card in the Health tab counts it as **unreported**, apart from what
-you said (your failures and their reasons stay yours), the Health tab warns, and your log says how
+kept as for any failure. Your card on the Plugins page counts it as **unreported**, apart from what
+you said (your failures and their reasons stay yours), the Plugins page warns, and your log says how
 many there have been. A report that comes after that isn't counted again.
 
 The recorder times every call it gives you, from the call's end to your `ok`, and shows that age
-on your card in the Health tab with its parts: how long the user's delay rules held it, and how
+on your card on the Plugins page with its parts: how long the user's delay rules held it, and how
 long it waited. Send `took_ms` with `ok` (`Host::call_result_took`; `CallQueue` does it for you)
 and the card can tell your upload from the waiting. Without it, the card shows the age alone. You
 don't measure anything else: the recorder does, the same for every plugin.
@@ -475,7 +475,13 @@ impl Default for Config {
 
 Doc comments become the form's text: the first paragraph is the field's **label**, the rest the
 **help** shown under it (line breaks inside a paragraph are joined up). Keep labels short, and
-write help for someone who isn't a programmer. The doc comment on the struct itself isn't shown.
+write help for someone who isn't a programmer. A label that ends with a unit (", s", ", ms", ", min",
+", MB", ", Hz", ", dB", ", %" and the like) shows the unit inside the number's box, not in the label. Help
+longer than 64 characters is cut at its first pause (" · ", ". ", ": ", "; " or " (") and all of it goes
+behind an ⓘ beside the label, so put the part that matters first and keep the first clause short.
+Beside a field, Setup says where its value is from: on a system, an empty field the copy sets says
+"from <copy name>" and one set there has a dot; in a copy's settings, a field changed from its
+`default` has a dot. The doc comment on the struct itself isn't shown.
 Fields appear in the order you declare them.
 
 | Rust | Form |
@@ -485,7 +491,9 @@ Fields appear in the order you declare them.
 | `String` with `#[schemars(url)]` | A text box that checks for a URL |
 | `String` with `#[schemars(extend("x-multiline" = true))]` | A text area |
 | `bool` | A switch |
-| `u32`, `i64`, `f64`, … with `#[schemars(range(min = …, max = …))]` | A number box |
+| `u32`, `i64`, `f64`, … | A number box |
+| A number with `#[schemars(range(min = 0.0, max = 60.0))]` | A slider with its box to type in |
+| A field with `#[schemars(extend("x-advanced" = true))]` | Folded under **More**, below your other settings, for what few change. **More** opens by itself once one of them is set. A required field is never folded |
 | An enum of unit variants | A menu; a variant's doc comment is its label |
 | `Vec<String>`, `Vec<u32>`, … | A list |
 | `Option<T>` | The same as `T`; empty means `None` |
@@ -525,9 +533,10 @@ Mark a field the plugin can't do without with `x-required`:
 api_key: String,
 ```
 
-Until it's filled in, a required field in `Config` marks the plugin **Needs setting up**, and one
-in `SystemConfig` marks that system **Not set up** for your plugin, on the system's card and in
-the row of systems on your plugin's card. Use it for what makes a system count as set up, such as
+Until it's filled in, a required field in `Config` marks the plugin **Needs setup**, and one
+in `SystemConfig` marks that system **Needs setup** for your plugin, on the system's card and in
+the row of systems on your plugin's card. A system needs setup only when a field marked
+`x-required` in `SystemConfig` is empty. Use it for what makes a system count as set up, such as
 an upload key, even when an empty key just means "don't upload this system".
 `#[schemars(required)]` does nothing on a `#[serde(default)]` struct, which is why it's marked this
 way; the SDK turns these marks into the schema's `required` list. Marking a field doesn't stop the
@@ -587,7 +596,7 @@ again, and the rest from `Setup::config`. (Since SDK 0.13.0.)
 
 ### Copies
 
-The user can set your plugin up more than once (**Add copy** on its card in Setup): to upload to two
+The user can set your plugin up more than once (**Add a copy** on its card in Setup): to upload to two
 servers, say. Each copy is a process of its own, with its own `Config`, its own systems (each with
 its own `SystemConfig` for that copy) and its own data folder, so there's nothing to do in the
 plugin. `setup.copy` (`CopyInfo`: `number`, `name`, `label`) says which copy a process is, for the
@@ -920,7 +929,7 @@ Actions built it from your repository at the tagged commit. It's what lets the r
 a release came from your source. Anyone can check a file with
 `gh attestation verify <file> --repo <you>/<repo>`.
 
-Once that release exists, anyone can install it with **Install from GitHub…** on the Plugins page
+Once that release exists, anyone can install it with **Install from GitHub…** on Setup > Plugins > Install
 or `trunk-pro plugin install https://github.com/you/trunk-plugin-pager`, checked against its
 `SHA256SUMS` and marked **Not reviewed**. The recorder refuses a release without `SHA256SUMS` or the
 manifest file, and one whose id is already a different plugin's in the registry.
@@ -935,7 +944,7 @@ The release builds cross-compile. Pure Rust dependencies make that easy; C libra
 ## Publishing to the registry
 
 Releasing on GitHub doesn't put your plugin in front of users; the registry does. The plugin store
-(the Plugins page, and `trunk-pro plugin search | install | update`) lists the plugins in
+(Setup > Plugins > Install, and `trunk-pro plugin search | install | update`) lists the plugins in
 [github.com/TrunkRecorder/plugins](https://github.com/TrunkRecorder/plugins). Each plugin has an
 entry, `plugins/<id>.json`, that pins one release by checksum, so what users get is what was
 reviewed:
@@ -1000,7 +1009,7 @@ entry. A maintainer then reviews the rest:
 - **The id is fitting**, and not taken.
 
 An update is the same steps with the new tag, and keeps its tier. Users see **Update to vX** on the
-Plugins page, or run `trunk-pro plugin update`, when they choose; their settings carry over.
+plugin's card in Setup > Plugins, or run `trunk-pro plugin update`, when they choose; their settings carry over.
 
 How the recorder installs a plugin: it downloads the archive for its platform from the entry's
 `url`, checks its SHA-256 against the entry (and stops if they differ), unpacks it into
@@ -1008,8 +1017,8 @@ How the recorder installs a plugin: it downloads the archive for its platform fr
 the entry and that it supports the plugin's `api`. The user then sets it up and turns it on.
 
 The recorder fetches the registry's list when the store first needs it, and uses that copy for 15
-minutes before fetching it again (60 seconds after a fetch that failed). **Check again** on the
-Plugins page fetches it at once, as does each `trunk-pro plugin search | install | update`, so a
+minutes before fetching it again (60 seconds after a fetch that failed). **Check again** on
+Setup > Plugins > Install fetches it at once, as does each `trunk-pro plugin search | install | update`, so a
 new entry, once merged, shows in a running recorder within about 15 minutes (GitHub caches the file
 for a few minutes too). When the registry can't be reached, the recorder uses the list it fetched
 last, and failing that the copy built into the app at release time, so the store works offline.

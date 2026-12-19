@@ -162,7 +162,7 @@ Before a call is saved:
    limited to between -18 dB and +24 dB, and a limiter keeps peaks below -2.5 dBFS. A call with less
    than 0.2 s of speech (a keyed radio sending silence, a squelch tail) is left alone rather than
    having its hiss brought up.
-3. **Your level adjustment is applied:** **Digital level, dB** or **Analog level, dB** (-20 to +20 in the interface).
+3. **Your level adjustment is applied:** **Digital level** or **Analog level** (-20 to +20 in the interface).
 
 Analog FM audio is also de-emphasised (750 µs) and high-passed at 300 Hz when it is demodulated,
 which removes CTCSS tones from what you hear.
@@ -235,7 +235,7 @@ and in the call JSON's `srcList`.
 
 Four settings in Setup's **Recording** tab, under **Archive**, decide what of a call stays in the
 recordings folder once the plugins are done with it. Each system can set them again for itself
-(under **Archive** in the **Recording** group of its card).
+(under **Archive** in the **Call rules** group of its card).
 
 | Setting | Key | Default | On | Off |
 |---|---|---|---|---|
@@ -254,7 +254,7 @@ What "the plugins are done" means:
   plugin fails** on.
 - **Nothing is deleted until every one of them has answered.**
 - **A plugin that hasn't answered within an hour counts as having failed**, and its card in the
-  Health tab counts the call as unreported. The hour stops while nothing is recording.
+  Plugins page counts the call as unreported. The hour stops while nothing is recording.
 - **Closing the recorder doesn't forget them.** Calls a plugin still has when the recorder stops are
   picked up again at the next start: the plugin has its hour again from the next recording, and what
   isn't kept is deleted then.
@@ -347,8 +347,9 @@ whose name ends in `.noindex` is never indexed, which is another way to exclude 
 ## Call rules
 
 These are under **Call rules** on the Recording tab. Each system and conventional system can
-override them under **Recording** in the **Recording** group of its card; each one left at
-**Default** follows the Recording tab.
+override them under **Recording** in the **Call rules** group of its card. A rule left alone says
+**from Recording** beside its label (click it to go to the Recording tab); one set on the card has a
+blue dot.
 
 **What is recorded**
 
@@ -356,7 +357,7 @@ override them under **Recording** in the **Recording** group of its card; each o
   talkgroup list. A talkgroup patched with a listed one is recorded anyway.
 - **Unit-to-unit calls** (`recordUnitToUnit`, on): private calls between two radios. With conversations on, the called radio
   calling back on the same channel while the call is up is the same call, filed under the first one called.
-- **Call timeout, s** (`callTimeoutS`, 3): a call ends this long after its last grant or audio.
+- **Call timeout** (`callTimeoutS`, 3): a call ends this long after its last grant or audio.
 - **Conversations** (`conversationMode`, on): a call is the talkgroup's whole conversation, until
   it has been quiet for the call timeout. Off, each transmission is a call of its own, ended by its
   voice channel's terminator (P25 Phase 1 and 2, DMR, NXDN; EDACS ProVoice: its frames stopped for
@@ -370,12 +371,12 @@ on) saves only the best copy of a call heard on several sites; see
 
 **Which calls are kept**
 
-- **Shortest call, s** (`minCallS`, 0 = keep all): calls with less audio than this are deleted and
+- **Shortest call** (`minCallS`, 0 = keep all): calls with less audio than this are deleted and
   not uploaded. This is measured after short and encrypted transmissions are removed.
-- **Shortest transmission, s** (`minTransmissionS`, 0 = keep all): transmissions shorter than this
+- **Shortest transmission** (`minTransmissionS`, 0 = keep all): transmissions shorter than this
   (key-ups, data bursts) are removed from the call. A pause of more than half a second separates two
   transmissions.
-- **Longest call, s** (`maxCallS`, 0 = no limit): a longer call is saved and a new one started, with
+- **Longest call** (`maxCallS`, 0 = no limit): a longer call is saved and a new one started, with
   nothing lost in between. Even with no limit, a call is split every 600 s, so a stuck carrier
   can't record forever.
 - **Calls with no audio** (`keepSilentCalls`, off): keep calls that ended with no audio, such as

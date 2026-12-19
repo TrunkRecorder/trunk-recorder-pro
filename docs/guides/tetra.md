@@ -55,7 +55,7 @@ put the archive (`en_30039502v010303p0.zip`) in it as it is. The two files out o
 it (`CLSP_334.TAB` and `ENER_QUA.TAB`) do as well.
 
 Without them calls are followed and shown as **no decoder**, and the log says so when recording
-starts. A TETRA system's card in Setup says which: **Speech codec: Found**, or *Not set up*, with
+starts. A TETRA system's card in Setup says which: **Speech codec: Found**, or **Needs setup**, with
 ETSI's download link and the folder to put the archive in (with a copy button). It looks again
 every 30 seconds, while recording too: calls are recorded from when they're found, without a restart.
 

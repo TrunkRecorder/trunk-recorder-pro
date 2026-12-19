@@ -8,7 +8,7 @@ import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, 
 import { clockAt } from "./fmt.ts";
 import { guideWanted, SetupGuide } from "./Onboarding.tsx";
 import { InterfacesPage } from "./Interfaces.tsx";
-import { PluginPage, PluginsPage, usePluginPages } from "./Plugins.tsx";
+import { PluginPage, usePluginPages } from "./Plugins.tsx";
 import { Setup, WaitingPill } from "./Setup.tsx";
 import { SignedInAs } from "./Passkeys.tsx";
 import { ScrollRow } from "./scrollRow.tsx";
@@ -92,7 +92,7 @@ function Page({ view }: { view: View }) {
     case "plugin":
       return can("plugins") ? <PluginPage id={s.path[0] ?? ""} /> : null;
     case "plugins":
-      return can("plugins") ? <PluginHealthPage manage={<PluginsPage />} /> : null;
+      return can("plugins") ? <PluginHealthPage /> : null;
     case "interfaces":
       return can("interfaces") ? <InterfacesPage /> : null;
     case "platform":

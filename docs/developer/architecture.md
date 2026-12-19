@@ -1228,7 +1228,7 @@ U+FFFD), so a stray byte never stops the reading.
 - Own process group, so Ctrl-C reaches only the recorder, which then stops it.
 - **Manifest**: `exe --describe` prints `id`, `name`, `version`, `api`, `subscribe` (topics),
   `audio_formats`, and JSON Schemas for its recorder-wide `config` and per-system
-  `system_config`. The Plugins page draws its forms from those schemas. Cached by path and mtime.
+  `system_config`. Setup's Plugins tab draws its forms from those schemas. Cached by path and mtime.
   Rejected if `api` is 0 or above the host's `API_VERSION` (2; plugins built for 1 still run). A plugin with a required setting
   left empty is not started.
 
@@ -1238,7 +1238,7 @@ U+FFFD), so a stray byte never stops the reading.
 |---|---|
 | `mod.rs` | specs, copies, labels, `--describe` |
 | `host.rs` | `PluginHost`: processes, queues, dispatch, handing finished calls on, shutdown |
-| `launch.rs` | `Launch::of(spec, manifest, systems)`: what a plugin is started with, and again when its settings are renewed (settings, systems and their settings, scope), and the required settings it leaves empty: the one answer to "needs setting up" (`Runtime::needs`), which the interface shows |
+| `launch.rs` | `Launch::of(spec, manifest, systems)`: what a plugin is started with, and again when its settings are renewed (settings, systems and their settings, scope), and the required settings it leaves empty: the one answer to "Needs setup" (`Runtime::needs`), which the interface shows |
 | `manage.rs` | `Plugins`: runtime state for the UI, reloads (`Plugins::host()` hands out the running host), stats, installs |
 | `store.rs` | the plugin registry, over the shared `trunk-pro/src/store.rs` |
 | `archive.rs` | `plan` (which of a call's files are written and kept); follows each finished call to its plugins: their `call.result`s decide when files can be deleted, and time each delivery |
@@ -1311,7 +1311,7 @@ files (with `archiveFilesOnFailure`). An unsettled call counts as failed
 after 1 h of recording (`Archive::give_up`, as each call is planned and on the monitor's tick;
 `Archive::pause` and `resume` stop the hour between recordings), and each label still owed gets a
 `Note::NoResult` through `Archive::set_notes`: the plugin's card counts it `unreported` (and in its
-minute, for the Health tab's `callsUnreported`), not among the results it said, and its log says how
+minute, for the Plugins page's `callsUnreported`), not among the results it said, and its log says how
 many at most every 30 s. The Rust SDK makes the report hard to forget: `Plugin::call_concluded`
 returns a `Report`, sent for the plugin unless it's `Later`. Those notes
 go to `Plugins::card_notes`, not `notes`, which reports results to the archive: the archive

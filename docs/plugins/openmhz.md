@@ -45,7 +45,7 @@ screenshots.
 
 ### 2. Install the plugin
 
-On **Plugins** > **Install & settings**, find **OpenMHz** under **Find plugins** and press
+On **Setup** > **Plugins** > **Install**, find **OpenMHz** under **Find plugins** and press
 **Install** (or run `trunk-pro plugin install openmhz`).
 
 ### 3. Give it your key
@@ -84,7 +84,7 @@ That uses your real settings, so the calls really are uploaded.
 ## Settings
 
 For the copy (Setup > **Plugins**, or the copy's `settings` in `config.json`). Another upload server
-(your own OpenMHz) is another copy: **Add copy** on its card ([Copies](../configuration/plugins.md#copies)).
+(your own OpenMHz) is another copy: **Add a server** on its card ([Copies](../configuration/plugins.md#copies)).
 
 | Key | Required | Default | Type | Description |
 |---|---|---|---|---|

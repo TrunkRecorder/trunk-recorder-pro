@@ -236,6 +236,8 @@ export interface AppState {
   todo: ImportTodo[];
   /** The setup page's tab. */
   setupTab: SetupTab;
+  /** Which half of Setup's Plugins and Interfaces tabs shows (not remembered: Settings first). */
+  storeTab: Record<"plugins" | "interfaces", StoreTab>;
   /** This browser's Reset counts: the since-start totals as they stood then, counted from (dash/counts.ts); null: since start. */
   countsReset: CountsReset | null;
 }
@@ -246,7 +248,9 @@ export interface CountsReset {
   base: Record<string, number>;
 }
 
-export type SetupTab = "systems" | "conventional" | "radios" | "recording" | "access" | "data" | "plugins";
+export type SetupTab = "systems" | "radios" | "recording" | "access" | "data" | "plugins" | "interfaces";
+/** The two halves of Setup's Plugins and Interfaces tabs: what's installed (its settings), and the store. */
+export type StoreTab = "settings" | "install";
 
 export type View = "overview" | "listen" | "rf" | "decode" | "radio" | "events" | "plugin" | "plugins" | "interfaces" | "platform" | "setup";
 const VIEWS: View[] = ["overview", "listen", "rf", "decode", "radio", "events", "plugin", "plugins", "interfaces", "platform", "setup"];
@@ -352,6 +356,7 @@ let state: AppState = {
   guide: null,
   todo: loadTodo(),
   setupTab: loadSetupTab(),
+  storeTab: { plugins: "settings", interfaces: "settings" },
   countsReset: loadCountsReset(),
 };
 
@@ -1507,6 +1512,12 @@ export function setView(view: View, ...path: (string | number)[]): void {
 }
 addEventListener("popstate", () => set(routeFromHash()));
 
+/** Setup, on one of its tabs (and a half of Plugins or Interfaces): where the Plugins and Interfaces pages send to change things. */
+export function openSetup(tab: SetupTab, half?: StoreTab): void {
+  setSetupTab(tab, half);
+  setView("setup");
+}
+
 // ── plugins ──────────────────────────────────────────────────────────────────
 
 // Plugins are set up in the config: each copy of a plugin (its own process,
@@ -1844,15 +1855,16 @@ export function closeGuide(): void {
 function loadSetupTab(): SetupTab {
   try {
     const t = localStorage.getItem(TAB_KEY);
-    if (t === "systems" || t === "conventional" || t === "radios" || t === "recording" || t === "access" || t === "data" || t === "plugins") return t;
+    if (t === "systems" || t === "radios" || t === "recording" || t === "access" || t === "data" || t === "plugins" || t === "interfaces") return t;
   } catch {
     // Not remembered.
   }
   return "systems";
 }
-/** Show a tab of the setup page (remembered in this browser). */
-export function setSetupTab(setupTab: SetupTab): void {
-  set({ setupTab });
+/** Show a tab of the setup page (remembered in this browser); `half`: which half of its Plugins or Interfaces tab. */
+export function setSetupTab(setupTab: SetupTab, half?: StoreTab): void {
+  const storeTab = half && (setupTab === "plugins" || setupTab === "interfaces") ? { ...state.storeTab, [setupTab]: half } : state.storeTab;
+  set({ setupTab, storeTab });
   try {
     localStorage.setItem(TAB_KEY, setupTab);
   } catch {

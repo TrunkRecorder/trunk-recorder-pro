@@ -5,6 +5,70 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Changed
+
+- **Plugins and interfaces are installed and set up in Setup.** The **Plugins** page is their health alone, with no
+  tabs. Setup's **Plugins** tab has two halves: **Settings** (each installed plugin, with Update, Reinstall, its log and
+  Uninstall on its card) and **Install** (the store, **Add from a file…**). The **Interfaces** page is the installed
+  interfaces as tiles (what each is, its screenshots, **Open**); a new **Interfaces** tab in Setup has **Settings**
+  (the ports first, then each interface's switch, access, update and uninstall, then **Pages served elsewhere**) and
+  **Install** (the store, **Add a folder…**). The old `#/plugins/manage` address opens Setup's Install half.
+- **A plugin's settings read as a hierarchy.** A plugin's card is its **Settings** and its **Systems**, as the rest of
+  Setup's cards are groups. Each server of an uploader (a copy) is a panel of its own that folds, with a chevron, its
+  state and its switch in its head, and **Add a server** under them. Each system under a copy is a row with the
+  system's colour that folds to what it sets; what a system changes of the copy's settings is its own part,
+  **System overrides**, folded until something is changed there (it was "Changed here · as every system"). Every
+  plugin's settings are laid out this way, in two columns.
+- **Plugin delays are set in one place**: **Delays**, under the plugins in Setup → Plugins. One table: each rule says
+  which system (or every system), which talkgroups, which plugin and how long, and **In effect** under it says what
+  the rules come to on each system. A system's card says what its delays are and links there; a plugin's card no
+  longer has a delay of its own. The config is unchanged (`pluginDelays`, and each system's).
+- **FCC licenses** fold to a line for each call sign (its licensee, how many frequencies are its) where the table
+  would be, rather than a cramped paragraph beside it; the table's columns fit a licensee's name.
+
+- **Setup's tabs are in three groups**: **Capture** (Systems, Radios), **Recordings** (Recording, Data) and
+  **Connections** (Access, Plugins, Interfaces). At phone width they wrap a group at a time, rather than scroll
+  sideways.
+- **One Systems tab.** Conventional systems are on it with the trunked ones, one card each, marked **Trunked** or
+  **Conventional**; the Conventional tab is gone. **Add a system** asks which: **Trunked**, **Conventional** or
+  **Import…**.
+- **Find a setting**: a search box on Setup. Type a setting's name ("pre-roll", "squelch", "api key dcfd") and pick
+  one: its tab and its card open, and it's shown, ready to type in. What it finds is read from the pages themselves,
+  a plugin's settings too.
+- **Call path** on each system's card (where **Plugins** was): the radios its frequencies are on → what's kept of a
+  recording → each copy of a plugin it goes to, with how long it's held back first. Each step is the way to where
+  it's set; one that needs something is marked.
+- **Where a value is from.** A setting left to another's says so beside its label: **from Recording** on a system's
+  call rule (the way there), **from OpenMHz · Home** on a system's setting for a plugin. One set there has a dot, with
+  what it replaces; so has a plugin's setting changed from its default.
+- **A system's call rules** are **Call rules** on its card (they were "Recording"), in the same folds as a plugin's
+  **System overrides**: **Recording** and **Archive**, each saying "as Recording" or how many it changes, with
+  **Reset**.
+- **Sliders** for numbers with a range, each with its box to type in: a dongle's, USRP's and bladeRF's **Gain**,
+  **Squelch** and its open delay and hang, **Pre-roll**, the call rules' times and levels, a delay rule's **Delay**,
+  and any number a plugin gives a `minimum` and a `maximum`.
+- **Units are inside the box**, after the number ("s", "dB", "min"), not in the label: **Pre-roll**, not
+  "Pre-roll, s". A plugin's setting titled with a unit gets the same.
+- **A plugin's setting can depend on another**: `"x-enabled-when": {"server": {"not": {"pattern": "…"}}}` on a field
+  shows it switched off and greyed while the condition isn't met (OpenMHz's own-server options, for OpenMHz.com).
+  `x-when`'s conditions take a `pattern` and a `not` too.
+- **Plugin settings few change fold under More** (a field marked `"x-advanced": true`), open once one is set. A
+  description longer than a line is cut at its first pause, the whole of it behind the label's ⓘ.
+- **How what's set stands**, beside the search: **Saved** (**Saved · live** while recording), and what a saved
+  change still waits for: **N not applied**, **Restart to apply**, **Next app start**.
+- **Needs setup** is the one phrase for it (it was also "Not set up", "Needs setting up").
+- **The button that adds to a list is under the list, at the right**: **Add a site** (it was under the group's name,
+  at the left), **Add a server**, **Add a delay**, a plugin's own lists.
+- A delay rule is a card of its own at phone width; the delays table is as tall as its rules.
+
+### Fixed
+
+- **Menus in Safari** were short, with their text against the edge: Safari ignores a menu's padding unless the page
+  draws it. Every menu is drawn by the interface now, the same in each browser.
+- A licensee's box in the FCC licenses table had the browser's own border.
+- Setup → Data's **Export** buttons were in the browser's link blue.
+- A plugin that needs nothing of a system (Transcribe) no longer marks each of its systems **Not set up** until
+  something is set there: a system needs only the settings the plugin marks as required.
 - **Files that aren't kept are no longer left behind when the recorder is closed** (#432). With **Keep .wav** off,
   a call's WAV waits in the recordings folder until its plugins are done with it (in the RAM spool, where there
   is one; Windows has none). Closing or updating the recorder while a plugin still had calls forgot them, so

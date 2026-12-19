@@ -110,7 +110,7 @@ export function openTodos(s: AppState): OpenTodo[] {
             .find(({ k, x }) => hasSystemSection(m, x) && !systemReady(c, m, item.id, k.id, x));
         if (m && unset) {
           const needs = systemNeeds(m, systemValues(unset.x, item.id, unset.k.id), unset.k.settings);
-          out.push({ item, target: systemTarget(item.id, unset.k.id, unset.x.name), title: `${item.name} for ${unset.x.name}`, text: needs.length ? `Needs ${needs.join(", ")}` : "Not set up yet" });
+          out.push({ item, target: systemTarget(item.id, unset.k.id, unset.x.name), title: `${item.name} for ${unset.x.name}`, text: needs.length ? `Needs ${needs.join(", ")}` : "Needs setup" });
         }
         break;
       }

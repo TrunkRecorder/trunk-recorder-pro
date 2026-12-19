@@ -25,32 +25,44 @@ release, or from a folder of your own.
   <img src="../img/shots/interfaces-light.png" alt="The Interfaces page">
 </picture>
 
-In the desktop app, **Interfaces** in the list of pages on the left. It has four parts:
+**Interfaces** in the list of pages on the left (in the desktop app) shows each installed interface as a
+tile, with:
 
-**Interfaces**: each interface the recorder serves, with:
+- its name, version, who made it (the GitHub account it comes from), its access, its screenshots
+  (click one to see it large) and a short description;
+- **Open**: the interface, in a new tab.
 
-- its name, version, who made it (the GitHub account it comes from), and its screenshots — click
-  one to see it large;
+**Settings** and **Install more** on the page take you to Setup. Everything else is in **Setup** >
+**Interfaces**, on two tabs.
+
+### Setup > Interfaces > Settings
+
+**Ports**, first: the recorder's own interface's port, and each interface's, with its HTTPS
+certificate and key, HSTS and the host name. Type a port and press Enter
+(or leave the field): the interface moves there at once, and pages open on the old port lose
+their connection. The recorder interface's own port changes when the app restarts. A port can't
+be another interface's or the recorder interface's; one below 1024 usually needs administrator
+rights and fails with a note saying so.
+
+Then each installed interface, with:
+
 - where it's from: **Official** or **Community** (from the store, reviewed),
   **Not reviewed** (installed from a GitHub release), **your folder**, or **this run only**
   (`--ui`);
 - its state: **Serving on port 8081**, **Off**, or **Not served** with the reason (its port is
   taken, its folder has no `index.html`…);
 - **On** / **Off**: whether it's served. Off keeps it, and its port, for later;
-- **Open**: the interface, in a new tab;
 - **Access**: **Listen** or **Control**. Changing to Control asks first. An interface the store
   lists as needing control shows **(it asks for control)** while it only has Listen;
 - **Update to v…** when the store has a newer version;
 - **Uninstall** (an installed one: its files are deleted) or **Remove** (a folder of your own:
   the folder is left alone).
 
-**Add a folder…** serves a folder on the recorder's computer, at once, on the next free port.
+**Pages served elsewhere**, last: web pages served by something else (a development server, another
+machine) that may use the recorder interface's API, with control. An interface the recorder
+serves needs none of this.
 
-**Ports**: the recorder's own interface's port, and each interface's. Type a port and press Enter
-(or leave the field): the interface moves there at once, and pages open on the old port lose
-their connection. The recorder interface's own port changes when the app restarts. A port can't
-be another interface's or the recorder interface's; one below 1024 usually needs administrator
-rights and fails with a note saying so.
+### Setup > Interfaces > Install
 
 **Find interfaces**: the store, each with its screenshots, so you can see what it looks like
 before installing it. **Install** downloads the interface, checks it against the
@@ -59,9 +71,7 @@ One that asks for control says so, and asks you before installing. **Install fro
 installs a release of an interface that isn't in the store; nobody has reviewed it, so it may
 only listen until you give it control.
 
-**Pages served elsewhere**: web pages served by something else (a development server, another
-machine) that may use the recorder interface's API, with control. An interface the recorder
-serves needs none of this.
+**Add a folder…** serves a folder on the recorder's computer, at once, on the next free port.
 
 Everything here is saved in the config file (`server.interfaces`) as you change it and takes
 effect at once: no restart. See [server.interfaces](../configuration/server-and-log.md#interfaces).

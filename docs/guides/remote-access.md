@@ -94,7 +94,7 @@ can't drive the recorder behind your back:
   names **Reachable at** lists. Reached by another name in a public domain (`radio.example.com`)? Put
   it in `server.hostname`.
 
-To allow a page, add its origin to **Pages served elsewhere** on the Interfaces page
+To allow a page, add its origin to **Pages served elsewhere** in Setup > Interfaces
 (`server.allowedOrigins`), one per line, as the browser sends it
 (`http://192.168.1.50:3000`). `null` allows pages opened from a file, and `*` allows any page:
 only on a private network. Programs that aren't browsers (scripts, `curl`) aren't affected by any
