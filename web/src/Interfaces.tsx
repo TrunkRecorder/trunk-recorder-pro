@@ -14,7 +14,7 @@ import { Info } from "./charts.tsx";
 import { Switch } from "./SetupLayout.tsx";
 import { Author, InstallStage, newer, Screenshots, STAGES, StoreCard, StorePanel, TierChip, webUrl, type StoreWords } from "./StoreParts.tsx";
 import { useReach } from "./Reach.tsx";
-import type { ApiAccess, Config, InstallProgress, InterfaceInfo, InterfaceListing } from "./protocol.ts";
+import type { ApiAccess, ApiFit, Config, InstallProgress, InterfaceInfo, InterfaceListing, InterfacesList } from "./protocol.ts";
 import { confirmed } from "./asking.ts";
 
 /** Where interface `port` is, from this browser. */
@@ -70,6 +70,21 @@ function PortInput(props: { id: string; value: number; c: Config; list: Interfac
   );
 }
 
+/** An interface written for an API this recorder no longer takes, or doesn't yet: a mark, the why on hover. */
+function ApiChip({ fit, api, list }: { fit: ApiFit; api: number; list: InterfacesList | null }) {
+  if (fit === "fits") return null;
+  const takes = list ? (list.apiOldest === list.api ? `${list.api}` : `${list.apiOldest}–${list.api}`) : "?";
+  return fit === "needsUpdate" ? (
+    <span className="chip warn" title={`Written for interface API ${api}; this recorder takes ${takes}. Its author has to release an update; until then parts of it may not work.`}>
+      Needs an update
+    </span>
+  ) : (
+    <span className="chip warn" title={`Written for interface API ${api}; this recorder takes ${takes}. Update Trunk Recorder Pro.`}>
+      Needs a newer recorder
+    </span>
+  );
+}
+
 function stateOf(i: InterfaceInfo, on: boolean): { tone: string; text: string } {
   if (!on) return { tone: "off", text: "Off" };
   if (i.problem) return { tone: "bad", text: "Not served" };
@@ -80,7 +95,8 @@ function stateOf(i: InterfaceInfo, on: boolean): { tone: string; text: string } 
 /** One of this recorder's interfaces: what it is, how it's doing, and what it may do. */
 function InterfaceCard(props: { i: InterfaceInfo; listing?: InterfaceListing; install?: InstallProgress }) {
   const { i, listing, install } = props;
-  const c = useApp().config;
+  const s = useApp();
+  const c = s.config;
   const setup = c?.server.interfaces?.[i.id];
   const on = i.dev || !!setup?.enabled;
   const m = i.manifest;
@@ -114,6 +130,7 @@ function InterfaceCard(props: { i: InterfaceInfo; listing?: InterfaceListing; in
             ) : (
               <TierChip tier="unreviewed" title={i.repository ? `From ${i.repository}; unreviewed` : undefined} />
             )}
+            {m && <ApiChip fit={i.apiFit} api={m.api} list={s.interfaces} />}
             {update && <span className="chip warn">v{update.version} available</span>}
             <Author repository={i.repository ?? m?.repository} />
           </div>

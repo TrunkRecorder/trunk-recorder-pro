@@ -55,7 +55,7 @@ self-contained. Load nothing from a CDN at run time, because a recorder may have
 | `name` | ✓ | What it's called on the Interfaces page |
 | `version` | ✓ | Semantic version (`1.0.0`, `1.1.0-beta.1`); updates are offered when the store's is newer. Its release's tag is `v<version>` |
 | `description` | ✓ for the store | One sentence |
-| `api` | ✓ | The interface API it's written for: `1`. A recorder speaking an older one won't install it (its `hello.api` and `GET /api/version` say which it speaks) |
+| `api` | ✓ | The interface API it's written for: `1`. A recorder speaking an older one won't install it (its `hello.api` and `GET /api/version` say which it speaks). One whose oldest supported API is newer marks it **Needs an update**: see [API versions](#api-versions) |
 | `access` | | `"listen"` (the default) or `"control"`: what it needs. See below |
 | `license` | ✓ for the store | An SPDX identifier (`MIT`), shown on its card |
 | `homepage`, `repository` | | Web addresses (`https://…`), shown on its card |
@@ -146,6 +146,21 @@ so the page showing the store never reaches GitHub.
 `name`, `description`, `api`, `access`, `license` and `homepage` are what its `interface.json`
 says. `tier` is `official` for interfaces maintained with the recorder (in the TrunkRecorder
 organization) and `community` for everyone else's.
+
+## API versions
+
+`api` is a promise about two things: client.js's calls and the names in `hello.capabilities`. The raw
+WebSocket messages under them can change between releases, and client.js changes with them, so an
+interface that loads the recorder's own `/api/client.js` (never a copy of its own) keeps working.
+
+- **A new feature** is a new capability (`audioOpus`, say). Check for it in `hello.capabilities`
+  (`rec.capabilities`) and do without it when it's missing. `api` doesn't change.
+- **A breaking change** (a client.js call or a capability removed, or its meaning changed) raises the
+  recorder's API version. When it also raises the oldest API it takes, an interface written for an older
+  one is marked **Needs an update** on the Interfaces page (it's served still), and the store doesn't
+  install that release of it. Test against the new version, then release with the new `api`.
+
+The `interfaces` message carries both, as `api` and `apiOldest`.
 
 ## Interfaces written for an older recorder
 
