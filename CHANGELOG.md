@@ -9,6 +9,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   interface API a recorder takes, an installed interface written for an older one is marked **Needs an update** (served
   still), and the store won't install that release. `interfaces` has `apiOldest` and each one's `apiFit`. It's `1` for now,
   so nothing is marked yet.
+- **Plugin settings: a list can have fixed items that are still edited** (`"x-fixed": true`). A plugin that looks up
+  a list from a service (channels, pager groups) and lets the user set each one up had **Add** and **Remove** buttons
+  that did nothing lasting, as marking the list `readOnly` made every field in it read-only too. A fixed list is
+  counted and scrolls as a read-only one does, with nothing to add or remove, and its items' fields are edited unless
+  they're `readOnly` themselves. A plugin that looks the list up again keeps the user's edits in what it saves. See [Settings schemas](docs/developer/plugins/protocol.md#settings-schemas).
 - **Live audio as Opus, about a tenth of the bytes, and `listen` of several talkgroups.** A page that asks
   (`listen`'s `codec: "opus"`, when `hello.capabilities` has `audioOpus`) gets each call it hears as Opus; the built-in
   **Listen** and client.js ask on their own over `https:` or `localhost`. `listen` takes `filters`, a list of
