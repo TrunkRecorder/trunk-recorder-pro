@@ -328,6 +328,12 @@ td.unit-cell .unit, .now-playing .unit {
 .chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
 .chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
 .chip.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
+.site-names { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.site-names li { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(140px, 1fr) minmax(0, 0.9fr) auto; gap: 4px 12px; align-items: center; }
+.site-names li > span { min-width: 0; }
+@media (max-width: 760px) { .site-names li { grid-template-columns: minmax(0, 1fr) auto; } }
+.site-name-add { align-items: flex-end; }
+.site-name-box { width: 160px; }
 .id-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
 .id-grid input { width: 100%; }
 @media (max-width: 640px) { .id-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

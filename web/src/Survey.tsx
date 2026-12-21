@@ -13,6 +13,8 @@
 // The recorder does the work (crates/trunk-core/src/survey.rs); this shows it.
 
 import { Fragment, useEffect, useRef, useState } from "react";
+import { SiteNameText } from "./SiteNames.tsx";
+import { siteNamed } from "./siteNames.ts";
 import { siteNumber, deviceId, fccKey, fccPrimary, formatGain, formatMhz, hasBiasT, desktopOnly, siteNameOf, SOURCE_KINDS, sourceKey, sourceTitle, roaming, siteAddress, systemWithChannel } from "./config.ts";
 import {
   can,
@@ -310,6 +312,9 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
     setNotice(`${replacing ? "Updated" : "Added"} ${done.system}: ${bits.join(", ")}.`);
     props.onDone();
   };
+  // The system set up here that these neighbours' names are kept with, if it is.
+  const by = systemOfSite(c, id);
+  const announcing = by >= 0 ? { shortName: c.systems[by].shortName, identity: id } : undefined;
   const neighbour = (a: SurveyMonitor["adjacent"][number]) => {
     const name = addSite([a.freqHz], a.identity, m.kind);
     setNotice(`Added ${name} (${siteAddress(a.identity, m.kind)}, control channel ${formatMhz(a.freqHz)} MHz). It needs a source that covers it.`);
@@ -436,6 +441,7 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
                 const have = systemWithChannel(c, a.freqHz);
                 return (
                   <span key={siteAddress(a.identity, m.kind)} className="chip">
+                    <SiteNameText row={siteNamed(c, m.kind, a.identity, announcing)} />
                     <span className="mono">
                       {siteAddress(a.identity, m.kind)} · {formatMhz(a.freqHz)}
                     </span>

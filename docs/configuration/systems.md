@@ -33,6 +33,8 @@ a system of its own.)
 | `id` | | given | integer | The system's number: given when the config is read, the same through renames, never another system's (trunked and conventional are numbered together). What the store keeps its calls by, and what `systemsOff` and plugins know it by. Leave it to the recorder |
 | `fcc` | | `{}` | object | Optional: who is licensed on each of its frequencies. See [FCC licenses](#fcc-licenses) |
 | `share` | | `false` | bool | Share it with the community directory while it records. See [Sharing with the directory](#sharing-with-the-directory) |
+| `shareSiteNames` | | `true` | bool | Whether its shares say the names you gave its sites. `false` leaves them out. Nothing without `share` |
+| `siteNames` | | `[]` | array | Names for sites it isn't recorded from. See [Neighbours' names](#neighbours-names) |
 | `directory` | | none | object | Set by its first share (or an import from the directory): the directory's record of it, `{ id }`. Shares land on that record. What changes as it's shared (the record's version, when it was last shared) is kept in the store, so sharing doesn't change the config again |
 | `type` | | `"p25"` | string | `"p25"`, `"smartnet"`, `"dmr"`, `"nxdn"`, `"edacs"`, `"ltr"` or `"tetra"` (any case). Anything else is refused when the config is read |
 | `enabled` | | `true` | bool | `false` keeps it in the config without recording it. Switched while recording (Setup's **Record**, the dashboard's **Stop** / **Start**), it stops or starts this system at once and the others keep recording; its radios stay open ([Stopping one system](../guides/dashboard.md#stopping-one-system)). A system off at Start waits for the next one |
@@ -120,16 +122,21 @@ DMR and NXDN systems can be shared for now, and only once the system has an FCC 
 Switching **Share** on without one opens **Identify**: Share turns on only if a call sign is kept. A `share` set in
 the file waits for one.
 
-What it sends is what the radio heard of the system:
+What it sends is what the radio heard of the system, and its sites' names:
 - each site that's decoded: its identity, control channels, modulation, band plan, and the neighbours it
   announces;
 - the voice channels granted there, with how many grants, and of those how many no source here covered
   (out of band);
 - the talkgroups granted: their numbers, how many grants, at which sites, whether encrypted;
-- call signs heard on the air (the `fcc` entries `from` the air).
+- call signs heard on the air (the `fcc` entries `from` the air);
+- the names you gave its sites (each site's `name`), so others see them on the sites their recorders
+  announce. Not one the recorder made (the short name, `dcfd-1-3`). Switch **Share site names** off, under
+  **Share in the Directory**, to leave them out (`"shareSiteNames": false`); a name shared before stays in
+  the directory.
 
-It doesn't send talkgroup names, descriptions, tags or groups, anything typed or looked up, radio IDs,
-aliases, audio, keys, or a location. Each share carries an anonymous ID for the install (kept in the data
+Anyone can see what's shared, so don't put anything private in a site's name. It doesn't send talkgroup names,
+descriptions, tags or groups, the [names you gave neighbours](#neighbours-names), anything else typed or looked up,
+radio IDs, aliases, audio, keys, or a location. Each share carries an anonymous ID for the install (kept in the data
 folder as `directory-recorder-id`; the browser build keeps its own).
 
 It first shares after the system has been decoded for 5 minutes, then again when it hears a talkgroup or
@@ -137,6 +144,33 @@ voice channel it hadn't (at most once an hour), and otherwise once a day. A fail
 later, waiting longer each time (up to 6 hours). Setup shows when it last shared, or why it couldn't, with
 a link to the system's page in the directory. The directory's answer is kept as `directory` and each site's
 `directoryId`, so later shares, and other recorders hearing other sites, build the same record.
+
+## Neighbours' names
+
+`siteNames` names the sites a system's control channels announce but it isn't recorded from. The names show on the
+Decode page's **Neighbouring sites**, on the RF page's faint markers and in the survey; nothing records by them,
+and they're never shared. Change them in the system's **Neighbour names** in Setup, or with **Name** on the Decode
+page. They apply at once, without a restart.
+
+```json
+"siteNames": [
+  { "site": { "wacn": 599063, "sysId": 1111, "rfss": 1, "site": 7 }, "name": "North Tower" },
+  { "site": { "wacn": 599063, "sysId": 1111, "rfss": 1, "site": 8 }, "near": "Huntington, WV", "from": "directory" }
+]
+```
+
+| Key | Required | Default | Type | Description |
+|---|:---:|---|---|---|
+| `site` | ✓ | | object | Its address, as a [site lock](#site-lock-expect) writes one (decimal). A `wacn`, `sysId`, `mcc` or `network` left out is the system's own |
+| `name` | | `""` | string | Its name. Empty when only `near` is known |
+| `near` | | `""` | string | The city or county of its licensed tower, as the directory places it. A hint, not a name |
+| `from` | | `"user"` | string | `"user"` (yours; never replaced) or `"directory"` (**Look up names**) |
+
+**Look up names** (P25) asks the directory at trunkrecorder.pro for names and towns. It is asked only when you press
+it, from your browser, by WACN and System ID alone. Names exist there only for sites someone shares, and only some
+sites are placed at a tower, so expect gaps.
+
+A site you record has its own `name`. **Add** on a neighbour gives the new site the name it had here.
 
 ## Keys for each site
 

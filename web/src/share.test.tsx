@@ -41,6 +41,14 @@ test("Share: the switch says what goes to the directory, and not names or a loca
   assert.ok(!html.includes("checked"), "off until switched on");
 });
 
+test("Share: site names go too unless switched off", () => {
+  const box = (sys: System) => /<input[^>]*type="checkbox"[^>]*>(?=<span class="toggle-text"><span>Share site names)/.exec(renderToString(<ShareSystem c={connected([sys])} i={0} />).replace(/<!-- -->/g, ""))?.[0];
+  assert.equal(box(p25()), undefined, "not asked while it isn't shared");
+  assert.ok(box(p25({ share: true }))?.includes("checked"), "on by default");
+  const off = box(p25({ share: true, shareSiteNames: false }));
+  assert.ok(off && !off.includes("checked"), off);
+});
+
 test("Share: shared, with when and a link to its page in the directory", () => {
   const sys = p25({ share: true, directory: { id: "sys_abc" } });
   const c = connected([sys], { state: "shared", lastShared: Date.now() - 3600_000, error: null });

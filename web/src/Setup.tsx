@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { INDEX_USES } from "./storeIndexes.ts";
 import { range, rangeText, within, type Limited } from "./limits.ts";
+import { NeighbourNames } from "./SiteNames.tsx";
+import { takeSiteNames } from "./siteNames.ts";
 import { Clip, Fig, Figs, Info, shorten, SystemDot, SystemTag } from "./charts.tsx";
 import {
   activeSites,
@@ -3124,6 +3126,7 @@ export function SystemCard(props: { c: Config; i: number }) {
         to.sites.push({ ...s, name: taken.has(want) ? newSiteName(to) : want, enabled: s.enabled && from.enabled });
       }
       if (from.enabled) to.enabled = true;
+      takeSiteNames(to, from.siteNames ?? []);
       joinPluginSettings(x, from, to, plugins);
       // Plugin settings that named it name this one.
       renameSystemRefs(x, from.shortName, to.shortName, plugins);
@@ -3269,6 +3272,7 @@ export function SystemCard(props: { c: Config; i: number }) {
           {!sys.sites.length && <p className="muted small">No sites yet</p>}
         </div>
       </Group>
+      <NeighbourNames c={c} i={i} foldKey={`names:${sysKey(sys, i, c.systems)}`} />
       <FccLicensesGroup
         target={{ kind: "system", index: i }}
         fcc={sys.fcc}

@@ -219,7 +219,7 @@ Click a system's name for its own page, which adds:
   patterns: every frequency off by the same ppm, a frequency at a band edge decoding worse ("move
   the centre toward it"), or one frequency much worse than the rest (interference or a weak
   path);
-- neighbouring sites, patches, and for DMR and NXDN the site's channels.
+- neighbouring sites (with their names, where known: **Name** and **Look up names**), patches, and for DMR and NXDN the site's channels.
 
 ## Radio system
 
