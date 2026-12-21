@@ -5,6 +5,29 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Added
+
+- **Neighbouring sites have names.** Name a site your system announces but doesn't record, on the Decode page
+  (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
+  and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**
+  takes its name along. They stay on your recorder. Config: a system's `siteNames`.
+- **Look up names** (P25) asks the directory at trunkrecorder.pro what your system's neighbours are called and which
+  town or county their towers are in ("near Huntington, WV"). It is asked only when you press it, by WACN and System
+  ID alone, and never replaces a name you gave. Many sites aren't known there yet.
+
+### Changed
+
+- **Sharing a system now shares the names you gave its sites.** This includes systems you already share: from this
+  version, each site's name goes to the public directory with what the recorder hears, so others see it on their
+  neighbours. To leave names out, switch off **Share site names** under **Share in the Directory** (config:
+  `"shareSiteNames": false`). Do it before updating, by editing the config, if a site's name is private. Names the recorder
+  made (`dcfd-1-3`) aren't sent, nor are talkgroup names or the names you give neighbours.
+
+### Fixed
+
+- Importing a system from the directory with two sites of one name, or a site named as another system of yours,
+  gives each a name of its own; Start refused the config.
+
 ## [0.8.1] — 2026-12-19
 
 Setup is reorganized. Plugins and interfaces are installed and set up there, its tabs are in three groups with one

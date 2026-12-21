@@ -52,7 +52,11 @@ channel announces its neighbouring sites, and the recorder offers them in two pl
   (**Not recorded**), each with an **Add** button. The new site records from the next
   Start, if a source covers it.
 
-A site added this way becomes a site of its system (a new system, if it isn't set up), with its
+**Name** gives a neighbour a name, and **Look up names** (P25) asks the directory for names and the town or
+county each site's tower is in. Setup lists them all under a system's **Neighbour names**, where you can also type
+one in by its site number ([Neighbours' names](../configuration/systems.md#neighbours-names)).
+
+A site added this way takes its name along, if it has one, and becomes a site of its system (a new system, if it isn't set up), with its
 control channel, a site lock (WACN, System ID, RFSS and site) and the modulation of a site you
 already have. **Find my system** can also add a control channel it found **as a site of** a system,
 or put it in place of one of a system's sites.

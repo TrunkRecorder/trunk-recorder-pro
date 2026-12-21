@@ -23,6 +23,7 @@ import { hzOf } from "./rules.ts";
 import { webUrl } from "./StoreParts.tsx";
 import { Modal } from "./Identify.tsx";
 import type { Config, OriginFrom, Site, System, Talkgroup } from "./protocol.ts";
+import { freeSiteName } from "./siteNames.ts";
 import { mergeTalkgroups, readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
 
 export interface Bundle {
@@ -196,7 +197,12 @@ export const bundleSystem = (s: Bundle["system"]): Bundle["system"] => ({ ...onl
 export function addSystem(b: Bundle, shortName: string, sites: number[], talkgroups: Record<string, Talkgroup[]>): void {
   updateConfig((x) => {
     const theirs = bundleSystem(b.system);
-    const sys = normalizeSystem({ ...theirs, shortName, enabled: true, sites: theirs.sites.filter((_, k) => sites.includes(k)) });
+    const sys = normalizeSystem({ ...theirs, shortName, enabled: true, sites: [] });
+    // (Each named by someone else: two may have been given one name, or another system's here.)
+    for (const site of theirs.sites.filter((_, k) => sites.includes(k)).map((s) => normalizeSite(s, sys))) {
+      if (site.name) site.name = freeSiteName(x, sys, site.name);
+      sys.sites.push(site);
+    }
     x.systems.push(sys);
   });
   const theirs = bundleTalkgroups(b);
@@ -226,7 +232,7 @@ export function updateSystem(b: Bundle, i: number, sites: number[], talkgroups: 
         have.expect = { ...(n.expect ?? {}), ...have.expect };
       } else {
         const site = normalizeSite(bundleSite(n), s);
-        site.name = n.name?.trim() || newSiteName(s, n.expect);
+        site.name = n.name?.trim() ? freeSiteName(x, s, n.name.trim()) : newSiteName(s, n.expect);
         s.sites.push(site);
       }
     }

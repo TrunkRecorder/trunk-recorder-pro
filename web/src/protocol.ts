@@ -349,6 +349,10 @@ export interface System {
   /** Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, and the
    *  talkgroups heard (numbers, how often, encrypted), not their names. P25, SmartNet, DMR and NXDN. */
   share?: boolean;
+  /** Its shares say the names its sites were given too (absent: yes, once `share` is on). */
+  shareSiteNames?: boolean;
+  /** Names for sites it isn't recorded from (the neighbours its control channels announce), for the interface alone. A recorded site's name is its own (Site.name). */
+  siteNames?: SiteName[];
   /** The directory's record of it, from its last share (shares land on it). */
   directory?: DirectoryLink;
   /** "smartnet": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM).
@@ -413,6 +417,18 @@ export interface SignalDef {
   extraTolerancePct?: number;
   /** The talkgroups it's sent on: numbers, ranges ("1000-1099") and patterns ("507*"); absent: any. */
   talkgroups?: string[];
+}
+
+/** What a site a system announces is called. Nothing records by it, and it's never shared. */
+export interface SiteName {
+  /** Its address, in the fields its kind's sites state (P25: wacn, sysId, rfss, site); a network field left out is the system's own. */
+  site: SiteIdentity;
+  /** Its name; absent: only where it is (`near`) is known. */
+  name?: string;
+  /** The city or county of its licensed tower, as the directory places it. Not a name. */
+  near?: string;
+  /** Who named it: the user (absent; never replaced), or the directory. */
+  from?: "user" | "directory";
 }
 
 /** One site of a system: a control channel to follow, and how. */

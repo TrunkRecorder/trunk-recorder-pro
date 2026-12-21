@@ -6,9 +6,11 @@
 //! channels, the voice channels granted (and of those grants, how many no
 //! source here covered: out of band), the talkgroups granted (their numbers,
 //! how often, where, whether encrypted), the neighbours announced, the call
-//! signs sent on the air. Not what people typed: talkgroups' names,
+//! signs sent on the air. Of what people typed, only the names they gave its
+//! sites, unless the system's `shareSiteNames` is off; talkgroups' names,
 //! descriptions, tags and groups are built (see [`talkgroup_rows`]) but left
-//! out while [`SHARE_TALKGROUP_TEXT`] is off. Never: keys, audio, radio IDs or
+//! out while [`SHARE_TALKGROUP_TEXT`] is off. Never: names given to
+//! neighbours (`siteNames`), keys, audio, radio IDs or
 //! aliases, a location.
 //!
 //! When: once there's something new (a talkgroup or voice channel heard the
@@ -54,7 +56,7 @@ pub fn has_call_sign(sys: &System) -> bool {
 /// What sharing uses of a system's config (its switch, directory links and
 /// licenses), from `src` as it is now into `dst`.
 pub fn sync(dst: &mut System, src: &System) {
-    (dst.share, dst.directory, dst.fcc) = (src.share, src.directory.clone(), src.fcc.clone());
+    (dst.share, dst.share_site_names, dst.directory, dst.fcc) = (src.share, src.share_site_names, src.directory.clone(), src.fcc.clone());
     for (a, b) in dst.sites.iter_mut().zip(&src.sites) {
         a.directory_id = b.directory_id.clone();
     }
@@ -349,6 +351,9 @@ pub fn observation(recorder: &str, app: &str, sys: &System, sites: &[&SiteStatus
                     "bad": st.bad,
                 },
             });
+            if let Some(name) = sys.given_site_name(cfg).filter(|_| sys.share_site_names) {
+                site["name"] = json!(name);
+            }
             if !cfg.directory_id.is_empty() {
                 site["directoryId"] = json!(cfg.directory_id);
             }
@@ -582,17 +587,49 @@ mod tests {
             { "number": 101, "grants": 1, "sites": [0, 1], "encrypted": false },
             { "number": 202, "grants": 2, "sites": [1], "encrypted": true },
         ]));
-        // Nothing anyone typed.
+        // Nothing else anyone typed.
         assert!(!SHARE_TALKGROUP_TEXT);
         assert_eq!(o.get("talkgroups"), None);
         assert_eq!(s.get("name"), None);
         assert!(!o.to_string().contains("Dispatch"));
+        assert_eq!(s["sites"][0]["name"], "north", "but its sites' names");
         // (What would be, with it on: every field of a row.)
         let rows = talkgroup_rows(tgs.values());
         assert_eq!(rows[0]["alpha"], "Dispatch");
         for k in ["number", "alpha", "description", "mode", "tag", "category", "priority", "source"] {
             assert!(rows[0].get(k).is_some(), "{k}");
         }
+    }
+
+    #[test]
+    fn site_names_are_shared_when_given_unless_switched_off() {
+        let mut c = config(true);
+        let shared = |sys: &System| {
+            let l = Ledger::new([sys]);
+            let sites: Vec<SiteStatus> = sys.sites.iter().enumerate().map(|(i, s)| site(i as u16, sys.site_name(s), 50)).collect();
+            let (o, _) = observation("r_0123456789abcdef", "t", sys, &sites.iter().collect::<Vec<_>>(), l.evidence("dcfd").unwrap(), None).unwrap();
+            assert!(!o.to_string().contains("Private"), "a neighbour's name is never shared");
+            o["system"]["sites"].as_array().unwrap().iter().map(|s| s["name"].as_str().map(str::to_string)).collect::<Vec<_>>()
+        };
+        c.systems[0].site_names = vec![crate::config::SiteName { name: "Private".into(), ..Default::default() }];
+        assert_eq!(shared(&c.systems[0]), [Some("north".to_string()), Some("south".into())], "a config that says nothing of it shares them");
+        assert!(serde_json::to_value(&c.systems[0]).unwrap().get("shareSiteNames").is_none());
+        // Switched off: kept so in the file, and none are said.
+        c.systems[0].share_site_names = false;
+        let off = Config::from_json(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(shared(&off.systems[0]), [None, None]);
+        // Switched off while recording: the next share says none.
+        let mut run = config(true).systems.remove(0);
+        sync(&mut run, &c.systems[0]);
+        assert!(!run.share_site_names);
+        c.systems[0].share_site_names = true;
+        // Made by the interface, not given: the short name, or it with the site's number.
+        for made in ["", "dcfd", "dcfd-1-3", "dcfd-2"] {
+            c.systems[0].sites[0].name = made.into();
+            assert_eq!(shared(&c.systems[0])[0], None, "{made:?}");
+        }
+        c.systems[0].sites[0].name = "dcfd-north".into();
+        assert_eq!(shared(&c.systems[0])[0].as_deref(), Some("dcfd-north"));
     }
 
     #[test]
