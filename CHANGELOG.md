@@ -14,9 +14,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Look up names** (P25) asks the directory at trunkrecorder.pro what your system's neighbours are called and which
   town or county their towers are in ("near Huntington, WV"). It is asked only when you press it, by WACN and System
   ID alone, and never replaces a name you gave. Many sites aren't known there yet.
+- **Name radios by range** (#370). Where a system's radio IDs come in blocks, name them all at once: **Radios by range**
+  on a system's card, under Unit names, takes a range (`47000-47999`) or a pattern (`55*`, `?` one digit, `*` any), and
+  the name can use what the `?`/`*` matched (`55*` named `Cruiser $1` names 55123 "Cruiser 123"). They're lines of the
+  unit names file, so a CSV can have them too.
 
 ### Changed
 
+- **A radio's own name wins** over ranges and patterns, wherever its line is in the unit names file (it was the first
+  line that matched). A regular expression's name is now the whole name with its groups filled in: `/^47/,Console`
+  names 47153 "Console", not "Console153".
 - **Sharing a system now shares the names you gave its sites.** This includes systems you already share: from this
   version, each site's name goes to the public directory with what the recorder hears, so others see it on their
   neighbours. To leave names out, switch off **Share site names** under **Share in the Directory** (config:
