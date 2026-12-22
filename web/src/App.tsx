@@ -4,7 +4,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { startProblem } from "./config.ts";
 import { ARRIVED_TO_IMPORT, DirectoryImport } from "./directoryImport.tsx";
-import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, recorderName, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, useTopic, VIEW_LABEL, web, type View } from "./controller.ts";
+import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, recorderName, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useSelect, useTopic, VIEW_LABEL, web, type View } from "./controller.ts";
 import { clockAt } from "./fmt.ts";
 import { guideWanted, SetupGuide } from "./Onboarding.tsx";
 import { InterfacesPage } from "./Interfaces.tsx";
@@ -75,7 +75,8 @@ function Nav({ view, health }: { view: View; health: Record<string, Health> }) {
 }
 
 function Page({ view }: { view: View }) {
-  const s = useApp();
+  // (Only what it picks by: a page takes what it shows itself, so one that shows little isn't drawn again with every message: #449.)
+  const id = useSelect((x) => x.path[0] ?? "");
   switch (view) {
     case "overview":
       return <Overview />;
@@ -90,7 +91,7 @@ function Page({ view }: { view: View }) {
     case "listen":
       return <ListenPage />;
     case "plugin":
-      return can("plugins") ? <PluginPage id={s.path[0] ?? ""} /> : null;
+      return can("plugins") ? <PluginPage id={id} /> : null;
     case "plugins":
       return can("plugins") ? <PluginHealthPage /> : null;
     case "interfaces":

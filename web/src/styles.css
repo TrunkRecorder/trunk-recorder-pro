@@ -1052,18 +1052,9 @@ h2.big { font-size: 26px; text-transform: none; letter-spacing: -0.01em; color: 
 .choice button { background: transparent; border: 0; padding: 5px 12px; cursor: pointer; color: var(--muted); font-size: 13px; }
 .choice button.on { background: var(--panel-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 
-.heatstrip, .ribbon { display: flex; gap: 2px; width: 100%; }
-.heatstrip .cell, .ribbon .cell { flex: 1 1 0; min-width: 1px; border-radius: 2px; }
-.heatstrip .cell.empty, .ribbon .cell.none { background: var(--cell-empty); }
-.seq-0 { background: var(--seq-0); } .seq-1 { background: var(--seq-1); } .seq-2 { background: var(--seq-2); }
-.seq-3 { background: var(--seq-3); } .seq-4 { background: var(--seq-4); } .seq-5 { background: var(--seq-5); }
-.hot-0 { background: var(--ok); opacity: 0.55; } .hot-1 { background: var(--hot-1); } .hot-2 { background: var(--hot-2); }
-.hot-3 { background: var(--hot-3); } .hot-4 { background: var(--hot-4); } .hot-5 { background: var(--hot-5); }
-.ribbon .cell.ok { background: color-mix(in srgb, var(--ok) 65%, transparent); }
-.ribbon .cell.warn { background: var(--warn); }
-.ribbon .cell.bad { background: var(--bad); }
-.ribbon { gap: 1px; }
-.ribbon .cell { border-radius: 1px; }
+/* (A canvas each: charts.tsx Cells paints the cells from the ramps above.) */
+.heatstrip, .ribbon { position: relative; width: 100%; }
+.heatstrip canvas, .ribbon canvas { display: block; }
 .bars { display: block; width: 100%; }
 .hist-bars { display: flex; align-items: flex-end; gap: 4px; }
 .hist-col { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
