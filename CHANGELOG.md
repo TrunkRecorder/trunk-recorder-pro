@@ -25,6 +25,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **The startup check of the recordings folder writes where calls go** (#447). With a file name format that starts
+  with folders of its own (`p25/{short_name}/…`), the check writes in `p25/`, not in the recordings folder itself. A
+  folder locked against writes, with network shares mounted in it, no longer logs "Can't write" at every start. On
+  Linux, "Operation not permitted" (a folder made immutable, a share's mapping, an ACL) is now reported as that,
+  not as a question of who owns the folder. And when drives or shares are mounted in a folder, the suggested fix
+  no longer says `chown -R`, which would change every file on them.
 - Importing a system from the directory with two sites of one name, or a site named as another system of yours,
   gives each a name of its own; Start refused the config.
 

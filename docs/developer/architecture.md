@@ -1343,7 +1343,11 @@ temporary files (best effort) and the developer tools' own output paths.
 **Folders** (`folder.rs`). Every file of a call goes into the recordings folder (or the spool)
 through its `Folder`: `write`, `prepare` (an encoder's output) and `move_in` (out of the spool).
 Each is also checked with a file of its own (`probe`: written, synced, deleted) at startup and when
-its path changes (`apply_config`, on a thread of its own, since a network share can hang); after
+its path changes (`apply_config`, on a thread of its own, since a network share can hang). The
+recordings folder is checked where calls go: each system's leading folders of plain text in its
+file name format (`call_folders`: `p25/` of `p25/{short_name}/…`), the folder itself only when a
+format starts with a token, so a folder locked against writes with shares mounted in it isn't
+reported (#447); after
 that the calls' own writes are the check, and the first one that works says it's back. Checks and
 writes report to the same state, so the first failure is logged once with why (a `files::Problem`,
 or a drive not mounted) and becomes the folder's `unwritable` problem; the files not written are counted (logged at most
