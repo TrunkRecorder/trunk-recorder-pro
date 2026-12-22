@@ -1788,10 +1788,8 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     if old.keys != new.keys || old.systems != new.systems || old.conventional != new.conventional {
         crate::unlock::config_changed(ctx, new);
     }
-    // A new recordings folder: checked at once (made, if it isn't there), and said if it can't take calls.
-    if old.recording.capture_dir != new.recording.capture_dir {
-        ctx.folders.recordings.follow(std::path::Path::new(&new.recording.capture_dir));
-    }
+    // A new recordings folder, or new folders in it calls go to: checked at once (made, if not there), and said if they can't take calls.
+    ctx.folders.follow(new);
     // A radio on the network named anew: asked what it is (its model, rates and gains), in the background, and the
     // list of radios sent again, as a search would (Setup shows them; nothing else asks).
     let network = |c: &crate::config::Config| c.sources.iter().filter_map(crate::radio::on_network).map(|n| (n.kind, n.server.to_lowercase())).collect::<Vec<_>>();
