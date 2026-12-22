@@ -99,6 +99,7 @@ InterfaceSetup.access string
 InterfaceSetup.enabled boolean
 InterfaceSetup.path string
 InterfaceSetup.port number
+InterfaceSetup.underPath boolean
 KeySource.file string
 KeySource.passwordFile string
 LogSettings.color string

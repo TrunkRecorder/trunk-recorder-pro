@@ -81,6 +81,7 @@ All are in [Server, log and monitor](../configuration/server-and-log.md).
 | `server.hostname` | The name the certificate is for, when reached by a name |
 | `server.allowedOrigins` | Leave empty; `"*"` lets any web page use the interface and is for a private network only |
 | `server.interfaces.<id>.access` | `"listen"` (the default) for pages that only play calls; `"control"` only for ones you trust |
+| `server.interfaces.<id>.underPath` | Leave off, or `true` only for an interface you'd trust with control: under `/ui/` the browser doesn't keep it from the dashboard ([why](../interfaces/README.md#on-the-recorders-own-port)) |
 
 ## See also
 

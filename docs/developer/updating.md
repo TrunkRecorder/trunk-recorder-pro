@@ -8,6 +8,17 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
+## The next release
+
+### Interfaces and apps
+
+- **An interface can be served under a path**, at `/ui/<id>/` on the recorder's own port, when its user turns that on
+  (`server.interfaces.<id>.underPath`). One that goes through `TrunkClient` needs no change. If yours asks the recorder
+  for anything by an absolute path of its own (`/api/v1/calls`, `/calls/…`, a WebSocket at `/api/ws`), make it relative to
+  your folder (`./api/v1/calls`), which works on its own port as well; and load `/api/client.js` from the recorder, not a
+  copy, since an older one connects to the dashboard's API there.
+- The `interfaces` message's entries have `underPath`: `/ui/<id>/` while it's served there, else null.
+
 ## SDK 0.24.0 and the recorder released with it
 
 ### Plugins (Rust SDK)

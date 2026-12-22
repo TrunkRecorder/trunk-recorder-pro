@@ -413,7 +413,7 @@ test("Interfaces: one written for an API this recorder no longer takes says it n
   c.server.interfaces = { old: { port: 8081, enabled: true, access: "listen", path: "" }, next: { port: 8082, enabled: true, access: "listen", path: "" }, ok: { port: 8083, enabled: true, access: "listen", path: "" } };
   hello(c, "control");
   const row = (id: string, api: number, apiFit: "fits" | "needsUpdate" | "needsNewer") => ({
-    id, folder: `/i/${id}`, installed: true, dev: false, repository: null, reviewed: false, port: 8081, access: "listen" as const, serving: true, problem: null, apiFit,
+    id, folder: `/i/${id}`, installed: true, dev: false, repository: null, reviewed: false, port: 8081, access: "listen" as const, serving: true, underPath: null, problem: null, apiFit,
     manifest: { id, name: `Iface ${id}`, version: "1.0.0", description: "", api, access: "listen" as const },
   });
   transport.onMessage({ type: "interfaces", interfaces: [row("old", 1, "needsUpdate"), row("next", 3, "needsNewer"), row("ok", 2, "fits")], api: 2, apiOldest: 2 });
@@ -423,6 +423,28 @@ test("Interfaces: one written for an API this recorder no longer takes says it n
   assert.match(page, /Iface next\s*v1\.0\.0\s*Not reviewed\s*Needs a newer recorder/);
   assert.doesNotMatch(page, /Iface ok\s*v1\.0\.0\s*Not reviewed\s*Needs/);
   assert.match(html, /Written for interface API 1; this recorder takes 2\. Its author has to release an update/);
+});
+
+test("Interfaces: one under this page's address opens there, its own port taken or not", () => {
+  const c = full();
+  c.server.interfaces = { wall: { port: 8081, enabled: true, access: "listen", underPath: true }, plain: { port: 8082, enabled: true, access: "listen" } };
+  hello(c, "control");
+  const row = (id: string, port: number, more: object) => ({
+    id, folder: `/i/${id}`, installed: true, dev: false, manifest: null, repository: null, reviewed: false, port, access: "listen" as const, serving: true, underPath: null, problem: null, apiFit: "fits" as const, ...more,
+  });
+  const show = (more: object) => {
+    transport.onMessage({ type: "interfaces", interfaces: [row("wall", 8081, more), row("plain", 8082, {})], api: 1, apiOldest: 1 });
+    return renderToString(<InterfaceSetupPanel />);
+  };
+  const html = show({ underPath: "/ui/wall/" });
+  assert.match(html, /<a class="btn primary" href="\/ui\/wall\/"/);
+  assert.match(html, /<a class="btn primary" href="[^"]*:8082\/"/, "the other, on its port");
+  assert.match(html, /<input type="checkbox" role="switch" checked=""\/><span class="switch-track" aria-hidden="true"><\/span><span>Also at \/ui\/wall\//);
+  assert.match(html, /<input type="checkbox" role="switch"\/><span class="switch-track" aria-hidden="true"><\/span><span>Also at \/ui\/plain\//);
+  assert.match(text(html), /Serving on port 8081 and at \/ui\/wall\//);
+  const taken = show({ underPath: "/ui/wall/", serving: false, problem: "Port 8081 is in use by another program." });
+  assert.match(taken, /<a class="btn primary" href="\/ui\/wall\/"/);
+  assert.match(text(taken), /Serving at \/ui\/wall\/.*Port 8081 is in use/);
 });
 
 test("Access: each user signed out everywhere from their row, signing in on; Unencrypted over plain HTTP from another computer", () => {

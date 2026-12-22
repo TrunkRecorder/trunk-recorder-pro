@@ -9,7 +9,8 @@ something else: a player, a scanner wall for a dispatch room, a phone page. Thos
   browser and talks to the recorder over the same [API](../api/README.md) its own interface uses.
 - Each one is served on **a port of its own**: the recorder's interface on 8080, a player on 8081,
   a wall display on 8082. To a browser each port is a separate site, so interfaces can't read each
-  other's settings or the recorder interface's.
+  other's settings or the recorder interface's. One you trust can be
+  [on the recorder's own port as well](#on-the-recorders-own-port).
 - Each one gets an **access**: **listen** (the default) lets it see everything the recorder does
   and play its calls, and change nothing. **Control** lets it do everything the recorder's own
   interface can.
@@ -54,6 +55,8 @@ Then each installed interface, with:
 - **On** / **Off**: whether it's served. Off keeps it, and its port, for later;
 - **Access**: **Listen** or **Control**. Changing to Control asks first. An interface the store
   lists as needing control shows **(it asks for control)** while it only has Listen;
+- **Also at /ui/…**: whether it's served [on the recorder's own port as well](#on-the-recorders-own-port).
+  Turning it on asks first;
 - **Update to v…** when the store has a newer version;
 - **Uninstall** (an installed one: its files are deleted) or **Remove** (a folder of your own:
   the folder is left alone).
@@ -89,6 +92,29 @@ with listeners without handing them the controls, give them a listen-access inte
 firewall, or with an SSH tunnel for yourself ([Remote access and signing in](../guides/remote-access.md)).
 A listen-access interface can't change anything, and its connection can't reach the recorder's
 port to borrow its access: the recorder refuses a page from another port.
+
+### On the recorder's own port
+
+A reverse proxy or a tunnel in front of the recorder forwards its port, 8080; every interface's port would
+need a rule of its own. Switch on **Also at /ui/…** on an interface's card in Setup > Interfaces
+(`"underPath": true` in the config) and it's served on the recorder's port as well, at `/ui/<id>/`:
+`https://radio.example.com/ui/trunkamp/`. The proxy needs no change, as long as it already passes the
+whole site, WebSockets included. The interface keeps its own port and its access, and **Open** takes you to
+the `/ui/` address.
+
+**Only do this for an interface you'd trust with control.** On a port of its own, an interface is a separate
+site, and the browser keeps it from the dashboard. Under `/ui/` it's the same site as the dashboard. What
+it's given there is still its own access, Listen or Control, but nothing stops its code from asking the dashboard's
+API instead:
+
+- with [signing in](../guides/remote-access.md#signing-in) on, it could do whatever the person who opened it
+  may: an Admin's browser could change anything, a View user's only listen;
+- with signing in off, it could do anything, whoever opens it;
+- it can read what the dashboard and other interfaces under `/ui/` keep in the browser.
+
+To share an interface with listeners and keep the dashboard from them, the proxy can pass `/ui/<id>/` alone, with
+`/api/client.js` for an interface that loads it from there. With signing in on it needs `/signin`,
+`/api/login`, `/api/session` and `/api/passkey/login/` too.
 
 ## What listen access can and can't do
 

@@ -33,6 +33,8 @@ num-complex.workspace = true
 serde.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time", "fs", "signal"] }
 axum = { version = "0.8", features = ["ws"] }
+# (An interface's router asked from the built-in interface's: already axum's.)
+tower = { version = "0.5", default-features = false, features = ["util"] }
 # (Streams a CSV export as it's read: already axum's.)
 futures-util = { version = "0.3", default-features = false }
 rust-embed = "8"

@@ -2,7 +2,8 @@
 //! [`reconcile`] starts the new ones, stops those turned off or removed, and
 //! moves those whose port changed. Each serves its folder and the recorder's
 //! API ([`crate::server::interface_app`]). Stopping one closes its pages'
-//! connections too.
+//! connections too. Those with `underPath` are kept the same way for the
+//! built-in interface's port, which finds them with [`under_path`].
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -11,19 +12,45 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
+use crate::config::Interface;
 use crate::runtime::{publish, Ctx};
 
-/// An interface being served.
-pub struct Serving {
-    pub port: u16,
-    /// Turned true (or dropped) to stop it.
-    stop: watch::Sender<bool>,
+/// Stops what's served, and closes its connections, when dropped.
+struct Stop(watch::Sender<bool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
 }
 
-impl Drop for Serving {
-    fn drop(&mut self) {
-        let _ = self.stop.send(true);
-    }
+/// An interface being served on its port.
+pub struct Serving {
+    pub port: u16,
+    _stop: Stop,
+}
+
+/// An interface being served on the built-in interface's port, under [`Interface::path_of`].
+pub struct UnderPath {
+    app: axum::Router,
+    _stop: Stop,
+}
+
+/// What of an interface a path on the built-in interface's port is.
+pub enum Under {
+    /// `/ui/<id>`: its pages' relative links need the slash.
+    NoSlash(String),
+    /// The interface's server, and the path (and query) it's asked for there.
+    In(axum::Router, String),
+}
+
+/// The interface `path` (with its query) on the built-in interface's port is of, if one is served there.
+pub fn under_path(ctx: &Ctx, path: &str) -> Option<Under> {
+    let rest = path.strip_prefix(Interface::PATHS)?;
+    let (id, rest) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let served = ctx.interfaces.under_path.lock().unwrap();
+    let u = served.get(id)?;
+    Some(if rest.starts_with('/') { Under::In(u.app.clone(), rest.to_string()) } else { Under::NoSlash(format!("{}{rest}", Interface::path_of(id))) })
 }
 
 /// Serve what the config says now, then tell the browsers how that went
@@ -48,6 +75,7 @@ pub async fn reconcile(ctx: Arc<Ctx>) {
         }
         keep
     });
+    reconcile_under_path(&ctx, &cfg);
     let mut problems = BTreeMap::new();
     for (id, port) in want {
         if ctx.interfaces.serving.lock().unwrap().contains_key(&id) {
@@ -60,7 +88,7 @@ pub async fn reconcile(ctx: Arc<Ctx>) {
                 let host = ctx.config.lock().unwrap().server.url_host(&ctx.bind.to_string());
                 log::info!("Interface {id}: {}://{host}:{port}/", ctx.scheme());
                 tokio::spawn(run(ctx.clone(), id.clone(), listener, stopped));
-                ctx.interfaces.serving.lock().unwrap().insert(id, Serving { port, stop });
+                ctx.interfaces.serving.lock().unwrap().insert(id, Serving { port, _stop: Stop(stop) });
             }
             Err(e) => {
                 log::warn!("Interface {id}: can't serve it on port {port}: {e}");
@@ -72,9 +100,30 @@ pub async fn reconcile(ctx: Arc<Ctx>) {
     publish(&ctx.hub, ctx.interfaces.list(&cfg, &ctx.config_path));
 }
 
+/// Those served on the built-in interface's port, as `cfg` says. (Their own ports don't matter to it: one taken leaves this.)
+pub(crate) fn reconcile_under_path(ctx: &Arc<Ctx>, cfg: &crate::config::Config) {
+    let want = |id: &str| cfg.server.interfaces.get(id).is_some_and(|i| i.enabled && i.under_path) && ctx.interfaces.dev.as_ref().is_none_or(|d| d.id != id);
+    let mut served = ctx.interfaces.under_path.lock().unwrap();
+    served.retain(|id, _| {
+        let keep = want(id);
+        if !keep {
+            log::info!("Interface {id}: no longer served at {}", Interface::path_of(id));
+        }
+        keep
+    });
+    for id in cfg.server.interfaces.keys().filter(|id| Interface::valid_id(id) && want(id)) {
+        served.entry(id.clone()).or_insert_with(|| {
+            log::info!("Interface {id}: at {} on the recorder's port too", Interface::path_of(id));
+            let (stop, stopped) = watch::channel(false);
+            UnderPath { app: crate::server::interface_app(ctx.clone(), id.clone(), stopped, ctx.bind.is_loopback()), _stop: Stop(stop) }
+        });
+    }
+}
+
 /// Stop serving them all (the app is quitting).
 pub fn stop_all(ctx: &Ctx) {
     ctx.interfaces.serving.lock().unwrap().clear();
+    ctx.interfaces.under_path.lock().unwrap().clear();
 }
 
 /// Bind `addr`; a port just let go of may take a moment to be free again.

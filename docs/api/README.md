@@ -124,7 +124,11 @@ recorder's API is served on that port too: `/api/client.js`, `/api/ws` and
 `/calls/` are right there, on the page's own origin, so it needs no access
 settings. And because each port is a site of its own to the browser, your
 page can't read the built-in interface's storage, or another interface's,
-nor they yours.
+nor they yours. (Its user can also have it on the built-in interface's port, at
+`/ui/<id>/`, with its API under that: `/ui/<id>/api/ws`. `TrunkClient` finds
+it; if you make requests of your own, make them relative to your folder,
+`./api/v1/calls`. See
+[On the recorder's own port](../interfaces/README.md#on-the-recorders-own-port).)
 
 An interface is **a folder with an `index.html`**, plus whatever else it uses:
 scripts, styles, images, more pages. There's no server side: everything runs
@@ -148,7 +152,9 @@ folder…** serves it on the next free port, at once. In the config file:
   `path`, it's the copy installed from the interface store.
 - `access` is what the page may do with the API: `"listen"` (the default)
   or `"control"`. See [Access](#access).
-- Changes to ports, `enabled` and `access` take effect at once. No restart.
+- `underPath`: `true` serves it at `/ui/<id>/` on the built-in interface's
+  port as well.
+- Changes to ports, `enabled`, `access` and `underPath` take effect at once. No restart.
 
 **For one run:** `trunk-pro --ui <folder>` serves the folder on the next free
 port with control access, and opens it. Nothing is saved, which makes it
@@ -223,7 +229,7 @@ const rec = new TrunkClient({ server: "radio.local:8080" });
 
 | Option | Default | |
 |---|---|---|
-| `server` | the page's host; Node: `localhost:8080` | `host:port` of the recorder |
+| `server` | the page's host (and `/ui/<id>` under it, for an interface served there); Node: `localhost:8080` | `host:port` of the recorder |
 | `secure` | when the page is https | use `wss://` and `https://` |
 | `historyLimit` | 500 | recorded calls kept in `history` |
 | `token` | none | an access token's secret (`trp_…`), for a recorder with [signing in](#signing-in) on: added to the WebSocket's and `callUrl`'s URLs as `?token=`. Not needed with signing in off, or by a page the recorder serves once its browser is signed in |

@@ -385,6 +385,13 @@ page opened over plain HTTP from another device is sent PCM, as it is by a recor
 Opus. There's nothing to turn on, and nothing to lose by it: the recorder encodes only while someone asks
 for Opus, and a call it can't encode is sent as PCM.
 
+## Interfaces behind a proxy
+
+A proxy or tunnel that forwards the recorder's port reaches the dashboard alone: each interface is on a port of
+its own. Either forward those ports too, each at a host name (or port) of its own, or serve an interface you trust on the
+recorder's port as well, at `/ui/<id>/`: see
+[On the recorder's own port](../interfaces/README.md#on-the-recorders-own-port).
+
 ## Behind a proxy that signs people in
 
 If a reverse proxy in front of the recorder already signs people in (Authelia, Authentik,

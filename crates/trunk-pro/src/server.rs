@@ -16,6 +16,8 @@
 //! every other interface on a port of its own ([`crate::interfaces`]), with
 //! the same API beside it ([`api`]) and what its access allows
 //! ([`crate::access`]): which port a request came in on is its [`Door`].
+//! One with `underPath` is on the recorder's port as well, under /ui/<id>/
+//! ([`by_path`]), through the same door as on its own.
 //!
 //! A connection gets `hello`, then (with control access) `plugins` and
 //! `interfaces`; then
@@ -130,7 +132,34 @@ fn builtin_app(ctx: Arc<Ctx>, loopback: bool) -> Router {
         .route("/interfaces/{id}/screenshots/{n}", get(interface_screenshot))
         .fallback(|uri: Uri, asked: HeaderMap| async move { builtin::<Ui>(uri.path().trim_start_matches('/'), &asked).await })
         .layer(middleware::from_fn_with_state((ctx.clone(), loopback, Door::Builtin), guard))
+        .layer(middleware::from_fn_with_state(ctx.clone(), by_path))
         .with_state(ctx)
+}
+
+/// Ahead of the built-in interface's [`guard`]: a request for an interface
+/// served under a path here (`/ui/<id>/…`) goes to that interface's own
+/// server ([`interface_app`], its guard and [`Door`] with it), as if asked
+/// for on its port; anything else, on.
+async fn by_path(State(ctx): State<Arc<Ctx>>, mut req: Request, next: Next) -> Response {
+    use crate::interfaces::serve::{under_path, Under};
+    match req.uri().path_and_query().and_then(|p| under_path(&ctx, p.as_str())) {
+        None => next.run(req).await,
+        Some(Under::NoSlash(to)) => {
+            let mut res = Redirect::temporary(&to).into_response();
+            safe_headers(&ctx, &mut res);
+            res
+        }
+        Some(Under::In(app, path)) => {
+            let mut uri = req.uri().clone().into_parts();
+            uri.path_and_query = path.parse().ok();
+            let Ok(uri) = Uri::from_parts(uri) else { return StatusCode::BAD_REQUEST.into_response() };
+            *req.uri_mut() = uri;
+            match tower::ServiceExt::oneshot(app, req).await {
+                Ok(res) => res,
+                Err(never) => match never {},
+            }
+        }
+    }
 }
 
 /// What `GET /api/version` answers (plain HTTP to an HTTPS port too, [`crate::tls`]).
@@ -1136,9 +1165,9 @@ async fn folder_file(root: &Path, rel: &str, uri: &Uri) -> Response {
     let mut want = rel.to_path_buf();
     let there = found(want.clone()).await;
     if there.as_ref().is_some_and(|r| r.is_dir()) {
-        // Its pages' relative links need the slash.
+        // Its pages' relative links need the slash. (Relative itself: the interface may be under a path, [`by_path`].)
         if !uri.path().ends_with('/') {
-            return Redirect::permanent(&format!("{}/", uri.path())).into_response();
+            return Redirect::permanent(&format!("./{}/", uri.path().rsplit('/').next().unwrap_or_default())).into_response();
         }
         want = want.join("index.html");
     } else if rel.extension().is_none() && there.is_none() {
@@ -3409,6 +3438,69 @@ mod tests {
         assert_eq!(*ctx.config.lock().unwrap(), before, "no config changed");
     }
 
+    /// An interface with `underPath` is on the built-in interface's port
+    /// under /ui/<id>/, with its own access, guarded as on its own port; and
+    /// gone from there, its sockets closed, once that's off.
+    #[tokio::test]
+    async fn an_interface_under_a_path_has_its_own_access() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let dir = crate::db::TestDir::new("under-path");
+        let (ctx, luke, _) = signed_in_ctx(&dir, "under-path");
+        let ui = dir.join("wall-ui");
+        std::fs::create_dir_all(ui.join("sub")).unwrap();
+        std::fs::write(ui.join("index.html"), "the wall").unwrap();
+        std::fs::write(ui.join("sub/index.html"), "its sub").unwrap();
+        let set = |under_path: bool| {
+            let wall = trunk_app::config::Interface { port: 8081, path: ui.display().to_string(), under_path, ..Default::default() };
+            ctx.config.lock().unwrap().server.interfaces.insert("wall".into(), wall);
+            let cfg = ctx.config.lock().unwrap().clone();
+            crate::interfaces::serve::reconcile_under_path(&ctx, &cfg);
+        };
+        set(false);
+        let addr = super::test_server(&ctx, super::Door::Builtin).await;
+        let bearer = format!("Bearer {luke}");
+        let signed = [("authorization", bearer.as_str())];
+        let get = |path: &'static str| http(addr, "GET", path, &signed, None);
+        assert_ne!(get("/ui/wall/").await.2, "the wall", "off unless asked for");
+        set(true);
+        // (Signing in off for these: the client here drops its token as it's sent on to the slash.)
+        ctx.config.lock().unwrap().server.auth.enabled = false;
+        for (path, page) in [("/ui/wall/", "the wall"), ("/ui/wall", "the wall"), ("/ui/wall?x=1", "the wall"), ("/ui/wall/sub", "its sub"), ("/ui/wall/sub/", "its sub")] {
+            let (code, h, body) = get(path).await;
+            assert_eq!((code, body.as_str(), h["x-content-type-options"].to_str().unwrap()), (200, page, "nosniff"), "{path}");
+        }
+        ctx.config.lock().unwrap().server.auth.enabled = true;
+        assert_ne!(get("/ui/wallet/").await.2, "the wall");
+        assert_ne!(get("/ui/nope/").await.2, "the wall");
+        // Its door, not the built-in interface's: an Admin only listens through it.
+        assert_eq!((get("/api/v1/export/calls").await.0, get("/ui/wall/api/v1/export/calls").await.0), (200, 403));
+        assert_eq!((get("/ui/wall/api/v1/calls").await.0, get("/ui/wall/api/client.js").await.0), (200, 200));
+        assert_eq!(http(addr, "POST", "/ui/wall/api/passkey/login/start", &signed, Some("")).await.0, 403);
+        // Guarded: signing in, and other sites' pages.
+        let (code, _, page) = http(addr, "GET", "/ui/wall/", &[("accept", "text/html")], None).await;
+        assert!(code == 401 && page.contains("/api/login"), "{code}");
+        assert_eq!(http(addr, "GET", "/ui/wall/api/v1/calls", &[], None).await.0, 401);
+        assert_eq!(http(addr, "GET", "/ui/wall/", &[signed[0], ("origin", "https://evil.example")], None).await.0, 403);
+        assert_eq!(http(addr, "GET", "/ui/wall/", &[signed[0], ("host", "evil.example")], None).await.0, 403);
+        // Its WebSocket.
+        let mut req = format!("ws://{addr}/ui/wall/api/ws").into_client_request().unwrap();
+        req.headers_mut().insert("authorization", bearer.parse().unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        let hello = loop {
+            let m = ws.next().await.expect("a hello").unwrap();
+            let v: serde_json::Value = m.to_text().ok().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+            if v["type"] == "hello" {
+                break v;
+            }
+        };
+        assert_eq!((&hello["access"], &hello["user"]), (&"listen".into(), &"luke".into()));
+        set(false);
+        let closed = async { while let Some(Ok(m)) = ws.next().await { if m.is_close() { break } } };
+        tokio::time::timeout(std::time::Duration::from_secs(5), closed).await.expect("closed once it's off");
+        assert_ne!(get("/ui/wall/").await.2, "the wall");
+    }
+
     /// A WebSocket is greeted with what it may do and as whom; a listen
     /// user can't change anything; through a listen interface's port, a
     /// control user only listens; and a user removed closes their sockets.
@@ -4259,7 +4351,7 @@ mod tests {
         assert_eq!(get(&root, "app.js", "/ui/x/app.js").await, (StatusCode::OK, "text/javascript; charset=utf-8".into(), "js".into()));
         // A folder: its index.html, after the slash its links need.
         assert_eq!(get(&root, "sub", "/ui/x/sub").await.0, StatusCode::PERMANENT_REDIRECT);
-        assert_eq!(get(&root, "sub", "/ui/x/sub").await.1, "/ui/x/sub/");
+        assert_eq!(get(&root, "sub", "/ui/x/sub").await.1, "./sub/", "relative: right under a path too");
         assert_eq!(get(&root, "sub", "/ui/x/sub/").await.2, "sub");
         // A page's own route: the root's index.html; a missing file: not found.
         assert_eq!(get(&root, "calls/today", "/ui/x/calls/today").await.2, "home");

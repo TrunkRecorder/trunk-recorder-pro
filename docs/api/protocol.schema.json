@@ -5398,6 +5398,13 @@
           "type": "boolean",
           "description": "Being served on its port now."
         },
+        "underPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Where it's served on the built-in interface's port now (`/ui/<id>/`); null when it isn't."
+        },
         "problem": {
           "type": [
             "string",
@@ -5421,6 +5428,7 @@
         "port",
         "access",
         "serving",
+        "underPath",
         "problem",
         "apiFit"
       ],
@@ -5618,6 +5626,10 @@
         "path": {
           "type": "string",
           "description": "A folder of your own (absolute, ~/…, or relative to the config file's folder); absent: the copy installed from the store."
+        },
+        "underPath": {
+          "type": "boolean",
+          "description": "Served on the built-in interface's port as well, under `/ui/<id>/` (absent: false), so a reverse proxy forwards one port. To the browser its pages are then the built-in interface's site: they can do what it can, whatever `access` says."
         }
       },
       "required": [

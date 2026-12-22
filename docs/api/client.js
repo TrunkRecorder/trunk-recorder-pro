@@ -248,7 +248,8 @@ export class AudioReceiver {
 export class TrunkClient {
   /**
    * @param {object} [opts]
-   * @param {string} [opts.server] host:port; default the page's own host (Node: localhost:8080)
+   * @param {string} [opts.server] host:port; default the page's own host, and the interface's own API there
+   *   when it's served under a path (/ui/<id>/) (Node: localhost:8080)
    * @param {boolean} [opts.secure] wss:// (default: when the page is https)
    * @param {number} [opts.historyLimit] recorded calls kept in `history` (default 500)
    * @param {string} [opts.token] an access token's secret ("trp_…"), for a recorder with signing
@@ -257,7 +258,9 @@ export class TrunkClient {
    */
   constructor(opts = {}) {
     const page = typeof location !== "undefined" && location.protocol.startsWith("http") ? location : null;
-    this.server = opts.server ?? (page ? page.host : "localhost:8080");
+    // An interface on the recorder's own port (/ui/<id>/) has its API beside it, with its own access.
+    const under = page?.pathname?.match(/^\/ui\/[a-z0-9-]+(?=\/)/)?.[0] ?? "";
+    this.server = opts.server ?? (page ? page.host + under : "localhost:8080");
     const secure = opts.secure ?? page?.protocol === "https:";
     this.httpBase = `${secure ? "https" : "http"}://${this.server}`;
     this.token = opts.token || null;

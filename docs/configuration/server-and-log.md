@@ -76,6 +76,7 @@ The key is the interface's id: lowercase letters, digits and `-`, up to 64 chara
 | `enabled` | | `true` | bool | Served. `false`: kept, but not served |
 | `access` | | `"listen"` | string | What its pages may do with the API. `"listen"`: see what the recorder does and play its calls, change nothing (the config they're sent is only what their pages show: [what View is sent](#what-view-is-sent)). `"control"`: everything the built-in interface can, including changing settings, installing plugins and quitting. Any case; anything else makes the file unreadable |
 | `path` | | `""` | string | A folder of your own holding its `index.html`: absolute, `~/…`, or relative to the config file's folder. Empty: the copy installed from the store, in `interfaces/<id>/` beside the config |
+| `underPath` | | `false` | bool | Served on the built-in interface's port as well, at `/ui/<id>/`, so a reverse proxy forwards one port. Its pages are then the same site as the dashboard to the browser and could use the dashboard's access whatever `access` says: only for an interface you'd trust with control. See [On the recorder's own port](../interfaces/README.md#on-the-recorders-own-port) |
 
 Changes take effect at once: an interface is started, stopped or moved to its new port without a
 restart. A config from 0.1.13 or earlier, with `interfaces` as a list of `{name, path}`, is read as this

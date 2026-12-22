@@ -953,6 +953,9 @@ export interface InterfaceSetup {
   access: ApiAccess;
   /** A folder of your own (absolute, ~/…, or relative to the config file's folder); absent: the copy installed from the store. */
   path?: string;
+  /** Served on the built-in interface's port as well, under `/ui/<id>/` (absent: false), so a reverse proxy forwards one
+   * port. To the browser its pages are then the built-in interface's site: they can do what it can, whatever `access` says. */
+  underPath?: boolean;
 }
 
 /** What an interface says it is: interface.json in its folder. */
@@ -993,6 +996,8 @@ export interface InterfaceInfo {
   access: ApiAccess;
   /** Being served on its port now. */
   serving: boolean;
+  /** Where it's served on the built-in interface's port now (`/ui/<id>/`); null when it isn't. */
+  underPath: string | null;
   /** Why it isn't served (no index.html, its port taken…); null when it's fine or off. */
   problem: string | null;
   /** How its manifest's `api` fits this recorder: `needsUpdate`, older than `apiOldest` (its author has to update

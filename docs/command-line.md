@@ -667,7 +667,7 @@ at once.
 | `interface update [id…]` | Install newer versions of installed interfaces (all, or these). |
 | `interface add <folder> [--port n]` | Serve a folder of your own. Its `interface.json`, if any, gives its id and the access it gets; otherwise the folder's name is its id. |
 | `interface uninstall <id>` | Stop serving it and forget it (`remove` works too). An installed copy is deleted; a folder of your own is left alone. |
-| `interface list` | Every interface: its port, access, address or why it isn't served, and its folder. |
+| `interface list` | Every interface: its port, access, addresses or why it isn't served, and its folder. |
 
 ```bash
 trunk-pro interface search player
