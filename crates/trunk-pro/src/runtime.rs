@@ -1151,7 +1151,7 @@ pub(crate) fn local_offset(t: i64) -> i32 {
 /// One that can't be made leaves calls going to the recordings folder.
 fn open_spool(ctx: &Ctx, cfg: &Config) {
     let want = &cfg.recording.ram_spool;
-    ctx.folders.recordings.follow(Path::new(&cfg.recording.capture_dir));
+    ctx.folders.follow(cfg);
     if !want.enabled || !want.dir.is_empty() {
         crate::spool::retire(&crate::paths::data_dir(), &ctx.folders.recordings);
     }
@@ -1166,7 +1166,7 @@ fn open_spool(ctx: &Ctx, cfg: &Config) {
     } else {
         None
     };
-    ctx.folders.spool.follow(spool.as_ref().map_or(Path::new(""), |s| s.dir.as_path()));
+    ctx.folders.spool.follow(spool.as_ref().map_or(Path::new(""), |s| s.dir.as_path()), Vec::new());
     *ctx.spool.lock().unwrap() = spool;
 }
 

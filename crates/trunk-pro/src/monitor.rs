@@ -103,9 +103,12 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         ctx.plugins.report(&mut agg);
         // (A call no plugin reported on within the hour is given up on now, not at the next call.)
         ctx.plugins.archive.give_up();
-        let capture = ctx.config.lock().unwrap().recording.capture_dir.clone();
-        // (Where the config has the folder now: checked when that's new, and its disk watched.)
-        ctx.folders.tick(Path::new(&capture));
+        let capture = {
+            let cfg = ctx.config.lock().unwrap();
+            // (Where the config has the folder now, and the folders calls go to in it: checked when that's new, and its disk watched.)
+            ctx.folders.follow(&cfg);
+            cfg.recording.capture_dir.clone()
+        };
         platform.watch("recordings", Path::new(&capture));
         p["folders"] = ctx.folders.report();
         if let Some(s) = ctx.spool.lock().unwrap().clone() {
