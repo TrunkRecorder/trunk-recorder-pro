@@ -52,12 +52,13 @@ The recorder listens on `http://localhost:8080` unless it was started with
 8. [Concepts](#concepts)
 9. [Messages from the recorder](#messages-from-the-recorder)
 10. [Commands to the recorder](#commands-to-the-recorder)
-11. [Live audio](#live-audio)
-12. [Recorded calls](#recorded-calls)
-13. [Recipes](#recipes)
-14. [Having an LLM build an interface](#having-an-llm-build-an-interface)
-15. [Statistics and history](#statistics-and-history)
-16. [Compatibility](#compatibility)
+11. [Compressed messages](#compressed-messages-deflate1)
+12. [Live audio](#live-audio)
+13. [Recorded calls](#recorded-calls)
+14. [Recipes](#recipes)
+15. [Having an LLM build an interface](#having-an-llm-build-an-interface)
+16. [Statistics and history](#statistics-and-history)
+17. [Compatibility](#compatibility)
 
 ## Quick start
 
@@ -1093,6 +1094,12 @@ too.
 | `quit` | — | Stop recording and exit the recorder. |
 
 A listening-only interface needs nothing but `listen` (and `subscribe` and the queries). `start` and `stop` need `"access": "control"`.
+
+## Compressed messages (`?deflate=1`)
+
+Connect to `/api/ws?deflate=1` and text messages over 1 KB, the greeting's included, arrive as
+**binary** messages: one byte, `4`, then the JSON as raw deflate (RFC 1951). Each message is
+compressed by itself. Shorter messages stay text. Without the option everything is as before.
 
 ## Live audio
 

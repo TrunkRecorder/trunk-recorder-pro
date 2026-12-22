@@ -2185,7 +2185,9 @@ new cards and the Trunk Recorder import.
 
 ## 14. The interface protocol
 
-One WebSocket, `/api/ws`: JSON text both ways plus binary frames for live audio.
+One WebSocket, `/api/ws`: JSON text both ways plus binary frames for live audio. A connection that
+asked (`?deflate=1`) is sent text over 1 KB as binary frame type `4` instead: raw deflate, each
+message by itself (`text_message` in `trunk-pro/src/server.rs`).
 `web/src/protocol.ts` is the source of truth; `docs/api/protocol.schema.json` is generated from it
 (`npm run schema`). The Rust side is two enums in `trunk-app/src/protocol.rs`: `ToClient` (every
 message, serialized as `{"type": <variant>, …}`, with `audience()`) and `Command` (every command,

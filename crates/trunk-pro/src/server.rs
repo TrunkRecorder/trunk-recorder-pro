@@ -1240,8 +1240,30 @@ async fn call_file(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     StatusCode::NOT_FOUND.into_response()
 }
 
-async fn ws(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, up: WebSocketUpgrade) -> Response {
-    up.on_upgrade(move |socket| session(ctx, socket, caller))
+async fn ws(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, uri: Uri, up: WebSocketUpgrade) -> Response {
+    // In the address, not a command, so the greeting is compressed too.
+    let deflate = uri.query().is_some_and(|q| q.split('&').any(|p| p == "deflate=1"));
+    up.on_upgrade(move |socket| session(ctx, socket, caller, deflate))
+}
+
+/// The first byte of a compressed text message (2 and 3 are live audio), before raw deflate.
+const DEFLATED_TEXT: u8 = 4;
+/// Text this short goes as it is.
+const DEFLATE_OVER: usize = 1024;
+
+/// A text message to a connection: compressed, if it asked and the text is long. Each by itself,
+/// so there's no compressor to keep in step with the other end.
+fn text_message(s: String, deflate: bool) -> Message {
+    if deflate && s.len() > DEFLATE_OVER {
+        use std::io::Write;
+        let mut z = flate2::write::DeflateEncoder::new(vec![DEFLATED_TEXT], flate2::Compression::default());
+        if z.write_all(s.as_bytes()).is_ok()
+            && let Ok(packed) = z.finish()
+        {
+            return Message::Binary(packed.into());
+        }
+    }
+    Message::Text(s.into())
 }
 
 /// The `dir` message, for the interface's folder picker: a folder on this
@@ -1546,7 +1568,7 @@ async fn send(socket: &mut WebSocket, m: Message) -> bool {
 /// changes (the config's interfaces or users did), or what it signed in
 /// with expires (a session's cookie, Cloudflare's token: [`Who::until`]),
 /// it's closed: it reconnects, and is greeted afresh with what it has now.
-async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
+async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: bool) {
     let mut rx = ctx.hub.subscribe();
     let Some(access) = caller.access(&ctx) else {
         send(&mut socket, Message::Close(None)).await;
@@ -1555,7 +1577,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
     let control = access == ApiAccess::Control;
     for m in greeting(&ctx, access, caller.who.user().map(str::to_string)).await {
         let Some(text) = text_for(&Out::of(&m), control) else { continue };
-        if !send(&mut socket, Message::Text(text.into())).await {
+        if !send(&mut socket, text_message(text, deflate)).await {
             return;
         }
     }
@@ -1574,8 +1596,8 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
             msg = rx.recv() => match msg {
                 Ok(out) => {
                     let m = match &*out {
-                        Out::Text(s) => Message::Text(s.clone().into()),
-                        Out::Control(s) if control => Message::Text(s.clone().into()),
+                        Out::Text(s) => text_message(s.clone(), deflate),
+                        Out::Control(s) if control => text_message(s.clone(), deflate),
                         Out::Control(_) => continue,
                         // The config changed: so may this connection's access.
                         Out::Split { full, listen } => {
@@ -1583,14 +1605,14 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                                 send(&mut socket, Message::Close(None)).await;
                                 return;
                             }
-                            Message::Text(if control { full } else { listen }.clone().into())
+                            text_message(if control { full } else { listen }.clone(), deflate)
                         }
-                        Out::Topic { topic, text } if subs.topics.contains(topic) => Message::Text(text.clone().into()),
+                        Out::Topic { topic, text } if subs.topics.contains(topic) => text_message(text.clone(), deflate),
                         Out::Topic { .. } => continue,
                         Out::Audio { short_name, tg, frame, opus, voice } => match &listen {
                             Some(l) if l.wants(short_name, *tg) => {
                                 if let (Some(_), Some(v)) = (&l.voice, voice)
-                                    && !send(&mut socket, Message::Text(v.clone().into())).await
+                                    && !send(&mut socket, text_message(v.clone(), deflate)).await
                                 {
                                     send(&mut socket, Message::Close(None)).await;
                                     return;
@@ -1602,7 +1624,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                             }
                             _ => continue,
                         },
-                        Out::Quit => Message::Text(ToClient::Quit.to_json().into()),
+                        Out::Quit => text_message(ToClient::Quit.to_json(), deflate),
                     };
                     let quit = matches!(&*out, Out::Quit);
                     if !send(&mut socket, m).await || quit {
@@ -1673,7 +1695,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                         Err(e) => Some(ToClient::error(e)),
                     };
                     if let Some(reply) = reply {
-                        if !send(&mut socket, Message::Text(reply.to_json().into())).await {
+                        if !send(&mut socket, text_message(reply.to_json(), deflate)).await {
                             return;
                         }
                     }
@@ -2719,6 +2741,46 @@ mod tests {
         assert!(closed.is_ok(), "closed, not carried on");
         assert_eq!(stale, 0, "none of what it fell behind on");
         greeted().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `?deflate=1` compresses long text messages, the greeting's too; without it all is text.
+    #[tokio::test]
+    async fn text_is_compressed_only_when_asked() {
+        use futures_util::StreamExt;
+        use std::io::Read;
+        use tokio_tungstenite::tungstenite::Message as Ws;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-deflate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let url = format!("ws://{}/api/ws", super::test_server(&ctx, super::Door::Builtin).await);
+        for (query, deflate) in [("", false), ("?deflate=1", true)] {
+            let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}{query}")).await.unwrap();
+            let mut compressed = 0;
+            let hello = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while let Some(Ok(m)) = ws.next().await {
+                    let text = match m {
+                        Ws::Text(t) => t.to_string(),
+                        Ws::Binary(b) => {
+                            assert_eq!(b[0], super::DEFLATED_TEXT);
+                            let mut s = String::new();
+                            flate2::read::DeflateDecoder::new(&b[1..]).read_to_string(&mut s).unwrap();
+                            compressed += 1;
+                            s
+                        }
+                        _ => continue,
+                    };
+                    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if v["type"] == "hello" {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await;
+            assert_eq!(hello, Ok(true));
+            assert_eq!(compressed > 0, deflate);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

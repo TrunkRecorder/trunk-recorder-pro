@@ -8,6 +8,16 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
+## The next release
+
+### Interfaces and apps
+
+**Text messages can be compressed (optional).** Nothing is required: without asking, everything is sent as before.
+
+- Connect to `/api/ws?deflate=1`. Text messages over 1 KB, the greeting's included, then arrive as **binary** frames:
+  one byte, `4`, then the JSON as raw deflate. Read the first byte of every binary frame: `2` and `3` are live audio.
+- An older recorder ignores the option and sends text, so ask it of any recorder and handle both.
+
 ## SDK 0.24.0 and the recorder released with it
 
 ### Plugins (Rust SDK)
