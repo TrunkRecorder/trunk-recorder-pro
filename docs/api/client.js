@@ -430,8 +430,9 @@ export class TrunkClient {
   /**
    * A radio's name on system `shortName` (trunked or conventional), as the
    * system's `unitNames.mode` picks it: "user" (the default) its unit names
-   * (`unitNameRows`: a unit ID, or a regular expression between slashes,
-   * `/^1(\d{3})$/` named `Engine $1`; the first match) then the talker alias
+   * (`unitNameRows`: a unit ID, a range `47000-47999`, a pattern `55*` or a
+   * regular expression between slashes `/^1(\d{3})$/`, named `Engine $1`;
+   * a radio's own row, else the first match) then the talker alias
    * heard, "ota" the alias first, "user_only", "none". "" when there's none.
    */
   unitName(shortName, unit) {
@@ -700,35 +701,59 @@ export function parseUnitAliases(csv) {
   return out;
 }
 
-/** `rows` with radio `unit` named `name` by `origin`, as the recorder edits them: its own row (ahead of the patterns), or taken out when `name` is "". */
+/** `rows` with radio `unit` named `name` by `origin`, as the recorder edits them: its own row (put ahead of the patterns; it wins anyway), or taken out when `name` is "". */
 function withUnitName(rows, unit, name, origin) {
   const key = String(unit);
   const rest = rows.filter((r) => r.unit !== key);
   if (!name.trim()) return rest;
   const had = rows.find((r) => r.unit === key);
   const row = { unit: key, name: name.trim(), origin: had && had.name === name.trim() ? had.origin : origin };
-  const at = had ? rows.indexOf(had) : rest.findIndex((r) => r.unit.startsWith("/"));
+  const at = had ? rows.indexOf(had) : rest.findIndex((r) => !/^\d+$/.test(r.unit));
   const i = at < 0 ? rest.length : at;
   return [...rest.slice(0, i), row, ...rest.slice(i)];
 }
 
-/** The name `rows` (a system's unit names) give `unit` (first match; `$1` / `\1` take a pattern's groups), or undefined. */
+/**
+ * The name `rows` (a system's unit names) give `unit`, or undefined: its own
+ * row's, else the first row of many that takes it — a range (`47000-47999`),
+ * a pattern of digits (`55*`, `89?*`: `?` one digit, `*` any, each run of
+ * them a group) or a regular expression between slashes — the name taking a
+ * pattern's groups as `$1` or `\1`.
+ */
 function userUnitName(cache, names, unit) {
   if (!names.length) return undefined;
-  let rows = cache.get(names);
-  if (!rows) {
-    rows = [];
-    for (const { unit: pat, name } of names) {
+  let t = cache.get(names);
+  if (!t) {
+    t = { ones: new Map(), many: [] };
+    for (const { unit: u, name } of names) {
+      const range = /^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(u);
       try {
-        const re = pat.length > 1 && pat.startsWith("/") && pat.endsWith("/") ? new RegExp(pat.slice(1, -1)) : new RegExp(`^${pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
-        rows.push([re, name.replace(/\\(\d+)/g, "$$$1")]);
+        if (/^\d+$/.test(u)) {
+          if (!t.ones.has(Number(u))) t.ones.set(Number(u), name);
+        } else if (range) {
+          const [a, b] = [Number(range[1]), Number(range[2])];
+          t.many.push({ from: Math.min(a, b), to: Math.max(a, b), name });
+        } else if (/^[\d?*]+$/.test(u)) {
+          t.many.push({ re: new RegExp(`^${u.replace(/\*/g, "(\\d*)").replace(/\?+/g, (q) => `(\\d{${q.length}})`)}$`), name });
+        } else if (u.length > 1 && u.startsWith("/") && u.endsWith("/")) {
+          t.many.push({ re: new RegExp(u.slice(1, -1)), name });
+        }
       } catch {}
     }
-    cache.set(names, rows);
+    cache.set(names, t);
   }
+  const own = t.ones.get(unit);
+  if (own !== undefined) return own;
   const id = String(unit);
-  const hit = rows.find(([re]) => re.test(id));
-  return hit ? id.replace(hit[0], hit[1]) : undefined;
+  for (const r of t.many) {
+    if (!r.re) {
+      if (unit >= r.from && unit <= r.to) return r.name;
+      continue;
+    }
+    const m = r.re.exec(id);
+    if (m) return r.name.replace(/\$\{(\d+)\}|[$\\](\d+)/g, (_, a, b) => m[Number(a ?? b)] ?? "");
+  }
+  return undefined;
 }
 
 /**

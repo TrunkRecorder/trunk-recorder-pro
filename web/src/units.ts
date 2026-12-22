@@ -80,7 +80,7 @@ export function unitNamesFileText(rows: UnitName[]): string {
   return unitNamesToCsv(rows);
 }
 
-/** `rows` with radio `unit` named `name` by `origin` ("": its own name taken out; its own row goes before the patterns): the recorder's own edit. */
+/** `rows` with radio `unit` named `name` by `origin` ("": its own name taken out; its own row wins over the patterns): the recorder's own edit. */
 export function withUnitName(rows: UnitName[], unit: number, name: string, origin: Origin): UnitName[] {
   return unitNamesEdit(rows, unit, name, origin);
 }
@@ -90,8 +90,8 @@ export function ownUnitName(rows: UnitName[] | undefined, unit: number): UnitNam
   return rows?.find((r) => r.unit === String(unit));
 }
 
-/** Whether `rows` name radios by pattern too (the first match names a radio). */
-export const isPattern = (r: UnitName) => r.unit.startsWith("/");
+/** A row naming many radios (a range, a pattern of digits or a regular expression), not one radio's ID (UnitNameRow::is_pattern). */
+export const isPattern = (r: UnitName) => !/^\d+$/.test(r.unit);
 
 export function parseUnitsCsv(text: string): UnitAliases {
   const out: UnitAliases = {};
