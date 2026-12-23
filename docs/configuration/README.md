@@ -93,6 +93,7 @@ with `--config` files in different folders never share band plans, talker aliase
 | `plugins` | | `{}` | object | Which plugins run: each one's copies, with their settings and systems, by plugin id. [plugins.md](plugins.md) |
 | `keys` | | `{}` | object | P25 encryption key sources, by name: where each set of keys is read from. [Encryption keys](systems.md#encryption-keys-keys) |
 | `pluginDelays` | | `[]` | array | How long plugins wait for calls, for every system. [Delays](plugins.md#delays) |
+| `findSignals` | | `false` | boolean | Find signals while recording: transmissions on frequencies that aren't set up are identified and listed. [Find while recording](../guides/find-my-system.md#find-while-recording). Takes effect at once |
 | `diagnostics` | | `{}` | object | Rules that capture what the radios receive when something goes wrong: `captureDir`, `rules` and `budget`. [Capture rules](../guides/captures.md#capture-rules) |
 | `configVersion` | | | number | The config's shape, written by the app. A config with a newer one than this recorder reads is refused, saying so (update the recorder); one with an older one, or none, is upgraded as it's read and saved, the old file kept beside it as `config.json.before-<version>`. Leave it alone. |
 | `nextSystemId`, `nextSiteId`, `nextSourceId` | | | number | Kept by the app so a system, site or source id is never given twice. Leave them alone. A config restored from an older copy is fine: new systems are still numbered above every one the call store keeps data for. |

@@ -6,7 +6,7 @@ import { withEdit } from "../talkgroups.ts";
 import { withUnitName } from "../units.ts";
 import { editedNow, fromNow } from "../origins.ts";
 import { talkgroupsReplace, unitNamesReplace } from "../rules.ts";
-import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, found_ignore, learn_call_sign, link_shared, lists, load_lists, survey_bands, unsaved_lists, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
+import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, follow_config, found_ignore, learn_call_sign, link_shared, lists, load_lists, survey_bands, unsaved_lists, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
 import type { CallEntry, Config, FoundRadio, FromRecorder, ListenFilter, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
 import { listenWants } from "../../../docs/api/client.js";
 import { activeSystems, desktopOnlyWhy, resolvedCenters, sourceTitle, trpBase } from "../config.ts";
@@ -81,8 +81,9 @@ function setPhase(p: "idle" | "starting" | "running" | "stopping", error: string
   post(phase);
 }
 
-/** The config changed: whether it waits for the next Start (the recorder's rule, Config::needs_restart), told with the phase when that changes. */
+/** The config changed: what's found while recording goes by it, and whether it waits for the next Start (the recorder's rule, Config::needs_restart), told with the phase when that changes. */
 function restartCheck(): void {
+  if (config) follow_config(JSON.stringify(config));
   const need = !!runConfig && !!config && configNeedsRestart(JSON.stringify(config), JSON.stringify(runConfig));
   if (need !== phase.restartNeeded) {
     phase = { ...phase, restartNeeded: need };

@@ -3500,6 +3500,10 @@ pub struct Config {
     pub storage: StorageSettings,
     /// The dashboard's watch on the computer (desktop app).
     pub monitor: MonitorSettings,
+    /// Find signals while recording ([`trunk_core::finder`]): transmissions on frequencies that aren't set
+    /// up are named and listed ([`crate::found`]). Off, nothing of it runs. Takes effect at once.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub find_signals: bool,
     /// Rules that record what the radios receive when something happens (desktop app).
     #[serde(skip_serializing_if = "Diagnostics::is_empty")]
     pub diagnostics: Diagnostics,
@@ -3595,6 +3599,7 @@ impl Default for Config {
             keys: BTreeMap::new(),
             log: LogSettings::default(),
             storage: StorageSettings::default(),
+            find_signals: false,
             diagnostics: Diagnostics::default(),
             monitor: MonitorSettings::default(),
             notes: vec![],
@@ -4363,6 +4368,13 @@ impl Config {
             return Pins::any();
         }
         Pins::only(self.sources.iter().enumerate().filter(|(_, s)| receive_on.contains(&s.id)).map(|(i, _)| i).collect())
+    }
+
+    /// Every frequency set up, switched on or not: each site's control, watched and voice channels
+    /// ([`Site::voice_hz`]), and the conventional rows'. What the interface calls set up (config.ts's `ownerOf`).
+    pub fn listed_hz(&self) -> Vec<f64> {
+        let trunked = self.systems.iter().flat_map(|sys| sys.sites.iter().flat_map(move |s| s.control_channels_hz.iter().copied().chain(s.watched_channels(sys)).chain(s.voice_hz(sys))));
+        trunked.chain(self.conventional.iter().flat_map(|v| v.channels.iter().map(|c| c.freq_hz))).filter(|&f| f > 0.0).collect()
     }
 
     /// The source each frequency the config lists is received on, as the

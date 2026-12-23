@@ -66,6 +66,11 @@ const LINE_EDGE_HZ: f64 = 1000.0;
 /// The noise limiter, in full scale.
 const LIMIT: f32 = 1.5;
 
+/// Whether `freq_hz` is the air band's, whose voice is AM: 118–137 MHz, and military air from 225 to 400.
+pub fn airband(freq_hz: f64) -> bool {
+    (118e6..137e6).contains(&freq_hz) || (UHF_AIR_HZ..400e6).contains(&freq_hz)
+}
+
 /// The default filter half-width for a channel at `freq_hz`.
 pub fn default_half_bw(freq_hz: f64) -> f64 {
     if freq_hz >= UHF_AIR_HZ { HALF_BW_UHF } else { HALF_BW_VHF }

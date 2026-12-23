@@ -2514,6 +2514,8 @@ const ADDED_AS: Record<SurveyKind, ((f: SignalReading) => { system: SystemInput 
   p25: () => ({ channel: "p25" }),
   dmr: () => ({ channel: "dmr" }),
   nxdn: (f) => ({ channel: f.nxdn?.rate ?? "nxdn48" }),
+  fm: () => ({ channel: "fm" }),
+  am: () => ({ channel: "am" }),
   smartnet: "Scan, then Listen: it needs its band plan",
   edacs: "Add it above: it needs its channel list",
   other: "Not identified",
@@ -2568,6 +2570,27 @@ export function addFound(f: SignalReading, among: SignalReading[] = []): string 
     name = conv.shortName;
   });
   return name;
+}
+
+/** Near enough to a system's frequencies to be in its band, Hz. */
+const BAND_HZ = 15e6;
+
+/**
+ * The trunked system a voice channel found on the air may be one of: of its kind, in its band, with the code
+ * one of its sites sends (its NAC, colour code or RAN), as set or as heard.
+ */
+export function maybeOf(c: Config, live: EngineStatus["systems"], f: SignalReading): System | undefined {
+  const type = f.kind;
+  if (type !== "p25" && type !== "dmr" && type !== "nxdn") return undefined;
+  const code = (x: SiteIdentity) => (type === "p25" ? x.nac : type === "dmr" ? x.colorCode : x.ran);
+  const its = { p25: f.identity.nac, dmr: f.dmr?.colorCode, nxdn: f.nxdn?.ran }[type];
+  if (its == null) return undefined;
+  return c.systems.find((sys) => {
+    if (sys.type !== type) return false;
+    const heard = live.find((y) => y.shortName === sys.shortName)?.sites.map((x) => x.identity) ?? [];
+    const near = sys.sites.some((x) => [...x.controlChannelsHz, ...x.voiceChannelsHz].some((hz) => Math.abs(hz - f.freqHz) < BAND_HZ));
+    return near && [...sys.sites.map((x) => x.expect), ...heard].some((x) => code(x) === its);
+  });
 }
 
 /** Dismiss a found signal, or take that back. */

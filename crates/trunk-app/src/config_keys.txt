@@ -49,6 +49,7 @@ Channel.talkgroup number
 Config.configVersion number
 Config.conventional array
 Config.diagnostics object
+Config.findSignals boolean
 Config.keys object
 Config.log object
 Config.monitor object

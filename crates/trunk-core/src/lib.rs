@@ -33,6 +33,7 @@ pub mod bits;
 pub mod dmr;
 pub mod dsp;
 pub mod edacs;
+pub mod finder;
 pub mod identify;
 pub mod loudness;
 pub mod ltr;

@@ -25,6 +25,7 @@
 //!     --keys keys.json|keys.ekc [--keys-password-file F] (P25 encryption keys for every system: see trunk-app's keys.rs)
 //!     --taps fm.discriminator,voice.air,voice.frames (signal taps saved beside the calls)
 //!     --messages (print every control channel message)
+//!     --find (find signals on other frequencies too, as findSignals does, and list them)
 //!     --summary FILE (each site's control channel blocks as JSON, over all of
 //!     it and, for one of our captures, over the part its live figures cover)
 //!     --min-call s  --max-call s  --min-transmission s (drop short calls, split long
@@ -179,7 +180,7 @@ pub struct Args {
 /// value (`--quiet capture.cu8` is a flag and a positional). `--k=v` sets
 /// any option, these included (`--start=0`).
 const FLAGS: &[&str] = &[
-    "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
+    "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "find", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
     "no-unknown", "osw", "patterns", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions",
 ];
 
@@ -271,7 +272,8 @@ usage:
       channels, or both). --format cu8|cs16|cf32 (else from the extension),
       --guard Hz (each band edge left unused; 75000), --auto-tune (correct
       the frequency error measured on the control channel), --messages
-      (print every control channel message), --summary file (each site's
+      (print every control channel message), --find (find signals on other
+      frequencies too, and list them), --summary file (each site's
       control channel blocks as JSON), --quiet.
   trunk-pro survey [--serial S | --index N] [--bands 800,700,900,uhf,vhf,uhf-fed,uhf-420,biz-uhf,biz-vhf,t-band] [--ranges LO-HI,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30]
   trunk-pro survey <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
@@ -496,6 +498,8 @@ fn replay(a: &Args) {
     if let Some(ids) = a.get("taps") {
         cfg.recording.taps = ids.split(',').map(|id| config::TapRoute { tap: trunk_recorder_plugin::Tap::from_id(id.trim()).unwrap_or_else(|| die(&format!("--taps {id}: no such tap"))), systems: Vec::new() }).collect();
     }
+    // --find: signals on frequencies none of its systems use, as the config's findSignals.
+    cfg.find_signals |= a.flag("find");
     let tap_files = taps::TapFiles::default();
     let multi = cfg.active_systems().count() > 1;
     let plan_of = cfg.engine_config(0.0, &names);
@@ -721,6 +725,14 @@ fn replay(a: &Args) {
     for (i, t) in st.sources.iter().enumerate() {
         if let Some(e) = t.error_ppm {
             println!("  source {}: frequency error {e:+.2} ppm, corrected by {:+.2} ppm", i + 1, t.applied_ppm);
+        }
+    }
+    if cfg.find_signals {
+        let found = session.shared().found.lock().unwrap().items();
+        println!("  {} signal(s) found", found.len());
+        for x in &found {
+            let r = &x.reading;
+            println!("    {:.5} MHz  {}  {:.0} dB, {:.0} Hz wide  {}  heard {}", r.freq_hz / 1e6, r.kind.label(), r.snr_db, r.width_hz, r.code().unwrap_or_default(), x.heard);
         }
     }
     // --summary FILE: the sites' counts as JSON (tool submission's check).

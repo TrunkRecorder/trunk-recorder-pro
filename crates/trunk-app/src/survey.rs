@@ -314,11 +314,9 @@ impl SurveySession {
     /// The scan's finds join the list for good, and the codes of the conventional channels among them.
     fn keep_found(&self) {
         let (found, at_ms) = self.shared.found.lock().unwrap().end_scan();
-        let mut heard = self.shared.heard.lock().unwrap();
         for r in found {
-            let set_up = self.conventional_hz.iter().any(|f| (f - r.freq_hz).abs() < SAME_SIGNAL_HZ);
-            if let Some(code) = r.code().filter(|_| !set_up) {
-                heard.note(r.freq_hz as u64, &code, false, at_ms);
+            if !self.conventional_hz.iter().any(|f| (f - r.freq_hz).abs() < SAME_SIGNAL_HZ) {
+                self.shared.note_code(&r, at_ms);
             }
         }
     }

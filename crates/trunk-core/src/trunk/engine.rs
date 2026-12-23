@@ -58,6 +58,7 @@ use crate::dsp::inband::signal::{matching, Signal};
 use crate::dsp::audio_in::{AudioIn, Stereo};
 use crate::dsp::iq_slice::IqSlice;
 use crate::dsp::{ChannelWidth, Channelizer, Front, HeadId, NoiseFloor, MIN_CHANNEL_RATE};
+use crate::finder::{self, Finder, Wants};
 use crate::mbe;
 use crate::metrics::{self, Scoped, Sink};
 use crate::p25::alias::AliasLc;
@@ -447,6 +448,8 @@ impl LiveAudio {
 
 #[derive(Clone, Debug)]
 pub enum Event {
+    /// A transmission on a frequency nobody asked for ([`Engine::find_signals`]).
+    Found(finder::Heard),
     /// Site `site` tuned a control channel.
     ControlChannel { site: u16, freq_hz: u64 },
     /// A control channel message of site `site`.
@@ -757,6 +760,10 @@ impl Tuning {
     pub fn offset(&self, hz: f64) -> f64 {
         hz * (1.0 + self.ppm * 1e-6) - self.center_hz
     }
+    /// The frequency `offset_hz` from the centre, corrected, Hz: [`Tuning::offset`] back.
+    pub fn hz(&self, offset_hz: f64) -> f64 {
+        (self.center_hz + offset_hz) / (1.0 + self.ppm * 1e-6)
+    }
     /// A carrier heard `off` Hz above a channel on `hz` placed with this:
     /// how far it is from `hz` against the ppm set, corrected or not, Hz.
     pub fn error_hz(&self, hz: f64, off: f64) -> f64 {
@@ -983,6 +990,9 @@ struct SourceRx {
     /// Its voice channels' panics, by (site, frequency): kept as channels close and open again
     /// on the frequency, so one left off stays off ([`SysHost::open_channel`]).
     resets: BTreeMap<(u16, u64), crate::panics::Resets>,
+    /// Finds signals nobody asked for ([`Engine::find_signals`]); none: not wanted, or left off after its panics.
+    finder: Option<Finder>,
+    finder_resets: crate::panics::Resets,
 }
 
 /// What one voice channel's decoding of a block came to, for the calls.
@@ -1022,6 +1032,8 @@ struct BlockDsp {
     /// that never came ([`Engine::push_gap`]), whose time goes by with nothing heard or measured.
     time: f64,
     in_gap: bool,
+    /// The transmissions its [`Finder`] heard.
+    found: Vec<finder::Heard>,
 }
 
 /// A source's control channels' decoding of a block: per site, its steps
@@ -1148,7 +1160,24 @@ impl SourceRx {
         if let Some(floor) = self.src.watched.as_mut().filter(|_| !in_gap) {
             floor.hear(&self.src.front);
         }
-        BlockDsp { voice, taps, time: self.src.time(), in_gap }
+        let found = if in_gap { Vec::new() } else { self.find() };
+        BlockDsp { voice, taps, time: self.src.time(), in_gap, found }
+    }
+
+    /// The block, to its finder: the transmissions heard. One that panics is made afresh, till it's left off.
+    fn find(&mut self) -> Vec<finder::Heard> {
+        let SourceRx { src, finder, finder_resets, .. } = self;
+        let tuning = src.tuning();
+        let (Some(f), Some(chz)) = (finder.as_mut(), src.front.air_mut()) else { return Vec::new() };
+        let Err(why) = crate::panics::caught(|| f.on_block(chz, tuning, &src.cfgs[..=src.index])) else { return f.take() };
+        let wants = f.wants();
+        if let Some(f) = finder.take() {
+            f.remove(chz);
+        }
+        if finder_resets.panicked(None, None, "Finding signals", &why) {
+            *finder = Some(Finder::new(chz, wants));
+        }
+        Vec::new()
     }
 
     fn set_tap(&mut self, mut tap: Tap) {
@@ -2225,7 +2254,7 @@ impl Core {
         let n_sites = sites(&cfg.systems).count();
         let rx = sources
             .into_iter()
-            .map(|src| Mutex::new(SourceRx { keep_tapes: tape_sink.clone(), src, channels: BTreeMap::new(), taps: Vec::new(), voice_params: vec![VoiceParams::default(); n_sites], tout: Vec::new(), resets: BTreeMap::new() }))
+            .map(|src| Mutex::new(SourceRx { keep_tapes: tape_sink.clone(), src, channels: BTreeMap::new(), taps: Vec::new(), voice_params: vec![VoiceParams::default(); n_sites], tout: Vec::new(), resets: BTreeMap::new(), finder: None, finder_resets: Default::default() }))
             .collect();
         let mut radio = Radio {
             rx: Arc::new(rx),
@@ -2742,6 +2771,7 @@ impl Core {
         for v in dsp.voice {
             self.radio.take(v);
         }
+        self.events.extend(dsp.found.into_iter().map(Event::Found));
         let mut cc = cc.into_iter().peekable();
         for t in self.trunks.iter_mut() {
             while cc.next_if(|r| r.site < t.site).is_some() {}
@@ -3550,6 +3580,21 @@ impl Engine {
             if !on {
                 r.channels.values_mut().for_each(|ch| ch.tape = None);
             }
+        }
+    }
+
+    /// Find signals nobody asked for from now on ([`crate::finder`]), `wants` saying what is wanted of each;
+    /// none: don't, and nothing of it runs.
+    pub fn find_signals(&self, wants: Option<Wants>) {
+        for r in self.shared.rx.iter() {
+            let mut r = r.held();
+            let SourceRx { src, finder, .. } = &mut *r;
+            // (A stream has no band to look at.)
+            let Some(chz) = src.front.air_mut() else { continue };
+            if let Some(f) = finder.take() {
+                f.remove(chz);
+            }
+            *finder = wants.clone().map(|w| Finder::new(chz, w));
         }
     }
 
