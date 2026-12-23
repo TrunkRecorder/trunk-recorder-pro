@@ -722,6 +722,12 @@ export function systemWithChannel(c: Config, hz: number): System | undefined {
   return c.systems.find((sys) => sys.sites.some((x) => [...x.controlChannelsHz, ...watchedChannels(sys, x)].some((f) => Math.abs(f - hz) < 6_000)));
 }
 
+/** The system (trunked or conventional) that has `hz` already: a control or voice channel of its sites, or a row. */
+export function ownerOf(c: Config, hz: number): System | Conventional | undefined {
+  const near = (f: number) => Math.abs(f - hz) < 6_000;
+  return systemWithChannel(c, hz) ?? c.systems.find((x) => x.sites.some((y) => y.voiceChannelsHz.some(near))) ?? c.conventional.find((v) => v.channels.some((ch) => near(ch.freqHz)));
+}
+
 /** Whether its calls and control channels correct its frequency error (Trunk Recorder's autoTune). */
 export const autoTuneOn = (x: Source | undefined): boolean => !!x && "autoTune" in x && !!x.autoTune;
 

@@ -24,7 +24,8 @@ pub(crate) const CUTOFF_HZ: f64 = 7000.0;
 const TETRA_MIN_WIDTH_HZ: f64 = 15_000.0;
 
 /// What kind of signal it is, the less telling first: of two hearings of one, the greater stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Kind {
     /// A continuous signal that isn't P25 (another trunking type, data, …).
     Other,
@@ -41,6 +42,7 @@ pub enum Kind {
     /// An EDACS control channel (BCH-valid messages; its site ID in the identity).
     Edacs,
     /// A SmartNet / SmartZone control channel (CRC-valid OSWs).
+    #[serde(rename = "smartnet")]
     SmartNet,
     /// A TETRA carrier (its BSCH, CRC-valid, names the cell; its SYSINFO the main carrier).
     Tetra,

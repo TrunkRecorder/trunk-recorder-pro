@@ -1,0 +1,346 @@
+//! The signals found on the air and what each is: one list across every scan and every run, so a
+//! signal is listened to once to name it and from then on only counted ([`FoundList`]). What's found
+//! is a suggestion: the interface adds one to the config, or marks it ignored.
+//!
+//! Whether a signal is already set up isn't kept here: that's the config's to say, so a channel taken
+//! out of it is a suggestion again.
+//!
+//! The codes a conventional channel carries are kept with every other's ([`crate::heard`]), by the
+//! same frequency ([`channel_hz`]).
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use trunk_core::identify::{Kind, Signal};
+use trunk_core::survey::SAME_SIGNAL_HZ;
+use trunk_core::trunk::conventional::Access;
+use trunk_recorder_plugin::{SiteIdentity, SystemKind};
+
+/// Signals kept. Past it one goes: an unidentified one first, then the one heard longest ago; an
+/// ignored one last (it would come back).
+const MAX_FOUND: usize = 500;
+
+/// The channel a carrier heard at `hz` is on: land mobile's rasters, 2.5 kHz on VHF, else 6.25 kHz.
+pub fn channel_hz(hz: f64) -> f64 {
+    let step = if (136e6..174e6).contains(&hz) { 2_500.0 } else { 6_250.0 };
+    (hz / step).round() * step
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DmrRead {
+    pub variant: Option<String>,
+    pub color_code: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NxdnRead {
+    pub rate: String,
+    pub ran: Option<u8>,
+    pub system: Option<u32>,
+    pub site: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TetraRead {
+    pub main_hz: Option<f64>,
+}
+
+/// What was made of a signal ([`Signal`]) and how strong it was, as it's sent (protocol.ts's
+/// `SignalReading`) and kept: a scan's candidates and the found list both say it so.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reading {
+    pub freq_hz: f64,
+    pub snr_db: f64,
+    pub width_hz: f64,
+    pub kind: Kind,
+    pub frames: u32,
+    pub good: u32,
+    pub bad: u32,
+    pub modulation: String,
+    pub identity: SiteIdentity,
+    pub dmr: Option<DmrRead>,
+    pub nxdn: Option<NxdnRead>,
+    pub tetra: Option<TetraRead>,
+}
+
+impl Reading {
+    /// `x`, `snr_db` over the noise and `width_hz` wide.
+    pub fn new(x: &Signal, snr_db: f64, width_hz: f64) -> Reading {
+        Reading {
+            freq_hz: x.freq_hz.round(),
+            snr_db: (snr_db * 10.0).round() / 10.0,
+            width_hz: width_hz.round(),
+            kind: x.kind,
+            frames: x.frames,
+            good: x.good,
+            bad: x.bad,
+            modulation: x.modulation.to_string(),
+            identity: x.identity.to_site(),
+            dmr: x.dmr.map(|d| DmrRead { variant: d.variant.map(|v| v.name().to_string()), color_code: d.color_code }),
+            nxdn: x.nxdn.map(|n| NxdnRead { rate: n.rate.name().to_string(), ran: n.ran, system: n.location.map(|l| l.0), site: n.location.map(|l| l.1) }),
+            tetra: x.tetra.map(|t| TetraRead { main_hz: t.main_hz.map(f64::round) }),
+        }
+    }
+
+    /// The code a conventional channel's was sent with, as a row's Code has it ("NAC 293"; "" none
+    /// heard); None: it isn't one's (a control channel's, or not known).
+    pub fn code(&self) -> Option<String> {
+        let access = match self.kind.system()? {
+            (_, true) => return None,
+            (SystemKind::P25, _) => self.identity.nac.map(|n| Access::P25 { nac: Some(n), tg: None }),
+            (SystemKind::Dmr, _) => self.dmr.as_ref().and_then(|d| d.color_code).map(|cc| Access::Dmr { cc: Some(cc), slot: None, tg: None }),
+            (SystemKind::Nxdn, _) => self.nxdn.as_ref().and_then(|n| n.ran).map(|ran| Access::Nxdn { ran: Some(ran), tg: None }),
+            _ => return None,
+        };
+        Some(access.map_or(String::new(), |a| a.to_string()))
+    }
+
+    fn ok_ratio(&self) -> f64 {
+        self.good as f64 / (self.good + self.bad).max(1) as f64
+    }
+
+    /// Whether this says more of the signal than `old`, an earlier reading of it: another kind of
+    /// system there now, a more telling kind of the same one, or as telling and read as well.
+    fn betters(&self, old: &Reading) -> bool {
+        let of = |r: &Reading| r.kind.system().map(|s| s.0);
+        if self.kind != Kind::Other && of(self) != of(old) {
+            return true;
+        }
+        let score = |r: &Reading| r.snr_db + 10.0 * r.ok_ratio();
+        (self.kind, score(self)) >= (old.kind, score(old))
+    }
+
+    /// As it's sent: what it is in words with it.
+    pub fn json(&self) -> Value {
+        let mut v = json!(self);
+        v["label"] = json!(self.kind.label());
+        v
+    }
+}
+
+/// One signal on the list: the best reading of it, on its channel ([`channel_hz`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Found {
+    #[serde(flatten)]
+    pub reading: Reading,
+    /// How many times it was heard: once a scan.
+    pub heard: u32,
+    /// Unix ms.
+    pub first_ms: f64,
+    pub last_ms: f64,
+    /// Dismissed: it stays so however often it's heard.
+    pub ignored: bool,
+}
+
+/// The list. A scan's signals show in it from the start, but a scan learns as it goes (a better
+/// reading, the radio's error and so every frequency), so they are kept apart, replaced as the scan
+/// goes on, and join what's kept when it's over ([`FoundList::end_scan`]).
+#[derive(Default)]
+pub struct FoundList {
+    kept: Vec<Found>,
+    scan: Vec<Reading>,
+    scan_ms: f64,
+    /// Changed since last saved / since last shown.
+    unsaved: bool,
+    unshown: bool,
+}
+
+/// `r`, heard at `at_ms`, into `items`.
+fn hear(items: &mut Vec<Found>, r: &Reading, at_ms: f64) {
+    match nearest(items, r.freq_hz) {
+        Some(i) => {
+            let x = &mut items[i];
+            if r.betters(&x.reading) {
+                x.reading = r.clone();
+            }
+            x.heard += 1;
+            x.last_ms = x.last_ms.max(at_ms);
+        }
+        None => items.push(Found { reading: r.clone(), heard: 1, first_ms: at_ms, last_ms: at_ms, ignored: false }),
+    }
+}
+
+fn nearest(items: &[Found], hz: f64) -> Option<usize> {
+    let off = |x: &Found| (x.reading.freq_hz - hz).abs();
+    (0..items.len()).filter(|&i| off(&items[i]) < SAME_SIGNAL_HZ).min_by(|&a, &b| off(&items[a]).total_cmp(&off(&items[b])))
+}
+
+impl FoundList {
+    /// What [`FoundList::json`] gave (anything unreadable: nothing).
+    pub fn load(text: &str) -> FoundList {
+        let items: Vec<Value> = serde_json::from_str(text).unwrap_or_default();
+        FoundList { kept: items.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(), unshown: true, ..Default::default() }
+    }
+
+    /// Everything found, the scan's under way too, by frequency.
+    pub fn items(&self) -> Vec<Found> {
+        let mut out = self.kept.clone();
+        for r in &self.scan {
+            hear(&mut out, r, self.scan_ms);
+        }
+        while out.len() > MAX_FOUND {
+            let first = (0..out.len()).min_by(|&a, &b| {
+                let k = |x: &Found| (x.ignored, x.reading.kind != Kind::Other);
+                k(&out[a]).cmp(&k(&out[b])).then(out[a].last_ms.total_cmp(&out[b].last_ms))
+            });
+            out.remove(first.unwrap());
+        }
+        out.sort_by(|a, b| a.reading.freq_hz.total_cmp(&b.reading.freq_hz));
+        out
+    }
+
+    /// The list, as it's sent and kept.
+    pub fn json(&self) -> Value {
+        let one = |x: &Found| {
+            let mut v = json!(x);
+            v["label"] = json!(x.reading.kind.label());
+            v["code"] = json!(x.reading.code());
+            v
+        };
+        Value::Array(self.items().iter().map(one).collect())
+    }
+
+    /// What a scan has found so far, all of it, each where the radio heard it once its error is
+    /// taken off: in place of what it said before.
+    pub fn scan(&mut self, found: impl IntoIterator<Item = Reading>, at_ms: f64) {
+        let mut scan: Vec<Reading> = Vec::new();
+        for mut r in found {
+            r.freq_hz = channel_hz(r.freq_hz);
+            // (Two that turn out to be one channel are heard once.)
+            match scan.iter_mut().find(|x| (x.freq_hz - r.freq_hz).abs() < SAME_SIGNAL_HZ) {
+                Some(x) if r.betters(x) => *x = r,
+                Some(_) => {}
+                None => scan.push(r),
+            }
+        }
+        if scan != self.scan {
+            (self.scan, self.scan_ms) = (scan, at_ms);
+            self.unshown = true;
+        }
+    }
+
+    /// The scan is over (or starts again): what it found is kept, each signal heard once more.
+    /// What it found, and when.
+    pub fn end_scan(&mut self) -> (Vec<Reading>, f64) {
+        if !self.scan.is_empty() {
+            self.kept = self.items();
+            self.unsaved = true;
+        }
+        (std::mem::take(&mut self.scan), self.scan_ms)
+    }
+
+    /// Dismiss the signal at `freq_hz`, or (`on` false) take that back. False: none there.
+    pub fn ignore(&mut self, freq_hz: f64, on: bool) -> bool {
+        let i = match nearest(&self.kept, freq_hz) {
+            Some(i) => i,
+            // (Of the scan under way: on the list from now, heard when the scan ends.)
+            None => {
+                let Some(r) = self.scan.iter().find(|r| (r.freq_hz - freq_hz).abs() < SAME_SIGNAL_HZ) else { return false };
+                self.kept.push(Found { reading: r.clone(), heard: 0, first_ms: self.scan_ms, last_ms: self.scan_ms, ignored: false });
+                self.kept.len() - 1
+            }
+        };
+        if self.kept[i].ignored != on {
+            self.kept[i].ignored = on;
+            (self.unsaved, self.unshown) = (true, true);
+        }
+        true
+    }
+
+    /// The JSON to save, when there is news since the last call.
+    pub fn take_unsaved(&mut self) -> Option<String> {
+        std::mem::take(&mut self.unsaved).then(|| self.json().to_string())
+    }
+
+    /// Whether there is news for the interface since the last call.
+    pub fn take_unshown(&mut self) -> bool {
+        std::mem::take(&mut self.unshown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn heard(freq_hz: f64, kind: Kind, snr_db: f64) -> Reading {
+        Reading::new(&Signal { kind, good: 10, ..Signal::unknown(freq_hz) }, snr_db, 12_500.0)
+    }
+    fn list(f: &FoundList) -> Vec<(f64, Kind, u32)> {
+        f.items().iter().map(|x| (x.reading.freq_hz, x.reading.kind, x.heard)).collect()
+    }
+
+    #[test]
+    fn a_scan_counts_a_signal_once_however_often_it_says_it() {
+        let mut f = FoundList::default();
+        // Heard, then read better, then the radio's error known: one signal, where it is.
+        f.scan([heard(851_016_000.0, Kind::Other, 20.0)], 1.0);
+        f.scan([heard(851_016_000.0, Kind::Control, 20.0)], 2.0);
+        f.scan([heard(851_012_600.0, Kind::Control, 20.0)], 3.0);
+        assert_eq!(list(&f), [(851_012_500.0, Kind::Control, 1)]);
+        assert!(f.take_unshown() && !f.take_unshown());
+        f.scan([heard(851_012_600.0, Kind::Control, 20.0)], 4.0);
+        assert!(!f.take_unshown(), "nothing new");
+        assert!(f.take_unsaved().is_none(), "kept when it's over");
+        assert_eq!(f.end_scan().0.len(), 1);
+        assert!(f.end_scan().0.is_empty());
+        // Another scan: heard twice, and a worse reading of it doesn't take its place.
+        f.scan([heard(851_012_400.0, Kind::P25, 30.0), heard(460_100_000.0, Kind::Dmr, 9.0)], 5.0);
+        f.end_scan();
+        assert_eq!(list(&f), [(460_100_000.0, Kind::Dmr, 1), (851_012_500.0, Kind::Control, 2)]);
+        assert_eq!(f.items()[1].last_ms, 5.0);
+        // Another kind of system there now: it's that.
+        f.scan([heard(851_012_500.0, Kind::Dmr, 9.0)], 6.0);
+        assert_eq!(list(&f)[1], (851_012_500.0, Kind::Dmr, 3));
+    }
+
+    #[test]
+    fn ignored_stays_ignored_and_the_list_comes_back_as_saved() {
+        let mut f = FoundList::default();
+        f.scan([heard(155_752_600.0, Kind::Nxdn, 20.0), heard(460_100_000.0, Kind::Dmr, 9.0)], 1.0);
+        assert!(f.ignore(155_752_500.0, true), "one of the scan under way");
+        assert!(!f.ignore(170_000_000.0, true));
+        assert_eq!(list(&f), [(155_752_500.0, Kind::Nxdn, 1), (460_100_000.0, Kind::Dmr, 1)], "still heard once, on VHF's raster");
+        f.end_scan();
+        let mut back = FoundList::load(&f.take_unsaved().unwrap());
+        assert_eq!(back.items(), f.items());
+        back.scan([heard(155_752_500.0, Kind::Nxdn, 40.0)], 2.0);
+        back.end_scan();
+        assert!(back.items()[0].ignored);
+        assert_eq!(back.items()[0].heard, 2);
+        assert!(back.ignore(155_752_500.0, false) && !back.items()[0].ignored);
+        assert!(FoundList::load("not json").items().is_empty());
+        assert_eq!(FoundList::load(r#"[{"freqHz":1},{"from":"a later version"}]"#).items(), []);
+    }
+
+    #[test]
+    fn a_full_list_forgets_the_unidentified_first_and_the_ignored_last() {
+        let mut f = FoundList::default();
+        f.scan([heard(400_000_000.0, Kind::Dmr, 9.0), heard(400_025_000.0, Kind::Dmr, 9.0)], 1.0);
+        f.ignore(400_000_000.0, true);
+        f.end_scan();
+        f.scan([heard(400_050_000.0, Kind::Other, 9.0)], 2.0);
+        f.end_scan();
+        f.scan((0..MAX_FOUND - 1).map(|i| heard(410_000_000.0 + 25_000.0 * i as f64, Kind::Dmr, 9.0)), 3.0);
+        let left: Vec<f64> = f.items().iter().map(|x| x.reading.freq_hz).take(2).collect();
+        assert_eq!(left, [400_000_000.0, 410_000_000.0]);
+        assert_eq!(f.items().len(), MAX_FOUND);
+    }
+
+    #[test]
+    fn a_conventional_channels_code_is_said_as_a_rows() {
+        let mut r = heard(460e6, Kind::P25, 9.0);
+        assert_eq!(r.code().as_deref(), Some(""));
+        r.identity.nac = Some(0x293);
+        assert_eq!(r.code().as_deref(), Some("NAC 293"));
+        r.kind = Kind::Control;
+        assert_eq!(r.code(), None);
+        // Every kind that is a conventional channel's can say its code.
+        for k in Kind::ALL {
+            assert_eq!(heard(460e6, k, 9.0).code().is_some(), k.system().is_some_and(|(_, control)| !control), "{k:?}");
+        }
+    }
+}

@@ -1928,7 +1928,7 @@ frequency, out of band too). Setup's Radios tab and the RF page show it (`web/sr
   a crash never leaves half a file.
 
 The session's side of this is its persistence hooks: `due(now_ms, all)` returns what is due to
-keep as `Saved` items (units, sharing, band plans, heard codes, AutoTune scores, registry
+keep as `Saved` items (units, sharing, band plans, heard codes, the signals found, AutoTune scores, registry
 changes), and `new` (which takes the names, `&NameLists`) / `load_units` / `load_heard` /
 `load_tune` take it back next run. The platform decides where these are kept.
 
@@ -2143,7 +2143,7 @@ WebSocket, so the interface code is shared.
   freeze a tab once the screen sleeps).
 - **Worker** (`web/src/web/engine.worker.ts`): owns `WebSession` and the `WebRtl` dongles. It
   greets the page as the desktop app greets a connection (`state`, `config`, `talkgroups`,
-  `units`, `heard`, `history`, `survey`, `devices`, then `hello` with no `capabilities`), and
+  `units`, `heard`, `found`, `history`, `survey`, `devices`, then `hello` with no `capabilities`), and
   answers a command it can't do with an `error`.
   - `pumpRtl`: `await rtl.next()`, then `session.push(source, bytes, dropped, wallMs())`.
   - Capture files: read in 128 KiB slices, paced to real time or not (the browser forgets the file
@@ -2218,7 +2218,7 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 1. Client connects to `/api/ws` (the access guard runs first; see 14.5).
 2. Recorder → the greeting, as the ordinary messages it sends later: `state`, `config` (with its
    `version`), `talkgroups` and `unitNames` (each system's), `units` (each system's saved aliases), `mdcUnits`,
-   `heard`, `history` (the last 300 calls), `radios`, `survey`, `tune`, `monitorEvent` (each recent
+   `heard`, `found`, `history` (the last 300 calls), `radios`, `survey`, `tune`, `monitorEvent` (each recent
    event), `host`; with control access also `devices`, `keys`, `plugins`, `interfaces`. Then
    `hello` (version, platform, api, config path, survey bands, capabilities, access, user): caught up. An interface waits for
    `hello` before treating something missing as missing.
@@ -2238,8 +2238,8 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 
 | Delivery | Messages |
 |---|---|
-| On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
-| Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level), `quit` |
+| On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `found`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
+| Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `found`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level), `quit` |
 | Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
 | Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and watched detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
 | The sender only | `configSaved`, `devices`, `radios`, `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
@@ -2254,7 +2254,7 @@ hub skips the oldest without notice.
 |---|---|
 | Recording | `setConfig`, `setTalkgroups`, `setUnitNames`, `setUnitName`, `setTalkgroup`, `undoRestart`, `start`, `stop`, `quit`, `channelFile`, `tuneGain`, `tuneStop` |
 | Watching | `subscribe`, `listen`, `statsQuery`, `radioQuery`, `callsQuery` |
-| Setup | `devices`, `findRadios`, `listDir`, `readTrConfig`, `profileSource`, `surveyStart`, `surveyListen`, `surveyRescan`, `surveyStop`, `licenseQuery`, `callSignQuery`, `iqCapture*`, `iqRuleCheck`, `dataSummary`, `deleteData`, `compactData`, `createToken` (docs/api/README.md lists them all) |
+| Setup | `devices`, `findRadios`, `listDir`, `readTrConfig`, `profileSource`, `surveyStart`, `surveyListen`, `surveyRescan`, `surveyStop`, `foundIgnore`, `licenseQuery`, `callSignQuery`, `iqCapture*`, `iqRuleCheck`, `dataSummary`, `deleteData`, `compactData`, `createToken` (docs/api/README.md lists them all) |
 | Plugins and interfaces | `plugins`, `addPlugin`, `removePlugin`, `pluginAction`, `interfaces`, `addInterface`, `removeInterface`; their stores: `store {kind, refresh?}`, `install {kind, id}` or `{kind, repository, tag?}` (progress in `installProgress {kind, key, id, stage, message}`), `kind` `plugin` or `interface` |
 | Keys | `unlockKeys {source, password}`, `lockKeys {source}` (key containers without a password file) |
 

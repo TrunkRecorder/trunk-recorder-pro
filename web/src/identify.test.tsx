@@ -11,7 +11,8 @@ import { applySurvey, editFcc, identifySurvey, lookupLicensesByFreq, mergeLookup
 import { FccTable, IdentifyFcc, parseLatLon, WhereFields, WhyLocation } from "./Identify.tsx";
 import type { FccLicenses, FromRecorder, LicenseResultRow, SurveyLicense, SurveySuggestion, ToRecorder } from "./protocol.ts";
 import { ScanStep } from "./Onboarding.tsx";
-import { SurveyPanel } from "./Survey.tsx";
+import { FoundPanel } from "./Found.tsx";
+import { foundSignal } from "./foundTest.ts";
 
 const license = (more: Partial<SurveyLicense>): SurveyLicense => ({
   callSign: "WPXT459", licensee: "DISTRICT OF COLUMBIA", serviceCode: "YE", serviceDesc: "PubSafty/SpecEmer", freqHz: 857_987_500, emission: "8K10F1E",
@@ -38,6 +39,7 @@ function surveyed(): ToRecorder[] {
         { freqHz: 858_100_000, correctedHz: null, band: { id: "800", loHz: 851e6, hiHz: 869e6 }, snrDb: 7, widthHz: 30_000, kind: "other", label: "Other", frames: 0, good: 0, bad: 0, modulation: "", identity: {} },
       ],
     },
+    { type: "found", signals: [foundSignal({ freqHz: 857_987_500, kind: "control", identity: { nac: 0x443 } }), foundSignal({ freqHz: 858_100_000, kind: "other", snrDb: 7, widthHz: 30_000 })] },
   ];
   for (const m of greeting) transport.onMessage(m);
   return sent;
@@ -67,15 +69,15 @@ test("Identify: the location fields say why, what is sent where, and that it wor
   assert.ok(html.includes("location-map") && html.includes("your general area"));
 });
 
-test("Identify: the survey's signals are looked up (not the weak unknown one), and show in its table", async () => {
+test("Identify: the survey's signals are looked up (not the weak unknown one), and show in the found list", async () => {
   const sent = surveyed();
-  assert.deepEqual(surveySignals(snapshot().survey), [{ freqHz: 857_987_500, widthHz: 12_500 }]);
+  assert.deepEqual(surveySignals(snapshot().survey, snapshot().found), [{ freqHz: 857_987_500, widthHz: 12_500 }]);
   identifySurvey(38.9, -77.03, 50_000);
   const q = sent.findLast((m) => m.type === "licenseQuery");
   assert.ok(q && q.type === "licenseQuery" && q.lat === 38.9 && q.radiusM === 50_000);
   await answer(sent);
   assert.equal(snapshot().surveyLicenses?.stage, "done");
-  const html = renderToString(<SurveyPanel c={snapshot().config!} />);
+  const html = renderToString(<FoundPanel c={snapshot().config!} />);
   assert.ok(html.includes("Licensed to"), html);
   assert.ok(html.includes("DISTRICT OF COLUMBIA") && html.includes("WPXT459") && html.includes("1 more"));
   assert.ok(!html.includes("Download survey"));

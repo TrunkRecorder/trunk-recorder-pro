@@ -21,6 +21,13 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 - client.js does it for you: `TrunkClient` asks when the recorder is on another computer, and `Inbox` keeps the
   messages in order while compressed ones inflate. Its `FRAME` names the frame types.
 
+**`found` lists every signal scans have found (optional).** A new message, on connecting and when it changes: the
+survey's signals, kept after the scan and between runs. `survey.candidates` is as it was, for the scan under way.
+
+- To show signals after a scan ends, use `found.signals`; `foundIgnore` dismisses one. Whether a signal is set up
+  already isn't in it: compare its `freqHz` with the config.
+- The codes of a found conventional channel are in `heard`, which can now have frequencies no row is on.
+
 **`rfDetail.profile` isn't always 64 long.** The noise floor of a radio sampling under 1.92 MS/s comes in fewer slices
 (32 at 1.024 MS/s), still equal and across the whole band. Draw it by its length, not by 64.
 

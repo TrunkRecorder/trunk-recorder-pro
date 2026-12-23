@@ -182,7 +182,7 @@ table.channels input.invalid { border-color: var(--bad); }
 table.channels tr.shared-freq td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 table.channels .row-actions { display: inline-flex; gap: 4px; white-space: nowrap; }
 table.channels tr.heard-row td { padding-top: 0; border-top: none; }
-table.channels .heard-code { display: inline-flex; align-items: center; gap: 4px; margin-left: 10px; white-space: nowrap; }
+table.channels .heard-code, .found .heard-code { display: inline-flex; align-items: center; gap: 4px; margin-left: 10px; white-space: nowrap; }
 .row .grow { flex: 1; min-width: 8em; }
 .table-wrap.history { max-height: 520px; overflow-y: auto; }
 table.calls { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -730,6 +730,9 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .setup-tabs button:not(.on) .icon { opacity: 0.6; }
 .tab-count { padding: 0 7px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--muted); background: color-mix(in srgb, var(--muted) 16%, transparent); }
 .setup-tabs .on .tab-count { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+/* Signals found on the air and not set up yet. */
+.found .heard-code:first-child { margin-left: 0; }
+.tab-count.found { color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent); }
 .tab-todo { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--warn); color: #1a1205; }
 @media (max-width: 900px) { .setup-tabs { position: static; } }
 

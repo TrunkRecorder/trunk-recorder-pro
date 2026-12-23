@@ -540,6 +540,8 @@ pub enum ToClient {
     CallFiles { path: String, audio: bool, json: bool },
     UnitAlias { system: String, unit: u32, alias: String },
     Heard { heard: Value },
+    /// The signals found ([`crate::found`]), all of them: on connecting, and when they change.
+    Found { signals: Value },
     Survey(Body),
     SurveySpectrum { source: usize, center_hz: f64, rate_hz: f64, bins: Vec<f32> },
     /// A radio's gain being tuned ([`Command::TuneGain`]), each time it moves; on connecting, the last.
@@ -1096,6 +1098,8 @@ pub enum Command {
     SurveyListen { freq_hz: f64 },
     SurveyRescan,
     SurveyStop,
+    /// Dismiss the found signal at `freq_hz`, or (`ignore` false) take that back.
+    FoundIgnore { freq_hz: f64, ignore: bool },
     /// Tune a radio's gain by what its systems decode, while recording
     /// ([`crate::tune`]): each candidate is set on the radio as a trial, not
     /// saved; at the end it goes back, or, with `apply`, the best is saved.
@@ -1438,7 +1442,7 @@ mod tests {
         }
         let everyone = [
             "hello", "history", "units", "state", "config", "configSaved", "talkgroups", "talkgroupEdited", "unitNames", "unitNameEdited", "status", "voice", "unitEvent", "spectrum", "log", "concluded", "callDropped", "callFiles", "product",
-            "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "radioReferenceFound", "radioReferenceDone", "radioReferenceSystem", "radioReferencePreview", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
+            "unitAlias", "mdcUnits", "heard", "found", "survey", "surveySpectrum", "licenseResult", "callSignResult", "radioReferenceFound", "radioReferenceDone", "radioReferenceSystem", "radioReferencePreview", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
             "decodeDetail", "monitorEvent", "subscribed", "statsResult", "radioResult", "callsResult", "dataSummary", "iqCaptures", "iqCaptureReview", "iqRuleChecked", "dataDeleted", "dataCompacted", "tokenCreated", "quit",
         ];
         let mut decided: Vec<&str> = control.iter().map(ToClient::kind).chain(everyone).collect();

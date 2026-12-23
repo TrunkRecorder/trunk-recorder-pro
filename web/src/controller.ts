@@ -81,6 +81,10 @@ import type {
   Site,
   Source,
   System,
+  Channel,
+  FoundSignal,
+  SignalReading,
+  SurveyKind,
 } from "./protocol.ts";
 import {
   type ImportTodo,
@@ -103,6 +107,7 @@ import {
   siteNameOf,
   receiverOf,
   trpBase,
+  ownerOf,
 } from "./config.ts";
 import { askDirectory, forgetSiteName, freeSiteName, siteNamed, takeDirectoryNames } from "./siteNames.ts";
 import { bare, keepCards } from "./cards.ts";
@@ -175,6 +180,8 @@ export interface AppState {
   nowPlaying: { system: string; talkgroup: number; callId: number } | null;
   /** The first-run survey, as the recorder last reported it. */
   survey: SurveyState;
+  /** Every signal found on the air, by frequency. */
+  found: FoundSignal[];
   surveyBands: SurveyBand[];
   /** What the recorder can do beyond recording (hello): see [`can`]. */
   capabilities: Capability[];
@@ -329,6 +336,7 @@ let state: AppState = {
   listenTalkgroup: null,
   nowPlaying: null,
   survey: { stage: "idle" },
+  found: [],
   surveyBands: [],
   capabilities: [],
   access: null,
@@ -619,6 +627,9 @@ function take(m: FromRecorder): void {
       break;
     case "heard":
       set({ heard: m.heard });
+      break;
+    case "found":
+      set({ found: m.signals });
       break;
     case "unitAlias":
       set({ units: { ...state.units, [m.system]: { ...state.units[m.system], [m.unit]: m.alias } } });
@@ -2186,25 +2197,22 @@ export function lookupCallSigns(callSigns: string[]): Promise<{ results: CallSig
   });
 }
 
-/** What the survey heard, to look licenses up for: the monitored system's control channels first, then the signals found, strongest first (not the weak unknown ones). */
-export function surveySignals(sv: SurveyState): LicenseSignal[] {
-  if (sv.stage === "idle") return [];
-  const ccs = sv.monitor ? [sv.monitor.advertisedHz, ...sv.monitor.secondary].filter((f): f is number => !!f).map((freqHz) => ({ freqHz })) : [];
-  const found = sv.candidates
-    .filter((x) => x.kind !== "other" || x.snrDb >= 10)
+/** What to look licenses up for: the monitored system's control channels first, then the signals found, identified ones first, strongest first (not the weak unknown ones, nor those ignored). */
+export function surveySignals(sv: SurveyState, found: FoundSignal[]): LicenseSignal[] {
+  const m = sv.stage === "idle" ? null : sv.monitor;
+  const ccs = m ? [m.advertisedHz, ...m.secondary].filter((f): f is number => !!f).map((freqHz) => ({ freqHz })) : [];
+  const signals = found
+    .filter((x) => !x.ignored && (x.kind !== "other" || x.snrDb >= 10))
     .sort((a, b) => Number(a.kind === "other") - Number(b.kind === "other") || b.snrDb - a.snrDb)
-    .map((x) => ({ freqHz: x.correctedHz ?? x.freqHz, widthHz: Math.min(25_000, Math.max(6_250, x.widthHz)) }));
+    .map((x) => ({ freqHz: x.freqHz, widthHz: Math.min(25_000, Math.max(6_250, x.widthHz)) }));
   const out: LicenseSignal[] = [];
-  for (const x of [...ccs, ...found]) {
-    const f = Math.round(x.freqHz / 6250) * 6250;
-    if (out.length < 64 && !out.some((y) => y.freqHz === f)) out.push({ ...x, freqHz: f });
-  }
+  for (const x of [...ccs, ...signals]) if (out.length < 64 && !out.some((y) => fccKey(y.freqHz) === fccKey(x.freqHz))) out.push(x);
   return out;
 }
 
-/** "Identify surveyed sites": look up the survey's signals near (lat, lon); the answer lands in `surveyLicenses`. */
+/** "Identify surveyed sites": look up the signals found near (lat, lon); the answer lands in `surveyLicenses`. */
 export function identifySurvey(lat: number, lon: number, radiusM: number): void {
-  const signals = surveySignals(state.survey);
+  const signals = surveySignals(state.survey, state.found);
   if (!signals.length) return;
   const asked: LicenseLookup = { stage: "running", lat, lon, radiusM, results: [], error: null };
   set({ surveyLicenses: asked });
@@ -2497,52 +2505,81 @@ export function addSite(controlChannels: number[], expect: SiteIdentity, type: S
   return name;
 }
 
-/** A site the scan found, as a new system of its kind: its name, control channel and what the scan read of it. The system's name. */
-function addFoundSite(fields: SystemInput): string {
+/** What a signal of each kind is added as, or why it isn't from the list. */
+const ADDED_AS: Record<SurveyKind, ((f: SignalReading) => { system: SystemInput } | { channel: Channel["mode"] }) | string> = {
+  control: () => ({ system: { type: "p25" } }),
+  dmrControl: (f) => ({ system: { ...named("dmr", "cc", f.dmr?.colorCode), type: "dmr", ...(f.dmr?.colorCode != null ? { colorCode: f.dmr.colorCode } : {}) } }),
+  tetra: (f) => ({ system: { ...named("tetra", "", f.identity.site), type: "tetra" } }),
+  nxdnControl: (f) => ({ system: { ...named("nxdn", "ran", f.nxdn?.ran), type: "nxdn", ...(f.nxdn?.rate === "nxdn96" ? { nxdnRate: "nxdn96" } : {}), ...(f.nxdn?.ran != null ? { ran: f.nxdn.ran } : {}) } }),
+  p25: () => ({ channel: "p25" }),
+  dmr: () => ({ channel: "dmr" }),
+  nxdn: (f) => ({ channel: f.nxdn?.rate ?? "nxdn48" }),
+  smartnet: "Scan, then Listen: it needs its band plan",
+  edacs: "Add it above: it needs its channel list",
+  other: "Not identified",
+};
+const named = (kind: string, of: string, n: number | null | undefined) => ({ shortName: n == null ? kind : `${kind}-${of}${n}` });
+
+/** Why found signal `f` can't be added from the list; null: it can. */
+export const notAdded = (f: SignalReading): string | null => {
+  const as = ADDED_AS[f.kind];
+  return typeof as === "string" ? as : null;
+};
+
+/** The channel a found signal is set up on: a TETRA carrier's is its cell's main one. */
+export const foundHz = (f: SignalReading): number => f.tetra?.mainHz ?? f.freqHz;
+
+/** The site key of a P25 control channel: its secondaries share it. */
+const siteKey = (id: SiteIdentity) => (id.sysId != null && id.site != null ? `${id.nac}/${id.sysId}/${id.rfss}/${id.site}` : null);
+
+/**
+ * Add a signal found on the air: a control channel as a system (P25's as a
+ * site of its system, if that is set up, with the site's other control
+ * channels `among` those found), anything else as a conventional channel with
+ * no code, so everyone on it is recorded. What it went into; null: it can't be
+ * added from the list (`notAdded`).
+ */
+export function addFound(f: SignalReading, among: SignalReading[] = []): string | null {
+  const as = ADDED_AS[f.kind];
+  if (typeof as === "string") return null;
+  const to = as(f);
+  const hz = foundHz(f);
+  if (f.kind === "control") {
+    const key = siteKey(f.identity);
+    const others = among.filter((x) => x.kind === "control" && x.freqHz !== hz && key !== null && siteKey(x.identity) === key);
+    return addSite([hz, ...others.map((x) => x.freqHz)], { ...f.identity }, "p25");
+  }
   let name = "";
   updateConfig((c) => {
-    const sys = newSystem(c, fields);
-    withLicenses(sys, sys.sites[0], true);
-    c.systems.push(sys);
-    name = sys.shortName;
-  });
-  return name;
-}
-
-/** A trunked DMR site the scan found: its control / rest channel and colour code. */
-export function addDmrSite(freqHz: number, colorCode: number | null): string {
-  return addFoundSite({ shortName: colorCode === null ? "dmr" : `dmr-cc${colorCode}`, type: "dmr", controlChannelsHz: [freqHz], ...(colorCode === null ? {} : { colorCode }) });
-}
-
-/** A TETRA site the scan found: its main carrier, and location area. */
-export function addTetraSite(freqHz: number, area: number | null): string {
-  return addFoundSite({ shortName: area === null ? "tetra" : `tetra-${area}`, type: "tetra", controlChannelsHz: [freqHz] });
-}
-
-/** An NXDN Type-C site the scan found: its control channel, rate and RAN. */
-export function addNxdnSite(freqHz: number, rate: "nxdn48" | "nxdn96", ran: number | null): string {
-  return addFoundSite({
-    shortName: ran === null ? "nxdn" : `nxdn-ran${ran}`,
-    type: "nxdn",
-    controlChannelsHz: [freqHz],
-    ...(rate === "nxdn96" ? { nxdnRate: rate } : {}),
-    ...(ran === null ? {} : { ran }),
-  });
-}
-
-/** A conventional NXDN channel the scan found, with its RAN: into the first conventional system (or a new one). Its name. */
-export function addNxdnChannel(freqHz: number, rate: "nxdn48" | "nxdn96", ran: number | null): string {
-  let name = "";
-  updateConfig((c) => {
-    let conv = c.conventional[0];
+    if ("system" in to) {
+      const sys = newSystem(c, { ...to.system, controlChannelsHz: [hz] });
+      withLicenses(sys, sys.sites[0], true);
+      c.systems.push(sys);
+      name = sys.shortName;
+      return;
+    }
+    // (One read from a linked file takes no rows here.)
+    let conv = c.conventional.find((v) => !v.channelFile);
     if (!conv) {
       conv = newConventional(c);
       c.conventional.push(conv);
     }
-    conv.channels.push({ freqHz, mode: rate, name: "", enabled: true, ...(ran ? { code: String(ran) } : {}) });
+    conv.channels.push({ freqHz: hz, mode: to.channel, name: "", enabled: true });
     name = conv.shortName;
   });
   return name;
+}
+
+/** Dismiss a found signal, or take that back. */
+export function ignoreFound(f: FoundSignal, ignore: boolean): void {
+  transport.send({ type: "foundIgnore", freqHz: f.freqHz, ignore });
+}
+
+/** Where a found signal stands: set up already, dismissed, not identified, or new (a suggestion). */
+export type FoundPlace = "new" | "setUp" | "ignored" | "other";
+export function foundPlace(c: Config, f: FoundSignal): FoundPlace {
+  if (ownerOf(c, foundHz(f))) return "setUp";
+  return f.ignored ? "ignored" : f.kind === "other" ? "other" : "new";
 }
 
 /** Open key container `source` with its password, or (no password) lock it again. */

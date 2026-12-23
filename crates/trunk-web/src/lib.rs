@@ -18,16 +18,59 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use rtlsdr_nusb::{Device, GainConfig, RawIq, RxStream};
 use trunk_app::survey::{Request, SurveySession};
-use trunk_app::stats::{History, Topics};
+use trunk_app::stats::{History, Shared, Topics};
 use trunk_app::{Config, Output, Session};
 use trunk_core::survey::Command;
 use wasm_bindgen::prelude::*;
 
 pub mod rules;
+
+thread_local! {
+    /// What outlives a recording or a scan here, as the desktop app's: the page's one of each feeds it.
+    static SHARED: Arc<Shared> = Shared::new();
+}
+
+fn shared() -> Arc<Shared> {
+    SHARED.with(Arc::clone)
+}
+
+/// The heard codes and the signals found kept by earlier visits (what [`unsaved_lists`] gave). Once, before anything runs.
+#[wasm_bindgen]
+pub fn load_lists(heard: &str, found: &str) {
+    shared().load_lists(heard, found);
+}
+
+/// Their messages, whole: JSON `[message]`. `changed`: only those with news since last asked.
+#[wasm_bindgen]
+pub fn lists(changed: bool) -> String {
+    let s = shared();
+    let all: Vec<serde_json::Value> = if changed { s.changed_lists().map(|m| m.to_value()).collect() } else { s.lists().iter().map(|m| m.to_value()).collect() };
+    serde_json::Value::Array(all).to_string()
+}
+
+/// Those with news to keep since last asked, as [`WebSession::due`] gives them.
+#[wasm_bindgen]
+pub fn unsaved_lists() -> String {
+    let items = shared().unsaved_lists().into_iter().filter_map(|saved| {
+        let kind = saved.kind().as_str();
+        match saved {
+            trunk_app::saving::Saved::Heard(t) | trunk_app::saving::Saved::Found(t) => Some(serde_json::json!({ "kind": kind, "name": "", "text": t })),
+            _ => None,
+        }
+    });
+    serde_json::Value::Array(items.collect()).to_string()
+}
+
+/// Dismiss the found signal at `freq_hz`, or (`ignore` false) take that back. False: none there.
+#[wasm_bindgen]
+pub fn found_ignore(freq_hz: f64, ignore: bool) -> bool {
+    shared().found.lock().unwrap().ignore(freq_hz, ignore)
+}
 
 fn local_offset(t: i64) -> i32 {
     let d = js_sys::Date::new(&JsValue::from_f64(t as f64 * 1000.0));
@@ -144,7 +187,7 @@ impl WebSession {
         let names: trunk_app::config::NameLists = by_name.into_iter().filter_map(|(n, v)| Some((cfg.id_of(&n)?, v))).collect();
         let plans: serde_json::Map<String, serde_json::Value> = bandplans_json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         let plan = |name: &str| plans.get(name).and_then(|v| v.as_str()).map(str::to_string);
-        let s = Session::new(cfg, &names, epoch_ms, &plan, local_offset).map_err(|e| JsError::new(&e))?;
+        let s = Session::on(shared(), cfg, &names, epoch_ms, &plan, local_offset).map_err(|e| JsError::new(&e))?;
         Ok(WebSession { s, out: Vec::new(), history: History::default() })
     }
     /// What the page watches: JSON `["spectrum:0", "log", …]`.
@@ -240,18 +283,13 @@ impl WebSession {
         let cfg = self.s.config().clone();
         self.s.load_units(&|id| cfg.system_ids().find(|(i, _)| *i == id).and_then(|(_, name)| units.get(name)?.as_str()).map(str::to_string));
     }
-    /// Preload the codes conventional frequencies carried (what
-    /// [`WebSession::due`] gave on an earlier run).
-    pub fn load_heard(&mut self, json: &str) {
-        self.s.load_heard(json);
-    }
     /// Start AutoTune sources from the scores [`WebSession::due`] gave on an earlier run.
     pub fn load_tune(&mut self, json: &str) {
         self.s.load_tune(json);
     }
     /// What's due to be kept between runs ([`trunk_app::saving`] says when),
     /// as JSON `[{kind, name, text}]`: `kind` units (`name`: the system),
-    /// sharing, bandplan (`name`: the site's key), heard, tune or registry
+    /// sharing, bandplan (`name`: the site's key), heard, found, tune or registry
     /// (`name`: the system). `all`: everything that changed (the recording's end).
     pub fn due(&mut self, now_ms: f64, all: bool) -> String {
         use trunk_app::saving::Saved;
@@ -266,7 +304,7 @@ impl WebSession {
                 let name = |id: trunk_core::trunk::SystemId| self.s.short_name(id).to_string();
                 let (key, text) = match saved {
                     Saved::Units { csv: t, system } => (name(system), t),
-                    Saved::Sharing(t) | Saved::Heard(t) | Saved::Tune(t) => (String::new(), t),
+                    Saved::Sharing(t) | Saved::Heard(t) | Saved::Found(t) | Saved::Tune(t) => (String::new(), t),
                     Saved::Bandplan { plan: t, key } => (key, t),
                     // (The browser keeps each system's registry whole: the systems that changed are written.)
                     Saved::Registry { system, .. } => (name(system), serde_json::to_string(&radio.systems.get(&system)?.whole()).ok()?),
@@ -343,7 +381,7 @@ impl WebSurvey {
     pub fn new(config_json: &str, request_json: &str) -> Result<WebSurvey, JsError> {
         let cfg = Config::from_json(config_json).map_err(|e| JsError::new(&format!("config: {e}")))?;
         let req: serde_json::Value = serde_json::from_str(request_json).map_err(|e| JsError::new(&e.to_string()))?;
-        let s = SurveySession::new(&cfg, &Request::from_json(&req)).map_err(|e| JsError::new(&e))?;
+        let s = SurveySession::on(shared(), &cfg, &Request::from_json(&req)).map_err(|e| JsError::new(&e))?;
         Ok(WebSurvey { s, out: Vec::new() })
     }
     /// What the radio should do next: {tune: Hz} | {gain: dB} | undefined.
@@ -371,7 +409,12 @@ impl WebSurvey {
         self.s.survey().listen(freq_hz);
     }
     pub fn rescan(&mut self) {
-        self.s.survey().rescan();
+        self.s.rescan();
+    }
+    /// It's over: the last messages, as [`WebSurvey::poll`]'s; what it found is kept ([`unsaved_lists`]).
+    pub fn end(&mut self, now_ms: f64) -> Array {
+        self.s.end(now_ms, &mut self.out);
+        to_js(&mut self.out, &mut History::new(2))
     }
     /// The input ended (a capture file).
     pub fn finish(&mut self) {
@@ -380,7 +423,7 @@ impl WebSurvey {
     pub fn source_error(&mut self, error: &str) {
         self.s.source_error(error);
     }
-    /// Messages since the last poll: [{t:"text", json}].
+    /// Messages since the last poll: [{t:"text", json}]. `now_ms`: Unix ms.
     pub fn poll(&mut self, now_ms: f64) -> Array {
         self.s.poll(now_ms, &mut self.out);
         to_js(&mut self.out, &mut History::new(2))

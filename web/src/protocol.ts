@@ -1814,10 +1814,19 @@ export interface SurveyScan {
 }
 
 /** A signal the scan found. `freqHz` as heard (uncorrected); `correctedHz` once the ppm is known. `band`: the hop's band or range; null: a frequency looked for outside every band. */
-export interface SurveyCandidate {
-  freqHz: number;
+export interface SurveyCandidate extends SignalReading {
   correctedHz: number | null;
   band: ScanRange | null;
+  /** The frequency looked for it was probed for (surveyStart's lookFor), if one. */
+  targetHz?: number | null;
+  /** A frequency looked for: the share of the time its carrier was up. */
+  up?: number | null;
+}
+
+/** What was made of a signal: a scan's candidate and a found signal both say it so (crates/trunk-app/src/found.rs). */
+export interface SignalReading {
+  /** Where it was heard (a candidate: by the radio's own reckoning; a found signal: its channel). */
+  freqHz: number;
   snrDb: number;
   widthHz: number;
   kind: SurveyKind;
@@ -1834,10 +1843,18 @@ export interface SurveyCandidate {
   nxdn?: { rate: "nxdn48" | "nxdn96"; ran: number | null; system: number | null; site: number | null } | null;
   /** TETRA: what its cell says of itself: its main carrier, where the control channel is (null: not said yet). */
   tetra?: { mainHz: number | null } | null;
-  /** The frequency looked for it was probed for (surveyStart's lookFor), if one. */
-  targetHz?: number | null;
-  /** A frequency looked for: the share of the time its carrier was up. */
-  up?: number | null;
+}
+
+/** A signal found on the air, by any scan: kept between runs, a suggestion until it's set up or ignored. */
+export interface FoundSignal extends SignalReading {
+  /** Times heard: once a scan. */
+  heard: number;
+  /** Unix ms. */
+  firstMs: number;
+  lastMs: number;
+  ignored: boolean;
+  /** A conventional channel's code, as a row's Code has it ("" none heard); null: not one's. Every code heard on it: the `heard` message. */
+  code: string | null;
 }
 
 /** What a site looked for showed: heard (`active`), another site's, something not confirmed as it, nothing, or not listened to. */
@@ -3281,6 +3298,8 @@ export type FromRecorder =
   /** A radio's talker alias, newly heard on system `system` (its short name). */
   | { type: "unitAlias"; system: string; unit: number; alias: string }
   | { type: "heard"; heard: Record<string, HeardCode[]> }
+  /** Every signal found (scans'): on connecting, and when it changes. */
+  | { type: "found"; signals: FoundSignal[] }
   | ({ type: "survey" } & SurveyState)
   | ({ type: "surveySpectrum" } & Spectrum)
   /** A radio's gain being tuned, to control connections; on connecting, the last. */
@@ -3395,6 +3414,8 @@ export type ToRecorder =
   /** Stop scanning and monitor this signal (as heard). */
   | { type: "surveyListen"; freqHz: number }
   | { type: "surveyRescan" }
+  /** Dismiss the found signal at `freqHz`, or (`ignore` false) take that back. */
+  | { type: "foundIgnore"; freqHz: number; ignore: boolean }
   | { type: "surveyStop" }
   | ({ type: "tuneGain" } & TuneRequest)
   /** Stop tuning: the radio goes back as it was. */
