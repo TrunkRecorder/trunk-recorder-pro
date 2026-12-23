@@ -1,4 +1,4 @@
-import { RadioReferenceConventional, RadioReferenceTrunked } from "./RadioReference.tsx";
+import { RadioReferenceAdd, RadioReferenceConventional, RadioReferenceTrunked } from "./RadioReference.tsx";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { INDEX_USES } from "./storeIndexes.ts";
 import { range, rangeText, within, type Limited } from "./limits.ts";
@@ -1759,6 +1759,8 @@ const systemKeys = (c: Config) => [...c.systems.map(sysKey), ...c.conventional.m
 /** The Systems tab: every system, trunked or conventional, one card each; then what's on the air. */
 function SystemsTab(props: { c: Config }) {
   const { c } = props;
+  const [fromRr, setFromRr] = useState(false);
+  const rrKnown = useSelect((s) => s.radioReference !== null);
   const addTrunked = () =>
     updateConfig((x) => {
       const n = newSystem(x);
@@ -1787,8 +1789,10 @@ function SystemsTab(props: { c: Config }) {
                 { label: "Trunked", hint: "P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA", onClick: addTrunked },
                 { label: "Conventional", hint: "FM, AM, P25, DMR, NXDN channels", onClick: addConventional },
                 { label: "Import…", hint: "A Trunk Recorder config · a directory download", onClick: () => openGuide("import") },
+                ...(rrKnown ? [{ label: "From RadioReference…", hint: "Its sites and talkgroups, with your premium login", onClick: () => setFromRr(true) }] : []),
               ]}
             />
+            {fromRr && <RadioReferenceAdd onClose={() => setFromRr(false)} />}
           </>
         }
       >

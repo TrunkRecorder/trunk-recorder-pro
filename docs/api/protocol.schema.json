@@ -4054,6 +4054,41 @@
         },
         {
           "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferenceSystem"
+            },
+            "id": {
+              "type": "number"
+            },
+            "system": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/RadioReferenceSystem"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "system",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "additionalProperties": false,
           "properties": {
             "source": {
@@ -9065,6 +9100,29 @@
       "additionalProperties": false,
       "description": "A RadioReference trunked system a search by System ID found."
     },
+    "RadioReferenceFreq": {
+      "type": "object",
+      "properties": {
+        "hz": {
+          "type": "number"
+        },
+        "lcn": {
+          "type": "number"
+        },
+        "control": {
+          "type": "boolean"
+        },
+        "colorCode": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "hz",
+        "control"
+      ],
+      "additionalProperties": false,
+      "description": "One of a RadioReference site's frequencies: its LCN (EDACS's, LTR's, DMR's) when it gives one, whether it's marked a control channel (or an alternate one), DMR's colour code."
+    },
     "RadioReferenceLink": {
       "type": "object",
       "properties": {
@@ -9080,6 +9138,179 @@
       ],
       "additionalProperties": false,
       "description": "A system's RadioReference system: its `sid` (the number in its page's address), and whether its talkgroups are taken again each day."
+    },
+    "RadioReferenceSite": {
+      "type": "object",
+      "properties": {
+        "rfss": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "site": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "nac": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "lat": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "lon": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "freqs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RadioReferenceFreq"
+          }
+        },
+        "rebanded": {
+          "type": "boolean"
+        },
+        "splinter": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rfss",
+        "site",
+        "nac",
+        "name",
+        "lat",
+        "lon",
+        "freqs",
+        "rebanded",
+        "splinter"
+      ],
+      "additionalProperties": false,
+      "description": "One of a RadioReference system's sites: its numbers, name, where it is (when said), its frequencies; SmartNet 800 MHz's band plan (rebanded, splinter)."
+    },
+    "RadioReferenceSystem": {
+      "type": "object",
+      "properties": {
+        "sid": {
+          "type": "number"
+        },
+        "name": {
+          "type": "string"
+        },
+        "city": {
+          "type": "string"
+        },
+        "rrType": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nxdnType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "typeC",
+            "typeD",
+            null
+          ]
+        },
+        "sysIds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sysId": {
+                "type": "number"
+              },
+              "wacn": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "sysId",
+              "wacn"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "sites": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RadioReferenceSite"
+          }
+        },
+        "talkgroups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Talkgroup"
+          }
+        }
+      },
+      "required": [
+        "sid",
+        "name",
+        "city",
+        "rrType",
+        "kind",
+        "nxdnType",
+        "sysIds",
+        "sites",
+        "talkgroups"
+      ],
+      "additionalProperties": false,
+      "description": "A RadioReference trunked system, to add: its kind in RadioReference's words and as the recorder's (null: one it doesn't know by them), its System IDs, sites and talkgroups."
     },
     "RadioReferenceUpdated": {
       "type": "object",
@@ -13575,6 +13806,27 @@
             "id",
             "system",
             "subcats"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferenceSystem"
+            },
+            "id": {
+              "type": "number"
+            },
+            "sid": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "sid"
           ],
           "additionalProperties": false
         },

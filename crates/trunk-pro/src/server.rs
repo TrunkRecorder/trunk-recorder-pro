@@ -2148,6 +2148,13 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 Err(e) => ToClient::RadioReferenceFound { id, systems: vec![], error: Some(e) },
             })
         }
+        Command::RadioReferenceSystem { id, sid } => {
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::to_add(sid)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(match r {
+                Ok(s) => ToClient::RadioReferenceSystem { id, system: Some(Box::new(s)), error: None },
+                Err(e) => ToClient::RadioReferenceSystem { id, system: None, error: Some(e) },
+            })
+        }
         Command::RadioReferenceUpdate { id, system, sid } => {
             let ctx2 = ctx.clone();
             let r = tokio::task::spawn_blocking(move || crate::radioreference::update(&ctx2, &system, sid)).await.unwrap_or_else(|e| Err(e.to_string()));
@@ -3980,6 +3987,7 @@ mod tests {
             (r#"{"type":"radioReferenceFind","id":1,"sysId":937}"#, C),
             (r#"{"type":"radioReferenceUpdate","id":1,"system":"dcfd","sid":6999}"#, C),
             (r#"{"type":"radioReferenceChannels","id":1,"system":"conv","subcats":[1234]}"#, C),
+            (r#"{"type":"radioReferenceSystem","id":1,"sid":6999}"#, C),
             (r#"{"type":"quit"}"#, C),
         ]
     }

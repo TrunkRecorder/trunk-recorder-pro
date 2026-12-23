@@ -477,6 +477,8 @@ pub enum ToClient {
     /// Answers `radioReferenceSignIn`, `radioReferenceSignOut`, `radioReferenceUpdate` and
     /// `radioReferenceChannels`, to their sender: done, or why not.
     RadioReferenceDone { id: u64, error: Option<String> },
+    /// A RadioReference system (`radioReferenceSystem`'s answer), to add: none, and why not.
+    RadioReferenceSystem { id: u64, system: Option<Box<crate::radioreference::RrSystem>>, error: Option<String> },
     /// Every radio found, of every kind (the drivers', and those on the network the sources name),
     /// and each driver's state (control access: other machines' addresses, device arguments and
     /// where drivers are looked for). Answers `listRadios` and `findRadios`; sent again when the
@@ -1103,6 +1105,9 @@ pub enum Command {
     /// `subcats` (a county's or agency's), and add their channels now (those it has already
     /// stay as they are).
     RadioReferenceChannels { id: u64, system: String, subcats: Vec<u32> },
+    /// RadioReference system `sid` as it has it (its kind, System IDs, sites, talkgroups), to
+    /// add it: answered with `radioReferenceSystem`.
+    RadioReferenceSystem { id: u64, sid: u32 },
     ProfileSource(Body),
     Plugins,
     AddPlugin { path: String },
@@ -1394,7 +1399,7 @@ mod tests {
         }
         let everyone = [
             "hello", "history", "units", "state", "config", "configSaved", "talkgroups", "talkgroupEdited", "unitNames", "unitNameEdited", "status", "voice", "unitEvent", "spectrum", "log", "concluded", "callDropped", "callFiles", "product",
-            "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "radioReferenceFound", "radioReferenceDone", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
+            "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "radioReferenceFound", "radioReferenceDone", "radioReferenceSystem", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
             "decodeDetail", "monitorEvent", "subscribed", "statsResult", "radioResult", "callsResult", "dataSummary", "iqCaptures", "iqCaptureReview", "iqRuleChecked", "dataDeleted", "dataCompacted", "tokenCreated", "quit",
         ];
         let mut decided: Vec<&str> = control.iter().map(ToClient::kind).chain(everyone).collect();

@@ -1,11 +1,12 @@
 //! What an interface is told of RadioReference (the recorder asks it: trunk-pro's
 //! `radioreference`): whose login is kept, the systems with a System ID, and
-//! how each linked system's last update went. Never the login itself.
+//! how each linked system's last update went, and a system as RadioReference has it (to add
+//! it). Never the login itself.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use trunk_core::trunk::Merged;
+use trunk_core::trunk::{Merged, Talkgroup};
 
 /// Whose a login is, and until when it's premium (as RadioReference writes the date).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -58,4 +59,71 @@ pub struct Status {
     pub account: Option<Account>,
     pub app_key: bool,
     pub updates: BTreeMap<String, Updated>,
+}
+
+/// One of a RadioReference site's frequencies.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RrFreq {
+    pub hz: u64,
+    /// Its logical channel number there (EDACS's, LTR's, DMR's), when it gives one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lcn: Option<u16>,
+    /// Marked a control channel (or an alternate one).
+    pub control: bool,
+    /// DMR: its colour code, when given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_code: Option<u8>,
+}
+
+/// One of a RadioReference system's sites.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RrSite {
+    pub rfss: Option<u8>,
+    pub site: Option<u16>,
+    pub nac: Option<u16>,
+    pub name: String,
+    /// Where it is, when RadioReference says.
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    /// Its frequencies, control and voice.
+    pub freqs: Vec<RrFreq>,
+    /// SmartNet 800 MHz: rebanded, or a splinter band plan.
+    pub rebanded: bool,
+    pub splinter: bool,
+}
+
+impl RrSite {
+    /// Whether one of its frequencies is `hz` (to 100 Hz).
+    pub fn has_freq(&self, hz: f64) -> bool {
+        self.freqs.iter().any(|f| (f.hz as f64 - hz).abs() < 100.0)
+    }
+}
+
+/// One of a RadioReference system's System IDs (P25's with its WACN).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RrSysId {
+    pub sys_id: u32,
+    pub wacn: Option<u32>,
+}
+
+/// A RadioReference trunked system: what it is, its sites and its talkgroups.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RrSystem {
+    pub sid: u32,
+    pub name: String,
+    pub city: String,
+    /// What RadioReference calls its kind ("Project 25 Phase II", "Motorola Type II Smartzone").
+    pub rr_type: String,
+    /// The recorder's kind of system it is (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`,
+    /// `tetra`); none: one this recorder doesn't know by RadioReference's words.
+    pub kind: Option<String>,
+    /// NXDN: `typeC` or `typeD`, when RadioReference says.
+    pub nxdn_type: Option<String>,
+    pub sys_ids: Vec<RrSysId>,
+    pub sites: Vec<RrSite>,
+    pub talkgroups: Vec<Talkgroup>,
 }

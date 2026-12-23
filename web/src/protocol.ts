@@ -307,6 +307,40 @@ export interface RadioReferenceFoundSystem {
   updated: string;
 }
 
+/** One of a RadioReference site's frequencies: its LCN (EDACS's, LTR's, DMR's) when it gives one, whether it's marked a control channel (or an alternate one), DMR's colour code. */
+export interface RadioReferenceFreq {
+  hz: number;
+  lcn?: number;
+  control: boolean;
+  colorCode?: number;
+}
+
+/** One of a RadioReference system's sites: its numbers, name, where it is (when said), its frequencies; SmartNet 800 MHz's band plan (rebanded, splinter). */
+export interface RadioReferenceSite {
+  rfss: number | null;
+  site: number | null;
+  nac: number | null;
+  name: string;
+  lat: number | null;
+  lon: number | null;
+  freqs: RadioReferenceFreq[];
+  rebanded: boolean;
+  splinter: boolean;
+}
+
+/** A RadioReference trunked system, to add: its kind in RadioReference's words and as the recorder's (null: one it doesn't know by them), its System IDs, sites and talkgroups. */
+export interface RadioReferenceSystem {
+  sid: number;
+  name: string;
+  city: string;
+  rrType: string;
+  kind: NonNullable<System["type"]> | null;
+  nxdnType: "typeC" | "typeD" | null;
+  sysIds: { sysId: number; wacn: number | null }[];
+  sites: RadioReferenceSite[];
+  talkgroups: Talkgroup[];
+}
+
 /** What taking a list into a system's talkgroups did: added, given new names, names kept (yours), dropped (gone from the list). */
 export interface MergedRows {
   added: number;
@@ -3237,6 +3271,8 @@ export type FromRecorder =
   | { type: "radioReferenceFound"; id: number; systems: RadioReferenceFoundSystem[]; error: string | null }
   /** Answers radioReferenceSignIn, radioReferenceSignOut, radioReferenceUpdate and radioReferenceChannels: done, or why not. */
   | { type: "radioReferenceDone"; id: number; error: string | null }
+  /** Answers radioReferenceSystem: the system, to add, or why not. */
+  | { type: "radioReferenceSystem"; id: number; system: RadioReferenceSystem | null; error: string | null }
   | ({ type: "sourceProfile" } & SourceProfile)
   /** A folder on the recorder's computer (answers listDir). */
   | ({ type: "dir" } & DirListing)
@@ -3356,6 +3392,8 @@ export type ToRecorder =
   | { type: "radioReferenceUpdate"; id: number; system: string; sid: number }
   /** Link conventional system `system` to RadioReference subcategories `subcats` and add their channels now (those it has stay as they are). */
   | { type: "radioReferenceChannels"; id: number; system: string; subcats: number[] }
+  /** RadioReference system `sid` as it has it, to add: answered with radioReferenceSystem. */
+  | { type: "radioReferenceSystem"; id: number; sid: number }
   | { type: "licenseQuery"; id: number; lat: number; lon: number; radiusM: number; signals: { freqHz: number; widthHz?: number }[] }
   /** Look at source `source`'s band (tuned to `centerHz`; a capture keeps its own) for its roll-off; answered with sourceProfile. Not while recording. */
   | { type: "profileSource"; source: number; centerHz: number }

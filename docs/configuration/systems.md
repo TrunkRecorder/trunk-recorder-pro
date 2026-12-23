@@ -179,6 +179,27 @@ Sites with no name you gave (and those still named as RadioReference named them)
 site names. A site is found by its `expect` RFSS and site number, or by a control channel RadioReference
 lists for it. Each update's result shows on the card ("212 added · 3 renamed · 2 yours kept").
 
+### Adding a system from RadioReference
+
+Setup → Systems → **Add a system** → **From RadioReference…** adds a trunked system you don't have
+yet. Sign in if you haven't, then paste its RadioReference page (or its number), or type its System ID
+(P25, SmartNet) and pick it from what RadioReference finds. The import dialog shows it first:
+
+- its sites, each with the frequencies RadioReference lists. The ones it marks as control channels
+  (or alternates) are the site's control channels and the rest are its voice channels; a site with none
+  marked has every frequency as a possible control channel. P25 sites keep their RFSS, site number and
+  NAC (and the System ID and WACN, when the system has just one). EDACS and LTR sites take their channels
+  by LCN, and DMR and NXDN sites watch the other frequencies. SmartNet 800 and 900 MHz sites get their
+  band plan;
+- **Near**: tick only the sites within some miles of a town or ZIP code, by where RadioReference puts
+  them. **Check which I can hear** listens to them first;
+- its kind, from RadioReference's (a kind it doesn't recognise, it asks);
+- its short name, or **Update** a system you have that's already linked to it or has one of its sites.
+
+The system added is linked to RadioReference, its talkgroups came from RadioReference (so **Update
+now** and **Keep updated** follow RadioReference's changes to them), and its sites have RadioReference's
+names until you rename them.
+
 Nothing goes to RadioReference unless you ask, or for a system set to keep updated.
 
 ## Neighbours' names

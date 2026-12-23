@@ -1,8 +1,10 @@
 // RadioReference (#138): sign in with your own premium login, then link a system to its
 // RadioReference page and take its names. A trunked system of any kind takes its talkgroups
 // (merged: what you typed or loaded stays) and its sites' names; a conventional one, the channels
-// of the subcategories you give. The recorder asks RadioReference (it has no CORS); the login
-// stays on the recorder, which tells the page only whose it is.
+// of the subcategories you give. A trunked system can be added from RadioReference too
+// (RadioReferenceAdd: its sites and talkgroups, shown first by the import dialog). The recorder
+// asks RadioReference (it has no CORS); the login stays on the recorder, which tells the page
+// only whose it is.
 
 import { useState } from "react";
 import type { Conventional, RadioReferenceStatus, RadioReferenceUpdated, System } from "./protocol.ts";
@@ -11,6 +13,7 @@ import {
   radioReferenceFind,
   radioReferenceSignIn,
   radioReferenceSignOut,
+  radioReferenceSystem,
   radioReferenceUpdate,
   updateConfig,
   useApp,
@@ -20,6 +23,8 @@ import { Group } from "./SetupLayout.tsx";
 import { Info } from "./charts.tsx";
 import { ago } from "./fmt.ts";
 import { Toggle } from "./inputs.tsx";
+import { Modal } from "./Identify.tsx";
+import { openImport, radioReferenceBundle } from "./directoryImport.tsx";
 
 const RR = "https://www.radioreference.com";
 
@@ -338,5 +343,93 @@ export function RadioReferenceConventional(props: { v: Conventional; k: number }
       )}
       {error && <p className="small error">{error}</p>}
     </Group>
+  );
+}
+
+/** A System ID as typed (hex, "0x" or not): null when it isn't one. */
+export function sysIdTyped(text: string): number | null {
+  const t = text.trim().replace(/^0x/i, "");
+  return /^[0-9a-f]{1,4}$/i.test(t) ? parseInt(t, 16) || null : null;
+}
+
+/**
+ * Add a trunked system from RadioReference: signed in, its page or sid (or found by its System
+ * ID); the recorder asks RadioReference for it, and the import dialog shows it first (which
+ * sites, near where, what to call it; updating a system you have instead).
+ */
+export function RadioReferenceAdd(props: { onClose: () => void }) {
+  const rr = useApp().radioReference;
+  const [text, setText] = useState("");
+  const [sysIdText, setSysIdText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [found, setFound] = useState<RadioReferenceFoundSystem[] | null>(null);
+  if (!rr) return null;
+  const sid = rrNumber(text, "sid");
+  const sysId = sysIdTyped(sysIdText);
+  const get = async (n: number) => {
+    setBusy(true);
+    setError(null);
+    const r = await radioReferenceSystem(n);
+    setBusy(false);
+    if (!r.system) return setError(r.error ?? "RadioReference didn't give it.");
+    if (!r.system.sites.some((x) => x.freqs.length)) return setError(`RadioReference lists no sites with frequencies for system ${n}.`);
+    props.onClose();
+    openImport(radioReferenceBundle(r.system));
+  };
+  const find = async () => {
+    if (sysId === null) return;
+    setBusy(true);
+    setError(null);
+    const r = await radioReferenceFind(sysId);
+    setBusy(false);
+    setFound(r.systems);
+    setError(r.error ?? (r.systems.length ? null : `RadioReference has no system with System ID ${sysId.toString(16).toUpperCase()}`));
+  };
+  return (
+    <Modal title="Add a system from RadioReference" onClose={props.onClose}>
+      <RadioReferenceAccount rr={rr} />
+      {rr.account && (
+        <div className="stack">
+          <div className="rr-fields">
+            <input aria-label="RadioReference system" placeholder="Its RadioReference page, or sid" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && sid !== null && void get(sid)} />
+            <button type="button" className="btn small primary" disabled={busy || sid === null} onClick={() => sid !== null && void get(sid)}>
+              {busy ? "Asking…" : "Get it"}
+            </button>
+          </div>
+          <div className="rr-fields">
+            <input aria-label="System ID" placeholder="Or its System ID (P25, SmartNet), hex" value={sysIdText} onChange={(e) => setSysIdText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void find()} />
+            <button type="button" className="btn small" disabled={busy || sysId === null} onClick={() => void find()}>
+              Find
+            </button>
+          </div>
+          {found && found.length > 0 && (
+            <ul className="rr-found">
+              {found.map((f) => (
+                <li key={f.sid}>
+                  <a href={systemPage(f.sid)} target="_blank" rel="noreferrer">
+                    {f.name || `System ${f.sid}`}
+                  </a>
+                  {f.city && <span className="muted small"> · {f.city}</span>}{" "}
+                  <button type="button" className="btn small" disabled={busy} onClick={() => void get(f.sid)}>
+                    Get it
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="small muted">
+            Its sites, control channels and talkgroups, linked to RadioReference <Info>Shown first: pick the sites near you and its short name, or update a system you already have. Its talkgroups keep RadioReference as where they came from, so Update now and Keep updated (its card) follow RadioReference&apos;s changes.</Info>
+          </p>
+        </div>
+      )}
+      {error && <p className="small error">{error}</p>}
+      <div className="row">
+        <span className="spacer" />
+        <button className="btn ghost" onClick={props.onClose}>
+          Cancel
+        </button>
+      </div>
+    </Modal>
   );
 }

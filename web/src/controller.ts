@@ -57,6 +57,7 @@ import type {
   PluginValues,
   LockableKeys,
   RadioReferenceFoundSystem,
+  RadioReferenceSystem,
   RadioReferenceStatus,
   Drivers,
   FoundRadio,
@@ -652,6 +653,10 @@ function take(m: FromRecorder): void {
     case "radioReferenceDone":
       rrDone.get(m.id)?.(m.error);
       rrDone.delete(m.id);
+      break;
+    case "radioReferenceSystem":
+      rrSystem.get(m.id)?.({ system: m.system, error: m.error });
+      rrSystem.delete(m.id);
       break;
     case "trConfig":
       set({ trConfig: m });
@@ -2062,6 +2067,7 @@ function giveUpOn<T>(waiting: Map<number, (r: T) => void>, id: number, none: T):
 let rrIds = 0;
 const rrFound = new Map<number, (r: { systems: RadioReferenceFoundSystem[]; error: string | null }) => void>();
 const rrDone = new Map<number, (error: string | null) => void>();
+const rrSystem = new Map<number, (r: { system: RadioReferenceSystem | null; error: string | null }) => void>();
 
 /** Wait in `waiting` for the answer to `id`, or `none` after `ms` (the recorder went away): the wait ends with either. */
 function answerTo<T>(waiting: Map<number, (r: T) => void>, id: number, none: T, ms: number): Promise<T> {
@@ -2111,6 +2117,14 @@ export function radioReferenceFind(sysId: number): Promise<{ systems: RadioRefer
   const found = answerTo(rrFound, id, { systems: [], error: "No answer from the recorder." }, 120_000);
   transport.send({ type: "radioReferenceFind", id, sysId });
   return found;
+}
+
+/** RadioReference system `sid` (its kind, System IDs, sites, talkgroups), asked by the recorder, to add. */
+export function radioReferenceSystem(sid: number): Promise<{ system: RadioReferenceSystem | null; error: string | null }> {
+  const id = ++rrIds;
+  const got = answerTo(rrSystem, id, { system: null, error: "No answer from the recorder." }, 300_000);
+  transport.send({ type: "radioReferenceSystem", id, sid });
+  return got;
 }
 
 let licenseIds = 0;

@@ -20,7 +20,7 @@ use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 use trunk_app::config::{Channel, RadioReferenceChannels, RadioReferenceLink, System};
 use trunk_app::protocol::ToClient;
-use trunk_app::radioreference::{Account, Found, Status, Updated};
+use trunk_app::radioreference::{Account, Found, RrFreq, RrSite, RrSysId, RrSystem, Status, Updated};
 use trunk_core::trunk::{Origin, OriginKind, Talkgroup, TalkgroupRow};
 
 use crate::runtime::{publish, Ctx};
@@ -84,26 +84,6 @@ pub fn forget_login() -> Result<(), String> {
 }
 
 
-/// One of a RadioReference system's sites.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RrSite {
-    pub rfss: Option<u8>,
-    pub site: Option<u16>,
-    pub name: String,
-    /// Its frequencies (control and voice), Hz.
-    pub freqs_hz: Vec<u64>,
-}
-
-/// A RadioReference system: its name, sites and talkgroups (as rows of a talkgroup list).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct RrSystem {
-    pub sid: u32,
-    pub name: String,
-    pub sites: Vec<RrSite>,
-    pub talkgroups: Vec<TalkgroupRow>,
-}
-
 /// Who `login` is, if RadioReference takes it (a sign-in's check).
 pub fn account(login: &Login) -> Result<Account, String> {
     parse_account(&call(login, "getUserData", &[])?)
@@ -114,15 +94,56 @@ pub fn systems_with_sysid(login: &Login, sys_id: u16) -> Result<Vec<Found>, Stri
     parse_found(&call(login, "getTrsBySysid", &[("sysid", "string", format!("{sys_id:X}"))])?)
 }
 
-/// RadioReference system `sid`: its details, sites, talkgroup categories and talkgroups.
+/// RadioReference system `sid`: its details (what kind it is: [`kind_of`]), sites, talkgroup
+/// categories and talkgroups.
 pub fn system(login: &Login, sid: u32) -> Result<RrSystem, String> {
     let id = [("sid", "int", sid.to_string())];
-    let name = parse_name(&call(login, "getTrsDetails", &id)?)?;
-    let sites = parse_sites(&call(login, "getTrsSites", &id)?)?;
+    let (mut sys, s_type, s_flavor) = parse_details(&call(login, "getTrsDetails", &id)?)?;
+    sys.sid = sid;
+    // What its numbers mean, in RadioReference's words (not needed to take its names).
+    let words = |op: &str, n: u32, field: &str| call(login, op, &[("id", "int", n.to_string())]).ok().map(|t| described(&t, s_type, s_flavor, field)).unwrap_or_default();
+    let flavor = words("getTrsFlavor", s_flavor, "sFlavorDescr");
+    sys.rr_type = [words("getTrsType", s_type, "sTypeDescr"), flavor].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
+    (sys.kind, sys.nxdn_type) = kind_of(&sys.rr_type);
+    sys.sites = parse_sites(&call(login, "getTrsSites", &id)?)?;
     let cats = parse_categories(&call(login, "getTrsTalkgroupCats", &id)?)?;
     let all = [("sid", "int", sid.to_string()), ("tgCid", "int", "0".into()), ("tgTag", "int", "0".into()), ("tgDec", "int", "0".into())];
-    let talkgroups = parse_talkgroups(&call(login, "getTrsTalkgroups", &all)?, &cats)?;
-    Ok(RrSystem { sid, name, sites, talkgroups })
+    sys.talkgroups = parse_talkgroups(&call(login, "getTrsTalkgroups", &all)?, &cats)?.into_iter().map(|r| r.tg).collect();
+    Ok(sys)
+}
+
+/// The recorder's kind of system (and NXDN's type) a RadioReference system is, by its type's
+/// and flavor's words ("Project 25 Phase II", "Motorola Type II Smartzone", "DMR · Capacity
+/// Plus", "NXDN · Type-D"). None: one this recorder doesn't record (MPT 1327, iDEN, OpenSky…),
+/// or doesn't know by those words: the user says.
+pub fn kind_of(words: &str) -> (Option<String>, Option<String>) {
+    let w = words.to_lowercase();
+    let has = |xs: &[&str]| xs.iter().any(|x| w.contains(x));
+    let kind = if has(&["tetra"]) {
+        "tetra"
+    } else if has(&["nxdn", "nexedge", "idas"]) {
+        "nxdn"
+    } else if has(&["dmr", "capacity plus", "capacity max", "connect plus", "linked capacity", "mototrbo", "xpt"]) {
+        "dmr"
+    } else if has(&["edacs", "provoice"]) {
+        "edacs"
+    } else if has(&["ltr", "passport"]) {
+        "ltr"
+    } else if has(&["project 25", "apco", "p25"]) && !has(&["motorola type"]) {
+        "p25"
+    } else if has(&["motorola", "smartnet", "smartzone"]) {
+        "smartnet"
+    } else {
+        return (None, None);
+    };
+    let nxdn_type = (kind == "nxdn").then(|| if has(&["type-d", "type d"]) { "typeD" } else if has(&["type-c", "type c"]) { "typeC" } else { "" }).filter(|t| !t.is_empty());
+    (Some(kind.into()), nxdn_type.map(Into::into))
+}
+
+/// A system for the interface to add (it shows it first, its sites to pick): RadioReference
+/// system `sid`, with the login kept.
+pub fn to_add(sid: u32) -> Result<RrSystem, String> {
+    system(&login().ok_or(SIGN_IN_FIRST)?, sid)
 }
 
 // ── The recorder's side: what's kept of it, and what it's asked ──
@@ -211,7 +232,8 @@ pub fn update(ctx: &Ctx, short_name: &str, sid: u32) -> Result<Updated, String> 
             return Err(format!("RadioReference lists no talkgroups for system {sid}."));
         }
         let from = Origin { kind: OriginKind::RadioReference, name: format!("RadioReference system {sid}"), at: at as i64 };
-        let merged = crate::runtime::merge_talkgroups(ctx, id, rr.talkgroups, from);
+        let rows = rr.talkgroups.into_iter().map(|tg| TalkgroupRow { tg, ..TalkgroupRow::default() }).collect();
+        let merged = crate::runtime::merge_talkgroups(ctx, id, rows, from);
         let mut sites_named = 0;
         crate::server::edit_config(ctx, |c| {
             if let Some(s) = c.systems.iter_mut().find(|s| s.id == id) {
@@ -464,20 +486,53 @@ fn parse_found(text_: &str) -> Result<Vec<Found>, String> {
         .collect())
 }
 
-fn parse_name(text_: &str) -> Result<String, String> {
+/// A system's details: its name, city and System IDs, and its type and flavor (numbers).
+fn parse_details(text_: &str) -> Result<(RrSystem, u32, u32), String> {
     let d = parse(text_)?;
-    Ok(text(answer(&d)?, "sName"))
+    let r = answer(&d)?;
+    let hex = |n: Node, f: &str| u32::from_str_radix(text(n, f).trim().trim_start_matches("0x"), 16).ok();
+    let sys_ids = child(r, "sysid").map(|x| items(x).filter_map(|i| Some(RrSysId { sys_id: hex(i, "sysid").filter(|&s| s > 0)?, wacn: hex(i, "wacn").filter(|&w| w > 0) })).collect()).unwrap_or_default();
+    let sys = RrSystem { name: text(r, "sName"), city: text(r, "sCity"), sys_ids, ..Default::default() };
+    Ok((sys, number(r, "sType").unwrap_or(0), number(r, "sFlavor").unwrap_or(0)))
 }
 
+/// Field `field` of the item in a type, flavor or voice list (`getTrsType`…) that is type
+/// `s_type` (and flavor `s_flavor`, where the item has one); else of its only item.
+fn described(text_: &str, s_type: u32, s_flavor: u32, field: &str) -> String {
+    let Ok(d) = parse(text_) else { return String::new() };
+    let Ok(r) = answer(&d) else { return String::new() };
+    let list: Vec<Node> = items(r).collect();
+    let is = |i: &Node| number::<u32>(*i, "sType") == Some(s_type) && number::<u32>(*i, "sFlavor").is_none_or(|f| f == s_flavor);
+    list.iter().find(|i| is(i)).or(if list.len() == 1 { list.first() } else { None }).map(|i| text(*i, field).trim().to_string()).unwrap_or_default()
+}
+
+/// A system's sites: their numbers, name, NAC, where they are, and their frequencies, each with
+/// its LCN and whether it's a control channel (`use` "c"; an alternate one "a").
 fn parse_sites(text_: &str) -> Result<Vec<RrSite>, String> {
     let d = parse(text_)?;
     let r = answer(&d)?;
+    let place = |n: Node, f: &str| number::<f64>(n, f).filter(|x| *x != 0.0 && x.is_finite());
     Ok(items(r)
         .map(|s| RrSite {
             rfss: number(s, "rfss"),
             site: number(s, "siteNumber"),
+            nac: u16::from_str_radix(text(s, "nac").trim(), 16).ok().filter(|&n| n > 0),
             name: text(s, "siteDescr"),
-            freqs_hz: child(s, "siteFreqs").map(|f| items(f).filter_map(|x| number::<f64>(x, "freq")).filter(|mhz| *mhz > 0.0).map(|mhz| (mhz * 1e6).round() as u64).collect()).unwrap_or_default(),
+            lat: place(s, "lat"),
+            lon: place(s, "lon"),
+            freqs: child(s, "siteFreqs")
+                .map(|f| {
+                    items(f)
+                        .filter_map(|x| {
+                            let mhz = number::<f64>(x, "freq").filter(|mhz| *mhz > 0.0)?;
+                            let used = text(x, "use").trim().to_lowercase();
+                            Some(RrFreq { hz: (mhz * 1e6).round() as u64, lcn: number(x, "lcn").filter(|&l| l > 0), control: used.starts_with('c') || used.starts_with('a'), color_code: number(x, "colorCode") })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            rebanded: number::<u32>(s, "rebanded").unwrap_or(0) != 0,
+            splinter: number::<u32>(s, "splinter").unwrap_or(0) != 0,
         })
         .collect())
 }
@@ -524,7 +579,7 @@ fn label_number(label: &str) -> Option<u32> {
     let parts: Vec<u32> = label.trim().split('-').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
     match parts[..] {
         [a, h, g] if a <= 1 && h <= 99 && g <= 255 => Some(trunk_core::ltr::ltr_talkgroup(a == 1, h as u8, g as u8)),
-        [a, fs] if a <= 15 && fs <= 157 && fs % 10 <= 7 => Some(a << 7 | (fs / 10) << 3 | fs % 10),
+        [a, fs] if a <= 15 && fs <= 157 && fs % 10 <= 7 => Some((a << 7) | ((fs / 10) << 3) | (fs % 10)),
         _ => None,
     }
 }
@@ -631,7 +686,7 @@ fn mode(rr: &str, enc: u32) -> String {
 /// that RFSS and site number, else the one with one of its control channels.
 pub fn site_name<'a>(sites: &'a [RrSite], rfss: Option<u8>, site_number: Option<u16>, ccs: &[f64]) -> Option<&'a str> {
     let by_id = (rfss.is_some() || site_number.is_some()).then(|| sites.iter().find(|s| s.site.is_some() && s.site == site_number && (rfss.is_none() || s.rfss == rfss))).flatten();
-    let by_freq = || sites.iter().find(|s| s.freqs_hz.iter().any(|f| ccs.iter().any(|c| (*f as f64 - c).abs() < 100.0)));
+    let by_freq = || sites.iter().find(|s| ccs.iter().any(|c| s.has_freq(*c)));
     by_id.or_else(by_freq).map(|s| s.name.as_str()).filter(|n| !n.is_empty())
 }
 
@@ -684,7 +739,8 @@ mod tests {
         assert_eq!(found[1].city, "");
         let s = soap("getTrsSites", r#"<return xsi:type="SOAP-ENC:Array"><item xsi:type="tns:TrsSite"><siteId xsi:type="xsd:int">1</siteId><siteNumber xsi:type="xsd:int">7</siteNumber><siteDescr xsi:type="xsd:string">North Simulcast</siteDescr><rfss xsi:type="xsd:int">1</rfss><siteFreqs xsi:type="SOAP-ENC:Array"><item xsi:type="tns:TrsSiteFreq"><lcn xsi:type="xsd:int">0</lcn><freq xsi:type="xsd:decimal">857.9875</freq><use xsi:type="xsd:string">d</use></item><item xsi:type="tns:TrsSiteFreq"><freq xsi:type="xsd:decimal">858.2125</freq><use xsi:type="xsd:string"></use></item></siteFreqs></item></return>"#);
         let sites = parse_sites(&s).unwrap();
-        assert_eq!(sites, [RrSite { rfss: Some(1), site: Some(7), name: "North Simulcast".into(), freqs_hz: vec![857_987_500, 858_212_500] }]);
+        let freq = |hz, lcn, control| RrFreq { hz, lcn, control, color_code: None };
+        assert_eq!(sites, [RrSite { rfss: Some(1), site: Some(7), name: "North Simulcast".into(), freqs: vec![freq(857_987_500, None, false), freq(858_212_500, None, false)], ..Default::default() }]);
         assert_eq!(site_name(&sites, Some(1), Some(7), &[]), Some("North Simulcast"), "by its RFSS and site");
         assert_eq!(site_name(&sites, None, None, &[857_987_500.0]), Some("North Simulcast"), "by a control channel");
         assert_eq!(site_name(&sites, Some(1), Some(8), &[851e6]), None);
@@ -720,7 +776,7 @@ mod tests {
             { "name": "Old Name", "radioReferenceName": "Old Name", "controlChannelsHz": [860_987_500.0] },
             { "name": "dcfd-2", "controlChannelsHz": [861_987_500.0] },
         ] }] }).to_string()).unwrap();
-        let rr = |name: &str, site: u16, hz: u64| RrSite { rfss: Some(1), site: Some(site), name: name.into(), freqs_hz: vec![hz] };
+        let rr = |name: &str, site: u16, hz: u64| RrSite { rfss: Some(1), site: Some(site), name: name.into(), freqs: vec![RrFreq { hz, ..Default::default() }], ..Default::default() };
         let sites = [rr("North / Simulcast", 1, 857_987_500), rr("Theirs", 2, 858_987_500), rr("East", 3, 1), rr("New Name", 4, 860_987_500), rr("East", 5, 861_987_500)];
         let sys = &mut c.systems[0];
         assert_eq!(name_sites(sys, &sites), 3);
@@ -772,6 +828,49 @@ mod tests {
         let m = merge_channels(&mut have, ch.clone());
         assert_eq!((m.added, m.kept, have.len(), have[0].name.as_str()), (3, 1, 4, "Mine"));
         assert_eq!(merge_channels(&mut have, ch), trunk_core::trunk::Merged { kept: 1, ..Default::default() });
+    }
+
+    /// A system to add: its name, city and System IDs (hex, WACN too), its kind in
+    /// RadioReference's words, and its sites' NAC, place, LCNs and control channels.
+    #[test]
+    fn a_system_to_add() {
+        let d = soap("getTrsDetails", r#"<return xsi:type="tns:Trs"><sName xsi:type="xsd:string">DC Fire and EMS</sName><sType xsi:type="xsd:int">8</sType><sFlavor xsi:type="xsd:int">2</sFlavor><sCity>Washington</sCity><sysid xsi:type="SOAP-ENC:Array"><item xsi:type="tns:trsSysidDef"><sysid xsi:type="xsd:string">445</sysid><wacn xsi:type="xsd:string">BEE00</wacn></item><item><sysid>0</sysid></item></sysid></return>"#);
+        let (sys, t, f) = parse_details(&d).unwrap();
+        assert_eq!((sys.name.as_str(), sys.city.as_str(), t, f), ("DC Fire and EMS", "Washington", 8, 2));
+        assert_eq!(sys.sys_ids, [RrSysId { sys_id: 0x445, wacn: Some(0xBEE00) }]);
+        let types = soap("getTrsType", r#"<return><item><sType>1</sType><sTypeDescr>Motorola Type II Smartzone</sTypeDescr></item><item><sType>8</sType><sTypeDescr>Project 25 Phase II</sTypeDescr></item></return>"#);
+        assert_eq!(described(&types, 8, 2, "sTypeDescr"), "Project 25 Phase II");
+        let flavors = soap("getTrsFlavor", r#"<return><item><sType>8</sType><sFlavor>1</sFlavor><sFlavorDescr>Phase I</sFlavorDescr></item><item><sType>8</sType><sFlavor>2</sFlavor><sFlavorDescr>Phase II</sFlavorDescr></item></return>"#);
+        assert_eq!(described(&flavors, 8, 2, "sFlavorDescr"), "Phase II");
+        assert_eq!(described(&flavors, 9, 2, "sFlavorDescr"), "", "none of its type");
+        let s = soap("getTrsSites", r#"<return><item><siteNumber>3</siteNumber><rfss>1</rfss><nac>443</nac><siteDescr>Simulcast</siteDescr><lat>38.9</lat><lon>-77.03</lon><rebanded>1</rebanded><siteFreqs><item><lcn>1</lcn><freq>855.4625</freq><use>c</use><colorCode>1</colorCode></item><item><lcn>2</lcn><freq>857.9875</freq><use>a</use></item><item><lcn>3</lcn><freq>769.90625</freq><use></use></item></siteFreqs></item><item><siteNumber>4</siteNumber><nac>0</nac><lat>0</lat></item></return>"#);
+        let sites = parse_sites(&s).unwrap();
+        let a = &sites[0];
+        assert_eq!((a.nac, a.lat, a.lon, a.rebanded, a.splinter), (Some(0x443), Some(38.9), Some(-77.03), true, false));
+        assert_eq!(a.freqs.iter().map(|f| (f.hz, f.lcn, f.control)).collect::<Vec<_>>(), [(855_462_500, Some(1), true), (857_987_500, Some(2), true), (769_906_250, Some(3), false)]);
+        assert_eq!(a.freqs[0].color_code, Some(1));
+        assert_eq!((sites[1].nac, sites[1].lat, sites[1].freqs.len()), (None, None, 0), "none given");
+    }
+
+    /// Each kind RadioReference names, as the recorder's: every trunked kind it records.
+    #[test]
+    fn every_kind_by_radioreferences_words() {
+        let k = |w: &str| kind_of(w);
+        let some = |x: &str| Some(x.to_string());
+        assert_eq!(k("Project 25 Phase II · Phase II"), (some("p25"), None));
+        assert_eq!(k("Project 25 Phase I"), (some("p25"), None));
+        assert_eq!(k("Motorola Type II Smartzone"), (some("smartnet"), None));
+        assert_eq!(k("Motorola Type II Smartzone Omnilink · APCO-25 Common Air Interface"), (some("smartnet"), None), "P25 voice, SmartNet's control channel");
+        assert_eq!(k("Motorola Type I"), (some("smartnet"), None));
+        assert_eq!(k("DMR · Capacity Plus"), (some("dmr"), None));
+        assert_eq!(k("Hytera XPT"), (some("dmr"), None));
+        assert_eq!(k("NXDN · Type-D"), (some("nxdn"), some("typeD")));
+        assert_eq!(k("Kenwood NEXEDGE"), (some("nxdn"), None));
+        assert_eq!(k("EDACS Networked · ProVoice"), (some("edacs"), None));
+        assert_eq!(k("LTR Passport"), (some("ltr"), None));
+        assert_eq!(k("LTR Standard"), (some("ltr"), None));
+        assert_eq!(k("TETRA"), (some("tetra"), None));
+        assert_eq!([k("MPT-1327"), k("iDEN"), k("")], [(None, None), (None, None), (None, None)]);
     }
 
     #[test]
