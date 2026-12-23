@@ -12,7 +12,9 @@ use super::frames::FrameErrors;
 use super::multisite::Held;
 use super::recorded::{Recorded, Seam};
 use super::units::{UnitAliases, UnitTags};
-use crate::{loudness, mbe};
+use crate::denoise::Cleaning;
+use crate::loudness::Level;
+use crate::mbe;
 
 pub struct ConcludeInfo<'a> {
     pub short_name: &'a str,
@@ -438,6 +440,64 @@ mod tests {
     use super::*;
     use super::super::calls::Voice;
 
+    /// `secs` of a call on `voice` in hiss, a 1 kHz tone held through its second half, saved with its
+    /// channel's `denoise_db` and its system's `system_db`.
+    fn saved(voice: Voice, denoise_db: Option<f32>, system_db: f32, secs: f64) -> Concluded {
+        let audio: Vec<f32> = crate::dsp::inband::units::tests::noise((secs * 8000.0) as usize, 1)
+            .into_iter()
+            .enumerate()
+            .map(|(i, hiss)| {
+                let tone = if i as f64 >= secs * 4000.0 { 0.3 * (std::f32::consts::TAU * i as f32 / 8.0).sin() } else { 0.0 };
+                tone + 0.01 * hiss
+            })
+            .collect();
+        let mut rec = Recorded::new(crate::trunk::inband::InBandSpec::default());
+        rec.push(&audio, &[], 0.0);
+        rec.finish();
+        assert!(!rec.inband.segs().is_empty(), "the tone is found");
+        let cx = SaveContext {
+            rules: SaveRules { normalize: false, analog_denoise_db: system_db, ..Default::default() },
+            keep_encrypted: false,
+            short_name: "conv",
+            system_type: SystemKind::Conventional,
+            system_id: Default::default(),
+            site: "",
+            site_id: Default::default(),
+            epoch_ms_at_zero: 0.0,
+            units: None,
+            unit_tags: None,
+            signals: &[],
+            first_s: None,
+            call_num: None,
+            first_talker: None,
+        };
+        save_call(Held::new(Call { voice, denoise_db, ..Default::default() }, rec, RecordedOn { recorder: 0, source: 0 }), &cx).expect("kept")
+    }
+
+    /// Asked for on its channel or its system, an analog call asks for a cleaned copy beside its audio,
+    /// which is as it was: quieter where there was only hiss, its tone untouched. Not a digital one, nor
+    /// one whose channel says 0.
+    #[test]
+    fn an_analog_call_asks_for_a_cleaned_copy() {
+        let db = |x: &[f32]| 10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).log10();
+        for voice in [Voice::Fm, Voice::Am] {
+            let (off, on) = (saved(voice, None, 0.0, 8.0), saved(voice, Some(12.0), 0.0, 8.0));
+            assert!(off.cleaning.is_none());
+            assert_eq!((&on.audio, on.record.to_json()), (&off.audio, off.record.to_json()));
+            let cleaned = on.cleaning.expect("asked for").cleaned();
+            assert_eq!(cleaned.len(), on.audio.len());
+            assert!(db(&cleaned[4000..28_000]) < db(&on.audio[4000..28_000]) - 8.0);
+            assert_eq!(cleaned[40_000..56_000], on.audio[40_000..56_000], "the tone");
+        }
+        assert_eq!(saved(Voice::Fm, None, 9.0, 8.0).cleaning.map(|c| c.max_db), Some(9.0), "its system's");
+        assert_eq!(saved(Voice::Fm, Some(12.0), 9.0, 8.0).cleaning.map(|c| c.max_db), Some(12.0), "its channel's wins");
+        assert!(saved(Voice::Fm, Some(0.0), 9.0, 8.0).cleaning.is_none(), "off on its channel");
+        assert!(saved(Voice::P25, Some(12.0), 9.0, 8.0).cleaning.is_none(), "digital");
+        // (Asked for, levelled as the call is.)
+        let level = saved(Voice::Fm, Some(12.0), 0.0, 8.0).cleaning.unwrap().level;
+        assert_eq!(level, Level { normalize: false, gain_db: 0.0 });
+    }
+
     #[test]
     fn tones_are_written_with_their_sender() {
         use super::super::calls::CallSource;
@@ -617,6 +677,9 @@ pub struct SaveRules {
     /// under the limiter (Trunk Recorder's digitalLevels / analogLevels).
     pub digital_gain_db: f32,
     pub analog_gain_db: f32,
+    /// Analog calls' steady noise reduced by up to this in their .m4a, dB; 0 = left as it is (a
+    /// conventional channel's own wins: [`Call::denoise_db`]).
+    pub analog_denoise_db: f32,
     /// Drop an analog conventional call that held one steady sound throughout (hiss, a whistle:
     /// [`NotSaved::Noise`]). The app's config turns it on (`keepNoiseCalls` off), except where calls
     /// are kept for what's decoded from them (`dataOnly`).
@@ -625,7 +688,7 @@ pub struct SaveRules {
 
 impl Default for SaveRules {
     fn default() -> Self {
-        SaveRules { keep_silent: false, min_call_s: 0.0, min_transmission_s: 0.0, normalize: true, digital_gain_db: 0.0, analog_gain_db: 0.0, drop_noise: false }
+        SaveRules { keep_silent: false, min_call_s: 0.0, min_transmission_s: 0.0, normalize: true, digital_gain_db: 0.0, analog_gain_db: 0.0, analog_denoise_db: 0.0, drop_noise: false }
     }
 }
 
@@ -642,6 +705,15 @@ pub struct Concluded {
     pub base_name: String,
     /// 8 kHz mono in [−1, 1].
     pub audio: Vec<f32>,
+    /// Its .m4a's cleaned copy, to be made where the .m4a is ([`Cleaning::cleaned`]). None: not asked
+    /// for ([`denoise_asked`]), or not analog.
+    pub cleaning: Option<Cleaning>,
+}
+
+/// How far a call's steady noise is reduced in its .m4a, dB: an analog one's, as its channel says, else
+/// its system ([`SaveRules::analog_denoise_db`]). None: it isn't.
+fn denoise_asked(call: &Call, rules: &SaveRules) -> Option<f32> {
+    Some(call.denoise_db.unwrap_or(rules.analog_denoise_db)).filter(|&db| db > 0.0 && call.voice.analog())
 }
 
 /// What saving a call needs from its system.
@@ -751,11 +823,10 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
         return Err(Unsaved { call_num: cx.call_num.unwrap_or(call.id), why, record, frames: frames.count() as u64, bad_frames, call });
     }
     let gain_db = if call.voice.analog() { rules.analog_gain_db } else { rules.digital_gain_db } as f64;
-    if rules.normalize {
-        loudness::normalize(&mut audio, mbe::SAMPLE_RATE, gain_db);
-    } else {
-        loudness::gain(&mut audio, mbe::SAMPLE_RATE, gain_db);
-    }
+    let level = Level { normalize: rules.normalize, gain_db };
+    // (Before levelling, so its level is set from the cleaned speech; done off this thread.)
+    let cleaning = denoise_asked(&call, &rules).map(|max_db| Cleaning { audio: audio.clone(), max_db, tones: inband.segs().iter().map(ToneSeg::range).collect(), level });
+    level.apply(&mut audio);
     let (record, base_name) = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64);
-    Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio })
+    Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio, cleaning })
 }

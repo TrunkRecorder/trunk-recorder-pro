@@ -208,8 +208,10 @@ table.site-checks tr.q-poor td:first-child { box-shadow: inset 3px 0 0 var(--bad
 .tg-name { font-weight: 600; cursor: help; }
 .badge { margin-left: 6px; font-size: 11px; padding: 1px 5px; border-radius: 3px; font-weight: 700; letter-spacing: 0.04em; }
 .badge.bad { background: var(--bad); color: #fff; }
-.badge.update { background: var(--accent); color: var(--accent-ink); text-decoration: none; cursor: pointer; }
+.badge.update { border: 0; font-family: inherit; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
 .badge.update:hover { filter: brightness(1.1); }
+.update-cmd { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+.update-cmd pre { flex: 1; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .patched { color: var(--muted); margin-top: 2px; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 4px; }
 .dot-recording { background: var(--rec); }
@@ -809,7 +811,7 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 
 .setup table input, .setup table select { padding: 5px 8px; font-size: 13.5px; border-radius: 7px; }
 .setup table select { min-width: 112px; }
-.setup table.channels td:nth-child(2) input { min-width: 112px; }
+.setup table.channels td:nth-child(2) input:not(.toggle *, .slider-number *) { min-width: 112px; }
 .setup table.channels input.narrow { width: 5em; }
 .setup .table-wrap.channels-wrap { border: 1px solid var(--line); border-radius: 10px; }
 .setup table.channels th { background: var(--panel); }
@@ -1052,18 +1054,9 @@ h2.big { font-size: 26px; text-transform: none; letter-spacing: -0.01em; color: 
 .choice button { background: transparent; border: 0; padding: 5px 12px; cursor: pointer; color: var(--muted); font-size: 13px; }
 .choice button.on { background: var(--panel-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 
-.heatstrip, .ribbon { display: flex; gap: 2px; width: 100%; }
-.heatstrip .cell, .ribbon .cell { flex: 1 1 0; min-width: 1px; border-radius: 2px; }
-.heatstrip .cell.empty, .ribbon .cell.none { background: var(--cell-empty); }
-.seq-0 { background: var(--seq-0); } .seq-1 { background: var(--seq-1); } .seq-2 { background: var(--seq-2); }
-.seq-3 { background: var(--seq-3); } .seq-4 { background: var(--seq-4); } .seq-5 { background: var(--seq-5); }
-.hot-0 { background: var(--ok); opacity: 0.55; } .hot-1 { background: var(--hot-1); } .hot-2 { background: var(--hot-2); }
-.hot-3 { background: var(--hot-3); } .hot-4 { background: var(--hot-4); } .hot-5 { background: var(--hot-5); }
-.ribbon .cell.ok { background: color-mix(in srgb, var(--ok) 65%, transparent); }
-.ribbon .cell.warn { background: var(--warn); }
-.ribbon .cell.bad { background: var(--bad); }
-.ribbon { gap: 1px; }
-.ribbon .cell { border-radius: 1px; }
+/* (A canvas each: charts.tsx Cells paints the cells from the ramps above.) */
+.heatstrip, .ribbon { position: relative; width: 100%; }
+.heatstrip canvas, .ribbon canvas { display: block; }
 .bars { display: block; width: 100%; }
 .hist-bars { display: flex; align-items: flex-end; gap: 4px; }
 .hist-col { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
@@ -1456,6 +1449,10 @@ table.channels tr.rule-edit .field-hint { display: block; max-width: 72ch; white
 .row-editor .row-name { display: flex; flex-direction: column; gap: 2px; }
 .row-editor .row-name input { width: 15ch; }
 .row-editor .row-name:first-child input { width: 22ch; }
+.row-editor .slider-number { min-width: 190px; }
+/* Two digits and their unit. */
+.setup table.channels .denoise .with-unit { width: auto; }
+.setup table.channels .denoise .with-unit > input { width: calc(2ch + var(--unit-ch, 2) * 1ch + 32px); }
 /* A talkgroup's or radio's names, edited on its page (under its heading). */
 .hero .names-editor { flex-basis: 100%; }
 .names-editor .field-hint { flex-basis: 100%; }
@@ -1850,7 +1847,7 @@ select:disabled { cursor: default; opacity: 0.6; }
 .with-unit { position: relative; display: inline-flex; min-width: 0; }
 .field > .with-unit, .slider-number > .with-unit { display: flex; }
 .field > .with-unit > input { width: 100%; }
-.setup .with-unit > input, .with-unit > input { padding-right: calc(var(--unit-ch, 2) * 1ch + 20px); }
+.setup .with-unit > input, .with-unit > input, .setup table.channels .with-unit > input { padding-right: calc(var(--unit-ch, 2) * 1ch + 20px); }
 .with-unit > .unit { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 13px; color: var(--muted); pointer-events: none; }
 .field:has(.with-unit) .label-unit, .toggle:has(.with-unit) .label-unit { display: none; }
 .slider-number { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -1858,7 +1855,7 @@ select:disabled { cursor: default; opacity: 0.6; }
 .slider-number > .with-unit { flex: 0 0 auto; width: calc(6ch + var(--unit-ch, 2) * 1ch + 44px); }
 .slider-number > .with-unit > input, .slider-number > input.mono { width: 100%; }
 .slider-number > input.mono { flex: 0 0 7ch; }
-.setup .field .slider-number > input[type="range"] { padding: 0; border: 0; background: transparent; }
+.setup .field .slider-number > input[type="range"], .setup table.channels .slider-number > input[type="range"] { padding: 0; border: 0; background: transparent; }
 
 /* --- Where a value is from: another's ("from Recording"), or set here (a dot) --- */
 .field-label { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; }
@@ -1924,3 +1921,11 @@ button.origin:hover { color: var(--accent); }
 a.btn:not(.primary):not(.danger) { color: var(--text); }
 /* A setting that can't be set now (x-enabled-when): there, greyed */
 fieldset.field-off { margin: 0; padding: 0; border: 0; min-width: 0; opacity: 0.5; }
+
+/* RadioReference (RadioReference.tsx): sign-in, a system's link. */
+.rr-fields { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.rr-fields input { flex: 1 1 10rem; min-width: 8rem; }
+.rr-found { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.rr-changes { margin: 4px 0 8px; padding-left: 1.2em; max-height: 14rem; overflow: auto; font-size: 0.85em; }
+.rr-account, .rr-link { display: grid; gap: 4px; }
+.rr-link a.chip { margin-right: 4px; }

@@ -11,7 +11,9 @@
 // system with sites can be checked first: which of them can be heard here
 // (the survey listens to their frequencies), the ones that can kept ticked.
 // A RadioReference sites export (trs_sites_NNNN.csv) imports the same way,
-// its kind of system chosen here, the sites far away left out.
+// its kind of system chosen here, the sites far away left out; and so does a
+// system RadioReference itself gives, asked with the user's login
+// (radioReferenceBundle: its kind known, its talkgroups too, linked to it).
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
@@ -22,16 +24,21 @@ import { cleanShortName } from "./fieldText.ts";
 import { hzOf } from "./rules.ts";
 import { webUrl } from "./StoreParts.tsx";
 import { Modal } from "./Identify.tsx";
-import type { Config, OriginFrom, Site, System, Talkgroup } from "./protocol.ts";
+import type { Config, OriginFrom, RadioReferenceSystem, Site, System, Talkgroup } from "./protocol.ts";
 import { freeSiteName } from "./siteNames.ts";
 import { mergeTalkgroups, readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
 
 export interface Bundle {
   format: "trp-system";
   v: 1;
-  source: { directory: string; id: string; rev: number; url?: string; licensee?: string };
+  /** Where it came from: a directory (its address), a file (none), RadioReference (`radioReference`: its system's number there). */
+  source: { directory: string; id: string; rev: number; url?: string; licensee?: string; radioReference?: number };
   system: SystemInput & { sites: Partial<Site>[] };
   talkgroupsCsv: string;
+  /** Its talkgroups as rows (RadioReference's), instead of a file. */
+  talkgroups?: Talkgroup[];
+  /** What its source calls its kind of system ("Project 25 Phase II"). */
+  kindWords?: string;
   /** Where each site is (lat, lon), where known (a sites file says). */
   locations?: ([number, number] | null)[];
   /** A sites file: each site's frequencies by where they are in its row, from 1 (what an EDACS site's LCNs are: asType). */
@@ -119,6 +126,65 @@ export function asType(b: Bundle, type: NonNullable<SystemInput["type"]>): Bundl
   return { ...b, system: { ...b.system, type, sites: b.system.sites.map(site) } };
 }
 
+/** A site name as the config keeps one: on one line, without what a folder name can't hold (as the recorder's). */
+const cleanName = (n: string) => n.split(/\s+/).filter(Boolean).join(" ").replace(/[/\\:*?"<>|]/g, "-");
+
+/** SmartNet's band plan for a site on these control channels: 800 MHz's (rebanded, splinter, as RadioReference says), 900's; else none (the survey learns it). */
+function smartnetBandplan(ccs: number[], rebanded: boolean, splinter: boolean): string | undefined {
+  if (ccs.some((f) => f >= 851e6 && f < 870e6)) return rebanded ? "800_reband" : splinter ? "800_splinter" : "800_standard";
+  if (ccs.some((f) => f >= 935e6 && f < 941e6)) return "900";
+  return undefined;
+}
+
+/**
+ * A system RadioReference gives (radioReferenceSystem) as a bundle: its sites
+ * with frequencies, their control channels (none marked: all of them; the rest
+ * as voice channels), P25's identity (RFSS, site, NAC; System ID and WACN when
+ * it has one), where they are, each frequency's LCN; its talkgroups; and its
+ * link to RadioReference. Of the kind it is (asType: where that kind watches its
+ * frequencies, an EDACS or LTR site's by LCN, SmartNet's band plan, NXDN's
+ * type); a kind this recorder doesn't know it by is left for the import to ask.
+ */
+export function radioReferenceBundle(rr: RadioReferenceSystem): Bundle {
+  const one = rr.sysIds.length === 1 ? rr.sysIds[0] : null;
+  const rrSites = rr.sites.filter((s) => s.freqs.length);
+  const sites: Partial<Site>[] = rrSites.map((s, k) => {
+    const marked = s.freqs.filter((f) => f.control).map((f) => f.hz);
+    const name = cleanName(s.name) || undefined;
+    const expect = Object.fromEntries(Object.entries({ rfss: s.rfss, site: s.site, nac: s.nac, sysId: one?.sysId, wacn: one?.wacn }).filter(([, v]) => v !== null && v !== undefined));
+    return {
+      name: name ?? `${rr.name || "site"} ${k + 1}`,
+      ...(name ? { radioReferenceName: name } : {}),
+      controlChannelsHz: marked.length ? marked : s.freqs.map((f) => f.hz),
+      voiceChannelsHz: marked.length ? s.freqs.filter((f) => !f.control).map((f) => f.hz) : [],
+      expect,
+    };
+  });
+  const b: Bundle = {
+    format: "trp-system",
+    v: 1,
+    source: { directory: "", id: `rr-${rr.sid}`, rev: 0, url: `https://www.radioreference.com/db/sid/${rr.sid}`, radioReference: rr.sid },
+    system: { name: rr.name || undefined, shortName: rr.name || `rr-${rr.sid}`, radioReference: { sid: rr.sid }, ...(rr.nxdnType ? { nxdnType: rr.nxdnType } : {}), sites },
+    talkgroupsCsv: "",
+    talkgroups: rr.talkgroups,
+    ...(rr.rrType ? { kindWords: rr.rrType } : {}),
+    locations: rrSites.map((s) => (s.lat !== null && s.lon !== null ? [s.lat, s.lon] : null)),
+    byPosition: rrSites.map((s) => Object.fromEntries(s.freqs.filter((f) => f.lcn).map((f) => [f.lcn, f.hz]))),
+  };
+  if (!rr.kind) return b;
+  const typed = asType(b, rr.kind);
+  typed.system.sites = typed.system.sites.map((x, k) => {
+    const s = rrSites[k];
+    if (rr.kind === "ltr") return { ...x, lcnTableHz: b.byPosition![k], voiceChannelsHz: [] };
+    if (rr.kind === "smartnet") {
+      const plan = smartnetBandplan(x.controlChannelsHz ?? [], s.rebanded, s.splinter);
+      return plan ? { ...x, bandplan: plan } : x;
+    }
+    return x;
+  });
+  return typed;
+}
+
 /** How far apart two places are, miles (haversine). */
 export function miles(a: [number, number], b: [number, number]): number {
   const r = Math.PI / 180;
@@ -149,7 +215,8 @@ export function importUrl(hash: string, directory: string): string | null {
  * its licenses, one with its call sign. -1: none.
  */
 export function findExisting(c: Config, b: Bundle): number {
-  const byLink = c.systems.findIndex((s) => s.directory?.id === b.source.id);
+  const rr = b.source.radioReference;
+  const byLink = c.systems.findIndex((s) => (rr ? s.radioReference?.sid === rr : s.directory?.id === b.source.id));
   if (byLink >= 0) return byLink;
   const ids = b.system.sites.map((s) => s.expect ?? {});
   const ccs = new Set(b.system.sites.flatMap((s) => s.controlChannelsHz ?? []));
@@ -168,10 +235,11 @@ export function freeShortName(c: Config, wanted: string): string {
 }
 
 /** The bundle's talkgroups (its talkgroup file, read). */
-const bundleTalkgroups = (b: Bundle): Talkgroup[] => (b.talkgroupsCsv.trim() ? readTalkgroupFile(b.talkgroupsCsv).talkgroups : []);
+const bundleTalkgroups = (b: Bundle): Talkgroup[] => b.talkgroups ?? (b.talkgroupsCsv.trim() ? readTalkgroupFile(b.talkgroupsCsv).talkgroups : []);
 
 /** Where the bundle's talkgroups came from: its directory (by its host), else the file it was read from. */
 function bundleOrigin(b: Bundle): OriginFrom {
+  if (b.source.radioReference) return { kind: "radioReference", name: `RadioReference system ${b.source.radioReference}` };
   if (!b.source.directory) return { kind: "file", name: b.source.id };
   try {
     return { kind: "directory", name: new URL(b.source.directory).host };
@@ -186,7 +254,7 @@ function bundleOrigin(b: Bundle): OriginFrom {
  * names (#import=…), so nothing else it carries (plugins' settings, sharing, keys, recording rules, radios, settings
  * this version doesn't know) is added unseen.
  */
-const BUNDLE_SYSTEM_KEYS: readonly string[] = ["shortName", "name", "type", "fcc", "directory", "nxdnType", "defaultMode"];
+const BUNDLE_SYSTEM_KEYS: readonly string[] = ["shortName", "name", "type", "fcc", "directory", "radioReference", "nxdnType", "defaultMode"];
 const only = <T extends object>(x: T, keys: readonly string[]): Partial<T> => Object.fromEntries(Object.entries(x).filter(([k]) => keys.includes(k))) as Partial<T>;
 /** A bundle's site, its radio description alone. */
 export const bundleSite = (x: Partial<Site>): Partial<Site> => only(x, SITE_FIELDS);
@@ -201,6 +269,8 @@ export function addSystem(b: Bundle, shortName: string, sites: number[], talkgro
     // (Each named by someone else: two may have been given one name, or another system's here.)
     for (const site of theirs.sites.filter((_, k) => sites.includes(k)).map((s) => normalizeSite(s, sys))) {
       if (site.name) site.name = freeSiteName(x, sys, site.name);
+      // (RadioReference's name, as it ends up: while it's the site's name, it's RadioReference's.)
+      if (site.radioReferenceName) site.radioReferenceName = site.name;
       sys.sites.push(site);
     }
     x.systems.push(sys);
@@ -209,9 +279,34 @@ export function addSystem(b: Bundle, shortName: string, sites: number[], talkgro
   if (theirs.length) setTalkgroups(shortName, mergeTalkgroups(talkgroups[shortName] ?? [], theirs).talkgroups, bundleOrigin(b));
 }
 
+/** Which of system `s`'s sites the bundle's site `n` is: by directory ID, control channel, or RFSS and site number. */
+const siteHad = (s: System, n: Partial<Site>): Site | undefined =>
+  s.sites.find(
+    (y) =>
+      (n.directoryId && y.directoryId === n.directoryId) ||
+      y.controlChannelsHz.some((f) => (n.controlChannelsHz ?? []).includes(f)) ||
+      (n.expect?.rfss != null && n.expect.site != null && y.expect.rfss === n.expect.rfss && y.expect.site === n.expect.site),
+  );
+
+/**
+ * The sites ticked first of a RadioReference system's. It lists every site there is, a whole
+ * state's for some: the ones you have, or the only one; the rest are yours to pick.
+ */
+export function sitesTicked(b: Bundle, c: Config | null): number[] {
+  const i = c ? findExisting(c, b) : -1;
+  const all = b.system.sites.map((_, k) => k);
+  return all.length === 1 ? all : i >= 0 ? all.filter((k) => siteHad(c!.systems[i], b.system.sites[k])) : [];
+}
+
+/** Show a RadioReference system's import, its sites to pick (sitesTicked). */
+export function openRadioReference(rr: RadioReferenceSystem): void {
+  const b = radioReferenceBundle(rr);
+  openImport(b, sitesTicked(b, snapshot().config));
+}
+
 /**
  * Update system `i` of the config with the bundle's: its directory link,
- * these sites (a site it has, by directory ID or control channel, gets the
+ * these sites (a site it has: siteHad, gets the
  * link and any channels it lacks; others are added), licenses and talkgroups
  * it lacks. Nothing of the user's is replaced. Returns the talkgroups added.
  */
@@ -221,10 +316,11 @@ export function updateSystem(b: Bundle, i: number, sites: number[], talkgroups: 
     const s = x.systems[i];
     shortName = s.shortName;
     if (b.source.directory) s.directory = { id: b.system.directory?.id ?? b.source.id };
+    if (b.source.radioReference && s.radioReference?.sid !== b.source.radioReference) s.radioReference = { sid: b.source.radioReference };
     if (!s.name && b.system.name) s.name = b.system.name;
     for (const k of sites) {
       const n = b.system.sites[k];
-      const have = s.sites.find((y) => (n.directoryId && y.directoryId === n.directoryId) || y.controlChannelsHz.some((f) => (n.controlChannelsHz ?? []).includes(f)));
+      const have = siteHad(s, n);
       if (have) {
         if (n.directoryId) have.directoryId = n.directoryId;
         have.controlChannelsHz = [...new Set([...have.controlChannelsHz, ...(n.controlChannelsHz ?? [])])];
@@ -233,6 +329,7 @@ export function updateSystem(b: Bundle, i: number, sites: number[], talkgroups: 
       } else {
         const site = normalizeSite(bundleSite(n), s);
         site.name = n.name?.trim() ? freeSiteName(x, s, n.name.trim()) : newSiteName(s, n.expect);
+        if (site.radioReferenceName) site.radioReferenceName = site.name;
         s.sites.push(site);
       }
     }
@@ -332,7 +429,8 @@ export function ImportDialog(props: { bundle: Bundle; sites?: number[]; onClose:
   const licenses = Object.keys(b.system.fcc ?? {}).length;
   const taken = [...c.systems, ...c.conventional].some((x) => x.shortName === name);
   const existing: System | undefined = same >= 0 ? c.systems[same] : undefined;
-  const fromFile = !props.bundle.source.directory;
+  const rr = props.bundle.source.radioReference;
+  const fromFile = !props.bundle.source.directory && !rr;
   const look = (only?: number[]) => {
     const why = findOnAir(lookForBundle(b, nameOf(b), only));
     return why ? setDone(`${why} The survey is in Setup → Systems, looking for it when you scan.`) : props.onClose();
@@ -341,7 +439,7 @@ export function ImportDialog(props: { bundle: Bundle; sites?: number[]; onClose:
     if (find && mode === "add") return look();
     if (mode === "update" && existing) {
       const added = updateSystem(b, same, sites, s.talkgroups);
-      setDone(`Updated ${existing.shortName}: its ${fromFile ? "" : "directory link, the "}sites and licenses it lacked, and ${added} talkgroup${added === 1 ? "" : "s"} it didn't have.`);
+      setDone(`Updated ${existing.shortName}: its ${fromFile ? "" : rr ? "RadioReference link, the " : "directory link, the "}sites and licenses it lacked, and ${added} talkgroup${added === 1 ? "" : "s"} it didn't have.`);
     } else {
       addSystem(b, name, sites, s.talkgroups);
       setDone(`Added ${name}${tgCount ? `, with ${tgCount} talkgroup${tgCount === 1 ? "" : "s"}` : ""}. Setup → Systems has it; the to-do list says if no radio covers its frequencies yet.`);
@@ -351,6 +449,10 @@ export function ImportDialog(props: { bundle: Bundle; sites?: number[]; onClose:
   const from = webUrl(b.source.url ?? `${b.source.directory}/systems/${b.source.id}`);
   const source = fromFile ? (
     <>{`${props.bundle.source.id}.csv`}</>
+  ) : rr && from ? (
+    <a href={from} target="_blank" rel="noreferrer">
+      RadioReference system {rr} ↗
+    </a>
   ) : from ? (
     <a href={from} target="_blank" rel="noreferrer">
       the directory
@@ -391,7 +493,7 @@ export function ImportDialog(props: { bundle: Bundle; sites?: number[]; onClose:
             <Figs
               inline
               items={[
-                { k: "Type", v: fromFile ? "RadioReference sites" : (b.system.type ? kindLabel(b.system.type) : "—") },
+                { k: "Type", v: fromFile ? "RadioReference sites" : b.system.type ? kindLabel(b.system.type) : (props.bundle.kindWords ?? "—"), title: props.bundle.kindWords },
                 { k: "Sites", v: b.system.sites.length },
                 !fromFile && { k: "Talkgroups", v: tgCount, title: "Named talkgroups" },
                 licenses > 0 && { k: "FCC licenses", v: licenses },
@@ -399,7 +501,7 @@ export function ImportDialog(props: { bundle: Bundle; sites?: number[]; onClose:
             />
             <span className="small muted">
               from {source}
-              {!fromFile && ` (version ${b.source.rev})`}
+              {!fromFile && !rr && ` (version ${b.source.rev})`}
             </span>
           </div>
           )}
@@ -413,18 +515,31 @@ export function ImportDialog(props: { bundle: Bundle; sites?: number[]; onClose:
                   </option>
                 ))}
               </select>
-              <span className="field-hint">{kind === "edacs" ? "LCNs: each frequency's place in the file — check them against RadioReference" : "As RadioReference lists it"}</span>
+              <span className="field-hint">{props.bundle.kindWords ? `RadioReference calls it ${props.bundle.kindWords}` : kind === "edacs" ? "LCNs: each frequency's place in the file — check them against RadioReference" : "As RadioReference lists it"}</span>
             </label>
           )}
           {!find && b.locations?.some(Boolean) && <Near b={b} onPick={setSites} />}
           {!find && (
           <fieldset className="stack">
-            <legend className="small">Sites</legend>
+            <legend className="small">
+              Sites <Fig v={`${sites.length}/${b.system.sites.length}`} u="ticked" />
+            </legend>
+            {b.system.sites.length > 1 && (
+              <div className="row">
+                <button type="button" className="btn ghost small" onClick={() => setSites(b.system.sites.map((_, k) => k))}>
+                  All
+                </button>
+                <button type="button" className="btn ghost small" onClick={() => setSites([])}>
+                  None
+                </button>
+              </div>
+            )}
             {b.system.sites.map((x, k) => (
               <label key={k} className="toggle small">
                 <input type="checkbox" checked={sites.includes(k)} onChange={(e) => setSites(e.target.checked ? [...sites, k] : sites.filter((y) => y !== k))} />
                 <span>
                   {bundleSiteName(x, k)} · <span className="mono">{(x.controlChannelsHz ?? []).map(mhzCell).join(", ")}</span> MHz
+                  {existing && mode === "update" && siteHad(existing, x) && <span className="chip">You have it</span>}
                 </span>
               </label>
             ))}

@@ -1124,6 +1124,10 @@ pub struct System {
     /// The directory's record of it, once shared (or added from the directory).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<DirectoryLink>,
+    /// The RadioReference system its talkgroups are taken from (and its sites' names), with
+    /// the user's own premium login; none: not linked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radio_reference: Option<RadioReferenceLink>,
     #[serde(rename = "type")]
     pub kind: SystemKind,
     pub enabled: bool,
@@ -1439,6 +1443,10 @@ pub struct Site {
     /// The directory's ID for this site, once shared (or added from the directory).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub directory_id: String,
+    /// The name RadioReference gives this site, as it was taken: while it's the site's
+    /// name, the name is RadioReference's (a share says so); renamed since, it's yours.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub radio_reference_name: String,
     pub enabled: bool,
     pub control_channels_hz: Vec<f64>,
     pub modulation: Modulation,
@@ -1586,6 +1594,33 @@ pub struct SiteName {
 #[serde(rename_all = "camelCase", default)]
 pub struct DirectoryLink {
     pub id: String,
+}
+
+/// A system's RadioReference system (its `sid`, the number in its page's address), and
+/// whether its talkgroups are taken again each day.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RadioReferenceLink {
+    pub sid: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_updated: bool,
+}
+
+/// A conventional system's RadioReference subcategories (each `scid`, the number in its page's
+/// address), and whether their channels are taken again each day.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RadioReferenceChannels {
+    pub subcats: Vec<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_updated: bool,
+}
+
+impl System {
+    /// Whether site `site`'s name is the one RadioReference gave it.
+    pub fn site_named_by_radio_reference(&self, site: &Site) -> bool {
+        !site.radio_reference_name.is_empty() && site.name.trim() == site.radio_reference_name
+    }
 }
 
 /// A system's FCC licenses, by frequency (Hz on the 6.25 kHz raster, as a
@@ -2037,6 +2072,7 @@ impl Default for System {
             share_talkgroups: true,
             site_names: vec![],
             directory: None,
+            radio_reference: None,
             fcc: BTreeMap::new(),
             kind: SystemKind::P25,
             enabled: true,
@@ -2060,6 +2096,7 @@ impl Default for Site {
             id: SiteId::default(),
             name: String::new(),
             directory_id: String::new(),
+            radio_reference_name: String::new(),
             enabled: true,
             control_channels_hz: vec![],
             modulation: Modulation::Auto,
@@ -2116,6 +2153,10 @@ pub struct Conventional {
     /// licensees'): see [`FccLicenses`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fcc: FccLicenses,
+    /// The RadioReference subcategories (a county's or agency's Fire, Law Dispatch …) its
+    /// channels are taken from, with the user's own premium login; none: not linked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radio_reference: Option<RadioReferenceChannels>,
     /// Record it.
     pub enabled: bool,
     /// Open threshold for every channel, dB above the measured noise floor.
@@ -2189,6 +2230,7 @@ impl Default for Conventional {
             short_name: "conv".into(),
             name: String::new(),
             fcc: BTreeMap::new(),
+            radio_reference: None,
             enabled: true,
             squelch_db: ConvConfig::default().squelch_db,
             auto_squelch: true,
@@ -2331,6 +2373,10 @@ pub struct Channel {
     /// A stream's row: which of its audio channels it records (both mixed, by default).
     #[serde(default, skip_serializing_if = "Stereo::is_mix")]
     pub stereo: Stereo,
+    /// Analog (or auto, on an analog call): its calls' .m4a has its steady noise reduced by up to this, dB, in
+    /// place of its system's [`Recording::denoise_db`]; 0 = not this channel's. None: as its system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denoise_db: Option<u32>,
 }
 
 /// A USRP's gain when none is given, dB (as the interface starts one).
@@ -2395,6 +2441,7 @@ impl Channel {
             receive_on: Vec::new(),
             auto_tune: false,
             stereo: Stereo::Mix,
+            denoise_db: None,
         }
     }
 
@@ -2440,6 +2487,7 @@ impl Channel {
             analog: Demod::default().tuning(self),
             pins: Default::default(),
             stereo: self.stereo,
+            denoise_db: self.denoise_db.map(|db| db as f32),
         }
     }
 
@@ -2557,6 +2605,10 @@ recording! {
             /// (Trunk Recorder's digitalLevels / analogLevels).
             pub digital_level_db: f64,
             pub analog_level_db: f64,
+            /// Analog calls' steady noise (hiss, hum) reduced by up to this, dB, in the .m4a made of
+            /// each ([`trunk_core::denoise`]); 0 = left as it is. The .wav stays as received. A
+            /// conventional channel's own [`Channel::denoise_db`] wins.
+            pub denoise_db: u32,
             /// How much a tone's level may vary, dB, and still count as one ([`limits::TONE_STEADY_DB`];
             /// the detector's own, 12, by default). A tone that fades or dips (a patched analog
             /// feed's) is missed at 6.
@@ -2830,6 +2882,7 @@ impl Default for Recording {
             normalize_audio: true,
             digital_level_db: 0.0,
             analog_level_db: 0.0,
+            denoise_db: 0,
             tone_steady_db: trunk_core::dsp::inband::audio::TONE_STEADY_DB as f64,
             archive_wav: true,
             archive_m4a: false,
@@ -2863,6 +2916,7 @@ impl RecordingOverride {
             (&mut self.tone_steady_db, TONE_STEADY_DB),
         ];
         said.extend(ranged.into_iter().filter_map(|(v, l)| l.hold(whose, v.as_mut())));
+        said.extend(DENOISE_DB.hold(whose, self.denoise_db.as_mut()));
     }
 }
 
@@ -2881,6 +2935,7 @@ impl Recording {
             normalize: self.normalize_audio,
             digital_gain_db: self.digital_level_db as f32,
             analog_gain_db: self.analog_level_db as f32,
+            analog_denoise_db: self.denoise_db as f32,
             // (A data channel's calls are kept for what's decoded from them: a data burst is steady too.)
             drop_noise: !self.keep_noise_calls && !self.data_only,
         }
@@ -4371,7 +4426,7 @@ impl Config {
                 let mut s = r.clone();
                 if let Some(now) = self.systems.iter().find(|x| same(r.id, x.id, &r.short_name, &x.short_name)) {
                     (s.plugins, s.plugin_delays, s.share, s.directory, s.fcc) = (now.plugins.clone(), now.plugin_delays.clone(), now.share, now.directory.clone(), now.fcc.clone());
-                    (s.share_site_names, s.share_talkgroups, s.site_names) = (now.share_site_names, now.share_talkgroups, now.site_names.clone());
+                    (s.share_site_names, s.share_talkgroups, s.site_names, s.radio_reference) = (now.share_site_names, now.share_talkgroups, now.site_names.clone(), now.radio_reference.clone());
                     for site in &mut s.sites {
                         if let Some(n) = now.sites.iter().find(|x| if site.id.0 != 0 { x.id == site.id } else { x.name == site.name }) {
                             site.directory_id = n.directory_id.clone();
@@ -4387,7 +4442,7 @@ impl Config {
             .map(|r| {
                 let mut v = r.clone();
                 if let Some(now) = self.conventional.iter().find(|x| same(r.id, x.id, &r.short_name, &x.short_name)) {
-                    (v.plugins, v.plugin_delays, v.fcc, v.channel_file_status) = (now.plugins.clone(), now.plugin_delays.clone(), now.fcc.clone(), now.channel_file_status.clone());
+                    (v.plugins, v.plugin_delays, v.fcc, v.channel_file_status, v.radio_reference) = (now.plugins.clone(), now.plugin_delays.clone(), now.fcc.clone(), now.channel_file_status.clone(), now.radio_reference.clone());
                 }
                 v
             })
@@ -4612,6 +4667,7 @@ impl Config {
                 let whose = format!("{}: channel {} ", v.short_name, c.place());
                 said.extend(CHANNEL_SQUELCH_DB.hold(&whose, c.squelch_db.as_mut()));
                 said.extend(BANDWIDTH_KHZ.hold(&whose, c.bandwidth_khz.as_mut()));
+                said.extend(CHANNEL_DENOISE_DB.hold(&whose, c.denoise_db.as_mut()));
             }
         }
         said
@@ -5163,15 +5219,39 @@ mod tests {
         assert!(Config::default().hold_to_limits().is_empty(), "the defaults are in range");
     }
 
+    /// A channel's `denoiseDb` (0: off on it) goes to the engine with it; one without is as its system, and
+    /// written without.
+    #[test]
+    fn a_channel_has_its_own_denoise_if_it_says_so() {
+        let c = Config::from_json(r#"{ "conventional": [{ "shortName": "fire", "channels": [{ "freqHz": 154430000, "denoiseDb": 9 }, { "freqHz": 155100000, "mode": "am" }, { "freqHz": 155200000, "denoiseDb": 0 }] }] }"#).unwrap();
+        assert_eq!(c.engine_channels().iter().map(|e| e.denoise_db).collect::<Vec<_>>(), [Some(9.0), None, Some(0.0)]);
+        let rows = serde_json::to_value(&c.conventional[0].channels).unwrap();
+        assert_eq!((&rows[0]["denoiseDb"], rows[1].get("denoiseDb")), (&serde_json::json!(9), None));
+        let half = r#"{ "conventional": [{ "shortName": "fire", "channels": [{ "freqHz": 154430000, "denoiseDb": 9.5 }] }] }"#;
+        assert!(Config::from_json(half).is_err(), "whole dB, as other whole numbers are read");
+    }
+
+    /// A system's `denoiseDb` is its calls' (trunked ones' too), a conventional system's own over the
+    /// Recording tab's; whether an .m4a is made of them is the finisher's to say, not the config's.
+    #[test]
+    fn a_systems_calls_are_denoised_as_its_recording_says() {
+        let c = Config::from_json(r#"{ "recording": { "denoiseDb": 9, "m4a": { "encoder": "none" } }, "conventional": [{ "shortName": "fire", "recording": { "denoiseDb": 0 }, "channels": [{ "freqHz": 154430000 }] }] }"#).unwrap();
+        assert_eq!(c.recording.save_rules().analog_denoise_db, 9.0);
+        assert_eq!(c.recording.with(&c.conventional[0].recording).save_rules().analog_denoise_db, 0.0);
+        assert_eq!(Recording::default().denoise_db, 0, "off unless asked");
+        let mut far = Config::from_json(r#"{ "recording": { "denoiseDb": 40 } }"#).unwrap();
+        assert!(!far.hold_to_limits().is_empty() && far.recording.denoise_db == 30);
+    }
+
     /// Every range is some setting's: [`Config::hold_to_limits`] holds each one in [`limits::ALL`].
     #[test]
     fn every_range_is_held() {
         let mut c = Config::default();
         let r = &mut c.recording;
         (r.call_timeout_s, r.min_call_s, r.max_call_s, r.min_transmission_s, r.digital_level_db, r.analog_level_db, r.tone_steady_db) = (-1.0, -1.0, -1.0, -1.0, -99.0, -99.0, -1.0);
-        (r.preroll_s, r.max_recorders, r.m4a.bitrate_kbps, r.ram_spool.size_mb, c.storage.commit_seconds) = (-1.0, 0, 0, 0, 0);
+        (r.preroll_s, r.max_recorders, r.m4a.bitrate_kbps, r.ram_spool.size_mb, r.denoise_db, c.storage.commit_seconds) = (-1.0, 0, 0, 0, 31, 0);
         let mut row = Channel::new(154_430_000.0, ConvMode::Fm);
-        (row.squelch_db, row.bandwidth_khz) = (Some(0.0), Some(0.0));
+        (row.squelch_db, row.bandwidth_khz, row.denoise_db) = (Some(0.0), Some(0.0), Some(31));
         let demod = Demod { am_low_cut_hz: Some(-1.0), squelch_open_ms: Some(-1.0), squelch_hang_ms: Some(-1.0), ..Default::default() };
         c.conventional.push(Conventional { short_name: "fire".into(), squelch_db: 0.0, demod, channels: vec![row], ..Default::default() });
         let said = c.hold_to_limits();
@@ -6506,7 +6586,7 @@ mod tests {
             code: tone.into(),
             slot: None,
             match_talkgroup: None,
-            enabled: true, auto_tune: false, receive_on: Vec::new(), stereo: Default::default(),
+            enabled: true, auto_tune: false, receive_on: Vec::new(), stereo: Default::default(), denoise_db: None,
         };
         let mut c = Config { conventional: vec![Conventional::default()], ..Default::default() };
         c.conventional[0].channels = vec![row("", None), row("D023N", None), row("151.4", Some(500)), row("94.8", None)];
@@ -6574,7 +6654,7 @@ mod tests {
             code: String::new(),
             slot: None,
             match_talkgroup: None,
-            enabled: true, auto_tune: false, receive_on: Vec::new(), stereo: Default::default(),
+            enabled: true, auto_tune: false, receive_on: Vec::new(), stereo: Default::default(), denoise_db: None,
         }];
         // Linking a new path writes the current list there.
         c.link_channel_file(0, &cfg_path, "channels.csv").unwrap();

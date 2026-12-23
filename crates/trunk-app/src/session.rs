@@ -40,10 +40,11 @@ pub enum Output {
     /// the recordings folder); `record` is its call JSON, and [`call_entry`]
     /// its history entry, which the platform sends as a `concluded` message
     /// once the files are stored.
+    /// `cleaning`: its .m4a is made from a cleaned copy, made where the .m4a is (none: from `wav`).
     /// `call`: the call as the engine had it (`call.decrypted`: some of it was decrypted with our keys).
     /// What counts the call as saved (its audio bytes, the frequency's codes heard) waits for its files:
     /// [`Session::saved`], or [`Session::lost`] when they can't be written.
-    File { rel: String, call: Call, wav: Vec<u8>, record: trunk_recorder_plugin::CallRecord },
+    File { rel: String, call: Call, wav: Vec<u8>, cleaning: Option<trunk_core::denoise::Cleaning>, record: trunk_recorder_plugin::CallRecord },
     /// An event for plugins (only those [`Session::plugin_topics`] asks for).
     Plugin(HostMessage),
     /// A piece of a signal tap's stream, for the plugins subscribed to its topic. `save`: its
@@ -2190,7 +2191,7 @@ impl Session {
                 let body = Body::Concluded { length_s: k.audio.len() as f64 / 8000.0, signal_db: r.signal, noise_db: r.noise, snr_db: r.snr, clean_pct: r.clean_voice_pct, ended: r.end_reason };
                 let r = self.call_record(Level::Info, &k.call, body);
                 self.records.push(r);
-                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), record: k.record, call: k.call });
+                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), cleaning: k.cleaning, record: k.record, call: k.call });
             }
             // Once a run for each frequency and call sign: the platform takes it into the config.
             Event::CallSign { system, freq_hz, call_sign } => {

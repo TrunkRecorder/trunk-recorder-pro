@@ -27,6 +27,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # RadioReference's app key for Trunk Recorder Pro, built in (radioreference.rs). Empty on forks'
+  # PRs: such a build asks for one at sign-in.
+  TRP_RADIOREFERENCE_APP_KEY: ${{ secrets.TRP_RADIOREFERENCE_APP_KEY }}
 
 jobs:
   meta:

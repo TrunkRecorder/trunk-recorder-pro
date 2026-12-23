@@ -50,8 +50,10 @@ COPY docs/api/ docs/api/
 COPY packaging/icons/ packaging/icons/
 COPY web/src/protocol.ts web/src/protocol.ts
 COPY --from=web /src/web/dist web/dist
+# (RadioReference's app key, when the build is given it: built in, never in a layer.)
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
+    --mount=type=secret,id=rr_app_key,env=TRP_RADIOREFERENCE_APP_KEY \
     cargo build --locked -p trunk-pro --profile dist \
     && cp target/dist/trunk-pro /usr/local/bin/trunk-pro
 

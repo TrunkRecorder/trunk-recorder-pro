@@ -15,8 +15,9 @@
 //! radio; samples and tune confirmations go back in.
 
 use serde_json::{json, Value};
+use trunk_core::identify::{Kind, Receivers};
 use trunk_core::sitecheck::{self, Site};
-use trunk_core::survey::{Command, GainState, HzRange, Kind, Receivers, ScanRange, Stage, Survey, SurveyConfig, BANDS};
+use trunk_core::survey::{Command, GainState, HzRange, ScanRange, Stage, Survey, SurveyConfig, BANDS};
 
 use crate::config::{Config, SiteIdentity, Source, SourceKind};
 use crate::place::{busiest_window, Placing, Weighted};
@@ -288,9 +289,9 @@ impl SurveySession {
         if let Some(m) = s.system() {
             out.extend(m.advertised_hz.into_iter().chain(m.secondary.iter().copied()).map(|f| crate::licenses::Signal { freq_hz: f as f64, width_hz: None }));
         }
-        let mut cands: Vec<_> = s.candidates().iter().filter(|c| c.kind != Kind::Other || c.snr_db >= 10.0).collect();
-        cands.sort_by(|a, b| (a.kind == Kind::Other).cmp(&(b.kind == Kind::Other)).then(b.snr_db.total_cmp(&a.snr_db)));
-        out.extend(cands.iter().map(|c| crate::licenses::Signal { freq_hz: s.corrected(c.freq_hz).unwrap_or(c.freq_hz), width_hz: Some(c.width_hz) }));
+        let mut cands: Vec<_> = s.candidates().iter().filter(|c| c.signal.kind != Kind::Other || c.snr_db >= 10.0).collect();
+        cands.sort_by(|a, b| (a.signal.kind == Kind::Other).cmp(&(b.signal.kind == Kind::Other)).then(b.snr_db.total_cmp(&a.snr_db)));
+        out.extend(cands.iter().map(|c| crate::licenses::Signal { freq_hz: s.corrected(c.signal.freq_hz).unwrap_or(c.signal.freq_hz), width_hz: Some(c.width_hz) }));
         out
     }
 
@@ -318,15 +319,16 @@ impl SurveySession {
             .candidates()
             .iter()
             // (A frequency looked for is shown whatever it showed: a site check needs its quiet ones.)
-            .filter(|c| c.target.is_some() || c.kind != Kind::Other || c.snr_db >= 6.0)
+            .filter(|c| c.target.is_some() || c.signal.kind != Kind::Other || c.snr_db >= 6.0)
             .map(|c| {
+                let x = &c.signal;
                 json!({
-                    "freqHz": c.freq_hz.round(), "correctedHz": s.corrected(c.freq_hz).map(f64::round), "band": c.band, "snrDb": (c.snr_db * 10.0).round() / 10.0,
-                    "widthHz": c.width_hz.round(), "kind": c.kind.as_str(), "label": c.kind.label(), "frames": c.frames, "good": c.good, "bad": c.bad,
-                    "modulation": c.modulation, "identity": id(&c.identity),
-                    "dmr": c.dmr.map(|d| json!({ "variant": d.variant.map(|v| v.name()), "colorCode": d.color_code })),
-                    "nxdn": c.nxdn.map(|n| json!({ "rate": n.rate.name(), "ran": n.ran, "system": n.location.map(|l| l.0), "site": n.location.map(|l| l.1) })),
-                    "tetra": c.tetra.map(|t| json!({ "mainHz": t.main_hz.map(f64::round) })),
+                    "freqHz": x.freq_hz.round(), "correctedHz": s.corrected(x.freq_hz).map(f64::round), "band": c.band, "snrDb": (c.snr_db * 10.0).round() / 10.0,
+                    "widthHz": c.width_hz.round(), "kind": x.kind.as_str(), "label": x.kind.label(), "frames": x.frames, "good": x.good, "bad": x.bad,
+                    "modulation": x.modulation, "identity": id(&x.identity),
+                    "dmr": x.dmr.map(|d| json!({ "variant": d.variant.map(|v| v.name()), "colorCode": d.color_code })),
+                    "nxdn": x.nxdn.map(|n| json!({ "rate": n.rate.name(), "ran": n.ran, "system": n.location.map(|l| l.0), "site": n.location.map(|l| l.1) })),
+                    "tetra": x.tetra.map(|t| json!({ "mainHz": t.main_hz.map(f64::round) })),
                     "targetHz": c.target, "up": c.up.map(|u| (u * 100.0).round() / 100.0),
                 })
             })

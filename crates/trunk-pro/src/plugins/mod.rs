@@ -452,7 +452,7 @@ pub fn notes_to_log() -> host::Notes {
                 log(&plugin, true, &message);
             }
         }
-        Note::Notice { .. } => {}
+        Note::Notice { .. } | Note::Ended { .. } => {}
         Note::Result { plugin, path, outcome, message, .. } => {
             if outcome == Outcome::Failed {
                 log(&plugin, true, &format!("{path}: {message}"));

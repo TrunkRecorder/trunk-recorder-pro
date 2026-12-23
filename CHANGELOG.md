@@ -7,6 +7,19 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **Talkgroups from RadioReference** (#138). Sign in with your own RadioReference premium login on a system's
+  card (**RadioReference**), paste its RadioReference page, and **Take talkgroups**. Any trunked system works
+  (P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA); for P25 and SmartNet, **Find System ID** looks it up by the
+  System ID the recorder hears. Updates merge: talkgroups you typed in or loaded keep your names, RadioReference's
+  follow its changes, and sites you didn't name get RadioReference's names. **Keep updated** takes them again daily.
+  A conventional system takes its channels from RadioReference subcategories. The login stays on the recorder and
+  is never shown again. Config: a system's `radioReference`, a conventional system's `radioReference`.
+  **Add a system → From RadioReference…** adds a trunked system you don't have yet, from its page or its
+  System ID: its sites (pick the ones near you), control channels, site identity and LCNs, its kind and its
+  talkgroups, linked to RadioReference.
+  **See what changes first**: Take talkgroups and Update now list each talkgroup added, renamed, kept and removed, and
+  the sites named, before anything is saved. **Add sites…** on a linked system lists its sites on RadioReference, to
+  tick the ones you want. Apps have both: `radioReferencePreview` and `radioReferenceSystem`.
 - **Compressed messages for phones and remote links.** An app or interface that connects to `/api/ws?deflate=1` is
   sent long messages compressed, which on a busy recorder is most of what it receives: in one test, 79% less text and
   66% less overall with live audio playing. The built-in interface and client.js ask for it when the recorder is on
@@ -15,6 +28,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
   and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**
   takes its name along. They stay on your recorder. Config: a system's `siteNames`.
+- **Noise reduction for analog calls** (#460). Recording → **Analog noise reduction, dB** (off to begin with) takes
+  steady hiss out of analog calls' `.m4a` files, trunked (SmartNet, EDACS, LTR) and conventional, those plugins
+  upload too. A system can have its own, and a conventional channel too (its **Edit** → **Denoise**; 0 is off on it).
+  The `.wav` and live audio stay as received. It's done as the `.m4a` is made, so decoding never waits for it.
+  Config: `recording.denoiseDb`, a system's `recording.denoiseDb`, a channel's `denoiseDb`; CSV: `Denoise dB`.
+  `trunk-pro tool denoise` does it to a saved WAV.
 - **Look up names** (P25) asks the directory at trunkrecorder.pro what your system's neighbours are called and which
   town or county their towers are in ("near Huntington, WV"). It is asked only when you press it, by WACN and System
   ID alone, and never replaces a name you gave. Many sites aren't known there yet.
@@ -39,8 +58,20 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   `"shareSiteNames": false`). Do it before updating, by editing the config, if a site's name is private. Names the recorder
   made (`dcfd-1-3`) aren't sent, nor are talkgroup names or the names you give neighbours.
 
+- **The v… available badge says how to update.** It opens a panel with the version you run, the new one's release notes
+  and, in Docker, the command that updates it, to copy (it was a link to GitHub). Thanks to DarthXoc for the idea
+  (#363). A recorder that starts without a connection now looks for a new release again within the hour, not the
+  next day.
+
 ### Fixed
 
+- **Signal-to-noise on radios sampling under 1.92 MS/s** reads right on the RF and Decode pages and in the history:
+  the noise was measured in slices so narrow that a channel's own signal could count as noise, so it read low.
+- **The Radio system page no longer blanks every 15–20 seconds at 7 days** (#449). On a busy system, or a slower
+  computer or tablet, the page redrew for every message the recorder sent and fell behind. The browser then took the
+  connection for stale and reconnected, which emptied Events and Tones, and ▶ on a tone didn't play until you left the
+  page. Pages now redraw at most once a frame. The hour strips are drawn as one picture each, not 168 boxes a row. The
+  Events page lists the latest 300 (Find narrows them, the CSV still has every one). Every page does less work.
 - **The startup check of the recordings folder writes where calls go** (#447). With a file name format that starts
   with folders of its own (`p25/{short_name}/…`), the check writes in `p25/`, not in the recordings folder itself. A
   folder locked against writes, with network shares mounted in it, no longer logs "Can't write" at every start. On
@@ -49,6 +80,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   no longer says `chown -R`, which would change every file on them.
 - Importing a system from the directory with two sites of one name, or a site named as another system of yours,
   gives each a name of its own; Start refused the config.
+- **A plugin's old troubles go when they're over.** A service it had said was down, or a push destination you removed,
+  stayed on its card, in the list of connections and as a problem after the plugin restarted, until it reported again,
+  and after recording stopped. And "calls failing" or "calls unreported" in the last hour now clears after an hour,
+  even if no other call comes.
 
 ## [0.8.1] — 2026-12-19
 

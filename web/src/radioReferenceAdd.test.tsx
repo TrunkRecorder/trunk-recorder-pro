@@ -1,0 +1,196 @@
+// Adding a trunked system from RadioReference (#138): what the recorder gives (its kind, System
+// IDs, sites, talkgroups) as an import bundle for every kind the recorder records, the import
+// dialog showing it first, and the system added linked to RadioReference, its talkgroups
+// RadioReference's. `npm test`.
+import "./testEnv.ts";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { renderToString } from "react-dom/server";
+import { defaultConfig, normalizeSystem } from "./config.ts";
+import { radioReferencePreview, radioReferenceSystem, snapshot, transport } from "./controller.ts";
+import { addSystem, findExisting, ImportDialog, radioReferenceBundle, sitesTicked, updateSystem } from "./directoryImport.tsx";
+import type { Config, RadioReferenceSite, RadioReferenceStatus, RadioReferencePreview, RadioReferenceSystem, Talkgroup, ToRecorder } from "./protocol.ts";
+import { changeLines, PreviewView, RadioReferenceAdd, RadioReferenceTrunked, sysIdTyped } from "./RadioReference.tsx";
+
+const site = (more: Partial<RadioReferenceSite> = {}): RadioReferenceSite => ({
+  rfss: 1,
+  site: 3,
+  nac: 0x443,
+  name: "Simulcast / North",
+  lat: 38.9,
+  lon: -77.03,
+  freqs: [
+    { hz: 855_462_500, lcn: 1, control: true },
+    { hz: 857_987_500, lcn: 2, control: true },
+    { hz: 769_906_250, lcn: 3, control: false },
+  ],
+  rebanded: false,
+  splinter: false,
+  ...more,
+});
+
+/** DC Fire and EMS as the recorder gives it from RadioReference (radioReferenceSystem). */
+const dcfd = (more: Partial<RadioReferenceSystem> = {}): RadioReferenceSystem => ({
+  sid: 6999,
+  name: "DC Fire and EMS",
+  city: "Washington",
+  rrType: "Project 25 Phase II · Phase II",
+  kind: "p25",
+  nxdnType: null,
+  sysIds: [{ sysId: 0x445, wacn: 0xbee00 }],
+  sites: [site(), site({ site: 4, name: "", lat: null, lon: null, freqs: [{ hz: 851_000_000, control: false }, { hz: 852_000_000, control: false }] }), site({ site: 5, freqs: [] })],
+  talkgroups: [{ number: 716, mode: "D", alphaTag: "Engine 16 Tac", description: "", tag: "Fire Tac", category: "Fire", priority: 1, preferredNac: 0, preferredSite: "", ignore: false }],
+  ...more,
+});
+
+let version = 5000;
+const sent300 = () => new Promise((r) => setTimeout(r, 350));
+function connected(c: Config, rr: RadioReferenceStatus | null = null): ToRecorder[] {
+  const sent: ToRecorder[] = [];
+  transport.send = (m: ToRecorder) => {
+    sent.push(m);
+    if (m.type === "setConfig") {
+      version += 1;
+      transport.onMessage({ type: "configSaved", version } as never);
+      transport.onMessage({ type: "config", config: m.config, version } as never);
+    }
+  };
+  transport.onConnection(true);
+  transport.onMessage({ type: "config", config: c, version: (version += 100) });
+  transport.onMessage({ type: "hello", version: "test", platform: "test", api: 1, access: "control", surveyBands: [], capabilities: [] });
+  if (rr) transport.onMessage({ type: "radioReference", ...rr });
+  return sent;
+}
+const page = (el: React.ReactElement) => renderToString(el).replace(/<!-- -->/g, "");
+
+test("RadioReference's P25 system as a bundle: its sites with frequencies, control channels marked, identity, places, talkgroups, link", () => {
+  const b = radioReferenceBundle(dcfd());
+  assert.equal(b.system.type, "p25");
+  assert.deepEqual(b.system.radioReference, { sid: 6999 });
+  assert.equal(b.source.radioReference, 6999);
+  assert.equal(b.kindWords, "Project 25 Phase II · Phase II");
+  assert.equal(b.system.sites.length, 2, "a site with no frequencies left out");
+  const [a, c] = b.system.sites;
+  assert.deepEqual(a.controlChannelsHz, [855_462_500, 857_987_500]);
+  assert.deepEqual(a.voiceChannelsHz, [769_906_250]);
+  assert.deepEqual(a.expect, { rfss: 1, site: 3, nac: 0x443, sysId: 0x445, wacn: 0xbee00 });
+  assert.equal(a.name, "Simulcast - North", "a folder can't hold a slash");
+  assert.equal(a.radioReferenceName, "Simulcast - North");
+  assert.deepEqual(c.controlChannelsHz, [851_000_000, 852_000_000], "none marked: each could be its control channel");
+  assert.equal(c.radioReferenceName, undefined, "no name from RadioReference");
+  assert.deepEqual(b.locations, [[38.9, -77.03], null]);
+  assert.equal(b.talkgroups?.[0].alphaTag, "Engine 16 Tac");
+  const two = radioReferenceBundle(dcfd({ sysIds: [{ sysId: 0x445, wacn: 0xbee00 }, { sysId: 0x446, wacn: 0xbee00 }] }));
+  assert.equal(two.system.sites[0].expect?.sysId, undefined, "two System IDs: which is a site's isn't known");
+});
+
+test("RadioReference's systems of every kind as bundles: each where that kind watches its frequencies", () => {
+  const of = (kind: RadioReferenceSystem["kind"], more: Partial<RadioReferenceSystem> = {}) => radioReferenceBundle(dcfd({ kind, ...more })).system;
+  const smartnet = of("smartnet", { sites: [site({ rebanded: true })] });
+  assert.equal(smartnet.type, "smartnet");
+  assert.equal(smartnet.sites[0].bandplan, "800_reband", "800 MHz, rebanded");
+  assert.deepEqual(smartnet.sites[0].expect, {}, "its numbers aren't what its air says: no site lock");
+  assert.equal(of("smartnet", { sites: [site({ freqs: [{ hz: 935_500_000, control: true }] })] }).sites[0].bandplan, "900");
+  assert.equal(of("smartnet", { sites: [site({ freqs: [{ hz: 460_000_000, control: true }] })] }).sites[0].bandplan, undefined, "a UHF plan: learned");
+  const dmr = of("dmr");
+  assert.deepEqual([dmr.type, dmr.sites[0].dmrChannelsHz, dmr.sites[0].voiceChannelsHz], ["dmr", [769_906_250], []]);
+  const nxdn = of("nxdn", { nxdnType: "typeD" });
+  assert.deepEqual([nxdn.type, nxdn.nxdnType, nxdn.sites[0].nxdnChannelsHz], ["nxdn", "typeD", [769_906_250]]);
+  const edacs = of("edacs");
+  assert.deepEqual([edacs.type, edacs.sites[0].lcnTableHz], ["edacs", { 1: 855_462_500, 2: 857_987_500, 3: 769_906_250 }], "by LCN");
+  const ltr = of("ltr");
+  assert.deepEqual([ltr.type, ltr.sites[0].lcnTableHz, ltr.sites[0].voiceChannelsHz], ["ltr", { 1: 855_462_500, 2: 857_987_500, 3: 769_906_250 }, []], "each repeater by LCN");
+  assert.equal(of("tetra").type, "tetra");
+  connected(defaultConfig());
+  const unknown = radioReferenceBundle(dcfd({ kind: null, rrType: "MPT-1327" }));
+  assert.equal(unknown.system.type, undefined, "a kind not known by RadioReference's words: the import asks");
+  assert.match(page(<ImportDialog bundle={unknown} onClose={() => {}} />), /Kind of system[\s\S]*RadioReference calls it MPT-1327/);
+});
+
+test("its import: shown first, from RadioReference; added, linked, its sites named as RadioReference does, its talkgroups RadioReference's", async () => {
+  const sent = connected(defaultConfig());
+  const b = radioReferenceBundle(dcfd());
+  const html = page(<ImportDialog bundle={b} onClose={() => {}} />);
+  assert.match(html, /RadioReference system 6999/);
+  assert.match(html, /Talkgroups/);
+  assert.ok(!html.includes("version 0"), "no directory version");
+  addSystem(b, "dcfd", [0, 1], {});
+  const s = snapshot().config!.systems.find((x) => x.shortName === "dcfd")!;
+  assert.deepEqual(s.radioReference, { sid: 6999 });
+  assert.equal(s.sites[0].name, "Simulcast - North");
+  assert.equal(s.sites[0].radioReferenceName, "Simulcast - North", "its name RadioReference's: a share says so, an update may rename it");
+  await sent300();
+  const tg = sent.find((m) => m.type === "setTalkgroups");
+  assert.ok(tg && tg.type === "setTalkgroups");
+  assert.deepEqual(tg.from, { kind: "radioReference", name: "RadioReference system 6999" }, "so Update now follows RadioReference's changes to them");
+  assert.equal(tg.talkgroups[0].alphaTag, "Engine 16 Tac");
+  const c = snapshot().config!;
+  assert.equal(findExisting(c, radioReferenceBundle(dcfd())), c.systems.indexOf(s), "asked again: the one linked to it");
+});
+
+test("added from RadioReference: Setup's dialog signs in first, then asks the recorder for the system", async () => {
+  const c = { ...defaultConfig(), systems: [normalizeSystem({ shortName: "x", type: "p25", controlChannelsHz: [851e6] })] };
+  connected(c, { appKey: true, updates: {} });
+  assert.match(page(<RadioReferenceAdd onClose={() => {}} />), /Sign in to RadioReference/);
+  const sent = connected(c, { appKey: true, account: { username: "luke", premiumUntil: "" }, updates: {} });
+  const html = page(<RadioReferenceAdd onClose={() => {}} />);
+  assert.match(html, /Its RadioReference page, or sid/);
+  assert.match(html, /System ID/);
+  const got = radioReferenceSystem(6999);
+  const m = sent.find((x) => x.type === "radioReferenceSystem");
+  assert.ok(m && m.type === "radioReferenceSystem" && m.sid === 6999);
+  transport.onMessage({ type: "radioReferenceSystem", id: m.id, system: dcfd(), error: null });
+  assert.equal((await got).system?.name, "DC Fire and EMS");
+  assert.deepEqual([sysIdTyped("445"), sysIdTyped("0x445"), sysIdTyped("hello"), sysIdTyped("12345")], [0x445, 0x445, null, null]);
+});
+
+test("its sites to pick: none ticked of many, the ones you have ticked and said so, a site you have by number not added twice", () => {
+  const rr = dcfd({ sites: [site(), site({ site: 4, name: "South", freqs: [{ hz: 851_000_000, control: true }] })] });
+  const dialog = (r: RadioReferenceSystem) => {
+    const b = radioReferenceBundle(r);
+    return page(<ImportDialog bundle={b} sites={sitesTicked(b, snapshot().config)} onClose={() => {}} />);
+  };
+  const ticks = (r: RadioReferenceSystem) => (dialog(r).match(/type="checkbox"[^>]*>/g) ?? []).map((x) => x.includes("checked"));
+  connected(defaultConfig());
+  assert.deepEqual(ticks(rr), [false, false], "a new system's: yours to pick");
+  assert.match(dialog(rr), /0\/2/);
+  assert.deepEqual(ticks(dcfd({ sites: [site()] })), [true], "the only one");
+  // (Site 1-3, on a control channel RadioReference doesn't list.)
+  const sys = normalizeSystem({ shortName: "dcfd", type: "p25", radioReference: { sid: 6999 }, sites: [{ name: "North", controlChannelsHz: [860e6], expect: { rfss: 1, site: 3 } }] } as never);
+  connected({ ...defaultConfig(), systems: [sys] });
+  assert.deepEqual(ticks(rr), [true, false]);
+  assert.equal((dialog(rr).match(/You have it</g) ?? []).length, 1);
+  updateSystem(radioReferenceBundle(rr), 0, [0, 1], {});
+  assert.deepEqual(snapshot().config!.systems[0].sites.map((x) => x.name), ["North", "South"]);
+});
+
+test("an update shown first: asked with nothing saved, each talkgroup added, renamed, kept and removed", async () => {
+  const tg = (number: number, alphaTag: string): Talkgroup => ({ ...dcfd().talkgroups[0], number, alphaTag });
+  const p: RadioReferencePreview = {
+    sid: 6999,
+    name: "DC Fire and EMS",
+    city: "Washington",
+    merged: { added: 1, updated: 1, kept: 1, removed: 1 },
+    changes: [
+      { change: "updated", was: tg(1, "Fire"), theirs: tg(1, "Fire Disp") },
+      { change: "kept", was: tg(2, "My EMS"), theirs: tg(2, "EMS") },
+      { change: "removed", was: tg(3, "Gone") },
+      { change: "added", theirs: tg(4, "New") },
+    ],
+    talkgroups: [tg(1, "Fire Disp"), tg(2, "My EMS"), tg(4, "New")],
+    sites: [{ index: 0, was: "", name: "Simulcast - North" }],
+  };
+  const c = { ...defaultConfig(), systems: [normalizeSystem({ shortName: "dcfd", type: "p25", controlChannelsHz: [851e6], radioReference: { sid: 6999 } } as never)] };
+  const sent = connected(c, { appKey: true, account: { username: "luke", premiumUntil: "" }, updates: {} });
+  assert.match(page(<RadioReferenceTrunked sys={snapshot().config!.systems[0]} i={0} />), /Update now[\s\S]*Add sites…/);
+  const got = radioReferencePreview("dcfd", 6999);
+  const m = sent.find((x) => x.type === "radioReferencePreview");
+  assert.ok(m && m.type === "radioReferencePreview" && m.system === "dcfd" && m.sid === 6999);
+  transport.onMessage({ type: "radioReferencePreview", id: m.id, preview: p, error: null });
+  assert.deepEqual((await got).preview, p);
+  assert.ok(!sent.some((x) => x.type === "setTalkgroups" || x.type === "radioReferenceUpdate"), "nothing saved");
+  assert.deepEqual(p.changes.map(changeLines), [["Name: Fire → Fire Disp"], ["Name: My EMS (RadioReference: EMS)"], ["Gone"], ["New"]]);
+  const html = page(<PreviewView p={p} linked busy={false} onTake={() => {}} onClose={() => {}} />);
+  assert.match(html, /1 added · 1 renamed · 1 yours kept · 1 removed · 1 site named/);
+  for (const x of ["Renamed · 1", "Removed · 1", "Yours kept · 1", "Added · 1", "Site 1 → Simulcast - North"]) assert.ok(html.includes(x), x);
+});

@@ -469,6 +469,18 @@ pub enum ToClient {
     MdcUnits { system: String, units: Vec<u32> },
     /// Which key containers are unlocked.
     Keys { sources: Value },
+    /// RadioReference as the recorder has it: whose login is kept (never the login), and
+    /// each linked system's last update. On connecting, and as it changes.
+    RadioReference(crate::radioreference::Status),
+    /// Answers `radioReferenceFind`, to its sender: the systems with that System ID, or why there are none.
+    RadioReferenceFound { id: u64, systems: Vec<crate::radioreference::Found>, error: Option<String> },
+    /// Answers `radioReferenceSignIn`, `radioReferenceSignOut`, `radioReferenceUpdate` and
+    /// `radioReferenceChannels`, to their sender: done, or why not.
+    RadioReferenceDone { id: u64, error: Option<String> },
+    /// A RadioReference system (`radioReferenceSystem`'s answer), to add: none, and why not.
+    RadioReferenceSystem { id: u64, system: Option<Box<crate::radioreference::RrSystem>>, error: Option<String> },
+    /// What an update would do (`radioReferencePreview`'s answer): none, and why not.
+    RadioReferencePreview { id: u64, preview: Option<Box<crate::radioreference::Preview>>, error: Option<String> },
     /// Every radio found, of every kind (the drivers', and those on the network the sources name),
     /// and each driver's state (control access: other machines' addresses, device arguments and
     /// where drivers are looked for). Answers `listRadios` and `findRadios`; sent again when the
@@ -938,7 +950,7 @@ impl ToClient {
     pub fn audience(&self) -> Audience {
         use ToClient::*;
         match self {
-            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | Tune(_) | Reach(_) | Radios { .. } => Audience::Control,
+            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | RadioReference(_) | Tune(_) | Reach(_) | Radios { .. } => Audience::Control,
             _ => Audience::Everyone,
         }
     }
@@ -1107,6 +1119,34 @@ pub enum Command {
     /// Who holds these call signs (heard on the air; sent to
     /// trunkrecorder.pro, no location): answered with `callSignResult`.
     CallSignQuery { id: u64, call_signs: Vec<String> },
+    /// Sign in to RadioReference with the user's own premium login (and an app key, for a
+    /// build without one): checked with RadioReference, then kept (never sent back).
+    RadioReferenceSignIn {
+        id: u64,
+        username: String,
+        password: String,
+        #[serde(default)]
+        app_key: String,
+    },
+    /// Forget the RadioReference login.
+    RadioReferenceSignOut { id: u64 },
+    /// The RadioReference systems with System ID `sys_id` (P25's, SmartNet's; sent to
+    /// RadioReference): answered with `radioReferenceFound`.
+    RadioReferenceFind { id: u64, sys_id: u16 },
+    /// Link system `system` (its short name) to RadioReference system `sid`, and take its
+    /// talkgroups (merged: what's typed in or loaded stays) and its sites' names (those
+    /// without one given) now.
+    RadioReferenceUpdate { id: u64, system: String, sid: u32 },
+    /// What [`Command::RadioReferenceUpdate`] would do, nothing linked or kept: answered with
+    /// `radioReferencePreview`. An update within a few minutes takes what this one showed.
+    RadioReferencePreview { id: u64, system: String, sid: u32 },
+    /// Link conventional system `system` (its short name) to RadioReference subcategories
+    /// `subcats` (a county's or agency's), and add their channels now (those it has already
+    /// stay as they are).
+    RadioReferenceChannels { id: u64, system: String, subcats: Vec<u32> },
+    /// RadioReference system `sid` as it has it (its kind, System IDs, sites, talkgroups), to
+    /// add it: answered with `radioReferenceSystem`.
+    RadioReferenceSystem { id: u64, sid: u32 },
     ProfileSource(Body),
     Plugins,
     AddPlugin { path: String },
@@ -1388,6 +1428,7 @@ mod tests {
             ToClient::Store { kind: StoreKind::Plugin, list: Body::new() },
             ToClient::InstallProgress { kind: StoreKind::Plugin, key: "x".into(), id: "x".into(), stage: "done", message: None },
             ToClient::Keys { sources: Value::Null },
+            ToClient::RadioReference(Default::default()),
             ToClient::Tune(Default::default()),
             ToClient::Reach(Body::new()),
             ToClient::Radios { radios: Vec::new(), drivers: Drivers::default() },
@@ -1397,7 +1438,7 @@ mod tests {
         }
         let everyone = [
             "hello", "history", "units", "state", "config", "configSaved", "talkgroups", "talkgroupEdited", "unitNames", "unitNameEdited", "status", "voice", "unitEvent", "spectrum", "log", "concluded", "callDropped", "callFiles", "product",
-            "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
+            "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "radioReferenceFound", "radioReferenceDone", "radioReferenceSystem", "radioReferencePreview", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
             "decodeDetail", "monitorEvent", "subscribed", "statsResult", "radioResult", "callsResult", "dataSummary", "iqCaptures", "iqCaptureReview", "iqRuleChecked", "dataDeleted", "dataCompacted", "tokenCreated", "quit",
         ];
         let mut decided: Vec<&str> = control.iter().map(ToClient::kind).chain(everyone).collect();

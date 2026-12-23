@@ -1,3 +1,4 @@
+import { RadioReferenceAdd, RadioReferenceConventional, RadioReferenceTrunked } from "./RadioReference.tsx";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { INDEX_USES } from "./storeIndexes.ts";
 import { range, rangeText, within, type Limited } from "./limits.ts";
@@ -131,9 +132,9 @@ import { PrivacyCode, ToneName } from "./ToneName.tsx";
 const stepFor = (min: number, max: number) => (max - min <= 10 ? 0.1 : max - min <= 300 ? 1 : max - min <= 1200 ? 10 : 30);
 
 /** A ranged setting (limits.ts `at`): a slider across its range and its box ([`SliderNumber`]). */
-function LimitSlider(props: { at: Limited; label: string; value: number | undefined; fallback?: number; placeholder?: string; onChange: (v: number | undefined) => void }) {
+function LimitSlider(props: { at: Limited; label: string; value: number | undefined; fallback?: number; placeholder?: string; disabled?: boolean; onChange: (v: number | undefined) => void }) {
   const [min, max] = range(props.at);
-  return <SliderNumber min={min} max={max} step={stepFor(min, max)} label={props.label} value={props.value} fallback={props.fallback} placeholder={props.placeholder} onChange={props.onChange} />;
+  return <SliderNumber min={min} max={max} step={stepFor(min, max)} label={props.label} value={props.value} fallback={props.fallback} placeholder={props.placeholder} disabled={props.disabled} onChange={props.onChange} />;
 }
 
 /** What an import left to do at a setup field (see todo.ts), or undefined. */
@@ -425,6 +426,7 @@ const CSV_COLUMNS: [string, React.ReactNode, string][] = [
   ["Bandwidth kHz", `fm and am: the channel filter's width, ${rangeText("Channel.bandwidthKhz")}`, "the mode's"],
   ["Enable", <><code>false</code>, <code>no</code>, <code>0</code> or <code>off</code> keeps the row without recording it</>, "on"],
   ["AutoTune", <>p25, dmr, nxdn: <code>true</code> lets its calls correct the source's frequency error (a repeater output to trust)</>, "off"],
+  ["Denoise dB", `fm, am and auto: how far steady noise is reduced in the .m4a files, a whole number ${rangeText("Channel.denoiseDb")}; 0 = off`, "the system's"],
 ];
 
 type MatchKind = "tone" | "code" | "slot" | "tg" | "any";
@@ -519,6 +521,37 @@ function useNameSuggestions(conv: Conventional): { tag: string[]; group: string[
   }, [conv.channels, file]);
 }
 
+/** Whether a row's calls may be denoised: analog ones, where .m4a files are made (not in the browser). */
+const denoises = (ch: Channel) => can("service") && modeInfo(ch.mode).analogReceiver;
+
+/** "12 dB", or "off". */
+const denoiseText = (db: number) => (db ? `${db} dB` : "off");
+
+/** A row's own noise reduction (0: none), over its system's (`systemDb`, Recording's denoiseDb): left empty, it's the system's. */
+export function DenoiseField(props: { ch: Channel; systemDb: number; disabled: boolean; onChange: (db: number | undefined) => void }) {
+  const own = props.ch.denoiseDb;
+  return (
+    <fieldset className="denoise">
+      <legend>
+        Denoise
+        <Info>
+          Takes steady hiss out of this channel's .m4a files, including those plugins upload. The .wav and Listen live stay as received. dB: the most it's reduced by, {rangeText("Channel.denoiseDb")}; 0 = off on this channel. Empty: as the system's Recording.
+        </Info>
+      </legend>
+      <LimitSlider
+        at="Channel.denoiseDb"
+        label="Denoise, dB"
+        disabled={props.disabled}
+        value={own}
+        fallback={props.systemDb}
+        placeholder={String(props.systemDb)}
+        onChange={(v) => props.onChange(v === undefined ? undefined : within("Channel.denoiseDb", Math.round(v)))}
+      />
+      <span className="field-hint">{own === undefined ? `As Recording: ${denoiseText(props.systemDb)}` : `Recording: ${denoiseText(props.systemDb)}`}</span>
+    </fieldset>
+  );
+}
+
 /**
  * Under a row: what the table has no room for, each labelled. What it
  * records (its code, DMR's slot, a digital mode's talkgroup) and the names
@@ -534,6 +567,9 @@ function RowEditor(props: {
   onAccess: (p: AccessParts) => void;
   onName: (field: NameField, value: string) => void;
   onAutoTune: (on: boolean) => void;
+  onDenoise: (db: number | undefined) => void;
+  /** The system's noise reduction (Recording's denoiseDb), dB; 0: none. */
+  denoiseDb: number;
   onDone: () => void;
   /** Columns the table has beside the first. */
   span: number;
@@ -577,6 +613,7 @@ function RowEditor(props: {
               </label>
             </fieldset>
           )}
+          {denoises(ch) && <DenoiseField ch={ch} systemDb={props.denoiseDb} disabled={props.disabled} onChange={props.onDenoise} />}
           <button className="btn small" onClick={props.onDone}>
             Done
           </button>
@@ -1758,6 +1795,8 @@ const systemKeys = (c: Config) => [...c.systems.map(sysKey), ...c.conventional.m
 /** The Systems tab: every system, trunked or conventional, one card each; then what's on the air. */
 function SystemsTab(props: { c: Config }) {
   const { c } = props;
+  const [fromRr, setFromRr] = useState(false);
+  const rrKnown = useSelect((s) => s.radioReference !== null);
   const addTrunked = () =>
     updateConfig((x) => {
       const n = newSystem(x);
@@ -1786,8 +1825,10 @@ function SystemsTab(props: { c: Config }) {
                 { label: "Trunked", hint: "P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA", onClick: addTrunked },
                 { label: "Conventional", hint: "FM, AM, P25, DMR, NXDN channels", onClick: addConventional },
                 { label: "Import…", hint: "A Trunk Recorder config · a directory download", onClick: () => openGuide("import") },
+                ...(rrKnown ? [{ label: "From RadioReference…", hint: "Its sites and talkgroups, with your premium login", onClick: () => setFromRr(true) }] : []),
               ]}
             />
+            {fromRr && <RadioReferenceAdd onClose={() => setFromRr(false)} />}
           </>
         }
       >
@@ -1813,6 +1854,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
   const need = useNeed();
   const conv = c.conventional[k];
   const chans = conv.channels;
+  const denoiseDb = conv.recording?.denoiseDb ?? c.recording.denoiseDb ?? 0;
   const multi = c.sources.length > 1;
   const name = conv.shortName;
   const dupName = c.conventional.some((x, j) => j !== k && x.shortName === name);
@@ -1865,6 +1907,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
     // Analog: the next free number. Digital: the air's, until one is typed.
     if (!modeInfo(ch.mode).airNamesTalkgroup) row.talkgroup = nextTalkgroup(chans, ch.freqHz);
     if (ch.squelchDb !== undefined) row.squelchDb = ch.squelchDb;
+    if (ch.denoiseDb !== undefined) row.denoiseDb = ch.denoiseDb;
     const id = chanKey(conv, row, at + 1);
     // A new rule's editor opens, unless it came with its code.
     if (!access.code && access.matchTalkgroup === undefined) setEditing((e) => new Set(e).add(id));
@@ -1981,6 +2024,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
         foldKey={`fcc:conv:${name}`}
         hint={<>Who holds each frequency <Info>Who is licensed on each channel's frequency (they can be different licensees'). Identify looks them up; Motorola P25 channels say theirs on the air.</Info></>}
       />
+      <RadioReferenceConventional v={conv} k={k} />
       {chans.some((c) => !modeInfo(c.mode).analog) && (
         <Group title="Talkgroup names" hint={<>Digital channels' <Info>For the talkgroups its P25, DMR and NXDN channels name on the air. A row's own name is for calls filed under its TG Number.</Info></>}>
           <TalkgroupsField sys={conv} />
@@ -2199,6 +2243,11 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                             AutoTune
                           </span>
                         )}
+                        {ch.denoiseDb !== undefined && denoises(ch) && (
+                          <span className="row-meta small muted" title="Its own, over the system's Recording">
+                            Denoise {denoiseText(ch.denoiseDb)}
+                          </span>
+                        )}
                       </td>
                       <td>
                         <NumberInput
@@ -2256,7 +2305,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                           <button
                             className="btn ghost small"
                             aria-expanded={editing.has(rowKey(ch, i))}
-                            title="Its codes, and its description, tag and category"
+                            title="Its codes, and its description, tag and category; an analog channel's noise reduction"
                             onClick={() => toggleEdit(rowKey(ch, i))}
                           >
                             Edit
@@ -2290,6 +2339,8 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                           onAccess={(p) => editRow(i, (x) => setAccess(x, p))}
                           onName={(f, v) => editRow(i, (x) => void (v ? (x[f] = v) : delete x[f]))}
                           onAutoTune={(on) => editRow(i, (x) => void (on ? (x.autoTune = true) : delete x.autoTune))}
+                          onDenoise={(db) => editRow(i, (x) => void (db === undefined ? delete x.denoiseDb : (x.denoiseDb = db)))}
+                          denoiseDb={denoiseDb}
                           onDone={() => setEditing((e) => (e.delete(rowKey(ch, i)) ? new Set(e) : e))}
                           span={multi ? 9 : 8}
                         />
@@ -3279,6 +3330,7 @@ export function SystemCard(props: { c: Config; i: number }) {
         foldKey={`fcc:${sysKey(sys, i, c.systems)}`}
         hint={<>Who holds each frequency <Info>Who is licensed on each frequency. Motorola P25 sites say their call signs on the air; Identify looks licensees up. Plugins are told them.</Info></>}
       />
+      <RadioReferenceTrunked sys={sys} i={i} />
       <Group title="Talkgroups and units">
         <TalkgroupsField sys={sys} needs={need(`tg-${sys.shortName}`)} anchor={`tg-${sys.shortName}`} />
         <UnitNamesField
@@ -3443,7 +3495,7 @@ type Rule =
       /** A change suggested for a system of `sites` sites with these settings, if any. */
       suggest?: (sites: number, r: RecordingRules) => string | undefined;
     }
-  | { key: NumRule; kind: "num"; label: string; hint?: string; zero?: string }
+  | { key: NumRule; kind: "num"; label: string; hint?: string; zero?: string; service?: boolean }
   | { key: "filenameFormat"; kind: "text"; label: string };
 
 const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
@@ -3486,6 +3538,7 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
       { key: "normalizeAudio", kind: "bool", label: "Even out loudness" },
       { key: "digitalLevelDb", kind: "num", label: "Digital level, dB" },
       { key: "analogLevelDb", kind: "num", label: "Analog level, dB" },
+      { key: "denoiseDb", kind: "num", label: "Analog noise reduction, dB", hint: "Steady hiss taken out of analog calls' .m4a (uploads too); the .wav stays as received", zero: "off", service: true },
       { key: "toneSteadyDb", kind: "num", label: "Tone steadiness, dB", hint: "Tone levels must not vary by more than this amount to be detected." },
     ],
   },
@@ -3523,7 +3576,7 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
   },
 ];
 
-const ruleShown = (r: Rule) => !(r.kind === "bool" && r.service && !can("service"));
+const ruleShown = (r: Rule) => !(r.kind !== "text" && r.service && !can("service"));
 
 function ruleValue(r: Rule, v: Recording[keyof Recording] | undefined): string {
   if (r.kind === "bool") return v ? "on" : "off";
