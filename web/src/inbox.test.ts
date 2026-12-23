@@ -39,6 +39,17 @@ test("messages are given in the order they came, text waiting for compressed tex
   assert.deepEqual(got.at(-1), "after", "caught up: at once again");
 });
 
+test("a connection's close waits for what's still inflating", async () => {
+  const got: string[] = [];
+  const inbox = new Inbox((t: string) => got.push(JSON.parse(t).type), () => {});
+  inbox.drain(() => got.push("closed"));
+  assert.deepEqual(got.splice(0), ["closed"], "nothing waiting: at once");
+  inbox.handle(deflated(JSON.stringify({ type: "status", pad: "x".repeat(4000) })));
+  inbox.handle(JSON.stringify({ type: "quit" }));
+  await new Promise<void>((done) => inbox.drain(() => (got.push("closed"), done())));
+  assert.deepEqual(got, ["status", "quit", "closed"]);
+});
+
 test("a closed inbox gives nothing more, not even what was inflating", async () => {
   const got: string[] = [];
   const inbox = new Inbox((t: string) => got.push(t), () => {});

@@ -88,14 +88,15 @@ export class WsTransport implements Transport {
       this.lastMessage = now;
       inbox.handle(ev.data);
     };
-    ws.onclose = () => {
-      inbox.close();
-      this.ws = null;
-      if (this.closed) return;
-      this.onConnection(false);
-      setTimeout(() => this.connect(), this.retryMs);
-      this.retryMs = Math.min(5000, this.retryMs * 2);
-    };
+    // After the last messages: a `quit` behind one still inflating isn't lost to the close.
+    ws.onclose = () =>
+      inbox.drain(() => {
+        this.ws = null;
+        if (this.closed) return;
+        this.onConnection(false);
+        setTimeout(() => this.connect(), this.retryMs);
+        this.retryMs = Math.min(5000, this.retryMs * 2);
+      });
     this.ws = ws;
   }
 
@@ -120,6 +121,7 @@ export class WsTransport implements Transport {
 
   close(): void {
     this.closed = true;
+    this.inbox?.close();
     this.ws?.close();
   }
 

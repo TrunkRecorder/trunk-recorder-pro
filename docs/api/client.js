@@ -257,6 +257,7 @@ const UNREAD = Symbol("unread");
  *
  *   const inbox = new Inbox((text) => apply(JSON.parse(text)), (buf) => audio.handle(buf));
  *   ws.onmessage = (ev) => inbox.handle(ev.data);
+ *   ws.onclose = () => inbox.drain(() => reconnect());
  */
 export class Inbox {
   /**
@@ -285,6 +286,16 @@ export class Inbox {
         if (this._last === last) this._last = null;
       });
     this._last = last;
+  }
+
+  /**
+   * `then`, once every message handled so far has been given: at once with none waiting. For a
+   * connection that closed, whose last messages (a `quit`) may still be behind a compressed one.
+   * @param {() => void} then
+   */
+  drain(then) {
+    if (!this._last) return then();
+    this._last.then(then).catch((e) => console.error(e));
   }
 
   /** Nothing more is given, not even what's still inflating: the connection is done with. */
@@ -595,6 +606,7 @@ export class TrunkClient {
   /** Stop for good. */
   close() {
     this._closed = true;
+    this._inbox?.close();
     this._ws?.close();
   }
 
@@ -631,19 +643,21 @@ export class TrunkClient {
       (buf) => this._audio.handle(buf),
     );
     ws.onmessage = (ev) => inbox.handle(ev.data);
-    ws.onclose = () => {
-      inbox.close();
-      this._ws = null;
-      this._audio.reset();
-      if (this.connected) {
-        this.connected = false;
-        this._emit("connection", false);
-        this._emit("change", this);
-      }
-      if (this._closed) return;
-      setTimeout(() => this._connect(), this._retryMs);
-      this._retryMs = Math.min(5000, this._retryMs * 2);
-    };
+    // After the last messages: one still inflating isn't lost to the close.
+    ws.onclose = () =>
+      inbox.drain(() => {
+        this._ws = null;
+        this._audio.reset();
+        if (this.connected) {
+          this.connected = false;
+          this._emit("connection", false);
+          this._emit("change", this);
+        }
+        if (this._closed) return;
+        setTimeout(() => this._connect(), this._retryMs);
+        this._retryMs = Math.min(5000, this._retryMs * 2);
+      });
+    this._inbox = inbox;
     this._ws = ws;
   }
 
