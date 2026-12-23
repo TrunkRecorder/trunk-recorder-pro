@@ -346,11 +346,13 @@ export interface System {
   receiveOn?: number[];
   /** Its FCC licenses by frequency (control, voice): see FccLicenses. */
   fcc?: FccLicenses;
-  /** Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, and the
-   *  talkgroups heard (numbers, how often, encrypted), not their names. P25, SmartNet, DMR and NXDN. */
+  /** Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, the
+   *  talkgroups heard (numbers, how often, encrypted), and the names below unless switched off. P25, SmartNet, DMR and NXDN. */
   share?: boolean;
   /** Its shares say the names its sites were given too (absent: yes, once `share` is on). */
   shareSiteNames?: boolean;
+  /** Its shares say its name and its talkgroups' names (alpha tags, descriptions, tags, groups, modes, priorities), each row with where it came from: typed, a file, RadioReference (absent: yes, once `share` is on). */
+  shareTalkgroups?: boolean;
   /** Names for sites it isn't recorded from (the neighbours its control channels announce), for the interface alone. A recorded site's name is its own (Site.name). */
   siteNames?: SiteName[];
   /** The directory's record of it, from its last share (shares land on it). */

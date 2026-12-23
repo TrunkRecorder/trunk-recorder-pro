@@ -34,6 +34,7 @@ a system of its own.)
 | `fcc` | | `{}` | object | Optional: who is licensed on each of its frequencies. See [FCC licenses](#fcc-licenses) |
 | `share` | | `false` | bool | Share it with the community directory while it records. See [Sharing with the directory](#sharing-with-the-directory) |
 | `shareSiteNames` | | `true` | bool | Whether its shares say the names you gave its sites. `false` leaves them out. Nothing without `share` |
+| `shareTalkgroups` | | `true` | bool | Whether its shares say its name and its talkgroups' names, descriptions, tags, groups, modes and priorities. `false` leaves them out. Nothing without `share` |
 | `siteNames` | | `[]` | array | Names for sites it isn't recorded from. See [Neighbours' names](#neighbours-names) |
 | `directory` | | none | object | Set by its first share (or an import from the directory): the directory's record of it, `{ id }`. Shares land on that record. What changes as it's shared (the record's version, when it was last shared) is kept in the store, so sharing doesn't change the config again |
 | `type` | | `"p25"` | string | `"p25"`, `"smartnet"`, `"dmr"`, `"nxdn"`, `"edacs"`, `"ltr"` or `"tetra"` (any case). Anything else is refused when the config is read |
@@ -122,7 +123,7 @@ DMR and NXDN systems can be shared for now, and only once the system has an FCC 
 Switching **Share** on without one opens **Identify**: Share turns on only if a call sign is kept. A `share` set in
 the file waits for one.
 
-What it sends is what the radio heard of the system, and its sites' names:
+What it sends is what the radio heard of the system, and the names in your config:
 - each site that's decoded: its identity, control channels, modulation, band plan, and the neighbours it
   announces;
 - the voice channels granted there, with how many grants, and of those how many no source here covered
@@ -132,11 +133,14 @@ What it sends is what the radio heard of the system, and its sites' names:
 - the names you gave its sites (each site's `name`), so others see them on the sites their recorders
   announce. Not one the recorder made (the short name, `dcfd-1-3`). Switch **Share site names** off, under
   **Share in the Directory**, to leave them out (`"shareSiteNames": false`); a name shared before stays in
-  the directory.
+  the directory;
+- the system's name and its talkgroups list: each talkgroup's alpha tag, description, tag, group, mode and priority,
+  and where the row came from (typed in, a file or Trunk Recorder config loaded, RadioReference). Not Ignore, a
+  preferred NAC or site, or comments. Rows added from the directory don't count as anyone saying so again. Switch
+  **Share talkgroup names** off to leave them out (`"shareTalkgroups": false`).
 
-Anyone can see what's shared, so don't put anything private in a site's name. It doesn't send talkgroup names,
-descriptions, tags or groups, the [names you gave neighbours](#neighbours-names), anything else typed or looked up,
-radio IDs, aliases, audio, keys, or a location. Each share carries an anonymous ID for the install (kept in the data
+Anyone can see what's shared, so don't put anything private in a site's or talkgroup's name. It doesn't send the
+[names you gave neighbours](#neighbours-names), radio IDs, aliases, audio, keys, or a location. Each share carries an anonymous ID for the install (kept in the data
 folder as `directory-recorder-id`; the browser build keeps its own).
 
 It first shares after the system has been decoded for 5 minutes, then again when it hears a talkgroup or
