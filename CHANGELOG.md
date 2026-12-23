@@ -49,6 +49,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   no longer says `chown -R`, which would change every file on them.
 - Importing a system from the directory with two sites of one name, or a site named as another system of yours,
   gives each a name of its own; Start refused the config.
+- **A plugin's old troubles go when they're over.** A service it had said was down, or a push destination you removed,
+  stayed on its card, in the list of connections and as a problem after the plugin restarted, until it reported again,
+  and after recording stopped. And "calls failing" or "calls unreported" in the last hour now clears after an hour,
+  even if no other call comes.
 
 ## [0.8.1] — 2026-12-19
 
