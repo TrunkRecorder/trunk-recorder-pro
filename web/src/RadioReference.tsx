@@ -7,10 +7,11 @@
 // only whose it is.
 
 import { useState } from "react";
-import type { Conventional, RadioReferenceStatus, RadioReferenceUpdated, System } from "./protocol.ts";
+import type { Conventional, RadioReferencePreview, RadioReferenceStatus, RadioReferenceUpdated, System } from "./protocol.ts";
 import {
   radioReferenceChannels,
   radioReferenceFind,
+  radioReferencePreview,
   radioReferenceSignIn,
   radioReferenceSignOut,
   radioReferenceSystem,
@@ -18,13 +19,13 @@ import {
   updateConfig,
   useApp,
 } from "./controller.ts";
-import type { RadioReferenceFoundSystem } from "./protocol.ts";
+import type { RadioReferenceFoundSystem, RowChange, Talkgroup } from "./protocol.ts";
 import { Group } from "./SetupLayout.tsx";
 import { Info } from "./charts.tsx";
 import { ago } from "./fmt.ts";
 import { Toggle } from "./inputs.tsx";
 import { Modal } from "./Identify.tsx";
-import { openImport, radioReferenceBundle } from "./directoryImport.tsx";
+import { openRadioReference } from "./directoryImport.tsx";
 
 const RR = "https://www.radioreference.com";
 
@@ -51,7 +52,7 @@ export function rrNumbers(text: string, kind: "sid" | "subcat"): number[] {
 }
 
 /** What an update did, in a few words ("212 added · 3 yours kept"). */
-export function updatedLine(u: RadioReferenceUpdated, what: "talkgroups" | "channels"): string {
+export function updatedLine(u: Pick<RadioReferenceUpdated, "merged" | "sitesNamed"> & Partial<RadioReferenceUpdated>, what: "talkgroups" | "channels"): string {
   if (u.error) return u.error;
   const m = u.merged;
   const parts = [
@@ -161,6 +162,91 @@ function LastUpdate(props: { u: RadioReferenceUpdated | undefined; what: "talkgr
   );
 }
 
+const CHANGES: { change: RowChange["change"]; label: string }[] = [
+  { change: "updated", label: "Renamed" },
+  { change: "removed", label: "Removed" },
+  { change: "kept", label: "Yours kept" },
+  { change: "added", label: "Added" },
+];
+/** At most this many of one kind of change listed: a big system's first list is thousands. */
+const CHANGES_SHOWN = 200;
+const FIELDS: { k: "alphaTag" | "description" | "tag" | "category" | "mode"; label: string }[] = [
+  { k: "alphaTag", label: "Name" },
+  { k: "description", label: "Description" },
+  { k: "tag", label: "Tag" },
+  { k: "category", label: "Group" },
+  { k: "mode", label: "Mode" },
+];
+
+/** What of a talkgroup changes ("Fire → Fire Disp"), a line a field: RadioReference's, for one kept, beside yours. */
+export function changeLines(c: RowChange): string[] {
+  const { was, theirs } = c;
+  const name = (t: Talkgroup) => [t.alphaTag, t.description].filter(Boolean).join(" · ") || "no name";
+  if (!was || !theirs) return [name((was ?? theirs)!)];
+  return FIELDS.filter((f) => was[f.k] !== theirs[f.k]).map((f) =>
+    c.change === "kept" ? `${f.label}: ${was[f.k] || "none"} (RadioReference: ${theirs[f.k] || "none"})` : `${f.label}: ${was[f.k] || "none"} → ${theirs[f.k] || "none"}`,
+  );
+}
+
+/** What an update would do, before anything is saved: each talkgroup added, renamed, kept and removed, and the sites named. */
+export function PreviewView(props: { p: RadioReferencePreview; linked: boolean; busy: boolean; onTake: () => void; onClose: () => void }) {
+  const { p } = props;
+  return (
+    <Modal title={`${p.name || `RadioReference system ${p.sid}`}: what changes`} onClose={props.onClose}>
+      <p className="small">
+        <a href={systemPage(p.sid)} target="_blank" rel="noreferrer">
+          RadioReference system {p.sid} ↗
+        </a>
+        {p.city && <span className="muted"> · {p.city}</span>}
+      </p>
+      <p>{updatedLine({ merged: p.merged, sitesNamed: p.sites.length }, "talkgroups")}</p>
+      {p.sites.length > 0 && (
+        <details>
+          <summary>Sites named · {p.sites.length}</summary>
+          <ul className="rr-changes">
+            {p.sites.map((x) => (
+              <li key={x.index}>
+                {x.was || `Site ${x.index + 1}`} → {x.name}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {CHANGES.map(({ change, label }) => {
+        const rows = p.changes.filter((c) => c.change === change);
+        if (!rows.length) return null;
+        return (
+          <details key={change} open={change === "updated" || change === "removed"}>
+            <summary>
+              {label} · {rows.length}
+            </summary>
+            <ul className="rr-changes">
+              {rows.slice(0, CHANGES_SHOWN).map((c) => {
+                const n = (c.was ?? c.theirs)!.number;
+                return (
+                  <li key={n}>
+                    <span className="mono">{n}</span> {changeLines(c).join(" · ")}
+                  </li>
+                );
+              })}
+              {rows.length > CHANGES_SHOWN && <li className="muted">and {rows.length - CHANGES_SHOWN} more</li>}
+            </ul>
+          </details>
+        );
+      })}
+      <div className="row">
+        <span className="spacer" />
+        <button type="button" className="btn ghost" onClick={props.onClose}>
+          Cancel
+        </button>
+        <button type="button" className="btn primary" disabled={props.busy} onClick={props.onTake}>
+          {props.busy ? "Saving…" : props.linked ? "Update" : "Take talkgroups"}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 /** A trunked system's RadioReference link, of any kind: its talkgroups and its sites' names taken from it. */
 export function RadioReferenceTrunked(props: { sys: System; i: number }) {
   const { sys, i } = props;
@@ -170,14 +256,34 @@ export function RadioReferenceTrunked(props: { sys: System; i: number }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<RadioReferenceFoundSystem[] | null>(null);
+  const [preview, setPreview] = useState<RadioReferencePreview | null>(null);
   if (!rr) return null;
   const link = sys.radioReference;
   const sysId = sysIdOf(sys, s.status);
+  // (Shown first: nothing's saved until it's taken.)
+  const show = async (sid: number) => {
+    setBusy(true);
+    setError(null);
+    const r = await radioReferencePreview(sys.shortName, sid);
+    setBusy(false);
+    setPreview(r.preview);
+    setError(r.preview ? null : (r.error ?? "RadioReference didn't give it."));
+  };
+  const pickSites = async (sid: number) => {
+    setBusy(true);
+    setError(null);
+    const r = await radioReferenceSystem(sid);
+    setBusy(false);
+    const why = noSites(r);
+    if (why) setError(why);
+    else openRadioReference(r.system!);
+  };
   const take = async (sid: number) => {
     setBusy(true);
     setError(null);
     const e = await radioReferenceUpdate(sys.shortName, sid);
     setBusy(false);
+    setPreview(null);
     setError(e);
     if (!e) {
       setFound(null);
@@ -203,8 +309,11 @@ export function RadioReferenceTrunked(props: { sys: System; i: number }) {
             <a href={systemPage(link.sid)} target="_blank" rel="noreferrer">
               RadioReference system {link.sid} ↗
             </a>{" "}
-            <button type="button" className="btn small" disabled={busy} onClick={() => void take(link.sid)}>
-              {busy ? "Updating…" : "Update now"}
+            <button type="button" className="btn small" disabled={busy} onClick={() => void show(link.sid)} title="Shows what changes first">
+              {busy ? "Asking…" : "Update now"}
+            </button>{" "}
+            <button type="button" className="btn small" disabled={busy} onClick={() => void pickSites(link.sid)} title="Its sites on RadioReference: tick the ones to add">
+              Add sites…
             </button>{" "}
             <button
               type="button"
@@ -238,8 +347,8 @@ export function RadioReferenceTrunked(props: { sys: System; i: number }) {
         <div className="rr-link">
           <div className="rr-fields">
             <input aria-label="RadioReference system" placeholder="Its RadioReference page, or sid" value={text} onChange={(e) => setText(e.target.value)} />
-            <button type="button" className="btn small primary" disabled={busy || typed === null} onClick={() => typed !== null && void take(typed)}>
-              {busy ? "Taking…" : "Take talkgroups"}
+            <button type="button" className="btn small primary" disabled={busy || typed === null} onClick={() => typed !== null && void show(typed)} title="Shows what changes first">
+              {busy ? "Asking…" : "Take talkgroups"}
             </button>
             {sysId !== null && (
               <button type="button" className="btn small" disabled={busy} onClick={() => void find()} title="Ask RadioReference for the systems with the System ID this one has">
@@ -255,7 +364,7 @@ export function RadioReferenceTrunked(props: { sys: System; i: number }) {
                     {f.name || `System ${f.sid}`}
                   </a>
                   {f.city && <span className="muted small"> · {f.city}</span>}{" "}
-                  <button type="button" className="btn small" disabled={busy} onClick={() => void take(f.sid)}>
+                  <button type="button" className="btn small" disabled={busy} onClick={() => void show(f.sid)}>
                     Take
                   </button>
                 </li>
@@ -265,9 +374,14 @@ export function RadioReferenceTrunked(props: { sys: System; i: number }) {
         </div>
       )}
       {error && <p className="small error">{error}</p>}
+      {preview && <PreviewView p={preview} linked={link?.sid === preview.sid} busy={busy} onTake={() => void take(preview.sid)} onClose={() => setPreview(null)} />}
     </Group>
   );
 }
+
+/** Why a RadioReference system's sites can't be picked from (null: they can). */
+const noSites = (r: Awaited<ReturnType<typeof radioReferenceSystem>>): string | null =>
+  !r.system ? (r.error ?? "RadioReference didn't give it.") : r.system.sites.some((x) => x.freqs.length) ? null : `RadioReference lists no sites with frequencies for system ${r.system.sid}.`;
 
 /** A conventional system's RadioReference subcategories: their channels added to its own. */
 export function RadioReferenceConventional(props: { v: Conventional; k: number }) {
@@ -372,10 +486,10 @@ export function RadioReferenceAdd(props: { onClose: () => void }) {
     setError(null);
     const r = await radioReferenceSystem(n);
     setBusy(false);
-    if (!r.system) return setError(r.error ?? "RadioReference didn't give it.");
-    if (!r.system.sites.some((x) => x.freqs.length)) return setError(`RadioReference lists no sites with frequencies for system ${n}.`);
+    const why = noSites(r);
+    if (why) return setError(why);
     props.onClose();
-    openImport(radioReferenceBundle(r.system));
+    openRadioReference(r.system!);
   };
   const find = async () => {
     if (sysId === null) return;

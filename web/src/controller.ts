@@ -57,6 +57,7 @@ import type {
   PluginValues,
   LockableKeys,
   RadioReferenceFoundSystem,
+  RadioReferencePreview,
   RadioReferenceSystem,
   RadioReferenceStatus,
   Drivers,
@@ -653,6 +654,10 @@ function take(m: FromRecorder): void {
     case "radioReferenceDone":
       rrDone.get(m.id)?.(m.error);
       rrDone.delete(m.id);
+      break;
+    case "radioReferencePreview":
+      rrPreview.get(m.id)?.({ preview: m.preview, error: m.error });
+      rrPreview.delete(m.id);
       break;
     case "radioReferenceSystem":
       rrSystem.get(m.id)?.({ system: m.system, error: m.error });
@@ -2067,6 +2072,7 @@ function giveUpOn<T>(waiting: Map<number, (r: T) => void>, id: number, none: T):
 let rrIds = 0;
 const rrFound = new Map<number, (r: { systems: RadioReferenceFoundSystem[]; error: string | null }) => void>();
 const rrDone = new Map<number, (error: string | null) => void>();
+const rrPreview = new Map<number, (r: { preview: RadioReferencePreview | null; error: string | null }) => void>();
 const rrSystem = new Map<number, (r: { system: RadioReferenceSystem | null; error: string | null }) => void>();
 
 /** Wait in `waiting` for the answer to `id`, or `none` after `ms` (the recorder went away): the wait ends with either. */
@@ -2099,6 +2105,14 @@ export function radioReferenceSignIn(username: string, password: string, appKey 
 /** Forget the RadioReference login. */
 export function radioReferenceSignOut(): Promise<string | null> {
   return rrAsk((id) => ({ type: "radioReferenceSignOut", id }));
+}
+
+/** What radioReferenceUpdate would do to system `system`, nothing kept. */
+export function radioReferencePreview(system: string, sid: number): Promise<{ preview: RadioReferencePreview | null; error: string | null }> {
+  const id = ++rrIds;
+  const got = answerTo(rrPreview, id, { preview: null, error: "No answer from the recorder." }, 300_000);
+  transport.send({ type: "radioReferencePreview", id, system, sid });
+  return got;
 }
 
 /** Link system `system` to RadioReference system `sid` and take its talkgroups and sites' names now: null, or why not. */

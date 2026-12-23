@@ -1929,5 +1929,6 @@ fieldset.field-off { margin: 0; padding: 0; border: 0; min-width: 0; opacity: 0.
 .rr-fields { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .rr-fields input { flex: 1 1 10rem; min-width: 8rem; }
 .rr-found { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.rr-changes { margin: 4px 0 8px; padding-left: 1.2em; max-height: 14rem; overflow: auto; font-size: 0.85em; }
 .rr-account, .rr-link { display: grid; gap: 4px; }
 .rr-link a.chip { margin-right: 4px; }

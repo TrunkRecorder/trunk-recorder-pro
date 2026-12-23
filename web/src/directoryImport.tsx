@@ -279,9 +279,34 @@ export function addSystem(b: Bundle, shortName: string, sites: number[], talkgro
   if (theirs.length) setTalkgroups(shortName, mergeTalkgroups(talkgroups[shortName] ?? [], theirs).talkgroups, bundleOrigin(b));
 }
 
+/** Which of system `s`'s sites the bundle's site `n` is: by directory ID, control channel, or RFSS and site number. */
+const siteHad = (s: System, n: Partial<Site>): Site | undefined =>
+  s.sites.find(
+    (y) =>
+      (n.directoryId && y.directoryId === n.directoryId) ||
+      y.controlChannelsHz.some((f) => (n.controlChannelsHz ?? []).includes(f)) ||
+      (n.expect?.rfss != null && n.expect.site != null && y.expect.rfss === n.expect.rfss && y.expect.site === n.expect.site),
+  );
+
+/**
+ * The sites ticked first of a RadioReference system's. It lists every site there is, a whole
+ * state's for some: the ones you have, or the only one; the rest are yours to pick.
+ */
+export function sitesTicked(b: Bundle, c: Config | null): number[] {
+  const i = c ? findExisting(c, b) : -1;
+  const all = b.system.sites.map((_, k) => k);
+  return all.length === 1 ? all : i >= 0 ? all.filter((k) => siteHad(c!.systems[i], b.system.sites[k])) : [];
+}
+
+/** Show a RadioReference system's import, its sites to pick (sitesTicked). */
+export function openRadioReference(rr: RadioReferenceSystem): void {
+  const b = radioReferenceBundle(rr);
+  openImport(b, sitesTicked(b, snapshot().config));
+}
+
 /**
  * Update system `i` of the config with the bundle's: its directory link,
- * these sites (a site it has, by directory ID or control channel, gets the
+ * these sites (a site it has: siteHad, gets the
  * link and any channels it lacks; others are added), licenses and talkgroups
  * it lacks. Nothing of the user's is replaced. Returns the talkgroups added.
  */
@@ -295,7 +320,7 @@ export function updateSystem(b: Bundle, i: number, sites: number[], talkgroups: 
     if (!s.name && b.system.name) s.name = b.system.name;
     for (const k of sites) {
       const n = b.system.sites[k];
-      const have = s.sites.find((y) => (n.directoryId && y.directoryId === n.directoryId) || y.controlChannelsHz.some((f) => (n.controlChannelsHz ?? []).includes(f)));
+      const have = siteHad(s, n);
       if (have) {
         if (n.directoryId) have.directoryId = n.directoryId;
         have.controlChannelsHz = [...new Set([...have.controlChannelsHz, ...(n.controlChannelsHz ?? [])])];
@@ -496,12 +521,25 @@ export function ImportDialog(props: { bundle: Bundle; sites?: number[]; onClose:
           {!find && b.locations?.some(Boolean) && <Near b={b} onPick={setSites} />}
           {!find && (
           <fieldset className="stack">
-            <legend className="small">Sites</legend>
+            <legend className="small">
+              Sites <Fig v={`${sites.length}/${b.system.sites.length}`} u="ticked" />
+            </legend>
+            {b.system.sites.length > 1 && (
+              <div className="row">
+                <button type="button" className="btn ghost small" onClick={() => setSites(b.system.sites.map((_, k) => k))}>
+                  All
+                </button>
+                <button type="button" className="btn ghost small" onClick={() => setSites([])}>
+                  None
+                </button>
+              </div>
+            )}
             {b.system.sites.map((x, k) => (
               <label key={k} className="toggle small">
                 <input type="checkbox" checked={sites.includes(k)} onChange={(e) => setSites(e.target.checked ? [...sites, k] : sites.filter((y) => y !== k))} />
                 <span>
                   {bundleSiteName(x, k)} · <span className="mono">{(x.controlChannelsHz ?? []).map(mhzCell).join(", ")}</span> MHz
+                  {existing && mode === "update" && siteHad(existing, x) && <span className="chip">You have it</span>}
                 </span>
               </label>
             ))}

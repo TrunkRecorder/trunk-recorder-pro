@@ -166,7 +166,12 @@ subcategories instead ([Conventional](conventional.md#radioreference)).
 2. Paste the system's RadioReference page (or its number) and **Take talkgroups**. For P25 and SmartNet,
    **Find System ID** asks RadioReference for the systems with the System ID the recorder hears (or a
    site's `expect` names).
-3. **Update now** takes them again. **Keep updated** does it once a day.
+3. It shows what would change: each talkgroup added, renamed, kept as yours and removed, and the sites
+   named. Nothing is saved until you press **Take talkgroups** there.
+4. **Update now** takes them again, showing the changes first. **Keep updated** does it once a day,
+   without asking.
+5. **Add sites…** lists the system's sites on RadioReference: tick the ones to add. Those you have are
+   marked.
 
 Taking them merges, it doesn't replace:
 - a talkgroup new to the list is added;
@@ -185,7 +190,8 @@ Setup → Systems → **Add a system** → **From RadioReference…** adds a tru
 yet. Sign in if you haven't, then paste its RadioReference page (or its number), or type its System ID
 (P25, SmartNet) and pick it from what RadioReference finds. The import dialog shows it first:
 
-- its sites, each with the frequencies RadioReference lists. The ones it marks as control channels
+- its sites, to tick the ones you want (none are ticked, unless there's only one or you have some
+  already), each with the frequencies RadioReference lists. The ones it marks as control channels
   (or alternates) are the site's control channels and the rest are its voice channels; a site with none
   marked has every frequency as a possible control channel. P25 sites keep their RFSS, site number and
   NAC (and the System ID and WACN, when the system has just one). EDACS and LTR sites take their channels

@@ -4057,6 +4057,41 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "radioReferencePreview"
+            },
+            "id": {
+              "type": "number"
+            },
+            "preview": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/RadioReferencePreview"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "preview",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "radioReferenceSystem"
             },
             "id": {
@@ -9139,6 +9174,72 @@
       "additionalProperties": false,
       "description": "A system's RadioReference system: its `sid` (the number in its page's address), and whether its talkgroups are taken again each day."
     },
+    "RadioReferencePreview": {
+      "type": "object",
+      "properties": {
+        "sid": {
+          "type": "number"
+        },
+        "name": {
+          "type": "string",
+          "description": "The RadioReference system's name and city."
+        },
+        "city": {
+          "type": "string"
+        },
+        "merged": {
+          "$ref": "#/definitions/MergedRows"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RowChange"
+          }
+        },
+        "talkgroups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Talkgroup"
+          },
+          "description": "The whole list as it would be, each row with its origin (setTalkgroups takes it, with no `from`)."
+        },
+        "sites": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "index": {
+                "type": "number"
+              },
+              "was": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "index",
+              "was",
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "description": "The sites it would name: each one's place in the system's `sites`, its name now (\"\": none), RadioReference's."
+        }
+      },
+      "required": [
+        "sid",
+        "name",
+        "city",
+        "merged",
+        "changes",
+        "talkgroups",
+        "sites"
+      ],
+      "additionalProperties": false,
+      "description": "What taking a system's names from RadioReference would do; nothing of it is kept."
+    },
     "RadioReferenceSite": {
       "type": "object",
       "properties": {
@@ -9760,6 +9861,31 @@
       ],
       "additionalProperties": false,
       "description": "One way to the built-in interface: this computer, a network's address of it (`iface`), its tailnet's, Tailscale Serve or Funnel, a Cloudflare Tunnel, or `server.hostname`."
+    },
+    "RowChange": {
+      "type": "object",
+      "properties": {
+        "change": {
+          "type": "string",
+          "enum": [
+            "added",
+            "updated",
+            "kept",
+            "removed"
+          ]
+        },
+        "was": {
+          "$ref": "#/definitions/Talkgroup"
+        },
+        "theirs": {
+          "$ref": "#/definitions/Talkgroup"
+        }
+      },
+      "required": [
+        "change"
+      ],
+      "additionalProperties": false,
+      "description": "One talkgroup taking a list would do something with: `was` as it is (absent: added), `theirs` with the list's names (absent: removed; `kept`: what the list calls it, yours staying)."
     },
     "SampleFormat": {
       "type": "string",
@@ -13762,6 +13888,31 @@
             "type": {
               "type": "string",
               "const": "radioReferenceUpdate"
+            },
+            "id": {
+              "type": "number"
+            },
+            "system": {
+              "type": "string"
+            },
+            "sid": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "system",
+            "sid"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferencePreview"
             },
             "id": {
               "type": "number"

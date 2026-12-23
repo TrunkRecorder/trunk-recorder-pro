@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use trunk_core::trunk::{Merged, Talkgroup};
+use trunk_core::trunk::{Merged, RowChange, Talkgroup, TalkgroupRow};
 
 /// Whose a login is, and until when it's premium (as RadioReference writes the date).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -126,4 +126,34 @@ pub struct RrSystem {
     pub sys_ids: Vec<RrSysId>,
     pub sites: Vec<RrSite>,
     pub talkgroups: Vec<Talkgroup>,
+}
+
+/// A site an update names.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SiteNamed {
+    /// Its place in the system's `sites`.
+    pub index: usize,
+    /// Its name now ("": none given).
+    pub was: String,
+    /// RadioReference's.
+    pub name: String,
+}
+
+/// What taking a system's names from RadioReference would do (`radioReferencePreview`):
+/// nothing of it is kept.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Preview {
+    pub sid: u32,
+    /// The RadioReference system's name and city: is it the right one?
+    pub name: String,
+    pub city: String,
+    pub merged: Merged,
+    /// Each talkgroup added, renamed, kept as the user's or removed.
+    pub changes: Vec<RowChange>,
+    /// The whole list as it would be, each row with where it's from (`setTalkgroups` takes it).
+    pub talkgroups: Vec<TalkgroupRow>,
+    /// The sites it would name.
+    pub sites: Vec<SiteNamed>,
 }

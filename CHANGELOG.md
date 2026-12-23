@@ -17,6 +17,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   **Add a system → From RadioReference…** adds a trunked system you don't have yet, from its page or its
   System ID: its sites (pick the ones near you), control channels, site identity and LCNs, its kind and its
   talkgroups, linked to RadioReference.
+  **See what changes first**: Take talkgroups and Update now list each talkgroup added, renamed, kept and removed, and
+  the sites named, before anything is saved. **Add sites…** on a linked system lists its sites on RadioReference, to
+  tick the ones you want. Apps have both: `radioReferencePreview` and `radioReferenceSystem`.
 
 - **Neighbouring sites have names.** Name a site your system announces but doesn't record, on the Decode page
   (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change

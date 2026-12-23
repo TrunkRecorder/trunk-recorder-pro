@@ -167,6 +167,37 @@ pub struct Merged {
     pub removed: usize,
 }
 
+impl Merged {
+    /// How many of each `changes` are.
+    pub fn of(changes: &[RowChange]) -> Merged {
+        let n = |k| changes.iter().filter(|c| c.change == k).count();
+        Merged { added: n(Change::Added), updated: n(Change::Updated), kept: n(Change::Kept), removed: n(Change::Removed) }
+    }
+}
+
+/// What [`merge_rows`] did with a talkgroup (as [`Merged`] counts them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Change {
+    Added,
+    Updated,
+    Kept,
+    Removed,
+}
+
+/// One talkgroup [`merge_rows`] did something with (one that's the same in both isn't one).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowChange {
+    pub change: Change,
+    /// The row as it was (none: added).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Talkgroup>,
+    /// With the list's names (none: removed). Kept: what the list would have named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theirs: Option<Talkgroup>,
+}
+
 /// A list from somewhere else (`new`, all of it from `from`'s kind: a
 /// RadioReference system's talkgroups) taken into `old` without losing what
 /// was there. A row whose names came from that kind takes the list's names
@@ -175,19 +206,20 @@ pub struct Merged {
 /// elsewhere (or of no known origin) keeps its names. A talkgroup only in
 /// `new` is added at the end; a row of `from`'s kind that `new` no longer has
 /// is dropped, unless it's ignored (Ignore is the user's). Changed rows get
-/// `from` as their origin.
-pub fn merge_rows(old: &[TalkgroupRow], new: Vec<TalkgroupRow>, from: &Origin) -> (Vec<TalkgroupRow>, Merged) {
+/// `from` as their origin. The rows, and each that isn't as the other list has it.
+pub fn merge_rows(old: &[TalkgroupRow], new: Vec<TalkgroupRow>, from: &Origin) -> (Vec<TalkgroupRow>, Vec<RowChange>) {
     let ours = |r: &TalkgroupRow| r.origin.as_ref().is_some_and(|o| o.kind == from.kind);
     let mut by_number: HashMap<u32, TalkgroupRow> = HashMap::new();
     for r in new {
         by_number.insert(r.tg.number, r);
     }
-    let mut m = Merged::default();
+    let mut changes = Vec::new();
+    let mut change = |change, was: Option<&TalkgroupRow>, theirs: Option<&TalkgroupRow>| changes.push(RowChange { change, was: was.map(|r| r.tg.clone()), theirs: theirs.map(|r| r.tg.clone()) });
     let mut out: Vec<TalkgroupRow> = Vec::with_capacity(old.len().max(by_number.len()));
     for r in old {
         let Some(n) = by_number.remove(&r.tg.number) else {
             if ours(r) && !r.tg.ignore {
-                m.removed += 1;
+                change(Change::Removed, Some(r), None);
             } else {
                 out.push(r.clone());
             }
@@ -199,19 +231,21 @@ pub fn merge_rows(old: &[TalkgroupRow], new: Vec<TalkgroupRow>, from: &Origin) -
             out.push(r.clone());
         } else if ours(r) {
             next.origin = Some(from.clone());
-            m.updated += 1;
+            change(Change::Updated, Some(r), Some(&next));
             out.push(next);
         } else {
-            m.kept += 1;
+            change(Change::Kept, Some(r), Some(&next));
             out.push(r.clone());
         }
     }
     // (By number.)
     let mut added: Vec<TalkgroupRow> = by_number.into_values().collect();
     added.sort_by_key(|r| r.tg.number);
-    m.added = added.len();
+    for r in &added {
+        change(Change::Added, None, Some(r));
+    }
     out.extend(added.into_iter().map(|r| TalkgroupRow { origin: Some(from.clone()), ..r }));
-    (out, m)
+    (out, changes)
 }
 
 /// A talkgroup file read ([`read_rows`]): its rows, and what in it was
@@ -536,7 +570,16 @@ mod tests {
         old[0].tg.preferred_nac = 0x293;
         let new = parse_rows("Decimal,Mode,Alpha Tag,Description\n101,DE,Fire Dispatch,Main\n102,D,Medic,\n103,D,Theirs,\n106,D,Same,\n107,T,New,\n");
         let (rows, m) = merge_rows(&old, new, &rr);
-        assert_eq!(m, Merged { added: 1, updated: 1, kept: 2, removed: 1 });
+        assert_eq!(Merged::of(&m), Merged { added: 1, updated: 1, kept: 2, removed: 1 });
+        for c in &m {
+            assert_eq!((c.was.is_none(), c.theirs.is_none()), (c.change == Change::Added, c.change == Change::Removed), "{c:?}");
+            let row = |n: u32| rows.iter().find(|r| r.tg.number == n).map(|r| &r.tg);
+            match c.change {
+                Change::Added | Change::Updated => assert_eq!(row(c.theirs.as_ref().unwrap().number), c.theirs.as_ref()),
+                Change::Kept => assert_eq!(row(c.was.as_ref().unwrap().number), c.was.as_ref()),
+                Change::Removed => assert_eq!(row(c.was.as_ref().unwrap().number), None),
+            }
+        }
         let tg = |n: u32| rows.iter().find(|r| r.tg.number == n);
         let fire = tg(101).unwrap();
         assert_eq!((fire.tg.alpha_tag.as_str(), fire.tg.description.as_str(), fire.tg.mode.as_str()), ("Fire Dispatch", "Main", "DE"));

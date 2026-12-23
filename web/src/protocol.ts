@@ -349,6 +349,27 @@ export interface MergedRows {
   removed: number;
 }
 
+/** One talkgroup taking a list would do something with: `was` as it is (absent: added), `theirs` with the list's names (absent: removed; `kept`: what the list calls it, yours staying). */
+export interface RowChange {
+  change: "added" | "updated" | "kept" | "removed";
+  was?: Talkgroup;
+  theirs?: Talkgroup;
+}
+
+/** What taking a system's names from RadioReference would do; nothing of it is kept. */
+export interface RadioReferencePreview {
+  sid: number;
+  /** The RadioReference system's name and city. */
+  name: string;
+  city: string;
+  merged: MergedRows;
+  changes: RowChange[];
+  /** The whole list as it would be, each row with its origin (setTalkgroups takes it, with no `from`). */
+  talkgroups: Talkgroup[];
+  /** The sites it would name: each one's place in the system's `sites`, its name now ("": none), RadioReference's. */
+  sites: { index: number; was: string; name: string }[];
+}
+
 /** How a system's last update from RadioReference went. */
 export interface RadioReferenceUpdated {
   /** The trunked system taken from (0: a conventional system's, from `subcats`). */
@@ -3271,6 +3292,8 @@ export type FromRecorder =
   | { type: "radioReferenceFound"; id: number; systems: RadioReferenceFoundSystem[]; error: string | null }
   /** Answers radioReferenceSignIn, radioReferenceSignOut, radioReferenceUpdate and radioReferenceChannels: done, or why not. */
   | { type: "radioReferenceDone"; id: number; error: string | null }
+  /** Answers radioReferencePreview: what the update would do, or why it can't. */
+  | { type: "radioReferencePreview"; id: number; preview: RadioReferencePreview | null; error: string | null }
   /** Answers radioReferenceSystem: the system, to add, or why not. */
   | { type: "radioReferenceSystem"; id: number; system: RadioReferenceSystem | null; error: string | null }
   | ({ type: "sourceProfile" } & SourceProfile)
@@ -3390,6 +3413,8 @@ export type ToRecorder =
   | { type: "radioReferenceFind"; id: number; sysId: number }
   /** Link system `system` to RadioReference system `sid` and take its talkgroups (what you typed or loaded stays) and its sites' names now. */
   | { type: "radioReferenceUpdate"; id: number; system: string; sid: number }
+  /** What radioReferenceUpdate would do, nothing linked or kept: answered with radioReferencePreview. An update within a few minutes takes what this showed. */
+  | { type: "radioReferencePreview"; id: number; system: string; sid: number }
   /** Link conventional system `system` to RadioReference subcategories `subcats` and add their channels now (those it has stay as they are). */
   | { type: "radioReferenceChannels"; id: number; system: string; subcats: number[] }
   /** RadioReference system `sid` as it has it, to add: answered with radioReferenceSystem. */

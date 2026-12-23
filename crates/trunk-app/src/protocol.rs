@@ -479,6 +479,8 @@ pub enum ToClient {
     RadioReferenceDone { id: u64, error: Option<String> },
     /// A RadioReference system (`radioReferenceSystem`'s answer), to add: none, and why not.
     RadioReferenceSystem { id: u64, system: Option<Box<crate::radioreference::RrSystem>>, error: Option<String> },
+    /// What an update would do (`radioReferencePreview`'s answer): none, and why not.
+    RadioReferencePreview { id: u64, preview: Option<Box<crate::radioreference::Preview>>, error: Option<String> },
     /// Every radio found, of every kind (the drivers', and those on the network the sources name),
     /// and each driver's state (control access: other machines' addresses, device arguments and
     /// where drivers are looked for). Answers `listRadios` and `findRadios`; sent again when the
@@ -1101,6 +1103,9 @@ pub enum Command {
     /// talkgroups (merged: what's typed in or loaded stays) and its sites' names (those
     /// without one given) now.
     RadioReferenceUpdate { id: u64, system: String, sid: u32 },
+    /// What [`Command::RadioReferenceUpdate`] would do, nothing linked or kept: answered with
+    /// `radioReferencePreview`. An update within a few minutes takes what this one showed.
+    RadioReferencePreview { id: u64, system: String, sid: u32 },
     /// Link conventional system `system` (its short name) to RadioReference subcategories
     /// `subcats` (a county's or agency's), and add their channels now (those it has already
     /// stay as they are).
@@ -1399,7 +1404,7 @@ mod tests {
         }
         let everyone = [
             "hello", "history", "units", "state", "config", "configSaved", "talkgroups", "talkgroupEdited", "unitNames", "unitNameEdited", "status", "voice", "unitEvent", "spectrum", "log", "concluded", "callDropped", "callFiles", "product",
-            "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "radioReferenceFound", "radioReferenceDone", "radioReferenceSystem", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
+            "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "radioReferenceFound", "radioReferenceDone", "radioReferenceSystem", "radioReferencePreview", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
             "decodeDetail", "monitorEvent", "subscribed", "statsResult", "radioResult", "callsResult", "dataSummary", "iqCaptures", "iqCaptureReview", "iqRuleChecked", "dataDeleted", "dataCompacted", "tokenCreated", "quit",
         ];
         let mut decided: Vec<&str> = control.iter().map(ToClient::kind).chain(everyone).collect();

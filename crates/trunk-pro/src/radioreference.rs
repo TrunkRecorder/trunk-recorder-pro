@@ -14,13 +14,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 use trunk_app::config::{Channel, RadioReferenceChannels, RadioReferenceLink, System};
 use trunk_app::protocol::ToClient;
-use trunk_app::radioreference::{Account, Found, RrFreq, RrSite, RrSysId, RrSystem, Status, Updated};
+use trunk_app::radioreference::{Account, Found, Preview, RrFreq, RrSite, RrSysId, RrSystem, SiteNamed, Status, Updated};
 use trunk_core::trunk::{Origin, OriginKind, Talkgroup, TalkgroupRow};
 
 use crate::runtime::{publish, Ctx};
@@ -143,8 +143,29 @@ pub fn kind_of(words: &str) -> (Option<String>, Option<String>) {
 /// A system for the interface to add (it shows it first, its sites to pick): RadioReference
 /// system `sid`, with the login kept.
 pub fn to_add(sid: u32) -> Result<RrSystem, String> {
-    system(&login().ok_or(SIGN_IN_FIRST)?, sid)
+    let login = login().ok_or(SIGN_IN_FIRST)?;
+    match SHOWN.lock().unwrap().as_ref().and_then(|s| s.of(sid)) {
+        Some(rr) => Ok(rr),
+        None => system(&login, sid),
+    }
 }
+
+/// The system the last preview showed, and when: what an update soon after takes, so it does
+/// what was shown (and doesn't ask for all of it again).
+struct Shown {
+    at: Instant,
+    rr: RrSystem,
+}
+
+impl Shown {
+    /// It, if it's system `sid` and was shown lately.
+    fn of(&self, sid: u32) -> Option<RrSystem> {
+        (self.rr.sid == sid && self.at.elapsed() < SHOWN_FOR).then(|| self.rr.clone())
+    }
+}
+
+static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+const SHOWN_FOR: Duration = Duration::from_secs(600);
 
 // ── The recorder's side: what's kept of it, and what it's asked ──
 
@@ -210,6 +231,7 @@ pub fn sign_in(ctx: &Ctx, username: &str, password: &str, app_key: &str) -> Resu
 /// Sign out: the login is forgotten (links and the talkgroups taken stay).
 pub fn sign_out(ctx: &Ctx) -> Result<(), String> {
     forget_login()?;
+    *SHOWN.lock().unwrap() = None;
     publish(&ctx.hub, status(ctx));
     Ok(())
 }
@@ -219,6 +241,39 @@ pub fn find(sys_id: u16) -> Result<Vec<Found>, String> {
     systems_with_sysid(&login().ok_or(SIGN_IN_FIRST)?, sys_id)
 }
 
+/// `rr`'s talkgroups as rows to merge, and where they're from. Err: it has none (an empty
+/// answer isn't taken as every talkgroup gone).
+fn rows_of(rr: &RrSystem) -> Result<(Vec<TalkgroupRow>, Origin), String> {
+    if rr.talkgroups.is_empty() {
+        return Err(format!("RadioReference lists no talkgroups for system {}.", rr.sid));
+    }
+    let from = Origin { kind: OriginKind::RadioReference, name: format!("RadioReference system {}", rr.sid), ..Default::default() };
+    Ok((rr.talkgroups.iter().cloned().map(|tg| TalkgroupRow { tg, ..TalkgroupRow::default() }).collect(), from))
+}
+
+/// What [`update`] would do to system `short_name` from RadioReference system `sid`: asked of
+/// RadioReference now, nothing linked or kept.
+pub fn preview(ctx: &Ctx, short_name: &str, sid: u32) -> Result<Preview, String> {
+    let login = login().ok_or(SIGN_IN_FIRST)?;
+    crate::runtime::system_named(ctx, short_name)?;
+    let rr = system(&login, sid)?;
+    let p = preview_of(ctx, short_name, &rr)?;
+    *SHOWN.lock().unwrap() = Some(Shown { at: Instant::now(), rr });
+    Ok(p)
+}
+
+/// [`preview`], of what RadioReference gave (`rr`).
+fn preview_of(ctx: &Ctx, short_name: &str, rr: &RrSystem) -> Result<Preview, String> {
+    let id = crate::runtime::system_named(ctx, short_name)?;
+    let (rows, from) = rows_of(rr)?;
+    let (talkgroups, changes) = crate::runtime::preview_talkgroups(ctx, id, rows, from);
+    let sys = ctx.config.lock().unwrap().systems.iter().find(|s| s.id == id).cloned().ok_or("Only a trunked system has a RadioReference system.")?;
+    let mut named = sys.clone();
+    name_sites(&mut named, &rr.sites);
+    let sites = sys.sites.iter().zip(&named.sites).enumerate().filter(|(_, (a, b))| a.name != b.name).map(|(index, (a, b))| SiteNamed { index, was: a.name.clone(), name: b.name.clone() }).collect();
+    Ok(Preview { sid: rr.sid, name: rr.name.clone(), city: rr.city.clone(), merged: trunk_core::trunk::Merged::of(&changes), changes, talkgroups, sites })
+}
+
 /// Link system `short_name` to RadioReference system `sid` and take its talkgroups (merged:
 /// [`crate::runtime::merge_talkgroups`]) and its sites' names ([`name_sites`]) now. Kept
 /// either way (an error too), and every interface told.
@@ -226,13 +281,10 @@ pub fn update(ctx: &Ctx, short_name: &str, sid: u32) -> Result<Updated, String> 
     let login = login().ok_or(SIGN_IN_FIRST)?;
     let id = crate::runtime::system_named(ctx, short_name)?;
     let at = crate::clock::unix_s() as u64;
-    let taken = system(&login, sid).and_then(|rr| {
-        // (An empty answer isn't taken as every talkgroup gone.)
-        if rr.talkgroups.is_empty() {
-            return Err(format!("RadioReference lists no talkgroups for system {sid}."));
-        }
-        let from = Origin { kind: OriginKind::RadioReference, name: format!("RadioReference system {sid}"), at: at as i64 };
-        let rows = rr.talkgroups.into_iter().map(|tg| TalkgroupRow { tg, ..TalkgroupRow::default() }).collect();
+    // (What a preview just showed, once: the next asks again.)
+    let shown = SHOWN.lock().unwrap().take_if(|s| s.rr.sid == sid).and_then(|s| s.of(sid));
+    let taken = shown.map_or_else(|| system(&login, sid), Ok).and_then(|rr| {
+        let (rows, from) = rows_of(&rr)?;
         let merged = crate::runtime::merge_talkgroups(ctx, id, rows, from);
         let mut sites_named = 0;
         crate::server::edit_config(ctx, |c| {
@@ -850,6 +902,34 @@ mod tests {
         assert_eq!(a.freqs.iter().map(|f| (f.hz, f.lcn, f.control)).collect::<Vec<_>>(), [(855_462_500, Some(1), true), (857_987_500, Some(2), true), (769_906_250, Some(3), false)]);
         assert_eq!(a.freqs[0].color_code, Some(1));
         assert_eq!((sites[1].nac, sites[1].lat, sites[1].freqs.len()), (None, None, 0), "none given");
+    }
+
+    /// A preview says what an update does, row by row, and changes nothing: then the update's
+    /// merge does exactly that.
+    #[test]
+    fn a_preview_is_what_the_update_does_and_keeps_nothing() {
+        let dir = crate::db::TestDir::new("rr-preview");
+        let ctx = crate::runtime::test_ctx(&dir.join("capture"));
+        let id = crate::runtime::system_named(&ctx, "ohmarcs").unwrap();
+        let csv = |t: &str| trunk_core::trunk::parse_rows(&format!("Decimal,Alpha Tag\n{t}"));
+        crate::runtime::set_names(&ctx, id, csv("101,Old Fire\n102,EMS\n103,Gone\n"), Some(Origin { kind: OriginKind::RadioReference, ..Default::default() })).unwrap();
+        crate::runtime::set_talkgroup(&ctx, id, 102, trunk_app::protocol::TalkgroupEdit { alpha_tag: Some("My EMS".into()), ..Default::default() }).unwrap();
+        let kept = || ctx.names.lock().unwrap()[&id].talkgroups.clone();
+        let (before, cfg) = (kept(), ctx.config.lock().unwrap().clone());
+        let rr = RrSystem { sid: 1, name: "MARCS".into(), talkgroups: csv("101,Fire\n102,EMS\n104,New\n").into_iter().map(|r| r.tg).collect(), ..Default::default() };
+        let p = preview_of(&ctx, "ohmarcs", &rr).unwrap();
+        assert_eq!(p.merged, trunk_core::trunk::Merged { added: 1, updated: 1, kept: 1, removed: 1 });
+        assert_eq!((p.sid, p.name.as_str(), p.changes.len()), (1, "MARCS", 4));
+        assert_eq!(kept(), before, "nothing kept");
+        assert!(*ctx.config.lock().unwrap() == cfg, "nothing linked");
+        let (rows, from) = rows_of(&rr).unwrap();
+        assert_eq!(crate::runtime::merge_talkgroups(&ctx, id, rows, from), p.merged);
+        let names = |rows: &[TalkgroupRow]| rows.iter().map(|r| (r.tg.clone(), r.origin.as_ref().map(|o| o.kind))).collect::<Vec<_>>();
+        assert_eq!(names(&kept()), names(&p.talkgroups), "the update does what was shown");
+        assert!(rows_of(&RrSystem::default()).is_err(), "none listed isn't every one gone");
+        // What's shown is one system's, for a while.
+        let shown = Shown { at: Instant::now(), rr };
+        assert!(shown.of(1).is_some() && shown.of(2).is_none());
     }
 
     /// Each kind RadioReference names, as the recorder's: every trunked kind it records.
