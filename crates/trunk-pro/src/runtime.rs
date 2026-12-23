@@ -733,7 +733,12 @@ impl Runner {
 /// decrypts with, the codec tables, and what earlier runs kept (units, heard codes, sharing, gains).
 fn run_session(ctx: &Arc<Ctx>, cfg: &Config, keys: Vec<trunk_app::config::LoadedKeys>, epoch_ms: f64) -> Result<Session, String> {
     let names = ctx.names.lock().unwrap().clone();
-    let mut session = Session::on(ctx.shared.clone(), cfg.clone(), &names, epoch_ms, &|name| kept::read(&ctx.db, Kind::Bandplan, name), local_offset)?;
+    let mut run = cfg.clone();
+    // (None on this computer is none: nothing is done to a call for an .m4a it won't have.)
+    if plugins::Encoder::find(run.recording.m4a.encoder).is_none() {
+        run.recording.m4a.encoder = crate::config::M4aEncoder::None;
+    }
+    let mut session = Session::on(ctx.shared.clone(), run, &names, epoch_ms, &|name| kept::read(&ctx.db, Kind::Bandplan, name), local_offset)?;
     // (A gain the tuner found none better than, the radio unchanged since: small samples aren't a low gain.)
     session.gain_tuned(ctx.tune.vouched());
     if cfg.systems.iter().any(|s| s.share) {
@@ -1536,6 +1541,8 @@ struct Finish {
     /// Its system's id (none: not one of the run's config).
     system_id: Option<SystemId>,
     wav: Vec<u8>,
+    /// The WAV with its noise reduced: what its .m4a is made from (none: `wav`).
+    cleaned: Option<Vec<u8>>,
     record: trunk_recorder_plugin::CallRecord,
     rules: FileRules,
     /// Its system's calls are data (`dataOnly`): kept for what was decoded from it, without its audio.
@@ -1702,7 +1709,7 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     let mut m4a = None;
     if let Some((e, kbps)) = encoder.filter(|_| p.make_m4a) {
         // (Its folder not made: the folder said why; "" here.)
-        let made = m4a_folder.prepare(&m4a_at).map_err(|_| String::new()).and_then(|_| e.m4a(&f.wav, &m4a_at, *kbps, &tags));
+        let made = m4a_folder.prepare(&m4a_at).map_err(|_| String::new()).and_then(|_| e.m4a(f.cleaned.as_deref().unwrap_or(&f.wav), &m4a_at, *kbps, &tags));
         match made {
             Ok(()) => m4a = Some(m4a_at),
             Err(err) => {
@@ -1846,9 +1853,9 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 let ctx = ctx.clone();
                 let _ = std::thread::Builder::new().name("share".into()).spawn(move || share(&ctx, short_name, observation, site_names));
             }
-            Output::File { rel, call, wav, record } => {
+            Output::File { rel, call, wav, cleaned, record } => {
                 let ((rules, data_only), system_id) = rules(call.system);
-                finish(Finish { rel, call, system_id, wav, record, rules, data_only })
+                finish(Finish { rel, call, system_id, wav, cleaned, record, rules, data_only })
             }
         }
     }
@@ -2083,6 +2090,20 @@ mod live_tests {
         let b = second.call_ids().next();
         assert!(a.iter().all(|&a| b > a), "the second run's first call {b} after the first's {a:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run whose encoder isn't on this computer has none, so nothing is done to its calls for an .m4a.
+    #[test]
+    fn a_run_has_the_encoder_this_computer_has() {
+        use crate::config::M4aEncoder;
+        let dir = crate::db::TestDir::new("run-encoder");
+        for encoder in [M4aEncoder::Auto, M4aEncoder::Ffmpeg, M4aEncoder::Afconvert, M4aEncoder::Fdkaac, M4aEncoder::None] {
+            let mut cfg = crate::protocol_tests::conventional_config();
+            cfg.recording.m4a.encoder = encoder;
+            let session = run_session(&crate::protocol_tests::ctx(cfg.clone(), &dir), &cfg, Vec::new(), 1.75e12).unwrap();
+            let want = if plugins::Encoder::find(encoder).is_some() { encoder } else { M4aEncoder::None };
+            assert_eq!(session.config().recording.m4a.encoder, want);
+        }
     }
 
     /// A source of kind `kind` with the keys in `v`.
@@ -2581,7 +2602,7 @@ mod folder_tests {
         fs::write(&dir, b"in the way").unwrap();
         ctx.folders.recordings.set_path(&dir);
         let rules = FileRules { archive_wav: true, archive_m4a: false, call_log: true, archive_files_on_failure: true };
-        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/22/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), record: Default::default(), rules, data_only: false };
+        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/22/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaned: None, record: Default::default(), rules, data_only: false };
         let (told, said) = mpsc::channel();
         finish_one(&ctx, &dir, None, call(1), None, &told);
         let r = ctx.folders.report();
@@ -2647,7 +2668,7 @@ mod audio_tests {
         let ctx = test_ctx(&dir);
         ctx.folders.recordings.set_path(&dir);
         let rules = FileRules { archive_wav: false, archive_m4a: true, call_log: true, archive_files_on_failure: true };
-        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/29/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), record: Default::default(), rules, data_only: false };
+        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/29/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaned: None, record: Default::default(), rules, data_only: false };
         // (An encoder that isn't there.)
         let encoder = (plugins::Encoder::Ffmpeg(PathBuf::from("/nonexistent/ffmpeg")), 64);
         let (told, said) = mpsc::channel();
@@ -2663,6 +2684,39 @@ mod audio_tests {
         assert_eq!(ctx.recent.lock().unwrap().len(), 1, "not listed");
         assert!(!dir.join("ohmarcs/2026/11/29/2-1.json").exists(), "its JSON doesn't make a call of it");
     }
+
+    /// An .m4a is made from the call's cleaned audio, if it has some, else from its WAV; the WAV is as
+    /// recorded either way, in place of an .m4a that can't be made too.
+    #[cfg(unix)]
+    #[test]
+    fn an_m4a_is_made_from_the_cleaned_audio() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::db::TestDir::new("finish-cleaned");
+        let ctx = test_ctx(&dir);
+        ctx.folders.recordings.set_path(&dir);
+        // (An encoder that writes what it's given: its output is ffmpeg's last argument.)
+        let script = |name: &str, body: &str| {
+            let p = dir.join(name);
+            fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            (plugins::Encoder::Ffmpeg(p), 64)
+        };
+        let copies = script("copies", "for out; do :; done; cat > \"$out\"");
+        let fails = script("fails", "cat > /dev/null; exit 1");
+        let (told, _said) = mpsc::channel();
+        let made = |n: u32, archive_wav: bool, cleaned: Option<&[u8]>, encoder| {
+            let rules = FileRules { archive_wav, archive_m4a: true, call_log: true, archive_files_on_failure: true };
+            let rel = format!("fire/2026/12/22/{n}-1");
+            let f = Finish { rel: rel.clone(), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaned: cleaned.map(<[u8]>::to_vec), record: Default::default(), rules, data_only: false };
+            finish_one(&ctx, &dir, None, f, Some(encoder), &told);
+            ["m4a", "wav"].map(|ext| fs::read(dir.join(format!("{rel}.{ext}"))).ok())
+        };
+        let (wav, clean) = (Some(b"RIFF".to_vec()), Some(b"CLEAN".to_vec()));
+        assert_eq!(made(1, true, Some(b"CLEAN"), &copies), [clean.clone(), wav.clone()]);
+        assert_eq!(made(2, true, None, &copies), [wav.clone(), wav.clone()]);
+        assert_eq!(made(3, false, Some(b"CLEAN"), &copies), [clean, None]);
+        assert_eq!(made(4, false, Some(b"CLEAN"), &fails), [None, wav], "no .m4a: the call as recorded");
+    }
 }
 
 #[cfg(test)]
@@ -2674,7 +2728,7 @@ mod product_tests {
 
     fn call(n: u64, rules: FileRules, data_only: bool) -> Finish {
         let record = CallRecord { call_num: n, transmission_id: format!("ohmarcs-1-0-{n}"), short_name: "ohmarcs".into(), talkgroup: 1, start_time: 1000 + n as i64, ..Default::default() };
-        Finish { rel: format!("ohmarcs/2026/11/28/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), record, rules, data_only }
+        Finish { rel: format!("ohmarcs/2026/11/28/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaned: None, record, rules, data_only }
     }
 
     fn page(text: &str) -> Page {

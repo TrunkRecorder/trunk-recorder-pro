@@ -17,6 +17,7 @@ export const LIMITS = {
   "Conventional.squelchDb": [3, 40],
   "Channel.squelchDb": [3, 40],
   "Channel.bandwidthKhz": [4, 20],
+  "Channel.denoiseDb": [3, 30],
   "Demod.amLowCutHz": [0, 600],
   "Demod.squelchOpenMs": [0, 500],
   "Demod.squelchHangMs": [0, 1000],

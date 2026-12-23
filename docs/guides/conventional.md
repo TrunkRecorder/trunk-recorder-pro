@@ -317,6 +317,38 @@ The hang doesn't add noise to the end of a transmission: audio runs a little beh
 when the gate closes, everything since the carrier dropped is removed. A fade shorter than the
 hang keeps playing (as the noise it is), and live audio runs the hang later than the air.
 
+## Noise reduction
+
+A channel's **Edit** has a **Denoise** switch (not in the browser version) for FM, AM and auto channels: it takes
+steady hiss out of the channel's calls once they've ended. It's off to begin with. Switched on it starts at
+12 dB, the most the noise is reduced by; whole numbers, 3 to 30. More makes pauses quieter, and is likelier to take faint speech with
+it: see [Choosing a Denoise value](denoise.md). In the config it's the channel's `denoiseDb`, in a CSV its `Denoise dB`.
+
+**Only the `.m4a` is cleaned.** The `.wav` stays as it was received, and so does live audio:
+
+| Where | Cleaned |
+|---|---|
+| **Listen** page | Yes, when the system keeps `.m4a` files (**Keep .m4a**); it plays the `.wav` otherwise |
+| **Listen live** | No |
+| Plugins that take M4A (OpenMHz, Broadcastify Calls, Rdio Scanner) | **Yes**, with **Keep .m4a** off too: what they upload is the cleaned call |
+| Plugins that take WAV (MQTT, unless it's set to M4A) | No |
+| Any of them, when there's no [M4A encoder](recordings.md#m4a-files) | No: they get the `.wav` |
+
+- Where the channel's calls get no `.m4a`, the switch says why and can't be turned on (only off): no encoder,
+  **Data only**, or **Keep .m4a** off with no plugin that takes one.
+- Single tones (a two-tone page's, one after the other) and DTMF digits the recorder recognises are left as they are.
+  Other steady tones, such as two at once, may be quieter in the `.m4a`. The tones in the call's JSON, and the pages and
+  alerts they make up, are found in the call as it was received.
+- Digital calls on an auto channel are left as they are.
+- Noise that comes and goes quickly (ignition noise, static crashes) is hardly reduced.
+- A call longer than 610 seconds is left as it is, and the log says so. (Calls are saved in parts of 600 unless
+  **Longest call** is raised.)
+- Decoding waits while a call is cleaned. That's a few milliseconds for most calls, but on a small computer such as a
+  Raspberry Pi 4 a one-minute call takes 40 to 60 ms and a ten-minute one an estimated 0.4 to 0.6 s: live audio may
+  lag for that moment.
+- To hear what it does to a call you have, and how long it takes on your computer:
+  [`tool denoise`](../command-line.md#tool-denoise).
+
 ## Tuning the squelch
 
 The squelch is how far above the noise floor, in dB, a signal must be to open a channel. Each

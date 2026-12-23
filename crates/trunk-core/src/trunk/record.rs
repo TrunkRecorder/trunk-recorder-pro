@@ -12,7 +12,7 @@ use super::frames::FrameErrors;
 use super::multisite::Held;
 use super::recorded::{Recorded, Seam};
 use super::units::{UnitAliases, UnitTags};
-use crate::{loudness, mbe};
+use crate::{denoise, loudness, mbe};
 
 pub struct ConcludeInfo<'a> {
     pub short_name: &'a str,
@@ -438,6 +438,60 @@ mod tests {
     use super::*;
     use super::super::calls::Voice;
 
+    /// `secs` of a call on `voice` in hiss, a 1 kHz tone held through its second half, saved with `denoise_db` asked for.
+    fn saved(voice: Voice, denoise_db: Option<f32>, secs: f64) -> Concluded {
+        let audio: Vec<f32> = crate::dsp::inband::units::tests::noise((secs * 8000.0) as usize, 1)
+            .into_iter()
+            .enumerate()
+            .map(|(i, hiss)| {
+                let tone = if i as f64 >= secs * 4000.0 { 0.3 * (std::f32::consts::TAU * i as f32 / 8.0).sin() } else { 0.0 };
+                tone + 0.01 * hiss
+            })
+            .collect();
+        let mut rec = Recorded::new(crate::trunk::inband::InBandSpec::default());
+        rec.push(&audio, &[], 0.0);
+        rec.finish();
+        assert!(secs > 60.0 || !rec.inband.segs().is_empty(), "the tone is found");
+        let cx = SaveContext {
+            rules: SaveRules { normalize: false, ..Default::default() },
+            keep_encrypted: false,
+            short_name: "conv",
+            system_type: SystemKind::Conventional,
+            system_id: Default::default(),
+            site: "",
+            site_id: Default::default(),
+            epoch_ms_at_zero: 0.0,
+            units: None,
+            unit_tags: None,
+            signals: &[],
+            first_s: None,
+            call_num: None,
+            first_talker: None,
+        };
+        save_call(Held::new(Call { voice, denoise_db, ..Default::default() }, rec, RecordedOn { recorder: 0, source: 0 }), &cx).expect("kept")
+    }
+
+    /// Asked for on its channel, an analog call has a cleaned copy beside its audio, which is as it was:
+    /// quieter where there was only hiss, its tone untouched. Not a digital one, nor one too long for it.
+    #[test]
+    fn an_analog_call_has_a_cleaned_copy_if_asked_for() {
+        let db = |x: &[f32]| 10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).log10();
+        for voice in [Voice::Fm, Voice::Am] {
+            let (off, on) = (saved(voice, None, 8.0), saved(voice, Some(12.0), 8.0));
+            assert!(off.cleaned.is_none());
+            assert_eq!((&on.audio, on.record.to_json()), (&off.audio, off.record.to_json()));
+            let cleaned = on.cleaned.expect("asked for");
+            assert_eq!(cleaned.len(), on.audio.len());
+            assert!(db(&cleaned[4000..28_000]) < db(&on.audio[4000..28_000]) - 8.0);
+            assert_eq!(cleaned[40_000..56_000], on.audio[40_000..56_000], "the tone");
+        }
+        assert!(saved(Voice::P25, Some(12.0), 8.0).cleaned.is_none(), "digital");
+        assert!(saved(Voice::Fm, Some(12.0), DENOISE_LONGEST_S).cleaned.is_some());
+        let long = saved(Voice::Fm, Some(12.0), DENOISE_LONGEST_S + 1.0);
+        assert!(long.cleaned.is_none() && long.too_long_to_clean());
+        assert!(!saved(Voice::P25, Some(12.0), DENOISE_LONGEST_S + 1.0).too_long_to_clean(), "digital: not for its length");
+    }
+
     #[test]
     fn tones_are_written_with_their_sender() {
         use super::super::calls::CallSource;
@@ -642,7 +696,30 @@ pub struct Concluded {
     pub base_name: String,
     /// 8 kHz mono in [−1, 1].
     pub audio: Vec<f32>,
+    /// `audio` with its steady noise reduced, as long and as loud: what its .m4a is made from. None: not
+    /// asked for ([`Call::denoise_db`]), not analog, or too long ([`DENOISE_LONGEST_S`]).
+    pub cleaned: Option<Vec<f32>>,
 }
+
+impl Concluded {
+    /// It would have a `cleaned` copy, but for its length ([`DENOISE_LONGEST_S`]).
+    pub fn too_long_to_clean(&self) -> bool {
+        denoise_asked(&self.call).is_some() && too_long_to_denoise(&self.audio)
+    }
+}
+
+/// How far a call's noise is to be reduced, dB: as its channel asks, an analog one's.
+fn denoise_asked(call: &Call) -> Option<f32> {
+    call.denoise_db.filter(|_| call.voice.analog())
+}
+
+fn too_long_to_denoise(audio: &[f32]) -> bool {
+    audio.len() as f64 > DENOISE_LONGEST_S * mbe::SAMPLE_RATE as f64
+}
+
+/// The longest call whose noise is reduced, s: it's done on the engine's thread (some 65 ms for ten
+/// minutes on an i3-1220P). A call in parts of the longest a stuck one runs, and what a part runs over.
+pub const DENOISE_LONGEST_S: f64 = super::calls::STUCK_CALL_S + 10.0;
 
 /// What saving a call needs from its system.
 pub struct SaveContext<'a> {
@@ -751,11 +828,20 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
         return Err(Unsaved { call_num: cx.call_num.unwrap_or(call.id), why, record, frames: frames.count() as u64, bad_frames, call });
     }
     let gain_db = if call.voice.analog() { rules.analog_gain_db } else { rules.digital_gain_db } as f64;
-    if rules.normalize {
-        loudness::normalize(&mut audio, mbe::SAMPLE_RATE, gain_db);
-    } else {
-        loudness::gain(&mut audio, mbe::SAMPLE_RATE, gain_db);
-    }
+    let level = |x: &mut [f32]| {
+        if rules.normalize {
+            loudness::normalize(x, mbe::SAMPLE_RATE, gain_db);
+        } else {
+            loudness::gain(x, mbe::SAMPLE_RATE, gain_db);
+        }
+    };
+    let cleaned = denoise_asked(&call).filter(|_| !too_long_to_denoise(&audio)).map(|db| {
+        let tones: Vec<_> = inband.segs().iter().map(ToneSeg::range).collect();
+        let mut x = denoise::reduce(&audio, db, &tones);
+        level(&mut x);
+        x
+    });
+    level(&mut audio);
     let (record, base_name) = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64);
-    Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio })
+    Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio, cleaned })
 }

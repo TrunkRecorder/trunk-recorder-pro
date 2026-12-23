@@ -45,30 +45,39 @@ use trunk_core::p25::lc::LinkControl;
 use crate::toolkit::{hex, AudioOut, Capture};
 use crate::{die, Args};
 
+/// Every tool, by name.
+const TOOLS: &[(&str, fn(&Args))] = &[
+    ("cc", |a| run_p25(a, "cc")),
+    ("voice", |a| run_p25(a, "voice")),
+    ("frames", |a| run_p25(a, "frames")),
+    ("p2", run_p2),
+    ("smartnet", run_smartnet),
+    ("dmr", crate::dmrtool::run),
+    ("dmrscan", crate::dmrtool::run_scan),
+    ("dmrsynth", crate::dmrtool::run_synth),
+    ("nxdn", crate::nxdntool::run),
+    ("nxdnscan", crate::nxdntool::run_scan),
+    ("nxdnsynth", crate::nxdntool::run_synth),
+    ("tetra", crate::tetratool::run),
+    ("tetrascan", crate::tetratool::run_scan),
+    ("p25synth", crate::p25synth::run),
+    ("perf", crate::perftool::run),
+    ("snr", crate::snrtool::run),
+    ("channel", crate::tape_file::cli),
+    ("corpus", crate::corpus::run),
+    ("submission", crate::submission::run),
+    ("revoice", run_revoice),
+    ("sdr", run_sdr),
+    ("tones", run_tones),
+    ("denoise", run_denoise),
+];
+
 pub fn run(a: &Args) {
-    let mode = a.positional.first().map(String::as_str).unwrap_or_else(|| die("tool cc|corpus|voice|frames|p2|smartnet|dmr|dmrscan|dmrsynth|nxdn|nxdnscan|nxdnsynth|tetra|tetrascan|p25synth|perf|snr|revoice|sdr|tones … (trunk-pro --help)"));
-    match mode {
-        "cc" | "voice" | "frames" => run_p25(a, mode),
-        "corpus" => crate::corpus::run(a),
-        "channel" => crate::tape_file::cli(a),
-        "submission" => crate::submission::run(a),
-        "p2" => run_p2(a),
-        "smartnet" => run_smartnet(a),
-        "dmr" => crate::dmrtool::run(a),
-        "dmrscan" => crate::dmrtool::run_scan(a),
-        "dmrsynth" => crate::dmrtool::run_synth(a),
-        "nxdn" => crate::nxdntool::run(a),
-        "nxdnscan" => crate::nxdntool::run_scan(a),
-        "nxdnsynth" => crate::nxdntool::run_synth(a),
-        "tetra" => crate::tetratool::run(a),
-        "tetrascan" => crate::tetratool::run_scan(a),
-        "p25synth" => crate::p25synth::run(a),
-        "perf" => crate::perftool::run(a),
-        "snr" => crate::snrtool::run(a),
-        "revoice" => run_revoice(a),
-        "sdr" => run_sdr(a),
-        "tones" => run_tones(a),
-        _ => die(&format!("tool {mode}: no such tool (cc|voice|frames|p2|smartnet|dmr|dmrscan|dmrsynth|nxdn|nxdnscan|nxdnsynth|tetra|tetrascan|p25synth|perf|snr|revoice|sdr|tones)")),
+    let names = || TOOLS.iter().map(|(name, _)| *name).collect::<Vec<_>>().join("|");
+    let mode = a.positional.first().map(String::as_str).unwrap_or_else(|| die(&format!("tool {} … (trunk-pro --help)", names())));
+    match TOOLS.iter().find(|(name, _)| *name == mode) {
+        Some((_, tool)) => tool(a),
+        None => die(&format!("tool {mode}: no such tool ({})", names())),
     }
 }
 
@@ -390,12 +399,7 @@ fn run_tones(a: &Args) {
     for path in paths {
         let mut rec = Recorded::new(InBandSpec { steady_db, ..InBandSpec::default() });
         if path.ends_with(".wav") {
-            let b = std::fs::read(path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
-            let (rate, audio) = trunk_core::wav::decode(&b).unwrap_or_else(|e| die(&format!("{path}: {e}")));
-            if rate != mbe::SAMPLE_RATE {
-                die(&format!("{path}: {rate} Hz; 8000 Hz audio only"));
-            }
-            rec.push(&audio, &[], 0.0);
+            rec.push(&call_audio(path), &[], 0.0);
         } else {
             let mut v = Vocoders::new(a, mbe::Decoder::new(mbe::lcg(1), mbe::Profile::Enhanced));
             let mut at = 0;
@@ -433,6 +437,36 @@ fn run_tones(a: &Args) {
         println!("{path}: {}", list.join(", "));
     }
     eprintln!("{} files: {frames} frames ({tone_frames} played as tones); {calls} with tones: {kinds:?}", paths.len());
+}
+
+/// A saved call's audio, from its WAV.
+fn call_audio(path: &str) -> Vec<f32> {
+    let b = std::fs::read(path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+    let (rate, audio) = trunk_core::wav::decode(&b).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+    if rate != mbe::SAMPLE_RATE {
+        die(&format!("{path}: {rate} Hz; 8000 Hz audio only"));
+    }
+    audio
+}
+
+/// `tool denoise`: a saved call with its steady noise reduced, as a channel's `denoiseDb` has its .m4a
+/// (from the WAV, levelled already), and how long that took.
+fn run_denoise(a: &Args) {
+    use trunk_core::{dsp::inband::ToneSeg, trunk::{inband::InBandSpec, recorded::Recorded}};
+    let [_, path, out] = &a.positional[..] else { die("tool denoise <call.wav> <out.wav> [--db N]") };
+    let range = trunk_app::limits::DENOISE_DB;
+    let db: u32 = range.read(a.num("db", 12.0)).unwrap_or_else(|| die(&format!("--db: a whole number, {range} dB")));
+    let audio = call_audio(path);
+    let mut rec = Recorded::new(InBandSpec::default());
+    rec.push(&audio, &[], 0.0);
+    rec.finish();
+    let tones: Vec<_> = rec.inband.segs().iter().map(ToneSeg::range).collect();
+    let began = std::time::Instant::now();
+    let mut audio = trunk_core::denoise::reduce(&audio, db as f32, &tones);
+    let took = began.elapsed();
+    trunk_core::loudness::normalize(&mut audio, mbe::SAMPLE_RATE, 0.0);
+    std::fs::write(out, trunk_core::wav::encode(&audio, mbe::SAMPLE_RATE)).unwrap_or_else(|e| die(&format!("{out}: {e}")));
+    eprintln!("{out}: {:.1} s of audio, noise reduced by up to {db} dB in {:.1} ms; {} tones left as they were", audio.len() as f64 / mbe::SAMPLE_RATE as f64, took.as_secs_f64() * 1e3, tones.len());
 }
 
 /// `tool revoice`: a frame capture back through the vocoder.

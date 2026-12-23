@@ -8,6 +8,19 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
+## The recorder after 0.8.1
+
+### Plugins
+
+**A call's `files.m4a` may be cleaned of noise while its `files.wav` isn't**, on a conventional channel with
+`denoiseDb` set. They are as long as each other, so positions in the call's JSON fit both. Nothing to change; take the
+WAV (`"wav"` in `audio_formats`) if yours needs the audio as it was received.
+
+### Interfaces and apps
+
+**A conventional channel has `denoiseDb`** (a whole number, 3–30; absent: off). An app that writes channels keeps it. An exported
+channel CSV has one more column, `Denoise dB`, last (before `Stereo`).
+
 ## SDK 0.24.0 and the recorder released with it
 
 ### Plugins (Rust SDK)

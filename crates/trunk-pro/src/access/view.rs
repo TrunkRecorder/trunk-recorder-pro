@@ -117,7 +117,7 @@ fn system(s: System) -> System {
 fn conventional(v: Conventional) -> Conventional {
     let mut v = shown!(v, Conventional { id, short_name, name, fcc, enabled, squelch_db, auto_squelch, demod, channels, signals, recording, unit_names }
         withheld { channel_file, channel_file_status, plugins, plugin_delays, keys, other });
-    v.channels = v.channels.into_iter().map(|x| shown!(x, Channel { freq_hz, mode, name, talkgroup, code, slot, match_talkgroup, description, tag, group, squelch_db, bandwidth_khz, enabled, receive_on, auto_tune, stereo })).collect();
+    v.channels = v.channels.into_iter().map(|x| shown!(x, Channel { freq_hz, mode, name, talkgroup, code, slot, match_talkgroup, description, tag, group, squelch_db, bandwidth_khz, enabled, receive_on, auto_tune, stereo, denoise_db })).collect();
     v.signals = v.signals.into_iter().map(signal).collect();
     v
 }

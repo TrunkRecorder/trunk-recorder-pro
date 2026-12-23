@@ -298,6 +298,8 @@ pub struct ConvChannel {
     pub pins: Pins,
     /// A stream's row (no frequency, [`ConvChannel::on_stream`]): which of its audio channels.
     pub stereo: Stereo,
+    /// Its analog calls' steady noise is reduced by up to this, dB ([`Call::denoise_db`]; None: left as it is).
+    pub denoise_db: Option<f32>,
 }
 
 /// How a row picks its transmissions out of a frequency's (the channel's
@@ -519,7 +521,7 @@ impl ConvChannel {
     pub fn new(freq_hz: f64, mode: ConvMode) -> Self {
         let analog = if mode == ConvMode::Am { AnalogTuning::am(freq_hz) } else { AnalogTuning::default() };
         let default_talkgroup = Self::default_talkgroup(freq_hz);
-        ConvChannel { freq_hz, mode, talkgroup: None, default_talkgroup, info: None, squelch_db: None, auto_squelch: true, access: None, system: 0, analog, tune_ref: false, pins: Pins::any(), stereo: Stereo::Mix }
+        ConvChannel { freq_hz, mode, talkgroup: None, default_talkgroup, info: None, squelch_db: None, auto_squelch: true, access: None, system: 0, analog, tune_ref: false, pins: Pins::any(), stereo: Stereo::Mix, denoise_db: None }
     }
 
     /// A row with no frequency: a stream's, heard on a source of audio ([`SourceConfig::audio`]).
@@ -1688,6 +1690,7 @@ impl Conventional {
                     Some(Access::Tone(t)) => Some(t),
                     _ => None,
                 },
+                denoise_db: row.denoise_db,
                 ..Call::begin(ids.next(), ch.system as u16, None, tg, talkgroup_info, ch.freq_hz.round() as u64, voice, from_s, now_s)
             };
             // Recorded as a trunked call is: not an ignored talkgroup, nor (asked so) an unknown or encrypted one.
@@ -2536,11 +2539,15 @@ mod tests {
     }
 
     /// Transmissions on one frequency, each (start s, tone), 1.5 s long.
-    /// (talkgroup, seconds) of each call, and the codes of transmissions no row took.
-    fn shared_skipped(rows: Vec<ConvChannel>, txs: &[(f64, Option<Tone>)], secs: f64) -> (Vec<(u32, f64)>, Vec<String>) {
+    fn shared_run(rows: Vec<ConvChannel>, txs: &[(f64, Option<Tone>)], secs: f64) -> Run {
         let mut t: Vec<Tx> =
             txs.iter().map(|&(at, tone)| Tx { offset_hz: 200_000.0, snr_db: 25.0, on: vec![(at, at + 1.5)], ph: 0.0, am: false, audio: voice_over(tone, 1.5) }).collect();
-        let (calls, _, skipped) = run(2_400_000.0, secs, &mut t, rows);
+        run(2_400_000.0, secs, &mut t, rows)
+    }
+
+    /// [`shared_run`]: (talkgroup, seconds) of each call, and the codes of transmissions no row took.
+    fn shared_skipped(rows: Vec<ConvChannel>, txs: &[(f64, Option<Tone>)], secs: f64) -> (Vec<(u32, f64)>, Vec<String>) {
+        let (calls, _, skipped) = shared_run(rows, txs, secs);
         (calls.iter().map(|(c, n, _)| (c.talkgroup, *n as f64 / 8000.0)).collect(), skipped.into_iter().map(|s| s.1).collect())
     }
 
@@ -2569,6 +2576,14 @@ mod tests {
         let (calls, skipped) = shared_skipped(vec![toned("151.4", 1), toned("D023N", 2)], &[(0.5, other), (3.5, None), (6.5, dcs)], 9.0);
         assert_eq!(calls.iter().map(|c| c.0).collect::<Vec<_>>(), vec![2], "{calls:?}");
         assert_eq!(skipped, ["127.3", ""]);
+    }
+
+    /// Each call takes its own row's [`ConvChannel::denoise_db`], on one frequency too.
+    #[test]
+    fn a_call_is_denoised_as_its_row_says() {
+        let rows = vec![ConvChannel { denoise_db: Some(12.0), ..toned("151.4", 1) }, toned("D023N", 2)];
+        let (calls, ..) = shared_run(rows, &[(0.5, Some(Tone::Ctcss(1514))), (3.5, Some(Tone::Dcs(23, false)))], 6.0);
+        assert_eq!(calls.iter().map(|(c, ..)| (c.talkgroup, c.denoise_db)).collect::<Vec<_>>(), [(1, Some(12.0)), (2, None)]);
     }
 
     #[test]

@@ -1402,6 +1402,12 @@
         "stereo": {
           "$ref": "#/definitions/Stereo",
           "description": "A stream's row: which of its audio channels it records; absent: both, mixed."
+        },
+        "denoiseDb": {
+          "type": "number",
+          "description": "FM, AM and auto (its analog calls): the steady noise in its calls' .m4a, those plugins upload too, is reduced by up to this, whole dB; absent: it isn't. The .wav and live audio stay as received.",
+          "minimum": 3,
+          "maximum": 30
         }
       },
       "required": [

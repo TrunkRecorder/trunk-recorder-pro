@@ -106,6 +106,7 @@ Notes:
 | `enabled` | | `true` | bool | `false` keeps the row without recording it |
 | `receiveOn` | | `[]` | array | The sources it may be received on, by source `id` (`[1, 3]`; see [Id](sources.md#id): it stays the same wherever the source is in `sources` and whatever it is set to). Empty: any source that reaches it. Rows sharing a frequency need the same ones. Not set by a linked channel file. An id that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
 | `autoTune` | | `false` | bool | `p25`, `dmr`, `nxdn`: its calls' carrier offsets correct its source's AutoTune (a repeater output to trust; see [Frequency correction](../guides/conventional.md#frequency-correction)) |
+| `denoiseDb` | | off | number | `fm`, `am` and `auto` (its analog calls): reduce steady noise in the calls' `.m4a` by up to this, dB: a whole number, 3–30. The `.wav` and live audio stay as received. See [Noise reduction](../guides/conventional.md#noise-reduction) |
 | `stereo` | | `"mix"` | string | A stream's row: `"left"` or `"right"` records that side of a stereo stream (some carry a channel on each), `"mix"` both mixed. Rows on one side of one stream share it, as rows share a frequency |
 
 ### Talkgroup numbers
@@ -220,8 +221,8 @@ it isn't shown while a channel file is linked) and **Export CSV** writes it.
 ### CSV format
 
 ```csv
-TG Number,Frequency,Code,Slot,Match TG,Mode,Alpha Tag,Description,Tag,Category,Squelch dB,Bandwidth kHz,Enable,AutoTune
-1001,154.4300,,,,fm,County Fire Dispatch,,Fire Dispatch,Fire,,,true
+TG Number,Frequency,Code,Slot,Match TG,Mode,Alpha Tag,Description,Tag,Category,Squelch dB,Bandwidth kHz,Enable,AutoTune,Denoise dB
+1001,154.4300,,,,fm,County Fire Dispatch,,Fire Dispatch,Fire,,,true,,12
 ,154.3250,D223N,,,fm,County A Fire,,,Fire,,,true
 ,154.3250,151.4,,,fm,County B Fire,,,Fire,,,true
 ,460.1250,,,,p25,PD Tac 2,,Law Tac,Police,12,,true
@@ -247,6 +248,7 @@ A header row is required. Columns are matched in any case and any order; others 
 | `Bandwidth kHz` | `BandwidthKhz`, `Bandwidth` | `fm`, `am` and `auto` rows: the filter's width, 4–20; empty = the mode's |
 | `Enable` | `Enabled` | `false`, `no`, `0` or `off` = off; anything else or empty = on |
 | `AutoTune` | `Auto Tune` | `true`, `yes`, `1` or `on` = its calls correct the source (digital rows); empty = off |
+| `Denoise dB` | `DenoiseDb`, `Denoise` | `fm`, `am` and `auto` rows: a whole number, 3–30, as `denoiseDb` above; empty = off |
 | `Stereo` | | A stream's row: `left`, `right`, or empty (both mixed). Written only when a row is a stream's; in a file with it, an empty `Frequency` is a stream's row |
 
 Parsing:
@@ -255,7 +257,7 @@ Parsing:
   (`154,43`) are read as decimal points, as Excel writes them in some locales.
 - Fields can be quoted. Blank lines, `#` comments and a byte-order mark are skipped.
 - A row with no usable frequency is skipped. A bad `Mode`, `TG Number`, `Squelch dB`, `Bandwidth kHz`,
-  `Code`, `Slot` or `Match TG` is read as the default. Setup lists each such row after reading the file.
+  `Denoise dB`, `Code`, `Slot` or `Match TG` is read as the default. Setup lists each such row after reading the file.
 - A file with a `Tone` column and no `Code` (Trunk Recorder's) has its `Tone` read as `Code`, and
   P25 rows sharing a frequency with no `TG Number` are each given their own number.
 - **Trunk Recorder's channel file reads as is.** Its `Squelch` column (an absolute level) is not

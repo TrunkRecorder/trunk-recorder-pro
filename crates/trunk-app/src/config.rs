@@ -2325,6 +2325,9 @@ pub struct Channel {
     /// A stream's row: which of its audio channels it records (both mixed, by default).
     #[serde(default, skip_serializing_if = "Stereo::is_mix")]
     pub stereo: Stereo,
+    /// Analog (or auto, on an analog call): its calls' .m4a has its steady noise reduced by up to this, dB. None: it isn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denoise_db: Option<u32>,
 }
 
 /// A USRP's gain when none is given, dB (as the interface starts one).
@@ -2389,6 +2392,7 @@ impl Channel {
             receive_on: Vec::new(),
             auto_tune: false,
             stereo: Stereo::Mix,
+            denoise_db: None,
         }
     }
 
@@ -2434,6 +2438,7 @@ impl Channel {
             analog: Demod::default().tuning(self),
             pins: Default::default(),
             stereo: self.stereo,
+            denoise_db: self.denoise_db.map(|db| db as f32),
         }
     }
 
@@ -2864,6 +2869,12 @@ impl Recording {
     /// How much a tone's level may vary and still be one, dB, for the engine: [`SystemConfig::tone_steady_db`].
     fn tone_steady_db(&self) -> f32 {
         self.tone_steady_db as f32
+    }
+
+    /// Whether its calls may be made .m4a files: something encodes them, and their audio is for keeping or
+    /// sending on. (Off, `archive_m4a` doesn't rule it out: a plugin that takes one may be started meanwhile.)
+    fn may_make_m4a(&self) -> bool {
+        self.m4a.encoder != M4aEncoder::None && !self.data_only
     }
 
     /// What the engine does with a finished call.
@@ -4140,6 +4151,7 @@ impl Config {
         let first = self.active_systems().count();
         for (k, v) in self.active_conventional().enumerate() {
             let tgs = default_talkgroups(&v.channels);
+            let makes_m4a = self.recording.with(&v.recording).may_make_m4a();
             for (c, tg) in v.channels.iter().zip(tgs).filter(|(c, _)| c.enabled) {
                 let mut e = c.engine_channel(tg);
                 e.system = first + k;
@@ -4147,6 +4159,7 @@ impl Config {
                 e.auto_squelch = v.auto_squelch;
                 e.analog = v.demod.tuning(c);
                 e.pins = self.pins(&c.receive_on);
+                e.denoise_db = e.denoise_db.filter(|_| makes_m4a);
                 out.push(e);
             }
         }
@@ -4606,6 +4619,7 @@ impl Config {
                 let whose = format!("{}: channel {} ", v.short_name, c.place());
                 said.extend(CHANNEL_SQUELCH_DB.hold(&whose, c.squelch_db.as_mut()));
                 said.extend(BANDWIDTH_KHZ.hold(&whose, c.bandwidth_khz.as_mut()));
+                said.extend(DENOISE_DB.hold(&whose, c.denoise_db.as_mut()));
             }
         }
         said
@@ -5157,6 +5171,32 @@ mod tests {
         assert!(Config::default().hold_to_limits().is_empty(), "the defaults are in range");
     }
 
+    /// A channel's `denoiseDb` goes to the engine with it; one without is left as it was, and written without.
+    #[test]
+    fn a_channel_is_denoised_only_if_it_says_so() {
+        let c = Config::from_json(r#"{ "conventional": [{ "shortName": "fire", "channels": [{ "freqHz": 154430000, "denoiseDb": 9 }, { "freqHz": 155100000, "mode": "am" }] }] }"#).unwrap();
+        assert_eq!(c.engine_channels().iter().map(|e| e.denoise_db).collect::<Vec<_>>(), [Some(9.0), None]);
+        let rows = serde_json::to_value(&c.conventional[0].channels).unwrap();
+        assert_eq!((&rows[0]["denoiseDb"], rows[1].get("denoiseDb")), (&serde_json::json!(9), None));
+        let half = r#"{ "conventional": [{ "shortName": "fire", "channels": [{ "freqHz": 154430000, "denoiseDb": 9.5 }] }] }"#;
+        assert!(Config::from_json(half).is_err(), "whole dB, as other whole numbers are read");
+    }
+
+    /// The noise is reduced for the .m4a alone: a system whose calls can't have one isn't denoised. One
+    /// that doesn't keep them is: a plugin may take them.
+    #[test]
+    fn a_channel_is_not_denoised_where_no_m4a_is_made() {
+        let denoised = |recording: &str, own: &str| {
+            let c = Config::from_json(&format!(r#"{{ "recording": {recording}, "conventional": [{{ "shortName": "fire", "recording": {own}, "channels": [{{ "freqHz": 154430000, "denoiseDb": 9 }}] }}] }}"#)).unwrap();
+            c.engine_channels()[0].denoise_db.is_some()
+        };
+        assert!(denoised(r#"{ "archiveM4a": true }"#, "{}"));
+        assert!(denoised(r#"{ "archiveM4a": false }"#, "{}"), "a plugin may take it");
+        assert!(!denoised(r#"{ "archiveM4a": true, "m4a": { "encoder": "none" } }"#, "{}"));
+        assert!(!denoised(r#"{ "archiveM4a": true }"#, r#"{ "dataOnly": true }"#));
+        assert!(denoised(r#"{ "dataOnly": true }"#, r#"{ "dataOnly": false }"#), "its own setting wins");
+    }
+
     /// Every range is some setting's: [`Config::hold_to_limits`] holds each one in [`limits::ALL`].
     #[test]
     fn every_range_is_held() {
@@ -5165,7 +5205,7 @@ mod tests {
         (r.call_timeout_s, r.min_call_s, r.max_call_s, r.min_transmission_s, r.digital_level_db, r.analog_level_db, r.tone_steady_db) = (-1.0, -1.0, -1.0, -1.0, -99.0, -99.0, -1.0);
         (r.preroll_s, r.max_recorders, r.m4a.bitrate_kbps, r.ram_spool.size_mb, c.storage.commit_seconds) = (-1.0, 0, 0, 0, 0);
         let mut row = Channel::new(154_430_000.0, ConvMode::Fm);
-        (row.squelch_db, row.bandwidth_khz) = (Some(0.0), Some(0.0));
+        (row.squelch_db, row.bandwidth_khz, row.denoise_db) = (Some(0.0), Some(0.0), Some(0));
         let demod = Demod { am_low_cut_hz: Some(-1.0), squelch_open_ms: Some(-1.0), squelch_hang_ms: Some(-1.0), ..Default::default() };
         c.conventional.push(Conventional { short_name: "fire".into(), squelch_db: 0.0, demod, channels: vec![row], ..Default::default() });
         let said = c.hold_to_limits();
@@ -6500,7 +6540,7 @@ mod tests {
             code: tone.into(),
             slot: None,
             match_talkgroup: None,
-            enabled: true, auto_tune: false, receive_on: Vec::new(), stereo: Default::default(),
+            enabled: true, auto_tune: false, receive_on: Vec::new(), stereo: Default::default(), denoise_db: None,
         };
         let mut c = Config { conventional: vec![Conventional::default()], ..Default::default() };
         c.conventional[0].channels = vec![row("", None), row("D023N", None), row("151.4", Some(500)), row("94.8", None)];
@@ -6568,7 +6608,7 @@ mod tests {
             code: String::new(),
             slot: None,
             match_talkgroup: None,
-            enabled: true, auto_tune: false, receive_on: Vec::new(), stereo: Default::default(),
+            enabled: true, auto_tune: false, receive_on: Vec::new(), stereo: Default::default(), denoise_db: None,
         }];
         // Linking a new path writes the current list there.
         c.link_channel_file(0, &cfg_path, "channels.csv").unwrap();

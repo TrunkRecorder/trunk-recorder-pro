@@ -8,7 +8,7 @@ import { renderToString } from "react-dom/server";
 import { defaultConfig, newConventional, newSoapy, newStream, normalizeSystem } from "./config.ts";
 import { transport } from "./controller.ts";
 import type { Channel, Config } from "./protocol.ts";
-import { ConventionalPanel, SystemCard } from "./Setup.tsx";
+import { ConventionalPanel, DenoiseField, SystemCard } from "./Setup.tsx";
 import { shorten } from "./charts.tsx";
 
 const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
@@ -54,7 +54,7 @@ test("Setup's channels: each row's code, slot and talkgroup as chips, and what i
   // Names beside the alpha tag: shown under it, edited in the row's editor, the system's own offered.
   const meta = [...html.matchAll(/class="row-meta small"[^>]*>(.*?)<\/button>/g)].map((m) => text(m[1]).trim());
   assert.deepEqual(meta, ["Law Dispatch · Police"]);
-  assert.equal(html.match(/title="Its codes, and its description, tag and category"/g)?.length, 7, "every row has an Edit");
+  assert.equal(html.match(/title="Its codes, and its description, tag and category; an analog channel&#x27;s noise reduction"/g)?.length, 7, "every row has an Edit");
   const editor = html.slice(html.indexOf('class="rule-edit"'));
   assert.match(text(editor), /Records .* Names .*Description Tag Category/);
   const tagList = editor.match(/list="([^"]+-tag)"/)?.[1];
@@ -175,6 +175,77 @@ test("#210: a SoapyRemote source's long label is cut off where it doesn't fit, t
   assert.ok(short.length === 56 && short.startsWith("Source 2 · SoapySDR driver=remote") && short.endsWith("remote:prot=tcp"), short);
   assert.ok(list.includes(`title="${label}"`) && list.includes(`>${short}</option>`), "the option: shortened, the whole on hover");
   assert.equal(shorten("Source 1 · RTL-SDR SN 1"), "Source 1 · RTL-SDR SN 1", "a short one as it is");
+});
+
+test("Setup's channels: an analog row's noise reduction, in its editor and under its name; not a digital one's, nor in the browser", () => {
+  // (A code that doesn't read opens a row's editor.)
+  const page = (mode: Channel["mode"], more: Partial<Channel>, capabilities: string[], channelFile?: string) => {
+    const c = defaultConfig();
+    c.conventional.push(newConventional(c, { shortName: "town", channelFile, channels: [row(154_325_000, mode, { code: "??", ...more })] }));
+    transport.onMessage({ type: "config", config: c, version: 1 } as never);
+    transport.onMessage({ type: "hello", version: "test", platform: "test", api: 1, access: "control", surveyBands: [], capabilities } as never);
+    const html = renderToString(<ConventionalPanel c={c} k={0} />);
+    return { row: text(html.slice(html.indexOf("<tbody>"), html.indexOf('class="rule-edit"'))), editor: html.slice(html.indexOf('class="rule-edit"')) };
+  };
+  for (const mode of ["fm", "am", "auto"] as const) {
+    const off = page(mode, {}, ["service"]);
+    assert.ok(off.editor.includes("Reduce noise") && !off.editor.includes('aria-label="Denoise, dB"') && !off.row.includes("Denoise"), `${mode}, off`);
+    const on = page(mode, { denoiseDb: 9 }, ["service"]);
+    assert.match(on.row, /Denoise 9 dB/);
+    assert.match(on.editor, /<input[^>]*aria-label="Denoise, dB"[^>]*value="9"|<input[^>]*value="9"[^>]*aria-label="Denoise, dB"/);
+    assert.match(on.editor, /<input type="range" min="3" max="30" step="1" aria-label="Denoise: slider"[^>]*value="9"/);
+  }
+  assert.match(text(page("fm", {}, ["service"]).editor), /including those plugins upload\. The \.wav and Listen live stay as received/);
+  for (const other of [page("p25", { denoiseDb: 9 }, ["service"]), page("fm", { denoiseDb: 9 }, [])]) {
+    assert.ok(!other.editor.includes("Reduce noise") && !other.row.includes("Denoise"));
+  }
+  assert.match(page("fm", { denoiseDb: 9 }, ["service"], "town.csv").editor, /<input[^>]*type="checkbox"[^>]*disabled=""[^>]*>\s*<span class="toggle-text"><span>Reduce noise/, "a linked file's: read here, set there");
+  assert.match(page("fm", { denoiseDb: 9 }, ["service"], "town.csv").editor, /<input type="range"[^>]*disabled=""[^>]*aria-label="Denoise: slider"/, "its slider too");
+});
+
+test("Setup's channels: noise reduction starts at 12 dB, is held to whole numbers in its range, and is left out when off", () => {
+  const said: (number | undefined)[] = [];
+  const inputs = (denoiseDb?: number) => {
+    const found: { props: any }[] = [];
+    const walk = (n: any): void => (Array.isArray(n) ? n.forEach(walk) : n?.props && ("onChange" in n.props && found.push(n), walk(n.props.children)));
+    walk((DenoiseField({ ch: row(154_325_000, "fm", { denoiseDb }), disabled: false, onChange: (db) => void said.push(db) }) as any).props.children);
+    return found;
+  };
+  inputs()[0].props.onChange(true);
+  const [box, db] = inputs(9);
+  db.props.onChange(18);
+  db.props.onChange(12.6);
+  db.props.onChange(99);
+  db.props.onChange(undefined);
+  box.props.onChange(false);
+  assert.deepEqual(said, [12, 18, 13, 30, 12, undefined]);
+});
+
+test("Setup's channels: where the system's calls get no .m4a, noise reduction says why and can't be switched on, but can be switched off", () => {
+  const editor = (change: (c: Config) => void, encoderFound: string | null = "ffmpeg", taker = false) => {
+    const c = defaultConfig();
+    c.recording.archiveM4a = true;
+    c.conventional.push({ ...newConventional(c, { shortName: "town", channels: [row(154_325_000, "fm", { code: "??", denoiseDb: 9 })] }), id: 7 });
+    if (taker) c.plugins = { up: { copies: [{ id: 1, enabled: true, settings: {} }] } } as never;
+    change(c);
+    transport.onMessage({ type: "config", config: c, version: 1 } as never);
+    transport.onMessage({ type: "hello", version: "test", platform: "test", api: 1, access: "control", surveyBands: [], capabilities: ["service"] } as never);
+    transport.onMessage({ type: "plugins", encoderFound, plugins: [{ id: "up", path: "", custom: false, problem: null, manifest: { id: "up", name: "Up", version: "1.0.0", description: "", api: 1, subscribe: [], audio_formats: ["m4a"] } }] } as never);
+    const html = renderToString(<ConventionalPanel c={c} k={0} />);
+    const denoise = html.slice(html.indexOf('<fieldset class="denoise">')).split("</fieldset>")[0];
+    return { why: /No \.m4a is made: [^<]*/.exec(denoise)?.[0], off: (denoise.match(/<input[^>]*disabled=""/g) ?? []).length };
+  };
+  const wavOnly = (c: Config) => void (c.recording.archiveM4a = false);
+  assert.deepEqual(editor(() => {}), { why: undefined, off: 0 });
+  assert.deepEqual(editor(wavOnly, "ffmpeg", true), { why: undefined, off: 0 }, "a plugin takes it");
+  assert.deepEqual(editor(wavOnly), { why: "No .m4a is made: Keep .m4a is off, and no plugin takes one", off: 0 }, "on: it can be switched off");
+  const without = (c: Config) => (wavOnly(c), void delete c.conventional[0].channels[0].denoiseDb);
+  assert.deepEqual(editor(without), { why: "No .m4a is made: Keep .m4a is off, and no plugin takes one", off: 1 }, "off: it can't be switched on");
+  const offHere = (c: Config) => (wavOnly(c), void ((c.plugins as any).up.copies[0].systemsOff = [7]));
+  assert.match(editor(offHere, "ffmpeg", true).why ?? "", /no plugin takes one/, "that plugin is off for this system");
+  assert.match(editor(() => {}, null).why ?? "", /no encoder found/);
+  assert.match(editor((c) => void (c.recording.m4a = { encoder: "none", bitrateKbps: 32 }), null).why ?? "", /encoding is off/);
+  assert.match(editor((c) => void (c.conventional[0].recording = { dataOnly: true })).why ?? "", /Data only/);
 });
 
 test("Setup's channels: a stream's row shows its stream, a stereo choice and only analog modes; Add a stream on the desktop", () => {

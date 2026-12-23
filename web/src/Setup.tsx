@@ -94,7 +94,7 @@ import {
 } from "./controller.ts";
 import { chanKey, convKey, siteKey, srcKey, sysKey } from "./cards.ts";
 import { setChannelMode, setRtlLink, setSourceKind } from "./setAside.ts";
-import { M4aSettings, PluginSetupPanel, SystemCallPath, useM4aPlugins } from "./Plugins.tsx";
+import { M4aSettings, PluginSetupPanel, SystemCallPath, useM4aPlugins, useNoM4a } from "./Plugins.tsx";
 import { joinPluginSettings, renameSystemRefs } from "./pluginSettings.ts";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
 import { IconWindow, InterfaceSetupPanel } from "./Interfaces.tsx";
@@ -131,9 +131,9 @@ import { PrivacyCode, ToneName } from "./ToneName.tsx";
 const stepFor = (min: number, max: number) => (max - min <= 10 ? 0.1 : max - min <= 300 ? 1 : max - min <= 1200 ? 10 : 30);
 
 /** A ranged setting (limits.ts `at`): a slider across its range and its box ([`SliderNumber`]). */
-function LimitSlider(props: { at: Limited; label: string; value: number | undefined; fallback?: number; placeholder?: string; onChange: (v: number | undefined) => void }) {
+function LimitSlider(props: { at: Limited; label: string; value: number | undefined; fallback?: number; placeholder?: string; disabled?: boolean; onChange: (v: number | undefined) => void }) {
   const [min, max] = range(props.at);
-  return <SliderNumber min={min} max={max} step={stepFor(min, max)} label={props.label} value={props.value} fallback={props.fallback} placeholder={props.placeholder} onChange={props.onChange} />;
+  return <SliderNumber min={min} max={max} step={stepFor(min, max)} label={props.label} value={props.value} fallback={props.fallback} placeholder={props.placeholder} disabled={props.disabled} onChange={props.onChange} />;
 }
 
 /** What an import left to do at a setup field (see todo.ts), or undefined. */
@@ -425,6 +425,7 @@ const CSV_COLUMNS: [string, React.ReactNode, string][] = [
   ["Bandwidth kHz", `fm and am: the channel filter's width, ${rangeText("Channel.bandwidthKhz")}`, "the mode's"],
   ["Enable", <><code>false</code>, <code>no</code>, <code>0</code> or <code>off</code> keeps the row without recording it</>, "on"],
   ["AutoTune", <>p25, dmr, nxdn: <code>true</code> lets its calls correct the source's frequency error (a repeater output to trust)</>, "off"],
+  ["Denoise dB", `fm, am and auto: how far steady noise is reduced in the .m4a files, a whole number ${rangeText("Channel.denoiseDb")}`, "off"],
 ];
 
 type MatchKind = "tone" | "code" | "slot" | "tg" | "any";
@@ -519,6 +520,30 @@ function useNameSuggestions(conv: Conventional): { tag: string[]; group: string[
   }, [conv.channels, file]);
 }
 
+/** How far a channel's noise is reduced when it's switched on, dB. */
+const DENOISE_DB = 12;
+
+/** Whether a row's calls may be denoised: analog ones, where .m4a files are made (not in the browser). */
+const denoises = (ch: Channel) => can("service") && modeInfo(ch.mode).analogReceiver;
+
+/** A row's noise reduction: a switch, and how much once it's on. `noM4a`: why it would do nothing ([`useNoM4a`]): it isn't switched on then, but can be switched off. */
+export function DenoiseField(props: { ch: Channel; disabled: boolean; noM4a?: string; onChange: (db: number | undefined) => void }) {
+  const db = props.ch.denoiseDb;
+  const disabled = props.disabled || (!!props.noM4a && db === undefined);
+  return (
+    <fieldset className="denoise">
+      <legend>
+        Denoise
+        <Info>
+          Takes steady hiss out of this channel's .m4a files, including those plugins upload. The .wav and Listen live stay as received. dB: the most it's reduced by, {rangeText("Channel.denoiseDb")}.
+        </Info>
+      </legend>
+      <Toggle label="Reduce noise" hint={props.noM4a} checked={db !== undefined} disabled={disabled} onChange={(on) => props.onChange(on ? DENOISE_DB : undefined)} />
+      {db !== undefined && <LimitSlider at="Channel.denoiseDb" disabled={disabled} value={db} label="Denoise, dB" onChange={(v) => props.onChange(within("Channel.denoiseDb", Math.round(v ?? DENOISE_DB)))} />}
+    </fieldset>
+  );
+}
+
 /**
  * Under a row: what the table has no room for, each labelled. What it
  * records (its code, DMR's slot, a digital mode's talkgroup) and the names
@@ -534,6 +559,9 @@ function RowEditor(props: {
   onAccess: (p: AccessParts) => void;
   onName: (field: NameField, value: string) => void;
   onAutoTune: (on: boolean) => void;
+  onDenoise: (db: number | undefined) => void;
+  /** Why the system's calls get no .m4a, if they don't. */
+  noM4a?: string;
   onDone: () => void;
   /** Columns the table has beside the first. */
   span: number;
@@ -577,6 +605,7 @@ function RowEditor(props: {
               </label>
             </fieldset>
           )}
+          {denoises(ch) && <DenoiseField ch={ch} disabled={props.disabled} noM4a={props.noM4a} onChange={props.onDenoise} />}
           <button className="btn small" onClick={props.onDone}>
             Done
           </button>
@@ -1813,6 +1842,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
   const need = useNeed();
   const conv = c.conventional[k];
   const chans = conv.channels;
+  const noM4a = useNoM4a(c, conv);
   const multi = c.sources.length > 1;
   const name = conv.shortName;
   const dupName = c.conventional.some((x, j) => j !== k && x.shortName === name);
@@ -1865,6 +1895,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
     // Analog: the next free number. Digital: the air's, until one is typed.
     if (!modeInfo(ch.mode).airNamesTalkgroup) row.talkgroup = nextTalkgroup(chans, ch.freqHz);
     if (ch.squelchDb !== undefined) row.squelchDb = ch.squelchDb;
+    if (ch.denoiseDb !== undefined) row.denoiseDb = ch.denoiseDb;
     const id = chanKey(conv, row, at + 1);
     // A new rule's editor opens, unless it came with its code.
     if (!access.code && access.matchTalkgroup === undefined) setEditing((e) => new Set(e).add(id));
@@ -2199,6 +2230,11 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                             AutoTune
                           </span>
                         )}
+                        {ch.denoiseDb !== undefined && denoises(ch) && (
+                          <span className="row-meta small muted" title="Its .m4a files have steady noise reduced">
+                            Denoise {ch.denoiseDb} dB
+                          </span>
+                        )}
                       </td>
                       <td>
                         <NumberInput
@@ -2256,7 +2292,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                           <button
                             className="btn ghost small"
                             aria-expanded={editing.has(rowKey(ch, i))}
-                            title="Its codes, and its description, tag and category"
+                            title="Its codes, and its description, tag and category; an analog channel's noise reduction"
                             onClick={() => toggleEdit(rowKey(ch, i))}
                           >
                             Edit
@@ -2290,6 +2326,8 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                           onAccess={(p) => editRow(i, (x) => setAccess(x, p))}
                           onName={(f, v) => editRow(i, (x) => void (v ? (x[f] = v) : delete x[f]))}
                           onAutoTune={(on) => editRow(i, (x) => void (on ? (x.autoTune = true) : delete x.autoTune))}
+                          onDenoise={(db) => editRow(i, (x) => void (db === undefined ? delete x.denoiseDb : (x.denoiseDb = db)))}
+                          noM4a={noM4a}
                           onDone={() => setEditing((e) => (e.delete(rowKey(ch, i)) ? new Set(e) : e))}
                           span={multi ? 9 : 8}
                         />

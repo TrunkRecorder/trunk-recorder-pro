@@ -247,6 +247,8 @@ export interface Channel {
   autoTune?: boolean;
   /** A stream's row: which of its audio channels it records; absent: both, mixed. */
   stereo?: Stereo;
+  /** FM, AM and auto (its analog calls): the steady noise in its calls' .m4a, those plugins upload too, is reduced by up to this, whole dB; absent: it isn't. The .wav and live audio stay as received. */
+  denoiseDb?: number;
 }
 
 /** Which of a stream's channels a row records. */

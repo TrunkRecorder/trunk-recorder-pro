@@ -167,6 +167,10 @@ Before a call is saved:
 Analog FM audio is also de-emphasised (750 µs) and high-passed at 300 Hz when it is demodulated,
 which removes CTCSS tones from what you hear.
 
+A conventional channel can also have steady noise taken out of its `.m4a` files, before step 2; the `.wav`
+then sounds different from the `.m4a` of the same call. See
+[Noise reduction](conventional.md#noise-reduction).
+
 ## M4A files
 
 M4A (AAC audio) is about a tenth the size of WAV. Some upload plugins send M4A, and **Keep .m4a**
@@ -187,7 +191,7 @@ is on and there's no encoder, the log says `No M4A encoder found (install ffmpeg
 as WAV only`. If encoding a call fails, the error is logged and the call keeps its WAV. Either
 way, a call whose M4A is to be kept but couldn't be made keeps its WAV in its place.
 
-The WAV is fed to the encoder from memory. If the call's WAV isn't being kept, it is never written
+The audio is fed to the encoder from memory. If the call's WAV isn't being kept, it is never written
 to disk at all.
 
 ## Tags in the audio files
