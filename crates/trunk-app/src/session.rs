@@ -1022,10 +1022,17 @@ pub struct Session {
     call_signs: std::collections::BTreeMap<(u16, u64), String>,
     /// What the systems shared with the directory have been heard doing, and when to share them.
     share: crate::share::Ledger,
+    /// Where each system's talkgroup rows came from, by number, for its shares (a row without one: none).
+    tg_origins: std::collections::BTreeMap<SystemId, std::collections::HashMap<u32, trunk_core::trunk::OriginKind>>,
     /// This install's anonymous ID for the directory (the platform keeps it); empty: nothing is shared.
     recorder_id: String,
     /// Given each of the engine's events before the session handles it (`replay` prints them).
     pub watch: Option<EventWatch>,
+}
+
+/// Where each of `rows` came from, by talkgroup number (rows without one left out).
+fn origins_of(rows: &[trunk_core::trunk::TalkgroupRow]) -> std::collections::HashMap<u32, trunk_core::trunk::OriginKind> {
+    rows.iter().filter_map(|r| Some((r.tg.number, r.origin.as_ref()?.kind))).collect()
 }
 
 impl Session {
@@ -1116,6 +1123,7 @@ impl Session {
             next_status_s: STATUS_EVERY_S,
             call_signs: Default::default(),
             share: Default::default(),
+            tg_origins: names.iter().map(|(id, n)| (*id, origins_of(&n.talkgroups))).collect(),
             recorder_id: String::new(),
             watch: None,
         };
@@ -1158,6 +1166,7 @@ impl Session {
         let Some(i) = self.index_of(system) else { return false };
         let set = self.engine.set_talkgroups(i, crate::config::talkgroups_of(rows));
         self.meas.shared().names.lock().unwrap().set_systems(&self.engine.systems());
+        self.tg_origins.insert(system, origins_of(rows));
         set
     }
 
@@ -1165,6 +1174,13 @@ impl Session {
     pub fn set_talkgroup(&mut self, system: SystemId, number: u32, row: Option<trunk_core::trunk::Talkgroup>) -> bool {
         let Some(i) = self.index_of(system) else { return false };
         self.meas.shared().names.lock().unwrap().set_talkgroup(system, number, row.clone());
+        // One row typed in (or taken out): edited.
+        let origins = self.tg_origins.entry(system).or_default();
+        if row.is_some() {
+            origins.insert(number, trunk_core::trunk::OriginKind::Edited);
+        } else {
+            origins.remove(&number);
+        }
         self.engine.set_talkgroup(i, number, row)
     }
 
@@ -1696,7 +1712,9 @@ impl Session {
             }
             let Some(ev) = self.share.evidence(&sys.short_name) else { continue };
             let tgs = systems.iter().find(|y| y.short_name == sys.short_name).map(|y| &y.talkgroups);
-            if let Some((observation, site_names)) = crate::share::observation(&self.recorder_id, concat!("trunk-pro/", env!("CARGO_PKG_VERSION")), sys, &sites, ev, tgs) {
+            let origins = self.tg_origins.get(&sys.id);
+            let origin = |n: u32| origins.and_then(|o| o.get(&n).copied());
+            if let Some((observation, site_names)) = crate::share::observation(&self.recorder_id, concat!("trunk-pro/", env!("CARGO_PKG_VERSION")), sys, &sites, ev, tgs, &origin) {
                 out.push(Output::Share { short_name: sys.short_name.clone(), observation, site_names });
             }
         }
@@ -2960,6 +2978,32 @@ mod loss_tests {
         // Its counts start again (another control channel): afresh.
         assert_eq!(decode_rate(&mut at, &y(190.0, 28.0, 10)), None);
         assert_eq!(at, (190.0, 28.0, 10));
+    }
+
+    /// A share says where each talkgroup row came from: as the list loaded said, and a row
+    /// typed in since is the user's.
+    #[test]
+    fn talkgroup_rows_keep_their_origins_for_shares() {
+        use trunk_core::trunk::{Origin, OriginKind};
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 858000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [{ "id": 1, "shortName": "dcfd", "type": "p25", "sites": [{ "name": "north", "controlChannelsHz": [857_987_500.0] }] }]
+        }))
+        .unwrap();
+        let id = cfg.systems[0].id;
+        let mut rows = trunk_core::trunk::parse_rows("Decimal,Alpha Tag\n101,Fire\n102,EMS\n");
+        rows[0].origin = Some(Origin { kind: OriginKind::RadioReference, name: String::new(), at: 1 });
+        let names: crate::config::NameLists = [(id, crate::config::SystemNames { talkgroups: rows.clone(), ..Default::default() })].into();
+        let mut s = Session::new(cfg, &names, EPOCH, &|_| None, |_| 0).unwrap();
+        let origin = |s: &Session, n: u32| s.tg_origins.get(&id).and_then(|o| o.get(&n).copied());
+        assert_eq!((origin(&s, 101), origin(&s, 102)), (Some(OriginKind::RadioReference), None));
+        rows[1].origin = Some(Origin { kind: OriginKind::File, name: "dcfd.csv".into(), at: 2 });
+        s.set_talkgroups(id, &rows);
+        assert_eq!(origin(&s, 102), Some(OriginKind::File));
+        s.set_talkgroup(id, 101, Some(rows[0].tg.clone()));
+        assert_eq!(origin(&s, 101), Some(OriginKind::Edited));
+        s.set_talkgroup(id, 101, None);
+        assert_eq!(origin(&s, 101), None);
     }
 
     /// Plugins are told the decode rate as it was last judged over the air, the figure the log
