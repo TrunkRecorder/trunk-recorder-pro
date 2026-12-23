@@ -251,6 +251,7 @@ System.recordTalkgroups object
 System.recording object
 System.share boolean
 System.shareSiteNames boolean
+System.shareTalkgroups boolean
 System.shortName string
 System.signals array
 System.siteNames array

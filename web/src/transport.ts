@@ -2,7 +2,7 @@
 // local trunk-pro server (reconnecting). The web build: the recorder in a Web
 // Worker (web/src/web/workerTransport.ts).
 
-import { AudioReceiver, opusOffered, withOpus } from "../../docs/api/client.js";
+import { AudioReceiver, Inbox, deflateWanted, opusOffered, withOpus } from "../../docs/api/client.js";
 import type { AudioChunk, FromRecorder, ToRecorder } from "./protocol.ts";
 
 export type CallExt = "wav" | "m4a" | "json";
@@ -41,6 +41,8 @@ export class WsTransport implements Transport {
   onAudio: (chunk: AudioChunk) => void = () => {};
   onConnection: (connected: boolean) => void = () => {};
   private ws: WebSocket | null = null;
+  /** The connection's messages in the order they came (some come compressed, and inflate first). */
+  private inbox: Inbox | null = null;
   private queue: ToRecorder[] = [];
   /** The live audio, as the recorder sends it: PCM, or Opus decoded here (client.js, as every interface gets it). */
   private readonly audio = new AudioReceiver((chunk: AudioChunk) => this.onAudio(chunk));
@@ -55,13 +57,19 @@ export class WsTransport implements Transport {
   /** The least a host status has lagged the server's clock on this connection, ms: clock skew and latency. */
   private leastLag = Infinity;
 
-  constructor(private readonly url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws`) {
+  /** Long messages come compressed when the recorder is on another computer (client.js's deflateWanted). */
+  constructor(private readonly url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws${deflateWanted(location.host) ? "?deflate=1" : ""}`) {
     this.connect();
   }
 
   private connect(): void {
     const ws = new WebSocket(this.url);
     ws.binaryType = "arraybuffer";
+    const inbox = new Inbox(
+      (text: string) => this.text(ws, text),
+      (buf: ArrayBuffer) => this.audio.handle(buf),
+    );
+    this.inbox = inbox;
     ws.onopen = () => {
       this.retryMs = 500;
       this.lastMessage = 0;
@@ -78,20 +86,10 @@ export class WsTransport implements Transport {
       const now = Date.now();
       if (frozen(this.lastMessage, now)) return this.stale(ws);
       this.lastMessage = now;
-      if (typeof ev.data === "string") {
-        const m = JSON.parse(ev.data) as FromRecorder;
-        if (m.type === "host") {
-          const lag = now - m.t * 1000;
-          this.leastLag = Math.min(this.leastLag, lag);
-          if (behind(this.leastLag, lag)) return this.stale(ws);
-        }
-        this.onMessage(m);
-        if (m.type === "hello") this.offerOpus(ws, m.capabilities);
-      } else {
-        this.audio.handle(ev.data as ArrayBuffer);
-      }
+      inbox.handle(ev.data);
     };
     ws.onclose = () => {
+      inbox.close();
       this.ws = null;
       if (this.closed) return;
       this.onConnection(false);
@@ -101,9 +99,22 @@ export class WsTransport implements Transport {
     this.ws = ws;
   }
 
+  /** A text message on `ws`, in the order it came. */
+  private text(ws: WebSocket, text: string): void {
+    const m = JSON.parse(text) as FromRecorder;
+    if (m.type === "host") {
+      const lag = Date.now() - m.t * 1000;
+      this.leastLag = Math.min(this.leastLag, lag);
+      if (behind(this.leastLag, lag)) return this.stale(ws);
+    }
+    this.onMessage(m);
+    if (m.type === "hello") this.offerOpus(ws, m.capabilities);
+  }
+
   /** What's coming in on `ws` is old: none of it is shown, and it reconnects. */
   private stale(ws: WebSocket): void {
     ws.onmessage = null;
+    if (this.ws === ws) this.inbox?.close();
     ws.close();
   }
 

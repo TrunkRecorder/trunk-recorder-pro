@@ -33,11 +33,12 @@ test("Share: the switch is there without an FCC call sign (switching it on asks 
   assert.ok(renderToString(<ShareSystem c={d} i={0} />).includes("Needs a call sign"));
 });
 
-test("Share: the switch says what goes to the directory, and not names or a location", () => {
+test("Share: the switch says what goes to the directory, and not radio names or a location", () => {
   const c = connected([p25()]);
   const html = renderToString(<ShareSystem c={c} i={0} />);
   assert.ok(html.includes("Share in the Directory"), html);
-  assert.ok(html.includes("Not talkgroup names, and not where you are"));
+  assert.ok(html.includes("your talkgroup list&#x27;s names") || html.includes("your talkgroup list's names"), html);
+  assert.ok(html.includes("Not radio names, keys or where you are"));
   assert.ok(!html.includes("checked"), "off until switched on");
 });
 
@@ -47,6 +48,16 @@ test("Share: site names go too unless switched off", () => {
   assert.ok(box(p25({ share: true }))?.includes("checked"), "on by default");
   const off = box(p25({ share: true, shareSiteNames: false }));
   assert.ok(off && !off.includes("checked"), off);
+});
+
+test("Share: talkgroup names go too unless switched off", () => {
+  const box = (sys: System) => /<input[^>]*type="checkbox"[^>]*>(?=<span class="toggle-text"><span>Share talkgroup names)/.exec(renderToString(<ShareSystem c={connected([sys])} i={0} />).replace(/<!-- -->/g, ""))?.[0];
+  assert.equal(box(p25()), undefined, "not asked while it isn't shared");
+  assert.ok(box(p25({ share: true }))?.includes("checked"), "on by default");
+  const off = box(p25({ share: true, shareTalkgroups: false }));
+  assert.ok(off && !off.includes("checked"), off);
+  assert.equal(normalizeSystem({ shortName: "a", shareTalkgroups: false }).shareTalkgroups, false, "kept off in the config");
+  assert.equal(normalizeSystem({ shortName: "a", shareTalkgroups: true }).shareTalkgroups, undefined, "on: said by nothing");
 });
 
 test("Share: shared, with when and a link to its page in the directory", () => {

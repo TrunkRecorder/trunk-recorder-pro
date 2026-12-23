@@ -218,7 +218,7 @@ function DecodeCard({ s, x, site, usual, freqs, opens }: { s: AppState; x: DashS
             ramp="hot"
             max={BAD_MAX}
             h={18}
-            titles={freqs.map((f) => `${formatMhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost · SNR ${num(f.snr)} dB · ${signed(f.freqError, 0)} Hz`)}
+            title={(i) => { const f = freqs[i]; return `${formatMhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost · SNR ${num(f.snr)} dB · ${signed(f.freqError, 0)} Hz`; }}
             label="voice lost per frequency"
           />
           <span className="muted small">Voice lost per frequency · 24 h</span>
@@ -408,7 +408,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
                         <span className={`snr ${badLevel(r.badPct)}`} title={`${num(r.errPerFrame, 1)} bit errors fixed per frame`}>{r.badPct === null ? "—" : `${num(r.badPct, 1)}%`}</span>
                       </td>
                       <td className="spark-cell">
-                        <HeatStrip v={r.hourly} ramp="hot" max={BAD_MAX} titles={r.hourly.map((v, i) => `${r.hourly.length - i} h ago: ${v === null ? "no calls" : `${v}% lost`}`)} />
+                        <HeatStrip v={r.hourly} ramp="hot" max={BAD_MAX} title={(i) => `${r.hourly.length - i} h ago: ${r.hourly[i] === null ? "no calls" : `${r.hourly[i]}% lost`}`} />
                       </td>
                     </tr>
                   );

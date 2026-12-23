@@ -454,38 +454,132 @@ export function stepOf(v: number, max: number): number {
   return Math.min(STEPS - 1, 1 + Math.floor(unit(v, 0, max) * (STEPS - 1.0001)));
 }
 
+/** A cell's paint: a colour of styles.css (`--name`) and how opaque. */
+interface Paint {
+  color: string;
+  alpha?: number;
+}
+
+/** The colours on the page now (the theme's: drawn again when it changes). */
+function painter(): (name: string) => string {
+  const got = new Map<string, string>();
+  return (name) => {
+    let c = got.get(name);
+    if (c === undefined) got.set(name, (c = cssVar(name)));
+    return c;
+  };
+}
+
 /**
- * One row of cells, each coloured by its value on a one-hue ramp ("seq":
- * activity, blue; "hot": trouble, orange→red). Null: nothing measured.
+ * Drawn again when the canvas changes size or the theme changes: one observer
+ * and one theme listener for every canvas on the page (a table can have
+ * hundreds of strips). `draw` is drawn now; the cleanup stops it.
  */
-export function HeatStrip(props: { v: (number | null)[]; max?: number; ramp?: "seq" | "hot"; titles?: string[]; h?: number; onCell?: (i: number) => void; label?: string }) {
-  const vals = props.v.filter((x): x is number => x !== null);
-  const max = props.max ?? Math.max(0, ...vals);
-  const ramp = props.ramp ?? "seq";
+const redraws = new Map<Element, () => void>();
+let resized: ResizeObserver | null = null;
+function drawn(el: Element, draw: () => void): () => void {
+  draw();
+  if (typeof ResizeObserver === "undefined") return () => {};
+  if (!resized) {
+    resized = new ResizeObserver((es) => es.forEach((e) => redraws.get(e.target)?.()));
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => redraws.forEach((d) => d()));
+  }
+  redraws.set(el, draw);
+  resized.observe(el);
+  return () => {
+    redraws.delete(el);
+    resized?.unobserve(el);
+  };
+}
+
+/**
+ * A row of `n` cells, each painted by `paint`, on one canvas: a table's rows
+ * of hour strips (168 cells at 7 days) are hundreds of elements, not tens of
+ * thousands, re-rendered on every message (#449). Hover tells the cell's
+ * `title`; a click, `onCell`.
+ */
+function Cells(props: { n: number; paint: (i: number) => Paint; deps: readonly unknown[]; gap: number; radius: number; h: number; title?: (i: number) => string; onCell?: (i: number) => void; label: string; className: string }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [tip, setTip] = useState<{ i: number; x: number; w: number } | null>(null);
+  const { n, gap, radius, h } = props;
+  useEffect(() => {
+    const cv = canvas.current;
+    if (!cv) return;
+    return drawn(cv, () => {
+      const dpr = window.devicePixelRatio || 1;
+      const w = cv.clientWidth;
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+      const g = cv.getContext("2d");
+      if (!g || !n) return;
+      g.scale(dpr, dpr);
+      // (No gap where the cells would be thinner than a pixel.)
+      const gp = (w - gap * (n - 1)) / n >= 1 ? gap : 0;
+      const cw = (w - gp * (n - 1)) / n;
+      const css = painter();
+      for (let i = 0; i < n; i++) {
+        const p = props.paint(i);
+        g.globalAlpha = p.alpha ?? 1;
+        g.fillStyle = css(p.color);
+        const x = i * (cw + gp);
+        g.beginPath();
+        if (radius && cw > 2 * radius && g.roundRect) g.roundRect(x, 0, cw, h, radius);
+        else g.rect(x, 0, Math.max(cw, 1), h);
+        g.fill();
+      }
+    });
+  }, [n, gap, radius, h, ...props.deps]);
+  const at = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const i = Math.floor(((e.clientX - r.left) / r.width) * n);
+    return { i: Math.min(n - 1, Math.max(0, i)), x: e.clientX - r.left, w: r.width };
+  };
   return (
-    <div className="heatstrip" style={{ height: props.h ?? 14 }} role="img" aria-label={props.label ?? "activity"}>
-      {props.v.map((x, i) => (
-        <span
-          key={i}
-          className={x === null ? "cell empty" : `cell ${ramp}-${stepOf(x, max)}`}
-          title={props.titles?.[i]}
-          onClick={props.onCell ? () => props.onCell!(i) : undefined}
-          style={props.onCell ? { cursor: "pointer" } : undefined}
-        />
-      ))}
+    // (As wide as its cells a pixel each and their gaps, at least: as the cells were laid out before.)
+    <div className={props.className} style={{ minWidth: n ? n + gap * (n - 1) : undefined }}>
+      <canvas
+        ref={canvas}
+        style={{ width: "100%", height: h, cursor: props.onCell ? "pointer" : undefined }}
+        role="img"
+        aria-label={props.label}
+        onMouseMove={props.title ? (e) => setTip(at(e)) : undefined}
+        onMouseLeave={() => setTip(null)}
+        onClick={props.onCell ? (e) => props.onCell!(at(e).i) : undefined}
+      />
+      {tip && props.title && (
+        // (Toward the middle: past it, it'd run off the card.)
+        <div className="tip" style={{ ...(tip.x > tip.w / 2 ? { right: tip.w - tip.x + 12 } : { left: tip.x + 12 }), top: h + 4 }}>
+          {props.title(tip.i)}
+        </div>
+      )}
     </div>
   );
 }
 
+/**
+ * One row of cells, each coloured by its value on a one-hue ramp ("seq":
+ * activity, blue; "hot": trouble, orange→red). Null: nothing measured.
+ */
+export function HeatStrip(props: { v: readonly (number | null)[]; max?: number; ramp?: "seq" | "hot"; title?: (i: number) => string; h?: number; onCell?: (i: number) => void; label?: string }) {
+  const { v } = props;
+  const max = props.max ?? v.reduce<number>((m, x) => (x !== null && x > m ? x : m), 0);
+  const ramp = props.ramp ?? "seq";
+  const paint = (i: number): Paint => {
+    const x = v[i];
+    if (x === null) return { color: "--cell-empty" };
+    const k = stepOf(x, max);
+    // (Nothing wrong: the ok colour, faint.)
+    return ramp === "hot" && k === 0 ? { color: "--ok", alpha: 0.55 } : { color: `--${ramp}-${k}` };
+  };
+  return <Cells className="heatstrip" n={v.length} paint={paint} deps={[v, max, ramp]} gap={2} radius={2} h={props.h ?? 14} title={props.title} onCell={props.onCell} label={props.label ?? "activity"} />;
+}
+
+const LEVEL_PAINT: Record<Level | "none", Paint> = { ok: { color: "--ok", alpha: 0.65 }, warn: { color: "--warn" }, bad: { color: "--bad" }, idle: { color: "--cell-empty", alpha: 0 }, none: { color: "--cell-empty" } };
+
 /** A state over time, a cell each: ok / warn / bad / unknown (null). */
-export function Ribbon(props: { cells: (Level | null)[]; titles?: string[]; h?: number; label?: string }) {
-  return (
-    <div className="ribbon" style={{ height: props.h ?? 12 }} role="img" aria-label={props.label ?? "history"}>
-      {props.cells.map((c, i) => (
-        <span key={i} className={`cell ${c ?? "none"}`} title={props.titles?.[i]} />
-      ))}
-    </div>
-  );
+export function Ribbon(props: { cells: readonly (Level | null)[]; title?: (i: number) => string; h?: number; label?: string }) {
+  const { cells } = props;
+  return <Cells className="ribbon" n={cells.length} paint={(i) => LEVEL_PAINT[cells[i] ?? "none"]} deps={[cells]} gap={1} radius={1} h={props.h ?? 12} title={props.title} label={props.label ?? "history"} />;
 }
 
 /** Columns of stacked parts (`parts[i]`: each column's values, in `colors` order), with a 2px gap between parts. */
@@ -570,7 +664,7 @@ export function Heatmap(props: { rows: { label: string; sub?: string; v: number[
   useEffect(() => {
     const cv = canvas.current;
     if (!cv) return;
-    const draw = () => {
+    return drawn(cv, () => {
       const dpr = window.devicePixelRatio || 1;
       const w = cv.clientWidth;
       const h = props.rows.length * rowH;
@@ -588,16 +682,7 @@ export function Heatmap(props: { rows: { label: string; sub?: string; v: number[
           g.fillRect(ci * cw + 0.5, ri * rowH + 1, Math.max(1, cw - 1), rowH - 2);
         });
       });
-    };
-    draw();
-    const ro = new ResizeObserver(draw);
-    ro.observe(cv);
-    const mq = matchMedia("(prefers-color-scheme: dark)");
-    mq.addEventListener("change", draw);
-    return () => {
-      ro.disconnect();
-      mq.removeEventListener("change", draw);
-    };
+    });
   }, [props.rows, rowH, cols, max]);
   const onMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();

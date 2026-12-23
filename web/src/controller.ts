@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { feedSeries } from "./series.ts";
+import { received, tell } from "./frame.ts";
 import { LivePlayer } from "../../docs/api/client.js";
 import { blank, copyLabel, copyOf, copyOverride, copyOwn, copyPerSite, parseLabel } from "./protocol.ts";
 import { copiesOf, newPluginSetup, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
@@ -373,6 +374,10 @@ function set(patch: Partial<AppState>): void {
   state = { ...state, ...patch };
   // (Its rules' answers last as long as the config does: rules.ts.)
   if ("config" in patch) configReplaced(state.config);
+  tell(notifyApp);
+}
+
+function notifyApp(): void {
   for (const l of listeners) l();
 }
 
@@ -482,10 +487,11 @@ transport.onConnection = (connected) => {
   set({ events: [], talkgroups: {}, unitNames: {}, units: {}, mdcUnits: {} });
 };
 transport.onAudio = onAudio;
-transport.onMessage = (m: FromRecorder) => {
-  take(m);
-  for (const f of messageHooks) f(m);
-};
+transport.onMessage = (m: FromRecorder) =>
+  received(() => {
+    take(m);
+    for (const f of messageHooks) f(m);
+  });
 
 /** Lines kept of each system's control channel log. */
 export const LOG_KEPT = 2000;

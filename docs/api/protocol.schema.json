@@ -1144,9 +1144,10 @@
         "history",
         "tuneGain",
         "releaseRadio",
-        "audioOpus"
+        "audioOpus",
+        "deflateText"
       ],
-      "description": "Something a recorder can do beyond recording (`hello.capabilities`).\n- `service`: a program of its own on a computer: quit, start recording when it starts, log files, M4A encoding, files by path (capture files, channel files, browsing folders, a Trunk Recorder config, the recordings folder, the RAM spool, keeping audio and JSON once plugins are done)\n- `drivers`: radio drivers beyond RTL-SDR (USRP, Airspy, SoapySDR), finding radios, an RTL-SDR's USB transfer sizes\n- `plugins`: plugins (listing, adding, the store, their settings)\n- `interfaces`: other interfaces, served on ports of their own\n- `host`: the computer's and plugins' figures (`host`)\n- `keys`: key containers opened with a password\n- `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open\n- `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)\n- `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)\n- `audioOpus`: live audio as Opus on request (`listen`'s `codec: \"opus\"`, binary frame type 3)"
+      "description": "Something a recorder can do beyond recording (`hello.capabilities`).\n- `service`: a program of its own on a computer: quit, start recording when it starts, log files, M4A encoding, files by path (capture files, channel files, browsing folders, a Trunk Recorder config, the recordings folder, the RAM spool, keeping audio and JSON once plugins are done)\n- `drivers`: radio drivers beyond RTL-SDR (USRP, Airspy, SoapySDR), finding radios, an RTL-SDR's USB transfer sizes\n- `plugins`: plugins (listing, adding, the store, their settings)\n- `interfaces`: other interfaces, served on ports of their own\n- `host`: the computer's and plugins' figures (`host`)\n- `keys`: key containers opened with a password\n- `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open\n- `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)\n- `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)\n- `audioOpus`: live audio as Opus on request (`listen`'s `codec: \"opus\"`, binary frame type 3)\n- `deflateText`: long text messages compressed (binary frame type 4) for a connection that asked in its address, `/api/ws?deflate=1`\n\nA binary message's first byte says what it is (client.js's `FRAME`): 2 live audio as PCM, 3 as Opus, 4 a text message compressed."
     },
     "CaptureRule": {
       "type": "object",
@@ -11884,11 +11885,15 @@
         },
         "share": {
           "type": "boolean",
-          "description": "Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, and the talkgroups heard (numbers, how often, encrypted), not their names. P25, SmartNet, DMR and NXDN."
+          "description": "Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, the talkgroups heard (numbers, how often, encrypted), and the names below unless switched off. P25, SmartNet, DMR and NXDN."
         },
         "shareSiteNames": {
           "type": "boolean",
           "description": "Its shares say the names its sites were given too (absent: yes, once `share` is on)."
+        },
+        "shareTalkgroups": {
+          "type": "boolean",
+          "description": "Its shares say its name and its talkgroups' names (alpha tags, descriptions, tags, groups, modes, priorities), each row with where it came from: typed, a file, RadioReference (absent: yes, once `share` is on)."
         },
         "siteNames": {
           "type": "array",

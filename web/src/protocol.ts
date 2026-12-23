@@ -348,11 +348,13 @@ export interface System {
   receiveOn?: number[];
   /** Its FCC licenses by frequency (control, voice): see FccLicenses. */
   fcc?: FccLicenses;
-  /** Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, and the
-   *  talkgroups heard (numbers, how often, encrypted), not their names. P25, SmartNet, DMR and NXDN. */
+  /** Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, the
+   *  talkgroups heard (numbers, how often, encrypted), and the names below unless switched off. P25, SmartNet, DMR and NXDN. */
   share?: boolean;
   /** Its shares say the names its sites were given too (absent: yes, once `share` is on). */
   shareSiteNames?: boolean;
+  /** Its shares say its name and its talkgroups' names (alpha tags, descriptions, tags, groups, modes, priorities), each row with where it came from: typed, a file, RadioReference (absent: yes, once `share` is on). */
+  shareTalkgroups?: boolean;
   /** Names for sites it isn't recorded from (the neighbours its control channels announce), for the interface alone. A recorded site's name is its own (Site.name). */
   siteNames?: SiteName[];
   /** The directory's record of it, from its last share (shares land on it). */
@@ -2824,8 +2826,11 @@ export interface RadioResultBody {
  * - `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)
  * - `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)
  * - `audioOpus`: live audio as Opus on request (`listen`'s `codec: "opus"`, binary frame type 3)
+ * - `deflateText`: long text messages compressed (binary frame type 4) for a connection that asked in its address, `/api/ws?deflate=1`
+ *
+ * A binary message's first byte says what it is (client.js's `FRAME`): 2 live audio as PCM, 3 as Opus, 4 a text message compressed.
  */
-export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus";
+export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "deflateText";
 
 /** One of what a `listen` wants: a system's calls (its short name) and / or one of its talkgroups'. Neither: every call. */
 export interface ListenFilter {

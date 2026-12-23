@@ -8,7 +8,7 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
-## The recorder after 0.8.1
+## The next release
 
 ### Plugins
 
@@ -20,6 +20,15 @@ WAV (`"wav"` in `audio_formats`) if yours needs the audio as it was received.
 
 **A conventional channel has `denoiseDb`** (a whole number, 3–30; absent: off). An app that writes channels keeps it. An exported
 channel CSV has one more column, `Denoise dB`, last (before `Stereo`).
+
+**Text messages can be compressed (optional).** Nothing is required: without asking, everything is sent as before.
+
+- Connect to `/api/ws?deflate=1`. Text messages over 1 KB, the greeting's included, then arrive as **binary** frames:
+  one byte, `4`, then the JSON as raw deflate. Read the first byte of every binary frame: `2` and `3` are live audio.
+- An older recorder ignores the option and sends text, so ask it of any recorder and handle both. One that has it
+  lists `deflateText` in `hello.capabilities`.
+- client.js does it for you: `TrunkClient` asks when the recorder is on another computer, and `Inbox` keeps the
+  messages in order while compressed ones inflate. Its `FRAME` names the frame types.
 
 ## SDK 0.24.0 and the recorder released with it
 

@@ -7,6 +7,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **Compressed messages for phones and remote links.** An app or interface that connects to `/api/ws?deflate=1` is
+  sent long messages compressed, which on a busy recorder is most of what it receives: in one test, 79% less text and
+  66% less overall with live audio playing. The built-in interface and client.js ask for it when the recorder is on
+  another computer. Nothing changes for clients that don't ask.
 - **Neighbouring sites have names.** Name a site your system announces but doesn't record, on the Decode page
   (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
   and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**
@@ -25,6 +29,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Changed
 
+- **Shared systems share their talkgroup names** (#138). A system you share with the directory now sends its name and
+  its talkgroups list too: alpha tags, descriptions, tags, groups, modes and priorities, each row saying where it came
+  from (typed, a file or Trunk Recorder config, RadioReference). Rows added from the directory aren't counted again.
+  It's on for systems already shared; switch **Share talkgroup names** off under **Share in the Directory** to leave
+  them out. Config: a system's `shareTalkgroups`.
 - **A radio's own name wins** over ranges and patterns, wherever its line is in the unit names file (it was the first
   line that matched). A regular expression's name is now the whole name with its groups filled in: `/^47/,Console`
   names 47153 "Console", not "Console153".
@@ -34,8 +43,18 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   `"shareSiteNames": false`). Do it before updating, by editing the config, if a site's name is private. Names the recorder
   made (`dcfd-1-3`) aren't sent, nor are talkgroup names or the names you give neighbours.
 
+- **The v… available badge says how to update.** It opens a panel with the version you run, the new one's release notes
+  and, in Docker, the command that updates it, to copy (it was a link to GitHub). Thanks to DarthXoc for the idea
+  (#363). A recorder that starts without a connection now looks for a new release again within the hour, not the
+  next day.
+
 ### Fixed
 
+- **The Radio system page no longer blanks every 15–20 seconds at 7 days** (#449). On a busy system, or a slower
+  computer or tablet, the page redrew for every message the recorder sent and fell behind. The browser then took the
+  connection for stale and reconnected, which emptied Events and Tones, and ▶ on a tone didn't play until you left the
+  page. Pages now redraw at most once a frame. The hour strips are drawn as one picture each, not 168 boxes a row. The
+  Events page lists the latest 300 (Find narrows them, the CSV still has every one). Every page does less work.
 - **The startup check of the recordings folder writes where calls go** (#447). With a file name format that starts
   with folders of its own (`p25/{short_name}/…`), the check writes in `p25/`, not in the recordings folder itself. A
   folder locked against writes, with network shares mounted in it, no longer logs "Can't write" at every start. On
@@ -44,6 +63,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   no longer says `chown -R`, which would change every file on them.
 - Importing a system from the directory with two sites of one name, or a site named as another system of yours,
   gives each a name of its own; Start refused the config.
+- **A plugin's old troubles go when they're over.** A service it had said was down, or a push destination you removed,
+  stayed on its card, in the list of connections and as a problem after the plugin restarted, until it reported again,
+  and after recording stopped. And "calls failing" or "calls unreported" in the last hour now clears after an hour,
+  even if no other call comes.
 
 ## [0.8.1] — 2026-12-19
 

@@ -50,13 +50,13 @@ export function ShareSystem(props: { c: Config; i: number }) {
           if (hasCallSign(sys.fcc)) turnOn();
           else setIdentifying(true);
         }}
-        hint={can ? "Sites and their names, channels, talkgroup numbers" : `Not for ${SYSTEM_KINDS[sys.type].label} yet`}
+        hint={can ? "Sites, channels, talkgroups and their names" : `Not for ${SYSTEM_KINDS[sys.type].label} yet`}
       />
       {can && (
         // (Beside the switch, not in its label: a click on it would flip the switch.)
         <Info>
-          Its sites, the names you gave them, channels and the talkgroups it hears (numbers, how often, encrypted or not) go to the directory at trunkrecorder.pro,
-          where anyone can see them. Not talkgroup names, and not where you are. It shares once it has decoded the system for a few minutes while recording, then at most hourly as it hears new talkgroups or voice
+          Its sites, the names you gave them, channels, the talkgroups it hears (numbers, how often, encrypted or not) and your talkgroup list's names go to the
+          directory at trunkrecorder.pro, where anyone can see them. Not radio names, keys or where you are. It shares once it has decoded the system for a few minutes while recording, then at most hourly as it hears new talkgroups or voice
           channels (daily otherwise). Shares carry an anonymous ID for this install, nothing else about you. Sharing needs an FCC call sign.
         </Info>
       )}
@@ -103,6 +103,19 @@ export function ShareSystem(props: { c: Config; i: number }) {
             updateConfig((x) => {
               if (v) delete x.systems[i].shareSiteNames;
               else x.systems[i].shareSiteNames = false;
+            })
+          }
+        />
+      )}
+      {sys.share && can && (
+        <Toggle
+          label="Share talkgroup names"
+          hint="Talkgroups list, and the system's name"
+          checked={sys.shareTalkgroups !== false}
+          onChange={(v) =>
+            updateConfig((x) => {
+              if (v) delete x.systems[i].shareTalkgroups;
+              else x.systems[i].shareTalkgroups = false;
             })
           }
         />
