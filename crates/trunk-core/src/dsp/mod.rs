@@ -8,6 +8,7 @@ pub mod channelizer;
 pub mod content;
 pub mod cqpsk;
 pub mod filters;
+pub mod floor;
 pub mod front;
 pub mod fm;
 pub mod inband;
@@ -21,7 +22,8 @@ pub mod rolloff;
 pub mod simd;
 pub mod squelch;
 
-pub use channelizer::{ChannelWidth, Channelizer, HeadId};
+pub use channelizer::{ChannelWidth, Channelizer, HeadId, MIN_CHANNEL_RATE};
+pub use floor::NoiseFloor;
 pub use front::{Front, Samples};
 pub use squelch::SquelchTiming;
 
