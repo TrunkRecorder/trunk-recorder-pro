@@ -90,7 +90,7 @@
 //! trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns] [--steady-db N]
 //!     The in-band tones (DTMF, KNOX, …) in saved calls, or (--patterns) the pages and alerts they make up.
 //! trunk-pro tool denoise <call.wav> <out.wav> [--db N]
-//!     A saved call with its steady noise reduced, as a channel's denoiseDb has its .m4a.
+//!     A saved call with its steady noise reduced, as a denoiseDb has its .m4a.
 //!
 //! trunk-pro plugin search | install | update | uninstall | list | describe | run …
 //!     Plugins (set up in the config's `plugins`, and each system's): find them in the registry,
@@ -326,7 +326,7 @@ usage:
       call's are, or (--patterns) the pages, alert tones and digit strings they make up, as the
       call JSON's tone_patterns (JSON lines). --steady-db: as a system's toneSteadyDb.
   trunk-pro tool denoise <call.wav> <out.wav> [--db N]
-      A saved call with its steady noise reduced by up to --db (12), as a channel's Denoise does
+      A saved call with its steady noise reduced by up to --db (12), as recording.denoiseDb does
       for its .m4a, and how long that took.
   trunk-pro plugin search | install | update | uninstall | list | describe | run …
       Plugins: find them in the registry, install, update and uninstall them,
@@ -512,8 +512,6 @@ fn replay(a: &Args) {
         bandplans.get(i).and_then(|p| fs::read_to_string(p).ok()).or_else(|| kept.get(i).filter(|b| !b.is_empty()).cloned())
     };
     let epoch_ms = a.num("epoch", 0.0) * 1000.0;
-    // (Calls are written as WAV alone.)
-    cfg.recording.m4a.encoder = config::M4aEncoder::None;
     let mut session = Session::new(cfg.clone(), &names, epoch_ms, &bandplan, runtime::local_offset).unwrap_or_else(|e| die(&e));
     // --keys: every system decrypts with the same keys file (a KFDtool container, with --keys-password-file).
     if let Some(p) = a.get("keys") {

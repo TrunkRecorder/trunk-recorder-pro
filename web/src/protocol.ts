@@ -247,7 +247,7 @@ export interface Channel {
   autoTune?: boolean;
   /** A stream's row: which of its audio channels it records; absent: both, mixed. */
   stereo?: Stereo;
-  /** FM, AM and auto (its analog calls): the steady noise in its calls' .m4a, those plugins upload too, is reduced by up to this, whole dB; absent: it isn't. The .wav and live audio stay as received. */
+  /** FM, AM and auto (its analog calls): the steady noise in its calls' .m4a, those plugins upload too, is reduced by up to this, whole dB, in place of its system's `denoiseDb`; 0: not on this channel; absent: as its system. The .wav and live audio stay as received. */
   denoiseDb?: number;
 }
 
@@ -545,6 +545,8 @@ export interface RecordingRules {
   digitalLevelDb: number;
   /** Then raise or lower analog calls, dB (analogLevels). */
   analogLevelDb: number;
+  /** Desktop: analog calls' steady noise (hiss) reduced by up to this in the .m4a made of each, whole dB; 0 = off. The .wav stays as received. A conventional channel's own `denoiseDb` wins. */
+  denoiseDb: number;
   /** How much a tone's level may vary, dB, and still count as one. Raise it for a patched analog feed's fading tones. */
   toneSteadyDb: number;
   /** Desktop: keep each call's .wav once every upload plugin has handled it (with archiveM4a, Trunk Recorder's audioArchive). */

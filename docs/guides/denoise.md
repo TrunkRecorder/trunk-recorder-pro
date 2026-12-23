@@ -1,8 +1,8 @@
-# Choosing a Denoise value
+# Choosing a noise reduction value
 
-An analog channel's **Denoise** takes steady hiss out of its `.m4a` files. This page is about how many
-dB to set, and what too many sounds like. What it does, and to which files, is in
-[Noise reduction](conventional.md#noise-reduction).
+**Analog noise reduction** (or a channel's **Denoise**) takes steady hiss out of analog calls' `.m4a`
+files. This page is about how many dB to set, and what too many sounds like. What it does, and to which
+files, is in [Noise reduction](recordings.md#noise-reduction).
 
 The number is a limit on how far noise can be turned down, not a general strength. Strong, clear
 speech is barely affected even at 30. Weak, noisy calls suffer first, so judge the setting on your
@@ -11,7 +11,7 @@ worst calls, not your best.
 | Setting | What to expect |
 |---|---|
 | 3–6 dB | Subtle: hiss is softer but clearly there |
-| 12 dB | The default |
+| 12 dB | A good start |
 | 18 dB | Quieter pauses, and side effects may start to show on weak calls |
 | 24–30 dB | Near-silent pauses, with side effects most likely |
 

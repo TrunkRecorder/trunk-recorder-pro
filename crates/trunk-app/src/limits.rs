@@ -101,14 +101,15 @@ pub const RAM_SPOOL_MB: Limit = Limit::new("Recording.ramSpool.sizeMb", 16.0, 81
 pub const SQUELCH_DB: Limit = Limit::new("Conventional.squelchDb", 3.0, 40.0);
 pub const CHANNEL_SQUELCH_DB: Limit = Limit::new("Channel.squelchDb", 3.0, 40.0);
 pub const BANDWIDTH_KHZ: Limit = Limit::new("Channel.bandwidthKhz", 4.0, 20.0);
-pub const DENOISE_DB: Limit = Limit::new("Channel.denoiseDb", 3.0, 30.0);
+pub const DENOISE_DB: Limit = Limit::new("Recording.denoiseDb", 0.0, 30.0);
+pub const CHANNEL_DENOISE_DB: Limit = Limit::new("Channel.denoiseDb", 0.0, 30.0);
 pub const AM_LOW_CUT_HZ: Limit = Limit::new("Demod.amLowCutHz", 0.0, 600.0);
 pub const SQUELCH_OPEN_MS: Limit = Limit::new("Demod.squelchOpenMs", 0.0, 500.0);
 pub const SQUELCH_HANG_MS: Limit = Limit::new("Demod.squelchHangMs", 0.0, 1000.0);
 pub const COMMIT_SECONDS: Limit = Limit::new("StorageSettings.commitSeconds", 10.0, 3600.0);
 
 /// Every range: the web's table is written from it.
-pub const ALL: [Limit; 19] = [
+pub const ALL: [Limit; 20] = [
     CALL_TIMEOUT_S,
     MIN_CALL_S,
     MAX_CALL_S,
@@ -124,6 +125,7 @@ pub const ALL: [Limit; 19] = [
     CHANNEL_SQUELCH_DB,
     BANDWIDTH_KHZ,
     DENOISE_DB,
+    CHANNEL_DENOISE_DB,
     AM_LOW_CUT_HZ,
     SQUELCH_OPEN_MS,
     SQUELCH_HANG_MS,
@@ -169,7 +171,7 @@ mod tests {
         assert_eq!(DIGITAL_LEVEL_DB.hold("", none.as_mut()), None, "none given: nothing");
         assert_eq!((M4A_BITRATE_KBPS.key(), M4A_BITRATE_KBPS.to_string()), ("m4a.bitrateKbps", "8–320".to_string()));
         assert_eq!(COMMIT_SECONDS.clamp(5_u32), 10);
-        assert_eq!([4.0, 4.5, 2.0].map(|v| DENOISE_DB.read::<u32>(v)), [Some(4), None, None]);
+        assert_eq!([4.0, 0.0, 4.5, 31.0].map(|v| DENOISE_DB.read::<u32>(v)), [Some(4), Some(0), None, None]);
         assert_eq!(BANDWIDTH_KHZ.read(12.5), Some(12.5_f64));
     }
 }

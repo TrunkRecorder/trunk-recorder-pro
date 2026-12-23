@@ -615,8 +615,8 @@ progress and single tones, from a digital call's vocoder frames or an analog cal
 trunk-pro tool denoise <call.wav> <out.wav> [--db N]
 ```
 
-Writes a saved call with its steady noise reduced by up to `--db` (a whole number, 3–30; 12 by default), as a channel's
-[noise reduction](guides/conventional.md#noise-reduction) does for its `.m4a`, and prints how long that took. Give it a
+Writes a saved call with its steady noise reduced by up to `--db` (a whole number, 0–30; 12 by default), as
+[noise reduction](guides/recordings.md#noise-reduction) does for a call's `.m4a`, and prints how long that took. Give it a
 WAV saved with **Even out loudness** off to hear it closest to what the recorder makes. 8 kHz WAVs only.
 
 ## plugin

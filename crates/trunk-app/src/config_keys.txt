@@ -143,6 +143,7 @@ Recording.callTimeoutS number
 Recording.captureDir string
 Recording.conversationMode boolean
 Recording.dataOnly boolean
+Recording.denoiseDb number
 Recording.digitalLevelDb number
 Recording.dropDuplicateCalls boolean
 Recording.filenameFormat string
@@ -170,6 +171,7 @@ RecordingOverride.callLog boolean
 RecordingOverride.callTimeoutS number
 RecordingOverride.conversationMode boolean
 RecordingOverride.dataOnly boolean
+RecordingOverride.denoiseDb number
 RecordingOverride.digitalLevelDb number
 RecordingOverride.filenameFormat string
 RecordingOverride.keepNoiseCalls boolean

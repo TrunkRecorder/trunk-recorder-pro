@@ -298,7 +298,7 @@ pub struct ConvChannel {
     pub pins: Pins,
     /// A stream's row (no frequency, [`ConvChannel::on_stream`]): which of its audio channels.
     pub stereo: Stereo,
-    /// Its analog calls' steady noise is reduced by up to this, dB ([`Call::denoise_db`]; None: left as it is).
+    /// Its analog calls' steady noise is reduced by up to this, dB ([`Call::denoise_db`]; 0: not at all; None: as its system).
     pub denoise_db: Option<f32>,
 }
 

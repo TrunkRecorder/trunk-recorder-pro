@@ -8,7 +8,11 @@
 //! The noise is judged over a window that moves with the call, looking both ways: two radios in one
 //! conversation have different hiss, and a call that opens on speech has none before it to learn from.
 //! The tones it is told of are left as they are: a page's, held for seconds, looks just like steady noise.
+//!
+//! A call asks for it where it's saved ([`Cleaning`], with its audio before levelling); it's done where
+//! its .m4a is made, off the engine's thread, and only if one is.
 
+use crate::loudness::Level;
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use std::ops::Range;
@@ -54,6 +58,25 @@ fn plan() -> &'static Plan {
         let mut p = FftPlanner::new();
         Plan { forward: p.plan_fft_forward(N), inverse: p.plan_fft_inverse(N), window: std::array::from_fn(|i| (std::f32::consts::PI * i as f32 / N as f32).sin()) }
     })
+}
+
+/// A finished call's cleaned copy, still to be made: its audio before levelling, how far its noise is
+/// reduced, its tones (left as they are), and how it's levelled then, as the call itself was.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cleaning {
+    pub audio: Vec<f32>,
+    pub max_db: f32,
+    pub tones: Vec<Range<usize>>,
+    pub level: Level,
+}
+
+impl Cleaning {
+    /// The cleaned copy: as long as the call, and levelled as it is.
+    pub fn cleaned(&self) -> Vec<f32> {
+        let mut x = reduce(&self.audio, self.max_db, &self.tones);
+        self.level.apply(&mut x);
+        x
+    }
 }
 
 /// `x` (8 kHz) with its steady noise reduced by up to `max_db`; `tones` (sample ranges) are left as they are.

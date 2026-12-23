@@ -287,7 +287,7 @@ Stages in order. Thread in brackets.
 10. **Finish** [`finish-N`]. `plugins::plan` decides once which of the call's files are written
    and kept (its system's file rules and what the plugins take). The finisher writes them (to the
    RAM spool what only plugins need) and encodes the .m4a (to keep, or for a plugin; from the
-   call's cleaned audio, if its channel is denoised; the WAV instead should that fail). Only once the call's audio is on disk is it saved: it is published
+   call's cleaned copy, made there and only then, if it asks for one; the WAV instead should that fail). Only once the call's audio is on disk is it saved: it is published
    as `concluded` to browsers (so the UI never lists a call that isn't on disk), added to
    history, told to capture rules as `call.end`, counted as saved (`EngineCmd::Saved`:
    `Session::saved`: audio bytes, the codes heard on its frequency), registered with the Archive
@@ -651,12 +651,13 @@ short key-up still settles.
   (`CallFrames::keep`);
 - it refuses a call that is too short or silent (`SaveRules`), except an encrypted one when
   `recordEncrypted` keeps it;
-- for an analog call whose channel asks for it (`ConvChannel::denoise_db`, carried on its `Call`),
-  up to `DENOISE_LONGEST_S`, it makes a second version of the audio with steady noise reduced
-  (`denoise.rs`: a Wiener gain per bin over the noise's level in ±1.5 s; tones from `inband` left as
-  they are). That is `Concluded::cleaned`, which the .m4a alone is made from; `audio` stays as
-  recorded, and what follows is done to both. (`Config::engine_channels` leaves `denoise_db` out where
-  no .m4a can be made: no encoder, or `dataOnly`);
+- for an analog call with noise reduction asked of it (its channel's `ConvChannel::denoise_db`, carried
+  on its `Call`, else its system's `SaveRules::analog_denoise_db`; 0 is off), it asks for a cleaned copy:
+  `Concluded::cleaning`, a `denoise::Cleaning` holding the audio before levelling, the dB, the tones from
+  `inband` (left as they are) and the `loudness::Level` the call is given. Nothing is done here: the
+  finisher makes it (`Cleaning::cleaned`: `denoise.rs`'s Wiener gain per bin over the noise's level in
+  ±1.5 s, then the same levelling) only when it encodes an .m4a, off the engine's thread. `audio` stays
+  as recorded;
 - it normalises loudness (`loudness.rs`, −12 dBFS speech, about −14 LUFS; gain clamped
   −18..+24 dB; look-ahead limiter at −2.5 dBFS; `normalizeAudio`) and applies the digital /
   analog level;
@@ -1331,7 +1332,7 @@ waiting and the plugin's own upload (`took_ms`, when it says), per plugin as run
 (`age`, `upload`). It's the same for every plugin, so none measures it.
 
 **WAV only when needed.** A call's `Plan` (`plugins::plan`) is the one place that says which of
-its files are written. The WAV, or a denoised channel's cleaned copy of it, goes to the
+its files are written. The WAV, or a denoised call's cleaned copy, goes to the
 encoder on stdin (afconvert gets a temporary file), so the WAV is written only when it's kept, a
 plugin takes WAV, or encoding failed; `call.concluded`'s `wav` path may not exist for a plugin that asked for M4A.
 
@@ -1542,7 +1543,7 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 | `ran`, `nac` | options | NXDN RAN; conventional P25 NAC |
 | `talkgroup_ota` | `Option<u32>` | conventional P25 / DMR / NXDN: the talkgroup the air named, whenever it named one |
 | `tone`, `tone_set` | options | conventional CTCSS/DCS heard / configured |
-| `denoise_db` | `Option<f32>` | conventional: its row's `denoiseDb`, for an analog call's cleaned copy; a call carried on keeps it |
+| `denoise_db` | `Option<f32>` | conventional: its row's `denoiseDb`, over its system's, for an analog call's cleaned .m4a (0: none; None: the system's); a call carried on keeps it |
 
 **`CallEvent`**: `Start(Call)`, `Update(Call)`, `End(Call)`.
 
@@ -1582,7 +1583,7 @@ wacn)>`, `nac: Option<u16>`. **`ChannelQuality`**: `sep`, `phase_err_deg` (what
 
 **`Concluded`** (`trunk/record.rs`): `call: Call`, `record: CallRecord` (the call JSON),
 `short_name`, `site`, `base_name` (`<tg>-<startEpoch>_<freq>[.slot]`), `audio: Vec<f32>`
-(8 kHz), `cleaned: Option<Vec<f32>>` (the same with its noise reduced: for the .m4a).
+(8 kHz), `cleaning: Option<denoise::Cleaning>` (a cleaned copy for the .m4a, made where that is).
 
 ### 9.4 Engine output
 
@@ -1647,7 +1648,7 @@ of each site; `adjacent`, a watched site's detail (`WatchedDetail`) and `patches
 | `Message` | `ToClient` (a typed interface message) | the browsers that may hear it (`publish`) |
 | `Topic` | `topic`, `msg: ToClient` | browsers subscribed to the topic |
 | `Audio` | `system`, `short_name`, `tg`, `frame: Vec<u8>` = `[2][u16 system][u32 call][u32 tg][i16 LE…]`, `decrypted` | listening browsers, plugins with `audio` |
-| `File` | `rel`, `system`, `wav: Vec<u8>`, `cleaned: Option<Vec<u8>>` (what the .m4a is made from, if there), `record: CallRecord`, `frames`, `decrypted` | the finish pool (its history entry is `session::call_entry`) |
+| `File` | `rel`, `system`, `wav: Vec<u8>`, `cleaning: Option<denoise::Cleaning>` (the .m4a's cleaned copy, made in the finisher if an .m4a is), `record: CallRecord`, `frames`, `decrypted` | the finish pool (its history entry is `session::call_entry`) |
 | `Plugin` | `HostMessage` | plugin host |
 | `Log` | `log::Record` | logging |
 | `Rollup` | a minute of dashboard series | stats store |

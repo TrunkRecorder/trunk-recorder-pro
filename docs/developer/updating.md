@@ -12,14 +12,15 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 ### Plugins
 
-**A call's `files.m4a` may be cleaned of noise while its `files.wav` isn't**, on a conventional channel with
-`denoiseDb` set. They are as long as each other, so positions in the call's JSON fit both. Nothing to change; take the
+**A call's `files.m4a` may be cleaned of noise while its `files.wav` isn't**, on an analog call with
+`denoiseDb` set (its system's recording, or its conventional channel's). They are as long as each other, so positions in the call's JSON fit both. Nothing to change; take the
 WAV (`"wav"` in `audio_formats`) if yours needs the audio as it was received.
 
 ### Interfaces and apps
 
-**A conventional channel has `denoiseDb`** (a whole number, 3–30; absent: off). An app that writes channels keeps it. An exported
-channel CSV has one more column, `Denoise dB`, last (before `Stereo`).
+**Recording rules have `denoiseDb`** (a whole number, 0–30; 0: off), the top level's and each system's. **A
+conventional channel has one too**, over its system's (0: off on it; absent: the system's). An app that writes them
+keeps them. An exported channel CSV has one more column, `Denoise dB`, last (before `Stereo`).
 
 **Text messages can be compressed (optional).** Nothing is required: without asking, everything is sent as before.
 

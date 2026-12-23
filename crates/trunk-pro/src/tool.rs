@@ -449,10 +449,10 @@ fn call_audio(path: &str) -> Vec<f32> {
     audio
 }
 
-/// `tool denoise`: a saved call with its steady noise reduced, as a channel's `denoiseDb` has its .m4a
-/// (from the WAV, levelled already), and how long that took.
+/// `tool denoise`: a saved call with its steady noise reduced, as a `denoiseDb` has its .m4a (from the
+/// WAV, levelled already, so levelled again: normalised, as calls are by default), and how long that took.
 fn run_denoise(a: &Args) {
-    use trunk_core::{dsp::inband::ToneSeg, trunk::{inband::InBandSpec, recorded::Recorded}};
+    use trunk_core::{denoise::Cleaning, dsp::inband::ToneSeg, loudness::Level, trunk::{inband::InBandSpec, recorded::Recorded}};
     let [_, path, out] = &a.positional[..] else { die("tool denoise <call.wav> <out.wav> [--db N]") };
     let range = trunk_app::limits::DENOISE_DB;
     let db: u32 = range.read(a.num("db", 12.0)).unwrap_or_else(|| die(&format!("--db: a whole number, {range} dB")));
@@ -461,12 +461,12 @@ fn run_denoise(a: &Args) {
     rec.push(&audio, &[], 0.0);
     rec.finish();
     let tones: Vec<_> = rec.inband.segs().iter().map(ToneSeg::range).collect();
+    let n = tones.len();
     let began = std::time::Instant::now();
-    let mut audio = trunk_core::denoise::reduce(&audio, db as f32, &tones);
+    let audio = Cleaning { audio, max_db: db as f32, tones, level: Level { normalize: true, gain_db: 0.0 } }.cleaned();
     let took = began.elapsed();
-    trunk_core::loudness::normalize(&mut audio, mbe::SAMPLE_RATE, 0.0);
     std::fs::write(out, trunk_core::wav::encode(&audio, mbe::SAMPLE_RATE)).unwrap_or_else(|e| die(&format!("{out}: {e}")));
-    eprintln!("{out}: {:.1} s of audio, noise reduced by up to {db} dB in {:.1} ms; {} tones left as they were", audio.len() as f64 / mbe::SAMPLE_RATE as f64, took.as_secs_f64() * 1e3, tones.len());
+    eprintln!("{out}: {:.1} s of audio, noise reduced by up to {db} dB in {:.1} ms; {n} tones left as they were", audio.len() as f64 / mbe::SAMPLE_RATE as f64, took.as_secs_f64() * 1e3);
 }
 
 /// `tool revoice`: a frame capture back through the vocoder.

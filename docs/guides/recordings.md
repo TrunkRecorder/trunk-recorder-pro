@@ -167,9 +167,41 @@ Before a call is saved:
 Analog FM audio is also de-emphasised (750 µs) and high-passed at 300 Hz when it is demodulated,
 which removes CTCSS tones from what you hear.
 
-A conventional channel can also have steady noise taken out of its `.m4a` files, before step 2; the `.wav`
-then sounds different from the `.m4a` of the same call. See
-[Noise reduction](conventional.md#noise-reduction).
+Analog calls can also have steady noise taken out of their `.m4a` files, before step 2: see
+[Noise reduction](#noise-reduction). The `.wav` then sounds different from the `.m4a` of the same call.
+
+## Noise reduction
+
+**Analog noise reduction, dB** (Recording tab, `denoiseDb`; not in the browser version) takes steady
+hiss out of analog calls once they've ended: FM and AM, trunked (SmartNet, EDACS, LTR) and conventional.
+It's 0, off, to begin with. The number is the most the noise is reduced by, a whole number up to 30; 12
+is a good start. More makes pauses quieter, and is likelier to take faint speech with it: see
+[Choosing a noise reduction value](denoise.md).
+
+Like the other recording rules, a system can have its own (its card's **Call rules**). A conventional
+channel can have its own too, in its **Edit**: **Denoise**, where 0 turns it off for that channel and
+empty follows the system. In a channel CSV it's the `Denoise dB` column.
+
+**Only the `.m4a` is cleaned.** The `.wav` stays as it was received, and so does live audio:
+
+| Where | Cleaned |
+|---|---|
+| **Listen** page | Yes, when the system keeps `.m4a` files (**Keep .m4a**); it plays the `.wav` otherwise |
+| **Listen live** | No |
+| Plugins that take M4A (OpenMHz, Broadcastify Calls, Rdio Scanner) | **Yes**, with **Keep .m4a** off too: what they upload is the cleaned call |
+| Plugins that take WAV (MQTT, unless it's set to M4A) | No |
+| Any of them, when no `.m4a` is made ([no encoder](#m4a-files), **Data only**) | No: nothing is cleaned |
+
+- Single tones (a two-tone page's, one after the other) and DTMF digits the recorder recognises are
+  left as they are. Other steady tones, such as two at once, may be quieter in the `.m4a`: 853 + 960 Hz
+  came out about 7 dB quieter against speech at 12 dB. The tones in the call's JSON, and the pages and
+  alerts they make up, are found in the call as it was received.
+- Digital calls are left as they are, an auto channel's too.
+- Noise that comes and goes quickly (ignition noise, static crashes) is hardly reduced.
+- It's done as the `.m4a` is made, beside the encoder, so decoding never waits for it. A one-minute
+  call takes about 10 ms on an Intel N150 and 40 ms on a Raspberry Pi 4.
+- To hear what it does to a call you have, and how long it takes on your computer:
+  [`tool denoise`](../command-line.md#tool-denoise).
 
 ## M4A files
 

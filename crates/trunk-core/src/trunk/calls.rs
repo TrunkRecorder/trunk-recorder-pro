@@ -313,8 +313,8 @@ pub struct Call {
     pub tone: Option<ToneHeard>,
     /// Conventional FM: the tone its channel row records (None: any).
     pub tone_set: Option<Tone>,
-    /// Conventional: how much of its steady noise is taken out of its cleaned copy, dB, if it's analog
-    /// (its channel row's; None: it has none, [`super::record::Concluded::cleaned`]).
+    /// Conventional: how much of its steady noise is taken out of its .m4a, dB, if it's analog: its
+    /// channel row's, over its system's (0: none; None: as its system, [`super::record::SaveRules::analog_denoise_db`]).
     pub denoise_db: Option<f32>,
     /// Why it ended, once it has.
     pub end: Option<CallEnd>,

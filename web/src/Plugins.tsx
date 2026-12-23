@@ -92,7 +92,7 @@ import {
 import { applies, settable, editable, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
 import { signalChoices, signalRef } from "./Signals.tsx";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
-import type { Config, System, Talkgroup, InstallProgress, M4aEncoder, PluginContribution, PluginCopy, PluginInfo, PluginListing, PluginManifest, PluginRuntime, PluginSchema, PluginValues, PluginsList, RecordingOverride, SignalDef } from "./protocol.ts";
+import type { Config, System, Talkgroup, InstallProgress, M4aEncoder, PluginContribution, PluginCopy, PluginInfo, PluginListing, PluginManifest, PluginRuntime, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
 import { Author, InstallStage, newer, STAGES, StoreCard, StorePanel, TierChip, webUrl, type StoreWords } from "./StoreParts.tsx";
 import { confirmed } from "./asking.ts";
 
@@ -1534,25 +1534,13 @@ function PluginSwitch(props: { p: PluginInfo; c: Config | null }) {
   return <Switch label={k.enabled ? "On" : "Off"} title={p.problem ? "It can't run: see below" : ""} checked={k.enabled} disabled={!!p.problem && !k.enabled} onChange={(v) => setPluginEnabled(p.id, k.id, v)} />;
 }
 
-/** The plugins on (for the system with id `system`, if given) that take an .m4a of each call (made for them whether or not it's kept). */
-export function useM4aPlugins(system?: number): PluginInfo[] {
-  const s = useApp();
-  const on = (id: string) => copiesOf(s.config, id).some((x) => x.enabled && !offFor(s.config, id, x.id, system));
-  return (s.plugins?.plugins ?? []).filter((p) => on(p.id) && p.manifest?.audio_formats.includes("m4a"));
-}
-
-/** Why the calls of a system get no .m4a (none: they do, or it isn't known yet). */
-export function useNoM4a(c: Config, sys: { id?: number; recording?: RecordingOverride }): string | undefined {
-  const list = useApp().plugins;
-  const taken = useM4aPlugins(sys.id).length > 0;
-  const r = { ...c.recording, ...sys.recording };
-  if (r.dataOnly) return "No .m4a is made: Data only is on";
-  if (!list) return undefined;
-  if (!list.encoderFound) return c.recording.m4a?.encoder === "none" ? "No .m4a is made: M4A encoding is off" : "No .m4a is made: no encoder found (install ffmpeg)";
-  return r.archiveM4a || taken ? undefined : "No .m4a is made: Keep .m4a is off, and no plugin takes one";
-}
-
 /** M4A for the plugins that upload it (Setup's Recording tab). */
+/** The plugins on that take an .m4a of each call (made for them whether or not it's kept). */
+export function useM4aPlugins(): PluginInfo[] {
+  const s = useApp();
+  return (s.plugins?.plugins ?? []).filter((p) => pluginOn(s.config, p.id) && p.manifest?.audio_formats.includes("m4a"));
+}
+
 export function M4aSettings() {
   const s = useApp();
   const c = s.config;

@@ -40,7 +40,7 @@
 //! - `AutoTune`: `true` / `yes` / `1` — a digital row's calls score its
 //!   source's AutoTune (a repeater output to trust); empty = off.
 //! - `Denoise dB`: how much an analog channel's steady noise is reduced in its
-//!   calls' .m4a, 3–30; empty = it isn't.
+//!   calls' .m4a, 0–30 (0: not at all); empty = as its system's `denoiseDb`.
 //! - `Stereo`: a stream's row (written only when a row is one): `mix`
 //!   (empty), `left` or `right` — which of its audio it records. In a file
 //!   with this column, a row with no frequency is a stream's.
@@ -53,7 +53,7 @@ use trunk_core::survey::HzRange;
 use trunk_core::trunk::{Access, ConvMode};
 
 use crate::config::{Channel, Stereo};
-use crate::limits::{Limit, Number, BANDWIDTH_KHZ, CHANNEL_SQUELCH_DB, DENOISE_DB};
+use crate::limits::{Limit, Number, BANDWIDTH_KHZ, CHANNEL_DENOISE_DB, CHANNEL_SQUELCH_DB};
 
 /// The columns [`write`] produces.
 pub const HEADER: &str = "TG Number,Frequency,Code,Slot,Match TG,Mode,Alpha Tag,Description,Tag,Category,Squelch dB,Bandwidth kHz,Enable,AutoTune,Denoise dB";
@@ -227,7 +227,7 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
         let analog = mode.has_analog_receiver();
         let squelch_db = ranged(at(c_sq), CHANNEL_SQUELCH_DB, true, decimal_comma).unwrap_or_else(|()| { bad_sq.push(row); None });
         let bandwidth_khz = ranged(at(c_bw), BANDWIDTH_KHZ, analog, decimal_comma).unwrap_or_else(|()| { bad_bw.push(row); None });
-        let denoise_db = ranged(at(c_denoise), DENOISE_DB, analog, decimal_comma).unwrap_or_else(|()| { bad_denoise.push(row); None });
+        let denoise_db = ranged(at(c_denoise), CHANNEL_DENOISE_DB, analog, decimal_comma).unwrap_or_else(|()| { bad_denoise.push(row); None });
         let enabled = !matches!(at(c_enable).to_lowercase().as_str(), "false" | "no" | "0" | "off");
         let auto_tune = matches!(at(c_tune).to_lowercase().as_str(), "true" | "yes" | "1" | "on");
         search |= raw.eq_ignore_ascii_case("s");
@@ -285,7 +285,7 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
         out.notes.push(format!("Row(s) {}: Bandwidth kHz must be {}, on an fm or am channel — using the default.", rows_list(&bad_bw), BANDWIDTH_KHZ));
     }
     if !bad_denoise.is_empty() {
-        out.notes.push(format!("Row(s) {}: Denoise dB must be a whole number, {}, on an fm, am or auto channel — left off.", rows_list(&bad_denoise), DENOISE_DB));
+        out.notes.push(format!("Row(s) {}: Denoise dB must be a whole number, {}, on an fm, am or auto channel — as its system.", rows_list(&bad_denoise), CHANNEL_DENOISE_DB));
     }
     if !bad_tone.is_empty() {
         out.notes.push(format!("Code, Slot or Match TG not read (the row records any): {}.", bad_tone.join("; ")));
@@ -533,9 +533,9 @@ mod tests {
 
     #[test]
     fn denoise_round_trip() {
-        let p = parse("Frequency,Mode,Denoise dB\n154.43,fm,12\n119.1,am,4.0\n462.5625,auto,30\n154.1,fm,\n154.2,fm,2\n154.3,fm,4.5\n154.4,fm,yes\n460.125,p25,12\n").unwrap();
-        assert_eq!(p.channels.iter().map(|c| c.denoise_db).collect::<Vec<_>>(), [Some(12), Some(4), Some(30), None, None, None, None, None]);
-        assert!(p.notes.iter().any(|n| n.contains("Row(s) 6, 7, 8, 9: Denoise dB must be a whole number, 3–30")), "{:?}", p.notes);
+        let p = parse("Frequency,Mode,Denoise dB\n154.43,fm,12\n119.1,am,4.0\n462.5625,auto,30\n154.1,fm,\n154.2,fm,0\n154.3,fm,4.5\n154.4,fm,yes\n460.125,p25,12\n154.5,fm,31\n").unwrap();
+        assert_eq!(p.channels.iter().map(|c| c.denoise_db).collect::<Vec<_>>(), [Some(12), Some(4), Some(30), None, Some(0), None, None, None, None]);
+        assert!(p.notes.iter().any(|n| n.contains("Row(s) 7, 8, 9, 10: Denoise dB must be a whole number, 0–30")), "{:?}", p.notes);
         assert_eq!(parse(&write(&p.channels)).unwrap().channels, p.channels);
         // A file from before the column.
         let old = parse("Frequency,Mode\n154.43,fm\n").unwrap();
