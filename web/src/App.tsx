@@ -1,7 +1,7 @@
 // The dashboard's frame: the sections on the left (each with a light for
 // how it's doing), the recorder's controls on top, the section below.
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { startProblem } from "./config.ts";
 import { ARRIVED_TO_IMPORT, DirectoryImport } from "./directoryImport.tsx";
 import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, recorderName, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, useTopic, VIEW_LABEL, web, type View } from "./controller.ts";
@@ -22,6 +22,7 @@ import { RadioPage } from "./dash/Radio.tsx";
 import { EventsPage } from "./dash/Events.tsx";
 import { PluginHealthPage } from "./dash/PluginHealth.tsx";
 import { PlatformPage } from "./dash/Platform.tsx";
+import { UpdatePanel } from "./UpdatePanel.tsx";
 import { useWakeLock } from "./web/wakeLock.ts";
 
 const ICON: Record<View, ReactNode> = {
@@ -132,6 +133,8 @@ export function App() {
   const health = useSelect((x) => pageHealth(x), (a, b) => Object.keys(a).every((k) => a[k].level === b[k].level && a[k].why === b[k].why));
   // Only re-renders when a release actually shows up (or goes away), not every `host` tick.
   const update = useSelect((x) => x.host?.platform.update ?? null, (a, b) => a?.version === b?.version);
+  const docker = useSelect((x) => x.host?.platform.container === "docker");
+  const [updating, setUpdating] = useState(false);
   const running = isRecording(s.phase);
   // The browser build records in this tab: keep the screen (and so the tab) awake.
   useWakeLock(!!web && running);
@@ -166,6 +169,7 @@ export function App() {
     <div className="shell">
       {edit && s.guide && <SetupGuide key={s.guide} mode={s.guide} onClose={closeGuide} />}
       {edit && <DirectoryImport />}
+      {updating && update && <UpdatePanel running={s.version} update={update} docker={docker} onClose={() => setUpdating(false)} />}
       <ScrollRow as="aside" className="rail">
         <div className="brand">
           <span className="logo" aria-hidden="true" />
@@ -179,9 +183,9 @@ export function App() {
             <span className="muted small">
               {s.version ? `v${s.version}` : ""}
               {update && (
-                <a className="badge update" href={update.url} target="_blank" rel="noreferrer" title="A newer release, on GitHub">
+                <button className="badge update" onClick={() => setUpdating(true)} title="A newer release: how to update">
                   v{update.version} available
-                </a>
+                </button>
               )}
             </span>
           </div>
