@@ -148,10 +148,7 @@ While listening, the checklist fills in:
   Phase 2 TDMA channels are among them. This list grows as people talk, so listening longer
   catches more.
 
-Under **Signals found** is the list from the sweep: frequency (corrected by the measured ppm once
-known; hover for the uncorrected one), signal strength, what it is, its identity (NAC / System ID
-/ site, DMR colour code, NXDN RAN), and the share of messages decoded. **Show N other signals**
-adds the ones nothing decoded.
+What the sweep found is listed under [Found on the air](#found-on-the-air), below the scan.
 
 ### Frequency correction
 
@@ -249,22 +246,38 @@ It won't move the radio if that would leave another system with no source coveri
 channel. Then the message says *source 1 unchanged (in use) — needs a source at 852.3000 MHz*,
 and you add a radio there yourself.
 
-### Listen and Add
+### Found on the air
 
-In the **Signals found** list:
+Every signal a scan finds goes on the **Found on the air** list, on **Setup → Systems** under the scan. It stays there
+when the scan ends and when the recorder restarts, and the **Systems** tab counts the new ones (*+3*). Each row has the
+frequency (corrected by the measured ppm once known), signal strength, what it is, what it says of itself (NAC / System
+ID / site, DMR colour code, NXDN RAN; for a conventional channel, the codes it has carried), how many scans heard it and
+when it was last heard. Hover over the signal strength for the share of messages decoded.
 
-- **Listen** (P25 and SmartNet control channels) switches to listening to that one instead of the
-  one the scan picked.
+The list has up to four parts:
+
+- **New**: not set up yet.
+- **Set up**: in one of your systems already, which the row names. Take it out of the system and it's new again.
+- **Ignored**: ones you dismissed with **Ignore**. They stay here however often they're heard; **Restore** takes that back.
+- **Not identified**: carriers nothing decoded.
+
+What each row offers:
+
+- **Listen** (P25 and SmartNet control channels, while the scan has the radio) switches to listening to that one instead
+  of the one the scan picked. SmartNet has no **Add**: listening learns the band plan it needs.
 - **Add** on a P25 control channel adds it as a system straight away, with the other control
-  channels the scan found for the same site (same NAC, System ID, RFSS and site) and a site lock.
-  Frequencies are rounded to the 6.25 kHz channel raster. It doesn't set the radio.
+  channels found for the same site (same NAC, System ID, RFSS and site) and a site lock. It doesn't set the radio.
 - **Add** on a DMR control / rest channel adds a trunked DMR system with its colour code. For
   Capacity Plus, add the site's other repeaters under **Site frequencies**; for the others, the
   voice channels under **Watched frequencies** or **Voice channels**. See [DMR](dmr.md).
 - **Add** on an NXDN control channel adds an NXDN Type-C system with its RAN; add its channel
-  table or voice frequencies next. On an NXDN conventional signal it adds a conventional channel.
-  See [NXDN](nxdn.md).
-- A signal already in a system shows *in* and that system's name instead.
+  table or voice frequencies next. See [NXDN](nxdn.md).
+- **Add** on a TETRA carrier adds a TETRA system on its cell's main carrier.
+- **Add** on anything else (P25, DMR or NXDN with no control channel) adds a conventional channel with no code, so
+  everyone on it is recorded. It may be a trunked system's voice channel: if a control channel nearby has the same NAC,
+  colour code or RAN, add that instead.
+
+Frequencies are rounded to the channel raster: 2.5 kHz on VHF, 6.25 kHz elsewhere.
 
 **Add** on a neighbouring site adds it as a system of its own, locked to that site. It needs a
 source that covers its control channel.
@@ -295,7 +308,7 @@ There are three places to ask:
 
 - **The setup guide**: when choosing bands, turn on **Look up FCC license holders** and give the location. When the scan finds a system, the guide shows who it is
   *Licensed to*.
-- **The survey** (Systems tab): **Identify surveyed sites**, under the signals found. The
+- **The survey** (Systems tab): **Identify surveyed sites**, under **Found on the air**. The
   **Licensed to** column then shows each signal's nearest licensee, its call sign, radio service and
   how far away and in which direction, plus up to four more. *lapsed* means no active license is
   nearby on that frequency, so these are expired or cancelled ones.

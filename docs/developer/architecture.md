@@ -54,7 +54,7 @@ runs in a desktop process and in a Web Worker and gives bit-identical calls on t
 
 | Crate | Main entry points |
 |---|---|
-| `trunk-core` | `trunk::Engine` (everything), `dsp::Channelizer`, `dsp::c4fm::C4fm`, `dsp::cqpsk::Cqpsk`, `dsp::fm::Nbfm`, `dsp::am::Am`, `dsp::filters` (RRC, windowed-sinc), `p25`, `dmr`, `nxdn`, `smartnet`, `ambe` (AMBE+2 codeword, shared by DMR, NXDN and Phase 2), `bits` (bit fields, CRC-CCITT), `mbe` (vocoders, `mbe::Profile`), `metrics`, `loudness`, `survey::Survey` |
+| `trunk-core` | `trunk::Engine` (everything), `dsp::Channelizer`, `dsp::c4fm::C4fm`, `dsp::cqpsk::Cqpsk`, `dsp::fm::Nbfm`, `dsp::am::Am`, `dsp::filters` (RRC, windowed-sinc), `p25`, `dmr`, `nxdn`, `smartnet`, `ambe` (AMBE+2 codeword, shared by DMR, NXDN and Phase 2), `bits` (bit fields, CRC-CCITT), `mbe` (vocoders, `mbe::Profile`), `metrics`, `loudness`, `denoise`, `identify::Identifier` (what a carrier is), `survey::Survey` |
 | `trunk-app` | `Config`, `migrate` (older configs upgraded), `Session`, `Feeder`, `Output`, `protocol` (`ToClient`, `Command`), `stats` (dashboard measurements), `survey::SurveySession`, `filename`, `channels` (conventional CSV), `heard` (codes conventional frequencies carried), `keys` (key sources), `samples` (sample formats → IQ), `log::Record` |
 | `trunk-pro` | `main.rs` (CLI; `tool.rs` + `toolkit.rs`, `snrtool.rs`, `dmrtool.rs`, `nxdntool.rs` analysis tools), `runtime.rs` (`Ctx`, threads), `server.rs` (HTTP + WebSocket), `opus_live.rs` (live audio as Opus), `access.rs`, `sdr.rs` + `radio/` (drivers), `plugins/` (host, store, manage, archive, encode, delay, hold, cli), `interfaces/` (other interfaces: store, serve, cli), `store.rs` (what both stores share), `db/` (the call store: schema, writer, reads, backfill), `spool.rs`, `unlock.rs` (key containers), `statstore.rs`, `monitor.rs` + `platform.rs` (the computer), `survey.rs`, `paths.rs`, `logging.rs` |
 | `trunk-web` | `WebSession`, `WebRtl`, `WebSurvey`, `WebProfiler`; `rules` (the config's rules for the page) |
@@ -141,7 +141,8 @@ where it was (`panics::note`), which the reset's message carries too.
 
 **Survey** (`trunk-pro/src/survey.rs`, `trunk-core/src/survey.rs`) has the same shape: one source
 thread (`runtime::spawn_source`) retuned on request, and one survey thread stepping through the
-bands.
+bands. What each carrier found is, `identify::Identifier` says (`trunk-core/src/identify.rs`): every
+receiver run on one head, on any channelizer, giving a `Signal` (kind, identity, how well it decoded).
 
 ---
 
@@ -288,8 +289,8 @@ Stages in order. Thread in brackets.
    - `Log` → logging; `Rollup` → stats store.
 10. **Finish** [`finish-N`]. `plugins::plan` decides once which of the call's files are written
    and kept (its system's file rules and what the plugins take). The finisher writes them (to the
-   RAM spool what only plugins need) and encodes the .m4a (to keep, or for a plugin; the WAV
-   instead should that fail). Only once the call's audio is on disk is it saved: it is published
+   RAM spool what only plugins need) and encodes the .m4a (to keep, or for a plugin; from the
+   call's cleaned copy, made there and only then, if it asks for one; the WAV instead should that fail). Only once the call's audio is on disk is it saved: it is published
    as `concluded` to browsers (so the UI never lists a call that isn't on disk), added to
    history, told to capture rules as `call.end`, counted as saved (`EngineCmd::Saved`:
    `Session::saved`: audio bytes, the codes heard on its frequency), registered with the Archive
@@ -418,11 +419,17 @@ At 61.44 MS/s a second of gap costs under 1 % of a second of samples in the chan
 at an RTL-SDR's rates and with many channels open.
 
 **Other outputs from the same spectra:** the waterfall (`power_spectrum`), the noise floor per
-slice (`noise_profile`: median |X|² / ln 2, in `floor_slices(fs)` slices: 64, fewer where a slice
-would be under 30 kHz; `floor_slice` finds the one under a frequency), and the conventional
+slice (`noise_profile`: median |X|² / ln 2), and the conventional
 energy detector (`band_power`), which costs no head while a channel is idle. From the floor,
 `noise_in_band` gives the noise a filter passes and `threshold` a carrier level so many dB above
 it: the one threshold the trunked analog squelch and conventional's carrier meter both use.
+
+**The noise floor** (`dsp::NoiseFloor`) is a source's `noise_profile` in 64 slices, fewer where a slice would be
+under 30 kHz. Everything that needs the noise under a channel asks it (`NoiseFloor::under`, which looks beside a
+channel wide enough to fill its slice). A source with conventional channels has it kept up as blocks run, every
+0.1 s (EMA 0.3), not during gap fill: detection watches the band all the time. On any other source nothing is
+measured until it's asked for (`Source::noise`): when a trunked voice channel opens (its analog squelch, its
+reception), and for the dashboard's levels and the history.
 
 **Input conversion:** `u8` → (b − 127.5)/127.5; `cs16` → i16/32768; `cf32` as is. An odd
 trailing byte is carried to the next buffer so I and Q never swap.
@@ -578,8 +585,7 @@ learned and left out (`LineWatch`).
 
 ### 4.7 Conventional detection (`trunk/conventional.rs`)
 
-1. Noise floor per source: `noise_profile` in `floor_slices` slices (64 at most) every 0.1 s
-   (EMA 0.3), not updated during gap fill.
+1. The source's noise floor under the channel (`NoiseFloor`, section 3).
 2. Channel power: `band_power` over the channel's detector band (`ChannelShape`: ±5 kHz,
    ±3.125 kHz NXDN48, an analog channel's following its bandwidth), smoothed with a 20 ms time
    constant. AM also reads its carrier's line, about 9 dB more sensitive.
@@ -653,6 +659,13 @@ short key-up still settles.
   (`CallFrames::keep`);
 - it refuses a call that is too short or silent (`SaveRules`), except an encrypted one when
   `recordEncrypted` keeps it;
+- for an analog call with noise reduction asked of it (its channel's `ConvChannel::denoise_db`, carried
+  on its `Call`, else its system's `SaveRules::analog_denoise_db`; 0 is off), it asks for a cleaned copy:
+  `Concluded::cleaning`, a `denoise::Cleaning` holding the audio before levelling, the dB, the tones from
+  `inband` (left as they are) and the `loudness::Level` the call is given. Nothing is done here: the
+  finisher makes it (`Cleaning::cleaned`: `denoise.rs`'s Wiener gain per bin over the noise's level in
+  ±1.5 s, then the same levelling) only when it encodes an .m4a, off the engine's thread. `audio` stays
+  as recorded;
 - it normalises loudness (`loudness.rs`, −12 dBFS speech, about −14 LUFS; gain clamped
   −18..+24 dB; look-ahead limiter at −2.5 dBFS; `normalizeAudio`) and applies the digital /
   analog level;
@@ -1032,7 +1045,7 @@ times out and is not retried. The talkgroup CSV `Priority` column only matters w
 4. If it has a channel of **another kind** (P25 dynamic dual mode, SmartNet analog ↔ digital):
    remove that channel and head; its calls time out.
 5. Otherwise: `add_head(offset with AutoTune ppm, cutoff, prerollS)`, the noise under the channel
-   from the source's floor (`floor_slice`; the analog squelch 6 dB above it,
+   from the source's floor (`Source::noise`; the analog squelch 6 dB above it,
    `Channelizer::threshold`), the decoder from `voice::build(VoiceSpec)`, the replayed pre-roll
    decoded at once.
 
@@ -1327,9 +1340,9 @@ waiting and the plugin's own upload (`took_ms`, when it says), per plugin as run
 (`age`, `upload`). It's the same for every plugin, so none measures it.
 
 **WAV only when needed.** A call's `Plan` (`plugins::plan`) is the one place that says which of
-its files are written. The WAV goes to the encoder on stdin (afconvert gets a temporary file), so
-it's written only when it's kept, a plugin takes WAV, or encoding failed; `call.concluded`'s `wav`
-path may not exist for a plugin that asked for M4A.
+its files are written. The WAV, or a denoised call's cleaned copy, goes to the
+encoder on stdin (afconvert gets a temporary file), so the WAV is written only when it's kept, a
+plugin takes WAV, or encoding failed; `call.concluded`'s `wav` path may not exist for a plugin that asked for M4A.
 
 **Writing files** (`trunk_app::files`). Every file the app writes, and every folder it makes,
 moves or deletes, goes through `files`: `make_dir`, `write`, `write_atomic`, `write_private`
@@ -1538,6 +1551,7 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 | `ran`, `nac` | options | NXDN RAN; conventional P25 NAC |
 | `talkgroup_ota` | `Option<u32>` | conventional P25 / DMR / NXDN: the talkgroup the air named, whenever it named one |
 | `tone`, `tone_set` | options | conventional CTCSS/DCS heard / configured |
+| `denoise_db` | `Option<f32>` | conventional: its row's `denoiseDb`, over its system's, for an analog call's cleaned .m4a (0: none; None: the system's); a call carried on keeps it |
 
 **`CallEvent`**: `Start(Call)`, `Update(Call)`, `End(Call)`.
 
@@ -1577,7 +1591,7 @@ wacn)>`, `nac: Option<u16>`. **`ChannelQuality`**: `sep`, `phase_err_deg` (what
 
 **`Concluded`** (`trunk/record.rs`): `call: Call`, `record: CallRecord` (the call JSON),
 `short_name`, `site`, `base_name` (`<tg>-<startEpoch>_<freq>[.slot]`), `audio: Vec<f32>`
-(8 kHz).
+(8 kHz), `cleaning: Option<denoise::Cleaning>` (a cleaned copy for the .m4a, made where that is).
 
 ### 9.4 Engine output
 
@@ -1642,7 +1656,7 @@ of each site; `adjacent`, a watched site's detail (`WatchedDetail`) and `patches
 | `Message` | `ToClient` (a typed interface message) | the browsers that may hear it (`publish`) |
 | `Topic` | `topic`, `msg: ToClient` | browsers subscribed to the topic |
 | `Audio` | `system`, `short_name`, `tg`, `frame: Vec<u8>` = `[2][u16 system][u32 call][u32 tg][i16 LE…]`, `decrypted` | listening browsers, plugins with `audio` |
-| `File` | `rel`, `system`, `wav: Vec<u8>`, `record: CallRecord`, `frames`, `decrypted` | the finish pool (its history entry is `session::call_entry`) |
+| `File` | `rel`, `system`, `wav: Vec<u8>`, `cleaning: Option<denoise::Cleaning>` (the .m4a's cleaned copy, made in the finisher if an .m4a is), `record: CallRecord`, `frames`, `decrypted` | the finish pool (its history entry is `session::call_entry`) |
 | `Plugin` | `HostMessage` | plugin host |
 | `Log` | `log::Record` | logging |
 | `Rollup` | a minute of dashboard series | stats store |
@@ -1924,7 +1938,7 @@ frequency, out of band too). Setup's Radios tab and the RF page show it (`web/sr
   a crash never leaves half a file.
 
 The session's side of this is its persistence hooks: `due(now_ms, all)` returns what is due to
-keep as `Saved` items (units, sharing, band plans, heard codes, AutoTune scores, registry
+keep as `Saved` items (units, sharing, band plans, heard codes, the signals found, AutoTune scores, registry
 changes), and `new` (which takes the names, `&NameLists`) / `load_units` / `load_heard` /
 `load_tune` take it back next run. The platform decides where these are kept.
 
@@ -2139,7 +2153,7 @@ WebSocket, so the interface code is shared.
   freeze a tab once the screen sleeps).
 - **Worker** (`web/src/web/engine.worker.ts`): owns `WebSession` and the `WebRtl` dongles. It
   greets the page as the desktop app greets a connection (`state`, `config`, `talkgroups`,
-  `units`, `heard`, `history`, `survey`, `devices`, then `hello` with no `capabilities`), and
+  `units`, `heard`, `found`, `history`, `survey`, `devices`, then `hello` with no `capabilities`), and
   answers a command it can't do with an `error`.
   - `pumpRtl`: `await rtl.next()`, then `session.push(source, bytes, dropped, wallMs())`.
   - Capture files: read in 128 KiB slices, paced to real time or not (the browser forgets the file
@@ -2214,7 +2228,7 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 1. Client connects to `/api/ws` (the access guard runs first; see 14.5).
 2. Recorder → the greeting, as the ordinary messages it sends later: `state`, `config` (with its
    `version`), `talkgroups` and `unitNames` (each system's), `units` (each system's saved aliases), `mdcUnits`,
-   `heard`, `history` (the last 300 calls), `radios`, `survey`, `tune`, `monitorEvent` (each recent
+   `heard`, `found`, `history` (the last 300 calls), `radios`, `survey`, `tune`, `monitorEvent` (each recent
    event), `host`; with control access also `devices`, `keys`, `plugins`, `interfaces`. Then
    `hello` (version, platform, api, config path, survey bands, capabilities, access, user): caught up. An interface waits for
    `hello` before treating something missing as missing.
@@ -2234,8 +2248,8 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 
 | Delivery | Messages |
 |---|---|
-| On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
-| Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level), `quit` |
+| On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `found`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
+| Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `found`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level), `quit` |
 | Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
 | Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and watched detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
 | The sender only | `configSaved`, `devices`, `radios`, `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
@@ -2250,7 +2264,7 @@ hub skips the oldest without notice.
 |---|---|
 | Recording | `setConfig`, `setTalkgroups`, `setUnitNames`, `setUnitName`, `setTalkgroup`, `undoRestart`, `start`, `stop`, `quit`, `channelFile`, `tuneGain`, `tuneStop` |
 | Watching | `subscribe`, `listen`, `statsQuery`, `radioQuery`, `callsQuery` |
-| Setup | `devices`, `findRadios`, `listDir`, `readTrConfig`, `profileSource`, `surveyStart`, `surveyListen`, `surveyRescan`, `surveyStop`, `licenseQuery`, `callSignQuery`, `iqCapture*`, `iqRuleCheck`, `dataSummary`, `deleteData`, `compactData`, `createToken` (docs/api/README.md lists them all) |
+| Setup | `devices`, `findRadios`, `listDir`, `readTrConfig`, `profileSource`, `surveyStart`, `surveyListen`, `surveyRescan`, `surveyStop`, `foundIgnore`, `licenseQuery`, `callSignQuery`, `iqCapture*`, `iqRuleCheck`, `dataSummary`, `deleteData`, `compactData`, `createToken` (docs/api/README.md lists them all) |
 | Plugins and interfaces | `plugins`, `addPlugin`, `removePlugin`, `pluginAction`, `interfaces`, `addInterface`, `removeInterface`; their stores: `store {kind, refresh?}`, `install {kind, id}` or `{kind, repository, tag?}` (progress in `installProgress {kind, key, id, stage, message}`), `kind` `plugin` or `interface` |
 | Keys | `unlockKeys {source, password}`, `lockKeys {source}` (key containers without a password file) |
 
@@ -2344,7 +2358,7 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | SmartNet | `trunk-core/src/smartnet/` |
 | EDACS | `trunk-core/src/edacs/` |
 | TETRA | `trunk-core/src/tetra/` |
-| Vocoders, loudness | `trunk-core/src/mbe/`, `loudness.rs` |
+| Vocoders, loudness, noise reduction | `trunk-core/src/mbe/`, `loudness.rs`, `denoise.rs` |
 | Generated tables (IMBE / AMBE) | `trunk-core/src/tables.rs` (op25 / mbelib values, copied mechanically) |
 | Engine, sources, recorder pool | `trunk-core/src/trunk/engine.rs` |
 | Control channels per protocol | `trunk-core/src/trunk/control.rs` |

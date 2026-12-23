@@ -9,6 +9,7 @@
 //! |---|---|---|
 //! | [`SOON_MS`] | talker aliases, sharing, band plans | small, and wanted back |
 //! | [`MINUTE_MS`] | the codes conventional frequencies carried, AutoTune's scores | counted on every call |
+//! | when a scan ends | the signals found ([`crate::found`]), and their codes | |
 //! | [`REGISTRY_MS`] | what changed in the radio registry ([`crate::stats::radio`]) | the whole can be megabytes |
 //!
 //! At the end of a recording everything is due.
@@ -32,6 +33,7 @@ pub enum Kind {
     Sharing,
     Bandplan,
     Heard,
+    Found,
     Tune,
     Registry,
 }
@@ -43,6 +45,7 @@ impl Kind {
             Kind::Sharing => "sharing",
             Kind::Bandplan => "bandplan",
             Kind::Heard => "heard",
+            Kind::Found => "found",
             Kind::Tune => "tune",
             Kind::Registry => "registry",
         }
@@ -60,6 +63,8 @@ pub enum Saved {
     Bandplan { key: String, plan: String },
     /// The codes conventional frequencies carried ([`crate::heard`]).
     Heard(String),
+    /// The signals found ([`crate::found`]).
+    Found(String),
     /// AutoTune's scores, by source label.
     Tune(String),
     /// The rows of a system's radio registry that changed (or went) since
@@ -75,6 +80,7 @@ impl Saved {
             Saved::Sharing(_) => Kind::Sharing,
             Saved::Bandplan { .. } => Kind::Bandplan,
             Saved::Heard(_) => Kind::Heard,
+            Saved::Found(_) => Kind::Found,
             Saved::Tune(_) => Kind::Tune,
             Saved::Registry { .. } => Kind::Registry,
         }

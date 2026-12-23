@@ -7,6 +7,24 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **Found on the air: the signals a scan finds stay on a list** (#461). They used to go when the scan was closed. Now
+  Setup → Systems keeps every one, between scans and restarts: what it is, how often and when it was last heard, and the
+  codes it carried. **Add** sets one up, **Ignore** dismisses it for good, and the Systems tab counts what's new.
+- **Add a conventional P25 or DMR channel from a scan.** Only trunked systems and NXDN had an Add. Each is added with
+  no code, so everyone on it is recorded, and the codes it carries are listed for you to give rows of their own.
+- **Talkgroups from RadioReference** (#138). Sign in with your own RadioReference premium login on a system's
+  card (**RadioReference**), paste its RadioReference page, and **Take talkgroups**. Any trunked system works
+  (P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA); for P25 and SmartNet, **Find System ID** looks it up by the
+  System ID the recorder hears. Updates merge: talkgroups you typed in or loaded keep your names, RadioReference's
+  follow its changes, and sites you didn't name get RadioReference's names. **Keep updated** takes them again daily.
+  A conventional system takes its channels from RadioReference subcategories. The login stays on the recorder and
+  is never shown again. Config: a system's `radioReference`, a conventional system's `radioReference`.
+  **Add a system → From RadioReference…** adds a trunked system you don't have yet, from its page or its
+  System ID: its sites (pick the ones near you), control channels, site identity and LCNs, its kind and its
+  talkgroups, linked to RadioReference.
+  **See what changes first**: Take talkgroups and Update now list each talkgroup added, renamed, kept and removed, and
+  the sites named, before anything is saved. **Add sites…** on a linked system lists its sites on RadioReference, to
+  tick the ones you want. Apps have both: `radioReferencePreview` and `radioReferenceSystem`.
 - **Compressed messages for phones and remote links.** An app or interface that connects to `/api/ws?deflate=1` is
   sent long messages compressed, which on a busy recorder is most of what it receives: in one test, 79% less text and
   66% less overall with live audio playing. The built-in interface and client.js ask for it when the recorder is on
@@ -15,6 +33,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
   and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**
   takes its name along. They stay on your recorder. Config: a system's `siteNames`.
+- **Noise reduction for analog calls** (#460). Recording → **Analog noise reduction, dB** (off to begin with) takes
+  steady hiss out of analog calls' `.m4a` files, trunked (SmartNet, EDACS, LTR) and conventional, those plugins
+  upload too. A system can have its own, and a conventional channel too (its **Edit** → **Denoise**; 0 is off on it).
+  The `.wav` and live audio stay as received. It's done as the `.m4a` is made, so decoding never waits for it.
+  Config: `recording.denoiseDb`, a system's `recording.denoiseDb`, a channel's `denoiseDb`; CSV: `Denoise dB`.
+  `trunk-pro tool denoise` does it to a saved WAV.
 - **Look up names** (P25) asks the directory at trunkrecorder.pro what your system's neighbours are called and which
   town or county their towers are in ("near Huntington, WV"). It is asked only when you press it, by WACN and System
   ID alone, and never replaces a name you gave. Many sites aren't known there yet.
@@ -25,6 +49,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Changed
 
+- **A conventional NXDN channel added from a scan has no RAN**, so it records every radio on the frequency, not only
+  those with the RAN the scan heard. Set the row's code to go back to one.
 - **Shared systems share their talkgroup names** (#138). A system you share with the directory now sends its name and
   its talkgroups list too: alpha tags, descriptions, tags, groups, modes and priorities, each row saying where it came
   from (typed, a file or Trunk Recorder config, RadioReference). Rows added from the directory aren't counted again.
@@ -51,6 +77,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **Signal-to-noise on radios sampling under 1.92 MS/s** reads right on the RF and Decode pages and in the history:
+  the noise was measured in slices so narrow that a channel's own signal could count as noise, so it read low.
 - **The Radio system page no longer blanks every 15–20 seconds at 7 days** (#449). On a busy system, or a slower
   computer or tablet, the page redrew for every message the recorder sent and fell behind. The browser then took the
   connection for stale and reconnected, which emptied Events and Tones, and ▶ on a tone didn't play until you left the

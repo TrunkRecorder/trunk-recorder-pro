@@ -11,6 +11,8 @@ import { applySurvey, bandsHolding, findOnAir, lookFor, snapshot, transport } fr
 import { findExisting, ImportDialog, parseBundle, toFind, type Bundle } from "./directoryImport.tsx";
 import { lookForBundle } from "./lookFor.ts";
 import type { Config, FromRecorder, SurveyBand, SurveySuggestion, ToRecorder } from "./protocol.ts";
+import { FoundPanel } from "./Found.tsx";
+import { foundSignal } from "./foundTest.ts";
 import { SurveyPanel } from "./Survey.tsx";
 
 const lic = { callSign: "WPXT459", name: "DISTRICT OF COLUMBIA", from: "lookup" as const };
@@ -88,8 +90,9 @@ test("the survey marks its signals, first; a system added from one of its contro
       { freqHz: 857_987_000, correctedHz: 857_987_500, band: { id: "800", loHz: 851e6, hiHz: 869e6 }, snrDb: 25, widthHz: 12_500, kind: "control", label: "P25 control channel", frames: 10, good: 10, bad: 0, modulation: "", identity: { nac: 0x443 } },
     ],
   });
+  transport.onMessage({ type: "found", signals: [foundSignal({ freqHz: 851_012_500, kind: "control", identity: { nac: 0x123 } }), foundSignal({ freqHz: 857_987_500, kind: "control", identity: { nac: 0x443 } })] });
   lookFor(looking());
-  const html = text(renderToString(<SurveyPanel c={snapshot().config!} />));
+  const html = text(renderToString(<><SurveyPanel c={snapshot().config!} /><FoundPanel c={snapshot().config!} /></>));
   assert.ok(html.includes("Looking for") && html.includes("<b>4</b><small>licensed frequencies</small>"), html);
   assert.match(html, /<tr class="[^"]*\bsought\b/);
   assert.ok(html.includes("Licensed to") && html.includes("District of Columbia · "));

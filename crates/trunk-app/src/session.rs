@@ -11,7 +11,6 @@ use crate::facts::CallFacts;
 use crate::filename;
 use sdr_core::clock::{ClockConfig, ClockEvent, SampleClock};
 use crate::log::{Body, CallState, CallTag, Level, LogSystem, Record};
-use crate::heard::HeardCodes;
 use crate::saving::Saved;
 use trunk_core::dsp::iq16::I16Scale;
 use trunk_core::dsp::iq_slice::IqSlice;
@@ -40,10 +39,11 @@ pub enum Output {
     /// the recordings folder); `record` is its call JSON, and [`call_entry`]
     /// its history entry, which the platform sends as a `concluded` message
     /// once the files are stored.
+    /// `cleaning`: its .m4a is made from a cleaned copy, made where the .m4a is (none: from `wav`).
     /// `call`: the call as the engine had it (`call.decrypted`: some of it was decrypted with our keys).
     /// What counts the call as saved (its audio bytes, the frequency's codes heard) waits for its files:
     /// [`Session::saved`], or [`Session::lost`] when they can't be written.
-    File { rel: String, call: Call, wav: Vec<u8>, record: trunk_recorder_plugin::CallRecord },
+    File { rel: String, call: Call, wav: Vec<u8>, cleaning: Option<trunk_core::denoise::Cleaning>, record: trunk_recorder_plugin::CallRecord },
     /// An event for plugins (only those [`Session::plugin_topics`] asks for).
     Plugin(HostMessage),
     /// A piece of a signal tap's stream, for the plugins subscribed to its topic. `save`: its
@@ -1013,8 +1013,6 @@ pub struct Session {
     wall_correction_ms: f64,
     last_plugin_status_ms: f64,
     last_plugin_totals_ms: f64,
-    /// The codes conventional frequencies carried ([`crate::heard`]).
-    heard: HeardCodes,
     /// AutoTune scores by source id, as loaded and as last given to save.
     tune: serde_json::Map<String, Value>,
     tune_saved: String,
@@ -1124,7 +1122,6 @@ impl Session {
             wall_correction_ms: 0.0,
             last_plugin_status_ms: 0.0,
             last_plugin_totals_ms: 0.0,
-            heard: HeardCodes::default(),
             tune: Default::default(),
             tune_saved: String::new(),
             saving: Default::default(),
@@ -1534,9 +1531,7 @@ impl Session {
             self.sum_up_minutes(now_ms);
             out.extend(self.records.drain(..).map(Output::Log));
             self.flush_log(out);
-            if self.heard.take_unshown() {
-                out.push(Output::Message(ToClient::Heard { heard: self.heard.json() }));
-            }
+            out.extend(self.meas.shared().changed_lists().map(Output::Message));
             if self.plugin_topics.status && now_ms - self.last_plugin_status_ms >= 5000.0 {
                 self.last_plugin_status_ms = now_ms;
                 self.forget_stopped(now_ms);
@@ -1630,12 +1625,6 @@ impl Session {
         })
     }
 
-    /// Preload the codes conventional frequencies carried before (what
-    /// [`Saved::Heard`] gave, saved as [`Session::HEARD_FILE`]).
-    pub fn load_heard(&mut self, json: &str) {
-        self.heard = HeardCodes::load(json);
-    }
-
     /// What's kept between runs that is due to be written now ([`crate::saving`]
     /// says when each is); `all`: everything that changed (the recording's end).
     pub fn due(&mut self, now_ms: f64, all: bool) -> Vec<Saved> {
@@ -1652,7 +1641,7 @@ impl Session {
             }
         }
         if due.minute {
-            out.extend(self.heard.take_unsaved().map(Saved::Heard));
+            out.extend(self.meas.shared().unsaved_lists());
             out.extend(self.tune_unsaved().map(Saved::Tune));
         }
         if due.registry {
@@ -1671,9 +1660,6 @@ impl Session {
     pub fn save_registry_every(&mut self, ms: f64) {
         self.saving.registry_every_ms = Some(ms);
     }
-
-    /// The file name (beside the config) the codes are kept in.
-    pub const HEARD_FILE: &'static str = "conventional.heard.json";
 
     /// The voice channels' tapes finished since last asked.
     pub fn take_voice_tapes(&self) -> Vec<trunk_core::trunk::tape::VoiceTape> {
@@ -2217,7 +2203,7 @@ impl Session {
             }
             Event::ConvSkipped { freq_hz, code } => {
                 let ms = self.wall(self.engine.status().now_s) * 1000.0;
-                self.heard.note(freq_hz, &code, false, ms);
+                self.meas.shared().heard.lock().unwrap().note(freq_hz, &code, false, ms);
             }
             Event::Concluded(k) => {
                 // Trunk Recorder's layout: <shortName>/<year>/<month>/<day>/, local time; or the system's filename format.
@@ -2236,7 +2222,7 @@ impl Session {
                 let body = Body::Concluded { length_s: k.audio.len() as f64 / 8000.0, signal_db: r.signal, noise_db: r.noise, snr_db: r.snr, clean_pct: r.clean_voice_pct, ended: r.end_reason };
                 let r = self.call_record(Level::Info, &k.call, body);
                 self.records.push(r);
-                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), record: k.record, call: k.call });
+                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), cleaning: k.cleaning, record: k.record, call: k.call });
             }
             // Once a run for each frequency and call sign: the platform takes it into the config.
             Event::CallSign { system, freq_hz, call_sign } => {
@@ -2367,7 +2353,7 @@ impl Session {
     /// `call_num`: what a saved call counts, now it is one.
     pub fn saved(&mut self, call: &Call, call_num: u64, path: &str, bytes: u64) {
         if let Some(code) = heard_code(call) {
-            self.heard.note(call.freq_hz, &code, true, self.wall_of(call.start_s, call.start_s) * 1000.0);
+            self.meas.shared().heard.lock().unwrap().note(call.freq_hz, &code, true, self.wall_of(call.start_s, call.start_s) * 1000.0);
         }
         let name = self.system_name(call.system).to_string();
         self.meas.call_saved(&name, self.system_id(call.system), call_num, path, bytes);

@@ -196,6 +196,9 @@ call once, however many plugins asked, with an encoder already on the computer (
 fdkaac). Without one, OpenMHz and Broadcastify won't start, and say why; others send WAV instead
 (Rdio Scanner). Encoders, settings and what's kept are in [M4A files](../guides/recordings.md#m4a-files).
 
+An analog call with noise reduction on (`denoiseDb`) has its M4A, not its WAV, made from cleaned audio: see
+[Noise reduction](../guides/recordings.md#noise-reduction).
+
 ## What happens to the files
 
 Every plugin that takes recorded calls answers on each one: done, skipped, declined or failed. **Done, skipped

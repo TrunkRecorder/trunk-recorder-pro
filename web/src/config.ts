@@ -1,7 +1,7 @@
 // Config helpers for the setup form (the recorder validates again).
 
 import { ago, formatMhz } from "./fmt.ts";
-import type { Channel, Config, Conventional, DirectoryLink, Drivers, FccLicense, FccLicenses, FoundRadio, LogSettings, RadioCaps, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
+import type { Channel, Config, Conventional, DirectoryLink, Drivers, RadioReferenceLink, FccLicense, FccLicenses, FoundRadio, LogSettings, RadioCaps, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
 import { readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
 import { SYSTEM_KINDS, type SystemKind } from "./systemKinds.gen.ts";
 import { SOURCE_INFO, type SourceType } from "./sourceKinds.gen.ts";
@@ -432,11 +432,11 @@ const SITE_KEYS = [
 
 /** Every key of System this version knows (the rest are kept as they are: a newer version's, a hand edit's). */
 const SYSTEM_KEYS: (keyof System)[] = [
-  "shortName", "name", "fcc", "share", "shareSiteNames", "shareTalkgroups", "siteNames", "directory", "type", "nxdnType", "defaultMode", "enabled", "recording", "unitNames", "keys", "plugins", "pluginDelays", "signals", "sites",
+  "shortName", "name", "fcc", "share", "shareSiteNames", "shareTalkgroups", "siteNames", "directory", "radioReference", "type", "nxdnType", "defaultMode", "enabled", "recording", "unitNames", "keys", "plugins", "pluginDelays", "signals", "sites",
 ];
 
 /** Every key of Site this version knows. */
-export const SITE_FIELDS: readonly string[] = ["name", "directoryId", "enabled", ...SITE_KEYS];
+export const SITE_FIELDS: readonly string[] = ["name", "directoryId", "radioReferenceName", "enabled", ...SITE_KEYS];
 
 /** A frequency's key in FccLicenses: Hz on the 6.25 kHz raster. */
 export const fccKey = (hz: number) => String(Math.round(hz / 6250) * 6250);
@@ -492,6 +492,7 @@ export function normalizeSite(x: Partial<Site>, sys: Pick<System, "type">): Site
     ...unknownKeys(x, SITE_FIELDS),
     ...(x.name?.trim() ? { name: x.name } : {}),
     ...(x.directoryId ? { directoryId: x.directoryId } : {}),
+    ...(x.radioReferenceName ? { radioReferenceName: x.radioReferenceName } : {}),
     enabled: x.enabled ?? true,
     controlChannelsHz: Array.isArray(x.controlChannelsHz) ? x.controlChannelsHz : [],
     modulation: x.modulation ?? "auto",
@@ -551,6 +552,7 @@ export function normalizeSystem(x: SystemInput): System {
     ...(x.shareTalkgroups === false ? { shareTalkgroups: false } : {}),
     ...(Array.isArray(x.siteNames) && x.siteNames.length ? { siteNames: x.siteNames.filter((r) => plain(r?.site)) } : {}),
     ...(plain<DirectoryLink>(x.directory)?.id ? { directory: { id: x.directory!.id } } : {}),
+    ...(plain<RadioReferenceLink>(x.radioReference)?.sid ? { radioReference: { sid: x.radioReference!.sid, ...(x.radioReference!.keepUpdated ? { keepUpdated: true } : {}) } } : {}),
     type,
     ...(type === "nxdn" && x.nxdnType === "typeD" ? { nxdnType: "typeD" as const } : {}),
     ...(type === "smartnet" && x.defaultMode === "analog" ? { defaultMode: "analog" as const } : {}),
@@ -718,6 +720,12 @@ export function siteLabel(id: SiteIdentity): string | null {
 /** The system (and its site) a control channel is already configured on, if any. */
 export function systemWithChannel(c: Config, hz: number): System | undefined {
   return c.systems.find((sys) => sys.sites.some((x) => [...x.controlChannelsHz, ...watchedChannels(sys, x)].some((f) => Math.abs(f - hz) < 6_000)));
+}
+
+/** The system (trunked or conventional) that has `hz` already: a control or voice channel of its sites, or a row. */
+export function ownerOf(c: Config, hz: number): System | Conventional | undefined {
+  const near = (f: number) => Math.abs(f - hz) < 6_000;
+  return systemWithChannel(c, hz) ?? c.systems.find((x) => x.sites.some((y) => y.voiceChannelsHz.some(near))) ?? c.conventional.find((v) => v.channels.some((ch) => near(ch.freqHz)));
 }
 
 /** Whether its calls and control channels correct its frequency error (Trunk Recorder's autoTune). */
