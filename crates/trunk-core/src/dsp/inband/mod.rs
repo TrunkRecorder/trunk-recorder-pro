@@ -236,6 +236,13 @@ pub struct ToneSeg {
     pub doubtful: bool,
 }
 
+impl ToneSeg {
+    /// Where it is in the call's audio, samples.
+    pub fn range(&self) -> std::ops::Range<usize> {
+        self.start..self.start + self.len
+    }
+}
+
 /// A tone frame's level AD as dBm0: 127 is +3.17 dBm0, 0.711 dB a step
 /// (TIA-102.BABA-A §16.2).
 pub fn level_dbm0(ad: u8) -> f64 {

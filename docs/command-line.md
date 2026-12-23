@@ -486,6 +486,7 @@ stdout with a summary on stderr. Where a tool takes `--rate`, `--fs` is accepted
 | `tool revoice` | Run a call's saved vocoder frames through the vocoder again |
 | `tool sdr` | A saved `.sdr` file's metadata, or its frames |
 | `tool tones` | The in-band tones in saved calls, or the patterns they make up |
+| `tool denoise` | A saved call with its steady noise reduced |
 
 The tools for testing and measuring the decoders (`p25synth`, `dmrsynth`, `nxdnsynth`, `perf`,
 `corpus`, `submission`, `channel`, `snr`) are in [Developer tools](developer/tools.md).
@@ -608,6 +609,16 @@ Finds the in-band tones in saved calls as a call's are found while recording: DT
 progress and single tones, from a digital call's vocoder frames or an analog call's audio. With
 `--patterns`, the pages, alert tones and digit strings they make up instead, as the call JSON's
 `tone_patterns` (JSON lines). See [Signals](guides/signals.md).
+
+### tool denoise
+
+```bash
+trunk-pro tool denoise <call.wav> <out.wav> [--db N]
+```
+
+Writes a saved call with its steady noise reduced by up to `--db` (a whole number, 0–30; 12 by default), as
+[noise reduction](guides/recordings.md#noise-reduction) does for a call's `.m4a`, and prints how long that took. Give it a
+WAV saved with **Even out loudness** off to hear it closest to what the recorder makes. 8 kHz WAVs only.
 
 ## plugin
 

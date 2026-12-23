@@ -51,6 +51,24 @@ pub fn normalize(x: &mut [f32], rate: u32, extra_db: f64) -> f64 {
     gain_db + extra_db
 }
 
+/// How a call is brought to its level: [`normalize`]d or not, then raised or lowered by `gain_db`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Level {
+    pub normalize: bool,
+    pub gain_db: f64,
+}
+
+impl Level {
+    /// `x` (8 kHz) brought to it, in place.
+    pub fn apply(&self, x: &mut [f32]) {
+        if self.normalize {
+            normalize(x, crate::mbe::SAMPLE_RATE, self.gain_db);
+        } else {
+            gain(x, crate::mbe::SAMPLE_RATE, self.gain_db);
+        }
+    }
+}
+
 /// Raise (or lower) `x` by `db`, the limiter keeping it under the ceiling.
 pub fn gain(x: &mut [f32], rate: u32, db: f64) {
     if db == 0.0 {

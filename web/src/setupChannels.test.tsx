@@ -8,7 +8,7 @@ import { renderToString } from "react-dom/server";
 import { defaultConfig, newConventional, newSoapy, newStream, normalizeSystem } from "./config.ts";
 import { transport } from "./controller.ts";
 import type { Channel, Config } from "./protocol.ts";
-import { ConventionalPanel, SystemCard } from "./Setup.tsx";
+import { ConventionalPanel, DenoiseField, SystemCard } from "./Setup.tsx";
 import { shorten } from "./charts.tsx";
 
 const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
@@ -54,7 +54,7 @@ test("Setup's channels: each row's code, slot and talkgroup as chips, and what i
   // Names beside the alpha tag: shown under it, edited in the row's editor, the system's own offered.
   const meta = [...html.matchAll(/class="row-meta small"[^>]*>(.*?)<\/button>/g)].map((m) => text(m[1]).trim());
   assert.deepEqual(meta, ["Law Dispatch · Police"]);
-  assert.equal(html.match(/title="Its codes, and its description, tag and category"/g)?.length, 7, "every row has an Edit");
+  assert.equal(html.match(/title="Its codes, and its description, tag and category; an analog channel&#x27;s noise reduction"/g)?.length, 7, "every row has an Edit");
   const editor = html.slice(html.indexOf('class="rule-edit"'));
   assert.match(text(editor), /Records .* Names .*Description Tag Category/);
   const tagList = editor.match(/list="([^"]+-tag)"/)?.[1];
@@ -175,6 +175,64 @@ test("#210: a SoapyRemote source's long label is cut off where it doesn't fit, t
   assert.ok(short.length === 56 && short.startsWith("Source 2 · SoapySDR driver=remote") && short.endsWith("remote:prot=tcp"), short);
   assert.ok(list.includes(`title="${label}"`) && list.includes(`>${short}</option>`), "the option: shortened, the whole on hover");
   assert.equal(shorten("Source 1 · RTL-SDR SN 1"), "Source 1 · RTL-SDR SN 1", "a short one as it is");
+});
+
+test("Setup's channels: an analog row's noise reduction, its own over its system's, in its editor and under its name; not a digital one's, nor in the browser", () => {
+  // (A code that doesn't read opens a row's editor.)
+  const page = (mode: Channel["mode"], more: Partial<Channel>, capabilities: string[], channelFile?: string, systemDb?: number) => {
+    const c = defaultConfig();
+    c.conventional.push(newConventional(c, { shortName: "town", channelFile, channels: [row(154_325_000, mode, { code: "??", ...more })] }));
+    if (systemDb !== undefined) c.conventional[0].recording = { denoiseDb: systemDb };
+    transport.onMessage({ type: "config", config: c, version: 1 } as never);
+    transport.onMessage({ type: "hello", version: "test", platform: "test", api: 1, access: "control", surveyBands: [], capabilities } as never);
+    const html = renderToString(<ConventionalPanel c={c} k={0} />);
+    return { row: text(html.slice(html.indexOf("<tbody>"), html.indexOf('class="rule-edit"'))), editor: html.slice(html.indexOf('class="rule-edit"')) };
+  };
+  const slider = (v: number) => new RegExp(`<input type="range" min="0" max="30" step="1"[^>]*aria-label="Denoise: slider"[^>]*value="${v}"`);
+  for (const mode of ["fm", "am", "auto"] as const) {
+    const as = page(mode, {}, ["service"]);
+    assert.ok(as.editor.includes('aria-label="Denoise, dB"') && !as.row.includes("Denoise"), `${mode}, as its system`);
+    assert.match(text(as.editor), /As Recording: off/);
+    const own = page(mode, { denoiseDb: 9 }, ["service"]);
+    assert.match(own.row, /Denoise 9 dB/);
+    assert.match(own.editor, /<input[^>]*aria-label="Denoise, dB"[^>]*value="9"|<input[^>]*value="9"[^>]*aria-label="Denoise, dB"/);
+    assert.match(own.editor, slider(9));
+    assert.match(text(own.editor), /Recording: off/);
+  }
+  const system = page("fm", {}, ["service"], undefined, 12);
+  assert.match(system.editor, slider(12));
+  assert.match(text(system.editor), /As Recording: 12 dB/);
+  assert.match(page("fm", { denoiseDb: 0 }, ["service"], undefined, 12).row, /Denoise off/, "off on this channel");
+  assert.match(text(page("fm", {}, ["service"]).editor), /including those plugins upload\. The \.wav and Listen live stay as received/);
+  for (const other of [page("p25", { denoiseDb: 9 }, ["service"]), page("fm", { denoiseDb: 9 }, [])]) {
+    assert.ok(!other.editor.includes('class="denoise"') && !other.row.includes("Denoise"));
+  }
+  assert.match(page("fm", { denoiseDb: 9 }, ["service"], "town.csv").editor, /<input type="range"[^>]*disabled=""[^>]*aria-label="Denoise: slider"/, "a linked file's: read here, set there");
+});
+
+test("Setup's channels: a row's noise reduction is held to whole numbers in its range, and emptied back to its system's", () => {
+  const said: (number | undefined)[] = [];
+  const found: { props: any }[] = [];
+  const walk = (n: any): void => (Array.isArray(n) ? n.forEach(walk) : n?.props && ("onChange" in n.props && found.push(n), walk(n.props.children)));
+  walk((DenoiseField({ ch: row(154_325_000, "fm", { denoiseDb: 9 }), systemDb: 6, disabled: false, onChange: (db) => void said.push(db) }) as any).props.children);
+  const [db] = found;
+  for (const v of [18, 12.6, 99, -3, 0, undefined]) db.props.onChange(v);
+  assert.deepEqual(said, [18, 13, 30, 0, 0, undefined]);
+});
+
+test("Setup: analog noise reduction is a recording rule, a system's own over Recording's, on the desktop only", () => {
+  const c = defaultConfig();
+  c.systems = [normalizeSystem({ shortName: "dc", type: "smartnet", controlChannelsHz: [851_012_500] } as never)];
+  c.systems[0].recording = { denoiseDb: 9 };
+  const card = (capabilities: string[]) => {
+    transport.onMessage({ type: "config", config: c, version: 1 } as never);
+    transport.onMessage({ type: "hello", version: "test", platform: "test", api: 1, access: "control", surveyBands: [], capabilities } as never);
+    return renderToString(<SystemCard c={c} i={0} />);
+  };
+  const desktop = card(["service"]);
+  assert.match(text(desktop), /Analog noise reduction , dB/);
+  assert.match(desktop, /<input type="range" min="0" max="30" step="1"[^>]*value="9"/);
+  assert.doesNotMatch(text(card([])), /Analog noise reduction/, "the browser makes no .m4a");
 });
 
 test("Setup's channels: a stream's row shows its stream, a stereo choice and only analog modes; Add a stream on the desktop", () => {

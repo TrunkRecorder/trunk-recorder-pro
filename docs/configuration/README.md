@@ -205,7 +205,7 @@ a banner with **Open setup**. Every message, and what to do about it, is in
 [Troubleshooting](../troubleshooting.md#start-is-greyed-out-or-not-started).
 
 A number with a range (the recording rules, `maxRecorders`, the RAM spool's size, the M4A bitrate, a
-conventional squelch, a channel's squelch and bandwidth, the demod settings, `storage.commitSeconds`) is
+conventional squelch, a channel's squelch, bandwidth and noise reduction, the demod settings, `storage.commitSeconds`) is
 held to it as it's typed in the interface. One outside it in the file (written by hand, or by a client
 of the API) isn't refused: when the config is read or changed the recorder uses the nearest end of the
 range, and the log says so ("recording.maxRecorders 300 is outside 1–256: 256 is used"). That is what

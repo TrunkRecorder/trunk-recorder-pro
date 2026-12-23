@@ -33,6 +33,7 @@ CaptureTarget.tier string
 Channel.autoTune boolean
 Channel.bandwidthKhz number
 Channel.code string
+Channel.denoiseDb number
 Channel.description string
 Channel.enabled boolean
 Channel.freqHz number
@@ -148,6 +149,7 @@ Recording.callTimeoutS number
 Recording.captureDir string
 Recording.conversationMode boolean
 Recording.dataOnly boolean
+Recording.denoiseDb number
 Recording.digitalLevelDb number
 Recording.dropDuplicateCalls boolean
 Recording.filenameFormat string
@@ -175,6 +177,7 @@ RecordingOverride.callLog boolean
 RecordingOverride.callTimeoutS number
 RecordingOverride.conversationMode boolean
 RecordingOverride.dataOnly boolean
+RecordingOverride.denoiseDb number
 RecordingOverride.digitalLevelDb number
 RecordingOverride.filenameFormat string
 RecordingOverride.keepNoiseCalls boolean
