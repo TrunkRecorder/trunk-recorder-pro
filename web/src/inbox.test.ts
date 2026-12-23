@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deflateRawSync } from "node:zlib";
-import { FRAME, Inbox, TrunkClient, deflateWanted, inflateText } from "../../docs/api/client.js";
+import { CLOSING, Connection, FRAME, Inbox, TrunkClient, closedWhy, deflateWanted, inflateText } from "../../docs/api/client.js";
 import { WsTransport } from "./transport.ts";
 
 /** `text` as the recorder sends it to a connection that asked: [4] then raw deflate. */
@@ -80,41 +80,84 @@ class FakeSocket {
   readyState = 1;
   binaryType = "";
   onopen?: () => void;
-  onmessage?: (ev: { data: unknown }) => void;
-  onclose?: () => void;
+  onmessage?: ((ev: { data: unknown }) => void) | null;
+  onclose?: (ev: { code: number }) => void;
+  closedWith: number | null = null;
   constructor() {
     FakeSocket.last = this;
   }
   send() {}
-  close() {}
-  /** A long (so compressed) message, `quit`, and the close right behind them. */
+  close(code = 1005) {
+    this.closedWith = code;
+  }
+  /** A long (so compressed) message, `quit`, and the close right behind them, saying why. */
   quit() {
     this.onmessage?.({ data: deflated(JSON.stringify({ type: "padding", pad: "x".repeat(4000) })) });
     this.onmessage?.({ data: JSON.stringify({ type: "quit" }) });
-    this.onclose?.();
+    this.onclose?.({ code: CLOSING.quit });
   }
 }
 
-test("a quit behind a compressed message is heard before the close, by the interface and by TrunkClient", async (t) => {
+/** The fake socket in place of the real one, for the test. */
+function fakeSockets(t: { after: (f: () => void) => void }): void {
   const real = globalThis.WebSocket;
   globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
   t.after(() => (globalThis.WebSocket = real));
-  const settle = () => new Promise((r) => setTimeout(r, 50));
+}
+const settle = () => new Promise((r) => setTimeout(r, 50));
 
+test("a close says why: its code's name in CLOSING, else lost", () => {
+  assert.deepEqual([4000, 4001, 4002, 4003, 4004].map(closedWhy), ["quit", "behind", "access", "refused", "unserved"]);
+  assert.deepEqual([1000, 1005, 1006, undefined].map(closedWhy), ["lost", "lost", "lost", "lost"]);
+});
+
+test("a quit behind a compressed message is heard before the close, which says it quit: the interface and TrunkClient", async (t) => {
+  fakeSockets(t);
   const got: string[] = [];
   const ui = new WsTransport("ws://pi.invalid/api/ws?deflate=1");
   ui.onMessage = (m) => got.push(m.type);
-  ui.onConnection = (up) => got.push(up ? "up" : "down");
+  ui.onConnection = (up, why) => got.push(up ? "up" : `down: ${why}`);
   FakeSocket.last.quit();
   await settle();
   ui.close();
-  assert.deepEqual(got, ["padding", "quit", "down"]);
+  assert.deepEqual(got, ["padding", "quit", "down: quit"]);
 
   const client = new TrunkClient({ server: "pi.invalid:1" });
   t.after(() => client.close());
-  let exited = false;
-  client.on("quit", () => (exited = true));
+  const seen: string[] = [];
+  client.on("quit", () => seen.push("quit"));
+  client.on("closed", (why: string) => seen.push(`closed: ${why}, exited ${client.exited}`));
   FakeSocket.last.quit();
   await settle();
-  assert.equal(exited, true);
+  assert.deepEqual(seen, ["quit", "closed: quit, exited true"]);
+});
+
+test("a connection closed for good gives nothing more, not even what was inflating, and doesn't reconnect", async (t) => {
+  fakeSockets(t);
+  const got: string[] = [];
+  const conn = new Connection("ws://pi.invalid/api/ws", { message: (m: { type: string }) => got.push(m.type), closed: (why: string) => got.push(why) });
+  const ws = FakeSocket.last;
+  ws.onmessage?.({ data: deflated(JSON.stringify({ type: "padding", pad: "x".repeat(4000) })) });
+  conn.close();
+  ws.onclose?.({ code: 1005 });
+  await settle();
+  assert.deepEqual(got, ["lost"]);
+  assert.equal(FakeSocket.last, ws, "no new socket");
+});
+
+test("a recorder that quit is tried again after 5 s; a lost connection sooner", (t) => {
+  fakeSockets(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const conn = new Connection("ws://pi.invalid/api/ws", { message: () => {} });
+  t.after(() => conn.close());
+  const first = FakeSocket.last;
+  first.onclose?.({ code: 1006 });
+  t.mock.timers.tick(500);
+  const second = FakeSocket.last;
+  assert.notEqual(second, first, "lost: again in 0.5 s");
+  second.onclose?.({ code: CLOSING.quit });
+  t.mock.timers.tick(4_999);
+  assert.equal(FakeSocket.last, second, "quit: not yet");
+  t.mock.timers.tick(1);
+  assert.notEqual(FakeSocket.last, second, "quit: after 5 s");
 });

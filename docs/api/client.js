@@ -257,7 +257,9 @@ const UNREAD = Symbol("unread");
  *
  *   const inbox = new Inbox((text) => apply(JSON.parse(text)), (buf) => audio.handle(buf));
  *   ws.onmessage = (ev) => inbox.handle(ev.data);
- *   ws.onclose = () => inbox.drain(() => reconnect());
+ *   ws.onclose = (ev) => inbox.drain(() => closed(closedWhy(ev.code)));   // after the last of them
+ *
+ * Connection does all this, and reconnects.
  */
 export class Inbox {
   /**
@@ -306,6 +308,158 @@ export class Inbox {
   _give(data, text) {
     if (typeof text === "string") this.onText(text);
     else if (text === null) this.onBinary(data);
+  }
+}
+
+/**
+ * Why the recorder closed a connection: the close's code (protocol.rs's `Closing`), its reason
+ * the name here. A close with any other code, or none, is the connection lost ("lost").
+ */
+export const CLOSING = {
+  /** The recorder is exiting (Quit, Ctrl-C, a service stop or restart); it may be back. */
+  quit: 4000,
+  /** It fell behind (missed messages, or a tab that wasn't running: Connection closes it too). */
+  behind: 4001,
+  /** Its access changed, or what it signed in with expired: greeted afresh with what it has now. */
+  access: 4002,
+  /** It may not connect: sign in (session() says how). */
+  refused: 4003,
+  /** The interface it came through isn't served on its port any more. */
+  unserved: 4004,
+};
+
+/** Why a connection closed: a name in CLOSING, or "lost".
+ *  @typedef {"quit" | "behind" | "access" | "refused" | "unserved" | "lost"} ClosedWhy */
+
+/** A close's code → why, a name in CLOSING; "lost" for any other.
+ *  @param {number | undefined} code @returns {ClosedWhy} */
+export const closedWhy = (code) => /** @type {ClosedWhy | undefined} */ (Object.keys(CLOSING).find((k) => CLOSING[k] === code)) ?? "lost";
+
+/** The recorder sends every connection its host status every 2 s (monitor.rs's `EVERY`): nothing
+ *  for this long, and the tab wasn't running (frozen in the background, the computer asleep).
+ *  What's queued for it then is old. ms. */
+const FROZEN_MS = 30_000;
+
+/** Whether a message at `now` comes too late after the last one (`last`, 0: none yet) to be live. ms. */
+export const frozen = (last, now) => last > 0 && now - last > FROZEN_MS;
+
+/** A host status this much later than the most timely one on its connection, and the tab is
+ *  taking in a backlog (slowed in the background, never quite stopped). ms. */
+const BEHIND_MS = 10_000;
+
+/** Whether a host status lagging the server's clock by `lag` is that far behind the least lag
+ *  seen on its connection (`least`: clock skew and latency). ms. */
+export const behind = (least, lag) => lag - least > BEHIND_MS;
+
+/**
+ * A WebSocket to the recorder that stays connected. Its messages come parsed, in the order they
+ * came (compressed ones inflated: Inbox), then the close, after the last of them, saying why
+ * (CLOSING's names, or "lost"). Then it reconnects: sooner at first, every 5 s at most, and 5 s
+ * after a quit (a restart takes a while). A tab that wasn't running isn't given the backlog it
+ * wakes to as if live: that connection closes ("behind") and the next is greeted afresh.
+ * TrunkClient is made on one; this is for a client of your own.
+ *
+ *   const conn = new Connection(url, {
+ *     open: () => …,          // connected: the greeting comes next
+ *     message: (m) => …,      // a message from the recorder
+ *     binary: (buf) => …,     // live audio (AudioReceiver)
+ *     closed: (why) => …,     // closed, after its last message: "quit", "refused", "lost", …
+ *   });
+ *   conn.send({ type: "listen", on: true });   // queued until it's open
+ *   conn.close();                              // for good: nothing more is given
+ */
+export class Connection {
+  /**
+   * @param {string} url
+   * @param {{ open?: () => void, message: (m: any) => void, binary?: (buf: ArrayBuffer) => void,
+   *   closed?: (why: ClosedWhy) => void, encode?: (msg: any) => any }} on `encode`: what's sent for
+   *   a command, as it's sent (a queued one is sent as things are when it opens)
+   */
+  constructor(url, on) {
+    this.url = url;
+    this.on = on;
+    this._ws = null;
+    this._inbox = null;
+    this._queue = [];
+    this._retryMs = 500;
+    this._closed = false;
+    this._connect();
+  }
+
+  /** Whether it's open now. */
+  get open() {
+    return this._ws?.readyState === 1;
+  }
+
+  /** Send a command (an object, as JSON); queued while it isn't open. */
+  send(msg) {
+    if (this.open) this._write(this._ws, msg);
+    else this._queue.push(msg);
+  }
+
+  /** Stop for good: nothing more is given, not even what's still inflating, and no reconnecting. */
+  close() {
+    this._closed = true;
+    this._inbox?.close();
+    this._ws?.close();
+  }
+
+  _write(ws, msg) {
+    ws.send(JSON.stringify(this.on.encode ? this.on.encode(msg) : msg));
+  }
+
+  _connect() {
+    const ws = new WebSocket(this.url);
+    ws.binaryType = "arraybuffer";
+    // When the last message came, ms; the least a host status has lagged the server's clock, ms.
+    let last = 0;
+    let leastLag = Infinity;
+    const inbox = new Inbox(
+      (text) => {
+        const m = JSON.parse(text);
+        if (m.type === "host") {
+          const lag = Date.now() - m.t * 1000;
+          leastLag = Math.min(leastLag, lag);
+          if (behind(leastLag, lag)) return this._drop(ws, inbox);
+        }
+        this.on.message(m);
+      },
+      (buf) => this.on.binary?.(buf),
+    );
+    ws.onopen = () => {
+      this._retryMs = 500;
+      this.on.open?.();
+      for (const m of this._queue.splice(0)) this._write(ws, m);
+    };
+    ws.onmessage = (ev) => {
+      // A tab that wasn't running is handed everything it missed at once when it wakes, and one
+      // slowed in the background takes it in late: either way it'd be shown as if live.
+      const now = Date.now();
+      if (frozen(last, now)) return this._drop(ws, inbox);
+      last = now;
+      inbox.handle(ev.data);
+    };
+    // After its last messages (a quit's `quit` may be behind one still inflating), saying why.
+    ws.onclose = (ev) => {
+      const why = closedWhy(ev?.code);
+      inbox.drain(() => {
+        if (this._ws === ws) this._ws = null;
+        this.on.closed?.(why);
+        if (this._closed) return;
+        const wait = why === "quit" ? 5000 : this._retryMs;
+        setTimeout(() => this._connect(), wait);
+        this._retryMs = Math.min(5000, wait * 2);
+      });
+    };
+    this._ws = ws;
+    this._inbox = inbox;
+  }
+
+  /** What's coming in on `ws` is old: none of it is given, and it reconnects. */
+  _drop(ws, inbox) {
+    ws.onmessage = null;
+    inbox.close();
+    ws.close(CLOSING.behind, "behind");
   }
 }
 
@@ -388,13 +542,25 @@ export class TrunkClient {
     this._listen = null;
     // Whether this connection asks for the audio as Opus: the recorder has it and this browser can decode it.
     this._opus = false;
+    /** Hellos so far: an Opus probe answers for the connection that asked, not a later one. */
+    this._greetings = 0;
     this._audio = new AudioReceiver((chunk) => this._emit("audio", chunk));
     this._topics = [];
-    this._ws = null;
-    this._queue = [];
-    this._retryMs = 500;
-    this._closed = false;
-    this._connect();
+    this._conn = new Connection(this.wsUrl, {
+      open: () => {
+        // The greeting says how things are, from nothing; "change" waits for its end (hello).
+        this._greeting = true;
+        Object.assign(this, { talkgroupRows: {}, talkgroupEdits: {}, aliases: {}, error: null, exited: false });
+      },
+      message: (m) => {
+        this._apply(m);
+        this._emit(m.type, m);
+        this._emit("message", m);
+        if (!this._greeting) this._emit("change", this);
+      },
+      binary: (buf) => this._audio.handle(buf),
+      closed: (why) => this._closedBy(why),
+    });
   }
 
   /**
@@ -411,8 +577,7 @@ export class TrunkClient {
 
   /** Send a command (ToRecorder in protocol.ts); queued while disconnected. */
   send(msg) {
-    if (this._ws?.readyState === 1) this._ws.send(JSON.stringify(msg));
-    else this._queue.push(msg);
+    this._conn.send(msg);
   }
 
   /**
@@ -605,9 +770,7 @@ export class TrunkClient {
 
   /** Stop for good. */
   close() {
-    this._closed = true;
-    this._inbox?.close();
-    this._ws?.close();
+    this._conn.close();
   }
 
   // ── internals ──────────────────────────────────────────────────────────────
@@ -622,43 +785,18 @@ export class TrunkClient {
     }
   }
 
-  _connect() {
-    const ws = new WebSocket(this.wsUrl);
-    ws.binaryType = "arraybuffer";
-    ws.onopen = () => {
-      this._retryMs = 500;
-      // The greeting says how things are, from nothing; "change" waits for its end (hello).
-      this._greeting = true;
-      Object.assign(this, { talkgroupRows: {}, talkgroupEdits: {}, aliases: {}, error: null, exited: false });
-      for (const m of this._queue.splice(0)) ws.send(JSON.stringify(m));
-    };
-    const inbox = new Inbox(
-      (text) => {
-        const m = JSON.parse(text);
-        this._apply(m);
-        this._emit(m.type, m);
-        this._emit("message", m);
-        if (!this._greeting) this._emit("change", this);
-      },
-      (buf) => this._audio.handle(buf),
-    );
-    ws.onmessage = (ev) => inbox.handle(ev.data);
-    // After the last messages: one still inflating isn't lost to the close.
-    ws.onclose = () =>
-      inbox.drain(() => {
-        this._ws = null;
-        this._audio.reset();
-        if (this.connected) {
-          this.connected = false;
-          this._emit("connection", false);
-          this._emit("change", this);
-        }
-        if (this._closed) return;
-        setTimeout(() => this._connect(), this._retryMs);
-        this._retryMs = Math.min(5000, this._retryMs * 2);
-      });
-    this._inbox = inbox;
-    this._ws = ws;
+  /** The connection closed, after its last message: `why` as Connection says it. */
+  _closedBy(why) {
+    this._audio.reset();
+    // The recorder is exiting. It may well be restarted (a service, an update): Connection keeps
+    // trying, every 5 s.
+    if (why === "quit") this.exited = true;
+    this._emit("closed", why);
+    if (this.connected) {
+      this.connected = false;
+      this._emit("connection", false);
+    }
+    this._emit("change", this);
   }
 
   _apply(m) {
@@ -679,9 +817,9 @@ export class TrunkClient {
         this._opus = false;
         if (this._listen) this._sendListen();
         {
-          const ws = this._ws;
+          const greeted = ++this._greetings;
           opusOffered(this.capabilities).then((ok) => {
-            if (!ok || this._ws !== ws) return;
+            if (!ok || this._greetings !== greeted || !this.connected) return;
             this._opus = true;
             if (this._listen) this._sendListen();
           });
@@ -744,12 +882,6 @@ export class TrunkClient {
       }
       case "error":
         this.error = m.message;
-        break;
-      case "quit":
-        // The recorder is exiting. It may well be restarted (a service, an
-        // update): keep trying, every 5 s.
-        this.exited = true;
-        this._retryMs = 5000;
         break;
     }
   }

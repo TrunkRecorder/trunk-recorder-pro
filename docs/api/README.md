@@ -203,7 +203,8 @@ listens too. `hello.access` says what a connection got.
 with no dependencies. It works in browsers and in Node 22+. You don't have to
 use it, since the protocol is simple, but it takes care of the fiddly parts:
 reconnecting, re-sending `listen` after a reconnect, keeping state, safe
-config edits, and gapless audio.
+config edits, and gapless audio. A client of your own can still use its
+`Connection` (below), which reconnects and keeps messages in order.
 
 ```js
 import { TrunkClient, LivePlayer, decodeAudioFrame, systemName, duration, mhz, escapeHtml } from "/api/client.js";
@@ -250,7 +251,7 @@ whenever `change` fires.
 | `log` | the latest 500 `LogLine`s |
 | `aliases` | talker aliases heard on the air: short name → `{ unit: alias }` (those saved, from `units`, then each `unitAlias`) |
 | `error` | the latest `error` message's text, or why a `setConfig` was refused |
-| `exited` | the recorder said it was exiting (`quit`); it keeps trying to reconnect, and this clears when it's back |
+| `exited` | the recorder quit (its connection [closed saying so](#why-a-connection-closed)); it keeps trying to reconnect, every 5 s, and this clears when it's back |
 
 **Events.** `rec.on(type, fn)` returns a function that removes the handler.
 
@@ -261,6 +262,7 @@ whenever `change` fires.
 | `"message"` | the message | every message |
 | `"audio"` | `{ system, callId, talkgroup, samples }` | a live-audio chunk (`Float32Array`, 8000 per second) |
 | `"connection"` | `true` / `false` | connected (at `hello`) / disconnected |
+| `"closed"` | why: `"quit"`, `"behind"`, `"access"`, `"refused"`, `"unserved"` or `"lost"` | the connection closed, after its last message ([why](#why-a-connection-closed)); it reconnects |
 
 **Methods.**
 
@@ -278,10 +280,32 @@ whenever `change` fires.
 | `setUnitName(shortName, unit, name)` | name one radio (`""`: its own name taken out) |
 | `queryCalls(query)` | recorded calls, newest first (a promise): `query` has any of `system` (short name), `talkgroup`, `unit`, `from` / `to` (start time, Unix ms), `cursor`, `limit` (1 to 500, 100). Answers `{ entries, next?, error? }`; page on with `cursor` while `next` is there. Needs the `calls` capability |
 | `callUrl(entry, "wav" \| "json" \| "m4a")` | a recorded call's file URL (with `?token=` when the client has a `token`) |
-| `session()` | `GET /api/session` (a promise): `{ auth, access, user }`. A WebSocket that isn't let in just closes; this tells that apart from a recorder that's down (it rejects) |
+| `session()` | `GET /api/session` (a promise): `{ auth, access, user }`: after a `"closed"` of `"refused"`, how to sign in |
 | `talkgroups(shortName)` | the system's talkgroups, from `talkgroupRows` and the edits since: `Map` talkgroup → `{ talkgroup, alphaTag, description, tag, group, mode }`; a conventional system's channels (`alphaTag` the channel's name) |
 | `unitName(shortName, unit)` | a radio's name, as the system's `unitNames.mode` says: its unit names (`unitNameRows`, regular-expression rows too) and the alias heard; else `""` |
 | `close()` | disconnect for good |
+
+### `new Connection(url, on)`
+
+The WebSocket under `TrunkClient`, for a client of your own: it reconnects (sooner at first, every
+5 s at most, and 5 s after a quit), gives the messages parsed and in the order they came
+([compressed](#compressed-messages-deflate1) ones inflated), and then the close, after the last
+of them, saying [why](#why-a-connection-closed). A tab that wasn't running isn't handed its
+backlog as if live: that connection closes (`"behind"`) and the next is greeted afresh.
+
+```js
+import { Connection } from "/api/client.js";
+const conn = new Connection(`ws://${location.host}/api/ws`, {
+  open: () => {},                 // connected: the greeting comes next
+  message: (m) => apply(m),       // a message from the recorder
+  binary: (buf) => audio.handle(buf), // live audio (AudioReceiver)
+  closed: (why) => show(why),     // "quit", "refused", "lost", …; then it reconnects
+});
+conn.send({ type: "listen", on: true }); // queued until it's open
+```
+
+`conn.open` says whether it's open now; `conn.close()` stops for good. `encode` (optional) makes
+each command as it's sent, so one queued while disconnected is sent as things are when it opens.
 
 ### `new LivePlayer(opts?)`
 
@@ -901,14 +925,30 @@ with signing in off too. Removing a user is a `setConfig` without them in
    `addPlugin`, `removePlugin` or a plugin's `install` everyone gets `plugins`,
    and after `setConfig` or `channelFile` everyone gets `config`; every
    `setConfig` is answered to its sender with `configSaved`.
-6. **Reconnect** when the socket closes: the recorder may have restarted, or
-   your access changed ([Signing in](#signing-in)). A new greeting brings you
-   up to date, `hello.access` included. Per-connection settings (live audio,
-   subscriptions) must be sent again after it.
-7. **`quit`** means the recorder is exiting (Quit, Ctrl-C, a service stop or
-   restart). The built-in interface stops there. A display that should come
-   back after a restart keeps trying, more slowly. client.js retries every
-   5 s and sets `exited`.
+6. **Reconnect** when the socket closes: its close code says
+   [why](#why-a-connection-closed) (the recorder quit, your access changed, …).
+   A new greeting brings you up to date, `hello.access` included.
+   Per-connection settings (live audio, subscriptions) must be sent again
+   after it.
+7. **A quit** (Quit, Ctrl-C, a service stop or restart): a `quit` message, then
+   the close with code `4000`. The built-in interface stops there. A display
+   that should come back after a restart keeps trying, more slowly. client.js
+   retries every 5 s and sets `exited`.
+
+### Why a connection closed
+
+The recorder's close says why: its code, and its reason the name client.js
+gives it (`CLOSING`, and `closedWhy(code)` for the name). Any other code, or
+none, is the connection lost (the network, the recorder's process gone):
+`"lost"`.
+
+| Code | Reason | | Then |
+|---|---|---|---|
+| `4000` | `quit` | The recorder is exiting | It may be back: try again, slowly |
+| `4001` | `behind` | It fell behind and missed messages (client.js closes with it too, for a tab that wasn't running) | Reconnect: greeted afresh |
+| `4002` | `access` | Its access changed (the config's users or interfaces, signed out everywhere) or what it signed in with expired | Reconnect: greeted with what it has now, or refused |
+| `4003` | `refused` | It may not connect | Sign in (`GET /api/session` says how) |
+| `4004` | `unserved` | The interface it came through isn't served on its port any more | |
 
 Unknown message types should be ignored: new ones may be added.
 
@@ -1036,7 +1076,7 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `dataCompacted` | Answers `compactData` | `id`, `beforeBytes`, `afterBytes`: the store's size (SQLite: its files; PostgreSQL: its tables and indexes); `error`: it couldn't |
 | `error` | A command failed | `message`, for the user; `save: true` when it is of a change that couldn't be saved (the config, a talkgroup edit) |
 | `notice` | A command worked and has something to say | `message` |
-| `quit` | The recorder is exiting (it may be restarted) | — |
+| `quit` | The recorder is exiting (it may be restarted); the connection then closes with `4000` ([why](#why-a-connection-closed)) | — |
 
 ## Commands to the recorder
 
@@ -1120,14 +1160,25 @@ older one ignores the option, so ask any recorder and take both.
 
 A binary message's first byte says what it is: `2` and `3` are [live audio](#live-audio), `4`
 compressed text. Inflating is asynchronous in a browser (`DecompressionStream("deflate-raw")`),
-so keep the messages in the order they came, as client.js's `Inbox` does:
+so keep the messages in the order they came, and the close after the last of them (a `quit` may be
+behind one still inflating), as client.js's `Inbox` does. `Connection` does that for you:
 
 ```js
-import { Inbox, deflateWanted } from "/api/client.js";
-const ws = new WebSocket(`wss://${host}/api/ws${deflateWanted(host) ? "?deflate=1" : ""}`);
-ws.binaryType = "arraybuffer";
+import { Connection, deflateWanted } from "/api/client.js";
+const conn = new Connection(`wss://${host}/api/ws${deflateWanted(host) ? "?deflate=1" : ""}`, {
+  message: (m) => apply(m),
+  binary: (buf) => audio.handle(buf),
+});
+```
+
+By hand, with your own socket:
+
+```js
+import { Inbox, closedWhy } from "/api/client.js";
 const inbox = new Inbox((text) => apply(JSON.parse(text)), (buf) => audio.handle(buf));
+ws.binaryType = "arraybuffer";
 ws.onmessage = (ev) => inbox.handle(ev.data);
+ws.onclose = (ev) => inbox.drain(() => closed(closedWhy(ev.code)));
 ```
 
 `TrunkClient` and the built-in interface ask for it when the recorder isn't on the same computer
