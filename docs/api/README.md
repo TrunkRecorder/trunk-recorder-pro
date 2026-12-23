@@ -236,7 +236,7 @@ whenever `change` fires.
 |---|---|
 | `connected` | `true` while connected (from `hello` on) |
 | `version` | the recorder's version |
-| `capabilities` | what the recorder can do beyond recording (`hello.capabilities`): `service`, `drivers`, `plugins`, `interfaces`, `host`, `keys`, `calls`, `history`, `tuneGain`, `releaseRadio`, `audioOpus` |
+| `capabilities` | what the recorder can do beyond recording (`hello.capabilities`): `service`, `drivers`, `plugins`, `interfaces`, `host`, `keys`, `calls`, `history`, `tuneGain`, `releaseRadio`, `audioOpus`, `deflateText` |
 | `access` | what this connection may do (`hello.access`): `"listen"` or `"control"`; `null` before `hello` |
 | `user` | the user it signed in as, by name (`hello.user`), or `null` |
 | `config` | the config (`Config`) |
@@ -858,7 +858,8 @@ with signing in off too. Removing a user is a `setConfig` without them in
 1. **Connect** to `ws://<host>:<port>/api/ws` (`wss://` when the recorder
    serves HTTPS: a page served by it uses its own scheme, `wss:` from an
    `https:` page; client.js does this). Set `binaryType = "arraybuffer"`
-   if you'll want live audio. With signing in on, bring an access token
+   if you'll want live audio or [compressed messages](#compressed-messages-deflate1)
+   (`?deflate=1`, for a recorder on another computer). With signing in on, bring an access token
    ([Signing in](#signing-in)).
 2. **The greeting.** The recorder sends how things are now as ordinary
    messages, the same ones it sends later when they change: `state`,
@@ -974,7 +975,7 @@ Every message is a JSON object with a `type`. Exact fields are in
 
 | `type` | When | What's in it |
 |---|---|---|
-| `hello` | Last of a connection's greeting: you're caught up | `version`, `platform`, `startedAt` (when the recorder's process started, Unix s: Stop and Start don't change it; absent in the browser build), `api`, `configPath` (control access only), `surveyBands`, `access` (`"listen"` or `"control"`: what this connection may do), `user` (the user it [signed in](#signing-in) as, by name; absent without one), `capabilities`: what it can do beyond recording, of `service` (a program of its own: quit, files by path, the log, M4A encoding), `drivers` (USRP, Airspy, SoapySDR, finding radios), `plugins`, `interfaces`, `host`, `keys`, `tuneGain` (tuning a radio's gain), `releaseRadio` (releasing a radio while recording, and resuming it), `audioOpus` (live audio as [Opus](#opus-to-save-bandwidth) on request), `calls` (the call store, for `callsQuery`) and `history` (the dashboard's history further back than a week, for `statsQuery`'s `30d`, `90d` and `1y`; the desktop app has all of them, `calls` and `history` while its call store is open, and the browser build none: show only what works, and a command for one it lacks gets an `error`). The rest of the greeting is the messages below, sent first |
+| `hello` | Last of a connection's greeting: you're caught up | `version`, `platform`, `startedAt` (when the recorder's process started, Unix s: Stop and Start don't change it; absent in the browser build), `api`, `configPath` (control access only), `surveyBands`, `access` (`"listen"` or `"control"`: what this connection may do), `user` (the user it [signed in](#signing-in) as, by name; absent without one), `capabilities`: what it can do beyond recording, of `service` (a program of its own: quit, files by path, the log, M4A encoding), `drivers` (USRP, Airspy, SoapySDR, finding radios), `plugins`, `interfaces`, `host`, `keys`, `tuneGain` (tuning a radio's gain), `releaseRadio` (releasing a radio while recording, and resuming it), `audioOpus` (live audio as [Opus](#opus-to-save-bandwidth) on request), `deflateText` ([compressed messages](#compressed-messages-deflate1) on request), `calls` (the call store, for `callsQuery`) and `history` (the dashboard's history further back than a week, for `statsQuery`'s `30d`, `90d` and `1y`; the desktop app has all of them, `calls` and `history` while its call store is open, and the browser build none: show only what works, and a command for one it lacks gets an `error`). The rest of the greeting is the messages below, sent first |
 | `history` | On connecting | `entries`: the latest calls (≤ 300 `CallEntry`), newest first; `next?`: where older calls go on from (a `callsQuery` `cursor`), present when there are more; `dropped`: this run's calls lost in the last 30 minutes (≤ 200 `DroppedCall`, newest first, each as a `callDropped` without its `type`). Then `concluded` and `callDropped` for each new one |
 | `units` | On connecting, for each system with some | `system` (short name), `csv`: the talker aliases saved, as CSV: `unit,alias,source,time,wacn,sys,tg`, the newest line per unit wins. Then `unitAlias` for each new one |
 | `talkgroups` | On connecting, for each system with some; whenever they're replaced | `system` (short name), `talkgroups`: its talkgroups, a row each in Trunk Recorder's columns: `number`, `mode`, `alphaTag`, `description`, `tag`, `category`, `priority` (1 unless set; −1 means ignore), `preferredNac` (0: none), `preferredSite`, `ignore`, and `comment` (the `#` lines above its row in the file it came from), `extra` (`[column, value]` pairs of columns Trunk Recorder doesn't know) and `origin` when it has them. `[]`: none now. A row's `origin` is where its names came from — its last change, not its history: `kind` (`"file"`, `"radioReference"`, `"directory"`, `"trunkRecorder"`, `"edited"`), `name` (the file's or directory's), `at` (Unix s) |
@@ -1097,9 +1098,28 @@ A listening-only interface needs nothing but `listen` (and `subscribe` and the q
 
 ## Compressed messages (`?deflate=1`)
 
-Connect to `/api/ws?deflate=1` and text messages over 1 KB, the greeting's included, arrive as
-**binary** messages: one byte, `4`, then the JSON as raw deflate (RFC 1951). Each message is
-compressed by itself. Shorter messages stay text. Without the option everything is as before.
+For a phone or a link to another computer: most of what a busy recorder sends isn't audio but
+its repeated `status`, `stats` and `host`, and a greeting of a megabyte or more. Connect to
+`/api/ws?deflate=1` (beside a `token=`: `?token=…&deflate=1`) and text messages over 1 KB, the
+greeting's included, arrive as **binary** messages: one byte, `4`, then the JSON as raw deflate
+(RFC 1951). Each message is compressed by itself. Shorter messages stay text, and without the
+option everything is text. A recorder that has it says `deflateText` in `hello.capabilities`; an
+older one ignores the option, so ask any recorder and take both.
+
+A binary message's first byte says what it is: `2` and `3` are [live audio](#live-audio), `4`
+compressed text. Inflating is asynchronous in a browser (`DecompressionStream("deflate-raw")`),
+so keep the messages in the order they came, as client.js's `Inbox` does:
+
+```js
+import { Inbox, deflateWanted } from "/api/client.js";
+const ws = new WebSocket(`wss://${host}/api/ws${deflateWanted(host) ? "?deflate=1" : ""}`);
+ws.binaryType = "arraybuffer";
+const inbox = new Inbox((text) => apply(JSON.parse(text)), (buf) => audio.handle(buf));
+ws.onmessage = (ev) => inbox.handle(ev.data);
+```
+
+`TrunkClient` and the built-in interface ask for it when the recorder isn't on the same computer
+(`deflateWanted`); `new TrunkClient({ deflate: false })` doesn't.
 
 ## Live audio
 

@@ -9,7 +9,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 - **Compressed messages for phones and remote links.** An app or interface that connects to `/api/ws?deflate=1` is
   sent long messages compressed, which on a busy recorder is most of what it receives: in one test, 79% less text and
-  66% less overall with live audio playing. Nothing changes for clients that don't ask.
+  66% less overall with live audio playing. The built-in interface and client.js ask for it when the recorder is on
+  another computer. Nothing changes for clients that don't ask.
 - **Neighbouring sites have names.** Name a site your system announces but doesn't record, on the Decode page
   (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
   and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**

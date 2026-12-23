@@ -6,7 +6,7 @@
 //! A call no such connection wants isn't encoded, so a recorder nobody listens to as Opus pays nothing,
 //! and one with a phone on one talkgroup encodes that talkgroup's calls alone.
 //!
-//! The frame a connection gets is binary type 3:
+//! The frame a connection gets is binary type 3 ([`Frame::Opus`]):
 //! `[3][u16 system][u32 call][u32 talkgroup][u16 n]` then `n` of `[u16 length][Opus packet]`, little-endian,
 //! each packet 20 ms of the call (8 kHz, mono, one Opus frame). The PCM frame (type 2,
 //! [`trunk_app::session::audio_frame`]) carries the same ids, so a client keeps its per-call state
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rusty_opus::{Application, OpusEncoder};
-use trunk_app::protocol::ListenFilter;
+use trunk_app::protocol::{Frame, ListenFilter};
 
 use crate::runtime::Ctx;
 
@@ -85,7 +85,7 @@ fn pack(system: u16, call_id: u32, talkgroup: u32, packets: &[Vec<u8>]) -> Vec<u
         return Vec::new();
     }
     let mut frame = Vec::with_capacity(13 + packets.iter().map(|p| 2 + p.len()).sum::<usize>());
-    frame.push(3u8);
+    frame.push(Frame::Opus as u8);
     frame.extend_from_slice(&system.to_le_bytes());
     frame.extend_from_slice(&call_id.to_le_bytes());
     frame.extend_from_slice(&talkgroup.to_le_bytes());
@@ -183,7 +183,7 @@ mod tests {
 
     /// A type 3 frame read back: its ids and packets.
     fn unpack(frame: &[u8]) -> (u16, u32, u32, Vec<Vec<u8>>) {
-        assert_eq!(frame[0], 3);
+        assert_eq!(frame[0], Frame::Opus as u8);
         let system = u16::from_le_bytes(frame[1..3].try_into().unwrap());
         let call = u32::from_le_bytes(frame[3..7].try_into().unwrap());
         let tg = u32::from_le_bytes(frame[7..11].try_into().unwrap());

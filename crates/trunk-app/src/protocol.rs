@@ -877,11 +877,45 @@ pub enum Capability {
     ReleaseRadio,
     /// Live audio as Opus (binary frame type 3) on request: `listen`'s `codec: "opus"`.
     AudioOpus,
+    /// Long text messages compressed (binary frame type 4) for a connection
+    /// that asked in its address, `/api/ws?deflate=1`: [`Frame::DeflatedText`].
+    DeflateText,
 }
 
 impl Capability {
     /// All of them (the desktop app).
     pub const ALL: &'static [Capability] = <Self as strum::VariantArray>::VARIANTS;
+}
+
+/// What a binary message on `/api/ws` is: its first byte. (client.js has
+/// them as `FRAME`.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Frame {
+    /// Live audio as PCM: `[2][u16 system][u32 call][u32 talkgroup][i16…]` ([`crate::session::audio_frame`]).
+    Pcm = 2,
+    /// Live audio as Opus, for a `listen` with `codec: "opus"` (trunk-pro's `opus_live`).
+    Opus = 3,
+    /// A text message, compressed for a connection that asked (`?deflate=1`): `[4]`, then its
+    /// JSON as raw deflate (RFC 1951), each message by itself.
+    DeflatedText = 4,
+}
+
+impl Frame {
+    /// Text this short goes as it is: compressing it would save next to nothing.
+    pub const DEFLATE_OVER: usize = 1024;
+
+    /// `text` as a [`Frame::DeflatedText`] message; none when it's short enough to go as text.
+    pub fn deflated(text: &str) -> Option<Vec<u8>> {
+        use std::io::Write;
+        if text.len() <= Self::DEFLATE_OVER {
+            return None;
+        }
+        let mut z = flate2::write::DeflateEncoder::new(Vec::with_capacity(1 + text.len() / 4), flate2::Compression::default());
+        z.get_mut().push(Frame::DeflatedText as u8);
+        z.write_all(text.as_bytes()).expect("writing to memory");
+        Some(z.finish().expect("writing to memory"))
+    }
 }
 
 /// Who may hear a message.
@@ -1036,8 +1070,8 @@ pub enum Command {
         voice: bool,
         #[serde(default = "crate::config::yes")]
         audio: bool,
-        /// `"opus"`: the audio as Opus (frame type 3) when the recorder
-        /// advertises [`Capability::AudioOpus`]. Anything else, or none: PCM (type 2).
+        /// `"opus"`: the audio as Opus ([`Frame::Opus`]) when the recorder
+        /// advertises [`Capability::AudioOpus`]. Anything else, or none: PCM ([`Frame::Pcm`]).
         /// A text, not a list of what's known, so a codec a recorder has not heard of
         /// is PCM and not an error.
         #[serde(default)]
