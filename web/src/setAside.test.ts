@@ -63,6 +63,16 @@ test("a channel put on another mode and back has its mode's settings again; a mo
   assert.equal(chan(0).bandwidthKhz, 8, "and AM's, as it was left");
 });
 
+test("a channel's noise reduction goes with it to another analog mode, not to a digital one, and is there again back on analog", async () => {
+  await connect([{ ...FIRE, denoiseDb: 9 }]);
+  mode(0, "am");
+  assert.equal(chan(0).denoiseDb, 9);
+  mode(0, "p25");
+  assert.ok(!("denoiseDb" in chan(0)), "P25: nothing hidden on the row");
+  mode(0, "fm");
+  assert.equal(chan(0).denoiseDb, 9);
+});
+
 test("an RTL-SDR switched to USB and back to rtl_tcp has its address again", async () => {
   await connect([], [REMOTE]);
   link(false);

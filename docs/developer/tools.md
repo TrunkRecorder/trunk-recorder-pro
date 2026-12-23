@@ -3,7 +3,7 @@
 The `trunk-pro tool …` commands for testing and measuring the decoders: synthetic captures, the
 CPU cost of a radio's read path, the regression corpus, checking a submitted capture, channel
 tapes and weak-signal curves. The diagnostic tools an operator uses on a capture (`cc`, `voice`,
-`p2`, `smartnet`, `dmr`, `nxdn`, `revoice`, `sdr`, `tones`) are in
+`p2`, `smartnet`, `dmr`, `nxdn`, `revoice`, `sdr`, `tones`, `denoise`) are in
 [Command line](../command-line.md#tool). How these fit into testing a change is in
 [Testing](testing.md).
 

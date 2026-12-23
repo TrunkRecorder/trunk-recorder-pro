@@ -30,6 +30,7 @@ pub mod alias;
 pub mod ambe;
 pub mod basicop;
 pub mod bits;
+pub mod denoise;
 pub mod dmr;
 pub mod dsp;
 pub mod edacs;

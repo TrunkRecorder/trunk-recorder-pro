@@ -28,6 +28,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
   and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**
   takes its name along. They stay on your recorder. Config: a system's `siteNames`.
+- **Noise reduction for analog calls** (#460). Recording → **Analog noise reduction, dB** (off to begin with) takes
+  steady hiss out of analog calls' `.m4a` files, trunked (SmartNet, EDACS, LTR) and conventional, those plugins
+  upload too. A system can have its own, and a conventional channel too (its **Edit** → **Denoise**; 0 is off on it).
+  The `.wav` and live audio stay as received. It's done as the `.m4a` is made, so decoding never waits for it.
+  Config: `recording.denoiseDb`, a system's `recording.denoiseDb`, a channel's `denoiseDb`; CSV: `Denoise dB`.
+  `trunk-pro tool denoise` does it to a saved WAV.
 - **Look up names** (P25) asks the directory at trunkrecorder.pro what your system's neighbours are called and which
   town or county their towers are in ("near Huntington, WV"). It is asked only when you press it, by WACN and System
   ID alone, and never replaces a name you gave. Many sites aren't known there yet.

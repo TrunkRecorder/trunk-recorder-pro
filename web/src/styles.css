@@ -811,7 +811,7 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 
 .setup table input, .setup table select { padding: 5px 8px; font-size: 13.5px; border-radius: 7px; }
 .setup table select { min-width: 112px; }
-.setup table.channels td:nth-child(2) input { min-width: 112px; }
+.setup table.channels td:nth-child(2) input:not(.toggle *, .slider-number *) { min-width: 112px; }
 .setup table.channels input.narrow { width: 5em; }
 .setup .table-wrap.channels-wrap { border: 1px solid var(--line); border-radius: 10px; }
 .setup table.channels th { background: var(--panel); }
@@ -1449,6 +1449,10 @@ table.channels tr.rule-edit .field-hint { display: block; max-width: 72ch; white
 .row-editor .row-name { display: flex; flex-direction: column; gap: 2px; }
 .row-editor .row-name input { width: 15ch; }
 .row-editor .row-name:first-child input { width: 22ch; }
+.row-editor .slider-number { min-width: 190px; }
+/* Two digits and their unit. */
+.setup table.channels .denoise .with-unit { width: auto; }
+.setup table.channels .denoise .with-unit > input { width: calc(2ch + var(--unit-ch, 2) * 1ch + 32px); }
 /* A talkgroup's or radio's names, edited on its page (under its heading). */
 .hero .names-editor { flex-basis: 100%; }
 .names-editor .field-hint { flex-basis: 100%; }
@@ -1843,7 +1847,7 @@ select:disabled { cursor: default; opacity: 0.6; }
 .with-unit { position: relative; display: inline-flex; min-width: 0; }
 .field > .with-unit, .slider-number > .with-unit { display: flex; }
 .field > .with-unit > input { width: 100%; }
-.setup .with-unit > input, .with-unit > input { padding-right: calc(var(--unit-ch, 2) * 1ch + 20px); }
+.setup .with-unit > input, .with-unit > input, .setup table.channels .with-unit > input { padding-right: calc(var(--unit-ch, 2) * 1ch + 20px); }
 .with-unit > .unit { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 13px; color: var(--muted); pointer-events: none; }
 .field:has(.with-unit) .label-unit, .toggle:has(.with-unit) .label-unit { display: none; }
 .slider-number { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -1851,7 +1855,7 @@ select:disabled { cursor: default; opacity: 0.6; }
 .slider-number > .with-unit { flex: 0 0 auto; width: calc(6ch + var(--unit-ch, 2) * 1ch + 44px); }
 .slider-number > .with-unit > input, .slider-number > input.mono { width: 100%; }
 .slider-number > input.mono { flex: 0 0 7ch; }
-.setup .field .slider-number > input[type="range"] { padding: 0; border: 0; background: transparent; }
+.setup .field .slider-number > input[type="range"], .setup table.channels .slider-number > input[type="range"] { padding: 0; border: 0; background: transparent; }
 
 /* --- Where a value is from: another's ("from Recording"), or set here (a dot) --- */
 .field-label { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; }

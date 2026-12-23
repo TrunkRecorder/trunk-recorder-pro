@@ -89,6 +89,8 @@
 //!     A saved .sdr file's metadata as MimoSDR reads it, or its frames as JSON lines.
 //! trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns] [--steady-db N]
 //!     The in-band tones (DTMF, KNOX, …) in saved calls, or (--patterns) the pages and alerts they make up.
+//! trunk-pro tool denoise <call.wav> <out.wav> [--db N]
+//!     A saved call with its steady noise reduced, as a denoiseDb has its .m4a.
 //!
 //! trunk-pro plugin search | install | update | uninstall | list | describe | run …
 //!     Plugins (set up in the config's `plugins`, and each system's): find them in the registry,
@@ -324,6 +326,9 @@ usage:
       The in-band tones (DTMF, KNOX, call progress, single tones) in saved calls, found as a
       call's are, or (--patterns) the pages, alert tones and digit strings they make up, as the
       call JSON's tone_patterns (JSON lines). --steady-db: as a system's toneSteadyDb.
+  trunk-pro tool denoise <call.wav> <out.wav> [--db N]
+      A saved call with its steady noise reduced by up to --db (12), as recording.denoiseDb does
+      for its .m4a, and how long that took.
   trunk-pro plugin search | install | update | uninstall | list | describe | run …
       Plugins: find them in the registry, install, update and uninstall them,
       list them, show one's manifest, or run one against calls already on
@@ -957,7 +962,7 @@ fn write_calls(out: &mut Vec<Output>, session: &mut Session, out_dir: &str, mult
             }
             continue;
         }
-        let Output::File { rel, call, wav, record } = o else { continue };
+        let Output::File { rel, call, wav, record, .. } = o else { continue };
         let dir = dir_of(session.config().short_name_of(call.system).unwrap_or("conv"));
         // (Written: saved, as the recorder counts it.)
         session.saved(&call, record.call_num, &rel, wav.len() as u64);

@@ -1403,6 +1403,12 @@
         "stereo": {
           "$ref": "#/definitions/Stereo",
           "description": "A stream's row: which of its audio channels it records; absent: both, mixed."
+        },
+        "denoiseDb": {
+          "type": "number",
+          "description": "FM, AM and auto (its analog calls): the steady noise in its calls' .m4a, those plugins upload too, is reduced by up to this, whole dB, in place of its system's `denoiseDb`; 0: not on this channel; absent: as its system. The .wav and live audio stay as received.",
+          "minimum": 0,
+          "maximum": 30
         }
       },
       "required": [
@@ -9587,6 +9593,12 @@
           "minimum": -20,
           "maximum": 20
         },
+        "denoiseDb": {
+          "type": "number",
+          "description": "Desktop: analog calls' steady noise (hiss) reduced by up to this in the .m4a made of each, whole dB; 0 = off. The .wav stays as received. A conventional channel's own `denoiseDb` wins.",
+          "minimum": 0,
+          "maximum": 30
+        },
         "toneSteadyDb": {
           "type": "number",
           "description": "How much a tone's level may vary, dB, and still count as one. Raise it for a patched analog feed's fading tones.",
@@ -9707,6 +9719,7 @@
         "captureDir",
         "conversationMode",
         "dataOnly",
+        "denoiseDb",
         "digitalLevelDb",
         "dropDuplicateCalls",
         "filenameFormat",
@@ -9790,6 +9803,12 @@
           "description": "Then raise or lower analog calls, dB (analogLevels).",
           "minimum": -20,
           "maximum": 20
+        },
+        "denoiseDb": {
+          "type": "number",
+          "description": "Desktop: analog calls' steady noise (hiss) reduced by up to this in the .m4a made of each, whole dB; 0 = off. The .wav stays as received. A conventional channel's own `denoiseDb` wins.",
+          "minimum": 0,
+          "maximum": 30
         },
         "toneSteadyDb": {
           "type": "number",

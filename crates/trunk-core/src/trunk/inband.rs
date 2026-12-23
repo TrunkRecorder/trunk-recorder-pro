@@ -175,7 +175,7 @@ impl InBand {
     }
 
     fn detect(&mut self, tap: Tap, samples: &[f32], at: usize) -> News {
-        let named: Vec<Range<usize>> = self.segs.iter().filter(|s| s.origin == Origin::Frame).map(|s| s.start..s.start + s.len).collect();
+        let named: Vec<Range<usize>> = self.segs.iter().filter(|s| s.origin == Origin::Frame).map(ToneSeg::range).collect();
         let chunk = Chunk { audio: samples, at, named: &named };
         let mut found = Vec::new();
         for d in self.detectors.iter_mut().filter(|d| d.tap() == tap) {
@@ -234,7 +234,7 @@ impl InBand {
         let tones: Vec<&ToneSeg> = v.iter().filter(|s| !s.doubtful).collect();
         let (mut end, mut cut) = (0, None);
         for (i, s) in tones.iter().enumerate() {
-            end = end.max(s.start + s.len);
+            end = end.max(s.range().end);
             let next = tones.get(i + 1).map_or(barrier, |n| n.start.min(barrier));
             if end.saturating_add(SETTLE) <= next {
                 cut = Some(end.saturating_add(SETTLE));
