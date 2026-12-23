@@ -1986,6 +1986,10 @@
           "$ref": "#/definitions/FccLicenses",
           "description": "Its channels' FCC licenses by frequency (they can be different licensees'): see FccLicenses."
         },
+        "radioReference": {
+          "$ref": "#/definitions/RadioReferenceChannels",
+          "description": "The RadioReference subcategories its channels are taken from, with your own premium login."
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -3963,6 +3967,158 @@
             "type",
             "id",
             "results",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "$ref": "#/definitions/RadioReferenceAccount"
+            },
+            "appKey": {
+              "type": "boolean"
+            },
+            "updates": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/definitions/RadioReferenceUpdated"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "radioReference"
+            }
+          },
+          "required": [
+            "appKey",
+            "type",
+            "updates"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferenceFound"
+            },
+            "id": {
+              "type": "number"
+            },
+            "systems": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/RadioReferenceFoundSystem"
+              }
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "systems",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferenceDone"
+            },
+            "id": {
+              "type": "number"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferencePreview"
+            },
+            "id": {
+              "type": "number"
+            },
+            "preview": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/RadioReferencePreview"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "preview",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferenceSystem"
+            },
+            "id": {
+              "type": "number"
+            },
+            "system": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/RadioReferenceSystem"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "system",
             "error"
           ],
           "additionalProperties": false
@@ -6107,6 +6263,31 @@
         "none"
       ],
       "description": "The M4A encoders a config may name (crates/trunk-app/src/config.rs M4aEncoder)."
+    },
+    "MergedRows": {
+      "type": "object",
+      "properties": {
+        "added": {
+          "type": "number"
+        },
+        "updated": {
+          "type": "number"
+        },
+        "kept": {
+          "type": "number"
+        },
+        "removed": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "added",
+        "updated",
+        "kept",
+        "removed"
+      ],
+      "additionalProperties": false,
+      "description": "What taking a list into a system's talkgroups did: added, given new names, names kept (yours), dropped (gone from the list)."
     },
     "MonitorEvent": {
       "anyOf": [
@@ -8893,6 +9074,385 @@
       "additionalProperties": false,
       "description": "What a radio said it is when it was last opened in this run (by a source, or to ask it: an Airspy or a HydraSDR is, a radio on the network when its address is entered): its `model` (\"R2\", \"Mini\", \"RFOne\", \"bladeRF 2.0\") and the sample rates it runs at, Hz: only those (`rates`) or any in a span (`rateRange`)."
     },
+    "RadioReferenceAccount": {
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string"
+        },
+        "premiumUntil": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "username",
+        "premiumUntil"
+      ],
+      "additionalProperties": false,
+      "description": "Whose RadioReference login the recorder keeps (never the login), and until when it's premium (as RadioReference writes the date)."
+    },
+    "RadioReferenceChannels": {
+      "type": "object",
+      "properties": {
+        "subcats": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "keepUpdated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "subcats"
+      ],
+      "additionalProperties": false,
+      "description": "A conventional system's RadioReference subcategories (each `scid`, the number in its page's address: a county's or agency's Fire, Law Dispatch …), and whether their channels are taken again each day."
+    },
+    "RadioReferenceFoundSystem": {
+      "type": "object",
+      "properties": {
+        "sid": {
+          "type": "number"
+        },
+        "name": {
+          "type": "string"
+        },
+        "city": {
+          "type": "string"
+        },
+        "updated": {
+          "type": "string",
+          "description": "When it was last changed there (\"\": not said)."
+        }
+      },
+      "required": [
+        "sid",
+        "name",
+        "city",
+        "updated"
+      ],
+      "additionalProperties": false,
+      "description": "A RadioReference trunked system a search by System ID found."
+    },
+    "RadioReferenceFreq": {
+      "type": "object",
+      "properties": {
+        "hz": {
+          "type": "number"
+        },
+        "lcn": {
+          "type": "number"
+        },
+        "control": {
+          "type": "boolean"
+        },
+        "colorCode": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "hz",
+        "control"
+      ],
+      "additionalProperties": false,
+      "description": "One of a RadioReference site's frequencies: its LCN (EDACS's, LTR's, DMR's) when it gives one, whether it's marked a control channel (or an alternate one), DMR's colour code."
+    },
+    "RadioReferenceLink": {
+      "type": "object",
+      "properties": {
+        "sid": {
+          "type": "number"
+        },
+        "keepUpdated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sid"
+      ],
+      "additionalProperties": false,
+      "description": "A system's RadioReference system: its `sid` (the number in its page's address), and whether its talkgroups are taken again each day."
+    },
+    "RadioReferencePreview": {
+      "type": "object",
+      "properties": {
+        "sid": {
+          "type": "number"
+        },
+        "name": {
+          "type": "string",
+          "description": "The RadioReference system's name and city."
+        },
+        "city": {
+          "type": "string"
+        },
+        "merged": {
+          "$ref": "#/definitions/MergedRows"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RowChange"
+          }
+        },
+        "talkgroups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Talkgroup"
+          },
+          "description": "The whole list as it would be, each row with its origin (setTalkgroups takes it, with no `from`)."
+        },
+        "sites": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "index": {
+                "type": "number"
+              },
+              "was": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "index",
+              "was",
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "description": "The sites it would name: each one's place in the system's `sites`, its name now (\"\": none), RadioReference's."
+        }
+      },
+      "required": [
+        "sid",
+        "name",
+        "city",
+        "merged",
+        "changes",
+        "talkgroups",
+        "sites"
+      ],
+      "additionalProperties": false,
+      "description": "What taking a system's names from RadioReference would do; nothing of it is kept."
+    },
+    "RadioReferenceSite": {
+      "type": "object",
+      "properties": {
+        "rfss": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "site": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "nac": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "lat": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "lon": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "freqs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RadioReferenceFreq"
+          }
+        },
+        "rebanded": {
+          "type": "boolean"
+        },
+        "splinter": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rfss",
+        "site",
+        "nac",
+        "name",
+        "lat",
+        "lon",
+        "freqs",
+        "rebanded",
+        "splinter"
+      ],
+      "additionalProperties": false,
+      "description": "One of a RadioReference system's sites: its numbers, name, where it is (when said), its frequencies; SmartNet 800 MHz's band plan (rebanded, splinter)."
+    },
+    "RadioReferenceSystem": {
+      "type": "object",
+      "properties": {
+        "sid": {
+          "type": "number"
+        },
+        "name": {
+          "type": "string"
+        },
+        "city": {
+          "type": "string"
+        },
+        "rrType": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "object",
+              "properties": {}
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nxdnType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "typeC",
+            "typeD",
+            null
+          ]
+        },
+        "sysIds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sysId": {
+                "type": "number"
+              },
+              "wacn": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "sysId",
+              "wacn"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "sites": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RadioReferenceSite"
+          }
+        },
+        "talkgroups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Talkgroup"
+          }
+        }
+      },
+      "required": [
+        "sid",
+        "name",
+        "city",
+        "rrType",
+        "kind",
+        "nxdnType",
+        "sysIds",
+        "sites",
+        "talkgroups"
+      ],
+      "additionalProperties": false,
+      "description": "A RadioReference trunked system, to add: its kind in RadioReference's words and as the recorder's (null: one it doesn't know by them), its System IDs, sites and talkgroups."
+    },
+    "RadioReferenceUpdated": {
+      "type": "object",
+      "properties": {
+        "sid": {
+          "type": "number",
+          "description": "The trunked system taken from (0: a conventional system's, from `subcats`)."
+        },
+        "subcats": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "The subcategories a conventional system's channels came from."
+        },
+        "at": {
+          "type": "number",
+          "description": "When (Unix s)."
+        },
+        "merged": {
+          "$ref": "#/definitions/MergedRows"
+        },
+        "sitesNamed": {
+          "type": "number",
+          "description": "Sites given RadioReference's names."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why it didn't (the list is as it was)."
+        }
+      },
+      "required": [
+        "sid",
+        "at",
+        "merged",
+        "sitesNamed"
+      ],
+      "additionalProperties": false,
+      "description": "How a system's last update from RadioReference went."
+    },
     "RadioSummary": {
       "type": "object",
       "properties": {
@@ -9303,6 +9863,31 @@
       "additionalProperties": false,
       "description": "One way to the built-in interface: this computer, a network's address of it (`iface`), its tailnet's, Tailscale Serve or Funnel, a Cloudflare Tunnel, or `server.hostname`."
     },
+    "RowChange": {
+      "type": "object",
+      "properties": {
+        "change": {
+          "type": "string",
+          "enum": [
+            "added",
+            "updated",
+            "kept",
+            "removed"
+          ]
+        },
+        "was": {
+          "$ref": "#/definitions/Talkgroup"
+        },
+        "theirs": {
+          "$ref": "#/definitions/Talkgroup"
+        }
+      },
+      "required": [
+        "change"
+      ],
+      "additionalProperties": false,
+      "description": "One talkgroup taking a list would do something with: `was` as it is (absent: added), `theirs` with the list's names (absent: removed; `kept`: what the list calls it, yours staying)."
+    },
     "SampleFormat": {
       "type": "string",
       "enum": [
@@ -9502,6 +10087,10 @@
         "directoryId": {
           "type": "string",
           "description": "The community directory's ID for it, from the system's last share."
+        },
+        "radioReferenceName": {
+          "type": "string",
+          "description": "The name RadioReference gives it, as taken: while it's its name, the name is RadioReference's (a share says so)."
         },
         "enabled": {
           "type": "boolean"
@@ -11900,6 +12489,10 @@
           "$ref": "#/definitions/DirectoryLink",
           "description": "The directory's record of it, from its last share (shares land on it)."
         },
+        "radioReference": {
+          "$ref": "#/definitions/RadioReferenceLink",
+          "description": "The RadioReference system its talkgroups (and its sites' names) are taken from, with your own premium login."
+        },
         "type": {
           "type": "string",
           "enum": [
@@ -13221,6 +13814,171 @@
             "type",
             "id",
             "callSigns"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferenceSignIn"
+            },
+            "id": {
+              "type": "number"
+            },
+            "username": {
+              "type": "string"
+            },
+            "password": {
+              "type": "string"
+            },
+            "appKey": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "username",
+            "password"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferenceSignOut"
+            },
+            "id": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferenceFind"
+            },
+            "id": {
+              "type": "number"
+            },
+            "sysId": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "sysId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferenceUpdate"
+            },
+            "id": {
+              "type": "number"
+            },
+            "system": {
+              "type": "string"
+            },
+            "sid": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "system",
+            "sid"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferencePreview"
+            },
+            "id": {
+              "type": "number"
+            },
+            "system": {
+              "type": "string"
+            },
+            "sid": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "system",
+            "sid"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferenceChannels"
+            },
+            "id": {
+              "type": "number"
+            },
+            "system": {
+              "type": "string"
+            },
+            "subcats": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "system",
+            "subcats"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "radioReferenceSystem"
+            },
+            "id": {
+              "type": "number"
+            },
+            "sid": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "sid"
           ],
           "additionalProperties": false
         },
