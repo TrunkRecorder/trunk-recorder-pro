@@ -655,7 +655,7 @@ fn the_servers_messages() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let access = if control { trunk_app::config::ApiAccess::Control } else { trunk_app::config::ApiAccess::Listen };
         let msgs = rt.block_on(crate::server::greeting(&ctx, access, control.then(|| "luke".to_string())));
-        msgs.iter().filter_map(|m| crate::server::text_for(&crate::runtime::Out::of(m), control)).map(|t| serde_json::from_str::<Value>(&t).unwrap()).collect::<Vec<Value>>()
+        msgs.iter().filter_map(|m| crate::server::text_for(&crate::runtime::Out::of(m), control).map(|t| t.to_string())).map(|t| serde_json::from_str::<Value>(&t).unwrap()).collect::<Vec<Value>>()
     };
     let (greeting, listening) = (heard(true), heard(false));
     let kinds = |g: &[Value]| g.iter().map(|m| m["type"].as_str().unwrap().to_string()).collect::<Vec<String>>();

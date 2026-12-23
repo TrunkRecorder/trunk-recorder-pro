@@ -2824,8 +2824,11 @@ export interface RadioResultBody {
  * - `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)
  * - `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)
  * - `audioOpus`: live audio as Opus on request (`listen`'s `codec: "opus"`, binary frame type 3)
+ * - `deflateText`: long text messages compressed (binary frame type 4) for a connection that asked in its address, `/api/ws?deflate=1`
+ *
+ * A binary message's first byte says what it is (client.js's `FRAME`): 2 live audio as PCM, 3 as Opus, 4 a text message compressed.
  */
-export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus";
+export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "deflateText";
 
 /** One of what a `listen` wants: a system's calls (its short name) and / or one of its talkgroups'. Neither: every call. */
 export interface ListenFilter {

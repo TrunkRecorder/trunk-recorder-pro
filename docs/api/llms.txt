@@ -335,6 +335,8 @@ Times
 Connect to ws://<host>/api/ws. Text messages are JSON with a "type".
 Binary messages are live audio:
   [u8 2][u16 system][u32 callId][u32 talkgroup][i16 samples…], little-endian, 8000/s.
+With ?deflate=1 (for a recorder on another computer), text over 1 KB comes binary instead:
+  [u8 4] then the JSON as raw deflate, each message by itself (client.js's Inbox inflates in order).
 From the recorder:
   On connecting you get how things are now as ordinary messages, then hello last
   ("caught up": draw the first screen then, and don't treat anything missing as
@@ -348,7 +350,7 @@ From the recorder:
                access: "listen" | "control", what this connection may do; user: who signed in
                capabilities: what it can do beyond recording, of "service" (quit, files by path, log,
                M4A), "drivers" (USRP/Airspy/SoapySDR), "plugins", "interfaces", "host", "keys",
-               "tuneGain", "releaseRadio", "calls" (the call store: callsQuery), "history" (statsQuery further back than a
+               "tuneGain", "releaseRadio", "audioOpus", "deflateText" (?deflate=1, below), "calls" (the call store: callsQuery), "history" (statsQuery further back than a
                week: 30d, 90d, 1y). The desktop app has all ("calls" and "history" while its
                call store is open); the browser build none. Show only what works.
   config       { config, version }: on connecting, and when someone changes it

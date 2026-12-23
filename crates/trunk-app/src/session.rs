@@ -225,10 +225,11 @@ impl PluginTopics {
     }
 }
 
-/// Live audio as the browsers take it, a binary frame: `[2][u16 system][u32 call][u32 tg][i16…]`.
+/// Live audio as the browsers take it, a binary frame ([`crate::protocol::Frame::Pcm`]):
+/// `[2][u16 system][u32 call][u32 tg][i16…]`.
 pub fn audio_frame(a: &LiveAudio) -> Vec<u8> {
     let mut frame = Vec::with_capacity(11 + a.samples.len() * 2);
-    frame.push(2u8);
+    frame.push(crate::protocol::Frame::Pcm as u8);
     frame.extend_from_slice(&a.system.to_le_bytes());
     frame.extend_from_slice(&a.call_id.to_le_bytes());
     frame.extend_from_slice(&a.talkgroup.to_le_bytes());
