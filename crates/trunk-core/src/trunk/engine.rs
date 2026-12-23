@@ -26,6 +26,7 @@
 //! channels, or both. Everything that happens is reported as [`Event`]s; the
 //! engine does no I/O.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -54,10 +55,9 @@ use crate::alias::Alias;
 use trunk_recorder_plugin::SystemKind;
 use crate::dsp::inband::pattern::{Pattern, PatternKind};
 use crate::dsp::inband::signal::{matching, Signal};
-use crate::dsp::channelizer::{floor_slice, floor_slices};
 use crate::dsp::audio_in::{AudioIn, Stereo};
 use crate::dsp::iq_slice::IqSlice;
-use crate::dsp::{ChannelWidth, Channelizer, Front, HeadId};
+use crate::dsp::{ChannelWidth, Channelizer, Front, HeadId, NoiseFloor, MIN_CHANNEL_RATE};
 use crate::mbe;
 use crate::metrics::{self, Scoped, Sink};
 use crate::p25::alias::AliasLc;
@@ -77,8 +77,6 @@ pub struct SmartnetConfig {
 /// Analog voice squelch: carrier this far above the noise floor, dB.
 const ANALOG_SQUELCH_DB: f64 = 6.0;
 
-/// Lowest per-channel rate the P25 receivers need.
-const MIN_CHANNEL_RATE: f64 = 24_000.0;
 /// Samples of a stream's silence [`Engine::push_gap`] pushes at a time.
 const GAP_CHUNK: u64 = 32768;
 /// Default guard band at each edge of a source, Hz: channels this close to
@@ -690,7 +688,7 @@ struct Want {
     pick: Option<Stereo>,
     src: usize,
     kind: ChannelKind,
-    /// Half its width, when that may fill a slice of the noise profile ([`ChannelWidth::wide`], [`floor_under`]).
+    /// Half its width, when that may fill a slice of the noise floor ([`ChannelWidth::wide`]).
     wide: Option<f64>,
     offset_hz: Option<f32>,
     quality: ChannelQuality,
@@ -713,31 +711,8 @@ struct Leveled {
     wide: Option<f64>,
 }
 
-/// Noise profile slices per source for the dashboard.
-const PROFILE_SLICES: usize = 64;
 /// Half the width a channel's power is measured over, Hz.
 const CC_HALF_HZ: f64 = 3000.0;
-
-/// The noise floor under `hz` from source `s`'s profile `p` (|X|² per bin).
-fn slice_at(p: &[f64], s: &Source, hz: f64) -> f64 {
-    p[floor_slice(p.len(), s.cfg().rate_hz, hz - s.cfg().center_hz)]
-}
-
-/// [`slice_at`], for a channel `half_hz` either side that may fill its slice ([`ChannelWidth::wide`]:
-/// the slice then reads the signal as the floor): the lower of the nearest slices clear of it.
-fn floor_beside(p: &[f64], rate: f64, off_hz: f64, half_hz: f64) -> f64 {
-    let (n, per) = (p.len(), rate / p.len() as f64);
-    let (a, b) = (((off_hz - half_hz + rate / 2.0) / per).floor() as i64 - 1, ((off_hz + half_hz + rate / 2.0) / per).floor() as i64 + 1);
-    [a, b].iter().filter_map(|&i| usize::try_from(i).ok().and_then(|i| p.get(i))).copied().min_by(f64::total_cmp).unwrap_or(p[floor_slice(n, rate, off_hz)])
-}
-
-/// The noise floor under a channel at `hz`, `wide` either side when that's more than a slice's share.
-fn floor_under(p: &[f64], s: &Source, hz: f64, wide: Option<f64>) -> f64 {
-    match wide {
-        Some(half) => floor_beside(p, s.cfg().rate_hz, hz - s.cfg().center_hz, half),
-        None => slice_at(p, s, hz),
-    }
-}
 
 /// A source's frequency error (Trunk Recorder's autoTune report), and what it was used for.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -795,6 +770,9 @@ struct Source {
     index: usize,
     /// Its channelizer (a radio's), or its audio (a stream's).
     front: Front,
+    /// Its noise floor, kept up block by block ([`SourceRx::decode_block`]) where something watches the band
+    /// all the time: conventional channels. None: nothing does, and it's measured when asked for ([`Source::noise`]).
+    watched: Option<NoiseFloor>,
     /// Recent frequency errors measured on it, ppm: its control channels'
     /// (every TUNE_EVERY_S) and its calls' (one each).
     errors: VecDeque<f64>,
@@ -820,7 +798,7 @@ impl Source {
     fn new(cfgs: &Arc<[SourceConfig]>, index: usize, history_s: f64) -> Source {
         let c = &cfgs[index];
         let front = if c.audio { Front::Audio(AudioIn::new(history_s)) } else { Front::Air(Channelizer::new(c.rate_hz, MIN_CHANNEL_RATE, history_s)) };
-        Source { cfgs: cfgs.clone(), index, front, errors: VecDeque::new(), seed: None, tune_ppm: 0.0, voice_channels: 0, in_gap: false, half: None, half_real: None, clock_offset_s: 0.0 }
+        Source { cfgs: cfgs.clone(), index, front, watched: None, errors: VecDeque::new(), seed: None, tune_ppm: 0.0, voice_channels: 0, in_gap: false, half: None, half_real: None, clock_offset_s: 0.0 }
     }
     /// Its settings.
     fn cfg(&self) -> &SourceConfig {
@@ -868,15 +846,24 @@ impl Source {
     fn chz_mut(&mut self) -> &mut Channelizer {
         self.front.air_mut().expect("a channel on a frequency is on a radio")
     }
-    /// A channel's power and the noise under it, dB: a radio's over ±[`CC_HALF_HZ`] at `hz`
-    /// (dBFS per FFT bin, `profile` its noise profile; `wide`: [`floor_under`]), a stream's audio `pick` (dBFS).
-    fn level(&self, hz: f64, pick: Option<Stereo>, wide: Option<f64>, profile: &[f64]) -> (f64, f64) {
-        let db = |p: f64| 10.0 * (p + 1e-14).log10();
+    /// `power` of it ([`Front::power`], [`NoiseFloor`]) in dBFS: a radio's per FFT bin, a stream's audio's.
+    fn dbfs(&self, power: f64) -> f64 {
+        self.front.air().map_or_else(|| 10.0 * (power + 1e-14).log10(), |c| metrics::bin_dbfs(power, c.fft_size()))
+    }
+    /// A channel's power and the noise under it, dBFS: a radio's over ±[`CC_HALF_HZ`] at `hz`
+    /// (`wide`: [`NoiseFloor::under`]), a stream's audio `pick`.
+    fn level(&self, noise: &NoiseFloor, hz: f64, pick: Option<Stereo>, wide: Option<f64>) -> (f64, f64) {
         let Some(p) = self.front.power(self.offset(hz), CC_HALF_HZ, pick) else { return (f64::NEG_INFINITY, f64::NEG_INFINITY) };
-        match (self.front.air(), pick) {
-            (Some(c), _) => (metrics::bin_dbfs(p, c.fft_size()), metrics::bin_dbfs(floor_under(profile, self, hz, wide), c.fft_size())),
-            (None, pick) => (db(p), pick.map_or(f64::NEG_INFINITY, |pick| db(profile[pick as usize]))),
-        }
+        (self.dbfs(p), self.dbfs(noise.under(self.nominal(hz), wide, pick)))
+    }
+    /// Its noise floor: as kept up, else as it is now.
+    fn noise(&self) -> Cow<'_, NoiseFloor> {
+        self.watched.as_ref().map_or_else(|| Cow::Owned(NoiseFloor::now(&self.front)), Cow::Borrowed)
+    }
+    /// A channel's offset from the tuned centre as set: where the noise under it is looked up, so AutoTune's
+    /// correction, moving, doesn't take one at a slice's edge from slice to slice.
+    fn nominal(&self, hz: f64) -> f64 {
+        hz - self.cfg().center_hz
     }
     /// Where it puts channels now.
     fn tuning(&self) -> Tuning {
@@ -1157,7 +1144,11 @@ impl SourceRx {
                 CarrierTap { site: t.site, carrier: t.carrier, head: t.head, cc: t.cc.clone(), iq, t0, rate: self.src.chz().head_rate(t.head).unwrap_or(rate), skipped }
             })
             .collect();
-        BlockDsp { voice, taps, time: self.src.time(), in_gap: self.src.in_gap || self.src.front.air().is_some_and(Channelizer::skipped) }
+        let in_gap = self.src.in_gap || self.src.front.air().is_some_and(Channelizer::skipped);
+        if let Some(floor) = self.src.watched.as_mut().filter(|_| !in_gap) {
+            floor.hear(&self.src.front);
+        }
+        BlockDsp { voice, taps, time: self.src.time(), in_gap }
     }
 
     fn set_tap(&mut self, mut tap: Tap) {
@@ -1397,14 +1388,10 @@ impl SysHost<'_> {
         let width = kind.width();
         let tuning = s.tuning();
         let (head, pre, start_sample, rate) = s.add_head(call.freq_hz as f64, width, r.preroll_s);
-        // The noise floor under the channel, from the source's spectrum: analog squelch, and reception.
-        let n = floor_slices(s.cfg().rate_hz);
-        let mut prof = vec![0.0f64; n];
-        s.chz().noise_profile(&mut prof);
-        let slice = floor_slice(n, s.cfg().rate_hz, call.freq_hz as f64 - s.cfg().center_hz);
-        let noise = s.chz().noise_in_band(floor_under(&prof, s, call.freq_hz as f64, width.wide()).max(1e-30), ChannelFilter::noise_bandwidth());
-        // Analog squelch: this far above the noise under the channel.
-        let squelch = s.chz().threshold(prof[slice].max(1e-30), ChannelFilter::noise_bandwidth(), ANALOG_SQUELCH_DB);
+        // The noise under the channel: its analog squelch is this far above it, and reception.
+        let floor = s.noise().under(s.nominal(call.freq_hz as f64), width.wide(), None).max(1e-30);
+        let noise = s.chz().noise_in_band(floor, ChannelFilter::noise_bandwidth());
+        let squelch = s.chz().threshold(floor, ChannelFilter::noise_bandwidth(), ANALOG_SQUELCH_DB);
         let spec = VoiceSpec::for_channel(kind, rate, start_sample as f64 / s.cfg().rate_hz + s.clock_offset_s, call.freq_hz as f64, squelch, &self.decoding);
         let voice = new_voice(&spec);
         let tape = r.tape_sink.on().then(|| VoiceTape::new(spec.clone(), call.freq_hz as f64, Some(r.preroll_s)));
@@ -2229,7 +2216,10 @@ impl Core {
         conv.tape_sink = tape_sink.clone();
         // (The engine's one copy of the sources' settings, shared.)
         let cfgs: Arc<[SourceConfig]> = std::mem::take(&mut cfg.sources).into();
-        let sources: Vec<Source> = (0..cfgs.len()).map(|i| Source::new(&cfgs, i, history)).collect();
+        let mut sources: Vec<Source> = (0..cfgs.len()).map(|i| Source::new(&cfgs, i, history)).collect();
+        for s in sources.iter_mut().filter(|s| conv.on_source(s.index)) {
+            s.watched = Some(NoiseFloor::new(s.cfg().audio, s.cfg().rate_hz));
+        }
         let rate = sources.iter().find_map(|s| s.front.air()).map_or(MIN_CHANNEL_RATE, Channelizer::output_rate);
         let ids = cfg.call_ids.clone();
         let n_sites = sites(&cfg.systems).count();
@@ -2781,7 +2771,11 @@ impl Core {
             {
                 let mut rx = self.radio.rx[source].held();
                 let tuning = rx.src.tuning();
-                self.conv.on_block(source, &mut rx.src.front, dsp.time, dsp.in_gap, tuning, &self.call_ids, &|i| Some(&self.systems[i]).filter(|s| s.enabled).map(|s| &s.cfg), &mut out);
+                let src = &mut rx.src;
+                // (A source with none of its channels isn't watched.)
+                if let Some(noise) = &src.watched {
+                    self.conv.on_block(source, &mut src.front, noise, dsp.time, dsp.in_gap, tuning, &self.call_ids, &|i| Some(&self.systems[i]).filter(|s| s.enabled).map(|s| &s.cfg), &mut out);
+                }
             }
             self.emit_conv(out);
         }
@@ -3359,17 +3353,16 @@ impl Engine {
     pub fn spectrum(&self, source: usize, bins: usize) -> Vec<f32> {
         self.shared.rx.get(source).and_then(|r| r.held().src.front.air().map(|c| c.power_spectrum(bins))).unwrap_or_default()
     }
-    /// A source's noise floor across its band in `slices` equal slices
-    /// (first at −fs/2), dBFS per FFT bin — the waterfall's floor.
-    pub fn noise_profile(&self, source: usize, slices: usize) -> Vec<f64> {
+    /// A source's noise floor across its band ([`NoiseFloor::profile`]: 64 equal slices, fewer at a low
+    /// rate, the first at −fs/2), dBFS per FFT bin — the waterfall's floor. A stream has none.
+    pub fn noise_profile(&self, source: usize) -> Vec<f64> {
         let Some(r) = self.shared.rx.get(source) else { return Vec::new() };
         let r = r.held();
-        let Some(c) = r.src.front.air() else { return Vec::new() };
-        let mut p = vec![0.0f64; slices];
-        c.noise_profile(&mut p);
-        p.iter().map(|&v| metrics::bin_dbfs(v, c.fft_size())).collect()
+        if r.src.front.air().is_none() {
+            return Vec::new();
+        }
+        r.src.noise().profile().iter().map(|&v| r.src.dbfs(v)).collect()
     }
-
 
     /// Every channel listened to now — control channels, voice channels,
     /// conventional channels — with its power and the floor under it. About
@@ -3378,8 +3371,8 @@ impl Engine {
     /// under its own lock alone, so decoding never waits on the engine's.)
     pub fn channels(&self) -> Vec<ChannelSnapshot> {
         let (control, conv) = self.core().channel_plan();
-        let snap = |s: &Source, profile: &[f64], w: &Want| {
-            let (power_db, noise_db) = s.level(w.hz, w.pick, w.wide, profile);
+        let snap = |s: &Source, noise: &NoiseFloor, w: &Want| {
+            let (power_db, noise_db) = s.level(noise, w.hz, w.pick, w.wide);
             ChannelSnapshot {
                 system: w.system,
                 site: w.site,
@@ -3400,15 +3393,14 @@ impl Engine {
         let mut voice = Vec::new();
         for (src, r) in self.shared.rx.iter().enumerate() {
             let r = r.held();
-            let mut profile = vec![0.0f64; PROFILE_SLICES];
-            r.src.front.noise_profile(&mut profile);
+            let noise = r.src.noise();
             for (w, o) in control.iter().zip(control_out.iter_mut()).chain(conv.iter().zip(conv_out.iter_mut())).filter(|(w, _)| w.src == src) {
-                *o = Some(snap(&r.src, &profile, w));
+                *o = Some(snap(&r.src, &noise, w));
             }
             for ch in r.channels.values() {
                 let system = self.shared.site_systems[ch.site as usize];
                 let w = Want { system, site: Some(ch.site), hz: ch.freq_hz, src, kind: ChannelKind::Voice, wide: ch.voice.kind().width().wide(), offset_hz: ch.voice.offset_hz(), quality: ch.voice.quality(), calls: ch.slots.calls.iter().flatten().count(), ..Default::default() };
-                voice.push(snap(&r.src, &profile, &w));
+                voice.push(snap(&r.src, &noise, &w));
             }
         }
         let mut out: Vec<ChannelSnapshot> = control_out.into_iter().flatten().chain(voice).chain(conv_out.into_iter().flatten()).collect();
@@ -3429,18 +3421,8 @@ impl Engine {
             let r = r.held();
             let s = &r.src;
             let mut k = Scoped::new(sink, key);
-            let mut p = vec![0.0f64; PROFILE_SLICES];
-            s.front.noise_profile(&mut p);
             if s.front.sample_position() > 0 {
-                // (A radio's: the middle of its band's slices; a stream's: its mixed audio's floor.)
-                let (_, noise) = s.level(0.0, Some(Stereo::Mix), None, &p);
-                k.gauge("noise", match s.front.air() {
-                    Some(c) => {
-                        p.sort_by(|a, b| a.total_cmp(b));
-                        metrics::bin_dbfs(p[p.len() / 2], c.fft_size())
-                    }
-                    None => noise,
-                });
+                k.gauge("noise", s.dbfs(s.noise().typical()));
             }
             if let Some(e) = s.error_ppm() {
                 k.gauge("ppm", e);
@@ -3455,9 +3437,7 @@ impl Engine {
             if s.front.sample_position() == 0 {
                 continue;
             }
-            let mut p = vec![0.0f64; PROFILE_SLICES];
-            s.front.noise_profile(&mut p);
-            let (sig, noise) = s.level(l.hz, l.pick, l.wide, &p);
+            let (sig, noise) = s.level(&s.noise(), l.hz, l.pick, l.wide);
             let mut k = Scoped::new(sink, l.key);
             k.gauge("noise", noise);
             match l.open {
@@ -4359,6 +4339,31 @@ mod tests {
         let mut sys = SystemConfig::trunked(short_name, vec![SiteConfig { control_channels: vec![851.0125e6], ..Default::default() }]);
         f(&mut sys);
         EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() }
+    }
+
+    /// Only a source with conventional channels has its noise floor kept up; another's is measured when it's asked for.
+    #[test]
+    fn a_noise_floor_is_kept_up_only_where_the_band_is_watched() {
+        let mut cfg = one_site("s", |_| {});
+        cfg.sources.push(SourceConfig { center_hz: 155e6, rate_hz: 1.2e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() });
+        cfg.systems.push(SystemConfig::conventional("c"));
+        cfg.conventional.push(ConvChannel { system: 1, ..ConvChannel::new(155.1e6, ConvMode::Fm) });
+        let e = Core::new(cfg).unwrap();
+        for (i, watched) in [(0, false), (1, true)] {
+            let mut rx = e.radio.rx(i);
+            assert_eq!(rx.src.watched.is_some(), watched, "source {i}");
+            let mut iq = vec![Complex32::default(); (rx.src.cfg().rate_hz * 0.3) as usize];
+            crate::nxdn::synth::add_noise(&mut iq, 0.1, &mut 7);
+            let mut at = 0;
+            while at < iq.len() {
+                let (used, ran) = rx.src.chz_mut().feed(&iq[at..]);
+                at += used;
+                if ran {
+                    rx.decode_block();
+                }
+            }
+            assert!(rx.src.noise().typical() > 0.0, "source {i}: it has one when asked");
+        }
     }
 
     /// A quiet Capacity Plus site is locked once it has decoded, for as long as it's quiet; not
@@ -5560,7 +5565,7 @@ mod threads {
                 });
             }
             while done.load(std::sync::atomic::Ordering::SeqCst) < 2 {
-                let _ = (e.status(), e.channels(), e.active_calls(), e.spectrum(0, 64), e.noise_profile(1, 8));
+                let _ = (e.status(), e.channels(), e.active_calls(), e.spectrum(0, 64), e.noise_profile(1));
                 std::thread::yield_now();
             }
         });

@@ -282,6 +282,118 @@ export interface DirectoryLink {
   id: string;
 }
 
+/** A system's RadioReference system: its `sid` (the number in its page's address), and whether its talkgroups are taken again each day. */
+export interface RadioReferenceLink {
+  sid: number;
+  keepUpdated?: boolean;
+}
+
+/** A conventional system's RadioReference subcategories (each `scid`, the number in its page's address: a county's or agency's Fire, Law Dispatch …), and whether their channels are taken again each day. */
+export interface RadioReferenceChannels {
+  subcats: number[];
+  keepUpdated?: boolean;
+}
+
+/** Whose RadioReference login the recorder keeps (never the login), and until when it's premium (as RadioReference writes the date). */
+export interface RadioReferenceAccount {
+  username: string;
+  premiumUntil: string;
+}
+
+/** A RadioReference trunked system a search by System ID found. */
+export interface RadioReferenceFoundSystem {
+  sid: number;
+  name: string;
+  city: string;
+  /** When it was last changed there ("": not said). */
+  updated: string;
+}
+
+/** One of a RadioReference site's frequencies: its LCN (EDACS's, LTR's, DMR's) when it gives one, whether it's marked a control channel (or an alternate one), DMR's colour code. */
+export interface RadioReferenceFreq {
+  hz: number;
+  lcn?: number;
+  control: boolean;
+  colorCode?: number;
+}
+
+/** One of a RadioReference system's sites: its numbers, name, where it is (when said), its frequencies; SmartNet 800 MHz's band plan (rebanded, splinter). */
+export interface RadioReferenceSite {
+  rfss: number | null;
+  site: number | null;
+  nac: number | null;
+  name: string;
+  lat: number | null;
+  lon: number | null;
+  freqs: RadioReferenceFreq[];
+  rebanded: boolean;
+  splinter: boolean;
+}
+
+/** A RadioReference trunked system, to add: its kind in RadioReference's words and as the recorder's (null: one it doesn't know by them), its System IDs, sites and talkgroups. */
+export interface RadioReferenceSystem {
+  sid: number;
+  name: string;
+  city: string;
+  rrType: string;
+  kind: NonNullable<System["type"]> | null;
+  nxdnType: "typeC" | "typeD" | null;
+  sysIds: { sysId: number; wacn: number | null }[];
+  sites: RadioReferenceSite[];
+  talkgroups: Talkgroup[];
+}
+
+/** What taking a list into a system's talkgroups did: added, given new names, names kept (yours), dropped (gone from the list). */
+export interface MergedRows {
+  added: number;
+  updated: number;
+  kept: number;
+  removed: number;
+}
+
+/** One talkgroup taking a list would do something with: `was` as it is (absent: added), `theirs` with the list's names (absent: removed; `kept`: what the list calls it, yours staying). */
+export interface RowChange {
+  change: "added" | "updated" | "kept" | "removed";
+  was?: Talkgroup;
+  theirs?: Talkgroup;
+}
+
+/** What taking a system's names from RadioReference would do; nothing of it is kept. */
+export interface RadioReferencePreview {
+  sid: number;
+  /** The RadioReference system's name and city. */
+  name: string;
+  city: string;
+  merged: MergedRows;
+  changes: RowChange[];
+  /** The whole list as it would be, each row with its origin (setTalkgroups takes it, with no `from`). */
+  talkgroups: Talkgroup[];
+  /** The sites it would name: each one's place in the system's `sites`, its name now ("": none), RadioReference's. */
+  sites: { index: number; was: string; name: string }[];
+}
+
+/** How a system's last update from RadioReference went. */
+export interface RadioReferenceUpdated {
+  /** The trunked system taken from (0: a conventional system's, from `subcats`). */
+  sid: number;
+  /** The subcategories a conventional system's channels came from. */
+  subcats?: number[];
+  /** When (Unix s). */
+  at: number;
+  merged: MergedRows;
+  /** Sites given RadioReference's names. */
+  sitesNamed: number;
+  /** Why it didn't (the list is as it was). */
+  error?: string;
+}
+
+/** RadioReference as the recorder has it: the login's account (absent: signed out), whether this build has an app key (else signing in takes one), each linked system's last update by short name. */
+export interface RadioReferenceStatus {
+  account?: RadioReferenceAccount;
+  appKey: boolean;
+  updates: Record<string, RadioReferenceUpdated>;
+}
+
 /** A shared system's sharing: no FCC call sign yet (not shared until it has one), waiting (to decode it a while first), shared (when last), or its last error. */
 export interface ShareStatus {
   state: "needsCallSign" | "waiting" | "shared" | "error";
@@ -359,6 +471,8 @@ export interface System {
   siteNames?: SiteName[];
   /** The directory's record of it, from its last share (shares land on it). */
   directory?: DirectoryLink;
+  /** The RadioReference system its talkgroups (and its sites' names) are taken from, with your own premium login. */
+  radioReference?: RadioReferenceLink;
   /** "smartnet": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM).
    *  "dmr": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every
    *  control channel and `dmrChannelsHz` frequency is watched.
@@ -444,6 +558,8 @@ export interface Site {
   name?: string;
   /** The community directory's ID for it, from the system's last share. */
   directoryId?: string;
+  /** The name RadioReference gives it, as taken: while it's its name, the name is RadioReference's (a share says so). */
+  radioReferenceName?: string;
   enabled: boolean;
   controlChannelsHz: number[];
   modulation: "auto" | "fsk4" | "qpsk";
@@ -692,6 +808,8 @@ export interface Conventional {
   name?: string;
   /** Its channels' FCC licenses by frequency (they can be different licensees'): see FccLicenses. */
   fcc?: FccLicenses;
+  /** The RadioReference subcategories its channels are taken from, with your own premium login. */
+  radioReference?: RadioReferenceChannels;
   enabled: boolean;
   /** Open threshold above the noise floor, dB (each channel may have its own). */
   squelchDb: number;
@@ -3175,6 +3293,16 @@ export type FromRecorder =
   | { type: "licenseResult"; id: number; results: LicenseResultRow[]; error: string | null }
   /** Answers callSignQuery: each active call sign's holder (unknown or lapsed ones left out), or why there are none. */
   | { type: "callSignResult"; id: number; results: CallSignHolder[]; error: string | null }
+  /** RadioReference as the recorder has it (whose login, each linked system's last update): on connecting and as it changes. Control only. */
+  | ({ type: "radioReference" } & RadioReferenceStatus)
+  /** Answers radioReferenceFind: the systems with that System ID, or why there are none. */
+  | { type: "radioReferenceFound"; id: number; systems: RadioReferenceFoundSystem[]; error: string | null }
+  /** Answers radioReferenceSignIn, radioReferenceSignOut, radioReferenceUpdate and radioReferenceChannels: done, or why not. */
+  | { type: "radioReferenceDone"; id: number; error: string | null }
+  /** Answers radioReferencePreview: what the update would do, or why it can't. */
+  | { type: "radioReferencePreview"; id: number; preview: RadioReferencePreview | null; error: string | null }
+  /** Answers radioReferenceSystem: the system, to add, or why not. */
+  | { type: "radioReferenceSystem"; id: number; system: RadioReferenceSystem | null; error: string | null }
   | ({ type: "sourceProfile" } & SourceProfile)
   /** A folder on the recorder's computer (answers listDir). */
   | ({ type: "dir" } & DirListing)
@@ -3199,7 +3327,7 @@ export type FromRecorder =
   | { type: "host"; t: number; values: Record<string, number>; platform: PlatformInfo; problems: Problem[] }
   /** Every 2 s (desktop app), to control access only: where the built-in interface can be reached. */
   | ({ type: "reach" } & Reach)
-  /** Topic rf:<source>, every second: the noise floor across the band (64 slices, dBFS per bin) and the channels on it. */
+  /** Topic rf:<source>, every second: the noise floor across the band (64 equal slices, fewer under 1.92 MS/s; dBFS per bin) and the channels on it. */
   | { type: "rfDetail"; source: number; profile: number[]; channels: ChannelSnapshot[] }
   /** Topic decode:<shortName>, every second: a system's decoding, for those watching its `decode:<short name>` topic: its channels, each running site's detail, the patches standing now (each once, however many sites hear it). */
   | { type: "decodeDetail"; system: string; channels: ChannelSnapshot[]; sites: SiteDetail[]; patches: Patch[] }
@@ -3284,6 +3412,20 @@ export type ToRecorder =
   /** Who is licensed on these frequencies within `radiusM` of (lat, lon): sent to trunkrecorder.pro; answered with licenseResult. */
   /** Who holds these call signs (heard on the air): sent to trunkrecorder.pro, no location; answered with callSignResult. */
   | { type: "callSignQuery"; id: number; callSigns: string[] }
+  /** Sign in to RadioReference with your own premium login (and an app key, for a build without one): checked with RadioReference, then kept by the recorder, never sent back. */
+  | { type: "radioReferenceSignIn"; id: number; username: string; password: string; appKey?: string }
+  /** Forget the RadioReference login. */
+  | { type: "radioReferenceSignOut"; id: number }
+  /** The RadioReference systems with System ID `sysId`: answered with radioReferenceFound. */
+  | { type: "radioReferenceFind"; id: number; sysId: number }
+  /** Link system `system` to RadioReference system `sid` and take its talkgroups (what you typed or loaded stays) and its sites' names now. */
+  | { type: "radioReferenceUpdate"; id: number; system: string; sid: number }
+  /** What radioReferenceUpdate would do, nothing linked or kept: answered with radioReferencePreview. An update within a few minutes takes what this showed. */
+  | { type: "radioReferencePreview"; id: number; system: string; sid: number }
+  /** Link conventional system `system` to RadioReference subcategories `subcats` and add their channels now (those it has stay as they are). */
+  | { type: "radioReferenceChannels"; id: number; system: string; subcats: number[] }
+  /** RadioReference system `sid` as it has it, to add: answered with radioReferenceSystem. */
+  | { type: "radioReferenceSystem"; id: number; sid: number }
   | { type: "licenseQuery"; id: number; lat: number; lon: number; radiusM: number; signals: { freqHz: number; widthHz?: number }[] }
   /** Look at source `source`'s band (tuned to `centerHz`; a capture keeps its own) for its roll-off; answered with sourceProfile. Not while recording. */
   | { type: "profileSource"; source: number; centerHz: number }

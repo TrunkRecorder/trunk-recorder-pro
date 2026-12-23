@@ -106,16 +106,16 @@ fn source(mut s: Source) -> Source {
 }
 
 fn system(s: System) -> System {
-    let mut s = shown!(s, System { id, short_name, name, receive_on, fcc, share, share_site_names, share_talkgroups, site_names, directory, kind, enabled, unit_names, recording, record_talkgroups, default_mode, nxdn_type, signals, preferred_site, sites }
+    let mut s = shown!(s, System { id, short_name, name, receive_on, fcc, share, share_site_names, share_talkgroups, site_names, directory, radio_reference, kind, enabled, unit_names, recording, record_talkgroups, default_mode, nxdn_type, signals, preferred_site, sites }
         withheld { keys, plugins, plugin_delays, other });
     s.signals = s.signals.into_iter().map(signal).collect();
-    s.sites = s.sites.into_iter().map(|x| shown!(x, Site { id, name, directory_id, enabled, control_channels_hz, modulation, expect, voice_channels_hz, bandplan, bandplan_base_hz, bandplan_spacing_hz, bandplan_offset, bandplan_high_hz, lcn_table_hz, dmr_channels_hz, color_code, nxdn_rate, nxdn_channels_hz, ran, esk }
+    s.sites = s.sites.into_iter().map(|x| shown!(x, Site { id, name, directory_id, radio_reference_name, enabled, control_channels_hz, modulation, expect, voice_channels_hz, bandplan, bandplan_base_hz, bandplan_spacing_hz, bandplan_offset, bandplan_high_hz, lcn_table_hz, dmr_channels_hz, color_code, nxdn_rate, nxdn_channels_hz, ran, esk }
         withheld { other })).collect();
     s
 }
 
 fn conventional(v: Conventional) -> Conventional {
-    let mut v = shown!(v, Conventional { id, short_name, name, fcc, enabled, squelch_db, auto_squelch, demod, channels, signals, recording, unit_names }
+    let mut v = shown!(v, Conventional { id, short_name, name, fcc, radio_reference, enabled, squelch_db, auto_squelch, demod, channels, signals, recording, unit_names }
         withheld { channel_file, channel_file_status, plugins, plugin_delays, keys, other });
     v.channels = v.channels.into_iter().map(|x| shown!(x, Channel { freq_hz, mode, name, talkgroup, code, slot, match_talkgroup, description, tag, group, squelch_db, bandwidth_khz, enabled, receive_on, auto_tune, stereo, denoise_db })).collect();
     v.signals = v.signals.into_iter().map(signal).collect();

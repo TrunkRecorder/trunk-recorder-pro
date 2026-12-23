@@ -3739,6 +3739,7 @@ dependencies = [
  "percent-encoding",
  "postgres",
  "ring",
+ "roxmltree",
  "rtlsdr-nusb",
  "rusqlite",
  "rust-embed",

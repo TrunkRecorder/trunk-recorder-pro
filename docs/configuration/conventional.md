@@ -30,6 +30,7 @@ anywhere a source covers, including alongside a trunked system. Analog channels 
 | `name` | | `""` | string | What people call it ("County Fire"), for display |
 | `id` | | given | integer | The system's number, as a [trunked system's](systems.md#keys-for-every-trunked-system): given when the config is read, the same through renames, never reused. Leave it to the recorder |
 | `fcc` | | `{}` | object | Optional: who is licensed on each channel's frequency (they can be different licensees'). See [FCC licenses](systems.md#fcc-licenses) |
+| `radioReference` | | none | object | The RadioReference subcategories its channels are taken from: `{ subcats, keepUpdated }`. See [RadioReference](#radioreference) |
 | `enabled` | | `true` | bool | `false` keeps it without recording any of its channels. Switched while recording, it stops or starts at once and the other systems keep recording ([Stopping one system](../guides/dashboard.md#stopping-one-system)) |
 | `squelchDb` | | `8` | number | How far above the measured noise floor a signal must rise to open a channel, dB, 3–40. With `autoSquelch`, the lowest the learned squelch goes |
 | `autoSquelch` | | `true` | bool | Each channel learns its squelch from what opens it: over the hiss and whistles (analog) or carriers nothing decodes on (digital), under the traffic it hears. See [Auto squelch](../guides/conventional.md#auto-squelch) |
@@ -199,6 +200,21 @@ in the call (half a second; the squelch's hang if that's longer); the quiet afte
 
 In a channel file, a row with no frequency is a stream's when the file has a `Stereo` column (written
 when one of its rows is a stream's).
+
+## RadioReference
+
+With your RadioReference premium login ([signing in](systems.md#radioreference)), a conventional
+system's channels can be taken from RadioReference: on its card, **RadioReference** → paste one or more
+subcategory pages (a county's or agency's Fire Dispatch, Law …) or their numbers → **Take channels**.
+
+Each frequency becomes a channel with its name, description, tag, mode and code. RadioReference's codes
+read as a pasted table's do: `151.4 PL`, `023 DPL`, a P25 NAC, DMR's colour code, slot and talkgroup,
+NXDN's RAN. Carrier squelch (`CSQ`) is any. FM, AM, P25, DMR and NXDN channels are taken; other modes
+(D-Star, Fusion, telemetry) are left out and counted.
+
+A channel the system already has (the same frequency, code, slot and talkgroup) stays as you have it.
+New ones are added. None is renamed or removed. **Keep updated** adds new ones once a day. While the
+channels are a [channel file](#channel-file-channelfile)'s, they aren't taken: that file is theirs.
 
 ## Channel file (`channelFile`)
 

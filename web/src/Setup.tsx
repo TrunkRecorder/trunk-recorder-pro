@@ -1,3 +1,4 @@
+import { RadioReferenceAdd, RadioReferenceConventional, RadioReferenceTrunked } from "./RadioReference.tsx";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { INDEX_USES } from "./storeIndexes.ts";
 import { range, rangeText, within, type Limited } from "./limits.ts";
@@ -1794,6 +1795,8 @@ const systemKeys = (c: Config) => [...c.systems.map(sysKey), ...c.conventional.m
 /** The Systems tab: every system, trunked or conventional, one card each; then what's on the air. */
 function SystemsTab(props: { c: Config }) {
   const { c } = props;
+  const [fromRr, setFromRr] = useState(false);
+  const rrKnown = useSelect((s) => s.radioReference !== null);
   const addTrunked = () =>
     updateConfig((x) => {
       const n = newSystem(x);
@@ -1822,8 +1825,10 @@ function SystemsTab(props: { c: Config }) {
                 { label: "Trunked", hint: "P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA", onClick: addTrunked },
                 { label: "Conventional", hint: "FM, AM, P25, DMR, NXDN channels", onClick: addConventional },
                 { label: "Import…", hint: "A Trunk Recorder config · a directory download", onClick: () => openGuide("import") },
+                ...(rrKnown ? [{ label: "From RadioReference…", hint: "Its sites and talkgroups, with your premium login", onClick: () => setFromRr(true) }] : []),
               ]}
             />
+            {fromRr && <RadioReferenceAdd onClose={() => setFromRr(false)} />}
           </>
         }
       >
@@ -2019,6 +2024,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
         foldKey={`fcc:conv:${name}`}
         hint={<>Who holds each frequency <Info>Who is licensed on each channel's frequency (they can be different licensees'). Identify looks them up; Motorola P25 channels say theirs on the air.</Info></>}
       />
+      <RadioReferenceConventional v={conv} k={k} />
       {chans.some((c) => !modeInfo(c.mode).analog) && (
         <Group title="Talkgroup names" hint={<>Digital channels' <Info>For the talkgroups its P25, DMR and NXDN channels name on the air. A row's own name is for calls filed under its TG Number.</Info></>}>
           <TalkgroupsField sys={conv} />
@@ -3324,6 +3330,7 @@ export function SystemCard(props: { c: Config; i: number }) {
         foldKey={`fcc:${sysKey(sys, i, c.systems)}`}
         hint={<>Who holds each frequency <Info>Who is licensed on each frequency. Motorola P25 sites say their call signs on the air; Identify looks licensees up. Plugins are told them.</Info></>}
       />
+      <RadioReferenceTrunked sys={sys} i={i} />
       <Group title="Talkgroups and units">
         <TalkgroupsField sys={sys} needs={need(`tg-${sys.shortName}`)} anchor={`tg-${sys.shortName}`} />
         <UnitNamesField

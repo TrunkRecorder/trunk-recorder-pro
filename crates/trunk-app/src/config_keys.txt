@@ -75,6 +75,7 @@ Conventional.keys string
 Conventional.name string
 Conventional.pluginDelays array
 Conventional.plugins object
+Conventional.radioReference object
 Conventional.recording object
 Conventional.shortName string
 Conventional.signals array
@@ -134,6 +135,10 @@ PluginSetup.settings object
 PluginSetup.shareDecrypted boolean
 PluginSetup.sitesOff array
 PluginSetup.systemsOff array
+RadioReferenceChannels.keepUpdated boolean
+RadioReferenceChannels.subcats array
+RadioReferenceLink.keepUpdated boolean
+RadioReferenceLink.sid number
 Recording.analogLevelDb number
 Recording.archiveFilesOnFailure boolean
 Recording.archiveM4a boolean
@@ -211,6 +216,7 @@ Site.modulation string
 Site.name string
 Site.nxdnChannelsHz array
 Site.nxdnRate string
+Site.radioReferenceName string
 Site.ran number
 Site.voiceChannelsHz array
 SiteIdentity.colorCode null|number
@@ -248,6 +254,7 @@ System.nxdnType string
 System.pluginDelays array
 System.plugins object
 System.preferredSite string
+System.radioReference object
 System.receiveOn array
 System.recordTalkgroups object
 System.recording object

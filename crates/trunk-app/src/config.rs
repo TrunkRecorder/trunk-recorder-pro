@@ -1124,6 +1124,10 @@ pub struct System {
     /// The directory's record of it, once shared (or added from the directory).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<DirectoryLink>,
+    /// The RadioReference system its talkgroups are taken from (and its sites' names), with
+    /// the user's own premium login; none: not linked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radio_reference: Option<RadioReferenceLink>,
     #[serde(rename = "type")]
     pub kind: SystemKind,
     pub enabled: bool,
@@ -1439,6 +1443,10 @@ pub struct Site {
     /// The directory's ID for this site, once shared (or added from the directory).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub directory_id: String,
+    /// The name RadioReference gives this site, as it was taken: while it's the site's
+    /// name, the name is RadioReference's (a share says so); renamed since, it's yours.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub radio_reference_name: String,
     pub enabled: bool,
     pub control_channels_hz: Vec<f64>,
     pub modulation: Modulation,
@@ -1586,6 +1594,33 @@ pub struct SiteName {
 #[serde(rename_all = "camelCase", default)]
 pub struct DirectoryLink {
     pub id: String,
+}
+
+/// A system's RadioReference system (its `sid`, the number in its page's address), and
+/// whether its talkgroups are taken again each day.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RadioReferenceLink {
+    pub sid: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_updated: bool,
+}
+
+/// A conventional system's RadioReference subcategories (each `scid`, the number in its page's
+/// address), and whether their channels are taken again each day.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RadioReferenceChannels {
+    pub subcats: Vec<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_updated: bool,
+}
+
+impl System {
+    /// Whether site `site`'s name is the one RadioReference gave it.
+    pub fn site_named_by_radio_reference(&self, site: &Site) -> bool {
+        !site.radio_reference_name.is_empty() && site.name.trim() == site.radio_reference_name
+    }
 }
 
 /// A system's FCC licenses, by frequency (Hz on the 6.25 kHz raster, as a
@@ -2037,6 +2072,7 @@ impl Default for System {
             share_talkgroups: true,
             site_names: vec![],
             directory: None,
+            radio_reference: None,
             fcc: BTreeMap::new(),
             kind: SystemKind::P25,
             enabled: true,
@@ -2060,6 +2096,7 @@ impl Default for Site {
             id: SiteId::default(),
             name: String::new(),
             directory_id: String::new(),
+            radio_reference_name: String::new(),
             enabled: true,
             control_channels_hz: vec![],
             modulation: Modulation::Auto,
@@ -2116,6 +2153,10 @@ pub struct Conventional {
     /// licensees'): see [`FccLicenses`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fcc: FccLicenses,
+    /// The RadioReference subcategories (a county's or agency's Fire, Law Dispatch …) its
+    /// channels are taken from, with the user's own premium login; none: not linked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radio_reference: Option<RadioReferenceChannels>,
     /// Record it.
     pub enabled: bool,
     /// Open threshold for every channel, dB above the measured noise floor.
@@ -2189,6 +2230,7 @@ impl Default for Conventional {
             short_name: "conv".into(),
             name: String::new(),
             fcc: BTreeMap::new(),
+            radio_reference: None,
             enabled: true,
             squelch_db: ConvConfig::default().squelch_db,
             auto_squelch: true,
@@ -4384,7 +4426,7 @@ impl Config {
                 let mut s = r.clone();
                 if let Some(now) = self.systems.iter().find(|x| same(r.id, x.id, &r.short_name, &x.short_name)) {
                     (s.plugins, s.plugin_delays, s.share, s.directory, s.fcc) = (now.plugins.clone(), now.plugin_delays.clone(), now.share, now.directory.clone(), now.fcc.clone());
-                    (s.share_site_names, s.share_talkgroups, s.site_names) = (now.share_site_names, now.share_talkgroups, now.site_names.clone());
+                    (s.share_site_names, s.share_talkgroups, s.site_names, s.radio_reference) = (now.share_site_names, now.share_talkgroups, now.site_names.clone(), now.radio_reference.clone());
                     for site in &mut s.sites {
                         if let Some(n) = now.sites.iter().find(|x| if site.id.0 != 0 { x.id == site.id } else { x.name == site.name }) {
                             site.directory_id = n.directory_id.clone();
@@ -4400,7 +4442,7 @@ impl Config {
             .map(|r| {
                 let mut v = r.clone();
                 if let Some(now) = self.conventional.iter().find(|x| same(r.id, x.id, &r.short_name, &x.short_name)) {
-                    (v.plugins, v.plugin_delays, v.fcc, v.channel_file_status) = (now.plugins.clone(), now.plugin_delays.clone(), now.fcc.clone(), now.channel_file_status.clone());
+                    (v.plugins, v.plugin_delays, v.fcc, v.channel_file_status, v.radio_reference) = (now.plugins.clone(), now.plugin_delays.clone(), now.fcc.clone(), now.channel_file_status.clone(), now.radio_reference.clone());
                 }
                 v
             })

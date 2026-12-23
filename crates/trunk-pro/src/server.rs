@@ -104,6 +104,17 @@ pub async fn serve(ctx: Arc<Ctx>, listener: std::net::TcpListener) -> std::io::R
             ctx3.interfaces_due.notified().await;
         }
     });
+    // Systems kept updated from RadioReference: each once a day, looked at every 10 minutes
+    // (the first a minute after starting).
+    let ctx4 = ctx.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        loop {
+            let ctx5 = ctx4.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::radioreference::keep_updated(&ctx5)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+        }
+    });
     #[cfg(unix)]
     tokio::spawn(reopen_log_on_hangup());
     let ctx2 = ctx.clone();
@@ -1464,6 +1475,7 @@ pub(crate) fn greeting_now(ctx: &Ctx, radios: Option<ToClient>, history: ToClien
     // Key containers waiting for a password, and which are unlocked.
     if control {
         m.push(crate::unlock::status(ctx));
+        m.push(crate::radioreference::status(ctx));
     }
     m
 }
@@ -2147,6 +2159,46 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 Ok(v) => ToClient::CallSignResult { id, results: v["results"].as_array().cloned().unwrap_or_default(), error: None },
                 Err(e) => ToClient::CallSignResult { id, results: vec![], error: Some(e) },
             })
+        }
+        // RadioReference (radioreference.rs): its requests take seconds, off the connection's task.
+        // The password goes no further than the login file.
+        Command::RadioReferenceSignIn { id, username, password, app_key } => {
+            let (ctx2, password) = (ctx.clone(), zeroize::Zeroizing::new(password));
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::sign_in(&ctx2, &username, &password, &app_key)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(ToClient::RadioReferenceDone { id, error: r.err() })
+        }
+        Command::RadioReferenceSignOut { id } => Some(ToClient::RadioReferenceDone { id, error: crate::radioreference::sign_out(ctx).err() }),
+        Command::RadioReferenceFind { id, sys_id } => {
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::find(sys_id)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(match r {
+                Ok(systems) => ToClient::RadioReferenceFound { id, systems, error: None },
+                Err(e) => ToClient::RadioReferenceFound { id, systems: vec![], error: Some(e) },
+            })
+        }
+        Command::RadioReferenceSystem { id, sid } => {
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::to_add(sid)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(match r {
+                Ok(s) => ToClient::RadioReferenceSystem { id, system: Some(Box::new(s)), error: None },
+                Err(e) => ToClient::RadioReferenceSystem { id, system: None, error: Some(e) },
+            })
+        }
+        Command::RadioReferencePreview { id, system, sid } => {
+            let ctx2 = ctx.clone();
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::preview(&ctx2, &system, sid)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(match r {
+                Ok(p) => ToClient::RadioReferencePreview { id, preview: Some(Box::new(p)), error: None },
+                Err(e) => ToClient::RadioReferencePreview { id, preview: None, error: Some(e) },
+            })
+        }
+        Command::RadioReferenceUpdate { id, system, sid } => {
+            let ctx2 = ctx.clone();
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::update(&ctx2, &system, sid)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(ToClient::RadioReferenceDone { id, error: r.err() })
+        }
+        Command::RadioReferenceChannels { id, system, subcats } => {
+            let ctx2 = ctx.clone();
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::update_channels(&ctx2, &system, &subcats)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(ToClient::RadioReferenceDone { id, error: r.err() })
         }
         // (The plan asks the engine for its sites: off the async workers.)
         Command::TuneGain(req) => {
@@ -4023,6 +4075,13 @@ mod tests {
             (r#"{"type":"deleteData","id":1,"kinds":[]}"#, C),
             (r#"{"type":"compactData","id":1}"#, C),
             (r#"{"type":"createToken","id":1,"name":"intruder","access":"control"}"#, C),
+            (r#"{"type":"radioReferenceSignIn","id":1,"username":"u","password":"p"}"#, C),
+            (r#"{"type":"radioReferenceSignOut","id":1}"#, C),
+            (r#"{"type":"radioReferenceFind","id":1,"sysId":937}"#, C),
+            (r#"{"type":"radioReferenceUpdate","id":1,"system":"dcfd","sid":6999}"#, C),
+            (r#"{"type":"radioReferenceChannels","id":1,"system":"conv","subcats":[1234]}"#, C),
+            (r#"{"type":"radioReferenceSystem","id":1,"sid":6999}"#, C),
+            (r#"{"type":"radioReferencePreview","id":1,"system":"dcfd","sid":6999}"#, C),
             (r#"{"type":"quit"}"#, C),
         ]
     }

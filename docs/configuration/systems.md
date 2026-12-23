@@ -37,6 +37,7 @@ a system of its own.)
 | `shareTalkgroups` | | `true` | bool | Whether its shares say its name and its talkgroups' names, descriptions, tags, groups, modes and priorities. `false` leaves them out. Nothing without `share` |
 | `siteNames` | | `[]` | array | Names for sites it isn't recorded from. See [Neighbours' names](#neighbours-names) |
 | `directory` | | none | object | Set by its first share (or an import from the directory): the directory's record of it, `{ id }`. Shares land on that record. What changes as it's shared (the record's version, when it was last shared) is kept in the store, so sharing doesn't change the config again |
+| `radioReference` | | none | object | The RadioReference system its talkgroups and sites' names are taken from: `{ sid, keepUpdated }`. `sid` is the number in its page's address (`radioreference.com/db/sid/6999`); `keepUpdated: true` takes them again once a day. See [RadioReference](#radioreference) |
 | `type` | | `"p25"` | string | `"p25"`, `"smartnet"`, `"dmr"`, `"nxdn"`, `"edacs"`, `"ltr"` or `"tetra"` (any case). Anything else is refused when the config is read |
 | `enabled` | | `true` | bool | `false` keeps it in the config without recording it. Switched while recording (Setup's **Record**, the dashboard's **Stop** / **Start**), it stops or starts this system at once and the others keep recording; its radios stay open ([Stopping one system](../guides/dashboard.md#stopping-one-system)). A system off at Start waits for the next one |
 | `sites` | | `[]` | array | Where it is recorded from: one entry per site. See [Keys for each site](#keys-for-each-site) |
@@ -149,6 +150,64 @@ later, waiting longer each time (up to 6 hours). Setup shows when it last shared
 a link to the system's page in the directory. The directory's answer is kept as `directory` and each site's
 `directoryId`, so later shares, and other recorders hearing other sites, build the same record.
 
+## RadioReference
+
+With your own RadioReference premium login, a system's talkgroups and its sites' names can be taken
+from its RadioReference page, and kept up to date. Every trunked kind works: P25, SmartNet / SmartZone,
+DMR, NXDN, EDACS, LTR and TETRA. LTR's talkgroups (`1-05-123`) and EDACS's AFS (`03-091`) are numbered
+the way their decoders number them. A conventional system takes channels from RadioReference
+subcategories instead ([Conventional](conventional.md#radioreference)).
+
+1. On a system's card in Setup, **RadioReference** → sign in with your RadioReference username and
+   password. The recorder checks the login with RadioReference and keeps it in its data folder
+   (`radioreference-login.json`, readable by the recorder's user alone). It is never shown again, and one
+   sign-in covers every system. **Sign out** forgets it. RadioReference's API needs a premium
+   subscription (Broadcastify feed providers get one).
+2. Paste the system's RadioReference page (or its number) and **Take talkgroups**. For P25 and SmartNet,
+   **Find System ID** asks RadioReference for the systems with the System ID the recorder hears (or a
+   site's `expect` names).
+3. It shows what would change: each talkgroup added, renamed, kept as yours and removed, and the sites
+   named. Nothing is saved until you press **Take talkgroups** there.
+4. **Update now** takes them again, showing the changes first. **Keep updated** does it once a day,
+   without asking.
+5. **Add sites…** lists the system's sites on RadioReference: tick the ones to add. Those you have are
+   marked.
+
+Taking them merges, it doesn't replace:
+- a talkgroup new to the list is added;
+- one whose names came from RadioReference gets RadioReference's names as they change, and is dropped
+  when RadioReference drops it (unless you set it to Ignore);
+- one you typed in or loaded from a file keeps your names;
+- your Ignore, priority and preferred NAC or site stay on every row.
+
+Sites with no name you gave (and those still named as RadioReference named them) get RadioReference's
+site names. A site is found by its `expect` RFSS and site number, or by a control channel RadioReference
+lists for it. Each update's result shows on the card ("212 added · 3 renamed · 2 yours kept").
+
+### Adding a system from RadioReference
+
+Setup → Systems → **Add a system** → **From RadioReference…** adds a trunked system you don't have
+yet. Sign in if you haven't, then paste its RadioReference page (or its number), or type its System ID
+(P25, SmartNet) and pick it from what RadioReference finds. The import dialog shows it first:
+
+- its sites, to tick the ones you want (none are ticked, unless there's only one or you have some
+  already), each with the frequencies RadioReference lists. The ones it marks as control channels
+  (or alternates) are the site's control channels and the rest are its voice channels; a site with none
+  marked has every frequency as a possible control channel. P25 sites keep their RFSS, site number and
+  NAC (and the System ID and WACN, when the system has just one). EDACS and LTR sites take their channels
+  by LCN, and DMR and NXDN sites watch the other frequencies. SmartNet 800 and 900 MHz sites get their
+  band plan;
+- **Near**: tick only the sites within some miles of a town or ZIP code, by where RadioReference puts
+  them. **Check which I can hear** listens to them first;
+- its kind, from RadioReference's (a kind it doesn't recognise, it asks);
+- its short name, or **Update** a system you have that's already linked to it or has one of its sites.
+
+The system added is linked to RadioReference, its talkgroups came from RadioReference (so **Update
+now** and **Keep updated** follow RadioReference's changes to them), and its sites have RadioReference's
+names until you rename them.
+
+Nothing goes to RadioReference unless you ask, or for a system set to keep updated.
+
 ## Neighbours' names
 
 `siteNames` names the sites a system's control channels announce but it isn't recorded from. The names show on the
@@ -184,6 +243,7 @@ A site you record has its own `name`. **Add** on a neighbour gives the new site 
 | `enabled` | | `true` | bool | `false` keeps the site without recording from it (**Record** on its card) |
 | `id` | | given | integer | The site's number: given when the config is read, the same through renames, never another site's (any system's). Plugins know the site by it. Leave it to the recorder |
 | `directoryId` | | `""` | string | Set by [sharing](#sharing-with-the-directory): the directory's ID for the site |
+| `radioReferenceName` | | `""` | string | Set when the site is named from [RadioReference](#radioreference): the name it gave. While it's still the site's `name`, the name is RadioReference's (updates follow it, shares say so); rename the site and it's yours |
 | `controlChannelsHz` | | `[]` | array of numbers | P25 and SmartNet: the control channel and its alternates, Hz. The recorder hunts through them, moving on when one goes quiet for 5 s. DMR and NXDN: every frequency listed is watched at once (NXDN Type-D: the repeaters) |
 | `expect` | | `{}` | object | Site lock: only follow a control channel with this identity. See [Site lock](#site-lock-expect) |
 | `voiceChannelsHz` | | `[]` | array of numbers | Voice channels: what Find my system heard, or ones you list (Setup's **Voice channels**). Used only to place Auto sources so they cover them too (with a DMR or NXDN site's `lcnTableHz`); nothing listens to one until a grant names it |

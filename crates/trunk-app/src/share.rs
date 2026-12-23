@@ -362,6 +362,9 @@ pub fn observation(recorder: &str, app: &str, sys: &System, sites: &[&SiteStatus
             });
             if let Some(name) = sys.given_site_name(cfg).filter(|_| sys.share_site_names) {
                 site["name"] = json!(name);
+                if sys.site_named_by_radio_reference(cfg) {
+                    site["nameSource"] = json!("radioReference");
+                }
             }
             if !cfg.directory_id.is_empty() {
                 site["directoryId"] = json!(cfg.directory_id);
@@ -643,6 +646,18 @@ mod tests {
         };
         c.systems[0].site_names = vec![crate::config::SiteName { name: "Private".into(), ..Default::default() }];
         assert_eq!(shared(&c.systems[0]), [Some("north".to_string()), Some("south".into())], "a config that says nothing of it shares them");
+        // A name taken from RadioReference says so, until it's renamed.
+        let source = |sys: &System| {
+            let l = Ledger::new([sys]);
+            let sites: Vec<SiteStatus> = sys.sites.iter().enumerate().map(|(i, s)| site(i as u16, sys.site_name(s), 50)).collect();
+            let (o, _) = observation("r_0123456789abcdef", "t", sys, &sites.iter().collect::<Vec<_>>(), l.evidence("dcfd").unwrap(), None, &|_| None).unwrap();
+            o["system"]["sites"][0].get("nameSource").cloned()
+        };
+        c.systems[0].sites[0].radio_reference_name = "north".into();
+        assert_eq!(source(&c.systems[0]), Some(json!("radioReference")));
+        c.systems[0].sites[0].radio_reference_name = "North Simulcast".into();
+        assert_eq!(source(&c.systems[0]), None, "renamed since: yours");
+        c.systems[0].sites[0].radio_reference_name.clear();
         assert!(serde_json::to_value(&c.systems[0]).unwrap().get("shareSiteNames").is_none());
         // Switched off: kept so in the file, and none are said.
         c.systems[0].share_site_names = false;
