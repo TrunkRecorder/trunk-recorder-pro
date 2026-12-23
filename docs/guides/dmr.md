@@ -219,7 +219,7 @@ LC itself is not decrypted. Protocol layouts follow ETSI TS 102 361-2 V2.5.1
 
 A DMR site doesn't announce which system it belongs to, so the recorder can't tell on its own that
 two sites are the same system. If you record several sites of one system, add each under the
-system's **Sites** (**Add site**) so a call heard on both is saved once:
+system's **Sites** (**Add a site**) so a call heard on both is saved once:
 
 ```json
 { "shortName": "capmax", "type": "dmr",

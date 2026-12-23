@@ -65,12 +65,13 @@ export default [
   { name: "setup-guide", scenario: "empty", url: "#/overview", ready: `!!document.querySelector(".guide, [role=dialog]")`, settle: 500 },
 
   { name: "setup-systems", ...setup("systems") },
-  { name: "setup-conventional", ...setup("conventional") },
+  // (A conventional system's card, open, on the Systems tab: the trunked ones folded above it.)
+  { name: "setup-conventional", ...setup("systems"), storage: { "trp.setupTab": "systems", "trp.setupCards": JSON.stringify({ "sys:dcfd": false, "sys:wmata": false, "conv:ops": true }) }, height: 1300 },
   { name: "setup-radios", ...setup("radios") },
   { name: "setup-recording", ...setup("recording"), height: 1300 },
   { name: "setup-data", ...setup("data"), height: 1300 },
   { name: "setup-plugins", ...setup("plugins") },
-  { name: "plugins-install", scenario: "replay", url: "#/plugins/manage", ready: `[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Install")`, settle: 500 },
+  { name: "plugins-install", scenario: "replay", url: "#/setup", storage: { "trp.setupTab": "plugins" }, prepare: [{ tab: "Install" }], ready: `[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Install")`, settle: 500 },
   { name: "interfaces", scenario: "replay", url: "#/interfaces", settle: 1500 },
 
   { name: "listen", scenario: "replay", live: true, url: "#/listen", settle: 1000 },

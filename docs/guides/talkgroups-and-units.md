@@ -102,7 +102,7 @@ The `Mode` column uses RadioReference's letters. Two things depend on it:
 `De` and `Te` (encrypted only sometimes) are recorded. Analog only makes sense on a SmartNet
 system with analog channels; see [SmartNet](smartnet.md#analog-and-digital-voice).
 
-A conventional system has a talkgroup file of its own too, shown in Setup → **Conventional** (as
+A conventional system has a talkgroup file of its own too, shown in Setup → **Systems**, on its card (as
 **Talkgroup names**) once the system has a P25, DMR or NXDN channel. Those channels name the
 talkgroups they hear by it; it isn't shared with a trunked system. See
 [Conventional channels](conventional.md#talkgroup-names-on-digital-channels).
@@ -201,8 +201,23 @@ A system can have its own names for radio IDs ("Engine 12" for 1234). This is Tr
 each name remembers where it came from.
 
 To name one radio, open it on the **Radio system** page and click **Name it** (or **Edit names**).
-The name is its own line, put ahead of any patterns so it wins; clearing it takes the line out, so a
-pattern may name the radio again. It applies at once, even while recording.
+The name is its own line, and a radio's own line always wins over ranges and patterns; clearing it
+takes the line out, so a range or pattern may name the radio again. It applies at once, even while
+recording.
+
+To name many radios at once, where IDs come in blocks (a county's, an agency's), use **Radios by
+range** on the system card, under **Unit names**. Type the IDs and their name, and **Add**:
+
+| Radio IDs | Name | Radio 89152 is named |
+|---|---|---|
+| `89000-89999` | `DOT Truck` | DOT Truck |
+| `89*` | `DOT Truck $1` | DOT Truck 152 |
+| `89?*` | `DOT District $1 Truck $2` | DOT District 1 Truck 52 |
+
+A range is two IDs and a dash, both included. In a pattern, `?` is one digit and `*` any number of
+digits, as in a talkgroup list; the name can use what each run of them matched as `$1`, `$2` and so
+on. The line shows the name it gives an ID it takes, and each one added is listed with **×** to
+take it out. They're lines of the same file, so **Download** has them too.
 
 The file has no header. Each line is a unit ID and its name:
 
@@ -211,17 +226,27 @@ The file has no header. Each line is a unit ID and its name:
 1234,Engine 12
 1235,Truck 4
 0x1C13,Medic 13
+8000-8099,Brush
+55*,Cruiser $1
 /^7(\d{3})$/,Medic $1
 ```
 
 - A plain number names only that radio. It's decimal: `1013` is radio 1013.
 - A number after `0x` is hex, as MDC1200 IDs are programmed: `0x1C13` is radio 7187. It's kept as
   the decimal ID, so **Download** writes `7187,Medic 13`, as Trunk Recorder reads it.
+- A range (`8000-8099`) or a pattern of digits (`55*`) names every radio it takes, as **Radios by
+  range** adds them (above): `55*` names radio 55123 "Cruiser 123".
 - A pattern between slashes is a regular expression matched against the unit ID. The name can use
-  its groups as `$1` or `\1`: the line above names radio 7042 "Medic 042".
-- The first line that matches wins.
-- Lines starting with `#` are skipped, and so are lines whose pattern isn't a valid regular
-  expression or whose ID after `0x` isn't hex (the card counts them as **unreadable**).
+  its groups as `$1` or `\1`: the line above names radio 7042 "Medic 042". The name is the whole
+  name, groups filled in (`/^47/,Console` names 47153 "Console").
+- A radio's own line wins wherever it is in the file. Otherwise the first range or pattern that
+  takes it wins.
+- Lines starting with `#` are skipped, and so are lines whose unit is none of these (a pattern that
+  isn't a valid regular expression, an ID after `0x` that isn't hex): the card counts them as
+  **unreadable**.
+
+Trunk Recorder reads IDs and regular expressions; it skips ranges and `?`/`*` patterns. To share a
+file with it, write those as regular expressions (`55*` is `/^55(\d*)$/`).
 
 Beside it, **Show a radio as** chooses which name wins, between this file and the talker
 aliases radios send (below). It is Trunk Recorder's `unitTagsMode`:

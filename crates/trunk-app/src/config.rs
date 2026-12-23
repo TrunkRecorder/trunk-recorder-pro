@@ -1108,6 +1108,19 @@ pub struct System {
     /// ([`crate::share`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub share: bool,
+    /// Its shares say the names its sites were given too ([`System::given_site_name`]): on, unless
+    /// switched off. Nothing without `share`.
+    #[serde(skip_serializing_if = "Clone::clone")]
+    pub share_site_names: bool,
+    /// Its shares say its talkgroups' names (alpha tags, descriptions, tags, groups, modes,
+    /// priorities) and its own name too, each row with where it came from ([`crate::share`]):
+    /// on, unless switched off. Nothing without `share`.
+    #[serde(skip_serializing_if = "Clone::clone")]
+    pub share_talkgroups: bool,
+    /// Names for sites it isn't recorded from (the neighbours its control channels announce):
+    /// see [`SiteName`]. A recorded site's name is its own ([`Site::name`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub site_names: Vec<SiteName>,
     /// The directory's record of it, once shared (or added from the directory).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<DirectoryLink>,
@@ -1543,6 +1556,29 @@ impl<'de, T: Serialize + serde::de::DeserializeOwned> Deserialize<'de> for Kept<
     }
 }
 
+/// What a site a system announces is called, for the interface alone (nothing records by it, and
+/// it's never shared):
+///
+/// ```json
+/// "siteNames": [{ "site": { "wacn": 781824, "sysId": 1111, "rfss": 1, "site": 7 }, "name": "North Tower" },
+///               { "site": { "wacn": 781824, "sysId": 1111, "rfss": 1, "site": 8 }, "near": "Huntington, WV", "from": "directory" }]
+/// ```
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SiteName {
+    /// Its address, in the fields its kind's sites state (P25: `wacn`, `sysId`, `rfss`, `site`);
+    /// a network field left out is the system's own.
+    pub site: SiteIdentity,
+    /// Its name; empty: only where it is ([`SiteName::near`]) is known.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// The city or county of its licensed tower, as the directory places it (empty: not known). Not a name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub near: String,
+    #[serde(skip_serializing_if = "is_default")]
+    pub from: SiteNameFrom,
+}
+
 /// A system's record in the community directory: its ID there. (What
 /// changes as it's shared, the version and when, is kept beside the config,
 /// not in it: [`crate::share::Ledger::unsaved`].)
@@ -1623,6 +1659,15 @@ choice! {
     }
 }
 
+
+choice! {
+    /// Where a [`SiteName`]'s name came from: the user (never replaced), or the directory.
+    pub enum SiteNameFrom {
+        #[default]
+        User = "user",
+        Directory = "directory",
+    }
+}
 
 choice! {
     /// A trunked system's protocol (`type`).
@@ -1860,6 +1905,14 @@ impl System {
         if site.name.trim().is_empty() { &self.short_name } else { site.name.trim() }
     }
 
+    /// The name someone gave `site`: not the system's short name, nor one made from it for a site
+    /// added without one (`dcfd-1-3`, `dcfd-2`: the interface's newSiteName).
+    pub fn given_site_name<'a>(&self, site: &'a Site) -> Option<&'a str> {
+        let name = site.name.trim();
+        let made = name.strip_prefix(self.short_name.as_str()).is_some_and(|rest| rest.is_empty() || (rest.starts_with('-') && rest.bytes().all(|b| b == b'-' || b.is_ascii_digit())));
+        (!name.is_empty() && !made).then_some(name)
+    }
+
     /// A system of one site, for code (and tests) that has only those fields.
     pub fn one_site(short_name: &str, site: Site) -> System {
         System { short_name: short_name.into(), sites: vec![site], ..Default::default() }
@@ -1980,6 +2033,9 @@ impl Default for System {
             name: String::new(),
             receive_on: Vec::new(),
             share: false,
+            share_site_names: true,
+            share_talkgroups: true,
+            site_names: vec![],
             directory: None,
             fcc: BTreeMap::new(),
             kind: SystemKind::P25,
@@ -4289,7 +4345,7 @@ impl Config {
 
     /// `run` (the config recording started with, and what its radios have taken since:
     /// a gain set live) with what applies while recording as it is here: a system's
-    /// plugins and their delays, sharing and its directory link, its FCC call signs (the
+    /// plugins and their delays, sharing and its directory link, its neighbours' names, its FCC call signs (the
     /// recorder learns them as it hears them), a channel file's status, a source's name,
     /// and every other part of the config. What's left of the run's is what it reads only
     /// when it starts: its sources as the radios take them ([`Source::radio`]), the
@@ -4315,6 +4371,7 @@ impl Config {
                 let mut s = r.clone();
                 if let Some(now) = self.systems.iter().find(|x| same(r.id, x.id, &r.short_name, &x.short_name)) {
                     (s.plugins, s.plugin_delays, s.share, s.directory, s.fcc) = (now.plugins.clone(), now.plugin_delays.clone(), now.share, now.directory.clone(), now.fcc.clone());
+                    (s.share_site_names, s.share_talkgroups, s.site_names) = (now.share_site_names, now.share_talkgroups, now.site_names.clone());
                     for site in &mut s.sites {
                         if let Some(n) = now.sites.iter().find(|x| if site.id.0 != 0 { x.id == site.id } else { x.name == site.name }) {
                             site.directory_id = n.directory_id.clone();
@@ -6185,6 +6242,8 @@ mod tests {
         assert!(!edit(&|c| {
             c.systems[0].share = true;
             c.systems[0].directory = Some(Default::default());
+            c.systems[0].share_site_names = false;
+            c.systems[0].site_names.push(SiteName { name: "North Tower".into(), ..Default::default() });
             c.systems[0].sites[0].directory_id = "site_n".into();
             c.systems[0].plugins.insert("x".into(), [(CopyId::FIRST, serde_json::json!({}))].into());
         }), "sharing and plugins apply live");

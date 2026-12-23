@@ -99,7 +99,7 @@ SDK's `CallQueue` does the rest:
 - At shutdown, it keeps working until the grace period is nearly up. With
   `QueueOptions::saved_in(data_dir)`, it saves calls still waiting to `queue.jsonl` and sends them
   first at the next start.
-- It reports its health to the Health tab (`metrics`): how many calls wait, how long an upload
+- It reports its health to the Plugins page (`metrics`): how many calls wait, how long an upload
   takes, bytes sent, and whether the service is **up**, **degraded** (retries) or **down** (three
   failures in a row, or five minutes without a success while calls wait). Name the service with
   `endpoint`.
@@ -148,7 +148,7 @@ The work function runs on the queue's threads, so it has to be `Send + Sync`. Mo
 | `save_to` | none | Where to save calls still waiting at shutdown; none: they fail. `saved_in(data_dir)` sets it to `queue.jsonl` there |
 | `capacity` | 10 000 | Calls waiting beyond this, in a lane, are refused (reported as failed) |
 | `noun` | `"call"` | For the status line: `"upload"` makes "3 uploads waiting to retry" |
-| `endpoint` | none | The service's name on the Health tab (`My Service at <lane>` for a lane); none: the plugin's name, or the lane's |
+| `endpoint` | none | The service's name on the Plugins page (`My Service at <lane>` for a lane); none: the plugin's name, or the lane's |
 
 `queue.len()` is the calls queued or being worked on.
 
@@ -192,7 +192,7 @@ A plugin that doesn't use the queue (a streamer, say) can report the same itself
 `host.metrics(&Metrics { … })` when something changes, at most every few seconds: `queued`,
 `latency_ms`, `bytes_sent`, `endpoints` (each with its state), and figures of its own in `extra`,
 shown as they are. Every field is in [Protocol](protocol.md#metrics). Send `call.result` for each
-call with `host.call_result_took`, so the Health tab can tell your work from the waiting.
+call with `host.call_result_took`, so the Plugins page can tell your work from the waiting.
 
 ## 5. Say what happened: `Attempt`
 

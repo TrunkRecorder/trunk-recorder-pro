@@ -5,8 +5,130 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- **A plugin's card drops a service's old state when the plugin restarts.** A service a copy had said was down, or a
-  push destination removed since, stayed on the card and in the list of connections until a copy reported again.
+### Added
+
+- **Compressed messages for phones and remote links.** An app or interface that connects to `/api/ws?deflate=1` is
+  sent long messages compressed, which on a busy recorder is most of what it receives: in one test, 79% less text and
+  66% less overall with live audio playing. The built-in interface and client.js ask for it when the recorder is on
+  another computer. Nothing changes for clients that don't ask.
+- **Neighbouring sites have names.** Name a site your system announces but doesn't record, on the Decode page
+  (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
+  and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**
+  takes its name along. They stay on your recorder. Config: a system's `siteNames`.
+- **Look up names** (P25) asks the directory at trunkrecorder.pro what your system's neighbours are called and which
+  town or county their towers are in ("near Huntington, WV"). It is asked only when you press it, by WACN and System
+  ID alone, and never replaces a name you gave. Many sites aren't known there yet.
+- **Name radios by range** (#370). Where a system's radio IDs come in blocks, name them all at once: **Radios by range**
+  on a system's card, under Unit names, takes a range (`47000-47999`) or a pattern (`55*`, `?` one digit, `*` any), and
+  the name can use what the `?`/`*` matched (`55*` named `Cruiser $1` names 55123 "Cruiser 123"). They're lines of the
+  unit names file, so a CSV can have them too.
+
+### Changed
+
+- **Shared systems share their talkgroup names** (#138). A system you share with the directory now sends its name and
+  its talkgroups list too: alpha tags, descriptions, tags, groups, modes and priorities, each row saying where it came
+  from (typed, a file or Trunk Recorder config, RadioReference). Rows added from the directory aren't counted again.
+  It's on for systems already shared; switch **Share talkgroup names** off under **Share in the Directory** to leave
+  them out. Config: a system's `shareTalkgroups`.
+- **A radio's own name wins** over ranges and patterns, wherever its line is in the unit names file (it was the first
+  line that matched). A regular expression's name is now the whole name with its groups filled in: `/^47/,Console`
+  names 47153 "Console", not "Console153".
+- **Sharing a system now shares the names you gave its sites.** This includes systems you already share: from this
+  version, each site's name goes to the public directory with what the recorder hears, so others see it on their
+  neighbours. To leave names out, switch off **Share site names** under **Share in the Directory** (config:
+  `"shareSiteNames": false`). Do it before updating, by editing the config, if a site's name is private. Names the recorder
+  made (`dcfd-1-3`) aren't sent, nor are talkgroup names or the names you give neighbours.
+
+### Fixed
+
+- **The startup check of the recordings folder writes where calls go** (#447). With a file name format that starts
+  with folders of its own (`p25/{short_name}/…`), the check writes in `p25/`, not in the recordings folder itself. A
+  folder locked against writes, with network shares mounted in it, no longer logs "Can't write" at every start. On
+  Linux, "Operation not permitted" (a folder made immutable, a share's mapping, an ACL) is now reported as that,
+  not as a question of who owns the folder. And when drives or shares are mounted in a folder, the suggested fix
+  no longer says `chown -R`, which would change every file on them.
+- Importing a system from the directory with two sites of one name, or a site named as another system of yours,
+  gives each a name of its own; Start refused the config.
+
+## [0.8.1] — 2026-12-19
+
+Setup is reorganized. Plugins and interfaces are installed and set up there, its tabs are in three groups with one
+Systems tab for trunked and conventional systems, and a search box finds any setting. A plugin's settings read as
+a hierarchy (servers, then systems, then what a system overrides), and plugin delays are one table. Files that
+aren't kept are no longer left behind when the recorder is closed while a plugin still has calls. OpenMHz 0.4.0
+is in the store: it can send system details, health reports and transcripts to a server of your own.
+
+### Changed
+
+- **Plugins and interfaces are installed and set up in Setup.** The **Plugins** page is their health alone, with no
+  tabs. Setup's **Plugins** tab has two halves: **Settings** (each installed plugin, with Update, Reinstall, its log and
+  Uninstall on its card) and **Install** (the store, **Add from a file…**). The **Interfaces** page is the installed
+  interfaces as tiles (what each is, its screenshots, **Open**); a new **Interfaces** tab in Setup has **Settings**
+  (the ports first, then each interface's switch, access, update and uninstall, then **Pages served elsewhere**) and
+  **Install** (the store, **Add a folder…**). The old `#/plugins/manage` address opens Setup's Install half.
+- **A plugin's settings read as a hierarchy.** A plugin's card is its **Settings** and its **Systems**, as the rest of
+  Setup's cards are groups. Each server of an uploader (a copy) is a panel of its own that folds, with a chevron, its
+  state and its switch in its head, and **Add a server** under them. Each system under a copy is a row with the
+  system's colour that folds to what it sets; what a system changes of the copy's settings is its own part,
+  **System overrides**, folded until something is changed there (it was "Changed here · as every system"). Every
+  plugin's settings are laid out this way, in two columns.
+- **Plugin delays are set in one place**: **Delays**, under the plugins in Setup → Plugins. One table: each rule says
+  which system (or every system), which talkgroups, which plugin and how long, and **In effect** under it says what
+  the rules come to on each system. A system's card says what its delays are and links there; a plugin's card no
+  longer has a delay of its own. The config is unchanged (`pluginDelays`, and each system's).
+- **FCC licenses** fold to a line for each call sign (its licensee, how many frequencies are its) where the table
+  would be, rather than a cramped paragraph beside it; the table's columns fit a licensee's name.
+
+- **Setup's tabs are in three groups**: **Capture** (Systems, Radios), **Recordings** (Recording, Data) and
+  **Connections** (Access, Plugins, Interfaces). At phone width they wrap a group at a time, rather than scroll
+  sideways.
+- **One Systems tab.** Conventional systems are on it with the trunked ones, one card each, marked **Trunked** or
+  **Conventional**; the Conventional tab is gone. **Add a system** asks which: **Trunked**, **Conventional** or
+  **Import…**.
+- **Find a setting**: a search box on Setup. Type a setting's name ("pre-roll", "squelch", "api key dcfd") and pick
+  one: its tab and its card open, and it's shown, ready to type in. What it finds is read from the pages themselves,
+  a plugin's settings too.
+- **Call path** on each system's card (where **Plugins** was): the radios its frequencies are on → what's kept of a
+  recording → each copy of a plugin it goes to, with how long it's held back first. Each step is the way to where
+  it's set; one that needs something is marked.
+- **Where a value is from.** A setting left to another's says so beside its label: **from Recording** on a system's
+  call rule (the way there), **from OpenMHz · Home** on a system's setting for a plugin. One set there has a dot, with
+  what it replaces; so has a plugin's setting changed from its default.
+- **A system's call rules** are **Call rules** on its card (they were "Recording"), in the same folds as a plugin's
+  **System overrides**: **Recording** and **Archive**, each saying "as Recording" or how many it changes, with
+  **Reset**.
+- **Sliders** for numbers with a range, each with its box to type in: a dongle's, USRP's and bladeRF's **Gain**,
+  **Squelch** and its open delay and hang, **Pre-roll**, the call rules' times and levels, a delay rule's **Delay**,
+  and any number a plugin gives a `minimum` and a `maximum`.
+- **Units are inside the box**, after the number ("s", "dB", "min"), not in the label: **Pre-roll**, not
+  "Pre-roll, s". A plugin's setting titled with a unit gets the same.
+- **A plugin's setting can depend on another**: `"x-enabled-when": {"server": {"not": {"pattern": "…"}}}` on a field
+  shows it switched off and greyed while the condition isn't met (OpenMHz's own-server options, for OpenMHz.com).
+  `x-when`'s conditions take a `pattern` and a `not` too.
+- **Plugin settings few change fold under More** (a field marked `"x-advanced": true`), open once one is set. A
+  description longer than a line is cut at its first pause, the whole of it behind the label's ⓘ.
+- **How what's set stands**, beside the search: **Saved** (**Saved · live** while recording), and what a saved
+  change still waits for: **N not applied**, **Restart to apply**, **Next app start**.
+- **Needs setup** is the one phrase for it (it was also "Not set up", "Needs setting up").
+- **The button that adds to a list is under the list, at the right**: **Add a site** (it was under the group's name,
+  at the left), **Add a server**, **Add a delay**, a plugin's own lists.
+- A delay rule is a card of its own at phone width; the delays table is as tall as its rules.
+
+### Fixed
+
+- **Menus in Safari** were short, with their text against the edge: Safari ignores a menu's padding unless the page
+  draws it. Every menu is drawn by the interface now, the same in each browser.
+- A licensee's box in the FCC licenses table had the browser's own border.
+- Setup → Data's **Export** buttons were in the browser's link blue.
+- A plugin that needs nothing of a system (Transcribe) no longer marks each of its systems **Not set up** until
+  something is set there: a system needs only the settings the plugin marks as required.
+- **Files that aren't kept are no longer left behind when the recorder is closed** (#432). With **Keep .wav** off,
+  a call's WAV waits in the recordings folder until its plugins are done with it (in the RAM spool, where there
+  is one; Windows has none). Closing or updating the recorder while a plugin still had calls forgot them, so
+  their WAVs stayed for good. Now the calls still waiting are written down when recording stops and picked up at
+  the next start: a plugin that kept its queue reports on them and they're settled as usual, and one that
+  doesn't has an hour of recording before they count as failed. A file that can't be deleted (open in another
+  program on Windows) is now said in the log.
 
 ## [0.8.0] — 2026-12-18
 

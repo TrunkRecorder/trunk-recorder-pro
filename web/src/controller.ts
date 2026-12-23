@@ -86,6 +86,7 @@ import {
   fccKey,
   fccPrimary,
   newConventional,
+  networkFields,
   newSiteName,
   desktopOnly,
   newSystem,
@@ -98,6 +99,7 @@ import {
   receiverOf,
   trpBase,
 } from "./config.ts";
+import { askDirectory, forgetSiteName, freeSiteName, siteNamed, takeDirectoryNames } from "./siteNames.ts";
 import { bare, keepCards } from "./cards.ts";
 import type { SystemKind } from "./systemKinds.gen.ts";
 import { forgetAll, forgetGone } from "./setAside.ts";
@@ -236,6 +238,8 @@ export interface AppState {
   todo: ImportTodo[];
   /** The setup page's tab. */
   setupTab: SetupTab;
+  /** Which half of Setup's Plugins and Interfaces tabs shows (not remembered: Settings first). */
+  storeTab: Record<"plugins" | "interfaces", StoreTab>;
   /** This browser's Reset counts: the since-start totals as they stood then, counted from (dash/counts.ts); null: since start. */
   countsReset: CountsReset | null;
 }
@@ -246,7 +250,9 @@ export interface CountsReset {
   base: Record<string, number>;
 }
 
-export type SetupTab = "systems" | "conventional" | "radios" | "recording" | "access" | "data" | "plugins";
+export type SetupTab = "systems" | "radios" | "recording" | "access" | "data" | "plugins" | "interfaces";
+/** The two halves of Setup's Plugins and Interfaces tabs: what's installed (its settings), and the store. */
+export type StoreTab = "settings" | "install";
 
 export type View = "overview" | "listen" | "rf" | "decode" | "radio" | "events" | "plugin" | "plugins" | "interfaces" | "platform" | "setup";
 const VIEWS: View[] = ["overview", "listen", "rf", "decode", "radio", "events", "plugin", "plugins", "interfaces", "platform", "setup"];
@@ -352,6 +358,7 @@ let state: AppState = {
   guide: null,
   todo: loadTodo(),
   setupTab: loadSetupTab(),
+  storeTab: { plugins: "settings", interfaces: "settings" },
   countsReset: loadCountsReset(),
 };
 
@@ -1507,6 +1514,12 @@ export function setView(view: View, ...path: (string | number)[]): void {
 }
 addEventListener("popstate", () => set(routeFromHash()));
 
+/** Setup, on one of its tabs (and a half of Plugins or Interfaces): where the Plugins and Interfaces pages send to change things. */
+export function openSetup(tab: SetupTab, half?: StoreTab): void {
+  setSetupTab(tab, half);
+  setView("setup");
+}
+
 // ── plugins ──────────────────────────────────────────────────────────────────
 
 // Plugins are set up in the config: each copy of a plugin (its own process,
@@ -1844,15 +1857,16 @@ export function closeGuide(): void {
 function loadSetupTab(): SetupTab {
   try {
     const t = localStorage.getItem(TAB_KEY);
-    if (t === "systems" || t === "conventional" || t === "radios" || t === "recording" || t === "access" || t === "data" || t === "plugins") return t;
+    if (t === "systems" || t === "radios" || t === "recording" || t === "access" || t === "data" || t === "plugins" || t === "interfaces") return t;
   } catch {
     // Not remembered.
   }
   return "systems";
 }
-/** Show a tab of the setup page (remembered in this browser). */
-export function setSetupTab(setupTab: SetupTab): void {
-  set({ setupTab });
+/** Show a tab of the setup page (remembered in this browser); `half`: which half of its Plugins or Interfaces tab. */
+export function setSetupTab(setupTab: SetupTab, half?: StoreTab): void {
+  const storeTab = half && (setupTab === "plugins" || setupTab === "interfaces") ? { ...state.storeTab, [setupTab]: half } : state.storeTab;
+  set({ setupTab, storeTab });
   try {
     localStorage.setItem(TAB_KEY, setupTab);
   } catch {
@@ -2242,6 +2256,26 @@ export function systemOfSite(c: Config, id: SiteIdentity): number {
   );
 }
 
+/** What `sys` says of itself on the air (its first site that's heard), else what its site locks do: the network its own sites are on. */
+export function systemIdentity(sys: System): SiteIdentity {
+  const heard = state.status?.systems.find((y) => y.shortName === sys.shortName)?.sites.map((x) => x.identity) ?? [];
+  const fields = networkFields(sys.type);
+  return [...heard, ...sys.sites.map((x) => x.expect)].find((id) => fields.length > 0 && fields.every((f) => id[f] != null)) ?? {};
+}
+
+/** Ask the directory what these sites `shortName` announces are called and where they are, and keep it. How many it knew. Throws when it can't be asked. */
+export async function lookUpSiteNames(shortName: string, sites: { identity: SiteIdentity; freqHz?: number }[]): Promise<number> {
+  const sys = state.config?.systems.find((x) => x.shortName === shortName);
+  if (!sys) return 0;
+  const found = await askDirectory(trpBase(state.config), sites, sys.directory?.id);
+  if (found.length)
+    updateConfig((c) => {
+      const x = c.systems.find((y) => y.shortName === shortName);
+      if (x) takeDirectoryNames(x, found, systemIdentity(x));
+    });
+  return found.length;
+}
+
 /** A new site of `sys` (not yet in it): `patch`, with its first site's modulation, band plan and NXDN rate. */
 export function newSiteOf(sys: System, patch: Partial<Site>): Site {
   const first = sys.sites[0];
@@ -2335,15 +2369,21 @@ export function addSite(controlChannels: number[], expect: SiteIdentity, type: S
   updateConfig((c) => {
     const by = c.systems.findIndex((x) => x.shortName === from?.shortName);
     const k = from?.same ? by : systemOfSite(c, expect);
+    // Named already, as a neighbour: the site's own name from now on.
+    const announcing = c.systems[by >= 0 ? by : k];
+    const own = announcing && systemIdentity(announcing);
+    const named = siteNamed(c, type, expect, announcing && { shortName: announcing.shortName, identity: own! })?.name;
+    if (announcing && named) forgetSiteName(announcing, expect, own);
     if (k >= 0) {
       const sys = c.systems[k];
-      const site = newSiteOf(sys, { name: newSiteName(sys, expect), controlChannelsHz: controlChannels, expect });
+      const site = newSiteOf(sys, { name: named ? freeSiteName(c, sys, named) : newSiteName(sys, expect), controlChannelsHz: controlChannels, expect });
       sys.sites.push(site);
       withLicenses(sys, site, false);
       name = siteLabel(sys, site);
       return;
     }
     const sys = newSystem(c, { shortName: shortNameFor(c, expect), type, controlChannelsHz: controlChannels, expect });
+    if (named) sys.sites[0].name = freeSiteName(c, sys, named);
     withLicenses(sys, sys.sites[0], true);
     c.systems.push(sys);
     name = sys.shortName;

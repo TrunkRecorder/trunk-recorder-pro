@@ -1,14 +1,16 @@
 // How the plugins are doing: each one's results minute by minute, its
 // queue, how long uploads take, the services it talks to (up, degraded,
-// down), and its process (restarts, events it was too slow for). The
-// plugins' own management (install, settings) is the second tab.
+// down), and its process (restarts, events it was too slow for). Installing
+// them and their settings are in Setup, on its Plugins tab.
 
-import { useState, type ReactNode } from "react";
-import { pluginOn, setView, useApp, type AppState } from "../controller.ts";
-import { Card, Choice, Fig, Figs, LiveSpark, Light, Stat, StackedBars, TimeSeries } from "../charts.tsx";
+import { useEffect, useState } from "react";
+import { openSetup, pluginOn, useApp, type AppState } from "../controller.ts";
+import { Card, Fig, Figs, LiveSpark, Light, Stat, StackedBars, TimeSeries } from "../charts.tsx";
 import { ago, bytes, clockAt, compact, dur, ms, num, pct } from "../fmt.ts";
 import type { PluginInfo, SeriesData } from "../protocol.ts";
 import { pluginCounted, reasonText, sinceLabel } from "./counts.ts";
+import { copyRuntime, shownCopies, stateOf } from "../Plugins.tsx";
+import { isRecording } from "../controller.ts";
 import { ENDPOINT_LEVEL, highest, K, perIn, perLive, pluginHealth, recentAvg, total, useHistory } from "./data.ts";
 
 /** "packetsSent" → "Packets sent", "bytes_out" → "Bytes out". */
@@ -65,6 +67,7 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
   const r = p.runtime;
   const m = r.metrics;
   const [open, setOpen] = useState(false);
+  const copies = shownCopies(s.config, p.id);
   const hist = useHistory([K.plg(p.id, "ok"), K.plg(p.id, "failed"), K.plg(p.id, "queued"), K.plg(p.id, "age")], "24h", 96);
   const d = useDelivery(p.id);
   // The last hour, a column a minute: [ok, skipped, declined, failed, unreported].
@@ -87,7 +90,7 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
       {!on ? (
         <p className="empty">
           Off.{" "}
-          <button className="linkish" onClick={() => setView("plugins", "manage")}>
+          <button className="linkish" onClick={() => openSetup("plugins", "settings")}>
             Turn it on
           </button>
         </p>
@@ -143,6 +146,26 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
             />
             <span className="muted small">last hour, per minute</span>
           </div>
+          {copies.length > 1 && (
+            <ul className="line-list" aria-label={`${p.manifest?.name ?? p.id} copies`}>
+              {copies.map((k) => {
+                const kr = copyRuntime(p, k.id);
+                const ks = stateOf(p, k.enabled, isRecording(s.phase), kr ?? { state: "off", message: "" });
+                const level = ks.tone === "off" ? "idle" : ks.tone;
+                return (
+                  <li key={k.id}>
+                    <Light level={level} title={ks.text} />
+                    <b>{k.name?.trim() || `Copy ${k.id}`}</b>
+                    <Fig v={ks.text} level={level} />
+                    {kr && kr.ok + kr.failed > 0 && <Fig v={compact(kr.ok)} u="sent" />}
+                    {!!kr?.failed && <Fig v={compact(kr.failed)} u="failed" level="warn" title={kr.lastFailure || undefined} />}
+                    {!!kr?.metrics?.queued && <Fig v={compact(kr.metrics.queued)} u="waiting" />}
+                    {k.enabled && kr?.message && kr.message !== "running" && <span className={ks.tone === "ok" ? "muted small" : "warn small"}>{kr.message}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           {(["failed", "declined", "skipped"] as const).map((o) => {
             const rows = (r.reasons ?? []).filter((x) => x.outcome === o);
             const of = r[o];
@@ -228,27 +251,25 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
   );
 }
 
-export function PluginHealthPage({ manage }: { manage: ReactNode }) {
+export function PluginHealthPage() {
   const s = useApp();
-  const tab = s.path[0] === "manage" ? "manage" : "health";
   const plugins = s.plugins?.plugins ?? [];
   const on = plugins.filter((p) => pluginOn(s.config, p.id));
   const off = plugins.filter((p) => !pluginOn(s.config, p.id));
+  // (The address of the page plugins were once installed on: that's in Setup now.)
+  const old = s.path[0] === "manage";
+  useEffect(() => {
+    if (old) openSetup("plugins", "install");
+  }, [old]);
   return (
     <div className="page">
-      <Choice
-        value={tab}
-        onChange={(v) => setView("plugins", ...(v === "manage" ? ["manage"] : []))}
-        label="Plugins"
-        options={[
-          { v: "health", label: "Health" },
-          { v: "manage", label: "Install & settings" },
-        ]}
-      />
-      {tab === "manage" ? (
-        manage
-      ) : plugins.length === 0 ? (
-        <p className="empty">No plugins installed.</p>
+      {plugins.length === 0 ? (
+        <p className="empty">
+          No plugins installed.{" "}
+          <button className="linkish" onClick={() => openSetup("plugins", "install")}>
+            Find plugins
+          </button>
+        </p>
       ) : (
         <>
           <div className="card-grid wide">
@@ -256,7 +277,14 @@ export function PluginHealthPage({ manage }: { manage: ReactNode }) {
               <PluginCard key={p.id} s={s} p={p} />
             ))}
           </div>
-          {off.length > 0 && <p className="muted small">Off: {off.map((p) => p.manifest?.name ?? p.id).join(", ")}</p>}
+          {off.length > 0 && (
+            <p className="muted small">
+              Off: {off.map((p) => p.manifest?.name ?? p.id).join(", ")}{" "}
+              <button className="linkish" onClick={() => openSetup("plugins", "settings")}>
+                Turn on in Setup
+              </button>
+            </p>
+          )}
         </>
       )}
     </div>

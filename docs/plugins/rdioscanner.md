@@ -24,7 +24,7 @@ plugin does.
 
 ## Setting it up
 
-1. On **Plugins** > **Install & settings**, find **Rdio Scanner** under **Find plugins** and press
+1. On **Setup** > **Plugins** > **Install**, find **Rdio Scanner** under **Find plugins** and press
    **Install** (or run `trunk-pro plugin install rdioscanner`).
 2. In **Setup** > **Plugins**, turn **Rdio Scanner** on and fill in **Server** (the address you
    open Rdio Scanner with in a browser, like `http://192.168.1.20:3000`) and the **API key** from
@@ -40,7 +40,7 @@ plugin does.
 ## Settings
 
 One copy of the plugin uploads to one Rdio Scanner with one API key. To upload to a second Rdio
-Scanner, or some systems with another key, **Add copy** on its card in Setup > **Plugins**: each copy
+Scanner, or some systems with another key, **Add a server** on its card in Setup > **Plugins**: each copy
 has its own server, key and systems ([Copies](../configuration/plugins.md#copies)).
 
 For the copy (Setup > **Plugins**, or the copy's `settings` in `config.json`):

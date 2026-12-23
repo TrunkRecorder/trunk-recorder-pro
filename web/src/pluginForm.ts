@@ -121,13 +121,42 @@ export function withPick(values: PluginValues, pick: TalkgroupPick | undefined):
   return next;
 }
 
-/** Whether field `f` applies, given its object's `values` (`x-when`: {field: value or [values]}; `schema`: the object's). */
-export function applies(schema: PluginSchema | undefined, values: PluginValues, f: PluginSchema): boolean {
+/**
+ * Whether a field's value `v` is what a condition wants: the value itself, one
+ * of a list, `{"pattern": "<regular expression>"}` (its text matches, letters
+ * of either case) or `{"not": <any of these>}`.
+ */
+function meets(v: unknown, want: unknown): boolean {
+  if (Array.isArray(want)) return want.includes(v);
+  if (want && typeof want === "object") {
+    const w = want as { pattern?: unknown; not?: unknown };
+    if ("not" in w) return !meets(v, w.not);
+    if (typeof w.pattern === "string") {
+      try {
+        return new RegExp(w.pattern, "i").test(v === undefined || v === null ? "" : String(v));
+      } catch {
+        // Not a pattern this browser reads: the condition isn't met.
+        return false;
+      }
+    }
+  }
+  return v === want;
+}
+
+/** Whether the object's `values` are as `when` says ({field: condition}, each as [`meets`] reads it; a field not set counts as its default). */
+function holds(schema: PluginSchema | undefined, values: PluginValues, when: Record<string, unknown> | undefined): boolean {
   const siblings = schema?.properties ?? {};
-  return Object.entries(f["x-when"] ?? {}).every(([k, want]) => {
-    const v = values[k] ?? siblings[k]?.default ?? siblings[k]?.enum?.[0];
-    return Array.isArray(want) ? want.includes(v as string) : v === want;
-  });
+  return Object.entries(when ?? {}).every(([k, want]) => meets(values[k] ?? siblings[k]?.default ?? siblings[k]?.enum?.[0], want));
+}
+
+/** Whether field `f` applies (is shown), given its object's `values` (`x-when`; `schema`: the object's). */
+export function applies(schema: PluginSchema | undefined, values: PluginValues, f: PluginSchema): boolean {
+  return holds(schema, values, f["x-when"]);
+}
+
+/** Whether field `f` can be set, given its object's `values` (`x-enabled-when`): when not, it's shown off and greyed, its value kept. */
+export function settable(schema: PluginSchema | undefined, values: PluginValues, f: PluginSchema): boolean {
+  return holds(schema, values, f["x-enabled-when"]);
 }
 
 /** Whether there's anything to edit in an object with these `values`: a field that applies and isn't read-only. */

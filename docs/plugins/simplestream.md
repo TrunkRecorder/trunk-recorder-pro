@@ -22,7 +22,7 @@ simplestream doesn't take recorded calls, so it has no say in which files are ke
 
 ## Setting it up
 
-1. On **Plugins** > **Install & settings**, find **simplestream** under **Find plugins** and press
+1. On **Setup** > **Plugins** > **Install**, find **simplestream** under **Find plugins** and press
    **Install** (or run `trunk-pro plugin install simplestream`).
 2. In **Setup** > **Plugins**, turn **simplestream** on and press **Add stream**.
 3. Fill in **Send to** (`udp://127.0.0.1:9123`, say), the **Talkgroup** to stream (`0` for every
@@ -124,7 +124,7 @@ holds up the plugin or the recorder.
   shows **Needs attention** with which one and why, and goes back to running once it can send
   again. UDP has no connection, so a UDP receiver that isn't there usually goes unnoticed.
 
-The **Health** tab lists each destination as up or down, and the bytes sent.
+The Plugins page lists each destination as up or down, and the bytes sent.
 
 ## Differences from Trunk Recorder
 

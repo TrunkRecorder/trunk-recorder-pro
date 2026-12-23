@@ -40,7 +40,7 @@ Other things that stop it at start, each with its message:
 | `--port x: a port number, 1–65535` | A number in that range |
 | `bind address: …` | `--bind` or `server.bind` must be an IP address (`127.0.0.1`, `0.0.0.0`, `::`), not a host name |
 | `--ui <folder>: no index.html there` | Point `--ui` at a folder with an `index.html` |
-| `Interface <id>: can't serve it on port <n>: …` | Another program has the port (or it's below 1024): pick another on the Interfaces page |
+| `Interface <id>: can't serve it on port <n>: …` | Another program has the port (or it's below 1024): pick another in Setup > Interfaces |
 
 Started from Finder, Explorer or a desktop launcher, these show as a dialog (macOS) or a
 notification (Linux) titled "Trunk Recorder Pro couldn't start".
@@ -266,7 +266,7 @@ channel when its signal rises far enough above the noise floor: the squelch, 8 d
   inside a source's band and the frequency is right.
 - **Recordings of noise:** raise it.
 - **A tone, NAC, colour code or RAN on the channel:** only transmissions that match are recorded.
-  If it's wrong, nothing is. The **Heard:** row under the channel in Setup → Conventional shows the
+  If it's wrong, nothing is. The **Heard:** row under the channel in Setup → Systems (the conventional system's card) shows the
   codes actually on the air; see [Tones](guides/tones.md).
 
 More in [Conventional](guides/conventional.md).
@@ -414,7 +414,7 @@ WAV only` means the encoder is set to `none`. See [Recordings](guides/recordings
 
 ## A plugin keeps failing
 
-The Plugins page's **Health** tab shows each plugin's state and last failure.
+The Plugins page shows each plugin's state and last failure.
 
 - `[<id>] exited (1); restarting in 4 s`: the plugin crashed. It's restarted automatically, waiting
   a little longer each time (up to a minute). **Restarts** counts these. Open **Last 24 h and
@@ -555,7 +555,7 @@ Refused a page from http://192.168.1.50:3000: add it to server.allowedOrigins in
 
 The app only lets its own pages drive it, so other web pages can't. Each interface it serves
 uses the API on its own port: a page on port 8081 is refused on 8080. For a page served by
-something else, add its origin to **Pages served elsewhere** on the Interfaces page. See
+something else, add its origin to **Pages served elsewhere** in Setup > Interfaces. See
 [Why a page gets "Refused"](guides/remote-access.md#why-a-page-gets-refused).
 
 ## Signed out, or locked out

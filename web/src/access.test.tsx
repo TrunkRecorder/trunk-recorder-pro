@@ -14,7 +14,7 @@ import { QrCode } from "./qr.ts";
 import { defaultConfig, newSystem } from "./config.ts";
 import { mayEdit, passkeyName, passkeysHere, type OwnPasskey, type SignedInApp, setSetupTab, setView, snapshot, transport, type View } from "./controller.ts";
 import { IgnoreToggle, NameButton } from "./dash/Radio.tsx";
-import { InterfacesPage } from "./Interfaces.tsx";
+import { InterfaceSetupPanel } from "./Interfaces.tsx";
 import { UserPasskeys } from "./Passkeys.tsx";
 import type { ApiAccess, Config, EngineStatus, FromRecorder, Phase, PlatformInfo, Reach, TgRow, ToRecorder } from "./protocol.ts";
 
@@ -400,11 +400,11 @@ test("Access: signing in turns on only after this browser signed in as an Admin"
 test("Interfaces: with signing in on, an allowed origin needs an Admin's token too", () => {
   hello(full(), "control", "luke");
   transport.onMessage({ type: "interfaces", interfaces: [], api: 1, apiOldest: 1 });
-  assert.match(text(renderToString(<InterfacesPage />)), /Allowed origins \(control, with an Admin token\)/);
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /Allowed origins \(control, with an Admin token\)/);
   const off = full();
   off.server.auth!.enabled = false;
   hello(off, "control");
-  assert.match(text(renderToString(<InterfacesPage />)), /Allowed origins \(with control\)/);
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /Allowed origins \(with control\)/);
   assert.equal(snapshot().user, null);
 });
 
@@ -417,7 +417,7 @@ test("Interfaces: one written for an API this recorder no longer takes says it n
     manifest: { id, name: `Iface ${id}`, version: "1.0.0", description: "", api, access: "listen" as const },
   });
   transport.onMessage({ type: "interfaces", interfaces: [row("old", 1, "needsUpdate"), row("next", 3, "needsNewer"), row("ok", 2, "fits")], api: 2, apiOldest: 2 });
-  const html = renderToString(<InterfacesPage />);
+  const html = renderToString(<InterfaceSetupPanel />);
   const page = text(html);
   assert.match(page, /Iface old\s*v1\.0\.0\s*Not reviewed\s*Needs an update/);
   assert.match(page, /Iface next\s*v1\.0\.0\s*Not reviewed\s*Needs a newer recorder/);
@@ -453,21 +453,21 @@ test("Interfaces: HTTPS's certificate and key, and the host name, beside the por
   const c = full();
   hello(c, "control", "luke");
   transport.onMessage({ type: "interfaces", interfaces: [], api: 1, apiOldest: 1 });
-  assert.match(text(renderToString(<InterfacesPage />)), /HTTPS every port .* Off/);
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /HTTPS every port .* Off/);
   c.server.tls = { cert: "/etc/ssl/radiobox.crt", key: "/etc/ssl/radiobox.key" };
   hello(c, "control", "luke");
-  const html = renderToString(<InterfacesPage />);
+  const html = renderToString(<InterfaceSetupPanel />);
   assert.match(html, /aria-label="Certificate" [^>]*value="\/etc\/ssl\/radiobox.crt"/);
   assert.match(html, /aria-label="Key" [^>]*value="\/etc\/ssl\/radiobox.key"/);
   assert.match(text(html), /From next restart/, "served over plain HTTP until then");
   assert.match(text(html), /HSTS a year .* Off/, "HSTS: off unless set");
   c.server.tls.hsts = true;
   hello(c, "control", "luke");
-  assert.match(text(renderToString(<InterfacesPage />)), /HSTS a year .* On Once HTTPS/, "sent over HTTPS alone");
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /HSTS a year .* On Once HTTPS/, "sent over HTTPS alone");
   assert.match(text(html), /Host name passkeys .* None/);
   c.server.hostname = "radiobox.tail1234.ts.net";
   hello(c, "control", "luke");
-  assert.match(renderToString(<InterfacesPage />), /aria-label="Host name" [^>]*value="radiobox.tail1234.ts.net"/);
+  assert.match(renderToString(<InterfaceSetupPanel />), /aria-label="Host name" [^>]*value="radiobox.tail1234.ts.net"/);
 });
 
 /** The recorder's `host` message (`container`: inside one), and its `reach` message, where it can be reached (to control access alone). */
@@ -532,5 +532,5 @@ test("Access: Direct connections, this computer only or other devices too (serve
   hosted({ ...local, saved: { address: "192.168.1.20", listen: "one" } });
   assert.match(text(renderToString(<AccessSection c={{ ...off, server: { ...off.server, bind: "192.168.1.20" } }} />)), /Devices that reach 192\.168\.1\.20, as the config says/);
   hosted(every);
-  assert.match(text(renderToString(<InterfacesPage />)), /Listening on 0\.0\.0\.0 , every address/);
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /Listening on 0\.0\.0\.0 , every address/);
 });

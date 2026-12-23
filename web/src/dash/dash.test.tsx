@@ -822,7 +822,7 @@ test("Plugins: a call's age at delivery, and its parts, the same for any plugin"
   for (let i = 0; i < 5; i++) {
     feedSeries(t - 60 + i * 10, { "plg/broadcastify/delivered": 0.1, "plg/broadcastify/ageMs": 250, "plg/broadcastify/heldMs": 0, "plg/broadcastify/uploads": 0.1, "plg/broadcastify/uploadMs": 40, "plg/broadcastify/waitMs": 210, "plg/broadcastify/age": 2500 });
   }
-  const page = text(renderToString(<PluginHealthPage manage={null} />));
+  const page = text(renderToString(<PluginHealthPage />));
   assert.match(page, /Age at delivery 2\.5 s last 5 min\s*Waiting\s*2\.1 s\s*Upload\s*400 ms/);
   assert.doesNotMatch(page, /held/, "nothing held by a delay rule: not said");
 });
@@ -831,7 +831,7 @@ test("Plugins: a plugin that doesn't say its upload time gives the age alone", (
   uploader("broadcastify");
   setView("plugins");
   feedSeries(Date.now() / 1000, { "plg/broadcastify/delivered": 0.1, "plg/broadcastify/ageMs": 6200, "plg/broadcastify/heldMs": 6000, "plg/broadcastify/uploads": 0, "plg/broadcastify/uploadMs": 0, "plg/broadcastify/waitMs": 0 });
-  const html = renderToString(<PluginHealthPage manage={null} />);
+  const html = renderToString(<PluginHealthPage />);
   assert.match(text(html), /Age at delivery 62 s last 5 min\s*Held\s*60 s/);
   assert.match(html, /doesn&#x27;t say its own upload time/);
 });
@@ -848,7 +848,7 @@ test("Plugins: why calls were skipped and failed, by what the plugin said", () =
     };
     transport.onMessage({ type: "plugins", encoderFound: null, plugins: [p] });
     setView("plugins");
-    return text(renderToString(<PluginHealthPage manage={null} />));
+    return text(renderToString(<PluginHealthPage />));
   };
   // A backup node: every call already received.
   const skips = [
@@ -872,7 +872,7 @@ test("Plugins: why calls were skipped and failed, by what the plugin said", () =
   assert.doesNotMatch(page, /Why skipped/);
   // Nothing skipped, declined or failed: nothing said of it.
   uploader("broadcastify");
-  assert.doesNotMatch(text(renderToString(<PluginHealthPage manage={null} />)), /Why (skipped|declined|failed)/);
+  assert.doesNotMatch(text(renderToString(<PluginHealthPage />)), /Why (skipped|declined|failed)/);
 });
 
 test("A chart of one line says what it is and in what unit, as one of several does", () => {

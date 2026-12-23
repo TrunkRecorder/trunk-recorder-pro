@@ -1228,7 +1228,7 @@ U+FFFD), so a stray byte never stops the reading.
 - Own process group, so Ctrl-C reaches only the recorder, which then stops it.
 - **Manifest**: `exe --describe` prints `id`, `name`, `version`, `api`, `subscribe` (topics),
   `audio_formats`, and JSON Schemas for its recorder-wide `config` and per-system
-  `system_config`. The Plugins page draws its forms from those schemas. Cached by path and mtime.
+  `system_config`. Setup's Plugins tab draws its forms from those schemas. Cached by path and mtime.
   Rejected if `api` is 0 or above the host's `API_VERSION` (2; plugins built for 1 still run). A plugin with a required setting
   left empty is not started.
 
@@ -1238,7 +1238,7 @@ U+FFFD), so a stray byte never stops the reading.
 |---|---|
 | `mod.rs` | specs, copies, labels, `--describe` |
 | `host.rs` | `PluginHost`: processes, queues, dispatch, handing finished calls on, shutdown |
-| `launch.rs` | `Launch::of(spec, manifest, systems)`: what a plugin is started with, and again when its settings are renewed (settings, systems and their settings, scope), and the required settings it leaves empty: the one answer to "needs setting up" (`Runtime::needs`), which the interface shows |
+| `launch.rs` | `Launch::of(spec, manifest, systems)`: what a plugin is started with, and again when its settings are renewed (settings, systems and their settings, scope), and the required settings it leaves empty: the one answer to "Needs setup" (`Runtime::needs`), which the interface shows |
 | `manage.rs` | `Plugins`: runtime state for the UI, reloads (`Plugins::host()` hands out the running host), stats, installs |
 | `store.rs` | the plugin registry, over the shared `trunk-pro/src/store.rs` |
 | `archive.rs` | `plan` (which of a call's files are written and kept); follows each finished call to its plugins: their `call.result`s decide when files can be deleted, and time each delivery |
@@ -1311,7 +1311,7 @@ files (with `archiveFilesOnFailure`). An unsettled call counts as failed
 after 1 h of recording (`Archive::give_up`, as each call is planned and on the monitor's tick;
 `Archive::pause` and `resume` stop the hour between recordings), and each label still owed gets a
 `Note::NoResult` through `Archive::set_notes`: the plugin's card counts it `unreported` (and in its
-minute, for the Health tab's `callsUnreported`), not among the results it said, and its log says how
+minute, for the Plugins page's `callsUnreported`), not among the results it said, and its log says how
 many at most every 30 s. The Rust SDK makes the report hard to forget: `Plugin::call_concluded`
 returns a `Report`, sent for the plugin unless it's `Later`. Those notes
 go to `Plugins::card_notes`, not `notes`, which reports results to the archive: the archive
@@ -1343,7 +1343,11 @@ temporary files (best effort) and the developer tools' own output paths.
 **Folders** (`folder.rs`). Every file of a call goes into the recordings folder (or the spool)
 through its `Folder`: `write`, `prepare` (an encoder's output) and `move_in` (out of the spool).
 Each is also checked with a file of its own (`probe`: written, synced, deleted) at startup and when
-its path changes (`apply_config`, on a thread of its own, since a network share can hang); after
+its path changes (`apply_config`, on a thread of its own, since a network share can hang). The
+recordings folder is checked where calls go: each system's leading folders of plain text in its
+file name format (`call_folders`: `p25/` of `p25/{short_name}/…`), the folder itself only when a
+format starts with a token, so a folder locked against writes with shares mounted in it isn't
+reported (#447); after
 that the calls' own writes are the check, and the first one that works says it's back. Checks and
 writes report to the same state, so the first failure is logged once with why (a `files::Problem`,
 or a drive not mounted) and becomes the folder's `unwritable` problem; the files not written are counted (logged at most
@@ -2181,7 +2185,12 @@ new cards and the Trunk Recorder import.
 
 ## 14. The interface protocol
 
-One WebSocket, `/api/ws`: JSON text both ways plus binary frames for live audio.
+One WebSocket, `/api/ws`: JSON text both ways plus binary frames for live audio. A binary frame's
+first byte is its `trunk_app::protocol::Frame` (client.js's `FRAME`): 2 PCM, 3 Opus, 4 text
+compressed. A connection that asked (`?deflate=1`) is sent text over 1 KB as type 4: raw deflate,
+each message by itself. The hub's messages are `runtime::Said`, compressed at most once for every
+connection that asked; a greeting's and a reply's, the connection's own, off the async threads
+(`wire` and `compressed` in `trunk-pro/src/server.rs`).
 `web/src/protocol.ts` is the source of truth; `docs/api/protocol.schema.json` is generated from it
 (`npm run schema`). The Rust side is two enums in `trunk-app/src/protocol.rs`: `ToClient` (every
 message, serialized as `{"type": <variant>, …}`, with `audience()`) and `Command` (every command,

@@ -1144,9 +1144,10 @@
         "history",
         "tuneGain",
         "releaseRadio",
-        "audioOpus"
+        "audioOpus",
+        "deflateText"
       ],
-      "description": "Something a recorder can do beyond recording (`hello.capabilities`).\n- `service`: a program of its own on a computer: quit, start recording when it starts, log files, M4A encoding, files by path (capture files, channel files, browsing folders, a Trunk Recorder config, the recordings folder, the RAM spool, keeping audio and JSON once plugins are done)\n- `drivers`: radio drivers beyond RTL-SDR (USRP, Airspy, SoapySDR), finding radios, an RTL-SDR's USB transfer sizes\n- `plugins`: plugins (listing, adding, the store, their settings)\n- `interfaces`: other interfaces, served on ports of their own\n- `host`: the computer's and plugins' figures (`host`)\n- `keys`: key containers opened with a password\n- `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open\n- `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)\n- `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)\n- `audioOpus`: live audio as Opus on request (`listen`'s `codec: \"opus\"`, binary frame type 3)"
+      "description": "Something a recorder can do beyond recording (`hello.capabilities`).\n- `service`: a program of its own on a computer: quit, start recording when it starts, log files, M4A encoding, files by path (capture files, channel files, browsing folders, a Trunk Recorder config, the recordings folder, the RAM spool, keeping audio and JSON once plugins are done)\n- `drivers`: radio drivers beyond RTL-SDR (USRP, Airspy, SoapySDR), finding radios, an RTL-SDR's USB transfer sizes\n- `plugins`: plugins (listing, adding, the store, their settings)\n- `interfaces`: other interfaces, served on ports of their own\n- `host`: the computer's and plugins' figures (`host`)\n- `keys`: key containers opened with a password\n- `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open\n- `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)\n- `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)\n- `audioOpus`: live audio as Opus on request (`listen`'s `codec: \"opus\"`, binary frame type 3)\n- `deflateText`: long text messages compressed (binary frame type 4) for a connection that asked in its address, `/api/ws?deflate=1`\n\nA binary message's first byte says what it is (client.js's `FRAME`): 2 live audio as PCM, 3 as Opus, 4 a text message compressed."
     },
     "CaptureRule": {
       "type": "object",
@@ -7555,7 +7556,11 @@
         },
         "x-slider": {
           "type": "boolean",
-          "description": "A number drawn as a slider, from `minimum` to `maximum` in steps of `multipleOf`."
+          "description": "A number drawn as a slider alone, from `minimum` to `maximum` in steps of `multipleOf` (a level: \"+3\"). Without it, a number with both a `minimum` and a `maximum` is a slider with its box to type in."
+        },
+        "x-advanced": {
+          "type": "boolean",
+          "description": "What few change: folded under the other settings, as \"More\", until it's set."
         },
         "items": {
           "$ref": "#/definitions/PluginSchema"
@@ -7605,7 +7610,12 @@
         "x-when": {
           "type": "object",
           "additionalProperties": {},
-          "description": "Shown only when the object's other fields are so: `{\"type\": \"command\"}`, `{\"event\": [\"signal\", \"tone\"]}`."
+          "description": "Shown only when the object's other fields are so: `{\"type\": \"command\"}`, `{\"event\": [\"signal\", \"tone\"]}`. Each field's condition is a value, a list of values, `{\"pattern\": \"<regular expression>\"}` (its text matches, in either case) or `{\"not\": <any of these>}`."
+        },
+        "x-enabled-when": {
+          "type": "object",
+          "additionalProperties": {},
+          "description": "Can be set only when the object's other fields are so (conditions as `x-when`'s): when not, it's shown switched off and greyed, and keeps its value. For what only applies with another setting as it is (what only the user's own server takes); the plugin itself must leave it out then too."
         },
         "x-talkgroups": {
           "type": "boolean",
@@ -9678,6 +9688,36 @@
       },
       "additionalProperties": false,
       "description": "A site's identity (NAC, WACN, System ID are hex on the air): what a site in the config expects (absent: any), and what a control channel said of itself in status and the survey (absent: not heard yet). Compare with `!= null`. P25 states nac…site; SmartNet sysId, site; DMR colorCode (Tier III also network, site, as sent); NXDN ran (Type-C also sysId, its system, and site); TETRA mcc, network (its MNC), colorCode and site (its location area). A neighbour's address (`AdjacentSite`) is written the same way."
+    },
+    "SiteName": {
+      "type": "object",
+      "properties": {
+        "site": {
+          "$ref": "#/definitions/SiteIdentity",
+          "description": "Its address, in the fields its kind's sites state (P25: wacn, sysId, rfss, site); a network field left out is the system's own."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its name; absent: only where it is (`near`) is known."
+        },
+        "near": {
+          "type": "string",
+          "description": "The city or county of its licensed tower, as the directory places it. Not a name."
+        },
+        "from": {
+          "type": "string",
+          "enum": [
+            "user",
+            "directory"
+          ],
+          "description": "Who named it: the user (absent; never replaced), or the directory."
+        }
+      },
+      "required": [
+        "site"
+      ],
+      "additionalProperties": false,
+      "description": "What a site a system announces is called. Nothing records by it, and it's never shared."
     },
     "SiteStatus": {
       "type": "object",
@@ -11839,7 +11879,22 @@
         },
         "share": {
           "type": "boolean",
-          "description": "Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, and the talkgroups heard (numbers, how often, encrypted), not their names. P25, SmartNet, DMR and NXDN."
+          "description": "Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, the talkgroups heard (numbers, how often, encrypted), and the names below unless switched off. P25, SmartNet, DMR and NXDN."
+        },
+        "shareSiteNames": {
+          "type": "boolean",
+          "description": "Its shares say the names its sites were given too (absent: yes, once `share` is on)."
+        },
+        "shareTalkgroups": {
+          "type": "boolean",
+          "description": "Its shares say its name and its talkgroups' names (alpha tags, descriptions, tags, groups, modes, priorities), each row with where it came from: typed, a file, RadioReference (absent: yes, once `share` is on)."
+        },
+        "siteNames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SiteName"
+          },
+          "description": "Names for sites it isn't recorded from (the neighbours its control channels announce), for the interface alone. A recorded site's name is its own (Site.name)."
         },
         "directory": {
           "$ref": "#/definitions/DirectoryLink",

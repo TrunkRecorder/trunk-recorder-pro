@@ -1,9 +1,9 @@
 //! The folders calls are written to — the recordings folder, and the RAM
 //! spool while it's on — each a [`Folder`]. Every file goes into one through
 //! it ([`Folder::write`], [`Folder::move_in`]), and it's checked with a file
-//! of its own ([`Folder::check`]) at startup and whenever its path changes;
-//! after that, the calls' own files are the check (nothing is written to it
-//! just to see). Both say how writing to it goes, in one place: the first failure is logged with why and what to do about it, and
+//! of its own ([`Folder::check`]) at startup and whenever its path (or the
+//! folders in it calls go to: [`call_folders`]) changes; after that, the
+//! calls' own files are the check (nothing is written to it just to see). Both say how writing to it goes, in one place: the first failure is logged with why and what to do about it, and
 //! is an event; while it lasts, the files not written are counted (logged at
 //! most once a minute); and the folder taking files again is said once. The
 //! platform message's `folders` ([`Folders::report`]) has it for the
@@ -43,10 +43,23 @@ fn unmounted_drive(dir: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Write a file of our own into `dir` (made first when `make`), make sure it
-/// reached the disk, and delete it: whether files can be written there, and
-/// if not, why.
-pub fn probe(dir: &Path, make: bool) -> Result<(), Problem> {
+/// The folders in the recordings folder every call goes to, each system's
+/// and conventional system's ([`trunk_app::filename::fixed_folder`] of its
+/// file name format): "" for the recordings folder itself. The check writes
+/// in these, not in the recordings folder when no call does (#447: shares
+/// mounted in a folder locked against writes, so that a share not mounted
+/// can't fill the disk beneath).
+pub fn call_folders(cfg: &trunk_app::config::Config) -> Vec<String> {
+    let format = |o: &trunk_app::config::RecordingOverride| trunk_app::filename::fixed_folder(&cfg.recording.with(o).filename_format);
+    let mut out: Vec<String> = cfg.systems.iter().map(|s| format(&s.recording)).chain(cfg.conventional.iter().map(|v| format(&v.recording))).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether folder `dir` is there, made when it isn't and `make`; if not, why
+/// (a drive not mounted is never made: the calls would go on the disk beneath).
+fn present(dir: &Path, make: bool) -> Result<(), Problem> {
     if dir.as_os_str().is_empty() {
         return Err(Problem::new("No folder set", "the recordings folder is empty in the settings".into(), Some("Choose one in Setup → Recording".into())));
     }
@@ -61,6 +74,14 @@ pub fn probe(dir: &Path, make: bool) -> Result<(), Problem> {
         }
         files::make_dir(dir)?;
     }
+    Ok(())
+}
+
+/// Write a file of our own into `dir` (made first when `make`), make sure it
+/// reached the disk, and delete it: whether files can be written there, and
+/// if not, why.
+pub fn probe(dir: &Path, make: bool) -> Result<(), Problem> {
+    present(dir, make)?;
     let file = dir.join(format!(".trunk-pro-write-check-{}", std::process::id()));
     let written = fs::File::create(&file).and_then(|mut f| f.write_all(b"Trunk Recorder Pro checks it can write here. Safe to delete.\n").and_then(|_| f.sync_all()));
     if let Err(e) = written {
@@ -85,6 +106,9 @@ struct Failing {
 struct State {
     /// Where it is (empty: none, as the spool when it's off).
     path: PathBuf,
+    /// The folders in it calls go to ([`call_folders`]), checked in its stead
+    /// (none: itself).
+    within: Vec<String>,
     /// Checked with [`probe`] at this path (none: not yet).
     checked: Option<Instant>,
     /// It was there (or made) at this path: should it go, it isn't made again.
@@ -123,28 +147,42 @@ impl Folder {
         if s.path == path {
             return false;
         }
-        *s = State { path: path.to_path_buf(), checking: s.checking, ..Default::default() };
+        *s = State { path: path.to_path_buf(), within: std::mem::take(&mut s.within), checking: s.checking, ..Default::default() };
         true
     }
 
-    /// It's at `path` now: a new place checked at once, in the background
-    /// ([`Folder::check_new`]).
-    pub fn follow(self: &Arc<Self>, path: &Path) {
-        if self.set_path(path) {
+    /// Calls go to these folders in it now ([`call_folders`]), not yet
+    /// checked; true when that's new.
+    pub fn set_within(&self, within: Vec<String>) -> bool {
+        let mut s = self.state.lock().unwrap();
+        if s.within == within {
+            return false;
+        }
+        (s.within, s.checked) = (within, None);
+        true
+    }
+
+    /// It's at `path` now, calls going to `within` in it: a new place
+    /// checked at once, in the background ([`Folder::check_new`]).
+    pub fn follow(self: &Arc<Self>, path: &Path, within: Vec<String>) {
+        if self.set_path(path) | self.set_within(within) {
             self.check_new();
         }
     }
 
-    /// Check it now ([`probe`]): made when it hasn't been there at this path. Gives what was found.
+    /// Check it now: there (made when it hasn't been at this path), and a
+    /// file written ([`probe`]) in each folder calls go to. Gives what was found.
     pub fn check(&self) -> Result<(), Problem> {
-        let (path, seen) = {
+        let (path, seen, within) = {
             let s = self.state.lock().unwrap();
-            (s.path.clone(), s.seen)
+            (s.path.clone(), s.seen, s.within.clone())
         };
         if path.as_os_str().is_empty() && !self.needed {
             return Ok(());
         }
-        let r = probe(&path, !seen);
+        let dirs: Vec<PathBuf> = if within.is_empty() { vec![path.clone()] } else { within.iter().map(|w| if w.is_empty() { path.clone() } else { path.join(w) }).collect() };
+        // (Its folders are made as a call's would be.)
+        let r = present(&path, !seen).and_then(|_| dirs.iter().try_for_each(|d| probe(d, true)));
         let mut s = self.state.lock().unwrap();
         if s.path != path {
             return r;
@@ -216,7 +254,7 @@ impl Folder {
             (s.path.clone(), s.seen)
         };
         if !root.as_os_str().is_empty() && !root.is_dir() {
-            probe(&root, !seen)?;
+            present(&root, !seen)?;
         }
         match file.parent() {
             Some(d) => files::make_dir(d),
@@ -298,10 +336,11 @@ impl Default for Folders {
 }
 
 impl Folders {
-    /// Each tick of the monitor: the recordings folder where the config has
-    /// it now (checked, should that be new).
-    pub fn tick(&self, capture_dir: &Path) {
-        self.recordings.follow(capture_dir);
+    /// The recordings folder where the config has it now, and the folders
+    /// in it calls go to (checked, should either be new): at startup, and
+    /// each tick of the monitor.
+    pub fn follow(&self, cfg: &trunk_app::config::Config) {
+        self.recordings.follow(Path::new(&cfg.recording.capture_dir), call_folders(cfg));
     }
 
     /// The platform message's `folders`: each `{name, path, ok}` (ok: null
@@ -358,6 +397,55 @@ mod tests {
         f.recordings.write(&d.join("2026/11/22/1-3.wav"), b"RIFF").unwrap();
         assert_eq!(f.report()[0]["ok"], true);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// #447: calls go to shares mounted in a folder that's locked against
+    /// writes. The check writes where the calls go, not in the folder itself;
+    /// and a folder calls go to that can't be written to is said.
+    #[cfg(unix)]
+    #[test]
+    fn the_check_writes_where_calls_go() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return; // (root writes anywhere)
+        }
+        let d = dir("within");
+        fs::create_dir_all(d.join("p25")).unwrap();
+        fs::create_dir_all(d.join("dmr")).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
+        let f = Folders::default();
+        f.recordings.set_path(&d);
+        f.recordings.set_within(vec!["dmr".into(), "p25".into()]);
+        let ok = f.recordings.check();
+        assert!(f.recordings.write(&d.join("p25/2026/12/22/1-2.wav"), b"RIFF").is_ok(), "a call's folders made in its share");
+        f.recordings.set_within(vec!["".into(), "p25".into()]);
+        let root = f.recordings.check();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(d.join("dmr"), fs::Permissions::from_mode(0o555)).unwrap();
+        f.recordings.set_within(vec!["dmr".into(), "p25".into()]);
+        let dmr = f.recordings.check();
+        fs::set_permissions(d.join("dmr"), fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&d);
+        ok.unwrap();
+        assert_eq!(root.unwrap_err().why, "Permission denied", "a system writing in the folder itself needs it");
+        let e = dmr.unwrap_err();
+        assert!(e.detail.contains("dmr"), "{}", e.detail);
+    }
+
+    /// The folders calls go to, by the systems' formats: "" for the recordings folder itself.
+    #[test]
+    fn call_folders_are_each_formats_fixed_folder() {
+        let cfg: trunk_app::config::Config = serde_json::from_value(json!({
+            "recording": { "captureDir": "/mnt/audio", "filenameFormat": "p25/{short_name}/{time:%F}/{talkgroup}" },
+            "systems": [
+                { "shortName": "a", "type": "p25", "controlChannels": [851e6] },
+                { "shortName": "b", "type": "p25", "controlChannels": [852e6] },
+                { "shortName": "c", "type": "dmr", "controlChannels": [853e6], "recording": { "filenameFormat": "dmr/{talkgroup}" } },
+            ],
+            "conventional": [{ "shortName": "d", "type": "conventional", "channels": [{ "frequency": 154e6 }], "recording": { "filenameFormat": "" } }],
+        }))
+        .unwrap();
+        assert_eq!(call_folders(&cfg), ["", "dmr", "p25"]);
     }
 
     /// A folder that went while the app ran isn't made again (it would be on

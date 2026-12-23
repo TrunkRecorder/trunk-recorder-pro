@@ -219,7 +219,7 @@ Click a system's name for its own page, which adds:
   patterns: every frequency off by the same ppm, a frequency at a band edge decoding worse ("move
   the centre toward it"), or one frequency much worse than the rest (interference or a weak
   path);
-- neighbouring sites, patches, and for DMR and NXDN the site's channels.
+- neighbouring sites (with their names, where known: **Name** and **Look up names**), patches, and for DMR and NXDN the site's channels.
 
 ## Radio system
 
@@ -369,8 +369,8 @@ the recorder some work. This is not the same as the app's log file: see
 
 ## Plugins
 
-The **Health** tab has a card for each plugin that's on (**Install & settings** is covered in
-[Plugins](../plugins/README.md)):
+The **Plugins** page has a card for each plugin that's on (installing them and their settings are in
+Setup > Plugins, covered in [Plugins](../plugins/README.md)):
 
 | Number | What it is |
 |---|---|

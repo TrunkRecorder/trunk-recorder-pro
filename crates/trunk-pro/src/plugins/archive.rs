@@ -31,6 +31,10 @@
 //! The hold keeps what the archive needs of it ([`Ticket`]) with the call,
 //! so it's settled the same after a restart.
 //!
+//! The calls still waiting when recording stops are written down ([`Archive::keep_in`]), and
+//! taken up again by the next run: their plugins have the hour again from the next recording, and
+//! what isn't kept of them is deleted then, not left in the recordings folder for good.
+//!
 //! It follows every finished call to every plugin it goes to, so it's also
 //! where a call's delivery is timed ([`super::timing`]): from the call's end,
 //! less what the hold kept it, to each plugin's Ok.
@@ -188,6 +192,18 @@ pub struct Ticket {
     pub ended_ms: Option<u64>,
 }
 
+/// A call still waiting for its plugins as recording stopped, as it's written down for the
+/// next run ([`Archive::keep_in`]).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Waiting {
+    ticket: Ticket,
+    /// The plugins still to report (not those it's held back from: the hold keeps them).
+    owed: BTreeSet<String>,
+    #[serde(default)]
+    failed: bool,
+}
+
 /// Told what a call kept once its plugins are done: (its path, audio kept, JSON kept).
 pub type OnSettle = Box<dyn Fn(&str, bool, bool) + Send + Sync>;
 
@@ -207,6 +223,10 @@ pub struct Archive {
     given_up: Mutex<HashMap<(String, String), Instant>>,
     /// Since when nothing has been recording (the plugins stopped).
     paused: Mutex<Option<Instant>>,
+    /// The file the calls still waiting are written to while nothing records ([`Self::keep_in`]).
+    kept_in: Mutex<Option<PathBuf>>,
+    /// They're written down now ([`Self::closing`]): each report that comes meanwhile writes them again.
+    written: std::sync::atomic::AtomicBool,
 }
 
 impl Archive {
@@ -222,13 +242,74 @@ impl Archive {
     }
 
     /// Nothing is recording: the hour each plugin has to report on a call stops, as the plugins
-    /// have (one that saves its queue reports on them when it's started again).
+    /// have (one that saves its queue reports on them when it's started again). The calls still
+    /// waiting are written down, should the recorder be closed before the next recording.
     pub fn pause(&self) {
         self.paused.lock().unwrap().get_or_insert_with(Instant::now);
+        self.closing();
+    }
+
+    /// The plugins are being stopped: the calls still waiting are written down now, and again as
+    /// each report comes while they finish, so the next run has them even if this one is ended
+    /// before they have (Windows gives a closed console window about 5 s).
+    pub fn closing(&self) {
+        self.written.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.save();
+    }
+
+    /// Write the calls still waiting to `file` whenever recording stops, and take up those the
+    /// run before left there: nothing is recording yet, so their hour starts with the next
+    /// recording ([`Self::resume`]). Their plugins are owed as they were, by label; one that's
+    /// held back from a plugin is the hold's to bring back ([`Self::restore`]).
+    pub fn keep_in(&self, file: &Path) {
+        *self.kept_in.lock().unwrap() = Some(file.to_path_buf());
+        // (It stays until the next recording follows them, [`Self::resume`]: closed before that, they're read again.)
+        let Ok(text) = std::fs::read_to_string(file) else { return };
+        let left: BTreeMap<String, Waiting> = match serde_json::from_str(&text) {
+            Ok(l) => l,
+            Err(e) => {
+                let _ = trunk_app::files::remove_file(file);
+                return log::warn!("The calls that waited for their plugins ({}) can't be read: {e}", file.display());
+            }
+        };
+        if left.is_empty() {
+            return;
+        }
+        log::info!("{} call(s) still waited for their plugins: followed again", left.len());
+        self.paused.lock().unwrap().get_or_insert_with(Instant::now);
+        let mut p = self.pending.lock().unwrap();
+        for (rel, w) in left {
+            let t = w.ticket;
+            let x = p.entry(rel).or_insert_with(|| Pending { owed: BTreeSet::new(), held: BTreeSet::new(), failed: false, rules: t.rules, base: t.base, spooled: t.spooled, wav: t.wav, since: Instant::now(), ended_ms: t.ended_ms, held_ms: Vec::new() });
+            x.owed.extend(w.owed);
+            x.failed |= w.failed;
+        }
+    }
+
+    /// Write down the calls still waiting ([`Self::keep_in`]): none, no file.
+    fn save(&self) {
+        let Some(file) = self.kept_in.lock().unwrap().clone() else { return };
+        let left: BTreeMap<String, Waiting> = self
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(rel, x)| (rel.clone(), Waiting { ticket: Ticket { rules: x.rules, base: x.base.clone(), spooled: x.spooled.clone(), wav: x.wav, ended_ms: x.ended_ms }, owed: x.owed.difference(&x.held).cloned().collect(), failed: x.failed }))
+            .filter(|(_, w)| !w.owed.is_empty())
+            .collect();
+        let done = if left.is_empty() { trunk_app::files::remove_file(&file) } else { trunk_app::files::write_atomic(&file, serde_json::to_vec(&left).unwrap_or_default()) };
+        if let Err(e) = done {
+            log::warn!("The calls still waiting for their plugins couldn't be written down, so their files stay if the recorder is closed now. {e}");
+        }
     }
 
     /// Recording again: each call's hour goes on from where it stopped.
     pub fn resume(&self) {
+        // (They're followed here again: what's written down would be old by the next start.)
+        self.written.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(file) = self.kept_in.lock().unwrap().as_ref() {
+            let _ = trunk_app::files::remove_file(file);
+        }
         let Some(at) = self.paused.lock().unwrap().take() else { return };
         let stopped = at.elapsed();
         for x in self.pending.lock().unwrap().values_mut() {
@@ -326,11 +407,13 @@ impl Archive {
         }
     }
 
-    /// After a restart: call `rel` is still held back from the plugins `held` (by label).
-    /// (Those that had it already are forgotten with the run before.)
+    /// After a restart: call `rel` is still held back from the plugins `held` (by label), with
+    /// those that had it already, if they were written down ([`Self::keep_in`]: either may come first).
     pub fn restore(&self, rel: &str, held: BTreeSet<String>, t: Ticket) {
-        let x = Pending { owed: held.clone(), held, failed: false, rules: t.rules, base: t.base, spooled: t.spooled, wav: t.wav, since: Instant::now(), ended_ms: t.ended_ms, held_ms: Vec::new() };
-        self.pending.lock().unwrap().insert(rel.to_string(), x);
+        let mut p = self.pending.lock().unwrap();
+        let x = p.entry(rel.to_string()).or_insert_with(|| Pending { owed: BTreeSet::new(), held: BTreeSet::new(), failed: false, rules: t.rules, base: t.base, spooled: t.spooled, wav: t.wav, since: Instant::now(), ended_ms: t.ended_ms, held_ms: Vec::new() });
+        x.owed.extend(held.iter().cloned());
+        x.held.extend(held);
     }
 
     /// Plugin `label` (a copy's: `openmhz#2`) reported on call `rel`, its own
@@ -355,11 +438,14 @@ impl Archive {
             self.timing.lock().unwrap().entry(id).or_default().delivered(now_ms.saturating_sub(ended), held, took_ms);
         }
         x.failed |= outcome == Outcome::Failed;
-        if x.owed.is_empty() {
-            let x = p.remove(rel).unwrap();
-            drop(p);
+        let done = x.owed.is_empty().then(|| p.remove(rel).unwrap());
+        drop(p);
+        if let Some(x) = done {
             let (audio, json) = self.settle(&x);
             self.settled(rel, audio, json);
+        }
+        if self.written.load(std::sync::atomic::Ordering::Relaxed) {
+            self.save();
         }
         false
     }
@@ -410,7 +496,10 @@ fn settle(x: &Pending, folder: Option<&crate::folder::Folder>) -> (bool, bool) {
     for (ext, kept) in keep {
         if !kept {
             for p in places(ext) {
-                let _ = std::fs::remove_file(p);
+                // (Said: a file that can't be deleted, one a program has open on Windows, stays.)
+                if let Err(e) = trunk_app::files::remove_file(&p) {
+                    log::warn!("Couldn't delete a call's file it isn't to keep: {e}");
+                }
             }
         } else if let Some(s) = x.spooled.as_ref().map(|s| at(s, ext)).filter(|p| p.exists()) {
             match folder {
@@ -562,6 +651,70 @@ mod tests {
         assert_eq!(r(r#"{"compressWav":true,"audioArchive":false,"callLog":true,"archiveFilesOnFailure":false}"#), rules(false, false, true, false));
         let now = rules(false, true, true, false);
         assert_eq!(r(&serde_json::to_string(&now).unwrap()), now);
+    }
+
+    /// #432: the recorder closed with calls still at their plugins. The next run follows them
+    /// again, so what isn't kept of them is deleted (a report, or the hour), not left for good;
+    /// with a call the hold brings back, whichever comes first.
+    #[test]
+    fn calls_still_waiting_are_followed_by_the_next_run() {
+        let dir = folder("waiting");
+        let file = dir.join("plugin-waiting.json");
+        let only_m4a = rules(false, true, true, true);
+        let a = Archive::default();
+        a.keep_in(&file);
+        for call in ["reported", "lost", "done", "held"] {
+            write(&dir.join(call), &["wav", "m4a", "json"]);
+            a.expect(call, &owe(&["quick", "slow"]), only_m4a, &dir.join(call), None, Some(true), None);
+            a.result(call, "quick", Outcome::Ok, None);
+        }
+        a.hold("held", "slow");
+        // The plugins are given their time to finish: written down before, and as each reports.
+        a.closing();
+        let down = || std::fs::read_to_string(&file).unwrap();
+        assert!(down().contains("\"done\""), "ended now, the next run has them all");
+        a.result("done", "slow", Outcome::Ok, None);
+        assert!(!down().contains("\"done\"") && down().contains("\"lost\""), "one reported on meanwhile isn't");
+        a.pause();
+        assert_eq!(left(&dir.join("done")), ["m4a", "json"]);
+        assert_eq!(left(&dir.join("lost")), ["wav", "m4a", "json"], "its plugin still has it");
+        // The next run, the hold's call brought back before or after.
+        for hold_first in BOOLS {
+            let b = Archive::default();
+            let held = || b.restore("held", owe(&["slow"]), a.ticket("held").unwrap());
+            if hold_first {
+                held();
+            }
+            b.keep_in(&file);
+            if !hold_first {
+                held();
+            }
+            assert!(b.paused(), "nothing records yet: their hour hasn't started");
+            let waiting: Vec<String> = b.pending.lock().unwrap().iter().map(|(k, x)| format!("{k}:{}", x.owed.iter().cloned().collect::<Vec<_>>().join("+"))).collect::<BTreeSet<_>>().into_iter().collect();
+            assert_eq!(waiting, ["held:slow", "lost:slow", "reported:slow"], "those owed still, and no others");
+            assert!(file.exists(), "closed again before recording: still written down");
+        }
+        let b = Archive::default();
+        b.keep_in(&file);
+        b.resume();
+        assert!(!file.exists(), "followed here now");
+        b.result("reported", "slow", Outcome::Ok, None);
+        assert_eq!(left(&dir.join("reported")), ["m4a", "json"], "a plugin that kept its queue reports: the WAV goes");
+        b.overdue("lost");
+        b.give_up();
+        assert_eq!(left(&dir.join("lost")), ["wav", "m4a", "json"], "never reported: failed, and Keep when a plugin fails is on");
+        // Nothing waiting as recording stops: nothing written down.
+        b.pause();
+        assert!(!file.exists());
+        // Recording stops and starts in one run: followed in memory, nothing read twice.
+        b.resume();
+        b.expect("again", &owe(&["slow"]), only_m4a, &dir.join("again"), None, Some(true), None);
+        b.pause();
+        assert!(file.exists());
+        b.resume();
+        assert!(!file.exists());
+        assert_eq!(b.pending.lock().unwrap()["again"].owed, owe(&["slow"]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Skipped and Declined are the same as Ok, whatever the settings.

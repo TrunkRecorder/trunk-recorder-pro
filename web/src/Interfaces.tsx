@@ -1,17 +1,19 @@
 // Interfaces (desktop app): pages besides this one, for people who listen
 // rather than run the recorder. Each is served on a port of its own, a site
 // of its own to the browser, with the recorder's API beside it and the
-// access the config gives it (docs/interfaces). This page lists them (open,
-// on or off, access, update, remove), sets their ports (and HTTPS's files), installs them from
-// the interface store, adds folders of one's own, and lists the pages
-// elsewhere allowed to use this interface's API. All of it is in the
-// config's `server`, saved as it's changed; the recorder serves the changes
-// at once (this interface's own port takes a restart).
+// access the config gives it (docs/interfaces). The Interfaces page is the
+// installed ones as tiles, to open. Everything that's changed is in Setup, on
+// its Interfaces tab: Settings (the ports and HTTPS's files, each interface on
+// or off, its access, updates, removing, and the pages elsewhere allowed to
+// use this interface's API) and Install (the interface store, a folder of
+// one's own). All of it is in the config's `server`, saved as it's changed;
+// the recorder serves the changes at once (this interface's own port takes a
+// restart).
 
 import { useEffect, useState } from "react";
-import { addInterface, installFromStore, removeInterface, setInterface, updateConfig, useApp } from "./controller.ts";
+import { addInterface, installFromStore, openSetup, removeInterface, setInterface, setSetupTab, updateConfig, useApp, type StoreTab } from "./controller.ts";
 import { Info } from "./charts.tsx";
-import { Switch } from "./SetupLayout.tsx";
+import { SubTabs, Switch } from "./SetupLayout.tsx";
 import { Author, InstallStage, newer, Screenshots, STAGES, StoreCard, StorePanel, TierChip, webUrl, type StoreWords } from "./StoreParts.tsx";
 import { useReach } from "./Reach.tsx";
 import type { ApiAccess, ApiFit, Config, InstallProgress, InterfaceInfo, InterfaceListing, InterfacesList } from "./protocol.ts";
@@ -23,9 +25,9 @@ const urlOf = (port: number) => `${location.protocol}//${location.hostname}:${po
 const CONTROL_WARNING =
   "With control it can do anything this interface can: change settings, start and stop recording, install plugins (programs that run on this computer) and quit the recorder. Give control only to interfaces you trust.";
 
-function IconWindow() {
+export function IconWindow() {
   return (
-    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6">
+    <svg className="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
       <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
       <path d="M2.5 7.5h15M5 5.5h.01M7 5.5h.01" />
     </svg>
@@ -139,7 +141,6 @@ function InterfaceCard(props: { i: InterfaceInfo; listing?: InterfaceListing; in
         {!i.dev && setup && <Switch label={on ? "On" : "Off"} checked={on} onChange={(v) => setInterface(i.id, { enabled: v })} />}
       </div>
       {m?.description && <p className="plugin-desc">{m.description}</p>}
-      <Screenshots name={name} shots={(m?.screenshots ?? []).map((sh, k) => ({ src: `/interfaces/${encodeURIComponent(i.id)}/screenshots/${k}`, caption: sh.caption }))} />
       {on && i.problem && <p className="small bad-text">{i.problem}</p>}
       <p className="small muted plugin-meta">
         {i.access === "control" ? <span className="warn-text">Control: can change anything</span> : <span title="It sees and plays, and changes nothing">Listen only</span>}
@@ -449,7 +450,7 @@ function StoreListingCard(props: { l: InterfaceListing; installed?: InterfaceInf
 
 function StoreSection(props: { list: InterfaceInfo[] }) {
   const installs = useApp().installs.interface;
-  return <StorePanel kind="interface" words={INTERFACE_STORE} card={(l) => <StoreListingCard key={l.id} l={l} installed={props.list.find((i) => i.id === l.id)} install={installs[l.id]} />} />;
+  return <StorePanel kind="interface" words={INTERFACE_STORE} actions={<AddFolder />} card={(l) => <StoreListingCard key={l.id} l={l} installed={props.list.find((i) => i.id === l.id)} install={installs[l.id]} />} />;
 }
 
 /** Pages served elsewhere that may use this interface's API (with control; signing in on, an Admin token too). */
@@ -493,36 +494,129 @@ function OriginsPanel(props: { c: Config }) {
   );
 }
 
+/** This recorder's interfaces, those on first. */
+function sortedInterfaces(c: Config, list: InterfaceInfo[]): InterfaceInfo[] {
+  const order = (i: InterfaceInfo) => Number(!!(i.dev || c.server.interfaces?.[i.id]?.enabled));
+  return [...list].sort((a, b) => order(b) - order(a) || (a.manifest?.name ?? a.id).localeCompare(b.manifest?.name ?? b.id));
+}
+
+/** An installed interface as a tile: what it is, a look at it, and the way in. Changed in Setup. */
+function InterfaceTile(props: { i: InterfaceInfo; c: Config }) {
+  const { i, c } = props;
+  const s = useApp();
+  const on = i.dev || !!c.server.interfaces?.[i.id]?.enabled;
+  const m = i.manifest;
+  const name = m?.name ?? i.id;
+  const st = stateOf(i, on);
+  return (
+    <article className={`iface-tile${on ? "" : " off"}`} aria-labelledby={`it-${i.id}`}>
+      <header className="iface-tile-head">
+        <div className="plugin-title">
+          <strong id={`it-${i.id}`}>{name}</strong>
+          <span className="small muted iface-tile-meta">
+            {m && <span>v{m.version}</span>}
+            <Author repository={i.repository ?? m?.repository} />
+            <span className={i.access === "control" ? "warn-text" : ""}>{i.access === "control" ? "Control" : "Listen only"}</span>
+            {m && <ApiChip fit={i.apiFit} api={m.api} list={s.interfaces} />}
+          </span>
+        </div>
+        {on && i.serving ? (
+          <a className="btn primary" href={urlOf(i.port)} target="_blank" rel="noreferrer">
+            Open
+          </a>
+        ) : (
+          <span className={`plugin-state tone-${st.tone}`}>{st.text}</span>
+        )}
+      </header>
+      <Screenshots name={name} shots={(m?.screenshots ?? []).map((sh, k) => ({ src: `/interfaces/${encodeURIComponent(i.id)}/screenshots/${k}`, caption: sh.caption }))} />
+      {m?.description && <p className="iface-tile-desc">{m.description}</p>}
+      {on && i.problem && <p className="small bad-text">{i.problem}</p>}
+    </article>
+  );
+}
+
+/** The Interfaces page: the installed ones, to open. */
 export function InterfacesPage() {
   const s = useApp();
   const c = s.config;
   const list = s.interfaces?.interfaces;
   if (!c || !list) return <p className="muted">Loading…</p>;
-  const order = (i: InterfaceInfo) => Number(!!(i.dev || c.server.interfaces?.[i.id]?.enabled));
-  const sorted = [...list].sort((a, b) => order(b) - order(a) || (a.manifest?.name ?? a.id).localeCompare(b.manifest?.name ?? b.id));
+  const sorted = sortedInterfaces(c, list);
   return (
-    <div className="plugins-page">
-      <section className="panel" aria-labelledby="ifaces-title">
-        <header className="panel-head">
-          <h2 id="ifaces-title">Interfaces</h2>
-          <AddFolder />
-        </header>
-        <p className="muted small plugins-intro">
-          Pages for listeners: a player, a scanner wall{" "}
-          <a href="/api/docs" target="_blank" rel="noreferrer">
-            Build your own
-          </a>
-        </p>
-        <div className="stack">
+    <div className="page">
+      <div className="row">
+        <span className="muted">Pages for listeners: a player, a scanner wall</span>
+        <span className="spacer" />
+        <button className="btn ghost small" onClick={() => openSetup("interfaces", "settings")}>
+          Settings
+        </button>
+        <button className="btn small" onClick={() => openSetup("interfaces", "install")}>
+          Install more
+        </button>
+      </div>
+      {sorted.length ? (
+        <div className="iface-tiles">
           {sorted.map((i) => (
-            <InterfaceCard key={i.id} i={i} listing={s.stores.interface?.listings.find((l) => l.id === i.id)} install={s.installs.interface[i.id]} />
+            <InterfaceTile key={i.id} i={i} c={c} />
           ))}
-          {sorted.length === 0 && <p className="empty">No interfaces yet. Install one below, or add a folder of your own.</p>}
         </div>
-      </section>
-      <PortsPanel c={c} list={sorted} />
-      <StoreSection list={list} />
-      <OriginsPanel c={c} />
+      ) : (
+        <p className="empty">No interfaces installed yet.</p>
+      )}
     </div>
+  );
+}
+
+/** Setup's Interfaces tab, in two halves: Settings (the ports, each interface, pages served elsewhere) and Install (the store, a folder of one's own). */
+export function InterfaceSetupPanel(props: { half?: StoreTab }) {
+  const s = useApp();
+  const c = s.config;
+  const list = s.interfaces?.interfaces;
+  const half = props.half ?? s.storeTab.interfaces;
+  if (!c || !list) return <p className="muted">Loading…</p>;
+  const sorted = sortedInterfaces(c, list);
+  return (
+    <>
+      <SubTabs
+        label="Interfaces"
+        value={half}
+        onChange={(v) => setSetupTab("interfaces", v)}
+        options={[
+          { v: "settings", label: "Settings", count: sorted.length },
+          { v: "install", label: "Install" },
+        ]}
+      />
+      <div className="plugins-page in-setup">
+        {half === "install" ? (
+          <StoreSection list={list} />
+        ) : (
+          <>
+            <PortsPanel c={c} list={sorted} />
+            <section className="panel" aria-labelledby="ifaces-title">
+              <header className="panel-head">
+                <h2 id="ifaces-title">Interfaces</h2>
+                <a className="small" href="/api/docs" target="_blank" rel="noreferrer">
+                  Build your own
+                </a>
+              </header>
+              <div className="stack">
+                {sorted.map((i) => (
+                  <InterfaceCard key={i.id} i={i} listing={s.stores.interface?.listings.find((l) => l.id === i.id)} install={s.installs.interface[i.id]} />
+                ))}
+                {sorted.length === 0 && (
+                  <div className="set-empty">
+                    No interfaces installed yet.{" "}
+                    <button className="btn small" onClick={() => setSetupTab("interfaces", "install")}>
+                      Find interfaces
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+            <OriginsPanel c={c} />
+          </>
+        )}
+      </div>
+    </>
   );
 }

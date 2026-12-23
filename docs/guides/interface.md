@@ -71,20 +71,24 @@ same recorder.
   <img src="../img/shots/setup-systems-light.png" alt="Setup, on its Systems tab">
 </picture>
 
-**Setup** has six tabs (four in the browser version: no Data, no Plugins); the number on each is
-how many of that thing you have:
+**Setup**'s tabs are in three labelled groups: **Capture** (**Systems**, **Radios**), **Recordings**
+(**Recording**, **Data**) and **Connections** (**Access**, **Plugins**, **Interfaces**). The browser
+version has no Data or Plugins. The number on a tab is how many of that thing you have. At the top
+right, **Find a setting** takes a setting's name: pick a result and Setup opens its tab and card and
+shows it.
 
 | Tab | What's there | Details |
 |---|---|---|
-| **Systems** | Your trunked systems, **Import…** (a Trunk Recorder config, or a [system from the directory](from-the-directory.md)) and **Add a system**, then **Find my system** below the list | [Find my system](find-my-system.md), [P25](p25.md), [SmartNet](smartnet.md), [DMR](dmr.md), [NXDN](nxdn.md) |
-| **Conventional** | Conventional systems and their channels | [Conventional](conventional.md) |
+| **Systems** | Your systems, trunked and [conventional](conventional.md) in one list of cards (a chip on each says **Trunked** or **Conventional**), and **Add a system**, a menu of **Trunked**, **Conventional** and **Import…** (a Trunk Recorder config, or a [system from the directory](from-the-directory.md)); then **Find my system** below the list | [Find my system](find-my-system.md), [P25](p25.md), [SmartNet](smartnet.md), [DMR](dmr.md), [NXDN](nxdn.md), [Conventional](conventional.md) |
 | **Radios** | Your sources (dongles, other radios, capture files), **Add a source**, **Dongle not showing up?** | [Radios](radios.md) |
 | **Recording** | **Recorder** (recordings folder, RAM spool, recorders, pre-roll, voice decoder, **One copy per multi-site call**, start on launch), **Key containers** (when a key file is locked), **Call rules**, **Advanced** (**M4A audio**, **Log**) | [Recordings](recordings.md) |
 | **Access** | Who may reach the recorder: **Direct connections** (this computer only, or other devices too) and **Reachable at** (every way to it found: network, tailnet, Tailscale Serve or Funnel, Cloudflare Tunnel), **Sign-in**, users and their roles, passkeys, **Proxy**, HTTPS. Desktop only | [Remote access](remote-access.md) |
 | **Data** | Where the recorder keeps what it keeps: **Store** (SQLite or PostgreSQL), **Writing less** (**Normal** or **Low-write**, the call history indexes, **Write every**), **Radio registry** and **How long** (call and dashboard history, in days); then **Export and delete** (a CSV per table, **Delete**, **Compact DB…**). Desktop only | [The store](../configuration/storage.md) |
 | **Plugins** | Each plugin's settings | [Plugins](../plugins/README.md) |
 
-There's no Save button. Every change is saved to the config file a moment after you make it.
+There's no Save button. Every change is saved to the config file a moment after you make it. Beside
+**Find a setting**, Setup says how changes stand: **Saved** (**Saved · live** while recording),
+**N not applied** (plugin changes held until **Apply**), **Restart to apply** or **Next app start**.
 Most changes take effect the next time you press **Start**. A few apply while recording:
 talkgroup files (including the **Ignore** button on the Radio system page), the **Log**
 settings, and plugin settings (the plugin changed restarts with them).

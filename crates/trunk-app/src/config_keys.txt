@@ -219,6 +219,10 @@ SiteIdentity.rfss null|number
 SiteIdentity.site null|number
 SiteIdentity.sysId null|number
 SiteIdentity.wacn null|number
+SiteName.from string
+SiteName.name string
+SiteName.near string
+SiteName.site object
 StorageSettings.backend string
 StorageSettings.commitSeconds number
 StorageSettings.lowWrite boolean
@@ -245,8 +249,11 @@ System.receiveOn array
 System.recordTalkgroups object
 System.recording object
 System.share boolean
+System.shareSiteNames boolean
+System.shareTalkgroups boolean
 System.shortName string
 System.signals array
+System.siteNames array
 System.sites array
 System.type string
 System.unitNames object

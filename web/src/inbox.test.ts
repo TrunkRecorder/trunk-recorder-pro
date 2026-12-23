@@ -1,0 +1,62 @@
+// Compressed text in client.js (docs/api/client.js): a type 4 frame inflates to its JSON, a
+// connection's messages keep their order around one, and who asks for it (`?deflate=1`). `npm test`.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { deflateRawSync } from "node:zlib";
+import { FRAME, Inbox, TrunkClient, deflateWanted, inflateText } from "../../docs/api/client.js";
+
+/** `text` as the recorder sends it to a connection that asked: [4] then raw deflate. */
+const deflated = (text: string): ArrayBuffer => {
+  const z = deflateRawSync(Buffer.from(text));
+  const out = new Uint8Array(1 + z.length);
+  out[0] = FRAME.deflatedText;
+  out.set(z, 1);
+  return out.buffer;
+};
+
+const audio = (): ArrayBuffer => new Uint8Array([FRAME.pcm, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).buffer;
+
+test("a type 4 frame inflates to its text; anything else isn't one", async () => {
+  const text = JSON.stringify({ type: "status", x: "a".repeat(5000) });
+  assert.equal(await inflateText(deflated(text)), text);
+  assert.equal(inflateText(audio()), null);
+  assert.equal(inflateText(new ArrayBuffer(0)), null);
+});
+
+test("messages are given in the order they came, text waiting for compressed text before it", async () => {
+  const got: string[] = [];
+  const inbox = new Inbox((t: string) => got.push(JSON.parse(t).type), () => got.push("audio"));
+  inbox.handle(JSON.stringify({ type: "first" }));
+  assert.deepEqual(got, ["first"], "nothing waiting: at once");
+  inbox.handle(deflated(JSON.stringify({ type: "config", pad: "x".repeat(4000) })));
+  inbox.handle(JSON.stringify({ type: "phase" }));
+  inbox.handle(audio());
+  inbox.handle(deflated(JSON.stringify({ type: "hello", pad: "y".repeat(4000) })));
+  assert.deepEqual(got, ["first"], "behind the compressed one");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(got, ["first", "config", "phase", "audio", "hello"]);
+  inbox.handle(JSON.stringify({ type: "after" }));
+  assert.deepEqual(got.at(-1), "after", "caught up: at once again");
+});
+
+test("a closed inbox gives nothing more, not even what was inflating", async () => {
+  const got: string[] = [];
+  const inbox = new Inbox((t: string) => got.push(t), () => {});
+  inbox.handle(deflated(JSON.stringify({ type: "late", pad: "z".repeat(4000) })));
+  inbox.close();
+  inbox.handle("{}");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(got, []);
+});
+
+test("compressed text is asked for of a recorder on another computer, not of this one", (t) => {
+  for (const host of ["localhost:8080", "127.0.0.1:8080", "[::1]:8080", "LOCALHOST"]) assert.equal(deflateWanted(host), false, host);
+  for (const host of ["pi.local:8080", "192.168.1.104:8080", "recorder.tail1234.ts.net"]) assert.equal(deflateWanted(host), true, host);
+  const near = new TrunkClient({ server: "localhost:1" });
+  const far = new TrunkClient({ server: "pi.invalid:1", token: "trp_x" });
+  const off = new TrunkClient({ server: "pi.invalid:1", deflate: false });
+  t.after(() => [near, far, off].forEach((c) => c.close()));
+  assert.equal(near.wsUrl, "ws://localhost:1/api/ws");
+  assert.equal(far.wsUrl, "ws://pi.invalid:1/api/ws?token=trp_x&deflate=1");
+  assert.equal(off.wsUrl, "ws://pi.invalid:1/api/ws");
+});

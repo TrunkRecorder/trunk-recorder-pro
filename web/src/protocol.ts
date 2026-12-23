@@ -346,9 +346,15 @@ export interface System {
   receiveOn?: number[];
   /** Its FCC licenses by frequency (control, voice): see FccLicenses. */
   fcc?: FccLicenses;
-  /** Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, and the
-   *  talkgroups heard (numbers, how often, encrypted), not their names. P25, SmartNet, DMR and NXDN. */
+  /** Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, the
+   *  talkgroups heard (numbers, how often, encrypted), and the names below unless switched off. P25, SmartNet, DMR and NXDN. */
   share?: boolean;
+  /** Its shares say the names its sites were given too (absent: yes, once `share` is on). */
+  shareSiteNames?: boolean;
+  /** Its shares say its name and its talkgroups' names (alpha tags, descriptions, tags, groups, modes, priorities), each row with where it came from: typed, a file, RadioReference (absent: yes, once `share` is on). */
+  shareTalkgroups?: boolean;
+  /** Names for sites it isn't recorded from (the neighbours its control channels announce), for the interface alone. A recorded site's name is its own (Site.name). */
+  siteNames?: SiteName[];
   /** The directory's record of it, from its last share (shares land on it). */
   directory?: DirectoryLink;
   /** "smartnet": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM).
@@ -413,6 +419,18 @@ export interface SignalDef {
   extraTolerancePct?: number;
   /** The talkgroups it's sent on: numbers, ranges ("1000-1099") and patterns ("507*"); absent: any. */
   talkgroups?: string[];
+}
+
+/** What a site a system announces is called. Nothing records by it, and it's never shared. */
+export interface SiteName {
+  /** Its address, in the fields its kind's sites state (P25: wacn, sysId, rfss, site); a network field left out is the system's own. */
+  site: SiteIdentity;
+  /** Its name; absent: only where it is (`near`) is known. */
+  name?: string;
+  /** The city or county of its licensed tower, as the directory places it. Not a name. */
+  near?: string;
+  /** Who named it: the user (absent; never replaced), or the directory. */
+  from?: "user" | "directory";
 }
 
 /** One site of a system: a control channel to follow, and how. */
@@ -1865,8 +1883,13 @@ export interface PluginSchema {
   maximum?: number;
   /** A number's step (a slider's, with `x-slider`). */
   multipleOf?: number;
-  /** A number drawn as a slider, from `minimum` to `maximum` in steps of `multipleOf`. */
+  /**
+   * A number drawn as a slider alone, from `minimum` to `maximum` in steps of `multipleOf` (a level: "+3"). Without
+   * it, a number with both a `minimum` and a `maximum` is a slider with its box to type in.
+   */
   "x-slider"?: boolean;
+  /** What few change: folded under the other settings, as "More", until it's set. */
+  "x-advanced"?: boolean;
   items?: PluginSchema;
   /** Fields that have to be filled in (of an object). */
   required?: string[];
@@ -1889,8 +1912,18 @@ export interface PluginSchema {
   "x-title"?: string;
   /** An object in a list: its line in the list, as segments ("{event}", "{systems|any system}", "→ {to}"). */
   "x-summary"?: string[];
-  /** Shown only when the object's other fields are so: `{"type": "command"}`, `{"event": ["signal", "tone"]}`. */
+  /**
+   * Shown only when the object's other fields are so: `{"type": "command"}`, `{"event": ["signal", "tone"]}`. Each
+   * field's condition is a value, a list of values, `{"pattern": "<regular expression>"}` (its text matches, in
+   * either case) or `{"not": <any of these>}`.
+   */
   "x-when"?: Record<string, unknown>;
+  /**
+   * Can be set only when the object's other fields are so (conditions as `x-when`'s): when not, it's shown switched
+   * off and greyed, and keeps its value. For what only applies with another setting as it is (what only the user's
+   * own server takes); the plugin itself must leave it out then too.
+   */
+  "x-enabled-when"?: Record<string, unknown>;
   /** On a list of strings: talkgroups, typed as everywhere else in the app ("1001 1000-1099; 507*") and checked. */
   "x-talkgroups"?: boolean;
   /** Buttons on this object (an item of a list, or the whole settings): each sends the plugin the object as edited. */
@@ -2791,8 +2824,11 @@ export interface RadioResultBody {
  * - `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)
  * - `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)
  * - `audioOpus`: live audio as Opus on request (`listen`'s `codec: "opus"`, binary frame type 3)
+ * - `deflateText`: long text messages compressed (binary frame type 4) for a connection that asked in its address, `/api/ws?deflate=1`
+ *
+ * A binary message's first byte says what it is (client.js's `FRAME`): 2 live audio as PCM, 3 as Opus, 4 a text message compressed.
  */
-export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus";
+export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "deflateText";
 
 /** One of what a `listen` wants: a system's calls (its short name) and / or one of its talkgroups'. Neither: every call. */
 export interface ListenFilter {

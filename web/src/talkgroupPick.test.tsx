@@ -52,7 +52,14 @@ test("#350: all but the dynamic talkgroups, with the file's names and what's lef
 test("A delay rule picks its talkgroups with the same control, and what's in effect reads its pick", async () => {
   const { RuleTable, inEffect } = await import("./Delays.tsx");
   const names = [row(1001, "FD Ops"), row(1002, "PD Main")];
-  const html = renderToString(<RuleTable at={0} rules={[{ talkgroups: { talkgroupMode: "allBut", talkgroupDeny: ["1001"] }, delayS: 1800 }]} plugins={[]} names={names} />);
+  // (The table reads the config, for the systems a rule can be for, and a system's talkgroup file, for its names.)
+  const { transport } = await import("./controller.ts");
+  const { defaultConfig, newSystem } = await import("./config.ts");
+  const shown = defaultConfig();
+  shown.systems.push(newSystem(shown, { shortName: "dcfd" }));
+  transport.onMessage({ type: "config", config: shown, version: 1 });
+  transport.onMessage({ type: "talkgroups", system: "dcfd", talkgroups: names });
+  const html = renderToString(<RuleTable rows={[{ at: 0, i: 0, r: { talkgroups: { talkgroupMode: "allBut", talkgroupDeny: ["1001"] }, delayS: 1800 } }]} plugins={[]} />);
   assert.match(html, /role="radiogroup" aria-label="Delay 1&#x27;s talkgroups"/, "the shared picker, one per rule");
   assert.match(html, /role="radio" aria-checked="true" class="on">All but these</);
   assert.match(text(html), /1001 FD Ops/, "an entry with its name from the system's file");
