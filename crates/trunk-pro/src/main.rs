@@ -119,6 +119,7 @@ mod dmrtool;
 mod interfaces;
 mod kept;
 mod licenses;
+mod radioreference;
 mod logging;
 mod mdns;
 mod monitor;

@@ -939,17 +939,33 @@ fn origin_now() -> i64 {
 /// origin of the rows that change ([`replace_rows`]; none: as they come).
 pub fn set_names<R: NameList>(ctx: &Ctx, system: SystemId, rows: Vec<R>, from: Option<Origin>) -> Result<(), String> {
     let from = from.map(|f| f.at(origin_now()));
+    change_names(ctx, system, |list: &[R]| (replace_rows(list, rows, from.as_ref()), ()));
+    Ok(())
+}
+
+/// A talkgroup list from elsewhere (`from`: RadioReference) taken into system `system`'s
+/// without losing what's the user's ([`merge_rows`]): kept, told and taken as
+/// [`set_names`] does. What it did.
+pub fn merge_talkgroups(ctx: &Ctx, system: SystemId, rows: Vec<TalkgroupRow>, from: Origin) -> trunk_core::trunk::Merged {
+    let from = from.at(origin_now());
+    change_names(ctx, system, |list: &[TalkgroupRow]| trunk_core::trunk::merge_rows(list, rows, &from))
+}
+
+/// System `system`'s list of `R` made anew by `f` from what it is: kept, told to every
+/// browser, and taken by the recording at once; written in the background. What `f` said.
+fn change_names<R: NameList, T>(ctx: &Ctx, system: SystemId, f: impl FnOnce(&[R]) -> (Vec<R>, T)) -> T {
     // (Handed to the writer with the lock held: two browsers' edits are written in the order they're kept.)
-    let rows = edit_names(&mut ctx.names.lock().unwrap(), system, |n| {
+    let (rows, said) = edit_names(&mut ctx.names.lock().unwrap(), system, |n| {
         let list = R::of(n);
-        *list = replace_rows(list, rows, from.as_ref());
+        let (next, said) = f(list);
+        *list = next;
         R::keep(&ctx.db, system, list.clone());
-        list.clone()
+        (list.clone(), said)
     });
     ctx.tell_engine(R::engine(system, rows.clone()));
     names_changed(ctx);
     publish(&ctx.hub, R::told(short_name(ctx, system), rows));
-    Ok(())
+    said
 }
 
 /// One talkgroup of system `system`'s edited by hand: only the cells `edit`

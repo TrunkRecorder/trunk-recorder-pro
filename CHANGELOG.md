@@ -7,6 +7,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **Talkgroups from RadioReference** (#138). Sign in with your own RadioReference premium login on a system's
+  card (**RadioReference**), paste its RadioReference page, and **Take talkgroups**. Any trunked system works
+  (P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA); for P25 and SmartNet, **Find System ID** looks it up by the
+  System ID the recorder hears. Updates merge: talkgroups you typed in or loaded keep your names, RadioReference's
+  follow its changes, and sites you didn't name get RadioReference's names. **Keep updated** takes them again daily.
+  A conventional system takes its channels from RadioReference subcategories. The login stays on the recorder and
+  is never shown again. Config: a system's `radioReference`, a conventional system's `radioReference`.
+
 - **Neighbouring sites have names.** Name a site your system announces but doesn't record, on the Decode page
   (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
   and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**

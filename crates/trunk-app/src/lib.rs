@@ -23,6 +23,7 @@ pub mod place;
 pub mod problems;
 pub mod profile;
 pub mod protocol;
+pub mod radioreference;
 pub mod rates;
 pub mod retired;
 pub mod samples;

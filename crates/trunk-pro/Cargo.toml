@@ -43,6 +43,8 @@ log = { version = "0.4", features = ["std"] }
 # The plugin store (plugins/store.rs): the registry and release downloads,
 # over rustls so builds still cross-compile; checksums; .tar.gz and .zip.
 ureq = "3.5"
+# RadioReference's SOAP answers (radioreference.rs): already in the build, no more crates.
+roxmltree = "0.21"
 # Internet audio streams (radio/stream.rs): a login in the address sent as Basic authorization;
 # MP3 and WAV decoded natively (no ffmpeg).
 percent-encoding = "2"

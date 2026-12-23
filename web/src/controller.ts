@@ -56,6 +56,8 @@ import type {
   UnitName,
   PluginValues,
   LockableKeys,
+  RadioReferenceFoundSystem,
+  RadioReferenceStatus,
   Drivers,
   FoundRadio,
   SourceStatus,
@@ -141,6 +143,8 @@ export interface AppState {
   drivers: Drivers | null;
   /** Key containers waiting for a password, and which are unlocked. */
   lockable: LockableKeys[];
+  /** RadioReference as the recorder has it (whose login, each linked system's last update); null: not told (the browser build, a View user). */
+  radioReference: RadioReferenceStatus | null;
   /** A USRP search is running. */
   findingRadios: boolean;
   status: EngineStatus | null;
@@ -304,6 +308,7 @@ let state: AppState = {
   radios: [],
   drivers: null,
   lockable: [],
+  radioReference: null,
   findingRadios: false,
   status: null,
   sources: [],
@@ -634,6 +639,19 @@ function take(m: FromRecorder): void {
       break;
     case "keys":
       set({ lockable: m.sources });
+      break;
+    case "radioReference": {
+      const { type: _, ...status } = m;
+      set({ radioReference: status });
+      break;
+    }
+    case "radioReferenceFound":
+      rrFound.get(m.id)?.({ systems: m.systems, error: m.error });
+      rrFound.delete(m.id);
+      break;
+    case "radioReferenceDone":
+      rrDone.get(m.id)?.(m.error);
+      rrDone.delete(m.id);
       break;
     case "trConfig":
       set({ trConfig: m });
@@ -2039,6 +2057,60 @@ function giveUpOn<T>(waiting: Map<number, (r: T) => void>, id: number, none: T):
     waiting.delete(id);
     answer?.(none);
   }, 30_000);
+}
+
+let rrIds = 0;
+const rrFound = new Map<number, (r: { systems: RadioReferenceFoundSystem[]; error: string | null }) => void>();
+const rrDone = new Map<number, (error: string | null) => void>();
+
+/** Wait in `waiting` for the answer to `id`, or `none` after `ms` (the recorder went away): the wait ends with either. */
+function answerTo<T>(waiting: Map<number, (r: T) => void>, id: number, none: T, ms: number): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      waiting.delete(id);
+      resolve(none);
+    }, ms);
+    waiting.set(id, (r) => {
+      clearTimeout(timer);
+      resolve(r);
+    });
+  });
+}
+
+/** Send a RadioReference command (of `id`) and wait for it to be done: null, or why not. Its requests can take a while. */
+function rrAsk(send: (id: number) => ToRecorder): Promise<string | null> {
+  const id = ++rrIds;
+  const done = answerTo<string | null>(rrDone, id, "No answer from the recorder.", 300_000);
+  transport.send(send(id));
+  return done;
+}
+
+/** Sign in to RadioReference with your own premium login (and an app key, when the recorder has none): null, or why not. */
+export function radioReferenceSignIn(username: string, password: string, appKey = ""): Promise<string | null> {
+  return rrAsk((id) => ({ type: "radioReferenceSignIn", id, username, password, ...(appKey ? { appKey } : {}) }));
+}
+
+/** Forget the RadioReference login. */
+export function radioReferenceSignOut(): Promise<string | null> {
+  return rrAsk((id) => ({ type: "radioReferenceSignOut", id }));
+}
+
+/** Link system `system` to RadioReference system `sid` and take its talkgroups and sites' names now: null, or why not. */
+export function radioReferenceUpdate(system: string, sid: number): Promise<string | null> {
+  return rrAsk((id) => ({ type: "radioReferenceUpdate", id, system, sid }));
+}
+
+/** Link conventional system `system` to RadioReference subcategories `subcats` and add their channels now: null, or why not. */
+export function radioReferenceChannels(system: string, subcats: number[]): Promise<string | null> {
+  return rrAsk((id) => ({ type: "radioReferenceChannels", id, system, subcats }));
+}
+
+/** The RadioReference systems with System ID `sysId`, asked by the recorder. */
+export function radioReferenceFind(sysId: number): Promise<{ systems: RadioReferenceFoundSystem[]; error: string | null }> {
+  const id = ++rrIds;
+  const found = answerTo(rrFound, id, { systems: [], error: "No answer from the recorder." }, 120_000);
+  transport.send({ type: "radioReferenceFind", id, sysId });
+  return found;
 }
 
 let licenseIds = 0;
