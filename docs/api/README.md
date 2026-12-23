@@ -1424,7 +1424,7 @@ suggestion), `warning` or `error`, `what` is its `kind` with its figures, and
 | `about` | `kind` and figures | When |
 |---|---|---|
 | source | `dropping` `perS` (error) | Samples lost, over the last 10 s |
-| source | `radioError` `error` (error) | Its radio's error, for a minute after it |
+| source | `radioError` `error` (error) | Its radio's error, until it sends samples again and for at least a minute |
 | source | `clipping` `pct`; else `fullScale` `peakDb` (warning) | Over 0.5% of samples at full scale over the last 10 s; else peaks over −1 dBFS |
 | source | `gainLow` `peakDb` (info) | `<source>/quiet` (below), unless **Tune gain** found no better gain for it and it wasn't changed since |
 | source | `ppmOff` `ppm`, `apply` (warning) | AutoTune off and its error over 2 ppm from what's applied; `apply`: the ppm that removes it |

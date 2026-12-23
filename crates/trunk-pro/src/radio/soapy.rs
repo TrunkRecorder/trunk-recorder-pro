@@ -21,6 +21,7 @@ use trunk_app::gain::{Reported, ReportedStage};
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverState, FoundRadio, Handed, Rates};
 use trunk_app::protocol::SoapyState;
+use crate::backoff::Backoff;
 use crate::sdr::{pump, Block, Control, Gain, Pooled, Regained, Retuned, Silence, Sink, Stamps, Tunable};
 
 type Dev = *mut c_void;
@@ -434,7 +435,7 @@ pub struct SoapyConfig {
 }
 
 impl crate::sdr::Radio for SoapyConfig {
-    const BACKOFF: Duration = Duration::from_secs(3);
+    const BACKOFF: Backoff = Backoff::fixed(Duration::from_secs(3));
     fn retune_to(&mut self, hz: f64) {
         self.center_hz = hz;
     }
@@ -912,7 +913,7 @@ mod tests {
         empty: usize,
     }
     impl Radio for Remote {
-        const BACKOFF: Duration = Duration::from_millis(10);
+        const BACKOFF: Backoff = Backoff::fixed(Duration::from_millis(10));
         fn rate_hz(&self) -> f64 {
             1e6
         }

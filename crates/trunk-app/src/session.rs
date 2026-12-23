@@ -295,6 +295,7 @@ fn source_facts(cfg: &Config, engine: &Engine, stats: &[Arc<Mutex<SourceStats>>]
         crate::problems::SourceFacts {
             id: s.id,
             error: ss.last_error.clone().map(|e| (e, now_s - ss.last_error_s)),
+            failing: ss.failing.is_some(),
             error_ppm: tune.error_ppm,
             applied_ppm: tune.applied_ppm,
             auto_tune: s.auto_tune,
@@ -331,6 +332,8 @@ struct SourceStats {
     last_error: Option<String>,
     /// When it came, Unix s (the error is shown for [`ERROR_SHOWN_S`]).
     last_error_s: f64,
+    /// It failed, and hasn't sent any samples since ([`Session::say_back`]).
+    failing: Option<Failing>,
     rate_measured: f64,
     gain_set: Option<String>,
     /// The radio it opened last ([`Session::source_opened`]).
@@ -367,6 +370,13 @@ struct SourceStats {
     reading: Option<Reading>,
     minute: Option<Minute>,
     room: usize,
+}
+
+/// A source that failed: the samples it had sent, and when (ms; by the next poll's clock).
+#[derive(Clone, Copy)]
+struct Failing {
+    samples: u64,
+    since_ms: Option<f64>,
 }
 
 impl SourceStats {
@@ -1301,6 +1311,29 @@ impl Session {
         }
     }
 
+    /// Each source that failed ([`Session::source_error`]) and sends samples again: the log says so, and how
+    /// long after it failed.
+    fn say_back(&mut self, now_ms: f64) {
+        for i in 0..self.stats.len() {
+            let (before, since) = {
+                let mut s = self.stats[i].lock().unwrap();
+                let samples = s.samples;
+                let Some(f) = &mut s.failing else { continue };
+                let since = *f.since_ms.get_or_insert(now_ms);
+                if samples == f.samples {
+                    continue;
+                }
+                let before = f.samples;
+                s.failing = None;
+                (before, since)
+            };
+            // (None before: it had failed from the start.)
+            let again = if before > 0 { "again " } else { "" };
+            let after = crate::log::span(Duration::from_secs_f64((now_ms - since).max(0.0) / 1000.0));
+            self.records.push(Record::text(Level::Info, None, format!("{}: connected {again}after {after}", self.source_title(i))));
+        }
+    }
+
     /// Once a minute, each live source's losses by where and how its decoding kept up, in the log
     /// when there's something to say ([`minute_summary`]): its losses to now, and the windows that
     /// closed in it (each window is the status's, whole: one under way goes in the next minute).
@@ -1335,8 +1368,10 @@ impl Session {
             s.errors += 1;
             s.last_error = Some(error.to_string());
             s.last_error_s = self.meas.now();
+            let samples = s.samples;
+            s.failing.get_or_insert(Failing { samples, since_ms: None });
         }
-        let text = format!("{}: {error}", self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source)));
+        let text = format!("{}: {error}", self.source_title(source));
         self.log.push(LogLine { time_s: self.engine.status().now_s, kind: "error".into(), text: text.clone(), ..Default::default() });
         self.records.push(Record::text(Level::Error, None, text));
     }
@@ -1347,14 +1382,24 @@ impl Session {
         self.meas.set_tuned(source);
     }
 
+    /// What source `source` is called in the log ([`Source::title`](crate::config::Source::title)).
+    fn source_title(&self, source: usize) -> String {
+        self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source))
+    }
+
     /// Source `source`'s radio released (closed while recording goes on, so it can be swapped or
     /// looked at) or, `released` false, resumed: the status shows it and the log says so. To the
     /// engine it's a radio gone quiet, as an unplugged one is.
     pub fn source_released(&mut self, source: usize, released: bool) {
         let Some(st) = self.stats.get(source) else { return };
-        st.lock().unwrap().released = released;
+        {
+            let mut s = st.lock().unwrap();
+            s.released = released;
+            // (Taken back: "resumed" is what's said.)
+            s.failing = None;
+        }
         self.meas.released(source, released);
-        let title = self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source));
+        let title = self.source_title(source);
         let text = if released { format!("{title}: radio released (Resume opens it again)") } else { format!("{title}: radio resumed") };
         self.records.push(Record::text(Level::Info, None, text));
     }
@@ -1379,7 +1424,7 @@ impl Session {
     /// within its range here), which the log says and the status shows.
     pub fn source_gain(&mut self, source: usize, asked: &str, set: Option<String>) {
         if let Some(set) = &set {
-            let text = format!("{}: gain {asked} is set as {set} (the radio's nearest)", self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source)));
+            let text = format!("{}: gain {asked} is set as {set} (the radio's nearest)", self.source_title(source));
             self.records.push(Record::text(Level::Info, None, text));
         }
         if let Some(s) = self.stats.get(source) {
@@ -1395,7 +1440,7 @@ impl Session {
         if st.opened.as_ref() == Some(&radio) {
             return;
         }
-        let title = self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source));
+        let title = self.source_title(source);
         let what = radio.to_string();
         if !what.is_empty() {
             self.records.push(Record::text(Level::Info, None, format!("{title}: opened {what}")));
@@ -1419,6 +1464,7 @@ impl Session {
     pub fn poll(&mut self, now_ms: f64, out: &mut Vec<Output>) {
         let start = *self.start_ms.get_or_insert(now_ms);
         self.steer_clocks();
+        self.say_back(now_ms);
         self.meas.set_now(now_ms / 1000.0);
         self.fill_quiet(now_ms);
         self.set_taps();
@@ -3850,6 +3896,49 @@ mod tone_tests {
         let get = |k: &str| c.0.get(k).copied();
         assert_eq!((get("sys/wood/ch/155200000/notSaved/why/writeFailed"), get("sys/wood/ch/155200000/notSaved/why/noData")), (Some(1), Some(1)), "counted where it was heard");
         assert_eq!((get("sys/wood/notSaved"), get("sys/wood/notSaved/why/writeFailed"), get("sys/wood/notSaved/why/noData")), (Some(2), Some(1), Some(1)), "its system's is the sum");
+    }
+
+    /// A source that failed says when its samples come, once, how long after its first failure, and whether
+    /// it had sent any before; not one resumed (that's said), nor one that never failed.
+    #[test]
+    fn a_source_back_after_failing_says_so() {
+        const EPOCH: f64 = 1.75e12;
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "name": "County" }],
+            "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm" }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), EPOCH, &|_| None, |_| 0).unwrap();
+        // What's said of its being back by `at` s; `samples`: some came.
+        let by = |s: &mut Session, at: f64, samples: bool| {
+            if samples {
+                s.push_iq(0, IqSlice::U8(&[128; 4096]), 0, EPOCH + at * 1000.0);
+            }
+            let mut out = Vec::new();
+            s.poll(EPOCH + at * 1000.0, &mut out);
+            out.into_iter().filter_map(|o| if let Output::Log(r) = o { Some(r) } else { None }).filter(|r| format!("{r:?}").contains("connected")).collect::<Vec<_>>()
+        };
+        let back = |x: &str| vec![Record::text(Level::Info, None, format!("Source 1 (County): connected {x}"))];
+        s.source_error(0, "not there");
+        assert_eq!(by(&mut s, 1.0, false), []);
+        assert_eq!(by(&mut s, 4.0, true), back("after 3 s"), "failed from the start: not again");
+        assert_eq!(by(&mut s, 5.0, true), [], "once");
+        s.source_error(0, "dropped");
+        assert_eq!(by(&mut s, 6.0, false), []);
+        s.source_error(0, "not there");
+        assert_eq!(by(&mut s, 50.0, false), []);
+        // Its problem lasts while it does, however long the tries between take; once back, a minute after its last error.
+        let error = |s: &Session| s.meas.problems().iter().any(|p| p.what.kind() == "radioError");
+        assert_eq!(by(&mut s, 120.0, false), []);
+        assert!(error(&s), "not back yet");
+        assert_eq!(by(&mut s, 126.0, true), back("again after 2 min"), "from the first failure");
+        assert_eq!(by(&mut s, 128.0, true), []);
+        assert!(!error(&s), "back");
+        s.source_error(0, "dropped");
+        assert_eq!(by(&mut s, 130.0, false), []);
+        s.source_released(0, true);
+        s.source_released(0, false);
+        assert_eq!(by(&mut s, 140.0, true), [], "resumed");
     }
 
     /// A source's series go by the radio it opened, known as it opens: two that say one serial go by

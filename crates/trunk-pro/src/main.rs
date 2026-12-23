@@ -106,6 +106,7 @@
 mod access;
 mod advertise;
 mod api_v1;
+mod backoff;
 mod clock;
 mod corpus;
 mod data;

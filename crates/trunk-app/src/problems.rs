@@ -26,7 +26,7 @@ pub const PPM_OFF: f64 = 2.0;
 /// A source delivering its samples this far off its rate (a share) isn't keeping up. (Measured over
 /// 5 s, a stream's over 30 s: trunk-app's `Delivery`.)
 pub const RATE_OFF: f64 = 0.05;
-/// A radio's error is a problem this long after it, s.
+/// A radio's error is a problem this long after it, s, and for as long as the radio sends no samples since.
 pub const RADIO_ERROR_S: f64 = 60.0;
 /// Seconds of a source's drops and clipping averaged.
 pub const RECENT_S: usize = 10;
@@ -183,6 +183,8 @@ pub struct SourceFacts {
     pub tuned: bool,
     /// Its last error, and how long ago, s.
     pub error: Option<(String, f64)>,
+    /// It has sent no samples since an error: tried again, it may not say so for a while.
+    pub failing: bool,
     /// Its frequency error measured, the correction AutoTune applies, ppm, whether AutoTune is on,
     /// and the ppm that removes the error.
     pub error_ppm: Option<f64>,
@@ -204,7 +206,7 @@ pub fn source(f: &SourceFacts) -> Vec<Problem> {
     if f.drops > 0.0 {
         out.push((Level::Error, What::Dropping { per_s: f.drops.round() }));
     }
-    if let Some((e, _)) = f.error.as_ref().filter(|(_, ago)| *ago < RADIO_ERROR_S) {
+    if let Some((e, _)) = f.error.as_ref().filter(|(_, ago)| f.failing || *ago < RADIO_ERROR_S) {
         out.push((Level::Error, What::RadioError { error: e.clone() }));
     }
     if f.clip_pct > CLIP_PCT {
@@ -587,6 +589,7 @@ mod tests {
         assert!(source(&SourceFacts { quiet_db: Some(-34.0), tuned: true, ..f.clone() }).is_empty(), "the tuner found none better");
         assert_eq!(kinds(&source(&SourceFacts { error: Some(("USB gone".into(), 30.0)), ..f.clone() })), ["radioError:error"]);
         assert!(source(&SourceFacts { error: Some(("USB gone".into(), 61.0)), ..f.clone() }).is_empty(), "long past");
+        assert_eq!(kinds(&source(&SourceFacts { error: Some(("USB gone".into(), 61.0)), failing: true, ..f.clone() })), ["radioError:error"], "not back since");
         assert_eq!(kinds(&source(&SourceFacts { error_ppm: Some(3.1), ..f.clone() })), ["ppmOff:warning"]);
         assert!(source(&SourceFacts { error_ppm: Some(3.1), auto_tune: true, ..f.clone() }).is_empty(), "AutoTune corrects it");
         assert!(source(&SourceFacts { error_ppm: Some(3.1), applied_ppm: 2.0, ..f.clone() }).is_empty());

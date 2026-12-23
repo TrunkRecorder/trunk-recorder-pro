@@ -27,6 +27,7 @@ use trunk_recorder_plugin::{
 };
 use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
 
+use crate::backoff::{pause, Backoff};
 use crate::config::CopyId;
 
 use super::delay::Subject;
@@ -786,11 +787,8 @@ impl Shared {
             return;
         }
         let was = *p.started.lock().unwrap();
-        let until = Instant::now() + RENEW_GRACE;
         let same = || *p.started.lock().unwrap() == was;
-        while Instant::now() < until && same() && !self.stopping.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        pause(RENEW_GRACE, || !same() || self.stopping.load(Ordering::Relaxed));
         if same() && !self.stopping.load(Ordering::Relaxed) && let Some(c) = p.child.lock().unwrap().as_mut() {
             self.note_log(&p.id, Level::Warning, format!("didn't stop within {} s for its new settings; stopped", RENEW_GRACE.as_secs()));
             let _ = c.kill();
@@ -1059,12 +1057,13 @@ fn supervise(sh: &Shared, i: usize, mut rx: Receiver<Arc<str>>) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut backoff = Duration::from_secs(1);
+    let mut retry = Backoff::doubling(Duration::from_secs(1), Duration::from_secs(60));
     loop {
         let started = Instant::now();
         let (exit, back) = run_once(sh, p, rx);
         rx = back;
         *p.started.lock().unwrap() = None;
+        let wait = retry.failed(started.elapsed());
         let stopping = sh.stopping.load(Ordering::Relaxed);
         let renewed = p.renewing.swap(false, Ordering::Relaxed);
         // What it said stays true goes with it (a host replacing this one starts afresh).
@@ -1078,7 +1077,7 @@ fn supervise(sh: &Shared, i: usize, mut rx: Receiver<Arc<str>>) {
             // It stopped for new settings: it starts again with them, at once.
             _ if renewed => {
                 sh.note_log(&p.id, Level::Info, "restarting with its new settings");
-                backoff = Duration::from_secs(1);
+                retry.reset();
                 continue;
             }
             Err(e) => sh.note_log(&p.id, Level::Error, e),
@@ -1089,22 +1088,15 @@ fn supervise(sh: &Shared, i: usize, mut rx: Receiver<Arc<str>>) {
             }
             Ok(Ended::Exited(code)) => {
                 let how = code.map_or("was killed".to_string(), |c| format!("exited ({c})"));
-                sh.note_log(&p.id, Level::Error, format!("{how}; restarting in {} s", backoff.as_secs()));
+                sh.note_log(&p.id, Level::Error, format!("{how}; restarting in {} s", wait.as_secs()));
                 (sh.notes)(Note::State { plugin: p.id.clone(), state: State::Error, message: format!("{how}, restarting") });
             }
         }
-        if started.elapsed() > Duration::from_secs(60) {
-            backoff = Duration::from_secs(1);
-        }
-        let until = Instant::now() + backoff;
-        while Instant::now() < until && !sh.stopping.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        pause(wait, || sh.stopping.load(Ordering::Relaxed));
         if sh.stopping.load(Ordering::Relaxed) {
             return;
         }
         p.restarts.fetch_add(1, Ordering::Relaxed);
-        backoff = (backoff * 2).min(Duration::from_secs(60));
     }
 }
 

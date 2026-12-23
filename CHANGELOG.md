@@ -38,6 +38,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   neighbours. To leave names out, switch off **Share site names** under **Share in the Directory** (config:
   `"shareSiteNames": false`). Do it before updating, by editing the config, if a site's name is private. Names the recorder
   made (`dcfd-1-3`) aren't sent, nor are talkgroup names or the names you give neighbours.
+- **An internet stream that keeps failing is tried less often**: after 2 s, then 4, 8, 16 and every 30 s, and from 2 s
+  again once it has played for a minute. It was every 2 s for as long as it failed. The error says when the next try is.
+- **The log says when a source is back.** A radio or an internet stream that failed and sends samples again logs
+  `connected again after 48 s`. Only its errors were logged. Its problem on the dashboard, and the one plugins are
+  told of, lasts until then; it went a minute after an error, back or not.
 
 - **The v… available badge says how to update.** It opens a panel with the version you run, the new one's release notes
   and, in Docker, the command that updates it, to copy (it was a link to GitHub). Thanks to DarthXoc for the idea
@@ -51,6 +56,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   connection for stale and reconnected, which emptied Events and Tones, and ▶ on a tone didn't play until you left the
   page. Pages now redraw at most once a frame. The hour strips are drawn as one picture each, not 168 boxes a row. The
   Events page lists the latest 300 (Find narrows them, the CSV still has every one). Every page does less work.
+- **An internet stream slow to answer is waited for**, up to 10 s. A server had one second to answer, and one that took
+  longer failed with `couldn't connect: timeout: per read`.
+- An MP3 stream its server closed is now logged as an error and connected to again after a wait. It was connected to
+  again at once, over and over if the server kept closing it, and nothing was said.
 - **The startup check of the recordings folder writes where calls go** (#447). With a file name format that starts
   with folders of its own (`p25/{short_name}/…`), the check writes in `p25/`, not in the recordings folder itself. A
   folder locked against writes, with network shares mounted in it, no longer logs "Can't write" at every start. On

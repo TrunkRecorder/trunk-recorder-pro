@@ -20,6 +20,7 @@ use libloading::Library;
 use trunk_app::config::{Takes, WireFormat, OVERSAMPLE_NOT_SC16};
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverState, FoundRadio, Handed, Rates, Refused};
+use crate::backoff::Backoff;
 use crate::sdr::{pump, Applied, Control, Gain, Regained, Retuned, Silence, Sink, Tunable, Wire};
 
 type Dev = *mut c_void;
@@ -426,7 +427,7 @@ pub struct BladerfConfig {
 
 /// A bladeRF, streamed by [`crate::sdr::run_with`]: reopened after errors with a short back-off.
 impl crate::sdr::Radio for BladerfConfig {
-    const BACKOFF: Duration = Duration::from_secs(3);
+    const BACKOFF: Backoff = Backoff::fixed(Duration::from_secs(3));
     fn retune_to(&mut self, hz: f64) {
         self.center_hz = hz;
     }

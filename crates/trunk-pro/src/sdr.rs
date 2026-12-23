@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use num_complex::Complex32;
 use trunk_app::session::OpenedRadio;
 
+use crate::backoff::{pause, Backoff};
 use crate::radio::priority;
 
 /// What a source thread sends.
@@ -210,8 +211,8 @@ pub struct Sink {
     pending: Option<(Pooled<u8>, u64, Instant)>,
     /// The threads before the radio opened: its driver's are raised on the first samples.
     raise: Option<priority::Before>,
-    /// Whether any samples came this time it was open.
-    heard: bool,
+    /// When the first samples came this time it was open.
+    heard: Option<Instant>,
     /// Whether a reset of the radio's USB device was allowed when it opened ([`run_with`]), and
     /// what the driver reset ([`Sink::reset`]).
     may_reset: bool,
@@ -226,14 +227,19 @@ impl Sink {
     /// For source `source` at `rate_hz`; `live`: a radio (see [`Sink::live`]).
     pub fn new(source: usize, tx: SyncSender<SourceMsg>, rate_hz: f64, live: bool) -> Sink {
         let gather = ((rate_hz * 2.0 * GATHER.as_secs_f64()) as usize).clamp(16 << 10, 1 << 20);
-        Sink { source, tx, live, lost: 0, queue_lost: 0, queued: Arc::default(), closed: false, asked: None, bytes: Pool::default(), iq: Pool::default(), shorts: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None, heard: false, may_reset: true, reset: None, id: Default::default(), held: None }
+        Sink { source, tx, live, lost: 0, queue_lost: 0, queued: Arc::default(), closed: false, asked: None, bytes: Pool::default(), iq: Pool::default(), shorts: Pool::default(), audio: Pool::default(), gather, pending: None, raise: None, heard: None, may_reset: true, reset: None, id: Default::default(), held: None }
     }
 
     /// Whether the driver may reset the radio's USB device now that its stream has stalled: a
     /// wedged radio often comes back from a reset as from being unplugged. Once per stall: not
     /// again until a stream has brought samples since the last reset ([`run_with`]).
     pub fn may_reset(&self) -> bool {
-        self.may_reset || self.heard
+        self.may_reset || self.heard.is_some()
+    }
+
+    /// How long it has streamed since it opened: from its first samples (opening it isn't streaming).
+    pub fn streamed(&self) -> Duration {
+        self.heard.map_or(Duration::ZERO, |t| t.elapsed())
     }
 
     /// The radio `id` of `kind` its driver opened, as a list of radios names it ([`crate::radio::hold`]):
@@ -278,7 +284,9 @@ impl Sink {
     /// 8-bit I/Q straight from the radio, gathered into messages of about
     /// [`GATHER`]; `dropped` samples were lost just before `raw`.
     pub fn bytes(&mut self, wire: Wire, raw: &[u8], dropped: u64, at: Instant) -> bool {
-        self.heard |= !raw.is_empty();
+        if !raw.is_empty() {
+            self.heard.get_or_insert_with(Instant::now);
+        }
         if dropped > 0 {
             // (The gap starts a message: it comes before these samples.)
             self.flush();
@@ -309,7 +317,7 @@ impl Sink {
     }
 
     fn put(&mut self, block: Block, dropped: u64, at: Instant) -> bool {
-        self.heard = true;
+        self.heard.get_or_insert_with(Instant::now);
         if let Some(b) = self.raise.take() {
             // The driver's threads are all running by now.
             priority::raise_new(&b);
@@ -540,7 +548,7 @@ pub trait Tunable {
 /// A radio's driver: [`run_with`] keeps it streaming.
 pub trait Radio: Send + 'static {
     /// How long to wait before opening it again after an error.
-    const BACKOFF: Duration;
+    const BACKOFF: Backoff;
     /// Its sample rate (I/Q samples per second).
     fn rate_hz(&self) -> f64;
     /// It opens at `hz` from now on (where the survey last tuned it).
@@ -566,6 +574,7 @@ pub fn run_with<R: Radio>(source: usize, id: trunk_app::config::SourceId, mut ra
     let mut released = false;
     let mut may_reset = true;
     let mut opened = false;
+    let mut retry = R::BACKOFF;
     while !stop.load(Ordering::Relaxed) {
         if held() {
             if !released {
@@ -577,6 +586,7 @@ pub fn run_with<R: Radio>(source: usize, id: trunk_app::config::SourceId, mut ra
         }
         if released {
             released = false;
+            retry.reset();
             let _ = tx.send(SourceMsg::Released { source, released });
         }
         if let Some(c) = ctl.as_ref().and_then(|c| *c.current_hz.lock().unwrap()) {
@@ -607,13 +617,20 @@ pub fn run_with<R: Radio>(source: usize, id: trunk_app::config::SourceId, mut ra
         if sink.closed {
             return;
         }
+        let streamed = sink.streamed();
         drop(sink);
         // (Closing a radio being released can fail on the way out: not news.)
         if let Err(e) = r
             && !held()
         {
-            let _ = tx.send(SourceMsg::Error { source, error: crate::radio::usb_memory_hint(&e) });
-            std::thread::sleep(R::BACKOFF);
+            let wait = retry.failed(streamed);
+            let mut error = crate::radio::usb_memory_hint(&e);
+            if retry.grows() {
+                error += &format!("; trying again in {} s", wait.as_secs());
+            }
+            let _ = tx.send(SourceMsg::Error { source, error });
+            // (A stop waits for this thread to end.)
+            pause(wait, || stop.load(Ordering::Relaxed) || held());
         }
     }
 }
@@ -1248,7 +1265,7 @@ mod tests {
     fn a_radio_opens_asked_its_sources_gain_or_the_last_it_was_set_to() {
         struct Says(Arc<AtomicBool>);
         impl Radio for Says {
-            const BACKOFF: Duration = Duration::from_millis(1);
+            const BACKOFF: Backoff = Backoff::fixed(Duration::from_millis(1));
             fn rate_hz(&self) -> f64 {
                 1e6
             }
@@ -1298,7 +1315,7 @@ mod tests {
     fn a_radio_nobody_takes_from_is_not_opened_again() {
         struct Opens(Arc<AtomicUsize>);
         impl Radio for Opens {
-            const BACKOFF: Duration = Duration::from_millis(1);
+            const BACKOFF: Backoff = Backoff::fixed(Duration::from_millis(1));
             fn rate_hz(&self) -> f64 {
                 1e6
             }
@@ -1334,7 +1351,7 @@ mod tests {
         /// Each open: whether samples come before it stalls; and whether it was reset then.
         struct Stalls(Mutex<Vec<bool>>, Mutex<Vec<bool>>);
         impl Radio for Arc<Stalls> {
-            const BACKOFF: Duration = Duration::from_millis(1);
+            const BACKOFF: Backoff = Backoff::fixed(Duration::from_millis(1));
             fn rate_hz(&self) -> f64 {
                 1e6
             }
@@ -1384,7 +1401,7 @@ mod tests {
         /// Each open: the centre it opened at.
         struct Counted(Arc<Mutex<Vec<f64>>>, f64);
         impl Radio for Counted {
-            const BACKOFF: Duration = Duration::from_millis(1);
+            const BACKOFF: Backoff = Backoff::fixed(Duration::from_millis(1));
             fn rate_hz(&self) -> f64 {
                 1e6
             }

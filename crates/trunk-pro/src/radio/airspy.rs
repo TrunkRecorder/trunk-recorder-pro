@@ -20,6 +20,7 @@ use libairspy_rs::{Device, Error, Family, Samples};
 use trunk_app::config::Takes;
 
 use super::{ppm_corrected, Caps, Deadline, FoundRadio, Rates, Refused};
+use crate::backoff::Backoff;
 use crate::sdr::{pump, Control, Gain, Preset, Regained, Retuned, Silence, Sink, Stage, Stages, Tunable};
 
 /// The family a source's radio is of: which USB ids, serials and firmware are its.
@@ -210,7 +211,7 @@ pub struct AirspyConfig {
 }
 
 impl crate::sdr::Radio for AirspyConfig {
-    const BACKOFF: Duration = Duration::from_secs(3);
+    const BACKOFF: Backoff = Backoff::fixed(Duration::from_secs(3));
     fn retune_to(&mut self, hz: f64) {
         self.center_hz = hz;
     }
