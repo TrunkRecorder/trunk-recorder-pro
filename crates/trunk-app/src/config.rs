@@ -1112,6 +1112,11 @@ pub struct System {
     /// switched off. Nothing without `share`.
     #[serde(skip_serializing_if = "Clone::clone")]
     pub share_site_names: bool,
+    /// Its shares say its talkgroups' names (alpha tags, descriptions, tags, groups, modes,
+    /// priorities) and its own name too, each row with where it came from ([`crate::share`]):
+    /// on, unless switched off. Nothing without `share`.
+    #[serde(skip_serializing_if = "Clone::clone")]
+    pub share_talkgroups: bool,
     /// Names for sites it isn't recorded from (the neighbours its control channels announce):
     /// see [`SiteName`]. A recorded site's name is its own ([`Site::name`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -2029,6 +2034,7 @@ impl Default for System {
             receive_on: Vec::new(),
             share: false,
             share_site_names: true,
+            share_talkgroups: true,
             site_names: vec![],
             directory: None,
             fcc: BTreeMap::new(),
@@ -4365,7 +4371,7 @@ impl Config {
                 let mut s = r.clone();
                 if let Some(now) = self.systems.iter().find(|x| same(r.id, x.id, &r.short_name, &x.short_name)) {
                     (s.plugins, s.plugin_delays, s.share, s.directory, s.fcc) = (now.plugins.clone(), now.plugin_delays.clone(), now.share, now.directory.clone(), now.fcc.clone());
-                    (s.share_site_names, s.site_names) = (now.share_site_names, now.site_names.clone());
+                    (s.share_site_names, s.share_talkgroups, s.site_names) = (now.share_site_names, now.share_talkgroups, now.site_names.clone());
                     for site in &mut s.sites {
                         if let Some(n) = now.sites.iter().find(|x| if site.id.0 != 0 { x.id == site.id } else { x.name == site.name }) {
                             site.directory_id = n.directory_id.clone();

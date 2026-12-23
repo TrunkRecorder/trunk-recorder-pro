@@ -432,7 +432,7 @@ const SITE_KEYS = [
 
 /** Every key of System this version knows (the rest are kept as they are: a newer version's, a hand edit's). */
 const SYSTEM_KEYS: (keyof System)[] = [
-  "shortName", "name", "fcc", "share", "shareSiteNames", "siteNames", "directory", "type", "nxdnType", "defaultMode", "enabled", "recording", "unitNames", "keys", "plugins", "pluginDelays", "signals", "sites",
+  "shortName", "name", "fcc", "share", "shareSiteNames", "shareTalkgroups", "siteNames", "directory", "type", "nxdnType", "defaultMode", "enabled", "recording", "unitNames", "keys", "plugins", "pluginDelays", "signals", "sites",
 ];
 
 /** Every key of Site this version knows. */
@@ -548,6 +548,7 @@ export function normalizeSystem(x: SystemInput): System {
     ...fccMap(x.fcc),
     ...(x.share ? { share: true } : {}),
     ...(x.shareSiteNames === false ? { shareSiteNames: false } : {}),
+    ...(x.shareTalkgroups === false ? { shareTalkgroups: false } : {}),
     ...(Array.isArray(x.siteNames) && x.siteNames.length ? { siteNames: x.siteNames.filter((r) => plain(r?.site)) } : {}),
     ...(plain<DirectoryLink>(x.directory)?.id ? { directory: { id: x.directory!.id } } : {}),
     type,

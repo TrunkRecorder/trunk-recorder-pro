@@ -24,6 +24,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Changed
 
+- **Shared systems share their talkgroup names** (#138). A system you share with the directory now sends its name and
+  its talkgroups list too: alpha tags, descriptions, tags, groups, modes and priorities, each row saying where it came
+  from (typed, a file or Trunk Recorder config, RadioReference). Rows added from the directory aren't counted again.
+  It's on for systems already shared; switch **Share talkgroup names** off under **Share in the Directory** to leave
+  them out. Config: a system's `shareTalkgroups`.
 - **A radio's own name wins** over ranges and patterns, wherever its line is in the unit names file (it was the first
   line that matched). A regular expression's name is now the whole name with its groups filled in: `/^47/,Console`
   names 47153 "Console", not "Console153".
