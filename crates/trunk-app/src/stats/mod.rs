@@ -33,8 +33,11 @@ use trunk_core::trunk::{CallId, Engine, Event, NotRecorded, SiteId, SourceId, Sy
 use trunk_recorder_plugin::{Topic, UnitEvent};
 
 use crate::config::Config;
+use crate::found::FoundList;
+use crate::heard::HeardCodes;
 use crate::problems::{self, About, List, SiteFacts, SourceFacts};
 use crate::protocol::ToClient;
+use crate::saving::Saved;
 use crate::session::Output;
 pub use aggregate::{Aggregator, Rollup};
 pub use events::{source_place, Monitor, MonitorEvent, Named, Watcher};
@@ -63,6 +66,10 @@ pub struct Shared {
     pub radio: Mutex<Registry>,
     pub names: Mutex<NameBook>,
     pub monitor: Mutex<Monitor>,
+    /// The codes conventional frequencies carried, and the signals found: a recording's and a scan's
+    /// go into the same ones. Loaded with [`Shared::load_lists`].
+    pub heard: Mutex<HeardCodes>,
+    pub found: Mutex<FoundList>,
     /// The dashboard's minutes, earlier runs' too (the desktop app's [`History`], read from its
     /// store at startup): each control channel's usual rate starts from them. None in the
     /// browser build, whose history is this session's only.
@@ -80,6 +87,30 @@ impl Shared {
     pub fn set_config(&self, cfg: &crate::Config, names: &crate::config::NameLists) {
         self.names.lock().unwrap().set_config(cfg, names);
         self.radio.lock().unwrap().set_caps(radio::Caps::of(&cfg.storage));
+    }
+
+    /// The heard codes and the signals found, as [`Shared::unsaved_lists`] gave them on an earlier run.
+    pub fn load_lists(&self, heard: &str, found: &str) {
+        *self.heard.lock().unwrap() = HeardCodes::load(heard);
+        *self.found.lock().unwrap() = FoundList::load(found);
+    }
+
+    /// The messages the heard codes and the signals found are told in, whole.
+    pub fn lists(&self) -> [ToClient; 2] {
+        [ToClient::Heard { heard: self.heard.lock().unwrap().json() }, ToClient::Found { signals: self.found.lock().unwrap().json() }]
+    }
+
+    /// Those of [`Shared::lists`] with news since last asked.
+    pub fn changed_lists(&self) -> impl Iterator<Item = ToClient> {
+        let (heard, found) = (self.heard.lock().unwrap().take_unshown(), self.found.lock().unwrap().take_unshown());
+        self.lists().into_iter().zip([heard, found]).filter_map(|(m, news)| news.then_some(m))
+    }
+
+    /// Those with news to save since last asked.
+    pub fn unsaved_lists(&self) -> Vec<Saved> {
+        let heard = self.heard.lock().unwrap().take_unsaved().map(Saved::Heard);
+        let found = self.found.lock().unwrap().take_unsaved().map(Saved::Found);
+        heard.into_iter().chain(found).collect()
     }
 
     /// Hand an event to the watchers; its `monitorEvent` message when it's one for the feed.

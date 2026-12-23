@@ -198,14 +198,11 @@ pub struct Ctx {
     pub reach_names: Mutex<Vec<String>>,
     /// The interfaces besides the built-in one, and their listeners.
     pub interfaces: crate::interfaces::Interfaces,
-    /// The radio registry and the event monitor: outlive recordings.
+    /// The radio registry, the event monitor, the heard codes and the signals found: outlive recordings.
     pub shared: Arc<trunk_app::stats::Shared>,
     /// The dashboard's minute history (a week), and where new minutes go.
     pub series: Arc<Mutex<trunk_app::stats::History>>,
     pub store: crate::statstore::Store,
-    /// The codes conventional frequencies carried, as last told: for browsers
-    /// that connect (the file is written only every so often).
-    pub heard_last: Mutex<Option<ToClient>>,
     /// How many connected browsers watch each topic (the recording is told as it changes).
     pub topics: Mutex<std::collections::BTreeMap<String, usize>>,
     /// Live audio as Opus: how many connections want it, and the encoders it takes for them ([`crate::opus_live`]).
@@ -808,7 +805,6 @@ fn run_session(ctx: &Arc<Ctx>, cfg: &Config, keys: Vec<trunk_app::config::Loaded
     }
     session.share_codecs(ctx.tetra_codec.tables());
     session.load_units(&|id| kept::read_units(&ctx.db, id));
-    session.load_heard(&kept::read(&ctx.db, Kind::Heard, "").unwrap_or_default());
     session.load_sharing(&kept::read(&ctx.db, Kind::Sharing, "").unwrap_or_default());
     session.load_tune(&kept::read(&ctx.db, Kind::Tune, "").unwrap_or_default());
     Ok(session)
@@ -1080,13 +1076,21 @@ pub fn forget(ctx: &Ctx, system: Option<SystemId>, units: bool, registry: bool) 
 /// each is) to the store's writer ([`kept`]); `all`:
 /// everything that changed (the recording's end).
 fn save_due(ctx: &Ctx, session: &mut Session, now_ms: f64, all: bool) {
-    for saved in session.due(now_ms, all) {
-        let (kind, key) = (saved.kind(), saved.key().to_string());
-        match saved {
-            Saved::Units { system, csv } => kept::write_units(&ctx.db, system, &csv),
-            Saved::Registry { system, changes } => kept::write_registry(&ctx.db, system, changes),
-            Saved::Sharing(text) | Saved::Bandplan { plan: text, .. } | Saved::Heard(text) | Saved::Tune(text) => kept::write(&ctx.db, kind, &key, text),
-        }
+    session.due(now_ms, all).into_iter().for_each(|saved| save(ctx, saved));
+}
+
+/// The heard codes and the signals found, where they changed: now (a scan ended, one was ignored),
+/// recording or not.
+pub fn save_lists(ctx: &Ctx) {
+    ctx.shared.unsaved_lists().into_iter().for_each(|saved| save(ctx, saved));
+}
+
+fn save(ctx: &Ctx, saved: Saved) {
+    let (kind, key) = (saved.kind(), saved.key().to_string());
+    match saved {
+        Saved::Units { system, csv } => kept::write_units(&ctx.db, system, &csv),
+        Saved::Registry { system, changes } => kept::write_registry(&ctx.db, system, changes),
+        Saved::Sharing(text) | Saved::Bandplan { plan: text, .. } | Saved::Heard(text) | Saved::Found(text) | Saved::Tune(text) => kept::write(&ctx.db, kind, &key, text),
     }
 }
 
@@ -1861,9 +1865,6 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
             Output::Fact { on, facts } => ctx.iq.fact(crate::iq_rules::Fact { on, facts }),
             Output::Message(ToClient::CallDropped(d)) => call_dropped(ctx, d),
             Output::Message(m) => {
-                if matches!(m, ToClient::Heard { .. }) {
-                    *ctx.heard_last.lock().unwrap() = Some(m.clone());
-                }
                 if let ToClient::Stats { t, values, problems } = &m {
                     ctx.tune.stats(*t, values);
                     ctx.problems.lock().unwrap().session = problems.clone();

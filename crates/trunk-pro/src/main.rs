@@ -1135,6 +1135,7 @@ fn serve(a: &Args) {
         }
     }
     kept::load_registry(&db, &shared);
+    kept::load_lists(&db, &shared);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(statstore::memory_minutes(&db))));
     let store = statstore::Store::start(series.clone(), db.clone(), opened_storage.stats_days, opened_storage.low_write);
     // (Each control channel's usual rate starts from it.)
@@ -1192,7 +1193,6 @@ fn serve(a: &Args) {
         shared,
         series,
         store,
-        heard_last: Mutex::new(None),
         topics: Mutex::new(Default::default()),
         opus: Default::default(),
         engine: Mutex::new(None),

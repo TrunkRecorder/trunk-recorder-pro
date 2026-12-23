@@ -1,0 +1,97 @@
+// The signals found on the air (Found.tsx, controller.ts `addFound`): one list, one Add, whatever the
+// kind; what's set up, ignored or not identified is kept apart from what's new. `npm test`.
+import "./testEnv.ts";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { renderToString } from "react-dom/server";
+import { defaultConfig, normalizeConventional, normalizeSystem } from "./config.ts";
+import { addFound, foundPlace, ignoreFound, notAdded, snapshot, start, transport } from "./controller.ts";
+import { FoundPanel } from "./Found.tsx";
+import { foundSignal } from "./foundTest.ts";
+import type { Config, FoundSignal, HeardCode, SurveyKind, ToRecorder } from "./protocol.ts";
+
+const text = (h: string) => h.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+const sent: ToRecorder[] = [];
+let version = 1;
+
+function connect(c: Config, signals: FoundSignal[], heard: Record<string, HeardCode[]> = {}): string {
+  transport.send = (m) => void sent.push(m);
+  transport.onConnection(true);
+  // (An edit of the test before is saved first: a config isn't taken over one.)
+  start();
+  transport.onMessage({ type: "configSaved", version: ++version });
+  transport.onMessage({ type: "config", config: c, version: ++version });
+  transport.onMessage({ type: "hello", version: "test", platform: "test", api: 1, access: "control", surveyBands: [], capabilities: [] });
+  transport.onMessage({ type: "survey", stage: "idle" });
+  transport.onMessage({ type: "heard", heard });
+  transport.onMessage({ type: "found", signals });
+  return text(renderToString(<FoundPanel c={snapshot().config!} />));
+}
+const config = () => snapshot().config!;
+
+test("every kind of signal has an Add, or says why not", () => {
+  const kinds: Record<SurveyKind, "system" | "channel" | "none"> = {
+    control: "system", dmrControl: "system", nxdnControl: "system", tetra: "system", p25: "channel", dmr: "channel", nxdn: "channel", smartnet: "none", edacs: "none", other: "none",
+  };
+  for (const [kind, as] of Object.entries(kinds) as [SurveyKind, string][]) {
+    connect(defaultConfig(), []);
+    const f = foundSignal({ freqHz: 460_100_000, kind });
+    const [systems, rows] = [config().systems.length, config().conventional.flatMap((v) => v.channels).length];
+    const name = addFound(f);
+    assert.equal(notAdded(f) === null, as !== "none", kind);
+    assert.equal(name === null, as === "none", kind);
+    assert.equal(config().systems.length - systems, as === "system" ? 1 : 0, kind);
+    assert.equal(config().conventional.flatMap((v) => v.channels).length - rows, as === "channel" ? 1 : 0, kind);
+    // Added, it's set up: not suggested again.
+    assert.equal(foundPlace(config(), f) === "setUp", as !== "none", kind);
+  }
+});
+
+test("a conventional channel is added with no code, so everyone on it is recorded; its codes are listed", () => {
+  const c = defaultConfig();
+  c.conventional = [normalizeConventional({ shortName: "sheet", channelFile: "/x.csv", channels: [] }), normalizeConventional({ shortName: "county", channels: [] })];
+  const f = foundSignal({ freqHz: 155_752_500, kind: "nxdn", code: "RAN 5", nxdn: { rate: "nxdn96", ran: 5, system: null, site: null } });
+  const at = { skipped: 0, lastMs: 1 };
+  const html = connect(c, [f], { "155752500": [{ code: "RAN 5", calls: 42, ...at }, { code: "RAN 7", calls: 7, ...at }] });
+  assert.match(html, /RAN 5 ×42.*RAN 7 ×7/);
+  assert.match(connect(c, [f]), /RAN 5/);
+  // (Not into the one read from a linked file.)
+  assert.equal(addFound(f), "county");
+  assert.deepEqual(config().conventional[1].channels.map((x) => [x.freqHz, x.mode, x.code ?? ""]), [[155_752_500, "nxdn96", ""]]);
+});
+
+test("a P25 control channel is added with its site's others among those found", () => {
+  const id = { nac: 0x443, wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 };
+  const [a, b, other] = [foundSignal({ freqHz: 857_987_500, kind: "control", identity: id }), foundSignal({ freqHz: 858_987_500, kind: "control", identity: id }), foundSignal({ freqHz: 851_012_500, kind: "control", identity: { ...id, site: 2 } })];
+  connect(defaultConfig(), [a, b, other]);
+  addFound(a, [a, b, other]);
+  assert.deepEqual(config().systems.at(-1)!.sites[0].controlChannelsHz, [857_987_500, 858_987_500]);
+  assert.deepEqual([a, b, other].map((f) => foundPlace(config(), f)), ["setUp", "setUp", "new"]);
+});
+
+test("TETRA: another carrier of a cell set up is in its system, by the main carrier; one of another cell is new", () => {
+  const c = defaultConfig();
+  c.systems = [normalizeSystem({ shortName: "metro", type: "tetra", controlChannelsHz: [858_562_500] })];
+  const carrier = (freqHz: number, mainHz: number) => foundSignal({ freqHz, kind: "tetra", identity: { site: 401 }, tetra: { mainHz } });
+  const [ours, another] = [carrier(858_062_500, 858_562_500), carrier(855_012_500, 855_512_500)];
+  const html = connect(c, [ours, another]);
+  assert.deepEqual([ours, another].map((f) => foundPlace(config(), f)), ["setUp", "new"]);
+  assert.ok(html.includes("855.0125") && !html.includes("858.0625"), html);
+  assert.match(connect(c, [ours]), /858\.0625.*in metro/, "with nothing new, what's set up shows");
+  assert.equal(addFound(another), "tetra-401");
+  assert.deepEqual(config().systems.at(-1)!.sites[0].controlChannelsHz, [855_512_500]);
+});
+
+test("new, ignored and unidentified signals are apart; one taken out of the config is new again", () => {
+  const f = foundSignal({ freqHz: 460_100_000, kind: "dmr" });
+  const html = connect(defaultConfig(), [f, foundSignal({ freqHz: 461_100_000, kind: "p25", ignored: true }), foundSignal({ freqHz: 462_100_000, kind: "other" })]);
+  assert.match(html, /New 1.*Ignored 1.*Not identified 1/);
+  assert.ok(html.includes("460.1") && !html.includes("461.1") && !html.includes("462.1"), html);
+  const c = defaultConfig();
+  c.conventional = [normalizeConventional({ shortName: "county", channels: [{ freqHz: 460_100_000, mode: "dmr", name: "", enabled: true }] })];
+  assert.equal(foundPlace(c, f), "setUp");
+  assert.equal(foundPlace(defaultConfig(), f), "new");
+  assert.equal(connect(defaultConfig(), []), "", "nothing found: no list");
+  ignoreFound(f, true);
+  assert.deepEqual(sent.at(-1), { type: "foundIgnore", freqHz: 460_100_000, ignore: true });
+});

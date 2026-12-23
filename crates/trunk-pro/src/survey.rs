@@ -95,7 +95,7 @@ fn file_center(cfg: &Config, req: &Request) -> Option<f64> {
 }
 
 pub fn start(ctx: Arc<Ctx>, cfg: Config, req: Request) -> Result<SurveyRunner, String> {
-    let mut session = SurveySession::new(&cfg, &req)?;
+    let mut session = SurveySession::on(ctx.shared.clone(), &cfg, &req)?;
     let stop = Arc::new(AtomicBool::new(false));
     let ctl = Arc::new(Control::default());
     let fixed = file_center(&cfg, &req);
@@ -119,14 +119,18 @@ pub fn start(ctx: Arc<Ctx>, cfg: Config, req: Request) -> Result<SurveyRunner, S
         std::thread::Builder::new()
             .name("survey".into())
             .spawn(move || {
-                let t0 = Instant::now();
+                // (Unix ms that never jump.)
+                let (t0, unix_ms) = (Instant::now(), crate::clock::unix_ms() as f64);
                 let mut out = Vec::new();
                 let mut running = true;
                 while !stop2.load(Ordering::Relaxed) {
                     while let Ok(c) = cmd_rx.try_recv() {
                         match c {
                             UserCmd::Listen(f) => session.survey().listen(f),
-                            UserCmd::Rescan => session.survey().rescan(),
+                            UserCmd::Rescan => {
+                                session.rescan();
+                                runtime::save_lists(&ctx);
+                            }
                         }
                     }
                     apply(&mut session, &ctl, fixed);
@@ -145,7 +149,7 @@ pub fn start(ctx: Arc<Ctx>, cfg: Config, req: Request) -> Result<SurveyRunner, S
                     } else {
                         std::thread::sleep(Duration::from_millis(50));
                     }
-                    session.poll(t0.elapsed().as_secs_f64() * 1000.0, &mut out);
+                    session.poll(unix_ms + t0.elapsed().as_secs_f64() * 1000.0, &mut out);
                     for o in out.drain(..) {
                         if let Output::Message(m) = o {
                             if let ToClient::Survey(_) = m {
@@ -155,6 +159,13 @@ pub fn start(ctx: Arc<Ctx>, cfg: Config, req: Request) -> Result<SurveyRunner, S
                         }
                     }
                 }
+                session.end(unix_ms + t0.elapsed().as_secs_f64() * 1000.0, &mut out);
+                for o in out {
+                    if let Output::Message(m) = o {
+                        runtime::publish(&ctx.hub, m);
+                    }
+                }
+                runtime::save_lists(&ctx);
             })
             .map_err(|e| e.to_string())?,
     );

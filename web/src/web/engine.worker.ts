@@ -6,8 +6,8 @@ import { withEdit } from "../talkgroups.ts";
 import { withUnitName } from "../units.ts";
 import { editedNow, fromNow } from "../origins.ts";
 import { talkgroupsReplace, unitNamesReplace } from "../rules.ts";
-import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, learn_call_sign, link_shared, survey_bands, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
-import type { CallEntry, Config, FoundRadio, FromRecorder, HeardCode, ListenFilter, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
+import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, found_ignore, learn_call_sign, link_shared, lists, load_lists, survey_bands, unsaved_lists, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
+import type { CallEntry, Config, FoundRadio, FromRecorder, ListenFilter, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
 import { listenWants } from "../../../docs/api/client.js";
 import { activeSystems, desktopOnlyWhy, resolvedCenters, sourceTitle, trpBase } from "../config.ts";
 import { listCalls, readText, saveCall, writeText } from "./opfs.ts";
@@ -181,7 +181,7 @@ let surveyTimer: ReturnType<typeof setInterval> | null = null;
 let surveying = false;
 
 function surveyPoll(): void {
-  if (survey) deliver(survey.poll(performance.now()));
+  if (survey) deliver(survey.poll(wallMs()));
 }
 
 async function surveyStart(req: { source: number; bands: string[]; findGain: boolean }): Promise<void> {
@@ -327,8 +327,12 @@ async function surveyStop(tell = true): Promise<void> {
   const rtl = surveyRtl;
   surveyRtl = null;
   if (rtl) await rtl.close().catch(() => {});
-  survey?.free();
+  if (survey) {
+    deliver(survey.end(wallMs()));
+    survey.free();
+  }
   survey = null;
+  if (was) await saveLists();
   if (was && tell) post({ type: "survey", stage: "idle" });
 }
 
@@ -342,16 +346,12 @@ async function savedUnits(cfg: Config): Promise<Record<string, string>> {
   return units;
 }
 
-/** The codes conventional frequencies carried (trunk-app heard.rs). */
-const heardFile = (_cfg: Config) => "heard-conventional.json";
+/** The codes conventional frequencies carried (trunk-app heard.rs), and the signals found (found.rs). */
+const HEARD_FILE = "heard-conventional.json";
+const FOUND_FILE = "found.json";
 
-async function savedHeard(cfg: Config): Promise<Record<string, HeardCode[]>> {
-  try {
-    return JSON.parse((await readText(heardFile(cfg))) ?? "{}");
-  } catch {
-    return {};
-  }
-}
+/** Keep those of the two that changed: a scan ended, or a signal was ignored. */
+const saveLists = () => writeKept(JSON.parse(unsaved_lists()));
 
 /** What sharing with the directory did (each record's version, the last share): kept apart from the config. */
 const SHARING_FILE = "sharing.json";
@@ -363,11 +363,14 @@ const TUNE_FILE = "tune.json";
  * Write what the session says is due to be kept between runs (trunk-app's
  * saving.rs says when each is); `all`: everything that changed (the end).
  */
-async function saveDue(s: WebSession, cfg: Config, all: boolean): Promise<void> {
-  const due = JSON.parse(s.due(wallMs(), all)) as { kind: string; name: string; text: string }[];
+async function saveDue(s: WebSession, all: boolean): Promise<void> {
+  await writeKept(JSON.parse(s.due(wallMs(), all)));
+}
+
+async function writeKept(due: { kind: string; name: string; text: string }[]): Promise<void> {
   const registry: Record<string, string> = {};
   for (const d of due) {
-    const file = { units: `units-${d.name}.csv`, sharing: SHARING_FILE, bandplan: `bandplan-${d.name}.txt`, heard: heardFile(cfg), tune: TUNE_FILE }[d.kind];
+    const file = { units: `units-${d.name}.csv`, sharing: SHARING_FILE, bandplan: `bandplan-${d.name}.txt`, heard: HEARD_FILE, found: FOUND_FILE, tune: TUNE_FILE }[d.kind];
     if (file) await writeText(file, d.text).catch(() => {});
     else if (d.kind === "registry") registry[d.name] = d.text;
   }
@@ -407,7 +410,6 @@ async function start(): Promise<void> {
     // The session's clock: Unix ms that never jump (performance.now() from the page's start).
     session = new WebSession(JSON.stringify(cfg), JSON.stringify(sessionNames()), wallMs(), JSON.stringify(plans));
     session.load_units(JSON.stringify(await savedUnits(cfg)));
-    session.load_heard((await readText(heardFile(cfg))) ?? "");
     session.load_sharing((await readText(SHARING_FILE)) ?? "");
     session.load_tune((await readText(TUNE_FILE)) ?? "");
     session.load_registry((await readText(REGISTRY_FILE)) ?? "{}");
@@ -438,7 +440,7 @@ async function start(): Promise<void> {
     timer = setInterval(() => {
       if (!session) return;
       deliver(session.poll(wallMs()));
-      void saveDue(session, cfg, false);
+      void saveDue(session, false);
     }, 50);
     setPhase("running");
   } catch (e) {
@@ -499,7 +501,7 @@ async function stop(ended = false): Promise<void> {
   const s = session;
   session = null;
   deliver(s.finish());
-  if (config) await saveDue(s, config, true);
+  if (config) await saveDue(s, true);
   s.free();
   setPhase("idle", null, ended);
 }
@@ -516,7 +518,12 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
       for (const [system, rows] of Object.entries(m.names.talkgroups)) post({ type: "talkgroups", system, talkgroups: rows });
       for (const [system, rows] of Object.entries(m.names.unitNames)) post({ type: "unitNames", system, unitNames: rows });
       for (const [system, csv] of Object.entries(await savedUnits(m.config))) post({ type: "units", system, csv });
-      post({ type: "heard", heard: await savedHeard(m.config) });
+      await ready
+        .then(async () => {
+          load_lists((await readText(HEARD_FILE)) ?? "", (await readText(FOUND_FILE)) ?? "");
+          for (const x of JSON.parse(lists(false))) post(x);
+        })
+        .catch(() => {});
       post({ type: "history", ...callsPage(await listCalls(Number.MAX_SAFE_INTEGER), { limit: 300 }), dropped: [] });
       post({ type: "survey", stage: "idle" });
       post(await radios());
@@ -631,12 +638,18 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
       break;
     case "surveyRescan":
       survey?.rescan();
+      await saveLists();
       break;
     case "licenseQuery":
       void licenseQuery(m);
       break;
     case "callSignQuery":
       void callSignQuery(m);
+      break;
+    case "foundIgnore":
+      if (!found_ignore(m.freqHz, m.ignore)) post({ type: "error", message: "That signal is no longer on the list." });
+      for (const x of JSON.parse(lists(true))) post(x);
+      await saveLists();
       break;
     case "surveyStop":
       await surveyStop();

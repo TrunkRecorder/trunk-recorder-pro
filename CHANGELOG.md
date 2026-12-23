@@ -7,6 +7,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **Found on the air: the signals a scan finds stay on a list** (#461). They used to go when the scan was closed. Now
+  Setup → Systems keeps every one, between scans and restarts: what it is, how often and when it was last heard, and the
+  codes it carried. **Add** sets one up, **Ignore** dismisses it for good, and the Systems tab counts what's new.
+- **Add a conventional P25 or DMR channel from a scan.** Only trunked systems and NXDN had an Add. Each is added with
+  no code, so everyone on it is recorded, and the codes it carries are listed for you to give rows of their own.
 - **Talkgroups from RadioReference** (#138). Sign in with your own RadioReference premium login on a system's
   card (**RadioReference**), paste its RadioReference page, and **Take talkgroups**. Any trunked system works
   (P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA); for P25 and SmartNet, **Find System ID** looks it up by the
@@ -44,6 +49,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Changed
 
+- **A conventional NXDN channel added from a scan has no RAN**, so it records every radio on the frequency, not only
+  those with the RAN the scan heard. Set the row's code to go back to one.
 - **Shared systems share their talkgroup names** (#138). A system you share with the directory now sends its name and
   its talkgroups list too: alpha tags, descriptions, tags, groups, modes and priorities, each row saying where it came
   from (typed, a file or Trunk Recorder config, RadioReference). Rows added from the directory aren't counted again.

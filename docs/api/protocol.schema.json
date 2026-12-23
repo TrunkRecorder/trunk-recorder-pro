@@ -2626,6 +2626,181 @@
       "additionalProperties": false,
       "description": "A radio found: by its driver (an RTL-SDR on USB, an Airspy, a SoapySDR device…), or on the network where a source names it (an `rtl_tcp` server, a SpyServer). One record for every kind, in the `radios` message, in each driver's order (an RTL-SDR's place among the RTL-SDRs on USB is its index)."
     },
+    "FoundSignal": {
+      "type": "object",
+      "properties": {
+        "freqHz": {
+          "type": "number",
+          "description": "Where it was heard (a candidate: by the radio's own reckoning; a found signal: its channel)."
+        },
+        "snrDb": {
+          "type": "number"
+        },
+        "widthHz": {
+          "type": "number"
+        },
+        "kind": {
+          "$ref": "#/definitions/SurveyKind"
+        },
+        "label": {
+          "type": "string",
+          "description": "What it is, as a person reads it (\"P25 control channel\")."
+        },
+        "frames": {
+          "type": "number"
+        },
+        "good": {
+          "type": "number"
+        },
+        "bad": {
+          "type": "number"
+        },
+        "modulation": {
+          "type": "string"
+        },
+        "identity": {
+          "$ref": "#/definitions/SiteIdentity"
+        },
+        "dmr": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "variant": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "colorCode": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "variant",
+                "colorCode"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "DMR: the trunking its control blocks are (\"DMR Capacity Plus\", …) and its colour code."
+        },
+        "nxdn": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rate": {
+                  "type": "string",
+                  "enum": [
+                    "nxdn48",
+                    "nxdn96"
+                  ]
+                },
+                "ran": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "system": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "site": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "rate",
+                "ran",
+                "system",
+                "site"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "NXDN: its rate and RAN, and (a control channel) its system and site codes."
+        },
+        "tetra": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "mainHz": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "mainHz"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "TETRA: what its cell says of itself: its main carrier, where the control channel is (null: not said yet)."
+        },
+        "heard": {
+          "type": "number",
+          "description": "Times heard: once a scan."
+        },
+        "firstMs": {
+          "type": "number",
+          "description": "Unix ms."
+        },
+        "lastMs": {
+          "type": "number"
+        },
+        "ignored": {
+          "type": "boolean"
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A conventional channel's code, as a row's Code has it (\"\" none heard); null: not one's. Every code heard on it: the `heard` message."
+        }
+      },
+      "required": [
+        "bad",
+        "code",
+        "firstMs",
+        "frames",
+        "freqHz",
+        "good",
+        "heard",
+        "identity",
+        "ignored",
+        "kind",
+        "label",
+        "lastMs",
+        "modulation",
+        "snrDb",
+        "widthHz"
+      ],
+      "additionalProperties": false,
+      "description": "A signal found on the air, by any scan: kept between runs, a suggestion until it's set up or ignored."
+    },
     "FreqRow": {
       "type": "object",
       "properties": {
@@ -3600,6 +3775,26 @@
           "required": [
             "type",
             "heard"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "found"
+            },
+            "signals": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FoundSignal"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "signals"
           ],
           "additionalProperties": false
         },
@@ -11700,23 +11895,8 @@
       "type": "object",
       "properties": {
         "freqHz": {
-          "type": "number"
-        },
-        "correctedHz": {
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "band": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ScanRange"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "number",
+          "description": "Where it was heard (a candidate: by the radio's own reckoning; a found signal: its channel)."
         },
         "snrDb": {
           "type": "number"
@@ -11844,6 +12024,22 @@
           ],
           "description": "TETRA: what its cell says of itself: its main carrier, where the control channel is (null: not said yet)."
         },
+        "correctedHz": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "band": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ScanRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "targetHz": {
           "type": [
             "number",
@@ -11860,18 +12056,18 @@
         }
       },
       "required": [
-        "freqHz",
-        "correctedHz",
+        "bad",
         "band",
-        "snrDb",
-        "widthHz",
+        "correctedHz",
+        "frames",
+        "freqHz",
+        "good",
+        "identity",
         "kind",
         "label",
-        "frames",
-        "good",
-        "bad",
         "modulation",
-        "identity"
+        "snrDb",
+        "widthHz"
       ],
       "additionalProperties": false,
       "description": "A signal the scan found. `freqHz` as heard (uncorrected); `correctedHz` once the ppm is known. `band`: the hop's band or range; null: a frequency looked for outside every band."
@@ -13652,6 +13848,27 @@
           },
           "required": [
             "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "foundIgnore"
+            },
+            "freqHz": {
+              "type": "number"
+            },
+            "ignore": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "freqHz",
+            "ignore"
           ],
           "additionalProperties": false
         },

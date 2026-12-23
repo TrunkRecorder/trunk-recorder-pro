@@ -9,8 +9,7 @@ import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type Driver
 import {
   can,
   applySurvey,
-  addDmrSite,
-  addNxdnSite,
+  addFound,
   dismissError,
   findRadios,
   identifySurvey,
@@ -724,8 +723,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
   };
   const useDmr = (cand: SurveyCandidate) => {
     const system = c.systems.length;
-    if (cand.kind === "nxdnControl") addNxdnSite(raster(cand.correctedHz ?? cand.freqHz), cand.nxdn?.rate ?? "nxdn48", cand.nxdn?.ran ?? null);
-    else addDmrSite(raster(cand.correctedHz ?? cand.freqHz), cand.dmr?.colorCode ?? null);
+    addFound({ ...cand, freqHz: raster(cand.correctedHz ?? cand.freqHz) });
     stopSurvey();
     props.onFound({ system, source, sug: null, voice: [] });
   };

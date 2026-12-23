@@ -864,7 +864,7 @@ with signing in off too. Removing a user is a `setConfig` without them in
 2. **The greeting.** The recorder sends how things are now as ordinary
    messages, the same ones it sends later when they change: `state`,
    `config`, `talkgroups` and `unitNames` (one for each system), `units` and
-   `mdcUnits` (each system with some), `heard`, `history` (the last 300
+   `mdcUnits` (each system with some), `heard`, `found`, `history` (the last 300
    recorded calls), `survey`, `monitorEvent` (each recent event), `host`;
    with control access also `radios`, `tune` (the last gain
    tuning, if any), `keys`, `plugins`, `interfaces` and `reach`. **`hello`** comes
@@ -1008,6 +1008,7 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `voice` | Live voice, while listening with `voice` | `chunk`: the `voice` plugin topic's chunk ([Vocoder frames](#vocoder-frames)) |
 | `unitAlias` | A talker alias was heard | `system` (short name), `unit`, `alias` |
 | `heard` | On connecting; conventional codes heard changed | `heard`: frequency (Hz, as a string) → `HeardCode[]` |
+| `found` | On connecting; as a survey finds signals; one is ignored | `signals`: every signal found on the air, kept between runs (`FoundSignal[]`, by frequency): what it is (as a `survey` candidate says it), `heard` (times: once a scan), `firstMs`, `lastMs`, `ignored`, and `code` (a conventional channel's, as found; every code since is in `heard`). Whether one is set up already is the config's to say |
 | `config` | On connecting; the config changed (anyone's `setConfig`, a plugin added…) | `config`, `version` (what an edit is sent with) |
 | `configSaved` | Answers `setConfig`, to its sender | `version` (the config's now), `error` when the edit wasn't taken (the config changed elsewhere meanwhile, or it's bad) or couldn't be saved |
 | `tokenCreated` | Answers `createToken`, to its sender | `id`, `name`, `secret` (the new user's access token's, shown this once: the config keeps its hash) or `error` (a bad or taken name) |
@@ -1062,7 +1063,8 @@ too.
 | `readTrConfig` | `path` | Read a Trunk Recorder config.json and its files, to import (→ `trConfig`). |
 | `surveyStart` | `source`, `radio` (optional: a spare radio no source uses, to survey beside the recording), `bands` (ids from `hello.surveyBands`), `ranges` (optional: ranges of one's own, `[{ loHz, hiHz }]`, Hz; neither: the bands on by default), `findGain`, `lookFor` (optional: just its sites' frequencies, `freqsHz`, `sites[]`, `type?`, `listenS?`, the sites judged) | Scan for systems with radio `source` (or `radio`), or look for one (not while recording, unless on a spare `radio`). |
 | `surveyListen` | `freqHz` | Monitor this signal. |
-| `surveyRescan` / `surveyStop` | — | Scan again / end the survey. |
+| `surveyRescan` / `surveyStop` | — | Scan again / end the survey. What it found stays on the list (`found`). |
+| `foundIgnore` | `freqHz`, `ignore` | Dismiss the found signal on this frequency, or (`false`) take that back. It stays dismissed however often it's heard. Everyone gets `found`. |
 | `tuneGain` | `source`, and optionally `systems[]`, `protect`, `sliceS`, `settleS`, `rounds`, `maxSteps`, `margin`, `mode`, `try` (a gain setting), `apply`, `check` | While recording: tune the gain of the source numbered `source` (its `id`) by what its systems decode, following the plan for its kind (→ `tune` as it goes). Each candidate goes on the radio as a trial, never saved; at the end it goes back, or `apply` saves the best. `check`: only the plan (→ `tune`, phase `planned`), nothing changed. One at a time; stopping recording, or editing that radio, stops it. See [`trunk-pro tune`](../command-line.md#tune). |
 | `tuneStop` | — | Stop tuning: the radio goes back as it was. |
 | `setSystemEnabled` | `system` (a system's `id`, trunked or conventional), `enabled` | Turn a system's switch (`enabled`) on or off, as Setup's **Record** does: saved. While recording it acts at once: off, its calls end and are saved and its channels close while the other systems record on (its radios stay open: `releaseRadio` lets one go); on, its sites hunt as at Start. A system that was off at Start waits for the next one (the restart banner says so). |

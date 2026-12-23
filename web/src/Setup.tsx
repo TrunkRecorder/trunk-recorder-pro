@@ -105,11 +105,12 @@ import { IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower }
 import type { AirspyGainMode, Channel, Config, Conventional, Demod, FccLicenses, FoundRadio, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, SampleFormat, Site, SiteIdentity, SoapyServer, SoapyState, Source, Stereo, StorageSettings, StoreSetting, System, WireFormat } from "./protocol.ts";
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
+import { FoundPanel } from "./Found.tsx";
 import { SurveyPanel } from "./Survey.tsx";
 import { SetupSearch } from "./SetupSearch.tsx";
 import { FccTable, IdentifyFcc } from "./Identify.tsx";
 import { ShareSystem } from "./ShareSystem.tsx";
-import { findOnAir, siteFrequencies, type FccTarget } from "./controller.ts";
+import { findOnAir, foundPlace, siteFrequencies, type FccTarget } from "./controller.ts";
 import { lookForSystem } from "./lookFor.ts";
 import { addCard, Card, ExpandAll, Fold, Group, MenuButton, Section, setCardOpen, Switch } from "./SetupLayout.tsx";
 import { TalkgroupsField, UnitNamesField } from "./TalkgroupsField.tsx";
@@ -1841,6 +1842,7 @@ function SystemsTab(props: { c: Config }) {
         {systemCount(c) === 0 && <p className="set-empty">No systems yet. Add one, import a Trunk Recorder config, or find one on the air below.</p>}
       </Section>
       <SurveyPanel c={c} />
+      <FoundPanel c={c} />
     </>
   );
 }
@@ -3970,6 +3972,7 @@ const tabOffered = (id: SetupTab) => (id !== "plugins" || can("plugins")) && (id
 function SetupTabs(props: { c: Config; tab: SetupTab; pages: () => React.ReactNode }) {
   const s = useApp();
   const todos = waiting(s);
+  const fresh = s.found.filter((f) => foundPlace(props.c, f) === "new").length;
   const count: Record<SetupTab, number | null> = {
     systems: systemCount(props.c),
     radios: props.c.sources.length,
@@ -3997,6 +4000,11 @@ function SetupTabs(props: { c: Config; tab: SetupTab; pages: () => React.ReactNo
                       <t.icon />
                       <span>{t.label}</span>
                       {count[t.id] !== null && <span className="tab-count">{count[t.id]}</span>}
+                      {t.id === "systems" && fresh > 0 && (
+                        <span className="tab-count found" title={`${fresh} found on the air, not set up`}>
+                          +{fresh}
+                        </span>
+                      )}
                       {todo > 0 && (
                         <span className="tab-todo" title={`${todo} to do here`}>
                           {todo}

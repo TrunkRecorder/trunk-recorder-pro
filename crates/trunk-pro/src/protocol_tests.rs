@@ -436,6 +436,28 @@ fn a_surveys_messages() {
     msgs.push(ToClient::Survey(body(s.snapshot())).to_value());
     msgs.push(crate::survey::idle().to_value());
     assert!(msgs.iter().any(|m| m["type"] == "surveySpectrum"));
+    // A carrier on throughout (the transmission alone): on the list of signals found.
+    let shared = trunk_app::stats::Shared::new();
+    let mut s = SurveySession::on(shared.clone(), &cfg, &Request::from_json(&json!({ "source": 0, "bands": [] }))).unwrap();
+    air(2_400_000.0, 2.4, |iq, t| {
+        while s.command().is_some() {
+            s.survey().tuned(851e6);
+        }
+        if t > 0.55 {
+            s.survey().push_iq(iq);
+            s.poll(t * 1000.0, &mut out);
+        }
+    });
+    // Over: what it found is told, and kept for the next run and the next scan.
+    s.survey().finish();
+    s.end(5000.0, &mut out);
+    texts(&mut out, &mut msgs);
+    let told = msgs.iter().rfind(|m| m["type"] == "found").expect("the signals found").clone();
+    assert_eq!(told["signals"][0]["heard"], 1, "{told}");
+    let kept: Vec<_> = shared.unsaved_lists().into_iter().filter_map(|x| match x { trunk_app::saving::Saved::Found(t) => Some(t), _ => None }).collect();
+    let next = trunk_app::stats::Shared::new();
+    next.load_lists("", &kept[0]);
+    assert_eq!(next.lists()[1].to_value(), told, "as it was told");
     // Looking for a system's sites, on a spare radio (a capture here): its sites judged as it goes.
     let req = json!({
         "source": 0, "radio": { "type": "file", "path": "y.cu8", "centerHz": 452000000, "rateHz": 2400000, "realtime": false },
@@ -510,7 +532,6 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         shared,
         series: series.clone(),
         store: crate::statstore::Store::start(series, crate::db::Db::disabled(), 0, false),
-        heard_last: Mutex::new(None),
         topics: Mutex::new(Default::default()),
         opus: Default::default(),
         engine: Mutex::new(None),
@@ -662,7 +683,7 @@ fn the_servers_messages() {
     let (all, some) = (kinds(&greeting), kinds(&listening));
     assert_eq!(all.last().map(String::as_str), Some("hello"));
     assert_eq!(all.iter().filter(|k| *k == "monitorEvent").count(), 3);
-    for k in ["state", "config", "talkgroups", "heard", "history", "radios", "survey", "host", "reach", "keys", "plugins", "interfaces"] {
+    for k in ["state", "config", "talkgroups", "heard", "found", "history", "radios", "survey", "host", "reach", "keys", "plugins", "interfaces"] {
         assert!(all.iter().any(|a| a == k), "the greeting has no {k}: {all:?}");
     }
     // (`radios`: SoapyRemote servers found on the network, device arguments, driver search paths;
@@ -927,6 +948,7 @@ fn messages_to_the_recorder() {
         json!({ "type": "unlockKeys", "source": "county", "password": "p" }),
         json!({ "type": "callsQuery", "id": 5, "system": "dcfd", "talkgroup": 9179, "unit": 1234, "from": 1_750_000_000_000i64, "to": 1_750_086_400_000i64, "cursor": "1750050000000:dcfd/2025/6/15/9179-1750050000_851012500", "limit": 50 }),
         json!({ "type": "surveyListen", "freqHz": 851_012_500 }),
+        json!({ "type": "foundIgnore", "freqHz": 851_012_500, "ignore": true }),
         json!({ "type": "callSignQuery", "id": 3, "callSigns": ["KNJA391", "KNJE616"] }),
         json!({ "type": "licenseQuery", "id": 1, "lat": 38.9, "lon": -77.03, "radiusM": 50_000, "signals": [{ "freqHz": 857_987_500 }, { "freqHz": 489_087_500, "widthHz": 12_500 }] }),
         json!({ "type": "store", "kind": "interface" }),

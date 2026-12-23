@@ -488,7 +488,7 @@ const UP_RATIO: f64 = 4.0;
 /// Half the width a target's carrier is measured over, Hz.
 const METER_HALF_HZ: f64 = 5_000.0;
 /// A peak this close to a target is its signal, Hz.
-const SAME_SIGNAL_HZ: f64 = 6_000.0;
+pub const SAME_SIGNAL_HZ: f64 = 6_000.0;
 
 impl ProbePart {
     fn new(chz: Channelizer, cells: usize) -> Self {

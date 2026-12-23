@@ -1414,17 +1414,11 @@ fn capabilities(ctx: &Ctx) -> Vec<trunk_app::protocol::Capability> {
 }
 
 /// The greeting's messages from what's kept between runs (the store, or
-/// files: so it blocks): each system's talker aliases, and the codes
-/// conventional frequencies carried as saved (if not told since).
+/// files: so it blocks): each system's talker aliases.
 fn kept_now(ctx: &Ctx) -> Vec<ToClient> {
     use crate::kept;
     let config = ctx.config.lock().unwrap().clone();
-    let mut m: Vec<ToClient> = config.system_ids().filter_map(|(id, n)| Some(ToClient::Units { system: n.to_string(), csv: kept::read_units(&ctx.db, id)? })).collect();
-    if ctx.heard_last.lock().unwrap().is_none() {
-        let saved = kept::read(&ctx.db, trunk_app::saving::Kind::Heard, "").and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        m.push(ToClient::Heard { heard: saved.unwrap_or(json!({})) });
-    }
-    m
+    config.system_ids().filter_map(|(id, n)| Some(ToClient::Units { system: n.to_string(), csv: kept::read_units(&ctx.db, id)? })).collect()
 }
 
 /// A browser's whole list of the system named `system` ([`runtime::set_names`]).
@@ -1449,9 +1443,7 @@ pub(crate) fn greeting_now(ctx: &Ctx, radios: Option<ToClient>, history: ToClien
         m.push(ToClient::Talkgroups { system: system.to_string(), talkgroups: n.talkgroups.clone() });
         m.push(ToClient::UnitNames { system: system.to_string(), unit_names: n.unit_names.clone() });
     }
-    // Each system's talker aliases; the codes conventional frequencies carried: as last told, else as saved.
-    let (heard, units): (Vec<ToClient>, Vec<ToClient>) = kept.into_iter().partition(|k| matches!(k, ToClient::Heard { .. }));
-    m.extend(units);
+    m.extend(kept);
     // Each system's MDC1200 radios, as the registry has them (their IDs shown in hex).
     {
         let radio = ctx.shared.radio.lock().unwrap();
@@ -1462,7 +1454,8 @@ pub(crate) fn greeting_now(ctx: &Ctx, radios: Option<ToClient>, history: ToClien
             }
         }
     }
-    m.extend(ctx.heard_last.lock().unwrap().clone().or_else(|| heard.into_iter().next()));
+    // The codes conventional frequencies carried, and the signals found.
+    m.extend(ctx.shared.lists());
     m.push(history);
     let control = radios.is_some();
     m.extend(radios);
@@ -2132,6 +2125,14 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
         Command::SurveyRescan => {
             let ctx2 = ctx.clone();
             let _ = tokio::task::spawn_blocking(move || ctx2.survey_send(crate::survey::UserCmd::Rescan)).await;
+            None
+        }
+        Command::FoundIgnore { freq_hz, ignore } => {
+            if !ctx.shared.found.lock().unwrap().ignore(freq_hz, ignore) {
+                return Some(ToClient::error("That signal is no longer on the list."));
+            }
+            ctx.shared.changed_lists().for_each(|m| runtime::publish(&ctx.hub, m));
+            runtime::save_lists(ctx);
             None
         }
         // (The request takes up to 15 s: off the connection's task.)
@@ -4042,6 +4043,7 @@ mod tests {
             (r#"{"type":"surveyListen","freqHz":1.0}"#, C),
             (r#"{"type":"surveyRescan"}"#, C),
             (r#"{"type":"surveyStop"}"#, C),
+            (r#"{"type":"foundIgnore","freqHz":1.0,"ignore":true}"#, C),
             (r#"{"type":"tuneGain","source":0}"#, C),
             (r#"{"type":"tuneStop"}"#, C),
             (r#"{"type":"releaseRadio","source":1}"#, C),
