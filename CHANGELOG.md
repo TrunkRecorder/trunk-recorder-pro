@@ -46,6 +46,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **The Radio system page no longer blanks every 15–20 seconds at 7 days** (#449). On a busy system, or a slower
+  computer or tablet, the page redrew for every message the recorder sent and fell behind. The browser then took the
+  connection for stale and reconnected, which emptied Events and Tones, and ▶ on a tone didn't play until you left the
+  page. Pages now redraw at most once a frame. The hour strips are drawn as one picture each, not 168 boxes a row. The
+  Events page lists the latest 300 (Find narrows them, the CSV still has every one). Every page does less work.
 - **The startup check of the recordings folder writes where calls go** (#447). With a file name format that starts
   with folders of its own (`p25/{short_name}/…`), the check writes in `p25/`, not in the recordings folder itself. A
   folder locked against writes, with network shares mounted in it, no longer logs "Can't write" at every start. On

@@ -5,7 +5,7 @@
 // Add makes one a signal of the system (its config's `signals`, set on its
 // card in Setup), by an id the call JSON and plugins use.
 
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { callsQuery, mayEdit, radioQuery, systemNamed, usePolled, useSelect, type AppState, type SystemRef } from "../controller.ts";
 import { Card, Choice, Info } from "../charts.tsx";
 import { ago } from "../fmt.ts";
@@ -39,8 +39,11 @@ export async function recordedToneCall(path: string): Promise<CallEntry | null> 
 
 type Show = "heard" | "all" | "named";
 
-/** The tones log's table (rows as the recorder sent them). */
-export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: string; at: SystemRef | null }) {
+/** (None yet: the same none.) */
+const NO_ROWS: never[] = [];
+
+/** The tones log's table (rows as the recorder sent them): drawn again when they change, not on every message (#449). */
+export const ToneTable = memo(function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: string; at: SystemRef | null }) {
   const mdc = useSelect((x) => x.mdcUnits[system]);
   return (
     <TableWrap className="tall">
@@ -107,7 +110,8 @@ export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: strin
       </table>
     </TableWrap>
   );
-}
+  // (A conventional system's ref is made anew each time: alike by value.)
+}, (a, b) => a.rows === b.rows && a.system === b.system && JSON.stringify(a.at) === JSON.stringify(b.at));
 
 export function Tones({ s, sys, hours }: { s: AppState; sys: DashSystem; hours: number }) {
   const [show, setShow] = useState<Show>("heard");
@@ -117,8 +121,9 @@ export function Tones({ s, sys, hours }: { s: AppState; sys: DashSystem; hours: 
   const heard = s.events.findLast((e) => e.kind === "tonePattern" && e.system === sys.name)?.t ?? 0;
   const key = `tones:${sys.name}:${hours}:${heard}:${JSON.stringify(defs)}`;
   const r = usePolled(key, () => radioQuery({ what: "tones", system: sys.name, hours, limit: 500 }), running(s) ? 30_000 : 0);
-  const rows = (r?.rows ?? []) as ToneRow[];
-  const shown = rows.filter((x) => (show === "all" ? true : show === "named" ? x.signals.length > 0 : x.pattern !== "beep"));
+  const rows = (r?.rows ?? NO_ROWS) as ToneRow[];
+  const shown = useMemo(() => rows.filter((x) => (show === "all" ? true : show === "named" ? x.signals.length > 0 : x.pattern !== "beep")).slice(0, 300), [rows, show]);
+  const showing = rows.filter((x) => (show === "all" ? true : show === "named" ? x.signals.length > 0 : x.pattern !== "beep")).length;
   const beeps = rows.filter((x) => x.pattern === "beep").length;
   return (
     <Card title="Tones" id="tones">
@@ -165,9 +170,9 @@ export function Tones({ s, sys, hours }: { s: AppState; sys: DashSystem; hours: 
           <Info>Pages, alert tones, DTMF and Morse IDs are found in the voice of every kind of call, and listed here as they're heard.</Info>
         </p>
       ) : (
-        <ToneTable rows={shown.slice(0, 300)} system={sys.name} at={mayEdit() ? (own?.at ?? null) : null} />
+        <ToneTable rows={shown} system={sys.name} at={mayEdit() ? (own?.at ?? null) : null} />
       )}
-      {shown.length > 300 && <p className="muted small">300 of {shown.length} shown.</p>}
+      {showing > 300 && <p className="muted small">300 of {showing} shown.</p>}
     </Card>
   );
 }

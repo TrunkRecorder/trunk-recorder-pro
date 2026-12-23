@@ -156,7 +156,7 @@ export function PlatformPage() {
           />
           {p.perCore && (
             <div className="cores">
-              <HeatStrip v={p.perCore} max={100} titles={p.perCore.map((c, i) => `core ${i}: ${c}%`)} h={16} label="each core" />
+              <HeatStrip v={p.perCore} max={100} title={(i) => `core ${i}: ${p.perCore?.[i]}%`} h={16} label="each core" />
               <span className="muted small">each core now</span>
             </div>
           )}
@@ -243,7 +243,7 @@ export function PlatformPage() {
           <p className="empty" title="monitor.networkChecks">Checks off: no hosts, no time server</p>
         ) : upCells.length > 0 ? (
           <>
-            <Ribbon cells={upCells} titles={(up?.v ?? []).map((x, i) => `${clockAt(up!.t0 + i * up!.stepS)}: ${x === null ? "no data" : x >= 1 ? "up" : `${Math.round((x ?? 0) * 100)}% of checks answered`}`)} h={18} label="the hosts checked, answering" />
+            <Ribbon cells={upCells} title={(i) => { const x = up?.v[i] ?? null; return `${clockAt(up!.t0 + i * up!.stepS)}: ${x === null ? "no data" : x >= 1 ? "up" : `${Math.round(x * 100)}% of checks answered`}`; }} h={18} label="the hosts checked, answering" />
             <Figs inline items={[{ k: "Stretches with failures", v: downSteps, level: downSteps ? "warn" : undefined }]} />
           </>
         ) : (
