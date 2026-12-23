@@ -39,7 +39,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Extension, Path as UrlPath, Request, State};
+use axum::extract::{ConnectInfo, Extension, Path as UrlPath, RawQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -50,7 +50,7 @@ use serde_json::{json, Value};
 
 use crate::access::{self, passkey, Caller, Door, Who};
 use crate::config::{ApiAccess, Config};
-use crate::runtime::{self, publish, Ctx, Out};
+use crate::runtime::{self, publish, Ctx, Out, Said};
 
 #[derive(RustEmbed)]
 #[folder = "../../web/dist/"]
@@ -612,7 +612,7 @@ fn app_asked(ctx: &Ctx, caller: &Caller, query: &str) -> Result<(access::app::As
 /// an app on the device the browser's on; "web": another site's page, at
 /// `host`; "paste": nowhere, the page shows it), and where the browser goes
 /// if the user says no. 400: no ask the recorder takes, and why.
-async fn app_ask(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, axum::extract::RawQuery(query): axum::extract::RawQuery) -> Response {
+async fn app_ask(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, RawQuery(query): RawQuery) -> Response {
     let (ask, user, role) = match app_asked(&ctx, &caller, query.as_deref().unwrap_or("")) {
         Ok(a) => a,
         Err(r) => return r,
@@ -1251,8 +1251,34 @@ async fn call_file(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     StatusCode::NOT_FOUND.into_response()
 }
 
-async fn ws(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, up: WebSocketUpgrade) -> Response {
-    up.on_upgrade(move |socket| session(ctx, socket, caller))
+async fn ws(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, RawQuery(query): RawQuery, up: WebSocketUpgrade) -> Response {
+    // Asked in the address, not by a command, so the greeting is compressed too (`Capability::DeflateText`).
+    let deflate = access::app::form(query.as_deref().unwrap_or("")).iter().any(|(k, v)| k == "deflate" && v == "1");
+    up.on_upgrade(move |socket| session(ctx, socket, caller, deflate))
+}
+
+/// `s` as this connection is sent it: compressed ([`trunk_app::protocol::Frame::DeflatedText`]) when it asked
+/// (`deflate`) and it's long, else as text.
+fn wire(s: &Said, deflate: bool) -> Message {
+    match deflate.then(|| s.deflated()).flatten() {
+        Some(packed) => Message::Binary(packed.clone()),
+        None => Message::Text(s.to_string().into()),
+    }
+}
+
+/// `s` with what [`wire`] sends this connection made off the async threads: for a greeting's
+/// and a reply's text, which is this connection's alone (a long one takes a while to compress).
+/// What the hub carries is compressed once for every connection, as it's sent.
+async fn compressed(s: Said, deflate: bool) -> Said {
+    if !deflate || s.deflate_made() {
+        return s;
+    }
+    tokio::task::spawn_blocking(move || {
+        s.deflated();
+        s
+    })
+    .await
+    .expect("compressing in memory")
 }
 
 /// The `dir` message, for the interface's folder picker: a folder on this
@@ -1455,11 +1481,11 @@ pub(crate) fn greeting_now(ctx: &Ctx, radios: Option<ToClient>, history: ToClien
 }
 
 /// A message as a connection with (or without) control access hears it, if it may.
-pub(crate) fn text_for(out: &Out, control: bool) -> Option<String> {
+pub(crate) fn text_for(out: &Out, control: bool) -> Option<&Said> {
     match out {
-        Out::Text(s) => Some(s.clone()),
-        Out::Control(s) => control.then(|| s.clone()),
-        Out::Split { full, listen } => Some(if control { full } else { listen }.clone()),
+        Out::Text(s) => Some(s),
+        Out::Control(s) => control.then_some(s),
+        Out::Split { full, listen } => Some(if control { full } else { listen }),
         Out::Topic { .. } | Out::Audio { .. } | Out::Quit => None,
     }
 }
@@ -1558,7 +1584,7 @@ async fn send(socket: &mut WebSocket, m: Message) -> bool {
 /// changes (the config's interfaces or users did), or what it signed in
 /// with expires (a session's cookie, Cloudflare's token: [`Who::until`]),
 /// it's closed: it reconnects, and is greeted afresh with what it has now.
-async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
+async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: bool) {
     let mut rx = ctx.hub.subscribe();
     let Some(access) = caller.access(&ctx) else {
         send(&mut socket, Message::Close(None)).await;
@@ -1566,8 +1592,10 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
     };
     let control = access == ApiAccess::Control;
     for m in greeting(&ctx, access, caller.who.user().map(str::to_string)).await {
-        let Some(text) = text_for(&Out::of(&m), control) else { continue };
-        if !send(&mut socket, Message::Text(text.into())).await {
+        let out = Out::of(&m);
+        let Some(text) = text_for(&out, control) else { continue };
+        let text = compressed(Said::from(text.to_string()), deflate).await;
+        if !send(&mut socket, wire(&text, deflate)).await {
             return;
         }
     }
@@ -1586,23 +1614,17 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
             msg = rx.recv() => match msg {
                 Ok(out) => {
                     let m = match &*out {
-                        Out::Text(s) => Message::Text(s.clone().into()),
-                        Out::Control(s) if control => Message::Text(s.clone().into()),
-                        Out::Control(_) => continue,
                         // The config changed: so may this connection's access.
-                        Out::Split { full, listen } => {
-                            if caller.access(&ctx) != Some(access) {
-                                send(&mut socket, Message::Close(None)).await;
-                                return;
-                            }
-                            Message::Text(if control { full } else { listen }.clone().into())
+                        Out::Split { .. } if caller.access(&ctx) != Some(access) => {
+                            send(&mut socket, Message::Close(None)).await;
+                            return;
                         }
-                        Out::Topic { topic, text } if subs.topics.contains(topic) => Message::Text(text.clone().into()),
+                        Out::Topic { topic, text } if subs.topics.contains(topic) => wire(text, deflate),
                         Out::Topic { .. } => continue,
                         Out::Audio { short_name, tg, frame, opus, voice } => match &listen {
                             Some(l) if l.wants(short_name, *tg) => {
                                 if let (Some(_), Some(v)) = (&l.voice, voice)
-                                    && !send(&mut socket, Message::Text(v.clone().into())).await
+                                    && !send(&mut socket, wire(v, deflate)).await
                                 {
                                     send(&mut socket, Message::Close(None)).await;
                                     return;
@@ -1615,6 +1637,10 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                             _ => continue,
                         },
                         Out::Quit => Message::Text(ToClient::Quit.to_json().into()),
+                        out => match text_for(out, control) {
+                            Some(text) => wire(text, deflate),
+                            None => continue,
+                        },
                     };
                     let quit = matches!(&*out, Out::Quit);
                     if !send(&mut socket, m).await || quit {
@@ -1685,7 +1711,8 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                         Err(e) => Some(ToClient::error(e)),
                     };
                     if let Some(reply) = reply {
-                        if !send(&mut socket, Message::Text(reply.to_json().into())).await {
+                        let reply = compressed(Said::from(reply.to_json()), deflate).await;
+                        if !send(&mut socket, wire(&reply, deflate)).await {
                             return;
                         }
                     }
@@ -2774,6 +2801,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What the hub carries is compressed once for every connection that asked, and short text not at all.
+    #[test]
+    fn said_is_compressed_once() {
+        use std::io::Read;
+        let long = super::Said::from(format!("{{\"type\":\"status\",\"x\":\"{}\"}}", "a".repeat(4000)));
+        let first = super::wire(&long, true);
+        let again = super::wire(&long, true);
+        let (axum::extract::ws::Message::Binary(a), axum::extract::ws::Message::Binary(b)) = (&first, &again) else { panic!("{first:?}") };
+        assert_eq!(a.as_ptr(), b.as_ptr(), "made once, shared");
+        assert!(a.len() < 200, "{}", a.len());
+        let mut text = String::new();
+        flate2::read::DeflateDecoder::new(&a[1..]).read_to_string(&mut text).unwrap();
+        assert_eq!(text, &*long);
+        assert!(matches!(super::wire(&long, false), axum::extract::ws::Message::Text(_)), "not asked: text");
+        let short = super::Said::from(r#"{"type":"phase"}"#.to_string());
+        assert!(short.deflate_made() && matches!(super::wire(&short, true), axum::extract::ws::Message::Text(_)), "short: text");
+    }
+
+    /// `?deflate=1` compresses long text messages, the greeting's too; without it all is text.
+    #[tokio::test]
+    async fn text_is_compressed_only_when_asked() {
+        use futures_util::StreamExt;
+        use std::io::Read;
+        use tokio_tungstenite::tungstenite::Message as Ws;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-deflate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let url = format!("ws://{}/api/ws", super::test_server(&ctx, super::Door::Builtin).await);
+        for (query, deflate) in [("", false), ("?deflate=1", true)] {
+            let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}{query}")).await.unwrap();
+            let mut compressed = 0;
+            let hello = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while let Some(Ok(m)) = ws.next().await {
+                    let text = match m {
+                        Ws::Text(t) => t.to_string(),
+                        Ws::Binary(b) => {
+                            assert_eq!(b[0], trunk_app::protocol::Frame::DeflatedText as u8);
+                            let mut s = String::new();
+                            flate2::read::DeflateDecoder::new(&b[1..]).read_to_string(&mut s).unwrap();
+                            compressed += 1;
+                            s
+                        }
+                        _ => continue,
+                    };
+                    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if v["type"] == "hello" {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await;
+            assert_eq!(hello, Ok(true));
+            assert_eq!(compressed > 0, deflate);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A connection subscribed to `unit` gets its `unitEvent`s, and the
     /// engine is told someone wants them; one that didn't subscribe gets none.
     /// (Test from PR #110, by auggiesoft.)
@@ -2825,7 +2910,7 @@ mod tests {
         assert!(ctx.topics().wants(&trunk_recorder_plugin::Topic::Unit), "the engine is told");
         let e = trunk_recorder_plugin::UnitEvent { short_name: "dcfd".into(), unit: 7, ..Default::default() };
         let msg = trunk_app::protocol::ToClient::UnitEvent { event: e };
-        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_recorder_plugin::Topic::Unit.name(), text: msg.to_json() }));
+        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_recorder_plugin::Topic::Unit.name(), text: msg.to_json().into() }));
         crate::runtime::publish(&ctx.hub, trunk_app::protocol::ToClient::notice("after".to_string()));
         assert_eq!(units_until(subscriber, "after").await, [7]);
         assert!(units_until(plain, "after").await.is_empty(), "not for a connection that didn't ask");
@@ -4204,7 +4289,7 @@ mod tests {
             let ctx = ctx.clone();
             async move {
                 let m = super::greeting(&ctx, access, Some("kiosk".into())).await;
-                m.iter().filter_map(|m| super::text_for(&crate::runtime::Out::of(m), access == ApiAccess::Control)).collect::<Vec<_>>().join("\n")
+                m.iter().filter_map(|m| super::text_for(&crate::runtime::Out::of(m), access == ApiAccess::Control).map(|t| t.to_string())).collect::<Vec<_>>().join("\n")
             }
         };
         let view = sent(ApiAccess::Listen).await;

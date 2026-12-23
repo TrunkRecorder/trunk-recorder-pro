@@ -9,6 +9,9 @@
 // connection asked for after reconnecting, and plays live audio. The message
 // shapes are FromRecorder / ToRecorder in protocol.ts (/api/protocol.ts).
 
+/** What a binary message from the recorder is: its first byte. */
+export const FRAME = { pcm: 2, opus: 3, deflatedText: 4 };
+
 /** The short name of the system a call or live-audio chunk names by number (`status.systemNames`); "" if unknown. */
 export const systemName = (status, system) => status?.systemNames?.[system] ?? "";
 
@@ -18,7 +21,7 @@ export const systemName = (status, system) => status?.systemNames?.[system] ?? "
  */
 export function decodeAudioFrame(buf) {
   const v = new DataView(buf);
-  if (buf.byteLength < 11 || v.getUint8(0) !== 2) return null;
+  if (buf.byteLength < 11 || v.getUint8(0) !== FRAME.pcm) return null;
   const samples = new Float32Array((buf.byteLength - 11) >> 1);
   for (let i = 0; i < samples.length; i++) samples[i] = v.getInt16(11 + 2 * i, true) / 32768;
   return { system: v.getUint16(1, true), callId: v.getUint32(3, true), talkgroup: v.getUint32(7, true), samples };
@@ -30,7 +33,7 @@ export function decodeAudioFrame(buf) {
  */
 export function parseOpusFrame(buf) {
   const v = new DataView(buf);
-  if (buf.byteLength < 13 || v.getUint8(0) !== 3) return null;
+  if (buf.byteLength < 13 || v.getUint8(0) !== FRAME.opus) return null;
   const n = v.getUint16(11, true);
   const packets = [];
   let at = 13;
@@ -134,7 +137,7 @@ export class AudioReceiver {
     const type = new DataView(buf).getUint8(0);
     const now = Date.now();
     for (const [id, c] of this.calls) if (now - c.seen > this.idleMs) this._drop(id);
-    if (type === 2) {
+    if (type === FRAME.pcm) {
       const chunk = decodeAudioFrame(buf);
       if (!chunk) return false;
       const call = this.calls.get(chunk.callId);
@@ -146,7 +149,7 @@ export class AudioReceiver {
       }
       return true;
     }
-    if (type === 3) {
+    if (type === FRAME.opus) {
       const f = parseOpusFrame(buf);
       if (!f) return false;
       const call = this._call(f.callId, now);
@@ -228,6 +231,74 @@ export class AudioReceiver {
 }
 
 /**
+ * Whether to ask a recorder at `server` (host:port) for compressed text (`/api/ws?deflate=1`): when
+ * this browser (or Node) can inflate it, and the recorder isn't on this computer, where compressing
+ * would cost both ends time and save nothing.
+ */
+export function deflateWanted(server) {
+  if (typeof DecompressionStream !== "function") return false;
+  const host = server.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
+  return !(host === "localhost" || host === "::1" || host.startsWith("127."));
+}
+
+/** A compressed text message (binary, type 4) → its text, as a Promise; null if it isn't one. */
+export function inflateText(buf) {
+  if (!buf.byteLength || new DataView(buf).getUint8(0) !== FRAME.deflatedText) return null;
+  const raw = new Blob([new Uint8Array(buf, 1)]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Response(raw).text();
+}
+
+const UNREAD = Symbol("unread");
+
+/**
+ * A connection's messages, in the order they came: its text, compressed (type 4) or not, to
+ * `onText` as a string; any other binary message (live audio) to `onBinary`. Compressed text
+ * inflates asynchronously, and whatever came after it waits for it.
+ *
+ *   const inbox = new Inbox((text) => apply(JSON.parse(text)), (buf) => audio.handle(buf));
+ *   ws.onmessage = (ev) => inbox.handle(ev.data);
+ */
+export class Inbox {
+  /**
+   * @param {(text: string) => void} onText
+   * @param {(buf: ArrayBuffer) => void} onBinary
+   */
+  constructor(onText, onBinary) {
+    this.onText = onText;
+    this.onBinary = onBinary;
+    this._last = null;
+    this._closed = false;
+  }
+
+  /** One message's data: a string, or an ArrayBuffer. */
+  handle(data) {
+    if (this._closed) return;
+    const text = typeof data === "string" ? data : inflateText(data);
+    if (!this._last && !(text instanceof Promise)) return this._give(data, text);
+    // Inflated now, given in turn. (Text that won't inflate is dropped.)
+    const ready = Promise.resolve(text).catch(() => UNREAD);
+    const last = (this._last ?? Promise.resolve())
+      .then(() => ready)
+      .then((t) => this._closed || this._give(data, t))
+      .catch((e) => console.error(e))
+      .finally(() => {
+        if (this._last === last) this._last = null;
+      });
+    this._last = last;
+  }
+
+  /** Nothing more is given, not even what's still inflating: the connection is done with. */
+  close() {
+    this._closed = true;
+  }
+
+  _give(data, text) {
+    if (typeof text === "string") this.onText(text);
+    else if (text === null) this.onBinary(data);
+  }
+}
+
+/**
  * The connection to a recorder.
  *
  *   const rec = new TrunkClient();                       // the page's own recorder
@@ -254,6 +325,8 @@ export class TrunkClient {
    * @param {string} [opts.token] an access token's secret ("trp_…"), for a recorder with signing
    *   in on: put on the WebSocket's and the call files' URLs as ?token=. Not needed by a page the
    *   recorder serves once its browser has signed in (the cookie does), nor with signing in off.
+   * @param {boolean} [opts.deflate] ask for long messages compressed (`?deflate=1`; default
+   *   deflateWanted(server): when the recorder is on another computer)
    */
   constructor(opts = {}) {
     const page = typeof location !== "undefined" && location.protocol.startsWith("http") ? location : null;
@@ -262,7 +335,8 @@ export class TrunkClient {
     this.httpBase = `${secure ? "https" : "http"}://${this.server}`;
     this.token = opts.token || null;
     this._auth = this.token ? `token=${encodeURIComponent(this.token)}` : "";
-    this.wsUrl = `${secure ? "wss" : "ws"}://${this.server}/api/ws${this._auth ? `?${this._auth}` : ""}`;
+    const query = [this._auth, (opts.deflate ?? deflateWanted(this.server)) && "deflate=1"].filter(Boolean).join("&");
+    this.wsUrl = `${secure ? "wss" : "ws"}://${this.server}/api/ws${query ? `?${query}` : ""}`;
     this.historyLimit = opts.historyLimit ?? 500;
 
     this.connected = false;
@@ -546,18 +620,19 @@ export class TrunkClient {
       Object.assign(this, { talkgroupRows: {}, talkgroupEdits: {}, aliases: {}, error: null, exited: false });
       for (const m of this._queue.splice(0)) ws.send(JSON.stringify(m));
     };
-    ws.onmessage = (ev) => {
-      if (typeof ev.data !== "string") {
-        this._audio.handle(ev.data);
-        return;
-      }
-      const m = JSON.parse(ev.data);
-      this._apply(m);
-      this._emit(m.type, m);
-      this._emit("message", m);
-      if (!this._greeting) this._emit("change", this);
-    };
+    const inbox = new Inbox(
+      (text) => {
+        const m = JSON.parse(text);
+        this._apply(m);
+        this._emit(m.type, m);
+        this._emit("message", m);
+        if (!this._greeting) this._emit("change", this);
+      },
+      (buf) => this._audio.handle(buf),
+    );
+    ws.onmessage = (ev) => inbox.handle(ev.data);
     ws.onclose = () => {
+      inbox.close();
       this._ws = null;
       this._audio.reset();
       if (this.connected) {

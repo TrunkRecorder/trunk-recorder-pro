@@ -39,8 +39,11 @@ use super::{describe, executable, Encoder, RunSystem};
 pub enum Note {
     Log { plugin: String, level: Level, text: String },
     State { plugin: String, state: State, message: String },
-    /// One of its notices (`key`), or taken away (no `state`); `key` none: all of them (it stopped).
-    Notice { plugin: String, key: Option<String>, state: Option<State>, message: String },
+    /// One of its notices (`key`), or taken away (no `state`).
+    Notice { plugin: String, key: String, state: Option<State>, message: String },
+    /// Its process ended, its host still running: what it said stays true (its notices, its
+    /// figures) goes with it.
+    Ended { plugin: String },
     /// `took_ms`: the plugin's own time on it, when it said (SDK 0.6 and later).
     Result { plugin: String, path: String, outcome: Outcome, message: String, url: String, took_ms: Option<u64> },
     /// A call it was given and never reported on within the hour the archive waits: said by the
@@ -1066,7 +1069,7 @@ fn supervise(sh: &Shared, i: usize, mut rx: Receiver<Arc<str>>) {
         let renewed = p.renewing.swap(false, Ordering::Relaxed);
         // What it said stays true goes with it (a host replacing this one starts afresh).
         if !stopping {
-            (sh.notes)(Note::Notice { plugin: p.id.clone(), key: None, state: None, message: String::new() });
+            (sh.notes)(Note::Ended { plugin: p.id.clone() });
         }
         match exit {
             _ if stopping => return,
@@ -1201,7 +1204,7 @@ fn run_once(sh: &Shared, p: &Plugin, rx: Receiver<Arc<str>>) -> (Result<Ended, S
             Ok(PluginMessage::Ready) => Note::State { plugin: p.id.clone(), state: State::Ok, message: "running".into() },
             Ok(PluginMessage::Log { level, message }) => Note::Log { plugin: p.id.clone(), level, text: message },
             Ok(PluginMessage::Status { state, message }) => Note::State { plugin: p.id.clone(), state, message },
-            Ok(PluginMessage::Notice { key, state, message }) => Note::Notice { plugin: p.id.clone(), key: Some(key), state, message },
+            Ok(PluginMessage::Notice { key, state, message }) => Note::Notice { plugin: p.id.clone(), key, state, message },
             Ok(PluginMessage::CallResult { path, outcome, message, url, took_ms }) => Note::Result { plugin: p.id.clone(), path, outcome, message, url, took_ms },
             Ok(PluginMessage::Metrics(metrics)) => Note::Metrics { plugin: p.id.clone(), metrics },
             Ok(PluginMessage::Alert(alert)) => sh.alert(&p.id, alert),
@@ -1575,7 +1578,10 @@ mod tests {
         };
         let spec = |id: &str, server: &str| Spec { id: id.into(), copy: CopyId::FIRST, name: String::new(), exe: exe(id), config: json!({ "server": server }), systems: BTreeMap::new(), data_dir: Some(dir.join(format!("{id}-data"))), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } }];
-        let mut host = PluginHost::start_when(vec![spec("a", "1"), spec("b", "1")], &super::super::AudioSettings::default(), &systems, &[], &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, None, None, None);
+        let ended: Arc<Mutex<Vec<String>>> = Arc::default();
+        let ended2 = ended.clone();
+        let notes: Notes = Arc::new(move |n| if let Note::Ended { plugin } = n { ended2.lock().unwrap().push(plugin) });
+        let mut host = PluginHost::start_when(vec![spec("a", "1"), spec("b", "1")], &super::super::AudioSettings::default(), &systems, &[], &dir, notes, Arc::new(AtomicBool::new(true)), None, None, None, None);
         let read = |id: &str, f: &str| std::fs::read_to_string(dir.join(format!("{id}-data/{f}"))).unwrap_or_default();
         let until = |what: &dyn Fn() -> bool| {
             let t0 = Instant::now();
@@ -1592,6 +1598,7 @@ mod tests {
         assert!(read("a", "got.jsonl").contains("dcfd/after"), "the call that came meanwhile reached the new process");
         assert_eq!(read("b", "hellos.jsonl").lines().count(), 1, "the other plugin carried on");
         assert!(host.process_stats().iter().all(|p| p.restarts == 0), "no failure, no restart counted");
+        assert_eq!(*ended.lock().unwrap(), ["a"], "its first run is said to have ended");
         // One that isn't running can't be renewed: they all restart.
         assert!(!host.renew(spec("c", "1")));
         host.shutdown(Duration::from_secs(1));

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::{Local, Offset, TimeZone};
 use serde_json::Value;
 use tokio::sync::broadcast;
-use trunk_app::protocol::{body, Audience, DroppedCall, ToClient};
+use trunk_app::protocol::{body, Audience, DroppedCall, Frame, ToClient};
 use trunk_app::saving::Saved;
 use trunk_recorder_plugin::Topic;
 use trunk_app::{Feeder, Output, Session};
@@ -36,24 +36,63 @@ use crate::radio::{airspy, bladerf, hackrf, rtl, soapy, spyserver, stream, uhd};
 use crate::sdr::{self, Block, Control, Gain, Inbox, SoapyGain, SourceMsg};
 use trunk_app::gain::hackrf_stages;
 
+/// A message's JSON as the connections are sent it: made once for all of them, and
+/// compressed at most once, by the first that asked for that ([`Frame::DeflatedText`]).
+pub struct Said {
+    text: String,
+    deflated: std::sync::OnceLock<Option<axum::body::Bytes>>,
+}
+
+impl Said {
+    /// Its compressed frame, made now if no connection has wanted it yet; none: it's
+    /// short enough to go as text.
+    pub fn deflated(&self) -> Option<&axum::body::Bytes> {
+        self.deflated.get_or_init(|| Frame::deflated(&self.text).map(Into::into)).as_ref()
+    }
+
+    /// Whether [`Said::deflated`] has nothing left to make.
+    pub fn deflate_made(&self) -> bool {
+        self.text.len() <= Frame::DEFLATE_OVER || self.deflated.get().is_some()
+    }
+}
+
+impl From<String> for Said {
+    fn from(text: String) -> Said {
+        Said { text, deflated: Default::default() }
+    }
+}
+
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::ops::Deref for Said {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
 /// A message for the connected browsers, serialized once for all of them.
 pub enum Out {
     /// For every connection.
-    Text(String),
+    Text(Said),
     /// Only for connections with control access ([`Audience::Control`]).
-    Control(String),
+    Control(Said),
     /// As it is, and as a listen-only connection sees it: the config, and the host's figures
     /// without where on the computer things are kept ([`crate::access::view`]).
-    Split { full: String, listen: String },
+    Split { full: Said, listen: Said },
     /// Only for browsers that subscribed to `topic` (see [`trunk_app::stats::Topics`]).
-    Topic { topic: String, text: String },
+    Topic { topic: String, text: Said },
     /// Live audio (binary frame) for talkgroup `tg` of the system with short
     /// name `short_name` (the frame carries the system's number this run);
     /// `opus`: the same as a type 3 frame for connections that asked for Opus (none: not made, they
     /// get `frame`; empty: no whole packet yet, they get nothing);
     /// `voice`: its vocoder frames as a `voice` message, sent just before it
     /// to connections listening with `voice` (none: no one is, or analog).
-    Audio { short_name: String, tg: u32, frame: Vec<u8>, opus: Option<Vec<u8>>, voice: Option<String> },
+    Audio { short_name: String, tg: u32, frame: Vec<u8>, opus: Option<Vec<u8>>, voice: Option<Said> },
     /// The recorder is quitting: every connection is told, then closed.
     Quit,
 }
@@ -61,22 +100,23 @@ pub enum Out {
 impl Out {
     /// `m`, as each kind of connection may hear it.
     pub fn of(m: &ToClient) -> Out {
+        let json = |m: &ToClient| Said::from(m.to_json());
         match m {
             ToClient::Quit => Out::Quit,
             ToClient::Config { config, version } => {
                 let listen = ToClient::Config { config: Box::new(crate::access::view::listen_config(config)), version: *version };
-                Out::Split { full: m.to_json(), listen: listen.to_json() }
+                Out::Split { full: json(m), listen: json(&listen) }
             }
             ToClient::Host(body) => {
                 let listen = ToClient::Host(crate::access::view::listen_host(body));
-                Out::Split { full: m.to_json(), listen: listen.to_json() }
+                Out::Split { full: json(m), listen: json(&listen) }
             }
             ToClient::MonitorEvent(body) => match crate::access::view::listen_event(body) {
-                Some(listen) => Out::Split { full: m.to_json(), listen: ToClient::MonitorEvent(listen).to_json() },
-                None => Out::Control(m.to_json()),
+                Some(listen) => Out::Split { full: json(m), listen: json(&ToClient::MonitorEvent(listen)) },
+                None => Out::Control(json(m)),
             },
-            _ if m.audience() == Audience::Control => Out::Control(m.to_json()),
-            _ => Out::Text(m.to_json()),
+            _ if m.audience() == Audience::Control => Out::Control(json(m)),
+            _ => Out::Text(json(m)),
         }
     }
 }
@@ -91,7 +131,7 @@ pub fn publish(hub: &Hub, m: ToClient) {
 
 /// Send `m` to the browsers subscribed to `topic`, and only those (the way `Output::Topic` goes).
 pub fn publish_on(hub: &Hub, topic: &Topic, m: ToClient) {
-    let _ = hub.send(Arc::new(Out::Topic { topic: topic.name(), text: m.to_json() }));
+    let _ = hub.send(Arc::new(Out::Topic { topic: topic.name(), text: m.to_json().into() }));
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1830,7 +1870,7 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 if let Some(p) = plugins {
                     p.live(system, &short_name, &audio, voice.as_ref());
                 }
-                let voice = voice.filter(|_| voice_listened).map(|chunk| ToClient::Voice { chunk }.to_json());
+                let voice = voice.filter(|_| voice_listened).map(|chunk| ToClient::Voice { chunk }.to_json().into());
                 let opus = ctx.opus.frame(audio.system, &short_name, audio.call_id, audio.talkgroup, &audio.samples);
                 let _ = ctx.hub.send(Arc::new(Out::Audio { short_name, tg: audio.talkgroup, frame: trunk_app::session::audio_frame(&audio), opus, voice }));
             }
@@ -1853,7 +1893,7 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
             }
             Output::Log(r) => crate::logging::record(&r),
             Output::Topic { topic, msg } => {
-                let _ = ctx.hub.send(Arc::new(Out::Topic { topic, text: msg.to_json() }));
+                let _ = ctx.hub.send(Arc::new(Out::Topic { topic, text: msg.to_json().into() }));
             }
             Output::Rollup(r) => ctx.store.add(r),
             // Into the config where it has none, saved and sent to the browsers.

@@ -349,11 +349,11 @@ fn print_note(n: Note) {
         Note::State { plugin, state, message } => {
             eprintln!("[{plugin}] status {}: {message}", state.key());
         }
-        Note::Notice { plugin, key: Some(key), state, message } => {
+        Note::Notice { plugin, key, state, message } => {
             let s = state.map_or("cleared", State::key);
             eprintln!("[{plugin}] notice {key} {s}: {message}");
         }
-        Note::Notice { .. } => {}
+        Note::Ended { .. } => {}
         Note::Result { plugin, path, outcome, message, url, .. } => {
             let mark = match outcome {
                 Outcome::Ok => "✓",
