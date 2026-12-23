@@ -39,6 +39,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   `"shareSiteNames": false`). Do it before updating, by editing the config, if a site's name is private. Names the recorder
   made (`dcfd-1-3`) aren't sent, nor are talkgroup names or the names you give neighbours.
 
+- **The v… available badge says how to update.** It opens a panel with the version you run, the new one's release notes
+  and, in Docker, the command that updates it, to copy (it was a link to GitHub). Thanks to DarthXoc for the idea
+  (#363). A recorder that starts without a connection now looks for a new release again within the hour, not the
+  next day.
+
 ### Fixed
 
 - **The startup check of the recordings folder writes where calls go** (#447). With a file name format that starts

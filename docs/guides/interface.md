@@ -29,7 +29,7 @@ On the left is the list of pages:
 | **Setup** | Sources, systems, recording, the log, plugins |
 
 A plugin that has a page of its own is listed under **Plugins**. Under the name is the version,
-with a `v<x> available` badge when a newer release is out. Someone signed in as a View user
+with a `v<x> available` badge when a newer release is out: click it for the release notes and how to update. Someone signed in as a View user
 sees no **Plugins**, **Interfaces** or **Setup**, and **Platform** needs the app's host access.
 
 Next to a page's name is a light, and hovering over it says why it is that colour:
