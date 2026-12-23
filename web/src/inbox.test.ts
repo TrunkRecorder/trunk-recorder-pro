@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deflateRawSync } from "node:zlib";
 import { FRAME, Inbox, TrunkClient, deflateWanted, inflateText } from "../../docs/api/client.js";
+import { WsTransport } from "./transport.ts";
 
 /** `text` as the recorder sends it to a connection that asked: [4] then raw deflate. */
 const deflated = (text: string): ArrayBuffer => {
@@ -70,4 +71,50 @@ test("compressed text is asked for of a recorder on another computer, not of thi
   assert.equal(near.wsUrl, "ws://localhost:1/api/ws");
   assert.equal(far.wsUrl, "ws://pi.invalid:1/api/ws?token=trp_x&deflate=1");
   assert.equal(off.wsUrl, "ws://pi.invalid:1/api/ws");
+});
+
+/** A WebSocket the test drives: what the recorder sends, then the close. */
+class FakeSocket {
+  static OPEN = 1;
+  static last: FakeSocket;
+  readyState = 1;
+  binaryType = "";
+  onopen?: () => void;
+  onmessage?: (ev: { data: unknown }) => void;
+  onclose?: () => void;
+  constructor() {
+    FakeSocket.last = this;
+  }
+  send() {}
+  close() {}
+  /** A long (so compressed) message, `quit`, and the close right behind them. */
+  quit() {
+    this.onmessage?.({ data: deflated(JSON.stringify({ type: "padding", pad: "x".repeat(4000) })) });
+    this.onmessage?.({ data: JSON.stringify({ type: "quit" }) });
+    this.onclose?.();
+  }
+}
+
+test("a quit behind a compressed message is heard before the close, by the interface and by TrunkClient", async (t) => {
+  const real = globalThis.WebSocket;
+  globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
+  t.after(() => (globalThis.WebSocket = real));
+  const settle = () => new Promise((r) => setTimeout(r, 50));
+
+  const got: string[] = [];
+  const ui = new WsTransport("ws://pi.invalid/api/ws?deflate=1");
+  ui.onMessage = (m) => got.push(m.type);
+  ui.onConnection = (up) => got.push(up ? "up" : "down");
+  FakeSocket.last.quit();
+  await settle();
+  ui.close();
+  assert.deepEqual(got, ["padding", "quit", "down"]);
+
+  const client = new TrunkClient({ server: "pi.invalid:1" });
+  t.after(() => client.close());
+  let exited = false;
+  client.on("quit", () => (exited = true));
+  FakeSocket.last.quit();
+  await settle();
+  assert.equal(exited, true);
 });
