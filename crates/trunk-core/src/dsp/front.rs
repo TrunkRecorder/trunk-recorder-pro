@@ -8,13 +8,7 @@
 use num_complex::Complex32;
 
 use super::audio_in::{AudioIn, Stereo};
-use super::channelizer::{floor_slices, Channelizer, HeadId};
-
-/// How many slices the noise floor of a source is taken in: a radio's band's
-/// at `fs` ([`floor_slices`]); a stream's (`audio`) mix, left and right.
-pub fn slices(audio: bool, fs: f64) -> usize {
-    if audio { Stereo::ALL.len() } else { floor_slices(fs) }
-}
+use super::channelizer::{Channelizer, HeadId};
 
 pub enum Front {
     Air(Channelizer),
@@ -76,11 +70,6 @@ impl Front {
         }
     }
 
-    /// How many slices its noise floor is taken in ([`slices`]).
-    pub fn floor_slices(&self) -> usize {
-        slices(matches!(self, Front::Audio(_)), self.fs())
-    }
-
     /// The power a channel's head (or a stream's audio) carries of noise of
     /// `floor` per slice, over `bandwidth_hz` ([`Channelizer::noise_in_band`]):
     /// a stream's floor is its audio's power already.
@@ -96,7 +85,8 @@ impl Front {
         (self.noise_in_band(floor, bandwidth_hz) * 10f64.powf(db / 10.0)) as f32
     }
 
-    /// Its noise floor, slice by slice ([`Channelizer::noise_profile`], [`AudioIn::noise_profile`]).
+    /// The latest block's noise floor, slice by slice, for [`super::NoiseFloor`]
+    /// ([`Channelizer::noise_profile`], [`AudioIn::noise_profile`]).
     pub fn noise_profile(&self, out: &mut [f64]) {
         match self {
             Front::Air(c) => c.noise_profile(out),

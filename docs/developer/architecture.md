@@ -54,7 +54,7 @@ runs in a desktop process and in a Web Worker and gives bit-identical calls on t
 
 | Crate | Main entry points |
 |---|---|
-| `trunk-core` | `trunk::Engine` (everything), `dsp::Channelizer`, `dsp::c4fm::C4fm`, `dsp::cqpsk::Cqpsk`, `dsp::fm::Nbfm`, `dsp::am::Am`, `dsp::filters` (RRC, windowed-sinc), `p25`, `dmr`, `nxdn`, `smartnet`, `ambe` (AMBE+2 codeword, shared by DMR, NXDN and Phase 2), `bits` (bit fields, CRC-CCITT), `mbe` (vocoders, `mbe::Profile`), `metrics`, `loudness`, `survey::Survey` |
+| `trunk-core` | `trunk::Engine` (everything), `dsp::Channelizer`, `dsp::c4fm::C4fm`, `dsp::cqpsk::Cqpsk`, `dsp::fm::Nbfm`, `dsp::am::Am`, `dsp::filters` (RRC, windowed-sinc), `p25`, `dmr`, `nxdn`, `smartnet`, `ambe` (AMBE+2 codeword, shared by DMR, NXDN and Phase 2), `bits` (bit fields, CRC-CCITT), `mbe` (vocoders, `mbe::Profile`), `metrics`, `loudness`, `identify::Identifier` (what a carrier is), `survey::Survey` |
 | `trunk-app` | `Config`, `migrate` (older configs upgraded), `Session`, `Feeder`, `Output`, `protocol` (`ToClient`, `Command`), `stats` (dashboard measurements), `survey::SurveySession`, `filename`, `channels` (conventional CSV), `heard` (codes conventional frequencies carried), `keys` (key sources), `samples` (sample formats → IQ), `log::Record` |
 | `trunk-pro` | `main.rs` (CLI; `tool.rs` + `toolkit.rs`, `snrtool.rs`, `dmrtool.rs`, `nxdntool.rs` analysis tools), `runtime.rs` (`Ctx`, threads), `server.rs` (HTTP + WebSocket), `opus_live.rs` (live audio as Opus), `access.rs`, `sdr.rs` + `radio/` (drivers), `plugins/` (host, store, manage, archive, encode, delay, hold, cli), `interfaces/` (other interfaces: store, serve, cli), `store.rs` (what both stores share), `db/` (the call store: schema, writer, reads, backfill), `spool.rs`, `unlock.rs` (key containers), `statstore.rs`, `monitor.rs` + `platform.rs` (the computer), `survey.rs`, `paths.rs`, `logging.rs` |
 | `trunk-web` | `WebSession`, `WebRtl`, `WebSurvey`, `WebProfiler`; `rules` (the config's rules for the page) |
@@ -141,7 +141,8 @@ where it was (`panics::note`), which the reset's message carries too.
 
 **Survey** (`trunk-pro/src/survey.rs`, `trunk-core/src/survey.rs`) has the same shape: one source
 thread (`runtime::spawn_source`) retuned on request, and one survey thread stepping through the
-bands.
+bands. What each carrier found is, `identify::Identifier` says (`trunk-core/src/identify.rs`): every
+receiver run on one head, on any channelizer, giving a `Signal` (kind, identity, how well it decoded).
 
 ---
 
@@ -416,11 +417,17 @@ At 61.44 MS/s a second of gap costs under 1 % of a second of samples in the chan
 at an RTL-SDR's rates and with many channels open.
 
 **Other outputs from the same spectra:** the waterfall (`power_spectrum`), the noise floor per
-slice (`noise_profile`: median |X|² / ln 2, in `floor_slices(fs)` slices: 64, fewer where a slice
-would be under 30 kHz; `floor_slice` finds the one under a frequency), and the conventional
+slice (`noise_profile`: median |X|² / ln 2), and the conventional
 energy detector (`band_power`), which costs no head while a channel is idle. From the floor,
 `noise_in_band` gives the noise a filter passes and `threshold` a carrier level so many dB above
 it: the one threshold the trunked analog squelch and conventional's carrier meter both use.
+
+**The noise floor** (`dsp::NoiseFloor`) is a source's `noise_profile` in 64 slices, fewer where a slice would be
+under 30 kHz. Everything that needs the noise under a channel asks it (`NoiseFloor::under`, which looks beside a
+channel wide enough to fill its slice). A source with conventional channels has it kept up as blocks run, every
+0.1 s (EMA 0.3), not during gap fill: detection watches the band all the time. On any other source nothing is
+measured until it's asked for (`Source::noise`): when a trunked voice channel opens (its analog squelch, its
+reception), and for the dashboard's levels and the history.
 
 **Input conversion:** `u8` → (b − 127.5)/127.5; `cs16` → i16/32768; `cf32` as is. An odd
 trailing byte is carried to the next buffer so I and Q never swap.
@@ -576,8 +583,7 @@ learned and left out (`LineWatch`).
 
 ### 4.7 Conventional detection (`trunk/conventional.rs`)
 
-1. Noise floor per source: `noise_profile` in `floor_slices` slices (64 at most) every 0.1 s
-   (EMA 0.3), not updated during gap fill.
+1. The source's noise floor under the channel (`NoiseFloor`, section 3).
 2. Channel power: `band_power` over the channel's detector band (`ChannelShape`: ±5 kHz,
    ±3.125 kHz NXDN48, an analog channel's following its bandwidth), smoothed with a 20 ms time
    constant. AM also reads its carrier's line, about 9 dB more sensitive.
@@ -1030,7 +1036,7 @@ times out and is not retried. The talkgroup CSV `Priority` column only matters w
 4. If it has a channel of **another kind** (P25 dynamic dual mode, SmartNet analog ↔ digital):
    remove that channel and head; its calls time out.
 5. Otherwise: `add_head(offset with AutoTune ppm, cutoff, prerollS)`, the noise under the channel
-   from the source's floor (`floor_slice`; the analog squelch 6 dB above it,
+   from the source's floor (`Source::noise`; the analog squelch 6 dB above it,
    `Channelizer::threshold`), the decoder from `voice::build(VoiceSpec)`, the replayed pre-roll
    decoded at once.
 

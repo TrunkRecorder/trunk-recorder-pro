@@ -3323,7 +3323,7 @@ export type FromRecorder =
   | { type: "host"; t: number; values: Record<string, number>; platform: PlatformInfo; problems: Problem[] }
   /** Every 2 s (desktop app), to control access only: where the built-in interface can be reached. */
   | ({ type: "reach" } & Reach)
-  /** Topic rf:<source>, every second: the noise floor across the band (64 slices, dBFS per bin) and the channels on it. */
+  /** Topic rf:<source>, every second: the noise floor across the band (64 equal slices, fewer under 1.92 MS/s; dBFS per bin) and the channels on it. */
   | { type: "rfDetail"; source: number; profile: number[]; channels: ChannelSnapshot[] }
   /** Topic decode:<shortName>, every second: a system's decoding, for those watching its `decode:<short name>` topic: its channels, each running site's detail, the patches standing now (each once, however many sites hear it). */
   | { type: "decodeDetail"; system: string; channels: ChannelSnapshot[]; sites: SiteDetail[]; patches: Patch[] }

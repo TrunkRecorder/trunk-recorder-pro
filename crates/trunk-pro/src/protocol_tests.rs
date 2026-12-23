@@ -853,7 +853,7 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     assert_eq!(required("Taken"), taken.as_object().unwrap().keys().cloned().collect());
     let mut survey = keys("SurveyKind");
     survey.sort();
-    let mut kinds = trunk_core::survey::Kind::ALL.map(|k| k.as_str().to_string());
+    let mut kinds = trunk_core::identify::Kind::ALL.map(|k| k.as_str().to_string());
     kinds.sort();
     assert_eq!(survey, kinds);
 }

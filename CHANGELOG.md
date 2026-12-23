@@ -59,6 +59,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **Signal-to-noise on radios sampling under 1.92 MS/s** reads right on the RF and Decode pages and in the history:
+  the noise was measured in slices so narrow that a channel's own signal could count as noise, so it read low.
 - **The Radio system page no longer blanks every 15–20 seconds at 7 days** (#449). On a busy system, or a slower
   computer or tablet, the page redrew for every message the recorder sent and fell behind. The browser then took the
   connection for stale and reconnected, which emptied Events and Tones, and ▶ on a tone didn't play until you left the

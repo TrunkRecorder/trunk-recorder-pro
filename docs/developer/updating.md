@@ -21,6 +21,9 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 - client.js does it for you: `TrunkClient` asks when the recorder is on another computer, and `Inbox` keeps the
   messages in order while compressed ones inflate. Its `FRAME` names the frame types.
 
+**`rfDetail.profile` isn't always 64 long.** The noise floor of a radio sampling under 1.92 MS/s comes in fewer slices
+(32 at 1.024 MS/s), still equal and across the whole band. Draw it by its length, not by 64.
+
 ## SDK 0.24.0 and the recorder released with it
 
 ### Plugins (Rust SDK)

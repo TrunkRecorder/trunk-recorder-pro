@@ -805,7 +805,7 @@ impl Stats {
             v
         };
         for i in rf {
-            let profile: Vec<f64> = engine.noise_profile(i, 64).into_iter().map(r1).collect();
+            let profile: Vec<f64> = engine.noise_profile(i).into_iter().map(r1).collect();
             let chans: Vec<Value> = channels.iter().filter(|c| c.source == i).map(ch_json).collect();
             let topic = format!("rf:{i}");
             out.push(Output::Topic { msg: ToClient::RfDetail { source: i, profile, channels: chans }, topic });
